@@ -33,10 +33,11 @@ describe("nextAnnouncement: announce changes, never the first render, never a re
     const first = nextAnnouncement(null, row("working"));
     expect(nextAnnouncement(first, row("needs-permission")).text).toBe(`${row("needs-permission").project} · billing is waiting for your approval`);
   });
-  it("announces when the focused session starts waiting", () => {
+  it("announces when the focused session starts waiting, by project and name", () => {
     const first = nextAnnouncement(null, row("working"));
     const waiting = { ...row("working"), status: "needs-question" as const };
-    expect(nextAnnouncement(first, waiting).text).toBe("api-server has a question");
+    expect(nextAnnouncement(first, waiting).text).toBe("my-app · api-server has a question");
+    expect(nextAnnouncement(first, { ...waiting, project: "" }).text).toBe("api-server has a question");
   });
   it("does not repeat: the same session in the same state returns the very same value", () => {
     const first = nextAnnouncement(null, row("working"));
@@ -138,6 +139,12 @@ describe("a repeated name is heard with its place", () => {
   });
   it("says it in the status sentence", () => {
     expect(statusSentence({ ...twins[1]!, status: "working", phrase: "Running npm test" })).toBe("payments · billing, 2 of 3: Working. Running npm test");
+  });
+  it("says it when the focused terminal starts waiting, stops or ends", () => {
+    const first = nextAnnouncement(null, { ...twins[1]!, status: "working" });
+    expect(nextAnnouncement(first, twins[1]!).text).toBe("payments · billing, 2 of 3, is waiting for your approval");
+    expect(nextAnnouncement(first, { ...twins[1]!, status: "error" }).text).toBe("payments · billing, 2 of 3, has stopped");
+    expect(nextAnnouncement(first, { ...twins[1]!, status: "ended" }).text).toBe("payments · billing, 2 of 3, has ended");
   });
   it("leaves a unique name as it was", () => {
     expect(switchAnnouncement(row("needs-permission"))).toBe("payments · billing is waiting for your approval");

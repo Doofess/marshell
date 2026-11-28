@@ -35,15 +35,20 @@ export function sessionAnnouncement(row: RowModel | null): string {
   return "";
 }
 
-/** Focus moved to this terminal (or to none): its name, then what it needs if it needs anything. */
-export function switchAnnouncement(row: RowModel | null): string {
-  if (!row) return "No terminal selected";
+/** What the terminal needs, named as it is away from its row ("billing · pwsh is waiting…"), or "" when it needs nothing. */
+function placedNeed(row: RowModel): string {
   const needs = sessionAnnouncement(row);
-  if (!needs) return spokenLabel(row);
+  if (!needs) return "";
   // A repeated name is read with its place, then the need: "billing · pwsh, 2 of 3, is waiting for your approval".
   if (row.twin) return `${spokenLabel(row)},${needs.slice(row.name.length)}`;
   // The need already names the terminal; the project goes in front of it when there is one.
   return row.project ? `${row.project} · ${needs}` : needs;
+}
+
+/** Focus moved to this terminal (or to none): its name, then what it needs if it needs anything. */
+export function switchAnnouncement(row: RowModel | null): string {
+  if (!row) return "No terminal selected";
+  return placedNeed(row) || spokenLabel(row);
 }
 
 /** "Read the focused session's status": the state and the phrase the row shows. */
@@ -81,7 +86,7 @@ export function nextAnnouncement(prev: Announced | null, row: RowModel | null, m
   const switched = prev.key.split("|")[0] !== (row?.id ?? "none");
   const kind: AnnounceKind = switched ? (row ? "switched" : "none-selected") : kindOf(row?.status ?? "idle");
   if (!shouldAnnounce(kind, mode)) return { key, text: "" };
-  return { key, text: switched ? switchAnnouncement(row) : state };
+  return { key, text: switched ? switchAnnouncement(row) : row ? placedNeed(row) : "" };
 }
 
 /**
