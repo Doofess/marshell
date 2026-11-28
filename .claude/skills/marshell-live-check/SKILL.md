@@ -20,12 +20,25 @@ A live check runs the dev app against scratch homes, drives the webview over CDP
 
 ## Drive it
 
-The `webview` MCP server (`.mcp.json`) is Playwright attached to the dev webview over CDP. It connects on its first tool call, so start the app first.
+The `webview` MCP server (`.mcp.json`) is Chrome DevTools MCP, attached to the dev webview over CDP with `--browser-url=http://127.0.0.1:9333`. It connects on its first tool call, so start the app first. Its tools are `mcp__webview__*`, loaded through ToolSearch.
 
-- **Read state:** use `browser_evaluate` with a function that returns a small JSON value, for example `() => ({ title: document.title, focused: document.activeElement?.getAttribute('aria-label') })`. Prefer this to snapshots, and snapshots to screenshots. Take a screenshot only to judge the look.
-- **Keys:** use `browser_press_key`. It sends CDP key events into the webview only.
-- **Forced colors:** `browser_emulate_media` with `forcedColors: 'active'`. The emulation lasts only while that MCP connection is open. Record it as "emulated (not a real high-contrast theme)".
-- If the tools don't appear, `/mcp` shows the server's state. The plugin `playwright` server launches its own browser, so it can't see the app.
+- **Find the page:** `list_pages`, then pass the app page's `pageId` (the `http://localhost:1420/` page) on every call.
+  - A browser pane's page is listed too; target it only on purpose.
+  - `select_page` is denied in the settings, because it can bring the window to the front.
+  - `new_page` and `close_page` are denied, because they open and close the app's own webviews.
+- **Read state:** `evaluate_script` with a `function` that returns a small JSON value, for example `() => ({ title: document.title, focused: document.activeElement?.getAttribute('aria-label') })`. Pass `waitForStableDom: false` when it only reads.
+  - Prefer that to `take_snapshot`, which is Chromium's accessibility tree with the uids that `click`, `fill` and `hover` take.
+  - Prefer a snapshot to `take_screenshot`. Take a screenshot only to judge the look, with `filePath` in the scratch folder.
+- **Keys:** `press_key`, for example `Control+Shift+P`. It sends CDP key events into the webview only.
+- **Forced colors, motion and theme:** `emulate` with `forcedColors: "active"`, plus `prefersReducedMotion` or `colorScheme` in the same call, because each call replaces the last one's settings. Record it as "emulated (not a real high-contrast theme)".
+- **Audits:**
+  - **Lighthouse:** `lighthouse_audit` with `mode: "snapshot"` and `outputDirPath` in the scratch folder. `navigation` mode reloads the app.
+  - **axe-core:** first `evaluate_script` with `sourcePath` set to the checkout's `node_modules/axe-core/axe.min.js` and `format: "script"`. Then `async () => (await axe.run(document)).violations.map(v => ({ id: v.id, impact: v.impact, nodes: v.nodes.length }))`.
+- **Console:** `list_console_messages` after each step that loads or changes a view. Every results table has a Console row (see the research note).
+- **Reload:** `navigate_page` with `type: "reload"` only. Never navigate the app's page to another URL.
+- **Memory:** the heap snapshot tools (`take_heapsnapshot`, `compare_heapsnapshots` and the rest) find leaks across open and close cycles. Save snapshots in the scratch folder.
+- **Files:** the server reads and writes files only inside the session's working folder and the temp folder. The session scratchpad is under `%TEMP%`, so a scratch folder there works.
+- **If it doesn't attach:** `/mcp` shows the server's state. If `list_pages` doesn't show the app's page, add `--experimentalIncludeAllPages` to the server's arguments for that session only, and record it in the research note.
 
 ## Rules the past checks taught
 
@@ -66,13 +79,14 @@ Write `docs/research/<date>-<topic>-live-check.md`:
 - Build: `<branch>` under `pnpm tauri dev` on Windows 11 Pro (<build>).
 - Home: a scratch `MARSHELL_HOME`, `CLAUDE_CONFIG_DIR` and `MARSHELL_CLAUDE_SETTINGS`, with CDP on port 9333. <What onboarding was left with.>
 - Data: <what was seeded and how, with the command>.
-- How it was driven: <CDP evaluations, CDP keys, emulated forced colors, N screenshots; any desktop input and why>.
+- How it was driven: <evaluate_script calls, CDP keys, emulated forced colors, audits, N screenshots; any desktop input and why>.
 
 ## Results
 
 | Check | Result |
 | --- | --- |
 | <exit criterion, in the plan's words> | Pass. <What was seen, with exact copy in quotes.> |
+| Console | Pass: `list_console_messages` shows no CSP violation and no uncaught error. Or each such message, quoted, with its finding. |
 
 ## Findings
 
