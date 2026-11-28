@@ -473,7 +473,7 @@ export function LiveLauncher({ detections, detectionFailed, endpoint, initialEle
     } catch (e) {
       setError(startFailure(e));
       inFlight.current = false;
-        setStarting(false);
+      setStarting(false);
     }
   };
 
