@@ -174,7 +174,9 @@ pub struct SessionInfo {
     /// terminals of one name apart. Empty at the project's own folder
     /// (and with no project). Below the project it is the rest of the path, in `cwd`'s own style of separators
     /// (`src\api`, or `src/api` for a WSL terminal), with no leading or trailing separator. Outside the project's
-    /// folder (a terminal that left its repository, or a linked worktree elsewhere) it is `cwd` in full.
+    /// folder (a terminal that left its repository, or a linked worktree elsewhere) it is `cwd` in full. An app from
+    /// before it sends none, which reads as empty.
+    #[serde(default)]
     pub subfolder: String,
     /// The mode the process started in. None for a plain shell, or an agent started with no mode.
     pub mode: Option<SessionMode>,
@@ -2576,6 +2578,13 @@ mod tests {
         let info = serde_json::from_str::<SessionInfo>(json).unwrap();
         assert_eq!(info.attention, None);
         assert_eq!(info.stuck, None);
+    }
+
+    /// A newer `marshell` CLI reads the snapshot of an app started before `subfolder` existed.
+    #[test]
+    fn session_info_without_subfolder_deserializes() {
+        let json = r#"{"tab_id":"a","name":"A","agent":null,"profile_id":"cmd","cwd":"C:/w","project":"C:/w","mode":null,"state":{"kind":"running"},"command":{"kind":"unknown"}}"#;
+        assert_eq!(serde_json::from_str::<SessionInfo>(json).unwrap().subfolder, "");
     }
 
     #[test]

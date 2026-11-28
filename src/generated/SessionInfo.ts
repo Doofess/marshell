@@ -29,7 +29,8 @@ project: string,
  * terminals of one name apart. Empty at the project's own folder
  * (and with no project). Below the project it is the rest of the path, in `cwd`'s own style of separators
  * (`src\api`, or `src/api` for a WSL terminal), with no leading or trailing separator. Outside the project's
- * folder (a terminal that left its repository, or a linked worktree elsewhere) it is `cwd` in full.
+ * folder (a terminal that left its repository, or a linked worktree elsewhere) it is `cwd` in full. An app from
+ * before it sends none, which reads as empty.
  */
 subfolder: string, 
 /**
