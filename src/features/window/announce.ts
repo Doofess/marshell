@@ -1,6 +1,6 @@
 import { shouldAnnounce, type AnnounceKind, type AnnounceMode } from "../../components/a11y/announce-policy";
 import { GLYPHS } from "../../components/StatusGlyph/glyphs";
-import { terminalLabel } from "../sidebar/labels";
+import { spokenLabel } from "../sidebar/labels";
 import type { RowModel } from "../sidebar/types";
 
 /** Which kind of event a status is, for the policy ("only what needs you"). Progress and "working" are never announced. */
@@ -39,7 +39,9 @@ export function sessionAnnouncement(row: RowModel | null): string {
 export function switchAnnouncement(row: RowModel | null): string {
   if (!row) return "No terminal selected";
   const needs = sessionAnnouncement(row);
-  if (!needs) return terminalLabel(row);
+  if (!needs) return spokenLabel(row);
+  // A repeated name is read with its place, then the need: "billing · pwsh, 2 of 3, is waiting for your approval".
+  if (row.twin) return `${spokenLabel(row)},${needs.slice(row.name.length)}`;
   // The need already names the terminal; the project goes in front of it when there is one.
   return row.project ? `${row.project} · ${needs}` : needs;
 }
@@ -47,7 +49,7 @@ export function switchAnnouncement(row: RowModel | null): string {
 /** "Read the focused session's status": the state and the phrase the row shows. */
 export function statusSentence(row: RowModel | null): string {
   if (!row) return "No terminal selected";
-  return `${terminalLabel(row)}: ${GLYPHS[row.status].label}. ${row.phrase}`;
+  return `${spokenLabel(row)}: ${GLYPHS[row.status].label}. ${row.phrase}`;
 }
 
 /** A request can arrive in a session that is not the focused one; when the count of sessions that need you rises, say so. */

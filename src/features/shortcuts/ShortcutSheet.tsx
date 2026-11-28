@@ -6,7 +6,7 @@ import "./ShortcutSheet.css";
 type Row = { key: string; label: string; keys: string };
 type Group = { title: string; rows: Row[] };
 
-const GROUPS: Array<Command["group"]> = ["Terminal", "Window", "App"];
+const GROUPS: Array<Command["group"]> = ["Terminals", "In the terminal", "Window", "App"];
 const isNav = (c: Command) => (NAV_COMMAND_IDS as readonly string[]).includes(c.id);
 
 /**

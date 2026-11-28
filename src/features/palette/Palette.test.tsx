@@ -21,7 +21,7 @@ describe("Palette: empty", () => {
   });
   it("lists every command, grouped, in the keymap's order", () => {
     for (const c of COMMANDS) expect(h, c.id).toContain(c.label.replace(/'/g, "&#x27;"));
-    for (const g of ["Terminal", "Window", "App"]) expect(h).toContain(g);
+    for (const g of ["Terminals", "In the terminal", "Window", "App"]) expect(h).toContain(g);
   });
   it("shows each command's shortcut, rebindable, per OS", () => {
     expect(h).toContain("Ctrl+Shift+T");
@@ -49,8 +49,8 @@ describe("Palette: recent, moved and second list", () => {
     const at = (t: string) => h.indexOf(`>${t}</span>`);
     expect(at("Recent")).toBeGreaterThan(-1);
     expect(at("Recent")).toBeLessThan(at("Open terminals"));
-    expect(at("Open terminals")).toBeLessThan(at("Terminal"));
-    expect(at("Terminal")).toBeLessThan(at("App"));
+    expect(at("Open terminals")).toBeLessThan(at("Terminals"));
+    expect(at("Terminals")).toBeLessThan(at("App"));
     expect(h).not.toContain("Settings: Appearance…");
     expect(h).not.toContain("Mode: Plan…");
     expect(h).not.toContain("Mode: Plan,");
@@ -60,7 +60,7 @@ describe("Palette: recent, moved and second list", () => {
     expect(text(lean("bypass"))).toContain("Mode: Bypass, only risky commands ask");
   });
   it("enter_runs_the_row_shown_active_in_every_group", () => {
-    const first = COMMANDS.find((c) => c.group === "Terminal")!;
+    const first = COMMANDS.find((c) => c.group === "Terminals")!;
     const firstSessionCmd = text(first.label);
     const shown = [0, 1, 2].map((i) => text(labelOfActive(lean("", i))));
     expect(shown[0]).toBe("Search in scrollback");
@@ -286,5 +286,14 @@ describe("Palette: quick open while the list loads or fails", () => {
   });
   it("says no file matches once the list is ready", () => {
     expect(only("zzz", { status: "ready", seen: [] })).toContain("No file matches “zzz”");
+  });
+});
+
+describe("Palette: a repeated name", () => {
+  it("names the option with its place after the label, and draws no place", () => {
+    const sessions = [{ ...PALETTE_SESSIONS[0]!, twin: { index: 2, of: 3 } }];
+    const h = renderToStaticMarkup(<Palette view={{ query: "", activeIndex: 0 }} sessions={sessions} os="windows" />);
+    expect(h).toContain(`aria-label="Go to ${terminalLabel(sessions[0]!)}, 2 of 3, `);
+    expect(h.replace(/aria-label="[^"]*"/g, "")).not.toContain("2 of 3");
   });
 });

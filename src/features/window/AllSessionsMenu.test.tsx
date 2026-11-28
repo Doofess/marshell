@@ -59,4 +59,10 @@ describe("AllSessionsMenu: names and text agree", () => {
     expect(h).toMatch(/<\/span> <span class="all-sessions__name"/);
     expect(h).toMatch(/<\/span> <span class="all-sessions__phrase"/);
   });
+  it("names an all-terminals item with its place after the label, and draws no place", () => {
+    const rows = [{ ...FIXTURES[0]!, id: "p1", name: "pwsh", twin: { index: 2, of: 3 } }];
+    const h = renderToStaticMarkup(<AllSessionsMenu rows={rows} />);
+    expect(h).toContain(`aria-label="${terminalLabel(rows[0]!)}, 2 of 3, `);
+    expect(h.replace(/aria-label="[^"]*"/g, "")).not.toContain("2 of 3");
+  });
 });

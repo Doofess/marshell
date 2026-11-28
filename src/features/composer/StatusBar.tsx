@@ -1,5 +1,5 @@
 import type { Os } from "../../lib/keymap";
-import { terminalLabel } from "../sidebar/labels";
+import { spokenLabel } from "../sidebar/labels";
 import type { RowModel } from "../sidebar/types";
 import { StatusStrip } from "./StatusStrip";
 import type { PlanUsage } from "./stripItems";
@@ -18,7 +18,7 @@ export function StatusBar({ row, plan, ports, width }: { row: RowModel | null; p
   return (
     <div className="status-bar" data-agent={row?.agent}>
       {row && (
-        <span className="status-bar__session" role="img" aria-label={terminalLabel(row)}>
+        <span className="status-bar__session" role="img" aria-label={spokenLabel(row)}>
           <span className="status-bar__name" dir="auto">
             {row.name}
           </span>

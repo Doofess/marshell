@@ -22,7 +22,7 @@ export type CardState =
 export type ApprovalRequest = {
   id: string;
   /** `project` is the label of the terminal's project, said before its name ("billing · infra"); absent, the name stands alone. */
-  session: { name: string; agent: AgentId; project?: string };
+  session: { name: string; agent: AgentId; project?: string; twin?: { index: number; of: number } };
   sessionCwd: string;
   waitingMs: number;
   /** How long the core holds the request before it answers on its own (its `deadline_ms` less `at_ms`); absent when it doesn't say. */

@@ -29,7 +29,7 @@ describe("paletteList", () => {
     expect(emptyBox(COMMANDS, six, MOVED_COMMANDS).recent).toHaveLength(5);
   });
   it("rest_is_in_group_order", () => {
-    const order = ["Terminal", "Window", "App"];
+    const order = ["Terminals", "In the terminal", "Window", "App"];
     const groups = emptyBox([...COMMANDS].reverse(), [], MOVED_COMMANDS).rest.map((c) => order.indexOf(c.group));
     expect(groups).toEqual([...groups].sort((a, b) => a - b));
   });

@@ -12,6 +12,7 @@ import { EventSocket } from "../../lib/api/events";
 import type { HookAgent } from "../../lib/api/agents";
 import { profiles as profilesApi } from "../../lib/api/profiles";
 import type { RowModel } from "../sidebar/types";
+import { withTwins } from "../sidebar/labels";
 import type { Detection } from "../onboarding/types";
 import type { HookInstall } from "../../generated/HookInstall";
 import { ageTick, dropGoneSetupTabs, toRow } from "./toRow";
@@ -181,6 +182,6 @@ export function useSessions(setup?: Partial<Record<HookAgent, HookInstall>>, det
     const id = setTimeout(() => setNow(Date.now()), tick);
     return () => clearTimeout(id);
   }, [state.infos, now]);
-  const rows = useMemo(() => dropGoneSetupTabs(state.infos.map((i) => toRow(i, state.profiles, setup, Math.max(now, Date.now()), detections)), state.infos), [state.infos, state.profiles, setup, now, detections]);
+  const rows = useMemo(() => withTwins(dropGoneSetupTabs(state.infos.map((i) => toRow(i, state.profiles, setup, Math.max(now, Date.now()), detections)), state.infos)), [state.infos, state.profiles, setup, now, detections]);
   return { ...state, rows, now, select: store.select, reloadProfiles: store.reloadProfiles };
 }

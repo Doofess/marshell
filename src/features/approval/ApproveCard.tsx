@@ -2,7 +2,7 @@ import { useId, useRef, type KeyboardEvent } from "react";
 import { AGENT_NAMES } from "../../components/AgentMark/agents";
 import { AuxGlyph, StatusGlyph } from "../../components/StatusGlyph/StatusGlyph";
 import { formatAge, formatDuration } from "../sidebar/format";
-import { terminalLabel } from "../sidebar/labels";
+import { spokenLabel, terminalLabel } from "../sidebar/labels";
 import { keyAction, rearmOnFocus, type CardAction } from "./arming";
 import { headline, receiptText, subject } from "./headline";
 import { isTruncated, payloadLines, showAllLabel } from "./payload";
@@ -140,7 +140,7 @@ export function ApproveCard({ request, expanded = false, armed = true, holdProgr
     <div
       className="approve-card"
       role="group"
-      aria-label={`${terminalLabel(session)}: ${headline(detail)}`}
+      aria-label={`${spokenLabel(session)}: ${headline(detail)}`}
       tabIndex={0}
       data-agent={session.agent}
       data-phase="pending"

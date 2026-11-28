@@ -179,7 +179,7 @@ import { handedOff } from "./handOff";
 import { focusShellTerminal, shellAutoFolded, shellTerminalFocused } from "./shellPanelFocus";
 import { shellPanelAsk } from "./shellPanelAsk";
 import { shellRespawn } from "./shellRespawn";
-import { terminalLabel } from "../sidebar/labels";
+import { spokenLabel } from "../sidebar/labels";
 import { ENDED_PHRASE, lastSegment, nameAgents, planRing } from "./toRow";
 import { useSessions } from "./useSessions";
 
@@ -1799,7 +1799,7 @@ export function LiveApp() {
   // Keyboard navigation (hold Ctrl+Shift): the cursor reaches the terminal, the session rows and the top bar.
   const paneOf = (id: string | null | undefined) => (id && infos.some((i) => i.tab_id === id) ? id : null);
   const navPanes = [paneOf(focusedId)];
-  const navNames = useMemo(() => Object.fromEntries(rows.map((r) => [r.id, terminalLabel(r)])), [rows]);
+  const navNames = useMemo(() => Object.fromEntries(rows.map((r) => [r.id, spokenLabel(r)])), [rows]);
   // Each panel of the side pane on screen is a stop of the Tab chord; which one has the keyboard is `panelFocus`, so the chord knows which
   // stop it is leaving.
   // A "select-pane" that hid the covering pane, or put an expanded panel back: the receipt that follows it says so too (the announcer holds one notice).

@@ -5,7 +5,7 @@ import type { PortChip } from "../../generated/PortChip";
 import type { RunControl } from "../scripts/confirmScripts";
 import { PortChips, type PortMenuRequest } from "../ports/PortChips";
 import { ReferencesChip } from "../references/ReferencesChip";
-import { terminalLabel } from "../sidebar/labels";
+import { spokenLabel } from "../sidebar/labels";
 import { AuxGlyph } from "../../components/StatusGlyph/StatusGlyph";
 import { modeCaution, subagentsText } from "../sidebar/format";
 import type { Mode, RowModel } from "../sidebar/types";
@@ -36,7 +36,7 @@ export function SessionHeader({ row, ports, onMode, onPortMenu, scriptControl, o
   const caution = modeCaution(row.mode);
   const modelAndEffort = [row.model, row.effort].filter(Boolean).join(" · ");
   return (
-    <div className="session-header" role="group" aria-label={terminalLabel(row)} data-danger={headerDanger(row.mode) || undefined} data-agent={row.agent}>
+    <div className="session-header" role="group" aria-label={spokenLabel(row)} data-danger={headerDanger(row.mode) || undefined} data-agent={row.agent}>
       <AgentMark agent={row.agent} {...(row.agentName === undefined ? {} : { label: row.agentName })} />
       {row.elevated && <AuxGlyph kind="elevated" label="Administrator" />}
       <span className="session-header__name" dir="auto">

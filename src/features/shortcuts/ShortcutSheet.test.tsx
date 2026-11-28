@@ -29,7 +29,7 @@ describe("ShortcutSheet", () => {
   });
   it("puts navigation first, and writes its chords with the navigation modifier", () => {
     const groups = sheetGroups("windows").map((g) => g.title);
-    expect(groups).toEqual(["Navigation", "Terminal", "Window", "App"]);
+    expect(groups).toEqual(["Navigation", "Terminals", "In the terminal", "Window", "App"]);
     const w = html("windows");
     expect(w).toContain("Go to the next terminal or panel");
     expect(w).toContain("Ctrl+Shift+Tab");
@@ -41,7 +41,7 @@ describe("ShortcutSheet", () => {
     const w = html("linux");
     const id = /aria-labelledby="([^"]+)"/.exec(w)![1]!;
     expect(w).toContain(`id="${id}"`);
-    expect((w.match(/<h3/g) ?? []).length).toBe(4);
+    expect((w.match(/<h3/g) ?? []).length).toBe(5);
   });
   it("names the navigation modifier that is set", () => {
     expect(renderToStaticMarkup(<ShortcutSheet os="linux" nav="ctrl+alt" />)).toContain("Hold Ctrl+Alt, then");

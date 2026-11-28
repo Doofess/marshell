@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { FIXTURES } from "../sidebar/fixtures";
 import { pendingSessionCount } from "../lane/laneLayout";
 import { APPROVALS } from "../approval/fixtures";
-import { terminalLabel } from "../sidebar/labels";
+import { terminalLabel, withTwins } from "../sidebar/labels";
 import { announcementStep, coveredByNotice, laneAnnouncement, nextAnnouncement, sessionAnnouncement, statusSentence, switchAnnouncement } from "./announce";
 
 const row = (id: string) => FIXTURES.find((f) => f.id === id)!;
@@ -127,5 +127,19 @@ describe("coveredByNotice: a navigation receipt speaks for the switch it caused"
     expect(coveredByNotice({ id: -2, text: "Selected billing · api", navigation: true }, -2)).toBe(false);
     expect(coveredByNotice({ id: -3, text: "Closed Shell 1." }, -2)).toBe(false);
     expect(coveredByNotice(null, -2)).toBe(false);
+  });
+});
+
+describe("a repeated name is heard with its place", () => {
+  const twins = withTwins([{ ...row("needs-permission"), id: "t1" }, { ...row("needs-permission"), id: "t2" }, { ...row("needs-permission"), id: "t3" }]);
+  it("says it in a switch, and before the need", () => {
+    expect(switchAnnouncement({ ...twins[1]!, status: "idle" })).toBe("payments · billing, 2 of 3");
+    expect(switchAnnouncement(twins[1]!)).toBe("payments · billing, 2 of 3, is waiting for your approval");
+  });
+  it("says it in the status sentence", () => {
+    expect(statusSentence({ ...twins[1]!, status: "working", phrase: "Running npm test" })).toBe("payments · billing, 2 of 3: Working. Running npm test");
+  });
+  it("leaves a unique name as it was", () => {
+    expect(switchAnnouncement(row("needs-permission"))).toBe("payments · billing is waiting for your approval");
   });
 });

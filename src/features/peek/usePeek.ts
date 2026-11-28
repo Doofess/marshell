@@ -1,4 +1,4 @@
-import { terminalLabel } from "../sidebar/labels";
+import { spokenLabel } from "../sidebar/labels";
 import { useEffect, useRef, useState } from "react";
 
 /** A hover opens Peek after this long (docs/PLAN.md "Sidebar rows"). */
@@ -9,7 +9,7 @@ const leaveGrace = 120;
 export const PEEK_HEIGHT = 320;
 const EDGE = 8;
 
-export const peekName = (row: { project: string; name: string }) => `Peek: ${terminalLabel(row)}`;
+export const peekName = (row: { project: string; name: string; twin?: { index: number; of: number } }) => `Peek: ${spokenLabel(row)}`;
 
 /** The top edge for a popover `height` tall that wants to start at `top`, kept inside a window `viewH` tall. */
 export const clampTop = (top: number, viewH: number, height: number) => Math.max(EDGE, Math.min(top, viewH - height - EDGE));

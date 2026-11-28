@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { nameContainsLabel } from "../../lib/labelInName";
-import { labelAmong, rowLabel, rowTitle, terminalLabel } from "./labels";
+import { labelAmong, rowLabel, rowTitle, spokenLabel, terminalLabel, withTwins } from "./labels";
 import { SessionRow } from "./SessionRow";
 import type { RowModel } from "./types";
 
@@ -139,5 +139,35 @@ describe("manual CLIs", () => {
     const l = rowLabel(docker);
     expect(l).toBe("compose, my-app · main Running docker compose up. Docker, Running a command.");
     expect(l).not.toContain("Context");
+  });
+});
+
+describe("withTwins and spokenLabel: a repeated name is heard with its place", () => {
+  const t = (id: string, name: string, projectKey: string, status: RowModel["status"] = "idle"): RowModel => ({ ...base, id, name, project: projectKey.split("/").pop()!, projectKey, status, waitingMs: undefined, phrase: "At the prompt" });
+  it("gives two of the same name in one project 1 of 2 and 2 of 2, in list order", () => {
+    const rows = withTwins([t("a", "pwsh", "C:/w/billing"), t("b", "claude", "C:/w/billing"), t("c", "pwsh", "C:/w/billing")]);
+    expect(rows.map((r) => r.twin)).toEqual([{ index: 1, of: 2 }, undefined, { index: 2, of: 2 }]);
+  });
+  it("gives nothing to a unique name or to the same name in another project", () => {
+    const rows = withTwins([t("a", "pwsh", "C:/w/billing"), t("b", "pwsh", "C:/w/infra")]);
+    expect(rows.every((r) => r.twin === undefined)).toBe(true);
+    expect("twin" in rows[0]!).toBe(false);
+  });
+  it("counts a row that ended", () => {
+    const rows = withTwins([t("a", "pwsh", "C:/w/billing", "ended"), t("b", "pwsh", "C:/w/billing"), t("c", "pwsh", "C:/w/billing")]);
+    expect(rows.map((r) => r.twin)).toEqual([{ index: 1, of: 3 }, { index: 2, of: 3 }, { index: 3, of: 3 }]);
+  });
+  it("reads the place right after the name, and the visible label stays the same", () => {
+    const [, b] = withTwins([t("a", "pwsh", "C:/w/billing"), t("b", "pwsh", "C:/w/billing"), t("c", "pwsh", "C:/w/billing")]);
+    expect(spokenLabel(b!)).toBe("billing · pwsh, 2 of 3");
+    expect(spokenLabel({ ...b!, twin: undefined })).toBe("billing · pwsh");
+    expect(rowLabel(b!)).toMatch(/^pwsh, 2 of 3, billing/);
+    expect(rowLabel({ ...b!, twin: undefined })).toMatch(/^pwsh, billing/);
+  });
+  it("never draws the place: the row's text has no ' of '", () => {
+    const [, b] = withTwins([t("a", "pwsh", "C:/w/billing"), t("b", "pwsh", "C:/w/billing")]);
+    const h = renderToStaticMarkup(createElement(SessionRow, { row: b!, density: "comfortable" }));
+    expect(h).toContain("2 of 2");
+    expect(h.replace(/aria-label="[^"]*"/g, "").replace(/<[^>]*>/g, "")).not.toContain(" of ");
   });
 });
