@@ -13,8 +13,8 @@ const isHookAgent = (agent: string): agent is HookAgent => HOOK_AGENTS.includes(
 /** Why the session's agent can't have its HTML files opened; null when it can, and for a session with no agent. */
 export function autoOpenNote(agent: string | null, hooks: Hooks): string | null {
   if (agent === null) return null;
-  if (!isHookAgent(agent)) return `Not in this session: ${agentLabel(agent)} reports no file writes.`;
-  return hooks[agent] === "installed" ? null : `Not in this session: ${agentLabel(agent)}'s hooks aren't set up.`;
+  if (!isHookAgent(agent)) return `Not in this terminal: ${agentLabel(agent)} reports no file writes.`;
+  return hooks[agent] === "installed" ? null : `Not in this terminal: ${agentLabel(agent)}'s hooks aren't set up.`;
 }
 
 /** One row per CLI found: its name and what it does about its HTML files. */

@@ -136,7 +136,7 @@ export function DeparturesBoard({ rows, heightPx, active, layout, card, keep, st
   return (
     <section className="board" aria-label="Departures">
       {/* Explicit roles: the grid layout in Board.css would otherwise drop the table's own semantics in some browsers. */}
-      <table className="board__table" role="table" aria-label="Sessions">
+      <table className="board__table" role="table" aria-label="Terminals">
         <thead role="rowgroup">
           <tr role="row">
             {COLUMNS.map((c, i) => (
@@ -163,7 +163,7 @@ export function DeparturesBoard({ rows, heightPx, active, layout, card, keep, st
           <tbody role="rowgroup">
             <tr className="board__group" role="row">
               <th role="rowheader" scope="rowgroup" colSpan={COLUMNS.length}>
-                Other sessions · {groups.others.length}
+                Other terminals · {groups.others.length}
               </th>
             </tr>
             {fit.others.flatMap(withCard)}
@@ -173,9 +173,9 @@ export function DeparturesBoard({ rows, heightPx, active, layout, card, keep, st
           <tbody role="rowgroup">
             <tr className="board__more" role="row">
               <td role="cell" colSpan={COLUMNS.length}>
-                +{fit.hidden} more {fit.hidden === 1 ? "session" : "sessions"}{" "}
+                +{fit.hidden} more {fit.hidden === 1 ? "terminal" : "terminals"}{" "}
                 <button type="button" className="board__all" onClick={onAllSessions}>
-                  All sessions
+                  All terminals
                 </button>
               </td>
             </tr>

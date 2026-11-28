@@ -13,12 +13,12 @@ describe("DefaultFolderRowView", () => {
     const h = html();
     expect(h).toContain("C:\\Users\\u\\Marshell");
     expect(h).toContain("Default folder");
-    expect(h).toContain("Where the shell panel and new sessions start when no folder is chosen and the shell profile sets none. Marshell makes it when it&#x27;s missing.");
+    expect(h).toContain("Where the shell panel and new terminals start when no folder is chosen and the shell profile sets none. Marshell makes it when it&#x27;s missing.");
     expect(h).toContain("Choose folder…");
   });
   it("says Marshell makes the folder only for its own", () => {
     const makes = "Marshell makes it when it&#x27;s missing.";
-    const where = "Where the shell panel and new sessions start when no folder is chosen and the shell profile sets none.";
+    const where = "Where the shell panel and new terminals start when no folder is chosen and the shell profile sets none.";
     for (const folder of [mine, { ...mine, exists: false }, { path: null, exists: false, chosen: false }, null]) {
       const h = html({ folder });
       expect(h).toContain(where);
@@ -32,7 +32,7 @@ describe("DefaultFolderRowView", () => {
   });
   it("says the folder is not there", () => {
     const h = html({ folder: { ...mine, exists: false } });
-    expect(h).toContain("This folder isn&#x27;t there now, so shells and sessions start in your home folder.");
+    expect(h).toContain("This folder isn&#x27;t there now, so shells and terminals start in your home folder.");
     expect(html()).not.toContain("isn&#x27;t there now");
   });
   it("shows the core's refusal", () => {

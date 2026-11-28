@@ -33,7 +33,7 @@ describe("ShellPanel", () => {
   });
   it("can't open as a session while there is no live shell", () => {
     const open = html({ openDisabled: true });
-    expect(open).toMatch(/aria-label="Open PowerShell as a session"[^>]*aria-disabled="true"|aria-disabled="true"[^>]*aria-label="Open PowerShell as a session"/);
+    expect(open).toMatch(/aria-label="Move PowerShell to the list"[^>]*aria-disabled="true"|aria-disabled="true"[^>]*aria-label="Move PowerShell to the list"/);
     expect(html()).not.toContain("aria-disabled");
   });
   it("shows no live terminal while it is folded to its header", () => {
@@ -61,11 +61,11 @@ describe("ShellPanel", () => {
     expect(h).not.toContain("composer");
   });
   it("opens as a session with a button named for what it does", () => {
-    expect(html()).toContain('aria-label="Open PowerShell as a session"');
-    expect(html({ shellName: "bash" })).toContain('aria-label="Open bash as a session"');
+    expect(html()).toContain('aria-label="Move PowerShell to the list"');
+    expect(html({ shellName: "bash" })).toContain('aria-label="Move bash to the list"');
   });
   it("marks that button with a pop-out arrow leaving a box, not the old split-view glyph", () => {
-    const open = html().match(/<button[^>]*aria-label="Open PowerShell as a session"[^>]*>(.*?)<\/button>/)?.[1] ?? "";
+    const open = html().match(/<button[^>]*aria-label="Move PowerShell to the list"[^>]*>(.*?)<\/button>/)?.[1] ?? "";
     expect(open).toContain('d="M5.5 2.5h-3v7h7v-3M7.5 2.5h2v2M9.5 2.5L6 6"');
     expect(open).not.toContain("M6 2.5v7");
   });

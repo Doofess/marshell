@@ -165,7 +165,7 @@ describe("SessionsStore", () => {
     expect(store.getState().restarts).toBe(2);
   });
 
-  it("reloading the profiles picks up a saved change, so new sessions start with the saved theme", async () => {
+  it("reloading the profiles picks up a saved change, so new terminals start with the saved theme", async () => {
     const { store } = await started();
     expect(store.getState().profiles[0]!.terminal_theme).toBeUndefined();
     const saved = { default_id: "pwsh", profiles: [{ ...(await profilesApi.get(endpoints[0]!)).profiles[0]!, terminal_theme: "dark" }] };

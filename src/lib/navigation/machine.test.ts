@@ -136,7 +136,7 @@ describe("Esc and the select-none chord", () => {
     const r = run(at(2), [{ type: "escape" }], GRID_CONTEXT);
     expect(without(r.effects)).toEqual([{ type: "deselect" }]);
     expect(r.state.selectedPane).toBeNull();
-    expect(announced(r.effects)).toEqual(["No session selected"]);
+    expect(announced(r.effects)).toEqual(["No terminal selected"]);
   });
   it("Esc with nothing selected does nothing", () => {
     expect(run(INITIAL_NAV, [{ type: "escape" }], GRID_CONTEXT).effects).toEqual([]);

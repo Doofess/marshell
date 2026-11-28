@@ -291,7 +291,7 @@ describe("startFailure", () => {
     expect(startFailure(new ApiError(400, text))).toBe(text);
   });
   it("says what failed for anything else", () => {
-    expect(startFailure(new TypeError("Failed to fetch"))).toBe("Couldn't start the session: TypeError: Failed to fetch");
+    expect(startFailure(new TypeError("Failed to fetch"))).toBe("Couldn't start the terminal: TypeError: Failed to fetch");
   });
 });
 

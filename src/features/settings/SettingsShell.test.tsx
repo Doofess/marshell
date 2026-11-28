@@ -68,10 +68,10 @@ describe("SettingsShell", () => {
     expect(html()).toMatch(/<h2[^>]*tabindex="-1"[^>]*>Terminal<\/h2>/i);
     expect(html("history")).toMatch(/<h2[^>]*>History<\/h2>/);
   });
-  it("titles the page Settings and has Back to sessions as a button in the page actions", () => {
+  it("titles the page Settings and has Back to terminals as a button in the page actions", () => {
     const h = html();
     expect(h).toMatch(/<h1[^>]*>Settings<\/h1>/);
-    expect(h).toMatch(/<div class="page__actions"><button[^>]*>Back to sessions<\/button><\/div>/);
+    expect(h).toMatch(/<div class="page__actions"><button[^>]*>Back to terminals<\/button><\/div>/);
   });
   it("renders the children", () => {
     expect(html()).toContain("<p>body</p>");

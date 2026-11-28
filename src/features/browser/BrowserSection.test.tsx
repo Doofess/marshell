@@ -26,7 +26,7 @@ describe("BrowserSection", () => {
   it("shows the two switches with their state and lines", () => {
     const html = render();
     expect(html).toContain("Ctrl+click on a web link in terminal output opens it in the Browser panel. When this is off, it opens your system browser.");
-    expect(html).toContain("An HTML file an agent creates or edits opens as a background tab in its session&#x27;s Browser panel. A file written by a shell command isn&#x27;t seen. In a WSL session, only files on a Windows drive (under /mnt) open.");
+    expect(html).toContain("An HTML file an agent creates or edits opens as a background tab in its terminal&#x27;s Browser panel. A file written by a shell command isn&#x27;t seen. In a WSL terminal, only files on a Windows drive (under /mnt) open.");
     expect(switchOf(html, "Open terminal links here")).toMatch(/role="switch"[^>]*checked=""|checked=""[^>]*role="switch"/);
     expect(switchOf(html, "Open HTML files agents write")).not.toContain("checked");
   });

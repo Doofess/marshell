@@ -99,7 +99,7 @@ describe("actionFor", () => {
     expect(actionFor("next-waiting")).toEqual({ kind: "nextWaiting" });
     expect(actionFor("more")).toEqual({ kind: "nextWaiting" });
   });
-  it("opens Settings and toggles notifications, never the palette's Pause session", () => {
+  it("opens Settings and toggles notifications, never the palette's Pause terminal", () => {
     expect(actionFor("settings")).toEqual({ kind: "overlay", overlay: "settings" });
     expect(actionFor("notifications")).toBeNull();
     expect(actionFor("pause")).toEqual({ kind: "togglePause" });

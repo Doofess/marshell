@@ -3,7 +3,7 @@ import type { GlyphKind } from "../../components/StatusGlyph/glyphs";
 import type { RowModel } from "../sidebar/types";
 
 /** The board's columns, in order. Status and waiting are the two that flip. */
-export const COLUMNS = ["STATUS", "SESSION", "PROJECT / BRANCH", "AGENT", "WAITING", "CTX", "RECAP"] as const;
+export const COLUMNS = ["STATUS", "TERMINAL", "PROJECT / BRANCH", "AGENT", "WAITING", "CTX", "RECAP"] as const;
 
 export type BoardRow = {
   id: string;

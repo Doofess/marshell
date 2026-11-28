@@ -35,7 +35,7 @@ export function Rail({
 }) {
   return (
     <div className="rail">
-      <nav className="rail__nav" aria-label="Sessions">
+      <nav className="rail__nav" aria-label="Terminals">
         <div className="rail__list">
           {needsYou > 0 && (
             <div

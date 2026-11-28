@@ -22,7 +22,7 @@ import { DifferencesSheet, FixSheet } from "./FixSheet";
 import "./LiveDoctor.css";
 
 const message = (e: unknown) => (e instanceof ApiError ? e.message : e instanceof Error ? e.message : String(e));
-const plural = (n: number) => (n === 1 ? "session" : "sessions");
+const plural = (n: number) => (n === 1 ? "terminal" : "terminals");
 
 export type LiveDoctorProps = {
   endpoint: Endpoint | null;

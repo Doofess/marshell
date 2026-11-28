@@ -347,7 +347,7 @@ export function Launcher({ view, onChange, onQuery, onPick, onUsePath, onBrowse,
         className="launcher__sheet"
         role="dialog"
         aria-modal="true"
-        aria-label={confirm ? CONFIRM_TITLE : "Start a session"}
+        aria-label={confirm ? CONFIRM_TITLE : "New terminal"}
         aria-describedby={id("desc")}
         tabIndex={-1}
         onFocus={(e) => sheetRefocus(e.target, e.currentTarget, e.relatedTarget as HTMLElement | null)?.focus()}

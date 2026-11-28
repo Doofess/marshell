@@ -135,10 +135,10 @@ function step(state: NavState, ev: NavEvent, ctx: NavContext): Result {
     case "arrow":
       return moveWith(state, ev.dir, ctx);
     case "select-none":
-      return { state: { ...state, selectedPane: null, selectedSide: null, cursor: null }, effects: [{ type: "deselect" }, announce("No session selected")] };
+      return { state: { ...state, selectedPane: null, selectedSide: null, cursor: null }, effects: [{ type: "deselect" }, announce("No terminal selected")] };
     case "escape":
       if (state.cursor) return { state: { ...state, cursor: null }, effects: [announce("Cancelled")] };
-      if (state.selectedPane !== null || sideSelected(state, ctx) !== null) return { state: { ...state, selectedPane: null, selectedSide: null }, effects: [{ type: "deselect" }, announce("No session selected")] };
+      if (state.selectedPane !== null || sideSelected(state, ctx) !== null) return { state: { ...state, selectedPane: null, selectedSide: null }, effects: [{ type: "deselect" }, announce("No terminal selected")] };
       return { state, effects: [] };
     case "choose":
       return commit({ ...state, cursor: null }, ev.target, ctx);

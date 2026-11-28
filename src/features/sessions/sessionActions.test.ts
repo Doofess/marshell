@@ -118,7 +118,7 @@ describe("reopenBarText", () => {
     expect(reopenBarText(row, detection, true)).toBe("Reopen billing · claude as administrator? Marshell couldn't read Antigravity's settings, so it may skip every prompt.");
   });
   it("keeps the conservative copy when the closed row is unknown", () => {
-    expect(reopenBarText(undefined, detection)).toBe("Reopen the closed session as administrator? Antigravity may skip every prompt, so this session may run in Bypass.");
+    expect(reopenBarText(undefined, detection)).toBe("Reopen the closed terminal as administrator? Antigravity may skip every prompt, so this terminal may run in Bypass.");
   });
 });
 
@@ -200,7 +200,7 @@ describe("restart in another mode", () => {
     const { actions } = restartSetup(vi.fn().mockRejectedValue(new Error("down")));
     actions.askRestart("a", "bypass");
     await actions.confirmRestart();
-    expect(actions.getState().toast?.text).toContain("Couldn't restart the session");
+    expect(actions.getState().toast?.text).toContain("Couldn't restart the terminal");
     expect(actions.getState().resumed).toEqual({});
   });
   it("cancelRestart closes the bar, sends nothing and returns the focus", () => {
@@ -299,7 +299,7 @@ describe("pause and continue", () => {
   it("a 409 shows the core's reason in the toast", async () => {
     const { actions } = pauseSetup(true, vi.fn().mockResolvedValue({ ok: false, reason: "Only a running session can be paused." }));
     actions.pause("a");
-    await vi.waitFor(() => expect(actions.getState().toast?.text).toBe("Couldn't pause the session: Only a running session can be paused."));
+    await vi.waitFor(() => expect(actions.getState().toast?.text).toBe("Couldn't pause the terminal: Only a running session can be paused."));
   });
   it("cont calls the API for a paused session and shows a refusal", async () => {
     const { actions, cont } = pauseSetup(true);
@@ -307,7 +307,7 @@ describe("pause and continue", () => {
     expect(cont).toHaveBeenCalledWith(endpoint, "p");
     cont.mockResolvedValue({ ok: false, reason: "No." });
     await actions.cont("p");
-    expect(actions.getState().toast?.text).toBe("Couldn't continue the session: No.");
+    expect(actions.getState().toast?.text).toBe("Couldn't continue the terminal: No.");
   });
   it("cont does nothing for a session that is not paused", async () => {
     const { actions, cont } = pauseSetup(true);
@@ -397,7 +397,7 @@ describe("a session running as administrator", () => {
     expect(actions.getState().pauseBar).toBeNull();
     expect(pause).not.toHaveBeenCalled();
     expect(actions.pause("p")).toBe("sent");
-    expect(PAUSE_UNAVAILABLE).toBe("Pause isn't available for a session running as administrator.");
+    expect(PAUSE_UNAVAILABLE).toBe("Pause isn't available for a terminal running as administrator.");
   });
   it("bypass_on_an_elevated_row_needs_the_checkbox: the bar asks for it, and Restart does nothing until it is ticked", async () => {
     const { actions, restart, ask } = adminSetup();

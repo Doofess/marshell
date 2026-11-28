@@ -202,8 +202,8 @@ describe("sessions.resumeCommand and openOutside", () => {
     vi.stubGlobal("fetch", ok);
     await expect(sessions.openOutside(endpoint, "t 1")).resolves.toEqual({ ok: true });
     expect(call(ok)).toMatchObject({ url: "http://127.0.0.1:9/v1/sessions/t%201/open-outside", method: "POST" });
-    vi.stubGlobal("fetch", respond({ reason: "End the session first." }, 409));
-    await expect(sessions.openOutside(endpoint, "t1")).resolves.toEqual({ ok: false, reason: "End the session first." });
+    vi.stubGlobal("fetch", respond({ reason: "End the terminal first." }, 409));
+    await expect(sessions.openOutside(endpoint, "t1")).resolves.toEqual({ ok: false, reason: "End the terminal first." });
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("boom", { status: 500 })));
     await expect(sessions.openOutside(endpoint, "t1")).rejects.toBeInstanceOf(ApiError);
   });

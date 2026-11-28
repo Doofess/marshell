@@ -459,7 +459,7 @@ export function LiveApp() {
   const sidebarExpanded = sidebarMode(width, sidebarPref) === "expanded";
   // The sidebar command says what it will do now: fold the expanded sidebar, or open it again.
   // The grouping command does the same: it names what it does next.
-  const paletteLabels = useMemo(() => ({ sidebar: sidebarPref === "expanded" ? "Collapse sidebar to the rail" : "Expand the sidebar", "group-by-project": view.grouped ? "Stop grouping by project" : "Group sessions by project" }), [sidebarPref, view.grouped]);
+  const paletteLabels = useMemo(() => ({ sidebar: sidebarPref === "expanded" ? "Collapse sidebar to the rail" : "Expand the sidebar", "group-by-project": view.grouped ? "Stop grouping by project" : "Group terminals by project" }), [sidebarPref, view.grouped]);
   // Grouping shows in the expanded sidebar only; the rail and focus layouts keep the core's order, and so do their moves.
   const groupedRows = view.grouped && sidebarExpanded ? rows : undefined;
   const context = useRef({ endpoint, infos, closed, selectedId: focusedId, sidebarExpanded, groupedRows, detections, detectionFailed, profiles });
@@ -913,7 +913,7 @@ export function LiveApp() {
     const o = ownerRef.current;
     const id = o.tabId;
     const target = ep && id ? (o.shell ? SHELL_DELIVERY : deliveryFor(current.find((x) => x.id === id) ?? null)) : null;
-    if (!ep || !id || !target) throw new Error(o.shell ? SHELL_STARTING : "No session to add it to.");
+    if (!ep || !id || !target) throw new Error(o.shell ? SHELL_STARTING : "No terminal to add it to.");
     if ("refused" in target) throw new Error(target.refused);
     const text = regionText(r.label, r.comment);
     try {
@@ -1403,7 +1403,7 @@ export function LiveApp() {
   const pasteInto = async (tabId: string, paths: string[]): Promise<void> => {
     const ep = endpointRef.current;
     const delivery = ep ? deliveryTo(tabId, stateRef.current.rows, panelIdRef.current) : null;
-    if (!ep || !delivery) return announce("No session to add it to.");
+    if (!ep || !delivery) return announce("No terminal to add it to.");
     if (delivery.refused !== undefined) return announce(delivery.refused);
     try {
       await pastePaths(ep, tabId, paths);
@@ -1429,7 +1429,7 @@ export function LiveApp() {
   };
   const reviewChanges = async (session: string, agent: string | null, base: string | null): Promise<void> => {
     const delivery = deliveryFor(stateRef.current.rows.find((r) => r.id === session) ?? null);
-    if (delivery === null) return announce("No session to ask.");
+    if (delivery === null) return announce("No terminal to ask.");
     if ("refused" in delivery) return announce(`${delivery.refused.replace(/\.$/, "")}, so nothing was typed.`);
     const result = await runReview({ name: delivery.name, base, command: reviewCommandOf(agent), ask: (b) => askReview(session, b) });
     announce(result.notice);
@@ -1439,7 +1439,7 @@ export function LiveApp() {
   const addImage = async (tabId: string, image: Blob): Promise<void> => {
     const ep = endpointRef.current;
     const delivery = ep ? deliveryTo(tabId, stateRef.current.rows, panelIdRef.current) : null;
-    if (!ep || !delivery) return announce("No session to add it to.");
+    if (!ep || !delivery) return announce("No terminal to add it to.");
     if (delivery.refused !== undefined) return announce(delivery.refused);
     try {
       const saved = await saveAttachment(ep, tabId, await toPng(image));
@@ -1457,7 +1457,7 @@ export function LiveApp() {
   const runCapture = async (): Promise<void> => {
     const tabId = stateRef.current.focusedId;
     const refused = captureRefusal(tabId, stateRef.current.rows);
-    if (refused !== null || !tabId) return announce(refused ?? "No session to add it to.");
+    if (refused !== null || !tabId) return announce(refused ?? "No terminal to add it to.");
     const watching = stopWatch.current !== null;
     if (!watching) {
       announce(CAPTURE_WAIT_NOTICE);
@@ -1496,7 +1496,7 @@ export function LiveApp() {
       const host = Array.from(document.querySelectorAll("[data-drop-tab]")).find((h) => h.getAttribute("data-drop-tab") === target.tabId);
       const name = deliveryTo(target.tabId, stateRef.current.rows, panelIdRef.current)?.name;
       next = host ?? null;
-      label = `Drop to paste the path into ${name ?? "the session"}`;
+      label = `Drop to paste the path into ${name ?? "the terminal"}`;
     } else if (target) {
       next = document.querySelector("[data-drop-pane]");
       label = "Drop to open in the side pane";
@@ -2871,7 +2871,7 @@ export function LiveApp() {
       )}
       {modeMenu && (
         <ContextMenu
-          label={`Mode for ${infos.find((i) => i.tab_id === modeMenu.id)?.name ?? "the session"}`}
+          label={`Mode for ${infos.find((i) => i.tab_id === modeMenu.id)?.name ?? "the terminal"}`}
           items={(() => {
             const info = infos.find((i) => i.tab_id === modeMenu.id);
             return modeMenuItems(info?.mode ?? undefined, info?.agent ? modesOf(info.agent) : undefined);

@@ -61,7 +61,7 @@ describe("DeparturesBoard", () => {
     const h = html({ rows, heightPx: 440, card: "s5", renderCard: () => <span>Last request</span> });
     expect(h).toContain("Last request");
     expect(h).toContain('data-row-id="s5"');
-    expect(h).toContain("+4 more sessions");
+    expect(h).toContain("+4 more terminals");
   });
   it("renders a closed row from its kept copy, dimmed", () => {
     const kept = new Map(SCENARIO_ROWS_WITH_TOOLS.map((r) => [r.id, r]));
@@ -86,7 +86,7 @@ describe("DeparturesBoard", () => {
   });
   it("has the plan's seven columns as real column headers", () => {
     const h = html();
-    for (const c of ["STATUS", "SESSION", "PROJECT / BRANCH", "AGENT", "WAITING", "CTX", "RECAP"]) expect(h).toMatch(new RegExp(`<th[^>]*scope="col"[^>]*>${c.replace("/", "\\/")}`));
+    for (const c of ["STATUS", "TERMINAL", "PROJECT / BRANCH", "AGENT", "WAITING", "CTX", "RECAP"]) expect(h).toMatch(new RegExp(`<th[^>]*scope="col"[^>]*>${c.replace("/", "\\/")}`));
   });
   it("puts Gate calls first and counts them", () => {
     const h = html();
@@ -118,11 +118,11 @@ describe("DeparturesBoard", () => {
   it("never lets twelve sessions overflow: it counts the rest and offers the all-sessions menu", () => {
     const twelve = Array.from({ length: 12 }, (_, i) => ({ ...FIXTURES[2]!, id: `s${i}` }));
     const h = renderToStaticMarkup(<DeparturesBoard rows={twelve} heightPx={400} />);
-    expect(h).toMatch(/\+\d+ more sessions/);
-    expect(h).toContain("All sessions");
+    expect(h).toMatch(/\+\d+ more terminals/);
+    expect(h).toContain("All terminals");
   });
-  it("says so when there are no sessions", () => {
-    expect(renderToStaticMarkup(<DeparturesBoard rows={[]} heightPx={400} />)).toContain("No sessions on the board");
+  it("says so when there are no terminals", () => {
+    expect(renderToStaticMarkup(<DeparturesBoard rows={[]} heightPx={400} />)).toContain("No terminals on the board");
   });
   it("opens the approve card inline under a row that needs you", () => {
     const gate = SCENARIO_ROWS_WITH_TOOLS.find((r) => r.status === "needs-permission")!;
@@ -171,7 +171,7 @@ describe("DeparturesBoard: reachable by keyboard, with table semantics that surv
   it("clamps to a row that is shown, never to one counted under +N more", () => {
     const twelve = Array.from({ length: 12 }, (_, i) => ({ ...FIXTURES[2]!, id: `s${i}` }));
     const h = renderToStaticMarkup(<DeparturesBoard rows={twelve} heightPx={400} active={11} />);
-    expect(h).toMatch(/\+\d+ more sessions/);
+    expect(h).toMatch(/\+\d+ more terminals/);
     expect(tabStops(h)).toBe(1);
   });
   it("says what every part is with explicit roles, because the grid layout drops the table's own in some browsers", () => {

@@ -85,7 +85,7 @@ describe("Rail: the list scrolls", () => {
     const h = renderToStaticMarkup(<Rail rows={rows} needsYou={0} onOpenMenu={() => {}} />);
     expect(h).toMatch(/<button[^>]*class="rail__menu"[^>]*aria-label="Menu"[^>]*aria-haspopup="menu"[^>]*aria-expanded="false"/);
     expect(h.indexOf("rail__menu")).toBeGreaterThan(h.indexOf("</nav>"));
-    expect(h.indexOf('aria-label="Sessions"')).toBeGreaterThan(-1);
+    expect(h.indexOf('aria-label="Terminals"')).toBeGreaterThan(-1);
     expect(renderToStaticMarkup(<Rail rows={rows} needsYou={0} />)).not.toContain("rail__menu");
   });
 });

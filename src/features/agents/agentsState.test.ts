@@ -16,8 +16,8 @@ describe("installRequest for a distro", () => {
 
 describe("setupLine", () => {
   it("says each state in the plan's words", () => {
-    expect(setupLine(s({ hooks: "none" }))).toBe("Not set up. Sessions show limited status.");
-    expect(setupLine(s({ hooks: "installed" }))).toBe("Hooks on in C:/h/.claude/settings.json. New sessions report status.");
+    expect(setupLine(s({ hooks: "none" }))).toBe("Not set up. Terminals show limited status.");
+    expect(setupLine(s({ hooks: "installed" }))).toBe("Hooks on in C:/h/.claude/settings.json. New terminals report status.");
     expect(setupLine(s({ hooks: "partial" }))).toBe("Some hooks are missing in C:/h/.claude/settings.json. Set up again to repair them.");
     expect(setupLine(s({ hooks: "orphaned" }))).toBe(
       "Marshell's hooks are in C:/h/.claude/settings.json, but the bridge at C:/m/bin/marshell-hook.exe is missing, so Claude Code reports a failing hook each time one fires. Turn the hooks off, or set up again.",
@@ -58,8 +58,8 @@ describe("actions", () => {
 
 describe("hooksOffNotice", () => {
   it("adds the status line sentence only when it was left", () => {
-    expect(hooksOffNotice(false)).toBe("Hooks off. Sessions started from now show limited status.");
-    expect(hooksOffNotice(true)).toBe("Hooks off. Sessions started from now show limited status. Your status line was changed since setup, so it was left as it is.");
+    expect(hooksOffNotice(false)).toBe("Hooks off. Terminals started from now show limited status.");
+    expect(hooksOffNotice(true)).toBe("Hooks off. Terminals started from now show limited status. Your status line was changed since setup, so it was left as it is.");
   });
 });
 
@@ -216,17 +216,17 @@ describe("Codex", () => {
     expect(installRequest(DEFAULT_WANT)).toEqual({ status: true, statusline: true, approve: true, skill: true });
   });
   it("setupLine names Codex", () => {
-    expect(setupLine(CODEX_SETUP)).toBe("Not set up. Sessions show limited status.");
+    expect(setupLine(CODEX_SETUP)).toBe("Not set up. Terminals show limited status.");
     expect(setupLine({ ...CODEX_SETUP, found: false })).toBe("Codex was not found on this computer.");
     expect(setupLine({ ...CODEX_SETUP, hooks: "orphaned" })).toContain("so Codex reports a failing hook each time one fires");
   });
   it("setupLine claims status for Codex only once the hooks are trusted", () => {
     const on = { ...CODEX_SETUP, hooks: "installed" as const };
     const path = on.settings_path;
-    expect(setupLine({ ...on, trust: "trusted" })).toBe(`Hooks on in ${path}. New sessions report status.`);
-    expect(setupLine(on)).toBe(`Hooks on in ${path}. New sessions report status.`);
-    expect(setupLine({ ...on, trust: "untrusted" })).toBe(`Hooks on in ${path}. New sessions report status once Codex trusts them.`);
-    expect(setupLine({ ...on, trust: "changed" })).toBe(`Hooks on in ${path}. New sessions report status once Codex trusts them.`);
+    expect(setupLine({ ...on, trust: "trusted" })).toBe(`Hooks on in ${path}. New terminals report status.`);
+    expect(setupLine(on)).toBe(`Hooks on in ${path}. New terminals report status.`);
+    expect(setupLine({ ...on, trust: "untrusted" })).toBe(`Hooks on in ${path}. New terminals report status once Codex trusts them.`);
+    expect(setupLine({ ...on, trust: "changed" })).toBe(`Hooks on in ${path}. New terminals report status once Codex trusts them.`);
   });
   it("onboarding offers one card per found agent with hooks, Claude first", () => {
     expect(consentQueue([SETUP, CODEX_SETUP]).map((x) => x.agent)).toEqual(["claude", "codex"]);
@@ -261,7 +261,7 @@ describe("Antigravity", () => {
   });
   it("setupLine names hooks.json, not settings.json, for the hooks", () => {
     const on = { ...AGY_SETUP, hooks: "installed" as const };
-    expect(setupLine(on)).toBe("Hooks on in C:/h/.gemini/config/hooks.json. New sessions report status.");
+    expect(setupLine(on)).toBe("Hooks on in C:/h/.gemini/config/hooks.json. New terminals report status.");
     expect(setupLine({ ...on, hooks: "partial" })).toContain("Some hooks are missing in C:/h/.gemini/config/hooks.json.");
     expect(setupLine({ ...on, hooks: "orphaned" })).toContain("Marshell's hooks are in C:/h/.gemini/config/hooks.json");
   });
@@ -309,11 +309,11 @@ describe("Copilot CLI's setup line and actions", () => {
 
 describe("the Hooks off undo copy", () => {
   it("hooksUndoLine names where, and adds the status line sentence only when it was left", () => {
-    expect(hooksUndoLine("Codex", false)).toBe("Hooks off for Codex. Sessions started from now show limited status.");
-    expect(hooksUndoLine("Claude Code in Ubuntu", false)).toBe("Hooks off for Claude Code in Ubuntu. Sessions started from now show limited status.");
-    expect(hooksUndoLine("Claude Code", true)).toBe("Hooks off for Claude Code. Sessions started from now show limited status. Your status line was changed since setup, so it was left as it is.");
+    expect(hooksUndoLine("Codex", false)).toBe("Hooks off for Codex. Terminals started from now show limited status.");
+    expect(hooksUndoLine("Claude Code in Ubuntu", false)).toBe("Hooks off for Claude Code in Ubuntu. Terminals started from now show limited status.");
+    expect(hooksUndoLine("Claude Code", true)).toBe("Hooks off for Claude Code. Terminals started from now show limited status. Your status line was changed since setup, so it was left as it is.");
     expect(hooksUndoLine("Claude Code in Ubuntu", true)).toBe(
-      "Hooks off for Claude Code in Ubuntu. Sessions started from now show limited status. Your status line was changed since setup, so it was left as it is.",
+      "Hooks off for Claude Code in Ubuntu. Terminals started from now show limited status. Your status line was changed since setup, so it was left as it is.",
     );
   });
   it("hooksUndone says the hooks are back", () => {

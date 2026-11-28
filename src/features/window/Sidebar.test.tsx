@@ -74,11 +74,11 @@ describe("Sidebar: the session list scrolls", () => {
   it("renders every session, however many: the list scrolls instead of leaving rows out", () => {
     const h = html({ rows: twenty, height: 800 });
     expect((h.match(/role="option"/g) ?? []).length).toBe(20);
-    expect(h).not.toContain("more sessions");
+    expect(h).not.toContain("more terminals");
     expect(h).not.toContain("sidebar__more");
   });
   it("makes the list itself the listbox, so the scroller and the semantics are one element", () => {
-    expect(html()).toMatch(/<div class="sidebar__list" role="listbox" aria-label="Sessions">/);
+    expect(html()).toMatch(/<div class="sidebar__list" role="listbox" aria-label="Terminals">/);
   });
   it("keeps one tab stop, on the selected row", () => {
     const h = html({ rows: twenty, height: 800, selectedId: "s19" });

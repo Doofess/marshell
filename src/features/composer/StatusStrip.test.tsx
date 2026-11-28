@@ -14,7 +14,7 @@ describe("StatusStrip", () => {
   it("is one named group of the session's facts", () => {
     const h = html();
     expect(h).toContain('role="group"');
-    expect(h).toContain('aria-label="Session status"');
+    expect(h).toContain('aria-label="Terminal status"');
     expect(count(h, /class="status-strip__item"/g)).toBe(statusItems(row("working"), SCENARIO_PLAN, SCENARIO_PORTS).length);
   });
   it("reads as words with spaces between the parts, the way a status line does", () => {

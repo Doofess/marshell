@@ -37,7 +37,7 @@ export function groups(r: DoctorReport): { group: DoctorGroup; heading: "Broken"
 }
 
 /** The sessions that only pick a fix up after a restart, counted (the core names them by tab id). */
-export const restartNote = (n: number): string => `${n} ${plural(n, "session picks", "sessions pick")} this up after a restart`;
+export const restartNote = (n: number): string => `${n} ${plural(n, "terminal picks", "terminals pick")} this up after a restart`;
 /** Names in the order given, joined with "and": "a", "a and b", "a, b and c". */
 export function listNames(names: readonly string[]): string {
   return names.length <= 1 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;

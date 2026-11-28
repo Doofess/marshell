@@ -31,7 +31,7 @@ export function Detected({ detections }: { detections: Detection[] }) {
                   <code dir="ltr">{d.later ? d.exePath : d.configPath}</code>
                 </p>
               )}
-              {d.installed && d.later && <p className="detected__note">Marshell runs it as a terminal session for now. Live status and setup come in a later version.</p>}
+              {d.installed && d.later && <p className="detected__note">Marshell runs it as a terminal for now. Live status and setup come in a later version.</p>}
               {problem && <p className="detected__problem">{problem}</p>}
               {d.installed && d.managed && (
                 <p className="detected__problem">

@@ -34,7 +34,7 @@ describe("LiveShortcuts", () => {
   it("teaches the navigation chords: Ctrl+Shift+Tab selects the terminal, and the arrows move the cursor", () => {
     expect(h).toContain("Go to the next terminal or panel");
     expect(h).toContain("Ctrl+Shift+Tab");
-    expect(h).toContain("Move the cursor to the terminal, a session or a control");
+    expect(h).toContain("Move the cursor to the terminal, a list row or a control");
     expect(h).toContain("Select no terminal");
   });
   it("is a command the palette runs", () => {

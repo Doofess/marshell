@@ -187,7 +187,7 @@ function OwnAgentForm({ editing, onChange, onSave, onCancel }: { editing: Editin
           )}
         </div>
       ))}
-      {field("exe", "Program names to recognise", form.exeNames, (v) => set("exeNames", v), { hint: "Separate with commas or spaces. Marshell matches a running session to the agent by these." })}
+      {field("exe", "Program names to recognise", form.exeNames, (v) => set("exeNames", v), { hint: "Separate with commas or spaces. Marshell matches a running terminal to the agent by these." })}
       {problem && (
         <p id={ERROR_ID} className="own-agents__problem" dir="auto">
           {problem}

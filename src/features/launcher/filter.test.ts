@@ -70,7 +70,7 @@ describe("filterCommands", () => {
     expect(filterCommands("search", COMMANDS)[0]!.item.id).toBe("find");
   });
   it("finds a command by scattered letters", () => {
-    expect(filterCommands("stse", COMMANDS).map((h) => h.item.id)).toContain("launcher");
+    expect(filterCommands("ntrm", COMMANDS).map((h) => h.item.id)).toContain("launcher");
   });
   it("returns nothing for a query that matches nothing", () => {
     expect(filterCommands("qqqq", COMMANDS)).toEqual([]);

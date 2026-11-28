@@ -21,7 +21,7 @@ describe("Palette: empty", () => {
   });
   it("lists every command, grouped, in the keymap's order", () => {
     for (const c of COMMANDS) expect(h, c.id).toContain(c.label.replace(/'/g, "&#x27;"));
-    for (const g of ["Session", "Terminal", "Window", "App"]) expect(h).toContain(g);
+    for (const g of ["Terminal", "Window", "App"]) expect(h).toContain(g);
   });
   it("shows each command's shortcut, rebindable, per OS", () => {
     expect(h).toContain("Ctrl+Shift+T");
@@ -48,9 +48,9 @@ describe("Palette: recent, moved and second list", () => {
     const h = lean();
     const at = (t: string) => h.indexOf(`>${t}</span>`);
     expect(at("Recent")).toBeGreaterThan(-1);
-    expect(at("Recent")).toBeLessThan(at("Open sessions"));
-    expect(at("Open sessions")).toBeLessThan(at("Session"));
-    expect(at("Session")).toBeLessThan(at("App"));
+    expect(at("Recent")).toBeLessThan(at("Open terminals"));
+    expect(at("Open terminals")).toBeLessThan(at("Terminal"));
+    expect(at("Terminal")).toBeLessThan(at("App"));
     expect(h).not.toContain("Settings: Appearance…");
     expect(h).not.toContain("Mode: Plan…");
     expect(h).not.toContain("Mode: Plan,");
@@ -60,7 +60,7 @@ describe("Palette: recent, moved and second list", () => {
     expect(text(lean("bypass"))).toContain("Mode: Bypass, only risky commands ask");
   });
   it("enter_runs_the_row_shown_active_in_every_group", () => {
-    const first = COMMANDS.find((c) => c.group === "Session")!;
+    const first = COMMANDS.find((c) => c.group === "Terminal")!;
     const firstSessionCmd = text(first.label);
     const shown = [0, 1, 2].map((i) => text(labelOfActive(lean("", i))));
     expect(shown[0]).toBe("Search in scrollback");
@@ -72,7 +72,7 @@ describe("Palette: recent, moved and second list", () => {
     const h = renderToStaticMarkup(<Palette view={{ query: "", activeIndex: 0 }} sessions={PALETTE_SESSIONS} commands={modes} list={{ title: "Modes", prompt: "Type a mode" }} recent={["find"]} moved={MOVED} />);
     expect(h).toContain(">Modes</span>");
     expect(h).toContain('aria-label="Type a mode"');
-    expect(h).not.toContain("Open sessions");
+    expect(h).not.toContain("Open terminals");
     expect(h).not.toContain("Recent");
     expect(options(h)).toBe(modes.length);
   });
@@ -104,9 +104,9 @@ describe("Palette: filtering", () => {
 describe("Palette: open terminals, found by their text", () => {
   const h = withSessions();
   it("lists every open session first, under its own heading, with no number", () => {
-    expect(h).toContain("Open sessions");
+    expect(h).toContain("Open terminals");
     expect(h).not.toContain("palette__num");
-    expect(h.indexOf("Open sessions")).toBeLessThan(h.indexOf("Start a session"));
+    expect(h.indexOf("Open terminals")).toBeLessThan(h.indexOf("New terminal"));
   });
   it("shows the mark, the name and where it runs on every session, AI agent or manual CLI", () => {
     for (const s of PALETTE_SESSIONS) {
@@ -140,8 +140,8 @@ describe("Palette: a number is only text", () => {
     const h = withSessions("6");
     for (const m of h.matchAll(/aria-label="([^"]*)"/g)) expect(m[1], m[1]).not.toMatch(/^Go to session 6/);
   });
-  it("never says No session 12. Open sessions:", () => {
-    for (const q of ["12", "#12", "session 12", "#4"]) expect(withSessions(q)).not.toContain("Open sessions:");
+  it("never says No session 12. Open terminals:", () => {
+    for (const q of ["12", "#12", "session 12", "#4"]) expect(withSessions(q)).not.toContain("Open terminals:");
     expect(withSessions("#4")).not.toContain("No session 4");
   });
   it("finds a session by name or folder, highlighted", () => {
@@ -158,7 +158,7 @@ describe("Palette: a number is only text", () => {
     expect(withSessions("<img src=x onerror=alert(1)>")).not.toContain("<img");
   });
   it("says session or command when nothing matches", () => {
-    expect(withSessions("qqqq")).toContain("No session or command matches");
+    expect(withSessions("qqqq")).toContain("No terminal or command matches");
   });
 });
 

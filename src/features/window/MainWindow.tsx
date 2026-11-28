@@ -464,7 +464,7 @@ export function MainWindow({
           {mode !== "focus" && (
             <>
               {/* The words go in the expanded bar; the rail's column has room for the icon only. */}
-              <button type="button" className="window__palette" data-nav-top="palette" aria-label="Command palette" title={`Search sessions, projects and commands (${shortcutLabel(commandById("palette").binding!, os)})`} onClick={onPalette}>
+              <button type="button" className="window__palette" data-nav-top="palette" aria-label="Command palette" title={`Search terminals, projects and commands (${shortcutLabel(commandById("palette").binding!, os)})`} onClick={onPalette}>
                 <SearchIcon />
                 {mode === "expanded" && <span>Command palette</span>}
               </button>
@@ -484,7 +484,7 @@ export function MainWindow({
           {/* Always in the bar, on every OS and in every sidebar mode; aria-disabled, like the sidebar's, so it says why it does nothing. */}
           {panelButtons.map((b) => {
             const expanded = b.shown && paneWanted;
-            const title = (paneBlocked ? (viewing ? "Close History to show the side pane" : "The side pane shows beside a session") : `${expanded ? "Hide" : "Show"} ${b.label} (${b.keys})`) + (b.news ? " · A new tab is waiting" : "");
+            const title = (paneBlocked ? (viewing ? "Close History to show the side pane" : "The side pane shows beside a terminal") : `${expanded ? "Hide" : "Show"} ${b.label} (${b.keys})`) + (b.news ? " · A new tab is waiting" : "");
             return (
               <button key={b.id} type="button" className="window__pane-toggle" data-nav-top={`panel-${b.id}`} aria-label={b.label} aria-expanded={expanded} aria-disabled={paneBlocked || undefined} data-news={b.news ? "" : undefined} title={title} onClick={paneBlocked ? undefined : () => onTogglePanel?.(b.id)}>
                 <PanelIcon panel={b.id} open={expanded} />
@@ -555,7 +555,7 @@ export function MainWindow({
             {
               empty: (
                 <div className="window__empty">
-                  No sessions yet. Start one with {shortcutLabel(commandById("launcher").binding!, os)}.
+                  No terminals yet. Start one with {shortcutLabel(commandById("launcher").binding!, os)}.
                 </div>
               ),
               hold: <div className="window__hold" aria-hidden="true" />,

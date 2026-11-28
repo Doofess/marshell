@@ -45,7 +45,7 @@ describe("LivePalette", () => {
   it("shows those commands and not the inert ones", () => {
     const h = renderToStaticMarkup(<LivePalette sessions={PALETTE_SESSIONS} os="windows" onRun={() => {}} onClose={() => {}} />);
     expect(h).toContain("Shell profiles");
-    expect(h).toContain("Start a session");
+    expect(h).toContain("New terminal");
     expect(h).toContain("Open Doctor");
     expect(h).toContain("Go to the next terminal or panel");
   });
@@ -58,10 +58,10 @@ describe("LivePalette", () => {
   });
   it("names the grouping command for what it does next", () => {
     const show = (labels?: Record<string, string>) => renderToStaticMarkup(<LivePalette sessions={PALETTE_SESSIONS} os="windows" labels={labels} onRun={() => {}} onClose={() => {}} />);
-    expect(show()).toContain("Group sessions by project");
+    expect(show()).toContain("Group terminals by project");
     const h = show({ "group-by-project": "Stop grouping by project" });
     expect(h).toContain("Stop grouping by project");
-    expect(h).not.toContain("Group sessions by project");
+    expect(h).not.toContain("Group terminals by project");
   });
 });
 

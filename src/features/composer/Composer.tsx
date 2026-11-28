@@ -53,7 +53,7 @@ export function Composer({ row, value = "", os = "windows" }: ComposerProps) {
         ? "Answer the question in the lane, or in the terminal"
         : "Answer the request in the lane, or in the terminal"
       : state === "ended"
-        ? "This session has ended"
+        ? "This terminal has ended"
         : `Message ${row.name}…`;
 
   const notice =

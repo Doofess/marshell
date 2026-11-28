@@ -4,7 +4,7 @@ import { COMMANDS } from "../../lib/keymap";
 import { LIVE_COMMANDS } from "./LivePalette";
 
 describe("passesLauncher", () => {
-  it("lets only Reopen closed session through an open launcher", () => {
+  it("lets only Reopen closed terminal through an open launcher", () => {
     expect(passesLauncher("reopen", true, false)).toBe(true);
     for (const kind of ["launcher", "palette", "cheatsheet", "close", "goto"] as const) expect(passesLauncher(kind, true, false)).toBe(false);
   });
@@ -56,7 +56,7 @@ describe("launcherFromPalette", () => {
     expect(adminCommandHidden("linux")).toBe(true);
     expect(adminCommandHidden("windows")).toBe(false);
     expect(adminCommandHidden(undefined)).toBe(true);
-    expect(COMMANDS.find((c) => c.id === "new-session-admin")?.label).toBe("New session as administrator");
+    expect(COMMANDS.find((c) => c.id === "new-session-admin")?.label).toBe("New terminal as administrator");
     expect(LIVE_COMMANDS.map((c) => c.id)).toContain("new-session-admin");
   });
 });

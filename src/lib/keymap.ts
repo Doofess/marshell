@@ -15,7 +15,7 @@ export type Binding = { code: string; alt?: boolean; plain?: boolean; nav?: bool
   /** Cmd+Shift with the key, on macOS only (the Changes panel: Cmd+H is Hide and Cmd+Alt+H Hide Others). */
   cmdShift?: true;
 };
-export type Command = { id: string; label: string; binding?: Binding; group: "Session" | "Terminal" | "Window" | "App" };
+export type Command = { id: string; label: string; binding?: Binding; group: "Terminal" | "Window" | "App" };
 
 const KEY_TEXT: Record<string, string> = { ArrowLeft: "←", ArrowRight: "→", ArrowUp: "↑", ArrowDown: "↓" };
 
@@ -41,34 +41,34 @@ export function shortcutLabel(b: Binding, os: Os, nav: NavModifier = DEFAULT_NAV
 export const NAV_COMMAND_IDS = ["nav-next-pane", "nav-none"] as const;
 
 export const COMMANDS: Command[] = [
-  { id: "launcher", label: "Start a session", group: "Session", binding: { code: "KeyT" } },
-  { id: "focus-prompt", label: "Write a prompt to the active session", group: "Session", binding: { code: "KeyL" } },
+  { id: "launcher", label: "New terminal", group: "Terminal", binding: { code: "KeyT" } },
+  { id: "focus-prompt", label: "Write a prompt to the active terminal", group: "Terminal", binding: { code: "KeyL" } },
   // Opens the launcher with the Administrator chip on. Windows only; the window hides it elsewhere.
-  { id: "new-session-admin", label: "New session as administrator", group: "Session" },
-  { id: "next-waiting", label: "Go to the oldest waiting session", group: "Session", binding: { code: "KeyN" } },
-  { id: "close", label: "Close session", group: "Session", binding: { code: "KeyW" } },
-  { id: "reopen", label: "Reopen closed session", group: "Session", binding: { code: "KeyT", alt: true } },
-  { id: "rename", label: "Rename session", group: "Session", binding: { code: "F2", plain: true } },
-  { id: "resume", label: "Resume this session", group: "Session" },
-  { id: "review-task", label: "Review this task's changes", group: "Session", binding: { code: "KeyR" } },
+  { id: "new-session-admin", label: "New terminal as administrator", group: "Terminal" },
+  { id: "next-waiting", label: "Go to the oldest waiting terminal", group: "Terminal", binding: { code: "KeyN" } },
+  { id: "close", label: "Close terminal", group: "Terminal", binding: { code: "KeyW" } },
+  { id: "reopen", label: "Reopen closed terminal", group: "Terminal", binding: { code: "KeyT", alt: true } },
+  { id: "rename", label: "Rename terminal", group: "Terminal", binding: { code: "F2", plain: true } },
+  { id: "resume", label: "Resume this session", group: "Terminal" },
+  { id: "review-task", label: "Review this task's changes", group: "Terminal", binding: { code: "KeyR" } },
   // A task whose folder was deleted by hand has no session to review it from; this opens its removal.
-  { id: "clean-up-task", label: "Clean up a missing task…", group: "Session" },
-  { id: "move-up", label: "Move session up the list", group: "Session", binding: { code: "ArrowUp", alt: true, shift: true } },
-  { id: "move-down", label: "Move session down the list", group: "Session", binding: { code: "ArrowDown", alt: true, shift: true } },
+  { id: "clean-up-task", label: "Clean up a missing task…", group: "Terminal" },
+  { id: "move-up", label: "Move terminal up the list", group: "Terminal", binding: { code: "ArrowUp", alt: true, shift: true } },
+  { id: "move-down", label: "Move terminal down the list", group: "Terminal", binding: { code: "ArrowDown", alt: true, shift: true } },
   // Session modes, the same five for every agent CLI (docs/PLAN.md "Session modes"); unbound, so a person picks the keys.
-  { id: "pause", label: "Pause session", group: "Session" },
-  { id: "continue", label: "Continue session", group: "Session" },
-  { id: "change-mode", label: "Change mode…", group: "Session" },
-  { id: "mode-manual", label: "Mode: Manual, ask before each change", group: "Session" },
-  { id: "mode-plan", label: "Mode: Plan, read and plan without changing anything", group: "Session" },
-  { id: "mode-auto-edit", label: "Mode: Auto-edit, edits in the project go ahead", group: "Session" },
-  { id: "mode-full-auto", label: "Mode: Full auto, a safety check decides what asks", group: "Session" },
-  { id: "mode-bypass", label: "Mode: Bypass, only risky commands ask", group: "Session" },
-  { id: "announce-status", label: "Read the focused session's status", group: "Session", binding: { code: "KeyG" } },
-  { id: "copy-recording-path", label: "Copy this session's recording path", group: "Session" },
-  { id: "run-script", label: "Run the repo's run script", group: "Session" },
-  { id: "stop-script", label: "Stop the repo's run script", group: "Session" },
-  { id: "edit-references", label: "Edit this project's references", group: "Session" },
+  { id: "pause", label: "Pause terminal", group: "Terminal" },
+  { id: "continue", label: "Continue terminal", group: "Terminal" },
+  { id: "change-mode", label: "Change mode…", group: "Terminal" },
+  { id: "mode-manual", label: "Mode: Manual, ask before each change", group: "Terminal" },
+  { id: "mode-plan", label: "Mode: Plan, read and plan without changing anything", group: "Terminal" },
+  { id: "mode-auto-edit", label: "Mode: Auto-edit, edits in the project go ahead", group: "Terminal" },
+  { id: "mode-full-auto", label: "Mode: Full auto, a safety check decides what asks", group: "Terminal" },
+  { id: "mode-bypass", label: "Mode: Bypass, only risky commands ask", group: "Terminal" },
+  { id: "announce-status", label: "Read the focused terminal's status", group: "Terminal", binding: { code: "KeyG" } },
+  { id: "copy-recording-path", label: "Copy this terminal's recording path", group: "Terminal" },
+  { id: "run-script", label: "Run the repo's run script", group: "Terminal" },
+  { id: "stop-script", label: "Stop the repo's run script", group: "Terminal" },
+  { id: "edit-references", label: "Edit this project's references", group: "Terminal" },
   { id: "nav-next-pane", label: "Go to the next terminal or panel", group: "Terminal", binding: { code: "Tab", nav: true } },
   { id: "nav-none", label: "Select no terminal", group: "Terminal", binding: { code: "Backspace", nav: true } },
   { id: "find", label: "Search in scrollback", group: "Terminal", binding: { code: "KeyF" } },
@@ -131,7 +131,7 @@ export const COMMANDS: Command[] = [
   { id: "pane-pdf-pages", label: "Show PDF pages", group: "Window" },
   { id: "pane-pdf-notes", label: "Show PDF notes", group: "Window" },
   { id: "sidebar", label: "Collapse sidebar to the rail", group: "Window" },
-  { id: "group-by-project", label: "Group sessions by project", group: "Window" },
+  { id: "group-by-project", label: "Group terminals by project", group: "Window" },
   { id: "shell-panel", label: "Show or focus the shell panel", group: "Window", binding: { code: "KeyS" } },
   { id: "palette", label: "Command palette", group: "App", binding: { code: "KeyK" } },
   { id: "history", label: "History", group: "App", binding: { code: "KeyY" } },

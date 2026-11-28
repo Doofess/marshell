@@ -29,7 +29,7 @@ export function trayItems(s: TrayState): TrayItem[] {
   for (const w of shown) items.push({ id: `session-${w.id}`, label: `${terminalLabel(w)}: ${w.phrase}`, kind: "session" });
   if (waiting.length > shown.length) items.push({ id: "more", label: `${waiting.length - shown.length} more…`, kind: "item" });
   items.push(
-    { id: "next-waiting", label: "Go to the oldest waiting session", kind: "item", shortcut: shortcutLabel(next.binding!, s.os), disabled: waiting.length === 0 },
+    { id: "next-waiting", label: "Go to the oldest waiting terminal", kind: "item", shortcut: shortcutLabel(next.binding!, s.os), disabled: waiting.length === 0 },
     sep(2),
     { id: "pause", label: s.paused ? "Resume notifications" : "Pause notifications", kind: "item" },
   );

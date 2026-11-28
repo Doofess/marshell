@@ -30,7 +30,7 @@ describe("accountLine", () => {
 describe("Qwen Code's account", () => {
   const q = (o: Partial<AccountStatus> = {}) => st({ agent: "qwen", sign_in: "no_command", ...o });
   it("Qwen's line says it has no status command and how to sign in", () => {
-    expect(accountLine(q(), "Qwen Code", NOW)).toBe("Qwen Code has no sign-in status command, so Marshell can't show one. Sign in with /auth in a Qwen Code session.");
+    expect(accountLine(q(), "Qwen Code", NOW)).toBe("Qwen Code has no sign-in status command, so Marshell can't show one. Sign in with /auth in a Qwen Code terminal.");
     expect(accountExtraLines(q())).toEqual([]);
   });
   it("Qwen's configured type is named", () => {

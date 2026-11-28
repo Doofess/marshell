@@ -56,7 +56,7 @@ export type SendInput = {
 export async function runSend(o: SendInput): Promise<SendResult> {
   const kept = (notice: string): SendResult => ({ sent: false, notice, focus: false });
   const { delivery } = o;
-  if (delivery === null) return kept("No session to send the comments to.");
+  if (delivery === null) return kept("No terminal to send the comments to.");
   if ("refused" in delivery) return kept(delivery.refused);
   const { name } = delivery;
   if (delivery.via === "clipboard") {

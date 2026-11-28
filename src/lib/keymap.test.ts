@@ -73,7 +73,7 @@ describe("COMMANDS", () => {
 
   it("binds Review this task's changes to Ctrl+Shift+R (Cmd+R on macOS) in the Sessions group", () => {
     const c = commandById("review-task");
-    expect(c).toMatchObject({ label: "Review this task's changes", group: "Session", binding: { code: "KeyR" } });
+    expect(c).toMatchObject({ label: "Review this task's changes", group: "Terminal", binding: { code: "KeyR" } });
     expect(win("review-task")).toBe("Ctrl+Shift+R");
     expect(mac("review-task")).toBe("⌘R");
     // The cheat sheet lists every command in COMMANDS, so this one is on it.
@@ -100,7 +100,7 @@ describe("COMMANDS", () => {
   it("moves a session up or down the list with Alt+Shift+Up and Down", () => {
     expect(win("move-up")).toBe("Alt+Shift+↑");
     expect(win("move-down")).toBe("Alt+Shift+↓");
-    expect(commandById("move-up").group).toBe("Session");
+    expect(commandById("move-up").group).toBe("Terminal");
   });
 
   it("the split commands are gone", () => {
@@ -190,15 +190,15 @@ describe("diagnostics command", () => {
 
 describe("edit-references command", () => {
   it("is in Tools with no key of its own", () => {
-    expect(commandById("edit-references")).toMatchObject({ label: "Edit this project's references", group: "Session" });
+    expect(commandById("edit-references")).toMatchObject({ label: "Edit this project's references", group: "Terminal" });
     expect(commandById("edit-references").binding).toBeUndefined();
   });
 });
 
 describe("repo script commands", () => {
   it("are Run and Stop in App, with no key of their own", () => {
-    expect(commandById("run-script")).toMatchObject({ label: "Run the repo's run script", group: "Session" });
-    expect(commandById("stop-script")).toMatchObject({ label: "Stop the repo's run script", group: "Session" });
+    expect(commandById("run-script")).toMatchObject({ label: "Run the repo's run script", group: "Terminal" });
+    expect(commandById("stop-script")).toMatchObject({ label: "Stop the repo's run script", group: "Terminal" });
     expect(commandById("run-script").binding).toBeUndefined();
     expect(commandById("stop-script").binding).toBeUndefined();
   });
@@ -222,7 +222,7 @@ describe("settings command", () => {
 
 describe("the four groups", () => {
   it("puts every command in one of the four groups, each group contiguous and in order", () => {
-    const order = ["Session", "Terminal", "Window", "App"];
+    const order = ["Terminal", "Window", "App"];
     const seen = COMMANDS.map((c) => order.indexOf(c.group));
     expect(seen.every((g) => g >= 0)).toBe(true);
     expect([...seen].sort((a, b) => a - b)).toEqual(seen);

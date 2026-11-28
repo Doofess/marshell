@@ -182,7 +182,7 @@ describe("LiveApp: reopen", () => {
     const { api, actions } = setup([info(1)]);
     api.reopen.mockRejectedValueOnce(new ApiError(500, "no such folder"));
     await actions.reopenLast();
-    expect(actions.getState().toast?.text).toBe("Couldn't reopen the session: no such folder");
+    expect(actions.getState().toast?.text).toBe("Couldn't reopen the terminal: no such folder");
   });
 });
 
@@ -238,7 +238,7 @@ describe("LiveApp: rename and reorder", () => {
     const { api, actions } = setup([info(1)]);
     api.rename.mockRejectedValueOnce(new ApiError(400, "name too long"));
     await actions.commitRename("t1", "x");
-    expect(actions.getState().toast?.text).toBe("Couldn't rename the session: name too long");
+    expect(actions.getState().toast?.text).toBe("Couldn't rename the terminal: name too long");
   });
 
   it("Alt+Shift+arrow sends the new order and changes nothing on screen by itself", async () => {
@@ -462,8 +462,8 @@ describe("LiveApp: Review this task's changes (Ctrl+Shift+R)", () => {
   it("does nothing for a session that is not a task, says so, and still prevents the hard reload", () => {
     const e = keydown(CTRL_SHIFT_R);
     const result = reviewKeyDown(e, "windows", ctx([info(1), inTask(2)], "t1", [TASK]));
-    expect(result).toEqual({ kind: "none", message: "This session isn't a task." });
-    expect(NOT_A_TASK).toBe("This session isn't a task.");
+    expect(result).toEqual({ kind: "none", message: "This terminal isn't a task." });
+    expect(NOT_A_TASK).toBe("This terminal isn't a task.");
     expect(e.defaultPrevented).toBe(true);
   });
 
@@ -532,7 +532,7 @@ describe("LiveApp: the palette's Review command", () => {
     expect(paletteHidden({ resumable: true, isTask: false, missing: true })).toEqual(["review-task"]);
     expect(paletteHidden({ resumable: true, isTask: true, missing: true })).toEqual([]);
   });
-  it("hides Copy this session's recording path when no session is focused", () => {
+  it("hides Copy this terminal's recording path when no session is focused", () => {
     expect(paletteHidden({ resumable: true, isTask: true, missing: true, focused: false })).toEqual(["copy-recording-path", "edit-references"]);
     expect(paletteHidden({ resumable: true, isTask: true, missing: true, focused: true })).toEqual([]);
   });
@@ -702,7 +702,7 @@ describe("LiveApp: a task list that has not loaded", () => {
     expect(await resolveTarget({ kind: "load", tabId: "t1" }, infos, reload)).toEqual({ kind: "none", message: NOT_A_TASK });
     expect(reload).toHaveBeenCalledTimes(2);
   });
-  it("says the list could not be loaded, in one sentence with the reason, instead of 'This session isn't a task.'", async () => {
+  it("says the list could not be loaded, in one sentence with the reason, instead of 'This terminal isn't a task.'", async () => {
     const reload = async () => ({ kind: "failed" as const, reason: "down" });
     const result = await resolveTarget({ kind: "load", tabId: "t2" }, () => [inTask(2)], reload);
     expect(result).toEqual({ kind: "none", message: "Couldn't load the task list. down" });

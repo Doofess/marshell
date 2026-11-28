@@ -10,7 +10,7 @@ import { PANELS, PANEL_LABEL, onScreen, panelOfPath, panelTabs, stackOf, type Pa
 import type { TabKind } from "./tabType";
 
 /** What the announcer says for the side pane. */
-export const NO_SESSION_TO_OPEN = "No session to open it in.";
+export const NO_SESSION_TO_OPEN = "No terminal to open it in.";
 export const NO_TABS_OPEN = "No tabs open.";
 export const noTabsText = (panel: PanelId) => `No tabs open in ${PANEL_LABEL[panel]}.`;
 /**
@@ -25,7 +25,7 @@ export const PANE_NOT_WITH_HISTORY = "Close History to show the side pane.";
 export function paneToggleOutcome(viewing: boolean): "toggle" | "blocked" {
   return viewing ? "blocked" : "toggle";
 }
-export const TAB_LIMIT = `This session has ${PANE_LIMITS.tabs} tabs. Close one to open another.`;
+export const TAB_LIMIT = `This terminal has ${PANE_LIMITS.tabs} tabs. Close one to open another.`;
 export const SHELL_TAB_LIMIT = `The shell panel has ${PANE_LIMITS.tabs} tabs. Close one to open another.`;
 /** The limit line for the pane's owner: SHELL_OWNER gives the shell panel's, any other key the session's. */
 export const tabLimitText = (key: string): string => (key === SHELL_OWNER ? SHELL_TAB_LIMIT : TAB_LIMIT);

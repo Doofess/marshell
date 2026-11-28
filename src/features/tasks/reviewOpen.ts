@@ -9,7 +9,7 @@ import type { RowModel } from "../sidebar/types";
 import { taskOf } from "./taskOf";
 
 /** What the announcer says when Review is asked for on a session that does not run in a task's folder. */
-export const NOT_A_TASK = "This session isn't a task.";
+export const NOT_A_TASK = "This terminal isn't a task.";
 
 /** What the announcer says when the core's task list could not be read, so a real task is never called "not a task". */
 export const taskListFailed = (reason: string): string => `Couldn't load the task list. ${reason}`;

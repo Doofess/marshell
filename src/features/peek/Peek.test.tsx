@@ -21,7 +21,7 @@ describe("Peek", () => {
   it("says so for an empty screen and for a failed read", () => {
     expect(html([])).toContain("Nothing on screen yet");
     expect(html(["", "  "])).toContain("Nothing on screen yet");
-    expect(html(null, true)).toContain("Can&#x27;t read this session&#x27;s screen");
+    expect(html(null, true)).toContain("Can&#x27;t read this terminal&#x27;s screen");
   });
   it("keeps the dialog's name containing what its controls show (the pre has no label of its own)", () => {
     const pre = /<pre[\s\S]*<\/pre>/.exec(html(["x"]))![0];

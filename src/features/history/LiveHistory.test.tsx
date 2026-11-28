@@ -51,7 +51,7 @@ describe("listEmptyText", () => {
   });
   it("names the shortcut when Bookmarked is on and nothing is bookmarked", () => {
     expect(listEmptyText({ ...F, bookmarked: true }, true, null, "Ctrl+Shift+B")).toBe(
-      "No bookmarks yet. Press Ctrl+Shift+B in a Claude Code session, or bookmark a turn here.",
+      "No bookmarks yet. Press Ctrl+Shift+B in a Claude Code terminal, or bookmark a turn here.",
     );
   });
   it("says nothing matches when a filter or a time range is set", () => {

@@ -37,6 +37,6 @@ describe("NavAnnouncer", () => {
 
 describe("the empty selection", () => {
   it("tells you how to select a terminal", () => {
-    expect(NO_SELECTION_TEXT).toBe("No session selected · Tab to select a terminal");
+    expect(NO_SELECTION_TEXT).toBe("No terminal selected · Tab to select a terminal");
   });
 });

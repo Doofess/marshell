@@ -62,7 +62,7 @@ export function DocList({ view, projects, project, open, onPickProject, onOpen, 
       </section>
       <section className="doclist__group" aria-label="This project">
         {noProject ? (
-          <p className="doclist__empty">No project yet. Open a session in a folder, or add one in Settings → Projects.</p>
+          <p className="doclist__empty">No project yet. Open a terminal in a folder, or add one in Settings → Projects.</p>
         ) : (
           <>
             <select id={pick} className="instructions__select" aria-label="Project" value={project ?? ""} onChange={(e) => onPickProject(e.target.value)}>

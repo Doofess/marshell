@@ -48,9 +48,9 @@ describe("nextAnnouncement: announce changes, never the first render, never a re
     const a = nextAnnouncement(first, row("needs-permission"));
     expect(nextAnnouncement(a, row("idle")).text).toBe(terminalLabel(row("idle")));
   });
-  it("says 'No session selected' when the selection is cleared", () => {
+  it("says 'No terminal selected' when the selection is cleared", () => {
     const first = nextAnnouncement(null, row("working"));
-    expect(nextAnnouncement(first, null).text).toBe("No session selected");
+    expect(nextAnnouncement(first, null).text).toBe("No terminal selected");
   });
   it("stays silent about progress: the focused session going from idle to working says nothing", () => {
     const first = nextAnnouncement(null, row("idle"));
@@ -85,18 +85,18 @@ describe("switchAnnouncement", () => {
     expect(switchAnnouncement({ ...row("needs-permission"), project: "billing", name: "api" })).toBe("billing · api is waiting for your approval");
     expect(switchAnnouncement({ ...row("needs-permission"), project: "", name: "api" })).toBe("api is waiting for your approval");
     expect(switchAnnouncement(row("idle"))).toBe(terminalLabel(row("idle")));
-    expect(switchAnnouncement(null)).toBe("No session selected");
+    expect(switchAnnouncement(null)).toBe("No terminal selected");
   });
 });
 
-describe("statusSentence: what 'Read the focused session's status' says", () => {
+describe("statusSentence: what 'Read the focused terminal's status' says", () => {
   it("gives the project and name, the state and the phrase the row shows", () => {
     const r = row("working");
     expect(statusSentence(r)).toBe(`${terminalLabel(r)}: Working. ${r.phrase}`);
     expect(statusSentence({ ...r, project: "billing", name: "api" })).toBe(`billing · api: Working. ${r.phrase}`);
   });
   it("says when nothing is selected", () => {
-    expect(statusSentence(null)).toBe("No session selected");
+    expect(statusSentence(null)).toBe("No terminal selected");
   });
 });
 
@@ -106,16 +106,16 @@ describe("laneAnnouncement: a request arriving anywhere is something that needs 
     const count = pendingSessionCount([a, { ...a, id: "second", busy: true }]);
     expect(count).toBe(1);
     expect(laneAnnouncement(1, count)).toBe("");
-    expect(laneAnnouncement(1, pendingSessionCount([a, { ...a, id: "third", tab: "b" }]))).toBe("2 sessions need you");
+    expect(laneAnnouncement(1, pendingSessionCount([a, { ...a, id: "third", tab: "b" }]))).toBe("2 terminals need you");
   });
   it("is silent on the first render and when the count stays or falls", () => {
     expect(laneAnnouncement(null, 2)).toBe("");
     expect(laneAnnouncement(2, 2)).toBe("");
     expect(laneAnnouncement(3, 1)).toBe("");
   });
-  it("says how many sessions need you when the count rises", () => {
-    expect(laneAnnouncement(1, 2)).toBe("2 sessions need you");
-    expect(laneAnnouncement(0, 1)).toBe("1 session needs you");
+  it("says how many terminals need you when the count rises", () => {
+    expect(laneAnnouncement(1, 2)).toBe("2 terminals need you");
+    expect(laneAnnouncement(0, 1)).toBe("1 terminal needs you");
   });
 });
 

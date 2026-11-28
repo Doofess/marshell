@@ -65,7 +65,7 @@ export function Peek({
       }}
     >
       {failed ? (
-        <p ref={screen} className="peek__note" tabIndex={0}>Can't read this session's screen</p>
+        <p ref={screen} className="peek__note" tabIndex={0}>Can't read this terminal's screen</p>
       ) : empty ? (
         <p ref={screen} className="peek__note" tabIndex={0}>Nothing on screen yet</p>
       ) : (

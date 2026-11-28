@@ -24,7 +24,7 @@ describe("perfLines", () => {
       "startup 812 ms",
       "core 50 MB · cpu 1.3%",
       "this tab 2 processes · 100 MB · cpu 3.0%",
-      "all tabs 2 sessions · 120 MB · cpu 3.5%",
+      "all tabs 2 terminals · 120 MB · cpu 3.5%",
     ]);
   });
   it("shows null values as a dash", () => {
@@ -38,7 +38,7 @@ describe("perfLines", () => {
       "startup – ms",
       "core – MB · cpu –%",
       "this tab 1 processes · – MB · cpu –%",
-      "all tabs 1 sessions · – MB · cpu –%",
+      "all tabs 1 terminals · – MB · cpu –%",
     ]);
   });
   it("counts a null as nothing in the sums", () => {
@@ -48,7 +48,7 @@ describe("perfLines", () => {
         { tab_id: "b", usage: { processes: 1, memory_bytes: 10 * MB, cpu_percent: null } },
       ],
     });
-    expect(perfLines(s, "a", latency, "webgl")[4]).toBe("all tabs 2 sessions · 10 MB · cpu 2.0%");
+    expect(perfLines(s, "a", latency, "webgl")[4]).toBe("all tabs 2 terminals · 10 MB · cpu 2.0%");
   });
   it("leaves out this tab when it has no session", () => {
     const lines = perfLines(snap(), "zzz", latency, "webgl");

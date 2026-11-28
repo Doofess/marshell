@@ -16,7 +16,7 @@ const icon = (d: string) => (
 /** Also what the window announces when the shell panel's shell could not be started. */
 export const SHELL_FAILED = "The shell didn't start.";
 /** What the window announces when "Open as a session" failed. */
-export const OPEN_AS_SESSION_FAILED = "Couldn't open the shell as a session.";
+export const OPEN_AS_SESSION_FAILED = "Couldn't move the shell to the list.";
 /** What the pane's Changes says while the panel's shell has no tab id yet. */
 export const SHELL_STARTING = "The shell is still starting.";
 const PROMPT = "M2 3.5L5 6L2 8.5M6.5 9h3.5";
@@ -67,7 +67,7 @@ export function ShellPanel({ height, cwd, shellName = "PowerShell", collapsed = 
           </span>
         )}
         <span className="shell-panel__spacer" />
-        <button type="button" className="shell-panel__button" aria-label={`Open ${shellName} as a session`} title={`Open ${shellName} as a session`} aria-disabled={openDisabled || undefined} onClick={openDisabled ? undefined : onOpenAsSession}>
+        <button type="button" className="shell-panel__button" aria-label={`Move ${shellName} to the list`} title={`Move ${shellName} to the list`} aria-disabled={openDisabled || undefined} onClick={openDisabled ? undefined : onOpenAsSession}>
           {icon(POP_OUT)}
         </button>
         <button

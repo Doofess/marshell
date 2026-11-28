@@ -174,7 +174,7 @@ describe("a session running as administrator", () => {
   });
   it("pause_is_unavailable_on_an_elevated_row: listed, disabled, with the reason", () => {
     const facts = { ...all, pausable: false, pauseUnavailable: true };
-    expect(find(facts, "pause")).toEqual({ id: "pause", label: "Pause", disabled: "Pause isn't available for a session running as administrator." });
+    expect(find(facts, "pause")).toEqual({ id: "pause", label: "Pause", disabled: "Pause isn't available for a terminal running as administrator." });
     expect(find(all, "pause")).not.toHaveProperty("disabled");
   });
   it("the window's facts say it from the session", () => {

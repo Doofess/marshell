@@ -41,7 +41,7 @@ export function captureFailure(e: unknown): string {
 /** Why a capture can't start for the focused session, checked before the snipping tool opens so no snip is wasted; null when it can. */
 export function captureRefusal(focusedId: string | null | undefined, rows: readonly RowModel[]): string | null {
   const delivery = focusedId ? dropDelivery(rows.find((r) => r.id === focusedId) ?? null) : null;
-  if (!delivery) return "No session to add it to.";
+  if (!delivery) return "No terminal to add it to.";
   return delivery.refused ?? null;
 }
 

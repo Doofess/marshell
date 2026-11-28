@@ -422,7 +422,7 @@ describe("AgentsSectionView: Qwen Code", () => {
   it("lists Qwen Code with its hook state and a Set up button", () => {
     const h = section(withQwen(QWEN_SETUP));
     expect(h).toContain("version 0.19.0");
-    expect(h).toContain("Not set up. Sessions show limited status.");
+    expect(h).toContain("Not set up. Terminals show limited status.");
     expect(h).toContain(">Set up</button>");
     expect(h).toContain("Live status");
     expect(withQwen(null)).not.toContain('aria-label="Qwen Code"');
@@ -449,7 +449,7 @@ describe("AgentsSectionView: Copilot CLI", () => {
   it("lists Copilot CLI with its hook state and a Set up button", () => {
     const h = section(withCopilot(COPILOT_SETUP));
     expect(h).toContain("version 1.0.106");
-    expect(h).toContain("Not set up. Sessions show limited status.");
+    expect(h).toContain("Not set up. Terminals show limited status.");
     expect(h).toContain(">Set up</button>");
     expect(h).toContain("Live status");
     expect(withCopilot(null)).not.toContain('aria-label="Copilot CLI"');
@@ -500,7 +500,7 @@ describe("AgentsSectionView: the Hooks off undo offer", () => {
     const next = h.indexOf("data-agent-card=", from + 1);
     return h.slice(from, next < 0 ? undefined : next);
   };
-  const LINE = "Hooks off for Codex. Sessions started from now show limited status.";
+  const LINE = "Hooks off for Codex. Terminals started from now show limited status.";
   const codexOffer: HooksUndo = { agent: "codex", snapshotId: "s1", statuslineLeft: false };
   const undoButtons = (h: string) => h.match(/>Undo<\/button>/g)?.length ?? 0;
 
@@ -532,7 +532,7 @@ describe("AgentsSectionView: the Hooks off undo offer", () => {
   it("shows a distro's offer under that distro's row only, named with the distro", () => {
     const h = offerView({ agent: "claude", distro: "Ubuntu", snapshotId: "s2", statuslineLeft: false });
     const claude = card(h, "claude");
-    const line = "Hooks off for Claude Code in Ubuntu. Sessions started from now show limited status.";
+    const line = "Hooks off for Claude Code in Ubuntu. Terminals started from now show limited status.";
     expect(claude).toContain(line);
     expect(claude.indexOf('data-wsl-distro="Ubuntu"')).toBeLessThan(claude.indexOf(line));
     expect(claude.indexOf(line)).toBeLessThan(claude.indexOf('data-wsl-distro="Debian"'));

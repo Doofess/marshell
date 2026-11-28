@@ -254,12 +254,12 @@ export function Sidebar({
   const panel = shell ? shellLayout(height, lane.height, shell.collapsed, ROW_HEIGHT, shell.forceOpen) : null;
   const style = { inlineSize: width, ...(panel ? { "--shell-h": `${panel.height}px` } : {}), ...(footer || onOpenMenu ? {} : { "--footer-h": "0px" }) } as CSSProperties;
   return (
-    <aside ref={root} className="sidebar" style={style} data-shell={panel ? "" : undefined} aria-label="Sessions and approvals">
+    <aside ref={root} className="sidebar" style={style} data-shell={panel ? "" : undefined} aria-label="Terminals and approvals">
       <Lane requests={requests} sidebarHeight={height} renderCard={renderCard} onJump={onJumpRequest} />
       <div
         className="sidebar__list"
         role="listbox"
-        aria-label="Sessions"
+        aria-label="Terminals"
         onKeyDown={(e) => {
           // Esc on a row while Peek is open (a hover opened it): close it and go back to the terminal.
           if (e.key === "Escape" && peek.state && !e.defaultPrevented) {

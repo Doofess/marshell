@@ -10,13 +10,13 @@ import "./AllSessionsMenu.css";
  * Where the sidebar's and rail's "+N more" lead: every session in a popover. The main window never scrolls, but a
  * menu may, so this list does (with the themed scrollbar visible).
  */
-export function AllSessionsMenu({ rows, selectedId, title = "All sessions" }: { rows: RowModel[]; selectedId?: string; title?: string }) {
+export function AllSessionsMenu({ rows, selectedId, title = "All terminals" }: { rows: RowModel[]; selectedId?: string; title?: string }) {
   return (
     <div className="all-sessions" role="dialog" aria-label={title}>
       <header className="all-sessions__header">
         <span className="all-sessions__title">{title}</span>
         <span className="all-sessions__count">
-          {rows.length} {rows.length === 1 ? "session" : "sessions"}
+          {rows.length} {rows.length === 1 ? "terminal" : "terminals"}
         </span>
       </header>
       <div className="all-sessions__list scroll-menu">

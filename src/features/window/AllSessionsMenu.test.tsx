@@ -13,13 +13,13 @@ describe("AllSessionsMenu", () => {
   it("is a named dialog with every session in it, however many there are", () => {
     const h = html();
     expect(h).toContain('role="dialog"');
-    expect(h).toContain('aria-label="All sessions"');
+    expect(h).toContain('aria-label="All terminals"');
     expect((h.match(/class="all-sessions__row[ "]/g) ?? []).length).toBe(20);
   });
   it("takes its own title, and counts what it holds", () => {
     const h = html({ title: "Needs you" });
     expect(h).toContain('aria-label="Needs you"');
-    expect(h).toContain("20 sessions");
+    expect(h).toContain("20 terminals");
   });
   it("shows each session's status glyph, name, project and phrase, and names the button with its visible text first", () => {
     const h = html();

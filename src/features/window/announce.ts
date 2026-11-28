@@ -37,7 +37,7 @@ export function sessionAnnouncement(row: RowModel | null): string {
 
 /** Focus moved to this terminal (or to none): its name, then what it needs if it needs anything. */
 export function switchAnnouncement(row: RowModel | null): string {
-  if (!row) return "No session selected";
+  if (!row) return "No terminal selected";
   const needs = sessionAnnouncement(row);
   if (!needs) return terminalLabel(row);
   // The need already names the terminal; the project goes in front of it when there is one.
@@ -46,14 +46,14 @@ export function switchAnnouncement(row: RowModel | null): string {
 
 /** "Read the focused session's status": the state and the phrase the row shows. */
 export function statusSentence(row: RowModel | null): string {
-  if (!row) return "No session selected";
+  if (!row) return "No terminal selected";
   return `${terminalLabel(row)}: ${GLYPHS[row.status].label}. ${row.phrase}`;
 }
 
 /** A request can arrive in a session that is not the focused one; when the count of sessions that need you rises, say so. */
 export function laneAnnouncement(prev: number | null, count: number): string {
   if (prev === null || count <= prev) return "";
-  return count === 1 ? "1 session needs you" : `${count} sessions need you`;
+  return count === 1 ? "1 terminal needs you" : `${count} terminals need you`;
 }
 
 export type Announced = { key: string; text: string };

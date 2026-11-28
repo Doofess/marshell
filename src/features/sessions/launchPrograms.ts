@@ -303,5 +303,5 @@ export function lostFocus(root: { querySelector(selector: string): HTMLElement |
 
 /** What the launcher says when starting failed. The core's own text (a 4xx explaining a refusal) is shown as it is. */
 export function startFailure(e: unknown): string {
-  return e instanceof ApiError ? e.message : `Couldn't start the session: ${String(e)}`;
+  return e instanceof ApiError ? e.message : `Couldn't start the terminal: ${String(e)}`;
 }

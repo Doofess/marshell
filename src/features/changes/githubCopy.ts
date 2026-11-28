@@ -102,7 +102,7 @@ export const githubCopy = {
   unavailable: "Pull requests aren't available for this checkout.",
   couldntCopy: "Couldn't copy.",
   typedRequest: (session: string) => `Typed a request into ${session}.`,
-  noSession: "No session to ask.",
+  noSession: "No terminal to ask.",
   noAddress: "Marshell opens only https addresses.",
   readingCheckout: "Reading the checkout…",
   cancel: "Cancel",

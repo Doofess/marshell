@@ -292,7 +292,7 @@ describe("ProfilesSection: terminal theme", () => {
     const { store } = setup();
     await store.load();
     const h = html(store);
-    expect(h).toContain("Where sessions start. Empty means the default folder.");
+    expect(h).toContain("Where terminals start. Empty means the default folder.");
     expect(h).not.toContain("Empty means your home folder.");
   });
 

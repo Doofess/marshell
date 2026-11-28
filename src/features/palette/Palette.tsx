@@ -229,7 +229,7 @@ export function Palette({
         : query.trim() === ""
         ? "Type a file name"
         : `No file matches “${query}”`
-      : `${sessions ? "No session or command matches" : "No command matches"} “${query}”`;
+      : `${sessions ? "No terminal or command matches" : "No command matches"} “${query}”`;
 
   const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.key === "Escape") {
@@ -253,7 +253,7 @@ export function Palette({
   usePopupFocus(sheet, () => input.current);
 
   const prompt = second ? second.prompt : only ? "Type a file name" : sessions ? "Type a command or a terminal's name" : "Type a command";
-  const headOf = (i: Item) => (i.type === "session" ? "Open sessions" : i.type === "file" ? i.group : (i.head ?? ""));
+  const headOf = (i: Item) => (i.type === "session" ? "Open terminals" : i.type === "file" ? i.group : (i.head ?? ""));
   /** One pass over `items`, opening a heading wherever the group changes. */
   const grouped = (from: number, to: number) => {
     const out: ReactElement[] = [];
@@ -298,7 +298,7 @@ export function Palette({
             {empty}
           </p>
         ) : (
-          <ul ref={list} className="palette__list" id={listId} role="listbox" aria-label={second ? second.title : only ? "Files" : sessions ? "Sessions and commands" : "Commands"}>
+          <ul ref={list} className="palette__list" id={listId} role="listbox" aria-label={second ? second.title : only ? "Files" : sessions ? "Terminals and commands" : "Commands"}>
             {only ? (
               fileList()
             ) : filtering ? (

@@ -22,7 +22,7 @@ export function CloseDialog({ busy, error, onChoose, onCancel }: { busy: boolean
         <h2 id={title} className="close-dialog__title">
           When you close the window
         </h2>
-        <p id={description} className="close-dialog__line">Marshell keeps running in the tray, so your sessions keep going.</p>
+        <p id={description} className="close-dialog__line">Marshell keeps running in the tray, so your terminals keep going.</p>
         {error && (
           <p className="close-dialog__error" role="alert">
             {error}

@@ -16,7 +16,7 @@ describe("StatusBar: the focused session's facts, in one row at the foot of the 
     const h = html("working");
     expect(h).toContain('class="status-bar"');
     expect(h).toContain('role="group"');
-    expect(h).toContain('aria-label="Session status"');
+    expect(h).toContain('aria-label="Terminal status"');
     expect(h).toContain("5h");
     expect(h).toContain("38%");
     expect(h).toContain(":3000");

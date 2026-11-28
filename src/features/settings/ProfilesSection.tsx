@@ -30,9 +30,9 @@ export type ProfilesHandlers = {
 };
 
 const field = (key: string, label: string, help: string): SettingField => ({ category: "profiles", key, label, help, kind: "text", scope: "marshell", applies: "new-sessions" });
-const NAME = field("name", "Name", "How the profile is listed when you start a session.");
+const NAME = field("name", "Name", "How the profile is listed when you open a terminal.");
 const COMMAND = field("command", "Command", "The program and its arguments. Put quotes around a path that has spaces.");
-const FOLDER = field("cwd", "Folder", "Where sessions start. Empty means the default folder.");
+const FOLDER = field("cwd", "Folder", "Where terminals start. Empty means the default folder.");
 
 /**
  * The command is typed as one line; the profile keeps the argv. What the person typed is shown while it still reads as the
@@ -73,7 +73,7 @@ function EnvRows({ env, onPatch }: { env: Array<[string, string]>; onPatch: (pat
           Environment variables
         </span>
       </div>
-      <p className="field__help">Set in every session started from this profile, on top of Marshell&apos;s own.</p>
+      <p className="field__help">Set in every terminal started from this profile, on top of Marshell&apos;s own.</p>
       <ul className="profiles__env" aria-labelledby="profile-env-label">
         {env.map(([k, v], i) => (
           <li key={i} className="profiles__env-row">
@@ -95,7 +95,7 @@ function EnvRows({ env, onPatch }: { env: Array<[string, string]>; onPatch: (pat
           {k} is listed twice. Remove one.
         </p>
       ))}
-      <p className="field__applies">Applies to new sessions.</p>
+      <p className="field__applies">Applies to new terminals.</p>
     </li>
   );
 }
@@ -131,7 +131,7 @@ function IntegrationRow({ on, script, onPatch, onToggleScript }: { on: boolean; 
           )}
         </div>
       )}
-      <p className="field__applies">Applies to new sessions.</p>
+      <p className="field__applies">Applies to new terminals.</p>
     </li>
   );
 }
@@ -156,7 +156,7 @@ function TerminalThemeRow({ value, themes, onPatch }: { value: string | undefine
           </option>
         ))}
       </select>
-      <p className="field__applies">Applies to new sessions.</p>
+      <p className="field__applies">Applies to new terminals.</p>
     </li>
   );
 }

@@ -6,7 +6,7 @@ import "./Onboarding.css";
 export function FirstSession() {
   return (
     <div className="first-session">
-      <p className="first-session__hint">Enter starts your first session.</p>
+      <p className="first-session__hint">Enter starts your first terminal.</p>
       <div className="first-session__frame">
         <Launcher view={{ choice: DEFAULT_CHOICE, projects: PROJECTS, query: null, activeIndex: 0 }} />
       </div>

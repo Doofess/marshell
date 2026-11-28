@@ -13,13 +13,13 @@ describe("the palette stories", () => {
   });
   it("treat a number as text, and never list the numbers that exist", () => {
     expect(render("NumberIsText")).not.toContain("Go to session");
-    expect(render("NumberIsText")).not.toContain("Open sessions:");
+    expect(render("NumberIsText")).not.toContain("Open terminals:");
   });
   it("show a manual CLI session by its mark and name", () => {
     const h = render("SessionByName");
     expect(h).toContain('data-agent="docker"');
   });
   it("show the plain command list when no sessions are open", () => {
-    expect(render("CommandsOnly")).not.toContain("Open sessions");
+    expect(render("CommandsOnly")).not.toContain("Open terminals");
   });
 });

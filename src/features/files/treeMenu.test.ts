@@ -44,8 +44,8 @@ describe("treeMenuItems", () => {
     expect(l).toContain("Copy path");
   });
   it("the paste row is off with the session's reason", () => {
-    const items = treeMenuItems(row({}), { pasteTo: { name: "api-server", refused: "The session has ended." }, os: "windows" }).filter(isAction);
-    expect(items.find((i) => i.id === "paste")?.disabled).toBe("The session has ended.");
+    const items = treeMenuItems(row({}), { pasteTo: { name: "api-server", refused: "The terminal has ended." }, os: "windows" }).filter(isAction);
+    expect(items.find((i) => i.id === "paste")?.disabled).toBe("The terminal has ended.");
     expect(items.find((i) => i.id === "open")?.disabled).toBeUndefined();
   });
   it("has no paste row when there is no session to paste into", () => {

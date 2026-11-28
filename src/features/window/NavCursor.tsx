@@ -10,7 +10,7 @@ export function navHint(os: Os, nav: NavModifier = DEFAULT_NAV_MODIFIER): string
 }
 
 /** What the status bar says while no terminal is selected, so an empty selection never looks like a broken window. */
-export const NO_SELECTION_TEXT = "No session selected · Tab to select a terminal";
+export const NO_SELECTION_TEXT = "No terminal selected · Tab to select a terminal";
 
 /**
  * The navigation cursor: a tinted fill and a bar on the start edge over whatever the arrows are on, drawn only while the
@@ -31,7 +31,7 @@ export function NavCursor({ rect, label, os, nav }: { rect: Rect | null; label: 
   );
 }
 
-/** The one live region of the navigation layer: "Selected billing", "No session selected". Empty until something is said. */
+/** The one live region of the navigation layer: "Selected billing", "No terminal selected". Empty until something is said. */
 export function NavAnnouncer({ text }: { text: string }) {
   return (
     <div className="nav-announcer" role="status" aria-live="polite" aria-atomic="true" data-nav-announcer>
