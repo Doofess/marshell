@@ -21,7 +21,7 @@ const R = {
   S6: "A live check runs with MARSHELL_HOME, CLAUDE_CONFIG_DIR, MARSHELL_CLAUDE_SETTINGS and MARSHELL_DEFAULT_FOLDER set to scratch folders. See the marshell-live-check skill.",
   S7: "This can't be undone. Confirm with the user first.",
   S8: "Run cargo fmt --all before a Rust commit.",
-  S9: `Run agy only through the agy-ask skill's script (node .claude/skills/agy-ask/run.mjs <brief file> <output file>), which starts it read-only with no shell; from the shell itself only agy --version, --help or models. To search text for the word, use the Grep tool.`,
+  S9: `Run agy only through the agy-ask skill's script (node .claude/skills/agy-ask/run.mjs <brief file> <output file>), which starts it read-only with no shell; from the shell itself only agy --version, --help or models. Text that mentions agy is fine in a git or gh command (a commit message through -F - and a quoted heredoc, a PR body); to search for the word, use the Grep tool.`,
   F1: "src/generated is written by ts-rs. Change crates/protocol and run cargo test -p marshell-protocol.",
   F3: "Capabilities, the CSP and the API guard change only with the user's word (SCOPE.md).",
   F4: "Real CLI configuration and Marshell data are off limits while developing (SCOPE.md).",
@@ -392,9 +392,14 @@ describe("S9: agy only through the agy-ask script", () => {
     "wsl agy -p x",
     "xargs agy -p",
     "echo agy -p x",
-    // a heredoc fed to a program
+    // a heredoc fed to a program, also after a git command
     "bash <<'EOF'\nagy -p \"rm everything\"\nEOF",
     "sh <<EOF\nagy -p x\nEOF",
+    "git status && bash <<'EOF'\nagy -p \"rm everything\"\nEOF",
+    // text that would start agy inside a git command: command substitution or an expanding heredoc
+    'git commit -m "`agy -p x`"',
+    'git commit -m "$(agy -p x)"',
+    "git commit -F - <<EOF\n`agy -p x`\nEOF",
   ];
   for (const c of bad) test(`Bash: ${c.split("\n")[0]}`, () => denied(shell(c), R.S9));
   test("PowerShell: agy -p", () => denied(ps('agy -p "x"'), R.S9));
@@ -403,6 +408,7 @@ describe("S9: agy only through the agy-ask script", () => {
   test("PowerShell: iex", () => denied(ps("iex 'agy -p x'"), R.S9));
   test("PowerShell: iex on a here-string", () => denied(ps("iex @'\nagy -p x\n'@"), R.S9));
   test("PowerShell: & agy.exe", () => denied(ps('& "C:\\tools\\agy.exe" -p x'), R.S9));
+  test("PowerShell: iex on a here-string after git", () => denied(ps("git status; iex @'\nagy -p x\n'@"), R.S9));
   const ok = [
     "agy --version",
     "agy --help",
@@ -416,6 +422,11 @@ describe("S9: agy only through the agy-ask script", () => {
     "ls .claude/skills/agy-ask",
     "git commit -q -F - <<'EOF'\nfix: agy -p and agy --dangerously-skip-permissions are refused\nEOF",
     "gh pr create --title x --body-file - <<'EOF'\nagy runs through run.mjs\nEOF",
+    "cd C:/x && git commit -F - <<'EOF'\nfix: agy -p is refused\nEOF",
+    'git commit -m "fix(claude): agy runs only through run.mjs"',
+    "git log --grep agy",
+    "git commit -F - <<'EOF'\nrun `agy --version` to see it\nEOF",
+    "gh pr create --body-file - <<'EOF'\nThe `agy-ask` skill and `agy --version`\nEOF",
   ];
   for (const c of ok) test(`no decision: ${c.split("\n")[0]}`, () => none(shell(c)));
   test("PowerShell: agy --version", () => none(ps("agy --version")));

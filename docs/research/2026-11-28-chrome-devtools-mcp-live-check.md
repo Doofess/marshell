@@ -9,6 +9,9 @@
   - Tools used: `list_pages`, `take_snapshot`, `evaluate_script`, `press_key` (Tab), `emulate` (forced colors), `lighthouse_audit` (snapshot), `take_screenshot` and `list_console_messages`.
   - No desktop input, no clicks, no navigation.
 - **The driver:** `chrome-devtools-mcp@1.14.0` with `--browser-url=http://127.0.0.1:9333 --no-usage-statistics --no-performance-crux`, plus the three `CHROME_DEVTOOLS_MCP_NO_*` variables.
+- **Added after this check:** the shipped `.mcp.json` also passes `--memoryDebugging` and `--redactNetworkHeaders`, which the final reviews asked for, so the results below come from the earlier arguments.
+  - **Startup with the shipped arguments:** a later headless run with the dev app closed showed the server `connected` with 43 tools, including all 14 heap-snapshot tools, and still no `select_page`, `new_page` or `close_page`.
+  - **Not repeated:** attaching to the running app with those arguments. The first live check of the next slice does that.
 
 ## Results
 

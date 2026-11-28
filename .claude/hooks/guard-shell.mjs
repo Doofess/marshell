@@ -17,7 +17,7 @@ const S6 =
   "A live check runs with MARSHELL_HOME, CLAUDE_CONFIG_DIR, MARSHELL_CLAUDE_SETTINGS and MARSHELL_DEFAULT_FOLDER set to scratch folders. See the marshell-live-check skill.";
 const S7 = "This can't be undone. Confirm with the user first.";
 const S8 = "Run cargo fmt --all before a Rust commit.";
-const S9 = `Run agy only through the agy-ask skill's script (node .claude/skills/agy-ask/run.mjs <brief file> <output file>), which starts it read-only with no shell; from the shell itself only agy --version, --help or models. To search text for the word, use the Grep tool.`;
+const S9 = `Run agy only through the agy-ask skill's script (node .claude/skills/agy-ask/run.mjs <brief file> <output file>), which starts it read-only with no shell; from the shell itself only agy --version, --help or models. Text that mentions agy is fine in a git or gh command (a commit message through -F - and a quoted heredoc, a PR body); to search for the word, use the Grep tool.`;
 
 // S9: any shell command that names agy as a program (agy, agy.exe, .cmd, .bat or .ps1, with or without a path) is
 // refused unless it is `agy --version`, `--help` or `models` on its own. A headless run goes through
@@ -35,16 +35,21 @@ function programName(words) {
   return cmd ? cmd.name.replace(/\.(cmd|bat|ps1)$/, "") : "";
 }
 
-/** S9: whether a command names agy as a program, in its text, in a resolved word, or in a heredoc fed to a program. */
+// Folder changes and the two programs whose text arguments and heredoc bodies are messages: a commit, a PR or issue body.
+const TEXT_PROGRAMS = new Set(["git", "gh", "cd", "chdir", "pushd", "popd", "sl", "set-location", "push-location", "pop-location"]);
+
+/**
+ * S9: whether a command names agy as a program. Text that only mentions agy (a commit message, a PR body, a log search)
+ * is data when every program in the command is git, gh or a folder change and nothing in it can start a command: no
+ * `$(` or backtick outside heredoc bodies, and none inside a heredoc or here-string that expands (unquoted `<<EOF`, `@"`).
+ */
 function namesAgy(command, body, segs) {
-  if (AGY_WORD.test(body)) return true;
   if (segs.some((s) => programName(s.words) === "agy")) return true;
-  // A heredoc or here-string body is data for git and gh (a commit message, a PR body), but a program for anything else.
-  if (AGY_WORD.test(command)) {
-    const first = programName(segs[0]?.words ?? []);
-    return first !== "git" && first !== "gh";
-  }
-  return false;
+  if (!AGY_WORD.test(body) && !AGY_WORD.test(command)) return false;
+  if (!segs.every((s) => TEXT_PROGRAMS.has(programName(s.words)))) return true;
+  if (/`|\$\(/.test(body)) return true;
+  const expands = /<<-?[ \t]*[A-Za-z_]/.test(body) || /@"/.test(command);
+  return expands && /`|\$\(/.test(command);
 }
 
 /** S9: `agy --version`, `--help` or `models`, alone, with output redirects at most. */

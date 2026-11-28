@@ -52,6 +52,28 @@ test("refuses_bad_arguments", () => {
     assert.match(parseArgs([s.brief, s.out, "--timeout", "5"]).error, /--timeout/);
     assert.match(parseArgs([s.brief, s.out, "--timeout", "999"]).error, /--timeout/);
     assert.match(parseArgs([s.brief, s.out, "--timeout", "x"]).error, /--timeout/);
+    assert.match(parseArgs([s.brief, s.out, "--timeout", "501"]).error, /--timeout/);
+  } finally {
+    rmSync(s.dir, { recursive: true, force: true });
+  }
+});
+
+test("the_output_goes_only_to_a_file_under_the_temp_folder", () => {
+  const s = scratch();
+  try {
+    // The worktree's own folder exists but isn't under the temp folder (a repo file, or real config, would be the same).
+    assert.match(parseArgs([s.brief, path.resolve("agy-x.txt")]).error, /under the temp folder/);
+    assert.match(parseArgs([s.brief, s.dir]).error, /is a folder/);
+    assert.equal(parseArgs([s.brief, path.join(s.dir, "nested-ok.txt")]).error, undefined);
+  } finally {
+    rmSync(s.dir, { recursive: true, force: true });
+  }
+});
+
+test("the_brief_and_the_output_are_compared_without_case_on_windows", { skip: process.platform !== "win32" }, () => {
+  const s = scratch();
+  try {
+    assert.match(parseArgs([s.brief, s.brief.toUpperCase()]).error, /can't be the brief/);
   } finally {
     rmSync(s.dir, { recursive: true, force: true });
   }

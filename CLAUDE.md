@@ -131,11 +131,7 @@ A slice passes three gates, and none stands in for another:
 - `marshell-reviewer` on the whole branch (step 7);
 - the pre-merge review of the PR's head commit (`marshell-ship`).
 
-- Every reviewer, `/code-review` included, grades by what a person using Marshell gets if the branch ships:
-  - first: data loss, a security hole, a crash, and a write to a real user config;
-  - next: a broken keyboard or forced-colors path, and an unmet plan decision;
-  - style is skipped.
-- A finding is checked against the code before anything changes, then fixed or answered as `AGENTS.md` (Working rules) says.
+- Every reviewer here, `/code-review` included, grades as `AGENTS.md` (Working rules) says. A finding is checked against the code before anything changes, then fixed or answered as that section says.
 - On a high-risk slice, from time to time, add a second opinion from another model family: `agy-ask` with the review package, after `marshell-reviewer`. Its findings are triaged like any other.
 
 ## Tools

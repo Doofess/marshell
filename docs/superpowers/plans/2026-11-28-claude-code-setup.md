@@ -465,3 +465,25 @@ It also found 3 nits. The pre-merge-review skill stops after a third round, so t
 - **Nits fixed:**
   - the resume note lists the checkout's own ledgers before the worktrees', so the line cap can't drop them (test);
   - `AGENTS.md` says the `webview` entry is Windows-only (`cmd /c npx`).
+
+### Pre-merge review, round 4 (at b2e6d33c), and what the user decided
+
+Round 4 found 2 Important issues and 6 nits, all real.
+
+19. **The user chose:** fix all, then one focused round 5. If round 5 finds nothing Important, the PR merges and any nits go into a follow-up issue.
+
+- **S9's text exemption (Important, and a nit):** the heredoc exemption looked only at the first program, so `git status && bash <<EOF` got through. Now text that mentions agy is data only under three conditions (10 more tests):
+  - every program in the command is `git`, `gh` or a folder change;
+  - no `$(` or backtick appears outside heredoc bodies;
+  - no backtick or `$(` appears inside an expanding heredoc (an unquoted `<<EOF` or `@"`).
+
+  So `cd … && git commit -F -` and `git commit -m "… agy …"` work, and `git commit -m "$(agy …)"` is refused. The S9 message names the route for such text.
+- **The pre-merge gate (Important):** it now has `onFailure: "block"`, so a gate that times out or crashes refuses the merge. A missing Python still exits 0 through `; exit 0`.
+- **`run.mjs`:**
+  - its output goes only to a file under the temp folder, so a repo file or real config can't be the target;
+  - a folder is refused as the output;
+  - the brief and the output are compared without case on Windows;
+  - the timeout is capped at 500 s, so the whole script stays under the Bash tool's 600 s;
+  - 6 tests.
+- **The live-check note** says `--memoryDebugging` and `--redactNetworkHeaders` were added after the attach check, and records the later startup check with them.
+- **The grading order moved** from `CLAUDE.md` to `AGENTS.md` (Working rules), because every agent's reviewers need it.

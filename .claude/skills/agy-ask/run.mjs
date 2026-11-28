@@ -5,12 +5,35 @@
 // agy allow list would otherwise run exact commands even in plan mode). guard-shell's S9 refuses any other agy run.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 export const SETTINGS = '{"permissions":{"allow":[]}}';
-export const DEFAULT_TIMEOUT = 540;
-export const MAX_TIMEOUT = 570;
+// The Bash tool stops a call at 600 s. A run takes the timeout, plus 30 s of slack before spawnSync kills agy, plus up
+// to 2 x 20 s of version checks, so 500 s keeps the whole script under 600 s.
+export const DEFAULT_TIMEOUT = 500;
+export const MAX_TIMEOUT = 500;
+
+const sameFile = process.platform === "win32" ? (a, b) => a.toLowerCase() === b.toLowerCase() : (a, b) => a === b;
+
+/** The real path of a folder, or null when it can't be resolved. */
+function realDir(dir) {
+  try {
+    return fs.realpathSync.native(dir);
+  } catch {
+    return null;
+  }
+}
+
+/** Whether `file` sits inside the system temp folder (the session scratchpad lives there). */
+export function inTempFolder(file) {
+  const tmp = realDir(os.tmpdir());
+  const dir = realDir(path.dirname(file));
+  if (!tmp || !dir) return false;
+  const rel = path.relative(process.platform === "win32" ? tmp.toLowerCase() : tmp, process.platform === "win32" ? dir.toLowerCase() : dir);
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
 
 /** The argument list agy gets. The prompt only names the brief file, which agy reads with its file-read tool. */
 export function agyArgs(brief, timeout = DEFAULT_TIMEOUT) {
@@ -43,7 +66,10 @@ export function parseArgs(argv) {
   const [brief, out] = rest.map((p) => path.resolve(p));
   if (!fs.existsSync(brief) || !fs.statSync(brief).isFile()) return { error: `no brief file at ${brief}` };
   if (!fs.existsSync(path.dirname(out))) return { error: `no folder for the output file: ${path.dirname(out)}` };
-  if (out === brief) return { error: "the output file can't be the brief" };
+  if (fs.existsSync(out) && fs.statSync(out).isDirectory()) return { error: `the output path is a folder: ${out}` };
+  if (sameFile(out, brief)) return { error: "the output file can't be the brief" };
+  // The answer is written with plain fs, out of the file guard's sight, so it goes only under the temp folder.
+  if (!inTempFolder(out)) return { error: `the output file must be under the temp folder (${os.tmpdir()}), like the session scratchpad` };
   return { brief, out, timeout };
 }
 

@@ -19,7 +19,7 @@ Not for: writing or editing anything, running checks or builds, live checks, cho
 ## Run it
 
 1. Write the brief with the Write tool to a file in the scratchpad: `<scratchpad>/agy-<topic>-brief.md`.
-2. Run the skill's script from the worktree's root, in the foreground. Give the Bash call a timeout a little above the script's, which defaults to 540 s; at most 600000 ms.
+2. Run the skill's script from the worktree's root, in the foreground, with the Bash call's timeout at 600000 ms. The script's own limit of 500 s (plus slack) stays under that. The output file must be under the temp folder, like the scratchpad: the script refuses any other place, because it writes with plain file calls that the file guard doesn't see.
 
 ```
 node .claude/skills/agy-ask/run.mjs "<scratchpad>/agy-<topic>-brief.md" "<scratchpad>/agy-<topic>.txt"
@@ -29,7 +29,7 @@ node .claude/skills/agy-ask/run.mjs "<scratchpad>/agy-<topic>-brief.md" "<scratc
 
 - **What the script does:** `run.mjs` starts agy itself, from an argument list, with no shell and no stdin. The arguments are fixed:
   - `--mode plan --sandbox --settings '{"permissions":{"allow":[]}}'`;
-  - a print timeout (`--timeout <seconds>`, 30 to 570; default 540);
+  - a print timeout (`--timeout <seconds>`, 30 to 500; default 500);
   - a prompt that only names the brief file.
 
   So no text of the brief, no flag and no redirect ever passes through Bash. A brief may hold backticks, `$` or anything else.

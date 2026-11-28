@@ -60,7 +60,8 @@
           {
             "type": "command",
             "command": "python -I -S ~/.claude/skills/pre-merge-review/gate.py check; exit 0",
-            "timeout": 30
+            "timeout": 30,
+            "onFailure": "block"
           }
         ]
       },
