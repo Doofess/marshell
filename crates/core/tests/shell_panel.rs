@@ -554,3 +554,68 @@ async fn a_tab_that_is_neither_is_not_found() {
     let res = call(&app, "GET", "/v1/sessions/tnope/files", None).await;
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
 }
+
+/// What the screen of `tab`'s session shows, as one string.
+fn screen_of(state: &AppState, tab: &str) -> String {
+    state
+        .session(tab)
+        .map(|s| {
+            s.peek(24).join(
+                "
+",
+            )
+        })
+        .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn the_panel_shell_keeps_its_id_when_adopted() {
+    common::tie_children_to_test();
+    let home = tempfile::tempdir().unwrap();
+    let profile = Profile {
+        id: "echoer".into(),
+        name: "Echoer".into(),
+        command: vec![
+            env!("CARGO_BIN_EXE_fake-agent").into(),
+            "env-value".into(),
+            "MARSHELL_TERMINAL_ID".into(),
+        ],
+        family: ShellFamily::Posix,
+        cwd: None,
+        env: Vec::new(),
+        shell_integration: true,
+        terminal_theme: None,
+        detected: true,
+    };
+    let state = AppState::new(
+        TOKEN.into(),
+        PORT,
+        vec![ORIGIN.into()],
+        home.path().to_path_buf(),
+        vec![profile],
+    );
+    let app = router(state.clone());
+    let panel = open_panel(&app, home.path()).await;
+
+    // The shell is not listed, and it already knows the id it will keep.
+    let start = Instant::now();
+    while !screen_of(&state, &panel).contains("MARSHELL_TERMINAL_ID=t1") {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the panel shell's environment: {}",
+            screen_of(&state, &panel)
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(adopt(&app).await.status(), StatusCode::OK);
+    let row = listed(&sessions(&app).await, &panel).expect("the adopted shell is a tab");
+    assert_eq!(row["terminal_id"], "t1");
+
+    // The next shell in the panel takes the next id, so the two never share one.
+    let next = open_panel(&app, home.path()).await;
+    assert_eq!(adopt(&app).await.status(), StatusCode::OK);
+    let row = listed(&sessions(&app).await, &next).unwrap();
+    assert_eq!(row["terminal_id"], "t2");
+    state.session(&panel).unwrap().force_kill();
+    state.session(&next).unwrap().force_kill();
+}

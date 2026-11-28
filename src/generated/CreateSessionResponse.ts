@@ -2,6 +2,10 @@
 
 export type CreateSessionResponse = { tab_id: string, 
 /**
+ * The new terminal's id, such as t7.
+ */
+terminal_id: string, 
+/**
  * The session number the core assigned (lowest free slot).
  */
 number: number, };

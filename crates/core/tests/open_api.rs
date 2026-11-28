@@ -398,10 +398,10 @@ async fn open_answers_the_apps_refusal() {
     let tmp = tempfile::tempdir().unwrap();
     let file = a_file(tmp.path(), "a.md");
     for (refused, line) in [
-        ("limit", "Session 1 already has 32 tabs in its side pane."),
+        ("limit", "Terminal t1 already has 32 tabs in its side pane."),
         ("address", "That address can't be opened in the side pane."),
         // The app has no such session (it closed there first).
-        ("session", "Session 1 has closed."),
+        ("session", "Terminal t1 has closed."),
     ] {
         let st = state(&tmp.path().join(refused));
         let app = router(st.clone());
@@ -487,7 +487,10 @@ async fn closing_a_session_drops_its_requests() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::NO_CONTENT);
     let (status, text) = first.await.unwrap();
-    assert_eq!((status, text.as_str()), (StatusCode::CONFLICT, "Session 1 has closed."));
+    assert_eq!(
+        (status, text.as_str()),
+        (StatusCode::CONFLICT, "Terminal t1 has closed.")
+    );
     // The other session's request is still waiting.
     let left = waiting(&st);
     assert_eq!(left.len(), 1);
@@ -637,6 +640,9 @@ async fn an_open_for_an_adopted_panel_names_its_session() {
     let (status, text) = open(&app, &panel, &file, None).await;
     assert_eq!(
         (status, text.as_str()),
-        (StatusCode::CONFLICT, "Session 1 already has 32 tabs in its side pane.")
+        (
+            StatusCode::CONFLICT,
+            "Terminal t1 already has 32 tabs in its side pane."
+        )
     );
 }

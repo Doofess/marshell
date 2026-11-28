@@ -771,7 +771,12 @@ async fn the_console_gets_the_apps_environment_and_the_tab_path() {
     let env = std::fs::read_to_string(work.path().join("env.txt")).unwrap();
     // Cargo sets this in the test process only: it comes from the app's environment, not a profile.
     assert!(env.contains("CARGO_MANIFEST_DIR="), "{env}");
-    for marker in ["MARSHELL_TAB_ID", "MARSHELL_SESSION_NUMBER", "MARSHELL_AGENT"] {
+    for marker in [
+        "MARSHELL_TAB_ID",
+        "MARSHELL_TERMINAL_ID",
+        "MARSHELL_AGENT",
+        "MARSHELL_SESSION_NUMBER",
+    ] {
         assert!(!env.to_uppercase().contains(marker), "{marker} in the environment");
     }
     let bin = marshell_core::paths::bin_dir(home.path());

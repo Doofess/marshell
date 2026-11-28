@@ -437,6 +437,7 @@ mod tests {
         let text = cwd.to_string_lossy().into_owned();
         SessionInfo {
             tab_id: "t1".into(),
+            terminal_id: "t1".into(),
             number: 1,
             name: "s1".into(),
             agent: None,

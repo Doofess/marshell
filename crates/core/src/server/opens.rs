@@ -208,20 +208,20 @@ fn text(status: StatusCode, line: impl Into<String>) -> Response {
     (status, line.into()).into_response()
 }
 
-fn closed(number: u32) -> Response {
-    text(StatusCode::CONFLICT, format!("Session {number} has closed."))
+fn closed(terminal_id: &str) -> Response {
+    text(StatusCode::CONFLICT, format!("Terminal {terminal_id} has closed."))
 }
 
 fn gone(owner: &OpenOwner) -> Response {
     match owner {
-        OpenOwner::Session(number) => closed(*number),
+        OpenOwner::Session(terminal_id) => closed(terminal_id),
         OpenOwner::Panel => text(StatusCode::CONFLICT, PANEL_CLOSED),
     }
 }
 
-/// Whose tabs an open is for: a session (its number, for the refusals) or the shell panel.
+/// Whose tabs an open is for: a terminal (its id, for the refusals) or the shell panel.
 enum OpenOwner {
-    Session(u32),
+    Session(String),
     Panel,
 }
 
@@ -230,7 +230,7 @@ fn owner_of(st: &AppState, tab: &str) -> Option<OpenOwner> {
     if st.panel_row(tab).is_some() {
         return Some(OpenOwner::Panel);
     }
-    st.registry().row(tab).map(|row| OpenOwner::Session(row.number))
+    st.registry().row(tab).map(|row| OpenOwner::Session(row.terminal_id))
 }
 
 const PANEL_CLOSED: &str = "The shell panel's shell has closed.";
@@ -272,8 +272,8 @@ pub async fn open(State(st): State<AppState>, Path(tab): Path<String>, Json(req)
         Ok(Ok(Outcome::Refused(why))) if why == "limit" => text(
             StatusCode::CONFLICT,
             match owner {
-                OpenOwner::Session(number) => format!(
-                    "Session {number} already has {} tabs in its side pane.",
+                OpenOwner::Session(terminal_id) => format!(
+                    "Terminal {terminal_id} already has {} tabs in its side pane.",
                     crate::layout::MAX_PANE_TABS
                 ),
                 OpenOwner::Panel => panel_full(),

@@ -599,7 +599,7 @@ async fn start_session_as(
     // The id is new, so the claim always succeeds. Held until the process is in the map, so a
     // Restart that finds the reserved row cannot start a second process for it.
     let _claim = st.claim_start(&tab_id);
-    let (number, generation) = st.0.registry.reserve_script(
+    let (terminal_id, generation) = st.0.registry.reserve_script(
         &tab_id,
         Relaunch {
             elevated,
@@ -614,7 +614,17 @@ async fn start_session_as(
         setup,
     );
     if let Err(err) = launch(
-        st, &tab_id, number, generation, run, agent, cwd, size, scheme, record, elevated,
+        st,
+        &tab_id,
+        &terminal_id,
+        generation,
+        run,
+        agent,
+        cwd,
+        size,
+        scheme,
+        record,
+        elevated,
     )
     .await
     {
@@ -622,7 +632,13 @@ async fn start_session_as(
         st.0.registry.release(&tab_id);
         return Err(err);
     }
-    Ok(CreateSessionResponse { tab_id, number })
+    // Until slice 6aa-1 removes the number, it is read from the new row.
+    let number = st.0.registry.row(&tab_id).map_or(0, |row| row.number);
+    Ok(CreateSessionResponse {
+        tab_id,
+        terminal_id,
+        number,
+    })
 }
 
 /// Links `tab_id` to the Copilot CLI session Marshell named in the launch (`--session-id`), so a Restart finds it with the
@@ -655,7 +671,7 @@ async fn link_launched_session(st: &AppState, tab_id: &str, session_id: Option<&
 async fn launch(
     st: &AppState,
     tab_id: &str,
-    number: u32,
+    terminal_id: &str,
     generation: u64,
     run: Resolved,
     agent: Option<String>,
@@ -667,7 +683,18 @@ async fn launch(
 ) -> Result<(), ApiError> {
     let (session_id, folder) = (run.session_id.clone(), cwd.clone());
     spawn_into_map(
-        st, tab_id, number, generation, run, agent, cwd, size, scheme, record, elevated, true,
+        st,
+        tab_id,
+        terminal_id,
+        generation,
+        run,
+        agent,
+        cwd,
+        size,
+        scheme,
+        record,
+        elevated,
+        true,
     )
     .await?;
     link_launched_session(st, tab_id, session_id.as_deref(), &folder).await;
@@ -696,7 +723,7 @@ async fn launch(
 pub(super) async fn spawn_into_map(
     st: &AppState,
     tab_id: &str,
-    number: u32,
+    terminal_id: &str,
     generation: u64,
     run: Resolved,
     agent: Option<String>,
@@ -719,7 +746,7 @@ pub(super) async fn spawn_into_map(
     let mut env = spawn_env(scheme, &run.env, &st.0.home, run.family, tab_path.as_deref());
     env.extend([
         (brand::env_var("TAB_ID"), tab_id.to_string()),
-        (brand::env_var("SESSION_NUMBER"), number.to_string()),
+        (brand::env_var("TERMINAL_ID"), terminal_id.to_string()),
         (brand::env_var("AGENT"), agent.clone()),
         ("TERM".into(), "xterm-256color".into()),
         ("COLORTERM".into(), "truecolor".into()),
@@ -1405,7 +1432,7 @@ pub(super) async fn resume_as(
     match launch(
         st,
         &tab,
-        info.number,
+        &info.terminal_id,
         generation,
         run,
         saved.agent,
@@ -1419,6 +1446,7 @@ pub(super) async fn resume_as(
     {
         Ok(()) => Ok(CreateSessionResponse {
             tab_id: tab,
+            terminal_id: info.terminal_id,
             number: info.number,
         }),
         Err(err) => {
@@ -1532,7 +1560,7 @@ pub(super) async fn restart_as(
     match launch(
         st,
         &tab,
-        info.number,
+        &info.terminal_id,
         generation,
         run,
         saved.agent,
@@ -1546,6 +1574,7 @@ pub(super) async fn restart_as(
     {
         Ok(()) => Ok(CreateSessionResponse {
             tab_id: tab,
+            terminal_id: info.terminal_id,
             number: info.number,
         }),
         Err(err) => {

@@ -208,6 +208,14 @@ fn main() {
                 writeln!(out, "{name}={state}").unwrap();
             }
         }
+        // Prints each named variable's value, then stays alive like `sleep`.
+        Some("env-value") => {
+            for name in &args[1..] {
+                writeln!(out, "{name}={}", std::env::var(name).unwrap_or_default()).unwrap();
+            }
+            out.flush().unwrap();
+            std::thread::sleep(std::time::Duration::from_secs(60));
+        }
         Some("cwd") => writeln!(out, "{}", std::env::current_dir().unwrap().display()).unwrap(),
         Some("spawn-child") => {
             let me = std::env::current_exe().unwrap();

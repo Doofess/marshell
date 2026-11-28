@@ -1371,6 +1371,7 @@ async fn remove_closes_sessions_and_deletes_everything() {
     // A tab from an earlier run of the app, in the task folder.
     let old = marshell_protocol::api::SavedTab {
         tab_id: "old".into(),
+        terminal_id: "t9".into(),
         number: 9,
         name: "Old".into(),
         agent: None,
@@ -1383,7 +1384,7 @@ async fn remove_closes_sessions_and_deletes_everything() {
     };
     state
         .registry()
-        .seed_ended(&[old], |tab| marshell_core::registry::Relaunch {
+        .seed_ended(&[old], 0, |tab| marshell_core::registry::Relaunch {
             elevated: false,
             profile_id: tab.profile_id.clone(),
             agent: None,

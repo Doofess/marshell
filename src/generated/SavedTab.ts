@@ -4,7 +4,11 @@ import type { SessionMode } from "./SessionMode";
 /**
  * One tab as layout.json remembers it. Enough to list it as Ended and to start it again with Resume.
  */
-export type SavedTab = { tab_id: string, number: number, name: string, 
+export type SavedTab = { tab_id: string, 
+/**
+ * The terminal's id. A layout.json from before ids reads as empty, and the core gives the tab one in saved order.
+ */
+terminal_id: string, number: number, name: string, 
 /**
  * "claude", "codex" or "antigravity". None means a plain shell.
  */

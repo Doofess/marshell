@@ -30,6 +30,7 @@ const endpoint: Endpoint = { port: 7, token: "t0k", platform: "windows" };
 const snapshot = (names: string[]): SessionsSnapshot => ({
   sessions: names.map((name, i) => ({
     tab_id: `tab-${name}`,
+    terminal_id: `t${i + 1}`,
     number: i + 1,
     name,
     agent: null,

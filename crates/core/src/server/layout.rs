@@ -69,6 +69,8 @@ fn save_tabs(state: &AppState) -> anyhow::Result<()> {
     let mut current = state.0.layout.lock().unwrap_or_else(|e| e.into_inner());
     let mut next = current.clone();
     next.tabs = state.0.registry.saved_tabs();
+    // The counter is the registry's: a closed terminal's id stays used. A change of the counter alone is a change.
+    next.next_terminal = state.0.registry.next_terminal();
     for pane in &mut next.view.panes {
         if pane
             .as_ref()

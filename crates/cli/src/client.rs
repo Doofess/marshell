@@ -204,7 +204,7 @@ pub fn ended_live() -> marshell_protocol::api::LiveStatus {
 #[cfg(test)]
 pub fn sample(number: u32, tab: &str, state: marshell_protocol::api::SessionState) -> SessionInfo {
     let mut row: SessionInfo = serde_json::from_value(serde_json::json!({
-        "tab_id": tab, "number": number, "name": format!("Session {number}"), "agent": "claude",
+        "tab_id": tab, "terminal_id": format!("t{number}"), "number": number, "name": format!("Session {number}"), "agent": "claude",
         "profile_id": "claude", "cwd": "C:\\work\\app", "project": "C:\\work", "mode": "plan",
         "state": { "kind": "running" }, "command": { "kind": "unknown" },
     }))

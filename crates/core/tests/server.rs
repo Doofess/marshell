@@ -610,14 +610,19 @@ async fn create_returns_number_and_lists_session() {
     let (s2, b) = create_session(&app, serde_json::json!({})).await;
     assert_eq!((s1, s2), (StatusCode::OK, StatusCode::OK));
     assert_eq!((a["number"].as_u64(), b["number"].as_u64()), (Some(1), Some(2)));
+    assert_eq!((&a["terminal_id"], &b["terminal_id"]), (&"t1".into(), &"t2".into()));
 
     let list = list_sessions(&app).await;
     let rows = list["sessions"].as_array().unwrap();
     assert_eq!(rows.len(), 2);
+    assert_eq!(
+        (&rows[0]["terminal_id"], &rows[1]["terminal_id"]),
+        (&"t1".into(), &"t2".into())
+    );
     assert_eq!(rows[0]["tab_id"], a["tab_id"]);
     assert_eq!(rows[1]["tab_id"], b["tab_id"]);
     assert_eq!(rows[0]["name"], "Sleeper");
-    assert_eq!(rows[1]["name"], "Sleeper 2");
+    assert_eq!(rows[1]["name"], "Sleeper", "a taken name is left as it is");
     assert_eq!(rows[0]["profile_id"], "sleeper");
     assert_eq!(rows[0]["state"]["kind"], "running");
     assert_eq!(list["closed"].as_array().unwrap().len(), 0);

@@ -706,6 +706,7 @@ mod tests {
     fn row(number: u32, live: Option<LiveStatus>) -> SessionInfo {
         SessionInfo {
             tab_id: format!("t{number}"),
+            terminal_id: format!("t{number}"),
             number,
             name: format!("s{number}"),
             agent: Some("claude".into()),

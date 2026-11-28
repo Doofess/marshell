@@ -45,6 +45,7 @@ const { profiles: profilesApi } = await import("../../lib/api/profiles");
 
 const info = (n: number, patch: Partial<SessionInfo> = {}): SessionInfo => ({
   tab_id: `t${n}`,
+  terminal_id: `t${n}`,
   number: n,
   name: `Shell ${n}`,
   agent: null,

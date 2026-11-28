@@ -926,6 +926,7 @@ mod tests {
     fn tab(id: &str) -> SavedTab {
         SavedTab {
             tab_id: id.into(),
+            terminal_id: "t1".into(),
             number: 1,
             name: id.into(),
             agent: None,

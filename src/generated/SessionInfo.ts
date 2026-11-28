@@ -17,6 +17,10 @@ import type { Stuck } from "./Stuck";
  */
 export type SessionInfo = { tab_id: string, 
 /**
+ * The terminal's id, such as t7: counts up per Marshell home, never reused, kept across restarts.
+ */
+terminal_id: string, 
+/**
  * Stable while the session lives; never renumbered on reorder.
  */
 number: number, name: string, 

@@ -1011,6 +1011,7 @@ mod tests {
         use marshell_protocol::api::{CommandState, SessionState};
         let row = SessionInfo {
             tab_id: "t1".into(),
+            terminal_id: "t1".into(),
             number: 1,
             name: "s1".into(),
             agent: None,
