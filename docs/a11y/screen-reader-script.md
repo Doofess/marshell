@@ -19,13 +19,13 @@ Go to the **Main window** section, the first dark window.
 | # | Do | You should hear | Narrator | NVDA |
 | --- | --- | --- | :-: | :-: |
 | A1 | Tab into the sidebar list | "Terminals, list" then a terminal by its name: "api-server, my-app …" (the name first, then project, what it is doing, the agent and its state, and no number) | ☐ | ☐ |
-| A2 | Arrow Down through rows | Each row once, number first; the selected row says "selected" | ☐ | ☐ |
+| A2 | Arrow Down through rows | Each row once, its name first and no number; the selected row says "selected" | ☐ | ☐ |
 | A3 | Reach the lane | "Needs you · 2" as a heading; the targeted card reads who is asking, what for and how long it has waited | ☐ | ☐ |
 | A4 | Move focus to another terminal (click a different row, or hold the navigation chord, arrow to a row and release) | Exactly once: "project · name" (and, if it is waiting, what it needs: "payments · billing is waiting for your approval") | ☐ | ☐ |
 | A6 | Press the "Read the focused terminal's status" shortcut (Ctrl+Shift+G, ⌘G on a Mac) | "my-app · api-server: Working. Running npm test", every time you press it, even twice in a row | ☐ | ☐ |
-| A7 | Clear the selection (navigation chord + Backspace) | "No session selected" | ☐ | ☐ |
+| A7 | Clear the selection (navigation chord + Backspace) | "No terminal selected" | ☐ | ☐ |
 | A9 | Tab to the shell panel's hide button | "Shell panel, button, expanded" then "collapsed" after Space; the name does not change | ☐ | ☐ |
-| A10 | Tab through the status bar | The first thing is the session's number and name, then its facts; nothing is announced on its own | ☐ | ☐ |
+| A10 | Tab through the status bar | The first thing is the terminal's project and name, then its facts; nothing is announced on its own | ☐ | ☐ |
 | A11 | Read the empty window ("No sessions" story) | "No sessions yet. Start one with Ctrl+Shift+T." once, as plain text | ☐ | ☐ |
 
 Pass rule for A: nothing is announced when the page loads, **no phrase is spoken twice for one change**, and "working", "thinking" or tool progress is never spoken.
@@ -98,7 +98,7 @@ Go to the **Departures** section, then **Notifications**, then **Tray and icon**
 | F2 | Press Y on a row that needs you | The request opens inline under the row and is read as an approve card; Enter on the row jumps to the session and never answers it | ☐ | ☐ |
 | F3 | Press Replay animations | Nothing is announced: the flipping cells are not a live region; the new status is read only when you move to the row | ☐ | ☐ |
 | F4 | Read a banner (Notifications section) | The title, then the body ("api-server needs you. Wants to run npm test"), then the buttons Allow and Deny (Linux: Open); a risky one reads Review only | ☐ | ☐ |
-| F5 | Move through the tray menu | "Open Marshell, menu item", then each waiting session with its number, "Go to the oldest waiting session, Ctrl+Shift+N", and the disabled line as unavailable | ☐ | ☐ |
+| F5 | Move through the tray menu | "Open Marshell, menu item", then each waiting terminal as "project · name: phrase", "Go to the oldest waiting terminal, Ctrl+Shift+N", and the disabled line as unavailable | ☐ | ☐ |
 | F6 | Move to the tray icon | "Marshell, 2 need you" as one image, with no drawing details read | ☐ | ☐ |
 
 ## G. The live tray and the close dialog (phase 4b, at release sign-off)
