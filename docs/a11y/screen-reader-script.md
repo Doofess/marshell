@@ -18,11 +18,11 @@ Go to the **Main window** section, the first dark window.
 
 | # | Do | You should hear | Narrator | NVDA |
 | --- | --- | --- | :-: | :-: |
-| A1 | Tab into the sidebar list | "Sessions, list" then a session by number: "Session 3, api-server …" (number first, then name, project, what it is doing, the agent and its state) | ☐ | ☐ |
+| A1 | Tab into the sidebar list | "Terminals, list" then a terminal by its name: "api-server, my-app …" (the name first, then project, what it is doing, the agent and its state, and no number) | ☐ | ☐ |
 | A2 | Arrow Down through rows | Each row once, number first; the selected row says "selected" | ☐ | ☐ |
 | A3 | Reach the lane | "Needs you · 2" as a heading; the targeted card reads who is asking, what for and how long it has waited | ☐ | ☐ |
-| A4 | Move focus to another session (click a different row, or hold the navigation chord, arrow to a row and release) | Exactly once: "Session N, name" (and, if it is waiting, what it needs: "Session 1, billing is waiting for your approval") | ☐ | ☐ |
-| A6 | Press the "Read the focused session's status" shortcut (Ctrl+Shift+G, ⌘G on a Mac) | "Session 3, api-server: Working. Running npm test", every time you press it, even twice in a row | ☐ | ☐ |
+| A4 | Move focus to another terminal (click a different row, or hold the navigation chord, arrow to a row and release) | Exactly once: "project · name" (and, if it is waiting, what it needs: "payments · billing is waiting for your approval") | ☐ | ☐ |
+| A6 | Press the "Read the focused terminal's status" shortcut (Ctrl+Shift+G, ⌘G on a Mac) | "my-app · api-server: Working. Running npm test", every time you press it, even twice in a row | ☐ | ☐ |
 | A7 | Clear the selection (navigation chord + Backspace) | "No session selected" | ☐ | ☐ |
 | A9 | Tab to the shell panel's hide button | "Shell panel, button, expanded" then "collapsed" after Space; the name does not change | ☐ | ☐ |
 | A10 | Tab through the status bar | The first thing is the session's number and name, then its facts; nothing is announced on its own | ☐ | ☐ |
@@ -47,9 +47,9 @@ Go to the **Command palette** section.
 
 | # | Do | You should hear | Narrator | NVDA |
 | --- | --- | --- | :-: | :-: |
-| B7 | Focus the search field, type `6` | The option for session 6 is read first: "Go to session 6, scratch …" with its shortcut and state | ☐ | ☐ |
-| B8 | Type `#12` | "Go to session 12 …" (no shortcut: only 1–9 have one) | ☐ | ☐ |
-| B9 | Type `4` (a number nobody holds) | "No session 4. Open sessions: 1, 2, 3 …" | ☐ | ☐ |
+| B7 | Focus the search field, and type `scr` | The option for the scratch terminal is read first: "Go to <project> · scratch …" with its state | ☐ | ☐ |
+| B8 | Type `6` | No terminal is picked by number. Only commands and terminals whose text holds 6 are listed | ☐ | ☐ |
+| B9 | Type `#4` | Read as text: only commands and terminals whose text holds "#4" are listed, and no terminal is picked by a number | ☐ | ☐ |
 | B10 | Arrow through the results | One option at a time, each with its group; the active one says "selected" | ☐ | ☐ |
 
 ## C. Approve card (sub-review A, if you touched it)
@@ -94,7 +94,7 @@ Go to the **Departures** section, then **Notifications**, then **Tray and icon**
 
 | # | Do | You should hear | Narrator | NVDA |
 | --- | --- | --- | :-: | :-: |
-| F1 | Tab into the board and arrow down to a gate row | "Session 3, api-server, needs you, ..." the whole row read from its cells, with the session number first, and "Gate calls" as the group | ☐ | ☐ |
+| F1 | Tab into the board and arrow down to a gate row | "api-server, needs you, ..." the whole row read from its cells, and "Gate calls" as the group | ☐ | ☐ |
 | F2 | Press Y on a row that needs you | The request opens inline under the row and is read as an approve card; Enter on the row jumps to the session and never answers it | ☐ | ☐ |
 | F3 | Press Replay animations | Nothing is announced: the flipping cells are not a live region; the new status is read only when you move to the row | ☐ | ☐ |
 | F4 | Read a banner (Notifications section) | The title, then the body ("api-server needs you. Wants to run npm test"), then the buttons Allow and Deny (Linux: Open); a risky one reads Review only | ☐ | ☐ |
@@ -108,7 +108,7 @@ Run this one in the installed app, not the review page. Have two sessions waitin
 | # | Do | You should hear | Narrator | NVDA |
 | --- | --- | --- | :-: | :-: |
 | G1 | Press Win+B, arrow to the Marshell icon | "Marshell · 2 need you", read once | ☐ | ☐ |
-| G2 | Press Shift+F10 or the Menu key, then move through the menu | "Open Marshell", then each waiting session as "number · name: phrase", then "Go to the oldest waiting session" with Ctrl+Shift+N, then "Pause notifications", "Notifications…" and "Quit Marshell" | ☐ | ☐ |
+| G2 | Press Shift+F10 or the Menu key, then move through the menu | "Open Marshell", then each waiting terminal as "project · name: phrase", then "Go to the oldest waiting terminal" with Ctrl+Shift+N, then "Pause notifications", "Notifications…" and "Quit Marshell" | ☐ | ☐ |
 | G3 | Close the window with Alt+F4 | A dialog: "Marshell keeps running in the tray, so your sessions keep going.", with focus on "Keep running in the tray" | ☐ | ☐ |
 | G4 | Press Escape | The dialog closes, focus is back where it was, and the window stays open | ☐ | ☐ |
 | G5 | Alt+Tab to the window | Its title starts with the count: "(2) …, Marshell" | ☐ | ☐ |
@@ -119,7 +119,7 @@ Run this one in the installed app, not the review page. Have three sessions open
 
 | # | Do | You should hear | Narrator | NVDA |
 | --- | --- | --- | :-: | :-: |
-| H1 | Open the palette (Ctrl+K), choose "Open Departures board"; then close it and open it again from the tray's "Open Departures" | "Departures, dialog", then the active row read whole from its cells, session number first, as in F1 | ☐ | ☐ |
+| H1 | Open the palette (Ctrl+K), choose "Open Departures board"; then close it and open it again from the tray's "Open Departures" | "Departures, dialog", then the active row read whole from its cells, name first, as in F1 | ☐ | ☐ |
 | H2 | Keep the pointer over the board while a second session starts needing you, then arrow to its row | Its row reads "Moves up when you move away"; its status cell reads its final text once, with no letters read while it flips | ☐ | ☐ |
 | H3 | Press Tab, then Shift+Tab, repeatedly | Focus stays inside the board | ☐ | ☐ |
 | H4 | Press Escape | The board closes and focus is back in the terminal it came from | ☐ | ☐ |
@@ -130,8 +130,8 @@ Run this one in the installed app, not the review page, with a scratch `MARSHELL
 
 | # | Do | You should hear | Narrator | NVDA |
 | --- | --- | --- | :-: | :-: |
-| I1 | In the plain shell, run `Start-Sleep 5; Write-Host "$([char]27)]9;Build done$([char]7)"`, switch to another session before it prints, then read the shell's sidebar row without opening it | Its session number and name, "Build done", and "Needs you: question" | ☐ | ☐ |
-| I2 | Have the hooked agent repeat the same tool call with identical input nine times within four minutes, then read its sidebar row | "Same command 9× in 4 min" with the row's session number and name; the dashed ring's reason is readable as text, with no needs-you announcement or count increase | ☐ | ☐ |
+| I1 | In the plain shell, run `Start-Sleep 5; Write-Host "$([char]27)]9;Build done$([char]7)"`, switch to another terminal before it prints, then read the shell's sidebar row without opening it | Its name and project, "Build done", and "Needs you: question" | ☐ | ☐ |
+| I2 | Have the hooked agent repeat the same tool call with identical input nine times within four minutes, then read its sidebar row | "Same command 9× in 4 min" with the row's name; the dashed ring's reason is readable as text, with no needs-you announcement or count increase | ☐ | ☐ |
 | I3 | Open Notifications and Tab to the switch in "Terminal programs" | "Alerts from terminal programs (bell, OSC 9, OSC 777), switch, on" by default, with "Off: the row still changes, with no banner or sound." as its description | ☐ | ☐ |
 | I4 | Press Space on that switch, then press Space again | The same switch is announced "off", then "on" | ☐ | ☐ |
 
