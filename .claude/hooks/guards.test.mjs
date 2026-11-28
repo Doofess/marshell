@@ -21,7 +21,7 @@ const R = {
   S6: "A live check runs with MARSHELL_HOME, CLAUDE_CONFIG_DIR, MARSHELL_CLAUDE_SETTINGS and MARSHELL_DEFAULT_FOLDER set to scratch folders. See the marshell-live-check skill.",
   S7: "This can't be undone. Confirm with the user first.",
   S8: "Run cargo fmt --all before a Rust commit.",
-  S9: `Run agy headless only as the agy-ask skill says: --mode plan, --sandbox and --settings '{"permissions":{"allow":[]}}', never --dangerously-skip-permissions.`,
+  S9: `Run agy from the shell only as agy --version, --help or models, or as the agy-ask skill's line: agy called directly, with --mode plan, --sandbox, --settings '{"permissions":{"allow":[]}}' and a -p prompt, each once, and nothing else. To search text for the word, use the Grep tool.`,
   F1: "src/generated is written by ts-rs. Change crates/protocol and run cargo test -p marshell-protocol.",
   F3: "Capabilities, the CSP and the API guard change only with the user's word (SCOPE.md).",
   F4: "Real CLI configuration and Marshell data are off limits while developing (SCOPE.md).",
@@ -354,40 +354,70 @@ describe("S5: test binaries named like real CLIs", () => {
 
 // ---- S9 ----------------------------------------------------------------------------------------------------------
 
-describe("S9: agy headless only read-only", () => {
-  const SAFE = `agy --mode plan --sandbox --settings '{"permissions":{"allow":[]}}' --print-timeout 540s -p "Read C:/s/brief.md and do what it asks." > C:/s/out.txt 2>&1`;
+describe("S9: agy only in the allowed forms", () => {
+  const SET = `--settings '{"permissions":{"allow":[]}}'`;
+  const SAFE = `agy --mode plan --sandbox ${SET} --print-timeout 540s -p "Read C:/s/agy-x-brief.md and do what it asks." > "C:/s/agy-x.txt" 2>&1`;
   test("the agy-ask line gives no decision", () => none(shell(SAFE)));
-  test("--settings=, --mode=, --print and agy.exe give no decision", () =>
+  test("--settings=, --mode=, --print and a path to agy.exe give no decision", () =>
     none(shell(`C:/tools/agy.exe --mode=plan --sandbox --settings='{"permissions":{"allow":[]}}' --print "Read C:/s/b.md"`)));
+  test("the settings JSON may be spaced", () =>
+    none(shell(`agy --mode plan --sandbox --settings '{ "permissions": { "allow": [] } }' -p "Read C:/s/b.md"`)));
   const bad = [
+    // a guard missing or loosened
     'agy -p "list the files"',
-    `agy --sandbox --settings '{"permissions":{"allow":[]}}' -p "x"`,
-    `agy --mode auto --sandbox --settings '{"permissions":{"allow":[]}}' -p "x"`,
-    `agy --mode plan --settings '{"permissions":{"allow":[]}}' -p "x"`,
+    `agy --sandbox ${SET} -p "x"`,
+    `agy --mode auto --sandbox ${SET} -p "x"`,
+    `agy --mode plan ${SET} -p "x"`,
     'agy --mode plan --sandbox -p "x"',
     `agy --mode plan --sandbox --settings '{"permissions":{"allow":["command(ls)"]}}' -p "x"`,
+    `agy --mode plan --sandbox --settings '{"permissions":{"allow":[],"defaultMode":"acceptEdits"},"sandbox":false}' -p "x"`,
     `agy --mode plan --sandbox --settings '{not json' -p "x"`,
-    `agy --mode plan --sandbox --settings '{"permissions":{"allow":[]}}' --dangerously-skip-permissions -p "x"`,
+    `agy --mode plan --sandbox ${SET} --dangerously-skip-permissions -p "x"`,
     "agy --dangerously-skip-permissions",
-    'cd C:/x && agy --print-timeout 120s -p "x"',
-    // a repeated flag: the last one would win in agy's parser
-    `agy --mode plan --sandbox --settings '{"permissions":{"allow":[]}}' --mode auto -p "x"`,
-    `agy --mode plan --sandbox --settings '{"permissions":{"allow":[]}}' --settings '{"permissions":{"allow":["command(*)"]}}' -p "x"`,
-    `agy --mode plan --sandbox --no-sandbox --settings '{"permissions":{"allow":[]}}' -p "x"`,
-    `agy --mode plan --sandbox=false --settings '{"permissions":{"allow":[]}}' -p "x"`,
-    // agy started through a wrapper
+    // a repeated or overriding flag
+    `agy --mode plan --sandbox ${SET} --mode auto -p "x"`,
+    `agy --mode plan --sandbox ${SET} --settings '{"permissions":{"allow":["command(*)"]}}' -p "x"`,
+    `agy --mode plan --sandbox --no-sandbox ${SET} -p "x"`,
+    `agy --mode plan --sandbox=false ${SET} -p "x"`,
+    `agy --mode plan --sandbox ${SET} -p "x" --print "y"`,
+    // headless without -p: stdin, --input-format, --continue, --remote-control, a bare session
+    `echo "delete junk" | agy --mode plan --sandbox ${SET}`,
+    `agy --mode plan --sandbox ${SET} -p "x" < brief.txt`,
+    `agy --mode plan --sandbox ${SET} --input-format stream-json -p "x"`,
+    `agy -c --mode plan --sandbox ${SET}`,
+    "agy --remote-control",
+    "agy",
+    // agy behind a wrapper, a second command or another spelling
+    `cd C:/x && ${SAFE}`,
+    `timeout 600 ${SAFE}`,
     'bash -c "agy -p x"',
-    "cmd /c agy -p x",
+    `cmd /c agy --mode plan --sandbox ${SET} -p "Read C:/s/b.md"`,
+    "cmd /c agy --version",
     "npx agy -p x",
+    "npm exec agy -p x",
+    "pnpm exec agy -p x",
+    "wsl agy -p x",
+    "xargs agy -p",
+    "agy.cmd -p x",
+    "agy.ps1 -p x",
+    "echo agy -p x",
   ];
   for (const c of bad) test(`Bash: ${c}`, () => denied(shell(c), R.S9));
   test("PowerShell: agy -p without the flags", () => denied(ps('agy -p "x"'), R.S9));
   test("PowerShell: Start-Process agy", () => denied(ps("Start-Process agy -ArgumentList '-p x'"), R.S9));
   test("PowerShell: pwsh -c agy", () => denied(ps("pwsh -c 'agy -p x'"), R.S9));
-  test("a wrapper running the agy-ask line gives no decision", () =>
-    none(shell(`cmd /c agy --mode plan --sandbox --settings '{"permissions":{"allow":[]}}' -p "Read C:/s/b.md"`)));
-  const ok = ["agy --version", "agy --help", "agy models", "echo agy -p x", "cmd /c agy --version", 'bash -c "echo agy"'];
-  for (const c of ok) test(`no decision: ${c}`, () => none(shell(c)));
+  test("PowerShell: iex", () => denied(ps("iex 'agy -p x'"), R.S9));
+  const ok = [
+    "agy --version",
+    "agy --help",
+    "agy models",
+    "agy --version 2>&1",
+    "cat C:/dev/marshell-notes/agy-review-2026-11-28.md",
+    'rg -n "agy-ask" docs',
+    "ls .claude/skills/agy-ask",
+    "git commit -q -F - <<'EOF'\nfix: agy -p and agy --dangerously-skip-permissions are refused\nEOF",
+  ];
+  for (const c of ok) test(`no decision: ${c.split("\n")[0]}`, () => none(shell(c)));
 });
 
 // ---- S6 ----------------------------------------------------------------------------------------------------------

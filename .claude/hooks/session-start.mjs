@@ -9,10 +9,11 @@ import path from 'node:path';
 const MAX_LINES = 15;
 const MAX_LAST = 160;
 
-// The hook's own budget is 5 s. `git status` gets most of it; a call that fails or times out returns null, and the note
-// then says "unknown" rather than guessing.
-function git(cwd, args, timeout = 700) {
-  const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout });
+// The hook's own budget is 5 s, and up to four git calls run one after another: 400 + 400 + 2000 + 400 ms at most.
+// A call that fails or times out returns null, and the note then says "unknown" rather than guessing.
+// windowsHide: no console window flashes up or takes focus on Windows.
+function git(cwd, args, timeout = 400) {
+  const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout, windowsHide: true });
   if (r.error || r.status !== 0) return null;
   return r.stdout;
 }
@@ -67,7 +68,24 @@ function describe(file, base) {
   const rel = path.relative(base, file).split(path.sep).join('/');
   const tail = last === null ? 'none' : last.slice(0, MAX_LAST);
   const finished = done.size === 0 ? '' : ` done: Tasks ${[...done].sort((a, b) => a - b).join(', ')};`;
-  return `Ledger ${rel}: plan ${plan};${finished} last: ${tail}; next: Task ${next}.`;
+  // When the plan can be read, a ledger past its last `### Task N` heading has no next task.
+  const total = planTaskCount(file, planPath);
+  const after = total !== null && next > total ? ` all ${total} tasks complete; next: the final review.` : ` next: Task ${next}.`;
+  return `Ledger ${rel}: plan ${plan};${finished} last: ${tail};${after}`;
+}
+
+// The ledger sits at <checkout>/.superpowers/sdd/<plan>/progress.md, and its plan path is relative to that checkout
+// (or absolute). Returns the highest `### Task N` number in the plan, or null when the plan can't be read.
+function planTaskCount(ledgerFile, planPath) {
+  if (!planPath) return null;
+  try {
+    const checkout = path.resolve(path.dirname(ledgerFile), '..', '..', '..');
+    const text = readFileSync(path.resolve(checkout, planPath), 'utf8');
+    const numbers = [...text.matchAll(/^#{2,4}\s+Task\s+(\d+)\b/gm)].map((m) => Number(m[1]));
+    return numbers.length ? Math.max(...numbers) : null;
+  } catch {
+    return null;
+  }
 }
 
 // The two switches that hide claude.ai's synced skills and plugins are read only from the untracked
@@ -106,7 +124,7 @@ function main() {
     const sha = (git(cwd, ['rev-parse', '--short', 'HEAD']) ?? '').trim();
     where = sha ? `Detached HEAD at ${sha}, not on a branch` : 'Detached HEAD, not on a branch';
   }
-  const status = git(cwd, ['status', '--porcelain'], 2500);
+  const status = git(cwd, ['status', '--porcelain'], 2000);
   const changes =
     status === null ? 'uncommitted files unknown' : `${status.split(/\r?\n/).filter((l) => l.trim() !== '').length} uncommitted files`;
   const out = [`${where}, ${changes}.`];

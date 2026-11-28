@@ -423,3 +423,17 @@ All eight findings were real, and all were fixed:
   - 14 tests.
 - **`marshell-ship` step 6:** no git against the main checkout from a worktree session; the user runs the pull.
 - **This plan's Hooks section:** no longer calls the guards unchanged.
+
+### Pre-merge review, round 2 (at 6094ef04), and its fixes
+
+- **S9 becomes an allowlist** (3 Important findings). The review found more spellings that the per-spelling checks missed: `timeout agy`, `agy.cmd`, `iex`, `npm exec`, `wsl`, stdin input instead of `-p`, and extra keys in `--settings`.
+  - Now any shell command that names agy as a program is refused, except `agy --version`, `--help` and `models`, and the agy-ask line's exact shape.
+  - That shape is: called directly; `--mode plan`, `--sandbox`, `--settings` equal to `{"permissions":{"allow":[]}}` and one `-p` prompt, each once; a few harmless flags; output redirects only.
+  - 49 tests.
+  - The price: a shell `grep agy` is refused too, so the message points to the Grep tool. Heredoc bodies are stripped first, so commit messages written with `-F` aren't affected.
+- **session-start (nits):**
+  - its git calls pass `windowsHide`, so no console window takes focus;
+  - the timeouts total 3.2 s, under the hook's 5 s;
+  - a ledger past its plan's last `### Task N` says "all N tasks complete; next: the final review";
+  - 15 tests.
+- **Not changed:** the false refusals of text that only mentions agy (`bash -c "grep … agy …"`). They are the cost of the allowlist, and a shell search has the Grep tool as its route.

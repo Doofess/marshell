@@ -17,58 +17,54 @@ const S6 =
   "A live check runs with MARSHELL_HOME, CLAUDE_CONFIG_DIR, MARSHELL_CLAUDE_SETTINGS and MARSHELL_DEFAULT_FOLDER set to scratch folders. See the marshell-live-check skill.";
 const S7 = "This can't be undone. Confirm with the user first.";
 const S8 = "Run cargo fmt --all before a Rust commit.";
-const S9 = `Run agy headless only as the agy-ask skill says: --mode plan, --sandbox and --settings '{"permissions":{"allow":[]}}', never --dangerously-skip-permissions.`;
+const S9 = `Run agy from the shell only as agy --version, --help or models, or as the agy-ask skill's line: agy called directly, with --mode plan, --sandbox, --settings '{"permissions":{"allow":[]}}' and a -p prompt, each once, and nothing else. To search text for the word, use the Grep tool.`;
 
-const AGY_PRINT = new Set(["-p", "--print", "--prompt", "-i", "--prompt-interactive"]);
+// S9 is an allowlist: any shell command that names agy as a program (agy, agy.exe, .cmd, .bat or .ps1, with or without
+// a path) must be one of the forms below. The user's agy settings hold an allow list that runs exact commands even in
+// plan mode, so a headless run is safe only with all three guards, and a wrapper, a pipe or a second command around it
+// can't be checked (agy-ask skill).
+const AGY_WORD = /(?:^|[\s;&|()`'"\\/=])agy(?:\.(?:exe|cmd|bat|ps1))?(?=$|[\s;&|()`'"])/i;
+const AGY_INFO = new Set(["--version", "--help", "models", "agents", "agent", "changelog"]);
+const AGY_SETTINGS = '{"permissions":{"allow":[]}}';
+const AGY_VALUE = new Set(["--mode", "--settings", "--print-timeout", "--model", "--effort", "--output-format", "-p", "--print", "--prompt"]);
+const AGY_PROMPT = new Set(["-p", "--print", "--prompt"]);
+const REDIRECT = /^(\d|\*)?>>?(&\d)?$/;
 
-/**
- * S9: agy is read-only when it can't skip permissions and, in print mode, plans in the sandbox with an empty allow list.
- * The user's agy settings hold an allow list that would otherwise run exact commands even in plan mode (agy-ask skill).
- */
-function agyIsReadOnly(args) {
-  const flag = (a) => a.split("=")[0];
-  if (args.some((a) => flag(a) === "--dangerously-skip-permissions")) return false;
-  if (!args.some((a) => AGY_PRINT.has(flag(a)))) return true;
-  // A repeated flag or a sandbox switch could override the safe value, since a parser lets the last one win.
-  const count = (name) => args.filter((a) => flag(a) === name).length;
-  if (count("--mode") > 1 || count("--settings") > 1) return false;
-  if (args.some((a) => a === "--no-sandbox" || a.startsWith("--sandbox="))) return false;
-  const value = (name) => {
-    for (let i = 0; i < args.length; i++) {
-      if (args[i] === name) return args[i + 1];
-      if (args[i].startsWith(`${name}=`)) return args[i].slice(name.length + 1);
+/** S9: whether a command that names agy is one of the allowed forms. */
+function agyAllowed(segs) {
+  if (segs.length !== 1) return false;
+  const words = segs[0].words.map((w) => w.t);
+  const name = (words[0] ?? "").replace(/\\/g, "/").split("/").pop().toLowerCase().replace(/\.(exe|cmd|bat|ps1)$/, "");
+  if (name !== "agy") return false;
+  // Output redirects are fine; reading stdin is not, since a piped or redirected prompt is a headless run too.
+  const args = [];
+  for (let i = 1; i < words.length; i++) {
+    if (REDIRECT.test(words[i])) {
+      if (!/&\d$/.test(words[i])) i++;
+      continue;
     }
-    return undefined;
-  };
-  if (value("--mode") !== "plan" || !args.includes("--sandbox")) return false;
-  let settings;
+    if (words[i].startsWith("<")) return false;
+    args.push(words[i]);
+  }
+  if (args.length === 1 && AGY_INFO.has(args[0])) return true;
+  const seen = new Map();
+  for (let i = 0; i < args.length; i++) {
+    const [flag, inline] = args[i].includes("=") && args[i].startsWith("--") ? [args[i].slice(0, args[i].indexOf("=")), args[i].slice(args[i].indexOf("=") + 1)] : [args[i], undefined];
+    if (seen.has(flag)) return false;
+    if (flag === "--sandbox" && inline === undefined) seen.set(flag, true);
+    else if (AGY_VALUE.has(flag)) {
+      const value = inline ?? args[++i];
+      if (value === undefined) return false;
+      seen.set(flag, value);
+    } else return false;
+  }
+  const prompts = [...AGY_PROMPT].filter((p) => seen.has(p));
+  if (prompts.length !== 1 || seen.get("--mode") !== "plan" || seen.get("--sandbox") !== true) return false;
   try {
-    settings = JSON.parse(value("--settings") ?? "");
+    return JSON.stringify(JSON.parse(seen.get("--settings"))) === AGY_SETTINGS;
   } catch {
     return false;
   }
-  const allow = settings?.permissions?.allow;
-  return Array.isArray(allow) && allow.length === 0;
-}
-
-const AGY_WRAPPERS = new Set(["bash", "sh", "zsh", "cmd", "pwsh", "powershell", "start-process", "saps", "start", "npx", "pnpx", "bunx"]);
-
-/**
- * S9: the argument lists of every agy a command starts, directly or through a wrapper (`cmd /c`, `bash -c "..."`,
- * `pwsh -c`, Start-Process, npx). A wrapper's arguments are split into words, so a quoted command line is read too.
- */
-function agyCalls(name, args) {
-  if (name === "agy") return [args];
-  if (!AGY_WRAPPERS.has(name)) return [];
-  const words = args
-    .flatMap((a) => a.split(/\s+/))
-    .map((w) => w.replace(/^['"]+|['"]+$/g, ""))
-    .filter(Boolean);
-  const calls = [];
-  words.forEach((w, i) => {
-    if (w.replace(/\\/g, "/").split("/").pop().toLowerCase().replace(/\.exe$/, "") === "agy") calls.push(words.slice(i + 1));
-  });
-  return calls;
 }
 
 // ---- reading the command -----------------------------------------------------------------------------------------
@@ -367,6 +363,9 @@ function evaluate(command, cwd) {
   let dir = cwd;
   let head = null; // the first command of the current pipeline
 
+  // S9: a command that names agy is allowed only in the exact forms agyAllowed accepts, checked on the whole command.
+  if (AGY_WORD.test(body) && !agyAllowed(segs)) found(deny(S9));
+
   for (const seg of segs) {
     const cmd = commandOf(seg.words);
     // A pipeline continues across | and across the parentheses of a script block or `(...).Method()`.
@@ -403,9 +402,6 @@ function evaluate(command, cwd) {
     if (["cp", "copy", "copy-item", "mv", "move", "move-item", "rename-item"].includes(name)) {
       if (args.some((a) => ["claude.exe", "codex.exe"].includes(lastSegment(a)))) found(deny(S5));
     }
-
-    // S9: agy headless only read-only
-    if (agyCalls(name, args).some((a) => !agyIsReadOnly(a))) found(deny(S9));
 
     // S6: tauri dev outside scratch folders
     if (isTauriDev(name, args)) {

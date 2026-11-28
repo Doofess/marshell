@@ -241,6 +241,22 @@ test('a_quoted_task_line_is_not_a_finished_task', () => {
   }
 });
 
+test('a_finished_plan_has_no_next_task', () => {
+  const dir = makeRepo();
+  try {
+    mkdirSync(path.join(dir, 'docs'), { recursive: true });
+    writeFileSync(path.join(dir, 'docs', 'done.md'), '# Plan\n\n### Task 1: a\n\n### Task 2: b\n');
+    writeFileSync(path.join(dir, 'docs', 'half.md'), '# Plan\n\n### Task 1: a\n\n### Task 2: b\n\n### Task 3: c\n');
+    ledger(dir, 'done', '# SDD ledger — plan: docs/done.md\nTask 1: complete (a)\nTask 2: complete (b)\n');
+    ledger(dir, 'half', '# SDD ledger — plan: docs/half.md\nTask 1: complete (a)\nTask 2: complete (b)\n');
+    const ctx = context(run(dir));
+    assert.match(ctx, /plan done\.md; done: Tasks 1, 2; last: Task 2: complete \(b\); all 2 tasks complete; next: the final review\./);
+    assert.match(ctx, /plan half\.md; done: Tasks 1, 2; last: Task 2: complete \(b\); next: Task 3\./);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('a_plan_path_with_spaces_keeps_its_file_name', () => {
   const dir = makeRepo();
   try {
