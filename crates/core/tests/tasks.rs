@@ -1372,7 +1372,6 @@ async fn remove_closes_sessions_and_deletes_everything() {
     let old = marshell_protocol::api::SavedTab {
         tab_id: "old".into(),
         terminal_id: "t9".into(),
-        number: 9,
         name: "Old".into(),
         agent: None,
         profile_id: "sleeper".into(),

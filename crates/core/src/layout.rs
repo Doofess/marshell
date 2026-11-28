@@ -15,9 +15,11 @@ use std::path::Path;
 struct FileDoc(LayoutDoc);
 
 impl Serialize for FileDoc {
-    /// Writes the document and, in `view`, the three split view fields a build from before slice 6q-2 can't read the
-    /// file without: `arrangement` and `zoomed` as null, `ratios` empty. Only the file has them. This build ignores
-    /// them when it reads, and an older build ignores `view.pane`.
+    /// Writes the document and two things only the file has, which this build ignores when it reads:
+    /// - in `view`, the three split view fields a build from before slice 6q-2 can't read the file without:
+    ///   `arrangement` and `zoomed` as null, `ratios` empty. An older build ignores `view.pane`.
+    /// - on each tab, `number`, its position from 1, which a build from before terminal ids requires: without it that
+    ///   build reads the whole file as broken and loses every tab.
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde_json::Value;
 
@@ -26,6 +28,13 @@ impl Serialize for FileDoc {
             view.insert("arrangement".into(), Value::Null);
             view.insert("ratios".into(), Value::Array(Vec::new()));
             view.insert("zoomed".into(), Value::Null);
+        }
+        if let Some(tabs) = json.get_mut("tabs").and_then(Value::as_array_mut) {
+            for (position, tab) in tabs.iter_mut().enumerate() {
+                if let Some(tab) = tab.as_object_mut() {
+                    tab.insert("number".into(), Value::from(position + 1));
+                }
+            }
         }
         json.serialize(serializer)
     }
@@ -927,7 +936,6 @@ mod tests {
         SavedTab {
             tab_id: id.into(),
             terminal_id: "t1".into(),
-            number: 1,
             name: id.into(),
             agent: None,
             profile_id: "cmd".into(),
@@ -996,6 +1004,66 @@ mod tests {
         let sent = serde_json::to_value(&doc).unwrap();
         assert!(sent["view"].get("ratios").is_none() && sent["view"].get("arrangement").is_none());
         assert_eq!(load(home.path()), doc);
+    }
+
+    /// A saved tab as a build from before terminal ids reads it: `number` is a field it can't do without.
+    #[derive(Debug, serde::Deserialize)]
+    #[allow(dead_code)]
+    struct TabBeforeIds {
+        tab_id: String,
+        number: u32,
+        name: String,
+        agent: Option<String>,
+        profile_id: String,
+        cwd: String,
+    }
+
+    #[test]
+    fn the_file_still_gives_older_builds_a_number() {
+        let home = tempfile::tempdir().unwrap();
+        let mut doc = doc_with("a");
+        doc.tabs.push(tab("b"));
+        doc.tabs.push(tab("c"));
+        save(home.path(), &doc).unwrap();
+        let on_disk: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(home.path().join("layout.json")).unwrap()).unwrap();
+        // Each tab's position from 1, whatever the tabs hold.
+        let numbers: Vec<u64> = on_disk["tabs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["number"].as_u64().unwrap())
+            .collect();
+        assert_eq!(numbers, [1, 2, 3]);
+        // A build from before ids requires it: without it the whole file reads as broken and every tab is lost.
+        for t in on_disk["tabs"].as_array().unwrap() {
+            serde_json::from_value::<TabBeforeIds>(t.clone()).unwrap();
+        }
+        // Only the file carries it: the document the API sends has none, and reading the file back gives the same document.
+        let sent = serde_json::to_value(&doc).unwrap();
+        assert!(sent["tabs"][0].get("number").is_none());
+        assert_eq!(load(home.path()), doc);
+    }
+
+    #[test]
+    fn a_layout_from_before_ids_still_reads() {
+        let old = r#"{"version":1,
+            "tabs":[
+                {"tab_id":"a","number":3,"name":"A","agent":"claude","profile_id":"cmd","cwd":"C:/w"},
+                {"tab_id":"b","number":5,"name":"B","agent":null,"profile_id":"cmd","cwd":"C:/w"}],
+            "view":{"panes":["a"],"arrangement":null,"ratios":[],"active":0,"zoomed":null,"sidebar":"expanded","sidebar_width":280,"shell_hidden":false,"grouped":false},
+            "launcher":{}}"#;
+        let doc: LayoutDoc = serde_json::from_str(old).unwrap();
+        assert_eq!(doc.tabs.len(), 2);
+        assert!(doc.tabs.iter().all(|t| t.terminal_id.is_empty()));
+        assert_eq!(doc.next_terminal, 0);
+        // The same file through `load`.
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(home.path().join("layout.json"), old).unwrap();
+        let loaded = load(home.path());
+        assert_eq!(loaded.tabs.len(), 2);
+        assert_eq!(loaded.tabs[1].tab_id, "b");
+        assert_eq!(loaded.next_terminal, 0);
     }
 
     #[test]
@@ -1675,7 +1743,7 @@ mod tests {
         );
         assert_eq!(doc.launcher["C:/a"].preset.as_deref(), Some("deepseek"));
         // A layout.json from before the field existed has no `preset` on a tab or on a launcher choice.
-        let old = r#"{"tabs":[{"tab_id":"a","number":1,"name":"A","agent":"claude","profile_id":"cmd","cwd":"C:/w"}],
+        let old = r#"{"tabs":[{"tab_id":"a","name":"A","agent":"claude","profile_id":"cmd","cwd":"C:/w"}],
             "view":{"panes":[null],"arrangement":null,"ratios":[],"active":0,"zoomed":null,"sidebar":"expanded","sidebar_width":280,"shell_hidden":false,"grouped":false},
             "launcher":{"C:/w":{"profile_id":"cmd","agent":"claude","seq":1}}}"#;
         let doc: LayoutDoc = serde_json::from_str(old).unwrap();
@@ -1703,7 +1771,7 @@ mod tests {
     #[test]
     fn a_layout_without_mode_keys_still_parses() {
         let doc: LayoutDoc = serde_json::from_str(
-            r#"{"tabs":[{"tab_id":"a","number":1,"name":"A","agent":"claude","profile_id":"cmd","cwd":"C:/w"}],
+            r#"{"tabs":[{"tab_id":"a","name":"A","agent":"claude","profile_id":"cmd","cwd":"C:/w"}],
                 "view":{"panes":[null],"arrangement":null,"ratios":[],"active":0,"zoomed":null,"sidebar":"expanded","sidebar_width":280,"shell_hidden":false,"grouped":false},
                 "launcher":{"C:/w":{"profile_id":"cmd","agent":null,"seq":1}}}"#,
         )
@@ -1730,7 +1798,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let file = serde_json::json!({
             "version": 1,
-            "tabs": [{"tab_id": "ta", "number": 1, "name": "A", "agent": null, "profile_id": "cmd", "cwd": "C:/w"}],
+            "tabs": [{"tab_id": "ta", "name": "A", "agent": null, "profile_id": "cmd", "cwd": "C:/w"}],
             "view": {
                 "panes": ["ta"], "active": 0, "sidebar": "rail", "sidebar_width": sidebar_width,
                 "shell_hidden": false, "grouped": false, "pane": pane
@@ -2059,7 +2127,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let file = serde_json::json!({
             "version": 1,
-            "tabs": [{"tab_id": "ta", "number": 1, "name": "A", "agent": null, "profile_id": "cmd", "cwd": "C:/w"}],
+            "tabs": [{"tab_id": "ta", "name": "A", "agent": null, "profile_id": "cmd", "cwd": "C:/w"}],
             "view": {
                 "panes": ["ta"], "active": 0, "sidebar": "rail", "sidebar_width": 304,
                 "shell_hidden": false, "grouped": false,

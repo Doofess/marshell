@@ -130,7 +130,7 @@ async fn restart_restores_tabs_as_ended() {
     for (row, old) in rows.iter().zip(before["sessions"].as_array().unwrap()) {
         assert_eq!(row["state"]["kind"], "ended");
         assert_eq!(row["tab_id"], old["tab_id"]);
-        assert_eq!(row["number"], old["number"]);
+        assert_eq!(row["terminal_id"], old["terminal_id"]);
         assert_eq!(row["name"], old["name"]);
         assert_eq!(row["profile_id"], "sleeper");
     }
@@ -320,15 +320,15 @@ async fn closed_tabs_are_not_saved() {
 #[tokio::test]
 async fn a_saved_split_reopens_on_its_focused_session() {
     let home = tempfile::tempdir().unwrap();
-    let tab = |id: &str, n: u32| {
+    let tab = |id: &str| {
         serde_json::json!({
-            "tab_id": id, "number": n, "name": id, "agent": null,
+            "tab_id": id, "name": id, "agent": null,
             "profile_id": "sleeper", "cwd": "C:/work"
         })
     };
     let saved = serde_json::json!({
         "version": 1,
-        "tabs": [tab("t1", 1), tab("t2", 2), tab("t3", 3)],
+        "tabs": [tab("t1"), tab("t2"), tab("t3")],
         "view": {
             "panes": ["t1", "t2", "t3"], "active": 2,
             "sidebar": "expanded", "sidebar_width": 288,

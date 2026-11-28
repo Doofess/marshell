@@ -1,4 +1,4 @@
-//! The core's list of sessions: numbers, names, order and recently closed.
+//! The core's list of sessions: ids, names, order and recently closed.
 //! The UI never invents any of these; it reads them from `snapshot()` or
 //! follows `subscribe()`.
 
@@ -268,14 +268,6 @@ impl State {
         self.last_generation += 1;
         self.last_generation
     }
-
-    fn lowest_free_number(&self) -> u32 {
-        let mut number = 1;
-        while self.open.iter().any(|e| e.info.number == number) {
-            number += 1;
-        }
-        number
-    }
 }
 
 pub struct Registry {
@@ -367,13 +359,11 @@ impl Registry {
         script: Option<ScriptKind>,
         setup: Option<SetupResult>,
     ) {
-        let number = state.lowest_free_number();
         let name = relaunch.name.clone();
         state.open.push(Entry {
             info: SessionInfo {
                 tab_id: tab_id.to_string(),
                 terminal_id,
-                number,
                 name,
                 agent: relaunch.agent.clone(),
                 profile_id: relaunch.profile_id.clone(),
@@ -417,8 +407,8 @@ impl Registry {
         self.tx.send_replace(state.snapshot());
     }
 
-    /// Adds the saved tabs as Ended rows, in the given order, with their ids and numbers.
-    /// Nothing is started. If two tabs share a number, the later one gets the lowest free number.
+    /// Adds the saved tabs as Ended rows, in the given order, with their ids.
+    /// Nothing is started.
     /// The counter becomes the largest of its value, `next_terminal` (what layout.json kept) and one past the highest
     /// valid saved id. Then each tab in saved order keeps its terminal id when it is valid and no earlier tab took it,
     /// and otherwise takes the next fresh one (always past every valid saved id, so never one a later tab keeps), so
@@ -439,16 +429,10 @@ impl Registry {
                 Some(n) if kept.insert(n) => tab.terminal_id.clone(),
                 _ => state.take_terminal_id(),
             };
-            let number = if state.open.iter().any(|e| e.info.number == tab.number) {
-                state.lowest_free_number()
-            } else {
-                tab.number
-            };
             state.open.push(Entry {
                 info: SessionInfo {
                     tab_id: tab.tab_id.clone(),
                     terminal_id,
-                    number,
                     name: tab.name.clone(),
                     agent: tab.agent.clone(),
                     profile_id: tab.profile_id.clone(),
@@ -502,7 +486,6 @@ impl Registry {
             .map(|e| SavedTab {
                 tab_id: e.info.tab_id.clone(),
                 terminal_id: e.info.terminal_id.clone(),
-                number: e.info.number,
                 name: e.info.name.clone(),
                 agent: e.info.agent.clone(),
                 profile_id: e.info.profile_id.clone(),
@@ -515,7 +498,7 @@ impl Registry {
             .collect()
     }
 
-    /// Starts a Resume: an Ended or Exited tab becomes Running, in the same row (same id, number,
+    /// Starts a Resume: an Ended or Exited tab becomes Running, in the same row (same id,
     /// name and place). The check and the change happen under one lock, so of two calls at once
     /// only one succeeds. Returns how to start it, the state it had (for `set_state` if the start
     /// fails) and the generation of the process to start.
@@ -604,7 +587,7 @@ impl Registry {
         }
     }
 
-    /// A spawn failed: drop the row and free its number. Not added to closed.
+    /// A spawn failed: drop the row. Not added to closed. Its terminal id is not given out again.
     pub fn release(&self, tab_id: &str) {
         let mut state = self.state.lock().unwrap();
         let before = state.open.len();
@@ -1382,8 +1365,8 @@ impl Registry {
         true
     }
 
-    /// Moves the session to the closed list (newest first, max 10) and
-    /// frees its number. Unknown id returns None and changes nothing.
+    /// Moves the session to the closed list (newest first, max 10).
+    /// Unknown id returns None and changes nothing.
     pub fn close(&self, tab_id: &str) -> Option<Relaunch> {
         let mut state = self.state.lock().unwrap();
         let index = state.open.iter().position(|e| e.info.tab_id == tab_id)?;
@@ -1604,11 +1587,11 @@ mod tests {
         state.open.iter().find(|e| e.info.tab_id == tab_id).unwrap().generation
     }
 
-    fn numbers(reg: &Registry) -> Vec<(String, u32)> {
+    fn tab_and_terminal_ids(reg: &Registry) -> Vec<(String, String)> {
         reg.snapshot()
             .sessions
             .iter()
-            .map(|s| (s.tab_id.clone(), s.number))
+            .map(|s| (s.tab_id.clone(), s.terminal_id.clone()))
             .collect()
     }
 
@@ -1873,7 +1856,7 @@ mod tests {
         assert_eq!(spec.mode, Some(SessionMode::Bypass));
         let snap = reg.snapshot();
         assert_eq!(snap.sessions[0].tab_id, "a");
-        assert_eq!(snap.sessions[0].number, 1);
+        assert_eq!(snap.sessions[0].terminal_id, "t1");
         assert_eq!(snap.sessions[0].state, SessionState::Running);
         assert_eq!(snap.sessions[0].command, CommandState::Unknown);
         assert_eq!(snap.sessions[0].mode, Some(SessionMode::Bypass));
@@ -1882,26 +1865,9 @@ mod tests {
         assert_eq!(snap.sessions[1].command, CommandState::Running);
     }
 
-    /// The number of the row `tab_id` (numbers go in Task 6 of slice 6aa-1).
-    fn number_of(reg: &Registry, tab_id: &str) -> u32 {
-        reg.row(tab_id).unwrap().number
-    }
-
     /// The terminal ids of the open rows, in order.
     fn ids(reg: &Registry) -> Vec<String> {
         reg.snapshot().sessions.into_iter().map(|s| s.terminal_id).collect()
-    }
-
-    #[test]
-    fn numbers_are_lowest_free() {
-        let reg = Registry::new();
-        for i in 1..=6 {
-            reg.reserve(&format!("t{i}"), relaunch("Shell"));
-            assert_eq!(number_of(&reg, &format!("t{i}")), i);
-        }
-        reg.close("t4");
-        reg.reserve("t7", relaunch("Shell"));
-        assert_eq!(number_of(&reg, "t7"), 4);
     }
 
     #[test]
@@ -1988,13 +1954,20 @@ mod tests {
     }
 
     #[test]
-    fn reorder_never_renumbers() {
+    fn reorder_keeps_ids() {
         let reg = Registry::new();
         reg.reserve("a", relaunch("A"));
         reg.reserve("b", relaunch("B"));
         reg.reserve("c", relaunch("C"));
         assert!(reg.reorder(&["c".into(), "a".into(), "b".into()]));
-        assert_eq!(numbers(&reg), vec![("c".into(), 3), ("a".into(), 1), ("b".into(), 2)]);
+        assert_eq!(
+            tab_and_terminal_ids(&reg),
+            vec![
+                ("c".into(), "t3".into()),
+                ("a".into(), "t1".into()),
+                ("b".into(), "t2".into())
+            ]
+        );
     }
 
     #[test]
@@ -2002,36 +1975,35 @@ mod tests {
         let reg = Registry::new();
         reg.reserve("a", relaunch("A"));
         reg.reserve("b", relaunch("B"));
-        let before = numbers(&reg);
+        let before = tab_and_terminal_ids(&reg);
         assert!(!reg.reorder(&["a".into()]));
         assert!(!reg.reorder(&["a".into(), "b".into(), "c".into()]));
         assert!(!reg.reorder(&["a".into(), "a".into()]));
-        assert_eq!(numbers(&reg), before);
+        assert_eq!(tab_and_terminal_ids(&reg), before);
     }
 
     #[test]
-    fn registry_marks_exit_and_keeps_number() {
+    fn registry_marks_exit_and_keeps_its_id() {
         let reg = Registry::new();
         reg.reserve("a", relaunch("A"));
         reg.reserve("b", relaunch("B"));
         reg.mark_exited("b", generation_of(&reg, "b"), 3);
         let snap = reg.snapshot();
         assert_eq!(snap.sessions[1].state, SessionState::Exited { code: 3 });
-        assert_eq!(snap.sessions[1].number, 2);
-        // The number stays taken while the exited row is open.
-        reg.reserve("c", relaunch("C"));
-        assert_eq!(number_of(&reg, "c"), 3);
+        assert_eq!(snap.sessions[1].terminal_id, "t2");
+        // The id stays with the exited row, and the next terminal gets the next one.
+        assert_eq!(reg.reserve("c", relaunch("C")).0, "t3");
     }
 
     #[test]
-    fn release_frees_number_without_closed_entry() {
+    fn release_drops_the_row_without_a_closed_entry() {
         let reg = Registry::new();
         reg.reserve("a", relaunch("A"));
         reg.release("a");
         let snap = reg.snapshot();
         assert!(snap.sessions.is_empty() && snap.closed.is_empty());
-        reg.reserve("b", relaunch("B"));
-        assert_eq!(number_of(&reg, "b"), 1);
+        // The id of a row that never started is not given out again.
+        assert_eq!(reg.reserve("b", relaunch("B")).0, "t2");
     }
 
     #[test]
@@ -2213,15 +2185,15 @@ mod tests {
         assert!(snap.sessions.is_empty() && snap.closed.is_empty());
     }
 
-    fn saved(id: &str, number: u32, name: &str) -> SavedTab {
-        saved_with(id, number, &format!("t{number}"), name)
+    /// A saved tab whose terminal id is `t{n}`.
+    fn saved(id: &str, n: u32, name: &str) -> SavedTab {
+        saved_with(id, &format!("t{n}"), name)
     }
 
-    fn saved_with(id: &str, number: u32, terminal_id: &str, name: &str) -> SavedTab {
+    fn saved_with(id: &str, terminal_id: &str, name: &str) -> SavedTab {
         SavedTab {
             tab_id: id.into(),
             terminal_id: terminal_id.into(),
-            number,
             name: name.into(),
             agent: Some("claude".into()),
             profile_id: "pwsh".into(),
@@ -2265,37 +2237,31 @@ mod tests {
     }
 
     #[test]
-    fn seed_ended_keeps_order_ids_and_numbers() {
+    fn seed_ended_keeps_order_and_ids() {
         let reg = Registry::new();
         seed(&reg, &[saved("b", 5, "Beta"), saved("a", 2, "Alpha")]);
         let snap = reg.snapshot();
         let rows: Vec<_> = snap
             .sessions
             .iter()
-            .map(|s| (s.tab_id.as_str(), s.number, s.name.as_str()))
+            .map(|s| (s.tab_id.as_str(), s.terminal_id.as_str(), s.name.as_str()))
             .collect();
-        assert_eq!(rows, vec![("b", 5, "Beta"), ("a", 2, "Alpha")]);
+        assert_eq!(rows, vec![("b", "t5", "Beta"), ("a", "t2", "Alpha")]);
         for row in &snap.sessions {
             assert_eq!(row.state, SessionState::Ended);
             assert_eq!(row.command, CommandState::Unknown);
             assert_eq!(row.agent.as_deref(), Some("claude"));
             assert_eq!((row.profile_id.as_str(), row.cwd.as_str()), ("pwsh", "C:/work"));
         }
-        // The numbers stay taken: the next new tab takes the lowest free one.
-        reg.reserve("c", relaunch("C"));
-        assert_eq!(number_of(&reg, "c"), 1);
+        // The counter runs past the highest saved id, and the saved tabs carry their ids on.
+        assert_eq!(reg.reserve("c", relaunch("C")).0, "t6");
         assert_eq!(
-            reg.saved_tabs().iter().map(|t| t.number).collect::<Vec<_>>(),
-            vec![5, 2, 1]
+            reg.saved_tabs()
+                .iter()
+                .map(|t| t.terminal_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["t5", "t2", "t6"]
         );
-    }
-
-    #[test]
-    fn seed_ended_renumbers_a_duplicate_number() {
-        let reg = Registry::new();
-        seed(&reg, &[saved("a", 1, "A"), saved("b", 1, "B"), saved("c", 3, "C")]);
-        let numbers: Vec<u32> = reg.snapshot().sessions.iter().map(|s| s.number).collect();
-        assert_eq!(numbers, vec![1, 2, 3]);
     }
 
     #[test]
@@ -2318,9 +2284,9 @@ mod tests {
     fn an_old_layout_gets_ids_in_saved_order() {
         let reg = Registry::new();
         let tabs = [
-            saved_with("a", 1, "", "A"),
-            saved_with("b", 2, "", "B"),
-            saved_with("c", 3, "", "C"),
+            saved_with("a", "", "A"),
+            saved_with("b", "", "B"),
+            saved_with("c", "", "C"),
         ];
         seed_next(&reg, &tabs, 0);
         assert_eq!(ids(&reg), vec!["t1", "t2", "t3"]);
@@ -2337,7 +2303,7 @@ mod tests {
         let tabs: Vec<SavedTab> = ["t2", "t2", "x", "t0", "t02", "t4294967295"]
             .iter()
             .enumerate()
-            .map(|(i, id)| saved_with(&format!("tab{i}"), i as u32 + 1, id, "T"))
+            .map(|(i, id)| saved_with(&format!("tab{i}"), id, "T"))
             .collect();
         seed_next(&reg, &tabs, 0);
         assert_eq!(ids(&reg), vec!["t2", "t3", "t4", "t5", "t6", "t7"]);
@@ -2372,8 +2338,12 @@ mod tests {
             vec!["b", "a"]
         );
         assert_eq!(
-            (tabs[0].number, tabs[0].name.as_str(), tabs[0].cwd.as_str()),
-            (2, "B", "C:/work")
+            (
+                tabs[0].terminal_id.as_str(),
+                tabs[0].name.as_str(),
+                tabs[0].cwd.as_str()
+            ),
+            ("t2", "B", "C:/work")
         );
     }
 

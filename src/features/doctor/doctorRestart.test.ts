@@ -3,7 +3,7 @@ import type { SessionInfo } from "../../generated/SessionInfo";
 import { midTurn, planRestarts, skippedReceipt } from "./doctorRestart";
 
 const info = (n: number, patch: Partial<SessionInfo> = {}): SessionInfo =>
-  ({ tab_id: `t${n}`, number: n, name: `Claude ${n}`, project: "C:/dev/billing", agent: "claude", mode: "manual", elevated: false, state: { kind: "running" }, ...patch }) as SessionInfo;
+  ({ tab_id: `t${n}`, name: `Claude ${n}`, project: "C:/dev/billing", agent: "claude", mode: "manual", elevated: false, state: { kind: "running" }, ...patch }) as SessionInfo;
 
 describe("planRestarts", () => {
   const never = () => false;
@@ -13,7 +13,7 @@ describe("planRestarts", () => {
     expect(p.skipped).toEqual([]);
   });
   it("skips a working session and one that needs the administrator acknowledgement, and names them by project and name", () => {
-    const p = planRestarts(["t3", "t5", "t7"], [info(3), info(5, { elevated: true }), info(7)], (id) => id === "t7" || id === "t3", (i) => i.number === 5);
+    const p = planRestarts(["t3", "t5", "t7"], [info(3), info(5, { elevated: true }), info(7)], (id) => id === "t7" || id === "t3", (i) => i.tab_id === "t5");
     expect(p.go).toEqual([]);
     expect(p.skipped).toEqual(["billing · Claude 3", "billing · Claude 5", "billing · Claude 7"]);
   });

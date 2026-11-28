@@ -31,7 +31,6 @@ const snapshot = (names: string[]): SessionsSnapshot => ({
   sessions: names.map((name, i) => ({
     tab_id: `tab-${name}`,
     terminal_id: `t${i + 1}`,
-    number: i + 1,
     name,
     agent: null,
     profile_id: "p",

@@ -13,17 +13,13 @@ import type { SetupResult } from "./SetupResult";
 import type { Stuck } from "./Stuck";
 
 /**
- * One session as the core lists it. The core owns number, name and order.
+ * One session as the core lists it. The core owns the id, name and order.
  */
 export type SessionInfo = { tab_id: string, 
 /**
  * The terminal's id, such as t7: counts up per Marshell home, never reused, kept across restarts.
  */
-terminal_id: string, 
-/**
- * Stable while the session lives; never renumbered on reorder.
- */
-number: number, name: string, 
+terminal_id: string, name: string, 
 /**
  * "claude", "codex" or "antigravity". None means a plain shell.
  */

@@ -541,7 +541,10 @@ async fn an_adopted_panel_resolves_as_its_row() {
     let res = call(&app, "GET", &format!("/v1/sessions/{tab}/files"), None).await;
     assert_eq!(res.status(), StatusCode::OK);
     let listed = listed(&sessions(&app).await, &tab).expect("the adopted tab is listed");
-    assert!(listed["number"].as_u64().unwrap() >= 1, "{listed}");
+    assert!(
+        listed["terminal_id"].as_str().is_some_and(|id| id.starts_with('t')),
+        "{listed}"
+    );
     state.session(&tab).unwrap().force_kill();
 }
 

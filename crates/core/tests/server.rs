@@ -604,12 +604,12 @@ async fn status_of(app: &axum::Router, req: Request<Body>) -> StatusCode {
 }
 
 #[tokio::test]
-async fn create_returns_number_and_lists_session() {
+async fn create_returns_ids_and_lists_session() {
     let app = sessions_app();
     let (s1, a) = create_session(&app, serde_json::json!({})).await;
     let (s2, b) = create_session(&app, serde_json::json!({})).await;
     assert_eq!((s1, s2), (StatusCode::OK, StatusCode::OK));
-    assert_eq!((a["number"].as_u64(), b["number"].as_u64()), (Some(1), Some(2)));
+    assert!(a.get("number").is_none() && b.get("number").is_none());
     assert_eq!((&a["terminal_id"], &b["terminal_id"]), (&"t1".into(), &"t2".into()));
 
     let list = list_sessions(&app).await;
@@ -629,15 +629,16 @@ async fn create_returns_number_and_lists_session() {
 }
 
 #[tokio::test]
-async fn failed_spawn_releases_number() {
+async fn failed_spawn_leaves_no_row_and_its_id_is_not_given_again() {
     let app = sessions_app();
     let (status, _) = create_session(&app, serde_json::json!({ "shell": ["definitely-not-a-program-xyz"] })).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(list_sessions(&app).await["sessions"].as_array().unwrap().len(), 0);
 
+    // The failed start had t1, and ids are never reused.
     let (status, ok) = create_session(&app, serde_json::json!({})).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(ok["number"], 1);
+    assert_eq!(ok["terminal_id"], "t2");
 }
 
 #[tokio::test]
@@ -674,10 +675,10 @@ async fn rename_and_reorder() {
     assert_eq!(rows[0]["tab_id"], b["tab_id"]);
     assert_eq!(rows[1]["tab_id"], a["tab_id"]);
     assert_eq!(rows[1]["name"], "api");
-    // Numbers stay with their sessions.
+    // Ids stay with their sessions.
     assert_eq!(
-        (rows[0]["number"].as_u64(), rows[1]["number"].as_u64()),
-        (Some(2), Some(1))
+        (rows[0]["terminal_id"].as_str(), rows[1]["terminal_id"].as_str()),
+        (Some("t2"), Some("t1"))
     );
 }
 
@@ -728,7 +729,8 @@ async fn reopen_restores_profile_and_name() {
     assert_eq!(res.status(), StatusCode::OK);
     let reopened = json_body(res).await;
     assert_ne!(reopened["tab_id"], a["tab_id"]);
-    assert_eq!(reopened["number"], 1);
+    // A reopened terminal is a new one: the closed terminal's id is not given out again.
+    assert_eq!(reopened["terminal_id"], "t2");
 
     let list = list_sessions(&app).await;
     let rows = list["sessions"].as_array().unwrap();
@@ -828,7 +830,7 @@ async fn unknown_agent_is_400() {
 }
 
 #[tokio::test]
-async fn missing_agent_binary_is_400_and_takes_no_number() {
+async fn missing_agent_binary_is_400_and_takes_no_id() {
     // Only codex is "installed".
     let app = sessions_app_with(|command| command == "codex");
     let (status, body) = create_session(&app, serde_json::json!({ "agent": "claude" })).await;
@@ -836,10 +838,10 @@ async fn missing_agent_binary_is_400_and_takes_no_number() {
     assert_eq!(body.as_str().unwrap(), "Claude Code isn't installed or isn't on PATH.");
     assert_eq!(list_sessions(&app).await["sessions"].as_array().unwrap().len(), 0);
 
-    // The refused request left number 1 free.
+    // The refused request took no id: the next terminal is t1.
     let (status, ok) = create_session(&app, serde_json::json!({ "agent": "codex" })).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(ok["number"], 1);
+    assert_eq!(ok["terminal_id"], "t1");
 }
 
 #[tokio::test]

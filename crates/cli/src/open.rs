@@ -1,9 +1,9 @@
-//! `marshell open [--session <session>] <address or file>...`: asks the app to open each one as a tab in a
-//! session's side pane, in the background.
+//! `marshell open [--terminal <terminal>] <address or file>...`: asks the app to open each one as a tab in a
+//! terminal's side pane, in the background.
 //!
 //! Exit codes: 0 every target was opened or is waiting for the window, 1 any was refused or the app is closed.
 
-use crate::client::{Client, NOT_RUNNING, resolve};
+use crate::client::{Client, NOT_RUNNING, NUMBERS_GONE, number_form, resolve};
 use marshell_protocol::api::{OpenRequest, SessionsSnapshot};
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
@@ -107,15 +107,21 @@ fn has_port(text: &str) -> bool {
 pub fn run(
     env: &dyn Fn(&str) -> Option<String>,
     targets: &[String],
-    session: Option<&str>,
+    terminal: Option<&str>,
     cwd: &dyn Fn() -> io::Result<PathBuf>,
     client: Option<&dyn Api>,
     err: &mut dyn Write,
 ) -> i32 {
+    // A number is answered before anything else, the app being closed included.
+    if terminal.is_some_and(number_form) {
+        let _ = writeln!(err, "{NUMBERS_GONE}");
+        return 1;
+    }
+    // The caller's own terminal is its tab id, which the app sets in `MARSHELL_TAB_ID`.
     let own = env("MARSHELL_TAB_ID").filter(|v| !v.is_empty());
-    let typed = session;
-    let Some(session) = typed.map(str::to_string).or_else(|| own.clone()) else {
-        let _ = writeln!(err, "Outside a Marshell session, open needs --session <session>.");
+    let typed = terminal;
+    let Some(terminal) = typed.map(str::to_string).or_else(|| own.clone()) else {
+        let _ = writeln!(err, "Outside a Marshell terminal, open needs --terminal <terminal>.");
         return 1;
     };
     let Some(client) = client else {
@@ -133,13 +139,13 @@ pub fn run(
             return 1;
         }
     };
-    // A session named with --session must be one the app lists. The caller's own id may be the shell panel's shell,
-    // which no snapshot lists: it goes as it is, and the core decides (its 404 reads "No session" below).
-    let tab_id = match resolve(&snapshot, &session) {
+    // A terminal named with --terminal must be one the app lists. The caller's own tab id may be the shell panel's
+    // shell, which no snapshot lists: it goes as it is, and the core decides (its 404 reads "No terminal" below).
+    let tab_id = match resolve(&snapshot, &terminal) {
         Some(row) => row.tab_id.clone(),
-        None if typed.is_none() => session.clone(),
+        None if typed.is_none() => terminal.clone(),
         None => {
-            let _ = writeln!(err, "No session {session}.");
+            let _ = writeln!(err, "No terminal {terminal}.");
             return 1;
         }
     };
@@ -164,7 +170,7 @@ pub fn run(
             }
             Opened::Refused(line) => {
                 let line = if line == "No such terminal." {
-                    format!("No session {session}.")
+                    format!("No terminal {terminal}.")
                 } else if looks_like_bare_address(text)
                     && (line.starts_with("No file ") || (line == BAD_PATH && has_port(text)))
                 {
@@ -229,11 +235,11 @@ mod tests {
     }
 
     /// Runs `open`; returns the exit code and what went to `err`.
-    fn go(env: &[(&str, &str)], targets: &[&str], session: Option<&str>, client: Option<&dyn Api>) -> (i32, String) {
+    fn go(env: &[(&str, &str)], targets: &[&str], terminal: Option<&str>, client: Option<&dyn Api>) -> (i32, String) {
         let env = |name: &str| env.iter().find(|(k, _)| *k == name).map(|(_, v)| v.to_string());
         let targets: Vec<String> = targets.iter().map(|s| s.to_string()).collect();
         let mut err = Vec::new();
-        let code = run(&env, &targets, session, &cwd, client, &mut err);
+        let code = run(&env, &targets, terminal, &cwd, client, &mut err);
         (code, String::from_utf8(err).unwrap())
     }
 
@@ -277,16 +283,16 @@ mod tests {
     }
 
     #[test]
-    fn open_run_outside_marshell_needs_a_session() {
+    fn open_run_outside_marshell_needs_a_terminal() {
         let fake = Fake::new(vec![]);
         let (code, err) = go(&[], &["a.md"], None, Some(&fake));
         assert_eq!(code, 1);
-        assert_eq!(err, "Outside a Marshell session, open needs --session <session>.\n");
+        assert_eq!(err, "Outside a Marshell terminal, open needs --terminal <terminal>.\n");
         assert!(fake.asked.borrow().is_empty());
     }
 
     #[test]
-    fn open_run_uses_the_callers_session() {
+    fn open_run_uses_the_callers_terminal() {
         let fake = Fake::new(vec![Opened::Done, Opened::Done]);
         let (code, err) = go(
             &[("MARSHELL_TAB_ID", "tab-b")],
@@ -300,12 +306,12 @@ mod tests {
         assert_eq!(asked[0].0, "tab-b");
         assert_eq!(asked[0].1.target, "https://x.dev/");
         assert_eq!(asked[0].1.from.as_deref(), Some("tab-b"));
-        // --session wins and takes a number.
+        // --terminal wins and takes an id.
         let fake = Fake::new(vec![Opened::Done]);
         let (code, _) = go(
             &[("MARSHELL_TAB_ID", "tab-z")],
             &["https://x.dev/"],
-            Some("2"),
+            Some("t2"),
             Some(&fake),
         );
         assert_eq!(code, 0);
@@ -326,12 +332,12 @@ mod tests {
             err,
             "That address can't be opened in the side pane.\nSession 2 has closed.\n"
         );
-        // An unknown session is named as the person gave it.
+        // An unknown terminal is named as the person gave it.
         let (code, err) = go(&[], &["http://a"], Some("nope"), Some(&Fake::new(vec![])));
-        assert_eq!((code, err.as_str()), (1, "No session nope.\n"));
+        assert_eq!((code, err.as_str()), (1, "No terminal nope.\n"));
         let fake = Fake::new(vec![Opened::Refused("No such terminal.".into())]);
-        let (_, err) = go(&[], &["http://a"], Some("2"), Some(&fake));
-        assert_eq!(err, "No session 2.\n");
+        let (_, err) = go(&[], &["http://a"], Some("t2"), Some(&fake));
+        assert_eq!(err, "No terminal t2.\n");
     }
 
     #[test]
@@ -351,7 +357,7 @@ mod tests {
     }
 
     #[test]
-    fn a_typed_session_that_isnt_listed_is_still_refused() {
+    fn a_typed_terminal_that_isnt_listed_is_still_refused() {
         let fake = Fake::new(vec![]);
         let (code, err) = go(
             &[("MARSHELL_TAB_ID", "tab-b")],
@@ -359,12 +365,12 @@ mod tests {
             Some("t-panel"),
             Some(&fake),
         );
-        assert_eq!((code, err.as_str()), (1, "No session t-panel.\n"));
+        assert_eq!((code, err.as_str()), (1, "No terminal t-panel.\n"));
         assert!(fake.asked.borrow().is_empty());
     }
 
     #[test]
-    fn a_panel_shell_that_is_gone_reads_no_session() {
+    fn a_panel_shell_that_is_gone_reads_no_terminal() {
         let fake = Fake::new(vec![Opened::Refused("No such terminal.".into())]);
         let (code, err) = go(
             &[("MARSHELL_TAB_ID", "t-panel")],
@@ -372,21 +378,21 @@ mod tests {
             None,
             Some(&fake),
         );
-        assert_eq!((code, err.as_str()), (1, "No session t-panel.\n"));
+        assert_eq!((code, err.as_str()), (1, "No terminal t-panel.\n"));
     }
 
     #[test]
     fn open_run_a_late_answer_exits_0() {
         let late = "Marshell hasn't answered yet. The tab opens when its window does.";
         let fake = Fake::new(vec![Opened::Late(late.into())]);
-        let (code, err) = go(&[], &["http://a"], Some("2"), Some(&fake));
+        let (code, err) = go(&[], &["http://a"], Some("t2"), Some(&fake));
         assert_eq!((code, err), (0, format!("{late}\n")));
     }
 
     #[test]
     fn open_run_hints_at_the_whole_address() {
         let fake = Fake::new(vec![Opened::Refused("No file C:\\w\\localhost:3000.".into())]);
-        let (code, err) = go(&[], &["localhost:3000"], Some("2"), Some(&fake));
+        let (code, err) = go(&[], &["localhost:3000"], Some("t2"), Some(&fake));
         assert_eq!(code, 1);
         assert_eq!(
             err,
@@ -397,7 +403,7 @@ mod tests {
         let fake = Fake::new(vec![Opened::Refused(
             "That path can't be opened in the side pane.".into(),
         )]);
-        let (code, err) = go(&[], &["localhost:3000"], Some("2"), Some(&fake));
+        let (code, err) = go(&[], &["localhost:3000"], Some("t2"), Some(&fake));
         assert_eq!(code, 1);
         assert_eq!(
             err,
@@ -406,27 +412,40 @@ mod tests {
         // A path with a separator or a drive letter, or a name with no dot or colon, gets the core's line.
         for text in ["docs/a.md", r"C:\x\a.md", "C:a.md", "README"] {
             let fake = Fake::new(vec![Opened::Refused("No file P.".into())]);
-            let (_, err) = go(&[], &[text], Some("2"), Some(&fake));
+            let (_, err) = go(&[], &[text], Some("t2"), Some(&fake));
             assert_eq!(err, "No file P.\n", "{text}");
         }
         // A colon that is no port isn't a host: the core's line.
         let fake = Fake::new(vec![Opened::Refused("No file javascript:alert(1).".into())]);
-        let (_, err) = go(&[], &["javascript:alert(1)"], Some("2"), Some(&fake));
+        let (_, err) = go(&[], &["javascript:alert(1)"], Some("t2"), Some(&fake));
         assert_eq!(err, "No file javascript:alert(1).\n");
         // A path refused for another reason (a file in a network folder, `README.md` in `\\wsl.localhost\...`) is
         // no web page: only `host:port` gets the hint after that line.
         for text in ["README.md", "javascript:alert(1)", "a:b:3000"] {
             let fake = Fake::new(vec![Opened::Refused(BAD_PATH.into())]);
-            let (_, err) = go(&[], &[text], Some("2"), Some(&fake));
+            let (_, err) = go(&[], &[text], Some("t2"), Some(&fake));
             assert_eq!(err, format!("{BAD_PATH}\n"), "{text}");
         }
     }
 
     #[test]
     fn open_run_says_when_marshell_is_closed() {
-        let (code, err) = go(&[], &["http://a"], Some("2"), None);
+        let (code, err) = go(&[], &["http://a"], Some("t2"), None);
         assert_eq!((code, err.as_str()), (1, "Marshell isn't running.\n"));
-        let (code, err) = go(&[], &["http://a"], Some("2"), Some(&Closed));
+        let (code, err) = go(&[], &["http://a"], Some("t2"), Some(&Closed));
         assert_eq!((code, err.as_str()), (1, "Marshell isn't running.\n"));
+    }
+
+    #[test]
+    fn a_bare_number_is_pointed_at_ids_before_anything_else() {
+        // With no app, the pointer still comes first.
+        for arg in ["1", "#1"] {
+            let (code, err) = go(&[], &["a.md"], Some(arg), None);
+            assert_eq!((code, err), (1, format!("{NUMBERS_GONE}\n")), "{arg}");
+            let fake = Fake::new(vec![]);
+            let (code, err) = go(&[("MARSHELL_TAB_ID", "tab-b")], &["a.md"], Some(arg), Some(&fake));
+            assert_eq!((code, err), (1, format!("{NUMBERS_GONE}\n")), "{arg}");
+            assert!(fake.asked.borrow().is_empty());
+        }
     }
 }

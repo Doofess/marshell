@@ -22,9 +22,9 @@ describe("sessions", () => {
     await sessions.list(endpoint);
     expect(call(list)).toMatchObject({ url: "http://127.0.0.1:9/v1/sessions", method: "GET" });
 
-    const create = respond({ tab_id: "t1", number: 1 });
+    const create = respond({ tab_id: "t1", terminal_id: "t1" });
     vi.stubGlobal("fetch", create);
-    await expect(sessions.create(endpoint, { cols: 80, rows: 24, elevated: false })).resolves.toEqual({ tab_id: "t1", number: 1 });
+    await expect(sessions.create(endpoint, { cols: 80, rows: 24, elevated: false })).resolves.toEqual({ tab_id: "t1", terminal_id: "t1" });
     expect(call(create)).toMatchObject({
       url: "http://127.0.0.1:9/v1/sessions",
       method: "POST",
@@ -58,13 +58,13 @@ describe("sessions", () => {
   });
 
   it("reopens the latest, or a given tab, and surfaces 404", async () => {
-    const latest = respond({ tab_id: "t2", number: 2 });
+    const latest = respond({ tab_id: "t2", terminal_id: "t2" });
     vi.stubGlobal("fetch", latest);
     await sessions.reopen(endpoint);
     expect(call(latest)).toMatchObject({ url: "http://127.0.0.1:9/v1/sessions/reopen", method: "POST" });
     expect(call(latest).body).toBeUndefined();
 
-    const given = respond({ tab_id: "t3", number: 3 });
+    const given = respond({ tab_id: "t3", terminal_id: "t3" });
     vi.stubGlobal("fetch", given);
     await sessions.reopen(endpoint, "t3");
     expect(call(given).body).toEqual({ tab_id: "t3" });
@@ -93,7 +93,7 @@ describe("sessions.input", () => {
 
 describe("sessions.resume", () => {
   it("posts the size and resolves ok", async () => {
-    const ok = respond({ tab_id: "t 1", number: 1 });
+    const ok = respond({ tab_id: "t 1", terminal_id: "t1" });
     vi.stubGlobal("fetch", ok);
     await expect(sessions.resume(endpoint, "t 1", { cols: 90, rows: 30 })).resolves.toEqual({ ok: true });
     expect(call(ok)).toMatchObject({
@@ -116,7 +116,7 @@ describe("sessions.resume", () => {
 
 describe("sessions.restart", () => {
   it("posts the mode and size and resolves ok", async () => {
-    const ok = respond({ tab_id: "t 1", number: 1 });
+    const ok = respond({ tab_id: "t 1", terminal_id: "t1" });
     vi.stubGlobal("fetch", ok);
     await expect(sessions.restart(endpoint, "t 1", "bypass", { cols: 90, rows: 30 })).resolves.toEqual({ ok: true });
     expect(call(ok)).toMatchObject({ url: "http://127.0.0.1:9/v1/sessions/t%201/restart", method: "POST", body: { mode: "bypass", cols: 90, rows: 30 } });

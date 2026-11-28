@@ -99,7 +99,7 @@ async fn put_view_round_trips_the_pane() {
     // The pane's session must be one the file knows, or a load drops it.
     let saved = serde_json::json!({
         "version": 1,
-        "tabs": [{ "tab_id": "a", "number": 1, "name": "a", "agent": null, "profile_id": "sleeper", "cwd": "C:/work" }],
+        "tabs": [{ "tab_id": "a", "name": "a", "agent": null, "profile_id": "sleeper", "cwd": "C:/work" }],
         "view": view(serde_json::json!(["a"])),
         "launcher": {}
     });
@@ -134,7 +134,7 @@ async fn put_view_round_trips_a_browser_tab() {
     let home = tempfile::tempdir().unwrap();
     let saved = serde_json::json!({
         "version": 1,
-        "tabs": [{ "tab_id": "a", "number": 1, "name": "a", "agent": null, "profile_id": "sleeper", "cwd": "C:/work" }],
+        "tabs": [{ "tab_id": "a", "name": "a", "agent": null, "profile_id": "sleeper", "cwd": "C:/work" }],
         "view": view(serde_json::json!(["a"])),
         "launcher": {}
     });
@@ -171,7 +171,7 @@ async fn put_view_round_trips_an_opened_tab() {
     let home = tempfile::tempdir().unwrap();
     let saved = serde_json::json!({
         "version": 1,
-        "tabs": [{ "tab_id": "a", "number": 1, "name": "a", "agent": null, "profile_id": "sleeper", "cwd": "C:/work" }],
+        "tabs": [{ "tab_id": "a", "name": "a", "agent": null, "profile_id": "sleeper", "cwd": "C:/work" }],
         "view": view(serde_json::json!(["a"])),
         "launcher": {}
     });
@@ -267,7 +267,7 @@ async fn a_failed_create_records_nothing() {
 fn saved_with_session_a(home: &std::path::Path) {
     let saved = serde_json::json!({
         "version": 1,
-        "tabs": [{ "tab_id": "a", "number": 1, "name": "a", "agent": null, "profile_id": "sleeper", "cwd": "C:/work" }],
+        "tabs": [{ "tab_id": "a", "name": "a", "agent": null, "profile_id": "sleeper", "cwd": "C:/work" }],
         "view": view(serde_json::json!(["a"])),
         "launcher": {}
     });

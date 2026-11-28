@@ -81,7 +81,7 @@ impl AppState {
         self.0.shell_panel.lock().unwrap().as_ref().map(|p| p.tab_id.clone())
     }
 
-    /// A row for the panel's shell while `tab` is its id: no number, no agent, Running, the folder it started in.
+    /// A row for the panel's shell while `tab` is its id: no agent, Running, the folder it started in.
     /// Locks the panel only to clone the record; builds the row after the lock is dropped.
     pub(super) fn panel_row(&self, tab: &str) -> Option<SessionInfo> {
         let shell = {
@@ -99,7 +99,6 @@ impl AppState {
         Some(SessionInfo {
             tab_id: tab.to_string(),
             terminal_id,
-            number: 0,
             name,
             agent: None,
             profile_id,
@@ -182,7 +181,6 @@ pub async fn open(
         project,
     };
     let started_in = cwd.clone();
-    // The panel has no number: it only gets one when it is adopted.
     spawn_into_map(
         &st,
         &tab_id,

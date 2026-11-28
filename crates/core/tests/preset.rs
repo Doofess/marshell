@@ -368,9 +368,9 @@ mod preset {
         let home = tempfile::tempdir().unwrap();
         let work = tempfile::tempdir().unwrap();
         // The layout of the last run: a Claude tab started with the preset, and an old one with no `preset` at all.
-        let tab = |id: &str, number: u32, preset: Option<&str>| {
+        let tab = |id: &str, preset: Option<&str>| {
             let mut t = serde_json::json!({
-                "tab_id": id, "number": number, "name": id, "agent": "claude",
+                "tab_id": id, "name": id, "agent": "claude",
                 "profile_id": "sleeper", "cwd": work.path().to_string_lossy(), "mode": "manual",
             });
             if let Some(p) = preset {
@@ -380,7 +380,7 @@ mod preset {
         };
         let layout = serde_json::json!({
             "version": 1,
-            "tabs": [tab("t_ds", 1, Some("deepseek")), tab("t_old", 2, None)],
+            "tabs": [tab("t_ds", Some("deepseek")), tab("t_old", None)],
             "view": { "panes": [null], "arrangement": null, "ratios": [], "active": 0, "zoomed": null,
                       "sidebar": "expanded", "sidebar_width": 280, "shell_hidden": false, "grouped": false },
             "launcher": {}

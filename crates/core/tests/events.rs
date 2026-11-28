@@ -114,7 +114,8 @@ async fn events_send_snapshot_on_connect_and_change() {
     assert_eq!(event["type"], "sessions");
     let sessions = event["data"]["sessions"].as_array().unwrap();
     assert_eq!(sessions.len(), 1);
-    assert_eq!(sessions[0]["number"], 1);
+    assert_eq!(sessions[0]["terminal_id"], "t1");
+    assert!(sessions[0].get("number").is_none());
 }
 
 #[tokio::test]

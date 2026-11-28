@@ -172,16 +172,16 @@ async fn resume_restarts_ended_tab_in_place() {
     assert_eq!(res.status(), StatusCode::OK);
     let started = json_of(res).await;
     assert_eq!(started["tab_id"], b.as_str());
-    assert_eq!(started["number"], before["sessions"][1]["number"]);
+    assert_eq!(started["terminal_id"], before["sessions"][1]["terminal_id"]);
 
     let after = sessions(&app).await;
     let rows = after["sessions"].as_array().unwrap();
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0], before["sessions"][0]);
     assert_eq!(rows[0]["tab_id"], a.as_str());
-    // Same id, number, name and place; only the state changed.
+    // Same id, name and place; only the state changed.
     assert_eq!(rows[1]["tab_id"], b.as_str());
-    assert_eq!(rows[1]["number"], before["sessions"][1]["number"]);
+    assert_eq!(rows[1]["terminal_id"], before["sessions"][1]["terminal_id"]);
     assert_eq!(rows[1]["name"], "beta");
     assert_eq!(rows[1]["state"]["kind"], "running");
     assert_eq!(state.live_session_count(), 1);

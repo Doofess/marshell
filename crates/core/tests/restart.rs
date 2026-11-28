@@ -301,7 +301,7 @@ async fn restart_starts_a_new_process_in_the_same_row_in_the_new_mode() {
     assert_eq!(res.status(), StatusCode::OK);
     let started = json_of(res).await;
     assert_eq!(started["tab_id"], tab.as_str());
-    assert_eq!(started["number"], before["sessions"][0]["number"]);
+    assert_eq!(started["terminal_id"], before["sessions"][0]["terminal_id"]);
 
     let after = sessions(&app).await;
     let rows = after["sessions"].as_array().unwrap();

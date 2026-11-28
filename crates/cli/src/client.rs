@@ -15,12 +15,15 @@ pub struct NotRunning;
 /// Printed when the app is closed.
 pub const NOT_RUNNING: &str = "Marshell isn't running.";
 
+/// Printed for a bare number where a terminal is wanted: terminals were numbered once, and are named by id now.
+pub const NUMBERS_GONE: &str = "Terminals have ids now, such as t7. `marshell list` prints them.";
+
 /// Why the core did not fill a prompt line. Each one prints as one line.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Refusal {
     /// The core's own line (a text refusal, a 404, a paused session, or a failure to reach it): printed as it is.
     Line(String),
-    /// The session has ended: the line names the session by number.
+    /// The terminal has ended: the line names it by id.
     Ended,
     /// The agent wasn't ready within the core's 30 s.
     NotReady,
@@ -29,15 +32,15 @@ pub enum Refusal {
 }
 
 impl Refusal {
-    /// The line to print for session `number`.
-    pub fn message(&self, number: u32) -> String {
+    /// The line to print for the terminal with id `terminal_id`.
+    pub fn message(&self, terminal_id: &str) -> String {
         match self {
             Refusal::Line(line) => line.clone(),
-            Refusal::Ended => format!("Session {number} has ended, so it can't take text."),
+            Refusal::Ended => format!("Terminal {terminal_id} has ended, so it can't take text."),
             Refusal::NotReady => {
-                format!("Session {number} wasn't ready within 30 s, so its prompt line wasn't filled.")
+                format!("Terminal {terminal_id} wasn't ready within 30 s, so its prompt line wasn't filled.")
             }
-            Refusal::Waiting => format!("Session {number} is waiting for an answer, so it can't take text."),
+            Refusal::Waiting => format!("Terminal {terminal_id} is waiting for an answer, so it can't take text."),
         }
     }
 }
@@ -166,14 +169,23 @@ impl Client {
     }
 }
 
-/// The open session `session` names: a number matches only `sessions` (open rows), and any other string must be a
-/// tab id. A closed row never matches, as its number may belong to another session by now.
-pub fn resolve<'a>(snapshot: &'a SessionsSnapshot, session: &str) -> Option<&'a SessionInfo> {
-    if !session.is_empty() && session.bytes().all(|b| b.is_ascii_digit()) {
-        let number: u32 = session.parse().ok()?;
-        return snapshot.sessions.iter().find(|s| s.number == number);
+/// Whether `arg` is a number as terminals were once named: ASCII digits, or `#` and ASCII digits. `send`, `focus` and
+/// `open` answer it with `NUMBERS_GONE` before they connect, so a number never reaches another terminal.
+pub fn number_form(arg: &str) -> bool {
+    let digits = arg.strip_prefix('#').unwrap_or(arg);
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// The open terminal `arg` names: the first open row whose id or tab id equals it, ignoring ASCII case. A closed row
+/// never matches.
+pub fn resolve<'a>(snapshot: &'a SessionsSnapshot, arg: &str) -> Option<&'a SessionInfo> {
+    if arg.is_empty() {
+        return None;
     }
-    snapshot.sessions.iter().find(|s| s.tab_id == session)
+    snapshot
+        .sessions
+        .iter()
+        .find(|s| s.terminal_id.eq_ignore_ascii_case(arg) || s.tab_id.eq_ignore_ascii_case(arg))
 }
 
 /// The refusal for a 409 body `{"reason": ..}`.
@@ -204,7 +216,7 @@ pub fn ended_live() -> marshell_protocol::api::LiveStatus {
 #[cfg(test)]
 pub fn sample(number: u32, tab: &str, state: marshell_protocol::api::SessionState) -> SessionInfo {
     let mut row: SessionInfo = serde_json::from_value(serde_json::json!({
-        "tab_id": tab, "terminal_id": format!("t{number}"), "number": number, "name": format!("Session {number}"), "agent": "claude",
+        "tab_id": tab, "terminal_id": format!("t{number}"), "name": format!("Session {number}"), "agent": "claude",
         "profile_id": "claude", "cwd": "C:\\work\\app", "project": "C:\\work", "mode": "plan",
         "state": { "kind": "running" }, "command": { "kind": "unknown" },
     }))
@@ -219,39 +231,66 @@ mod tests {
     use marshell_protocol::api::SessionState;
 
     #[test]
-    fn resolve_matches_open_numbers_and_tab_ids() {
+    fn resolve_matches_open_ids_and_tab_ids() {
         let snapshot = SessionsSnapshot {
             sessions: vec![
                 sample(1, "tab-a", SessionState::Running),
                 sample(6, "tab-six", SessionState::Ended),
             ],
-            // Number 2 was closed and may be handed out again.
             closed: vec![sample(2, "tab-closed", SessionState::Ended)],
         };
-        assert_eq!(resolve(&snapshot, "1").unwrap().tab_id, "tab-a");
-        assert_eq!(resolve(&snapshot, "6").unwrap().tab_id, "tab-six");
-        assert_eq!(resolve(&snapshot, "tab-a").unwrap().number, 1);
-        // A closed session matches neither by number nor by tab id.
-        assert!(resolve(&snapshot, "2").is_none());
+        assert_eq!(resolve(&snapshot, "t1").unwrap().tab_id, "tab-a");
+        assert_eq!(resolve(&snapshot, "T1").unwrap().tab_id, "tab-a");
+        assert_eq!(resolve(&snapshot, "t6").unwrap().tab_id, "tab-six");
+        assert_eq!(resolve(&snapshot, "tab-a").unwrap().terminal_id, "t1");
+        assert_eq!(resolve(&snapshot, "TAB-A").unwrap().terminal_id, "t1");
+        // A closed row matches neither by id nor by tab id.
+        assert!(resolve(&snapshot, "t2").is_none());
         assert!(resolve(&snapshot, "tab-closed").is_none());
-        // No partial matches, no signs.
+        // No partial matches, no signs, no bare numbers.
         assert!(resolve(&snapshot, "tab").is_none());
         assert!(resolve(&snapshot, "+1").is_none());
+        assert!(resolve(&snapshot, "1").is_none());
         assert!(resolve(&snapshot, "").is_none());
     }
 
     #[test]
+    fn number_forms() {
+        for arg in ["6", "#6", "12", "007", "#12"] {
+            assert!(number_form(arg), "{arg}");
+        }
+        for arg in [
+            "t6",
+            "+1",
+            "#",
+            "",
+            "6a",
+            "#6a",
+            "##6",
+            "-1",
+            " 6",
+            "\u{0666}",
+            "#\u{0666}",
+        ] {
+            assert!(!number_form(arg), "{arg:?}");
+        }
+    }
+
+    #[test]
     fn a_refusal_prints_as_one_line() {
-        assert_eq!(Refusal::Ended.message(4), "Session 4 has ended, so it can't take text.");
         assert_eq!(
-            Refusal::NotReady.message(4),
-            "Session 4 wasn't ready within 30 s, so its prompt line wasn't filled."
+            Refusal::Ended.message("t4"),
+            "Terminal t4 has ended, so it can't take text."
         );
         assert_eq!(
-            Refusal::Waiting.message(4),
-            "Session 4 is waiting for an answer, so it can't take text."
+            Refusal::NotReady.message("t4"),
+            "Terminal t4 wasn't ready within 30 s, so its prompt line wasn't filled."
         );
-        assert_eq!(Refusal::Line("x".into()).message(4), "x");
+        assert_eq!(
+            Refusal::Waiting.message("t4"),
+            "Terminal t4 is waiting for an answer, so it can't take text."
+        );
+        assert_eq!(Refusal::Line("x".into()).message("t4"), "x");
     }
 
     #[test]

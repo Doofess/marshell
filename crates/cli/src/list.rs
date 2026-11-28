@@ -1,4 +1,4 @@
-//! `marshell list [--json]`: the open sessions of the running app.
+//! `marshell list [--json]`: the open terminals of the running app.
 //!
 //! Exit codes: 0 listed, 1 the app is closed or could not be reached.
 
@@ -7,13 +7,15 @@ use marshell_protocol::api::{SessionInfo, SessionState};
 use serde::Serialize;
 use std::io::{self, Write};
 
-/// The table: a header and one row per session, padded with spaces. `"No sessions."` when there are none.
+/// The table: a header and one row per terminal, padded with spaces. `"No terminals."` when there are none.
 pub fn table(sessions: &[SessionInfo]) -> String {
     if sessions.is_empty() {
-        return "No sessions.".to_string();
+        return "No terminals.".to_string();
     }
     let admin = sessions.iter().any(|s| s.elevated);
-    let mut header: Vec<String> = ["#", "NAME", "AGENT", "STATE", "MODE"].map(String::from).into();
+    let mut header: Vec<String> = ["ID", "PROJECT", "NAME", "AGENT", "STATE", "MODE"]
+        .map(String::from)
+        .into();
     if admin {
         header.push("ADMIN".into());
     }
@@ -21,7 +23,8 @@ pub fn table(sessions: &[SessionInfo]) -> String {
     let mut rows = vec![header];
     for s in sessions {
         let mut row = vec![
-            s.number.to_string(),
+            s.terminal_id.clone(),
+            project_name(&s.project),
             s.name.clone(),
             s.agent.clone().unwrap_or_else(|| "-".into()),
             state_word(s).to_string(),
@@ -49,11 +52,11 @@ pub fn table(sessions: &[SessionInfo]) -> String {
         .join("\n")
 }
 
-/// The sessions as a JSON array, one object per session.
+/// The terminals as a JSON array, one object per terminal.
 pub fn json(sessions: &[SessionInfo]) -> String {
     #[derive(Serialize)]
     struct Row<'a> {
-        number: u32,
+        id: &'a str,
         tab_id: &'a str,
         name: &'a str,
         agent: Option<&'a str>,
@@ -66,7 +69,7 @@ pub fn json(sessions: &[SessionInfo]) -> String {
     let rows: Vec<Row> = sessions
         .iter()
         .map(|s| Row {
-            number: s.number,
+            id: &s.terminal_id,
             tab_id: &s.tab_id,
             name: &s.name,
             agent: s.agent.as_deref(),
@@ -78,6 +81,15 @@ pub fn json(sessions: &[SessionInfo]) -> String {
         })
         .collect();
     serde_json::to_string_pretty(&rows).unwrap_or_else(|_| "[]".into())
+}
+
+/// The last folder of a project path, split at both `/` and `\`, or `-` when there is none.
+fn project_name(project: &str) -> String {
+    project
+        .split(['/', '\\'])
+        .rfind(|part| !part.is_empty())
+        .unwrap_or("-")
+        .to_string()
 }
 
 fn state_word(s: &SessionInfo) -> &'static str {
@@ -139,8 +151,14 @@ mod tests {
         let text = table(&sessions);
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 3, "{text}");
-        assert!(
-            lines[0].starts_with('#') && lines[0].contains("NAME") && lines[0].contains("STATE"),
+        assert_eq!(
+            lines[0].split_whitespace().collect::<Vec<_>>(),
+            ["ID", "PROJECT", "NAME", "AGENT", "STATE", "MODE", "CWD"],
+            "{text}"
+        );
+        assert_eq!(
+            lines[1].split_whitespace().take(4).collect::<Vec<_>>(),
+            ["t1", "work", "Session", "1"],
             "{text}"
         );
         assert!(
@@ -154,17 +172,26 @@ mod tests {
         assert_eq!(lines[2].find("build"), Some(name_col));
         assert!(lines.iter().all(|l| l == &l.trim_end()), "no trailing spaces");
 
-        assert_eq!(table(&[]), "No sessions.");
+        assert_eq!(table(&[]), "No terminals.");
 
         let parsed: serde_json::Value = serde_json::from_str(&json(&sessions)).unwrap();
         assert_eq!(
             parsed[0],
             serde_json::json!({
-                "number": 1, "tab_id": "tab-a", "name": "Session 1", "agent": "claude", "state": "running",
+                "id": "t1", "tab_id": "tab-a", "name": "Session 1", "agent": "claude", "state": "running",
                 "cwd": "C:\\work\\app", "project": "C:\\work", "mode": "plan",
                 "elevated": false,
             })
         );
+        // The id comes first, and no row has a number.
+        let keys: Vec<&str> = parsed[0].as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(
+            keys,
+            [
+                "id", "tab_id", "name", "agent", "state", "cwd", "project", "mode", "elevated"
+            ]
+        );
+        assert!(parsed[0].get("number").is_none());
         assert_eq!(parsed[1]["state"], "exited");
         assert!(parsed[1]["agent"].is_null() && parsed[1]["mode"].is_null());
         assert_eq!(json(&[]).trim(), "[]");
@@ -188,6 +215,21 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(&json(&sessions)).unwrap();
         assert_eq!(parsed[0]["elevated"], false);
         assert_eq!(parsed[1]["elevated"], true);
+    }
+
+    #[test]
+    fn the_project_column_is_the_last_folder_or_a_dash() {
+        let mut slash = sample(1, "a", SessionState::Running);
+        slash.project = "/home/me/app/".into();
+        let mut back = sample(2, "b", SessionState::Running);
+        back.project = r"C:\work\site\".into();
+        let mut none = sample(3, "c", SessionState::Running);
+        none.project = String::new();
+        let text = table(&[slash, back, none]);
+        let cols: Vec<Vec<&str>> = text.lines().map(|l| l.split_whitespace().collect()).collect();
+        assert_eq!(cols[1][1], "app", "{text}");
+        assert_eq!(cols[2][1], "site", "{text}");
+        assert_eq!(cols[3][1], "-", "{text}");
     }
 
     #[test]

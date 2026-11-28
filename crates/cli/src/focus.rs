@@ -1,20 +1,25 @@
-//! `marshell focus <session>`: brings Marshell's window to a session.
+//! `marshell focus <terminal>`: brings Marshell's window to a terminal.
 //!
-//! Exit codes: 0 asked the window to show the session, 1 refused, failed, or the app is closed and wasn't started.
+//! Exit codes: 0 asked the window to show the terminal, 1 refused, failed, or the app is closed and wasn't started.
 
-use crate::client::{NOT_RUNNING, resolve};
+use crate::client::{NOT_RUNNING, NUMBERS_GONE, number_form, resolve};
 use crate::start::ensure_running;
 use std::io::{self, BufRead, Write};
 
 pub fn run(
     env: &dyn Fn(&str) -> Option<String>,
-    session: &str,
+    terminal: &str,
     start: bool,
     stdin_is_tty: bool,
     ask: &mut dyn BufRead,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> i32 {
+    // A number is answered first: with `--start` nothing is started for it either.
+    if number_form(terminal) {
+        let _ = writeln!(err, "{NUMBERS_GONE}");
+        return 1;
+    }
     let client = match ensure_running(env, stdin_is_tty, ask, out, start) {
         Ok(client) => client,
         Err(line) => {
@@ -33,8 +38,8 @@ pub fn run(
             return 1;
         }
     };
-    let Some(row) = resolve(&snapshot, session) else {
-        let _ = writeln!(err, "No session {session}.");
+    let Some(row) = resolve(&snapshot, terminal) else {
+        let _ = writeln!(err, "No terminal {terminal}.");
         return 1;
     };
     // Windows lets a process bring its window forward only when the one that is allowed to has said so. The app

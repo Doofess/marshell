@@ -438,7 +438,6 @@ mod tests {
         SessionInfo {
             tab_id: "t1".into(),
             terminal_id: "t1".into(),
-            number: 1,
             name: "s1".into(),
             agent: None,
             profile_id: "p".into(),

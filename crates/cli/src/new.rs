@@ -1,4 +1,4 @@
-//! `marshell new [options]`: starts a session in the running app, and with `--prompt` puts text on its prompt line
+//! `marshell new [options]`: starts a terminal in the running app, and with `--prompt` puts text on its prompt line
 //! once the agent is ready. Marshell never presses Enter, so the person does that themselves.
 //!
 //! Exit codes: 0 started (and filled), 1 refused, failed, or the app is closed and wasn't started.
@@ -20,11 +20,11 @@ pub struct Options {
     pub start: bool,
 }
 
-/// The size the session starts at: the window resizes it when it attaches.
+/// The size the terminal starts at: the window resizes it when it attaches.
 const COLS: u16 = 120;
 const ROWS: u16 = 30;
 
-/// The request that creates the session. `prompt` is always `None`: the core's first-prompt argument starts the
+/// The request that creates the terminal. `prompt` is always `None`: the core's first-prompt argument starts the
 /// agent with the text as an argument, which `--prompt` must not do. The text goes in through `fill`, once the agent
 /// is ready, as a line the person sends.
 pub fn create_request(
@@ -84,19 +84,19 @@ pub fn run(
             return 1;
         }
     };
-    let number = created.number;
-    let _ = writeln!(out, "Started session {number}.");
+    let id = created.terminal_id.as_str();
+    let _ = writeln!(out, "Started terminal {id}.");
     let Some(prompt) = options.prompt else {
         return 0;
     };
-    // The core holds the text back until the agent is ready, up to 30 s. A session that wasn't ready stays open.
+    // The core holds the text back until the agent is ready, up to 30 s. A terminal that wasn't ready stays open.
     match client.fill(&created.tab_id, &prompt, true) {
         Ok(()) => {
-            let _ = writeln!(out, "Filled session {number}'s prompt line.");
+            let _ = writeln!(out, "Filled terminal {id}'s prompt line.");
             0
         }
         Err(refusal) => {
-            let _ = writeln!(err, "{}", refusal.message(number));
+            let _ = writeln!(err, "{}", refusal.message(id));
             1
         }
     }

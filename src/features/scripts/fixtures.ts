@@ -18,7 +18,6 @@ export const scriptsFixture = (over: Partial<RepoScripts> = {}): RepoScripts => 
 export const infoFixture = (over: Partial<SessionInfo> = {}): SessionInfo => ({
   tab_id: "t1",
   terminal_id: "t1",
-  number: 1,
   name: "dev",
   agent: null,
   profile_id: "default",

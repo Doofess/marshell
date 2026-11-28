@@ -707,7 +707,6 @@ mod tests {
         SessionInfo {
             tab_id: format!("t{number}"),
             terminal_id: format!("t{number}"),
-            number,
             name: format!("s{number}"),
             agent: Some("claude".into()),
             profile_id: "p".into(),

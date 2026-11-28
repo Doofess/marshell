@@ -508,7 +508,7 @@ pub(super) async fn folder_for(st: &AppState, run: &Resolved, requested: Option<
     start_folder(run, requested, fallback)
 }
 
-/// Reserves a number, starts the process and records it. A failed spawn gives the number back.
+/// Reserves a terminal id, starts the process and records it. A failed spawn drops the row; its id is not given out again.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn start_session(
     st: &AppState,
@@ -632,13 +632,7 @@ async fn start_session_as(
         st.0.registry.release(&tab_id);
         return Err(err);
     }
-    // Until slice 6aa-1 removes the number, it is read from the new row.
-    let number = st.0.registry.row(&tab_id).map_or(0, |row| row.number);
-    Ok(CreateSessionResponse {
-        tab_id,
-        terminal_id,
-        number,
-    })
+    Ok(CreateSessionResponse { tab_id, terminal_id })
 }
 
 /// Links `tab_id` to the Copilot CLI session Marshell named in the launch (`--session-id`), so a Restart finds it with the
@@ -1447,7 +1441,6 @@ pub(super) async fn resume_as(
         Ok(()) => Ok(CreateSessionResponse {
             tab_id: tab,
             terminal_id: info.terminal_id,
-            number: info.number,
         }),
         Err(err) => {
             st.0.registry.set_state(&tab, previous);
@@ -1575,7 +1568,6 @@ pub(super) async fn restart_as(
         Ok(()) => Ok(CreateSessionResponse {
             tab_id: tab,
             terminal_id: info.terminal_id,
-            number: info.number,
         }),
         Err(err) => {
             // The old process is gone, so the row cannot go back to Running. Only this run's generation counts:

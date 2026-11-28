@@ -53,7 +53,7 @@ describe("the window's trusted path", () => {
   });
 
   const size = { cols: 100, rows: 30 };
-  const started = { tab_id: "t9", number: 2 };
+  const started = { tab_id: "t9", terminal_id: "t2" };
 
   it("creates an administrator session through elevated_create and any other through the API", async () => {
     const ask = vi.fn().mockResolvedValue(started);
