@@ -4,7 +4,7 @@ import { nameContainsLabel } from "../../lib/labelInName";
 import { TrayMenu } from "./TrayMenu";
 import type { TrayState } from "./trayItems";
 
-const wait = (id: string, project: string, name: string, status: "needs-permission" | "needs-question" = "needs-permission") => ({ id, project, name, status, phrase: status === "needs-permission" ? "Wants to run `npm test`" : "Has a question", agent: "claude" as const });
+const wait = (id: string, project: string, name: string, status: "needs-permission" | "needs-question" = "needs-permission") => ({ id, project, projectKey: `C:/w/${project}`, name, status, phrase: status === "needs-permission" ? "Wants to run `npm test`" : "Has a question", agent: "claude" as const });
 const state: TrayState = { os: "windows", sessions: [wait("tab-a", "my-app", "api-server"), wait("tab-b", "terraform", "infra", "needs-question")], paused: false, doctorIssues: 4, departures: true };
 const html = (s: Partial<TrayState> = {}, caption = false) => renderToStaticMarkup(<TrayMenu state={{ ...state, ...s }} caption={caption} />);
 

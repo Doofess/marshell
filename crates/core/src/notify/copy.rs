@@ -3,6 +3,7 @@
 //! fit on a line is not shown.
 
 use super::{Banner, BannerAction};
+use crate::projects::same_path;
 use marshell_protocol::api::SessionInfo;
 
 /// The longest permission phrase a banner shows; longer, or with a line break, it says it does not fit.
@@ -15,6 +16,9 @@ pub struct Who {
     pub name: String,
     /// The project folder's name; empty when the session has none.
     pub project: String,
+    /// The terminal's folder below its project, when another terminal of the project has the same name in a
+    /// different folder; empty otherwise (and at the project's own folder).
+    pub folder: String,
 }
 
 impl Who {
@@ -29,15 +33,35 @@ impl Who {
             tab_id: info.tab_id.clone(),
             name: info.name.clone(),
             project: project.to_string(),
+            folder: String::new(),
         }
     }
 
-    /// "my-app · api-server", or the name alone with no project.
+    /// Like `of`, with the folder added when another terminal in `all` has the same project and name but
+    /// a different folder.
+    pub fn among(info: &SessionInfo, all: &[SessionInfo]) -> Who {
+        let mut who = Who::of(info);
+        let twin = |o: &&SessionInfo| {
+            o.tab_id != info.tab_id
+                && o.name == info.name
+                && same_path(&o.project, &info.project)
+                && !same_path(&o.subfolder, &info.subfolder)
+        };
+        if !who.project.is_empty() && all.iter().any(|o| twin(&o)) {
+            who.folder = info.subfolder.clone();
+        }
+        who
+    }
+
+    /// "my-app · api-server", or the name alone with no project; "my-app · pwsh (src\api)" when the folder tells
+    /// two terminals of one name apart.
     pub fn label(&self) -> String {
         if self.project.is_empty() {
             self.name.clone()
-        } else {
+        } else if self.folder.is_empty() {
             format!("{} · {}", self.project, self.name)
+        } else {
+            format!("{} · {} ({})", self.project, self.name, self.folder)
         }
     }
 
@@ -154,7 +178,85 @@ mod tests {
             tab_id: tab.into(),
             name: name.into(),
             project: project.into(),
+            folder: String::new(),
         }
+    }
+
+    fn info(project: &str) -> SessionInfo {
+        SessionInfo {
+            tab_id: "t".into(),
+            name: "n".into(),
+            agent: None,
+            profile_id: "p".into(),
+            cwd: String::new(),
+            project: project.into(),
+            subfolder: String::new(),
+            mode: None,
+            state: marshell_protocol::api::SessionState::Running,
+            command: marshell_protocol::api::CommandState::Unknown,
+            paused: false,
+            foreground: None,
+            live: None,
+            activity: None,
+            status_note: None,
+            muted: false,
+            elevated: false,
+            attention: None,
+            stuck: None,
+            preset: None,
+            ports: Vec::new(),
+            script: None,
+            setup: None,
+            references: None,
+        }
+    }
+
+    fn row(tab: &str, name: &str, project: &str, subfolder: &str) -> SessionInfo {
+        let mut i = info(project);
+        i.tab_id = tab.into();
+        i.name = name.into();
+        i.subfolder = subfolder.into();
+        i
+    }
+
+    #[test]
+    fn a_repeated_name_adds_its_folder() {
+        let all = [
+            row("a", "pwsh", r"C:\w\billing", ""),
+            row("b", "pwsh", r"C:\w\billing", r"src\api"),
+        ];
+        assert_eq!(Who::among(&all[1], &all).label(), r"billing · pwsh (src\api)");
+        assert_eq!(Who::among(&all[0], &all).label(), "billing · pwsh");
+    }
+
+    #[test]
+    fn twins_in_one_folder_read_the_same() {
+        let all = [
+            row("a", "pwsh", r"C:\w\billing", r"src\api"),
+            row("b", "pwsh", r"C:\w\billing", r"src\api"),
+        ];
+        assert_eq!(Who::among(&all[0], &all).label(), "billing · pwsh");
+        assert_eq!(Who::among(&all[1], &all).label(), "billing · pwsh");
+    }
+
+    #[test]
+    fn a_name_repeated_in_another_project_adds_nothing() {
+        let all = [
+            row("a", "pwsh", r"C:\w\billing", r"src\api"),
+            row("b", "pwsh", r"C:\w\site", ""),
+        ];
+        assert_eq!(Who::among(&all[0], &all).label(), "billing · pwsh");
+    }
+
+    #[test]
+    fn the_project_folder_adds_nothing() {
+        let all = [
+            row("a", "pwsh", r"C:\w\billing", ""),
+            row("b", "pwsh", r"C:\w\billing", r"src\api"),
+            row("c", "web", r"C:\w\billing", ""),
+        ];
+        assert_eq!(Who::among(&all[0], &all).label(), "billing · pwsh");
+        assert_eq!(Who::among(&all[2], &all).label(), "billing · web");
     }
 
     fn api() -> Who {
@@ -236,31 +338,6 @@ mod tests {
 
     #[test]
     fn the_project_is_the_folders_name() {
-        let info = |project: &str| marshell_protocol::api::SessionInfo {
-            tab_id: "t".into(),
-            name: "n".into(),
-            agent: None,
-            profile_id: "p".into(),
-            cwd: String::new(),
-            project: project.into(),
-            mode: None,
-            state: marshell_protocol::api::SessionState::Running,
-            command: marshell_protocol::api::CommandState::Unknown,
-            paused: false,
-            foreground: None,
-            live: None,
-            activity: None,
-            status_note: None,
-            muted: false,
-            elevated: false,
-            attention: None,
-            stuck: None,
-            preset: None,
-            ports: Vec::new(),
-            script: None,
-            setup: None,
-            references: None,
-        };
         assert_eq!(Who::of(&info("C:\\work\\my-app")).project, "my-app");
         assert_eq!(Who::of(&info("/home/me/my-app/")).project, "my-app");
         assert_eq!(Who::of(&info("")).project, "");

@@ -35,6 +35,7 @@ const snapshot = (names: string[]): SessionsSnapshot => ({
     profile_id: "p",
     cwd: "C:/x",
     project: "C:/x",
+    subfolder: "",
     mode: null,
     state: { kind: "running" },
     command: { kind: "unknown" },

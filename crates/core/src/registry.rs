@@ -309,6 +309,7 @@ impl Registry {
         setup: Option<SetupResult>,
     ) {
         let name = relaunch.name.clone();
+        let project = crate::projects::project_of(&relaunch.cwd);
         state.open.push(Entry {
             info: SessionInfo {
                 tab_id: tab_id.to_string(),
@@ -316,7 +317,8 @@ impl Registry {
                 agent: relaunch.agent.clone(),
                 profile_id: relaunch.profile_id.clone(),
                 cwd: relaunch.cwd.clone(),
-                project: crate::projects::project_of(&relaunch.cwd),
+                subfolder: crate::projects::subfolder_of(&relaunch.cwd, &project),
+                project,
                 mode: relaunch.mode,
                 preset: relaunch.preset.clone(),
                 state: SessionState::Running,
@@ -362,6 +364,7 @@ impl Registry {
         let mut state = self.state.lock().unwrap();
         for tab in tabs {
             let generation = state.next_generation();
+            let project = crate::projects::project_of(&tab.cwd);
             state.open.push(Entry {
                 info: SessionInfo {
                     tab_id: tab.tab_id.clone(),
@@ -369,7 +372,8 @@ impl Registry {
                     agent: tab.agent.clone(),
                     profile_id: tab.profile_id.clone(),
                     cwd: tab.cwd.clone(),
-                    project: crate::projects::project_of(&tab.cwd),
+                    subfolder: crate::projects::subfolder_of(&tab.cwd, &project),
+                    project,
                     mode: tab.mode,
                     preset: tab.preset.clone(),
                     state: SessionState::Ended,

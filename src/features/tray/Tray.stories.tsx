@@ -12,6 +12,7 @@ export default meta;
 const wait = (id: string, project: string, name: string, status: TraySession["status"] = "needs-permission"): TraySession => ({
   id,
   project,
+  projectKey: `C:/w/${project}`,
   name,
   status,
   phrase: status === "needs-permission" ? "Wants to run `npm test`" : "Has a question",

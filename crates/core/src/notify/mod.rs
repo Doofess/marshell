@@ -120,6 +120,7 @@ mod tests {
                 profile_id: "p".into(),
                 cwd: String::new(),
                 project: String::new(),
+                subfolder: String::new(),
                 mode: None,
                 state: SessionState::Running,
                 command: CommandState::Unknown,

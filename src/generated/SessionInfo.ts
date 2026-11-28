@@ -25,6 +25,13 @@ agent: string | null, profile_id: string, cwd: string,
  */
 project: string, 
 /**
+ * `cwd` relative to `project`, for telling terminals of one name apart. Empty at the project's own folder
+ * (and with no project). Below the project it is the rest of the path, in `cwd`'s own style of separators
+ * (`src\api`, or `src/api` for a WSL terminal), with no leading or trailing separator. Outside the project's
+ * folder (a terminal that left its repository, or a linked worktree elsewhere) it is `cwd` in full.
+ */
+subfolder: string, 
+/**
  * The mode the process started in. None for a plain shell, or an agent started with no mode.
  */
 mode: SessionMode | null, state: SessionState, 

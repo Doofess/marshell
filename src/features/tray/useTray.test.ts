@@ -69,7 +69,7 @@ describe("traySessions", () => {
   });
   it("falls back to a held request's own session when its row is missing", () => {
     const s = traySessions([entry("gone", { session: { name: "ghost", agent: "claude", project: "C:/dev/haunted" } })], []);
-    expect(s).toEqual([{ id: "gone", project: "haunted", name: "ghost", status: "needs-permission", phrase: "Needs your permission", agent: "claude" }]);
+    expect(s).toEqual([{ id: "gone", project: "haunted", projectKey: "C:/dev/haunted", name: "ghost", status: "needs-permission", phrase: "Needs your permission", agent: "claude" }]);
   });
   it("lists a tab once, like the count does, however many requests it holds", () => {
     expect(traySessions([entry("a", { id: "1" }), entry("a", { id: "2" })], [row({ id: "a" })])).toHaveLength(1);
@@ -78,7 +78,7 @@ describe("traySessions", () => {
 
 describe("trayModel", () => {
   const base: TrayState = { os: "windows", sessions: [], paused: false, doctorIssues: null, departures: false };
-  const wait = (n: number) => ({ id: `t${n}`, project: "p", name: `s${n}`, status: "needs-permission" as const, phrase: "p", agent: "claude" as const });
+  const wait = (n: number) => ({ id: `t${n}`, project: "p", projectKey: "C:/w/p", name: `s${n}`, status: "needs-permission" as const, phrase: "p", agent: "claude" as const });
   it("counts every waiting session, not only the five the menu lists", () => {
     const m = trayModel({ ...base, sessions: Array.from({ length: 8 }, (_, i) => wait(i + 1)) });
     expect(m.waiting).toBe(8);

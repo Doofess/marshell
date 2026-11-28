@@ -10,6 +10,8 @@ export type NotifyEvent = {
   kind: NotifyKind;
   name: string;
   project?: string;
+  /** The folder that tells this terminal from another of the same project and name; the core's `Who::among` decides. */
+  folder?: string;
   detail?: string;
   risky?: boolean;
   windowFocused?: boolean;

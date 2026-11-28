@@ -18,6 +18,8 @@ export type RowModel = {
   project: string;
   /** What groups rows: the repository root, so two repositories that share a folder name stay apart. */
   projectKey: string;
+  /** The terminal's folder below its project ("" at the project's own folder), as the core gives it. Banners, notifications and the tray add it to a repeated name. */
+  subfolder?: string;
   branch?: string;
   /** The session runs in a task's worktree: the row says "Task" and offers its review. Set by the window from the core's task list. */
   task?: boolean;

@@ -5,9 +5,33 @@ import type { Density, RowModel } from "./types";
 
 /**
  * A terminal named away from its row: "billing · claude" (the project's last folder, then the name), or the name alone
- * when it has no project. No number or id is ever part of it.
+ * when it has no project. No number or id is ever part of it. With a `folder` (see `labelAmong`) it reads
+ * "billing · pwsh (src\api)".
  */
-export const terminalLabel = (r: { project?: string; name: string }): string => (r.project ? `${r.project} · ${r.name}` : r.name);
+export const terminalLabel = (r: { project?: string; name: string; folder?: string }): string =>
+  r.project ? (r.folder ? `${r.project} · ${r.name} (${r.folder})` : `${r.project} · ${r.name}`) : r.name;
+
+/** Folders compare as the core does: either separator, no case, no trailing separator. */
+const folderKey = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+
+/**
+ * The folder that tells a terminal from another of the same project and name, or "" when none does: some other terminal
+ * of `rows` has this project and exactly this name in a different folder, and this one is below the project's folder.
+ * The core's `Who::among` (notify/copy.rs) gives banners and notifications the same result.
+ */
+export function folderAmong(row: { id: string; name: string; projectKey: string; subfolder?: string }, rows: ReadonlyArray<{ id: string; name: string; projectKey: string; subfolder?: string }>): string {
+  if (!row.projectKey) return "";
+  const twin = rows.some(
+    (o) => o.id !== row.id && o.name === row.name && folderKey(o.projectKey) === folderKey(row.projectKey) && folderKey(o.subfolder ?? "") !== folderKey(row.subfolder ?? ""),
+  );
+  return twin ? (row.subfolder ?? "") : "";
+}
+
+/** A terminal named away from its row, with its folder added when another of the project has the same name: "billing · pwsh (src\api)". Banners, notifications and the tray only. */
+export const labelAmong = (
+  row: { id: string; name: string; project: string; projectKey: string; subfolder?: string },
+  rows: ReadonlyArray<{ id: string; name: string; projectKey: string; subfolder?: string }>,
+): string => terminalLabel({ project: row.project, name: row.name, folder: folderAmong(row, rows) });
 
 /** Strips Markdown code ticks so screen readers don't read "backtick". */
 const plain = (s: string) => s.replace(/`/g, "");

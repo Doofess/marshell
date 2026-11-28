@@ -194,6 +194,34 @@ pub fn project_of(cwd: &str) -> String {
     repo_root(Path::new(cwd)).map_or_else(|| cwd.to_string(), |root| root.to_string_lossy().into_owned())
 }
 
+/// `cwd` relative to its project's folder, for telling two terminals of one name apart: empty at the project's own
+/// folder, the rest of the path below it (in `cwd`'s own spelling, no leading or trailing separator), and `cwd`
+/// in full when it is outside the project. Path text only: the disk is not read.
+pub fn subfolder_of(cwd: &str, project: &str) -> String {
+    if cwd.is_empty() || project.is_empty() {
+        return String::new();
+    }
+    let (cwd, project) = (trim_separators(cwd), trim_separators(project));
+    let norm = |s: &str| {
+        if cfg!(windows) {
+            s.to_ascii_lowercase().replace('\\', "/")
+        } else {
+            s.to_string()
+        }
+    };
+    let (c, p) = (norm(cwd), norm(project));
+    if c == p {
+        return String::new();
+    }
+    // Whole folder names only: `billing-fix` is not inside `billing`.
+    match c.strip_prefix(p.trim_end_matches('/')) {
+        Some(rest) if rest.starts_with('/') => cwd[cwd.len() - rest.len()..]
+            .trim_start_matches(['/', '\\'])
+            .to_string(),
+        _ => cwd.to_string(),
+    }
+}
+
 /// Puts `cwd` at the top of the recent list. The user's home folder and a drive root are never recorded.
 /// Refuses when the file cannot be read (broken, or written by a newer Marshell),
 /// so a file the user may want to repair is never overwritten.
@@ -301,6 +329,47 @@ pub fn list(home: &Path) -> Vec<ProjectInfo> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn a_folder_inside_the_project_is_relative() {
+        assert_eq!(subfolder_of(r"C:\w\billing\src\api", r"C:\w\billing"), r"src\api");
+    }
+
+    #[test]
+    fn the_project_folder_is_empty() {
+        assert_eq!(subfolder_of(r"C:\w\billing", r"C:\w\billing"), "");
+        assert_eq!(subfolder_of(r"C:\w\billing\", r"C:\w\billing"), "");
+    }
+
+    #[test]
+    fn a_folder_outside_is_in_full() {
+        assert_eq!(subfolder_of(r"C:\tmp", r"C:\w\billing"), r"C:\tmp");
+    }
+
+    #[test]
+    fn a_wsl_folder_keeps_its_slashes() {
+        assert_eq!(subfolder_of("/home/me/billing/src/api/", "/home/me/billing"), "src/api");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn case_and_separators_dont_matter_on_windows() {
+        assert_eq!(subfolder_of(r"C:\w\billing\src", "c:/W/Billing"), "src");
+        assert_eq!(subfolder_of("c:/W/Billing/src", r"C:\w\billing"), "src");
+    }
+
+    #[test]
+    fn a_sibling_with_a_longer_name_is_outside() {
+        assert_eq!(subfolder_of(r"C:\w\billing-fix", r"C:\w\billing"), r"C:\w\billing-fix");
+    }
+
+    #[test]
+    fn a_worktree_under_the_project_is_relative() {
+        assert_eq!(
+            subfolder_of(r"C:\w\billing\.worktrees\fix", r"C:\w\billing"),
+            r".worktrees\fix"
+        );
+    }
 
     #[test]
     fn is_inside_means_the_folder_or_below_it() {

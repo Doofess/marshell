@@ -1,11 +1,18 @@
 import { describe, expect, it } from "vitest";
 import { badgeFor, MAX_TRAY_SESSIONS, trayItems, trayTooltip, type TrayState } from "./trayItems";
 
-const wait = (id: string, project: string, name: string, status: "needs-permission" | "needs-question" = "needs-permission") => ({ id, project, name, status, phrase: status === "needs-permission" ? "Wants to run `npm test`" : "Has a question", agent: "claude" as const });
+const wait = (id: string, project: string, name: string, status: "needs-permission" | "needs-question" = "needs-permission") => ({ id, project, projectKey: `C:/w/${project}`, subfolder: "", name, status, phrase: status === "needs-permission" ? "Wants to run `npm test`" : "Has a question", agent: "claude" as const });
 const state: TrayState = { os: "windows", sessions: [wait("tab-a", "my-app", "api-server"), wait("tab-b", "terraform", "infra", "needs-question")], paused: false, doctorIssues: 4, departures: true };
 const ids = (s: TrayState) => trayItems(s).map((i) => i.id);
 
 describe("trayItems", () => {
+  it("adds the folder of a repeated name, and a twin that is not waiting counts", () => {
+    const api = { ...wait("b", "billing", "pwsh"), subfolder: "src\\api" };
+    const root = wait("a", "billing", "pwsh");
+    const labels = (sessions: TrayState["sessions"]) => trayItems({ ...state, sessions }).filter((i) => i.kind === "session").map((i) => i.label);
+    expect(labels([api, root])).toEqual(["billing · pwsh (src\\api): Wants to run `npm test`", "billing · pwsh: Wants to run `npm test`"]);
+    expect(labels([api, { ...root, status: "working", phrase: "" }])).toEqual(["billing · pwsh (src\\api): Wants to run `npm test`"]);
+  });
   it("opens the window first, lists who needs you by project and name, then the actions, then quits last", () => {
     const items = trayItems(state);
     expect(items[0]).toMatchObject({ id: "open", label: "Open Marshell" });

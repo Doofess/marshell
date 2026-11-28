@@ -22,6 +22,7 @@ export const infoFixture = (over: Partial<SessionInfo> = {}): SessionInfo => ({
   profile_id: "default",
   cwd: "C:/dev/app",
   project: "C:/dev/app",
+  subfolder: "",
   mode: null,
   state: { kind: "running" },
   command: { kind: "unknown" } as SessionInfo["command"],

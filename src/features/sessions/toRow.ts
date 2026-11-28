@@ -166,6 +166,7 @@ function rowOf(info: SessionInfo, profiles: Profile[], setup: Partial<Record<Hoo
     name: info.name,
     project: lastSegment(info.project),
     projectKey: info.project,
+    ...(info.subfolder === "" ? {} : { subfolder: info.subfolder }),
     agent,
     // A manifest agent with the generic mark: until the catalog names it (nameAgents), its program's name is the best there is.
     ...(agent === "generic" && info.agent !== null && info.foreground !== null ? { agentName: info.foreground.program } : {}),

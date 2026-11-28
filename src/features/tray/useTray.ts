@@ -29,11 +29,19 @@ export function traySessions(entries: ApprovalRequest[], rows: RowModel[]): Tray
     out.push({
       id: e.tab,
       project: row ? row.project : lastSegment(e.session.project ?? ""),
+      projectKey: row ? row.projectKey : (e.session.project ?? ""),
+      ...(row?.subfolder ? { subfolder: row.subfolder } : {}),
       name: row?.name ?? e.session.name,
       status,
       phrase: (row && WAITING.has(row.status) && row.phrase.trim()) || (status === "needs-question" ? "Has a question" : "Needs your permission"),
       agent: row?.agent ?? e.session.agent,
     });
+  }
+  // The other rows are in the list so a same-named twin makes a waiting terminal add its folder. They never count as waiting:
+  // only a held request does, so a row that reads as waiting without one is listed as idle.
+  for (const r of rows) {
+    if (seen.has(r.id)) continue;
+    out.push({ id: r.id, project: r.project, projectKey: r.projectKey, ...(r.subfolder ? { subfolder: r.subfolder } : {}), name: r.name, status: WAITING.has(r.status) ? "idle" : r.status, phrase: "", agent: r.agent });
   }
   return out;
 }

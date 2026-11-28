@@ -442,6 +442,7 @@ mod tests {
             profile_id: "p".into(),
             cwd: text.clone(),
             project: text,
+            subfolder: String::new(),
             mode: None,
             state: SessionState::Running,
             command: CommandState::Unknown,

@@ -3,6 +3,10 @@ import { BANNER_COMMAND_MAX, batchBanner, bannerFor, DONE_MIN_BACKGROUND_MS, esc
 
 const perm: NotifyEvent = { kind: "needs-permission", name: "api-server", project: "my-app", detail: "npm test" };
 describe("bannerFor: what it says", () => {
+  it("a repeated name adds its folder to the meta line, as the core does", () => {
+    expect(bannerFor({ ...perm, project: "billing", name: "pwsh", folder: "src\\api" }, "windows")!.meta).toBe("billing · pwsh (src\\api)");
+    expect(bannerFor({ ...perm, project: "billing", name: "pwsh" }, "windows")!.meta).toBe("billing · pwsh");
+  });
   it("a permission request names the session and the command and offers Allow and Deny where the OS can", () => {
     const b = bannerFor(perm, "windows")!;
     expect(b.title).toBe("api-server needs you");

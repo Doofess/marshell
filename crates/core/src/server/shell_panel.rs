@@ -93,6 +93,7 @@ impl AppState {
             name,
             agent: None,
             profile_id,
+            subfolder: crate::projects::subfolder_of(&cwd, &project),
             cwd,
             project,
             mode: None,

@@ -170,6 +170,11 @@ pub struct SessionInfo {
     pub cwd: String,
     /// The git repo root of `cwd` (the main checkout, for a task worktree), or `cwd` itself outside git.
     pub project: String,
+    /// `cwd` relative to `project`, for telling terminals of one name apart. Empty at the project's own folder
+    /// (and with no project). Below the project it is the rest of the path, in `cwd`'s own style of separators
+    /// (`src\api`, or `src/api` for a WSL terminal), with no leading or trailing separator. Outside the project's
+    /// folder (a terminal that left its repository, or a linked worktree elsewhere) it is `cwd` in full.
+    pub subfolder: String,
     /// The mode the process started in. None for a plain shell, or an agent started with no mode.
     pub mode: Option<SessionMode>,
     pub state: SessionState,
@@ -2566,7 +2571,7 @@ mod tests {
 
     #[test]
     fn session_info_without_attention_or_stuck_deserializes() {
-        let json = r#"{"tab_id":"a","name":"A","agent":null,"profile_id":"cmd","cwd":"C:/w","project":"C:/w","mode":null,"state":{"kind":"running"},"command":{"kind":"unknown"}}"#;
+        let json = r#"{"tab_id":"a","name":"A","agent":null,"profile_id":"cmd","cwd":"C:/w","project":"C:/w","subfolder":"","mode":null,"state":{"kind":"running"},"command":{"kind":"unknown"}}"#;
         let info = serde_json::from_str::<SessionInfo>(json).unwrap();
         assert_eq!(info.attention, None);
         assert_eq!(info.stuck, None);
@@ -2607,6 +2612,7 @@ mod tests {
             profile_id: "p".into(),
             cwd: "c".into(),
             project: "c".into(),
+            subfolder: String::new(),
             mode: None,
             state: SessionState::Running,
             command: CommandState::Unknown,
@@ -2636,7 +2642,7 @@ mod tests {
         let row = |state, agent: Option<&str>, live: Option<LiveState>| {
             let mut v = serde_json::json!({
                 "tab_id": "a", "name": "n", "agent": agent, "profile_id": "p", "cwd": "c",
-                "project": "c", "mode": null, "state": { "kind": "running" }, "command": { "kind": "unknown" },
+                "project": "c", "subfolder": "", "mode": null, "state": { "kind": "running" }, "command": { "kind": "unknown" },
             });
             if let Some(l) = live {
                 v["live"] = serde_json::json!({

@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { nameContainsLabel } from "../../lib/labelInName";
-import { rowLabel, rowTitle, terminalLabel } from "./labels";
+import { labelAmong, rowLabel, rowTitle, terminalLabel } from "./labels";
 import { SessionRow } from "./SessionRow";
 import type { RowModel } from "./types";
 
@@ -22,6 +22,28 @@ describe("terminalLabel", () => {
   it("names a terminal away from its row by project and name", () => {
     expect(terminalLabel({ project: "billing", name: "claude" })).toBe("billing · claude");
     expect(terminalLabel({ project: "", name: "claude" })).toBe("claude");
+  });
+});
+
+describe("labelAmong", () => {
+  const r = (id: string, name: string, projectKey: string, subfolder: string) => ({ id, name, project: projectKey.split(/[/\\]/).pop()!, projectKey, subfolder });
+  const root = r("a", "pwsh", "C:\\w\\billing", "");
+  const api = r("b", "pwsh", "C:\\w\\billing", "src\\api");
+  it("adds the folder of a repeated name", () => {
+    expect(labelAmong(api, [root, api])).toBe("billing · pwsh (src\\api)");
+  });
+  it("adds nothing at the project's own folder", () => {
+    expect(labelAmong(root, [root, api])).toBe("billing · pwsh");
+  });
+  it("reads twins in one folder the same", () => {
+    const twin = r("c", "pwsh", "C:\\w\\billing", "src\\api");
+    expect(labelAmong(api, [api, twin])).toBe("billing · pwsh");
+  });
+  it("ignores the same name in another project", () => {
+    expect(labelAmong(api, [api, r("d", "pwsh", "C:\\w\\site", "")])).toBe("billing · pwsh");
+  });
+  it("counts a twin whatever its separators and case", () => {
+    expect(labelAmong(api, [api, r("e", "pwsh", "c:/W/Billing/", "")])).toBe("billing · pwsh (src\\api)");
   });
 });
 

@@ -97,6 +97,7 @@ impl Tab {
                 tab_id: String::new(),
                 name: String::new(),
                 project: String::new(),
+                folder: String::new(),
             },
             muted: false,
             live: None,
@@ -214,7 +215,7 @@ impl Engine {
         let mut events = Vec::new();
         for info in &snap.sessions {
             let tab = self.tabs.entry(info.tab_id.clone()).or_insert_with(|| Tab::new(born));
-            tab.who = Who::of(info);
+            tab.who = Who::among(info, &snap.sessions);
             tab.muted = info.muted;
             follow(tab, info, holds, seeding, now, &mut events);
         }
@@ -711,6 +712,7 @@ mod tests {
             profile_id: "p".into(),
             cwd: String::new(),
             project: "C:/work/app".into(),
+            subfolder: String::new(),
             mode: None,
             state: SessionState::Running,
             command: CommandState::Unknown,
@@ -891,6 +893,32 @@ mod tests {
         assert!(req.flash);
         // The same wait seen again says nothing more.
         assert!(h.obs(2.0, vec![perm(1, 5)], &[hold(1, "r1", None)]).is_empty());
+    }
+
+    #[test]
+    fn a_repeated_name_adds_its_folder_to_the_meta_line() {
+        let two = |n: u32| {
+            let mut r = perm(n, 5);
+            r.name = "pwsh".into();
+            r.project = "C:/work/billing".into();
+            r.subfolder = if n == 2 { "src/api".into() } else { String::new() };
+            r
+        };
+        let idle_of = |n: u32| {
+            let mut r = idle(n);
+            r.name = "pwsh".into();
+            r.project = "C:/work/billing".into();
+            r.subfolder = if n == 2 { "src/api".into() } else { String::new() };
+            r
+        };
+        let mut h = H::new();
+        h.obs(0.0, vec![idle_of(1), idle_of(2)], &[]);
+        let req = only(h.obs(1.0, vec![idle_of(1), two(2)], &[hold(2, "r1", None)]));
+        assert_eq!(banner(&req).meta, "billing · pwsh (src/api)");
+        let mut h = H::new();
+        h.obs(0.0, vec![idle_of(1), idle_of(2)], &[]);
+        let req = only(h.obs(1.0, vec![two(1), idle_of(2)], &[hold(1, "r1", None)]));
+        assert_eq!(banner(&req).meta, "billing · pwsh");
     }
 
     #[test]
