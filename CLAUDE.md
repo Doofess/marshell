@@ -27,4 +27,4 @@ Run it with the `marshell-live-check` skill: `pnpm tauri dev` against scratch ho
 
 ## Compact instructions
 
-When compacting, keep the branch, the plan and ledger paths, the current task, every ruling made, failing test names, and live-check state (PIDs started, the scratch `MARSHELL_HOME` and `MARSHELL_CLAUDE_SETTINGS`).
+When compacting, keep the branch, the current task, decisions made, failing test names, and live-check state (PIDs started, the scratch `MARSHELL_HOME` and `MARSHELL_CLAUDE_SETTINGS`).
