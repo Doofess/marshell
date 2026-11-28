@@ -60,7 +60,7 @@ A tag `v0.1.0-alpha.N` starts the release workflow (`.github/workflows/release.y
 - Avoid unrelated cleanup. Inspect `git status` before editing and do not overwrite or revert pre-existing user changes.
 - Follow nearby code style and make focused changes. New dependencies follow the policy in `SCOPE.md`.
 - Commit messages read `type(scope): what changed, as a sentence`, as in `git log`.
-- Every branch is worked in its own git worktree, under `.claude/worktrees/`, and the main checkout stays on `main`. Another slice's worktree and plan ledger are never yours to touch.
+- Every branch is worked in its own git worktree, and the main checkout stays on `main`. Another slice's worktree and plan ledger are never yours to touch. (Where each CLI keeps its worktrees is in that CLI's own file; Claude Code's is in `CLAUDE.md`.)
 - A review grades by what a person using Marshell gets if the branch ships:
   - first: data loss, a security hole, a crash, and a write to a real user config;
   - next: a broken keyboard or forced-colors path, and an unmet plan decision;

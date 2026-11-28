@@ -67,6 +67,15 @@ export function parseArgs(argv) {
   if (!fs.existsSync(brief) || !fs.statSync(brief).isFile()) return { error: `no brief file at ${brief}` };
   if (!fs.existsSync(path.dirname(out))) return { error: `no folder for the output file: ${path.dirname(out)}` };
   if (fs.existsSync(out) && fs.statSync(out).isDirectory()) return { error: `the output path is a folder: ${out}` };
+  // writeFileSync follows a link at the path itself, which could point at a repo file or real config.
+  const link = (() => {
+    try {
+      return fs.lstatSync(out);
+    } catch {
+      return null;
+    }
+  })();
+  if (link && (link.isSymbolicLink() || link.nlink > 1)) return { error: `the output file is a link: ${out}` };
   if (sameFile(out, brief)) return { error: "the output file can't be the brief" };
   // The answer is written with plain fs, out of the file guard's sight, so it goes only under the temp folder.
   if (!inTempFolder(out)) return { error: `the output file must be under the temp folder (${os.tmpdir()}), like the session scratchpad` };

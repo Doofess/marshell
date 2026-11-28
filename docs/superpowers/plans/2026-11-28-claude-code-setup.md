@@ -487,3 +487,17 @@ Round 4 found 2 Important issues and 6 nits, all real.
   - 6 tests.
 - **The live-check note** says `--memoryDebugging` and `--redactNetworkHeaders` were added after the attach check, and records the later startup check with them.
 - **The grading order moved** from `CLAUDE.md` to `AGENTS.md` (Working rules), because every agent's reviewers need it.
+
+### Pre-merge review, round 5 (at c57a0052), and the finish
+
+Round 5 found 2 Important issues and 5 nits.
+
+20. **The user chose:** fix all, merge, and a follow-up issue (#233) for the rest.
+
+- **S9's git exemption:** a mention of agy in a git or gh command is data only in a message slot: `-m`, `--message`, `--grep`, `--title` or `--body` of git commit, tag, notes, log or show, or gh pr or issue, or a heredoc body fed to one. git can otherwise start agy itself, through `-c alias.x='!agy'`, `-c core.editor`, `GIT_EDITOR=`, `rebase -x`, `bisect run`, `submodule foreach` or `config`, so those are refused.
+- **stripBodies:** it ignores a `<<EOF` inside quotes or after a `#` comment. The lines after it reach every rule, not only S9, and a test proves it for S1.
+- **More spellings:** backslash escapes and brace expansions are spelled out before matching (`ag\y`, `{a,}gy`).
+- **`run.mjs`** refuses an output file that is a symlink or has a second hard link.
+- **`AGENTS.md`**'s worktree rule no longer names Claude Code's folder.
+- **Left for #233:** S9's limit (a text guard can't stop a name built at run time), refused harmless lookups (`Get-Process agy`), and the resume note's `--git-common-dir` timeout.
+- **The review record:** all five rounds' triage is recorded against `c57a0052`, the last commit a review saw (gate comment on PR #232). The round-5 fixes come after it, so the user merges that head (pre-merge-review: "a merge without review, they run themselves").

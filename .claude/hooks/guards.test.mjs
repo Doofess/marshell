@@ -21,7 +21,7 @@ const R = {
   S6: "A live check runs with MARSHELL_HOME, CLAUDE_CONFIG_DIR, MARSHELL_CLAUDE_SETTINGS and MARSHELL_DEFAULT_FOLDER set to scratch folders. See the marshell-live-check skill.",
   S7: "This can't be undone. Confirm with the user first.",
   S8: "Run cargo fmt --all before a Rust commit.",
-  S9: `Run agy only through the agy-ask skill's script (node .claude/skills/agy-ask/run.mjs <brief file> <output file>), which starts it read-only with no shell; from the shell itself only agy --version, --help or models. Text that mentions agy is fine in a git or gh command (a commit message through -F - and a quoted heredoc, a PR body); to search for the word, use the Grep tool.`,
+  S9: `Run agy only through the agy-ask skill's script (node .claude/skills/agy-ask/run.mjs <brief file> <output file>), which starts it read-only with no shell; from the shell itself only agy --version, --help or models. Text that mentions agy is fine as a message: -m, --grep, --title or --body, or a quoted heredoc, in git commit, tag, notes, log or show, or gh pr or issue. To search for the word, use the Grep tool.`,
   F1: "src/generated is written by ts-rs. Change crates/protocol and run cargo test -p marshell-protocol.",
   F3: "Capabilities, the CSP and the API guard change only with the user's word (SCOPE.md).",
   F4: "Real CLI configuration and Marshell data are off limits while developing (SCOPE.md).",
@@ -400,6 +400,22 @@ describe("S9: agy only through the agy-ask script", () => {
     'git commit -m "`agy -p x`"',
     'git commit -m "$(agy -p x)"',
     "git commit -F - <<EOF\n`agy -p x`\nEOF",
+    // git starting agy itself: an alias, an editor, rebase -x, bisect run, submodule foreach, config
+    "git -c alias.z='!agy -p x' z",
+    "git -c core.editor=agy commit",
+    "GIT_EDITOR=agy git commit",
+    "git rebase -x 'agy -p x' HEAD~1",
+    "git bisect run agy -p x",
+    "git submodule foreach 'agy -p x'",
+    "git config alias.z '!agy -p x'",
+    "git commit -m x && agy -p y",
+    // a quoted or commented <<EOF hides the next lines from no rule
+    'git commit -m "<<EOF"\nagy -p x\nEOF',
+    "git status # <<EOF\nagy -p x\nEOF",
+    // backslash and brace spellings
+    "ag\\y -p x",
+    "{a,}gy -p x",
+    "{,a}gy -p x",
   ];
   for (const c of bad) test(`Bash: ${c.split("\n")[0]}`, () => denied(shell(c), R.S9));
   test("PowerShell: agy -p", () => denied(ps('agy -p "x"'), R.S9));
@@ -427,9 +443,16 @@ describe("S9: agy only through the agy-ask script", () => {
     "git log --grep agy",
     "git commit -F - <<'EOF'\nrun `agy --version` to see it\nEOF",
     "gh pr create --body-file - <<'EOF'\nThe `agy-ask` skill and `agy --version`\nEOF",
+    'gh issue create --title "agy guard limits" --body-file - <<\'EOF\'\nagy -p is refused\nEOF',
+    'git commit -m "fix agy" -m "second paragraph about agy"',
+    'git tag -a v1 -m "agy"',
   ];
   for (const c of ok) test(`no decision: ${c.split("\n")[0]}`, () => none(shell(c)));
   test("PowerShell: agy --version", () => none(ps("agy --version")));
+  test("a quoted <<EOF hides nothing from the other rules either", () =>
+    denied(shell('echo "<<EOF"\ntaskkill /IM x.exe\nEOF'), R.S1));
+  test("a real heredoc body still isn't read as commands", () =>
+    none(shell("cat > C:/s/notes.txt <<'EOF'\ntaskkill /IM x.exe\nEOF")));
 });
 
 // ---- S6 ----------------------------------------------------------------------------------------------------------

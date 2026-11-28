@@ -1,7 +1,7 @@
 // Tests for .claude/skills/agy-ask/run.mjs's argument handling. They never start agy.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, rmSync, realpathSync } from "node:fs";
+import { mkdtempSync, writeFileSync, rmSync, realpathSync, linkSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { agyArgs, parseArgs, SETTINGS, DEFAULT_TIMEOUT } from "../skills/agy-ask/run.mjs";
@@ -65,6 +65,27 @@ test("the_output_goes_only_to_a_file_under_the_temp_folder", () => {
     assert.match(parseArgs([s.brief, path.resolve("agy-x.txt")]).error, /under the temp folder/);
     assert.match(parseArgs([s.brief, s.dir]).error, /is a folder/);
     assert.equal(parseArgs([s.brief, path.join(s.dir, "nested-ok.txt")]).error, undefined);
+  } finally {
+    rmSync(s.dir, { recursive: true, force: true });
+  }
+});
+
+test("a_linked_output_file_is_refused", () => {
+  const s = scratch();
+  try {
+    const target = path.join(s.dir, "target.txt");
+    writeFileSync(target, "real file\n");
+    const hard = path.join(s.dir, "hard.txt");
+    linkSync(target, hard);
+    assert.match(parseArgs([s.brief, hard]).error, /is a link/);
+    let soft = null;
+    try {
+      soft = path.join(s.dir, "soft.txt");
+      symlinkSync(target, soft);
+    } catch {
+      soft = null; // Windows without the symlink privilege
+    }
+    if (soft) assert.match(parseArgs([s.brief, soft]).error, /is a link/);
   } finally {
     rmSync(s.dir, { recursive: true, force: true });
   }
