@@ -7,7 +7,7 @@ description: Use before opening a pull request in this repo.
 
 ## 1. Run what CI runs
 
-These are the commands from `.github/workflows/ci.yml`, in its order. Run them in the branch's worktree. Send each one's output to a file in the scratchpad and keep its tail; the PR quotes the counts.
+These are the commands from `.github/workflows/ci.yml`, in its order, plus the Claude Code hook tests. Run them in the branch's worktree. Send each one's output to a file in the scratchpad and keep its tail; the PR quotes the counts.
 
 ```
 pnpm install --frozen-lockfile
@@ -16,6 +16,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 pnpm check:generated
 pnpm test
+pnpm test:claude
 pnpm build
 pnpm tauri build --no-bundle
 ```
