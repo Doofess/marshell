@@ -144,6 +144,7 @@ A slice passes three gates, and none stands in for another:
   Each vendored folder's `VENDOR.md` has its commit and its refresh steps. Vendored files aren't edited, and a refresh is its own PR.
 - **Language servers:** use them for definitions, references and types before grepping. When a server and the build disagree, `cargo` and `pnpm build` decide.
 - **frontend-design:** `docs/PLAN.md` and `.claude/rules/ui.md` win over it wherever they speak.
+- **`superpowers:diagnosing-superpowers`:** never run it here. It packages session transcripts for a public issue upstream.
 - **MCP servers:** `webview` is the dev app's webview, for live checks only. `microsoft-learn` and `context7` are documentation: a query to them names a library or an API and a topic, never project details, paths or code.
 - **Cargo:** `CARGO_BUILD_JOBS=4` is set for every session and subagent, because more jobs run rustc out of memory on this PC. Run cargo and pnpm checks in the foreground, one command per call.
 - **Editing:** change files with Edit and Write. A Python or shell heredoc that rewrites a file fails often here, and it goes around the file guard.

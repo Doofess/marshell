@@ -1,7 +1,8 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-settings.json",
   "env": {
-    "CARGO_BUILD_JOBS": "4"
+    "CARGO_BUILD_JOBS": "4",
+    "SUPERPOWERS_DISABLE_TELEMETRY": "1"
   },
   "disableClaudeAiConnectors": true,
   "enabledPlugins": {

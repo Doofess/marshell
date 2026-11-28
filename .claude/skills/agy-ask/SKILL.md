@@ -24,19 +24,20 @@ From the worktree's root, in the foreground. Give the Bash call a timeout a litt
 agy --mode plan --sandbox --print-timeout 540s -p "<brief>" > "<scratchpad>/agy-<topic>.txt" 2>&1
 ```
 
-- **`--mode plan`** keeps it read-only. On 2026-11-28 a write request in plan mode was refused, and agy drafted a plan in its own data folder instead.
-- **`--sandbox`** restricts its terminal.
-- **Put the prompt in a file** for a long brief, and pass "Read <path> and do what it asks".
-- **Output:** read the output file, not the console. For a review, ask it to write its answer to one named file under the scratchpad and nothing else.
+- **What stops a write:** headless mode can't ask for permission, so agy auto-denies every file write and every terminal command. A single denied call ends the run with no answer. On 2026-11-28 a write request was refused that way.
+- **What `--mode plan` and `--sandbox` add:** plan mode keeps it planning rather than acting, and the sandbox restricts its terminal. agy may draft a plan in its own data folder (`~/.gemini/antigravity-cli/`).
+- **Only reading, searching and the web:** the brief must say "no file writes and no terminal commands; use only your file-read, search and web tools".
+- **The answer:** agy prints it to stdout, and the redirect above captures it. Never ask it to write a file, not even its review.
+- **Put the prompt in a file** for a long brief, and pass "Read <path> and do what it asks". Reading a file is allowed.
 
 ## The brief
 
 agy sees nothing of this conversation. It reads `AGENTS.md` and `.agents/rules/` on its own, but not `CLAUDE.md` or `.claude/`. Say in the brief:
 
-- that the task is read-only;
+- that the task is read-only: no file writes and no terminal commands, only its file-read, search and web tools;
 - the absolute paths to read;
 - the question;
-- the shape of the answer: paths with line numbers, URLs for web facts, grades for a review, and a word limit.
+- the shape of the answer, printed as its reply: paths with line numbers, URLs for web facts, grades for a review, and a word limit.
 
 Leave out tokens, credentials and personal details, and anything it doesn't need.
 
@@ -44,4 +45,6 @@ Leave out tokens, credentials and personal details, and anything it doesn't need
 
 - **Treat the report as a claim.** Open the cited lines and re-check a version or date before acting on it. Triage a review finding like any other: check it against the code, then fix it with a failing test or answer it with the line that makes it wrong.
 - **Versions:** agy can update itself during a run. Note `agy --version` before and after, and tell the user if it changed.
-- **Failures:** if it isn't signed in, runs out of quota, or times out, do the work here. Don't retry it in a loop.
+- **Failures:**
+  - **No output:** the file holds `no output produced — a tool required the "…" permission that headless mode cannot prompt for`. The brief let it try a write or a command: tighten the brief once.
+  - **Anything else:** if it isn't signed in, runs out of quota, or times out, do the work here. Don't retry it in a loop.

@@ -341,7 +341,25 @@ Three reviews ran: a fresh Plan agent, Antigravity in two passes, and, before th
   - `CARGO_BUILD_JOBS=4`;
   - microsoft-learn and context7 are connected and answered queries;
   - webview is `pending` with port 9333 closed, which is harmless;
-  - no `claude_ai` tools, and no synced-plugin, claude.ai or turned-off bundled skills;
+  - no `claude_ai` tools (the debug log says "Disabled via disableClaudeAiConnectors setting");
+  - no claude.ai skills and none of the five turned-off bundled skills. A control session from an empty folder lists exactly those 14, so `skillOverrides` and `syncClaudeAiSkills: false` are what hide them;
+  - no synced plugins either, but that proves nothing about `@synced: false`: the global synced store was already empty (see the live-check note's finding 4);
   - superpowers, rust-analyzer and typescript-native-lsp loaded as `@skills-dir`, with no plugin errors.
 - **Hooks:** the gate refused `echo gh pr merge 999999`, guard-shell refused `taskkill /IM`, and a broken guard path blocked under `onFailure: "block"`.
-- **Still open:** that `enabledMcpjsonServers` approves the three servers without a prompt in an interactive session. It can only be seen in the first interactive session after the merge (`/mcp`).
+- **Still open,** for the first interactive session after the merge:
+  - `/mcp`: that `enabledMcpjsonServers` approves the three servers without a prompt;
+  - `/plugin`: that `"<name>@synced": false` keeps the three synced plugins off in Marshell once they come back to the synced store.
+
+### Final review, pass 1 (Fable, xhigh), and its fixes
+
+- **The synced store** was emptied during the probes. Reported to the user, and recorded in the live-check note as finding 4. No further `--plugin-dir` probes against the real config.
+- **`agy-ask`:** headless agy auto-denies every file write and terminal command, and one denial ends the run with no output. The answer now comes on stdout, the brief forbids writes and commands, and the failure signature is documented.
+- **`@synced: false`** is unproven, so it moved to "Still open" above.
+- **Telemetry:** the brainstorming companion embedded a remote logo, which upstream calls telemetry. `SUPERPOWERS_DISABLE_TELEMETRY=1` is now in `env`.
+- **Minor:**
+  - typescript-native-lsp's tag commit is `8af7fa4`; the files come from the docs-only `0655ebf`;
+  - the Node versions are clarified;
+  - the content-mappers limit is recorded;
+  - the live-check time range is corrected;
+  - `diagnosing-superpowers` is marked never to run;
+  - the refresh steps now pass `-c core.autocrlf=false`.
