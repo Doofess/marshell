@@ -142,3 +142,58 @@ test('fails_open_outside_git', () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+function claudeSettings(dir, local) {
+  mkdirSync(path.join(dir, '.claude'), { recursive: true });
+  writeFileSync(path.join(dir, '.claude', 'settings.json'), '{}\n');
+  if (local !== undefined) writeFileSync(path.join(dir, '.claude', 'settings.local.json'), local);
+}
+
+test('warns_when_local_settings_lack_both_switches', () => {
+  const dir = makeRepo();
+  try {
+    claudeSettings(dir);
+    const ctx = context(run(dir));
+    assert.match(
+      ctx,
+      /\.claude\/settings\.local\.json lacks "syncClaudeAiSkills": false and "syncClaudeAiPlugins": false, so claude\.ai's synced skills or plugins load here \(CLAUDE\.md, Worktrees\)\./,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('warns_about_only_the_missing_switch', () => {
+  const dir = makeRepo();
+  try {
+    claudeSettings(dir, '﻿{ "outputStyle": "default", "syncClaudeAiSkills": false, "syncClaudeAiPlugins": true }\n');
+    const ctx = context(run(dir));
+    assert.match(ctx, /lacks "syncClaudeAiPlugins": false, so/);
+    assert.doesNotMatch(ctx, /"syncClaudeAiSkills": false/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('quiet_when_both_switches_are_off', () => {
+  const dir = makeRepo();
+  try {
+    claudeSettings(dir, '{ "syncClaudeAiSkills": false, "syncClaudeAiPlugins": false }\n');
+    const ctx = context(run(dir));
+    assert.doesNotMatch(ctx, /settings\.local\.json/);
+    assert.equal(ctx.split('\n').length, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('warns_when_local_settings_are_not_json', () => {
+  const dir = makeRepo();
+  try {
+    claudeSettings(dir, '{ not json');
+    const ctx = context(run(dir));
+    assert.match(ctx, /lacks "syncClaudeAiSkills": false and "syncClaudeAiPlugins": false/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

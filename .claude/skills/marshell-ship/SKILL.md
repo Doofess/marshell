@@ -47,7 +47,7 @@ Push the branch and open the PR with `gh pr create`. The body has these sections
 
 - `cargo fmt --all --check`: clean.
 - `cargo clippy --workspace --all-targets -- -D warnings`: clean.
-- `cargo test --workspace`: <N> passed, <N> ignored.
+- `cargo test --workspace -j 4`: <N> passed, <N> ignored.
 - `pnpm check:generated`: ok.
 - `pnpm test`: <N>/<N> passed.
 - `pnpm test:claude`: <N>/<N> passed.
@@ -67,7 +67,7 @@ Every count comes from a run in this session. A section with nothing to say says
    - The gate reads merge text anywhere in a command, so it must refuse the call ("Merge refused: could not read PR 999999 …").
    - If the command runs and prints the text instead, the gate isn't live. The cause is a missing Python, a missing `~/.claude/skills/pre-merge-review/gate.py`, or the hook not loaded. Stop and tell the user; don't merge.
 4. **Pre-merge review:** follow the `pre-merge-review` skill for the PR's URL: auto-merge off, `/code-review` at `high` on the head commit, triage, fixes, record. New commits mean a new head and a new review.
-5. **Merge:** once CI is green and the review is recorded for the current head, `gh pr merge <n> --merge --match-head-commit <head sha>` (the repo's style).
+5. **Merge:** once CI is green and the review is recorded for the current head, `gh pr merge <n> --merge --match-head-commit <head sha>` (the repo's style). `<head sha>` is the full 40-character `headRefOid` from `gh pr view <n> --json headRefOid`. The gate compares the whole value and refuses a short one.
 6. **Fast-forward the main checkout.** Try `git -C C:/dev/Airport pull --ff-only` once. A session inside a worktree is usually refused it. Then ask the user to run that command in a terminal outside Claude Code; don't suggest `!`, and don't work around the refusal.
 7. **Clean up after the merge.**
    - Delete the plan's ledger folder (`.superpowers/sdd/<plan basename>/`) by its literal path.

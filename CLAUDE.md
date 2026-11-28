@@ -30,6 +30,8 @@ Superpowers' skills carry the method. Where a skill's default differs from a ste
    - The design doc is the slice's "Slice <x> decisions (<date>)" list in `docs/PLAN.md` §9, numbered. No file goes under `docs/superpowers/specs/`.
 
    A decision that is your own ruling says so, for the user to overturn. The list is committed on the slice's branch, or ahead of the build on a `plan-<x>` branch of its own.
+
+   Don't offer brainstorming's visual companion. Its scripts kill a PID read from a file and `rm -rf` a folder from a variable, out of the guards' sight. Use AskUserQuestion previews for layouts instead.
 2. **Plan.** `superpowers:writing-plans` writes `docs/superpowers/plans/<date>-phase-<x>-<name>.md`, and its Spec line names the §9 list. The plan is committed on a branch `phase-<x>`, in the slice's own worktree, before any task.
 3. **Plan review.** Before any task runs, two `Plan` agents check the plan side by side:
    - one against the code as it is: every path, signature, command and expected output;
@@ -54,7 +56,9 @@ Superpowers' skills carry the method. Where a skill's default differs from a ste
 Every branch is worked in its own worktree, and the main checkout stays on `main`.
 
 1. From the main checkout, after `git fetch origin`: `git worktree add .claude/worktrees/<name> -b <branch> origin/main`. Claude Code's cleanup leaves a worktree made this way alone, and the plan's ledger lives inside it.
-2. Copy `.claude/settings.local.json` into it (`.worktreeinclude` does that only for worktrees Claude Code creates), then run `pnpm install` and `pnpm fetch:conpty` there.
+2. Copy `.claude/settings.local.json` into it, then run `pnpm install` and `pnpm fetch:conpty` there.
+   - `.worktreeinclude` copies that file only for worktrees Claude Code creates.
+   - The file must hold `"syncClaudeAiSkills": false` and `"syncClaudeAiPlugins": false`, which hide claude.ai's synced skills and plugins. Only that untracked file can set them, and the SessionStart note warns when they're missing.
 3. A slice runs in a new `claude` session started inside the worktree, so the hooks, the language servers, the vendored plugins and the settings are the worktree's own. Ask the user to start it, and stop there.
    - After EnterWorktree from the main checkout, hooks and language servers keep reading the main checkout's files.
    - A one-commit fix may enter its worktree that way all the same. Then `cargo` and `pnpm build` decide, never a language server.

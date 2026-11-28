@@ -36,10 +36,10 @@
    - Not fixed; it is product code, outside this branch.
 2. **The SEO and agentic-browsing audits don't apply to a desktop app's webview:** `meta-description`, `robots-txt` and `llms-txt` fail. Nothing to fix, so live checks look at the Accessibility and Best Practices scores only.
 3. **Resetting emulation:** `emulate` with `forcedColors: "auto"` turns forced colors off again, which the skill now says.
-4. **The global synced-plugin store was emptied during the setup's headless probes. Cause unknown; not caused by this branch's settings.** The final review found this.
+4. **The global synced-plugin store was emptied during the setup's headless probes.** The final review found this. The cause: the user had removed those plugins on claude.ai, and the probes were just the first new sessions to sync after that.
    - **What happened:**
      - At 18:40:25, during the first `claude -p --plugin-dir` TypeScript probe against the real `~/.claude`, the synced-plugin manifest (`~/.claude/plugins/synced/<id>/manifest.json`) was rewritten with `"plugins": []`.
      - At 18:42:21, the second probe (PID 85588) moved humanizer 3.1.0, engineering 1.2.0 and design 1.2.0 into `~/.claude/plugins/.trash/`.
-   - **Why the branch isn't the cause:** its `@synced: false` keys were first written at 18:43, after both. Every later session fetched the same empty list, including a review session started from an empty folder. That points to the list the claude.ai sync returned, but the cause isn't established.
-   - **Recovery:** the plugins are intact in `.trash` until it is cleaned. The user decides whether to re-enable them on claude.ai or restore them.
+   - **Why the branch isn't the cause:** its `@synced: false` keys were first written at 18:43, after both. Every later session fetched the same empty list, including a review session started from an empty folder.
+   - **Recovery:** none needed. The copies in `.trash` are cleaned on Claude Code's schedule.
    - **Lesson:** a headless run against the real config can change global state. Note the synced store's state before probes too, not only `settings.json`.

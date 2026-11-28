@@ -21,10 +21,16 @@ Not for: writing or editing anything, running checks or builds, live checks, cho
 From the worktree's root, in the foreground. Give the Bash call a timeout a little above `--print-timeout`, at most 600000 ms:
 
 ```
-agy --mode plan --sandbox --print-timeout 540s -p "<brief>" > "<scratchpad>/agy-<topic>.txt" 2>&1
+agy --mode plan --sandbox --settings '{"permissions":{"allow":[]}}' --print-timeout 540s -p "<brief>" > "<scratchpad>/agy-<topic>.txt" 2>&1
 ```
 
 - **What stops a write:** headless mode can't ask for permission, so agy auto-denies every file write and every terminal command. A single denied call ends the run with no answer. On 2026-11-28 a write request was refused that way.
+- **What the `--settings` part is for:** it empties the allow list for this run only, and nothing is saved.
+  - Without it, a command on the user's agy allow list runs even in plan mode. On 2026-11-28, `agy --help`, which is on that list, ran.
+  - With it, that same command was auto-denied, and file reads still worked.
+- **Never drop it, `--mode plan` or `--sandbox`, and never pass `--dangerously-skip-permissions`.**
+  - The user's agy settings hold `dangerouslySkipPermissions: true`; headless runs didn't apply it on 2026-11-28.
+  - `--settings` refuses that key ("unknown setting"), so the empty allow list is the guard.
 - **What `--mode plan` and `--sandbox` add:** plan mode keeps it planning rather than acting, and the sandbox restricts its terminal. agy may draft a plan in its own data folder (`~/.gemini/antigravity-cli/`).
 - **Only reading, searching and the web:** the brief must say "no file writes and no terminal commands; use only your file-read, search and web tools".
 - **The answer:** agy prints it to stdout, and the redirect above captures it. Never ask it to write a file, not even its review.

@@ -126,7 +126,7 @@ The user answered these through AskUserQuestion.
 ### `.claude/settings.local.json` (untracked; this checkout and each worktree)
 
 ```json
-{ "outputStyle": "default", "syncClaudeAiSkills": false }
+{ "outputStyle": "default", "syncClaudeAiSkills": false, "syncClaudeAiPlugins": false }
 ```
 
 `.worktreeinclude` already lists it for EnterWorktree worktrees. A worktree made with `git worktree add` gets a copy by hand, as `CLAUDE.md` says.
@@ -283,6 +283,7 @@ Each `VENDOR.md` gives:
     - CI runs as usual.
     - This merge can't be gated yet, because the hook is on the branch; the Fable review stands in for it.
 13. **After the merge:**
+    - write `"syncClaudeAiSkills": false` and `"syncClaudeAiPlugins": false` into the main checkout's `.claude/settings.local.json`, keeping its other keys, because every new worktree copies that file;
     - update the memory notes `tool-setup-pending` and `next-slice-maintenance`;
     - check from the main checkout;
     - list the scratch folders and the worktree for the user's OK before anything is deleted.
@@ -294,6 +295,10 @@ Each `VENDOR.md` gives:
 - **The pre-merge gate** depends on the global `pre-merge-review` skill being installed. Without it the hook does nothing.
 - **The 6aa-1 branch** was cut before #229. Merging it after this PR may conflict in `CLAUDE.md`, so take this branch's version.
 - Context7 without a key has a low rate limit: 1,000 calls a month on the free plan.
+- **Other CLIs read some of these files.** By the repo's research notes (not run), Copilot CLI loads `.mcp.json` in a trusted folder and the `hooks` and `enabledPlugins` of `.claude/settings.json`, and Qwen Code reads `.mcp.json` after approval.
+  - The deny rules for the webview tools are Claude Code's, so `AGENTS.md` states the rules for every agent: webview for live checks only, no `select_page`, `new_page` or `close_page`, no project details in docs queries, and the merge gate.
+  - How Copilot treats `superpowers@skills-dir` in `enabledPlugins` is unknown.
+- **agy's own allow list** lets exact allow-listed commands run even in plan mode. `agy-ask` empties it for each run with `--settings '{"permissions":{"allow":[]}}'`, which was tested.
 
 ## Changes after the reviews (2026-11-28)
 
@@ -301,7 +306,7 @@ Three reviews ran: a fresh Plan agent, Antigravity in two passes, and, before th
 
 ### More decisions from the user
 
-11. **Token cost:** more than the previous setup is fine. The plan's own cost-cutting choices are reversed, so `--no-category-memory` is gone and the heap-snapshot tools stay. The user's own trims stand.
+11. **Token cost:** more than the previous setup is fine. The plan's own cost-cutting choices are reversed: `--no-category-memory` is gone, and `--memoryDebugging` turns on the full set of 14 heap-snapshot tools; without it, 1.14.0 offers only `take_heapsnapshot`. The user's own trims stand.
 12. **`CLAUDE.md`:** the user's draft replaces the planned text, with these fixes:
     - the wording on vendored plugins;
     - "Rulings, not stalls" named as overridden;
@@ -348,7 +353,20 @@ Three reviews ran: a fresh Plan agent, Antigravity in two passes, and, before th
 - **Hooks:** the gate refused `echo gh pr merge 999999`, guard-shell refused `taskkill /IM`, and a broken guard path blocked under `onFailure: "block"`.
 - **Still open,** for the first interactive session after the merge:
   - `/mcp`: that `enabledMcpjsonServers` approves the three servers without a prompt;
-  - `/plugin`: that `"<name>@synced": false` keeps the three synced plugins off in Marshell once they come back to the synced store.
+  - `/plugin`: no synced plugins load. The user has since removed them on claude.ai. If they come back, the local `syncClaudeAiPlugins: false` hides them in Marshell, which is the documented switch, and the project's `"<name>@synced": false` keys back it up.
+
+### Final review, pass 2 (Fable, xhigh), and its fixes
+
+- **Heap tools:** 13 of the 14 heap-snapshot tools need `--memoryDebugging`, which `.mcp.json` now passes; the flag was checked in 1.14.0's `--help`.
+- **Synced plugins:** the documented switch, `syncClaudeAiPlugins: false`, works only from `.claude/settings.local.json`. It is now beside `syncClaudeAiSkills` there.
+  - `CLAUDE.md` names both keys.
+  - Task 13 writes them into the main checkout's file.
+  - `session-start.mjs` warns when a checkout with `.claude/settings.json` lacks either key, with 4 new tests: 10 of 10 pass.
+- **Other CLIs:** `AGENTS.md` gets "Tool files other agents load", with the webview, docs-query and merge-gate rules, because Copilot CLI and Qwen Code read `.mcp.json` and Copilot loads the hooks. Known limits records the exposure.
+- **`marshell-ship`:** `--match-head-commit` takes the full `headRefOid`, and the Checks template has `-j 4`.
+- **`CLAUDE.md` step 1:** no visual companion. Its scripts kill a PID read from a file and `rm -rf` a folder from a variable, out of the guards' sight.
+- **`agy-ask`:** a probe showed that an allow-listed command (`agy --help`) runs headless even in plan mode. `--settings '{"permissions":{"allow":[]}}'` stopped it, and reads still worked. The skill's command now passes it, and never drops plan mode or the sandbox.
+- **The synced store:** the user removed those plugins on claude.ai. That explains the empty list the probes fetched; the probes didn't cause it.
 
 ### Final review, pass 1 (Fable, xhigh), and its fixes
 

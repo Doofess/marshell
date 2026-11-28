@@ -67,6 +67,25 @@ function describe(file, base) {
   return `Ledger ${rel}: plan ${plan};${finished} last: ${tail}; next: Task ${next}.`;
 }
 
+// The two switches that hide claude.ai's synced skills and plugins are read only from the untracked
+// .claude/settings.local.json, so a new clone or worktree can lack them without a sign (CLAUDE.md, Worktrees).
+// Checked only where the checkout has Claude Code project settings.
+const LOCAL_SWITCHES = ['syncClaudeAiSkills', 'syncClaudeAiPlugins'];
+
+function localSettingsWarning(root) {
+  if (!existsSync(path.join(root, '.claude', 'settings.json'))) return null;
+  let local = null;
+  try {
+    local = JSON.parse(readFileSync(path.join(root, '.claude', 'settings.local.json'), 'utf8').replace(/^﻿/, ''));
+  } catch {
+    local = null;
+  }
+  const missing = LOCAL_SWITCHES.filter((k) => !(local && typeof local === 'object' && local[k] === false));
+  if (missing.length === 0) return null;
+  const keys = missing.map((k) => `"${k}": false`).join(' and ');
+  return `.claude/settings.local.json lacks ${keys}, so claude.ai's synced skills or plugins load here (CLAUDE.md, Worktrees).`;
+}
+
 function main() {
   const raw = readFileSync(0, 'utf8');
   const input = JSON.parse(raw);
@@ -80,6 +99,8 @@ function main() {
   const status = git(cwd, ['status', '--porcelain']) ?? '';
   const count = status.split(/\r?\n/).filter((l) => l.trim() !== '').length;
   const out = [`Branch ${branch}, ${count} uncommitted files.`];
+  const warning = localSettingsWarning(root);
+  if (warning) out.push(warning);
 
   // The main checkout is the parent of the common git dir.
   let main = null;
