@@ -170,8 +170,14 @@ Each `VENDOR.md` gives:
 
 ### Hooks
 
-- **`.claude/hooks/session-start.mjs` and `session-start.test.mjs`:** restored from `27a7669c^` unchanged. They print the branch, the uncommitted count, and each `.superpowers/sdd/*/progress.md` ledger's plan, last line and next task. The output is capped at 15 lines, and the hook fails open. `pnpm test:claude` already runs every `.claude/hooks/*.test.mjs` in CI.
-- **guard-shell and guard-files:** unchanged. They get only `onFailure: "block"` in the settings.
+- **`.claude/hooks/session-start.mjs` and `session-start.test.mjs`:** restored from `27a7669c^`. They print the branch, the uncommitted count, and each `.superpowers/sdd/*/progress.md` ledger's plan, last line and next task. The output is capped at 15 lines, and the hook fails open. `pnpm test:claude` already runs every `.claude/hooks/*.test.mjs` in CI.
+  - The reviews later added the local-settings warning (pass 2).
+  - The pre-merge review added these:
+    - a detached HEAD is named as such;
+    - "unknown" replaces a count when git fails;
+    - only a line that starts `Task N: complete` counts;
+    - a plan path with spaces is read whole.
+- **guard-shell and guard-files:** first planned as unchanged, apart from `onFailure: "block"` in the settings. The reviews then added guard-shell's S9 (read-only agy runs) and three more folders for guard-files' F4 (`~/.gemini`, `~/.copilot`, `~/.qwen`). See "Final review, pass 3" and "Pre-merge review" below.
 
 ### Agents (new)
 
@@ -398,3 +404,22 @@ Three reviews ran: a fresh Plan agent, Antigravity in two passes, and, before th
   - the live-check time range is corrected;
   - `diagnosing-superpowers` is marked never to run;
   - the refresh steps now pass `-c core.autocrlf=false`.
+
+### Pre-merge review (/code-review high on PR #232 at fd832691), and its fixes
+
+All eight findings were real, and all were fixed:
+
+- **S9 (Important):**
+  - a repeated `--mode` or `--settings`, `--no-sandbox` or `--sandbox=…` now fails the check;
+  - agy behind `cmd /c`, `bash -c`, `pwsh -c`, Start-Process or npx gets the same checks;
+  - 29 tests.
+- **session-start (Important):**
+  - when git fails or times out, the note says "Branch unknown" or "uncommitted files unknown", never "0 uncommitted files";
+  - `git status` has most of the 5 s budget.
+- **session-start (nits):**
+  - a detached HEAD reads "Detached HEAD at <sha>, not on a branch";
+  - the ledger match is anchored to `^Task N: complete`;
+  - a plan path with spaces keeps its file name;
+  - 14 tests.
+- **`marshell-ship` step 6:** no git against the main checkout from a worktree session; the user runs the pull.
+- **This plan's Hooks section:** no longer calls the guards unchanged.

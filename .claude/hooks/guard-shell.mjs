@@ -29,6 +29,10 @@ function agyIsReadOnly(args) {
   const flag = (a) => a.split("=")[0];
   if (args.some((a) => flag(a) === "--dangerously-skip-permissions")) return false;
   if (!args.some((a) => AGY_PRINT.has(flag(a)))) return true;
+  // A repeated flag or a sandbox switch could override the safe value, since a parser lets the last one win.
+  const count = (name) => args.filter((a) => flag(a) === name).length;
+  if (count("--mode") > 1 || count("--settings") > 1) return false;
+  if (args.some((a) => a === "--no-sandbox" || a.startsWith("--sandbox="))) return false;
   const value = (name) => {
     for (let i = 0; i < args.length; i++) {
       if (args[i] === name) return args[i + 1];
@@ -45,6 +49,26 @@ function agyIsReadOnly(args) {
   }
   const allow = settings?.permissions?.allow;
   return Array.isArray(allow) && allow.length === 0;
+}
+
+const AGY_WRAPPERS = new Set(["bash", "sh", "zsh", "cmd", "pwsh", "powershell", "start-process", "saps", "start", "npx", "pnpx", "bunx"]);
+
+/**
+ * S9: the argument lists of every agy a command starts, directly or through a wrapper (`cmd /c`, `bash -c "..."`,
+ * `pwsh -c`, Start-Process, npx). A wrapper's arguments are split into words, so a quoted command line is read too.
+ */
+function agyCalls(name, args) {
+  if (name === "agy") return [args];
+  if (!AGY_WRAPPERS.has(name)) return [];
+  const words = args
+    .flatMap((a) => a.split(/\s+/))
+    .map((w) => w.replace(/^['"]+|['"]+$/g, ""))
+    .filter(Boolean);
+  const calls = [];
+  words.forEach((w, i) => {
+    if (w.replace(/\\/g, "/").split("/").pop().toLowerCase().replace(/\.exe$/, "") === "agy") calls.push(words.slice(i + 1));
+  });
+  return calls;
 }
 
 // ---- reading the command -----------------------------------------------------------------------------------------
@@ -381,7 +405,7 @@ function evaluate(command, cwd) {
     }
 
     // S9: agy headless only read-only
-    if (name === "agy" && !agyIsReadOnly(args)) found(deny(S9));
+    if (agyCalls(name, args).some((a) => !agyIsReadOnly(a))) found(deny(S9));
 
     // S6: tauri dev outside scratch folders
     if (isTauriDev(name, args)) {

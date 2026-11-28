@@ -166,7 +166,7 @@ test('warns_when_local_settings_lack_both_switches', () => {
 test('warns_about_only_the_missing_switch', () => {
   const dir = makeRepo();
   try {
-    claudeSettings(dir, '﻿{ "outputStyle": "default", "syncClaudeAiSkills": false, "syncClaudeAiPlugins": true }\n');
+    claudeSettings(dir, '\uFEFF{ "outputStyle": "default", "syncClaudeAiSkills": false, "syncClaudeAiPlugins": true }\n');
     const ctx = context(run(dir));
     assert.match(ctx, /lacks "syncClaudeAiPlugins": false, so/);
     assert.doesNotMatch(ctx, /"syncClaudeAiSkills": false/);
@@ -193,6 +193,60 @@ test('warns_when_local_settings_are_not_json', () => {
     claudeSettings(dir, '{ not json');
     const ctx = context(run(dir));
     assert.match(ctx, /lacks "syncClaudeAiSkills": false and "syncClaudeAiPlugins": false/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('names_a_detached_head', () => {
+  const dir = makeRepo();
+  try {
+    git(dir, 'checkout', '-q', '--detach');
+    const ctx = context(run(dir));
+    assert.match(ctx, /^Detached HEAD at [0-9a-f]{7,}, not on a branch, 0 uncommitted files\./);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('says_unknown_when_git_cannot_run', () => {
+  const dir = makeRepo();
+  try {
+    // No PATH, so the hook's `git` calls fail as a timeout would: the note says unknown, never "0 uncommitted files".
+    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k.toLowerCase() !== 'path'));
+    const r = spawnSync(process.execPath, [hook], {
+      input: JSON.stringify({ cwd: dir, hook_event_name: 'SessionStart' }),
+      encoding: 'utf8',
+      env: { ...env, PATH: '' },
+    });
+    assert.equal(r.status, 0);
+    assert.equal(context(r.stdout), 'Branch unknown, uncommitted files unknown.');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a_quoted_task_line_is_not_a_finished_task', () => {
+  const dir = makeRepo();
+  try {
+    ledger(
+      dir,
+      'quoted',
+      '# SDD ledger — plan: docs/p.md\nTask 1: complete (commits a..b, tests: x → ok)\nRuling: keep Task 2: complete as recorded before the rebase\nSubtask 3: complete\n',
+    );
+    const ctx = context(run(dir));
+    assert.match(ctx, /plan p\.md; done: Tasks 1; last: Task 1: complete \(commits a\.\.b, tests: x → ok\); next: Task 2\./);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a_plan_path_with_spaces_keeps_its_file_name', () => {
+  const dir = makeRepo();
+  try {
+    ledger(dir, 'spaced', '# SDD ledger — plan: C:/Users/Home Office/x/2026-11-28-plan.md\nTask 1: complete (c)\n');
+    const ctx = context(run(dir));
+    assert.match(ctx, /plan 2026-11-28-plan\.md;/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

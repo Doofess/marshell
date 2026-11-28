@@ -9,8 +9,10 @@ import path from 'node:path';
 const MAX_LINES = 15;
 const MAX_LAST = 160;
 
-function git(cwd, args) {
-  const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout: 1000 });
+// The hook's own budget is 5 s. `git status` gets most of it; a call that fails or times out returns null, and the note
+// then says "unknown" rather than guessing.
+function git(cwd, args, timeout = 700) {
+  const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout });
   if (r.error || r.status !== 0) return null;
   return r.stdout;
 }
@@ -46,14 +48,15 @@ function describe(file, base) {
   const text = readFileSync(file, 'utf8');
   const lines = text.split(/\r?\n/);
   const first = (lines[0] ?? '').trim();
-  // The first line reads `# SDD ledger — plan: <plan path>`.
-  const planPath = /\bplan:\s*(\S+)/i.exec(first)?.[1] ?? '';
+  // The first line reads `# SDD ledger — plan: <plan path>`; the path can hold spaces.
+  const planPath = (/\bplan:\s*(.+)$/i.exec(first)?.[1] ?? '').trim();
   const plan = planPath ? planPath.split(/[\\/]/).pop() : 'unknown';
   // Tasks can finish out of order, so the next one is the first without a complete line, and `last` is the latest line.
+  // task-done writes `Task <n>: complete (...)` at the start of a line; a ruling or note that quotes one doesn't count.
   let last = null;
   const done = new Set();
   for (const line of lines) {
-    const m = /Task (\d+): complete/.exec(line);
+    const m = /^Task (\d+): complete\b/.exec(line.trim());
     if (m) {
       last = line.trim();
       done.add(Number(m[1]));
@@ -76,7 +79,7 @@ function localSettingsWarning(root) {
   if (!existsSync(path.join(root, '.claude', 'settings.json'))) return null;
   let local = null;
   try {
-    local = JSON.parse(readFileSync(path.join(root, '.claude', 'settings.local.json'), 'utf8').replace(/^﻿/, ''));
+    local = JSON.parse(readFileSync(path.join(root, '.claude', 'settings.local.json'), 'utf8').replace(/^\uFEFF/, ''));
   } catch {
     local = null;
   }
@@ -94,11 +97,19 @@ function main() {
   const root = findCheckout(cwd);
   if (!root) return;
 
-  const branch = (git(cwd, ['rev-parse', '--abbrev-ref', 'HEAD']) ?? '').trim();
-  if (!branch) return;
-  const status = git(cwd, ['status', '--porcelain']) ?? '';
-  const count = status.split(/\r?\n/).filter((l) => l.trim() !== '').length;
-  const out = [`Branch ${branch}, ${count} uncommitted files.`];
+  // A detached HEAD (a PR review leaves one) is named as such, so a resumed session doesn't commit on it unknowingly.
+  const current = git(cwd, ['branch', '--show-current']);
+  let where;
+  if (current === null) where = 'Branch unknown';
+  else if (current.trim() !== '') where = `Branch ${current.trim()}`;
+  else {
+    const sha = (git(cwd, ['rev-parse', '--short', 'HEAD']) ?? '').trim();
+    where = sha ? `Detached HEAD at ${sha}, not on a branch` : 'Detached HEAD, not on a branch';
+  }
+  const status = git(cwd, ['status', '--porcelain'], 2500);
+  const changes =
+    status === null ? 'uncommitted files unknown' : `${status.split(/\r?\n/).filter((l) => l.trim() !== '').length} uncommitted files`;
+  const out = [`${where}, ${changes}.`];
   const warning = localSettingsWarning(root);
   if (warning) out.push(warning);
 

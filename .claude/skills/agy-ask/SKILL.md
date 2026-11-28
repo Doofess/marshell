@@ -28,7 +28,10 @@ agy --mode plan --sandbox --settings '{"permissions":{"allow":[]}}' --print-time
 
 - **Why the brief goes in a file:** the `-p` text sits inside double quotes. So Bash would run anything in backticks or `$(...)` before agy starts, out of the guards' sight. A brief that says "don't run `pnpm tauri dev`" would start it.
 - **The `-p` text:** never holds a backtick or a `$`.
-- **The guard:** guard-shell (rule S9) refuses an `agy` print run that lacks `--mode plan`, `--sandbox` or that empty allow list, and any `--dangerously-skip-permissions`.
+- **The guard:** guard-shell (rule S9) refuses an `agy` print run that lacks `--mode plan`, `--sandbox` or that empty allow list. It also refuses:
+  - a run that gives `--mode` or `--settings` twice, or passes `--no-sandbox`;
+  - any `--dangerously-skip-permissions`;
+  - agy started through `cmd /c`, `bash -c`, `pwsh -c`, Start-Process or npx, which gets the same checks.
 
 - **What stops a write:** headless mode can't ask for permission, so agy auto-denies every file write and every terminal command. A single denied call ends the run with no answer. On 2026-11-28 a write request was refused that way.
 - **What the `--settings` part is for:** it empties the allow list for this run only, and nothing is saved.

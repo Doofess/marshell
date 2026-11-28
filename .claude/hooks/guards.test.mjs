@@ -370,10 +370,23 @@ describe("S9: agy headless only read-only", () => {
     `agy --mode plan --sandbox --settings '{"permissions":{"allow":[]}}' --dangerously-skip-permissions -p "x"`,
     "agy --dangerously-skip-permissions",
     'cd C:/x && agy --print-timeout 120s -p "x"',
+    // a repeated flag: the last one would win in agy's parser
+    `agy --mode plan --sandbox --settings '{"permissions":{"allow":[]}}' --mode auto -p "x"`,
+    `agy --mode plan --sandbox --settings '{"permissions":{"allow":[]}}' --settings '{"permissions":{"allow":["command(*)"]}}' -p "x"`,
+    `agy --mode plan --sandbox --no-sandbox --settings '{"permissions":{"allow":[]}}' -p "x"`,
+    `agy --mode plan --sandbox=false --settings '{"permissions":{"allow":[]}}' -p "x"`,
+    // agy started through a wrapper
+    'bash -c "agy -p x"',
+    "cmd /c agy -p x",
+    "npx agy -p x",
   ];
   for (const c of bad) test(`Bash: ${c}`, () => denied(shell(c), R.S9));
   test("PowerShell: agy -p without the flags", () => denied(ps('agy -p "x"'), R.S9));
-  const ok = ["agy --version", "agy --help", "agy models", "echo agy -p x"];
+  test("PowerShell: Start-Process agy", () => denied(ps("Start-Process agy -ArgumentList '-p x'"), R.S9));
+  test("PowerShell: pwsh -c agy", () => denied(ps("pwsh -c 'agy -p x'"), R.S9));
+  test("a wrapper running the agy-ask line gives no decision", () =>
+    none(shell(`cmd /c agy --mode plan --sandbox --settings '{"permissions":{"allow":[]}}' -p "Read C:/s/b.md"`)));
+  const ok = ["agy --version", "agy --help", "agy models", "echo agy -p x", "cmd /c agy --version", 'bash -c "echo agy"'];
   for (const c of ok) test(`no decision: ${c}`, () => none(shell(c)));
 });
 
