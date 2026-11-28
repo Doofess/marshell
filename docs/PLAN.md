@@ -2548,6 +2548,40 @@ Decisions from the 2026-10-10 coverage audit (`docs/superpowers/plan-coverage-au
         - the session modes ("Session modes": Hybrid, the Guard rail, the mode chip and switching), every adapter slice's mode and permission-hook decisions, and the MODE column of `marshell list` (6aa decision 20);
         - the approve cards in the lane, their keys, and the Allow and Deny of banners (slice 3d's decisions and the "Banners" line under "Batch 3 design decisions");
         - the session-number passages in `docs/BRIEF.md` (its "Session numbers" lines) and in `docs/adr/0001-threat-model.md`, which get amendments as slice 6z's did.
+    - **Slice 6aa-1 decisions (2026-11-28): terminal ids.** The user answered questions in two sessions on 2026-11-28. Where the answers differed, the user settled them the same day, after the branch was first built, and the 6aa block's "Settled for 6aa-1" stands with this list. Plan: `docs/superpowers/plans/2026-11-28-phase-6aa-1-terminal-ids.md`, with its copy table `2026-11-28-phase-6aa-1-copy.md` and its amendment.
+      1. **The id is the tab id** (the 6aa block's "Settled for 6aa-1"). It is `t` and 12 hex digits, such as `t3fa91c02b7de`: random, never given out again, and kept across restarts. A counter (t1, t2, t7) was chosen first and built, then dropped for the tab id, so `layout.json` keeps no counter. `MARSHELL_TERMINAL_ID` carries the id, beside `MARSHELL_TAB_ID`.
+      2. **Two terminals may have the same name.** Nothing is appended to a taken name, so the second claude stays "claude" (before, it got its number).
+      3. **The number forms go, with a pointer.**
+         - `marshell send 3` refuses with "Terminal numbers are gone. Use the ID from `marshell list`."
+         - `MARSHELL_SESSION_NUMBER` is no longer set.
+         - `marshell list --json` has `id` instead of `number`.
+         - `open --session` becomes `--terminal`.
+      4. **The id shows nowhere in the app; `marshell list` prints it.** The skill tells agents to find a terminal by its project and name, and to ask the person when it isn't clear which one is meant.
+      5. **A notification's small line reads "billing · claude"**, under the title "claude needs you".
+      6. **A repeated name adds its folder in banners, notifications and the tray.** When another terminal in the same project has the same name, the label adds the terminal's folder relative to the project: "billing · pwsh (src\api)". A terminal at the project's own folder gets nothing added, and two with the same name in the same folder read the same.
+      7. **A screen reader hears a repeated name's place**, "billing · pwsh, 2 of 3", in accessible names and announcements, and nothing changes on screen (the 6aa block's "Settled for 6aa-1").
+      8. **The CLI names a terminal by its id:** "Terminal t3fa91c02b7de has ended, so it can't take text." The skill tells the agent to name it to the person by project and name.
+      9. **Ctrl+Shift+1–9 do nothing from 6aa-1 until 6aa-3** gives them to projects. The keystroke reaches the terminal's program.
+      10. **The shell panel's "Open pwsh as a session" becomes "Move pwsh to the list".**
+      11. **The command groups are "Terminals" and "In the terminal"** (the 6aa block's "Settled for 6aa-1"). The first build had one "Terminal" group.
+      - Settled without asking (rulings for the user to overturn):
+        - **`marshell list --json` keeps `tab_id` beside `id`**, the same value, because alpha.2's skill and older scripts read `tab_id`. The CLI takes the id ASCII case-insensitively.
+        - **The shell panel's shell has its id from the start,** so its `MARSHELL_TERMINAL_ID` stays right when it moves to the list. Before, it got `0`.
+        - **Away from its row, a terminal is named "project · name":** in the status bar, the header, the approve card, the palette, the all-terminals menu, announcements, the tray and the Doctor's restart notes. The row and the rail draw what they did, without the number.
+        - **`marshell list` gains a PROJECT column** (the project's folder name). An argument of digits, or `#` and digits, gets the pointer. `--session` is answered with "--session is now --terminal." (exit 2).
+        - **"Go to the next terminal or panel" and "Select no terminal" sit under "Terminals",** with the commands that manage terminals, though they were in the old Terminal group.
+        - **The Departures board's rows, and the Doctor's restart list, follow the sidebar's order** where they used the number.
+        - **The old variable's name is still dropped** where Marshell drops its own variables, and from a new terminal's environment, so a terminal opened by an older build, or an app started from one, doesn't pass it on.
+        - **Alpha.2's skill text now counts as an older copy** (its hash was never added to `PREVIOUS`), so an alpha.2 install reads as Outdated, not Edited.
+        - **`layout.json` still gives each tab a `number`** (its position from 1), which this build ignores, so a build from before ids reads the file. The tab ids survive a round trip through it.
+        - **A bare number is refused before the CLI connects,** so the pointer comes even when the app is closed, and `focus 3 --start` starts nothing. An empty PROJECT cell in `marshell list` is `-`, like its other empty cells.
+        - **The repeated-name folder:**
+          - The core works it out once, as `SessionInfo.subfolder`, for its notifications and the webview's tray.
+          - A worktree's folder gets no exception. Under the project's folder it shows relative, "(.worktrees\fix)", and outside it in full, "(D:\wt\billing-fix)", so a task worktree under the Marshell home shows in full. This overrides the 6aa block's line that a worktree's own folder counts as the project's folder, because that line would make a claude at the main checkout and one at a worktree's root read the same.
+          - The folder is written in the terminal's own path style, so a WSL terminal's reads "(src/api)".
+          - The folder is the one the shell last reported, so it follows a `cd`. A shell that never reports its folder uses the folder it started in.
+        - **"2 of 3" counts the terminals in the list in the list's order,** ended ones too, but not the shell panel's shell. It is heard in the names of the row, the rail item, the palette's and the all-terminals menu's options, the header, the status bar, the approve card and the peek, and in the announcements. It is never drawn.
+        - **"Session" stays** in Resume session, History and its Go to session, `Couldn't resume the session: `, and what the Doctor says a CLI loads into each conversation.
     - **Shell detection (2026-11-28).** In the same session the user asked for "a default shell program that you can set in settings". That setting already exists: Shell profiles → Make default, `default_id` in `profiles.json`. The user kept it, and the launcher's memory of the last shell per folder, as they are.
       - Finding more Windows shells was offered and dropped: Nushell, MSYS2 and Cygwin shells, the Visual Studio developer shells, and Windows Terminal's profiles.
       - On Linux and macOS, Marshell will list every shell in `/etc/shells`, with the login shell first and as the default. Today it offers only the login shell (`detect_profiles` in `crates/core/src/profiles/detect.rs`). This is built with the Linux and macOS work, because that code path can't run in the app on this PC.
