@@ -13,6 +13,8 @@ pub const SKILL_TEXT: &str = include_str!("skill/SKILL.md");
 pub const PREVIOUS: &[&str] = &[
     // v0.1.0-alpha.1
     "89a9f54c5bb39440efa95cf7f015f0aaafda70bbba626123eac742a26f8bdc32",
+    // v0.1.0-alpha.2
+    "1f850159a12b53c14a79b9c819e09d46c70abadda5b0465676409acae5b5d40e",
 ];
 
 /// Every agent with a skill: its id and the CLI's name, as a plan's title says it.
@@ -178,6 +180,27 @@ mod tests {
 
     /// `git show v0.1.0-alpha.1:crates/core/src/agents/skill/SKILL.md`, hashed: the text alpha.1 shipped.
     const ALPHA_1: &str = "89a9f54c5bb39440efa95cf7f015f0aaafda70bbba626123eac742a26f8bdc32";
+
+    /// `git show v0.1.0-alpha.2:crates/core/src/agents/skill/SKILL.md`, hashed: the text alpha.2 shipped.
+    const ALPHA_2: &str = "1f850159a12b53c14a79b9c819e09d46c70abadda5b0465676409acae5b5d40e";
+
+    #[test]
+    fn the_shipped_alpha_2_text_is_a_previous_one() {
+        assert!(PREVIOUS.contains(&ALPHA_2));
+        let now = hash_bytes(SKILL_TEXT.as_bytes());
+        assert_ne!(now, ALPHA_1);
+        assert_ne!(now, ALPHA_2);
+    }
+
+    #[test]
+    fn the_skill_names_ids_not_numbers() {
+        for wanted in ["MARSHELL_TERMINAL_ID", "## Finding a terminal", "--terminal"] {
+            assert!(SKILL_TEXT.contains(wanted), "{wanted}");
+        }
+        for gone in ["MARSHELL_SESSION_NUMBER", "--session"] {
+            assert!(!SKILL_TEXT.contains(gone), "{gone}");
+        }
+    }
 
     #[test]
     fn the_shipped_alpha_1_text_is_a_previous_one() {
