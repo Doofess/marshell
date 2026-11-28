@@ -945,6 +945,16 @@ impl Registry {
             }
             return;
         }
+        if let Mark::Cwd(path) = &mark {
+            // The folder the shell reports is where it is now, so a repeated name's folder follows it. A shell that
+            // never reports one keeps the folder it started in.
+            let subfolder = crate::projects::subfolder_of(path, &entry.info.project);
+            if entry.info.subfolder != subfolder {
+                entry.info.subfolder = subfolder;
+                self.tx.send_replace(state.snapshot());
+            }
+            return;
+        }
         let signal = match &mark {
             Mark::Notify(message) => Some((message.clone(), false)),
             Mark::Bell => Some((None, true)),
@@ -1903,6 +1913,26 @@ mod tests {
 
     fn command(reg: &Registry) -> CommandState {
         reg.snapshot().sessions[0].command.clone()
+    }
+
+    /// A repeated name's folder follows the folder the shell reports, not the one it started in, and only a change
+    /// broadcasts.
+    #[test]
+    fn a_reported_folder_moves_the_subfolder() {
+        let reg = Registry::new();
+        reg.reserve("a", relaunch("A"));
+        let sub = |reg: &Registry| reg.snapshot().sessions[0].subfolder.clone();
+        assert_eq!(sub(&reg), "");
+        let mut rx = reg.subscribe();
+        rx.borrow_and_update();
+        reg.mark("a", Mark::Cwd("C:/work/src/api".into()), &away());
+        assert_eq!(sub(&reg), "src/api");
+        assert!(rx.has_changed().unwrap());
+        rx.borrow_and_update();
+        reg.mark("a", Mark::Cwd("C:/work/src/api".into()), &away());
+        assert!(!rx.has_changed().unwrap());
+        reg.mark("a", Mark::Cwd("C:/work".into()), &away());
+        assert_eq!(sub(&reg), "");
     }
 
     #[test]

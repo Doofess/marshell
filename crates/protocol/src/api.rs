@@ -170,7 +170,8 @@ pub struct SessionInfo {
     pub cwd: String,
     /// The git repo root of `cwd` (the main checkout, for a task worktree), or `cwd` itself outside git.
     pub project: String,
-    /// `cwd` relative to `project`, for telling terminals of one name apart. Empty at the project's own folder
+    /// The folder the shell last reported (or `cwd`, while it has reported none) relative to `project`, for telling
+    /// terminals of one name apart. Empty at the project's own folder
     /// (and with no project). Below the project it is the rest of the path, in `cwd`'s own style of separators
     /// (`src\api`, or `src/api` for a WSL terminal), with no leading or trailing separator. Outside the project's
     /// folder (a terminal that left its repository, or a linked worktree elsewhere) it is `cwd` in full.

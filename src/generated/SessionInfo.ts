@@ -25,7 +25,8 @@ agent: string | null, profile_id: string, cwd: string,
  */
 project: string, 
 /**
- * `cwd` relative to `project`, for telling terminals of one name apart. Empty at the project's own folder
+ * The folder the shell last reported (or `cwd`, while it has reported none) relative to `project`, for telling
+ * terminals of one name apart. Empty at the project's own folder
  * (and with no project). Below the project it is the rest of the path, in `cwd`'s own style of separators
  * (`src\api`, or `src/api` for a WSL terminal), with no leading or trailing separator. Outside the project's
  * folder (a terminal that left its repository, or a linked worktree elsewhere) it is `cwd` in full.
