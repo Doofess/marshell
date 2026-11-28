@@ -3,11 +3,16 @@
 //! fit on a line is not shown.
 
 use super::{Banner, BannerAction};
-use crate::projects::same_path;
 use marshell_protocol::api::SessionInfo;
 
 /// The longest permission phrase a banner shows; longer, or with a line break, it says it does not fit.
 const PHRASE_MAX: usize = 160;
+
+/// A folder as the webview's `folderKey` (sidebar/labels.ts) keys it: either separator, no case, no trailing
+/// separator, on every platform. "src\api" and "src/api/" are one folder.
+fn folder_key(path: &str) -> String {
+    path.replace('\\', "/").trim_end_matches('/').to_lowercase()
+}
 
 /// What the words need of a session, taken when the event happened.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,14 +43,15 @@ impl Who {
     }
 
     /// Like `of`, with the folder added when another terminal in `all` has the same project and name but
-    /// a different folder.
+    /// a different folder. Folders compare as the webview's `folderAmong` (sidebar/labels.ts) compares them, so a
+    /// banner and the tray agree.
     pub fn among(info: &SessionInfo, all: &[SessionInfo]) -> Who {
         let mut who = Who::of(info);
         let twin = |o: &&SessionInfo| {
             o.tab_id != info.tab_id
                 && o.name == info.name
-                && same_path(&o.project, &info.project)
-                && !same_path(&o.subfolder, &info.subfolder)
+                && folder_key(&o.project) == folder_key(&info.project)
+                && folder_key(&o.subfolder) != folder_key(&info.subfolder)
         };
         if !who.project.is_empty() && all.iter().any(|o| twin(&o)) {
             who.folder = info.subfolder.clone();
@@ -237,6 +243,24 @@ mod tests {
         ];
         assert_eq!(Who::among(&all[0], &all).label(), "billing · pwsh");
         assert_eq!(Who::among(&all[1], &all).label(), "billing · pwsh");
+    }
+
+    #[test]
+    fn folders_written_differently_are_one_folder_as_in_the_tray() {
+        // A start folder gives "src\api", a reported one may give "src/api"; the webview's folderAmong treats them as one
+        // (either separator, no case, no trailing separator), so a banner must too, on every platform.
+        let all = [
+            row("a", "pwsh", r"C:\w\billing", r"src\api"),
+            row("b", "pwsh", r"C:\w\billing", "Src/API/"),
+        ];
+        assert_eq!(Who::among(&all[0], &all).label(), "billing · pwsh");
+        assert_eq!(Who::among(&all[1], &all).label(), "billing · pwsh");
+        // And a project written either way is one project, so its twins still tell apart.
+        let all = [
+            row("a", "pwsh", r"C:\w\billing", ""),
+            row("b", "pwsh", "C:/w/billing/", r"src\api"),
+        ];
+        assert_eq!(Who::among(&all[1], &all).label(), r"billing · pwsh (src\api)");
     }
 
     #[test]

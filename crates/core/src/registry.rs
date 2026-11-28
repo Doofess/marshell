@@ -460,6 +460,8 @@ impl Registry {
         entry.executed_seen = false;
         entry.ended_session = None;
         entry.clear_live();
+        // The new shell starts in the start folder; the old one's reported folder goes with it.
+        entry.info.subfolder = crate::projects::subfolder_of(&entry.spec.cwd, &entry.info.project);
         entry.generation = generation;
         entry.session_started = false;
         let relaunch = entry.spec.clone();
@@ -492,6 +494,8 @@ impl Registry {
         entry.executed_seen = false;
         entry.ended_session = None;
         entry.clear_live();
+        // As in `begin_resume`: the new shell starts in the start folder.
+        entry.info.subfolder = crate::projects::subfolder_of(&entry.spec.cwd, &entry.info.project);
         entry.generation = generation;
         entry.session_started = false;
         let relaunch = entry.spec.clone();
@@ -1937,6 +1941,23 @@ mod tests {
         reg.mark("a", Mark::Cwd("/c/work/src/api".into()), &away());
         assert_eq!(sub(&reg), "src/api");
         reg.mark("a", Mark::Cwd("/c/work".into()), &away());
+        assert_eq!(sub(&reg), "");
+    }
+
+    /// A Resume or Restart starts a new shell in the start folder, so the old shell's reported folder goes with it.
+    #[test]
+    fn a_resume_or_restart_goes_back_to_the_start_folder() {
+        let reg = Registry::new();
+        reg.reserve("a", relaunch("A"));
+        let sub = |reg: &Registry| reg.snapshot().sessions[0].subfolder.clone();
+        reg.mark("a", Mark::Cwd("C:/work/src/api".into()), &away());
+        assert_eq!(sub(&reg), "src/api");
+        reg.mark_exited("a", generation_of(&reg, "a"), 0);
+        reg.begin_resume("a").unwrap();
+        assert_eq!(sub(&reg), "");
+        reg.mark("a", Mark::Cwd("C:/work/src/api".into()), &away());
+        assert_eq!(sub(&reg), "src/api");
+        reg.begin_restart("a", SessionMode::Manual).unwrap();
         assert_eq!(sub(&reg), "");
     }
 
