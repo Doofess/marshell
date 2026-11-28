@@ -30,9 +30,9 @@ The `webview` MCP server (`.mcp.json`) is Chrome DevTools MCP, attached to the d
   - Prefer that to `take_snapshot`, which is Chromium's accessibility tree with the uids that `click`, `fill` and `hover` take.
   - Prefer a snapshot to `take_screenshot`. Take a screenshot only to judge the look, with `filePath` in the scratch folder.
 - **Keys:** `press_key`, for example `Control+Shift+P`. It sends CDP key events into the webview only.
-- **Forced colors, motion and theme:** `emulate` with `forcedColors: "active"`, plus `prefersReducedMotion` or `colorScheme` in the same call, because each call replaces the last one's settings. Record it as "emulated (not a real high-contrast theme)".
+- **Forced colors, motion and theme:** `emulate` with `forcedColors: "active"`, plus `prefersReducedMotion` or `colorScheme` in the same call, because each call replaces the last one's settings. Turn it off with `forcedColors: "auto"`. Record it as "emulated (not a real high-contrast theme)".
 - **Audits:**
-  - **Lighthouse:** `lighthouse_audit` with `mode: "snapshot"` and `outputDirPath` in the scratch folder. `navigation` mode reloads the app.
+  - **Lighthouse:** `lighthouse_audit` with `mode: "snapshot"` and `outputDirPath` in the scratch folder. `navigation` mode reloads the app. Read the Accessibility and Best Practices scores; the SEO and agentic-browsing audits don't apply to the app.
   - **axe-core:** first `evaluate_script` with `sourcePath` set to the checkout's `node_modules/axe-core/axe.min.js` and `format: "script"`. Then `async () => (await axe.run(document)).violations.map(v => ({ id: v.id, impact: v.impact, nodes: v.nodes.length }))`.
 - **Console:** `list_console_messages` after each step that loads or changes a view. Every results table has a Console row (see the research note).
 - **Reload:** `navigate_page` with `type: "reload"` only. Never navigate the app's page to another URL.

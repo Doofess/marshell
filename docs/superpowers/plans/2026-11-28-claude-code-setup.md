@@ -334,8 +334,14 @@ Three reviews ran: a fresh Plan agent, Antigravity in two passes, and, before th
   - the ledger deleted after the merge.
 - The live-check "Drive it" section is rewritten for Chrome DevTools MCP. It uses `pageId` on every call. The scratch folder sits under `%TEMP%`, because the server reads and writes files only there and in the working folder.
 
-### Still open
+### Final validation (2026-11-28)
 
-- **Chrome DevTools MCP against WebView2:** not yet run against the dev app. The final validation runs a live check, with the user's OK, because it opens the dev window. Otherwise the first live check in the next session proves it.
-- **The webview server with port 9333 closed:** its startup state goes in the final validation.
-- **The approvals:** that `enabledMcpjsonServers` approves the three servers, and that connectors and synced skills are hidden, needs an interactive session. That's the new session started in the worktree or main after the merge (`/mcp`, `/plugin`, `/context`).
+- **Live check:** Chrome DevTools MCP drives the dev app's WebView2: page, snapshot, evaluation, keys, forced colors, axe-core, Lighthouse, screenshot and console all passed. Details in `docs/research/2026-11-28-chrome-devtools-mcp-live-check.md`. It also found a product accessibility issue: the Doctor button's label-in-name mismatch.
+- **Headless startup event from the worktree:**
+  - `CARGO_BUILD_JOBS=4`;
+  - microsoft-learn and context7 are connected and answered queries;
+  - webview is `pending` with port 9333 closed, which is harmless;
+  - no `claude_ai` tools, and no synced-plugin, claude.ai or turned-off bundled skills;
+  - superpowers, rust-analyzer and typescript-native-lsp loaded as `@skills-dir`, with no plugin errors.
+- **Hooks:** the gate refused `echo gh pr merge 999999`, guard-shell refused `taskkill /IM`, and a broken guard path blocked under `onFailure: "block"`.
+- **Still open:** that `enabledMcpjsonServers` approves the three servers without a prompt in an interactive session. It can only be seen in the first interactive session after the merge (`/mcp`).
