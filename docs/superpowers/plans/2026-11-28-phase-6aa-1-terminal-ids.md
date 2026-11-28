@@ -7,6 +7,7 @@
 > - **The pointer** reads "Terminal numbers are gone. Use the ID from `marshell list`."
 > - **A repeated name** adds its folder in banners, notifications and the tray, "billing · pwsh (src\api)", from `SessionInfo.subfolder`. A screen reader hears its place, "billing · pwsh, 2 of 3".
 > - **The command groups** are "Terminals" and "In the terminal", not one "Terminal" group.
+> - **The needs-you bar's header goes** (asked during the live check): with nothing waiting the lane draws nothing, its heading and "+N more" are gone, and each part of the sidebar has its own grid row. The cards stay until 6aa-2b and the rest of the lane until 6aa-3.
 
 **Goal:** Session numbers go from the app, the core and the CLI. Every terminal gets a short id such as `t7`, which counts up, is never reused and is kept across restarts. Scripts and agents use that id. People name a terminal by "project · name", and the screen says "terminal" wherever it meant a tab.
 

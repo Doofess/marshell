@@ -130,10 +130,10 @@ Stories are fed by `fake-agent` scenario scripts, so the same 5-agent run drives
 | Window controls | Windows: 46×40 controls at the right. Linux: native decorations plus a 36 px header. |
 | Sidebar | Default 288 px, minimum 200, maximum 400, rail 52, focus mode 0. Drag the edge to resize; double-click resets. The top bar's sidebar toggle (or the "sidebar" palette command) folds it to the rail. |
 | Sidebar footer | 40 px: the Menu button, plan ring, 5h %, and doctor glyph with issue count. The Menu button opens Settings (a submenu of its six sections), History, Doctor and Departures; Ctrl+Shift+M (⌘E on macOS) opens it from the main window outside a text box, as every app key but Ctrl+Shift+Y does, and at the window's bottom left when no button is shown. |
-| Needs-you lane | The header is **always present** at 28 px ("Needs you · 2" or "All clear"), so it never pops in or out. |
+| Needs-you lane | It has **no header** (slice 6aa-1 decision 12): with nothing waiting it draws nothing, and while a request waits its card and one-liners sit at the top of the sidebar. The rest of the lane ends in 6aa-3. |
 | Lane cards | Accordion: only the targeted card (oldest waiting) is expanded, at about 250 px (measured: 246 for a question, 255 for a command with its Always and terminal links). The others are 36 px one-liners. |
-| Lane height | At most 40% of sidebar height, in whole rows, and it **never scrolls**: it shows the targeted card and as many 36 px one-liners as fit, and a "+N more" button in its header opens a menu with every waiting request. If even one 256 px card does not fit in 40% (a sidebar under about 640 px tall), it shows one-liners only. |
-| Sidebar list and rail | The **session list scrolls** (the sidebar list and the rail list), with **no visible scrollbar**: wheel, touch and keys, and a soft fade at an edge only while more rows continue that way. Everything else in the main window never scrolls; the lane keeps its "+N more" button, and the all-requests menu may scroll with the themed scrollbar. |
+| Lane height | At most 40% of sidebar height, in whole rows, and it **never scrolls**: it shows the targeted card and as many 36 px one-liners as fit. A request it leaves out is reached by its row and Ctrl+Shift+N (slice 6aa-1 decision 14). If even one 256 px card does not fit in 40% (a sidebar under about 640 px tall), it shows one-liners only. |
+| Sidebar list and rail | The **session list scrolls** (the sidebar list and the rail list), with **no visible scrollbar**: wheel, touch and keys, and a soft fade at an edge only while more rows continue that way. Everything else in the main window never scrolls, the lane included. |
 | Shell panel | A plain shell (PowerShell on Windows, zsh on macOS, bash on Linux) in the expanded sidebar between the list and the footer, for running manual commands. It is not tied to any agent: no vendor colour, no prompt line, typing there never reaches a session. Header 32 px with the shell name, the focused session's folder, "Open as a session" (it turns the shell into a session and selects it) and hide/show; body 30% of the sidebar (120 to 280 px), a real terminal about 34 columns wide. It folds to its header by itself when the list would be left with under two rows, and the user's choice to hide it always wins. Ctrl+Shift+S (Cmd+S) shows or focuses it. Not in the rail, focus mode or below 960 px. |
 | Right drawer | Default 360 px, minimum 300, maximum 560. It pushes the terminal, and overlays instead when the terminal would drop below 720 px. |
 | Main area | **One terminal on screen at a time:** the selected session's (any number can run; the others keep running behind it). Split view was removed in slice 6q-1, and the side pane takes its place (the next row). Terminal text is **never** dimmed. The app window's own title in the OS title bar and taskbar follows the selected session ("billing — Marshell", or "Marshell" when none is selected). The window has **one** screen-reader live region, for the selected session (empty on first render, announces only a change, never a repeat). |
@@ -149,7 +149,7 @@ Stories are fed by `fake-agent` scenario scripts, so the same 5-agent run drives
 - Programs that read the background once at startup keep their old look until restarted. Marshell helps in three ways: it answers OSC 10/11 colour queries with the current theme, sets `COLORFGBG` at launch, and sends the colour-scheme-change notice (mode 2031) to programs that opt in. The setting's help text says what a running program may not pick up.
 - xterm.js answers the OSC 10/11 queries while a renderer is attached. Before one attaches, or with none attached, nothing answers, so a program that asks at that moment gets no reply. A query in output written before the terminal attached gets no reply, even when that output is replayed (slice 6a2 decision 1).
 
-**Hover-freeze rule.** While the pointer is inside the sidebar, lane height changes are deferred until the pointer leaves, with a 3 s cap. Meanwhile a "1 new" chip appears in the lane header.
+**Hover-freeze rule.** While the pointer is inside the sidebar, lane height changes are deferred until the pointer leaves, with a 3 s cap. Meanwhile a "1 new" chip appears in the lane header. (The lane has no header since slice 6aa-1, and the chip was never built.)
 
 ### Terminal ids and manual CLIs
 
@@ -2486,7 +2486,7 @@ Decisions from the 2026-10-10 coverage audit (`docs/superpowers/plan-coverage-au
       15. **The side pane is per project.** Its panels and all its tabs belong to the project, whichever terminal is on screen.
       16. **The shell panel is per project.** Each project has its own scratch shell, which starts in the project's folder.
       17. **Five slices, before 8b:**
-          - 6aa-1: ids instead of numbers, the "terminal" wording, the CLI, `MARSHELL_TERMINAL_ID` and the skill.
+          - 6aa-1: ids instead of numbers, the "terminal" wording, the CLI, `MARSHELL_TERMINAL_ID`, the skill, and the end of the lane's header (6aa-1 decision 12).
           - 6aa-2: Done unseen, Next unread and Mark unread.
           - 6aa-2b: requests answered in the CLI. The approve cards, the permission modes, the permission hook and the Guard rail go together (decisions 18 and 20), with each CLI's configuration cleanup. Named so that 6aa-3 and 6aa-4 keep their names.
           - 6aa-3: the Projects and Terminals lists, the rail, Ctrl+Shift+1–9, the end of the lane, and projects kept across restarts.
@@ -2564,10 +2564,13 @@ Decisions from the 2026-10-10 coverage audit (`docs/superpowers/plan-coverage-au
       9. **Ctrl+Shift+1–9 do nothing from 6aa-1 until 6aa-3** gives them to projects. The keystroke reaches the terminal's program.
       10. **The shell panel's "Open pwsh as a session" becomes "Move pwsh to the list".**
       11. **The command groups are "Terminals" and "In the terminal"** (the 6aa block's "Settled for 6aa-1"). The first build had one "Terminal" group.
+      12. **The needs-you bar's header goes in 6aa-1** (asked during the live check, pointing at the "All clear" bar). With nothing waiting, nothing sits above the list. While the permission hook still holds a request, its approve card and one-liners show at the top of the list with no header, and 6aa-2b removes them with the hook. The rest of the lane still ends in 6aa-3.
+      13. **The waiting count gets no place of its own before 6aa-3's project rows** ("Needs you · 2" goes with the header). Until then each waiting terminal's row says so, and the tray and the banners count.
+      14. **A waiting terminal is reached with Ctrl+Shift+N and its row,** with no separate list: the header's "+N more" goes with it.
       - Settled without asking (rulings for the user to overturn):
         - **`marshell list --json` keeps `tab_id` beside `id`**, the same value, because alpha.2's skill and older scripts read `tab_id`. The CLI takes the id ASCII case-insensitively.
         - **The shell panel's shell has its id from the start,** so its `MARSHELL_TERMINAL_ID` stays right when it moves to the list. Before, it got `0`.
-        - **Away from its row, a terminal is named "project · name":** in the status bar, the header, the approve card, the palette, the all-terminals menu, announcements, the tray and the Doctor's restart notes. The row and the rail draw what they did, without the number.
+        - **Away from its row, a terminal is named "project · name":** in the status bar, the header, the approve card and the lane's one-liners, the palette, the all-terminals menu, announcements, the tray and the Doctor's restart notes. The row and the rail draw what they did, without the number.
         - **`marshell list` gains a PROJECT column** (the project's folder name). An argument of digits, or `#` and digits, gets the pointer. `--session` is answered with "--session is now --terminal." (exit 2).
         - **"Go to the next terminal or panel" and "Select no terminal" sit under "Terminals",** with the commands that manage terminals, though they were in the old Terminal group.
         - **The Departures board's rows, and the Doctor's restart list, follow the sidebar's order** where they used the number.
@@ -2581,6 +2584,8 @@ Decisions from the 2026-10-10 coverage audit (`docs/superpowers/plan-coverage-au
           - The folder is written in the terminal's own path style, so a WSL terminal's reads "(src/api)".
           - The folder is the one the shell last reported, so it follows a `cd`. A shell that never reports its folder uses the folder it started in.
         - **"2 of 3" counts the terminals in the list in the list's order,** ended ones too, but not the shell panel's shell. It is heard in the names of the row, the rail item, the palette's and the all-terminals menu's options, the header, the status bar, the approve card and the peek, and in the announcements. It is never drawn.
+        - **Next waiting (Ctrl+Shift+N) still goes to a card first while cards exist,** so a request the hook holds can be answered where it lands. From 6aa-2b, with no cards, it goes to the oldest waiting terminal.
+        - **The lane keeps its 40% cap until 6aa-2b.** A request it can't show is reached by its row and Ctrl+Shift+N, as decision 14 has it.
         - **"Session" stays** in Resume session, History and its Go to session, `Couldn't resume the session: `, and what the Doctor says a CLI loads into each conversation.
     - **Shell detection (2026-11-28).** In the same session the user asked for "a default shell program that you can set in settings". That setting already exists: Shell profiles → Make default, `default_id` in `profiles.json`. The user kept it, and the launcher's memory of the last shell per folder, as they are.
       - Finding more Windows shells was offered and dropped: Nushell, MSYS2 and Cygwin shells, the Visual Studio developer shells, and Windows Terminal's profiles.
