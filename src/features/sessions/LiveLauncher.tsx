@@ -1,5 +1,5 @@
 import type { Detection } from "../onboarding/types";
-import { launcherSetup, shownNumber } from "./launcherSetup";
+import { launcherSetup } from "./launcherSetup";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { AgentCatalog } from "../../generated/AgentCatalog";
 import type { CreateSessionRequest } from "../../generated/CreateSessionRequest";
@@ -57,8 +57,6 @@ type Props = {
   initialElevated?: boolean;
   /** The platform; Administrator is available on Windows only. */
   os?: Os;
-  /** The number the new session takes. */
-  nextNumber: number;
   /** The last measured terminal size, read when Start is pressed. */
   size: () => { cols: number; rows: number };
   /** The core created the session. `text` is what its tab says until the first output. */
@@ -77,7 +75,7 @@ type Held = { task: Task; request: CreateSessionRequest; text: string; scripts: 
  * The launcher on the core: it lists the recent folders, the agents and the shell profiles, and Start creates the session.
  * Mounted only while open, so every opening starts fresh. When the core refuses, its text shows under Start and the launcher stays.
  */
-export function LiveLauncher({ detections, detectionFailed, endpoint, initialElevated = false, os = "windows", nextNumber, size, onStarted, onSetupStarted, announce, onClose }: Props) {
+export function LiveLauncher({ detections, detectionFailed, endpoint, initialElevated = false, os = "windows", size, onStarted, onSetupStarted, announce, onClose }: Props) {
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const { appearance } = useAppearance();
   const [choice, setChoice] = useState(INITIAL);
@@ -102,8 +100,6 @@ export function LiveLauncher({ detections, detectionFailed, endpoint, initialEle
   // Why the lists did not load. Unlike `error` no edit clears it: Start stays disabled until they do.
   const [loadError, setLoadError] = useState<string>();
   const [starting, setStarting] = useState(false);
-  // The number the pending start reserved; the live list moves on once the core has the row.
-  const frozen = useRef<number | undefined>(undefined);
   // The task name once the user has typed in the field; until then it follows the prompt.
   const [nameEdit, setNameEdit] = useState<string | null>(null);
   // The session's own Name field ("" until typed). Apart from `nameEdit`, which is the task's name.
@@ -337,7 +333,6 @@ export function LiveLauncher({ detections, detectionFailed, endpoint, initialEle
   /** Frees the confirm view after a failure, or when it waits for an answer. */
   const release = () => {
     inFlight.current = false;
-    frozen.current = undefined;
     setStarting(false);
   };
 
@@ -398,7 +393,6 @@ export function LiveLauncher({ detections, detectionFailed, endpoint, initialEle
     const projectPath = projects.find((p) => p.id === shown.projectId)?.path;
     const setupWanted = how !== "skip" && scripts !== undefined && scripts.kind !== "problem" && (scripts.kind === "setup" || how === "allow") && scripts.scripts.setup !== null;
     inFlight.current = true;
-    frozen.current = nextNumber;
     setStarting(true);
     setPhase("creating");
     setError(undefined);
@@ -431,7 +425,6 @@ export function LiveLauncher({ detections, detectionFailed, endpoint, initialEle
     const h = held.current;
     if (!endpoint || h === null || inFlight.current) return;
     inFlight.current = true;
-    frozen.current = nextNumber;
     setStarting(true);
     setPhase("starting");
     setError(undefined);
@@ -469,7 +462,6 @@ export function LiveLauncher({ detections, detectionFailed, endpoint, initialEle
       return;
     }
     inFlight.current = true;
-    frozen.current = nextNumber;
     setStarting(true);
     setError(undefined);
     try {
@@ -481,15 +473,14 @@ export function LiveLauncher({ detections, detectionFailed, endpoint, initialEle
     } catch (e) {
       setError(startFailure(e));
       inFlight.current = false;
-      frozen.current = undefined;
-      setStarting(false);
+        setStarting(false);
     }
   };
 
   return (
     <div ref={root} className="live-app__launcher">
       <Launcher
-        view={{ choice: shown, elevated, bypassAcknowledged, projects, query, pathCheck: shownCheck, activeIndex, shellsOpen, agentsOpen, prompt, name: sessionName, namePlaceholder, nextNumber: shownNumber(nextNumber, starting, frozen.current), taskName, ...(confirm === null ? {} : { confirm }) }}
+        view={{ choice: shown, elevated, bypassAcknowledged, projects, query, pathCheck: shownCheck, activeIndex, shellsOpen, agentsOpen, prompt, name: sessionName, namePlaceholder, taskName, ...(confirm === null ? {} : { confirm }) }}
         shells={shells}
         agents={programs}
         offer={offer}

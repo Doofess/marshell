@@ -44,9 +44,9 @@ export async function freshSettingsStart(
   return { start: settingsStart(last, shownSections(found ?? known).map((s) => s.id)), found };
 }
 
-/** A jump to a session closes the page, so the selection never changes behind it: Ctrl+Shift+1 to 9, the oldest waiting, a palette session. */
+/** A jump to a session closes the page, so the selection never changes behind it: the oldest waiting, a palette session. */
 export function closesSettings(command: string): boolean {
-  return command === "next-waiting" || /^focus-session-[1-9]$/.test(command) || /^session:./.test(command);
+  return command === "next-waiting" || /^session:./.test(command);
 }
 
 /** A section mounts the first time it is shown. The same list comes back when it already is, so a render sets no state. */

@@ -1,5 +1,4 @@
-import { nextSessionNumber } from "../sidebar/sessionNumber";
-import { DEFAULT_CHOICE, PROJECTS, TAKEN_NUMBERS } from "../launcher/fixtures";
+import { DEFAULT_CHOICE, PROJECTS } from "../launcher/fixtures";
 import { Launcher } from "../launcher/Launcher";
 import "./Onboarding.css";
 
@@ -9,7 +8,7 @@ export function FirstSession() {
     <div className="first-session">
       <p className="first-session__hint">Enter starts your first session.</p>
       <div className="first-session__frame">
-        <Launcher view={{ choice: DEFAULT_CHOICE, projects: PROJECTS, query: null, activeIndex: 0, nextNumber: nextSessionNumber(TAKEN_NUMBERS) }} />
+        <Launcher view={{ choice: DEFAULT_CHOICE, projects: PROJECTS, query: null, activeIndex: 0 }} />
       </div>
     </div>
   );

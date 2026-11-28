@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { COMMANDS, type Command } from "../../lib/keymap";
-import { filterCommands, filterProjects, filterSessions, highlight, matchRanges, parseSessionNumber, pickByLetter, projectLabel, sessionDetail, type Project, type SessionRef } from "./filter";
+import { filterCommands, filterProjects, filterSessions, highlight, matchRanges, pickByLetter, projectLabel, sessionDetail, type Project, type SessionRef } from "./filter";
 
 const P = (id: string, name: string, branch: string | undefined, lastUsedMs: number): Project => ({ id, name, branch, path: `C:/dev/${name}`, lastUsedMs });
 const projects = [P("a", "my-app", "main", 300), P("b", "app-server", "develop", 200), P("c", "snapshot", undefined, 100), P("d", "marketing", "feat/pricing", 400)];
@@ -116,19 +116,6 @@ describe("pickByLetter", () => {
   });
 });
 
-describe("parseSessionNumber: saying session 6 is a way of saying 6", () => {
-  it("reads a bare number, #6, and the phrases people say", () => {
-    for (const q of ["6", "#6", " 6 ", "session 6", "Session #6", "go to session 6", "Go To Session6"]) expect(parseSessionNumber(q), q).toBe(6);
-  });
-  it("reads two and three digit numbers", () => {
-    expect(parseSessionNumber("12")).toBe(12);
-    expect(parseSessionNumber("#103")).toBe(103);
-  });
-  it("is null for anything else, zero included", () => {
-    for (const q of ["", "0", "#", "6a", "a6", "session", "split 6", "1 2", "-3", "1.5", "\u0663"]) expect(parseSessionNumber(q), q).toBeNull();
-  });
-});
-
 const S = (number: number, name: string, project: string, branch?: string): SessionRef => ({ id: `s${number}`, number, name, project, branch });
 const sessions = [
   S(1, "api-server", "my-app", "feat/auth-flow"),
@@ -143,17 +130,16 @@ describe("filterSessions", () => {
   it("lists every session by number for an empty query", () => {
     expect(filterSessions("", sessions).map((h) => h.item.number)).toEqual([1, 2, 3, 5, 6, 7]);
   });
-  it("puts the session with that number first when the query is a number, then name matches", () => {
-    const hits = filterSessions("6", sessions);
-    expect(hits[0]!.item.number).toBe(6);
-    expect(hits[0]!.exact).toBe(true);
-    expect(hits.slice(1).every((h) => !h.exact)).toBe(true);
-  });
-  it("understands #6 and session 6 the same way", () => {
-    for (const q of ["#6", "session 6", "go to session 6"]) expect(filterSessions(q, sessions)[0]!.item.id, q).toBe("s6");
-  });
-  it("finds nothing exact for a number nobody has", () => {
-    expect(filterSessions("#4", sessions).some((h) => h.exact)).toBe(false);
+  it("treats 6, #6 and session 6 as text: it jumps to no terminal", () => {
+    for (const q of ["6", "#6", "session 6"]) {
+      const hits = filterSessions(q, sessions);
+      expect(hits.map((h) => h.item.name), q).not.toContain("terraform");
+      for (const h of hits) expect(h.ranges.length + h.detailRanges.length, `${q} ${h.item.id}`).toBeGreaterThan(0);
+    }
+    const plain = [S(6, "api", "my-app"), S(9, "web", "app6")];
+    expect(filterSessions("6", plain).map((h) => h.item.id)).toEqual(["s9"]);
+    expect(filterSessions("#6", plain)).toEqual([]);
+    expect(filterSessions("session 6", plain)).toEqual([]);
   });
   it("matches by name and by project and branch, highlighting the part that matched", () => {
     const byName = filterSessions("bill", sessions);

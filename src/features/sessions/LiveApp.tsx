@@ -112,7 +112,6 @@ import { SidePane } from "../pane/SidePane";
 import { tabKind } from "../pane/tabType";
 import { useTerminalFloor } from "../terminal/useTerminalFloor";
 import { modeMenuItems, sessionMenuItems } from "../sidebar/sessionMenu";
-import { nextSessionNumber } from "../sidebar/sessionNumber";
 import type { Mode, RowModel } from "../sidebar/types";
 import { rowSetupStart, type HooksUndo, type SetupStart } from "../agents/agentsState";
 import { LiveOnboarding } from "../onboarding/LiveOnboarding";
@@ -3007,7 +3006,6 @@ export function LiveApp() {
           endpoint={endpoint}
           initialElevated={launcherElevated}
           os={os}
-          nextNumber={nextSessionNumber(infos.map((i) => i.number))}
           size={() => size.current}
           onStarted={started}
           onSetupStarted={({ tabId, request, text }) => {

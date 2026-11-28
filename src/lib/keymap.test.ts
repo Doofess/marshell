@@ -147,20 +147,9 @@ describe("COMMANDS", () => {
 });
 
 describe("session numbers", () => {
-  it("goes to sessions 1 to 9 with Ctrl+Shift+1 to 9 (Cmd+1 to 9 on macOS), not Ctrl+digit, which terminals read as control codes", () => {
-    for (let n = 1; n <= 9; n++) {
-      const c = commandById(`focus-session-${n}`);
-      expect(c.label).toBe(`Go to session ${n}`);
-      expect(shortcutLabel(c.binding!, "windows")).toBe(`Ctrl+Shift+${n}`);
-      expect(shortcutLabel(c.binding!, "linux")).toBe(`Ctrl+Shift+${n}`);
-      expect(shortcutLabel(c.binding!, "mac")).toBe(`⌘${n}`);
-    }
-  });
-  it("reaches sessions past nine from the palette, by their number", () => {
-    const c = commandById("go-to-session");
-    expect(c.binding).toBeUndefined();
-    expect(c.label).toContain("Go to session");
-    expect(c.label).toContain("12");
+  it("no command goes to a terminal by number", () => {
+    for (const c of COMMANDS) expect(c.id, c.id).not.toMatch(/^focus-session-|^go-to-session$/);
+    for (const c of COMMANDS) expect(c.binding?.code ?? "", c.id).not.toMatch(/^Digit[1-9]$/);
   });
 });
 

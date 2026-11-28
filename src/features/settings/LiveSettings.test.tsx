@@ -66,12 +66,12 @@ describe("freshSettingsStart", () => {
 });
 
 describe("closesSettings", () => {
-  it("is true for a jump to a session: Ctrl+Shift+1 to 9, the oldest waiting and a palette session", () => {
-    for (let n = 1; n <= 9; n++) expect(closesSettings(`focus-session-${n}`), String(n)).toBe(true);
+  it("is true for a jump to a session: the oldest waiting and a palette session", () => {
     expect(closesSettings("next-waiting")).toBe(true);
     expect(closesSettings("session:tab-a")).toBe(true);
   });
   it("is false for everything else", () => {
+    expect(closesSettings("focus-session-3")).toBe(false);
     for (const id of ["palette", "history", "launcher", "close", "focus-session-0", "focus-session-10", "focus-session-", "review-task", "settings", "session", ""]) expect(closesSettings(id), id).toBe(false);
   });
 });

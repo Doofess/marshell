@@ -40,7 +40,7 @@ describe("Palette: recent, moved and second list", () => {
   const MOVED = MOVED_COMMANDS;
   const lean = (query = "", activeIndex = 0, recent: string[] = ["find"]) =>
     renderToStaticMarkup(<Palette view={{ query, activeIndex }} sessions={PALETTE_SESSIONS.slice(0, 1)} recent={recent} moved={MOVED} />);
-  const labelOfActive = (h: string) => /data-active="true"[^>]*>(?:<span[^>]*>\d+<\/span> ?<span[^>]*>.*?<\/span>)?<span class="palette__label"[^>]*>(.*?)<\/span>/.exec(h)?.[1] ?? "";
+  const labelOfActive = (h: string) => /data-active="true"[^>]*>(?:<span class="palette__mark"[^>]*>.*?<\/span>)?<span class="palette__label"[^>]*>(.*?)<\/span>/.exec(h)?.[1] ?? "";
   const text = (s: string) => s.replace(/<[^>]*>/g, "");
 
   it("an_empty_box_starts_with_recent_then_sessions_then_the_groups", () => {
@@ -100,69 +100,53 @@ describe("Palette: filtering", () => {
   });
 });
 
-describe("Palette: open sessions, each with its number", () => {
+describe("Palette: open terminals, found by their text", () => {
   const h = withSessions();
-  it("lists every open session first, under its own heading, in number order", () => {
+  it("lists every open session first, under its own heading, with no number", () => {
     expect(h).toContain("Open sessions");
-    const numbers = [...h.matchAll(/class="palette__num"[^>]*>(\d+)</g)].map((m) => Number(m[1]));
-    expect(numbers).toEqual(PALETTE_SESSIONS.map((s) => s.number).sort((a, b) => a - b));
+    expect(h).not.toContain("palette__num");
     expect(h.indexOf("Open sessions")).toBeLessThan(h.indexOf("Start a session"));
   });
-  it("shows the number, the mark, the name and where it runs on every session, AI agent or manual CLI", () => {
+  it("shows the mark, the name and where it runs on every session, AI agent or manual CLI", () => {
     for (const s of PALETTE_SESSIONS) {
       expect(h, s.name).toContain(s.name);
-      expect(h, s.name).toContain(`Go to session ${s.number}, ${s.name}`);
+      expect(h, s.name).toContain(`Go to ${s.name} `);
     }
     expect(h).toContain('data-agent="powershell"');
     expect(h).toContain('data-agent="claude"');
   });
-  it("leaves out the nine Go to session N commands: the session's own row is that command", () => {
-    expect(h).not.toMatch(/<span class="palette__label"[^>]*><span>Go to session \d<\/span>/);
-    expect(options(h)).toBe(PALETTE_SESSIONS.length + COMMANDS.filter((c) => !c.id.startsWith("focus-session-")).length);
-    expect(h).toContain("Go to session…");
+  it("carries no Ctrl+Shift+ key hint on a terminal row", () => {
+    const rows = [...h.matchAll(/data-kind="session"[\s\S]*?<\/li>/g)].map((m) => m[0]);
+    expect(rows.length).toBe(PALETTE_SESSIONS.length);
+    for (const r of rows) expect(r).not.toContain("Ctrl+Shift+");
+    expect(withSessions("", "mac").match(/data-kind="session"[\s\S]*?<\/li>/)![0]).not.toContain("palette__kbd");
   });
-  it("shows Ctrl+Shift+N for sessions 1 to 9 and nothing for 10 and up, per OS", () => {
-    expect(h).toContain("Ctrl+Shift+6");
-    expect(withSessions("", "mac")).toContain("⌘6");
-    const twelve = PALETTE_SESSIONS.find((s) => s.number === 12)!;
-    expect(h).toContain(`Go to session 12, ${twelve.name}`);
-    expect(h).not.toContain("Ctrl+12");
+  it("lists the terminals and every command", () => {
+    expect(options(h)).toBe(PALETTE_SESSIONS.length + COMMANDS.length);
   });
   it("gives every option an id and points the input at the active one", () => {
     const target = /aria-activedescendant="([^"]*-opt-0)"/.exec(h)?.[1];
     expect(target).toBeTruthy();
     expect(h).toContain(`id="${target}"`);
   });
-  it("asks for a command or a session number", () => {
-    expect(h).toContain('placeholder="Type a command, or a session number"');
+  it("asks for a command or a terminal's name", () => {
+    expect(h).toContain("placeholder=\"Type a command or a terminal&#x27;s name\"");
   });
 });
 
-describe("Palette: say session 6 and it knows which terminal you mean", () => {
-  it("puts the session with that number first for 6, #6 and session 6", () => {
-    for (const q of ["6", "#6", "session 6", "go to session 6"]) {
-      const h = withSessions(q);
-      const first = /id="[^"]*-opt-0"[^>]*aria-label="([^"]*)"|aria-label="([^"]*)"[^>]*id="[^"]*-opt-0"/.exec(h);
-      expect(first?.[1] ?? first?.[2], q).toContain("Go to session 6,");
-    }
+describe("Palette: a number is only text", () => {
+  it("no option's label starts with Go to session 6 for the query 6", () => {
+    const h = withSessions("6");
+    for (const m of h.matchAll(/aria-label="([^"]*)"/g)) expect(m[1], m[1]).not.toMatch(/^Go to session 6/);
   });
-  it("shows only sessions for a number, never a command that happens to contain it", () => {
-    const h = withSessions("4");
-    expect(h).not.toContain("Search in scrollback");
-  });
-  it("highlights nothing in the number's own row: the number is the match", () => {
-    expect(withSessions("6")).toContain('data-exact="true"');
-  });
-  it("says which numbers exist when nobody has the one asked for", () => {
-    const h = withSessions("#4");
-    expect(h).toContain("No session 4");
-    expect(h).toContain("1, 2, 3, 5, 6, 7, 8, 9, 12");
-    expect(h).toContain('role="status"');
+  it("never says No session 12. Open sessions:", () => {
+    for (const q of ["12", "#12", "session 12", "#4"]) expect(withSessions(q)).not.toContain("Open sessions:");
+    expect(withSessions("#4")).not.toContain("No session 4");
   });
   it("finds a session by name or folder, highlighted", () => {
     const h = withSessions("bill");
     expect(h).toContain("<mark");
-    expect(h).toContain("Go to session 2, billing");
+    expect(h).toContain("Go to billing ");
   });
   it("still finds commands, below the sessions", () => {
     const h = withSessions("search");
@@ -184,15 +168,7 @@ describe("Palette: hygiene", () => {
   });
 });
 
-describe("Palette: odd session numbers and a stale active row", () => {
-  const odd = (n: number) => [{ ...PALETTE_SESSIONS[0]!, id: `odd${n}`, number: n }];
-  for (const n of [0, -1, 2.5, 10, 12]) {
-    it(`lists a session numbered ${n} without throwing, and gives it no Ctrl+digit`, () => {
-      const h = renderToStaticMarkup(<Palette view={{ query: "", activeIndex: 0 }} sessions={odd(n)} />);
-      expect(h).toContain(`Go to session ${n},`);
-      expect(h).not.toContain("<kbd class=\"palette__kbd\">Ctrl+Shift+" + n);
-    });
-  }
+describe("Palette: a stale active row", () => {
   it("clamps an active index that no longer exists, so the input never points at a missing option and one row is selected", () => {
     for (const idx of [999, -3, 1.5, Number.NaN]) {
       const h = withSessions("", "windows", idx);

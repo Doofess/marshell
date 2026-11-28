@@ -26,7 +26,7 @@ describe("LiveShortcuts", () => {
   it("lists the window's keys, and leaves out the ones it does not run yet", () => {
     expect(h).toContain("Ctrl+Shift+K");
     expect(h).toContain("Ctrl+Shift+O");
-    expect(h).toContain("Go to session 1 to 9");
+    expect(h).not.toContain("Go to session");
     expect(h).not.toContain("Search in scrollback");
     expect(h).toContain("History");
     expect(h).toContain("Bookmark this point");

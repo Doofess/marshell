@@ -3,10 +3,10 @@ import { selectedProps } from "../../components/a11y/SelectedMark";
 import { AgentMark } from "../../components/AgentMark/AgentMark";
 import { StatusGlyph } from "../../components/StatusGlyph/StatusGlyph";
 import { GLYPHS } from "../../components/StatusGlyph/glyphs";
-import { COMMANDS, commandById, shortcutLabel, type Command, type Os } from "../../lib/keymap";
+import { COMMANDS, shortcutLabel, type Command, type Os } from "../../lib/keymap";
 import { usePopupFocus } from "../../lib/usePopupFocus";
 import { useCoverPage } from "../browser/pageCover";
-import { filterCommands, filterSessions, highlight, parseSessionNumber, sessionDetail, type Hit, type Range, type SessionHit } from "../launcher/filter";
+import { filterCommands, filterSessions, highlight, sessionDetail, type Hit, type Range, type SessionHit } from "../launcher/filter";
 import { emptyBox } from "./paletteList";
 import { rankFiles, splitPath, type FileHit } from "../preview/quickOpen";
 import type { PaletteSession } from "./fixtures";
@@ -31,8 +31,6 @@ export function pressInPalette(e: { target: unknown; preventDefault: () => void 
 export function keepActiveInView(list: { querySelector: (sel: string) => { scrollIntoView?: (o: ScrollIntoViewOptions) => void } | null } | null, id: string) {
   list?.querySelector(`[id="${id}"]`)?.scrollIntoView?.({ block: "nearest" });
 }
-
-const FOCUS_SESSION = /^focus-session-\d+$/;
 
 /** The files quick open offers, as display paths (`displayPath`): the ones seen in the session's output, and its folder's list. */
 export type QuickFiles = {
@@ -80,24 +78,20 @@ function CommandOption({ hit, id, active, os, onRun }: OptionProps & { hit: Hit<
   );
 }
 
-/** One open session: its number first, then its mark, name and where it runs. Sessions 1 to 9 show the Ctrl+digit that goes there. */
+/** One open session: its mark, name and where it runs. */
 function SessionOption({ hit, id, active, os, onRun }: OptionProps & { hit: SessionHit<PaletteSession> }) {
   const s = hit.item;
   const detail = sessionDetail(s);
-  // Only a whole number from 1 to 9 has a Ctrl+digit command; 0, negatives, fractions and 10 and up are reached by typing their number.
-  const key = Number.isInteger(s.number) && s.number >= 1 && s.number <= 9 ? commandById(`focus-session-${s.number}`).binding : undefined;
   return (
     <li
       id={id}
       role="option"
       {...selectedProps(active, "selected", "palette__opt")}
-      aria-label={`Go to session ${s.number}, ${s.name} ${detail}${key ? ` ${shortcutLabel(key, os)}` : ""}, ${GLYPHS[s.status].label}`}
+      aria-label={`Go to ${s.name} ${detail}, ${GLYPHS[s.status].label}`}
       data-kind="session"
       data-active={active || undefined}
-      data-exact={hit.exact || undefined}
       onClick={() => onRun?.(`session:${s.id}`)}
     >
-      <span className="palette__num">{s.number}</span>{" "}
       <span className="palette__mark" aria-hidden="true">
         <AgentMark agent={s.kind} size={16} />
       </span>
@@ -112,8 +106,6 @@ function SessionOption({ hit, id, active, os, onRun }: OptionProps & { hit: Sess
       <span className="palette__status" aria-hidden="true">
         <StatusGlyph kind={s.status} />
       </span>
-      {key && " "}
-      {key && <kbd className="palette__kbd">{shortcutLabel(key, os)}</kbd>}
     </li>
   );
 }
@@ -189,16 +181,14 @@ export function Palette({
   const sheet = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const filtering = query.trim() !== "";
-  const wanted = sessions ? parseSessionNumber(query) : null;
 
   const only = files?.only === true && !second;
   const sessionHits = sessions && !only && !second ? filterSessions(query, sessions) : [];
-  const pool = sessions ? commands.filter((c) => !FOCUS_SESSION.test(c.id)) : commands;
-  // A number means a session: no command should answer to "4" because its label says "up to 4".
+  const pool = commands;
   const lean = !second && !filtering && (recent !== undefined || moved !== undefined);
   const box = lean ? emptyBox(pool, recent ?? [], moved ?? []) : null;
   const asHits = (cs: Command[], head: (c: Command) => string): Item[] => cs.map((item) => ({ type: "command", hit: { item, ranges: [] }, head: head(item) }));
-  const commandHits = only || wanted !== null || box ? [] : filterCommands(query, pool);
+  const commandHits = only || box ? [] : filterCommands(query, pool);
   // One character matches too much to be worth a group; "Go to file…" starts at one, and shows the seen paths before any.
   const fileGroups: Array<{ title: string; hits: FileHit[] }> = [];
   if (files && !second && (only || query.trim().length >= 2)) {
@@ -228,7 +218,6 @@ export function Palette({
       <CommandOption key={itemId(item)} hit={item.hit} id={optId(index)} active={index === activeIndex} os={os} onRun={onRun} />
     );
 
-  const numbers = sessions ? [...sessions].map((s) => s.number).sort((a, b) => a - b) : [];
   const empty =
     only
       ? files?.status === "loading"
@@ -240,8 +229,6 @@ export function Palette({
         : query.trim() === ""
         ? "Type a file name"
         : `No file matches “${query}”`
-      : wanted !== null
-      ? `No session ${wanted}. ${numbers.length > 0 ? `Open sessions: ${numbers.join(", ")}.` : "No sessions are open."}`
       : `${sessions ? "No session or command matches" : "No command matches"} “${query}”`;
 
   const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
@@ -265,7 +252,7 @@ export function Palette({
 
   usePopupFocus(sheet, () => input.current);
 
-  const prompt = second ? second.prompt : only ? "Type a file name" : sessions ? "Type a command, or a session number" : "Type a command";
+  const prompt = second ? second.prompt : only ? "Type a file name" : sessions ? "Type a command or a terminal's name" : "Type a command";
   const headOf = (i: Item) => (i.type === "session" ? "Open sessions" : i.type === "file" ? i.group : (i.head ?? ""));
   /** One pass over `items`, opening a heading wherever the group changes. */
   const grouped = (from: number, to: number) => {

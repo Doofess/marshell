@@ -10,15 +10,13 @@ const GROUPS: Array<Command["group"]> = ["Session", "Terminal", "Window", "App"]
 const isNav = (c: Command) => (NAV_COMMAND_IDS as readonly string[]).includes(c.id);
 
 /**
- * The cheat sheet's rows, grouped. The nine "Go to session N" keys are one row, and the navigation chords come first. With `runs`,
+ * The cheat sheet's rows, grouped. The navigation chords come first. With `runs`,
  * only the commands it says the window runs are listed, and a group left empty is dropped: a key that does nothing is not taught.
  */
 export function sheetGroups(os: Os, nav: NavModifier = DEFAULT_NAV_MODIFIER, runs: (id: string) => boolean = () => true): Group[] {
   const mod = navModifierLabel(os, nav);
   const join = (key: string) => (os === "mac" ? `${mod}${key}` : `${mod}+${key}`);
   const row = (c: Command): Row => ({ key: c.id, label: c.label, keys: shortcutLabel(c.binding!, os, nav) });
-  const sessionKeys = COMMANDS.filter((c) => c.id.startsWith("focus-session-"));
-  const first = shortcutLabel(sessionKeys[0]!.binding!, os, nav);
   const navigation: Group = {
     title: "Navigation",
     rows: [
@@ -27,9 +25,7 @@ export function sheetGroups(os: Os, nav: NavModifier = DEFAULT_NAV_MODIFIER, run
     ],
   };
   const rest = GROUPS.map((title): Group => {
-    const rows = COMMANDS.filter((c) => c.group === title && c.binding && !isNav(c) && !c.id.startsWith("focus-session-") && runs(c.id)).map(row);
-    if (title === "Session" && runs("focus-session-1")) rows.splice(1, 0, { key: "focus-sessions", label: "Go to session 1 to 9", keys: `${first} to 9` });
-    return { title, rows };
+    return { title, rows: COMMANDS.filter((c) => c.group === title && c.binding && !isNav(c) && runs(c.id)).map(row) };
   });
   return [navigation, ...rest].filter((g) => g.rows.length > 0);
 }

@@ -37,27 +37,14 @@ export function shortcutLabel(b: Binding, os: Os, nav: NavModifier = DEFAULT_NAV
   return `Ctrl+Shift+${b.alt ? "Alt+" : ""}${key}`;
 }
 
-/**
- * Ctrl+Shift+1 to 9 (Cmd+1 to 9 on macOS) go to sessions 1 to 9; any other number goes through "Go to session" in the palette.
- * Ctrl+digit alone is not used: terminals read Ctrl+2 to Ctrl+7 as control codes (NUL, ESC, FS, GS, RS, US = readline's undo) and vim uses Ctrl+6.
- */
-const SESSION_SHORTCUTS: Command[] = Array.from({ length: 9 }, (_, i) => ({
-  id: `focus-session-${i + 1}`,
-  label: `Go to session ${i + 1}`,
-  group: "Session" as const,
-  binding: { code: `Digit${i + 1}` },
-}));
-
 /** The navigation chords, in the order the cheat sheet shows them. */
 export const NAV_COMMAND_IDS = ["nav-next-pane", "nav-none"] as const;
 
 export const COMMANDS: Command[] = [
   { id: "launcher", label: "Start a session", group: "Session", binding: { code: "KeyT" } },
   { id: "focus-prompt", label: "Write a prompt to the active session", group: "Session", binding: { code: "KeyL" } },
-  ...SESSION_SHORTCUTS,
   // Opens the launcher with the Administrator chip on. Windows only; the window hides it elsewhere.
   { id: "new-session-admin", label: "New session as administrator", group: "Session" },
-  { id: "go-to-session", label: "Go to session… (type its number, e.g. 12)", group: "Session" },
   { id: "next-waiting", label: "Go to the oldest waiting session", group: "Session", binding: { code: "KeyN" } },
   { id: "close", label: "Close session", group: "Session", binding: { code: "KeyW" } },
   { id: "reopen", label: "Reopen closed session", group: "Session", binding: { code: "KeyT", alt: true } },
