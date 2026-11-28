@@ -17,7 +17,7 @@ describe("Rail", () => {
   it("labels each button with the same text the row has", () => {
     const h = renderToStaticMarkup(<Rail rows={rows} needsYou={1} />);
     expect(h).toContain("Claude Sonnet 5.5, Needs you: permission");
-    expect(h).toContain("billing ");
+    expect(h).toContain("billing, ");
   });
   it("stacks a needs-you badge with a count at the top, only when something waits", () => {
     expect(renderToStaticMarkup(<Rail rows={rows} needsYou={2} />)).toContain("rail__badge");
@@ -56,7 +56,8 @@ describe("Rail", () => {
 describe("Rail (accessibility gate)", () => {
   it("keeps the marks out of the button's name: the label says the session, the marks are pictures of it", () => {
     const h = renderToStaticMarkup(<Rail rows={rows} needsYou={0} />);
-    expect(h).toContain('aria-label="Session 1, ');
+    expect(h).toContain(`aria-label="${rows[0]!.name}, `);
+    expect(h).not.toContain("session-number");
     expect(h.match(/<span class="rail__mark" aria-hidden="true">/g)?.length).toBe(3);
   });
 });

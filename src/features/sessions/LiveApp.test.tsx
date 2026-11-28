@@ -20,7 +20,7 @@ import { NOT_A_TASK, changesFor, isTextBox, keepsOwnKeys, keyBlocked, markTasks,
 import { ApiError } from "../../lib/api/client";
 import type { RowModel } from "../sidebar/types";
 import { CloseBar } from "./CloseBar";
-import { SessionActions, agentLabel, closeBarText, needsCloseConfirm, tabIdOfNumber, TOAST_MS } from "./sessionActions";
+import { SessionActions, agentLabel, closeBarText, needsCloseConfirm, TOAST_MS } from "./sessionActions";
 import { Toast } from "./Toast";
 
 const ep: Endpoint = { port: 1, token: "t", platform: "windows" };
@@ -186,19 +186,16 @@ describe("LiveApp: reopen", () => {
   });
 });
 
-describe("LiveApp: go to session", () => {
-  it("ctrl+shift+3 selects number 3 not third row", () => {
-    // The rows are reordered and 2 is gone: number 3 is the second row, and the third row is number 1.
-    const infos = [info(4), info(3), info(1)];
-    expect(tabIdOfNumber(infos, 3)).toBe("t3");
-    const { select, actions } = setup(infos);
-    actions.handle({ kind: "goto", number: 3 });
+describe("LiveApp: go to terminal", () => {
+  it("goes to a terminal by its tab id, whatever its place in the list", () => {
+    const { select, actions } = setup([info(4), info(3), info(1)]);
+    actions.handle({ kind: "goto", tab: "t3" });
     expect(select).toHaveBeenCalledWith("t3");
   });
 
-  it("does nothing when no session has that number", () => {
+  it("does nothing when no terminal has that tab id", () => {
     const { select, actions } = setup([info(1), info(3)]);
-    actions.handle({ kind: "goto", number: 2 });
+    actions.handle({ kind: "goto", tab: "t2" });
     expect(select).not.toHaveBeenCalled();
   });
 });

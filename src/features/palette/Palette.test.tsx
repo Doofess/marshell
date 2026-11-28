@@ -2,6 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { COMMANDS, MOVED_COMMANDS } from "../../lib/keymap";
 import { PALETTE_SESSIONS } from "./fixtures";
+import { terminalLabel } from "../sidebar/labels";
 import { Palette, keepActiveInView, pressInPalette, type QuickFiles } from "./Palette";
 
 const html = (query = "", os: "windows" | "mac" | "linux" = "windows", activeIndex = 0) => renderToStaticMarkup(<Palette view={{ query, activeIndex }} os={os} />);
@@ -110,7 +111,7 @@ describe("Palette: open terminals, found by their text", () => {
   it("shows the mark, the name and where it runs on every session, AI agent or manual CLI", () => {
     for (const s of PALETTE_SESSIONS) {
       expect(h, s.name).toContain(s.name);
-      expect(h, s.name).toContain(`Go to ${s.name} `);
+      expect(h, s.name).toContain(`Go to ${terminalLabel(s)}, `);
     }
     expect(h).toContain('data-agent="powershell"');
     expect(h).toContain('data-agent="claude"');
@@ -146,7 +147,7 @@ describe("Palette: a number is only text", () => {
   it("finds a session by name or folder, highlighted", () => {
     const h = withSessions("bill");
     expect(h).toContain("<mark");
-    expect(h).toContain("Go to billing ");
+    expect(h).toContain("Go to payments · billing, ");
   });
   it("still finds commands, below the sessions", () => {
     const h = withSessions("search");

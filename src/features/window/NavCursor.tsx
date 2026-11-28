@@ -31,7 +31,7 @@ export function NavCursor({ rect, label, os, nav }: { rect: Rect | null; label: 
   );
 }
 
-/** The one live region of the navigation layer: "Selected session 6, billing", "No session selected". Empty until something is said. */
+/** The one live region of the navigation layer: "Selected billing", "No session selected". Empty until something is said. */
 export function NavAnnouncer({ text }: { text: string }) {
   return (
     <div className="nav-announcer" role="status" aria-live="polite" aria-atomic="true" data-nav-announcer>

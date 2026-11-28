@@ -287,7 +287,7 @@ export function Sidebar({
       })()}
       {menu && menuValid && onMenuRun !== undefined && (
         <ContextMenu
-          label={`Session ${rows.find((r) => r.id === menu.id)?.name ?? ""}`}
+          label={`Terminal ${rows.find((r) => r.id === menu.id)?.name ?? ""}`}
           items={menu.items}
           anchor={menu.anchor}
           onRun={(itemId) => {
@@ -296,8 +296,7 @@ export function Sidebar({
           }}
           onClose={({ refocus }) => {
             setMenu(null);
-            const n = rows.find((r) => r.id === menu.id)?.number;
-            if (refocus && n !== undefined) root.current?.querySelector<HTMLElement>(`[data-nav-row="${n}"]`)?.focus();
+            if (refocus) root.current?.querySelector<HTMLElement>(`[data-nav-row="${menu.id}"]`)?.focus();
           }}
         />
       )}

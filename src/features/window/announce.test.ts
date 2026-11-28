@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { FIXTURES } from "../sidebar/fixtures";
 import { pendingSessionCount } from "../lane/laneLayout";
 import { APPROVALS } from "../approval/fixtures";
+import { terminalLabel } from "../sidebar/labels";
 import { announcementStep, coveredByNotice, laneAnnouncement, nextAnnouncement, sessionAnnouncement, statusSentence, switchAnnouncement } from "./announce";
 
 const row = (id: string) => FIXTURES.find((f) => f.id === id)!;
@@ -28,9 +29,9 @@ describe("nextAnnouncement: announce changes, never the first render, never a re
   it("stays silent on the first render, even for a session that is waiting", () => {
     expect(nextAnnouncement(null, row("needs-permission")).text).toBe("");
   });
-  it("announces when focus moves to a waiting session: its number and name, then what it needs", () => {
+  it("announces when focus moves to a waiting session: its project and name, then what it needs", () => {
     const first = nextAnnouncement(null, row("working"));
-    expect(nextAnnouncement(first, row("needs-permission")).text).toBe("Session 1, billing is waiting for your approval");
+    expect(nextAnnouncement(first, row("needs-permission")).text).toBe(`${row("needs-permission").project} · billing is waiting for your approval`);
   });
   it("announces when the focused session starts waiting", () => {
     const first = nextAnnouncement(null, row("working"));
@@ -42,10 +43,10 @@ describe("nextAnnouncement: announce changes, never the first render, never a re
     const a = nextAnnouncement(first, row("needs-permission"));
     expect(nextAnnouncement(a, row("needs-permission"))).toBe(a);
   });
-  it("announces the session you switch to, by number and name, even when it has nothing to ask", () => {
+  it("announces the session you switch to, by project and name, even when it has nothing to ask", () => {
     const first = nextAnnouncement(null, row("working"));
     const a = nextAnnouncement(first, row("needs-permission"));
-    expect(nextAnnouncement(a, row("idle")).text).toBe("Session 10, docs-site");
+    expect(nextAnnouncement(a, row("idle")).text).toBe(terminalLabel(row("idle")));
   });
   it("says 'No session selected' when the selection is cleared", () => {
     const first = nextAnnouncement(null, row("working"));
@@ -65,13 +66,13 @@ describe("announcementStep: what the announcer says when the focused row renders
   it("says a switch once: the session going from working to idle afterwards says nothing, even after another notice", () => {
     const first = announcementStep(null, row("working"));
     const switched = announcementStep(first.said, { ...row("idle"), status: "working" });
-    expect(switched.text).toBe("Session 10, docs-site");
+    expect(switched.text).toBe(terminalLabel(row("idle")));
     // Codex after a paste: working, then idle. The switch line was said, and a notice ("Pasted 3 comments…") came after it.
     expect(announcementStep(switched.said, row("idle")).text).toBe("");
   });
   it("says the switch to a session that needs you, with what it needs", () => {
     const first = announcementStep(null, row("working"));
-    expect(announcementStep(first.said, row("needs-permission")).text).toBe("Session 1, billing is waiting for your approval");
+    expect(announcementStep(first.said, row("needs-permission")).text).toBe(`${row("needs-permission").project} · billing is waiting for your approval`);
   });
   it("says nothing on the first render", () => {
     expect(announcementStep(null, row("needs-permission")).text).toBe("");
@@ -79,16 +80,20 @@ describe("announcementStep: what the announcer says when the focused row renders
 });
 
 describe("switchAnnouncement", () => {
-  it("names the session by number", () => {
-    expect(switchAnnouncement(row("idle"))).toBe("Session 10, docs-site");
+  it("names the terminal by project and name", () => {
+    expect(switchAnnouncement({ ...row("idle"), project: "billing", name: "api" })).toBe("billing · api");
+    expect(switchAnnouncement({ ...row("needs-permission"), project: "billing", name: "api" })).toBe("billing · api is waiting for your approval");
+    expect(switchAnnouncement({ ...row("needs-permission"), project: "", name: "api" })).toBe("api is waiting for your approval");
+    expect(switchAnnouncement(row("idle"))).toBe(terminalLabel(row("idle")));
     expect(switchAnnouncement(null)).toBe("No session selected");
   });
 });
 
 describe("statusSentence: what 'Read the focused session's status' says", () => {
-  it("gives the number, the name, the state and the phrase the row shows", () => {
+  it("gives the project and name, the state and the phrase the row shows", () => {
     const r = row("working");
-    expect(statusSentence(r)).toBe(`Session ${r.number}, ${r.name}: Working. ${r.phrase}`);
+    expect(statusSentence(r)).toBe(`${terminalLabel(r)}: Working. ${r.phrase}`);
+    expect(statusSentence({ ...r, project: "billing", name: "api" })).toBe(`billing · api: Working. ${r.phrase}`);
   });
   it("says when nothing is selected", () => {
     expect(statusSentence(null)).toBe("No session selected");
@@ -116,10 +121,10 @@ describe("laneAnnouncement: a request arriving anywhere is something that needs 
 
 describe("coveredByNotice: a navigation receipt speaks for the switch it caused", () => {
   it("skips the focus-moved line when a new navigation notice arrives in the same change", () => {
-    expect(coveredByNotice({ id: -2, text: "Selected session 4, api", navigation: true }, -1)).toBe(true);
+    expect(coveredByNotice({ id: -2, text: "Selected billing · api", navigation: true }, -1)).toBe(true);
   });
   it("still says the switch for a notice already heard, or one not from navigation", () => {
-    expect(coveredByNotice({ id: -2, text: "Selected session 4, api", navigation: true }, -2)).toBe(false);
+    expect(coveredByNotice({ id: -2, text: "Selected billing · api", navigation: true }, -2)).toBe(false);
     expect(coveredByNotice({ id: -3, text: "Closed Shell 1." }, -2)).toBe(false);
     expect(coveredByNotice(null, -2)).toBe(false);
   });

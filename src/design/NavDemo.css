@@ -33,14 +33,6 @@
   color: var(--text-2);
 }
 
-.nav-demo__number {
-  padding-inline: 0.5ch;
-  border-radius: calc(var(--radius) / 2);
-  background: var(--fill);
-  color: var(--text-2);
-  font-variant-numeric: tabular-nums;
-}
-
 .nav-demo__pane {
   background: var(--bg-base);
 }

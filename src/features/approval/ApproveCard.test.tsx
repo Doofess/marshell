@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { APPROVALS } from "./fixtures";
 import type { PermissionView } from "../../generated/PermissionView";
 import type { RowModel } from "../sidebar/types";
+import { terminalLabel } from "../sidebar/labels";
 import { ApproveCard } from "./ApproveCard";
 import { keyAction } from "./arming";
 import { toRequest } from "./fromCore";
@@ -28,7 +29,9 @@ describe("ApproveCard: a safe request", () => {
   });
   it("is a labelled group a screen reader can find", () => {
     expect(h).toContain('role="group"');
-    expect(h).toMatch(/aria-label="Session 1, billing: Run a command/);
+    expect(h).toContain(`aria-label="${terminalLabel(APPROVALS.safeBash.session)}: Run a command`);
+    expect(h).not.toContain("session-number");
+    expect(html({ ...APPROVALS.safeBash, session: { ...APPROVALS.safeBash.session, project: "my-app" } })).toContain('aria-label="my-app · billing: Run a command');
     expect(h).toContain('tabindex="0"');
   });
   it("does not show the cwd when it matches the session's", () => {
@@ -246,7 +249,7 @@ describe("ApproveCard: a session running as administrator", () => {
   });
   it("comes from the row", () => {
     const view = { rid: "r", tab: "t", agent: "claude", at_ms: 0, deadline_ms: null, risk: null, always_rule: "Bash(ls:*)", detail: { kind: "other", tool: "X", args: [] } } as unknown as PermissionView;
-    const row = { id: "t", number: 3, name: "infra", project: "p", projectKey: "p", agent: "claude", status: "idle", phrase: "", elevated: true } as RowModel;
+    const row = { id: "t", name: "infra", project: "p", projectKey: "p", agent: "claude", status: "idle", phrase: "", elevated: true } as RowModel;
     const r = toRequest(view, row, 10);
     expect(r.elevated).toBe(true);
     expect(r.alwaysRule).toBeUndefined();

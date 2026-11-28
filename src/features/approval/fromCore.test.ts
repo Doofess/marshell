@@ -8,7 +8,7 @@ import type { RowModel } from "../sidebar/types";
 import { decisionFor, laneEntries, toDetail, toRequest } from "./fromCore";
 
 const NOW = 1_000_000;
-const row = (over: Partial<RowModel> = {}): RowModel => ({ id: "tab-a", number: 3, name: "infra", project: "infra", projectKey: "infra", agent: "claude", status: "working", phrase: "", ...over });
+const row = (over: Partial<RowModel> = {}): RowModel => ({ id: "tab-a", name: "infra", project: "infra", projectKey: "infra", agent: "claude", status: "working", phrase: "", ...over });
 const view = (over: Partial<PermissionView> = {}): PermissionView => ({
   rid: "r1",
   tab: "tab-a",
@@ -24,8 +24,14 @@ const view = (over: Partial<PermissionView> = {}): PermissionView => ({
 describe("toRequest", () => {
   it("maps the wait, the session, the rule and the tab", () => {
     const r = toRequest(view(), row(), NOW);
-    expect(r).toMatchObject({ id: "r1", tab: "tab-a", waitingMs: 65_000, alwaysRule: "Bash(npm test:*)", session: { name: "infra", agent: "claude", number: 3 }, state: { phase: "pending" }, risk: { level: "normal" } });
+    expect(r).toMatchObject({ id: "r1", tab: "tab-a", waitingMs: 65_000, alwaysRule: "Bash(npm test:*)", session: { name: "infra", agent: "claude", project: "infra" }, state: { phase: "pending" }, risk: { level: "normal" } });
     expect(r.terminalOnly).toBeUndefined();
+    expect(r.session).not.toHaveProperty("number");
+  });
+  it("leaves the project out when the request has no row, and the lane entry carries its row's project", () => {
+    expect(toRequest(view(), undefined, NOW).session).not.toHaveProperty("project");
+    const e = laneEntries([], [row({ status: "needs-question", phrase: "Pick", waitingMs: 9000, project: "billing" })], NOW);
+    expect(e[0]!.session).toEqual({ name: "infra", agent: "claude", project: "billing" });
   });
   it("maps a risk reason to a risky request, and no rule to none", () => {
     const r = toRequest(view({ risk: "Deletes files recursively", always_rule: null }), row(), NOW);

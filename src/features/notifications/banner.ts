@@ -1,4 +1,5 @@
 import type { Os } from "../../lib/keymap";
+import { terminalLabel } from "../sidebar/labels";
 
 export type { Os };
 
@@ -7,7 +8,6 @@ export type NotifyKind = "needs-permission" | "needs-question" | "done" | "error
 
 export type NotifyEvent = {
   kind: NotifyKind;
-  number: number;
   name: string;
   project?: string;
   detail?: string;
@@ -30,7 +30,6 @@ export type Banner = {
   silent: true;
   raisesWindow: false;
   activation: "focus-session";
-  sessionNumber: number;
 };
 
 /**
@@ -49,8 +48,7 @@ const base = (e: NotifyEvent) => ({
   silent: true as const,
   raisesWindow: false as const,
   activation: "focus-session" as const,
-  sessionNumber: e.number,
-  meta: `Session ${e.number}${e.project ? ` · ${e.project}` : ""}`,
+  meta: terminalLabel(e),
 });
 
 export function bannerFor(e: NotifyEvent, os: Os): Banner | null {
@@ -79,14 +77,17 @@ const list = (names: string[]) => (names.length <= 1 ? names.join("") : `${names
 
 /**
  * Several requests within BATCH_WINDOW_MS become one banner, and any risky one in it makes the only action Review. The body
- * names each session number first, as every other place does ("Session 3, api-server"), so a number never reads as a count.
+ * names each terminal by project and name, as every other place does ("my-app · api-server"); a batch of only finished or only
+ * stopped terminals says so, and any other mix needs you.
  */
 export function batchBanner(events: NotifyEvent[], os: Os): Banner | null {
   const live = events.filter((e) => bannerFor(e, os));
   if (live.length === 0) return null;
   if (live.length === 1) return bannerFor(live[0]!, os);
   const risky = live.some((e) => e.risky);
-  return { ...base(live[0]!), meta: `${live.length} sessions`, title: `${live.length} sessions need you`, body: `Sessions ${list(live.map((e) => `${e.number} ${e.name}`))}`, actions: risky ? ["Review"] : ["Open Marshell"] };
+  const k = live.length;
+  const title = live.every((e) => e.kind === "done") ? `${k} terminals are done` : live.every((e) => e.kind === "error") ? `${k} terminals stopped` : `${k} terminals need you`;
+  return { ...base(live[0]!), meta: `${k} terminals`, title, body: list(live.map(terminalLabel)), actions: risky ? ["Review"] : ["Open Marshell"] };
 }
 
 /** The one escalation, after a wait: how many minutes the session has been waiting. */

@@ -104,8 +104,8 @@ export function pickByLetter(labels: string[], key: string, current = -1): numbe
   return -1;
 }
 
-/** The part of a session the palette and the launcher need to find it: its stable number and where it runs. */
-export type SessionRef = { id: string; number: number; name: string; project: string; branch?: string };
+/** The part of a session the palette and the launcher need to find it: its id and where it runs. */
+export type SessionRef = { id: string; name: string; project: string; branch?: string };
 export type SessionHit<T extends SessionRef = SessionRef> = {
   item: T;
   /** Matched letters in the name. */
@@ -117,21 +117,20 @@ export type SessionHit<T extends SessionRef = SessionRef> = {
 export const sessionDetail = (s: SessionRef) => (s.branch ? `${s.project} · ${s.branch}` : s.project);
 
 /**
- * Sessions for the palette: the lowest number first for an empty query; best match first, equal matches by lower number. Matching is by name, then by
- * project and branch (a little lower).
+ * Sessions for the palette: in the order given (the sidebar's) for an empty query; best match first, equal matches in that order. Matching is by
+ * name, then by project and branch (a little lower).
  */
 export function filterSessions<T extends SessionRef>(query: string, sessions: T[]): SessionHit<T>[] {
-  const byNumber = [...sessions].sort((a, b) => a.number - b.number);
-  if (query.trim() === "") return byNumber.map((item) => ({ item, ranges: [], detailRanges: [] }));
+  if (query.trim() === "") return sessions.map((item) => ({ item, ranges: [], detailRanges: [] }));
 
   const scored: Array<{ hit: SessionHit<T>; score: number }> = [];
-  for (const item of byNumber) {
+  for (const item of sessions) {
     const name = matchRanges(query, item.name);
     const detail = name === null ? matchRanges(query, sessionDetail(item)) : null;
     if (name === null && detail === null) continue;
     const s = name !== null ? score(name, item.name) : score(detail!, sessionDetail(item)) - 5;
     scored.push({ hit: { item, ranges: name ?? [], detailRanges: detail ?? [] }, score: s });
   }
-  // Rounded so the tie-breaking length penalty never beats the lower number.
-  return scored.sort((a, b) => (b.score === a.score ? 0 : Math.round(b.score) - Math.round(a.score)) || a.hit.item.number - b.hit.item.number).map((s) => s.hit);
+  // Rounded so the tie-breaking length penalty never beats the order given.
+  return scored.sort((a, b) => (b.score === a.score ? 0 : Math.round(b.score) - Math.round(a.score)) || 0).map((s) => s.hit);
 }

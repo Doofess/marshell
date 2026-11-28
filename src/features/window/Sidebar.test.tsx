@@ -126,7 +126,7 @@ describe("Sidebar: rename and reorder", () => {
   it("marks every visible session selected and the focused one with data-focused, only when visible ids are passed", () => {
     const [a, b, c] = SCENARIO_ROWS.map((r) => r.id);
     const h = html({ visibleIds: [a!, b!], selectedId: b });
-    const row = (id: string) => h.match(new RegExp(`<div[^>]*data-nav-row="${SCENARIO_ROWS.find((r) => r.id === id)!.number}"[^>]*>`))![0];
+    const row = (id: string) => h.match(new RegExp(`<div[^>]*data-nav-row="${SCENARIO_ROWS.find((r) => r.id === id)!.id}"[^>]*>`))![0];
     expect(row(a!)).toContain('aria-selected="true"');
     expect(row(b!)).toContain('aria-selected="true"');
     expect(row(c!)).toContain('aria-selected="false"');

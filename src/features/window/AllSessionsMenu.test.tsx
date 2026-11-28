@@ -2,9 +2,10 @@ import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { FIXTURES } from "../sidebar/fixtures";
+import { terminalLabel } from "../sidebar/labels";
 import { AllSessionsMenu } from "./AllSessionsMenu";
 
-const twenty = Array.from({ length: 20 }, (_, i) => ({ ...FIXTURES[i % 5]!, id: `s${i}`, number: i + 1, name: `session-${i + 1}` }));
+const twenty = Array.from({ length: 20 }, (_, i) => ({ ...FIXTURES[i % 5]!, id: `s${i}`, name: `session-${i + 1}` }));
 const html = (p: Partial<Parameters<typeof AllSessionsMenu>[0]> = {}) => renderToStaticMarkup(<AllSessionsMenu rows={twenty} {...p} />);
 const css = readFileSync(new URL("./AllSessionsMenu.css", import.meta.url), "utf8");
 
@@ -24,8 +25,8 @@ describe("AllSessionsMenu", () => {
     const h = html();
     expect(h).toContain("status-glyph");
     expect(h).toContain("session-1");
-    expect(h).toMatch(/aria-label="Session 1, session-1 /);
-    expect(h).toContain('class="session-number"');
+    expect(h).toContain(`aria-label="${terminalLabel(twenty[0]!)}, `);
+    expect(h).not.toContain("session-number");
   });
   it("marks the selected session", () => {
     expect(html({ selectedId: "s3" })).toContain('aria-current="true"');
@@ -53,9 +54,9 @@ describe("AllSessionsMenu", () => {
 });
 
 describe("AllSessionsMenu: names and text agree", () => {
-  it("puts a space between the name, project and phrase, so the visible text is contained in the accessible name", () => {
+  it("puts a space between the project, name and phrase, so the visible text is contained in the accessible name", () => {
     const h = renderToStaticMarkup(<AllSessionsMenu rows={FIXTURES.slice(0, 3)} />);
-    expect(h).toMatch(/<\/span> <span class="all-sessions__project"/);
+    expect(h).toMatch(/<\/span> <span class="all-sessions__name"/);
     expect(h).toMatch(/<\/span> <span class="all-sessions__phrase"/);
   });
 });

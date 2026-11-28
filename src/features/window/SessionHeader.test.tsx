@@ -2,6 +2,7 @@ import type { ComponentProps } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { FIXTURES } from "../sidebar/fixtures";
+import { terminalLabel } from "../sidebar/labels";
 import { SessionHeader, headerDanger, modeLabel } from "./SessionHeader";
 
 const row = (id: string) => FIXTURES.find((f) => f.id === id)!;
@@ -106,6 +107,7 @@ describe("SessionHeader", () => {
   });
   it("is a labelled banner-level region", () => {
     expect(h).toContain('role="group"');
-    expect(h).toContain('aria-label="Session 3, api-server"');
+    expect(h).toContain(`aria-label="${terminalLabel(row("working"))}"`);
+    expect(h).not.toMatch(/session-number/);
   });
 });

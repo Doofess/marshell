@@ -7,7 +7,6 @@ export const COLUMNS = ["STATUS", "SESSION", "PROJECT / BRANCH", "AGENT", "WAITI
 
 export type BoardRow = {
   id: string;
-  number: number;
   name: string;
   where: string;
   agent: SessionKind;
@@ -68,7 +67,6 @@ export function boardRows(rows: RowModel[]): BoardRow[] {
     const manual = isTool(r.agent);
     return {
       id: r.id,
-      number: r.number,
       name: r.name,
       where: r.branch ? `${r.project} · ${r.branch}` : r.project,
       agent: r.agent,
@@ -84,10 +82,10 @@ export function boardRows(rows: RowModel[]): BoardRow[] {
   });
 }
 
-/** Gate calls (oldest waiting first), then everything else by session number. */
+/** Gate calls (oldest waiting first, ties in the order given), then everything else in the order given (the sidebar's). */
 export function splitGroups(rows: BoardRow[]): { gate: BoardRow[]; others: BoardRow[] } {
-  const gate = rows.filter((r) => r.gate).sort((a, b) => (b.waitingMs ?? 0) - (a.waitingMs ?? 0) || a.number - b.number);
-  const others = rows.filter((r) => !r.gate).sort((a, b) => a.number - b.number);
+  const gate = rows.filter((r) => r.gate).sort((a, b) => (b.waitingMs ?? 0) - (a.waitingMs ?? 0));
+  const others = rows.filter((r) => !r.gate);
   return { gate, others };
 }
 
@@ -130,6 +128,6 @@ export function boardHeight(f: { gate: BoardRow[]; others: BoardRow[]; hidden: n
   return HEAD_PX + (f.gate.length ? GROUP_PX : 0) + (f.others.length ? GROUP_PX : 0) + (f.gate.length + f.others.length) * ROW_PX + (f.hidden > 0 ? MORE_PX : 0) + (cardOpen ? CARD_PX : 0);
 }
 
-/** The accessible name: number first, then every value the row shows, so label-in-name holds. */
+/** The accessible name: the name first, then every value the row shows, so label-in-name holds. */
 export const boardRowLabel = (r: BoardRow): string =>
-  `Session ${r.number}, ${r.name}, ${r.statusText.toLowerCase()}, ${r.where}, ${r.agentName}, waiting ${r.waitingText.toLowerCase()}, context ${r.ctxText}, ${r.recap}`;
+  `${r.name}, ${r.statusText.toLowerCase()}, ${r.where}, ${r.agentName}, waiting ${r.waitingText.toLowerCase()}, context ${r.ctxText}, ${r.recap}`;

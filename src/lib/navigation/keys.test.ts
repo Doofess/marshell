@@ -35,7 +35,7 @@ describe("the navigation modifier going down and up", () => {
     expect(interpretKeyUp(ev("ShiftLeft", { ctrlKey: true }), { nav: "ctrl+shift", state: held() })).toEqual([{ type: "modifier-up" }]);
     expect(interpretKeyUp(ev("ShiftLeft", { ctrlKey: true }), { nav: "ctrl+shift", state: INITIAL_NAV })).toEqual([]);
     expect(interpretKeyUp(ev("KeyK", CS), { nav: "ctrl+shift", state: held() })).toEqual([]);
-    expect(interpretBlur(held({ cursor: { kind: "row", number: 3 } }))).toEqual([{ type: "escape" }, { type: "modifier-up" }]);
+    expect(interpretBlur(held({ cursor: { kind: "row", id: "tab-3" } }))).toEqual([{ type: "escape" }, { type: "modifier-up" }]);
     expect(interpretBlur(held())).toEqual([{ type: "modifier-up" }]);
     expect(interpretBlur(INITIAL_NAV)).toEqual([]);
   });

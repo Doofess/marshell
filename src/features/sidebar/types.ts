@@ -13,8 +13,6 @@ export type Usage = { inContext?: number; window?: number; tokensIn?: number; to
 /** Phase 0 view model for one sidebar row; phase 3 maps the core's generated session types onto it. */
 export type RowModel = {
   id: string;
-  /** The session's number: 1-based, stable until it closes, the lowest free one when a session starts (sessionNumber.ts). */
-  number: number;
   name: string;
   /** The label: the last folder of the repository (or of the folder, outside git). */
   project: string;

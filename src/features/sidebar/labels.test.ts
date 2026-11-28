@@ -2,13 +2,12 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { nameContainsLabel } from "../../lib/labelInName";
-import { rowLabel, rowTitle } from "./labels";
+import { rowLabel, rowTitle, terminalLabel } from "./labels";
 import { SessionRow } from "./SessionRow";
 import type { RowModel } from "./types";
 
 const base: RowModel = {
   id: "1",
-  number: 6,
   name: "api-server",
   project: "my-app", projectKey: "my-app",
   branch: "feat/auth-flow",
@@ -19,9 +18,20 @@ const base: RowModel = {
   contextPct: 42,
 };
 
+describe("terminalLabel", () => {
+  it("names a terminal away from its row by project and name", () => {
+    expect(terminalLabel({ project: "billing", name: "claude" })).toBe("billing · claude");
+    expect(terminalLabel({ project: "", name: "claude" })).toBe("claude");
+  });
+});
+
 describe("rowLabel", () => {
-  it("starts with the session number, then the text on screen in order, so the name contains the visible label", () => {
-    expect(rowLabel(base)).toBe("Session 6, api-server my-app · feat/auth-flow 1m Wants to run npm test. Claude, Needs you: permission. Context 42% used.");
+  it("leads with the name and the title with the name, never a number", () => {
+    expect(rowLabel(base).startsWith(`${base.name}, `)).toBe(true);
+    expect(rowTitle(base).split("\n")[0]).toBe(base.name);
+  });
+  it("starts with the name, then the text on screen in order, so the name contains the visible label", () => {
+    expect(rowLabel(base)).toBe("api-server, my-app · feat/auth-flow 1m Wants to run npm test. Claude, Needs you: permission. Context 42% used.");
   });
   it("puts the model and its separator where they are drawn, before the phrase", () => {
     expect(rowLabel({ ...base, model: "Opus 5.5" })).toContain("1m Opus 5.5 · Wants to run npm test.");
@@ -59,7 +69,7 @@ describe("rowLabel", () => {
     expect(rowTitle({ ...base, model: "Opus 5.5" })).toContain("\nClaude Opus 5.5\n");
   });
   it("keeps names that are not Latin", () => {
-    expect(rowLabel({ ...base, name: "認証サーバー \u{1F680}" }).startsWith("Session 6, 認証サーバー \u{1F680} my-app")).toBe(true);
+    expect(rowLabel({ ...base, name: "認証サーバー \u{1F680}" }).startsWith("認証サーバー \u{1F680}, my-app")).toBe(true);
   });
   it("reads the subagent count where a comfortable row draws it, after the phrase", () => {
     const l = rowLabel({ ...base, model: "Opus 5.5", phrase: "Thinking", muted: false, subagents: 2 });
@@ -97,15 +107,15 @@ describe("rowLabel and the age", () => {
 
 describe("rowTitle", () => {
   it("has the untruncated text on separate lines", () => {
-    expect(rowTitle(base)).toBe("Session 6\napi-server\nmy-app · feat/auth-flow\nClaude\nWants to run `npm test`");
+    expect(rowTitle(base)).toBe("api-server\nmy-app · feat/auth-flow\nClaude\nWants to run `npm test`");
   });
 });
 
 describe("manual CLIs", () => {
-  const docker: RowModel = { id: "d", number: 8, name: "compose", project: "my-app", projectKey: "my-app", branch: "main", agent: "docker", status: "running", phrase: "Running docker compose up" };
+  const docker: RowModel = { id: "d", name: "compose", project: "my-app", projectKey: "my-app", branch: "main", agent: "docker", status: "running", phrase: "Running docker compose up" };
   it("are named by their program and say what they are doing, with no context or model", () => {
     const l = rowLabel(docker);
-    expect(l).toBe("Session 8, compose my-app · main Running docker compose up. Docker, Running a command.");
+    expect(l).toBe("compose, my-app · main Running docker compose up. Docker, Running a command.");
     expect(l).not.toContain("Context");
   });
 });

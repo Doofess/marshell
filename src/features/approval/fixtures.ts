@@ -10,7 +10,7 @@ export const APPROVALS = {
   safeBash: {
     id: "safe-bash",
     tab: "tab-safe-bash",
-    session: { name: "billing", agent: "claude", number: 1 },
+    session: { name: "billing", agent: "claude" },
     sessionCwd: "C:/dev/payments",
     waitingMs: 65_000,
     detail: { kind: "bash", command: "npm test" },
@@ -21,7 +21,7 @@ export const APPROVALS = {
   riskyBash: {
     id: "risky-bash",
     tab: "tab-risky-bash",
-    session: { name: "refactor", agent: "claude", number: 17 },
+    session: { name: "refactor", agent: "claude" },
     sessionCwd: "C:/dev/my-app",
     waitingMs: 12_000,
     detail: { kind: "bash", command: "rm -rf ../old-build", cwd: "C:/dev/my-app/packages/web" },
@@ -31,7 +31,7 @@ export const APPROVALS = {
   edit: {
     id: "edit",
     tab: "tab-edit",
-    session: { name: "api-server", agent: "claude", number: 3 },
+    session: { name: "api-server", agent: "claude" },
     sessionCwd: "C:/dev/my-app",
     waitingMs: 31_000,
     detail: {
@@ -55,7 +55,7 @@ export const APPROVALS = {
   writeNew: {
     id: "write-new",
     tab: "tab-write-new",
-    session: { name: "landing", agent: "codex", number: 5 },
+    session: { name: "landing", agent: "codex" },
     sessionCwd: "C:/dev/marketing",
     waitingMs: 8_000,
     detail: { kind: "write", path: ".env.example", preview: "API_URL=http://localhost:3000\nSTRIPE_KEY=\nSENTRY_DSN=", isNew: true },
@@ -65,7 +65,7 @@ export const APPROVALS = {
   mcp: {
     id: "mcp",
     tab: "tab-mcp",
-    session: { name: "infra", agent: "claude", number: 2 },
+    session: { name: "infra", agent: "claude" },
     sessionCwd: "C:/dev/terraform",
     waitingMs: 95_000,
     detail: { kind: "mcp", server: "github", tool: "create_pr", args: { title: "Upgrade aws provider to 6.x", base: "main", head: "chore/upgrade-aws-provider", draft: "true" } },
@@ -76,7 +76,7 @@ export const APPROVALS = {
   longCommand: {
     id: "long-command",
     tab: "tab-long-command",
-    session: { name: "ci-fix", agent: "antigravity", number: 27 },
+    session: { name: "ci-fix", agent: "antigravity" },
     sessionCwd: "C:/dev/my-app",
     waitingMs: 2 * MIN,
     detail: { kind: "bash", command: longCommand },
@@ -86,7 +86,7 @@ export const APPROVALS = {
   question: {
     id: "question",
     tab: "tab-question",
-    session: { name: "infra", agent: "antigravity", number: 2 },
+    session: { name: "infra", agent: "antigravity" },
     sessionCwd: "C:/dev/terraform",
     waitingMs: 4 * MIN,
     detail: { kind: "question", question: "Which AWS region should the new provider config target?", options: ["us-east-1", "eu-west-1", "ap-southeast-2"] },
@@ -96,7 +96,7 @@ export const APPROVALS = {
   receipt: {
     id: "receipt",
     tab: "tab-receipt",
-    session: { name: "billing", agent: "claude", number: 1 },
+    session: { name: "billing", agent: "claude" },
     sessionCwd: "C:/dev/payments",
     waitingMs: 70_000,
     detail: { kind: "bash", command: "npm test" },
@@ -106,7 +106,7 @@ export const APPROVALS = {
   answeredInTerminal: {
     id: "answered-in-terminal",
     tab: "tab-answered-in-terminal",
-    session: { name: "billing", agent: "claude", number: 1 },
+    session: { name: "billing", agent: "claude" },
     sessionCwd: "C:/dev/payments",
     waitingMs: 40_000,
     detail: { kind: "bash", command: "npm test" },
@@ -116,7 +116,7 @@ export const APPROVALS = {
   released: {
     id: "released",
     tab: "tab-released",
-    session: { name: "nightly", agent: "claude", number: 26 },
+    session: { name: "nightly", agent: "claude" },
     sessionCwd: "C:/dev/perf",
     waitingMs: 120_000,
     detail: { kind: "bash", command: "cargo bench" },

@@ -33,7 +33,7 @@ export function toRequest(v: PermissionView, row: RowModel | undefined, now: num
   return {
     id: v.rid,
     tab: v.tab,
-    session: { name: row?.name ?? v.tab, agent: agentOf(row, v), number: row?.number },
+    session: { name: row?.name ?? v.tab, agent: agentOf(row, v), ...(row ? { project: row.project } : {}) },
     sessionCwd: "",
     waitingMs: Math.max(0, now - v.at_ms),
     ...(v.deadline_ms !== null && { holdMs: Math.max(0, v.deadline_ms - v.at_ms) }),
@@ -61,7 +61,7 @@ export function laneEntries(views: PermissionView[], rows: RowModel[], now: numb
     entries.push({
       id: `terminal-${row.id}`,
       tab: row.id,
-      session: { name: row.name, agent: isAgentId(row.agent) ? row.agent : "claude", number: row.number },
+      session: { name: row.name, agent: isAgentId(row.agent) ? row.agent : "claude", project: row.project },
       sessionCwd: "",
       waitingMs: row.waitingMs ?? 0,
       detail: { kind: "question", question: row.phrase, options: [] },

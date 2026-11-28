@@ -1,6 +1,5 @@
-import { SessionNumber } from "../../components/SessionNumber/SessionNumber";
 import type { Os } from "../../lib/keymap";
-import { sessionWord } from "../sidebar/sessionNumber";
+import { terminalLabel } from "../sidebar/labels";
 import type { RowModel } from "../sidebar/types";
 import { StatusStrip } from "./StatusStrip";
 import type { PlanUsage } from "./stripItems";
@@ -11,7 +10,7 @@ import "./StatusBar.css";
  * Model and effort, context, the plan limits, cost, time, MCP health and the rest, with unknown values left out. It is its
  * own container, so the strip hides the least important items by the bar's width. With `width` (in characters) the items are
  * fitted in script instead, for places that cannot measure. With no session the bar stays empty at the same height, so the
- * window never changes size when focus moves. It starts with the session's number and name, which are never dropped, so the
+ * window never changes size when focus moves. It starts with the terminal's name, which is never dropped, so the
  * facts always say whose they are; the strip fits in what is left.
  */
 /** `os` is accepted for symmetry with the other bars; the strip shows no shortcut, so it does not use it. */
@@ -19,8 +18,7 @@ export function StatusBar({ row, plan, ports, width }: { row: RowModel | null; p
   return (
     <div className="status-bar" data-agent={row?.agent}>
       {row && (
-        <span className="status-bar__session" role="img" aria-label={`${sessionWord(row.number)}, ${row.name}`}>
-          <SessionNumber n={row.number} />
+        <span className="status-bar__session" role="img" aria-label={terminalLabel(row)}>
           <span className="status-bar__name" dir="auto">
             {row.name}
           </span>

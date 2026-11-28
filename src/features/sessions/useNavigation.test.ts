@@ -40,6 +40,12 @@ describe("labelOf", () => {
     expect(labelOf({ kind: "side", panel: "browser" }, ctx)).toBe("Browser");
     expect(labelOf({ kind: "side", panel: "files" }, ctx)).toBe("Files");
   });
+  it("a row is named by its label, or Terminal when there is none", () => {
+    const ctx = { panes: [null], layout: [], names: { "tab-a": "billing · api" } };
+    expect(labelOf({ kind: "row", id: "tab-a" }, ctx)).toBe("billing · api");
+    expect(labelOf({ kind: "row", id: "tab-z" }, ctx)).toBe("Terminal");
+    expect(labelOf({ kind: "pane", index: 0 }, { ...ctx, panes: ["tab-a"] })).toBe("billing · api");
+  });
 });
 
 describe("focusKindOf", () => {
@@ -121,9 +127,9 @@ describe("step", () => {
     expect(blurred.state.held).toBe(false);
   });
   it("brings a session that is not on screen into the selected pane on release", () => {
-    const layout = [...GRID_LAYOUT.filter((l) => l.target.kind !== "pane"), { target: { kind: "row" as const, number: 7 }, rect: { x: 0, y: 320, w: 288, h: 56 } }];
-    const ctx = { panes: [3, 5], layout, names: NAMES };
-    const r = step({ ...INITIAL_NAV, selectedPane: 1, held: true, engaged: true, cursor: { kind: "row", number: 7 } }, [{ type: "modifier-up" }], ctx);
-    expect(r.effects).toContainEqual({ type: "bring-into-view", number: 7, pane: 1 });
+    const layout = [...GRID_LAYOUT.filter((l) => l.target.kind !== "pane"), { target: { kind: "row" as const, id: "tab-7" }, rect: { x: 0, y: 320, w: 288, h: 56 } }];
+    const ctx = { panes: ["tab-3", "tab-5"], layout, names: NAMES };
+    const r = step({ ...INITIAL_NAV, selectedPane: 1, held: true, engaged: true, cursor: { kind: "row", id: "tab-7" } }, [{ type: "modifier-up" }], ctx);
+    expect(r.effects).toContainEqual({ type: "bring-into-view", id: "tab-7", pane: 1 });
   });
 });

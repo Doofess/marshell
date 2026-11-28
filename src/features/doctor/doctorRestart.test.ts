@@ -3,7 +3,7 @@ import type { SessionInfo } from "../../generated/SessionInfo";
 import { midTurn, planRestarts, skippedReceipt } from "./doctorRestart";
 
 const info = (n: number, patch: Partial<SessionInfo> = {}): SessionInfo =>
-  ({ tab_id: `t${n}`, number: n, name: `Claude ${n}`, agent: "claude", mode: "manual", elevated: false, state: { kind: "running" }, ...patch }) as SessionInfo;
+  ({ tab_id: `t${n}`, number: n, name: `Claude ${n}`, project: "C:/dev/billing", agent: "claude", mode: "manual", elevated: false, state: { kind: "running" }, ...patch }) as SessionInfo;
 
 describe("planRestarts", () => {
   const never = () => false;
@@ -12,13 +12,14 @@ describe("planRestarts", () => {
     expect(p.go.map((g) => [g.tabId, g.mode, g.elevated])).toEqual([["t1", "manual", false], ["t2", "plan", false]]);
     expect(p.skipped).toEqual([]);
   });
-  it("skips a working session and one that needs the administrator acknowledgement, and names them by number", () => {
+  it("skips a working session and one that needs the administrator acknowledgement, and names them by project and name", () => {
     const p = planRestarts(["t3", "t5", "t7"], [info(3), info(5, { elevated: true }), info(7)], (id) => id === "t7" || id === "t3", (i) => i.number === 5);
     expect(p.go).toEqual([]);
-    expect(p.skipped).toEqual([3, 5, 7]);
+    expect(p.skipped).toEqual(["billing · Claude 3", "billing · Claude 5", "billing · Claude 7"]);
   });
   it("skips a session with no mode to restart in", () => {
-    expect(planRestarts(["t1"], [info(1, { mode: null })], never, never).skipped).toEqual([1]);
+    expect(planRestarts(["t1"], [info(1, { mode: null })], never, never).skipped).toEqual(["billing · Claude 1"]);
+    expect(planRestarts(["t1"], [info(1, { mode: null, project: "" })], never, never).skipped).toEqual(["Claude 1"]);
   });
 });
 
@@ -34,11 +35,11 @@ describe("skippedReceipt", () => {
   it("says nothing when nothing was skipped", () => {
     expect(skippedReceipt([])).toBeNull();
   });
-  it("words one session", () => {
-    expect(skippedReceipt([3])).toBe("Session 3 wasn't restarted. Restart it from its tab.");
+  it("words one terminal", () => {
+    expect(skippedReceipt(["billing · claude"])).toBe("billing · claude wasn't restarted. Restart it from its tab.");
   });
   it("words several, joined with and", () => {
-    expect(skippedReceipt([5, 3])).toBe("Sessions 3 and 5 weren't restarted. Restart them from their tabs.");
-    expect(skippedReceipt([1, 2, 3])).toBe("Sessions 1, 2 and 3 weren't restarted. Restart them from their tabs.");
+    expect(skippedReceipt(["billing · claude", "web · codex"])).toBe("billing · claude and web · codex weren't restarted. Restart them from their tabs.");
+    expect(skippedReceipt(["a", "b", "c"])).toBe("a, b and c weren't restarted. Restart them from their tabs.");
   });
 });

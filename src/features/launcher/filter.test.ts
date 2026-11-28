@@ -116,7 +116,7 @@ describe("pickByLetter", () => {
   });
 });
 
-const S = (number: number, name: string, project: string, branch?: string): SessionRef => ({ id: `s${number}`, number, name, project, branch });
+const S = (n: number, name: string, project: string, branch?: string): SessionRef => ({ id: `s${n}`, name, project, branch });
 const sessions = [
   S(1, "api-server", "my-app", "feat/auth-flow"),
   S(2, "billing", "payments", "fix/retry-backoff"),
@@ -127,8 +127,9 @@ const sessions = [
 ];
 
 describe("filterSessions", () => {
-  it("lists every session by number for an empty query", () => {
-    expect(filterSessions("", sessions).map((h) => h.item.number)).toEqual([1, 2, 3, 5, 6, 7]);
+  it("lists every session in the order given for an empty query", () => {
+    expect(filterSessions("", sessions).map((h) => h.item.id)).toEqual(["s1", "s2", "s3", "s5", "s6", "s7"]);
+    expect(filterSessions("", [...sessions].reverse()).map((h) => h.item.id)).toEqual(["s7", "s6", "s5", "s3", "s2", "s1"]);
   });
   it("treats 6, #6 and session 6 as text: it jumps to no terminal", () => {
     for (const q of ["6", "#6", "session 6"]) {
@@ -150,8 +151,9 @@ describe("filterSessions", () => {
     expect(byDetail[0]!.ranges).toEqual([]);
     expect(highlight(sessionDetail(byDetail[0]!.item), byDetail[0]!.detailRanges).some((s) => s.hit)).toBe(true);
   });
-  it("breaks equal matches by lower number", () => {
-    expect(filterSessions("main", sessions).map((h) => h.item.number)).toEqual([5, 7]);
+  it("breaks equal matches by the order given", () => {
+    expect(filterSessions("main", sessions).map((h) => h.item.id)).toEqual(["s5", "s7"]);
+    expect(filterSessions("main", [...sessions].reverse()).map((h) => h.item.id)).toEqual(["s7", "s5"]);
   });
   it("never throws on pattern-like input", () => {
     for (const q of ["(", "[", "\\", ".*", "#(", "\u{1F680}"]) expect(() => filterSessions(q, sessions), q).not.toThrow();

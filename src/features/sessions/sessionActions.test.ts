@@ -21,7 +21,7 @@ describe("the core's session command", () => {
     expect(actions.getState().restarting).toBeNull();
     await vi.waitFor(() => expect(actions.getState().restarting?.command).toBe("qwen --resume chat-123 --approval-mode plan"));
     expect(resumeCommand).toHaveBeenCalledWith(endpoint, "a", { for: "restart", mode: "plan" });
-    expect(restartBarText(row, "plan", false, false, actions.getState().restarting?.command)).toBe("Restart 1 a in Plan? It ends and runs qwen --resume chat-123 --approval-mode plan.");
+    expect(restartBarText(row, "plan", false, false, actions.getState().restarting?.command)).toBe("Restart x · a in Plan? It ends and runs qwen --resume chat-123 --approval-mode plan.");
   });
   it("the resume bar shows the command it was given", async () => {
     const request = vi.fn().mockResolvedValue({ ok: true, command: "qwen --resume chat-123 --approval-mode default", form: "by_id" });
@@ -33,7 +33,7 @@ describe("the core's session command", () => {
     const request = vi.fn().mockRejectedValue(new Error("offline"));
     const command = await fetchSessionCommand(endpoint, "a", { for: "resume" }, request);
     expect(sessionResumeCommand(row, "PowerShell", command)).toBe("qwen --continue --approval-mode default");
-    expect(restartBarText(row, "plan", false, false, command)).toBe("Restart 1 a in Plan? It ends and runs qwen --continue --approval-mode plan.");
+    expect(restartBarText(row, "plan", false, false, command)).toBe("Restart x · a in Plan? It ends and runs qwen --continue --approval-mode plan.");
   });
   it("falls back to the local text when the core does not answer in time", async () => {
     const request = vi.fn().mockReturnValue(new Promise(() => {}));
@@ -105,17 +105,17 @@ describe("the core's session command", () => {
 });
 
 describe("reopenBarText", () => {
-  const row = { ...info("closed"), number: 3, name: "billing", agent: "antigravity", elevated: true } as SessionInfo;
+  const row = { ...info("closed"), number: 3, project: "C:/dev/billing", name: "claude", agent: "antigravity", elevated: true } as SessionInfo;
   const detection = { cli: "antigravity", installed: true, configPath: "settings.json", configState: "ok", skipsAll: { setting: "dangerouslySkipPermissions" } } as const;
 
   it("names the closed row and the setting that makes it Bypass", () => {
-    expect(reopenBarText(row, detection)).toBe("Reopen 3 billing as administrator? Antigravity's own dangerouslySkipPermissions setting skips every prompt, so it runs in Bypass.");
+    expect(reopenBarText(row, detection)).toBe("Reopen billing · claude as administrator? Antigravity's own dangerouslySkipPermissions setting skips every prompt, so it runs in Bypass.");
   });
   it("explains a pending settings read", () => {
-    expect(reopenBarText(row)).toBe("Reopen 3 billing as administrator? Marshell couldn't read Antigravity's settings, so it may skip every prompt.");
+    expect(reopenBarText(row)).toBe("Reopen billing · claude as administrator? Marshell couldn't read Antigravity's settings, so it may skip every prompt.");
   });
   it("explains a failed read even when an older detection says the setting is on", () => {
-    expect(reopenBarText(row, detection, true)).toBe("Reopen 3 billing as administrator? Marshell couldn't read Antigravity's settings, so it may skip every prompt.");
+    expect(reopenBarText(row, detection, true)).toBe("Reopen billing · claude as administrator? Marshell couldn't read Antigravity's settings, so it may skip every prompt.");
   });
   it("keeps the conservative copy when the closed row is unknown", () => {
     expect(reopenBarText(undefined, detection)).toBe("Reopen the closed session as administrator? Antigravity may skip every prompt, so this session may run in Bypass.");
@@ -160,7 +160,7 @@ describe("an explicit tab id", () => {
 });
 
 describe("restart in another mode", () => {
-  const agentInfo = { ...info("a"), number: 3, name: "billing", agent: "claude", mode: "plan" } as SessionInfo;
+  const agentInfo = { ...info("a"), number: 3, project: "C:/dev/billing", name: "claude", agent: "claude", mode: "plan" } as SessionInfo;
   function restartSetup(restart = vi.fn().mockResolvedValue({ ok: true })) {
     const actions = new SessionActions({
       api: { close: vi.fn(), reopen: vi.fn(), rename: vi.fn(), reorder: vi.fn(), resume: vi.fn(), restart, pause: vi.fn(), cont: vi.fn() },
@@ -218,8 +218,8 @@ describe("restart in another mode", () => {
     expect(restart).not.toHaveBeenCalled();
   });
   it("restartBarText names the session, the mode and the command, and warns when it is working", () => {
-    expect(restartBarText(agentInfo, "bypass", false)).toBe("Restart 3 billing in Bypass? It ends and runs claude --continue --permission-mode bypassPermissions.");
-    expect(restartBarText(agentInfo, "bypass", true)).toBe("Restart 3 billing in Bypass? It ends and runs claude --continue --permission-mode bypassPermissions. Claude Code may be mid-task.");
+    expect(restartBarText(agentInfo, "bypass", false)).toBe("Restart billing · claude in Bypass? It ends and runs claude --continue --permission-mode bypassPermissions.");
+    expect(restartBarText(agentInfo, "bypass", true)).toBe("Restart billing · claude in Bypass? It ends and runs claude --continue --permission-mode bypassPermissions. Claude Code may be mid-task.");
   });
 });
 
@@ -241,7 +241,7 @@ describe("restartBarStale", () => {
 });
 
 describe("pause and continue", () => {
-  const running = { ...info("a"), number: 3, name: "billing", paused: false } as SessionInfo;
+  const running = { ...info("a"), number: 3, project: "C:/dev/billing", name: "claude", paused: false } as SessionInfo;
   const frozen = { ...info("p"), number: 4, name: "api", paused: true } as SessionInfo;
   const ended = { ...info("e"), state: { kind: "ended" }, paused: false } as SessionInfo;
   function pauseSetup(warned: boolean, pause = vi.fn().mockResolvedValue({ ok: true })) {
@@ -255,7 +255,7 @@ describe("pause and continue", () => {
     });
     return { actions, pause, cont, markPauseWarned };
   }
-  const CONFIRM = "Pause 3 billing? It freezes the program and everything it started. Network connections can time out while it's paused.";
+  const CONFIRM = "Pause billing · claude? It freezes the program and everything it started. Network connections can time out while it's paused.";
 
   it("the first pause sends nothing and puts the confirm bar up with the exact copy", () => {
     const { actions, pause } = pauseSetup(false);
@@ -628,7 +628,7 @@ it("restart reads the agent detection before allowing an administrator Manual st
 
 
 it("the restart question calls a skip-every-prompt Manual launch Bypass but keeps its actual command", () => {
-  expect(restartBarText({ ...info("a"), agent: "antigravity" } as SessionInfo, "manual", false, true)).toBe("Restart 1 a in Bypass? It ends and runs agy --continue.");
+  expect(restartBarText({ ...info("a"), agent: "antigravity" } as SessionInfo, "manual", false, true)).toBe("Restart x · a in Bypass? It ends and runs agy --continue.");
 });
 
 

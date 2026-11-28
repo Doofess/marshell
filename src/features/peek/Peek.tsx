@@ -24,7 +24,7 @@ export function Peek({
   onPointerEnter,
   onPointerLeave,
 }: {
-  row: Pick<RowModel, "number" | "name">;
+  row: Pick<RowModel, "project" | "name">;
   rows: string[] | null;
   failed?: boolean;
   focusOnOpen?: boolean;

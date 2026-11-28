@@ -5,8 +5,8 @@ export type Rect = { x: number; y: number; w: number; h: number };
 export type Target =
   /** A terminal on screen, by its slot (0 to 3). The slot may be empty. */
   | { kind: "pane"; index: number }
-  /** A session in the sidebar or the rail, by its session number. */
-  | { kind: "row"; number: number }
+  /** A terminal in the sidebar or the rail, by its tab id. */
+  | { kind: "row"; id: string }
   /** A control in the top bar, or the launcher and palette buttons: it is activated, not selected. */
   | { kind: "top"; id: string }
   /** One panel of the side pane ("browser", "files", "changes"), which is selected like a terminal: focus goes into it. */
@@ -20,11 +20,11 @@ export type Dir = "left" | "right" | "up" | "down";
 /** Where each target is right now, measured by the window and handed in. */
 export type NavLayout = Array<{ target: Target; rect: Rect }>;
 
-/** What the window shows: the session number in each pane slot (null = empty slot), where everything is, and names for announcements. */
+/** What the window shows: the tab id in each pane slot (null = empty slot), where everything is, and names for announcements. */
 export type NavContext = {
-  panes: Array<number | null>;
+  panes: Array<string | null>;
   layout: NavLayout;
-  names?: Record<number, string>;
+  names?: Record<string, string>;
   /** The panels of the side pane that are on screen, in Tab's order; empty, null or absent: none is, and Tab never stops there. */
   side?: readonly SideStop[] | null;
 };
@@ -59,7 +59,7 @@ export type NavEffect =
   /** `from` is "row" when the session's sidebar row was chosen, and absent when its terminal was. */
   | { type: "select-pane"; index: number; from?: "row" }
   /** A session that is not on screen was chosen: show it in this slot, then select that slot. */
-  | { type: "bring-into-view"; number: number; pane: number }
+  | { type: "bring-into-view"; id: string; pane: number }
   /** A panel of the side pane was selected: focus goes into it. */
   | { type: "select-side"; panel: string }
   | { type: "activate"; id: string }
@@ -72,6 +72,6 @@ export const sameTarget = (a: Target | null, b: Target | null): boolean => {
   if (!a || !b || a.kind !== b.kind) return false;
   if (a.kind === "side") return a.panel === (b as typeof a).panel;
   if (a.kind === "pane") return a.index === (b as typeof a).index;
-  if (a.kind === "row") return a.number === (b as typeof a).number;
+  if (a.kind === "row") return a.id === (b as typeof a).id;
   return a.id === (b as typeof a).id;
 };

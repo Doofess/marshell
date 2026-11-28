@@ -22,14 +22,14 @@ describe("jumpCloses", () => {
 
 describe("trayClosesOverlay", () => {
   it.each([
-    [{ kind: "goto", number: 2 }, "departures", true],
+    [{ kind: "goto", tab: "tab-b" }, "departures", true],
     [{ kind: "nextWaiting" }, "departures", true],
-    [{ kind: "goto", number: 2 }, "palette", true],
+    [{ kind: "goto", tab: "tab-b" }, "palette", true],
     [{ kind: "nextWaiting" }, "palette", true],
-    [{ kind: "goto", number: 2 }, "settings", true],
+    [{ kind: "goto", tab: "tab-b" }, "settings", true],
     [{ kind: "nextWaiting" }, "settings", true],
-    [{ kind: "goto", number: 2 }, "shortcuts", false],
-    [{ kind: "goto", number: 2 }, null, false],
+    [{ kind: "goto", tab: "tab-b" }, "shortcuts", false],
+    [{ kind: "goto", tab: "tab-b" }, null, false],
     [{ kind: "nextWaiting" }, null, false],
     [{ kind: "overlay", overlay: "departures" }, "departures", false],
     [{ kind: "overlay", overlay: "settings" }, "departures", false],
@@ -40,11 +40,11 @@ describe("trayClosesOverlay", () => {
   });
 });
 
-const row = (over: Partial<RowModel> = {}): RowModel => ({ id: "tab-a", number: 3, name: "infra", project: "infra", projectKey: "infra", agent: "claude", status: "needs-permission", phrase: "Wants to run `npm test`", ...over });
+const row = (over: Partial<RowModel> = {}): RowModel => ({ id: "tab-a", name: "infra", project: "infra", projectKey: "infra", agent: "claude", status: "needs-permission", phrase: "Wants to run `npm test`", ...over });
 const entry = (tab: string, over: Partial<ApprovalRequest> = {}): ApprovalRequest => ({
   id: `r-${tab}`,
   tab,
-  session: { name: tab, agent: "claude", number: 9 },
+  session: { name: tab, agent: "claude" },
   sessionCwd: "",
   waitingMs: 0,
   detail: { kind: "bash", command: "ls" },
@@ -54,22 +54,22 @@ const entry = (tab: string, over: Partial<ApprovalRequest> = {}): ApprovalReques
 });
 
 describe("traySessions", () => {
-  it("keeps the lane's order and takes status, number and phrase from each entry's row", () => {
-    const rows = [row({ id: "a", number: 1, name: "one" }), row({ id: "b", number: 2, name: "two", status: "needs-question", phrase: "Pick a region" })];
+  it("keeps the lane's order and takes id, project, status and phrase from each entry's row", () => {
+    const rows = [row({ id: "a", name: "one" }), row({ id: "b", name: "two", status: "needs-question", phrase: "Pick a region" })];
     const s = traySessions([entry("b"), entry("a")], rows);
-    expect(s.map((x) => [x.number, x.name, x.status, x.phrase])).toEqual([
-      [2, "two", "needs-question", "Pick a region"],
-      [1, "one", "needs-permission", "Wants to run `npm test`"],
+    expect(s.map((x) => [x.id, x.project, x.name, x.status, x.phrase])).toEqual([
+      ["b", "infra", "two", "needs-question", "Pick a region"],
+      ["a", "infra", "one", "needs-permission", "Wants to run `npm test`"],
     ]);
   });
   it("includes a terminal-only entry, which is what an expired hold leaves", () => {
     const s = traySessions([entry("a", { id: "terminal-a", terminalOnly: true })], [row({ id: "a" })]);
     expect(s).toHaveLength(1);
-    expect(s[0]).toMatchObject({ number: 3, status: "needs-permission" });
+    expect(s[0]).toMatchObject({ id: "a", status: "needs-permission" });
   });
   it("falls back to a held request's own session when its row is missing", () => {
-    const s = traySessions([entry("gone", { session: { name: "ghost", agent: "claude", number: 7 } })], []);
-    expect(s).toEqual([{ number: 7, name: "ghost", status: "needs-permission", phrase: "Needs your permission", agent: "claude" }]);
+    const s = traySessions([entry("gone", { session: { name: "ghost", agent: "claude", project: "C:/dev/haunted" } })], []);
+    expect(s).toEqual([{ id: "gone", project: "haunted", name: "ghost", status: "needs-permission", phrase: "Needs your permission", agent: "claude" }]);
   });
   it("lists a tab once, like the count does, however many requests it holds", () => {
     expect(traySessions([entry("a", { id: "1" }), entry("a", { id: "2" })], [row({ id: "a" })])).toHaveLength(1);
@@ -78,7 +78,7 @@ describe("traySessions", () => {
 
 describe("trayModel", () => {
   const base: TrayState = { os: "windows", sessions: [], paused: false, doctorIssues: null, departures: false };
-  const wait = (n: number) => ({ number: n, name: `s${n}`, status: "needs-permission" as const, phrase: "p", agent: "claude" as const });
+  const wait = (n: number) => ({ id: `t${n}`, project: "p", name: `s${n}`, status: "needs-permission" as const, phrase: "p", agent: "claude" as const });
   it("counts every waiting session, not only the five the menu lists", () => {
     const m = trayModel({ ...base, sessions: Array.from({ length: 8 }, (_, i) => wait(i + 1)) });
     expect(m.waiting).toBe(8);
@@ -92,8 +92,8 @@ describe("trayModel", () => {
 });
 
 describe("actionFor", () => {
-  it("goes to a session by its number", () => {
-    expect(actionFor("session-7")).toEqual({ kind: "goto", number: 7 });
+  it("goes to a terminal by its tab id", () => {
+    expect(actionFor("session-tab-7")).toEqual({ kind: "goto", tab: "tab-7" });
   });
   it("goes to the oldest waiting session for the item and for the 'more' line", () => {
     expect(actionFor("next-waiting")).toEqual({ kind: "nextWaiting" });
@@ -111,7 +111,7 @@ describe("actionFor", () => {
     expect(actionFor("doctor")).toEqual({ kind: "overlay", overlay: "doctor" });
   });
   it("ignores anything else", () => {
-    for (const id of ["open", "quit", "session-", "session-x", "nope"]) expect(actionFor(id)).toBeNull();
+    for (const id of ["open", "quit", "session-", "nope"]) expect(actionFor(id)).toBeNull();
   });
 });
 

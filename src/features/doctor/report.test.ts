@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DOCTOR_CLEAR, DOCTOR_PROBLEMS, DOCTOR_REPORT } from "./fixtures";
-import { afterFixMessage, counts, fixHeadline, groups, initialSelection, listNumbers, selectedFixable } from "./report";
+import { afterFixMessage, counts, fixHeadline, groups, initialSelection, listNames, selectedFixable } from "./report";
 
 describe("counts", () => {
   it("counts issues, not Info, and splits fixable from not; offered counts every fixable item", () => {
@@ -54,11 +54,11 @@ describe("groups", () => {
     expect(groups(DOCTOR_CLEAR)).toEqual([]);
   });
 });
-describe("listNumbers", () => {
-  it("joins session numbers in order with and", () => {
-    expect(listNumbers([3])).toBe("3");
-    expect(listNumbers([5, 3])).toBe("3 and 5");
-    expect(listNumbers([1, 2, 3])).toBe("1, 2 and 3");
+describe("listNames", () => {
+  it("joins names in the order given with and", () => {
+    expect(listNames(["a"])).toBe("a");
+    expect(listNames(["b", "a"])).toBe("b and a");
+    expect(listNames(["b", "a", "c"])).toBe("b, a and c");
   });
 });
 describe("afterFixMessage", () => {

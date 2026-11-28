@@ -17,7 +17,7 @@ describe("Tab with the navigation modifier selects the terminal on screen, and o
     const r = run(INITIAL_NAV, [DOWN, TAB], GRID_CONTEXT);
     expect(without(r.effects)).toEqual([{ type: "select-pane", index: 0 }]);
     expect(r.state.selectedPane).toBe(0);
-    expect(announced(r.effects)).toEqual(["Selected session 1, billing"]);
+    expect(announced(r.effects)).toEqual(["Selected billing"]);
   });
   it("never lands on a sidebar row, however many times it is pressed", () => {
     const r = run(INITIAL_NAV, [DOWN, ...Array(12).fill(TAB)], GRID_CONTEXT);
@@ -32,23 +32,23 @@ describe("Tab with the navigation modifier selects the terminal on screen, and o
     expect(announced(r.effects)).toEqual(["No terminal on screen"]);
   });
   it("stays on the one terminal when there is only one", () => {
-    const ctx: NavContext = { ...GRID_CONTEXT, panes: [6] };
+    const ctx: NavContext = { ...GRID_CONTEXT, panes: ["tab-6"] };
     expect(run(at(0), [DOWN, TAB], ctx).state.selectedPane).toBe(0);
   });
   it("nav Tab starts the cursor from a terminal with one slot", () => {
     const ctx: NavContext = {
-      panes: [3],
+      panes: ["tab-3"],
       names: NAMES,
       layout: [
         { target: { kind: "pane", index: 0 }, rect: { x: 288, y: 40, w: 600, h: 600 } },
-        { target: { kind: "row", number: 3 }, rect: { x: 0, y: 40, w: 288, h: 56 } },
+        { target: { kind: "row", id: "tab-3" }, rect: { x: 0, y: 40, w: 288, h: 56 } },
       ],
     };
     const first = run(INITIAL_NAV, [DOWN, TAB], ctx);
     expect(first.state.selectedPane).toBe(0);
     expect(without(first.effects)).toEqual([{ type: "select-pane", index: 0 }]);
     const moved = run(first.state, [arrow("left")], ctx);
-    expect(moved.state.cursor).toEqual({ kind: "row", number: 3 });
+    expect(moved.state.cursor).toEqual({ kind: "row", id: "tab-3" });
     expect(announced(run(INITIAL_NAV, [DOWN, TAB], { ...ctx, panes: [null] }).effects)).toEqual(["No terminal on screen"]);
   });
   it("does not need the modifier flag to be set first: the adapter may send Tab alone (outside a terminal)", () => {
@@ -59,44 +59,44 @@ describe("Tab with the navigation modifier selects the terminal on screen, and o
 describe("holding the modifier and pressing an arrow starts a cursor that can go anywhere", () => {
   it("starts on the selected terminal and moves from there, without changing the selection", () => {
     const r = run(at(0), [DOWN, arrow("left")], GRID_CONTEXT);
-    expect(r.state.cursor).toEqual({ kind: "row", number: 1 });
+    expect(r.state.cursor).toEqual({ kind: "row", id: "tab-1" });
     expect(r.state.selectedPane).toBe(0);
     expect(without(r.effects)).toEqual([]);
   });
   it("moving left from a terminal lands on the row of that terminal's own session when it is in the list", () => {
     // Slot 2 holds session 3, and the row level with the middle of that tall pane is session 3's anyway; slot 0 holds session 1, which is not the middle row.
-    expect(run(at(2), [DOWN, arrow("left")], GRID_CONTEXT).state.cursor).toEqual({ kind: "row", number: 3 });
-    expect(run(at(0), [DOWN, arrow("left")], GRID_CONTEXT).state.cursor).toEqual({ kind: "row", number: 1 });
+    expect(run(at(2), [DOWN, arrow("left")], GRID_CONTEXT).state.cursor).toEqual({ kind: "row", id: "tab-3" });
+    expect(run(at(0), [DOWN, arrow("left")], GRID_CONTEXT).state.cursor).toEqual({ kind: "row", id: "tab-1" });
     // From the right-hand column the first left reaches the pane beside it, and only the next one the sidebar.
     expect(run(at(3), [DOWN, arrow("left")], GRID_CONTEXT).state.cursor).toEqual({ kind: "pane", index: 2 });
-    expect(run(at(3), [DOWN, arrow("left"), arrow("left")], GRID_CONTEXT).state.cursor).toEqual({ kind: "row", number: 3 });
+    expect(run(at(3), [DOWN, arrow("left"), arrow("left")], GRID_CONTEXT).state.cursor).toEqual({ kind: "row", id: "tab-3" });
   });
   it("moves down the sidebar list one row per arrow", () => {
     const r = run(at(0), [DOWN, arrow("left"), arrow("down"), arrow("down")], GRID_CONTEXT);
-    expect(r.state.cursor).toEqual({ kind: "row", number: 3 });
+    expect(r.state.cursor).toEqual({ kind: "row", id: "tab-3" });
   });
   it("selects a session that is on screen by selecting its pane, on release", () => {
     const r = run(at(0), [DOWN, arrow("left"), arrow("down"), arrow("down"), UP], GRID_CONTEXT);
     // The cursor was on the session's sidebar row.
     expect(without(r.effects)).toStrictEqual([{ type: "select-pane", index: 2, from: "row" }]);
     expect(r.state).toEqual({ selectedPane: 2, selectedSide: null, cursor: null, held: false, engaged: false });
-    expect(announced(r.effects).at(-1)).toBe("Selected session 3, api-server");
+    expect(announced(r.effects).at(-1)).toBe("Selected api-server");
   });
   it("brings a session that is not on screen into the focused pane, then selects it", () => {
     // Session 5 is only in the sidebar. From slot 0: left to row 1, then down through 2 and 3 to 5.
     const r = run(at(0), [DOWN, arrow("left"), arrow("down"), arrow("down"), arrow("down"), UP], GRID_CONTEXT);
-    expect(without(r.effects)).toEqual([{ type: "bring-into-view", number: 5, pane: 0 }]);
+    expect(without(r.effects)).toEqual([{ type: "bring-into-view", id: "tab-5", pane: 0 }]);
     expect(r.state).toEqual({ selectedPane: 0, selectedSide: null, cursor: null, held: false, engaged: false });
-    expect(announced(r.effects).at(-1)).toBe("Selected session 5, docs-site");
+    expect(announced(r.effects).at(-1)).toBe("Selected docs-site");
   });
   it("uses the first empty slot when nothing is selected", () => {
-    const ctx: NavContext = { ...GRID_CONTEXT, panes: [1, null, 3, null] };
-    const r = run(INITIAL_NAV, [{ type: "choose", target: { kind: "row", number: 5 } }], ctx);
-    expect(without(r.effects)).toEqual([{ type: "bring-into-view", number: 5, pane: 1 }]);
+    const ctx: NavContext = { ...GRID_CONTEXT, panes: ["tab-1", null, "tab-3", null] };
+    const r = run(INITIAL_NAV, [{ type: "choose", target: { kind: "row", id: "tab-5" } }], ctx);
+    expect(without(r.effects)).toEqual([{ type: "bring-into-view", id: "tab-5", pane: 1 }]);
   });
   it("uses the first slot when nothing is selected and every slot is taken", () => {
-    const r = run(INITIAL_NAV, [{ type: "choose", target: { kind: "row", number: 5 } }], GRID_CONTEXT);
-    expect(without(r.effects)).toEqual([{ type: "bring-into-view", number: 5, pane: 0 }]);
+    const r = run(INITIAL_NAV, [{ type: "choose", target: { kind: "row", id: "tab-5" } }], GRID_CONTEXT);
+    expect(without(r.effects)).toEqual([{ type: "bring-into-view", id: "tab-5", pane: 0 }]);
   });
   it("activates a top bar control on release instead of selecting anything", () => {
     const r = run(at(1), [DOWN, arrow("up"), UP], GRID_CONTEXT);
@@ -113,7 +113,7 @@ describe("holding the modifier and pressing an arrow starts a cursor that can go
     expect(r.state.cursor).toEqual({ kind: "pane", index: 3 });
   });
   it("selects an empty slot you moved to, so its chooser can take the keys", () => {
-    const ctx: NavContext = { ...GRID_CONTEXT, panes: [1, null, 3, 6] };
+    const ctx: NavContext = { ...GRID_CONTEXT, panes: ["tab-1", null, "tab-3", "tab-6"] };
     const r = run(at(0), [DOWN, arrow("right"), UP], ctx);
     expect(r.state.selectedPane).toBe(1);
     expect(announced(r.effects).at(-1)).toBe("Selected empty slot 2");
@@ -158,7 +158,7 @@ describe("the mouse", () => {
     expect(r.state.selectedPane).toBe(2);
   });
   it("selects the pane of a session that is on screen when its sidebar row is clicked", () => {
-    const r = run(at(0), [{ type: "choose", target: { kind: "row", number: 6 } }], GRID_CONTEXT);
+    const r = run(at(0), [{ type: "choose", target: { kind: "row", id: "tab-6" } }], GRID_CONTEXT);
     // The app keeps an expanded panel for a row and ends it for the terminal, so the effect says which it was.
     expect(without(r.effects)).toStrictEqual([{ type: "select-pane", index: 3, from: "row" }]);
     expect(without(run(at(0), [{ type: "choose", target: { kind: "pane", index: 3 } }], GRID_CONTEXT).effects)).toStrictEqual([{ type: "select-pane", index: 3 }]);
@@ -182,7 +182,7 @@ describe("each panel of the side pane is a stop after the terminals", () => {
     { target: BROWSER, rect: { x: 600, y: 40, w: 300, h: 150 } },
     { target: FILES, rect: { x: 600, y: 191, w: 300, h: 150 } },
   ];
-  const both: NavContext = { panes: [1], names: NAMES, side: PANELS, layout };
+  const both: NavContext = { panes: ["tab-1"], names: NAMES, side: PANELS, layout };
   const filesOnly: NavContext = { ...both, side: [{ id: "files", name: "Files" }] };
   it("Tab goes terminal, Browser, Files, terminal", () => {
     const toBrowser = run(at(0), [DOWN, TAB], both);
@@ -193,7 +193,7 @@ describe("each panel of the side pane is a stop after the terminals", () => {
     expect(toFiles.state.selectedSide).toBe("files");
     const back = run(toFiles.state, [TAB], both);
     expect(without(back.effects)).toEqual([{ type: "select-pane", index: 0 }]);
-    expect(announced(back.effects)).toEqual(["Selected session 1, billing"]);
+    expect(announced(back.effects)).toEqual(["Selected billing"]);
     expect(back.state.selectedSide).toBeNull();
   });
   it("Tab skips a panel that isn't on screen", () => {
@@ -284,16 +284,31 @@ describe("odd input", () => {
     for (const ev of [TAB, arrow("left"), { type: "escape" } as NavEvent, { type: "select-none" } as NavEvent]) expect(() => run(INITIAL_NAV, [DOWN, ev, UP], empty)).not.toThrow();
   });
   it("forgets a selection whose slot no longer exists (the window shrank to fewer panes)", () => {
-    const ctx: NavContext = { ...GRID_CONTEXT, panes: [1, 2] };
+    const ctx: NavContext = { ...GRID_CONTEXT, panes: ["tab-1", "tab-2"] };
     const r = run(at(3), [DOWN, TAB], ctx);
     expect(r.state.selectedPane).toBe(0);
   });
-  it("names a session by its number alone when it has no name", () => {
+  it("says terminal when the id has no name, and reads a name as it was given", () => {
     const ctx: NavContext = { ...GRID_CONTEXT, names: {} };
-    expect(announced(run(INITIAL_NAV, [DOWN, TAB], ctx).effects)).toEqual(["Selected session 1"]);
+    expect(announced(run(INITIAL_NAV, [DOWN, TAB], ctx).effects)).toEqual(["Selected terminal"]);
+    const named: NavContext = { ...GRID_CONTEXT, names: { "tab-1": "billing · api" } };
+    expect(announced(run(INITIAL_NAV, [DOWN, TAB], named).effects)).toEqual(["Selected billing · api"]);
+    const cursor = run(at(0), [DOWN, arrow("left")], named);
+    expect(announced(cursor.effects).at(-1)).toBe("Cursor on billing · api");
+    expect(announced(run(at(0), [DOWN, arrow("left")], { ...GRID_CONTEXT, names: {} }).effects).at(-1)).toBe("Cursor on terminal");
+  });
+  it("two_rows_with_one_name_are_two_targets", () => {
+    const names = { "tab-a": "billing · api", "tab-b": "billing · api" };
+    const layout: NavContext["layout"] = [
+      { target: { kind: "row", id: "tab-a" }, rect: { x: 0, y: 40, w: 288, h: 56 } },
+      { target: { kind: "row", id: "tab-b" }, rect: { x: 0, y: 96, w: 288, h: 56 } },
+    ];
+    const ctx: NavContext = { panes: [null], names, layout };
+    const r = run({ ...INITIAL_NAV, held: true, engaged: true, cursor: { kind: "row", id: "tab-a" } }, [arrow("down")], ctx);
+    expect(r.state.cursor).toEqual({ kind: "row", id: "tab-b" });
   });
   it("has the names the fixtures promise", () => {
-    expect(NAMES[6]).toBe("scratch");
+    expect(NAMES["tab-6"]).toBe("scratch");
     expect(GRID_LAYOUT.length).toBe(3 + 5 + 4);
   });
 });

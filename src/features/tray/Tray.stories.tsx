@@ -9,14 +9,15 @@ import "./Tray.css";
 const meta: Meta = { title: "Tray and icon", parameters: { layout: "fullscreen" } };
 export default meta;
 
-const wait = (number: number, name: string, status: TraySession["status"] = "needs-permission"): TraySession => ({
-  number,
+const wait = (id: string, project: string, name: string, status: TraySession["status"] = "needs-permission"): TraySession => ({
+  id,
+  project,
   name,
   status,
   phrase: status === "needs-permission" ? "Wants to run `npm test`" : "Has a question",
   agent: "claude",
 });
-const TWO: TraySession[] = [wait(3, "api-server"), wait(2, "infra", "needs-question")];
+const TWO: TraySession[] = [wait("tab-a", "my-app", "api-server"), wait("tab-b", "terraform", "infra", "needs-question")];
 const state = (over: Partial<TrayState> = {}): TrayState => ({ os: "windows", sessions: TWO, paused: false, doctorIssues: 4, departures: true, ...over });
 const menu = (s: TrayState) => <TrayMenu state={s} caption />;
 
@@ -47,9 +48,9 @@ export const IconSizes: StoryObj = {
     </ThemePair>
   ),
 };
-export const TrayMenuWindows: StoryObj = { render: () => <ThemePair label="Windows: who needs you, with their numbers, then Departures, pause, the doctor, Settings and quit">{menu(state())}</ThemePair> };
+export const TrayMenuWindows: StoryObj = { render: () => <ThemePair label="Windows: who needs you, by project and name, then Departures, pause, the doctor, Settings and quit">{menu(state())}</ThemePair> };
 export const TrayMenuNothing: StoryObj = { render: () => <ThemePair label="Nothing waiting: a disabled line says so">{menu(state({ sessions: [] }))}</ThemePair> };
-export const TrayMenuMany: StoryObj = { render: () => <ThemePair label="Eight waiting: five are listed and the rest are counted">{menu(state({ sessions: Array.from({ length: 8 }, (_, i) => wait(i + 1, `session-${i + 1}`)) }))}</ThemePair> };
+export const TrayMenuMany: StoryObj = { render: () => <ThemePair label="Eight waiting: five are listed and the rest are counted">{menu(state({ sessions: Array.from({ length: 8 }, (_, i) => wait(`t${i}`, "my-app", `terminal-${i + 1}`)) }))}</ThemePair> };
 export const TrayMenuPaused: StoryObj = { render: () => <ThemePair label="Paused: the item offers Resume, and the tooltip says so">{menu(state({ paused: true }))}</ThemePair> };
 export const TrayMenuMac: StoryObj = { render: () => <ThemePair label="macOS (design only): the same items with the Mac shortcut">{menu(state({ os: "mac" }))}</ThemePair> };
 export const TrayMenuLinux: StoryObj = { render: () => <ThemePair label="Linux (design only): the tray is menu-only, so the menu is all there is">{menu(state({ os: "linux" }))}</ThemePair> };
@@ -85,7 +86,7 @@ export const Tooltips: StoryObj = {
   render: () => (
     <ThemePair label="The tooltip on the tray icon" stack>
       <ul>
-        {[state(), state({ sessions: [wait(1, "a")] }), state({ sessions: [] }), state({ paused: true })].map((s, i) => (
+        {[state(), state({ sessions: [wait("t1", "my-app", "a")] }), state({ sessions: [] }), state({ paused: true })].map((s, i) => (
           <li key={i}>{trayTooltip(s)}</li>
         ))}
       </ul>

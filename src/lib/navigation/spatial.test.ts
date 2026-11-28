@@ -8,15 +8,15 @@ const go = (from: Target, dir: "left" | "right" | "up" | "down", layout: NavLayo
 
 describe("moveCursor: arrows move to the nearest thing in that direction", () => {
   it("steps down a list of sessions and back up", () => {
-    expect(go({ kind: "row", number: 1 }, "down")).toEqual({ kind: "row", number: 2 });
-    expect(go({ kind: "row", number: 3 }, "down")).toEqual({ kind: "row", number: 5 });
-    expect(go({ kind: "row", number: 5 }, "up")).toEqual({ kind: "row", number: 3 });
+    expect(go({ kind: "row", id: "tab-1" }, "down")).toEqual({ kind: "row", id: "tab-2" });
+    expect(go({ kind: "row", id: "tab-3" }, "down")).toEqual({ kind: "row", id: "tab-5" });
+    expect(go({ kind: "row", id: "tab-5" }, "up")).toEqual({ kind: "row", id: "tab-3" });
   });
   it("crosses from a pane into the sidebar list, to the row level with its middle, and back (the window then prefers the pane's own row)", () => {
-    expect(go({ kind: "pane", index: 0 }, "left")).toEqual({ kind: "row", number: 3 });
-    expect(go({ kind: "pane", index: 2 }, "left")).toEqual({ kind: "row", number: 6 });
-    expect(go({ kind: "row", number: 1 }, "right")).toEqual({ kind: "pane", index: 0 });
-    expect(go({ kind: "row", number: 6 }, "right")).toEqual({ kind: "pane", index: 0 });
+    expect(go({ kind: "pane", index: 0 }, "left")).toEqual({ kind: "row", id: "tab-3" });
+    expect(go({ kind: "pane", index: 2 }, "left")).toEqual({ kind: "row", id: "tab-6" });
+    expect(go({ kind: "row", id: "tab-1" }, "right")).toEqual({ kind: "pane", index: 0 });
+    expect(go({ kind: "row", id: "tab-6" }, "right")).toEqual({ kind: "pane", index: 0 });
   });
   it("moves around a grid of four panes", () => {
     expect(go({ kind: "pane", index: 0 }, "right")).toEqual({ kind: "pane", index: 1 });
@@ -26,9 +26,9 @@ describe("moveCursor: arrows move to the nearest thing in that direction", () =>
   });
   it("reaches the top bar from above, and comes back down onto what is below it", () => {
     expect(go({ kind: "pane", index: 1 }, "up")).toEqual({ kind: "top", id: "sidebar" });
-    expect(go({ kind: "row", number: 1 }, "up")).toEqual({ kind: "top", id: "palette" });
+    expect(go({ kind: "row", id: "tab-1" }, "up")).toEqual({ kind: "top", id: "palette" });
     expect(go({ kind: "pane", index: 0 }, "up")).toEqual({ kind: "top", id: "palette" });
-    expect(go({ kind: "top", id: "brand" }, "down")).toEqual({ kind: "row", number: 1 });
+    expect(go({ kind: "top", id: "brand" }, "down")).toEqual({ kind: "row", id: "tab-1" });
     expect(go({ kind: "top", id: "sidebar" }, "down")).toEqual({ kind: "pane", index: 1 });
     expect(go({ kind: "top", id: "brand" }, "right")).toEqual({ kind: "top", id: "palette" });
   });
@@ -36,8 +36,8 @@ describe("moveCursor: arrows move to the nearest thing in that direction", () =>
     expect(go({ kind: "pane", index: 3 }, "right")).toBeNull();
     expect(go({ kind: "pane", index: 3 }, "down")).toBeNull();
     expect(go({ kind: "top", id: "brand" }, "up")).toBeNull();
-    expect(go({ kind: "row", number: 6 }, "down")).toBeNull();
-    expect(go({ kind: "row", number: 1 }, "left")).toBeNull();
+    expect(go({ kind: "row", id: "tab-6" }, "down")).toBeNull();
+    expect(go({ kind: "row", id: "tab-1" }, "left")).toBeNull();
   });
   it("copes with an empty layout and with a target that is not in it", () => {
     expect(moveCursor({ x: 0, y: 0, w: 10, h: 10 }, { kind: "pane", index: 0 }, "right", [])).toBeNull();

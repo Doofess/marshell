@@ -4,7 +4,6 @@ import { commandById, shortcutLabel, type Os } from "../../lib/keymap";
 import { MenuIcon } from "./MenuIcon";
 import { selectsByCtrlSpace } from "../sidebar/rowPick";
 import { rowLabel } from "../sidebar/labels";
-import { SessionNumber } from "../../components/SessionNumber/SessionNumber";
 import type { RowModel } from "../sidebar/types";
 import { selectedProps } from "../../components/a11y/SelectedMark";
 import "./Rail.css";
@@ -60,8 +59,7 @@ export function Rail({
               )}
               data-visible={visibleIds?.includes(r.id) || undefined}
               data-agent={r.agent}
-              data-number={r.number}
-              data-nav-row={r.number}
+              data-nav-row={r.id}
               aria-label={rowLabel(r)}
               onClick={onSelect && (() => onSelect(r.id))}
               onKeyDown={
@@ -75,9 +73,6 @@ export function Rail({
               }
             >
               <span className="rail__stripe" aria-hidden="true" />
-              <span className="rail__number">
-                <SessionNumber n={r.number} />
-              </span>
               <span className="rail__mark" aria-hidden="true">
                 <AgentMark
                   agent={r.agent}

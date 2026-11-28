@@ -10,6 +10,7 @@ import { filterCommands, filterSessions, highlight, sessionDetail, type Hit, typ
 import { emptyBox } from "./paletteList";
 import { rankFiles, splitPath, type FileHit } from "../preview/quickOpen";
 import type { PaletteSession } from "./fixtures";
+import { terminalLabel } from "../sidebar/labels";
 import { listFailed } from "../files/filesWait";
 import "./Palette.css";
 
@@ -87,7 +88,7 @@ function SessionOption({ hit, id, active, os, onRun }: OptionProps & { hit: Sess
       id={id}
       role="option"
       {...selectedProps(active, "selected", "palette__opt")}
-      aria-label={`Go to ${s.name} ${detail}, ${GLYPHS[s.status].label}`}
+      aria-label={`Go to ${terminalLabel(s)}, ${detail}, ${GLYPHS[s.status].label}`}
       data-kind="session"
       data-active={active || undefined}
       onClick={() => onRun?.(`session:${s.id}`)}
@@ -134,9 +135,8 @@ function FileOption({ hit, id, active, onRun }: OptionProps & { hit: FileHit }) 
 
 /**
  * The command palette. Every action in the app is here, with its shortcut shown; shortcuts are rebindable in Settings.
- * With `sessions` it is also where you go to a session: each open one is a row with its number, and typing 6, #6 or
- * "session 6" puts that session first (the nine "Go to session N" commands give way to the rows, which show the same
- * Ctrl+digit). Presentational: the parent owns the query and the active row.
+ * With `sessions` it is also where you go to a terminal: each open one is a row with its name and where it runs, and a
+ * query finds it by name, folder or branch. Presentational: the parent owns the query and the active row.
  */
 export function Palette({
   view,

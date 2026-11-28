@@ -1,5 +1,6 @@
 import { shouldAnnounce, type AnnounceKind, type AnnounceMode } from "../../components/a11y/announce-policy";
 import { GLYPHS } from "../../components/StatusGlyph/glyphs";
+import { terminalLabel } from "../sidebar/labels";
 import type { RowModel } from "../sidebar/types";
 
 /** Which kind of event a status is, for the policy ("only what needs you"). Progress and "working" are never announced. */
@@ -34,17 +35,19 @@ export function sessionAnnouncement(row: RowModel | null): string {
   return "";
 }
 
-/** Focus moved to this session (or to none): its number and name, then what it needs if it needs anything. */
+/** Focus moved to this terminal (or to none): its name, then what it needs if it needs anything. */
 export function switchAnnouncement(row: RowModel | null): string {
   if (!row) return "No session selected";
   const needs = sessionAnnouncement(row);
-  return needs ? `Session ${row.number}, ${needs}` : `Session ${row.number}, ${row.name}`;
+  if (!needs) return terminalLabel(row);
+  // The need already names the terminal; the project goes in front of it when there is one.
+  return row.project ? `${row.project} · ${needs}` : needs;
 }
 
 /** "Read the focused session's status": the state and the phrase the row shows. */
 export function statusSentence(row: RowModel | null): string {
   if (!row) return "No session selected";
-  return `Session ${row.number}, ${row.name}: ${GLYPHS[row.status].label}. ${row.phrase}`;
+  return `${terminalLabel(row)}: ${GLYPHS[row.status].label}. ${row.phrase}`;
 }
 
 /** A request can arrive in a session that is not the focused one; when the count of sessions that need you rises, say so. */
@@ -60,7 +63,7 @@ export type Announced = { key: string; text: string };
  * started waiting, stopped or ended), never the first render, never progress, and never the same thing twice: an unchanged
  * session returns the previous value itself.
  */
-/** A notice for the window's announcer. `navigation` marks the cursor's receipts ("Selected session 4, api"). */
+/** A notice for the window's announcer. `navigation` marks the cursor's receipts ("Selected billing · api"). */
 export type Notice = { id: number; text: string; navigation?: boolean };
 
 /** True when a navigation receipt not yet heard arrives with a switch: the receipt already says where focus went. */

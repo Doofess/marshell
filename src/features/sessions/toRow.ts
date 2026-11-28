@@ -163,7 +163,6 @@ function rowOf(info: SessionInfo, profiles: Profile[], setup: Partial<Record<Hoo
           : "generic";
   const base = {
     id: info.tab_id,
-    number: info.number,
     name: info.name,
     project: lastSegment(info.project),
     projectKey: info.project,

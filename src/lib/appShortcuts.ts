@@ -9,7 +9,7 @@ export type SessionShortcut =
   | { kind: "close" }
   | { kind: "reopen" }
   | { kind: "rename" }
-  | { kind: "goto"; number: number }
+  | { kind: "goto"; tab: string }
   | { kind: "move"; by: -1 | 1 }
   | { kind: "prompt"; by: -1 | 1 }
   /** Selecting no terminal: the navigation modifier with Backspace. */

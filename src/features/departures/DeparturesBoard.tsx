@@ -2,8 +2,6 @@ import type { ReactNode } from "react";
 import { AgentMark } from "../../components/AgentMark/AgentMark";
 import { selectedProps } from "../../components/a11y/SelectedMark";
 import { EmptyState } from "../../components/EmptyState/EmptyState";
-import { SessionNumber } from "../../components/SessionNumber/SessionNumber";
-import { SESSION_NUMBER_HINT } from "../sidebar/sessionNumber";
 import { ApproveCard } from "../approval/ApproveCard";
 import { APPROVALS } from "../approval/fixtures";
 import type { RowModel } from "../sidebar/types";
@@ -98,8 +96,6 @@ export function DeparturesBoard({ rows, heightPx, active, layout, card, keep, st
           {live ? <LiveFlipCell text={statusNow} reduced={reduced} /> : <FlipCell from={f?.status?.from ?? statusNow} to={statusNow} at={f?.status?.at} reduced={reduced} track={track?.status} />}
         </td>
         <td role="cell" className="board__session">
-          <span className="board__sr">Session </span>
-          <SessionNumber n={r.number} title={SESSION_NUMBER_HINT} />{" "}
           <span className="board__name" dir="auto">
             {r.name}
           </span>

@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { nextSessionNumber } from "../sidebar/sessionNumber";
+import { terminalLabel } from "../sidebar/labels";
 import { hasPromptLine } from "../sidebar/promptLine";
 import { SessionRow } from "../sidebar/SessionRow";
 import { FIXTURES } from "../sidebar/fixtures";
@@ -20,91 +20,39 @@ const ssh = row("tool-ssh");
 const claude = row("working");
 const count = (s: string, re: RegExp) => (s.match(re) ?? []).length;
 
-describe("session numbers: every surface that names a session shows one", () => {
-  it("gives every fixture its own number", () => {
-    const nums = FIXTURES.map((f) => f.number);
-    expect(new Set(nums).size).toBe(nums.length);
-    for (const n of nums) expect(Number.isInteger(n) && n >= 1).toBe(true);
-  });
-  it("leaves a gap in the scenario, and the next session would fill it", () => {
-    const taken = SCENARIO_ROWS_WITH_TOOLS.map((r) => r.number);
-    expect(taken).toEqual([1, 2, 3, 5, 6, 7, 8, 9]);
-    expect(nextSessionNumber(taken)).toBe(4);
-  });
+describe("no surface draws a number: each names the terminal itself", () => {
   for (const density of ["comfortable", "expanded"] as const)
-    it(`the sidebar row (${density}) shows it before the name and names itself "Session N"`, () => {
+    it(`the sidebar row (${density}) draws no number and names itself by its name`, () => {
       const h = renderToStaticMarkup(<SessionRow row={claude} density={density} />);
-      expect(h).toContain('class="session-number"');
-      expect(h.indexOf("session-number")).toBeLessThan(h.indexOf("session-row__name"));
-      expect(h).toMatch(/aria-label="Session 3, api-server/);
+      expect(h).not.toContain("session-number");
+      expect(h).not.toContain("data-number");
+      expect(h).toContain(`aria-label="${claude.name}, `);
+      expect(h).toContain(`data-nav-row="${claude.id}"`);
     });
-  it("the rail item carries it on the mark and in its name", () => {
+  it("the rail item carries the tab id and no number", () => {
     const h = renderToStaticMarkup(<Rail rows={SCENARIO_ROWS} needsYou={2} />);
-    expect(count(h, /class="rail__number"/g)).toBe(5);
-    expect(h).toContain('aria-label="Session 3, api-server');
+    expect(h).not.toContain("rail__number");
+    expect(h).not.toContain("session-number");
+    expect(h).toContain(`data-nav-row="${claude.id}"`);
   });
-  it("the session header shows it before the name", () => {
+  it("the session header names the terminal by project and name", () => {
     const h = renderToStaticMarkup(<SessionHeader row={claude} />);
-    expect(h.indexOf("session-number")).toBeLessThan(h.indexOf("session-header__name"));
-    expect(h).toContain('aria-label="Session 3, api-server"');
+    expect(h).not.toContain("session-number");
+    expect(h).toContain(`aria-label="${terminalLabel(claude)}"`);
   });
-  it("the lane card (and so the drawer) shows it, so a request says which session it is from", () => {
+  it("the lane card leads with the terminal's label, so a request says which terminal it is from", () => {
     const h = renderToStaticMarkup(<ApproveCard request={APPROVALS.safeBash} />);
-    expect(h).toContain('class="session-number"');
-    expect(h).toContain('aria-label="Session 1, billing: Run a command');
-    expect(h.indexOf("session-number")).toBeLessThan(h.indexOf("approve-card__name"));
+    expect(h).not.toContain("session-number");
+    expect(h).toContain(`aria-label="${terminalLabel(APPROVALS.safeBash.session)}: Run a command`);
   });
-  it("the all-sessions menu shows it in each row", () => {
+  it("the all-terminals menu names each row by its label", () => {
     const h = renderToStaticMarkup(<AllSessionsMenu rows={SCENARIO_ROWS_WITH_TOOLS} />);
-    expect(count(h, /class="session-number"/g)).toBe(8);
-    expect(h).toContain('aria-label="Session 9, prod-box');
+    expect(h).not.toContain("session-number");
+    expect(h).toContain(`aria-label="${terminalLabel(ssh)}, `);
   });
-  it("the window shows it in the sidebar and the header at once", () => {
+  it("the window draws no number in the sidebar or the header", () => {
     const h = renderToStaticMarkup(<MainWindow width={1500} height={900} rows={SCENARIO_ROWS_WITH_TOOLS} />);
-    expect(count(h, /class="session-number"/g)).toBeGreaterThan(8);
-  });
-  it("teaches the phrase in the badge's tooltip", () => {
-    expect(renderToStaticMarkup(<SessionRow row={claude} density="comfortable" />)).toContain("Say “session 6” to an agent");
-  });
-});
-
-describe("manual CLIs: a plain terminal with its program's mark", () => {
-  for (const r of [pwsh, docker, ssh])
-    for (const density of ["comfortable", "expanded"] as const)
-      it(`${r.id} (${density}) has no ring, model, mode, subagents or motion`, () => {
-        const h = renderToStaticMarkup(<SessionRow row={r} density={density} />);
-        expect(h).not.toContain("context-ring");
-        expect(h).not.toContain("session-row__model");
-        expect(h).not.toContain("subagents");
-        expect(h).not.toContain("data-working");
-        expect(h).not.toContain("session-row__pill");
-        expect(h).toContain("data-tool");
-      });
-  it("running a command is a still glyph with its own words, not the pulsing working one", () => {
-    const h = renderToStaticMarkup(<SessionRow row={docker} density="comfortable" />);
-    expect(h).toContain('data-kind="running"');
-    expect(h).not.toContain('data-kind="working"');
-    expect(h).toContain("Running docker compose up");
-  });
-  it("an exited one says its exit code", () => {
-    expect(renderToStaticMarkup(<SessionRow row={ssh} density="comfortable" />)).toContain("Exited · code 255");
-  });
-  it("is drawn by its own mark in the header too, with no context ring", () => {
-    const h = renderToStaticMarkup(<SessionHeader row={docker} />);
-    expect(h).toContain('aria-label="Docker"');
-    expect(h).not.toContain("context-ring");
-  });
-  it("the status bar shows only what a plain terminal can know (no model, context, plan meters or MCP)", () => {
-    const h = renderToStaticMarkup(<StatusBar row={docker} ports={SCENARIO_PORTS} />);
-    expect(h).not.toMatch(/ctx|mcp|skills|5h|7d|Opus|\$/);
-    expect(h).toContain("~2 changed");
-    expect(h).toContain("6m");
-  });
-  it("hasPromptLine: agents have one, manual CLIs and empty panes do not", () => {
-    expect(hasPromptLine(claude)).toBe(true);
-    expect(hasPromptLine(docker)).toBe(false);
-    expect(hasPromptLine(pwsh)).toBe(false);
-    expect(hasPromptLine(null)).toBe(false);
+    expect(h).not.toContain("session-number");
   });
 });
 

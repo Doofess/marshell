@@ -11,8 +11,6 @@ import { topAction } from "../sessions/useNavigation";
 const BIG = { width: 1700, height: 900 } as const;
 const html = (p: Partial<Parameters<typeof MainWindow>[0]> = {}) => renderToStaticMarkup(<MainWindow width={1180} height={800} selectedId="working" {...p} />);
 
-const NUM: Record<string, number> = { "api-server": 3, billing: 1, infra: 2, landing: 5, search: 6 };
-
 describe("MainWindow: default", () => {
   it("keeps the ended agent's mode as text while its shell runs, with no button semantics or tab stop", () => {
     const row = { ...SCENARIO_ROWS[0]!, status: "ended" as const, mode: "plan" as const };
@@ -44,7 +42,7 @@ describe("MainWindow: default", () => {
     for (const s of ["Minimize", "Maximize", "Close", "Command palette"]) expect(h, s).toContain(`aria-label="${s}"`);
   });
   it("shows the session the user selected in the header", () => {
-    expect(h).toContain('aria-label="Session 3, api-server"');
+    expect(h).toContain('aria-label="my-app · api-server"');
   });
 });
 
@@ -451,7 +449,7 @@ describe("MainWindow: keyboard navigation", () => {
     expect(html({ noneSelected: true, statusBar: false })).toContain("No session selected · Tab to select a terminal");
   });
   it("draws the cursor and its hint inside the window", () => {
-    const h = html({ navCursor: { rect: { x: 0, y: 40, w: 288, h: 56 }, label: "Session 1, billing" } });
+    const h = html({ navCursor: { rect: { x: 0, y: 40, w: 288, h: 56 }, label: "billing" } });
     expect(h).toContain('class="nav-cursor"');
     expect(h).toContain("Release Ctrl+Shift to select · Backspace for none");
   });
@@ -459,9 +457,9 @@ describe("MainWindow: keyboard navigation", () => {
     const h = html();
     expect(h).toContain('data-nav-pane="0"');
     expect(h).not.toContain('data-nav-pane="1"');
-    expect(h).toMatch(/data-nav-row="\d+"/);
+    expect(h).toMatch(/data-nav-row="[^"]+"/);
     expect(h).toContain('data-nav-top="palette"');
-    expect(html({ width: 940 })).toMatch(/<button[^>]*rail__item[^>]*data-nav-row="\d+"|<button[^>]*data-nav-row="\d+"[^>]*rail__item/);
+    expect(html({ width: 940 })).toMatch(/<button[^>]*rail__item[^>]*data-nav-row="[^"]+"|<button[^>]*data-nav-row="[^"]+"[^>]*rail__item/);
   });
 });
 

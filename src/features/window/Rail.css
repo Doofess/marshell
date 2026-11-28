@@ -122,18 +122,6 @@
   inline-size: var(--stripe);
   background: var(--agent, var(--brand-generic));
 }
-/* The number rides the top corner of the item, over the stripe's side, and is the only text there. */
-.rail__number {
-  position: absolute;
-  inset-block-start: 2px;
-  inset-inline-end: 3px;
-  line-height: 0;
-}
-.rail__number .session-number {
-  min-inline-size: 0;
-  padding-inline: 3px;
-  line-height: 1.25;
-}
 /* The vendor mark is the item's picture; the status glyph sits under it (a working session's moving mark is its status). */
 .rail__mark {
   display: grid;

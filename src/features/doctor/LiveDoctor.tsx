@@ -246,7 +246,7 @@ export function LiveDoctor({ endpoint, summary, infos, isWorking, actions, annou
     const { go, skipped } = planRestarts(m.undo.restart, infos, isWorking, (i) => i.mode !== null && needsBypassAck(i, i.mode, actions.sessionSkipsAll(i)));
     dispatch({ type: "undoLoaded", fix: { ...m.undo, restart: [] } });
     const done = await Promise.all(go.map((g) => actions.restartNow(g.tabId, g.mode, g.elevated)));
-    const failed = go.filter((_, i) => !done[i]).map((g) => g.number);
+    const failed = go.filter((_, i) => !done[i]).map((g) => g.label);
     const restarted = done.filter(Boolean).length;
     const parts = [restarted > 0 ? `Restarted ${restarted} ${plural(restarted)}.` : null, skippedReceipt([...skipped, ...failed])].filter((p) => p !== null);
     if (parts.length > 0) announce(parts.join(" "));

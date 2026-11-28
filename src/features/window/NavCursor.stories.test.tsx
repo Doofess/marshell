@@ -17,6 +17,6 @@ describe("keyboard navigation stories", () => {
     expect(h("NoneSelected")).toContain("No session selected · Tab to select a terminal");
     expect(h("TabSelectsTheNextTerminal")).not.toContain('class="nav-cursor"');
     for (const n of ["HeldOnASidebarRow", "HeldOnASessionNotOnScreen", "HeldAcrossPanes", "HeldOnTheTopBar", "MacOs"]) expect(h(n), n).toContain('class="nav-cursor"');
-    expect(h("HeldOnASessionNotOnScreen")).toContain("Session 5, docs-site");
+    expect(h("HeldOnASessionNotOnScreen")).toContain("docs-site");
   });
 });

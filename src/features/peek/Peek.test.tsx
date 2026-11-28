@@ -4,14 +4,14 @@ import { nameContainsLabel } from "../../lib/labelInName";
 import type { RowModel } from "../sidebar/types";
 import { Peek, showNewest } from "./Peek";
 
-const row = { id: "t6", number: 6, name: "api-server" } as RowModel;
+const row = { id: "t6", project: "my-app", name: "api-server" } as RowModel;
 const html = (rows: string[] | null, failed = false) => renderToStaticMarkup(<Peek row={row} rows={rows} failed={failed} onClose={() => {}} />);
 
 describe("Peek", () => {
   it("is a non-modal dialog named for the session, holding the rows joined by newlines in a focusable pre", () => {
     const h = html(["$ npm test", "ok"]);
     expect(h).toContain('role="dialog"');
-    expect(h).toContain('aria-label="Peek: Session 6, api-server"');
+    expect(h).toContain('aria-label="Peek: my-app · api-server"');
     expect(h).not.toContain("aria-modal");
     expect(h).toMatch(/<pre[^>]*tabindex="0"[^>]*>\$ npm test\nok<\/pre>/);
   });

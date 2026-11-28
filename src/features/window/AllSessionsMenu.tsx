@@ -1,7 +1,6 @@
 import { StatusGlyph } from "../../components/StatusGlyph/StatusGlyph";
 import { kindName } from "../../components/AgentMark/kinds";
-import { SessionNumber } from "../../components/SessionNumber/SessionNumber";
-import { sessionWord } from "../sidebar/sessionNumber";
+import { terminalLabel } from "../sidebar/labels";
 import { GLYPHS } from "../../components/StatusGlyph/glyphs";
 import type { RowModel } from "../sidebar/types";
 import { selectedProps } from "../../components/a11y/SelectedMark";
@@ -22,15 +21,15 @@ export function AllSessionsMenu({ rows, selectedId, title = "All sessions" }: { 
       </header>
       <div className="all-sessions__list scroll-menu">
         {rows.map((r) => (
-          <button key={r.id} type="button" {...selectedProps(r.id === selectedId, "current", "all-sessions__row")} data-agent={r.agent} aria-label={`${sessionWord(r.number)}, ${r.name} ${r.project} ${r.phrase.replace(/`/g, "")}. ${kindName(r.agent, r.agentName)}, ${GLYPHS[r.status].label}.`}>
+          <button key={r.id} type="button" {...selectedProps(r.id === selectedId, "current", "all-sessions__row")} data-agent={r.agent} aria-label={`${terminalLabel(r)}, ${r.phrase.replace(/`/g, "")}. ${kindName(r.agent, r.agentName)}, ${GLYPHS[r.status].label}.`}>
             <span className="all-sessions__stripe" aria-hidden="true" />
             <StatusGlyph kind={r.status} />
-            <SessionNumber n={r.number} />{" "}
-            <span className="all-sessions__name" dir="auto">
-              {r.name}
-            </span>{" "}
+            {/* Project first, then the name, as terminalLabel says them: the button's name leads with the same words. */}
             <span className="all-sessions__project" dir="auto">
               {r.project}
+            </span>{" "}
+            <span className="all-sessions__name" dir="auto">
+              {r.name}
             </span>{" "}
             <span className="all-sessions__phrase" dir="auto">
               {r.phrase}

@@ -9,9 +9,8 @@ import { ShortcutSheet } from "../shortcuts/ShortcutSheet";
 import "./LiveShortcuts.css";
 
 /**
- * The keys the live window runs: every command it takes as a shortcut, the palette's own key, the navigation chords and the
- * session numbers among them. The chords are run by the navigation machine, not as shortcuts, so they are named here. Any other
- * key is not taught.
+ * The keys the live window runs: every command it takes as a shortcut, the palette's own key and the navigation chords. The
+ * chords are run by the navigation machine, not as shortcuts, so they are named here. Any other key is not taught.
  */
 const runs = (id: string) => (NAV_COMMAND_IDS as readonly string[]).includes(id) || commandShortcut(id) !== null;
 

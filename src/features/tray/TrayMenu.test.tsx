@@ -4,8 +4,8 @@ import { nameContainsLabel } from "../../lib/labelInName";
 import { TrayMenu } from "./TrayMenu";
 import type { TrayState } from "./trayItems";
 
-const wait = (n: number, name: string, status: "needs-permission" | "needs-question" = "needs-permission") => ({ number: n, name, status, phrase: status === "needs-permission" ? "Wants to run `npm test`" : "Has a question", agent: "claude" as const });
-const state: TrayState = { os: "windows", sessions: [wait(3, "api-server"), wait(2, "infra", "needs-question")], paused: false, doctorIssues: 4, departures: true };
+const wait = (id: string, project: string, name: string, status: "needs-permission" | "needs-question" = "needs-permission") => ({ id, project, name, status, phrase: status === "needs-permission" ? "Wants to run `npm test`" : "Has a question", agent: "claude" as const });
+const state: TrayState = { os: "windows", sessions: [wait("tab-a", "my-app", "api-server"), wait("tab-b", "terraform", "infra", "needs-question")], paused: false, doctorIssues: 4, departures: true };
 const html = (s: Partial<TrayState> = {}, caption = false) => renderToStaticMarkup(<TrayMenu state={{ ...state, ...s }} caption={caption} />);
 
 describe("TrayMenu", () => {
@@ -16,11 +16,11 @@ describe("TrayMenu", () => {
     expect(h).toContain('role="separator"');
     expect(html({ sessions: [] })).toMatch(/aria-disabled="true"[^>]*>[\s\S]*?Nothing needs you/);
   });
-  it("shows a waiting session with its number and its mark", () => {
+  it("shows a waiting terminal with its mark and no number", () => {
     const h = html();
-    expect(h).toContain("session-number");
+    expect(h).not.toContain("session-number");
     expect(h).toContain("agent-mark");
-    expect(h).toContain("api-server");
+    expect(h).toContain("my-app · api-server");
   });
   it("names every item from its visible text", () => {
     for (const item of html().match(/<button[\s\S]*?<\/button>/g) ?? []) expect(nameContainsLabel(item)).toBe(true);

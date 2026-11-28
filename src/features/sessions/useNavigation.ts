@@ -61,10 +61,10 @@ export function topAction(id: string): TopAction | null {
   return id === "palette" || id === "launcher" || id === "sidebar" || id === "panel-browser" || id === "panel-files" || id === "panel-changes" ? id : null;
 }
 
-/** What the hint under the cursor names: "Session 3, api-server", "Empty slot 2", "Command palette". */
+/** What the hint under the cursor names: "billing · api", "Empty slot 2", "Command palette". */
 export function labelOf(t: Target, ctx: NavContext): string {
-  const session = (n: number) => (ctx.names?.[n] ? `Session ${n}, ${ctx.names[n]}` : `Session ${n}`);
-  if (t.kind === "row") return session(t.number);
+  const session = (id: string) => ctx.names?.[id] || "Terminal";
+  if (t.kind === "row") return session(t.id);
   if (t.kind === "top") return topName(t.id);
   if (t.kind === "side") return ctx.side?.find((p) => p.id === t.panel)?.name ?? t.panel;
   const n = ctx.panes[t.index] ?? null;
@@ -77,11 +77,11 @@ type Options = {
   os: Os;
   /** Off while the launcher, an overlay or the Review sheet has the keys. */
   enabled: boolean;
-  /** The session number in each pane on screen, in pane order (`null` for an empty one). */
-  panes: Array<number | null>;
+  /** The tab id in each pane on screen, in pane order (`null` for an empty one). */
+  panes: Array<string | null>;
   /** The view's focused pane. */
   selectedPane: number | null;
-  names: Record<number, string>;
+  names: Record<string, string>;
   /** The panels of the side pane that are drawn, in Tab's order, each with its spoken name; empty: Tab never stops in the pane. */
   side: readonly SideStop[];
   /** The id of the panel that has focus right now, or null when focus is in none of them. */

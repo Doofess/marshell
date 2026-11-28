@@ -8,12 +8,12 @@ describe("NavCursor", () => {
     expect(renderToStaticMarkup(<NavCursor rect={null} label="" os="windows" />)).toBe("");
   });
   it("is a picture over the target: hidden from screen readers, placed by its measured rectangle", () => {
-    const h = renderToStaticMarkup(<NavCursor rect={rect} label="Session 3, api-server" os="windows" />);
+    const h = renderToStaticMarkup(<NavCursor rect={rect} label="api-server" os="windows" />);
     expect(h).toContain('class="nav-cursor"');
     expect(h).toContain('aria-hidden="true"');
     expect(h).toMatch(/inset-inline-start:288px/);
     expect(h).toMatch(/inline-size:300px/);
-    expect(h).toContain("Session 3, api-server");
+    expect(h).toContain("api-server");
   });
   it("says what releasing does, with the modifier named for the system", () => {
     expect(navHint("windows")).toBe("Release Ctrl+Shift to select · Backspace for none");
@@ -25,10 +25,10 @@ describe("NavCursor", () => {
 
 describe("NavAnnouncer", () => {
   it("is one polite live region that says what was selected", () => {
-    const h = renderToStaticMarkup(<NavAnnouncer text="Selected session 6, billing" />);
+    const h = renderToStaticMarkup(<NavAnnouncer text="Selected billing" />);
     expect(h).toContain('role="status"');
     expect(h).toContain('aria-live="polite"');
-    expect(h).toContain("Selected session 6, billing");
+    expect(h).toContain("Selected billing");
   });
   it("is empty until something is said, so nothing is read out as the window opens", () => {
     expect(renderToStaticMarkup(<NavAnnouncer text="" />)).toContain("></div>");

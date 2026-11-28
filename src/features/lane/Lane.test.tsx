@@ -63,7 +63,7 @@ describe("Lane (accessibility gate)", () => {
 });
 
 describe("Lane (live entries)", () => {
-  const waitingRow: ApprovalRequest = { ...APPROVALS.question, id: "terminal-t9", tab: "t9", terminalOnly: true, waitingMs: 90_000, session: { name: "web", agent: "claude", number: 2 }, detail: { kind: "question", question: "Pick a region", options: [] } };
+  const waitingRow: ApprovalRequest = { ...APPROVALS.question, id: "terminal-t9", tab: "t9", terminalOnly: true, waitingMs: 90_000, session: { name: "web", agent: "claude" }, detail: { kind: "question", question: "Pick a region", options: [] } };
   it("shows the first request that is not terminal-only as the card, even when a terminal-only one has waited longer", () => {
     const h = html([waitingRow, APPROVALS.safeBash]);
     expect((h.match(/data-phase="pending"/g) ?? []).length).toBe(1);
@@ -78,7 +78,7 @@ describe("Lane (live entries)", () => {
     expect(h).toContain("Needs you · 1");
   });
   it("shows a terminal-only entry whose session needs permission as a permission, with the row's phrase", () => {
-    const asking: ApprovalRequest = { ...waitingRow, id: "terminal-t3", tab: "t3", session: { name: "infra", agent: "copilot", number: 3 }, asks: "permission", detail: { kind: "question", question: "Wants to run `New-Item a.txt`", options: [] } };
+    const asking: ApprovalRequest = { ...waitingRow, id: "terminal-t3", tab: "t3", session: { name: "infra", agent: "copilot" }, asks: "permission", detail: { kind: "question", question: "Wants to run `New-Item a.txt`", options: [] } };
     const h = html([asking]);
     expect(h).toContain('aria-label="infra Wants to run `New-Item a.txt` 1m. Needs permission."');
     expect(h).toContain('data-kind="needs-permission"');
@@ -87,7 +87,7 @@ describe("Lane (live entries)", () => {
     expect(html([{ ...asking, detail: { kind: "question", question: "", options: [] } }])).toContain('aria-label="infra Needs permission 1m. Needs permission."');
   });
   it("shows two sessions asking in their own terminals as two rows, with no room kept for a card none of them has", () => {
-    const other: ApprovalRequest = { ...waitingRow, id: "terminal-t4", tab: "t4", waitingMs: 30_000, session: { name: "api", agent: "copilot", number: 4 } };
+    const other: ApprovalRequest = { ...waitingRow, id: "terminal-t4", tab: "t4", waitingMs: 30_000, session: { name: "api", agent: "copilot" } };
     // 740 px is the live check's sidebar: 40% is 296 px, too short for a card and a row, room enough for two rows.
     const h = html([waitingRow, other], 740);
     expect((h.match(/class="lane-row"/g) ?? []).length).toBe(2);

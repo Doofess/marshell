@@ -1,15 +1,16 @@
 import { describe, expect, it } from "vitest";
 import { badgeFor, MAX_TRAY_SESSIONS, trayItems, trayTooltip, type TrayState } from "./trayItems";
 
-const wait = (n: number, name: string, status: "needs-permission" | "needs-question" = "needs-permission") => ({ number: n, name, status, phrase: status === "needs-permission" ? "Wants to run `npm test`" : "Has a question", agent: "claude" as const });
-const state: TrayState = { os: "windows", sessions: [wait(3, "api-server"), wait(2, "infra", "needs-question")], paused: false, doctorIssues: 4, departures: true };
+const wait = (id: string, project: string, name: string, status: "needs-permission" | "needs-question" = "needs-permission") => ({ id, project, name, status, phrase: status === "needs-permission" ? "Wants to run `npm test`" : "Has a question", agent: "claude" as const });
+const state: TrayState = { os: "windows", sessions: [wait("tab-a", "my-app", "api-server"), wait("tab-b", "terraform", "infra", "needs-question")], paused: false, doctorIssues: 4, departures: true };
 const ids = (s: TrayState) => trayItems(s).map((i) => i.id);
 
 describe("trayItems", () => {
-  it("opens the window first, lists who needs you with their numbers, then the actions, then quits last", () => {
+  it("opens the window first, lists who needs you by project and name, then the actions, then quits last", () => {
     const items = trayItems(state);
     expect(items[0]).toMatchObject({ id: "open", label: "Open Marshell" });
-    expect(items.filter((i) => i.kind === "session").map((i) => `${i.number} · ${i.label}`)).toEqual(["3 · api-server: Wants to run `npm test`", "2 · infra: Has a question"]);
+    expect(items.filter((i) => i.kind === "session").map((i) => `${i.id} · ${i.label}`)).toEqual(["session-tab-a · my-app · api-server: Wants to run `npm test`", "session-tab-b · terraform · infra: Has a question"]);
+    expect(items.find((i) => i.id === "session-tab-a")).toEqual({ id: "session-tab-a", label: "my-app · api-server: Wants to run `npm test`", kind: "session" });
     expect(items[items.length - 1]).toMatchObject({ id: "quit", label: "Quit Marshell" });
   });
   it("says nothing needs you when that is so, as a disabled line", () => {
@@ -17,7 +18,7 @@ describe("trayItems", () => {
     expect(items.find((i) => i.id === "none")).toMatchObject({ label: "Nothing needs you", disabled: true });
   });
   it("shows at most five, then how many more", () => {
-    const many = Array.from({ length: 8 }, (_, i) => wait(i + 1, `s${i}`));
+    const many = Array.from({ length: 8 }, (_, i) => wait(`t${i}`, "p", `s${i}`));
     const items = trayItems({ ...state, sessions: many });
     expect(items.filter((i) => i.kind === "session")).toHaveLength(MAX_TRAY_SESSIONS);
     expect(items.find((i) => i.id === "more")!.label).toBe("3 more…");
@@ -40,7 +41,7 @@ describe("trayItems", () => {
   it("leaves out Departures and the Doctor in the live app, which has neither to open", () => {
     const live = { ...state, doctorIssues: null, departures: false };
     expect(ids({ ...live, sessions: [] })).toEqual(["open", "sep-1", "none", "next-waiting", "sep-2", "pause", "settings", "sep-3", "quit"]);
-    expect(ids(live)).toEqual(["open", "sep-1", "session-3", "session-2", "next-waiting", "sep-2", "pause", "settings", "sep-3", "quit"]);
+    expect(ids(live)).toEqual(["open", "sep-1", "session-tab-a", "session-tab-b", "next-waiting", "sep-2", "pause", "settings", "sep-3", "quit"]);
   });
   it("lists Settings where Notifications was, and the design state still lists Departures and the Doctor", () => {
     expect(trayItems(state).find((i) => i.id === "settings")).toMatchObject({ label: "Settings…", kind: "item" });
@@ -48,15 +49,15 @@ describe("trayItems", () => {
     expect(ids(state)).toEqual(expect.arrayContaining(["departures", "doctor"]));
   });
   it("never lists a session that is not waiting", () => {
-    const s = { ...state, sessions: [{ ...wait(1, "busy"), status: "working" as const }] };
-    expect(ids(s)).not.toContain("session-1");
+    const s = { ...state, sessions: [{ ...wait("t1", "p", "busy"), status: "working" as const }] };
+    expect(ids(s)).not.toContain("session-t1");
   });
 });
 
 describe("trayTooltip", () => {
   it("says how many need you, and when notifications are paused", () => {
     expect(trayTooltip(state)).toBe("Marshell · 2 need you");
-    expect(trayTooltip({ ...state, sessions: [wait(1, "a")] })).toBe("Marshell · 1 needs you");
+    expect(trayTooltip({ ...state, sessions: [wait("t1", "p", "a")] })).toBe("Marshell · 1 needs you");
     expect(trayTooltip({ ...state, sessions: [] })).toBe("Marshell");
     expect(trayTooltip({ ...state, paused: true })).toBe("Marshell · 2 need you (notifications paused)");
   });
