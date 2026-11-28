@@ -18,3 +18,5 @@ storybook-static/
 .superpowers/
 *.tsbuildinfo
 .claude/settings.local.json
+# Worktrees made with git worktree add (CLAUDE.md, Worktrees)
+.claude/worktrees/

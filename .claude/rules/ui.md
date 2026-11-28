@@ -17,5 +17,5 @@ paths:
 - A `forced-colors` rule uses system colors only. (PLAN.md §Accessibility safety net)
 - The frontend talks only to the core API, never to a CLI directly. (PLAN.md §1)
 - Test components through `renderToStaticMarkup`; Vitest runs in node with no DOM. (AGENTS.md)
-- xterm.js 6 on Windows: Ctrl+V reaches the CLI as ^V and fires no paste event, and Ctrl+Shift+V is the terminal's paste. (CLAUDE.md, Gotchas)
-- Tauri's native file drop is on (`dragDropEnabled`), and on Windows that disables in-page HTML5 drag and drop, so don't build on HTML5 drop events. (CLAUDE.md, Gotchas; `src-tauri/tauri.conf.json`)
+- xterm.js 6 on Windows: Ctrl+V reaches the CLI as ^V and fires no paste event, and Ctrl+Shift+V is the terminal's paste. (AGENTS.md, Gotchas)
+- Tauri's native file drop is on (`dragDropEnabled`), and on Windows that disables in-page HTML5 drag and drop, so don't build on HTML5 drop events. (AGENTS.md, Gotchas; `src-tauri/tauri.conf.json`)

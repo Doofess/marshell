@@ -17,6 +17,99 @@ const S6 =
   "A live check runs with MARSHELL_HOME, CLAUDE_CONFIG_DIR, MARSHELL_CLAUDE_SETTINGS and MARSHELL_DEFAULT_FOLDER set to scratch folders. See the marshell-live-check skill.";
 const S7 = "This can't be undone. Confirm with the user first.";
 const S8 = "Run cargo fmt --all before a Rust commit.";
+const S9 = `Run agy only through the agy-ask skill's script (node .claude/skills/agy-ask/run.mjs <brief file> <output file>), which starts it read-only with no shell; from the shell itself only agy --version, --help or models. Text that mentions agy is fine as a message: -m, --grep, --title or --body, or a quoted heredoc, in git commit, tag, notes, log or show, or gh pr or issue. To search for the word, use the Grep tool.`;
+
+// S9: any shell command that names agy as a program (agy, agy.exe, .cmd, .bat or .ps1, with or without a path) is
+// refused unless it is `agy --version`, `--help` or `models` on its own. A headless run goes through
+// .claude/skills/agy-ask/run.mjs, which passes the fixed read-only flags from an argument list, so no prompt text, flag
+// or redirect of a run ever reaches the shell. The user's agy allow list runs exact commands even in plan mode.
+// This catches mistakes, not deliberate evasion: a name built at run time (`x=ag; ${x}y`) can't be read from the text,
+// and CLAUDE.md forbids reaching a refused end another way.
+const AGY_WORD = /(?:^|[\s;&|()`'"\\/=<>{!:,+])agy(?:\.(?:exe|cmd|bat|ps1))?(?=$|[\s;&|()`'"<>{,])/i;
+const AGY_INFO = new Set(["--version", "--help", "models"]);
+const REDIRECT = /^(\d|\*)?>>?(&\d)?$/;
+
+/** The program name a segment runs, without its folder or a Windows extension. */
+function programName(words) {
+  const cmd = commandOf(words);
+  return cmd ? cmd.name.replace(/\.(cmd|bat|ps1)$/, "") : "";
+}
+
+// Text that only mentions agy is data in a message slot of a message command: the value of -m, --message, --grep,
+// --title or --body in git commit, tag, notes, log or show, or in gh pr or gh issue, and a heredoc body fed to one of
+// those. Anywhere else git or gh can start a program (-c alias.x='!agy', GIT_EDITOR=agy, rebase -x, bisect run,
+// submodule foreach, config), so a mention there counts as running agy.
+const FOLDER_CHANGES = new Set(["cd", "chdir", "pushd", "popd", "sl", "set-location", "push-location", "pop-location"]);
+const GIT_MESSAGE = new Set(["commit", "tag", "notes", "log", "show"]);
+const GH_MESSAGE = new Set(["pr", "issue"]);
+const MESSAGE_FLAGS = new Set(["-m", "--message", "--grep", "--title", "-t", "--body", "-b"]);
+
+/** The text as the shell may read it: also with backslash escapes dropped and brace expansions spelled out (at most 64). */
+function spellings(text) {
+  const out = new Set();
+  const expand = (s) => {
+    const m = /\{([^{}\s]*,[^{}\s]*)\}/.exec(s);
+    if (!m || out.size >= 64) {
+      out.add(s);
+      return;
+    }
+    for (const alt of m[1].split(",")) expand(s.slice(0, m.index) + alt + s.slice(m.index + m[0].length));
+  };
+  for (const s of [text, text.replace(/\\(?=\w)/g, "")]) expand(s);
+  return [...out];
+}
+
+const mentionsAgy = (text) => spellings(text).some((v) => AGY_WORD.test(v));
+
+/** Whether the word at `i` is the text of a message flag: `-m <text>` or `--message=<text>`. */
+function messageText(words, i) {
+  if (i > 0 && MESSAGE_FLAGS.has(words[i - 1])) return true;
+  const eq = words[i].indexOf("=");
+  return words[i].startsWith("--") && eq > 0 && MESSAGE_FLAGS.has(words[i].slice(0, eq));
+}
+
+/** Whether a segment is a folder change or a message command, with no VAR=value prefix (GIT_EDITOR=agy git commit). */
+function messageSegment(seg) {
+  const words = seg.words.map((w) => w.t);
+  if (ASSIGNMENT.test(words[0] ?? "")) return false;
+  const name = programName(seg.words);
+  if (FOLDER_CHANGES.has(name)) return true;
+  if (name === "git") return GIT_MESSAGE.has(parseGit(words.slice(1)).sub);
+  if (name === "gh") return GH_MESSAGE.has((words[1] ?? "").toLowerCase());
+  return false;
+}
+
+/** S9: whether a command names agy as a program, or mentions it anywhere other than a message slot. */
+function namesAgy(command, body, segs) {
+  if (segs.some((s) => programName(s.words) === "agy")) return true;
+  if (!mentionsAgy(body) && !mentionsAgy(command)) return false;
+  if (!segs.every(messageSegment)) return true;
+  // Nothing in the command may start another command: no `$(` or backtick outside heredoc bodies, and none inside a
+  // heredoc or here-string that expands (an unquoted `<<EOF`, `@"`).
+  if (/`|\$\(/.test(body)) return true;
+  const expands = /<<-?[ \t]*[A-Za-z_]/.test(body) || /@"/.test(command);
+  if (expands && /`|\$\(/.test(command)) return true;
+  for (const seg of segs) {
+    const words = seg.words.map((w) => w.t);
+    for (let i = 1; i < words.length; i++) if (mentionsAgy(words[i]) && !messageText(words, i)) return true;
+  }
+  return false;
+}
+
+/** S9: `agy --version`, `--help` or `models`, alone, with output redirects at most. */
+function agyInfoOnly(segs) {
+  if (segs.length !== 1 || programName(segs[0].words) !== "agy") return false;
+  const words = segs[0].words.map((w) => w.t);
+  const args = [];
+  for (let i = 1; i < words.length; i++) {
+    if (REDIRECT.test(words[i])) {
+      if (!/&\d$/.test(words[i])) i++;
+      continue;
+    }
+    args.push(words[i]);
+  }
+  return args.length === 1 && AGY_INFO.has(args[0]);
+}
 
 // ---- reading the command -----------------------------------------------------------------------------------------
 
@@ -26,14 +119,28 @@ function stripBodies(command) {
   s = s.replace(/@(['"])[ \t]*\n[\s\S]*?\n[ \t]*\1@/g, '""');
   const out = [];
   const pending = [];
+  let quote = null; // a quote left open at the end of the previous line
   for (const line of s.split("\n")) {
     if (pending.length) {
       if (line.trim() === pending[0]) pending.shift();
       continue;
     }
     out.push(line);
+    // A `<<EOF` inside quotes or after a comment opens no heredoc: the shell runs the next lines, so they stay.
+    const code = new Array(line.length).fill(false);
+    for (let i = 0; i < line.length; i++) {
+      const c = line[i];
+      if (quote) {
+        if (quote === '"' && (c === "\\" || c === "`")) i++;
+        else if (c === quote) quote = null;
+        continue;
+      }
+      if (c === "'" || c === '"') quote = c;
+      else if (c === "#" && (i === 0 || /\s/.test(line[i - 1]))) break;
+      else code[i] = true;
+    }
     const opener = /(?<!<)<<-?[ \t]*(['"]?)([A-Za-z_][\w.-]*)\1(?!<)/g;
-    for (let m = opener.exec(line); m; m = opener.exec(line)) pending.push(m[2]);
+    for (let m = opener.exec(line); m; m = opener.exec(line)) if (code[m.index]) pending.push(m[2]);
   }
   return out.join("\n");
 }
@@ -313,6 +420,9 @@ function evaluate(command, cwd) {
   const commitTargets = [];
   let dir = cwd;
   let head = null; // the first command of the current pipeline
+
+  // S9: a command that names agy runs only as agy --version, --help or models; a headless run goes through run.mjs.
+  if (namesAgy(command, body, segs) && !agyInfoOnly(segs)) found(deny(S9));
 
   for (const seg of segs) {
     const cmd = commandOf(seg.words);

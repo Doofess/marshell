@@ -1,0 +1,29 @@
+{
+  "typescript": {
+    "command": "node",
+    "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/launch.mjs"],
+    "extensionToLanguage": {
+      ".ts": "typescript",
+      ".tsx": "typescriptreact",
+      ".js": "javascript",
+      ".jsx": "javascriptreact",
+      ".mts": "typescript",
+      ".cts": "typescript",
+      ".mjs": "javascript",
+      ".cjs": "javascript"
+    },
+    "env": {
+      "TYPESCRIPT_NATIVE_LSP_IDLE_SECONDS": "${user_config.idle_shutdown_seconds}",
+      "TYPESCRIPT_NATIVE_LSP_DOCUMENT_SYNC": "${user_config.document_sync}",
+      "TYPESCRIPT_NATIVE_LSP_DIAGNOSTICS": "${user_config.diagnostics_bridge}",
+      "TYPESCRIPT_NATIVE_LSP_CONTENT_MAPPERS": "${user_config.content_mappers}"
+    },
+    "initializationOptions": {
+      "tsserver": {
+        "useSyntaxServer": "never"
+      }
+    },
+    "workspaceFolder": "${CLAUDE_PROJECT_DIR}",
+    "startupTimeout": 60000
+  }
+}

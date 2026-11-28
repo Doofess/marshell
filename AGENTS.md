@@ -60,6 +60,27 @@ A tag `v0.1.0-alpha.N` starts the release workflow (`.github/workflows/release.y
 - Avoid unrelated cleanup. Inspect `git status` before editing and do not overwrite or revert pre-existing user changes.
 - Follow nearby code style and make focused changes. New dependencies follow the policy in `SCOPE.md`.
 - Commit messages read `type(scope): what changed, as a sentence`, as in `git log`.
+- Every branch is worked in its own git worktree, and the main checkout stays on `main`. Another slice's worktree and plan ledger are never yours to touch. (Where each CLI keeps its worktrees is in that CLI's own file; Claude Code's is in `CLAUDE.md`.)
+- A review grades by what a person using Marshell gets if the branch ships:
+  - first: data loss, a security hole, a crash, and a write to a real user config;
+  - next: a broken keyboard or forced-colors path, and an unmet plan decision;
+  - style is skipped.
+- A real review finding is fixed with a test that fails without the fix. A finding that isn't real is answered with the line of code that makes it wrong or harmless.
+
+## Gotchas
+
+- xterm.js 6 on Windows: Ctrl+V reaches the CLI as ^V and fires no paste event, and Ctrl+Shift+V is the terminal's paste.
+- Enabling Tauri's native file drop disables in-page HTML5 drag and drop on Windows.
+- The webview's CSP allows only the app and loopback. A request to anywhere else is blocked in dev and in the build, and shows only as a CSP error in the webview console.
+- A browser page is a child webview drawn above the app's webview. Anything drawn over the side pane (a menu, dialog, sheet or drag overlay) must call `useCoverPage` (`src/features/browser/pageCover.ts`), and a test lists the overlays that don't.
+- Once a browser page exists, `get_webview_window("main")` returns None. The shell uses `main_window`.
+
+## Tool files other agents load
+
+- **`.mcp.json`:** Claude Code, Copilot CLI (in a trusted folder) and Qwen Code (after approval) all read it.
+  - **`webview`** attaches to the dev app's webview over CDP (port 9333), for live checks only. Never call its `select_page` (it can bring the window to the front), `new_page` or `close_page`. It starts through `cmd /c npx`, so for now the entry works on Windows only.
+  - **`microsoft-learn` and `context7`** are documentation servers. A query names a library or an API and a topic, never project details, paths or code.
+- **`.claude/settings.json` hooks:** by `docs/research/2026-11-06-copilot-cli.md`, Copilot CLI loads them too. One of them refuses `gh pr merge` until a pre-merge review of the PR's head commit is recorded with Claude Code's `pre-merge-review` skill. An agent that can't record one leaves the merge to the user.
 
 ## Platform context
 

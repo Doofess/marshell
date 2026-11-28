@@ -11,13 +11,13 @@ const F4 = "Real CLI configuration and Marshell data are off limits while develo
 const ASK_FILES = new Set(["src-tauri/tauri.conf.json", "src-tauri/tauri.windows.conf.json", "crates/core/src/server/guard.rs"]);
 
 /**
- * F4: ~/.claude.json, or under ~/.codex, ~/.marshell or ~/.claude, except Claude's per-project memory, its settings.json (the advisor
- * switch) and plan mode's plan files.
+ * F4: ~/.claude.json, or under ~/.codex, ~/.marshell, ~/.claude, ~/.gemini (Antigravity), ~/.copilot or ~/.qwen, except Claude's
+ * per-project memory, its settings.json (the advisor switch) and plan mode's plan files.
  */
 function realConfig(fileKey) {
   const home = homeKey();
   if (fileKey === `${home}/.claude.json`) return deny(F4);
-  for (const dir of [".codex", ".marshell", ".claude"]) {
+  for (const dir of [".codex", ".marshell", ".claude", ".gemini", ".copilot", ".qwen"]) {
     const base = `${home}/${dir}`;
     if (fileKey !== base && !fileKey.startsWith(`${base}/`)) continue;
     if (dir === ".claude") {
