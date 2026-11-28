@@ -679,7 +679,7 @@ async fn launch(
         }
         return Err((
             StatusCode::CONFLICT,
-            "The session was closed while it was starting.".into(),
+            "The terminal was closed while it was starting.".into(),
         ));
     }
     Ok(())
@@ -988,7 +988,7 @@ pub async fn peek(
 ) -> Result<Json<PeekRows>, ApiError> {
     let session = st
         .session(&tab)
-        .ok_or((StatusCode::NOT_FOUND, "No such session.".into()))?;
+        .ok_or((StatusCode::NOT_FOUND, "No such terminal.".into()))?;
     let rows = session.peek(query.lines);
     Ok(Json(PeekRows { rows }))
 }
@@ -1006,7 +1006,7 @@ pub async fn rename(
             .rename_tab(&tab, &name)
             .map_err(|err| (StatusCode::INTERNAL_SERVER_ERROR, format!("{err:#}")))?
         {
-            return Err((StatusCode::NOT_FOUND, "No such session.".into()));
+            return Err((StatusCode::NOT_FOUND, "No such terminal.".into()));
         }
         Ok(StatusCode::NO_CONTENT)
     })
@@ -1027,7 +1027,7 @@ pub async fn muted(
     if st.0.registry.set_muted(&tab, req.muted) {
         Ok(StatusCode::NO_CONTENT)
     } else {
-        Err((StatusCode::NOT_FOUND, "No such session.".into()))
+        Err((StatusCode::NOT_FOUND, "No such terminal.".into()))
     }
 }
 
@@ -1037,7 +1037,7 @@ pub async fn reorder(State(st): State<AppState>, Json(req): Json<ReorderRequest>
     } else {
         Err((
             StatusCode::BAD_REQUEST,
-            "The list must hold every open session exactly once.".into(),
+            "The list must hold every open terminal exactly once.".into(),
         ))
     }
 }
@@ -1078,7 +1078,7 @@ pub async fn recording(State(st): State<AppState>, Path(tab): Path<String>) -> R
                 .unwrap_or(path);
             Json(serde_json::json!({ "path": on_disk })).into_response()
         }
-        None => (StatusCode::NOT_FOUND, "This session has no recording.").into_response(),
+        None => (StatusCode::NOT_FOUND, "This terminal has no recording.").into_response(),
     }
 }
 
@@ -1307,7 +1307,7 @@ impl Refusal {
     }
 
     fn not_found() -> Self {
-        Self::Plain((StatusCode::NOT_FOUND, "No such session.".into()))
+        Self::Plain((StatusCode::NOT_FOUND, "No such terminal.".into()))
     }
 
     /// The sentence the window shows.
@@ -1440,7 +1440,7 @@ async fn set_frozen(st: AppState, tab: String, frozen: bool) -> Response {
         return cannot_resume("It is already starting.");
     };
     let Some(generation) = st.0.registry.generation(&tab) else {
-        return (StatusCode::NOT_FOUND, "No such session.").into_response();
+        return (StatusCode::NOT_FOUND, "No such terminal.").into_response();
     };
     let session = st.session(&tab);
     if frozen {
@@ -1489,7 +1489,7 @@ pub(super) async fn restart_as(
     };
     start_door(&info, window)?;
     if info.agent.is_none() {
-        return Err(Refusal::reason("Only an agent session has a mode."));
+        return Err(Refusal::reason("Only an agent terminal has a mode."));
     }
     // Held until the new process is in the map, so a second Restart or a Resume cannot start one too.
     let Some(_claim) = st.claim_start(&tab) else {
@@ -1561,7 +1561,7 @@ pub(super) async fn restart_as(
 /// session that is still open can be focused too.
 pub async fn focus(State(st): State<AppState>, Path(tab): Path<String>) -> Response {
     if st.registry().row(&tab).is_none() {
-        return (StatusCode::NOT_FOUND, "No such session.").into_response();
+        return (StatusCode::NOT_FOUND, "No such terminal.").into_response();
     }
     let Some(sink) = st.focus_sink() else {
         return (

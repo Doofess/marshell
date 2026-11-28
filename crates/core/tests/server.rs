@@ -988,7 +988,7 @@ async fn a_session_reports_its_recording_path() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
     let bytes = axum::body::to_bytes(res.into_body(), 1024).await.unwrap();
-    assert_eq!(String::from_utf8_lossy(&bytes), "This session has no recording.");
+    assert_eq!(String::from_utf8_lossy(&bytes), "This terminal has no recording.");
 }
 
 #[tokio::test]
@@ -1021,7 +1021,7 @@ async fn peek_route_404_for_unknown_tab() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
     let bytes = axum::body::to_bytes(res.into_body(), 1024).await.unwrap();
-    assert_eq!(String::from_utf8_lossy(&bytes), "No such session.");
+    assert_eq!(String::from_utf8_lossy(&bytes), "No such terminal.");
 }
 
 #[tokio::test]

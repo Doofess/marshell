@@ -101,7 +101,7 @@ async fn focus_unknown_tab_is_404() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
-    assert_eq!(body_of(res).await, "No such session.");
+    assert_eq!(body_of(res).await, "No such terminal.");
     assert!(seen.lock().unwrap().is_empty());
 }
 

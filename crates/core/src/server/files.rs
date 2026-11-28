@@ -955,7 +955,7 @@ pub async fn list(State(st): State<AppState>, Path(tab): Path<String>) -> Respon
             truncated,
         })
         .into_response(),
-        Ok(None) => (StatusCode::NOT_FOUND, "This session has no folder.").into_response(),
+        Ok(None) => (StatusCode::NOT_FOUND, "This terminal has no folder.").into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }

@@ -301,7 +301,7 @@ pub async fn tree(State(st): State<AppState>, Path(tab): Path<String>, Json(req)
     .await;
     match done {
         Ok(Some(reply)) => Json(reply).into_response(),
-        Ok(None) => (StatusCode::NOT_FOUND, "This session has no folder.").into_response(),
+        Ok(None) => (StatusCode::NOT_FOUND, "This terminal has no folder.").into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
@@ -749,7 +749,7 @@ mod tests {
     async fn a_session_with_no_folder_is_not_found() {
         let (status, body) = post(1, "nope", true).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
-        assert_eq!(String::from_utf8_lossy(&body), "This session has no folder.");
+        assert_eq!(String::from_utf8_lossy(&body), "This terminal has no folder.");
     }
 
     #[tokio::test]

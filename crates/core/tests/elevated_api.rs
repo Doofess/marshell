@@ -25,13 +25,13 @@ const TOKEN: &str = "test-token";
 const PORT: u16 = 5561;
 const ORIGIN: &str = "http://tauri.localhost";
 
-const API_WRITE: &str = "This session runs as administrator, so it takes input only from Marshell's own window.";
+const API_WRITE: &str = "This terminal runs as administrator, so it takes input only from Marshell's own window.";
 const ALWAYS: &str =
-    "A session running as administrator can't keep an always-allow rule from Marshell. Allow this once instead.";
-const START_CREATE: &str = "Only Marshell's own window can start a session as administrator.";
-const START_AGAIN: &str = "This session runs as administrator, so only Marshell's own window can start it.";
-const PAUSE: &str = "Pause isn't available for a session running as administrator.";
-const NOT_ELEVATED: &str = "Not an administrator session.";
+    "A terminal running as administrator can't keep an always-allow rule from Marshell. Allow this once instead.";
+const START_CREATE: &str = "Only Marshell's own window can start a terminal as administrator.";
+const START_AGAIN: &str = "This terminal runs as administrator, so only Marshell's own window can start it.";
+const PAUSE: &str = "Pause isn't available for a terminal running as administrator.";
+const NOT_ELEVATED: &str = "Not an administrator terminal.";
 
 fn profile(id: &str, mode: &str) -> Profile {
     Profile {

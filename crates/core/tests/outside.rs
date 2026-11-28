@@ -334,7 +334,7 @@ async fn resume_command_refuses_a_preset() {
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(
         reason(&body),
-        "A DeepSeek session needs Marshell to start it, so there is no command to copy."
+        "A DeepSeek terminal needs Marshell to start it, so there is no command to copy."
     );
 }
 
@@ -347,7 +347,7 @@ async fn open_outside_refuses_a_preset() {
     let tab = start(&app, Some("claude"), work.path(), json!({"preset": "deepseek"})).await;
     let (status, body) = post(&app, &format!("/v1/sessions/{tab}/open-outside")).await;
     assert_eq!(status, StatusCode::CONFLICT);
-    assert_eq!(reason(&body), "A DeepSeek session needs Marshell to start it.");
+    assert_eq!(reason(&body), "A DeepSeek terminal needs Marshell to start it.");
 }
 
 #[tokio::test]
@@ -359,7 +359,7 @@ async fn open_outside_refuses_a_running_tab() {
     let tab = start(&app, Some("claude"), work.path(), json!({})).await;
     let (status, body) = post(&app, &format!("/v1/sessions/{tab}/open-outside")).await;
     assert_eq!(status, StatusCode::CONFLICT);
-    assert_eq!(reason(&body), "End the session first.");
+    assert_eq!(reason(&body), "End the terminal first.");
 }
 
 /// Posts Claude's `name` hook event (a 2.1.302 fixture) from `tab`.
@@ -393,7 +393,7 @@ async fn open_outside_opens_a_tab_whose_agent_has_ended() {
     hook(&app, &tab, "SessionStart").await;
     let (status, body) = post(&app, &format!("/v1/sessions/{tab}/open-outside")).await;
     assert_eq!(status, StatusCode::CONFLICT);
-    assert_eq!(reason(&body), "End the session first.");
+    assert_eq!(reason(&body), "End the terminal first.");
     assert!(!work.path().join("opened.txt").exists());
 
     hook(&app, &tab, "SessionEnd").await;
@@ -459,7 +459,7 @@ async fn resume_command_for_a_conversation_in_history() {
     );
     let (status, body) = post(&app, "/v1/history/claude/hist-1/open-outside").await;
     assert_eq!(status, StatusCode::CONFLICT);
-    assert_eq!(reason(&body), "End the session first.");
+    assert_eq!(reason(&body), "End the terminal first.");
 
     // A conversation Marshell has never seen, and an id that isn't one.
     assert_eq!(

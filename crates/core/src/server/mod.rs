@@ -1244,7 +1244,7 @@ impl Trusted {
     }
 
     fn elevated_session(&self, tab: &str) -> Result<Arc<crate::pty::Session>, String> {
-        let session = self.0.session(tab).ok_or_else(|| "No such session.".to_string())?;
+        let session = self.0.session(tab).ok_or_else(|| "No such terminal.".to_string())?;
         if session.is_elevated() {
             Ok(session)
         } else {

@@ -245,7 +245,7 @@ fn panel_full() -> String {
 /// POST /v1/sessions/{tab}/open
 pub async fn open(State(st): State<AppState>, Path(tab): Path<String>, Json(req): Json<OpenRequest>) -> Response {
     let Some(owner) = owner_of(&st, &tab) else {
-        return text(StatusCode::NOT_FOUND, "No such session.");
+        return text(StatusCode::NOT_FOUND, "No such terminal.");
     };
     let kind = match classify(&req.target, cfg!(windows)) {
         Ok(kind) => kind,

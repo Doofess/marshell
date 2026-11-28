@@ -178,7 +178,7 @@ async fn fill_without_wait_writes_the_text() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
-    assert_eq!(body_of(res).await, "No such session.");
+    assert_eq!(body_of(res).await, "No such terminal.");
 
     // Like every route, it is refused without the bearer.
     let mut req = api("POST", &route, fill_body("x", false));

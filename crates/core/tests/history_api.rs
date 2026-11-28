@@ -823,8 +823,8 @@ async fn bookmark_now_refusals() {
             "t1",
             "Nothing to bookmark yet: the conversation starts with its first prompt.",
         ),
-        ("t2", "Bookmarks work in Claude Code sessions for now."),
-        ("t3", "Bookmarks work in Claude Code sessions for now."),
+        ("t2", "Bookmarks work in Claude Code terminals for now."),
+        ("t3", "Bookmarks work in Claude Code terminals for now."),
     ] {
         let (status, text) = call(&env.app, req("POST", &format!("/v1/sessions/{tab}/bookmark"), None)).await;
         assert_eq!((status, text.as_str()), (StatusCode::CONFLICT, message));

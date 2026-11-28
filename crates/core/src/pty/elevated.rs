@@ -19,20 +19,20 @@ pub const NON_WINDOWS_COPY: &str = "Running as administrator is available on Win
 
 /// The 409 for an API write (input, fill, paste, an approval) to a session that runs as administrator.
 pub const API_WRITE_COPY: &str =
-    "This session runs as administrator, so it takes input only from Marshell's own window.";
+    "This terminal runs as administrator, so it takes input only from Marshell's own window.";
 
 /// The 409 for an API create that asks to run as administrator.
-pub const API_CREATE_COPY: &str = "Only Marshell's own window can start a session as administrator.";
+pub const API_CREATE_COPY: &str = "Only Marshell's own window can start a terminal as administrator.";
 
 /// The 409 for an API restart, resume or reopen of a session that runs as administrator.
-pub const API_START_COPY: &str = "This session runs as administrator, so only Marshell's own window can start it.";
+pub const API_START_COPY: &str = "This terminal runs as administrator, so only Marshell's own window can start it.";
 
 /// The 409 for an always-allow answer on a session that runs as administrator.
 pub const ALWAYS_COPY: &str =
-    "A session running as administrator can't keep an always-allow rule from Marshell. Allow this once instead.";
+    "A terminal running as administrator can't keep an always-allow rule from Marshell. Allow this once instead.";
 
 /// What the window's trusted door says to a session that does not run as administrator.
-pub const NOT_ELEVATED_COPY: &str = "Not an administrator session.";
+pub const NOT_ELEVATED_COPY: &str = "Not an administrator terminal.";
 
 #[derive(Debug)]
 pub enum ElevatedError {
@@ -50,7 +50,7 @@ impl std::fmt::Display for ElevatedError {
         match self {
             Self::Declined => f.write_str("Administrator rights were declined. Nothing was started."),
             Self::WrongPeer => f.write_str(
-                "Another program connected to the administrator session's pipe, so it was refused. Nothing was started.",
+                "Another program connected to the administrator terminal's pipe, so it was refused. Nothing was started.",
             ),
             Self::Timeout => f.write_str("The administrator helper didn't connect within 10 seconds. Nothing was started."),
             Self::ExitedEarly(code) => write!(
@@ -61,7 +61,7 @@ impl std::fmt::Display for ElevatedError {
                 "The administrator helper (marshell-host) is missing next to Marshell. Reinstall Marshell.",
             ),
             Self::Failed(text) => f.write_str(text),
-            Self::Io(e) => write!(f, "The administrator session could not be set up: {e}"),
+            Self::Io(e) => write!(f, "The administrator terminal could not be set up: {e}"),
         }
     }
 }
@@ -143,7 +143,7 @@ impl DownPipe {
                 Err(std::sync::TryLockError::WouldBlock) => {
                     anyhow::ensure!(
                         Instant::now() < deadline,
-                        "The administrator session is not taking input right now."
+                        "The administrator terminal is not taking input right now."
                     );
                     std::thread::sleep(Duration::from_millis(5));
                 }
@@ -174,7 +174,7 @@ fn cancel_io(file: &File) {
 fn cancel_io(_file: &File) {}
 
 fn closed() -> io::Error {
-    io::Error::new(io::ErrorKind::BrokenPipe, "The administrator session is closed.")
+    io::Error::new(io::ErrorKind::BrokenPipe, "The administrator terminal is closed.")
 }
 
 /// Wraps bytes as `Input` frames, at most `MAX_FRAME` bytes each.
@@ -854,7 +854,7 @@ mod tests {
         );
         assert_eq!(
             ElevatedError::WrongPeer.to_string(),
-            "Another program connected to the administrator session's pipe, so it was refused. Nothing was started."
+            "Another program connected to the administrator terminal's pipe, so it was refused. Nothing was started."
         );
     }
 

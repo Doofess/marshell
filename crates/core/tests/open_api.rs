@@ -389,7 +389,7 @@ async fn open_for_no_such_session_is_a_404() {
     let st = state(&tmp.path().join("home"));
     let app = router(st.clone());
     let (status, text) = open(&app, "nope", &a_file(tmp.path(), "a.md"), None).await;
-    assert_eq!((status, text.as_str()), (StatusCode::NOT_FOUND, "No such session."));
+    assert_eq!((status, text.as_str()), (StatusCode::NOT_FOUND, "No such terminal."));
     assert!(waiting(&st).is_empty());
 }
 

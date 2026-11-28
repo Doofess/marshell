@@ -95,7 +95,6 @@ impl Tab {
         Tab {
             who: Who {
                 tab_id: String::new(),
-                number: 0,
                 name: String::new(),
                 project: String::new(),
             },
@@ -886,7 +885,7 @@ mod tests {
         let b = banner(&req);
         assert_eq!(b.title, "s1 needs you");
         assert_eq!(b.body, "Wants to run `npm test`");
-        assert_eq!(b.meta, "Session 1 · app");
+        assert_eq!(b.meta, "app · s1");
         assert_eq!(b.action, BannerAction::Open);
         assert_eq!(b.tab_id.as_deref(), Some("t1"));
         assert_eq!(req.sound, Some(SoundKind::NeedsYou));
@@ -912,7 +911,7 @@ mod tests {
         let b = banner(&req);
         assert_eq!(b.title, "s1 needs you");
         assert_eq!(b.body, "Build needs input");
-        assert_eq!(b.meta, "Session 1 · app");
+        assert_eq!(b.meta, "app · s1");
         assert_eq!(b.action, BannerAction::Open);
         assert_eq!(b.tab_id.as_deref(), Some("t1"));
         assert_eq!(req.sound, Some(SoundKind::NeedsYou));
@@ -1312,9 +1311,9 @@ mod tests {
         assert!(h.tick(3.9).is_empty());
         let req = only(h.tick(4.0));
         let b = banner(&req);
-        assert_eq!(b.title, "3 sessions need you");
-        assert_eq!(b.body, "Sessions 3 s3, 5 s5 and 7 s7");
-        assert_eq!(b.meta, "3 sessions");
+        assert_eq!(b.title, "3 terminals need you");
+        assert_eq!(b.body, "app · s3, app · s5 and app · s7");
+        assert_eq!(b.meta, "3 terminals");
         assert_eq!(b.action, BannerAction::Open);
         assert_eq!(b.tab_id, None);
         assert!(req.flash);
@@ -1331,8 +1330,8 @@ mod tests {
         h.obs(2.0, vec![question(3, 5), question(5, 6), question(7, 7)], &[]);
         h.obs(3.0, vec![question(3, 5), working(5, 8), question(7, 7)], &[]);
         let req = only(h.tick(4.0));
-        assert_eq!(banner(&req).title, "2 sessions need you");
-        assert_eq!(banner(&req).body, "Sessions 3 s3 and 7 s7");
+        assert_eq!(banner(&req).title, "2 terminals need you");
+        assert_eq!(banner(&req).body, "app · s3 and app · s7");
     }
 
     #[test]

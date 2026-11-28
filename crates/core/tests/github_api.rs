@@ -1413,7 +1413,7 @@ async fn push_refuses_another_checkout_than_the_confirmed_one() {
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(
         body["reason"],
-        "The session moved to another folder. Look again before you go on."
+        "The terminal moved to another folder. Look again before you go on."
     );
     let (status, body) = push_at(&app, &tab, "", "feat/login", &rig.head).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
@@ -1568,7 +1568,7 @@ async fn push_routes_need_the_token() {
 
 const PULL_ID: &str = "PR_kwDOAAAAAA";
 const NOT_THIS_PULL: &str = "That isn't this branch's pull request any more. Look again.";
-const MOVED_FOLDER: &str = "The session moved to another folder. Look again before you go on.";
+const MOVED_FOLDER: &str = "The terminal moved to another folder. Look again before you go on.";
 const NEED_CLI: &str = "Pull requests need the GitHub CLI.";
 const NEED_SIGN_IN: &str = "Pull requests need a GitHub sign-in. Run `gh auth login` in a terminal.";
 

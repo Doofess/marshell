@@ -143,7 +143,7 @@ async fn pause_ended_session_is_409() {
 
     let res = post(&app, &tab, "pause", None).await;
     assert_eq!(res.status(), StatusCode::CONFLICT);
-    assert_eq!(json_of(res).await["reason"], "Only a running session can be paused.");
+    assert_eq!(json_of(res).await["reason"], "Only a running terminal can be paused.");
     assert_eq!(row(&app).await["paused"], false);
     stop(&state, &tab);
 }

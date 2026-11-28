@@ -50,7 +50,7 @@ impl std::fmt::Display for BookmarkRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NothingYet => f.write_str("Nothing to bookmark yet: the conversation starts with its first prompt."),
-            Self::AnotherAgent => f.write_str("Bookmarks work in Claude Code sessions for now."),
+            Self::AnotherAgent => f.write_str("Bookmarks work in Claude Code terminals for now."),
             Self::Failed(err) => write!(f, "{err:#}"),
         }
     }

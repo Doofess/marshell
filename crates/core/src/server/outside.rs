@@ -19,7 +19,7 @@ use marshell_protocol::api::{Profile, ResumeCommand, ResumeForm, SessionInfo, Se
 use std::path::PathBuf;
 
 /// Why a running session can't be opened outside: two CLIs must not write one conversation.
-const END_FIRST: &str = "End the session first.";
+const END_FIRST: &str = "End the terminal first.";
 /// Why a conversation can't be resumed or opened again while the console Marshell opened for it still runs.
 pub(super) const OPEN_IN_TERMINAL: &str = "It's open in a system terminal.";
 const NO_AGENT: &str = "A plain terminal has no resume command.";
@@ -69,8 +69,8 @@ fn preset_refusal(preset: &str, purpose: Purpose) -> String {
         other => other,
     };
     match purpose {
-        Purpose::Copy => format!("A {name} session needs Marshell to start it, so there is no command to copy."),
-        Purpose::Open => format!("A {name} session needs Marshell to start it."),
+        Purpose::Copy => format!("A {name} terminal needs Marshell to start it, so there is no command to copy."),
+        Purpose::Open => format!("A {name} terminal needs Marshell to start it."),
     }
 }
 
@@ -217,7 +217,7 @@ pub async fn tab_resume_command(
     Query(query): Query<CommandQuery>,
 ) -> Response {
     let Some(info) = st.registry().row(&tab) else {
-        return (StatusCode::NOT_FOUND, "No such session.").into_response();
+        return (StatusCode::NOT_FOUND, "No such terminal.").into_response();
     };
     let Some(purpose) = query.purpose else {
         // tab_plan reads the History index, the archive meta and the transcript: off the async workers.
@@ -345,9 +345,9 @@ async fn open(st: &AppState, plan: Plan) -> Response {
 /// `POST /v1/sessions/{tab}/open-outside`: an Ended or Exited tab only, so two CLIs never write one conversation.
 pub async fn tab_open_outside(State(st): State<AppState>, Path(tab): Path<String>) -> Response {
     let Some(info) = st.registry().row(&tab) else {
-        return (StatusCode::NOT_FOUND, "No such session.").into_response();
+        return (StatusCode::NOT_FOUND, "No such terminal.").into_response();
     };
-    // A preset's refusal is final, so it comes before "End the session first.".
+    // A preset's refusal is final, so it comes before "End the terminal first.".
     if let Some(preset) = &info.preset {
         return cannot_resume(preset_refusal(preset, Purpose::Open));
     }
@@ -356,7 +356,7 @@ pub async fn tab_open_outside(State(st): State<AppState>, Path(tab): Path<String
         return cannot_resume(END_FIRST);
     };
     let Some(info) = st.registry().row(&tab) else {
-        return (StatusCode::NOT_FOUND, "No such session.").into_response();
+        return (StatusCode::NOT_FOUND, "No such terminal.").into_response();
     };
     if info.running() {
         return cannot_resume(END_FIRST);

@@ -243,7 +243,7 @@ async fn restart_refuses_a_plain_shell_without_killing_it() {
 
     let res = restart(&app, &tab, "plan").await;
     assert_eq!(res.status(), StatusCode::CONFLICT);
-    assert_eq!(json_of(res).await["reason"], "Only an agent session has a mode.");
+    assert_eq!(json_of(res).await["reason"], "Only an agent terminal has a mode.");
     // The same process is still in the map and still running; the row did not change.
     assert!(Arc::ptr_eq(&old, &state.session(&tab).unwrap()));
     assert!(!old.has_exited());

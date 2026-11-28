@@ -161,7 +161,7 @@ pub(super) async fn busy(
 
 pub async fn fill(State(st): State<AppState>, Path(tab): Path<String>, Json(req): Json<FillRequest>) -> Response {
     if st.registry().row(&tab).is_none() {
-        return (StatusCode::NOT_FOUND, "No such session.").into_response();
+        return (StatusCode::NOT_FOUND, "No such terminal.").into_response();
     }
     if let Err(line) = check_text(&req.text) {
         return (StatusCode::BAD_REQUEST, line).into_response();
@@ -187,14 +187,14 @@ pub async fn fill(State(st): State<AppState>, Path(tab): Path<String>, Json(req)
     let mut seen: Option<(u64, Instant)> = None;
     loop {
         let Some(row) = st.registry().row(&tab) else {
-            return (StatusCode::NOT_FOUND, "No such session.").into_response();
+            return (StatusCode::NOT_FOUND, "No such terminal.").into_response();
         };
         // An ended row may have no session left to look at, and still says it ended.
         if !row.running() {
             return cannot_resume("ended");
         }
         let Some(session) = st.session(&tab) else {
-            return (StatusCode::NOT_FOUND, "No such session.").into_response();
+            return (StatusCode::NOT_FOUND, "No such terminal.").into_response();
         };
         let Assessed { busy, hooked, started } = assess(&st, &tab, &row, &session, hooks);
         match busy {

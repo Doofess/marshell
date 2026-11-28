@@ -1577,10 +1577,9 @@ fn managed_pointer(entries: &[ManagedEntry], path: &Path, matches: impl Fn(&str)
         .any(|e| comparable(Path::new(&e.path)) == want && e.pointer.as_deref().is_some_and(&matches))
 }
 
-/// The running sessions of the fixed items' agents, on Windows or in the item's distro, in session-number order.
+/// The running sessions of the fixed items' agents, on Windows or in the item's distro, in the snapshot's order.
 fn restart_list(st: &AppState, picked: &[(DoctorItem, &AgentFacts)]) -> Vec<String> {
-    let mut sessions: Vec<_> = st
-        .registry()
+    st.registry()
         .snapshot()
         .sessions
         .into_iter()
@@ -1596,11 +1595,9 @@ fn restart_list(st: &AppState, picked: &[(DoctorItem, &AgentFacts)]) -> Vec<Stri
                 (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
                 _ => false,
             });
-            matches.then_some((s.number, s.tab_id))
+            matches.then_some(s.tab_id)
         })
-        .collect();
-    sessions.sort();
-    sessions.into_iter().map(|(_, tab)| tab).collect()
+        .collect()
 }
 
 /// What `<home>/doctor/last-fix.json` keeps of a fix: the restart list and whether the files match are not kept.

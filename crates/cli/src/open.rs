@@ -163,7 +163,7 @@ pub fn run(
                 let _ = writeln!(err, "{line}");
             }
             Opened::Refused(line) => {
-                let line = if line == "No such session." {
+                let line = if line == "No such terminal." {
                     format!("No session {session}.")
                 } else if looks_like_bare_address(text)
                     && (line.starts_with("No file ") || (line == BAD_PATH && has_port(text)))
@@ -329,7 +329,7 @@ mod tests {
         // An unknown session is named as the person gave it.
         let (code, err) = go(&[], &["http://a"], Some("nope"), Some(&Fake::new(vec![])));
         assert_eq!((code, err.as_str()), (1, "No session nope.\n"));
-        let fake = Fake::new(vec![Opened::Refused("No such session.".into())]);
+        let fake = Fake::new(vec![Opened::Refused("No such terminal.".into())]);
         let (_, err) = go(&[], &["http://a"], Some("2"), Some(&fake));
         assert_eq!(err, "No session 2.\n");
     }
@@ -365,7 +365,7 @@ mod tests {
 
     #[test]
     fn a_panel_shell_that_is_gone_reads_no_session() {
-        let fake = Fake::new(vec![Opened::Refused("No such session.".into())]);
+        let fake = Fake::new(vec![Opened::Refused("No such terminal.".into())]);
         let (code, err) = go(
             &[("MARSHELL_TAB_ID", "t-panel")],
             &["https://x.dev/"],
