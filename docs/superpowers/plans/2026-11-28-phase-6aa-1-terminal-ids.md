@@ -2,6 +2,12 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+> **Amendment (2026-11-28, after Tasks 1–8 and the final review).** The user settled answers that had differed between two sessions (`docs/PLAN.md` §9, "Slice 6aa-1 decisions"), and the fix pass built them:
+> - **The id is the tab id**, such as `t3fa91c02b7de`, not a counter. The counter, `next_terminal` in `layout.json` and `SessionInfo.terminal_id` are gone, and `MARSHELL_TERMINAL_ID` carries the tab id beside `MARSHELL_TAB_ID`. Where the tasks below say `t7`, `t<n>`, a counter or `next_terminal`, read the tab id.
+> - **The pointer** reads "Terminal numbers are gone. Use the ID from `marshell list`."
+> - **A repeated name** adds its folder in banners, notifications and the tray, "billing · pwsh (src\api)", from `SessionInfo.subfolder`. A screen reader hears its place, "billing · pwsh, 2 of 3".
+> - **The command groups** are "Terminals" and "In the terminal", not one "Terminal" group.
+
 **Goal:** Session numbers go from the app, the core and the CLI. Every terminal gets a short id such as `t7`, which counts up, is never reused and is kept across restarts. Scripts and agents use that id. People name a terminal by "project · name", and the screen says "terminal" wherever it meant a tab.
 
 **Architecture:**
