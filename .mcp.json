@@ -10,7 +10,8 @@
         "--browser-url=http://127.0.0.1:9333",
         "--no-usage-statistics",
         "--no-performance-crux",
-        "--memoryDebugging"
+        "--memoryDebugging",
+        "--redactNetworkHeaders"
       ],
       "env": {
         "CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS": "1",

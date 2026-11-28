@@ -30,7 +30,8 @@
       "Read(**/.env.*)",
       "mcp__webview__new_page",
       "mcp__webview__close_page",
-      "mcp__webview__select_page"
+      "mcp__webview__select_page",
+      "Skill(superpowers:diagnosing-superpowers)"
     ]
   },
   "hooks": {

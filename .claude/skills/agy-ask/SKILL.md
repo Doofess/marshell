@@ -20,9 +20,15 @@ Not for: writing or editing anything, running checks or builds, live checks, cho
 
 From the worktree's root, in the foreground. Give the Bash call a timeout a little above `--print-timeout`, at most 600000 ms:
 
+First Write the brief to a file in the scratchpad, `<scratchpad>/agy-<topic>-brief.md`. Then run, with nothing but that literal path in the `-p` text:
+
 ```
-agy --mode plan --sandbox --settings '{"permissions":{"allow":[]}}' --print-timeout 540s -p "<brief>" > "<scratchpad>/agy-<topic>.txt" 2>&1
+agy --mode plan --sandbox --settings '{"permissions":{"allow":[]}}' --print-timeout 540s -p "Read <scratchpad>/agy-<topic>-brief.md and do what it asks." > "<scratchpad>/agy-<topic>.txt" 2>&1
 ```
+
+- **Why the brief goes in a file:** the `-p` text sits inside double quotes. So Bash would run anything in backticks or `$(...)` before agy starts, out of the guards' sight. A brief that says "don't run `pnpm tauri dev`" would start it.
+- **The `-p` text:** never holds a backtick or a `$`.
+- **The guard:** guard-shell (rule S9) refuses an `agy` print run that lacks `--mode plan`, `--sandbox` or that empty allow list, and any `--dangerously-skip-permissions`.
 
 - **What stops a write:** headless mode can't ask for permission, so agy auto-denies every file write and every terminal command. A single denied call ends the run with no answer. On 2026-11-28 a write request was refused that way.
 - **What the `--settings` part is for:** it empties the allow list for this run only, and nothing is saved.
@@ -34,7 +40,7 @@ agy --mode plan --sandbox --settings '{"permissions":{"allow":[]}}' --print-time
 - **What `--mode plan` and `--sandbox` add:** plan mode keeps it planning rather than acting, and the sandbox restricts its terminal. agy may draft a plan in its own data folder (`~/.gemini/antigravity-cli/`).
 - **Only reading, searching and the web:** the brief must say "no file writes and no terminal commands; use only your file-read, search and web tools".
 - **The answer:** agy prints it to stdout, and the redirect above captures it. Never ask it to write a file, not even its review.
-- **Put the prompt in a file** for a long brief, and pass "Read <path> and do what it asks". Reading a file is allowed.
+- **Reading the brief file is allowed,** since it's a file read.
 
 ## The brief
 

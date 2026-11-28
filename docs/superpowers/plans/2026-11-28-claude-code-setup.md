@@ -345,7 +345,7 @@ Three reviews ran: a fresh Plan agent, Antigravity in two passes, and, before th
 - **Headless startup event from the worktree:**
   - `CARGO_BUILD_JOBS=4`;
   - microsoft-learn and context7 are connected and answered queries;
-  - webview is `pending` with port 9333 closed, which is harmless;
+  - webview starts with port 9333 closed and attaches to the app on its first tool call. A first run showed `pending` while npx downloaded the package; later runs showed `connected`;
   - no `claude_ai` tools (the debug log says "Disabled via disableClaudeAiConnectors setting");
   - no claude.ai skills and none of the five turned-off bundled skills. A control session from an empty folder lists exactly those 14, so `skillOverrides` and `syncClaudeAiSkills: false` are what hide them;
   - no synced plugins either, but that proves nothing about `@synced: false`: the global synced store was already empty (see the live-check note's finding 4);
@@ -367,6 +367,23 @@ Three reviews ran: a fresh Plan agent, Antigravity in two passes, and, before th
 - **`CLAUDE.md` step 1:** no visual companion. Its scripts kill a PID read from a file and `rm -rf` a folder from a variable, out of the guards' sight.
 - **`agy-ask`:** a probe showed that an allow-listed command (`agy --help`) runs headless even in plan mode. `--settings '{"permissions":{"allow":[]}}'` stopped it, and reads still worked. The skill's command now passes it, and never drops plan mode or the sandbox.
 - **The synced store:** the user removed those plugins on claude.ai. That explains the empty list the probes fetched; the probes didn't cause it.
+
+### Final review, pass 3 (Fable, xhigh), and its fixes
+
+- **`agy-ask`:** the brief sat inside the `-p` double quotes, so Bash ran backticks or `$(...)` in it before agy started, out of the guards' sight. Now the brief always goes in a scratch file, and `-p` carries only "Read <path> and do what it asks."
+- **The webview's startup state:** it shows `connected` with no dev app. The earlier `pending` was npx's first download. Corrected here, in the live-check note and in the laptop file.
+- **The prose never-rules are now enforced:**
+  - `Skill(superpowers:diagnosing-superpowers)` is a deny rule;
+  - guard-shell rule S9 refuses an `agy` print run without `--mode plan`, `--sandbox` and an empty `--settings` allow list, and any `--dangerously-skip-permissions`. 17 tests.
+- **guard-files F4** also covers `~/.gemini`, `~/.copilot` and `~/.qwen`, as SCOPE.md's "other agents' config folders" says. 2 tests.
+- **`--redactNetworkHeaders`** keeps the loopback bearer token out of `get_network_request` results.
+- **Hard-coded paths:** `marshell-ship` names the main checkout by `git worktree list`, and the live-check skill names the claude-setup template without the desktop's path.
+- **The laptop file (outside the repo):**
+  - its checks run in the new session, with the two screens the user reads out;
+  - its local settings file is created only when missing;
+  - the agy rules are added.
+- **`AGENTS.md`** cites the research note for Copilot's loading of the hooks.
+- **Not changed:** the bundled `deep-research` skill. Decision 4 named the claude.ai copy (`anthropic-skills:deep-research`), which is hidden.
 
 ### Final review, pass 1 (Fable, xhigh), and its fixes
 

@@ -17,6 +17,35 @@ const S6 =
   "A live check runs with MARSHELL_HOME, CLAUDE_CONFIG_DIR, MARSHELL_CLAUDE_SETTINGS and MARSHELL_DEFAULT_FOLDER set to scratch folders. See the marshell-live-check skill.";
 const S7 = "This can't be undone. Confirm with the user first.";
 const S8 = "Run cargo fmt --all before a Rust commit.";
+const S9 = `Run agy headless only as the agy-ask skill says: --mode plan, --sandbox and --settings '{"permissions":{"allow":[]}}', never --dangerously-skip-permissions.`;
+
+const AGY_PRINT = new Set(["-p", "--print", "--prompt", "-i", "--prompt-interactive"]);
+
+/**
+ * S9: agy is read-only when it can't skip permissions and, in print mode, plans in the sandbox with an empty allow list.
+ * The user's agy settings hold an allow list that would otherwise run exact commands even in plan mode (agy-ask skill).
+ */
+function agyIsReadOnly(args) {
+  const flag = (a) => a.split("=")[0];
+  if (args.some((a) => flag(a) === "--dangerously-skip-permissions")) return false;
+  if (!args.some((a) => AGY_PRINT.has(flag(a)))) return true;
+  const value = (name) => {
+    for (let i = 0; i < args.length; i++) {
+      if (args[i] === name) return args[i + 1];
+      if (args[i].startsWith(`${name}=`)) return args[i].slice(name.length + 1);
+    }
+    return undefined;
+  };
+  if (value("--mode") !== "plan" || !args.includes("--sandbox")) return false;
+  let settings;
+  try {
+    settings = JSON.parse(value("--settings") ?? "");
+  } catch {
+    return false;
+  }
+  const allow = settings?.permissions?.allow;
+  return Array.isArray(allow) && allow.length === 0;
+}
 
 // ---- reading the command -----------------------------------------------------------------------------------------
 
@@ -350,6 +379,9 @@ function evaluate(command, cwd) {
     if (["cp", "copy", "copy-item", "mv", "move", "move-item", "rename-item"].includes(name)) {
       if (args.some((a) => ["claude.exe", "codex.exe"].includes(lastSegment(a)))) found(deny(S5));
     }
+
+    // S9: agy headless only read-only
+    if (name === "agy" && !agyIsReadOnly(args)) found(deny(S9));
 
     // S6: tauri dev outside scratch folders
     if (isTauriDev(name, args)) {

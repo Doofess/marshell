@@ -26,7 +26,7 @@
 | Screenshot | Pass. Saved to the scratch folder. |
 | Console | Pass. `list_console_messages` (errors and warnings) showed no console messages: no CSP violation and no uncaught error. |
 | Real config untouched during the check | Pass. `~/.claude/settings.json` kept its modified time (17:49:48). `stop` ended all 21 recorded processes, and the tree held no agent CLI. Earlier the same day, before this check, headless probes changed the global synced-plugin store; see finding 4. |
-| The server with the app closed | Pass, in an earlier headless run with port 9333 closed. Status `pending`, and the session started normally; the server connects on its first tool call. |
+| The server with the app closed | Pass, in headless runs with port 9333 closed: the session started normally. The first run showed `pending` while npx downloaded the package, and later runs showed `connected`. The server attaches to the app on its first tool call. |
 
 ## Findings
 

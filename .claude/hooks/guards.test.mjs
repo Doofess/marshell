@@ -21,6 +21,7 @@ const R = {
   S6: "A live check runs with MARSHELL_HOME, CLAUDE_CONFIG_DIR, MARSHELL_CLAUDE_SETTINGS and MARSHELL_DEFAULT_FOLDER set to scratch folders. See the marshell-live-check skill.",
   S7: "This can't be undone. Confirm with the user first.",
   S8: "Run cargo fmt --all before a Rust commit.",
+  S9: `Run agy headless only as the agy-ask skill says: --mode plan, --sandbox and --settings '{"permissions":{"allow":[]}}', never --dangerously-skip-permissions.`,
   F1: "src/generated is written by ts-rs. Change crates/protocol and run cargo test -p marshell-protocol.",
   F3: "Capabilities, the CSP and the API guard change only with the user's word (SCOPE.md).",
   F4: "Real CLI configuration and Marshell data are off limits while developing (SCOPE.md).",
@@ -351,6 +352,31 @@ describe("S5: test binaries named like real CLIs", () => {
   for (const c of ok) test(`no decision: ${c}`, () => none(shell(c)));
 });
 
+// ---- S9 ----------------------------------------------------------------------------------------------------------
+
+describe("S9: agy headless only read-only", () => {
+  const SAFE = `agy --mode plan --sandbox --settings '{"permissions":{"allow":[]}}' --print-timeout 540s -p "Read C:/s/brief.md and do what it asks." > C:/s/out.txt 2>&1`;
+  test("the agy-ask line gives no decision", () => none(shell(SAFE)));
+  test("--settings=, --mode=, --print and agy.exe give no decision", () =>
+    none(shell(`C:/tools/agy.exe --mode=plan --sandbox --settings='{"permissions":{"allow":[]}}' --print "Read C:/s/b.md"`)));
+  const bad = [
+    'agy -p "list the files"',
+    `agy --sandbox --settings '{"permissions":{"allow":[]}}' -p "x"`,
+    `agy --mode auto --sandbox --settings '{"permissions":{"allow":[]}}' -p "x"`,
+    `agy --mode plan --settings '{"permissions":{"allow":[]}}' -p "x"`,
+    'agy --mode plan --sandbox -p "x"',
+    `agy --mode plan --sandbox --settings '{"permissions":{"allow":["command(ls)"]}}' -p "x"`,
+    `agy --mode plan --sandbox --settings '{not json' -p "x"`,
+    `agy --mode plan --sandbox --settings '{"permissions":{"allow":[]}}' --dangerously-skip-permissions -p "x"`,
+    "agy --dangerously-skip-permissions",
+    'cd C:/x && agy --print-timeout 120s -p "x"',
+  ];
+  for (const c of bad) test(`Bash: ${c}`, () => denied(shell(c), R.S9));
+  test("PowerShell: agy -p without the flags", () => denied(ps('agy -p "x"'), R.S9));
+  const ok = ["agy --version", "agy --help", "agy models", "echo agy -p x"];
+  for (const c of ok) test(`no decision: ${c}`, () => none(shell(c)));
+});
+
 // ---- S6 ----------------------------------------------------------------------------------------------------------
 describe("S6: tauri dev outside a scratch environment", () => {
   const bad = [
@@ -661,5 +687,15 @@ describe("file rules", () => {
     test("other projects folders are still denied", () =>
       denied(edit(path.join(home, ".claude", "projects", "p", "session.jsonl")), R.F4));
     test("a lookalike folder gives no decision", () => none(edit(path.join(home, ".claude-other", "a.md"))));
+    test("the other agents' config folders are real config", () => {
+      denied(edit(path.join(home, ".gemini", "antigravity-cli", "settings.json"), { tool: "Write" }), R.F4);
+      denied(edit("~/.gemini/settings.json"), R.F4);
+      denied(edit(path.join(home, ".copilot", "settings.json"), { tool: "Write" }), R.F4);
+      denied(edit("$HOME/.qwen/settings.json"), R.F4);
+    });
+    test("lookalikes of the other agents' folders give no decision", () => {
+      none(edit(path.join(home, ".gemini-notes", "a.md")));
+      none(edit(path.join(home, ".qwenish", "a.md")));
+    });
   });
 });
