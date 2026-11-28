@@ -20,7 +20,7 @@ Go to the **Main window** section, the first dark window.
 | --- | --- | --- | :-: | :-: |
 | A1 | Tab into the sidebar list | "Terminals, list" then a terminal by its name: "api-server, my-app …" (the name first, then project, what it is doing, the agent and its state, and no number) | ☐ | ☐ |
 | A2 | Arrow Down through rows | Each row once, its name first and no number; the selected row says "selected" | ☐ | ☐ |
-| A3 | Reach the lane | "Needs you · 2" as a heading; the targeted card reads who is asking, what for and how long it has waited | ☐ | ☐ |
+| A3 | Reach the lane while two requests wait | The "Needs you" region (it has no heading since slice 6aa-1); the targeted card reads who is asking, what for and how long it has waited | ☐ | ☐ |
 | A4 | Move focus to another terminal (click a different row, or hold the navigation chord, arrow to a row and release) | Exactly once: "project · name" (and, if it is waiting, what it needs: "payments · billing is waiting for your approval") | ☐ | ☐ |
 | A6 | Press the "Read the focused terminal's status" shortcut (Ctrl+Shift+G, ⌘G on a Mac) | "my-app · api-server: Working. Running npm test", every time you press it, even twice in a row | ☐ | ☐ |
 | A7 | Clear the selection (navigation chord + Backspace) | "No terminal selected" | ☐ | ☐ |
