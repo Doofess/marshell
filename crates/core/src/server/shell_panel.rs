@@ -246,12 +246,14 @@ pub(super) fn take_and_adopt(st: &AppState, only: Option<&str>) -> Option<String
     Some(tab_id)
 }
 
-/// Gives a running pty a registry row. If the process exited before the row existed, its exit
+/// Gives a running pty a registry row, with the folder its shell last reported: the panel's marks reach no row, so
+/// the row would otherwise start where the shell started. If the process exited before the row existed, its exit
 /// callback found nothing to mark, so mark the row here. The exit code is read after the row is
 /// added: `None` then means the callback has not run yet and will find the row.
 fn adopt_session(registry: &Registry, session: &Session, relaunch: Relaunch) {
     let tab_id = session.id().to_string();
-    registry.adopt(&tab_id, relaunch, PANEL_GENERATION);
+    let reported = session.current_cwd().map(|p| p.to_string_lossy().into_owned());
+    registry.adopt(&tab_id, relaunch, PANEL_GENERATION, reported.as_deref());
     if let Some(code) = session.exit_code() {
         registry.mark_exited(&tab_id, PANEL_GENERATION, code);
     }

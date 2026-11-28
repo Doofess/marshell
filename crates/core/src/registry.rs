@@ -288,17 +288,20 @@ impl Registry {
         // One critical section: the generation and the row.
         let mut state = self.state.lock().unwrap();
         let generation = state.next_generation();
-        self.push_row(&mut state, tab_id, relaunch, generation, script, setup);
+        self.push_row(&mut state, tab_id, relaunch, generation, script, setup, None);
         generation
     }
 
     /// Adds a Running row at the end for a process that is already running (the shell panel's), whose exit callback
-    /// was built with `generation`. The row's id is `tab_id`, the one the process started with.
-    pub fn adopt(&self, tab_id: &str, relaunch: Relaunch, generation: u64) {
+    /// was built with `generation`. The row's id is `tab_id`, the one the process started with. `reported` is the
+    /// folder the shell last reported, if it reported one: the row's folder starts there, not where the shell started,
+    /// because an agent that took the shell over may never let it report again.
+    pub fn adopt(&self, tab_id: &str, relaunch: Relaunch, generation: u64, reported: Option<&str>) {
         let mut state = self.state.lock().unwrap();
-        self.push_row(&mut state, tab_id, relaunch, generation, None, None);
+        self.push_row(&mut state, tab_id, relaunch, generation, None, None, reported);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn push_row(
         &self,
         state: &mut State,
@@ -307,9 +310,14 @@ impl Registry {
         generation: u64,
         script: Option<ScriptKind>,
         setup: Option<SetupResult>,
+        reported: Option<&str>,
     ) {
         let name = relaunch.name.clone();
         let project = crate::projects::project_of(&relaunch.cwd);
+        let subfolder = match reported {
+            Some(reported) => crate::projects::reported_subfolder(reported, &project),
+            None => crate::projects::subfolder_of(&relaunch.cwd, &project),
+        };
         state.open.push(Entry {
             info: SessionInfo {
                 tab_id: tab_id.to_string(),
@@ -317,7 +325,7 @@ impl Registry {
                 agent: relaunch.agent.clone(),
                 profile_id: relaunch.profile_id.clone(),
                 cwd: relaunch.cwd.clone(),
-                subfolder: crate::projects::subfolder_of(&relaunch.cwd, &project),
+                subfolder,
                 project,
                 mode: relaunch.mode,
                 preset: relaunch.preset.clone(),
@@ -1812,7 +1820,7 @@ mod tests {
     #[test]
     fn adopt_adds_a_row_with_the_tab_id_it_is_given() {
         let reg = Registry::new();
-        reg.adopt("p", relaunch("Shell"), 0);
+        reg.adopt("p", relaunch("Shell"), 0, None);
         assert_eq!(reg.row("p").unwrap().tab_id, "p");
         assert_eq!(tab_ids(&reg), vec!["p"]);
     }
