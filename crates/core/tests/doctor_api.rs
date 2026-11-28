@@ -1037,20 +1037,18 @@ async fn fixing_an_item_that_isnt_fixable_is_a_422() {
 
 /// Starts a session row in the registry, running; answers its generation.
 fn reserve(e: &Env, tab: &str, profile: &str, agent: Option<&str>) -> u64 {
-    e.st.registry()
-        .reserve(
-            tab,
-            marshell_core::registry::Relaunch {
-                profile_id: profile.into(),
-                agent: agent.map(str::to_string),
-                cwd: e.root.to_string_lossy().into_owned(),
-                mode: None,
-                name: tab.into(),
-                preset: None,
-                elevated: false,
-            },
-        )
-        .1
+    e.st.registry().reserve(
+        tab,
+        marshell_core::registry::Relaunch {
+            profile_id: profile.into(),
+            agent: agent.map(str::to_string),
+            cwd: e.root.to_string_lossy().into_owned(),
+            mode: None,
+            name: tab.into(),
+            preset: None,
+            elevated: false,
+        },
+    )
 }
 
 #[tokio::test]

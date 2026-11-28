@@ -935,7 +935,6 @@ mod tests {
     fn tab(id: &str) -> SavedTab {
         SavedTab {
             tab_id: id.into(),
-            terminal_id: "t1".into(),
             name: id.into(),
             agent: None,
             profile_id: "cmd".into(),
@@ -1046,7 +1045,7 @@ mod tests {
     }
 
     #[test]
-    fn a_layout_from_before_ids_still_reads() {
+    fn a_layout_in_the_shape_of_before_still_reads() {
         let old = r#"{"version":1,
             "tabs":[
                 {"tab_id":"a","number":3,"name":"A","agent":"claude","profile_id":"cmd","cwd":"C:/w"},
@@ -1055,15 +1054,13 @@ mod tests {
             "launcher":{}}"#;
         let doc: LayoutDoc = serde_json::from_str(old).unwrap();
         assert_eq!(doc.tabs.len(), 2);
-        assert!(doc.tabs.iter().all(|t| t.terminal_id.is_empty()));
-        assert_eq!(doc.next_terminal, 0);
         // The same file through `load`.
         let home = tempfile::tempdir().unwrap();
         std::fs::write(home.path().join("layout.json"), old).unwrap();
         let loaded = load(home.path());
         assert_eq!(loaded.tabs.len(), 2);
-        assert_eq!(loaded.tabs[1].tab_id, "b");
-        assert_eq!(loaded.next_terminal, 0);
+        let ids: Vec<&str> = loaded.tabs.iter().map(|t| t.tab_id.as_str()).collect();
+        assert_eq!(ids, ["a", "b"]);
     }
 
     #[test]

@@ -143,8 +143,6 @@ pub enum ColorScheme {
 #[ts(export)]
 pub struct CreateSessionResponse {
     pub tab_id: String,
-    /// The new terminal's id, such as t7.
-    pub terminal_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -165,8 +163,6 @@ pub enum SessionState {
 #[ts(export)]
 pub struct SessionInfo {
     pub tab_id: String,
-    /// The terminal's id, such as t7: counts up per Marshell home, never reused, kept across restarts.
-    pub terminal_id: String,
     pub name: String,
     /// "claude", "codex" or "antigravity". None means a plain shell.
     pub agent: Option<String>,
@@ -393,9 +389,6 @@ pub struct SessionsSnapshot {
 #[ts(export)]
 pub struct SavedTab {
     pub tab_id: String,
-    /// The terminal's id. A layout.json from before ids reads as empty, and the core gives the tab one in saved order.
-    #[serde(default)]
-    pub terminal_id: String,
     pub name: String,
     /// "claude", "codex" or "antigravity". None means a plain shell.
     pub agent: Option<String>,
@@ -659,11 +652,6 @@ pub struct LayoutDoc {
     pub view: ViewLayout,
     /// Keyed by folder path.
     pub launcher: BTreeMap<String, LauncherChoice>,
-    /// The number the next terminal's id takes, so an id outlives the terminal that had it. A layout.json from before
-    /// ids reads as 0. The core's own bookkeeping, left out of the generated type.
-    #[serde(default)]
-    #[ts(skip)]
-    pub next_terminal: u32,
 }
 
 /// The 409 body when Resume cannot start a tab.
@@ -2578,7 +2566,7 @@ mod tests {
 
     #[test]
     fn session_info_without_attention_or_stuck_deserializes() {
-        let json = r#"{"tab_id":"a","terminal_id":"t1","name":"A","agent":null,"profile_id":"cmd","cwd":"C:/w","project":"C:/w","mode":null,"state":{"kind":"running"},"command":{"kind":"unknown"}}"#;
+        let json = r#"{"tab_id":"a","name":"A","agent":null,"profile_id":"cmd","cwd":"C:/w","project":"C:/w","mode":null,"state":{"kind":"running"},"command":{"kind":"unknown"}}"#;
         let info = serde_json::from_str::<SessionInfo>(json).unwrap();
         assert_eq!(info.attention, None);
         assert_eq!(info.stuck, None);
@@ -2614,7 +2602,6 @@ mod tests {
     fn session_info_without_muted_deserializes_false() {
         let info = SessionInfo {
             tab_id: "a".into(),
-            terminal_id: "t1".into(),
             name: "n".into(),
             agent: None,
             profile_id: "p".into(),
@@ -2648,7 +2635,7 @@ mod tests {
     fn running_follows_the_process_and_an_ended_agent() {
         let row = |state, agent: Option<&str>, live: Option<LiveState>| {
             let mut v = serde_json::json!({
-                "tab_id": "a", "terminal_id": "t1", "name": "n", "agent": agent, "profile_id": "p", "cwd": "c",
+                "tab_id": "a", "name": "n", "agent": agent, "profile_id": "p", "cwd": "c",
                 "project": "c", "mode": null, "state": { "kind": "running" }, "command": { "kind": "unknown" },
             });
             if let Some(l) = live {

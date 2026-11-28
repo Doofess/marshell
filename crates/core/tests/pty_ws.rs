@@ -180,7 +180,7 @@ async fn cwd_with_space() {
     assert!(text(&got.bytes).contains(&name), "cwd output: {}", text(&got.bytes));
 }
 
-/// The session sees its terminal id and agent in its environment, and no session number, even one the app itself
+/// The session sees its terminal id (its tab id) and agent in its environment, and no session number, even one the app itself
 /// inherited from a terminal an older build opened.
 #[cfg(windows)]
 #[tokio::test]
@@ -194,9 +194,8 @@ async fn session_env_has_terminal_id() {
         "echo env=%MARSHELL_TERMINAL_ID%,%MARSHELL_AGENT%,%MARSHELL_SESSION_NUMBER%".to_string(),
     ];
     let tab = create(&core, shell, None).await.unwrap();
-    let id = core.state.registry().row(&tab).unwrap().terminal_id;
     // cmd leaves an unset variable as its own name.
-    let want = format!("env={id},shell,%MARSHELL_SESSION_NUMBER%");
+    let want = format!("env={tab},shell,%MARSHELL_SESSION_NUMBER%");
     let mut ws = connect(&core, &tab, 0).await;
     let got = read_until(&mut ws, Duration::from_secs(10), |b| text(b).contains(&want)).await;
     assert!(text(&got.bytes).contains(&want), "output: {}", text(&got.bytes));
@@ -212,8 +211,7 @@ async fn session_env_has_terminal_id() {
         "echo env=$MARSHELL_TERMINAL_ID,$MARSHELL_AGENT,$MARSHELL_SESSION_NUMBER.".to_string(),
     ];
     let tab = create(&core, shell, None).await.unwrap();
-    let id = core.state.registry().row(&tab).unwrap().terminal_id;
-    let want = format!("env={id},shell,.");
+    let want = format!("env={tab},shell,.");
     let mut ws = connect(&core, &tab, 0).await;
     let got = read_until(&mut ws, Duration::from_secs(10), |b| text(b).contains(&want)).await;
     assert!(text(&got.bytes).contains(&want), "output: {}", text(&got.bytes));

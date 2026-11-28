@@ -9,7 +9,7 @@ use std::io::{self, Write};
 
 /// The refusal for a row that can't take text: its process or its agent has ended.
 fn ended_message(row: &SessionInfo) -> Option<String> {
-    (!row.running()).then(|| format!("Terminal {} has ended, so it can't take text.", row.terminal_id))
+    (!row.running()).then(|| format!("Terminal {} has ended, so it can't take text.", row.tab_id))
 }
 
 pub fn run(
@@ -43,7 +43,7 @@ pub fn run(
         let _ = writeln!(err, "No terminal {terminal}.");
         return 1;
     };
-    let id = row.terminal_id.as_str();
+    let id = row.tab_id.as_str();
     // An ended or exited row, or one whose agent has ended, is refused here, so nothing is written to a dead pty.
     if let Some(ended) = ended_message(row) {
         let _ = writeln!(err, "{ended}");
@@ -70,16 +70,16 @@ mod tests {
 
     #[test]
     fn an_ended_exited_or_agent_ended_row_is_refused() {
-        let message = "Terminal t3 has ended, so it can't take text.";
+        let message = "Terminal t has ended, so it can't take text.";
         assert_eq!(
-            ended_message(&sample(3, "t", SessionState::Ended)).as_deref(),
+            ended_message(&sample("docs", "t", SessionState::Ended)).as_deref(),
             Some(message)
         );
         assert_eq!(
-            ended_message(&sample(3, "t", SessionState::Exited { code: 0 })).as_deref(),
+            ended_message(&sample("docs", "t", SessionState::Exited { code: 0 })).as_deref(),
             Some(message)
         );
-        let mut agent_ended = sample(3, "t", SessionState::Running);
+        let mut agent_ended = sample("docs", "t", SessionState::Running);
         assert_eq!(ended_message(&agent_ended), None);
         agent_ended.live = Some(ended_live());
         assert_eq!(ended_message(&agent_ended).as_deref(), Some(message));

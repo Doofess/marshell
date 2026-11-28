@@ -403,7 +403,7 @@ impl AppState {
         // The tabs of the last run come back as Ended rows. Nothing is started, and this runs before
         // the saver subscribes, so seeding never writes the file.
         let registry = Arc::new(Registry::new());
-        registry.seed_ended(&layout.tabs, layout.next_terminal, |tab| Relaunch {
+        registry.seed_ended(&layout.tabs, |tab| Relaunch {
             profile_id: tab.profile_id.clone(),
             agent: tab.agent.clone(),
             cwd: tab.cwd.clone(),

@@ -197,7 +197,8 @@ mod tests {
         for wanted in ["MARSHELL_TERMINAL_ID", "## Finding a terminal", "--terminal"] {
             assert!(SKILL_TEXT.contains(wanted), "{wanted}");
         }
-        for gone in ["MARSHELL_SESSION_NUMBER", "--session"] {
+        assert!(SKILL_TEXT.contains("such as `t3fa91c02b7de`"));
+        for gone in ["MARSHELL_SESSION_NUMBER", "--session", "`t7`", "or a tab id"] {
             assert!(!SKILL_TEXT.contains(gone), "{gone}");
         }
     }

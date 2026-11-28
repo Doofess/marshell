@@ -2200,7 +2200,6 @@ async fn a_cleanup_keeps_the_images_of_a_tab_restored_from_the_last_run() {
     // A tab from the last run: in the sidebar as Ended, with no session.
     let saved = marshell_protocol::api::SavedTab {
         tab_id: "t7".into(),
-        terminal_id: "t7".into(),
         name: "Last run".into(),
         agent: None,
         profile_id: "printer".into(),
@@ -2212,7 +2211,7 @@ async fn a_cleanup_keeps_the_images_of_a_tab_restored_from_the_last_run() {
     };
     env.state
         .registry()
-        .seed_ended(&[saved], 0, |tab| marshell_core::registry::Relaunch {
+        .seed_ended(&[saved], |tab| marshell_core::registry::Relaunch {
             elevated: false,
             profile_id: tab.profile_id.clone(),
             agent: None,

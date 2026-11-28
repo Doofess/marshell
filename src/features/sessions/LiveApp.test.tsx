@@ -26,7 +26,6 @@ import { Toast } from "./Toast";
 const ep: Endpoint = { port: 1, token: "t", platform: "windows" };
 const info = (n: number, patch: Partial<SessionInfo> = {}): SessionInfo => ({
   tab_id: `t${n}`,
-  terminal_id: `t${n}`,
   name: `Shell ${n}`,
   agent: null,
   profile_id: "pwsh",
@@ -51,7 +50,7 @@ const claude = (n: number, patch: Partial<SessionInfo> = {}) => info(n, { name: 
 function setup(infos: SessionInfo[], selectedId: string | undefined = infos[0]?.tab_id) {
   const api = {
     close: vi.fn(async () => {}),
-    reopen: vi.fn(async () => ({ tab_id: "new", terminal_id: "t1" })),
+    reopen: vi.fn(async () => ({ tab_id: "new" })),
     rename: vi.fn(async () => {}),
     reorder: vi.fn(async () => {}),
     resume: vi.fn(async (): Promise<{ ok: true } | { ok: false; reason: string }> => ({ ok: true })),

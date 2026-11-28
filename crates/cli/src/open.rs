@@ -210,7 +210,7 @@ mod tests {
     impl Api for Fake {
         fn sessions(&self) -> io::Result<SessionsSnapshot> {
             Ok(SessionsSnapshot {
-                sessions: vec![sample(2, "tab-b", SessionState::Running)],
+                sessions: vec![sample("web", "tab-b", SessionState::Running)],
                 closed: vec![],
             })
         }
@@ -311,7 +311,7 @@ mod tests {
         let (code, _) = go(
             &[("MARSHELL_TAB_ID", "tab-z")],
             &["https://x.dev/"],
-            Some("t2"),
+            Some("tab-b"),
             Some(&fake),
         );
         assert_eq!(code, 0);
@@ -324,13 +324,13 @@ mod tests {
         let fake = Fake::new(vec![
             Opened::Refused("That address can't be opened in the side pane.".into()),
             Opened::Done,
-            Opened::Refused("Session 2 has closed.".into()),
+            Opened::Refused("Terminal tab-b has closed.".into()),
         ]);
         let (code, err) = go(&[], &["http://a", "http://b", "http://c"], Some("tab-b"), Some(&fake));
         assert_eq!(code, 1);
         assert_eq!(
             err,
-            "That address can't be opened in the side pane.\nSession 2 has closed.\n"
+            "That address can't be opened in the side pane.\nTerminal tab-b has closed.\n"
         );
         // An unknown terminal is named as the person gave it.
         let (code, err) = go(&[], &["http://a"], Some("nope"), Some(&Fake::new(vec![])));
@@ -385,14 +385,14 @@ mod tests {
     fn open_run_a_late_answer_exits_0() {
         let late = "Marshell hasn't answered yet. The tab opens when its window does.";
         let fake = Fake::new(vec![Opened::Late(late.into())]);
-        let (code, err) = go(&[], &["http://a"], Some("t2"), Some(&fake));
+        let (code, err) = go(&[], &["http://a"], Some("tab-b"), Some(&fake));
         assert_eq!((code, err), (0, format!("{late}\n")));
     }
 
     #[test]
     fn open_run_hints_at_the_whole_address() {
         let fake = Fake::new(vec![Opened::Refused("No file C:\\w\\localhost:3000.".into())]);
-        let (code, err) = go(&[], &["localhost:3000"], Some("t2"), Some(&fake));
+        let (code, err) = go(&[], &["localhost:3000"], Some("tab-b"), Some(&fake));
         assert_eq!(code, 1);
         assert_eq!(
             err,
@@ -403,7 +403,7 @@ mod tests {
         let fake = Fake::new(vec![Opened::Refused(
             "That path can't be opened in the side pane.".into(),
         )]);
-        let (code, err) = go(&[], &["localhost:3000"], Some("t2"), Some(&fake));
+        let (code, err) = go(&[], &["localhost:3000"], Some("tab-b"), Some(&fake));
         assert_eq!(code, 1);
         assert_eq!(
             err,
@@ -412,27 +412,27 @@ mod tests {
         // A path with a separator or a drive letter, or a name with no dot or colon, gets the core's line.
         for text in ["docs/a.md", r"C:\x\a.md", "C:a.md", "README"] {
             let fake = Fake::new(vec![Opened::Refused("No file P.".into())]);
-            let (_, err) = go(&[], &[text], Some("t2"), Some(&fake));
+            let (_, err) = go(&[], &[text], Some("tab-b"), Some(&fake));
             assert_eq!(err, "No file P.\n", "{text}");
         }
         // A colon that is no port isn't a host: the core's line.
         let fake = Fake::new(vec![Opened::Refused("No file javascript:alert(1).".into())]);
-        let (_, err) = go(&[], &["javascript:alert(1)"], Some("t2"), Some(&fake));
+        let (_, err) = go(&[], &["javascript:alert(1)"], Some("tab-b"), Some(&fake));
         assert_eq!(err, "No file javascript:alert(1).\n");
         // A path refused for another reason (a file in a network folder, `README.md` in `\\wsl.localhost\...`) is
         // no web page: only `host:port` gets the hint after that line.
         for text in ["README.md", "javascript:alert(1)", "a:b:3000"] {
             let fake = Fake::new(vec![Opened::Refused(BAD_PATH.into())]);
-            let (_, err) = go(&[], &[text], Some("t2"), Some(&fake));
+            let (_, err) = go(&[], &[text], Some("tab-b"), Some(&fake));
             assert_eq!(err, format!("{BAD_PATH}\n"), "{text}");
         }
     }
 
     #[test]
     fn open_run_says_when_marshell_is_closed() {
-        let (code, err) = go(&[], &["http://a"], Some("t2"), None);
+        let (code, err) = go(&[], &["http://a"], Some("tab-b"), None);
         assert_eq!((code, err.as_str()), (1, "Marshell isn't running.\n"));
-        let (code, err) = go(&[], &["http://a"], Some("t2"), Some(&Closed));
+        let (code, err) = go(&[], &["http://a"], Some("tab-b"), Some(&Closed));
         assert_eq!((code, err.as_str()), (1, "Marshell isn't running.\n"));
     }
 

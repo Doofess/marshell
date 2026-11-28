@@ -508,7 +508,7 @@ pub(super) async fn folder_for(st: &AppState, run: &Resolved, requested: Option<
     start_folder(run, requested, fallback)
 }
 
-/// Reserves a terminal id, starts the process and records it. A failed spawn drops the row; its id is not given out again.
+/// Reserves the row, starts the process and records it. A failed spawn drops the row.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn start_session(
     st: &AppState,
@@ -599,7 +599,7 @@ async fn start_session_as(
     // The id is new, so the claim always succeeds. Held until the process is in the map, so a
     // Restart that finds the reserved row cannot start a second process for it.
     let _claim = st.claim_start(&tab_id);
-    let (terminal_id, generation) = st.0.registry.reserve_script(
+    let generation = st.0.registry.reserve_script(
         &tab_id,
         Relaunch {
             elevated,
@@ -613,26 +613,12 @@ async fn start_session_as(
         script,
         setup,
     );
-    if let Err(err) = launch(
-        st,
-        &tab_id,
-        &terminal_id,
-        generation,
-        run,
-        agent,
-        cwd,
-        size,
-        scheme,
-        record,
-        elevated,
-    )
-    .await
-    {
+    if let Err(err) = launch(st, &tab_id, generation, run, agent, cwd, size, scheme, record, elevated).await {
         // A spawn failed, or the tab was closed while it started (then there is no open row to release).
         st.0.registry.release(&tab_id);
         return Err(err);
     }
-    Ok(CreateSessionResponse { tab_id, terminal_id })
+    Ok(CreateSessionResponse { tab_id })
 }
 
 /// Links `tab_id` to the Copilot CLI session Marshell named in the launch (`--session-id`), so a Restart finds it with the
@@ -665,7 +651,6 @@ async fn link_launched_session(st: &AppState, tab_id: &str, session_id: Option<&
 async fn launch(
     st: &AppState,
     tab_id: &str,
-    terminal_id: &str,
     generation: u64,
     run: Resolved,
     agent: Option<String>,
@@ -677,18 +662,7 @@ async fn launch(
 ) -> Result<(), ApiError> {
     let (session_id, folder) = (run.session_id.clone(), cwd.clone());
     spawn_into_map(
-        st,
-        tab_id,
-        terminal_id,
-        generation,
-        run,
-        agent,
-        cwd,
-        size,
-        scheme,
-        record,
-        elevated,
-        true,
+        st, tab_id, generation, run, agent, cwd, size, scheme, record, elevated, true,
     )
     .await?;
     link_launched_session(st, tab_id, session_id.as_deref(), &folder).await;
@@ -717,7 +691,6 @@ async fn launch(
 pub(super) async fn spawn_into_map(
     st: &AppState,
     tab_id: &str,
-    terminal_id: &str,
     generation: u64,
     run: Resolved,
     agent: Option<String>,
@@ -740,7 +713,7 @@ pub(super) async fn spawn_into_map(
     let mut env = spawn_env(scheme, &run.env, &st.0.home, run.family, tab_path.as_deref());
     env.extend([
         (brand::env_var("TAB_ID"), tab_id.to_string()),
-        (brand::env_var("TERMINAL_ID"), terminal_id.to_string()),
+        (brand::env_var("TERMINAL_ID"), tab_id.to_string()),
         (brand::env_var("AGENT"), agent.clone()),
         ("TERM".into(), "xterm-256color".into()),
         ("COLORTERM".into(), "truecolor".into()),
@@ -1428,7 +1401,6 @@ pub(super) async fn resume_as(
     match launch(
         st,
         &tab,
-        &info.terminal_id,
         generation,
         run,
         saved.agent,
@@ -1440,10 +1412,7 @@ pub(super) async fn resume_as(
     )
     .await
     {
-        Ok(()) => Ok(CreateSessionResponse {
-            tab_id: tab,
-            terminal_id: info.terminal_id,
-        }),
+        Ok(()) => Ok(CreateSessionResponse { tab_id: tab }),
         Err(err) => {
             st.0.registry.set_state(&tab, previous);
             st.0.registry.set_mode(&tab, saved_mode);
@@ -1555,7 +1524,6 @@ pub(super) async fn restart_as(
     match launch(
         st,
         &tab,
-        &info.terminal_id,
         generation,
         run,
         saved.agent,
@@ -1567,10 +1535,7 @@ pub(super) async fn restart_as(
     )
     .await
     {
-        Ok(()) => Ok(CreateSessionResponse {
-            tab_id: tab,
-            terminal_id: info.terminal_id,
-        }),
+        Ok(()) => Ok(CreateSessionResponse { tab_id: tab }),
         Err(err) => {
             // The old process is gone, so the row cannot go back to Running. Only this run's generation counts:
             // a newer restart of the same tab keeps its own state.

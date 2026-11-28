@@ -45,7 +45,7 @@ describe("history", () => {
   });
 
   it("resumes with the size, returns the reason on a 409 and rejects on other errors", async () => {
-    const ok = respond({ tab_id: "t1", terminal_id: "t1" });
+    const ok = respond({ tab_id: "t1" });
     vi.stubGlobal("fetch", ok);
     await expect(history.resume(endpoint, "claude", "s 1", { cols: 80, rows: 24 })).resolves.toEqual({ ok: true, tabId: "t1" });
     expect(call(ok)).toMatchObject({
@@ -148,7 +148,7 @@ describe("history", () => {
   });
 
   it("forks with the size", async () => {
-    const f = respond({ tab_id: "t2", terminal_id: "t2" });
+    const f = respond({ tab_id: "t2" });
     vi.stubGlobal("fetch", f);
     await expect(history.fork(endpoint, "claude", "s", { cols: 80, rows: 24 })).resolves.toEqual({ ok: true, tabId: "t2" });
     expect(call(f)).toMatchObject({ url: "http://127.0.0.1:9/v1/history/claude/s/fork", method: "POST", body: { cols: 80, rows: 24 } });

@@ -9,10 +9,10 @@ pub const USAGE: &str = "Usage: marshell <command>
 
 Commands:
   list [--json]       List the open terminals of the running app: id, project, name, agent, state, mode and
-                      folder. --json prints them as JSON, with each terminal's id and tab id.
+                      folder. --json prints them as JSON, with each terminal's id (also as tab_id).
   send <terminal> <text>
                       Put <text> on the terminal's prompt line. Marshell never presses Enter. <terminal> is
-                      a terminal id such as t7, or a tab id.
+                      a terminal's id, such as t3fa91c02b7de.
   new [--agent <agent>] [--cwd <folder>] [--prompt <text>] [--mode <mode>] [--name <name>] [--start]
                       Start a terminal. --cwd defaults to the current folder. --prompt puts <text> on the
                       agent's prompt line once it is ready; Marshell never presses Enter. <mode> is one of
@@ -135,7 +135,7 @@ pub fn parse_in(argv: &[String], current_dir: &dyn Fn() -> std::io::Result<PathB
             match terminal {
                 Some(terminal) => Ok(Command::Focus { terminal, start }),
                 None => Err(format!(
-                    "focus takes a terminal id or a tab id.
+                    "focus takes a terminal id.
 
 {USAGE}"
                 )),
@@ -406,7 +406,7 @@ mod tests {
             assert!(e.contains("Usage:"), "{list:?}: {e}");
         }
         let line = |list: &[&str]| parse_in(&args(list), &|| Ok(here.clone())).unwrap_err();
-        assert!(line(&["focus"]).starts_with("focus takes a terminal id or a tab id."));
+        assert!(line(&["focus"]).starts_with("focus takes a terminal id."));
         assert!(line(&["focus", "t1", "t2"]).starts_with("focus takes one terminal."));
         let e = parse_in(&args(&["new", "--mode", "sideways"]), &|| Ok(here.clone())).unwrap_err();
         assert!(e.contains("sideways") && e.contains("plan"), "{e}");

@@ -135,7 +135,7 @@ async fn usage_errors_exit_2() {
 /// An old number habit gets a pointer, never another terminal. It comes before the app is asked.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_bare_number_is_pointed_at_ids() {
-    let pointer = "Terminals have ids now, such as t7. `marshell list` prints them.";
+    let pointer = "Terminal numbers are gone. Use the ID from `marshell list`.";
     // With no app running: nothing is started either, so `--start` has nothing to complain about.
     let closed = tempfile::tempdir().unwrap();
     for args in [
@@ -259,22 +259,22 @@ async fn list_and_send_fill_without_enter() {
         "{}",
         o.out
     );
-    assert!(lines[1].starts_with("t1") && lines[1].contains("running"), "{}", o.out);
+    assert!(lines[1].starts_with(&tab) && lines[1].contains("running"), "{}", o.out);
     let o = run(home.path(), &["list", "--json"]).await;
-    assert!(o.out.contains("\"id\": \"t1\""), "{}", o.out);
+    assert!(o.out.contains(&format!("\"id\": \"{tab}\"")), "{}", o.out);
     assert!(!o.out.contains("\"number\""), "{}", o.out);
     let json: serde_json::Value = serde_json::from_str(&o.out).unwrap();
-    assert_eq!(json[0]["id"], "t1");
+    assert_eq!(json[0]["id"], tab.as_str());
     assert_eq!(json[0]["tab_id"], tab.as_str());
     assert_eq!(json[0]["state"], "running");
     assert!(json[0]["agent"].is_null());
     assert!(json[0]["project"].is_string());
     assert!(!o.out.contains(&core.endpoint.token));
 
-    // By id and by tab id: the text reaches the prompt line, and nothing presses Enter.
-    let o = run(home.path(), &["send", "t1", "echo ZQX9"]).await;
+    // By id: the text reaches the prompt line, and nothing presses Enter.
+    let o = run(home.path(), &["send", &tab, "echo ZQX9"]).await;
     assert_eq!((o.code, o.err.as_str()), (0, ""));
-    assert_eq!(o.out.trim_end(), "Filled terminal t1's prompt line.");
+    assert_eq!(o.out.trim_end(), format!("Filled terminal {tab}'s prompt line."));
     wait_for("the text", || {
         rows_of(&core, &tab).iter().any(|r| r.contains("echo ZQX9"))
     })
@@ -286,8 +286,12 @@ async fn list_and_send_fill_without_enter() {
         "{:?}",
         rows_of(&core, &tab)
     );
-    let o = run(home.path(), &["send", &tab, "x"]).await;
-    assert_eq!((o.code, o.out.trim_end()), (0, "Filled terminal t1's prompt line."));
+    // The id's case does not matter.
+    let o = run(home.path(), &["send", &tab.to_uppercase(), "x"]).await;
+    assert_eq!(
+        (o.code, o.out.trim_end()),
+        (0, format!("Filled terminal {tab}'s prompt line.").as_str())
+    );
 
     core.shutdown();
 }
@@ -346,13 +350,13 @@ async fn send_refuses_controls_and_ended() {
     .await;
 
     // The core's own line, as it is, and nothing reaches the session.
-    let o = run(home.path(), &["send", "t1", "a\nb"]).await;
+    let o = run(home.path(), &["send", &tab, "a\nb"]).await;
     assert_eq!((o.code, o.out.as_str()), (1, ""));
     assert_eq!(
         o.err.trim_end(),
         "The text can't hold line breaks or other control characters: Marshell never presses Enter."
     );
-    let o = run(home.path(), &["send", "t1", &"x".repeat(4001)]).await;
+    let o = run(home.path(), &["send", &tab, &"x".repeat(4001)]).await;
     assert_eq!((o.code, o.err.trim_end()), (1, "The text is over 4000 characters."));
     assert!(!rows_of(&core, &tab).iter().any(|r| r.contains("xxxx")));
 
@@ -368,9 +372,12 @@ async fn send_refuses_controls_and_ended() {
         assert!(Instant::now() < deadline, "the shell never exited");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    let o = run(home.path(), &["send", "t1", "hi"]).await;
+    let o = run(home.path(), &["send", &tab, "hi"]).await;
     assert_eq!((o.code, o.out.as_str()), (1, ""));
-    assert_eq!(o.err.trim_end(), "Terminal t1 has ended, so it can't take text.");
+    assert_eq!(
+        o.err.trim_end(),
+        format!("Terminal {tab} has ended, so it can't take text.")
+    );
 
     core.shutdown();
 }
@@ -421,18 +428,18 @@ async fn new_creates_then_fills() {
     )
     .await;
     assert_eq!((o.code, o.err.as_str()), (0, ""), "{}", o.out);
+    let list = run(home.path(), &["list", "--json"]).await;
+    let json: serde_json::Value = serde_json::from_str(&list.out).unwrap();
+    let id = json[0]["id"].as_str().unwrap().to_string();
     assert_eq!(
         o.out,
-        "Started terminal t1.
-Filled terminal t1's prompt line.
+        format!(
+            "Started terminal {id}.
+Filled terminal {id}'s prompt line.
 "
+        )
     );
-    let o = run(home.path(), &["list", "--json"]).await;
-    let json: serde_json::Value = serde_json::from_str(&o.out).unwrap();
-    assert_eq!(
-        (json[0]["id"].clone(), json[0]["name"].clone()),
-        ("t1".into(), "build".into())
-    );
+    assert_eq!(json[0]["name"], "build");
     assert_eq!(json[0]["state"], "running");
     let tab = json[0]["tab_id"].as_str().unwrap().to_string();
     wait_for("the text", || {
@@ -449,17 +456,21 @@ Filled terminal t1's prompt line.
 
     // Without --cwd the session starts in the CLI's own folder, and without --prompt nothing is filled.
     let o = run(home.path(), &["new"]).await;
+    let list = run(home.path(), &["list", "--json"]).await;
+    let json: serde_json::Value = serde_json::from_str(&list.out).unwrap();
+    let id = json[1]["id"].as_str().unwrap();
     assert_eq!(
         (o.code, o.out.as_str(), o.err.as_str()),
         (
             0,
-            "Started terminal t2.
-",
+            format!(
+                "Started terminal {id}.
+"
+            )
+            .as_str(),
             ""
         )
     );
-    let o = run(home.path(), &["list", "--json"]).await;
-    let json: serde_json::Value = serde_json::from_str(&o.out).unwrap();
     let cwd = std::env::current_dir().unwrap();
     assert_eq!(
         std::path::Path::new(json[1]["cwd"].as_str().unwrap())
@@ -483,8 +494,8 @@ async fn focus_posts_the_tab() {
     let windowed = core_with_focus(home.path(), Some(sink)).await;
     let tab = start_cmd(&windowed, work.path()).await;
 
-    // An id resolves to its tab, and so does a tab id.
-    let o = run(home.path(), &["focus", "t1"]).await;
+    // An id resolves to its tab, whatever the case.
+    let o = run(home.path(), &["focus", &tab.to_uppercase()]).await;
     assert_eq!((o.code, o.out.as_str(), o.err.as_str()), (0, "", ""));
     let o = run(home.path(), &["focus", &tab]).await;
     assert_eq!((o.code, o.out.as_str(), o.err.as_str()), (0, "", ""));
@@ -498,8 +509,8 @@ async fn focus_posts_the_tab() {
     // A core without a window says so.
     let home = tempfile::tempdir().unwrap();
     let bare = core(home.path()).await;
-    start_cmd(&bare, work.path()).await;
-    let o = run(home.path(), &["focus", "t1"]).await;
+    let bare_tab = start_cmd(&bare, work.path()).await;
+    let o = run(home.path(), &["focus", &bare_tab]).await;
     assert_eq!(
         (o.code, o.err.trim_end()),
         (1, "Marshell's window isn't there to focus.")

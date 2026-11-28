@@ -238,7 +238,6 @@ mod tests {
     fn the_project_is_the_folders_name() {
         let info = |project: &str| marshell_protocol::api::SessionInfo {
             tab_id: "t".into(),
-            terminal_id: "t1".into(),
             name: "n".into(),
             agent: None,
             profile_id: "p".into(),

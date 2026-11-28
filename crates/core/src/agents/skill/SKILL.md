@@ -11,12 +11,12 @@ Use it only when `MARSHELL_TAB_ID` is set. Without it you are not inside Marshel
 
 ## Finding a terminal
 
-The person names a terminal by its project and its name, as Marshell shows it: "billing · claude" is the terminal named `claude` whose `project` folder is named `billing`. Find it in `marshell list --json` and use its `id`, such as `t7`, in the commands below. Two terminals can have the same name: when more than one matches, or none does, ask the person which one they mean. Tell the person about a terminal by its project and name, not by its id, which Marshell doesn't show.
+The person names a terminal by its project and its name, as Marshell shows it: "billing · claude" is the terminal named `claude` whose `project` folder is named `billing`. Find it in `marshell list --json` and use its `id`, such as `t3fa91c02b7de`, in the commands below. Two terminals can have the same name: when more than one matches, or none does, ask the person which one they mean. Tell the person about a terminal by its project and name, not by its id, which Marshell doesn't show.
 
 ## Commands
 
-- `marshell list --json`: the open terminals as JSON, each with `id`, `tab_id`, `name`, `agent`, `state` (`running`, `ended` or `exited`), `cwd`, `project` (the project's folder), `mode` and `elevated` (true when the terminal runs as administrator). Read this, not the plain table.
-- `marshell send <terminal> "<text>"`: puts the text on that terminal's prompt line. Marshell never presses Enter: the person reads it and sends it. `<terminal>` is an id such as `t7`, or a tab id. The text is one line, at most 4000 characters.
+- `marshell list --json`: the open terminals as JSON, each with `id` and `tab_id` (the same id), `name`, `agent`, `state` (`running`, `ended` or `exited`), `cwd`, `project` (the project's folder), `mode` and `elevated` (true when the terminal runs as administrator). Read this, not the plain table.
+- `marshell send <terminal> "<text>"`: puts the text on that terminal's prompt line. Marshell never presses Enter: the person reads it and sends it. `<terminal>` is a terminal's id, such as `t3fa91c02b7de`. The text is one line, at most 4000 characters.
 - `marshell new --agent <agent> [--cwd <folder>] [--prompt "<text>"] [--mode <mode>] [--name <name>]`: starts a terminal. `<agent>` is an agent id such as `claude`, `codex` or `antigravity`. `--prompt` fills the new terminal's prompt line once the agent is ready, without pressing Enter. `<mode>` is `manual`, `plan`, `auto-edit`, `full-auto`, `bypass` or `dont-ask`.
 - `marshell focus <terminal>`: brings Marshell's window to that terminal.
 - `marshell open <address or file>...`: opens each as a tab in the side pane of your own terminal, in the background. The person sees a mark on the tab and selects it when they want to. An address starts with `http://` or `https://`; anything else is a file path. `--terminal <terminal>` names another terminal.

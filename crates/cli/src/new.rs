@@ -84,7 +84,7 @@ pub fn run(
             return 1;
         }
     };
-    let id = created.terminal_id.as_str();
+    let id = created.tab_id.as_str();
     let _ = writeln!(out, "Started terminal {id}.");
     let Some(prompt) = options.prompt else {
         return 0;

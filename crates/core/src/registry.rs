@@ -229,34 +229,9 @@ struct State {
     last_generation: u64,
     /// Newest first.
     closed: VecDeque<Entry>,
-    /// The number the next terminal's id takes (`t{n}`), from 1. It only goes up and lives under the same lock as the
-    /// rows, so an id is handed out once and two reserves at once never share one. `clear` leaves it, and layout.json
-    /// keeps it, so the id of a closed terminal is not given again, even after a restart.
-    ///
-    /// Gaps are expected: each time the shell panel opens it takes an id even if its shell never moves to the list; a
-    /// reopened terminal is a new tab, so it gets a new id; and the panel's shell is not in `marshell list` until it
-    /// moves there.
-    next_terminal: u32,
-}
-
-/// The number in a valid saved id: `t` and a decimal from 1 with no leading zero, below `u32::MAX` so the counter can
-/// always move past it. Read without overflow.
-fn parse_terminal_id(id: &str) -> Option<u32> {
-    let digits = id.strip_prefix('t')?;
-    if digits.is_empty() || digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    digits.parse::<u32>().ok().filter(|n| *n < u32::MAX)
 }
 
 impl State {
-    /// The next terminal id, and the counter moved past it.
-    fn take_terminal_id(&mut self) -> String {
-        let id = format!("t{}", self.next_terminal);
-        self.next_terminal = self.next_terminal.saturating_add(1);
-        id
-    }
-
     fn snapshot(&self) -> SessionsSnapshot {
         SessionsSnapshot {
             sessions: self.open.iter().map(|e| e.info.clone()).collect(),
@@ -287,7 +262,6 @@ impl Registry {
             open: Vec::new(),
             last_generation: 0,
             closed: VecDeque::new(),
-            next_terminal: 1,
         };
         let (tx, _rx) = watch::channel(state.snapshot());
         Self {
@@ -296,23 +270,9 @@ impl Registry {
         }
     }
 
-    /// Hands out the next terminal id without a row, for the shell panel's shell: it starts with the id in its
-    /// environment and gets its row later, through `adopt`. The layout saver hears of it, so the counter is written.
-    pub fn take_terminal_id(&self) -> String {
-        let mut state = self.state.lock().unwrap();
-        let id = state.take_terminal_id();
-        self.tx.send_replace(state.snapshot());
-        id
-    }
-
-    /// The number the next terminal's id takes: what layout.json keeps as `next_terminal`.
-    pub fn next_terminal(&self) -> u32 {
-        self.state.lock().unwrap().next_terminal
-    }
-
-    /// Adds a Running row at the end and returns its terminal id (the next one) and the generation of the process
-    /// about to start. Two rows may have the same name; nothing is added to it.
-    pub fn reserve(&self, tab_id: &str, relaunch: Relaunch) -> (String, u64) {
+    /// Adds a Running row at the end and returns the generation of the process about to start. Two rows may have the
+    /// same name; nothing is added to it.
+    pub fn reserve(&self, tab_id: &str, relaunch: Relaunch) -> u64 {
         self.reserve_script(tab_id, relaunch, None, None)
     }
 
@@ -324,36 +284,25 @@ impl Registry {
         relaunch: Relaunch,
         script: Option<ScriptKind>,
         setup: Option<SetupResult>,
-    ) -> (String, u64) {
-        // One critical section: the generation, the id and the row, so the counter moves with the row.
+    ) -> u64 {
+        // One critical section: the generation and the row.
         let mut state = self.state.lock().unwrap();
         let generation = state.next_generation();
-        let terminal_id = state.take_terminal_id();
-        self.push_row(
-            &mut state,
-            tab_id,
-            terminal_id.clone(),
-            relaunch,
-            generation,
-            script,
-            setup,
-        );
-        (terminal_id, generation)
+        self.push_row(&mut state, tab_id, relaunch, generation, script, setup);
+        generation
     }
 
-    /// Adds a Running row at the end for a process that is already running (the shell panel's), with the id
-    /// `take_terminal_id` gave it and whose exit callback was built with `generation`.
-    pub fn adopt(&self, tab_id: &str, terminal_id: String, relaunch: Relaunch, generation: u64) {
+    /// Adds a Running row at the end for a process that is already running (the shell panel's), whose exit callback
+    /// was built with `generation`. The row's id is `tab_id`, the one the process started with.
+    pub fn adopt(&self, tab_id: &str, relaunch: Relaunch, generation: u64) {
         let mut state = self.state.lock().unwrap();
-        self.push_row(&mut state, tab_id, terminal_id, relaunch, generation, None, None);
+        self.push_row(&mut state, tab_id, relaunch, generation, None, None);
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn push_row(
         &self,
         state: &mut State,
         tab_id: &str,
-        terminal_id: String,
         relaunch: Relaunch,
         generation: u64,
         script: Option<ScriptKind>,
@@ -363,7 +312,6 @@ impl Registry {
         state.open.push(Entry {
             info: SessionInfo {
                 tab_id: tab_id.to_string(),
-                terminal_id,
                 name,
                 agent: relaunch.agent.clone(),
                 profile_id: relaunch.profile_id.clone(),
@@ -407,32 +355,16 @@ impl Registry {
         self.tx.send_replace(state.snapshot());
     }
 
-    /// Adds the saved tabs as Ended rows, in the given order, with their ids.
+    /// Adds the saved tabs as Ended rows, in the given order, with their tab ids.
     /// Nothing is started.
-    /// The counter becomes the largest of its value, `next_terminal` (what layout.json kept) and one past the highest
-    /// valid saved id. Then each tab in saved order keeps its terminal id when it is valid and no earlier tab took it,
-    /// and otherwise takes the next fresh one (always past every valid saved id, so never one a later tab keeps), so
-    /// a layout from before ids gets t1, t2... in saved order.
     /// `relaunch_of` says how each tab would be started again.
-    pub fn seed_ended(&self, tabs: &[SavedTab], next_terminal: u32, relaunch_of: impl Fn(&SavedTab) -> Relaunch) {
+    pub fn seed_ended(&self, tabs: &[SavedTab], relaunch_of: impl Fn(&SavedTab) -> Relaunch) {
         let mut state = self.state.lock().unwrap();
-        let past_saved = tabs
-            .iter()
-            .filter_map(|t| parse_terminal_id(&t.terminal_id))
-            .max()
-            .map_or(1, |n| n + 1);
-        state.next_terminal = state.next_terminal.max(next_terminal).max(past_saved);
-        let mut kept: std::collections::HashSet<u32> = std::collections::HashSet::new();
         for tab in tabs {
             let generation = state.next_generation();
-            let terminal_id = match parse_terminal_id(&tab.terminal_id) {
-                Some(n) if kept.insert(n) => tab.terminal_id.clone(),
-                _ => state.take_terminal_id(),
-            };
             state.open.push(Entry {
                 info: SessionInfo {
                     tab_id: tab.tab_id.clone(),
-                    terminal_id,
                     name: tab.name.clone(),
                     agent: tab.agent.clone(),
                     profile_id: tab.profile_id.clone(),
@@ -485,7 +417,6 @@ impl Registry {
             .iter()
             .map(|e| SavedTab {
                 tab_id: e.info.tab_id.clone(),
-                terminal_id: e.info.terminal_id.clone(),
                 name: e.info.name.clone(),
                 agent: e.info.agent.clone(),
                 profile_id: e.info.profile_id.clone(),
@@ -587,7 +518,7 @@ impl Registry {
         }
     }
 
-    /// A spawn failed: drop the row. Not added to closed. Its terminal id is not given out again.
+    /// A spawn failed: drop the row. Not added to closed.
     pub fn release(&self, tab_id: &str) {
         let mut state = self.state.lock().unwrap();
         let before = state.open.len();
@@ -1587,12 +1518,8 @@ mod tests {
         state.open.iter().find(|e| e.info.tab_id == tab_id).unwrap().generation
     }
 
-    fn tab_and_terminal_ids(reg: &Registry) -> Vec<(String, String)> {
-        reg.snapshot()
-            .sessions
-            .iter()
-            .map(|s| (s.tab_id.clone(), s.terminal_id.clone()))
-            .collect()
+    fn tab_ids(reg: &Registry) -> Vec<String> {
+        reg.snapshot().sessions.iter().map(|s| s.tab_id.clone()).collect()
     }
 
     #[test]
@@ -1617,7 +1544,7 @@ mod tests {
     #[test]
     fn stale_exit_is_ignored() {
         let reg = Registry::new();
-        let (_, first) = reg.reserve(
+        let first = reg.reserve(
             "t1",
             Relaunch {
                 agent: Some("claude".into()),
@@ -1856,7 +1783,6 @@ mod tests {
         assert_eq!(spec.mode, Some(SessionMode::Bypass));
         let snap = reg.snapshot();
         assert_eq!(snap.sessions[0].tab_id, "a");
-        assert_eq!(snap.sessions[0].terminal_id, "t1");
         assert_eq!(snap.sessions[0].state, SessionState::Running);
         assert_eq!(snap.sessions[0].command, CommandState::Unknown);
         assert_eq!(snap.sessions[0].mode, Some(SessionMode::Bypass));
@@ -1865,109 +1791,22 @@ mod tests {
         assert_eq!(snap.sessions[1].command, CommandState::Running);
     }
 
-    /// The terminal ids of the open rows, in order.
-    fn ids(reg: &Registry) -> Vec<String> {
-        reg.snapshot().sessions.into_iter().map(|s| s.terminal_id).collect()
-    }
-
     #[test]
-    fn ids_count_up_and_are_never_reused() {
+    fn adopt_adds_a_row_with_the_tab_id_it_is_given() {
         let reg = Registry::new();
-        assert_eq!(reg.reserve("a", relaunch("A")).0, "t1");
-        assert_eq!(reg.reserve("b", relaunch("B")).0, "t2");
-        assert_eq!(reg.reserve("c", relaunch("C")).0, "t3");
-        reg.close("c");
-        assert_eq!(reg.reserve("d", relaunch("D")).0, "t4");
-        assert_eq!(ids(&reg), vec!["t1", "t2", "t4"]);
+        reg.adopt("p", relaunch("Shell"), 0);
+        assert_eq!(reg.row("p").unwrap().tab_id, "p");
+        assert_eq!(tab_ids(&reg), vec!["p"]);
     }
 
     #[test]
-    fn reorder_never_changes_ids() {
+    fn reorder_keeps_the_rows() {
         let reg = Registry::new();
         reg.reserve("a", relaunch("A"));
         reg.reserve("b", relaunch("B"));
         reg.reserve("c", relaunch("C"));
         assert!(reg.reorder(&["c".into(), "a".into(), "b".into()]));
-        let rows: Vec<(String, String)> = reg
-            .snapshot()
-            .sessions
-            .into_iter()
-            .map(|s| (s.tab_id, s.terminal_id))
-            .collect();
-        assert_eq!(
-            rows,
-            vec![
-                ("c".to_string(), "t3".to_string()),
-                ("a".to_string(), "t1".to_string()),
-                ("b".to_string(), "t2".to_string())
-            ]
-        );
-    }
-
-    #[test]
-    fn take_terminal_id_moves_the_counter_and_wakes_the_saver() {
-        let reg = Registry::new();
-        let mut rx = reg.subscribe();
-        rx.borrow_and_update();
-        assert_eq!(reg.take_terminal_id(), "t1");
-        assert!(rx.has_changed().unwrap(), "the saver must hear that the counter moved");
-        assert_eq!(reg.reserve("a", relaunch("A")).0, "t2");
-        assert_eq!(reg.next_terminal(), 3);
-    }
-
-    #[test]
-    fn adopt_keeps_the_id_it_is_given() {
-        let reg = Registry::new();
-        let id = reg.take_terminal_id();
-        reg.adopt("p", id.clone(), relaunch("Shell"), 0);
-        assert_eq!(reg.row("p").unwrap().terminal_id, id);
-        assert_eq!(reg.next_terminal(), 2);
-    }
-
-    #[test]
-    fn clear_keeps_the_counter() {
-        let reg = Registry::new();
-        reg.reserve("a", relaunch("A"));
-        reg.reserve("b", relaunch("B"));
-        reg.clear();
-        assert_eq!(reg.reserve("c", relaunch("C")).0, "t3");
-    }
-
-    #[test]
-    fn reserves_at_once_never_share_an_id() {
-        let reg = std::sync::Arc::new(Registry::new());
-        let threads: Vec<_> = (0..8)
-            .map(|n| {
-                let reg = reg.clone();
-                std::thread::spawn(move || {
-                    (0..25)
-                        .map(|i| reg.reserve(&format!("x{n}-{i}"), relaunch("S")).0)
-                        .collect::<Vec<_>>()
-                })
-            })
-            .collect();
-        let mut all: Vec<String> = threads.into_iter().flat_map(|t| t.join().unwrap()).collect();
-        all.sort();
-        all.dedup();
-        assert_eq!(all.len(), 200);
-        assert_eq!(reg.next_terminal(), 201);
-    }
-
-    #[test]
-    fn reorder_keeps_ids() {
-        let reg = Registry::new();
-        reg.reserve("a", relaunch("A"));
-        reg.reserve("b", relaunch("B"));
-        reg.reserve("c", relaunch("C"));
-        assert!(reg.reorder(&["c".into(), "a".into(), "b".into()]));
-        assert_eq!(
-            tab_and_terminal_ids(&reg),
-            vec![
-                ("c".into(), "t3".into()),
-                ("a".into(), "t1".into()),
-                ("b".into(), "t2".into())
-            ]
-        );
+        assert_eq!(tab_ids(&reg), vec!["c", "a", "b"]);
     }
 
     #[test]
@@ -1975,24 +1814,22 @@ mod tests {
         let reg = Registry::new();
         reg.reserve("a", relaunch("A"));
         reg.reserve("b", relaunch("B"));
-        let before = tab_and_terminal_ids(&reg);
+        let before = tab_ids(&reg);
         assert!(!reg.reorder(&["a".into()]));
         assert!(!reg.reorder(&["a".into(), "b".into(), "c".into()]));
         assert!(!reg.reorder(&["a".into(), "a".into()]));
-        assert_eq!(tab_and_terminal_ids(&reg), before);
+        assert_eq!(tab_ids(&reg), before);
     }
 
     #[test]
-    fn registry_marks_exit_and_keeps_its_id() {
+    fn registry_marks_exit_and_keeps_its_row() {
         let reg = Registry::new();
         reg.reserve("a", relaunch("A"));
         reg.reserve("b", relaunch("B"));
         reg.mark_exited("b", generation_of(&reg, "b"), 3);
         let snap = reg.snapshot();
         assert_eq!(snap.sessions[1].state, SessionState::Exited { code: 3 });
-        assert_eq!(snap.sessions[1].terminal_id, "t2");
-        // The id stays with the exited row, and the next terminal gets the next one.
-        assert_eq!(reg.reserve("c", relaunch("C")).0, "t3");
+        assert_eq!(snap.sessions[1].tab_id, "b");
     }
 
     #[test]
@@ -2002,8 +1839,6 @@ mod tests {
         reg.release("a");
         let snap = reg.snapshot();
         assert!(snap.sessions.is_empty() && snap.closed.is_empty());
-        // The id of a row that never started is not given out again.
-        assert_eq!(reg.reserve("b", relaunch("B")).0, "t2");
     }
 
     #[test]
@@ -2185,15 +2020,9 @@ mod tests {
         assert!(snap.sessions.is_empty() && snap.closed.is_empty());
     }
 
-    /// A saved tab whose terminal id is `t{n}`.
-    fn saved(id: &str, n: u32, name: &str) -> SavedTab {
-        saved_with(id, &format!("t{n}"), name)
-    }
-
-    fn saved_with(id: &str, terminal_id: &str, name: &str) -> SavedTab {
+    fn saved(id: &str, name: &str) -> SavedTab {
         SavedTab {
             tab_id: id.into(),
-            terminal_id: terminal_id.into(),
             name: name.into(),
             agent: Some("claude".into()),
             profile_id: "pwsh".into(),
@@ -2206,11 +2035,7 @@ mod tests {
     }
 
     fn seed(reg: &Registry, tabs: &[SavedTab]) {
-        seed_next(reg, tabs, 0);
-    }
-
-    fn seed_next(reg: &Registry, tabs: &[SavedTab], next_terminal: u32) {
-        reg.seed_ended(tabs, next_terminal, |t| Relaunch {
+        reg.seed_ended(tabs, |t| Relaunch {
             elevated: false,
             profile_id: t.profile_id.clone(),
             agent: t.agent.clone(),
@@ -2237,90 +2062,27 @@ mod tests {
     }
 
     #[test]
-    fn seed_ended_keeps_order_and_ids() {
+    fn seed_ended_keeps_order_and_tab_ids() {
         let reg = Registry::new();
-        seed(&reg, &[saved("b", 5, "Beta"), saved("a", 2, "Alpha")]);
+        seed(&reg, &[saved("b", "Beta"), saved("a", "Alpha")]);
         let snap = reg.snapshot();
         let rows: Vec<_> = snap
             .sessions
             .iter()
-            .map(|s| (s.tab_id.as_str(), s.terminal_id.as_str(), s.name.as_str()))
+            .map(|s| (s.tab_id.as_str(), s.name.as_str()))
             .collect();
-        assert_eq!(rows, vec![("b", "t5", "Beta"), ("a", "t2", "Alpha")]);
+        assert_eq!(rows, vec![("b", "Beta"), ("a", "Alpha")]);
         for row in &snap.sessions {
             assert_eq!(row.state, SessionState::Ended);
             assert_eq!(row.command, CommandState::Unknown);
             assert_eq!(row.agent.as_deref(), Some("claude"));
             assert_eq!((row.profile_id.as_str(), row.cwd.as_str()), ("pwsh", "C:/work"));
         }
-        // The counter runs past the highest saved id, and the saved tabs carry their ids on.
-        assert_eq!(reg.reserve("c", relaunch("C")).0, "t6");
+        reg.reserve("c", relaunch("C"));
         assert_eq!(
-            reg.saved_tabs()
-                .iter()
-                .map(|t| t.terminal_id.as_str())
-                .collect::<Vec<_>>(),
-            vec!["t5", "t2", "t6"]
+            reg.saved_tabs().iter().map(|t| t.tab_id.as_str()).collect::<Vec<_>>(),
+            vec!["b", "a", "c"]
         );
-    }
-
-    #[test]
-    fn a_restart_keeps_ids_and_the_counter() {
-        let reg = Registry::new();
-        seed_next(&reg, &[saved("a", 1, "A"), saved("b", 4, "B")], 6);
-        assert_eq!(ids(&reg), vec!["t1", "t4"]);
-        assert_eq!(reg.reserve("c", relaunch("C")).0, "t6");
-    }
-
-    #[test]
-    fn the_counter_runs_past_the_highest_saved_id() {
-        let reg = Registry::new();
-        seed_next(&reg, &[saved("a", 9, "A")], 3);
-        assert_eq!(ids(&reg), vec!["t9"]);
-        assert_eq!(reg.reserve("c", relaunch("C")).0, "t10");
-    }
-
-    #[test]
-    fn an_old_layout_gets_ids_in_saved_order() {
-        let reg = Registry::new();
-        let tabs = [
-            saved_with("a", "", "A"),
-            saved_with("b", "", "B"),
-            saved_with("c", "", "C"),
-        ];
-        seed_next(&reg, &tabs, 0);
-        assert_eq!(ids(&reg), vec!["t1", "t2", "t3"]);
-        assert_eq!(reg.reserve("d", relaunch("D")).0, "t4");
-        // Saved, they keep those ids at the next restart.
-        let again = Registry::new();
-        seed_next(&again, &reg.saved_tabs(), reg.next_terminal());
-        assert_eq!(ids(&again), vec!["t1", "t2", "t3", "t4"]);
-    }
-
-    #[test]
-    fn a_saved_id_that_is_taken_or_malformed_gets_a_fresh_one() {
-        let reg = Registry::new();
-        let tabs: Vec<SavedTab> = ["t2", "t2", "x", "t0", "t02", "t4294967295"]
-            .iter()
-            .enumerate()
-            .map(|(i, id)| saved_with(&format!("tab{i}"), id, "T"))
-            .collect();
-        seed_next(&reg, &tabs, 0);
-        assert_eq!(ids(&reg), vec!["t2", "t3", "t4", "t5", "t6", "t7"]);
-        assert_eq!(reg.next_terminal(), 8);
-    }
-
-    #[test]
-    fn saved_tabs_carry_their_ids() {
-        let reg = Registry::new();
-        reg.reserve("a", relaunch("A"));
-        reg.reserve("b", relaunch("B"));
-        let tabs = reg.saved_tabs();
-        assert_eq!(
-            tabs.iter().map(|t| t.terminal_id.as_str()).collect::<Vec<_>>(),
-            vec!["t1", "t2"]
-        );
-        assert_eq!(reg.next_terminal(), 3);
     }
 
     #[test]
@@ -2337,14 +2099,7 @@ mod tests {
             tabs.iter().map(|t| t.tab_id.as_str()).collect::<Vec<_>>(),
             vec!["b", "a"]
         );
-        assert_eq!(
-            (
-                tabs[0].terminal_id.as_str(),
-                tabs[0].name.as_str(),
-                tabs[0].cwd.as_str()
-            ),
-            ("t2", "B", "C:/work")
-        );
+        assert_eq!((tabs[0].name.as_str(), tabs[0].cwd.as_str()), ("B", "C:/work"));
     }
 
     fn running(program: &str) -> Option<Foreground> {

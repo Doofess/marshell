@@ -115,7 +115,6 @@ mod tests {
         SessionsSnapshot {
             sessions: vec![SessionInfo {
                 tab_id: "t1".into(),
-                terminal_id: "t1".into(),
                 name: "s1".into(),
                 agent: Some("claude".into()),
                 profile_id: "p".into(),
@@ -215,7 +214,6 @@ mod tests {
         let mut snap = snapshot(LiveState::Working, 1);
         let mut second = snap.sessions[0].clone();
         second.tab_id = "t2".into();
-        second.terminal_id = "t2".into();
         snap.sessions.push(second);
         poll(&state, &mut engine, &snap, 720, start);
         for row in &mut snap.sessions {

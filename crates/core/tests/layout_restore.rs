@@ -130,7 +130,6 @@ async fn restart_restores_tabs_as_ended() {
     for (row, old) in rows.iter().zip(before["sessions"].as_array().unwrap()) {
         assert_eq!(row["state"]["kind"], "ended");
         assert_eq!(row["tab_id"], old["tab_id"]);
-        assert_eq!(row["terminal_id"], old["terminal_id"]);
         assert_eq!(row["name"], old["name"]);
         assert_eq!(row["profile_id"], "sleeper");
     }
@@ -140,141 +139,15 @@ async fn restart_restores_tabs_as_ended() {
     assert_eq!(second.live_session_count(), 0);
 }
 
-/// The counter in layout.json, or None while the file is missing or half-read.
-fn saved_counter(home: &Path) -> Option<u64> {
-    let text = std::fs::read(home.join("layout.json")).ok()?;
-    let doc: serde_json::Value = serde_json::from_slice(&text).ok()?;
-    Some(doc["next_terminal"].as_u64().unwrap_or(0))
-}
-
-/// Polls until layout.json holds exactly this counter.
-async fn wait_for_counter(home: &Path, want: u64) {
-    let start = Instant::now();
-    loop {
-        let got = saved_counter(home);
-        if got == Some(want) {
-            return;
-        }
-        assert!(
-            start.elapsed() < Duration::from_secs(5),
-            "layout.json never held next_terminal {want}; last read: {got:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-}
-
-/// Creates a terminal and returns the whole response.
-async fn create_json(app: &axum::Router, name: &str, cwd: Option<&Path>) -> serde_json::Value {
-    let mut body = serde_json::json!({ "cols": 80, "rows": 24, "profile_id": "sleeper", "name": name });
-    if let Some(cwd) = cwd {
-        body["cwd"] = cwd.to_string_lossy().into_owned().into();
-    }
-    let res = app
-        .clone()
-        .oneshot(api("POST", "/v1/sessions", Some(body)))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    json_of(res).await
-}
-
+/// A layout.json in the shape the app wrote before terminal ids (tabs with `number`, no other id) still restores its
+/// tabs, with the same tab ids, in saved order.
 #[tokio::test]
-async fn layout_writes_keep_the_counter() {
-    let home = tempfile::tempdir().unwrap();
-    let folder = tempfile::tempdir().unwrap();
-    let state = state_in(home.path());
-    let app = router(state.clone());
-    create(&app, "alpha").await;
-    create(&app, "beta").await;
-    wait_for_counter(home.path(), 3).await;
-
-    // The view's PUT writes the file itself.
-    let res = app.clone().oneshot(api("GET", "/v1/layout", None)).await.unwrap();
-    let mut view = json_of(res).await["view"].clone();
-    view["sidebar_width"] = 300.into();
-    let res = app
-        .clone()
-        .oneshot(api("PUT", "/v1/layout/view", Some(view)))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::NO_CONTENT);
-    assert_eq!(
-        saved_counter(home.path()),
-        Some(3),
-        "the view write dropped the counter"
-    );
-
-    // So does the launcher's remember, which runs before the create answers and before the saver's delay is up.
-    let third = create_json(&app, "gamma", Some(folder.path())).await;
-    assert_eq!(third["terminal_id"], "t3");
-    let counter = saved_counter(home.path()).unwrap();
-    assert!(counter >= 3, "the launcher write dropped the counter: {counter}");
-    let doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(home.path().join("layout.json")).unwrap()).unwrap();
-    assert_eq!(
-        doc["launcher"].as_object().map(|l| l.len()),
-        Some(1),
-        "the choice was written"
-    );
-    wait_for_counter(home.path(), 4).await;
-
-    for row in sessions(&app).await["sessions"].as_array().unwrap() {
-        if let Some(session) = state.remove_session(row["tab_id"].as_str().unwrap()) {
-            session.force_kill();
-        }
-    }
-}
-
-#[tokio::test]
-async fn a_closed_newest_id_is_not_given_again_after_a_restart() {
-    let home = tempfile::tempdir().unwrap();
-    let first = state_in(home.path());
-    let app = router(first.clone());
-    let a = create_json(&app, "alpha", None).await;
-    let b = create_json(&app, "beta", None).await;
-    assert_eq!(a["terminal_id"], "t1");
-    assert_eq!(b["terminal_id"], "t2");
-    let res = app
-        .clone()
-        .oneshot(api(
-            "DELETE",
-            &format!("/v1/sessions/{}", b["tab_id"].as_str().unwrap()),
-            None,
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::NO_CONTENT);
-    wait_for_saved(home.path(), &["alpha"]).await;
-    wait_for_counter(home.path(), 3).await;
-
-    if let Some(session) = first.remove_session(a["tab_id"].as_str().unwrap()) {
-        session.force_kill();
-    }
-    drop(app);
-    drop(first);
-    let second = state_in(home.path());
-    let app = router(second.clone());
-    let rows = sessions(&app).await;
-    assert_eq!(
-        rows["sessions"][0]["terminal_id"], "t1",
-        "a restored terminal keeps its id"
-    );
-    let again = create_json(&app, "gamma", None).await;
-    assert_eq!(again["terminal_id"], "t3", "t2 was closed and must not come back");
-    for row in sessions(&app).await["sessions"].as_array().unwrap() {
-        if let Some(session) = second.remove_session(row["tab_id"].as_str().unwrap()) {
-            session.force_kill();
-        }
-    }
-}
-
-#[tokio::test]
-async fn a_layout_from_before_ids_gets_ids_in_saved_order() {
+async fn a_layout_in_the_shape_of_before_restores_its_tabs() {
     let home = tempfile::tempdir().unwrap();
     let tab = |id: &str, n: u32| serde_json::json!({ "tab_id": id, "number": n, "name": id, "agent": null, "profile_id": "sleeper", "cwd": "C:/work" });
     let saved = serde_json::json!({
         "version": 1,
-        "tabs": [tab("ta", 1), tab("tb", 2)],
+        "tabs": [tab("ta", 3), tab("tb", 1)],
         "view": { "panes": [null], "active": 0, "sidebar": "expanded", "sidebar_width": 288, "shell_hidden": false, "grouped": false },
         "launcher": {}
     });
@@ -282,15 +155,15 @@ async fn a_layout_from_before_ids_gets_ids_in_saved_order() {
     let state = state_in(home.path());
     let app = router(state.clone());
     let rows = sessions(&app).await;
-    assert_eq!(rows["sessions"][0]["terminal_id"], "t1");
-    assert_eq!(rows["sessions"][1]["terminal_id"], "t2");
-    let next = create_json(&app, "gamma", None).await;
-    assert_eq!(next["terminal_id"], "t3");
-    wait_for_counter(home.path(), 4).await;
-    for row in sessions(&app).await["sessions"].as_array().unwrap() {
-        if let Some(session) = state.remove_session(row["tab_id"].as_str().unwrap()) {
-            session.force_kill();
-        }
+    let tabs: Vec<&str> = rows["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["tab_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(tabs, ["ta", "tb"]);
+    for row in rows["sessions"].as_array().unwrap() {
+        assert_eq!(row["state"]["kind"], "ended");
     }
 }
 

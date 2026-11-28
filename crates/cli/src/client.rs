@@ -15,8 +15,8 @@ pub struct NotRunning;
 /// Printed when the app is closed.
 pub const NOT_RUNNING: &str = "Marshell isn't running.";
 
-/// Printed for a bare number where a terminal is wanted: terminals were numbered once, and are named by id now.
-pub const NUMBERS_GONE: &str = "Terminals have ids now, such as t7. `marshell list` prints them.";
+/// Printed for a bare number where a terminal is wanted: terminals were numbered once, and have ids now.
+pub const NUMBERS_GONE: &str = "Terminal numbers are gone. Use the ID from `marshell list`.";
 
 /// Why the core did not fill a prompt line. Each one prints as one line.
 #[derive(Debug, PartialEq, Eq)]
@@ -32,15 +32,15 @@ pub enum Refusal {
 }
 
 impl Refusal {
-    /// The line to print for the terminal with id `terminal_id`.
-    pub fn message(&self, terminal_id: &str) -> String {
+    /// The line to print for the terminal with id `id`.
+    pub fn message(&self, id: &str) -> String {
         match self {
             Refusal::Line(line) => line.clone(),
-            Refusal::Ended => format!("Terminal {terminal_id} has ended, so it can't take text."),
+            Refusal::Ended => format!("Terminal {id} has ended, so it can't take text."),
             Refusal::NotReady => {
-                format!("Terminal {terminal_id} wasn't ready within 30 s, so its prompt line wasn't filled.")
+                format!("Terminal {id} wasn't ready within 30 s, so its prompt line wasn't filled.")
             }
-            Refusal::Waiting => format!("Terminal {terminal_id} is waiting for an answer, so it can't take text."),
+            Refusal::Waiting => format!("Terminal {id} is waiting for an answer, so it can't take text."),
         }
     }
 }
@@ -176,16 +176,13 @@ pub fn number_form(arg: &str) -> bool {
     !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// The open terminal `arg` names: the first open row whose id or tab id equals it, ignoring ASCII case. A closed row
-/// never matches.
+/// The open terminal `arg` names: the first open row whose id (its tab id) equals it, ignoring ASCII case. A closed
+/// row never matches.
 pub fn resolve<'a>(snapshot: &'a SessionsSnapshot, arg: &str) -> Option<&'a SessionInfo> {
     if arg.is_empty() {
         return None;
     }
-    snapshot
-        .sessions
-        .iter()
-        .find(|s| s.terminal_id.eq_ignore_ascii_case(arg) || s.tab_id.eq_ignore_ascii_case(arg))
+    snapshot.sessions.iter().find(|s| s.tab_id.eq_ignore_ascii_case(arg))
 }
 
 /// The refusal for a 409 body `{"reason": ..}`.
@@ -214,9 +211,9 @@ pub fn ended_live() -> marshell_protocol::api::LiveStatus {
 }
 
 #[cfg(test)]
-pub fn sample(number: u32, tab: &str, state: marshell_protocol::api::SessionState) -> SessionInfo {
+pub fn sample(name: &str, tab: &str, state: marshell_protocol::api::SessionState) -> SessionInfo {
     let mut row: SessionInfo = serde_json::from_value(serde_json::json!({
-        "tab_id": tab, "terminal_id": format!("t{number}"), "name": format!("Session {number}"), "agent": "claude",
+        "tab_id": tab, "name": name, "agent": "claude",
         "profile_id": "claude", "cwd": "C:\\work\\app", "project": "C:\\work", "mode": "plan",
         "state": { "kind": "running" }, "command": { "kind": "unknown" },
     }))
@@ -231,25 +228,23 @@ mod tests {
     use marshell_protocol::api::SessionState;
 
     #[test]
-    fn resolve_matches_open_ids_and_tab_ids() {
+    fn resolve_matches_open_ids() {
         let snapshot = SessionsSnapshot {
             sessions: vec![
-                sample(1, "tab-a", SessionState::Running),
-                sample(6, "tab-six", SessionState::Ended),
+                sample("api", "tab-a", SessionState::Running),
+                sample("site", "tab-six", SessionState::Ended),
             ],
-            closed: vec![sample(2, "tab-closed", SessionState::Ended)],
+            closed: vec![sample("web", "tab-closed", SessionState::Ended)],
         };
-        assert_eq!(resolve(&snapshot, "t1").unwrap().tab_id, "tab-a");
-        assert_eq!(resolve(&snapshot, "T1").unwrap().tab_id, "tab-a");
-        assert_eq!(resolve(&snapshot, "t6").unwrap().tab_id, "tab-six");
-        assert_eq!(resolve(&snapshot, "tab-a").unwrap().terminal_id, "t1");
-        assert_eq!(resolve(&snapshot, "TAB-A").unwrap().terminal_id, "t1");
-        // A closed row matches neither by id nor by tab id.
-        assert!(resolve(&snapshot, "t2").is_none());
+        assert_eq!(resolve(&snapshot, "tab-a").unwrap().name, "api");
+        assert_eq!(resolve(&snapshot, "TAB-A").unwrap().name, "api");
+        assert_eq!(resolve(&snapshot, "tab-six").unwrap().name, "site");
+        // A closed row does not match.
         assert!(resolve(&snapshot, "tab-closed").is_none());
         // No partial matches, no signs, no bare numbers.
         assert!(resolve(&snapshot, "tab").is_none());
         assert!(resolve(&snapshot, "+1").is_none());
+        assert!(resolve(&snapshot, "t1").is_none());
         assert!(resolve(&snapshot, "1").is_none());
         assert!(resolve(&snapshot, "").is_none());
     }

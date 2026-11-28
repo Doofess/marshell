@@ -15,7 +15,6 @@ const PROFILES: Profile[] = [
 ];
 const info = (patch: Partial<SessionInfo> = {}): SessionInfo => ({
   tab_id: "t1",
-  terminal_id: "t2",
   name: "Shell",
   agent: null,
   profile_id: "pwsh",

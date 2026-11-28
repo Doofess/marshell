@@ -541,10 +541,7 @@ async fn an_adopted_panel_resolves_as_its_row() {
     let res = call(&app, "GET", &format!("/v1/sessions/{tab}/files"), None).await;
     assert_eq!(res.status(), StatusCode::OK);
     let listed = listed(&sessions(&app).await, &tab).expect("the adopted tab is listed");
-    assert!(
-        listed["terminal_id"].as_str().is_some_and(|id| id.starts_with('t')),
-        "{listed}"
-    );
+    assert_eq!(listed["tab_id"], tab.as_str(), "{listed}");
     state.session(&tab).unwrap().force_kill();
 }
 
@@ -600,9 +597,10 @@ async fn the_panel_shell_keeps_its_id_when_adopted() {
     let app = router(state.clone());
     let panel = open_panel(&app, home.path()).await;
 
-    // The shell is not listed, and it already knows the id it will keep.
+    // The shell is not listed, and it already knows the id it will keep: its tab id.
     let start = Instant::now();
-    while !screen_of(&state, &panel).contains("MARSHELL_TERMINAL_ID=t1") {
+    let want = format!("MARSHELL_TERMINAL_ID={panel}");
+    while !screen_of(&state, &panel).contains(&want) {
         assert!(
             start.elapsed() < Duration::from_secs(10),
             "the panel shell's environment: {}",
@@ -612,13 +610,14 @@ async fn the_panel_shell_keeps_its_id_when_adopted() {
     }
     assert_eq!(adopt(&app).await.status(), StatusCode::OK);
     let row = listed(&sessions(&app).await, &panel).expect("the adopted shell is a tab");
-    assert_eq!(row["terminal_id"], "t1");
+    assert_eq!(row["tab_id"], panel.as_str());
 
-    // The next shell in the panel takes the next id, so the two never share one.
+    // The next shell in the panel has its own tab id, so the two never share one.
     let next = open_panel(&app, home.path()).await;
+    assert_ne!(next, panel);
     assert_eq!(adopt(&app).await.status(), StatusCode::OK);
     let row = listed(&sessions(&app).await, &next).unwrap();
-    assert_eq!(row["terminal_id"], "t2");
+    assert_eq!(row["tab_id"], next.as_str());
     state.session(&panel).unwrap().force_kill();
     state.session(&next).unwrap().force_kill();
 }

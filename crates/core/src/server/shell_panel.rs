@@ -22,8 +22,6 @@ pub(super) const PANEL_GENERATION: u64 = 0;
 /// What adopting needs to know about the running panel shell.
 pub(super) struct PanelShell {
     tab_id: String,
-    /// The id the shell has in its environment and keeps when it moves to the list.
-    terminal_id: String,
     profile_id: String,
     /// The profile's name, which becomes the tab's name.
     name: String,
@@ -87,18 +85,11 @@ impl AppState {
         let shell = {
             let panel = self.0.shell_panel.lock().unwrap();
             let p = panel.as_ref().filter(|p| p.tab_id == tab)?;
-            (
-                p.name.clone(),
-                p.profile_id.clone(),
-                p.cwd.clone(),
-                p.project.clone(),
-                p.terminal_id.clone(),
-            )
+            (p.name.clone(), p.profile_id.clone(), p.cwd.clone(), p.project.clone())
         };
-        let (name, profile_id, cwd, project, terminal_id) = shell;
+        let (name, profile_id, cwd, project) = shell;
         Some(SessionInfo {
             tab_id: tab.to_string(),
-            terminal_id,
             name,
             agent: None,
             profile_id,
@@ -163,9 +154,6 @@ pub async fn open(
     let named = req.cwd.as_deref().is_some_and(|c| !c.is_empty());
     let cwd = folder_for(&st, &run, req.cwd).await;
     let tab_id = auth::new_id("t");
-    // The shell starts with its id in the environment and keeps it when it moves to the list. A shell that never moves
-    // there leaves a gap in the ids.
-    let terminal_id = st.0.registry.take_terminal_id();
     let project = {
         let folder = cwd.clone();
         tokio::task::spawn_blocking(move || crate::projects::project_of(&folder))
@@ -174,7 +162,6 @@ pub async fn open(
     };
     let shell = PanelShell {
         tab_id: tab_id.clone(),
-        terminal_id: terminal_id.clone(),
         profile_id: run.profile_id.clone(),
         name: run.profile_name.clone(),
         cwd: cwd.clone(),
@@ -184,7 +171,6 @@ pub async fn open(
     spawn_into_map(
         &st,
         &tab_id,
-        &terminal_id,
         PANEL_GENERATION,
         run,
         None,
@@ -246,7 +232,6 @@ pub(super) fn take_and_adopt(st: &AppState, only: Option<&str>) -> Option<String
     adopt_session(
         &st.0.registry,
         &session,
-        shell.terminal_id,
         Relaunch {
             elevated: false,
             profile_id: shell.profile_id,
@@ -263,9 +248,9 @@ pub(super) fn take_and_adopt(st: &AppState, only: Option<&str>) -> Option<String
 /// Gives a running pty a registry row. If the process exited before the row existed, its exit
 /// callback found nothing to mark, so mark the row here. The exit code is read after the row is
 /// added: `None` then means the callback has not run yet and will find the row.
-fn adopt_session(registry: &Registry, session: &Session, terminal_id: String, relaunch: Relaunch) {
+fn adopt_session(registry: &Registry, session: &Session, relaunch: Relaunch) {
     let tab_id = session.id().to_string();
-    registry.adopt(&tab_id, terminal_id, relaunch, PANEL_GENERATION);
+    registry.adopt(&tab_id, relaunch, PANEL_GENERATION);
     if let Some(code) = session.exit_code() {
         registry.mark_exited(&tab_id, PANEL_GENERATION, code);
     }
@@ -319,7 +304,7 @@ mod tests {
             name: "Shell".into(),
             preset: None,
         };
-        adopt_session(&registry, &session, "t1".into(), relaunch);
+        adopt_session(&registry, &session, relaunch);
         let row = registry.snapshot().sessions.remove(0);
         assert_eq!(row.tab_id, "t1");
         assert_eq!(row.state, SessionState::Exited { code: 3 });
