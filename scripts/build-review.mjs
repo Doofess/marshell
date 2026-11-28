@@ -253,7 +253,7 @@ META["2b"] = {
   checks: [
     "Screen-reader pass (about 10 minutes, Narrator and NVDA): follow docs/a11y/screen-reader-script.md and answer with its letters, e.g. \"A pass, B fail (B6)\".",
     "In 5 seconds you can name which two sessions need you and why (the 5-second test).",
-    "The lane header is always there; the oldest request is the expanded card; Twelve waiting scrolls and says +11 more.",
+    "With nothing waiting, nothing sits above the list; the oldest request is the expanded card; Twelve waiting shows whole rows only, and the rest are reached by their rows.",
     "Focus mode, the rail, the 940 px auto-collapse and the 720 px window all hold together.",
     "Pin the terminal light while the app is dark (and the reverse) with the Terminal theme control: the palette changes at once, nothing re-flows, dim text is lifted by Contrast protection.",
     "It still reads well at 150% browser zoom, and the focus ring is visible in both themes.",

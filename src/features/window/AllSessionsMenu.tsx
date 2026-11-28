@@ -7,7 +7,7 @@ import { selectedProps } from "../../components/a11y/SelectedMark";
 import "./AllSessionsMenu.css";
 
 /**
- * Where the sidebar's and rail's "+N more" lead: every session in a popover. The main window never scrolls, but a
+ * Every terminal in a popover. The main window never scrolls, but a
  * menu may, so this list does (with the themed scrollbar visible).
  */
 export function AllSessionsMenu({ rows, selectedId, title = "All terminals" }: { rows: RowModel[]; selectedId?: string; title?: string }) {

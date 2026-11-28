@@ -47,7 +47,7 @@ const BATCHES: Record<UpTo, Array<[StoryModule, string]>> = {
   "1": BATCH_1,
   "2a": BATCH_2A,
   "2b": [
-    [Lane, "The lane header is always there at 28 px. The oldest waiting request is the target and shows as a full card; the rest are 36 px one-liners; it never takes more than 40% of the sidebar."],
+    [Lane, "The lane has no header: with nothing waiting, nothing sits above the list. The oldest waiting request is the target and shows as a full card; the rest are 36 px one-liners; it never takes more than 40% of the sidebar."],
     [Icon, "The app icon, and where it lives: the first thing in the window's top bar, where it opens the app menu."],
     [PromptBar, "The prompt line is a flat command line docked under the terminal, not a floating card. It takes that terminal's colour, is off while the terminal waits on you or has ended, and never changes height: notices sit in the line, so the terminals above do not resize when a terminal starts working. The strip of status data (model, context, plan limits, cost, MCP and more) lives in a thin status bar at the foot of the window, for the focused terminal."],
     [ManualCli, "Terminals are not only AI agents. A manual CLI (a shell, a dev tool, a remote or cloud tool) gets its program's mark the same way an agent gets its vendor's, but it is a plain terminal: no thinking motion, no context ring, no model, no prompt line of ours."],
@@ -71,7 +71,7 @@ const BATCHES: Record<UpTo, Array<[StoryModule, string]>> = {
   "3c": [
     [Departures, "A sign, true black in both themes, with 44 px rows. Terminals that need you are Gate calls at the top, oldest waiting first. Only the status and waiting cells flip, like split-flap tiles (60 ms a character, 15 ms apart, 400 ms at most); with reduced motion they cross-fade instead. Rows never move while the pointer is over the board. The keyboard moves with the arrows, Enter jumps to the terminal, and Y or N opens the request inline; Enter never answers it. Press Replay animations to play the 10-second clip."],
     [Notifications, "Banners follow the plan: silent (Marshell plays its own sound), never raise the window, and a click only focuses the terminal. Buttons are only what the OS can really offer (Windows and macOS: Allow and Deny; Linux: Open). A risky request shows only Review and never the command. Requests within 3 seconds fold into one banner; a terminal in the foreground, a stuck terminal and a finished subagent stay quiet. The frames are neutral layouts, not copies of the system styling; macOS and Linux are design only."],
-    [Tray, "The tray icon is the mono marshalling wands in the current colour, at 16 and 32 px on a light and a dark panel, with an accent dot when something waits. The menu opens Marshell and Departures, lists who needs you with their numbers (five at most, then how many more), and ends with pause, the doctor, settings and quit. Windows shows the count as an overlay icon (9+ at most), macOS as a dock badge; Linux's tray is menu-only. macOS and Linux are design only."],
+    [Tray, "The tray icon is the mono marshalling wands in the current colour, at 16 and 32 px on a light and a dark panel, with an accent dot when something waits. The menu opens Marshell and Departures, lists who needs you by project and name (five at most, then how many more), and ends with pause, the doctor, settings and quit. Windows shows the count as an overlay icon (9+ at most), macOS as a dock badge; Linux's tray is menu-only. macOS and Linux are design only."],
   ],
 };
 

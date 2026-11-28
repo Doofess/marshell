@@ -178,7 +178,7 @@ export function keyboardLost(active: Pick<Element, "closest"> | null, body: unkn
 /** Said when leaving a tab hid the pane: the key that did it doesn't name the pane, so the line does, with the keys that bring it back. */
 export const paneHiddenText = (keys: string) => `The side pane is hidden. ${keys} shows it.`;
 /**
- * The same hide caused by a navigation key (Ctrl+Shift+Tab), which has a receipt of its own ("Selected session 2, api"). The
+ * The same hide caused by a navigation key (Ctrl+Shift+Tab), which has a receipt of its own ("Selected billing · api"). The
  * announcer holds one notice, so the two are one line: said apart, the receipt would replace the hide before anyone heard it.
  */
 export const receiptWithPaneHidden = (receipt: string, keys: string) => `${receipt}. ${paneHiddenText(keys)}`;

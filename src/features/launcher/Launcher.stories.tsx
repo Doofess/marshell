@@ -19,7 +19,7 @@ const base: LauncherView = { choice: DEFAULT_CHOICE, projects: PROJECTS, query: 
 const agentView = (agent: string): LauncherView => ({ ...base, choice: { ...DEFAULT_CHOICE, agent } });
 const shellOnly = (shell: LauncherChoice["shell"]): LauncherView => ({ ...base, choice: { ...DEFAULT_CHOICE, shell, agent: null } });
 
-export const Empty: StoryObj = { render: () => <ThemePair label="Empty: pre-filled with the most recent folder; it says it becomes session 4" stack>{frame(base)}</ThemePair> };
+export const Empty: StoryObj = { render: () => <ThemePair label="Empty: pre-filled with the most recent folder" stack>{frame(base)}</ThemePair> };
 export const Filtering: StoryObj = { render: () => <ThemePair label={'Filtering: "ap" in the folder chip'} stack>{frame({ ...base, query: "ap" })}</ThemePair> };
 export const NoMatch: StoryObj = { render: () => <ThemePair label="No folder matches" stack>{frame({ ...base, query: "zzz" })}</ThemePair> };
 export const TypedPathFound: StoryObj = {

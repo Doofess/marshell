@@ -73,7 +73,7 @@ function Column({ ids, density }: { ids: string[]; density: "comfortable" | "exp
 }
 
 const MIXED = ["working", "tool-powershell", "tool-docker", "needs-permission", "tool-ssh"];
-/** Plain terminals sit in the same list as the agents: a mark, a number, a name, what they are doing. No ring, model, mode or motion. */
+/** Plain terminals sit in the same list as the agents: a mark, a name, what they are doing. No ring, model, mode or motion. */
 export const RowsComfortable: StoryObj = {
   render: () => (
     <ThemePair label="Agents and manual CLIs in the same list (comfortable)">

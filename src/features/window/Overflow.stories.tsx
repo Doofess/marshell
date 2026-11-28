@@ -15,7 +15,7 @@ const HEIGHT = 800;
 
 export const SidebarWithTwentySessions: StoryObj = {
   render: () => (
-    <ThemePair label="Twenty sessions in an 800 px tall window: the list scrolls (wheel, touch, keys) with no scrollbar drawn, and fades at the edge that has more. The lane, by contrast, shows whole rows and a +N more button">
+    <ThemePair label="Twenty sessions in an 800 px tall window: the list scrolls (wheel, touch, keys) with no scrollbar drawn, and fades at the edge that has more. The lane, by contrast, never scrolls: it shows whole rows, and a request it leaves out is reached by its row and Ctrl+Shift+N">
       <div style={{ blockSize: HEIGHT, display: "flex" }}>
         <Sidebar rows={twenty} requests={SCENARIO_REQUESTS} height={HEIGHT} width={288} selectedId="s0" footer={SCENARIO_FOOTER} />
       </div>
@@ -35,7 +35,7 @@ export const RailWithTwentySessions: StoryObj = {
 
 export const AllSessionsMenuOpen: StoryObj = {
   render: () => (
-    <ThemePair label="Where the lane's +N more leads: every request or session in a menu. Menus keep a themed scrollbar, so this list shows one">
+    <ThemePair label="Every request or terminal in a menu. Menus keep a themed scrollbar, so this list shows one">
       <div style={{ padding: 16 }}>
         <AllSessionsMenu rows={twenty} selectedId="s0" />
       </div>

@@ -61,7 +61,7 @@ describe("the main window never scrolls", () => {
         if (scrolls(r.body)) for (const sel of r.selectors) expect(ALLOWED.some((a) => a.test(sel)), `${f}: ${sel} scrolls`).toBe(true);
     });
 
-  it("clips the lane instead: it shows whole rows and a +N more button", () => {
+  it("clips the lane instead: it shows whole rows, and the rest are reached by their rows", () => {
     const r = rules(read("features/lane/Lane.css")).find((x) => x.selectors.includes(".lane__list"));
     expect(r?.body).toMatch(/overflow:\s*clip/);
   });
