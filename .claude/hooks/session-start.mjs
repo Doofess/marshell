@@ -141,22 +141,23 @@ function main() {
 
   const files = [];
   const seen = new Set();
+  // The checkout's own ledgers come first, so the line cap can only cut the worktrees' ones.
   const add = (list, base) => {
+    const group = [];
     for (const f of list) {
       const key = realpathSync.native(f);
       if (seen.has(key)) continue;
       seen.add(key);
-      files.push({ f, base });
+      group.push({ f, base });
     }
+    group.sort((a, b) => a.f.localeCompare(b.f));
+    files.push(...group);
   };
   add(ledgersIn(root), root);
   // Only a session in the main checkout lists the worktrees' ledgers; a worktree sees its own.
   if (main && realpathSync.native(main) === realpathSync.native(root)) {
-    for (const wt of subdirs(path.join(main, '.claude', 'worktrees'))) {
-      add(ledgersIn(wt), main);
-    }
+    add(subdirs(path.join(main, '.claude', 'worktrees')).flatMap((wt) => ledgersIn(wt)), main);
   }
-  files.sort((a, b) => a.f.localeCompare(b.f));
   for (const { f, base } of files) {
     if (out.length >= MAX_LINES) break;
     try {

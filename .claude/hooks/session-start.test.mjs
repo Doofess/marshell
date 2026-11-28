@@ -241,6 +241,19 @@ test('a_quoted_task_line_is_not_a_finished_task', () => {
   }
 });
 
+test('the_checkouts_own_ledger_survives_the_line_cap', () => {
+  const dir = makeRepo();
+  try {
+    for (let i = 0; i < 16; i++) ledger(path.join(dir, '.claude', 'worktrees', `w${String(i).padStart(2, '0')}`), 'p', '# SDD ledger — plan: p.md\n');
+    ledger(dir, 'mine', '# SDD ledger — plan: docs/mine.md\nTask 1: complete (m)\n');
+    const ctx = context(run(dir));
+    assert.equal(ctx.split('\n').length, 15);
+    assert.match(ctx.split('\n')[1], /^Ledger \.superpowers\/sdd\/mine\/progress\.md: plan mine\.md;/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('a_finished_plan_has_no_next_task', () => {
   const dir = makeRepo();
   try {

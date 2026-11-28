@@ -53,7 +53,7 @@ Superpowers' skills carry the method. Where a skill's default differs from a ste
 
 ## Worktrees
 
-Every branch is worked in its own worktree, and the main checkout stays on `main`.
+`AGENTS.md` (Working rules) gives every branch its own worktree and keeps the main checkout on `main`. In Claude Code:
 
 1. From the main checkout, after `git fetch origin`: `git worktree add .claude/worktrees/<name> -b <branch> origin/main`. Claude Code's cleanup leaves a worktree made this way alone, and the plan's ledger lives inside it.
 2. Copy `.claude/settings.local.json` into it, then run `pnpm install` and `pnpm fetch:conpty` there.
@@ -70,7 +70,6 @@ Every branch is worked in its own worktree, and the main checkout stays on `main
 
   Anything that needs more goes in a script file in the scratchpad, run with `bash <file>`.
 - Stay at the worktree's root. A `cd` into a subfolder moves the session's working directory, and the vendored plugins load from it.
-- Another slice's worktree and ledger are never yours to touch.
 - These steps replace using-git-worktrees' choice of tool and folder.
 
 ## Subagents
@@ -136,7 +135,7 @@ A slice passes three gates, and none stands in for another:
   - first: data loss, a security hole, a crash, and a write to a real user config;
   - next: a broken keyboard or forced-colors path, and an unmet plan decision;
   - style is skipped.
-- A finding is checked against the code before anything changes. A real one is fixed with a test that fails without the fix. The rest are answered with the line of code that makes them wrong or harmless.
+- A finding is checked against the code before anything changes, then fixed or answered as `AGENTS.md` (Working rules) says.
 - On a high-risk slice, from time to time, add a second opinion from another model family: `agy-ask` with the review package, after `marshell-reviewer`. Its findings are triaged like any other.
 
 ## Tools

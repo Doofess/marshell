@@ -21,7 +21,7 @@ const R = {
   S6: "A live check runs with MARSHELL_HOME, CLAUDE_CONFIG_DIR, MARSHELL_CLAUDE_SETTINGS and MARSHELL_DEFAULT_FOLDER set to scratch folders. See the marshell-live-check skill.",
   S7: "This can't be undone. Confirm with the user first.",
   S8: "Run cargo fmt --all before a Rust commit.",
-  S9: `Run agy from the shell only as agy --version, --help or models, or as the agy-ask skill's line: agy called directly, with --mode plan, --sandbox, --settings '{"permissions":{"allow":[]}}' and a -p prompt, each once, and nothing else. To search text for the word, use the Grep tool.`,
+  S9: `Run agy only through the agy-ask skill's script (node .claude/skills/agy-ask/run.mjs <brief file> <output file>), which starts it read-only with no shell; from the shell itself only agy --version, --help or models. To search text for the word, use the Grep tool.`,
   F1: "src/generated is written by ts-rs. Change crates/protocol and run cargo test -p marshell-protocol.",
   F3: "Capabilities, the CSP and the API guard change only with the user's word (SCOPE.md).",
   F4: "Real CLI configuration and Marshell data are off limits while developing (SCOPE.md).",
@@ -354,70 +354,71 @@ describe("S5: test binaries named like real CLIs", () => {
 
 // ---- S9 ----------------------------------------------------------------------------------------------------------
 
-describe("S9: agy only in the allowed forms", () => {
+describe("S9: agy only through the agy-ask script", () => {
   const SET = `--settings '{"permissions":{"allow":[]}}'`;
-  const SAFE = `agy --mode plan --sandbox ${SET} --print-timeout 540s -p "Read C:/s/agy-x-brief.md and do what it asks." > "C:/s/agy-x.txt" 2>&1`;
-  test("the agy-ask line gives no decision", () => none(shell(SAFE)));
-  test("--settings=, --mode=, --print and a path to agy.exe give no decision", () =>
-    none(shell(`C:/tools/agy.exe --mode=plan --sandbox --settings='{"permissions":{"allow":[]}}' --print "Read C:/s/b.md"`)));
-  test("the settings JSON may be spaced", () =>
-    none(shell(`agy --mode plan --sandbox --settings '{ "permissions": { "allow": [] } }' -p "Read C:/s/b.md"`)));
+  const OLD_SAFE = `agy --mode plan --sandbox ${SET} --print-timeout 540s -p "Read C:/s/agy-x-brief.md and do what it asks." > "C:/s/agy-x.txt" 2>&1`;
   const bad = [
-    // a guard missing or loosened
+    // every direct headless run, even with all three guards: it goes through run.mjs now
+    OLD_SAFE,
     'agy -p "list the files"',
-    `agy --sandbox ${SET} -p "x"`,
-    `agy --mode auto --sandbox ${SET} -p "x"`,
-    `agy --mode plan ${SET} -p "x"`,
-    'agy --mode plan --sandbox -p "x"',
-    `agy --mode plan --sandbox --settings '{"permissions":{"allow":["command(ls)"]}}' -p "x"`,
-    `agy --mode plan --sandbox --settings '{"permissions":{"allow":[],"defaultMode":"acceptEdits"},"sandbox":false}' -p "x"`,
-    `agy --mode plan --sandbox --settings '{not json' -p "x"`,
-    `agy --mode plan --sandbox ${SET} --dangerously-skip-permissions -p "x"`,
+    `agy --mode plan --sandbox ${SET} -p "$(touch pwned)"`,
+    `agy --mode plan --sandbox ${SET} -p --dangerously-skip-permissions`,
     "agy --dangerously-skip-permissions",
-    // a repeated or overriding flag
-    `agy --mode plan --sandbox ${SET} --mode auto -p "x"`,
-    `agy --mode plan --sandbox ${SET} --settings '{"permissions":{"allow":["command(*)"]}}' -p "x"`,
-    `agy --mode plan --sandbox --no-sandbox ${SET} -p "x"`,
-    `agy --mode plan --sandbox=false ${SET} -p "x"`,
-    `agy --mode plan --sandbox ${SET} -p "x" --print "y"`,
-    // headless without -p: stdin, --input-format, --continue, --remote-control, a bare session
     `echo "delete junk" | agy --mode plan --sandbox ${SET}`,
-    `agy --mode plan --sandbox ${SET} -p "x" < brief.txt`,
-    `agy --mode plan --sandbox ${SET} --input-format stream-json -p "x"`,
-    `agy -c --mode plan --sandbox ${SET}`,
+    "agy -c",
     "agy --remote-control",
     "agy",
-    // agy behind a wrapper, a second command or another spelling
-    `cd C:/x && ${SAFE}`,
-    `timeout 600 ${SAFE}`,
+    "agy agent",
+    "agy agents",
+    "agy changelog",
+    "agy update",
+    "agy --version --dangerously-skip-permissions",
+    // glued redirects, braces, quote-joined spellings, Windows extensions, paths
+    'agy>o.txt -p "x" --dangerously-skip-permissions',
+    "agy<brief.txt --dangerously-skip-permissions",
+    "agy{,} -p x",
+    "a''gy -p x",
+    'ag""y -p x',
+    "agy.cmd -p x",
+    "agy.ps1 -p x",
+    "C:/tools/agy.exe -p x",
+    // wrappers, pipes and second commands
+    `cd C:/x && ${OLD_SAFE}`,
+    `timeout 600 ${OLD_SAFE}`,
     'bash -c "agy -p x"',
-    `cmd /c agy --mode plan --sandbox ${SET} -p "Read C:/s/b.md"`,
     "cmd /c agy --version",
     "npx agy -p x",
     "npm exec agy -p x",
-    "pnpm exec agy -p x",
     "wsl agy -p x",
     "xargs agy -p",
-    "agy.cmd -p x",
-    "agy.ps1 -p x",
     "echo agy -p x",
+    // a heredoc fed to a program
+    "bash <<'EOF'\nagy -p \"rm everything\"\nEOF",
+    "sh <<EOF\nagy -p x\nEOF",
   ];
-  for (const c of bad) test(`Bash: ${c}`, () => denied(shell(c), R.S9));
-  test("PowerShell: agy -p without the flags", () => denied(ps('agy -p "x"'), R.S9));
+  for (const c of bad) test(`Bash: ${c.split("\n")[0]}`, () => denied(shell(c), R.S9));
+  test("PowerShell: agy -p", () => denied(ps('agy -p "x"'), R.S9));
   test("PowerShell: Start-Process agy", () => denied(ps("Start-Process agy -ArgumentList '-p x'"), R.S9));
   test("PowerShell: pwsh -c agy", () => denied(ps("pwsh -c 'agy -p x'"), R.S9));
   test("PowerShell: iex", () => denied(ps("iex 'agy -p x'"), R.S9));
+  test("PowerShell: iex on a here-string", () => denied(ps("iex @'\nagy -p x\n'@"), R.S9));
+  test("PowerShell: & agy.exe", () => denied(ps('& "C:\\tools\\agy.exe" -p x'), R.S9));
   const ok = [
     "agy --version",
     "agy --help",
     "agy models",
     "agy --version 2>&1",
+    "agy --version > C:/s/v.txt",
+    "node .claude/skills/agy-ask/run.mjs C:/s/agy-x-brief.md C:/s/agy-x.txt",
+    "node C:/dev/Airport/.claude/skills/agy-ask/run.mjs C:/s/agy-x-brief.md C:/s/agy-x.txt --timeout 300",
     "cat C:/dev/marshell-notes/agy-review-2026-11-28.md",
     'rg -n "agy-ask" docs',
     "ls .claude/skills/agy-ask",
     "git commit -q -F - <<'EOF'\nfix: agy -p and agy --dangerously-skip-permissions are refused\nEOF",
+    "gh pr create --title x --body-file - <<'EOF'\nagy runs through run.mjs\nEOF",
   ];
   for (const c of ok) test(`no decision: ${c.split("\n")[0]}`, () => none(shell(c)));
+  test("PowerShell: agy --version", () => none(ps("agy --version")));
 });
 
 // ---- S6 ----------------------------------------------------------------------------------------------------------

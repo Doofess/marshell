@@ -437,3 +437,31 @@ All eight findings were real, and all were fixed:
   - a ledger past its plan's last `### Task N` says "all N tasks complete; next: the final review";
   - 15 tests.
 - **Not changed:** the false refusals of text that only mentions agy (`bash -c "grep … agy …"`). They are the cost of the allowlist, and a shell search has the Grep tool as its route.
+
+### Pre-merge review, round 3 (at 4d78c292), and what the user decided
+
+Round 3 found 6 Important ways past S9, each confirmed with a probe:
+
+- a redirect glued to the name;
+- `$(...)` or backticks inside the `-p` text;
+- a heredoc fed to `bash` or `iex`;
+- quote-joined spellings like `a''gy`;
+- a flag taken as a value;
+- `agy agent`, which the allowlist let through.
+
+It also found 3 nits. The pre-merge-review skill stops after a third round, so the user was asked.
+
+17. **The user chose a wrapper script and a fourth round.**
+    - `.claude/skills/agy-ask/run.mjs <brief> <out> [--timeout s]` starts agy itself, from an argument list with no shell and no stdin, with the fixed flags `--mode plan --sandbox --settings '{"permissions":{"allow":[]}}'`, a print timeout and a prompt that only names the brief file. It's tested in `agy-ask-run.test.mjs`, 4 tests. A real run read files correctly. A brief that asked for a write and a command got neither, and agy's settings and version were unchanged.
+    - S9 now refuses every agy run from the shell except `agy --version`, `--help` and `models`, on its own. 52 tests.
+    - Detection also covers glued redirects and braces, names the tokenizer resolves (`a''gy`), Windows extensions, and heredoc bodies fed to anything but `git` or `gh`.
+    - A name built at run time (`x=ag; ${x}y`) can't be read from the text. S9 catches mistakes, not deliberate evasion, which `CLAUDE.md` forbids.
+18. **The user moved three shared rules to `AGENTS.md`:**
+    - every branch in its own worktree, with the main checkout on `main`;
+    - another slice's worktree and ledger are never yours;
+    - a real finding is fixed with a test that fails without it.
+
+    `CLAUDE.md` keeps the Claude-specific how.
+- **Nits fixed:**
+  - the resume note lists the checkout's own ledgers before the worktrees', so the line cap can't drop them (test);
+  - `AGENTS.md` says the `webview` entry is Windows-only (`cmd /c npx`).
