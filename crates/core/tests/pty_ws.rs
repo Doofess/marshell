@@ -180,10 +180,13 @@ async fn cwd_with_space() {
     assert!(text(&got.bytes).contains(&name), "cwd output: {}", text(&got.bytes));
 }
 
-/// The session sees its terminal id and agent in its environment, and no session number.
+/// The session sees its terminal id and agent in its environment, and no session number, even one the app itself
+/// inherited from a terminal an older build opened.
 #[cfg(windows)]
 #[tokio::test]
 async fn session_env_has_terminal_id() {
+    // No other test in this binary reads or sets it, so setting the process environment cannot race one.
+    unsafe { std::env::set_var("MARSHELL_SESSION_NUMBER", "3") };
     let (core, _home) = core().await;
     let shell = vec![
         "cmd".to_string(),

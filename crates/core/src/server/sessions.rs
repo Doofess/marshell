@@ -786,10 +786,12 @@ pub(super) async fn spawn_into_map(
         cwd: (!cwd.is_empty()).then(|| PathBuf::from(cwd)),
         env,
         // Every session, shell or agent: the markers would reach a shell's children too. The profile's
-        // env still wins, since it is applied after. A preset's list follows the markers.
+        // env still wins, since it is applied after. A preset's list follows the markers. The session number that
+        // builds before slice 6aa-1 set goes too, in case the app was started from a terminal one of them opened.
         env_remove: crate::agents::INHERITED_MARKERS
             .iter()
             .map(|k| k.to_string())
+            .chain(std::iter::once(brand::env_var("SESSION_NUMBER")))
             .chain(run.env_remove)
             .collect(),
         env_strip: run.env_strip,
