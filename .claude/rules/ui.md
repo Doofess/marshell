@@ -9,7 +9,6 @@ paths:
 
 - Every UI change works with the keyboard alone and in forced colors. (AGENTS.md)
 - Take colors from the tokens in `src/styles/` (`tokens.css`, `accents.css`). Don't put hex values in a stylesheet. (PLAN.md §Visual system)
-- Read the good-css skill before writing declarations. (Global CLAUDE.md, Defaults)
 - Don't guess status values. Leave an unknown value out of a row or strip; a table or form shows an en dash. (AGENTS.md; PLAN.md §Sidebar rows)
 - Use the exact copy from the plan, and the microcopy tone: sentence case, subject first, concrete numbers, no "!" or "successfully". (PLAN.md §Microcopy)
 - No boxed outlines: tell cards, buttons and chips apart by fill and tint. `noBoxedOutlines.test.ts` enforces it. (PLAN.md §Visual system)
