@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { FIXTURES } from "../sidebar/fixtures";
 import { SCENARIO_ROWS_WITH_TOOLS } from "../window/scenario";
+import { withTwins } from "../sidebar/labels";
 import { boardHeight, boardRowLabel, boardRows, CARD_PX, fitRows, GROUP_PX, HEAD_PX, holdGroups, MORE_PX, ROW_PX, splitGroups, statusText, waitingText } from "./board";
 
 describe("statusText and waitingText", () => {
@@ -52,6 +53,15 @@ describe("boardRows", () => {
     const label = boardRowLabel(r);
     expect(label.startsWith(`${r.name}, `)).toBe(true);
     expect(label).toContain(r.statusText.toLowerCase());
+  });
+  it("names a repeated name with its place right after the name, as the sidebar row does, and draws nothing new", () => {
+    const pwsh = { ...FIXTURES[2]!, name: "pwsh", project: "billing", projectKey: "billing" };
+    const [, second] = boardRows(withTwins([{ ...pwsh, id: "a" }, { ...pwsh, id: "b" }, { ...pwsh, id: "c" }]));
+    expect(boardRowLabel(second!).startsWith("pwsh, 2 of 3, ")).toBe(true);
+    expect(second!.name).toBe("pwsh");
+    const [only] = boardRows([{ ...pwsh, id: "a" }]);
+    expect(boardRowLabel(only!).startsWith("pwsh, ")).toBe(true);
+    expect(boardRowLabel(only!)).not.toContain(" of ");
   });
 });
 
