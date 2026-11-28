@@ -201,6 +201,11 @@ pub fn subfolder_of(cwd: &str, project: &str) -> String {
     if cwd.is_empty() || project.is_empty() {
         return String::new();
     }
+    below(cwd, project).unwrap_or_else(|| trim_separators(cwd).to_string())
+}
+
+/// `cwd` below `project`, in `cwd`'s own spelling: empty at the folder itself, None outside it. Path text only.
+fn below(cwd: &str, project: &str) -> Option<String> {
     let (cwd, project) = (trim_separators(cwd), trim_separators(project));
     let norm = |s: &str| {
         if cfg!(windows) {
@@ -211,15 +216,50 @@ pub fn subfolder_of(cwd: &str, project: &str) -> String {
     };
     let (c, p) = (norm(cwd), norm(project));
     if c == p {
-        return String::new();
+        return Some(String::new());
     }
     // Whole folder names only: `billing-fix` is not inside `billing`.
     match c.strip_prefix(p.trim_end_matches('/')) {
-        Some(rest) if rest.starts_with('/') => cwd[cwd.len() - rest.len()..]
-            .trim_start_matches(['/', '\\'])
-            .to_string(),
-        _ => cwd.to_string(),
+        Some(rest) if rest.starts_with('/') => Some(
+            cwd[cwd.len() - rest.len()..]
+                .trim_start_matches(['/', '\\'])
+                .to_string(),
+        ),
+        _ => None,
     }
+}
+
+/// The folder a shell reports, relative to its project, for `SessionInfo::subfolder`. A WSL or Git Bash shell reports
+/// a POSIX path (`$PWD`) while the project is a Windows path, so the project is first written the shell's way: the
+/// distro's own path for a `\\wsl.localhost` share, `/mnt/c/...` for WSL on a drive, `/c/...` for Git Bash. The folder
+/// then reads as the terminal writes it, "src/api". Anything else is `subfolder_of`.
+pub fn reported_subfolder(reported: &str, project: &str) -> String {
+    if reported.starts_with('/')
+        && !project.starts_with('/')
+        && let Some(rest) = posix_forms(project).iter().find_map(|form| below(reported, form))
+    {
+        return rest;
+    }
+    subfolder_of(reported, project)
+}
+
+/// A Windows folder as a POSIX shell on Windows writes it: none for any other path.
+fn posix_forms(folder: &str) -> Vec<String> {
+    if let Some(linux) = crate::wsl::share_to_linux(Path::new(folder)) {
+        return vec![linux];
+    }
+    let b = folder.as_bytes();
+    if b.len() < 2
+        || !b[0].is_ascii_alphabetic()
+        || b[1] != b':'
+        || b.get(2).is_some_and(|c| !matches!(c, b'\\' | b'/'))
+    {
+        return Vec::new();
+    }
+    let drive = (b[0] as char).to_ascii_lowercase();
+    let rest = folder[2..].replace('\\', "/");
+    let rest = rest.trim_end_matches('/');
+    vec![format!("/mnt/{drive}{rest}"), format!("/{drive}{rest}")]
 }
 
 /// Puts `cwd` at the top of the recent list. The user's home folder and a drive root are never recorded.
@@ -349,6 +389,34 @@ mod tests {
     #[test]
     fn a_wsl_folder_keeps_its_slashes() {
         assert_eq!(subfolder_of("/home/me/billing/src/api/", "/home/me/billing"), "src/api");
+    }
+
+    /// A WSL or Git Bash shell reports `$PWD`, a POSIX path, while the project is a Windows path: the folder is
+    /// placed against the project written the shell's way, and reads as the terminal writes it.
+    #[test]
+    fn a_posix_report_is_placed_in_a_windows_project() {
+        let share = r"\\wsl.localhost\Ubuntu\home\me\billing";
+        assert_eq!(reported_subfolder("/home/me/billing/src/api", share), "src/api");
+        assert_eq!(reported_subfolder("/home/me/billing", share), "");
+        assert_eq!(
+            reported_subfolder("/mnt/c/w/billing/src/api", r"C:\w\billing"),
+            "src/api"
+        );
+        assert_eq!(reported_subfolder("/mnt/c/w/billing", r"C:\w\billing"), "");
+        assert_eq!(reported_subfolder("/c/w/billing/src/api", r"C:\w\billing"), "src/api");
+        assert_eq!(reported_subfolder("/c/w/billing/", r"C:\w\billing"), "");
+        // Outside the project, or only sharing its name's start: the folder in full, as the shell wrote it.
+        assert_eq!(
+            reported_subfolder("/c/w/billing-fix", r"C:\w\billing"),
+            "/c/w/billing-fix"
+        );
+        assert_eq!(reported_subfolder("/home/me/other", share), "/home/me/other");
+        // A Windows report and a POSIX project are placed as they were.
+        assert_eq!(reported_subfolder(r"C:\w\billing\src", r"C:\w\billing"), "src");
+        assert_eq!(
+            reported_subfolder("/home/me/billing/src/api/", "/home/me/billing"),
+            "src/api"
+        );
     }
 
     #[cfg(windows)]

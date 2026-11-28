@@ -948,7 +948,7 @@ impl Registry {
         if let Mark::Cwd(path) = &mark {
             // The folder the shell reports is where it is now, so a repeated name's folder follows it. A shell that
             // never reports one keeps the folder it started in.
-            let subfolder = crate::projects::subfolder_of(path, &entry.info.project);
+            let subfolder = crate::projects::reported_subfolder(path, &entry.info.project);
             if entry.info.subfolder != subfolder {
                 entry.info.subfolder = subfolder;
                 self.tx.send_replace(state.snapshot());
@@ -1932,6 +1932,11 @@ mod tests {
         reg.mark("a", Mark::Cwd("C:/work/src/api".into()), &away());
         assert!(!rx.has_changed().unwrap());
         reg.mark("a", Mark::Cwd("C:/work".into()), &away());
+        assert_eq!(sub(&reg), "");
+        // Git Bash reports `$PWD`: the same folders, written the POSIX way.
+        reg.mark("a", Mark::Cwd("/c/work/src/api".into()), &away());
+        assert_eq!(sub(&reg), "src/api");
+        reg.mark("a", Mark::Cwd("/c/work".into()), &away());
         assert_eq!(sub(&reg), "");
     }
 
