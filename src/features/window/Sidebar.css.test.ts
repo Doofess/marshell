@@ -26,6 +26,14 @@ describe("Sidebar.css", () => {
   it("applies the fade only where scroll-driven animation exists", () => {
     expect(css).toContain("@supports (animation-timeline: scroll())");
   });
+  it("places each part in its own named row, so a lane that draws nothing moves nothing up", () => {
+    expect(rule(".sidebar")).toMatch(/grid-template-areas:\s*"lane"\s*"list"\s*"footer"/);
+    expect(rule(".sidebar[data-shell]")).toMatch(/grid-template-areas:\s*"lane"\s*"list"\s*"shell"\s*"footer"/);
+    expect(rule(".sidebar > .lane")).toMatch(/grid-area:\s*lane/);
+    expect(rule(".sidebar__list")).toMatch(/grid-area:\s*list/);
+    expect(rule(".sidebar > .shell-panel")).toMatch(/grid-area:\s*shell/);
+    expect(rule(".sidebar__footer")).toMatch(/grid-area:\s*footer/);
+  });
   it("gives the grid a fourth row for the shell panel, sized by one custom property", () => {
     expect(rule(".sidebar[data-shell]")).toMatch(/grid-template-rows:\s*auto minmax\(0, 1fr\) var\(--shell-h\) var\(--footer-h, 40px\)/);
   });
