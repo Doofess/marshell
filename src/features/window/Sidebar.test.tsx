@@ -57,8 +57,8 @@ describe("Sidebar", () => {
     expect(h).toContain("--footer-h:0px");
     expect(html()).not.toContain("--footer-h");
   });
-  it("keeps the lane header when nothing waits", () => {
-    expect(html({ requests: [] })).toContain("All clear");
+  it("draws no lane when nothing waits", () => {
+    expect(html({ requests: [] })).not.toContain("lane");
   });
   it("sets its own width", () => {
     expect(html({ width: 300 })).toContain("inline-size:300px");

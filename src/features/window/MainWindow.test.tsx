@@ -35,7 +35,7 @@ describe("MainWindow: default", () => {
     expect((h.match(/class="scripted-terminal" role="group" aria-label="Terminal for/g) ?? []).length).toBe(1);
   });
   it("shows the lane, with the oldest request expanded", () => {
-    expect(h).toContain("Needs you · 2");
+    expect(h).toContain('aria-label="Needs you"');
     expect(h).toContain("Which AWS region");
   });
   it("has Windows window controls and a palette button in the bar", () => {

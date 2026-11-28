@@ -9,11 +9,15 @@ import { nameContainsLabel } from "../../lib/labelInName";
 const html = (requests: ApprovalRequest[] = [APPROVALS.safeBash, APPROVALS.question], h = 800) => renderToStaticMarkup(<Lane requests={requests} sidebarHeight={h} />);
 
 describe("Lane", () => {
-  it("always renders its header, saying All clear when empty", () => {
-    const h = html([]);
-    expect(h).toContain("lane__header");
-    expect(h).toContain("All clear");
-    expect(h).not.toContain("approve-card");
+  it("renders nothing when nothing waits and nothing is settled", () => {
+    expect(html([])).toBe("");
+  });
+  it("has no header, heading or count, and keeps its region name", () => {
+    const h = html();
+    for (const x of ["lane__header", "<h2", "All clear", "Needs you ·", "lane__more"]) expect(h, x).not.toContain(x);
+    expect(h).toContain('aria-label="Needs you"');
+    expect(h).toContain("approve-card");
+    expect(h).toContain("lane-row");
   });
   it("expands only the oldest waiting request and shows the rest as one-liners", () => {
     const h = html();
@@ -22,15 +26,10 @@ describe("Lane", () => {
     expect((h.match(/class="lane-row"/g) ?? []).length).toBe(1);
     expect(h.indexOf("Which AWS region")).toBeLessThan(h.indexOf("lane-row"));
   });
-  it("shows how many need you as plain text: the window's one announcer says it aloud", () => {
-    expect(html()).not.toMatch(/role="status"|aria-live/);
-    expect(html()).toContain("Needs you · 2");
-  });
   const many = Array.from({ length: 12 }, (_, i) => ({ ...APPROVALS.safeBash, id: `r${i}`, waitingMs: 1000 * (i + 1) }));
-  it("shows +N more, as a button, only when it had to leave requests out", () => {
-    expect(html()).not.toContain("more");
+  it("never offers a +N more button, even when it had to leave requests out", () => {
     const h = html(many, 800);
-    expect(h).toMatch(/<button[^>]*class="lane__more"[^>]*aria-label="\+\d+ more, show all 12 requests"[^>]*>\+\d+ more<\/button>/);
+    expect(h).not.toContain("more");
     expect(h).toContain('data-clipped="true"');
   });
   it("renders only the requests that fit, so nothing hidden can take keyboard focus", () => {
@@ -39,21 +38,20 @@ describe("Lane", () => {
     expect(shown).toBe(laneLayout(12, 800).visible);
     expect(shown).toBeLessThan(12);
   });
-  it("never offers a scroll: no scrolling attribute, and the count in the button matches what is left out", () => {
+  it("never offers a scroll, and lists exactly the rows laneLayout says", () => {
     const h = html(many, 400);
     expect(h).not.toContain("data-scrolls");
-    expect(h).toContain(`+${laneLayout(12, 400).hiddenCount} more`);
+    expect(h).not.toContain("more");
+    expect((h.match(/role="listitem"/g) ?? []).length).toBe(laneLayout(12, 400).visible);
   });
   it("ignores requests that are no longer pending", () => {
-    expect(html([APPROVALS.receipt])).toContain("All clear");
+    expect(html([APPROVALS.receipt])).not.toContain("lane-row");
   });
 });
 
 describe("Lane (accessibility gate)", () => {
-  it("keeps the count in the heading, and is not a live region itself", () => {
-    const h = html();
-    expect(h).toMatch(/<h2 class="lane__heading">Needs you · 2<\/h2>/);
-    expect(h).not.toMatch(/role="status"|aria-live|<h2[^>]*role=/);
+  it("is not a live region itself", () => {
+    expect(html()).not.toMatch(/role="status"|aria-live/);
   });
   it("names a one-liner with the text it shows, in order, then what the glyph says", () => {
     const h = html();
@@ -75,7 +73,6 @@ describe("Lane (live entries)", () => {
     expect(h).not.toContain("approve-card");
     expect(h).toContain("lane-row");
     expect(h).toContain("Has a question");
-    expect(h).toContain("Needs you · 1");
   });
   it("shows a terminal-only entry whose session needs permission as a permission, with the row's phrase", () => {
     const asking: ApprovalRequest = { ...waitingRow, id: "terminal-t3", tab: "t3", session: { name: "infra", agent: "copilot" }, asks: "permission", detail: { kind: "question", question: "Wants to run `New-Item a.txt`", options: [] } };
@@ -92,10 +89,7 @@ describe("Lane (live entries)", () => {
     const h = html([waitingRow, other], 740);
     expect((h.match(/class="lane-row"/g) ?? []).length).toBe(2);
     expect(h).not.toContain("lane__more");
-    expect(h).toContain(`block-size:${28 + 2 * 36}px`);
-  });
-  it("counts entries, so two requests from one tab are two", () => {
-    expect(html([APPROVALS.safeBash, { ...APPROVALS.safeBash, id: "second" }])).toContain("Needs you · 2");
+    expect(h).toContain(`block-size:${2 * 36}px`);
   });
   it("names a row and a card with <1m for a wait under a minute, and the name holds what they show", () => {
     const quick = { ...waitingRow, waitingMs: 12_000 };
@@ -109,6 +103,5 @@ describe("Lane (live entries)", () => {
   it("shows a receipt above the waiting ones without counting it", () => {
     const h = html([{ ...APPROVALS.safeBash, state: { phase: "decided", verdict: "allowed" } }, APPROVALS.question]);
     expect(h).toContain("Allowed · npm test");
-    expect(h).toContain("Needs you · 1");
   });
 });

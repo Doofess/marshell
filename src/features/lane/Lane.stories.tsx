@@ -10,7 +10,6 @@ const frame = (children: React.ReactNode) => (
   <div style={{ inlineSize: 288, background: "var(--bg-raised)", borderInlineEnd: "1px solid var(--hairline)" }}>{children}</div>
 );
 
-export const AllClear: StoryObj = { render: () => <ThemePair label="All clear">{frame(<Lane requests={[]} sidebarHeight={800} />)}</ThemePair> };
 export const OneWaiting: StoryObj = { render: () => <ThemePair label="One waiting">{frame(<Lane requests={[APPROVALS.safeBash]} sidebarHeight={800} />)}</ThemePair> };
 export const TwoWaiting: StoryObj = {
   render: () => <ThemePair label="Two waiting: the oldest is expanded">{frame(<Lane requests={[APPROVALS.safeBash, APPROVALS.question]} sidebarHeight={800} />)}</ThemePair>,
