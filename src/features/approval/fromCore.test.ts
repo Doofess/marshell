@@ -43,9 +43,11 @@ describe("toRequest", () => {
     expect(r.session.agent).toBe("antigravity");
     expect(r.detail).toEqual({ kind: "bash", command: "npm test", cwd: undefined });
   });
-  it("still maps a request whose session row is not listed yet", () => {
-    const r = toRequest(view(), undefined, NOW);
-    expect(r.session.name).toBe("tab-a");
+  it("still maps a request whose session row is not listed yet, named Terminal and never by its id", () => {
+    const r = toRequest(view({ tab: "t3fa91c02b7de" }), undefined, NOW);
+    expect(r.session.name).toBe("Terminal");
+    expect(JSON.stringify(r.session)).not.toContain("t3fa91c02b7de");
+    expect(r.tab).toBe("t3fa91c02b7de");
     expect(r.session.agent).toBe("claude");
   });
   it("never shows a negative wait", () => {
