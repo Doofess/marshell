@@ -105,7 +105,7 @@ fn pause_on_an_elevated_session_is_refused_with_the_copy() {
     assert_eq!(err, FreezeError::Elevated);
     assert_eq!(
         err.to_string(),
-        "Pause isn't available for a session running as administrator."
+        "Pause isn't available for a terminal running as administrator."
     );
     assert!(!session.is_frozen());
     session.kill();

@@ -28,7 +28,7 @@ describe("RegionComment", () => {
   });
   it("disables Add with no session", () => {
     const out = comment({ target: null });
-    expect(out).toContain("No session to add it to.");
+    expect(out).toContain("No terminal to add it to.");
     expect(out).toContain('aria-disabled="true"');
   });
   it("shows an error in an alert", () => {

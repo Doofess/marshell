@@ -16,9 +16,9 @@ pub enum FreezeError {
 impl fmt::Display for FreezeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            FreezeError::NotRunning => "Only a running session can be paused.",
+            FreezeError::NotRunning => "Only a running terminal can be paused.",
             FreezeError::Partial => "Part of it can't be paused, such as a program running as administrator.",
-            FreezeError::Elevated => "Pause isn't available for a session running as administrator.",
+            FreezeError::Elevated => "Pause isn't available for a terminal running as administrator.",
         })
     }
 }

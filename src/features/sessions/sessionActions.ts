@@ -16,6 +16,7 @@ import type { RowModel } from "../sidebar/types";
 import { modeLabel } from "../window/SessionHeader";
 import type { Mode } from "../sidebar/types";
 import { fetchSessionCommand, resumeCommand } from "./resumeCommand";
+import { terminalLabel } from "../sidebar/labels";
 import { lastSegment } from "./toRow";
 
 export { BYPASS_ACK_TEXT, PAUSE_UNAVAILABLE };
@@ -47,16 +48,19 @@ export function closeBarText(info: SessionInfo): string {
   return `${agentLabel(info.agent ?? "")} may be mid-task in ${lastSegment(info.cwd)}.`;
 }
 
-/** "Restart 3 billing in Bypass? It ends and runs claude --continue --permission-mode bypassPermissions." The command is what the core runs. */
+/** A terminal named in a bar: its project's last folder, then its name. */
+const terminalName = (info: SessionInfo) => terminalLabel({ project: lastSegment(info.project), name: info.name });
+
+/** "Restart billing · claude in Bypass? It ends and runs claude --continue --permission-mode bypassPermissions." The command is what the core runs. */
 export function restartBarText(info: SessionInfo, mode: Mode, working: boolean, skipsAll = false, command?: string): string {
-  const text = `Restart ${info.number} ${info.name} in ${modeLabel(effectiveMode(mode, skipsAll))}? It ends and runs ${command ?? resumeCommand(info.agent, info.profile_id, mode)}.`;
+  const text = `Restart ${terminalName(info)} in ${modeLabel(effectiveMode(mode, skipsAll))}? It ends and runs ${command ?? resumeCommand(info.agent, info.profile_id, mode)}.`;
   return working ? `${text} ${agentLabel(info.agent ?? "")} may be mid-task.` : text;
 }
 
 /** The closed row and the CLI setting that makes an administrator Reopen need the Bypass acknowledgement. */
 export function reopenBarText(info: SessionInfo | undefined, detection?: Detection, failed = false): string {
-  if (!info) return "Reopen the closed session as administrator? Antigravity may skip every prompt, so this session may run in Bypass.";
-  const question = `Reopen ${info.number} ${info.name} as administrator?`;
+  if (!info) return "Reopen the closed terminal as administrator? Antigravity may skip every prompt, so this terminal may run in Bypass.";
+  const question = `Reopen ${terminalName(info)} as administrator?`;
   return detection?.skipsAll && !failed
     ? `${question} Antigravity's own ${detection.skipsAll.setting} setting skips every prompt, so it runs in Bypass.`
     : `${question} Marshell couldn't read Antigravity's settings, so it may skip every prompt.`;
@@ -71,9 +75,9 @@ export function restartBarStale(s: { id: string; closing: string | null; focused
   return s.id !== s.focusedId && s.id !== s.showing;
 }
 
-/** "Pause 3 billing? It freezes the program and everything it started. Network connections can time out while it's paused." */
+/** "Pause billing · claude? It freezes the program and everything it started. Network connections can time out while it's paused." */
 export function pauseBarText(info: SessionInfo): string {
-  return `Pause ${info.number} ${info.name}? It freezes the program and everything it started. Network connections can time out while it's paused.`;
+  return `Pause ${terminalName(info)}? It freezes the program and everything it started. Network connections can time out while it's paused.`;
 }
 
 /** The typing bar's words: shown when keys are typed into a paused session, which sends none of them. */
@@ -87,8 +91,6 @@ export function pauseBarStale(s: { id: string; closing: string | null; focusedId
   return restartBarStale(s) || (s.kind === "confirm" ? s.paused : !s.paused);
 }
 
-/** The tab of the session whose NUMBER is `number` (not the one in that position), or undefined. */
-export const tabIdOfNumber = (infos: SessionInfo[], number: number): string | undefined => infos.find((i) => i.number === number)?.tab_id;
 
 export type Toast = { id: number; text: string; /** Set when the toast offers Reopen for this closed tab. */ reopenId?: string };
 export type ActionsState = {
@@ -225,8 +227,7 @@ export class SessionActions {
         this.startRename();
         break;
       case "goto": {
-        const id = tabIdOfNumber(this.deps.context().infos, shortcut.number);
-        if (id !== undefined) this.deps.select(id);
+        if (this.deps.context().infos.some((i) => i.tab_id === shortcut.tab)) this.deps.select(shortcut.tab);
         break;
       }
       case "move": {
@@ -326,7 +327,7 @@ export class SessionActions {
       this.dismissToast();
     } catch (e) {
       if (deferred) return;
-      this.showToast(e instanceof ApiError && e.status === 404 ? "Nothing to reopen." : `Couldn't reopen the session: ${reason(e)}`);
+      this.showToast(e instanceof ApiError && e.status === 404 ? "Nothing to reopen." : `Couldn't reopen the terminal: ${reason(e)}`);
     }
   }
 
@@ -344,7 +345,7 @@ export class SessionActions {
       await (this.deps.ask ?? invoke)("elevated_reopen", { tabId: pending.tabId ?? null });
       this.dismissToast();
     } catch (e) {
-      this.showToast(`Couldn't reopen the session: ${reason(e)}`);
+      this.showToast(`Couldn't reopen the terminal: ${reason(e)}`);
     }
   }
 
@@ -477,7 +478,7 @@ export class SessionActions {
       this.set({ resumed: { ...this.state.resumed, [id]: (this.state.resumed[id] ?? 0) + 1 }, ...(refocus ? { focusToken: this.refocus() } : {}) });
       return true;
     } catch (e) {
-      this.showToast(`Couldn't restart the session: ${reason(e)}`);
+      this.showToast(`Couldn't restart the terminal: ${reason(e)}`);
       return false;
     }
   }
@@ -518,9 +519,9 @@ export class SessionActions {
     if (!endpoint) return;
     try {
       const result = await this.deps.api.pause(endpoint, id);
-      if (!result.ok) this.showToast(`Couldn't pause the session: ${result.reason}`);
+      if (!result.ok) this.showToast(`Couldn't pause the terminal: ${result.reason}`);
     } catch (e) {
-      this.showToast(`Couldn't pause the session: ${reason(e)}`);
+      this.showToast(`Couldn't pause the terminal: ${reason(e)}`);
     }
   }
 
@@ -531,9 +532,9 @@ export class SessionActions {
     if (!endpoint || !info || !info.paused) return;
     try {
       const result = await this.deps.api.cont(endpoint, id);
-      if (!result.ok) this.showToast(`Couldn't continue the session: ${result.reason}`);
+      if (!result.ok) this.showToast(`Couldn't continue the terminal: ${result.reason}`);
     } catch (e) {
-      this.showToast(`Couldn't continue the session: ${reason(e)}`);
+      this.showToast(`Couldn't continue the terminal: ${reason(e)}`);
     }
   }
 
@@ -574,7 +575,7 @@ export class SessionActions {
     try {
       await this.deps.api.rename(endpoint, tabId, name);
     } catch (e) {
-      this.showToast(`Couldn't rename the session: ${reason(e)}`);
+      this.showToast(`Couldn't rename the terminal: ${reason(e)}`);
     }
   }
 
@@ -588,6 +589,6 @@ export class SessionActions {
   reorder(tabIds: string[]): void {
     const { endpoint } = this.deps.context();
     if (!endpoint) return;
-    this.deps.api.reorder(endpoint, tabIds).catch((e) => this.showToast(`Couldn't move the session: ${reason(e)}`));
+    this.deps.api.reorder(endpoint, tabIds).catch((e) => this.showToast(`Couldn't move the terminal: ${reason(e)}`));
   }
 }

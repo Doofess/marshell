@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef } from "react";
 import type { GlyphKind } from "../../components/StatusGlyph/glyphs";
 import type { ApprovalRequest } from "../approval/types";
+import { lastSegment } from "../sessions/toRow";
 import type { RowModel } from "../sidebar/types";
 import { trayItems, trayTooltip, type TrayItem, type TraySession, type TrayState } from "./trayItems";
 
@@ -26,12 +27,21 @@ export function traySessions(entries: ApprovalRequest[], rows: RowModel[]): Tray
     const row = byTab.get(e.tab);
     const status: GlyphKind = row && WAITING.has(row.status) ? row.status : "needs-permission";
     out.push({
-      number: row?.number ?? e.session.number ?? 0,
+      id: e.tab,
+      project: row ? row.project : lastSegment(e.session.project ?? ""),
+      projectKey: row ? row.projectKey : (e.session.project ?? ""),
+      ...(row?.subfolder ? { subfolder: row.subfolder } : {}),
       name: row?.name ?? e.session.name,
       status,
       phrase: (row && WAITING.has(row.status) && row.phrase.trim()) || (status === "needs-question" ? "Has a question" : "Needs your permission"),
       agent: row?.agent ?? e.session.agent,
     });
+  }
+  // The other rows are in the list so a same-named twin makes a waiting terminal add its folder. They never count as waiting:
+  // only a held request does, so a row that reads as waiting without one is listed as idle.
+  for (const r of rows) {
+    if (seen.has(r.id)) continue;
+    out.push({ id: r.id, project: r.project, projectKey: r.projectKey, ...(r.subfolder ? { subfolder: r.subfolder } : {}), name: r.name, status: WAITING.has(r.status) ? "idle" : r.status, phrase: "", agent: r.agent });
   }
   return out;
 }
@@ -41,7 +51,7 @@ export function trayModel(state: TrayState): TrayModel {
 }
 
 /** What a tray menu choice does in the window. Open and Quit are the shell's own and never get here. */
-export type TrayAction = { kind: "goto"; number: number } | { kind: "nextWaiting" } | { kind: "overlay"; overlay: "settings" | "departures" | "doctor" } | { kind: "togglePause" };
+export type TrayAction = { kind: "goto"; tab: string } | { kind: "nextWaiting" } | { kind: "overlay"; overlay: "settings" | "departures" | "doctor" } | { kind: "togglePause" };
 
 /**
  * A jump to a session from outside the window (a tray choice, a banner) closes the board, the Settings page or the palette over it,
@@ -57,8 +67,8 @@ export function trayClosesOverlay(action: TrayAction, overlay: string | null): b
 
 /** The tray's `pause` is the notifications pause, not the palette's Pause session. */
 export function actionFor(id: string): TrayAction | null {
-  const n = /^session-(\d+)$/.exec(id);
-  if (n) return { kind: "goto", number: Number(n[1]) };
+  const n = /^session-(.+)$/.exec(id);
+  if (n) return { kind: "goto", tab: n[1]! };
   switch (id) {
     case "next-waiting":
     case "more":

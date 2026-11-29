@@ -130,7 +130,6 @@ async fn restart_restores_tabs_as_ended() {
     for (row, old) in rows.iter().zip(before["sessions"].as_array().unwrap()) {
         assert_eq!(row["state"]["kind"], "ended");
         assert_eq!(row["tab_id"], old["tab_id"]);
-        assert_eq!(row["number"], old["number"]);
         assert_eq!(row["name"], old["name"]);
         assert_eq!(row["profile_id"], "sleeper");
     }
@@ -138,6 +137,34 @@ async fn restart_restores_tabs_as_ended() {
     assert_eq!(rows[1]["name"], "beta");
     // Nothing was started for them.
     assert_eq!(second.live_session_count(), 0);
+}
+
+/// A layout.json in the shape the app wrote before terminal ids (tabs with `number`, no other id) still restores its
+/// tabs, with the same tab ids, in saved order.
+#[tokio::test]
+async fn a_layout_in_the_shape_of_before_restores_its_tabs() {
+    let home = tempfile::tempdir().unwrap();
+    let tab = |id: &str, n: u32| serde_json::json!({ "tab_id": id, "number": n, "name": id, "agent": null, "profile_id": "sleeper", "cwd": "C:/work" });
+    let saved = serde_json::json!({
+        "version": 1,
+        "tabs": [tab("ta", 3), tab("tb", 1)],
+        "view": { "panes": [null], "active": 0, "sidebar": "expanded", "sidebar_width": 288, "shell_hidden": false, "grouped": false },
+        "launcher": {}
+    });
+    std::fs::write(home.path().join("layout.json"), saved.to_string()).unwrap();
+    let state = state_in(home.path());
+    let app = router(state.clone());
+    let rows = sessions(&app).await;
+    let tabs: Vec<&str> = rows["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["tab_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(tabs, ["ta", "tb"]);
+    for row in rows["sessions"].as_array().unwrap() {
+        assert_eq!(row["state"]["kind"], "ended");
+    }
 }
 
 #[tokio::test]
@@ -166,15 +193,15 @@ async fn closed_tabs_are_not_saved() {
 #[tokio::test]
 async fn a_saved_split_reopens_on_its_focused_session() {
     let home = tempfile::tempdir().unwrap();
-    let tab = |id: &str, n: u32| {
+    let tab = |id: &str| {
         serde_json::json!({
-            "tab_id": id, "number": n, "name": id, "agent": null,
+            "tab_id": id, "name": id, "agent": null,
             "profile_id": "sleeper", "cwd": "C:/work"
         })
     };
     let saved = serde_json::json!({
         "version": 1,
-        "tabs": [tab("t1", 1), tab("t2", 2), tab("t3", 3)],
+        "tabs": [tab("t1"), tab("t2"), tab("t3")],
         "view": {
             "panes": ["t1", "t2", "t3"], "active": 2,
             "sidebar": "expanded", "sidebar_width": 288,

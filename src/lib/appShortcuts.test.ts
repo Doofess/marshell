@@ -28,7 +28,6 @@ describe("sessionShortcut", () => {
     expect(sessionShortcut(ev("KeyT", { ...cs, altKey: true }), "windows")).toEqual({ kind: "reopen" });
     expect(sessionShortcut(ev("F2"), "windows")).toEqual({ kind: "rename" });
     expect(sessionShortcut(ev("KeyK", cs), "windows")).toEqual({ kind: "palette" });
-    expect(sessionShortcut(ev("Digit3", cs), "windows")).toEqual({ kind: "goto", number: 3 });
     expect(sessionShortcut(ev("ArrowUp", { altKey: true, shiftKey: true }), "linux")).toEqual({ kind: "move", by: -1 });
     expect(sessionShortcut(ev("ArrowDown", { altKey: true, shiftKey: true }), "linux")).toEqual({ kind: "move", by: 1 });
     expect(sessionShortcut(ev("PageUp", cs), "windows")).toEqual({ kind: "prompt", by: -1 });
@@ -68,7 +67,7 @@ describe("sessionShortcut", () => {
   });
   it("uses Cmd on macOS", () => {
     expect(sessionShortcut(ev("KeyW", { metaKey: true }), "mac")).toEqual({ kind: "close" });
-    expect(sessionShortcut(ev("Digit9", { metaKey: true }), "mac")).toEqual({ kind: "goto", number: 9 });
+    expect(sessionShortcut(ev("Digit9", { metaKey: true }), "mac")).toBeNull();
   });
   it("leaves every other key to the program in the terminal", () => {
     expect(sessionShortcut(ev("KeyW", { ctrlKey: true }), "windows")).toBeNull();
@@ -103,10 +102,15 @@ describe("the needs-you shortcut", () => {
   });
 });
 
+describe("terminal numbers", () => {
+  it("Ctrl+Shift+1 resolves to no app shortcut", () => {
+    expect(sessionShortcut(ev("Digit1", cs), "windows")).toBeNull();
+  });
+});
+
 describe("commandShortcut", () => {
   it("maps the palette commands the live window runs, and nothing else", () => {
     expect(commandShortcut("close")).toEqual({ kind: "close" });
-    expect(commandShortcut("focus-session-4")).toEqual({ kind: "goto", number: 4 });
     expect(commandShortcut("move-down")).toEqual({ kind: "move", by: 1 });
     expect(commandShortcut("prompt-prev")).toEqual({ kind: "prompt", by: -1 });
     expect(commandShortcut("prompt-next")).toEqual({ kind: "prompt", by: 1 });

@@ -1037,20 +1037,18 @@ async fn fixing_an_item_that_isnt_fixable_is_a_422() {
 
 /// Starts a session row in the registry, running; answers its generation.
 fn reserve(e: &Env, tab: &str, profile: &str, agent: Option<&str>) -> u64 {
-    e.st.registry()
-        .reserve(
-            tab,
-            marshell_core::registry::Relaunch {
-                profile_id: profile.into(),
-                agent: agent.map(str::to_string),
-                cwd: e.root.to_string_lossy().into_owned(),
-                mode: None,
-                name: tab.into(),
-                preset: None,
-                elevated: false,
-            },
-        )
-        .1
+    e.st.registry().reserve(
+        tab,
+        marshell_core::registry::Relaunch {
+            profile_id: profile.into(),
+            agent: agent.map(str::to_string),
+            cwd: e.root.to_string_lossy().into_owned(),
+            mode: None,
+            name: tab.into(),
+            preset: None,
+            elevated: false,
+        },
+    )
 }
 
 #[tokio::test]
@@ -1058,7 +1056,7 @@ async fn the_restart_list_names_the_running_sessions_of_that_agent() {
     let e = build_with(found, false, Some(none_running));
     install(&e, "claude").await;
     write(&e.claude, &json!({"theme": "dark"}));
-    // Numbers follow the order of starting, not of the tab ids.
+    // The list keeps the snapshot's order, which is the order of starting, not of the tab ids.
     reserve(&e, "tab-z", "pwsh", Some("claude"));
     reserve(&e, "tab-codex", "pwsh", Some("codex"));
     reserve(&e, "tab-shell", "pwsh", None);

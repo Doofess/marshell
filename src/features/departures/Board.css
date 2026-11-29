@@ -201,7 +201,7 @@
   display: block;
 }
 
-/* Visible to screen readers only: the word that makes the number read as "Session 3". */
+/* Visible to screen readers only: a flipping cell's text, read once while its tiles turn. */
 .board__sr {
   position: absolute;
   inline-size: 1px;

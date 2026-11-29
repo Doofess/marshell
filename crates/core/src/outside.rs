@@ -40,8 +40,10 @@ pub fn copy_line(family: ShellFamily, cwd: &str, line: &str) -> String {
 }
 
 /// The variables Marshell sets on its own sessions. A terminal opened outside has none of them.
-fn marshell_markers() -> [String; 3] {
-    ["TAB_ID", "SESSION_NUMBER", "AGENT"].map(brand::env_var)
+/// `SESSION_NUMBER` is what builds before slice 6aa-1 set; it is still stripped so a terminal opened by an older build
+/// doesn't hand it on.
+fn marshell_markers() -> [String; 4] {
+    ["TAB_ID", "TERMINAL_ID", "AGENT", "SESSION_NUMBER"].map(brand::env_var)
 }
 
 /// Whether two environment names are the same: Windows ignores case.
@@ -620,13 +622,19 @@ mod tests {
     fn open_outside_env_drops_marshell_vars() {
         let profile = env(&[
             ("MARSHELL_TAB_ID", "t1"),
+            ("marshell_terminal_id", "t3"),
             ("marshell_session_number", "3"),
             ("MARSHELL_AGENT", "claude"),
             ("EDITOR", "vim"),
         ]);
         let (kept, removed) = outside_env(&profile);
         assert_eq!(kept, env(&[("EDITOR", "vim")]));
-        for name in ["MARSHELL_TAB_ID", "MARSHELL_SESSION_NUMBER", "MARSHELL_AGENT"] {
+        for name in [
+            "MARSHELL_TAB_ID",
+            "MARSHELL_TERMINAL_ID",
+            "MARSHELL_AGENT",
+            "MARSHELL_SESSION_NUMBER",
+        ] {
             assert!(removed.iter().any(|r| r == name), "{name} not removed: {removed:?}");
         }
     }
@@ -660,6 +668,7 @@ mod tests {
             ("CLAUDE_CONFIG_DIR", "C:\\scratch"),
             ("MARSHELL_TAB_ID", "t1"),
             ("marshell_agent", "claude"),
+            ("MARSHELL_TERMINAL_ID", "t3"),
             ("MARSHELL_SESSION_NUMBER", "3"),
             ("CLAUDECODE", "1"),
             ("CLAUDE_CODE_SESSION_ID", "s1"),
@@ -674,6 +683,7 @@ mod tests {
         for marker in [
             "MARSHELL_TAB_ID",
             "MARSHELL_AGENT",
+            "MARSHELL_TERMINAL_ID",
             "MARSHELL_SESSION_NUMBER",
             "CLAUDECODE",
             "CLAUDE_CODE_SESSION_ID",

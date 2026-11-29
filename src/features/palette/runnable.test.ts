@@ -8,7 +8,6 @@ describe("cannotRun", () => {
   it("each_missing_fact_leaves_out_its_commands", () => {
     expect(cannotRun(ALL)).toEqual([]);
     expect(sorted(cannotRun({ ...ALL, focused: false }))).toEqual(sorted(["close", "rename", "focus-prompt", "find", "bookmark", "announce-status", "prompt-prev", "prompt-next", "move-up", "move-down"]));
-    expect(cannotRun({ ...ALL, sessions: 0 })).toContain("go-to-session");
     expect(sorted(cannotRun({ ...ALL, sessions: 1 }))).toEqual(["move-down", "move-up"]);
     expect(cannotRun({ ...ALL, waiting: false })).toEqual(["next-waiting"]);
     expect(cannotRun({ ...ALL, closed: false })).toEqual(["reopen"]);

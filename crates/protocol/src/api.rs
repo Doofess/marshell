@@ -143,8 +143,6 @@ pub enum ColorScheme {
 #[ts(export)]
 pub struct CreateSessionResponse {
     pub tab_id: String,
-    /// The session number the core assigned (lowest free slot).
-    pub number: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -160,13 +158,11 @@ pub enum SessionState {
     Ended,
 }
 
-/// One session as the core lists it. The core owns number, name and order.
+/// One session as the core lists it. The core owns the id, name and order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct SessionInfo {
     pub tab_id: String,
-    /// Stable while the session lives; never renumbered on reorder.
-    pub number: u32,
     pub name: String,
     /// "claude", "codex" or "antigravity". None means a plain shell.
     pub agent: Option<String>,
@@ -174,6 +170,14 @@ pub struct SessionInfo {
     pub cwd: String,
     /// The git repo root of `cwd` (the main checkout, for a task worktree), or `cwd` itself outside git.
     pub project: String,
+    /// The folder the shell last reported (or `cwd`, while it has reported none) relative to `project`, for telling
+    /// terminals of one name apart. Empty at the project's own folder
+    /// (and with no project). Below the project it is the rest of the path, in `cwd`'s own style of separators
+    /// (`src\api`, or `src/api` for a WSL terminal), with no leading or trailing separator. Outside the project's
+    /// folder (a terminal that left its repository, or a linked worktree elsewhere) it is `cwd` in full. An app from
+    /// before it sends none, which reads as empty.
+    #[serde(default)]
+    pub subfolder: String,
     /// The mode the process started in. None for a plain shell, or an agent started with no mode.
     pub mode: Option<SessionMode>,
     pub state: SessionState,
@@ -393,7 +397,6 @@ pub struct SessionsSnapshot {
 #[ts(export)]
 pub struct SavedTab {
     pub tab_id: String,
-    pub number: u32,
     pub name: String,
     /// "claude", "codex" or "antigravity". None means a plain shell.
     pub agent: Option<String>,
@@ -2571,10 +2574,17 @@ mod tests {
 
     #[test]
     fn session_info_without_attention_or_stuck_deserializes() {
-        let json = r#"{"tab_id":"a","number":1,"name":"A","agent":null,"profile_id":"cmd","cwd":"C:/w","project":"C:/w","mode":null,"state":{"kind":"running"},"command":{"kind":"unknown"}}"#;
+        let json = r#"{"tab_id":"a","name":"A","agent":null,"profile_id":"cmd","cwd":"C:/w","project":"C:/w","subfolder":"","mode":null,"state":{"kind":"running"},"command":{"kind":"unknown"}}"#;
         let info = serde_json::from_str::<SessionInfo>(json).unwrap();
         assert_eq!(info.attention, None);
         assert_eq!(info.stuck, None);
+    }
+
+    /// A newer `marshell` CLI reads the snapshot of an app started before `subfolder` existed.
+    #[test]
+    fn session_info_without_subfolder_deserializes() {
+        let json = r#"{"tab_id":"a","name":"A","agent":null,"profile_id":"cmd","cwd":"C:/w","project":"C:/w","mode":null,"state":{"kind":"running"},"command":{"kind":"unknown"}}"#;
+        assert_eq!(serde_json::from_str::<SessionInfo>(json).unwrap().subfolder, "");
     }
 
     #[test]
@@ -2591,7 +2601,7 @@ mod tests {
 
     #[test]
     fn elevated_defaults_to_false_in_old_json() {
-        let tab = r#"{"tab_id":"a","number":1,"name":"A","agent":null,"profile_id":"cmd","cwd":"C:/w"}"#;
+        let tab = r#"{"tab_id":"a","name":"A","agent":null,"profile_id":"cmd","cwd":"C:/w"}"#;
         assert!(!serde_json::from_str::<SavedTab>(tab).unwrap().elevated);
         let req = r#"{"cols":80,"rows":24}"#;
         assert!(!serde_json::from_str::<CreateSessionRequest>(req).unwrap().elevated);
@@ -2599,7 +2609,7 @@ mod tests {
 
     #[test]
     fn saved_tab_without_muted_deserializes_false() {
-        let json = r#"{"tab_id":"a","number":1,"name":"A","agent":null,"profile_id":"cmd","cwd":"C:/w"}"#;
+        let json = r#"{"tab_id":"a","name":"A","agent":null,"profile_id":"cmd","cwd":"C:/w"}"#;
         assert!(!serde_json::from_str::<SavedTab>(json).unwrap().muted);
     }
 
@@ -2607,12 +2617,12 @@ mod tests {
     fn session_info_without_muted_deserializes_false() {
         let info = SessionInfo {
             tab_id: "a".into(),
-            number: 1,
             name: "n".into(),
             agent: None,
             profile_id: "p".into(),
             cwd: "c".into(),
             project: "c".into(),
+            subfolder: String::new(),
             mode: None,
             state: SessionState::Running,
             command: CommandState::Unknown,
@@ -2641,8 +2651,8 @@ mod tests {
     fn running_follows_the_process_and_an_ended_agent() {
         let row = |state, agent: Option<&str>, live: Option<LiveState>| {
             let mut v = serde_json::json!({
-                "tab_id": "a", "number": 1, "name": "n", "agent": agent, "profile_id": "p", "cwd": "c",
-                "project": "c", "mode": null, "state": { "kind": "running" }, "command": { "kind": "unknown" },
+                "tab_id": "a", "name": "n", "agent": agent, "profile_id": "p", "cwd": "c",
+                "project": "c", "subfolder": "", "mode": null, "state": { "kind": "running" }, "command": { "kind": "unknown" },
             });
             if let Some(l) = live {
                 v["live"] = serde_json::json!({

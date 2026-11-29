@@ -8,14 +8,22 @@ use marshell_protocol::api::SessionInfo;
 /// The longest permission phrase a banner shows; longer, or with a line break, it says it does not fit.
 const PHRASE_MAX: usize = 160;
 
+/// A folder as the webview's `folderKey` (sidebar/labels.ts) keys it: either separator, no case, no trailing
+/// separator, on every platform. "src\api" and "src/api/" are one folder.
+fn folder_key(path: &str) -> String {
+    path.replace('\\', "/").trim_end_matches('/').to_lowercase()
+}
+
 /// What the words need of a session, taken when the event happened.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Who {
     pub tab_id: String,
-    pub number: u32,
     pub name: String,
     /// The project folder's name; empty when the session has none.
     pub project: String,
+    /// The terminal's folder below its project, when another terminal of the project has the same name in a
+    /// different folder; empty otherwise (and at the project's own folder).
+    pub folder: String,
 }
 
 impl Who {
@@ -28,19 +36,44 @@ impl Who {
             .unwrap_or("");
         Who {
             tab_id: info.tab_id.clone(),
-            number: info.number,
             name: info.name.clone(),
             project: project.to_string(),
+            folder: String::new(),
         }
     }
 
-    /// "Session 3 · my-app", or "Session 3" with no project.
-    pub fn meta(&self) -> String {
-        if self.project.is_empty() {
-            format!("Session {}", self.number)
-        } else {
-            format!("Session {} · {}", self.number, self.project)
+    /// Like `of`, with the folder added when another terminal in `all` has the same project and name but
+    /// a different folder. Folders compare as the webview's `folderAmong` (sidebar/labels.ts) compares them, so a
+    /// banner and the tray agree.
+    pub fn among(info: &SessionInfo, all: &[SessionInfo]) -> Who {
+        let mut who = Who::of(info);
+        let twin = |o: &&SessionInfo| {
+            o.tab_id != info.tab_id
+                && o.name == info.name
+                && folder_key(&o.project) == folder_key(&info.project)
+                && folder_key(&o.subfolder) != folder_key(&info.subfolder)
+        };
+        if !who.project.is_empty() && all.iter().any(|o| twin(&o)) {
+            who.folder = info.subfolder.clone();
         }
+        who
+    }
+
+    /// "my-app · api-server", or the name alone with no project; "my-app · pwsh (src\api)" when the folder tells
+    /// two terminals of one name apart.
+    pub fn label(&self) -> String {
+        if self.project.is_empty() {
+            self.name.clone()
+        } else if self.folder.is_empty() {
+            format!("{} · {}", self.project, self.name)
+        } else {
+            format!("{} · {} ({})", self.project, self.name, self.folder)
+        }
+    }
+
+    /// The banner's meta line: the terminal's label.
+    pub fn meta(&self) -> String {
+        self.label()
     }
 
     fn banner(&self, title: String, body: String, action: BannerAction) -> Banner {
@@ -115,23 +148,23 @@ pub fn escalation(who: &Who, minutes: u64, permission: bool, risky: bool) -> Ban
     )
 }
 
-/// Several sessions in one banner. A click opens the window only; any risky request makes it Review.
+/// Several terminals in one banner. A click opens the window only; any risky request makes it Review.
 pub fn batch(kind: Kind, items: &[(Who, bool)]) -> Banner {
     let k = items.len();
     let title = match kind {
-        Kind::NeedsYou => format!("{k} sessions need you"),
-        Kind::Done => format!("{k} sessions are done"),
-        Kind::Error => format!("{k} sessions stopped"),
+        Kind::NeedsYou => format!("{k} terminals need you"),
+        Kind::Done => format!("{k} terminals are done"),
+        Kind::Error => format!("{k} terminals stopped"),
     };
-    let named: Vec<String> = items.iter().map(|(w, _)| format!("{} {}", w.number, w.name)).collect();
+    let named: Vec<String> = items.iter().map(|(w, _)| w.label()).collect();
     let list = match named.split_last() {
         Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
         _ => named.join(""),
     };
     Banner {
         title,
-        body: format!("Sessions {list}"),
-        meta: format!("{k} sessions"),
+        body: list,
+        meta: format!("{k} terminals"),
         action: if items.iter().any(|(_, risky)| *risky) {
             BannerAction::Review
         } else {
@@ -146,17 +179,112 @@ mod tests {
     use super::*;
     use crate::notify::BannerAction;
 
-    fn who(tab: &str, number: u32, name: &str, project: &str) -> Who {
+    fn who(tab: &str, name: &str, project: &str) -> Who {
         Who {
             tab_id: tab.into(),
-            number,
             name: name.into(),
             project: project.into(),
+            folder: String::new(),
         }
     }
 
+    fn info(project: &str) -> SessionInfo {
+        SessionInfo {
+            tab_id: "t".into(),
+            name: "n".into(),
+            agent: None,
+            profile_id: "p".into(),
+            cwd: String::new(),
+            project: project.into(),
+            subfolder: String::new(),
+            mode: None,
+            state: marshell_protocol::api::SessionState::Running,
+            command: marshell_protocol::api::CommandState::Unknown,
+            paused: false,
+            foreground: None,
+            live: None,
+            activity: None,
+            status_note: None,
+            muted: false,
+            elevated: false,
+            attention: None,
+            stuck: None,
+            preset: None,
+            ports: Vec::new(),
+            script: None,
+            setup: None,
+            references: None,
+        }
+    }
+
+    fn row(tab: &str, name: &str, project: &str, subfolder: &str) -> SessionInfo {
+        let mut i = info(project);
+        i.tab_id = tab.into();
+        i.name = name.into();
+        i.subfolder = subfolder.into();
+        i
+    }
+
+    #[test]
+    fn a_repeated_name_adds_its_folder() {
+        let all = [
+            row("a", "pwsh", r"C:\w\billing", ""),
+            row("b", "pwsh", r"C:\w\billing", r"src\api"),
+        ];
+        assert_eq!(Who::among(&all[1], &all).label(), r"billing · pwsh (src\api)");
+        assert_eq!(Who::among(&all[0], &all).label(), "billing · pwsh");
+    }
+
+    #[test]
+    fn twins_in_one_folder_read_the_same() {
+        let all = [
+            row("a", "pwsh", r"C:\w\billing", r"src\api"),
+            row("b", "pwsh", r"C:\w\billing", r"src\api"),
+        ];
+        assert_eq!(Who::among(&all[0], &all).label(), "billing · pwsh");
+        assert_eq!(Who::among(&all[1], &all).label(), "billing · pwsh");
+    }
+
+    #[test]
+    fn folders_written_differently_are_one_folder_as_in_the_tray() {
+        // A start folder gives "src\api", a reported one may give "src/api"; the webview's folderAmong treats them as one
+        // (either separator, no case, no trailing separator), so a banner must too, on every platform.
+        let all = [
+            row("a", "pwsh", r"C:\w\billing", r"src\api"),
+            row("b", "pwsh", r"C:\w\billing", "Src/API/"),
+        ];
+        assert_eq!(Who::among(&all[0], &all).label(), "billing · pwsh");
+        assert_eq!(Who::among(&all[1], &all).label(), "billing · pwsh");
+        // And a project written either way is one project, so its twins still tell apart.
+        let all = [
+            row("a", "pwsh", r"C:\w\billing", ""),
+            row("b", "pwsh", "C:/w/billing/", r"src\api"),
+        ];
+        assert_eq!(Who::among(&all[1], &all).label(), r"billing · pwsh (src\api)");
+    }
+
+    #[test]
+    fn a_name_repeated_in_another_project_adds_nothing() {
+        let all = [
+            row("a", "pwsh", r"C:\w\billing", r"src\api"),
+            row("b", "pwsh", r"C:\w\site", ""),
+        ];
+        assert_eq!(Who::among(&all[0], &all).label(), "billing · pwsh");
+    }
+
+    #[test]
+    fn the_project_folder_adds_nothing() {
+        let all = [
+            row("a", "pwsh", r"C:\w\billing", ""),
+            row("b", "pwsh", r"C:\w\billing", r"src\api"),
+            row("c", "web", r"C:\w\billing", ""),
+        ];
+        assert_eq!(Who::among(&all[0], &all).label(), "billing · pwsh");
+        assert_eq!(Who::among(&all[2], &all).label(), "billing · web");
+    }
+
     fn api() -> Who {
-        who("t3", 3, "api-server", "my-app")
+        who("t3", "api-server", "my-app")
     }
 
     #[test]
@@ -164,7 +292,7 @@ mod tests {
         let b = needs_you(&api(), "Wants to run `npm test`", false);
         assert_eq!(b.title, "api-server needs you");
         assert_eq!(b.body, "Wants to run `npm test`");
-        assert_eq!(b.meta, "Session 3 · my-app");
+        assert_eq!(b.meta, "my-app · api-server");
         assert_eq!(b.action, BannerAction::Open);
         assert_eq!(b.tab_id.as_deref(), Some("t3"));
     }
@@ -224,67 +352,59 @@ mod tests {
 
     #[test]
     fn the_meta_line_names_the_project_when_there_is_one() {
-        assert_eq!(api().meta(), "Session 3 · my-app");
-        assert_eq!(who("t", 4, "x", "").meta(), "Session 4");
+        assert_eq!(api().meta(), "my-app · api-server");
+    }
+
+    #[test]
+    fn a_terminal_with_no_project_is_named_alone() {
+        assert_eq!(who("t", "api-server", "").meta(), "api-server");
     }
 
     #[test]
     fn the_project_is_the_folders_name() {
-        let info = |project: &str| marshell_protocol::api::SessionInfo {
-            tab_id: "t".into(),
-            number: 1,
-            name: "n".into(),
-            agent: None,
-            profile_id: "p".into(),
-            cwd: String::new(),
-            project: project.into(),
-            mode: None,
-            state: marshell_protocol::api::SessionState::Running,
-            command: marshell_protocol::api::CommandState::Unknown,
-            paused: false,
-            foreground: None,
-            live: None,
-            activity: None,
-            status_note: None,
-            muted: false,
-            elevated: false,
-            attention: None,
-            stuck: None,
-            preset: None,
-            ports: Vec::new(),
-            script: None,
-            setup: None,
-            references: None,
-        };
         assert_eq!(Who::of(&info("C:\\work\\my-app")).project, "my-app");
         assert_eq!(Who::of(&info("/home/me/my-app/")).project, "my-app");
         assert_eq!(Who::of(&info("")).project, "");
     }
 
     #[test]
-    fn a_batch_lists_every_session() {
+    fn a_batch_lists_every_terminal() {
         let items = [
-            (who("a", 3, "api-server", "x"), false),
-            (who("b", 5, "web", "x"), false),
-            (who("c", 7, "docs", "x"), false),
+            (who("a", "api-server", "a"), false),
+            (who("b", "y", "b"), false),
+            (who("c", "z", "c"), false),
         ];
         let b = batch(Kind::NeedsYou, &items);
-        assert_eq!(b.title, "3 sessions need you");
-        assert_eq!(b.body, "Sessions 3 api-server, 5 web and 7 docs");
-        assert_eq!(b.meta, "3 sessions");
+        assert_eq!(b.title, "3 terminals need you");
+        assert_eq!(b.body, "a · api-server, b · y and c · z");
+        assert_eq!(b.meta, "3 terminals");
         assert_eq!(b.action, BannerAction::Open);
         assert_eq!(b.tab_id, None);
-        assert_eq!(batch(Kind::Done, &items).title, "3 sessions are done");
-        assert_eq!(batch(Kind::Error, &items).title, "3 sessions stopped");
-        assert_eq!(
-            batch(Kind::NeedsYou, &items[..2]).body,
-            "Sessions 3 api-server and 5 web"
-        );
+        let two = [
+            (who("a", "api-server", "my-app"), false),
+            (who("b", "web", "web"), false),
+        ];
+        let b = batch(Kind::NeedsYou, &two);
+        assert_eq!(b.title, "2 terminals need you");
+        assert_eq!(b.body, "my-app · api-server and web · web");
+        assert_eq!(b.meta, "2 terminals");
+        assert_eq!(batch(Kind::Done, &two).title, "2 terminals are done");
+        assert_eq!(batch(Kind::Error, &two).title, "2 terminals stopped");
+    }
+
+    #[test]
+    fn a_batch_of_three_reads_a_x_b_y_and_c_z() {
+        let items = [
+            (who("a", "x", "a"), false),
+            (who("b", "y", "b"), false),
+            (who("c", "z", "c"), false),
+        ];
+        assert_eq!(batch(Kind::Done, &items).body, "a · x, b · y and c · z");
     }
 
     #[test]
     fn a_batch_with_a_risky_request_says_review() {
-        let items = [(who("a", 3, "api", "x"), false), (who("b", 5, "web", "x"), true)];
+        let items = [(who("a", "api", "x"), false), (who("b", "web", "x"), true)];
         assert_eq!(batch(Kind::NeedsYou, &items).action, BannerAction::Review);
     }
 

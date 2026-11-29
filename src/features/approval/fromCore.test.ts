@@ -8,7 +8,7 @@ import type { RowModel } from "../sidebar/types";
 import { decisionFor, laneEntries, toDetail, toRequest } from "./fromCore";
 
 const NOW = 1_000_000;
-const row = (over: Partial<RowModel> = {}): RowModel => ({ id: "tab-a", number: 3, name: "infra", project: "infra", projectKey: "infra", agent: "claude", status: "working", phrase: "", ...over });
+const row = (over: Partial<RowModel> = {}): RowModel => ({ id: "tab-a", name: "infra", project: "infra", projectKey: "infra", agent: "claude", status: "working", phrase: "", ...over });
 const view = (over: Partial<PermissionView> = {}): PermissionView => ({
   rid: "r1",
   tab: "tab-a",
@@ -24,8 +24,14 @@ const view = (over: Partial<PermissionView> = {}): PermissionView => ({
 describe("toRequest", () => {
   it("maps the wait, the session, the rule and the tab", () => {
     const r = toRequest(view(), row(), NOW);
-    expect(r).toMatchObject({ id: "r1", tab: "tab-a", waitingMs: 65_000, alwaysRule: "Bash(npm test:*)", session: { name: "infra", agent: "claude", number: 3 }, state: { phase: "pending" }, risk: { level: "normal" } });
+    expect(r).toMatchObject({ id: "r1", tab: "tab-a", waitingMs: 65_000, alwaysRule: "Bash(npm test:*)", session: { name: "infra", agent: "claude", project: "infra" }, state: { phase: "pending" }, risk: { level: "normal" } });
     expect(r.terminalOnly).toBeUndefined();
+    expect(r.session).not.toHaveProperty("number");
+  });
+  it("leaves the project out when the request has no row, and the lane entry carries its row's project", () => {
+    expect(toRequest(view(), undefined, NOW).session).not.toHaveProperty("project");
+    const e = laneEntries([], [row({ status: "needs-question", phrase: "Pick", waitingMs: 9000, project: "billing" })], NOW);
+    expect(e[0]!.session).toEqual({ name: "infra", agent: "claude", project: "billing" });
   });
   it("maps a risk reason to a risky request, and no rule to none", () => {
     const r = toRequest(view({ risk: "Deletes files recursively", always_rule: null }), row(), NOW);
@@ -37,9 +43,11 @@ describe("toRequest", () => {
     expect(r.session.agent).toBe("antigravity");
     expect(r.detail).toEqual({ kind: "bash", command: "npm test", cwd: undefined });
   });
-  it("still maps a request whose session row is not listed yet", () => {
-    const r = toRequest(view(), undefined, NOW);
-    expect(r.session.name).toBe("tab-a");
+  it("still maps a request whose session row is not listed yet, named Terminal and never by its id", () => {
+    const r = toRequest(view({ tab: "t3fa91c02b7de" }), undefined, NOW);
+    expect(r.session.name).toBe("Terminal");
+    expect(JSON.stringify(r.session)).not.toContain("t3fa91c02b7de");
+    expect(r.tab).toBe("t3fa91c02b7de");
     expect(r.session.agent).toBe("claude");
   });
   it("never shows a negative wait", () => {
@@ -65,7 +73,7 @@ describe("toDetail", () => {
 
 describe("laneEntries", () => {
   const info = (patch: Partial<SessionInfo> = {}): SessionInfo => ({
-    tab_id: "terminal", number: 4, name: "Shell", agent: null, profile_id: "pwsh", cwd: "C:/dev/app", project: "C:/dev/app", mode: null,
+    tab_id: "terminal", name: "Shell", agent: null, profile_id: "pwsh", cwd: "C:/dev/app", project: "C:/dev/app", subfolder: "", mode: null,
     state: { kind: "running" }, command: { kind: "unknown" }, paused: false, elevated: false, foreground: null, live: null, activity: null, status_note: null, muted: false, attention: null, stuck: null, ...patch,
   });
   it("an attention row is a waiting entry", () => {

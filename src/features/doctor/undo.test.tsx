@@ -27,7 +27,7 @@ describe("undo", () => {
 describe("UndoToast", () => {
   it("says what was fixed and offers Undo then Restart them when sessions need a restart", () => {
     const h = renderToStaticMarkup(<UndoToast undo={UNDO_FIXED} nowMs={at(2_000)} onUndo={noop} onRestart={noop} />);
-    expect(h).toContain("Fixed 3 issues. 2 sessions pick this up after a restart.");
+    expect(h).toContain("Fixed 3 issues. 2 terminals pick this up after a restart.");
     expect(h.indexOf('toast__btn">Undo<')).toBeGreaterThan(-1);
     expect(h.indexOf('toast__btn">Undo<')).toBeLessThan(h.indexOf("Restart them"));
   });

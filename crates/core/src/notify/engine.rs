@@ -95,9 +95,9 @@ impl Tab {
         Tab {
             who: Who {
                 tab_id: String::new(),
-                number: 0,
                 name: String::new(),
                 project: String::new(),
+                folder: String::new(),
             },
             muted: false,
             live: None,
@@ -215,7 +215,7 @@ impl Engine {
         let mut events = Vec::new();
         for info in &snap.sessions {
             let tab = self.tabs.entry(info.tab_id.clone()).or_insert_with(|| Tab::new(born));
-            tab.who = Who::of(info);
+            tab.who = Who::among(info, &snap.sessions);
             tab.muted = info.muted;
             follow(tab, info, holds, seeding, now, &mut events);
         }
@@ -707,12 +707,12 @@ mod tests {
     fn row(number: u32, live: Option<LiveStatus>) -> SessionInfo {
         SessionInfo {
             tab_id: format!("t{number}"),
-            number,
             name: format!("s{number}"),
             agent: Some("claude".into()),
             profile_id: "p".into(),
             cwd: String::new(),
             project: "C:/work/app".into(),
+            subfolder: String::new(),
             mode: None,
             state: SessionState::Running,
             command: CommandState::Unknown,
@@ -886,13 +886,39 @@ mod tests {
         let b = banner(&req);
         assert_eq!(b.title, "s1 needs you");
         assert_eq!(b.body, "Wants to run `npm test`");
-        assert_eq!(b.meta, "Session 1 · app");
+        assert_eq!(b.meta, "app · s1");
         assert_eq!(b.action, BannerAction::Open);
         assert_eq!(b.tab_id.as_deref(), Some("t1"));
         assert_eq!(req.sound, Some(SoundKind::NeedsYou));
         assert!(req.flash);
         // The same wait seen again says nothing more.
         assert!(h.obs(2.0, vec![perm(1, 5)], &[hold(1, "r1", None)]).is_empty());
+    }
+
+    #[test]
+    fn a_repeated_name_adds_its_folder_to_the_meta_line() {
+        let two = |n: u32| {
+            let mut r = perm(n, 5);
+            r.name = "pwsh".into();
+            r.project = "C:/work/billing".into();
+            r.subfolder = if n == 2 { "src/api".into() } else { String::new() };
+            r
+        };
+        let idle_of = |n: u32| {
+            let mut r = idle(n);
+            r.name = "pwsh".into();
+            r.project = "C:/work/billing".into();
+            r.subfolder = if n == 2 { "src/api".into() } else { String::new() };
+            r
+        };
+        let mut h = H::new();
+        h.obs(0.0, vec![idle_of(1), idle_of(2)], &[]);
+        let req = only(h.obs(1.0, vec![idle_of(1), two(2)], &[hold(2, "r1", None)]));
+        assert_eq!(banner(&req).meta, "billing · pwsh (src/api)");
+        let mut h = H::new();
+        h.obs(0.0, vec![idle_of(1), idle_of(2)], &[]);
+        let req = only(h.obs(1.0, vec![two(1), idle_of(2)], &[hold(1, "r1", None)]));
+        assert_eq!(banner(&req).meta, "billing · pwsh");
     }
 
     #[test]
@@ -912,7 +938,7 @@ mod tests {
         let b = banner(&req);
         assert_eq!(b.title, "s1 needs you");
         assert_eq!(b.body, "Build needs input");
-        assert_eq!(b.meta, "Session 1 · app");
+        assert_eq!(b.meta, "app · s1");
         assert_eq!(b.action, BannerAction::Open);
         assert_eq!(b.tab_id.as_deref(), Some("t1"));
         assert_eq!(req.sound, Some(SoundKind::NeedsYou));
@@ -1312,9 +1338,9 @@ mod tests {
         assert!(h.tick(3.9).is_empty());
         let req = only(h.tick(4.0));
         let b = banner(&req);
-        assert_eq!(b.title, "3 sessions need you");
-        assert_eq!(b.body, "Sessions 3 s3, 5 s5 and 7 s7");
-        assert_eq!(b.meta, "3 sessions");
+        assert_eq!(b.title, "3 terminals need you");
+        assert_eq!(b.body, "app · s3, app · s5 and app · s7");
+        assert_eq!(b.meta, "3 terminals");
         assert_eq!(b.action, BannerAction::Open);
         assert_eq!(b.tab_id, None);
         assert!(req.flash);
@@ -1331,8 +1357,8 @@ mod tests {
         h.obs(2.0, vec![question(3, 5), question(5, 6), question(7, 7)], &[]);
         h.obs(3.0, vec![question(3, 5), working(5, 8), question(7, 7)], &[]);
         let req = only(h.tick(4.0));
-        assert_eq!(banner(&req).title, "2 sessions need you");
-        assert_eq!(banner(&req).body, "Sessions 3 s3 and 7 s7");
+        assert_eq!(banner(&req).title, "2 terminals need you");
+        assert_eq!(banner(&req).body, "app · s3 and app · s7");
     }
 
     #[test]

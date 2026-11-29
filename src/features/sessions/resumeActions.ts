@@ -13,7 +13,7 @@ export function toastFor(form: ResumeForm): string {
   }
 }
 
-export const ENDED_FIRST = "End the session first.";
+export const ENDED_FIRST = "End the terminal first.";
 
 const failure = (what: string, e: unknown) => `Couldn't ${what}: ${e instanceof Error ? e.message : String(e)}`;
 

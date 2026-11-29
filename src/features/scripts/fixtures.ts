@@ -17,12 +17,12 @@ export const scriptsFixture = (over: Partial<RepoScripts> = {}): RepoScripts => 
 /** A session as the core lists it, running a plain shell. */
 export const infoFixture = (over: Partial<SessionInfo> = {}): SessionInfo => ({
   tab_id: "t1",
-  number: 1,
   name: "dev",
   agent: null,
   profile_id: "default",
   cwd: "C:/dev/app",
   project: "C:/dev/app",
+  subfolder: "",
   mode: null,
   state: { kind: "running" },
   command: { kind: "unknown" } as SessionInfo["command"],

@@ -8,6 +8,9 @@ describe("paletteList", () => {
   it("recent_drops_unknown_and_moved_ids", () => {
     expect(ids(emptyBox(COMMANDS, ["gone", "appearance", "find"], MOVED_COMMANDS).recent)).toEqual(["find"]);
   });
+  it("a_recent_list_from_an_older_build_skips_removed_commands", () => {
+    expect(emptyBox(COMMANDS, ["focus-session-3", "go-to-session", "close"], []).recent.map((c) => c.id)).toEqual(["close"]);
+  });
   it("recent_drops_the_removed_split_ids", () => {
     expect(ids(emptyBox(COMMANDS, ["split", "zoom-pane", "layout", "unsplit", "find"], MOVED_COMMANDS).recent)).toEqual(["find"]);
   });
@@ -26,7 +29,7 @@ describe("paletteList", () => {
     expect(emptyBox(COMMANDS, six, MOVED_COMMANDS).recent).toHaveLength(5);
   });
   it("rest_is_in_group_order", () => {
-    const order = ["Session", "Terminal", "Window", "App"];
+    const order = ["Terminals", "In the terminal", "Window", "App"];
     const groups = emptyBox([...COMMANDS].reverse(), [], MOVED_COMMANDS).rest.map((c) => order.indexOf(c.group));
     expect(groups).toEqual([...groups].sort((a, b) => a - b));
   });
@@ -42,7 +45,7 @@ describe("paletteList", () => {
   // what opened it (a page, the title bar's button).
   it("a_session_row_names_the_session_whose_terminal_takes_the_keyboard", () => {
     expect(sessionRowTarget("session:t7")).toBe("t7");
-    for (const id of ["find", "file:a.ts", "focus-session-2"]) expect(sessionRowTarget(id), id).toBeNull();
+    for (const id of ["find", "file:a.ts"]) expect(sessionRowTarget(id), id).toBeNull();
   });
   it("escape_goes_back_from_the_mode_list_then_closes", () => {
     expect(paletteEscape("modes")).toBe("back");

@@ -96,7 +96,7 @@ describe("DoctorPage", () => {
   });
   it("fixed: marks the fixed rows, shows the receipt, then keeps Undo last fix in the header", () => {
     const toast = page(DOCTOR_REPORT, "fixed", { undo: UNDO_FIXED, nowMs: at(2_000) });
-    expect(toast).toContain("Fixed 3 issues. 2 sessions pick this up after a restart.");
+    expect(toast).toContain("Fixed 3 issues. 2 terminals pick this up after a restart.");
     expect(toast).toContain("Restart them");
     expect((toast.match(/data-state="fixed"/g) ?? []).length).toBe(3);
     expect(toast).toContain("3 issues · 2 fixed · 1 remains");

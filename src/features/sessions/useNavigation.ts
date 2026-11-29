@@ -8,6 +8,7 @@ import { topName } from "../../lib/navigation/names";
 import { DEFAULT_NAV_MODIFIER, isNavModifierHeld } from "../../lib/navigation/modifier";
 import { INITIAL_NAV, sameTarget, type NavContext, type NavEffect, type NavEvent, type NavLayout, type NavState, type Rect, type SideStop, type Target } from "../../lib/navigation/types";
 import { focusedPage } from "../browser/pageStore";
+import { spokenLabel, terminalLabel, type Twin } from "../sidebar/labels";
 import { isTextBox } from "../tasks/reviewOpen";
 import { measureNavLayout } from "./navLayout";
 
@@ -61,10 +62,21 @@ export function topAction(id: string): TopAction | null {
   return id === "palette" || id === "launcher" || id === "sidebar" || id === "panel-browser" || id === "panel-files" || id === "panel-changes" ? id : null;
 }
 
-/** What the hint under the cursor names: "Session 3, api-server", "Empty slot 2", "Command palette". */
-export function labelOf(t: Target, ctx: NavContext): string {
-  const session = (n: number) => (ctx.names?.[n] ? `Session ${n}, ${ctx.names[n]}` : `Session ${n}`);
-  if (t.kind === "row") return session(t.number);
+/**
+ * Each row's two names for the navigation: `spoken` for the receipts a screen reader hears ("Selected billing · pwsh, 2 of 3"),
+ * and `drawn` for the cursor's hint, which never shows a repeated name's place.
+ */
+export function navNames(rows: ReadonlyArray<{ id: string; project?: string; name: string; twin?: Twin }>): { spoken: Record<string, string>; drawn: Record<string, string> } {
+  return {
+    spoken: Object.fromEntries(rows.map((r) => [r.id, spokenLabel(r)])),
+    drawn: Object.fromEntries(rows.map((r) => [r.id, terminalLabel(r)])),
+  };
+}
+
+/** What the hint under the cursor draws: "billing · api", "Empty slot 2", "Command palette". A row's name comes from `drawn`. */
+export function labelOf(t: Target, ctx: NavContext, drawn: Record<string, string>): string {
+  const session = (id: string) => drawn[id] || "Terminal";
+  if (t.kind === "row") return session(t.id);
   if (t.kind === "top") return topName(t.id);
   if (t.kind === "side") return ctx.side?.find((p) => p.id === t.panel)?.name ?? t.panel;
   const n = ctx.panes[t.index] ?? null;
@@ -77,11 +89,14 @@ type Options = {
   os: Os;
   /** Off while the launcher, an overlay or the Review sheet has the keys. */
   enabled: boolean;
-  /** The session number in each pane on screen, in pane order (`null` for an empty one). */
-  panes: Array<number | null>;
+  /** The tab id in each pane on screen, in pane order (`null` for an empty one). */
+  panes: Array<string | null>;
   /** The view's focused pane. */
   selectedPane: number | null;
-  names: Record<number, string>;
+  /** Each row's spoken name, for the receipts (`navNames(rows).spoken`). */
+  names: Record<string, string>;
+  /** Each row's drawn name, for the cursor's hint (`navNames(rows).drawn`): no repeated name's place. */
+  drawn: Record<string, string>;
   /** The panels of the side pane that are drawn, in Tab's order, each with its spoken name; empty: Tab never stops in the pane. */
   side: readonly SideStop[];
   /** The id of the panel that has focus right now, or null when focus is in none of them. */
@@ -116,7 +131,7 @@ export function useNavigation(opts: Options): { cursor: NavCursorView | null; no
     setNavState(state);
     const at = state.cursor;
     const rect = at ? layout.current.find((l) => sameTarget(l.target, at))?.rect : undefined;
-    setCursor(at && rect ? { rect, label: labelOf(at, ctx) } : null);
+    setCursor(at && rect ? { rect, label: labelOf(at, ctx, o.drawn) } : null);
     for (const effect of effects) {
       if (effect.type === "deselect") setNoneSelected((noneRef.current = true));
       else if (effect.type === "select-pane" || effect.type === "bring-into-view") setNoneSelected((noneRef.current = false));

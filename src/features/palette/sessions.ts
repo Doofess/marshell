@@ -1,7 +1,7 @@
 import type { RowModel } from "../sidebar/types";
 import type { PaletteSession } from "./fixtures";
 
-/** The sidebar's rows as the palette lists them: number, name, folder, what runs, and what it is doing. The number is never reassigned here. */
+/** The sidebar's rows as the palette lists them: name, folder, what runs, and what it is doing. Their order is the sidebar's. */
 export function paletteSessions(rows: RowModel[]): PaletteSession[] {
-  return rows.map((r) => ({ id: r.id, number: r.number, name: r.name, project: r.project, branch: r.branch, kind: r.agent, status: r.status }));
+  return rows.map((r) => ({ id: r.id, name: r.name, project: r.project, branch: r.branch, kind: r.agent, status: r.status, ...(r.twin ? { twin: r.twin } : {}) }));
 }

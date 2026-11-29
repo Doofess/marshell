@@ -55,7 +55,7 @@ export function BrowserSection({ announce, pages, platform, found, hooks }: Prop
   };
 
   const modifier = platform === "macos" ? "⌘" : "Ctrl";
-  const wsl = platform === "windows" ? " In a WSL session, only files on a Windows drive (under /mnt) open." : "";
+  const wsl = platform === "windows" ? " In a WSL terminal, only files on a Windows drive (under /mnt) open." : "";
   const list = autoOpenList(found, hooks);
   const linksReason = !pages ? PAGES_UNAVAILABLE : unread;
 
@@ -67,7 +67,7 @@ export function BrowserSection({ announce, pages, platform, found, hooks }: Prop
       </div>
       <div className="appearance__section">
         <Switch label={AUTO} checked={settings?.open_agent_html === true} disabled={loading} reason={unread} onChange={(on) => toggle("open_agent_html", AUTO, on)} />
-        <p className="field__help">{`An HTML file an agent creates or edits opens as a background tab in its session's Browser panel. A file written by a shell command isn't seen.${wsl}`}</p>
+        <p className="field__help">{`An HTML file an agent creates or edits opens as a background tab in its terminal's Browser panel. A file written by a shell command isn't seen.${wsl}`}</p>
         {list.length === 0 ? (
           <p className="field__help">No agent CLI was found.</p>
         ) : (

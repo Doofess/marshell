@@ -267,7 +267,7 @@ describe("HistoryView pins, archive, tags and bookmarks", () => {
 
   it("the empty Bookmarked list names the shortcut", () => {
     const out = html({ filters: withFilters({ bookmarked: true }), hits: [] });
-    expect(out).toContain("No bookmarks yet. Press Ctrl+Shift+B in a Claude Code session, or bookmark a turn here.");
-    expect(noBookmarksCopy("⌘⇧B")).toBe("No bookmarks yet. Press ⌘⇧B in a Claude Code session, or bookmark a turn here.");
+    expect(out).toContain("No bookmarks yet. Press Ctrl+Shift+B in a Claude Code terminal, or bookmark a turn here.");
+    expect(noBookmarksCopy("⌘⇧B")).toBe("No bookmarks yet. Press ⌘⇧B in a Claude Code terminal, or bookmark a turn here.");
   });
 });

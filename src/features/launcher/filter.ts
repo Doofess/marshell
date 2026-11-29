@@ -104,52 +104,33 @@ export function pickByLetter(labels: string[], key: string, current = -1): numbe
   return -1;
 }
 
-/** The part of a session the palette and the launcher need to find it: its stable number and where it runs. */
-export type SessionRef = { id: string; number: number; name: string; project: string; branch?: string };
+/** The part of a session the palette and the launcher need to find it: its id and where it runs. */
+export type SessionRef = { id: string; name: string; project: string; branch?: string };
 export type SessionHit<T extends SessionRef = SessionRef> = {
   item: T;
   /** Matched letters in the name. */
   ranges: Range[];
   /** Matched letters in `sessionDetail`, when the name itself did not match. */
   detailRanges: Range[];
-  /** True for the session whose number the query spelled out (6, #6, session 6). */
-  exact: boolean;
 };
 
 export const sessionDetail = (s: SessionRef) => (s.branch ? `${s.project} · ${s.branch}` : s.project);
 
-const NUMBER_QUERY = /^(?:(?:go to )?session\s*)?#?(\d{1,3})$/i;
-
 /**
- * The number a query asks for: "6", "#6", "session 6" and "go to session 6" all mean session 6. Plain ASCII digits only,
- * and never 0 (numbers start at 1). The pattern is fixed; the query is never used as one.
- */
-export function parseSessionNumber(query: string): number | null {
-  const m = NUMBER_QUERY.exec(query.trim());
-  const n = m ? Number.parseInt(m[1]!, 10) : 0;
-  return n > 0 ? n : null;
-}
-
-/**
- * Sessions for "Go to session": the lowest number first for an empty query; the session a number query names first,
- * then name and folder matches; otherwise best match first, equal matches by lower number. Matching is by name, then by
- * project and branch (a little lower).
+ * Sessions for the palette: in the order given (the sidebar's) for an empty query; best match first, equal matches in that order. Matching is by
+ * name, then by project and branch (a little lower).
  */
 export function filterSessions<T extends SessionRef>(query: string, sessions: T[]): SessionHit<T>[] {
-  const byNumber = [...sessions].sort((a, b) => a.number - b.number);
-  if (query.trim() === "") return byNumber.map((item) => ({ item, ranges: [], detailRanges: [], exact: false }));
+  if (query.trim() === "") return sessions.map((item) => ({ item, ranges: [], detailRanges: [] }));
 
-  const wanted = parseSessionNumber(query);
-  const text = wanted === null ? query : String(wanted);
   const scored: Array<{ hit: SessionHit<T>; score: number }> = [];
-  for (const item of byNumber) {
-    const exact = wanted !== null && item.number === wanted;
-    const name = matchRanges(text, item.name);
-    const detail = name === null ? matchRanges(text, sessionDetail(item)) : null;
-    if (!exact && name === null && detail === null) continue;
-    const s = exact ? Infinity : name !== null ? score(name, item.name) : score(detail!, sessionDetail(item)) - 5;
-    scored.push({ hit: { item, ranges: name ?? [], detailRanges: detail ?? [], exact }, score: s });
+  for (const item of sessions) {
+    const name = matchRanges(query, item.name);
+    const detail = name === null ? matchRanges(query, sessionDetail(item)) : null;
+    if (name === null && detail === null) continue;
+    const s = name !== null ? score(name, item.name) : score(detail!, sessionDetail(item)) - 5;
+    scored.push({ hit: { item, ranges: name ?? [], detailRanges: detail ?? [] }, score: s });
   }
-  // Rounded so the tie-breaking length penalty never beats the lower number.
-  return scored.sort((a, b) => (b.score === a.score ? 0 : Math.round(b.score) - Math.round(a.score)) || a.hit.item.number - b.hit.item.number).map((s) => s.hit);
+  // Rounded so the tie-breaking length penalty never beats the order given.
+  return scored.sort((a, b) => (b.score === a.score ? 0 : Math.round(b.score) - Math.round(a.score)) || 0).map((s) => s.hit);
 }

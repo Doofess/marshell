@@ -33,7 +33,7 @@ export const TabSelectsTheNextTerminal: StoryObj = {
 
 export const HeldOnASidebarRow: StoryObj = {
   render: () => (
-    <ThemePair label="Hold Ctrl+Shift and press ← then ↓ ↓: the cursor walks the sidebar list. Releasing selects session 3, which is on screen, so its pane is selected" stack>
+    <ThemePair label="Hold Ctrl+Shift and press ← then ↓ ↓: the cursor walks the sidebar list. Releasing selects the third terminal, which is on screen, so its pane is selected" stack>
       {demo(run(start(0), [DOWN, arrow("left"), arrow("down"), arrow("down")], GRID_CONTEXT).state)}
     </ThemePair>
   ),
@@ -41,7 +41,7 @@ export const HeldOnASidebarRow: StoryObj = {
 
 export const HeldOnASessionNotOnScreen: StoryObj = {
   render: () => (
-    <ThemePair label="The cursor on session 5, which is only in the list. Releasing brings it into the focused pane (the first empty slot if none is focused) and selects it; the session that was there keeps running" stack>
+    <ThemePair label="The cursor on the fifth terminal, which is only in the list. Releasing brings it into the focused pane (the first empty slot if none is focused) and selects it; the session that was there keeps running" stack>
       {demo(run(start(0), [DOWN, arrow("left"), arrow("down"), arrow("down"), arrow("down")], GRID_CONTEXT).state)}
     </ThemePair>
   ),

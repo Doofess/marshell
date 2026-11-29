@@ -1,8 +1,8 @@
 import { useId, useRef, type KeyboardEvent } from "react";
 import { AGENT_NAMES } from "../../components/AgentMark/agents";
-import { SessionNumber } from "../../components/SessionNumber/SessionNumber";
 import { AuxGlyph, StatusGlyph } from "../../components/StatusGlyph/StatusGlyph";
 import { formatAge, formatDuration } from "../sidebar/format";
+import { spokenLabel, terminalLabel } from "../sidebar/labels";
 import { keyAction, rearmOnFocus, type CardAction } from "./arming";
 import { headline, receiptText, subject } from "./headline";
 import { isTruncated, payloadLines, showAllLabel } from "./payload";
@@ -140,7 +140,7 @@ export function ApproveCard({ request, expanded = false, armed = true, holdProgr
     <div
       className="approve-card"
       role="group"
-      aria-label={`${session.number !== undefined ? `Session ${session.number}, ` : ""}${session.name}: ${headline(detail)}`}
+      aria-label={`${spokenLabel(session)}: ${headline(detail)}`}
       tabIndex={0}
       data-agent={session.agent}
       data-phase="pending"
@@ -171,9 +171,8 @@ export function ApproveCard({ request, expanded = false, armed = true, holdProgr
       <header className="approve-card__who">
         <StatusGlyph kind={isQuestion ? "needs-question" : "needs-permission"} />
         {request.elevated && <AuxGlyph kind="elevated" />}
-        {session.number !== undefined && <SessionNumber n={session.number} />}
         <span className="approve-card__name" dir="auto">
-          {session.name}
+          {terminalLabel(session)}
         </span>
         <span className="approve-card__wait">{formatAge(request.waitingMs)}</span>
         <button type="button" className="approve-card__menu" aria-label="More actions">

@@ -2,13 +2,12 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { nameContainsLabel } from "../../lib/labelInName";
-import { rowLabel, rowTitle } from "./labels";
+import { labelAmong, rowLabel, rowTitle, spokenLabel, terminalLabel, withTwins } from "./labels";
 import { SessionRow } from "./SessionRow";
 import type { RowModel } from "./types";
 
 const base: RowModel = {
   id: "1",
-  number: 6,
   name: "api-server",
   project: "my-app", projectKey: "my-app",
   branch: "feat/auth-flow",
@@ -19,9 +18,42 @@ const base: RowModel = {
   contextPct: 42,
 };
 
+describe("terminalLabel", () => {
+  it("names a terminal away from its row by project and name", () => {
+    expect(terminalLabel({ project: "billing", name: "claude" })).toBe("billing · claude");
+    expect(terminalLabel({ project: "", name: "claude" })).toBe("claude");
+  });
+});
+
+describe("labelAmong", () => {
+  const r = (id: string, name: string, projectKey: string, subfolder: string) => ({ id, name, project: projectKey.split(/[/\\]/).pop()!, projectKey, subfolder });
+  const root = r("a", "pwsh", "C:\\w\\billing", "");
+  const api = r("b", "pwsh", "C:\\w\\billing", "src\\api");
+  it("adds the folder of a repeated name", () => {
+    expect(labelAmong(api, [root, api])).toBe("billing · pwsh (src\\api)");
+  });
+  it("adds nothing at the project's own folder", () => {
+    expect(labelAmong(root, [root, api])).toBe("billing · pwsh");
+  });
+  it("reads twins in one folder the same", () => {
+    const twin = r("c", "pwsh", "C:\\w\\billing", "src\\api");
+    expect(labelAmong(api, [api, twin])).toBe("billing · pwsh");
+  });
+  it("ignores the same name in another project", () => {
+    expect(labelAmong(api, [api, r("d", "pwsh", "C:\\w\\site", "")])).toBe("billing · pwsh");
+  });
+  it("counts a twin whatever its separators and case", () => {
+    expect(labelAmong(api, [api, r("e", "pwsh", "c:/W/Billing/", "")])).toBe("billing · pwsh (src\\api)");
+  });
+});
+
 describe("rowLabel", () => {
-  it("starts with the session number, then the text on screen in order, so the name contains the visible label", () => {
-    expect(rowLabel(base)).toBe("Session 6, api-server my-app · feat/auth-flow 1m Wants to run npm test. Claude, Needs you: permission. Context 42% used.");
+  it("leads with the name and the title with the name, never a number", () => {
+    expect(rowLabel(base).startsWith(`${base.name}, `)).toBe(true);
+    expect(rowTitle(base).split("\n")[0]).toBe(base.name);
+  });
+  it("starts with the name, then the text on screen in order, so the name contains the visible label", () => {
+    expect(rowLabel(base)).toBe("api-server, my-app · feat/auth-flow 1m Wants to run npm test. Claude, Needs you: permission. Context 42% used.");
   });
   it("puts the model and its separator where they are drawn, before the phrase", () => {
     expect(rowLabel({ ...base, model: "Opus 5.5" })).toContain("1m Opus 5.5 · Wants to run npm test.");
@@ -59,7 +91,7 @@ describe("rowLabel", () => {
     expect(rowTitle({ ...base, model: "Opus 5.5" })).toContain("\nClaude Opus 5.5\n");
   });
   it("keeps names that are not Latin", () => {
-    expect(rowLabel({ ...base, name: "認証サーバー \u{1F680}" }).startsWith("Session 6, 認証サーバー \u{1F680} my-app")).toBe(true);
+    expect(rowLabel({ ...base, name: "認証サーバー \u{1F680}" }).startsWith("認証サーバー \u{1F680}, my-app")).toBe(true);
   });
   it("reads the subagent count where a comfortable row draws it, after the phrase", () => {
     const l = rowLabel({ ...base, model: "Opus 5.5", phrase: "Thinking", muted: false, subagents: 2 });
@@ -97,15 +129,45 @@ describe("rowLabel and the age", () => {
 
 describe("rowTitle", () => {
   it("has the untruncated text on separate lines", () => {
-    expect(rowTitle(base)).toBe("Session 6\napi-server\nmy-app · feat/auth-flow\nClaude\nWants to run `npm test`");
+    expect(rowTitle(base)).toBe("api-server\nmy-app · feat/auth-flow\nClaude\nWants to run `npm test`");
   });
 });
 
 describe("manual CLIs", () => {
-  const docker: RowModel = { id: "d", number: 8, name: "compose", project: "my-app", projectKey: "my-app", branch: "main", agent: "docker", status: "running", phrase: "Running docker compose up" };
+  const docker: RowModel = { id: "d", name: "compose", project: "my-app", projectKey: "my-app", branch: "main", agent: "docker", status: "running", phrase: "Running docker compose up" };
   it("are named by their program and say what they are doing, with no context or model", () => {
     const l = rowLabel(docker);
-    expect(l).toBe("Session 8, compose my-app · main Running docker compose up. Docker, Running a command.");
+    expect(l).toBe("compose, my-app · main Running docker compose up. Docker, Running a command.");
     expect(l).not.toContain("Context");
+  });
+});
+
+describe("withTwins and spokenLabel: a repeated name is heard with its place", () => {
+  const t = (id: string, name: string, projectKey: string, status: RowModel["status"] = "idle"): RowModel => ({ ...base, id, name, project: projectKey.split("/").pop()!, projectKey, status, waitingMs: undefined, phrase: "At the prompt" });
+  it("gives two of the same name in one project 1 of 2 and 2 of 2, in list order", () => {
+    const rows = withTwins([t("a", "pwsh", "C:/w/billing"), t("b", "claude", "C:/w/billing"), t("c", "pwsh", "C:/w/billing")]);
+    expect(rows.map((r) => r.twin)).toEqual([{ index: 1, of: 2 }, undefined, { index: 2, of: 2 }]);
+  });
+  it("gives nothing to a unique name or to the same name in another project", () => {
+    const rows = withTwins([t("a", "pwsh", "C:/w/billing"), t("b", "pwsh", "C:/w/infra")]);
+    expect(rows.every((r) => r.twin === undefined)).toBe(true);
+    expect("twin" in rows[0]!).toBe(false);
+  });
+  it("counts a row that ended", () => {
+    const rows = withTwins([t("a", "pwsh", "C:/w/billing", "ended"), t("b", "pwsh", "C:/w/billing"), t("c", "pwsh", "C:/w/billing")]);
+    expect(rows.map((r) => r.twin)).toEqual([{ index: 1, of: 3 }, { index: 2, of: 3 }, { index: 3, of: 3 }]);
+  });
+  it("reads the place right after the name, and the visible label stays the same", () => {
+    const [, b] = withTwins([t("a", "pwsh", "C:/w/billing"), t("b", "pwsh", "C:/w/billing"), t("c", "pwsh", "C:/w/billing")]);
+    expect(spokenLabel(b!)).toBe("billing · pwsh, 2 of 3");
+    expect(spokenLabel({ ...b!, twin: undefined })).toBe("billing · pwsh");
+    expect(rowLabel(b!)).toMatch(/^pwsh, 2 of 3, billing/);
+    expect(rowLabel({ ...b!, twin: undefined })).toMatch(/^pwsh, billing/);
+  });
+  it("never draws the place: the row's text has no ' of '", () => {
+    const [, b] = withTwins([t("a", "pwsh", "C:/w/billing"), t("b", "pwsh", "C:/w/billing")]);
+    const h = renderToStaticMarkup(createElement(SessionRow, { row: b!, density: "comfortable" }));
+    expect(h).toContain("2 of 2");
+    expect(h.replace(/aria-label="[^"]*"/g, "").replace(/<[^>]*>/g, "")).not.toContain(" of ");
   });
 });

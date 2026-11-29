@@ -26,7 +26,7 @@ describe("LiveShortcuts", () => {
   it("lists the window's keys, and leaves out the ones it does not run yet", () => {
     expect(h).toContain("Ctrl+Shift+K");
     expect(h).toContain("Ctrl+Shift+O");
-    expect(h).toContain("Go to session 1 to 9");
+    expect(h).not.toContain("Go to session");
     expect(h).not.toContain("Search in scrollback");
     expect(h).toContain("History");
     expect(h).toContain("Bookmark this point");
@@ -34,7 +34,7 @@ describe("LiveShortcuts", () => {
   it("teaches the navigation chords: Ctrl+Shift+Tab selects the terminal, and the arrows move the cursor", () => {
     expect(h).toContain("Go to the next terminal or panel");
     expect(h).toContain("Ctrl+Shift+Tab");
-    expect(h).toContain("Move the cursor to the terminal, a session or a control");
+    expect(h).toContain("Move the cursor to the terminal, a list row or a control");
     expect(h).toContain("Select no terminal");
   });
   it("is a command the palette runs", () => {

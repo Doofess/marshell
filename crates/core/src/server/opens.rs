@@ -208,20 +208,20 @@ fn text(status: StatusCode, line: impl Into<String>) -> Response {
     (status, line.into()).into_response()
 }
 
-fn closed(number: u32) -> Response {
-    text(StatusCode::CONFLICT, format!("Session {number} has closed."))
+fn closed(tab_id: &str) -> Response {
+    text(StatusCode::CONFLICT, format!("Terminal {tab_id} has closed."))
 }
 
 fn gone(owner: &OpenOwner) -> Response {
     match owner {
-        OpenOwner::Session(number) => closed(*number),
+        OpenOwner::Session(tab_id) => closed(tab_id),
         OpenOwner::Panel => text(StatusCode::CONFLICT, PANEL_CLOSED),
     }
 }
 
-/// Whose tabs an open is for: a session (its number, for the refusals) or the shell panel.
+/// Whose tabs an open is for: a terminal (its tab id, for the refusals) or the shell panel.
 enum OpenOwner {
-    Session(u32),
+    Session(String),
     Panel,
 }
 
@@ -230,7 +230,7 @@ fn owner_of(st: &AppState, tab: &str) -> Option<OpenOwner> {
     if st.panel_row(tab).is_some() {
         return Some(OpenOwner::Panel);
     }
-    st.registry().row(tab).map(|row| OpenOwner::Session(row.number))
+    st.registry().row(tab).map(|row| OpenOwner::Session(row.tab_id))
 }
 
 const PANEL_CLOSED: &str = "The shell panel's shell has closed.";
@@ -245,7 +245,7 @@ fn panel_full() -> String {
 /// POST /v1/sessions/{tab}/open
 pub async fn open(State(st): State<AppState>, Path(tab): Path<String>, Json(req): Json<OpenRequest>) -> Response {
     let Some(owner) = owner_of(&st, &tab) else {
-        return text(StatusCode::NOT_FOUND, "No such session.");
+        return text(StatusCode::NOT_FOUND, "No such terminal.");
     };
     let kind = match classify(&req.target, cfg!(windows)) {
         Ok(kind) => kind,
@@ -272,8 +272,8 @@ pub async fn open(State(st): State<AppState>, Path(tab): Path<String>, Json(req)
         Ok(Ok(Outcome::Refused(why))) if why == "limit" => text(
             StatusCode::CONFLICT,
             match owner {
-                OpenOwner::Session(number) => format!(
-                    "Session {number} already has {} tabs in its side pane.",
+                OpenOwner::Session(tab_id) => format!(
+                    "Terminal {tab_id} already has {} tabs in its side pane.",
                     crate::layout::MAX_PANE_TABS
                 ),
                 OpenOwner::Panel => panel_full(),

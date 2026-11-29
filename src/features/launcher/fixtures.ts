@@ -14,6 +14,3 @@ export const PROJECTS: Project[] = [
 
 export const DEFAULT_CHOICE: LauncherChoice = { shell: "powershell", agent: "claude", projectId: "my-app", mode: "manual", pace: "Balanced", worktree: false };
 export const REMEMBERED: Record<string, Remembered> = { "my-app": { mode: "plan", pace: "Quick" } };
-
-/** The numbers sessions hold in the launcher stories: 4 is free, as after closing a session, so a new one becomes session 4. */
-export const TAKEN_NUMBERS = [1, 2, 3, 5, 6, 7, 8, 9];

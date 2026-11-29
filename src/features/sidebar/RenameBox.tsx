@@ -27,7 +27,7 @@ export function RenameBox({ original, onCommit, onCancel }: { original: string; 
       className="session-row__rename"
       type="text"
       defaultValue={original}
-      aria-label="Session name"
+      aria-label="Terminal name"
       dir="auto"
       spellCheck={false}
       autoComplete="off"

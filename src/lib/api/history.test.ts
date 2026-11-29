@@ -45,7 +45,7 @@ describe("history", () => {
   });
 
   it("resumes with the size, returns the reason on a 409 and rejects on other errors", async () => {
-    const ok = respond({ tab_id: "t1", number: 1 });
+    const ok = respond({ tab_id: "t1" });
     vi.stubGlobal("fetch", ok);
     await expect(history.resume(endpoint, "claude", "s 1", { cols: 80, rows: 24 })).resolves.toEqual({ ok: true, tabId: "t1" });
     expect(call(ok)).toMatchObject({
@@ -148,7 +148,7 @@ describe("history", () => {
   });
 
   it("forks with the size", async () => {
-    const f = respond({ tab_id: "t2", number: 2 });
+    const f = respond({ tab_id: "t2" });
     vi.stubGlobal("fetch", f);
     await expect(history.fork(endpoint, "claude", "s", { cols: 80, rows: 24 })).resolves.toEqual({ ok: true, tabId: "t2" });
     expect(call(f)).toMatchObject({ url: "http://127.0.0.1:9/v1/history/claude/s/fork", method: "POST", body: { cols: 80, rows: 24 } });
@@ -226,7 +226,7 @@ describe("history.resumeCommand and openOutside", () => {
     vi.stubGlobal("fetch", ok);
     await expect(history.openOutside(endpoint, "claude", "a b")).resolves.toEqual({ ok: true });
     expect(call(ok)).toMatchObject({ url: "http://127.0.0.1:9/v1/history/claude/a%20b/open-outside", method: "POST" });
-    vi.stubGlobal("fetch", respond({ reason: "End the session first." }, 409));
-    await expect(history.openOutside(endpoint, "claude", "a")).resolves.toEqual({ ok: false, reason: "End the session first." });
+    vi.stubGlobal("fetch", respond({ reason: "End the terminal first." }, 409));
+    await expect(history.openOutside(endpoint, "claude", "a")).resolves.toEqual({ ok: false, reason: "End the terminal first." });
   });
 });

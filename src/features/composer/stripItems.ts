@@ -103,7 +103,7 @@ export function statusItems(row: RowModel, plan: PlanUsage | undefined, ports?: 
     out.push({ id: "cost", kind: "text", priority: PRIORITY.cost, value: formatCost(row.usage!.costUsd), name: `Cost so far ${formatCost(row.usage!.costUsd)}`, droppable: true });
 
   if (known(row.sessionMs) && row.sessionMs > 0)
-    out.push({ id: "time", kind: "text", priority: PRIORITY.time, value: formatDuration(row.sessionMs), name: `Session running ${formatDuration(row.sessionMs)}`, droppable: true });
+    out.push({ id: "time", kind: "text", priority: PRIORITY.time, value: formatDuration(row.sessionMs), name: `Terminal running ${formatDuration(row.sessionMs)}`, droppable: true });
 
   if (known(row.dirty) && row.dirty > 0)
     out.push({ id: "dirty", kind: "text", priority: PRIORITY.dirty, value: `~${row.dirty} changed`, name: `${row.dirty} uncommitted ${row.dirty === 1 ? "change" : "changes"}`, droppable: true });

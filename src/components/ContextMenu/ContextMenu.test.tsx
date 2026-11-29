@@ -4,7 +4,7 @@ import { ContextMenu, MenuList, type MenuItem } from "./ContextMenu";
 
 const items: MenuItem[] = [
   { id: "links", label: "Open terminal links here", checked: true },
-  { id: "auto", label: "Open HTML files agents write", checked: false, note: "Not in this session: Codex's hooks aren't set up." },
+  { id: "auto", label: "Open HTML files agents write", checked: false, note: "Not in this terminal: Codex's hooks aren't set up." },
   { id: "plain", label: "Save screenshot" },
   {
     id: "viewport",
@@ -39,7 +39,7 @@ describe("ContextMenu rows", () => {
     expect(row(html, "Save screenshot")).not.toContain("aria-checked");
   });
   it("shows a note under a row that still runs", () => {
-    expect(html).toContain("Not in this session: Codex&#x27;s hooks aren&#x27;t set up.");
+    expect(html).toContain("Not in this terminal: Codex&#x27;s hooks aren&#x27;t set up.");
     expect(row(html, "Open HTML files agents write")).not.toContain("aria-disabled");
     expect(row(html, "Open HTML files agents write")).toContain("aria-describedby=");
   });

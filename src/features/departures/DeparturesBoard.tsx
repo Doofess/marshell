@@ -2,8 +2,6 @@ import type { ReactNode } from "react";
 import { AgentMark } from "../../components/AgentMark/AgentMark";
 import { selectedProps } from "../../components/a11y/SelectedMark";
 import { EmptyState } from "../../components/EmptyState/EmptyState";
-import { SessionNumber } from "../../components/SessionNumber/SessionNumber";
-import { SESSION_NUMBER_HINT } from "../sidebar/sessionNumber";
 import { ApproveCard } from "../approval/ApproveCard";
 import { APPROVALS } from "../approval/fixtures";
 import type { RowModel } from "../sidebar/types";
@@ -98,8 +96,6 @@ export function DeparturesBoard({ rows, heightPx, active, layout, card, keep, st
           {live ? <LiveFlipCell text={statusNow} reduced={reduced} /> : <FlipCell from={f?.status?.from ?? statusNow} to={statusNow} at={f?.status?.at} reduced={reduced} track={track?.status} />}
         </td>
         <td role="cell" className="board__session">
-          <span className="board__sr">Session </span>
-          <SessionNumber n={r.number} title={SESSION_NUMBER_HINT} />{" "}
           <span className="board__name" dir="auto">
             {r.name}
           </span>
@@ -140,7 +136,7 @@ export function DeparturesBoard({ rows, heightPx, active, layout, card, keep, st
   return (
     <section className="board" aria-label="Departures">
       {/* Explicit roles: the grid layout in Board.css would otherwise drop the table's own semantics in some browsers. */}
-      <table className="board__table" role="table" aria-label="Sessions">
+      <table className="board__table" role="table" aria-label="Terminals">
         <thead role="rowgroup">
           <tr role="row">
             {COLUMNS.map((c, i) => (
@@ -167,7 +163,7 @@ export function DeparturesBoard({ rows, heightPx, active, layout, card, keep, st
           <tbody role="rowgroup">
             <tr className="board__group" role="row">
               <th role="rowheader" scope="rowgroup" colSpan={COLUMNS.length}>
-                Other sessions · {groups.others.length}
+                Other terminals · {groups.others.length}
               </th>
             </tr>
             {fit.others.flatMap(withCard)}
@@ -177,9 +173,9 @@ export function DeparturesBoard({ rows, heightPx, active, layout, card, keep, st
           <tbody role="rowgroup">
             <tr className="board__more" role="row">
               <td role="cell" colSpan={COLUMNS.length}>
-                +{fit.hidden} more {fit.hidden === 1 ? "session" : "sessions"}{" "}
+                +{fit.hidden} more {fit.hidden === 1 ? "terminal" : "terminals"}{" "}
                 <button type="button" className="board__all" onClick={onAllSessions}>
-                  All sessions
+                  All terminals
                 </button>
               </td>
             </tr>

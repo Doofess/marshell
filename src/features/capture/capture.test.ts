@@ -123,8 +123,8 @@ describe("captureRefusal", () => {
     { id: "t2", name: "web", status: "idle" },
   ] as unknown as RowModel[];
   it("refuses before the snipping tool opens: no focused session, a paused or an ended one", () => {
-    expect(captureRefusal(null, rows)).toBe("No session to add it to.");
-    expect(captureRefusal("t9", rows)).toBe("No session to add it to.");
+    expect(captureRefusal(null, rows)).toBe("No terminal to add it to.");
+    expect(captureRefusal("t9", rows)).toBe("No terminal to add it to.");
     expect(captureRefusal("t1", rows)).toBe("api is paused.");
   });
   it("lets a live session capture", () => {

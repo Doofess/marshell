@@ -1,8 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { useState } from "react";
 import { ThemePair } from "../../design/ThemePair";
-import { nextSessionNumber } from "../sidebar/sessionNumber";
-import { DEFAULT_CHOICE, PROJECTS, REMEMBERED, TAKEN_NUMBERS } from "./fixtures";
+import { DEFAULT_CHOICE, PROJECTS, REMEMBERED } from "./fixtures";
 import { Launcher, type LauncherView } from "./Launcher";
 import { LAUNCH_AGENTS, LAUNCH_SHELLS, applyRemembered, startingText, type LauncherChoice } from "./launchChoice";
 import { missingLine, type ShellOffer } from "./shellAgents";
@@ -16,12 +15,11 @@ const frame = (v: LauncherView, h: Partial<Parameters<typeof Launcher>[0]> = {},
     <Launcher view={v} {...h} />
   </div>
 );
-const NEXT = nextSessionNumber(TAKEN_NUMBERS);
-const base: LauncherView = { choice: DEFAULT_CHOICE, projects: PROJECTS, query: null, activeIndex: 0, nextNumber: NEXT };
+const base: LauncherView = { choice: DEFAULT_CHOICE, projects: PROJECTS, query: null, activeIndex: 0 };
 const agentView = (agent: string): LauncherView => ({ ...base, choice: { ...DEFAULT_CHOICE, agent } });
 const shellOnly = (shell: LauncherChoice["shell"]): LauncherView => ({ ...base, choice: { ...DEFAULT_CHOICE, shell, agent: null } });
 
-export const Empty: StoryObj = { render: () => <ThemePair label="Empty: pre-filled with the most recent folder; it says it becomes session 4" stack>{frame(base)}</ThemePair> };
+export const Empty: StoryObj = { render: () => <ThemePair label="Empty: pre-filled with the most recent folder" stack>{frame(base)}</ThemePair> };
 export const Filtering: StoryObj = { render: () => <ThemePair label={'Filtering: "ap" in the folder chip'} stack>{frame({ ...base, query: "ap" })}</ThemePair> };
 export const NoMatch: StoryObj = { render: () => <ThemePair label="No folder matches" stack>{frame({ ...base, query: "zzz" })}</ThemePair> };
 export const TypedPathFound: StoryObj = {
@@ -96,7 +94,7 @@ function Live() {
     setActive(next.shells ? Math.max(0, LAUNCH_SHELLS.findIndex((s) => s.id === choice.shell)) : next.agents ? Math.max(0, LAUNCH_AGENTS.findIndex((p) => p.id === choice.agent) + 1) : 0);
   };
   return frame(
-    { choice, projects: PROJECTS, query, activeIndex: active, shellsOpen, agentsOpen, remembered: choice.agent !== null ? REMEMBERED[choice.projectId] : undefined, nextNumber: NEXT },
+    { choice, projects: PROJECTS, query, activeIndex: active, shellsOpen, agentsOpen, remembered: choice.agent !== null ? REMEMBERED[choice.projectId] : undefined },
     {
       onChange: (p) => setChoice((c) => ({ ...c, ...p })),
       onQuery: (q) => open({ query: q }),

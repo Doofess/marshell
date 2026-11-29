@@ -541,7 +541,7 @@ async fn an_adopted_panel_resolves_as_its_row() {
     let res = call(&app, "GET", &format!("/v1/sessions/{tab}/files"), None).await;
     assert_eq!(res.status(), StatusCode::OK);
     let listed = listed(&sessions(&app).await, &tab).expect("the adopted tab is listed");
-    assert!(listed["number"].as_u64().unwrap() >= 1, "{listed}");
+    assert_eq!(listed["tab_id"], tab.as_str(), "{listed}");
     state.session(&tab).unwrap().force_kill();
 }
 
@@ -553,4 +553,117 @@ async fn a_tab_that_is_neither_is_not_found() {
     let app = router(state);
     let res = call(&app, "GET", "/v1/sessions/tnope/files", None).await;
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
+}
+
+/// What the screen of `tab`'s session shows, as one string.
+fn screen_of(state: &AppState, tab: &str) -> String {
+    state
+        .session(tab)
+        .map(|s| {
+            s.peek(24).join(
+                "
+",
+            )
+        })
+        .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn the_panel_shell_keeps_its_id_when_adopted() {
+    common::tie_children_to_test();
+    let home = tempfile::tempdir().unwrap();
+    let profile = Profile {
+        id: "echoer".into(),
+        name: "Echoer".into(),
+        command: vec![
+            env!("CARGO_BIN_EXE_fake-agent").into(),
+            "env-value".into(),
+            "MARSHELL_TERMINAL_ID".into(),
+        ],
+        family: ShellFamily::Posix,
+        cwd: None,
+        env: Vec::new(),
+        shell_integration: true,
+        terminal_theme: None,
+        detected: true,
+    };
+    let state = AppState::new(
+        TOKEN.into(),
+        PORT,
+        vec![ORIGIN.into()],
+        home.path().to_path_buf(),
+        vec![profile],
+    );
+    let app = router(state.clone());
+    let panel = open_panel(&app, home.path()).await;
+
+    // The shell is not listed, and it already knows the id it will keep: its tab id.
+    let start = Instant::now();
+    let want = format!("MARSHELL_TERMINAL_ID={panel}");
+    while !screen_of(&state, &panel).contains(&want) {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the panel shell's environment: {}",
+            screen_of(&state, &panel)
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(adopt(&app).await.status(), StatusCode::OK);
+    let row = listed(&sessions(&app).await, &panel).expect("the adopted shell is a tab");
+    assert_eq!(row["tab_id"], panel.as_str());
+
+    // The next shell in the panel has its own tab id, so the two never share one.
+    let next = open_panel(&app, home.path()).await;
+    assert_ne!(next, panel);
+    assert_eq!(adopt(&app).await.status(), StatusCode::OK);
+    let row = listed(&sessions(&app).await, &next).unwrap();
+    assert_eq!(row["tab_id"], next.as_str());
+    state.session(&panel).unwrap().force_kill();
+    state.session(&next).unwrap().force_kill();
+}
+
+/// The folder the panel's shell reported before it moved to the list is its row's folder from the start. An agent that
+/// takes the panel over is moved at once, and it never prompts, so no later report would put the folder right.
+#[tokio::test]
+async fn an_adopted_panel_shell_keeps_the_folder_it_reported() {
+    let home = tempfile::tempdir().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    // The core's own spelling of the folders, so an 8.3 temp path can't make the two differ.
+    let real = std::fs::canonicalize(scratch.path()).unwrap();
+    let text = real.to_string_lossy().into_owned();
+    let project = std::path::PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(&text));
+    let api = project.join("src").join("api");
+    std::fs::create_dir_all(&api).unwrap();
+    let profile = common::family_profile(
+        "reporter",
+        vec![
+            env!("CARGO_BIN_EXE_fake-agent").into(),
+            "folder".into(),
+            api.to_string_lossy().into_owned(),
+        ],
+        ShellFamily::Posix,
+    );
+    let state = AppState::new(
+        TOKEN.into(),
+        PORT,
+        vec![ORIGIN.into()],
+        home.path().to_path_buf(),
+        vec![profile],
+    );
+    let app = router(state.clone());
+    let panel = open_panel(&app, &project).await;
+
+    let start = Instant::now();
+    while state.session(&panel).and_then(|s| s.current_cwd()).is_none() {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the panel shell never reported its folder"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(adopt(&app).await.status(), StatusCode::OK);
+    let row = listed(&sessions(&app).await, &panel).expect("the adopted shell is a tab");
+    let below = std::path::Path::new("src").join("api");
+    assert_eq!(row["subfolder"], below.to_string_lossy().as_ref(), "{row}");
+    state.session(&panel).unwrap().force_kill();
 }

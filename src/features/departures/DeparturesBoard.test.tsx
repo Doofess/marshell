@@ -57,25 +57,25 @@ describe("DeparturesBoard", () => {
     expect(h.match(/class="board__row/g)?.length).toBe(html({ heightPx: 400 }).match(/class="board__row/g)?.length);
   });
   it("keeps a live request visible when opening it leaves less room for rows", () => {
-    const rows = Array.from({ length: 6 }, (_, i) => ({ ...FIXTURES[2]!, id: `s${i}`, number: i + 1, status: "needs-permission" as const }));
+    const rows = Array.from({ length: 6 }, (_, i) => ({ ...FIXTURES[2]!, id: `s${i}`, status: "needs-permission" as const }));
     const h = html({ rows, heightPx: 440, card: "s5", renderCard: () => <span>Last request</span> });
     expect(h).toContain("Last request");
     expect(h).toContain('data-row-id="s5"');
-    expect(h).toContain("+4 more sessions");
+    expect(h).toContain("+4 more terminals");
   });
   it("renders a closed row from its kept copy, dimmed", () => {
     const kept = new Map(SCENARIO_ROWS_WITH_TOOLS.map((r) => [r.id, r]));
     const stale = SCENARIO_ROWS_WITH_TOOLS[1]!;
     const rows = heldRows(SCENARIO_ROWS_WITH_TOOLS.filter((r) => r.id !== stale.id), kept, [stale.id]);
     const h = html({ rows, stale: [stale.id] });
-    expect(h).toMatch(new RegExp(`data-stale="true"[^>]*title="Session ${stale.number}, `));
+    expect(h).toMatch(new RegExp(`data-stale="true"[^>]*title="${stale.name}, `));
   });
   it("keeps a newly waiting row outside Gate calls with its move note while held", () => {
     const working = SCENARIO_ROWS_WITH_TOOLS.find((r) => r.status === "working")!;
     const rows = SCENARIO_ROWS_WITH_TOOLS.map((r) => r.id === working.id ? { ...r, status: "needs-permission" as const } : r);
     const hold = { order: SCENARIO_ROWS_WITH_TOOLS.map((r) => r.id), gate: SCENARIO_ROWS_WITH_TOOLS.filter((r) => r.status === "needs-permission" || r.status === "needs-question").map((r) => r.id) };
     const h = html({ rows, hold });
-    const held = h.match(/<tr class="board__row[^>]*>[\s\S]*?<\/tr>/g)!.find((r) => r.includes(`title="Session ${working.number}, `))!;
+    const held = h.match(/<tr class="board__row[^>]*>[\s\S]*?<\/tr>/g)!.find((r) => r.includes(`title="${working.name}, `))!;
     expect(h).toContain("Gate calls · 2");
     expect(held).toContain('data-gate="false"');
     expect(held).toContain("Moves up when you move away");
@@ -86,7 +86,7 @@ describe("DeparturesBoard", () => {
   });
   it("has the plan's seven columns as real column headers", () => {
     const h = html();
-    for (const c of ["STATUS", "SESSION", "PROJECT / BRANCH", "AGENT", "WAITING", "CTX", "RECAP"]) expect(h).toMatch(new RegExp(`<th[^>]*scope="col"[^>]*>${c.replace("/", "\\/")}`));
+    for (const c of ["STATUS", "TERMINAL", "PROJECT / BRANCH", "AGENT", "WAITING", "CTX", "RECAP"]) expect(h).toMatch(new RegExp(`<th[^>]*scope="col"[^>]*>${c.replace("/", "\\/")}`));
   });
   it("puts Gate calls first and counts them", () => {
     const h = html();
@@ -94,15 +94,16 @@ describe("DeparturesBoard", () => {
     expect(h.indexOf("Gate calls")).toBeLessThan(h.indexOf('data-gate="false"'));
     expect(h).toMatch(/Gate calls · 2/);
   });
-  it("names every row from its visible text, which carries the session number (read as Session N)", () => {
+  it("names every row from its visible text, which starts with the name, with no number", () => {
     const rows = html().match(/<tr class="board__row[^"]*"[\s\S]*?<\/tr>/g) ?? [];
     expect(rows.length).toBeGreaterThan(5);
     for (const row of rows) {
       // Named from its content: an aria-label cannot both start with the session and contain the text in column order.
       expect(labelOf(row)).toBeNull();
       expect(nameContainsLabel(row)).toBe(true);
-      expect(row).toMatch(/<span class="board__sr">Session <\/span>/);
-      expect(row).toMatch(/title="Session \d+, /);
+      expect(row).not.toContain("session-number");
+      expect(row).not.toContain("board__sr\">Session ");
+      expect(row).toMatch(/title="[^"]+, /);
     }
   });
   it("marks the active row with the shared selected mark", () => {
@@ -115,13 +116,13 @@ describe("DeparturesBoard", () => {
     expect(h).toContain("–");
   });
   it("never lets twelve sessions overflow: it counts the rest and offers the all-sessions menu", () => {
-    const twelve = Array.from({ length: 12 }, (_, i) => ({ ...FIXTURES[2]!, id: `s${i}`, number: i + 1 }));
+    const twelve = Array.from({ length: 12 }, (_, i) => ({ ...FIXTURES[2]!, id: `s${i}` }));
     const h = renderToStaticMarkup(<DeparturesBoard rows={twelve} heightPx={400} />);
-    expect(h).toMatch(/\+\d+ more sessions/);
-    expect(h).toContain("All sessions");
+    expect(h).toMatch(/\+\d+ more terminals/);
+    expect(h).toContain("All terminals");
   });
-  it("says so when there are no sessions", () => {
-    expect(renderToStaticMarkup(<DeparturesBoard rows={[]} heightPx={400} />)).toContain("No sessions on the board");
+  it("says so when there are no terminals", () => {
+    expect(renderToStaticMarkup(<DeparturesBoard rows={[]} heightPx={400} />)).toContain("No terminals on the board");
   });
   it("opens the approve card inline under a row that needs you", () => {
     const gate = SCENARIO_ROWS_WITH_TOOLS.find((r) => r.status === "needs-permission")!;
@@ -168,9 +169,9 @@ describe("DeparturesBoard: reachable by keyboard, with table semantics that surv
     expect(last).toContain('aria-current="true"');
   });
   it("clamps to a row that is shown, never to one counted under +N more", () => {
-    const twelve = Array.from({ length: 12 }, (_, i) => ({ ...FIXTURES[2]!, id: `s${i}`, number: i + 1 }));
+    const twelve = Array.from({ length: 12 }, (_, i) => ({ ...FIXTURES[2]!, id: `s${i}` }));
     const h = renderToStaticMarkup(<DeparturesBoard rows={twelve} heightPx={400} active={11} />);
-    expect(h).toMatch(/\+\d+ more sessions/);
+    expect(h).toMatch(/\+\d+ more terminals/);
     expect(tabStops(h)).toBe(1);
   });
   it("says what every part is with explicit roles, because the grid layout drops the table's own in some browsers", () => {
@@ -189,12 +190,12 @@ describe("DeparturesBoard: reachable by keyboard, with table semantics that surv
     expect((h.match(/<th[^>]*scope="rowgroup"/g) ?? []).length).toBe(2);
   });
   it("puts the '+N more' line in a row group of its own", () => {
-    const twelve = Array.from({ length: 12 }, (_, i) => ({ ...FIXTURES[2]!, id: `s${i}`, number: i + 1 }));
+    const twelve = Array.from({ length: 12 }, (_, i) => ({ ...FIXTURES[2]!, id: `s${i}` }));
     const h = renderToStaticMarkup(<DeparturesBoard rows={twelve} heightPx={400} />);
     expect(h).toMatch(/<tbody[^>]*role="rowgroup"[^>]*><tr class="board__more" role="row">/);
   });
   it("fits twelve sessions in 520 px with the '+N more' line included", () => {
-    const twelve = Array.from({ length: 12 }, (_, i) => ({ ...FIXTURES[2]!, id: `s${i}`, number: i + 1, status: "working" as const }));
+    const twelve = Array.from({ length: 12 }, (_, i) => ({ ...FIXTURES[2]!, id: `s${i}`, status: "working" as const }));
     const h = renderToStaticMarkup(<DeparturesBoard rows={twelve} heightPx={520} />);
     const shown = (h.match(/<tr class="board__row/g) ?? []).length;
     expect(shown).toBeGreaterThan(0);
@@ -225,7 +226,7 @@ describe("DeparturesBoard: a row that flipped to NEEDS YOU while the board is he
   it("says it moves up, so its status and its group do not seem to disagree", () => {
     const working = SCENARIO_ROWS_WITH_TOOLS.find((r) => r.status === "working")!;
     const h = html({ texts: { [working.id]: { status: "NEEDS YOU" } } });
-    const row = (h.match(/<tr class="board__row[^"]*"[\s\S]*?<\/tr>/g) ?? []).find((r) => r.includes(`title="Session ${working.number}, `))!;
+    const row = (h.match(/<tr class="board__row[^"]*"[\s\S]*?<\/tr>/g) ?? []).find((r) => r.includes(`title="${working.name}, `))!;
     expect(row).toContain("NEEDS YOU");
     expect(row).toContain("board__moves");
     expect(row).toContain("Moves up when you move away");

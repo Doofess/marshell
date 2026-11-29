@@ -25,7 +25,7 @@ export function addFailure(e: unknown): string {
     // Not a JSON body: the text itself.
   }
   if (e.message.trim() !== "") return e.message;
-  return e.status === 404 ? "The session has ended." : `The core refused it (${e.status}).`;
+  return e.status === 404 ? "The terminal has ended." : `The core refused it (${e.status}).`;
 }
 
 /** What goes on the clipboard: the attachment's reference, then the region's text. */

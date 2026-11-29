@@ -8,7 +8,7 @@ vi.mock("react", async () => ({ ...await vi.importActual("react"), ...(await imp
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 const row = (status: GlyphKind, extra: Partial<RowModel> = {}): RowModel => ({
-  id: "one", number: 1, name: "Session", project: "marshell", projectKey: "marshell",
+  id: "one", name: "Session", project: "marshell", projectKey: "marshell",
   agent: "claude", status, phrase: "", ...extra,
 });
 

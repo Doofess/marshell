@@ -32,7 +32,7 @@ export function accountExtraLines(s: AccountStatus): string[] {
 
 /** One CLI's sign-in line, from what its status command reported. Unknown parts are left out. */
 export function accountLine(s: AccountStatus, name: string, now: number): string {
-  if (s.sign_in === "no_command" && s.agent === "qwen") return `${name} has no sign-in status command, so Marshell can't show one. Sign in with /auth in a Qwen Code session.`;
+  if (s.sign_in === "no_command" && s.agent === "qwen") return `${name} has no sign-in status command, so Marshell can't show one. Sign in with /auth in a Qwen Code terminal.`;
   if (s.sign_in === "no_command") return `${name} has no sign-in status command, so Marshell can't show one.`;
   const time = relativeTime(now - s.checked_ms);
   switch (s.sign_in) {

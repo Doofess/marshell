@@ -8,20 +8,18 @@ const render = (name: keyof typeof stories) => renderToStaticMarkup((stories[nam
 
 describe("the palette stories", () => {
   it("render, each in a dark and a light panel", () => {
-    expect(names.length).toBeGreaterThanOrEqual(10);
+    expect(names.length).toBeGreaterThanOrEqual(8);
     for (const n of names) expect((render(n).match(/class="theme-pair__panel"/g) ?? []).length, n).toBe(n === "Interactive" ? 0 : 2);
   });
-  it("show session 6 first for 6, and say which numbers exist for one nobody holds", () => {
-    expect(render("SessionSix")).toContain("Go to session 6, PowerShell");
-    expect(render("NoSuchSession")).toContain("No session 4. Open sessions: 1, 2, 3, 5, 6, 7, 8, 9, 12.");
+  it("treat a number as text, and never list the numbers that exist", () => {
+    expect(render("NumberIsText")).not.toContain("Go to session");
+    expect(render("NumberIsText")).not.toContain("Open terminals:");
   });
-  it("show a manual CLI session by its mark and number, past nine without a shortcut", () => {
-    const h = render("SessionPastNine");
-    expect(h).toContain("Go to session 12, load-test");
-    expect(h).toContain('data-agent="python"');
-    expect(h).not.toContain("Ctrl+12");
+  it("show a manual CLI session by its mark and name", () => {
+    const h = render("SessionByName");
+    expect(h).toContain('data-agent="docker"');
   });
   it("show the plain command list when no sessions are open", () => {
-    expect(render("CommandsOnly")).not.toContain("Open sessions");
+    expect(render("CommandsOnly")).not.toContain("Open terminals");
   });
 });

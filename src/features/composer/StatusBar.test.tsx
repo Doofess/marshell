@@ -16,7 +16,7 @@ describe("StatusBar: the focused session's facts, in one row at the foot of the 
     const h = html("working");
     expect(h).toContain('class="status-bar"');
     expect(h).toContain('role="group"');
-    expect(h).toContain('aria-label="Session status"');
+    expect(h).toContain('aria-label="Terminal status"');
     expect(h).toContain("5h");
     expect(h).toContain("38%");
     expect(h).toContain(":3000");
@@ -39,7 +39,7 @@ describe("StatusBar: the focused session's facts, in one row at the foot of the 
     expect(h).not.toContain("data-agent");
   });
   it("leaves out what is unknown rather than showing dashes", () => {
-    const h = renderToStaticMarkup(<StatusBar row={{ id: "x", number: 1, name: "x", project: "p", projectKey: "p", agent: "claude", status: "idle", phrase: "Idle" }} />);
+    const h = renderToStaticMarkup(<StatusBar row={{ id: "x", name: "x", project: "p", projectKey: "p", agent: "claude", status: "idle", phrase: "Idle" }} />);
     expect(h).not.toContain("status-strip__item");
     expect(h.replace(/<[^>]+>/g, " ")).not.toMatch(/–|--/);
   });
@@ -90,16 +90,17 @@ describe("StatusBar.css", () => {
 });
 
 describe("StatusBar: it says whose facts they are", () => {
-  it("starts with the focused session's number and name, before every fact", () => {
+  it("starts with the focused terminal's project and name, before every fact", () => {
     const h = html("working");
     expect(h).toContain('class="status-bar__session"');
     expect(h.indexOf("status-bar__session")).toBeLessThan(h.indexOf("status-strip"));
-    expect(h).toContain('aria-label="Session 3, api-server"');
+    expect(h).toContain('aria-label="my-app · api-server"');
+    expect(h).not.toContain("session-number");
     expect(h).toMatch(/class="status-bar__name"[^>]*>api-server</);
   });
   it("keeps the name when the strip is down to its last item, and for a plain terminal with no facts at all", () => {
     expect(html("working", 40)).toContain("status-bar__name");
-    const h = renderToStaticMarkup(<StatusBar row={{ id: "x", number: 7, name: "plain", project: "p", projectKey: "p", agent: "powershell", status: "idle", phrase: "Idle" }} />);
+    const h = renderToStaticMarkup(<StatusBar row={{ id: "x", name: "plain", project: "p", projectKey: "p", agent: "powershell", status: "idle", phrase: "Idle" }} />);
     expect(h).toContain("status-bar__name");
     expect(h).not.toContain("status-strip__item");
   });

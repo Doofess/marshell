@@ -28,12 +28,15 @@ export function toDetail(d: PermissionDetail): ToolDetail {
 
 const agentOf = (row: RowModel | undefined, view: PermissionView): AgentId => (row && isAgentId(row.agent) ? row.agent : isAgentId(view.agent) ? view.agent : "claude");
 
-/** A held request as the lane shows it. `now` is the clock the wait counts from. */
+/**
+ * A held request as the lane shows it. `now` is the clock the wait counts from. A request whose row isn't listed is
+ * named "Terminal": its tab id is the terminal's id, which the app never shows.
+ */
 export function toRequest(v: PermissionView, row: RowModel | undefined, now: number): ApprovalRequest {
   return {
     id: v.rid,
     tab: v.tab,
-    session: { name: row?.name ?? v.tab, agent: agentOf(row, v), number: row?.number },
+    session: { name: row?.name ?? "Terminal", agent: agentOf(row, v), ...(row ? { project: row.project } : {}), ...(row?.twin ? { twin: row.twin } : {}) },
     sessionCwd: "",
     waitingMs: Math.max(0, now - v.at_ms),
     ...(v.deadline_ms !== null && { holdMs: Math.max(0, v.deadline_ms - v.at_ms) }),
@@ -61,7 +64,7 @@ export function laneEntries(views: PermissionView[], rows: RowModel[], now: numb
     entries.push({
       id: `terminal-${row.id}`,
       tab: row.id,
-      session: { name: row.name, agent: isAgentId(row.agent) ? row.agent : "claude", number: row.number },
+      session: { name: row.name, agent: isAgentId(row.agent) ? row.agent : "claude", project: row.project, ...(row.twin ? { twin: row.twin } : {}) },
       sessionCwd: "",
       waitingMs: row.waitingMs ?? 0,
       detail: { kind: "question", question: row.phrase, options: [] },

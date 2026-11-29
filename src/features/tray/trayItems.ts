@@ -1,19 +1,20 @@
 import type { SessionKind } from "../../components/AgentMark/kinds";
 import type { GlyphKind } from "../../components/StatusGlyph/glyphs";
 import { COMMANDS, shortcutLabel, type Os } from "../../lib/keymap";
+import { labelAmong } from "../sidebar/labels";
 
 export type { Os };
 
-export type TraySession = { number: number; name: string; status: GlyphKind; phrase: string; agent: SessionKind };
+export type TraySession = { id: string; project: string; projectKey: string; subfolder?: string; name: string; status: GlyphKind; phrase: string; agent: SessionKind };
 export type TrayState = { os: Os; sessions: TraySession[]; paused: boolean; doctorIssues: number | null; departures: boolean };
-export type TrayItem = { id: string; label: string; kind: "item" | "session" | "separator"; shortcut?: string; number?: number; disabled?: boolean };
+export type TrayItem = { id: string; label: string; kind: "item" | "session" | "separator"; shortcut?: string; disabled?: boolean };
 
 const WAITING = new Set<GlyphKind>(["needs-permission", "needs-question"]);
 export const MAX_TRAY_SESSIONS = 5;
 const sep = (n: number): TrayItem => ({ id: `sep-${n}`, label: "", kind: "separator" });
 
 /**
- * The tray menu: open the window, open Departures, who needs you (at most five, with their numbers, then how many more),
+ * The tray menu: open the window, open Departures, who needs you (at most five, by project and name, then how many more),
  * go to the oldest waiting, then pause, the doctor, Settings, and quit last. Only sessions that wait on the user are listed.
  * The live app opens Departures; `doctorIssues: null` leaves out the Doctor until it is available. The design stories show both.
  */
@@ -25,10 +26,10 @@ export function trayItems(s: TrayState): TrayItem[] {
   if (s.departures) items.push({ id: "departures", label: "Open Departures", kind: "item" });
   items.push(sep(1));
   if (waiting.length === 0) items.push({ id: "none", label: "Nothing needs you", kind: "item", disabled: true });
-  for (const w of shown) items.push({ id: `session-${w.number}`, label: `${w.name}: ${w.phrase}`, kind: "session", number: w.number });
+  for (const w of shown) items.push({ id: `session-${w.id}`, label: `${labelAmong(w, s.sessions)}: ${w.phrase}`, kind: "session" });
   if (waiting.length > shown.length) items.push({ id: "more", label: `${waiting.length - shown.length} more…`, kind: "item" });
   items.push(
-    { id: "next-waiting", label: "Go to the oldest waiting session", kind: "item", shortcut: shortcutLabel(next.binding!, s.os), disabled: waiting.length === 0 },
+    { id: "next-waiting", label: "Go to the oldest waiting terminal", kind: "item", shortcut: shortcutLabel(next.binding!, s.os), disabled: waiting.length === 0 },
     sep(2),
     { id: "pause", label: s.paused ? "Resume notifications" : "Pause notifications", kind: "item" },
   );

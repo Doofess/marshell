@@ -9,7 +9,7 @@ export type SessionShortcut =
   | { kind: "close" }
   | { kind: "reopen" }
   | { kind: "rename" }
-  | { kind: "goto"; number: number }
+  | { kind: "goto"; tab: string }
   | { kind: "move"; by: -1 | 1 }
   | { kind: "prompt"; by: -1 | 1 }
   /** Selecting no terminal: the navigation modifier with Backspace. */
@@ -77,8 +77,6 @@ export type SessionShortcut =
 export function cancelsCloseBar(e: { key: string; ctrlKey: boolean; shiftKey: boolean; altKey: boolean; metaKey: boolean; isComposing?: boolean }, barOpen: boolean): boolean {
   return barOpen && e.key === "Escape" && !e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey && !e.isComposing;
 }
-
-const FOCUS_SESSION = /^focus-session-([1-9])$/;
 
 /** Which app shortcut a key press is, or null when it belongs to the terminal. Matching is by physical key (lib/bindings). */
 export function sessionShortcut(e: KeyEventLike, os: Os): SessionShortcut | null {
@@ -239,6 +237,5 @@ export function commandShortcut(id: string): SessionShortcut | null {
     case "menu":
       return { kind: "menu" };
   }
-  const n = FOCUS_SESSION.exec(id)?.[1];
-  return n === undefined ? null : { kind: "goto", number: Number(n) };
+  return null;
 }

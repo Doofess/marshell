@@ -29,7 +29,7 @@ describe("FixSheet", () => {
     expect(sheet({ plan: { ...DOCTOR_PLAN, item_ids: ["hooks.claude", "retention.claude"] } })).not.toContain("Trust all");
   });
   it("names the restart count, and makes the confirm button the headline", () => {
-    expect(h).toContain("2 sessions pick this up after a restart");
+    expect(h).toContain("2 terminals pick this up after a restart");
     expect(h).toContain(">Fix 3 issues<");
     expect(focusOrder(h)).toEqual(["Changes to review", "Cancel", "Fix 3 issues"]);
   });

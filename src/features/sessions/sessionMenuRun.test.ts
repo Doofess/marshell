@@ -131,7 +131,7 @@ describe("runResumeItem", () => {
   it("open_outside_on_a_running_session_toasts and calls no API", async () => {
     const s = setup();
     await runResumeItem("open-outside", { tabId: "t1", running: true }, s.deps);
-    expect(s.announce).toHaveBeenCalledWith("End the session first.");
+    expect(s.announce).toHaveBeenCalledWith("End the terminal first.");
     expect(s.api.openOutside).not.toHaveBeenCalled();
   });
   it("open-outside on an ended session asks the core and says so", async () => {

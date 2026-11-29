@@ -31,9 +31,9 @@ fn main() -> ExitCode {
             let env = |name: &str| std::env::var(name).ok();
             exit(list::run(&env, json, &mut stdout(), &mut stderr()))
         }
-        Ok(Command::Send { session, text }) => {
+        Ok(Command::Send { terminal, text }) => {
             let env = |name: &str| std::env::var(name).ok();
-            exit(send::run(&env, &session, &text, &mut stdout(), &mut stderr()))
+            exit(send::run(&env, &terminal, &text, &mut stdout(), &mut stderr()))
         }
         Ok(Command::New {
             agent,
@@ -71,12 +71,12 @@ fn main() -> ExitCode {
             );
             exit(code)
         }
-        Ok(Command::Focus { session, start }) => {
+        Ok(Command::Focus { terminal, start }) => {
             let env = |name: &str| std::env::var(name).ok();
             let tty = stdin().is_terminal();
             let code = focus::run(
                 &env,
-                &session,
+                &terminal,
                 start,
                 tty,
                 &mut stdin().lock(),
@@ -85,13 +85,13 @@ fn main() -> ExitCode {
             );
             exit(code)
         }
-        Ok(Command::Open { targets, session }) => {
+        Ok(Command::Open { targets, terminal }) => {
             let env = |name: &str| std::env::var(name).ok();
             let client = client::Client::connect(&env).ok();
             let code = open::run(
                 &env,
                 &targets,
-                session.as_deref(),
+                terminal.as_deref(),
                 &std::env::current_dir,
                 client.as_ref().map(|c| c as &dyn open::Api),
                 &mut stderr(),

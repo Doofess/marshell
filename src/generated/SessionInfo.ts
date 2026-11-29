@@ -13,13 +13,9 @@ import type { SetupResult } from "./SetupResult";
 import type { Stuck } from "./Stuck";
 
 /**
- * One session as the core lists it. The core owns number, name and order.
+ * One session as the core lists it. The core owns the id, name and order.
  */
-export type SessionInfo = { tab_id: string, 
-/**
- * Stable while the session lives; never renumbered on reorder.
- */
-number: number, name: string, 
+export type SessionInfo = { tab_id: string, name: string, 
 /**
  * "claude", "codex" or "antigravity". None means a plain shell.
  */
@@ -28,6 +24,15 @@ agent: string | null, profile_id: string, cwd: string,
  * The git repo root of `cwd` (the main checkout, for a task worktree), or `cwd` itself outside git.
  */
 project: string, 
+/**
+ * The folder the shell last reported (or `cwd`, while it has reported none) relative to `project`, for telling
+ * terminals of one name apart. Empty at the project's own folder
+ * (and with no project). Below the project it is the rest of the path, in `cwd`'s own style of separators
+ * (`src\api`, or `src/api` for a WSL terminal), with no leading or trailing separator. Outside the project's
+ * folder (a terminal that left its repository, or a linked worktree elsewhere) it is `cwd` in full. An app from
+ * before it sends none, which reads as empty.
+ */
+subfolder: string, 
 /**
  * The mode the process started in. None for a plain shell, or an agent started with no mode.
  */

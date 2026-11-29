@@ -20,7 +20,7 @@ if (!target) {
 }
 const url = /^https?:\/\//.test(target) ? target : pathToFileURL(resolve(target)).href;
 const only = flag("only")?.split(",");
-const sections = (flag("sections") ?? "needs-you-lane,main-window,launcher,command-palette,prompt-bar,manual-clis-and-session-numbers").split(",");
+const sections = (flag("sections") ?? "needs-you-lane,main-window,launcher,command-palette,prompt-bar,manual-clis").split(",");
 
 let chromium;
 try {

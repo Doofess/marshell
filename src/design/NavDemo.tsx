@@ -8,7 +8,7 @@ const WIDTH = 888;
 const HEIGHT = 640;
 
 /**
- * A bare sketch of a window (top bar, five sessions in the sidebar, four panes) that the navigation state can be drawn on.
+ * A bare sketch of a window (top bar, five terminals in the sidebar, four panes) that the navigation state can be drawn on.
  * It is a review frame, not the app: it shows where the cursor is, what is selected, and what the status bar would say.
  */
 export function NavDemo({ state, ctx, os = "windows" }: { state: NavState; ctx: NavContext; os?: Os }) {
@@ -16,11 +16,11 @@ export function NavDemo({ state, ctx, os = "windows" }: { state: NavState; ctx: 
   const label = (() => {
     const t = state.cursor;
     if (!t) return "";
-    if (t.kind === "row") return `Session ${t.number}, ${NAMES[t.number] ?? ""}`;
+    if (t.kind === "row") return NAMES[t.id] ?? "";
     if (t.kind === "top") return t.id;
     if (t.kind === "side") return ctx.side?.find((p) => p.id === t.panel)?.name ?? t.panel;
     const n = ctx.panes[t.index];
-    return n === null || n === undefined ? `Empty slot ${t.index + 1}` : `Session ${n}, ${NAMES[n] ?? ""}`;
+    return n === null || n === undefined ? `Empty slot ${t.index + 1}` : NAMES[n] ?? "";
   })();
   const selectedSession = state.selectedPane !== null ? ctx.panes[state.selectedPane] ?? null : null;
   return (
@@ -29,11 +29,10 @@ export function NavDemo({ state, ctx, os = "windows" }: { state: NavState; ctx: 
         const style = { insetInlineStart: l.rect.x, insetBlockStart: l.rect.y, inlineSize: l.rect.w, blockSize: l.rect.h };
         if (l.target.kind === "top") return <div key={`t${l.target.id}`} className="nav-demo__top" style={style}>{l.target.id}</div>;
         if (l.target.kind === "row") {
-          const n = l.target.number;
+          const n = l.target.id;
           const shown = ctx.panes.includes(n);
           return (
             <div key={`r${n}`} className="nav-demo__row" data-on-screen={shown} style={style}>
-              <span className="nav-demo__number">{n}</span>
               {NAMES[n]}
               {shown ? "" : " · not on screen"}
             </div>
@@ -45,14 +44,14 @@ export function NavDemo({ state, ctx, os = "windows" }: { state: NavState; ctx: 
         return (
           <div key={`p${i}`} className="nav-demo__pane" data-selected={state.selectedPane === i} data-empty={n === null} style={style}>
             <div className="nav-demo__pane-head">
-              {n === null || n === undefined ? "Empty slot" : `${n} · ${NAMES[n]}`}
+              {n === null || n === undefined ? "Empty slot" : NAMES[n]}
               {state.selectedPane === i && <span className="nav-demo__selected">selected</span>}
             </div>
           </div>
         );
       })}
       <div className="nav-demo__status" style={{ insetBlockStart: HEIGHT - 24, inlineSize: WIDTH }}>
-        {selectedSession === null ? NO_SELECTION_TEXT : `Session ${selectedSession}, ${NAMES[selectedSession] ?? ""}`}
+        {selectedSession === null ? NO_SELECTION_TEXT : NAMES[selectedSession] ?? ""}
       </div>
       <NavCursor rect={cursorRect} label={label} os={os} />
     </div>

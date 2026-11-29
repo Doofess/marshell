@@ -13,14 +13,14 @@ describe("CloseDialog", () => {
     expect(h).toMatch(/aria-labelledby="([^"]+)"/);
     const id = h.match(/aria-labelledby="([^"]+)"/)![1];
     expect(h).toContain(`id="${id}"`);
-    expect(h).toContain("Marshell keeps running in the tray, so your sessions keep going.");
+    expect(h).toContain("Marshell keeps running in the tray, so your terminals keep going.");
   });
   it("describes the dialog with the explanation that sessions keep going", () => {
     const h = view();
     const dialog = h.match(/<div[^>]*role="dialog"[^>]*>/)![0];
     expect(dialog).toMatch(/aria-describedby="([^"]+)"/);
     const id = dialog.match(/aria-describedby="([^"]+)"/)![1];
-    const line = h.match(/<p[^>]*>Marshell keeps running in the tray, so your sessions keep going\.<\/p>/)![0];
+    const line = h.match(/<p[^>]*>Marshell keeps running in the tray, so your terminals keep going\.<\/p>/)![0];
     expect(line).toContain(`id="${id}"`);
   });
   it("offers keeping it in the tray first, as the default, and then quitting", () => {

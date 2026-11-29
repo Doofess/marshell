@@ -15,7 +15,7 @@ vi.mock("react", async () => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-const row = (id: string, number: number): RowModel => ({ ...FIXTURES[2]!, id, number, status: "idle" });
+const row = (id: string, _position?: number): RowModel => ({ ...FIXTURES[2]!, id, status: "idle" });
 const request = (tab: string, waitingMs = 60_000): ApprovalRequest => ({ ...APPROVALS.safeBash, id: `${tab}-${waitingMs}`, tab, waitingMs });
 
 describe("refocusNeeded", () => {

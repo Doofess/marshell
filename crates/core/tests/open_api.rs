@@ -389,7 +389,7 @@ async fn open_for_no_such_session_is_a_404() {
     let st = state(&tmp.path().join("home"));
     let app = router(st.clone());
     let (status, text) = open(&app, "nope", &a_file(tmp.path(), "a.md"), None).await;
-    assert_eq!((status, text.as_str()), (StatusCode::NOT_FOUND, "No such session."));
+    assert_eq!((status, text.as_str()), (StatusCode::NOT_FOUND, "No such terminal."));
     assert!(waiting(&st).is_empty());
 }
 
@@ -397,18 +397,19 @@ async fn open_for_no_such_session_is_a_404() {
 async fn open_answers_the_apps_refusal() {
     let tmp = tempfile::tempdir().unwrap();
     let file = a_file(tmp.path(), "a.md");
-    for (refused, line) in [
-        ("limit", "Session 1 already has 32 tabs in its side pane."),
-        ("address", "That address can't be opened in the side pane."),
-        // The app has no such session (it closed there first).
-        ("session", "Session 1 has closed."),
-    ] {
+    for refused in ["limit", "address", "session"] {
         let st = state(&tmp.path().join(refused));
         let app = router(st.clone());
         let tab = start(&app, tmp.path()).await;
+        let line = match refused {
+            "limit" => format!("Terminal {tab} already has 32 tabs in its side pane."),
+            "address" => "That address can't be opened in the side pane.".to_string(),
+            // The app has no such session (it closed there first).
+            _ => format!("Terminal {tab} has closed."),
+        };
         fake_app(&st, &app, Some(refused));
         let (status, text) = open(&app, &tab, &file, None).await;
-        assert_eq!((status, text.as_str()), (StatusCode::CONFLICT, line));
+        assert_eq!((status, text.as_str()), (StatusCode::CONFLICT, line.as_str()));
         assert!(waiting(&st).is_empty());
     }
 }
@@ -487,7 +488,10 @@ async fn closing_a_session_drops_its_requests() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::NO_CONTENT);
     let (status, text) = first.await.unwrap();
-    assert_eq!((status, text.as_str()), (StatusCode::CONFLICT, "Session 1 has closed."));
+    assert_eq!(
+        (status, text.as_str()),
+        (StatusCode::CONFLICT, format!("Terminal {closing} has closed.").as_str())
+    );
     // The other session's request is still waiting.
     let left = waiting(&st);
     assert_eq!(left.len(), 1);
@@ -637,6 +641,9 @@ async fn an_open_for_an_adopted_panel_names_its_session() {
     let (status, text) = open(&app, &panel, &file, None).await;
     assert_eq!(
         (status, text.as_str()),
-        (StatusCode::CONFLICT, "Session 1 already has 32 tabs in its side pane.")
+        (
+            StatusCode::CONFLICT,
+            format!("Terminal {panel} already has 32 tabs in its side pane.").as_str()
+        )
     );
 }

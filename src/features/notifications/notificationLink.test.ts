@@ -20,14 +20,14 @@ describe("focusTarget", () => {
 
 describe("linkFocusSelector", () => {
   const rows = [
-    { id: "t1", number: 1 },
-    { id: "t2", number: 2 },
+    { id: "t1" },
+    { id: "t2" },
   ];
   it("puts focus on the linked session's row, never in its terminal", () => {
-    expect(linkFocusSelector("t2", "t1", rows)).toBe('[data-nav-row="2"]');
+    expect(linkFocusSelector("t2", "t1", rows)).toBe('[data-nav-row="t2"]');
   });
   it("uses the selected session's row when the link names none (show, or a closed session)", () => {
-    expect(linkFocusSelector(null, "t1", rows)).toBe('[data-nav-row="1"]');
+    expect(linkFocusSelector(null, "t1", rows)).toBe('[data-nav-row="t1"]');
   });
   it("falls back to the main area with no session to name", () => {
     expect(linkFocusSelector(null, null, rows)).toBe(".window__main");

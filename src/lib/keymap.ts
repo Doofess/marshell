@@ -15,7 +15,7 @@ export type Binding = { code: string; alt?: boolean; plain?: boolean; nav?: bool
   /** Cmd+Shift with the key, on macOS only (the Changes panel: Cmd+H is Hide and Cmd+Alt+H Hide Others). */
   cmdShift?: true;
 };
-export type Command = { id: string; label: string; binding?: Binding; group: "Session" | "Terminal" | "Window" | "App" };
+export type Command = { id: string; label: string; binding?: Binding; group: "Terminals" | "In the terminal" | "Window" | "App" };
 
 const KEY_TEXT: Record<string, string> = { ArrowLeft: "←", ArrowRight: "→", ArrowUp: "↑", ArrowDown: "↓" };
 
@@ -37,59 +37,46 @@ export function shortcutLabel(b: Binding, os: Os, nav: NavModifier = DEFAULT_NAV
   return `Ctrl+Shift+${b.alt ? "Alt+" : ""}${key}`;
 }
 
-/**
- * Ctrl+Shift+1 to 9 (Cmd+1 to 9 on macOS) go to sessions 1 to 9; any other number goes through "Go to session" in the palette.
- * Ctrl+digit alone is not used: terminals read Ctrl+2 to Ctrl+7 as control codes (NUL, ESC, FS, GS, RS, US = readline's undo) and vim uses Ctrl+6.
- */
-const SESSION_SHORTCUTS: Command[] = Array.from({ length: 9 }, (_, i) => ({
-  id: `focus-session-${i + 1}`,
-  label: `Go to session ${i + 1}`,
-  group: "Session" as const,
-  binding: { code: `Digit${i + 1}` },
-}));
-
 /** The navigation chords, in the order the cheat sheet shows them. */
 export const NAV_COMMAND_IDS = ["nav-next-pane", "nav-none"] as const;
 
 export const COMMANDS: Command[] = [
-  { id: "launcher", label: "Start a session", group: "Session", binding: { code: "KeyT" } },
-  { id: "focus-prompt", label: "Write a prompt to the active session", group: "Session", binding: { code: "KeyL" } },
-  ...SESSION_SHORTCUTS,
+  { id: "launcher", label: "New terminal", group: "Terminals", binding: { code: "KeyT" } },
+  { id: "focus-prompt", label: "Write a prompt to the active terminal", group: "Terminals", binding: { code: "KeyL" } },
   // Opens the launcher with the Administrator chip on. Windows only; the window hides it elsewhere.
-  { id: "new-session-admin", label: "New session as administrator", group: "Session" },
-  { id: "go-to-session", label: "Go to session… (type its number, e.g. 12)", group: "Session" },
-  { id: "next-waiting", label: "Go to the oldest waiting session", group: "Session", binding: { code: "KeyN" } },
-  { id: "close", label: "Close session", group: "Session", binding: { code: "KeyW" } },
-  { id: "reopen", label: "Reopen closed session", group: "Session", binding: { code: "KeyT", alt: true } },
-  { id: "rename", label: "Rename session", group: "Session", binding: { code: "F2", plain: true } },
-  { id: "resume", label: "Resume this session", group: "Session" },
-  { id: "review-task", label: "Review this task's changes", group: "Session", binding: { code: "KeyR" } },
+  { id: "new-session-admin", label: "New terminal as administrator", group: "Terminals" },
+  { id: "next-waiting", label: "Go to the oldest waiting terminal", group: "Terminals", binding: { code: "KeyN" } },
+  { id: "close", label: "Close terminal", group: "Terminals", binding: { code: "KeyW" } },
+  { id: "reopen", label: "Reopen closed terminal", group: "Terminals", binding: { code: "KeyT", alt: true } },
+  { id: "rename", label: "Rename terminal", group: "Terminals", binding: { code: "F2", plain: true } },
+  { id: "resume", label: "Resume this session", group: "Terminals" },
+  { id: "review-task", label: "Review this task's changes", group: "Terminals", binding: { code: "KeyR" } },
   // A task whose folder was deleted by hand has no session to review it from; this opens its removal.
-  { id: "clean-up-task", label: "Clean up a missing task…", group: "Session" },
-  { id: "move-up", label: "Move session up the list", group: "Session", binding: { code: "ArrowUp", alt: true, shift: true } },
-  { id: "move-down", label: "Move session down the list", group: "Session", binding: { code: "ArrowDown", alt: true, shift: true } },
+  { id: "clean-up-task", label: "Clean up a missing task…", group: "Terminals" },
+  { id: "move-up", label: "Move terminal up the list", group: "Terminals", binding: { code: "ArrowUp", alt: true, shift: true } },
+  { id: "move-down", label: "Move terminal down the list", group: "Terminals", binding: { code: "ArrowDown", alt: true, shift: true } },
   // Session modes, the same five for every agent CLI (docs/PLAN.md "Session modes"); unbound, so a person picks the keys.
-  { id: "pause", label: "Pause session", group: "Session" },
-  { id: "continue", label: "Continue session", group: "Session" },
-  { id: "change-mode", label: "Change mode…", group: "Session" },
-  { id: "mode-manual", label: "Mode: Manual, ask before each change", group: "Session" },
-  { id: "mode-plan", label: "Mode: Plan, read and plan without changing anything", group: "Session" },
-  { id: "mode-auto-edit", label: "Mode: Auto-edit, edits in the project go ahead", group: "Session" },
-  { id: "mode-full-auto", label: "Mode: Full auto, a safety check decides what asks", group: "Session" },
-  { id: "mode-bypass", label: "Mode: Bypass, only risky commands ask", group: "Session" },
-  { id: "announce-status", label: "Read the focused session's status", group: "Session", binding: { code: "KeyG" } },
-  { id: "copy-recording-path", label: "Copy this session's recording path", group: "Session" },
-  { id: "run-script", label: "Run the repo's run script", group: "Session" },
-  { id: "stop-script", label: "Stop the repo's run script", group: "Session" },
-  { id: "edit-references", label: "Edit this project's references", group: "Session" },
-  { id: "nav-next-pane", label: "Go to the next terminal or panel", group: "Terminal", binding: { code: "Tab", nav: true } },
-  { id: "nav-none", label: "Select no terminal", group: "Terminal", binding: { code: "Backspace", nav: true } },
-  { id: "find", label: "Search in scrollback", group: "Terminal", binding: { code: "KeyF" } },
-  { id: "bookmark", label: "Bookmark this point", group: "Terminal", binding: { code: "KeyB" } },
+  { id: "pause", label: "Pause terminal", group: "Terminals" },
+  { id: "continue", label: "Continue terminal", group: "Terminals" },
+  { id: "change-mode", label: "Change mode…", group: "Terminals" },
+  { id: "mode-manual", label: "Mode: Manual, ask before each change", group: "Terminals" },
+  { id: "mode-plan", label: "Mode: Plan, read and plan without changing anything", group: "Terminals" },
+  { id: "mode-auto-edit", label: "Mode: Auto-edit, edits in the project go ahead", group: "Terminals" },
+  { id: "mode-full-auto", label: "Mode: Full auto, a safety check decides what asks", group: "Terminals" },
+  { id: "mode-bypass", label: "Mode: Bypass, only risky commands ask", group: "Terminals" },
+  { id: "announce-status", label: "Read the focused terminal's status", group: "Terminals", binding: { code: "KeyG" } },
+  { id: "copy-recording-path", label: "Copy this terminal's recording path", group: "Terminals" },
+  { id: "run-script", label: "Run the repo's run script", group: "Terminals" },
+  { id: "stop-script", label: "Stop the repo's run script", group: "Terminals" },
+  { id: "edit-references", label: "Edit this project's references", group: "Terminals" },
+  { id: "nav-next-pane", label: "Go to the next terminal or panel", group: "Terminals", binding: { code: "Tab", nav: true } },
+  { id: "nav-none", label: "Select no terminal", group: "Terminals", binding: { code: "Backspace", nav: true } },
+  { id: "find", label: "Search in scrollback", group: "In the terminal", binding: { code: "KeyF" } },
+  { id: "bookmark", label: "Bookmark this point", group: "In the terminal", binding: { code: "KeyB" } },
   // Windows only for now (the snipping tool); elsewhere it runs and says so. Cmd+X is Cut on macOS, so it takes Cmd+Alt+X there.
-  { id: "capture", label: "Capture screen region", group: "Terminal", binding: { code: "KeyX", mac: { code: "KeyX", alt: true } } },
-  { id: "prompt-prev", label: "Jump to the previous prompt", group: "Terminal", binding: { code: "PageUp" } },
-  { id: "prompt-next", label: "Jump to the next prompt", group: "Terminal", binding: { code: "PageDown" } },
+  { id: "capture", label: "Capture screen region", group: "In the terminal", binding: { code: "KeyX", mac: { code: "KeyX", alt: true } } },
+  { id: "prompt-prev", label: "Jump to the previous prompt", group: "In the terminal", binding: { code: "PageUp" } },
+  { id: "prompt-next", label: "Jump to the next prompt", group: "In the terminal", binding: { code: "PageDown" } },
   { id: "focus-mode", label: "Focus mode", group: "Window", binding: { code: "KeyI" } },
   // Cmd+Q is Quit on macOS, so the side pane takes Cmd+Alt+Q there.
   { id: "preview", label: "Side pane", group: "Window", binding: { code: "KeyQ", mac: { code: "KeyQ", alt: true } } },
@@ -144,7 +131,7 @@ export const COMMANDS: Command[] = [
   { id: "pane-pdf-pages", label: "Show PDF pages", group: "Window" },
   { id: "pane-pdf-notes", label: "Show PDF notes", group: "Window" },
   { id: "sidebar", label: "Collapse sidebar to the rail", group: "Window" },
-  { id: "group-by-project", label: "Group sessions by project", group: "Window" },
+  { id: "group-by-project", label: "Group terminals by project", group: "Window" },
   { id: "shell-panel", label: "Show or focus the shell panel", group: "Window", binding: { code: "KeyS" } },
   { id: "palette", label: "Command palette", group: "App", binding: { code: "KeyK" } },
   { id: "history", label: "History", group: "App", binding: { code: "KeyY" } },

@@ -13,7 +13,7 @@ describe("SettingsPage: form mode", () => {
     const h = renderToStaticMarkup(<SettingsPage {...base} />);
     expect(h).toContain("Delete transcripts after (days)");
     expect(h).toContain('data-scope="user"');
-    expect(h).toContain("Applies to new sessions.");
+    expect(h).toContain("Applies to new terminals.");
   });
   it("locks a managed field, says who set it and gives it no editable control", () => {
     const h = renderToStaticMarkup(<SettingsPage {...base} />);

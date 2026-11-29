@@ -508,7 +508,7 @@ pub(super) async fn folder_for(st: &AppState, run: &Resolved, requested: Option<
     start_folder(run, requested, fallback)
 }
 
-/// Reserves a number, starts the process and records it. A failed spawn gives the number back.
+/// Reserves the row, starts the process and records it. A failed spawn drops the row.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn start_session(
     st: &AppState,
@@ -599,7 +599,7 @@ async fn start_session_as(
     // The id is new, so the claim always succeeds. Held until the process is in the map, so a
     // Restart that finds the reserved row cannot start a second process for it.
     let _claim = st.claim_start(&tab_id);
-    let (number, generation) = st.0.registry.reserve_script(
+    let generation = st.0.registry.reserve_script(
         &tab_id,
         Relaunch {
             elevated,
@@ -613,16 +613,12 @@ async fn start_session_as(
         script,
         setup,
     );
-    if let Err(err) = launch(
-        st, &tab_id, number, generation, run, agent, cwd, size, scheme, record, elevated,
-    )
-    .await
-    {
+    if let Err(err) = launch(st, &tab_id, generation, run, agent, cwd, size, scheme, record, elevated).await {
         // A spawn failed, or the tab was closed while it started (then there is no open row to release).
         st.0.registry.release(&tab_id);
         return Err(err);
     }
-    Ok(CreateSessionResponse { tab_id, number })
+    Ok(CreateSessionResponse { tab_id })
 }
 
 /// Links `tab_id` to the Copilot CLI session Marshell named in the launch (`--session-id`), so a Restart finds it with the
@@ -655,7 +651,6 @@ async fn link_launched_session(st: &AppState, tab_id: &str, session_id: Option<&
 async fn launch(
     st: &AppState,
     tab_id: &str,
-    number: u32,
     generation: u64,
     run: Resolved,
     agent: Option<String>,
@@ -667,7 +662,7 @@ async fn launch(
 ) -> Result<(), ApiError> {
     let (session_id, folder) = (run.session_id.clone(), cwd.clone());
     spawn_into_map(
-        st, tab_id, number, generation, run, agent, cwd, size, scheme, record, elevated, true,
+        st, tab_id, generation, run, agent, cwd, size, scheme, record, elevated, true,
     )
     .await?;
     link_launched_session(st, tab_id, session_id.as_deref(), &folder).await;
@@ -679,7 +674,7 @@ async fn launch(
         }
         return Err((
             StatusCode::CONFLICT,
-            "The session was closed while it was starting.".into(),
+            "The terminal was closed while it was starting.".into(),
         ));
     }
     Ok(())
@@ -696,7 +691,6 @@ async fn launch(
 pub(super) async fn spawn_into_map(
     st: &AppState,
     tab_id: &str,
-    number: u32,
     generation: u64,
     run: Resolved,
     agent: Option<String>,
@@ -719,7 +713,7 @@ pub(super) async fn spawn_into_map(
     let mut env = spawn_env(scheme, &run.env, &st.0.home, run.family, tab_path.as_deref());
     env.extend([
         (brand::env_var("TAB_ID"), tab_id.to_string()),
-        (brand::env_var("SESSION_NUMBER"), number.to_string()),
+        (brand::env_var("TERMINAL_ID"), tab_id.to_string()),
         (brand::env_var("AGENT"), agent.clone()),
         ("TERM".into(), "xterm-256color".into()),
         ("COLORTERM".into(), "truecolor".into()),
@@ -765,10 +759,12 @@ pub(super) async fn spawn_into_map(
         cwd: (!cwd.is_empty()).then(|| PathBuf::from(cwd)),
         env,
         // Every session, shell or agent: the markers would reach a shell's children too. The profile's
-        // env still wins, since it is applied after. A preset's list follows the markers.
+        // env still wins, since it is applied after. A preset's list follows the markers. The session number that
+        // builds before slice 6aa-1 set goes too, in case the app was started from a terminal one of them opened.
         env_remove: crate::agents::INHERITED_MARKERS
             .iter()
             .map(|k| k.to_string())
+            .chain(std::iter::once(brand::env_var("SESSION_NUMBER")))
             .chain(run.env_remove)
             .collect(),
         env_strip: run.env_strip,
@@ -988,7 +984,7 @@ pub async fn peek(
 ) -> Result<Json<PeekRows>, ApiError> {
     let session = st
         .session(&tab)
-        .ok_or((StatusCode::NOT_FOUND, "No such session.".into()))?;
+        .ok_or((StatusCode::NOT_FOUND, "No such terminal.".into()))?;
     let rows = session.peek(query.lines);
     Ok(Json(PeekRows { rows }))
 }
@@ -1006,7 +1002,7 @@ pub async fn rename(
             .rename_tab(&tab, &name)
             .map_err(|err| (StatusCode::INTERNAL_SERVER_ERROR, format!("{err:#}")))?
         {
-            return Err((StatusCode::NOT_FOUND, "No such session.".into()));
+            return Err((StatusCode::NOT_FOUND, "No such terminal.".into()));
         }
         Ok(StatusCode::NO_CONTENT)
     })
@@ -1027,7 +1023,7 @@ pub async fn muted(
     if st.0.registry.set_muted(&tab, req.muted) {
         Ok(StatusCode::NO_CONTENT)
     } else {
-        Err((StatusCode::NOT_FOUND, "No such session.".into()))
+        Err((StatusCode::NOT_FOUND, "No such terminal.".into()))
     }
 }
 
@@ -1037,7 +1033,7 @@ pub async fn reorder(State(st): State<AppState>, Json(req): Json<ReorderRequest>
     } else {
         Err((
             StatusCode::BAD_REQUEST,
-            "The list must hold every open session exactly once.".into(),
+            "The list must hold every open terminal exactly once.".into(),
         ))
     }
 }
@@ -1078,7 +1074,7 @@ pub async fn recording(State(st): State<AppState>, Path(tab): Path<String>) -> R
                 .unwrap_or(path);
             Json(serde_json::json!({ "path": on_disk })).into_response()
         }
-        None => (StatusCode::NOT_FOUND, "This session has no recording.").into_response(),
+        None => (StatusCode::NOT_FOUND, "This terminal has no recording.").into_response(),
     }
 }
 
@@ -1307,7 +1303,7 @@ impl Refusal {
     }
 
     fn not_found() -> Self {
-        Self::Plain((StatusCode::NOT_FOUND, "No such session.".into()))
+        Self::Plain((StatusCode::NOT_FOUND, "No such terminal.".into()))
     }
 
     /// The sentence the window shows.
@@ -1405,7 +1401,6 @@ pub(super) async fn resume_as(
     match launch(
         st,
         &tab,
-        info.number,
         generation,
         run,
         saved.agent,
@@ -1417,10 +1412,7 @@ pub(super) async fn resume_as(
     )
     .await
     {
-        Ok(()) => Ok(CreateSessionResponse {
-            tab_id: tab,
-            number: info.number,
-        }),
+        Ok(()) => Ok(CreateSessionResponse { tab_id: tab }),
         Err(err) => {
             st.0.registry.set_state(&tab, previous);
             st.0.registry.set_mode(&tab, saved_mode);
@@ -1440,7 +1432,7 @@ async fn set_frozen(st: AppState, tab: String, frozen: bool) -> Response {
         return cannot_resume("It is already starting.");
     };
     let Some(generation) = st.0.registry.generation(&tab) else {
-        return (StatusCode::NOT_FOUND, "No such session.").into_response();
+        return (StatusCode::NOT_FOUND, "No such terminal.").into_response();
     };
     let session = st.session(&tab);
     if frozen {
@@ -1489,7 +1481,7 @@ pub(super) async fn restart_as(
     };
     start_door(&info, window)?;
     if info.agent.is_none() {
-        return Err(Refusal::reason("Only an agent session has a mode."));
+        return Err(Refusal::reason("Only an agent terminal has a mode."));
     }
     // Held until the new process is in the map, so a second Restart or a Resume cannot start one too.
     let Some(_claim) = st.claim_start(&tab) else {
@@ -1532,7 +1524,6 @@ pub(super) async fn restart_as(
     match launch(
         st,
         &tab,
-        info.number,
         generation,
         run,
         saved.agent,
@@ -1544,10 +1535,7 @@ pub(super) async fn restart_as(
     )
     .await
     {
-        Ok(()) => Ok(CreateSessionResponse {
-            tab_id: tab,
-            number: info.number,
-        }),
+        Ok(()) => Ok(CreateSessionResponse { tab_id: tab }),
         Err(err) => {
             // The old process is gone, so the row cannot go back to Running. Only this run's generation counts:
             // a newer restart of the same tab keeps its own state.
@@ -1561,7 +1549,7 @@ pub(super) async fn restart_as(
 /// session that is still open can be focused too.
 pub async fn focus(State(st): State<AppState>, Path(tab): Path<String>) -> Response {
     if st.registry().row(&tab).is_none() {
-        return (StatusCode::NOT_FOUND, "No such session.").into_response();
+        return (StatusCode::NOT_FOUND, "No such terminal.").into_response();
     }
     let Some(sink) = st.focus_sink() else {
         return (

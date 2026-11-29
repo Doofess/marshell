@@ -64,8 +64,6 @@ export type LauncherView = {
   elevated?: boolean;
   /** The administrator Bypass warning was explicitly acknowledged for this program. */
   bypassAcknowledged?: boolean;
-  /** The number the new session takes: the lowest one nobody holds. */
-  nextNumber?: number;
   /** The task name field's text. The field shows while the worktree chip is on in a folder in git; without this it never shows. */
   taskName?: string;
   /** What was typed in the Name field; "" while untouched. */
@@ -153,7 +151,7 @@ const cycle = <T,>(all: T[], now: T) => all[(all.indexOf(now) + 1) % all.length]
  * agent. Presentational: the parent owns the state.
  */
 export function Launcher({ view, onChange, onQuery, onPick, onUsePath, onBrowse, onShells, onAgents, onActive, onPrompt, onStart, onElevated, onBypassAck, onTaskName, onName, onConfirm, onBack, onAllow, onSkipScripts, onClose, paceChip = true, os = "windows", pending = false, shells = LAUNCH_SHELLS, agents = LAUNCH_AGENTS, offer: offerProp, error, busy = false, busyText = "Creating the worktree…" }: Props) {
-  const { choice, projects, query, activeIndex, remembered, nextNumber, taskName, confirm } = view;
+  const { choice, projects, query, activeIndex, remembered, taskName, confirm } = view;
   const project = projects.find((p) => p.id === choice.projectId);
   const offer: ShellOffer = offerProp ?? { state: "ready", offered: agents, missing: [] };
   const shell: LaunchShell = shells.find((x) => x.id === choice.shell) ?? shells[0] ?? { id: choice.shell, label: "…", kind: "program", family: "posix" };
@@ -349,7 +347,7 @@ export function Launcher({ view, onChange, onQuery, onPick, onUsePath, onBrowse,
         className="launcher__sheet"
         role="dialog"
         aria-modal="true"
-        aria-label={confirm ? CONFIRM_TITLE : "Start a session"}
+        aria-label={confirm ? CONFIRM_TITLE : "New terminal"}
         aria-describedby={id("desc")}
         tabIndex={-1}
         onFocus={(e) => sheetRefocus(e.target, e.currentTarget, e.relatedTarget as HTMLElement | null)?.focus()}
@@ -767,7 +765,6 @@ export function Launcher({ view, onChange, onQuery, onPick, onUsePath, onBrowse,
         )}
         <p className="launcher__sr" id={id("desc")}>
           {launcherSentence({ ...choice, agent: agentId, mode }, projects, agents, admin.on, shells)}
-          {nextNumber !== undefined ? `. It becomes session ${nextNumber}` : ""}
         </p>
       </div>
     </div>

@@ -8,8 +8,8 @@ const rule = (s: string) => {
 };
 
 describe("Lane.css", () => {
-  it("fixes the header at 28 px so the lane never pops in or out", () => {
-    expect(rule(".lane__header")).toContain("block-size: 28px");
+  it("has no header, heading or +N more rule left", () => {
+    for (const s of [".lane__header", ".lane__heading", ".lane__more"]) expect(css, s).not.toContain(s);
   });
   it("makes one-liners 36 px", () => {
     expect(rule(".lane-row")).toContain("block-size: 36px");
@@ -18,11 +18,6 @@ describe("Lane.css", () => {
     expect(rule(".lane__list")).toMatch(/overflow:\s*clip/);
     expect(css).not.toMatch(/overflow(-[xy])?:\s*(auto|scroll)/);
     expect(css).not.toContain("mask-image");
-  });
-  it("makes the +N more a real button: a fine-pointer hover, a press state, a focus ring", () => {
-    expect(css).toContain(".lane__more:focus-visible");
-    expect(css).toContain(".lane__more:active");
-    expect(css).toMatch(/\.lane__more:hover/);
   });
   it("styles focus and press", () => {
     expect(css).toContain(".lane-row:focus-visible");
@@ -52,7 +47,7 @@ describe("Lane.css", () => {
     expect(css).toMatch(/\.lane \.approve-card\[data-phase="pending"\]\s*\{[^}]*animation:\s*lane-card-in var\(--dur-enter\) var\(--ease-out\)/);
     expect(css).toMatch(/\.lane \.approve-card\[data-phase="pending"\]\s*\{[^}]*animation:\s*lane-card-fade 80ms linear/);
   });
-  it("adds no gap or end padding to the list, so the lane's size (header + card + one-liners) is exactly what laneLayout says", () => {
+  it("adds no gap or end padding to the list, so the lane's size (card + one-liners) is exactly what laneLayout says", () => {
     const r = rule(".lane__list");
     expect(r).toMatch(/gap:\s*0/);
     expect(r).not.toMatch(/padding-block-end/);

@@ -31,7 +31,7 @@ describe("addFailure", () => {
     expect(addFailure(new ApiError(409, '{"reason":"It is paused."}'))).toBe("It is paused.");
   });
   it("gives a 404 with no body a plain reason", () => {
-    expect(addFailure(new ApiError(404, ""))).toBe("The session has ended.");
+    expect(addFailure(new ApiError(404, ""))).toBe("The terminal has ended.");
   });
   it("keeps a plain-text body, and names the status when there is no body", () => {
     expect(addFailure(new ApiError(400, "That isn't a saved attachment."))).toBe("That isn't a saved attachment.");

@@ -58,9 +58,9 @@ describe("browserMenuItems", () => {
     }
   });
   it("shows the two switches' state and the session's note", () => {
-    const rows = byId(browserMenuItems(page, { ...state, settings: { ...BROWSER_DEFAULTS, terminal_links: false }, autoNote: "Not in this session: Codex's hooks aren't set up." }));
+    const rows = byId(browserMenuItems(page, { ...state, settings: { ...BROWSER_DEFAULTS, terminal_links: false }, autoNote: "Not in this terminal: Codex's hooks aren't set up." }));
     expect(rows.links).toMatchObject({ checked: false });
-    expect(rows.auto).toMatchObject({ checked: true, note: "Not in this session: Codex's hooks aren't set up." });
+    expect(rows.auto).toMatchObject({ checked: true, note: "Not in this terminal: Codex's hooks aren't set up." });
     expect(rows.auto.disabled).toBeUndefined();
   });
   it("holds the viewport and cookie rows as radio submenus with the current one checked", () => {

@@ -1141,8 +1141,8 @@ fn remove_with_timeout(
 fn sessions_line(open_sessions: u32) -> Option<String> {
     match open_sessions {
         0 => None,
-        1 => Some("Closes 1 session running in this worktree.".into()),
-        n => Some(format!("Closes {n} sessions running in this worktree.")),
+        1 => Some("Closes 1 terminal running in this worktree.".into()),
+        n => Some(format!("Closes {n} terminals running in this worktree.")),
     }
 }
 

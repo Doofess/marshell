@@ -1,5 +1,6 @@
-//! The command line, parsed by hand: `marshell list [--json]`, `send <session> <text>`, `new [options]`,
-//! `focus <session> [--start]`, `open [--session <session>] <address or file>...`, `uninstall [--yes]`, `--help`, `--version`.
+//! The command line, parsed by hand: `marshell list [--json]`, `send <terminal> <text>`, `new [options]`,
+//! `focus <terminal> [--start]`, `open [--terminal <terminal>] <address or file>...`, `uninstall [--yes]`, `--help`,
+//! `--version`.
 
 use marshell_protocol::api::SessionMode;
 use std::path::{Path, PathBuf};
@@ -7,23 +8,23 @@ use std::path::{Path, PathBuf};
 pub const USAGE: &str = "Usage: marshell <command>
 
 Commands:
-  list [--json]       List the open sessions of the running app: number, name, agent, state, mode and folder.
-                      --json prints them as JSON, with each session's tab id.
-  send <session> <text>
-                      Put <text> on the session's prompt line. Marshell never presses Enter. <session> is
-                      a session number or a tab id.
+  list [--json]       List the open terminals of the running app: id, project, name, agent, state, mode and
+                      folder. --json prints them as JSON, with each terminal's id (also as tab_id).
+  send <terminal> <text>
+                      Put <text> on the terminal's prompt line. Marshell never presses Enter. <terminal> is
+                      a terminal's id, such as t3fa91c02b7de.
   new [--agent <agent>] [--cwd <folder>] [--prompt <text>] [--mode <mode>] [--name <name>] [--start]
-                      Start a session. --cwd defaults to the current folder. --prompt puts <text> on the
+                      Start a terminal. --cwd defaults to the current folder. --prompt puts <text> on the
                       agent's prompt line once it is ready; Marshell never presses Enter. <mode> is one of
                       manual, plan, auto-edit, full-auto, bypass, dont-ask. --start starts Marshell first
                       when it is closed, without asking.
-  focus <session> [--start]
-                      Bring Marshell's window to the session. --start starts Marshell first when it is
+  focus <terminal> [--start]
+                      Bring Marshell's window to the terminal. --start starts Marshell first when it is
                       closed, without asking.
-  open [--session <session>] <address or file>...
-                      Open a web address or a file as a tab in a session's side pane, in the background. An
-                      address starts with http:// or https://; anything else is a file. --session defaults
-                      to the session the command runs in.
+  open [--terminal <terminal>] <address or file>...
+                      Open a web address or a file as a tab in a terminal's side pane, in the background. An
+                      address starts with http:// or https://; anything else is a file. --terminal defaults
+                      to the terminal the command runs in.
   uninstall [--yes]   Take Marshell's hooks and its marshell skill out of each agent CLI's files, in
                       Windows and in each WSL distro (which it may start), and remove the program folder
                       <home>/bin. Shows what changes first and asks; --yes skips the question.
@@ -38,7 +39,7 @@ pub enum Command {
         json: bool,
     },
     Send {
-        session: String,
+        terminal: String,
         text: String,
     },
     New {
@@ -51,12 +52,12 @@ pub enum Command {
         start: bool,
     },
     Focus {
-        session: String,
+        terminal: String,
         start: bool,
     },
     Open {
         targets: Vec<String>,
-        session: Option<String>,
+        terminal: Option<String>,
     },
     Uninstall {
         yes: bool,
@@ -97,19 +98,19 @@ pub fn parse_in(argv: &[String], current_dir: &dyn Fn() -> std::io::Result<PathB
             Ok(Command::List { json })
         }
         "send" => match rest {
-            [session, text] => Ok(Command::Send {
-                session: session.clone(),
+            [terminal, text] => Ok(Command::Send {
+                terminal: terminal.clone(),
                 text: text.clone(),
             }),
             _ => Err(format!(
-                "send takes a session and the text to put on its prompt line.
+                "send takes a terminal and the text to put on its prompt line.
 
 {USAGE}"
             )),
         },
         "new" => parse_new(rest, current_dir),
         "focus" => {
-            let mut session = None;
+            let mut terminal = None;
             let mut start = false;
             for arg in rest {
                 match arg.as_str() {
@@ -121,20 +122,20 @@ pub fn parse_in(argv: &[String], current_dir: &dyn Fn() -> std::io::Result<PathB
 {USAGE}"
                         ));
                     }
-                    other if session.is_none() => session = Some(other.to_string()),
+                    other if terminal.is_none() => terminal = Some(other.to_string()),
                     _ => {
                         return Err(format!(
-                            "focus takes one session.
+                            "focus takes one terminal.
 
 {USAGE}"
                         ));
                     }
                 }
             }
-            match session {
-                Some(session) => Ok(Command::Focus { session, start }),
+            match terminal {
+                Some(terminal) => Ok(Command::Focus { terminal, start }),
                 None => Err(format!(
-                    "focus takes a session number or a tab id.
+                    "focus takes a terminal id.
 
 {USAGE}"
                 )),
@@ -142,22 +143,30 @@ pub fn parse_in(argv: &[String], current_dir: &dyn Fn() -> std::io::Result<PathB
         }
         "open" => {
             let mut targets = Vec::new();
-            let mut session = None;
+            let mut terminal = None;
             let mut args = rest.iter();
             while let Some(arg) = args.next() {
                 match arg.as_str() {
-                    "--session" => match args.next() {
-                        Some(value) if session.is_none() => session = Some(value.clone()),
+                    // The flag's old name: every use of it says what it is now, whatever follows.
+                    "--session" => {
+                        return Err(format!(
+                            "--session is now --terminal.
+
+{USAGE}"
+                        ));
+                    }
+                    "--terminal" => match args.next() {
+                        Some(value) if terminal.is_none() => terminal = Some(value.clone()),
                         Some(_) => {
                             return Err(format!(
-                                "--session can be given once.
+                                "--terminal can be given once.
 
 {USAGE}"
                             ));
                         }
                         None => {
                             return Err(format!(
-                                "--session takes a value.
+                                "--terminal takes a value.
 
 {USAGE}"
                             ));
@@ -180,7 +189,7 @@ pub fn parse_in(argv: &[String], current_dir: &dyn Fn() -> std::io::Result<PathB
 {USAGE}"
                 ));
             }
-            Ok(Command::Open { targets, session })
+            Ok(Command::Open { targets, terminal })
         }
         "uninstall" => {
             let mut yes = false;
@@ -284,22 +293,25 @@ mod tests {
         assert_eq!(parse(&args(&["list", "--json"])), Ok(Command::List { json: true }));
         assert!(parse(&args(&["list", "--bogus"])).is_err());
         assert_eq!(
-            parse(&args(&["send", "6", "hi"])),
+            parse(&args(&["send", "t6", "hi"])),
             Ok(Command::Send {
-                session: "6".into(),
+                terminal: "t6".into(),
                 text: "hi".into()
             })
         );
-        // The text is whatever follows the session, even when it looks like a flag.
+        // The text is whatever follows the terminal, even when it looks like a flag.
         assert_eq!(
-            parse(&args(&["send", "6", "--json"])),
+            parse(&args(&["send", "t6", "--json"])),
             Ok(Command::Send {
-                session: "6".into(),
+                terminal: "t6".into(),
                 text: "--json".into()
             })
         );
-        let e = parse(&args(&["send", "6"])).unwrap_err();
-        assert!(e.contains("Usage:"), "{e}");
+        let e = parse(&args(&["send", "t6"])).unwrap_err();
+        assert!(
+            e.starts_with("send takes a terminal and the text to put on its prompt line.") && e.contains("Usage:"),
+            "{e}"
+        );
         assert!(parse(&args(&["send"])).is_err());
         assert!(parse(&args(&["send", "6", "a", "b"])).is_err());
     }
@@ -363,16 +375,16 @@ mod tests {
             assert_eq!(got, Some(mode));
         }
         assert_eq!(
-            p(&["focus", "3", "--start"]),
+            p(&["focus", "t3", "--start"]),
             Ok(Command::Focus {
-                session: "3".into(),
+                terminal: "t3".into(),
                 start: true
             })
         );
         assert_eq!(
             p(&["focus", "tab-a"]),
             Ok(Command::Focus {
-                session: "tab-a".into(),
+                terminal: "tab-a".into(),
                 start: false
             })
         );
@@ -387,12 +399,15 @@ mod tests {
             &["new", "--bogus"],
             &["new", "stray"],
             &["focus"],
-            &["focus", "1", "2"],
-            &["focus", "1", "--bogus"],
+            &["focus", "t1", "t2"],
+            &["focus", "t1", "--bogus"],
         ] {
             let e = parse_in(&args(list), &|| Ok(here.clone())).unwrap_err();
             assert!(e.contains("Usage:"), "{list:?}: {e}");
         }
+        let line = |list: &[&str]| parse_in(&args(list), &|| Ok(here.clone())).unwrap_err();
+        assert!(line(&["focus"]).starts_with("focus takes a terminal id."));
+        assert!(line(&["focus", "t1", "t2"]).starts_with("focus takes one terminal."));
         let e = parse_in(&args(&["new", "--mode", "sideways"]), &|| Ok(here.clone())).unwrap_err();
         assert!(e.contains("sideways") && e.contains("plan"), "{e}");
     }
@@ -404,7 +419,7 @@ mod tests {
             &["list"][..],
             &["--version"],
             &["--help"],
-            &["send", "1", "hi"],
+            &["send", "t1", "hi"],
             &["new", "--agent", "codex"],
         ] {
             assert!(parse_in(&args(list), &unreadable).is_ok(), "{list:?}");
@@ -421,7 +436,7 @@ mod tests {
             parse(&args(&["open", "a.md"])),
             Ok(Command::Open {
                 targets: vec!["a.md".into()],
-                session: None
+                terminal: None
             })
         );
     }
@@ -432,24 +447,24 @@ mod tests {
             parse(&args(&["open", "a.md", "https://x.dev/"])),
             Ok(Command::Open {
                 targets: vec!["a.md".into(), "https://x.dev/".into()],
-                session: None
+                terminal: None
             })
         );
     }
 
     #[test]
-    fn parse_open_with_session() {
+    fn parse_open_with_terminal() {
         let want = Ok(Command::Open {
             targets: vec!["a.md".into(), "b.md".into()],
-            session: Some("3".into()),
+            terminal: Some("t3".into()),
         });
-        assert_eq!(parse(&args(&["open", "--session", "3", "a.md", "b.md"])), want);
-        assert_eq!(parse(&args(&["open", "a.md", "b.md", "--session", "3"])), want);
+        assert_eq!(parse(&args(&["open", "--terminal", "t3", "a.md", "b.md"])), want);
+        assert_eq!(parse(&args(&["open", "a.md", "b.md", "--terminal", "t3"])), want);
     }
 
     #[test]
     fn parse_open_without_a_target_is_a_usage_error() {
-        for list in [&["open"][..], &["open", "--session", "3"]] {
+        for list in [&["open"][..], &["open", "--terminal", "t3"]] {
             let e = parse(&args(list)).unwrap_err();
             assert!(
                 e.contains("open takes at least one address or file.") && e.contains("Usage:"),
@@ -459,10 +474,29 @@ mod tests {
     }
 
     #[test]
-    fn parse_open_session_twice_is_a_usage_error() {
-        let e = parse(&args(&["open", "--session", "1", "--session", "2", "a.md"])).unwrap_err();
-        assert!(e.contains("--session") && e.contains("Usage:"), "{e}");
-        assert!(parse(&args(&["open", "a.md", "--session"])).is_err());
+    fn parse_open_terminal_twice_is_a_usage_error() {
+        let e = parse(&args(&["open", "--terminal", "t1", "--terminal", "t2", "a.md"])).unwrap_err();
+        assert!(
+            e.starts_with("--terminal can be given once.") && e.contains("Usage:"),
+            "{e}"
+        );
+        let e = parse(&args(&["open", "a.md", "--terminal"])).unwrap_err();
+        assert!(
+            e.starts_with("--terminal takes a value.") && e.contains("Usage:"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn the_old_session_flag_points_at_terminal() {
+        for list in [
+            &["open", "--session", "t1", "a.md"][..],
+            &["open", "a.md", "--session"],
+            &["open", "--session", "1", "--session", "2", "a.md"],
+        ] {
+            let e = parse(&args(list)).unwrap_err();
+            assert!(e.starts_with("--session is now --terminal."), "{list:?}: {e}");
+        }
     }
 
     #[test]

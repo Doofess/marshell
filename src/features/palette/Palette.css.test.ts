@@ -47,12 +47,6 @@ describe("Palette.css", () => {
     expect(shipped).not.toMatch(/(?:^|[\s;{])border:\s*(?!0\b)[\d.]+px\s+solid/m);
     expect(shipped).not.toMatch(/(?:^|[\s;{])border-color:/m);
   });
-  it("sets session numbers in a fixed column with tabular figures, so 6 and 12 line up", () => {
-    const num = rule(".palette__num");
-    expect(num).toContain("font-variant-numeric: tabular-nums");
-    expect(num).toMatch(/inline-size:\s*\d/);
-    expect(num).toContain("text-align: end");
-  });
   it("lets the results scroll with no scrollbar drawn, and fades the edges", () => {
     const list = rule(".palette__list");
     expect(list).toMatch(/overflow-y:\s*auto/);

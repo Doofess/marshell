@@ -823,8 +823,8 @@ async fn bookmark_now_refusals() {
             "t1",
             "Nothing to bookmark yet: the conversation starts with its first prompt.",
         ),
-        ("t2", "Bookmarks work in Claude Code sessions for now."),
-        ("t3", "Bookmarks work in Claude Code sessions for now."),
+        ("t2", "Bookmarks work in Claude Code terminals for now."),
+        ("t3", "Bookmarks work in Claude Code terminals for now."),
     ] {
         let (status, text) = call(&env.app, req("POST", &format!("/v1/sessions/{tab}/bookmark"), None)).await;
         assert_eq!((status, text.as_str()), (StatusCode::CONFLICT, message));
@@ -2200,7 +2200,6 @@ async fn a_cleanup_keeps_the_images_of_a_tab_restored_from_the_last_run() {
     // A tab from the last run: in the sidebar as Ended, with no session.
     let saved = marshell_protocol::api::SavedTab {
         tab_id: "t7".into(),
-        number: 7,
         name: "Last run".into(),
         agent: None,
         profile_id: "printer".into(),

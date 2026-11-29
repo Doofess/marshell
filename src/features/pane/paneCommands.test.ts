@@ -22,7 +22,7 @@ describe("the announcements", () => {
     expect(closedText("a.md")).toBe("Closed a.md.");
     expect(movedText("a.md", 0, 3)).toBe("Moved a.md to position 1 of 3.");
     expect(coverText("the launcher")).toBe("Close the launcher to open a file.");
-    expect(TAB_LIMIT).toBe("This session has 32 tabs. Close one to open another.");
+    expect(TAB_LIMIT).toBe("This terminal has 32 tabs. Close one to open another.");
   });
 });
 

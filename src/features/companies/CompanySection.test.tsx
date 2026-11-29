@@ -225,7 +225,7 @@ describe("CompanyView", () => {
       expect(render({ view: form([days]), review: { kind: "applying" } })).toMatch(/<button[^>]*aria-disabled="true"[^>]*>Apply/);
     });
     it("shows saved, conflict and error copy", () => {
-      expect(render({ view: form([days]), review: { kind: "saved", snapshotId: "s1" } })).toMatch(/Saved\. New Claude Code sessions use it\.[\s\S]*>Undo<\/button>/);
+      expect(render({ view: form([days]), review: { kind: "saved", snapshotId: "s1" } })).toMatch(/Saved\. New Claude Code terminals use it\.[\s\S]*>Undo<\/button>/);
       const c = render({ view: form([days]), review: { kind: "conflict" } });
       expect(c).toContain("C:/u/.claude/settings.json changed since you opened it. Reload to see it.");
       expect(c).toContain(">Reload</button>");
@@ -240,7 +240,7 @@ describe("CompanyView", () => {
     });
     it("keeps Saved and a busy Undo while undoing", () => {
       const h = render({ view: form([days]), review: { kind: "undoing", snapshotId: "s1" } });
-      expect(h).toContain("Saved. New Claude Code sessions use it.");
+      expect(h).toContain("Saved. New Claude Code terminals use it.");
       expect(h).toMatch(/<button[^>]*aria-disabled="true"[^>]*>Undo/);
     });
     it("says when Reload dropped the raw edit", () => {
@@ -335,9 +335,9 @@ describe("CompanyView", () => {
     it("Qwen's tab lists its six settings with help", () => {
       const h = q();
       for (const help of [
-        "The model a new Qwen Code session starts with, by the name /model shows.",
-        "The approval mode Qwen Code starts in. Sessions Marshell starts pass their own mode, which wins.",
-        "Qwen Code checks for a newer version when it starts and installs it after the session ends.",
+        "The model a new Qwen Code terminal starts with, by the name /model shows.",
+        "The approval mode Qwen Code starts in. Terminals Marshell starts pass their own mode, which wins.",
+        "Qwen Code checks for a newer version when it starts and installs it after the terminal ends.",
         "Qwen Code sends usage statistics to its developers.",
         "The theme&#x27;s name as /theme lists it, such as Qwen Dark.",
         "Vim keys in Qwen Code&#x27;s prompt.",
@@ -371,8 +371,8 @@ describe("CompanyView", () => {
     it("Copilot's tab lists its six settings with help", () => {
       const h = c();
       for (const help of [
-        "The model a new Copilot CLI session starts with, by the name /model shows.",
-        "The permission mode a Copilot CLI session starts in. A mode picked in Marshell&#x27;s launcher wins.",
+        "The model a new Copilot CLI terminal starts with, by the name /model shows.",
+        "The permission mode a Copilot CLI terminal starts in. A mode picked in Marshell&#x27;s launcher wins.",
         "Copilot CLI downloads a newer version by itself and starts it the next time it runs.",
         "Which releases Copilot CLI updates to.",
         "Copilot CLI&#x27;s colour theme, by name, such as github.",

@@ -311,7 +311,7 @@ export function CompanyView({ agent, name, install, view, running, mode, onMode,
           )}
           {(review.kind === "saved" || review.kind === "undoing") && (
             <div className="company__result" tabIndex={-1} data-focus="result">
-              <p className="company__line">{`Saved. New ${name} sessions use it.`}</p>
+              <p className="company__line">{`Saved. New ${name} terminals use it.`}</p>
               <Btn busy={review.kind === "undoing"} onClick={onUndo}>
                 Undo
               </Btn>

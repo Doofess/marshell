@@ -1,4 +1,4 @@
-//! The core's list of sessions: numbers, names, order and recently closed.
+//! The core's list of sessions: ids, names, order and recently closed.
 //! The UI never invents any of these; it reads them from `snapshot()` or
 //! follows `subscribe()`.
 
@@ -243,14 +243,6 @@ impl State {
         self.last_generation += 1;
         self.last_generation
     }
-
-    fn lowest_free_number(&self) -> u32 {
-        let mut number = 1;
-        while self.open.iter().any(|e| e.info.number == number) {
-            number += 1;
-        }
-        number
-    }
 }
 
 pub struct Registry {
@@ -278,10 +270,9 @@ impl Registry {
         }
     }
 
-    /// Adds a Running row at the end and returns its number (lowest free) and the generation of
-    /// the process about to start. If another open session already has exactly this name, the
-    /// shown name becomes "<name> <number>". The stored `Relaunch` keeps the name.
-    pub fn reserve(&self, tab_id: &str, relaunch: Relaunch) -> (u32, u64) {
+    /// Adds a Running row at the end and returns the generation of the process about to start. Two rows may have the
+    /// same name; nothing is added to it.
+    pub fn reserve(&self, tab_id: &str, relaunch: Relaunch) -> u64 {
         self.reserve_script(tab_id, relaunch, None, None)
     }
 
@@ -293,46 +284,49 @@ impl Registry {
         relaunch: Relaunch,
         script: Option<ScriptKind>,
         setup: Option<SetupResult>,
-    ) -> (u32, u64) {
-        let generation = self.state.lock().unwrap().next_generation();
-        (
-            self.adopt_script(tab_id, relaunch, generation, script, setup),
-            generation,
-        )
+    ) -> u64 {
+        // One critical section: the generation and the row.
+        let mut state = self.state.lock().unwrap();
+        let generation = state.next_generation();
+        self.push_row(&mut state, tab_id, relaunch, generation, script, setup, None);
+        generation
     }
 
-    /// Adds a Running row at the end for a process that is already running (the shell panel's),
-    /// whose exit callback was built with `generation`, and returns its number. Same naming rule
-    /// as `reserve`.
-    pub fn adopt(&self, tab_id: &str, relaunch: Relaunch, generation: u64) -> u32 {
-        self.adopt_script(tab_id, relaunch, generation, None, None)
+    /// Adds a Running row at the end for a process that is already running (the shell panel's), whose exit callback
+    /// was built with `generation`. The row's id is `tab_id`, the one the process started with. `reported` is the
+    /// folder the shell last reported, if it reported one: the row's folder starts there, not where the shell started,
+    /// because an agent that took the shell over may never let it report again.
+    pub fn adopt(&self, tab_id: &str, relaunch: Relaunch, generation: u64, reported: Option<&str>) {
+        let mut state = self.state.lock().unwrap();
+        self.push_row(&mut state, tab_id, relaunch, generation, None, None, reported);
     }
 
-    fn adopt_script(
+    #[allow(clippy::too_many_arguments)]
+    fn push_row(
         &self,
+        state: &mut State,
         tab_id: &str,
         relaunch: Relaunch,
         generation: u64,
         script: Option<ScriptKind>,
         setup: Option<SetupResult>,
-    ) -> u32 {
-        let mut state = self.state.lock().unwrap();
-        let number = state.lowest_free_number();
-        let taken = state.open.iter().any(|e| e.info.name == relaunch.name);
-        let name = if taken {
-            format!("{} {}", relaunch.name, number)
-        } else {
-            relaunch.name.clone()
+        reported: Option<&str>,
+    ) {
+        let name = relaunch.name.clone();
+        let project = crate::projects::project_of(&relaunch.cwd);
+        let subfolder = match reported {
+            Some(reported) => crate::projects::reported_subfolder(reported, &project),
+            None => crate::projects::subfolder_of(&relaunch.cwd, &project),
         };
         state.open.push(Entry {
             info: SessionInfo {
                 tab_id: tab_id.to_string(),
-                number,
                 name,
                 agent: relaunch.agent.clone(),
                 profile_id: relaunch.profile_id.clone(),
                 cwd: relaunch.cwd.clone(),
-                project: crate::projects::project_of(&relaunch.cwd),
+                subfolder,
+                project,
                 mode: relaunch.mode,
                 preset: relaunch.preset.clone(),
                 state: SessionState::Running,
@@ -369,30 +363,25 @@ impl Registry {
             ended_session: None,
         });
         self.tx.send_replace(state.snapshot());
-        number
     }
 
-    /// Adds the saved tabs as Ended rows, in the given order, with their ids and numbers.
-    /// Nothing is started. If two tabs share a number, the later one gets the lowest free number.
+    /// Adds the saved tabs as Ended rows, in the given order, with their tab ids.
+    /// Nothing is started.
     /// `relaunch_of` says how each tab would be started again.
     pub fn seed_ended(&self, tabs: &[SavedTab], relaunch_of: impl Fn(&SavedTab) -> Relaunch) {
         let mut state = self.state.lock().unwrap();
         for tab in tabs {
             let generation = state.next_generation();
-            let number = if state.open.iter().any(|e| e.info.number == tab.number) {
-                state.lowest_free_number()
-            } else {
-                tab.number
-            };
+            let project = crate::projects::project_of(&tab.cwd);
             state.open.push(Entry {
                 info: SessionInfo {
                     tab_id: tab.tab_id.clone(),
-                    number,
                     name: tab.name.clone(),
                     agent: tab.agent.clone(),
                     profile_id: tab.profile_id.clone(),
                     cwd: tab.cwd.clone(),
-                    project: crate::projects::project_of(&tab.cwd),
+                    subfolder: crate::projects::subfolder_of(&tab.cwd, &project),
+                    project,
                     mode: tab.mode,
                     preset: tab.preset.clone(),
                     state: SessionState::Ended,
@@ -440,7 +429,6 @@ impl Registry {
             .iter()
             .map(|e| SavedTab {
                 tab_id: e.info.tab_id.clone(),
-                number: e.info.number,
                 name: e.info.name.clone(),
                 agent: e.info.agent.clone(),
                 profile_id: e.info.profile_id.clone(),
@@ -453,7 +441,7 @@ impl Registry {
             .collect()
     }
 
-    /// Starts a Resume: an Ended or Exited tab becomes Running, in the same row (same id, number,
+    /// Starts a Resume: an Ended or Exited tab becomes Running, in the same row (same id,
     /// name and place). The check and the change happen under one lock, so of two calls at once
     /// only one succeeds. Returns how to start it, the state it had (for `set_state` if the start
     /// fails) and the generation of the process to start.
@@ -480,6 +468,8 @@ impl Registry {
         entry.executed_seen = false;
         entry.ended_session = None;
         entry.clear_live();
+        // The new shell starts in the start folder; the old one's reported folder goes with it.
+        entry.info.subfolder = crate::projects::subfolder_of(&entry.spec.cwd, &entry.info.project);
         entry.generation = generation;
         entry.session_started = false;
         let relaunch = entry.spec.clone();
@@ -512,6 +502,8 @@ impl Registry {
         entry.executed_seen = false;
         entry.ended_session = None;
         entry.clear_live();
+        // As in `begin_resume`: the new shell starts in the start folder.
+        entry.info.subfolder = crate::projects::subfolder_of(&entry.spec.cwd, &entry.info.project);
         entry.generation = generation;
         entry.session_started = false;
         let relaunch = entry.spec.clone();
@@ -542,7 +534,7 @@ impl Registry {
         }
     }
 
-    /// A spawn failed: drop the row and free its number. Not added to closed.
+    /// A spawn failed: drop the row. Not added to closed.
     pub fn release(&self, tab_id: &str) {
         let mut state = self.state.lock().unwrap();
         let before = state.open.len();
@@ -965,6 +957,16 @@ impl Registry {
             }
             return;
         }
+        if let Mark::Cwd(path) = &mark {
+            // The folder the shell reports is where it is now, so a repeated name's folder follows it. A shell that
+            // never reports one keeps the folder it started in.
+            let subfolder = crate::projects::reported_subfolder(path, &entry.info.project);
+            if entry.info.subfolder != subfolder {
+                entry.info.subfolder = subfolder;
+                self.tx.send_replace(state.snapshot());
+            }
+            return;
+        }
         let signal = match &mark {
             Mark::Notify(message) => Some((message.clone(), false)),
             Mark::Bell => Some((None, true)),
@@ -1320,8 +1322,8 @@ impl Registry {
         true
     }
 
-    /// Moves the session to the closed list (newest first, max 10) and
-    /// frees its number. Unknown id returns None and changes nothing.
+    /// Moves the session to the closed list (newest first, max 10).
+    /// Unknown id returns None and changes nothing.
     pub fn close(&self, tab_id: &str) -> Option<Relaunch> {
         let mut state = self.state.lock().unwrap();
         let index = state.open.iter().position(|e| e.info.tab_id == tab_id)?;
@@ -1542,12 +1544,8 @@ mod tests {
         state.open.iter().find(|e| e.info.tab_id == tab_id).unwrap().generation
     }
 
-    fn numbers(reg: &Registry) -> Vec<(String, u32)> {
-        reg.snapshot()
-            .sessions
-            .iter()
-            .map(|s| (s.tab_id.clone(), s.number))
-            .collect()
+    fn tab_ids(reg: &Registry) -> Vec<String> {
+        reg.snapshot().sessions.iter().map(|s| s.tab_id.clone()).collect()
     }
 
     #[test]
@@ -1572,7 +1570,7 @@ mod tests {
     #[test]
     fn stale_exit_is_ignored() {
         let reg = Registry::new();
-        let (_, first) = reg.reserve(
+        let first = reg.reserve(
             "t1",
             Relaunch {
                 agent: Some("claude".into()),
@@ -1811,7 +1809,6 @@ mod tests {
         assert_eq!(spec.mode, Some(SessionMode::Bypass));
         let snap = reg.snapshot();
         assert_eq!(snap.sessions[0].tab_id, "a");
-        assert_eq!(snap.sessions[0].number, 1);
         assert_eq!(snap.sessions[0].state, SessionState::Running);
         assert_eq!(snap.sessions[0].command, CommandState::Unknown);
         assert_eq!(snap.sessions[0].mode, Some(SessionMode::Bypass));
@@ -1821,23 +1818,21 @@ mod tests {
     }
 
     #[test]
-    fn numbers_are_lowest_free() {
+    fn adopt_adds_a_row_with_the_tab_id_it_is_given() {
         let reg = Registry::new();
-        for i in 1..=6 {
-            assert_eq!(reg.reserve(&format!("t{i}"), relaunch("Shell")).0, i);
-        }
-        reg.close("t4");
-        assert_eq!(reg.reserve("t7", relaunch("Shell")).0, 4);
+        reg.adopt("p", relaunch("Shell"), 0, None);
+        assert_eq!(reg.row("p").unwrap().tab_id, "p");
+        assert_eq!(tab_ids(&reg), vec!["p"]);
     }
 
     #[test]
-    fn reorder_never_renumbers() {
+    fn reorder_keeps_the_rows() {
         let reg = Registry::new();
         reg.reserve("a", relaunch("A"));
         reg.reserve("b", relaunch("B"));
         reg.reserve("c", relaunch("C"));
         assert!(reg.reorder(&["c".into(), "a".into(), "b".into()]));
-        assert_eq!(numbers(&reg), vec![("c".into(), 3), ("a".into(), 1), ("b".into(), 2)]);
+        assert_eq!(tab_ids(&reg), vec!["c", "a", "b"]);
     }
 
     #[test]
@@ -1845,34 +1840,31 @@ mod tests {
         let reg = Registry::new();
         reg.reserve("a", relaunch("A"));
         reg.reserve("b", relaunch("B"));
-        let before = numbers(&reg);
+        let before = tab_ids(&reg);
         assert!(!reg.reorder(&["a".into()]));
         assert!(!reg.reorder(&["a".into(), "b".into(), "c".into()]));
         assert!(!reg.reorder(&["a".into(), "a".into()]));
-        assert_eq!(numbers(&reg), before);
+        assert_eq!(tab_ids(&reg), before);
     }
 
     #[test]
-    fn registry_marks_exit_and_keeps_number() {
+    fn registry_marks_exit_and_keeps_its_row() {
         let reg = Registry::new();
         reg.reserve("a", relaunch("A"));
         reg.reserve("b", relaunch("B"));
         reg.mark_exited("b", generation_of(&reg, "b"), 3);
         let snap = reg.snapshot();
         assert_eq!(snap.sessions[1].state, SessionState::Exited { code: 3 });
-        assert_eq!(snap.sessions[1].number, 2);
-        // The number stays taken while the exited row is open.
-        assert_eq!(reg.reserve("c", relaunch("C")).0, 3);
+        assert_eq!(snap.sessions[1].tab_id, "b");
     }
 
     #[test]
-    fn release_frees_number_without_closed_entry() {
+    fn release_drops_the_row_without_a_closed_entry() {
         let reg = Registry::new();
         reg.reserve("a", relaunch("A"));
         reg.release("a");
         let snap = reg.snapshot();
         assert!(snap.sessions.is_empty() && snap.closed.is_empty());
-        assert_eq!(reg.reserve("b", relaunch("B")).0, 1);
     }
 
     #[test]
@@ -1935,6 +1927,48 @@ mod tests {
         reg.snapshot().sessions[0].command.clone()
     }
 
+    /// A repeated name's folder follows the folder the shell reports, not the one it started in, and only a change
+    /// broadcasts.
+    #[test]
+    fn a_reported_folder_moves_the_subfolder() {
+        let reg = Registry::new();
+        reg.reserve("a", relaunch("A"));
+        let sub = |reg: &Registry| reg.snapshot().sessions[0].subfolder.clone();
+        assert_eq!(sub(&reg), "");
+        let mut rx = reg.subscribe();
+        rx.borrow_and_update();
+        reg.mark("a", Mark::Cwd("C:/work/src/api".into()), &away());
+        assert_eq!(sub(&reg), "src/api");
+        assert!(rx.has_changed().unwrap());
+        rx.borrow_and_update();
+        reg.mark("a", Mark::Cwd("C:/work/src/api".into()), &away());
+        assert!(!rx.has_changed().unwrap());
+        reg.mark("a", Mark::Cwd("C:/work".into()), &away());
+        assert_eq!(sub(&reg), "");
+        // Git Bash reports `$PWD`: the same folders, written the POSIX way.
+        reg.mark("a", Mark::Cwd("/c/work/src/api".into()), &away());
+        assert_eq!(sub(&reg), "src/api");
+        reg.mark("a", Mark::Cwd("/c/work".into()), &away());
+        assert_eq!(sub(&reg), "");
+    }
+
+    /// A Resume or Restart starts a new shell in the start folder, so the old shell's reported folder goes with it.
+    #[test]
+    fn a_resume_or_restart_goes_back_to_the_start_folder() {
+        let reg = Registry::new();
+        reg.reserve("a", relaunch("A"));
+        let sub = |reg: &Registry| reg.snapshot().sessions[0].subfolder.clone();
+        reg.mark("a", Mark::Cwd("C:/work/src/api".into()), &away());
+        assert_eq!(sub(&reg), "src/api");
+        reg.mark_exited("a", generation_of(&reg, "a"), 0);
+        reg.begin_resume("a").unwrap();
+        assert_eq!(sub(&reg), "");
+        reg.mark("a", Mark::Cwd("C:/work/src/api".into()), &away());
+        assert_eq!(sub(&reg), "src/api");
+        reg.begin_restart("a", SessionMode::Manual).unwrap();
+        assert_eq!(sub(&reg), "");
+    }
+
     #[test]
     fn mark_folds_into_command_state() {
         let reg = Registry::new();
@@ -1986,13 +2020,13 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_name_gets_number_suffix() {
+    fn duplicate_names_stay_as_given() {
         let reg = Registry::new();
-        reg.reserve("a", relaunch("Claude Code"));
-        reg.reserve("b", relaunch("Claude Code"));
+        reg.reserve("a", relaunch("pwsh"));
+        reg.reserve("b", relaunch("pwsh"));
         reg.reserve("c", relaunch("Codex"));
         let names: Vec<String> = reg.snapshot().sessions.into_iter().map(|s| s.name).collect();
-        assert_eq!(names, vec!["Claude Code", "Claude Code 2", "Codex"]);
+        assert_eq!(names, vec!["pwsh", "pwsh", "Codex"]);
     }
 
     #[test]
@@ -2054,10 +2088,9 @@ mod tests {
         assert!(snap.sessions.is_empty() && snap.closed.is_empty());
     }
 
-    fn saved(id: &str, number: u32, name: &str) -> SavedTab {
+    fn saved(id: &str, name: &str) -> SavedTab {
         SavedTab {
             tab_id: id.into(),
-            number,
             name: name.into(),
             agent: Some("claude".into()),
             profile_id: "pwsh".into(),
@@ -2097,36 +2130,27 @@ mod tests {
     }
 
     #[test]
-    fn seed_ended_keeps_order_ids_and_numbers() {
+    fn seed_ended_keeps_order_and_tab_ids() {
         let reg = Registry::new();
-        seed(&reg, &[saved("b", 5, "Beta"), saved("a", 2, "Alpha")]);
+        seed(&reg, &[saved("b", "Beta"), saved("a", "Alpha")]);
         let snap = reg.snapshot();
         let rows: Vec<_> = snap
             .sessions
             .iter()
-            .map(|s| (s.tab_id.as_str(), s.number, s.name.as_str()))
+            .map(|s| (s.tab_id.as_str(), s.name.as_str()))
             .collect();
-        assert_eq!(rows, vec![("b", 5, "Beta"), ("a", 2, "Alpha")]);
+        assert_eq!(rows, vec![("b", "Beta"), ("a", "Alpha")]);
         for row in &snap.sessions {
             assert_eq!(row.state, SessionState::Ended);
             assert_eq!(row.command, CommandState::Unknown);
             assert_eq!(row.agent.as_deref(), Some("claude"));
             assert_eq!((row.profile_id.as_str(), row.cwd.as_str()), ("pwsh", "C:/work"));
         }
-        // The numbers stay taken: the next new tab takes the lowest free one.
-        assert_eq!(reg.reserve("c", relaunch("C")).0, 1);
+        reg.reserve("c", relaunch("C"));
         assert_eq!(
-            reg.saved_tabs().iter().map(|t| t.number).collect::<Vec<_>>(),
-            vec![5, 2, 1]
+            reg.saved_tabs().iter().map(|t| t.tab_id.as_str()).collect::<Vec<_>>(),
+            vec!["b", "a", "c"]
         );
-    }
-
-    #[test]
-    fn seed_ended_renumbers_a_duplicate_number() {
-        let reg = Registry::new();
-        seed(&reg, &[saved("a", 1, "A"), saved("b", 1, "B"), saved("c", 3, "C")]);
-        let numbers: Vec<u32> = reg.snapshot().sessions.iter().map(|s| s.number).collect();
-        assert_eq!(numbers, vec![1, 2, 3]);
     }
 
     #[test]
@@ -2143,10 +2167,7 @@ mod tests {
             tabs.iter().map(|t| t.tab_id.as_str()).collect::<Vec<_>>(),
             vec!["b", "a"]
         );
-        assert_eq!(
-            (tabs[0].number, tabs[0].name.as_str(), tabs[0].cwd.as_str()),
-            (2, "B", "C:/work")
-        );
+        assert_eq!((tabs[0].name.as_str(), tabs[0].cwd.as_str()), ("B", "C:/work"));
     }
 
     fn running(program: &str) -> Option<Foreground> {

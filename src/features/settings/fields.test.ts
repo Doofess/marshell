@@ -17,7 +17,7 @@ describe("isEditable", () => {
 describe("appliesNote", () => {
   it("says when a change takes effect", () => {
     expect(appliesNote(f({ applies: "live" }))).toBe("Applies at once.");
-    expect(appliesNote(f({ applies: "new-sessions" }))).toBe("Applies to new sessions.");
-    expect(appliesNote(f({ applies: "restart" }))).toBe("Applies after you restart the session.");
+    expect(appliesNote(f({ applies: "new-sessions" }))).toBe("Applies to new terminals.");
+    expect(appliesNote(f({ applies: "restart" }))).toBe("Applies after you restart the terminal.");
   });
 });

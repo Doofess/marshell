@@ -12,7 +12,7 @@ const overlaps = (a: Rect, b: Rect) => a.x < b.x + b.w && b.x < a.x + a.w && a.y
 function targetOf({ pane, row, top, side }: Measured["attrs"]): Target | null {
   if (side !== undefined) return side ? { kind: "side", panel: side } : null;
   if (pane !== undefined) return /^\d+$/.test(pane) ? { kind: "pane", index: Number(pane) } : null;
-  if (row !== undefined) return /^\d+$/.test(row) ? { kind: "row", number: Number(row) } : null;
+  if (row !== undefined) return row ? { kind: "row", id: row } : null;
   return top ? { kind: "top", id: top } : null;
 }
 

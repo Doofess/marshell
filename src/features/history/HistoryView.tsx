@@ -70,7 +70,7 @@ export type HistoryViewProps = {
 export const EMPTY_LIST_COPY = "No conversations yet. Claude Code sessions you run in Marshell show up here when their first turn ends.";
 export const noHitsCopy = (query: string) => `Nothing matches “${query}”.`;
 /** `shortcut` is the label of the "Bookmark this point" key for the OS. */
-export const noBookmarksCopy = (shortcut: string) => `No bookmarks yet. Press ${shortcut} in a Claude Code session, or bookmark a turn here.`;
+export const noBookmarksCopy = (shortcut: string) => `No bookmarks yet. Press ${shortcut} in a Claude Code terminal, or bookmark a turn here.`;
 
 /** A hit's row key: one session can match in several turns. */
 export const hitKey = (h: Pick<SearchHit, "session_id" | "turn">) => `${h.session_id}:${h.turn}`;

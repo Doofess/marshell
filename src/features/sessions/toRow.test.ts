@@ -15,12 +15,12 @@ const PROFILES: Profile[] = [
 ];
 const info = (patch: Partial<SessionInfo> = {}): SessionInfo => ({
   tab_id: "t1",
-  number: 2,
   name: "Shell",
   agent: null,
   profile_id: "pwsh",
   cwd: "C:\\dev\\my-app",
   project: "C:\\dev\\my-app",
+  subfolder: "",
   mode: null,
   state: { kind: "running" },
   command: { kind: "unknown" },
@@ -165,9 +165,10 @@ describe("toRow", () => {
     expect(toRow(info({ profile_id: "deleted" }), PROFILES).agent).toBe("program");
   });
 
-  it("carries id, number, name and the last folder of the cwd", () => {
-    const row = toRow(info({ tab_id: "abc", number: 4, name: "api", cwd: "C:\\dev\\my-app\\" }), PROFILES);
-    expect(row).toMatchObject({ id: "abc", number: 4, name: "api", project: "my-app" });
+  it("carries id, name and the last folder of the cwd", () => {
+    const row = toRow(info({ tab_id: "abc", name: "api", cwd: "C:\\dev\\my-app\\" }), PROFILES);
+    expect(row).toMatchObject({ id: "abc", name: "api", project: "my-app" });
+    expect(row).not.toHaveProperty("number");
     expect(toRow(info({ project: "/home/me/proj" }), PROFILES).project).toBe("proj");
   });
 

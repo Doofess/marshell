@@ -10,7 +10,7 @@ import { PANELS, PANEL_LABEL, onScreen, panelOfPath, panelTabs, stackOf, type Pa
 import type { TabKind } from "./tabType";
 
 /** What the announcer says for the side pane. */
-export const NO_SESSION_TO_OPEN = "No session to open it in.";
+export const NO_SESSION_TO_OPEN = "No terminal to open it in.";
 export const NO_TABS_OPEN = "No tabs open.";
 export const noTabsText = (panel: PanelId) => `No tabs open in ${PANEL_LABEL[panel]}.`;
 /**
@@ -25,7 +25,7 @@ export const PANE_NOT_WITH_HISTORY = "Close History to show the side pane.";
 export function paneToggleOutcome(viewing: boolean): "toggle" | "blocked" {
   return viewing ? "blocked" : "toggle";
 }
-export const TAB_LIMIT = `This session has ${PANE_LIMITS.tabs} tabs. Close one to open another.`;
+export const TAB_LIMIT = `This terminal has ${PANE_LIMITS.tabs} tabs. Close one to open another.`;
 export const SHELL_TAB_LIMIT = `The shell panel has ${PANE_LIMITS.tabs} tabs. Close one to open another.`;
 /** The limit line for the pane's owner: SHELL_OWNER gives the shell panel's, any other key the session's. */
 export const tabLimitText = (key: string): string => (key === SHELL_OWNER ? SHELL_TAB_LIMIT : TAB_LIMIT);
@@ -178,7 +178,7 @@ export function keyboardLost(active: Pick<Element, "closest"> | null, body: unkn
 /** Said when leaving a tab hid the pane: the key that did it doesn't name the pane, so the line does, with the keys that bring it back. */
 export const paneHiddenText = (keys: string) => `The side pane is hidden. ${keys} shows it.`;
 /**
- * The same hide caused by a navigation key (Ctrl+Shift+Tab), which has a receipt of its own ("Selected session 2, api"). The
+ * The same hide caused by a navigation key (Ctrl+Shift+Tab), which has a receipt of its own ("Selected billing · api"). The
  * announcer holds one notice, so the two are one line: said apart, the receipt would replace the hide before anyone heard it.
  */
 export const receiptWithPaneHidden = (receipt: string, keys: string) => `${receipt}. ${paneHiddenText(keys)}`;

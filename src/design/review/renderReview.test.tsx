@@ -58,7 +58,7 @@ describe("renderReview 3a content", () => {
     const html = renderReview("3a");
     expect(html).toContain('id="onboarding"');
     expect(html).toContain('id="empty-states"');
-    for (const name of ["Detected all", "Consent claude diff open", "Notifications blocked", "First session"]) expect(html, name).toContain(name);
+    for (const name of ["Detected all", "Consent claude diff open", "Notifications blocked", "First terminal"]) expect(html, name).toContain(name);
   });
 });
 

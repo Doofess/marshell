@@ -45,7 +45,7 @@ describe("matchesBinding: by physical key", () => {
   it("finds the command a key press belongs to", () => {
     expect(findCommand(ev("KeyK", { ctrlKey: true, shiftKey: true }), "windows")?.id).toBe("palette");
     expect(findCommand(ev("KeyK", { metaKey: true }), "mac")?.id).toBe("palette");
-    expect(findCommand(ev("Digit6", { ctrlKey: true, shiftKey: true }), "linux")?.id).toBe("focus-session-6");
+    expect(findCommand(ev("Digit6", { ctrlKey: true, shiftKey: true }), "linux")).toBeUndefined();
     expect(findCommand(ev("F2"), "windows")?.id).toBe("rename");
   });
 });

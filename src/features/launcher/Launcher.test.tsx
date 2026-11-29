@@ -316,13 +316,13 @@ describe("Launcher: remembered for this project", () => {
 
 describe("Launcher: the session's name", () => {
   it("the_footer_has_a_name_field_where_session_n_was", () => {
-    const h = html(view({ nextNumber: 4 }));
+    const h = html(view());
     expect(h).toMatch(/<label[^>]*>Name<\/label>/);
     expect(h).toMatch(/<input[^>]*placeholder="Claude Code"/);
     expect(h).toContain('maxLength="120"');
     expect(h).toContain('aria-keyshortcuts="Alt+N"');
     expect(h).not.toContain("launcher__next");
-    expect(h).toContain("It becomes session 4");
+    expect(h).not.toContain("It becomes");
   });
   it("leaves out Alt+N on a Mac", () => {
     const h = renderToStaticMarkup(<Launcher view={view()} os="mac" />);

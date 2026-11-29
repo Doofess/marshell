@@ -65,7 +65,7 @@ export function StatusStrip({ row, plan, ports = [], width }: { row: RowModel | 
   const all = row ? statusItems(row, plan, ports) : [];
   const items: FitItem[] = width === undefined ? all.map((i) => ({ ...i, compact: 0 })) : fitItems(all, width);
   return (
-    <div className="status-strip" role={items.length ? "group" : undefined} aria-label={items.length ? "Session status" : undefined} data-fit={width === undefined ? "css" : "js"}>
+    <div className="status-strip" role={items.length ? "group" : undefined} aria-label={items.length ? "Terminal status" : undefined} data-fit={width === undefined ? "css" : "js"}>
       {items.map((item, k) => (
         <Fragment key={item.id}>
           {k > 0 && " "}

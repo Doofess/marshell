@@ -1,51 +1,9 @@
 .lane {
   display: grid;
-  grid-template-rows: 28px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   min-block-size: 0;
   border-block-end: 1px solid var(--hairline);
   background: var(--bg-raised);
-}
-
-.lane__header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  block-size: 28px;
-  padding-inline: 14px 12px;
-}
-.lane__heading {
-  margin: 0;
-  color: var(--text-2);
-  font-size: var(--text-11);
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-}
-.lane[data-count]:not([data-count="0"]) .lane__heading {
-  color: var(--text-1);
-}
-.lane__more {
-  padding-block: 2px;
-  padding-inline: var(--space-2);
-  border: 0;
-  border-radius: 999px;
-  background: var(--fill);
-  color: var(--text-1);
-  font: inherit;
-  font-size: var(--text-11);
-  font-variant-numeric: tabular-nums;
-}
-.lane__more:focus-visible {
-  outline: 2px solid var(--focus, var(--accent));
-  outline-offset: 1px;
-}
-.lane__more:active {
-  background: var(--fill-strong);
-}
-@media (hover: hover) and (pointer: fine) {
-  .lane__more:hover {
-    background: var(--fill-strong);
-  }
 }
 
 .lane__list {

@@ -435,7 +435,7 @@ fn finish_with(st: &AppState, ctx: &Ctx, outcome: Outcome, cancel: &AtomicBool, 
 pub async fn github(State(st): State<AppState>, Path(tab): Path<String>, Json(req): Json<GithubRequest>) -> Response {
     let reported = st.session(&tab).and_then(|s| s.current_cwd());
     let Some(row) = row_of(&st, &tab) else {
-        return (StatusCode::NOT_FOUND, "There is no such session.").into_response();
+        return (StatusCode::NOT_FOUND, "There is no such terminal.").into_response();
     };
     let cancel = Arc::new(AtomicBool::new(false));
     let _stop = CancelOnDrop(cancel.clone());
@@ -513,7 +513,7 @@ fn plan_of(reply: GithubReply, gathered: Gathered, moved: bool, create: bool) ->
 pub async fn plan(State(st): State<AppState>, Path(tab): Path<String>, Json(req): Json<PushPlanRequest>) -> Response {
     let reported = st.session(&tab).and_then(|s| s.current_cwd());
     let Some(row) = row_of(&st, &tab) else {
-        return (StatusCode::NOT_FOUND, "There is no such session.").into_response();
+        return (StatusCode::NOT_FOUND, "There is no such terminal.").into_response();
     };
     let cancel = Arc::new(AtomicBool::new(false));
     let _stop = CancelOnDrop(cancel.clone());
@@ -548,10 +548,10 @@ pub async fn plan(State(st): State<AppState>, Path(tab): Path<String>, Json(req)
 }
 
 const SWITCHED_OFF: &str = "Pull requests from GitHub are switched off in Settings.";
-const MOVED_FOLDER: &str = "The session moved to another folder. Look again before you go on.";
+const MOVED_FOLDER: &str = "The terminal moved to another folder. Look again before you go on.";
 const MOVED_BRANCH: &str = "The branch moved since you looked. Check the commits again.";
 const PUSH_RUNNING: &str = "A push of this checkout is already running.";
-const NO_GIT: &str = "Git isn't installed, or isn't on the PATH a session gets.";
+const NO_GIT: &str = "Git isn't installed, or isn't on the PATH a terminal gets.";
 const NO_NAME: &str = "That isn't a branch name Marshell can push.";
 
 /// A 409 whose body is `{reason}`.
@@ -620,7 +620,7 @@ fn start_push(st: &AppState, req: &PushRequest, fresh: Fresh) -> Result<PushStar
 pub async fn push(State(st): State<AppState>, Path(tab): Path<String>, Json(req): Json<PushRequest>) -> Response {
     let reported = st.session(&tab).and_then(|s| s.current_cwd());
     let Some(row) = row_of(&st, &tab) else {
-        return (StatusCode::NOT_FOUND, "There is no such session.").into_response();
+        return (StatusCode::NOT_FOUND, "There is no such terminal.").into_response();
     };
     let cancel = Arc::new(AtomicBool::new(false));
     let _stop = CancelOnDrop(cancel.clone());
@@ -796,7 +796,7 @@ async fn act_on(
 ) -> Response {
     let reported = st.session(&tab).and_then(|s| s.current_cwd());
     let Some(row) = row_of(&st, &tab) else {
-        return (StatusCode::NOT_FOUND, "There is no such session.").into_response();
+        return (StatusCode::NOT_FOUND, "There is no such terminal.").into_response();
     };
     let cancel = Arc::new(AtomicBool::new(false));
     let _stop = CancelOnDrop(cancel.clone());
@@ -1033,7 +1033,7 @@ fn ask_context(
 pub async fn ask_agent(State(st): State<AppState>, Path(tab): Path<String>, Json(req): Json<AskRequest>) -> Response {
     let reported = st.session(&tab).and_then(|s| s.current_cwd());
     let Some(row) = row_of(&st, &tab) else {
-        return (StatusCode::NOT_FOUND, "There is no such session.").into_response();
+        return (StatusCode::NOT_FOUND, "There is no such terminal.").into_response();
     };
     let copy = match &req {
         AskRequest::FixCheck { copy, .. } | AskRequest::OpenPull { copy } | AskRequest::SwitchAndPull { copy, .. } => {
@@ -1042,7 +1042,7 @@ pub async fn ask_agent(State(st): State<AppState>, Path(tab): Path<String>, Json
     };
     let session = st.session(&tab);
     if !copy && session.is_none() {
-        return (StatusCode::NOT_FOUND, "There is no such session.").into_response();
+        return (StatusCode::NOT_FOUND, "There is no such terminal.").into_response();
     }
     let cancel = Arc::new(AtomicBool::new(false));
     let _stop = CancelOnDrop(cancel.clone());
@@ -1065,7 +1065,7 @@ pub async fn ask_agent(State(st): State<AppState>, Path(tab): Path<String>, Json
         };
     }
     let Some(session) = session else {
-        return (StatusCode::NOT_FOUND, "There is no such session.").into_response();
+        return (StatusCode::NOT_FOUND, "There is no such terminal.").into_response();
     };
     // The same 409 reasons as /review. The text is built at once after, so the session has no time to change.
     if let Err(reason) = agent_ready(&st, &tab, &row, &session).await {

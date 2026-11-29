@@ -52,12 +52,12 @@ export function setupLine(s: AgentSetup): string {
   const file = s.hooks_path ?? s.settings_path;
   switch (s.hooks) {
     case "none":
-      return "Not set up. Sessions show limited status.";
+      return "Not set up. Terminals show limited status.";
     case "installed":
       // Codex runs hooks only after the person trusts them (slice 6a decision 10), so an untrusted or changed set reports nothing yet.
       return s.agent === "codex" && (s.trust === "untrusted" || s.trust === "changed")
-        ? `Hooks on in ${file}. New sessions report status once Codex trusts them.`
-        : `Hooks on in ${file}. New sessions report status.`;
+        ? `Hooks on in ${file}. New terminals report status once Codex trusts them.`
+        : `Hooks on in ${file}. New terminals report status.`;
     case "partial":
       return `Some hooks are missing in ${file}. Set up again to repair them.`;
     case "orphaned": {
@@ -86,7 +86,7 @@ export function actions(s: AgentSetup): Array<"setup" | "hooksOff"> {
 
 /** The notice after the hooks are turned off. */
 export const hooksOffNotice = (statuslineLeft: boolean): string =>
-  `Hooks off. Sessions started from now show limited status.${statuslineLeft ? STATUSLINE_LEFT : ""}`;
+  `Hooks off. Terminals started from now show limited status.${statuslineLeft ? STATUSLINE_LEFT : ""}`;
 
 const STATUSLINE_LEFT = " Your status line was changed since setup, so it was left as it is.";
 
@@ -94,7 +94,7 @@ const STATUSLINE_LEFT = " Your status line was changed since setup, so it was le
 export type HooksUndo = { agent: HookAgent; distro?: string; snapshotId: string; statuslineLeft: boolean; refused?: string };
 
 /** The line of the undo block; `where` is the CLI's name, or `<name> in <distro>`. */
-export const hooksUndoLine = (where: string, statuslineLeft: boolean): string => `Hooks off for ${where}. Sessions started from now show limited status.${statuslineLeft ? STATUSLINE_LEFT : ""}`;
+export const hooksUndoLine = (where: string, statuslineLeft: boolean): string => `Hooks off for ${where}. Terminals started from now show limited status.${statuslineLeft ? STATUSLINE_LEFT : ""}`;
 
 /** What the announcer says when the undo went through. */
 export const hooksUndone = (where: string): string => `Hooks are back for ${where}, as they were before Hooks off.`;

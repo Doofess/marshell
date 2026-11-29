@@ -30,7 +30,6 @@ const CSS = [
   "node_modules/@xterm/xterm/css/xterm.css",
   "src/features/terminal/ScriptedTerminal.css",
   "src/components/Chip/Chip.css",
-  "src/components/SessionNumber/SessionNumber.css",
   "src/components/Logo/Logo.css",
   "src/features/sidebar/SessionRow.css",
   "src/features/approval/ApproveCard.css",
@@ -206,7 +205,7 @@ META["2c"] = {
     "Screen-reader pass (about 10 minutes, Narrator and NVDA): follow docs/a11y/screen-reader-script.md and answer with its letters, e.g. \"A pass, B fail (B6)\".",
     "The launcher reads as one sentence of chips; Tab and letters move between chips, Enter starts.",
     "The first chip lists Agents, Shells and Tools; a shell has no mode, pace or worktree chips.",
-    "The palette jumps by number: type 6, #6 or session 6; a missing number says which are open.",
+    "The palette lists open terminals first; a name or folder finds one.",
     "Both sheets keep the flat prompt-line look, work with the keyboard alone, and read at 150% zoom.",
   ],
 };
@@ -254,7 +253,7 @@ META["2b"] = {
   checks: [
     "Screen-reader pass (about 10 minutes, Narrator and NVDA): follow docs/a11y/screen-reader-script.md and answer with its letters, e.g. \"A pass, B fail (B6)\".",
     "In 5 seconds you can name which two sessions need you and why (the 5-second test).",
-    "The lane header is always there; the oldest request is the expanded card; Twelve waiting scrolls and says +11 more.",
+    "With nothing waiting, nothing sits above the list; the oldest request is the expanded card; Twelve waiting shows whole rows only, and the rest are reached by their rows.",
     "Focus mode, the rail, the 940 px auto-collapse and the 720 px window all hold together.",
     "Pin the terminal light while the app is dark (and the reverse) with the Terminal theme control: the palette changes at once, nothing re-flows, dim text is lifted by Contrast protection.",
     "It still reads well at 150% browser zoom, and the focus ring is visible in both themes.",

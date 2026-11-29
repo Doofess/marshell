@@ -1,13 +1,19 @@
 import { describe, expect, it } from "vitest";
 import { BANNER_COMMAND_MAX, batchBanner, bannerFor, DONE_MIN_BACKGROUND_MS, escalationBanner, type NotifyEvent } from "./banner";
 
-const perm: NotifyEvent = { kind: "needs-permission", number: 3, name: "api-server", project: "my-app", detail: "npm test" };
+const perm: NotifyEvent = { kind: "needs-permission", name: "api-server", project: "my-app", detail: "npm test" };
 describe("bannerFor: what it says", () => {
+  it("a repeated name adds its folder to the meta line, as the core does", () => {
+    expect(bannerFor({ ...perm, project: "billing", name: "pwsh", folder: "src\\api" }, "windows")!.meta).toBe("billing · pwsh (src\\api)");
+    expect(bannerFor({ ...perm, project: "billing", name: "pwsh" }, "windows")!.meta).toBe("billing · pwsh");
+  });
   it("a permission request names the session and the command and offers Allow and Deny where the OS can", () => {
     const b = bannerFor(perm, "windows")!;
     expect(b.title).toBe("api-server needs you");
     expect(b.body).toBe("Wants to run `npm test`");
-    expect(b.meta).toBe("Session 3 · my-app");
+    expect(b.meta).toBe("my-app · api-server");
+    expect(bannerFor({ ...perm, project: undefined }, "windows")!.meta).toBe("api-server");
+    expect(b).not.toHaveProperty("sessionNumber");
     expect(b.actions).toEqual(["Allow", "Deny"]);
     expect(bannerFor(perm, "mac")!.actions).toEqual(["Allow", "Deny"]);
     expect(bannerFor(perm, "linux")!.actions).toEqual(["Open"]);
@@ -21,12 +27,12 @@ describe("bannerFor: what it says", () => {
     }
   });
   it("a question says so and opens the session", () => {
-    const b = bannerFor({ kind: "needs-question", number: 2, name: "infra", project: "terraform" }, "windows")!;
+    const b = bannerFor({ kind: "needs-question", name: "infra", project: "terraform" }, "windows")!;
     expect(b.body).toBe("Has a question");
     expect(b.actions).toEqual(["Open"]);
   });
   it("an error says why and when it resets", () => {
-    const b = bannerFor({ kind: "error", number: 6, name: "scratch", detail: "rate limit reached", resetsAt: "3:40 pm" }, "windows")!;
+    const b = bannerFor({ kind: "error", name: "scratch", detail: "rate limit reached", resetsAt: "3:40 pm" }, "windows")!;
     expect(b.title).toBe("scratch stopped");
     expect(b.body).toBe("Stopped: rate limit reached. Resets at 3:40 pm.");
   });
@@ -69,13 +75,13 @@ describe("bannerFor: when it stays quiet", () => {
     expect(bannerFor({ ...perm, windowFocused: true }, "windows")).toBeNull();
   });
   it("never notifies for a stuck session or a finished subagent", () => {
-    expect(bannerFor({ kind: "stuck", number: 1, name: "a" }, "windows")).toBeNull();
-    expect(bannerFor({ kind: "subagent-done", number: 1, name: "a" }, "windows")).toBeNull();
+    expect(bannerFor({ kind: "stuck", name: "a" }, "windows")).toBeNull();
+    expect(bannerFor({ kind: "subagent-done", name: "a" }, "windows")).toBeNull();
   });
   it("says done only for a session that has been in the background for more than 30 seconds", () => {
     expect(DONE_MIN_BACKGROUND_MS).toBe(30_000);
-    expect(bannerFor({ kind: "done", number: 5, name: "docs", backgroundMs: 29_000 }, "windows")).toBeNull();
-    expect(bannerFor({ kind: "done", number: 5, name: "docs", backgroundMs: 31_000 }, "windows")!.title).toBe("docs is done");
+    expect(bannerFor({ kind: "done", name: "docs", backgroundMs: 29_000 }, "windows")).toBeNull();
+    expect(bannerFor({ kind: "done", name: "docs", backgroundMs: 31_000 }, "windows")!.title).toBe("docs is done");
   });
 });
 
@@ -86,28 +92,36 @@ describe("bannerFor: what every banner promises", () => {
       expect(b.silent).toBe(true);
       expect(b.raisesWindow).toBe(false);
       expect(b.activation).toBe("focus-session");
-      expect(b.sessionNumber).toBe(3);
     }
   });
   it("follows the copy rules", () => {
-    const all = [bannerFor(perm, "windows")!, bannerFor({ ...perm, risky: true }, "windows")!, bannerFor({ kind: "error", number: 1, name: "x", detail: "rate limit reached" }, "windows")!];
+    const all = [bannerFor(perm, "windows")!, bannerFor({ ...perm, risky: true }, "windows")!, bannerFor({ kind: "error", name: "x", detail: "rate limit reached" }, "windows")!];
     for (const b of all) expect(`${b.title} ${b.body}`).not.toMatch(/!|successfully|oops|the ai/i);
   });
 });
 
 describe("batching and escalation", () => {
-  const q: NotifyEvent = { kind: "needs-question", number: 2, name: "infra" };
-  const p2: NotifyEvent = { kind: "needs-permission", number: 1, name: "billing", detail: "npm test" };
+  const q: NotifyEvent = { kind: "needs-question", name: "infra" };
+  const p2: NotifyEvent = { kind: "needs-permission", name: "billing", detail: "npm test" };
   it("folds several requests within 3 seconds into one banner", () => {
     const b = batchBanner([perm, q, p2], "windows")!;
-    expect(b.title).toBe("3 sessions need you");
-    expect(b.body).toBe("Sessions 3 api-server, 2 infra and 1 billing");
+    expect(b.title).toBe("3 terminals need you");
+    expect(b.meta).toBe("3 terminals");
+    expect(b.body).toBe("my-app · api-server, infra and billing");
     expect(b.actions).toEqual(["Open Marshell"]);
   });
-  it("leads each session with its number, as everywhere else, so a number is never read as a count", () => {
-    const b = batchBanner([perm, q], "windows")!;
-    expect(b.body).toMatch(/^Sessions 3 api-server and 2 infra$/);
-    expect(b.body).not.toContain("(3)");
+  it("names each terminal by project and name, as everywhere else, with no number", () => {
+    const b = batchBanner([perm, { ...q, project: "web", name: "web" }], "windows")!;
+    expect(b.title).toBe("2 terminals need you");
+    expect(b.body).toBe("my-app · api-server and web · web");
+    expect(b.meta).toBe("2 terminals");
+  });
+  it("says done and stopped for a batch of only those", () => {
+    const done = (name: string): NotifyEvent => ({ kind: "done", name, project: "web", backgroundMs: 60_000 });
+    const stopped = (name: string): NotifyEvent => ({ kind: "error", name, project: "web", detail: "rate limit reached" });
+    expect(batchBanner([done("a"), done("b")], "windows")!.title).toBe("2 terminals are done");
+    expect(batchBanner([stopped("a"), stopped("b"), stopped("c")], "windows")!.title).toBe("3 terminals stopped");
+    expect(batchBanner([done("a"), stopped("b")], "windows")!.title).toBe("2 terminals need you");
   });
   it("shows only Review when any of them is risky", () => {
     expect(batchBanner([perm, { ...p2, risky: true }], "windows")!.actions).toEqual(["Review"]);

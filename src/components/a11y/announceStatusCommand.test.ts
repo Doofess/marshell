@@ -2,9 +2,9 @@ import { describe, expect, it } from "vitest";
 import { problemsIn } from "../../lib/bindings";
 import { COMMANDS, commandById, shortcutLabel, type Os } from "../../lib/keymap";
 
-describe("the 'Read the focused session's status' command", () => {
+describe("the 'Read the focused terminal's status' command", () => {
   it("exists, with the words the palette shows", () => {
-    expect(commandById("announce-status").label).toBe("Read the focused session's status");
+    expect(commandById("announce-status").label).toBe("Read the focused terminal's status");
   });
   it("is Ctrl+Shift+G on Windows and Linux and ⌘G on macOS, matched by physical key", () => {
     const b = commandById("announce-status").binding!;

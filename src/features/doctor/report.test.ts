@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DOCTOR_CLEAR, DOCTOR_PROBLEMS, DOCTOR_REPORT } from "./fixtures";
-import { afterFixMessage, counts, fixHeadline, groups, initialSelection, listNumbers, selectedFixable } from "./report";
+import { afterFixMessage, counts, fixHeadline, groups, initialSelection, listNames, selectedFixable } from "./report";
 
 describe("counts", () => {
   it("counts issues, not Info, and splits fixable from not; offered counts every fixable item", () => {
@@ -54,24 +54,24 @@ describe("groups", () => {
     expect(groups(DOCTOR_CLEAR)).toEqual([]);
   });
 });
-describe("listNumbers", () => {
-  it("joins session numbers in order with and", () => {
-    expect(listNumbers([3])).toBe("3");
-    expect(listNumbers([5, 3])).toBe("3 and 5");
-    expect(listNumbers([1, 2, 3])).toBe("1, 2 and 3");
+describe("listNames", () => {
+  it("joins names in the order given with and", () => {
+    expect(listNames(["a"])).toBe("a");
+    expect(listNames(["b", "a"])).toBe("b and a");
+    expect(listNames(["b", "a", "c"])).toBe("b, a and c");
   });
 });
 describe("afterFixMessage", () => {
   it("words the result singular and plural, with or without a restart", () => {
-    expect(afterFixMessage(4, ["a", "b"])).toBe("Fixed 4 issues. 2 sessions pick this up after a restart.");
-    expect(afterFixMessage(1, ["a"])).toBe("Fixed 1 issue. 1 session picks this up after a restart.");
+    expect(afterFixMessage(4, ["a", "b"])).toBe("Fixed 4 issues. 2 terminals pick this up after a restart.");
+    expect(afterFixMessage(1, ["a"])).toBe("Fixed 1 issue. 1 terminal picks this up after a restart.");
     expect(afterFixMessage(2, [])).toBe("Fixed 2 issues.");
     expect(afterFixMessage(4, ["a"])).not.toMatch(/!|successfully|oops/i);
   });
   it("ends with the trust step when Codex's hooks were fixed, on Windows or in a distro", () => {
     const trust = "Codex runs the changed hooks once you trust them in /hooks.";
     expect(afterFixMessage(2, [], ["hooks.claude", "hooks.codex"])).toBe(`Fixed 2 issues. ${trust}`);
-    expect(afterFixMessage(1, ["a"], ["hooks.codex@Ubuntu"])).toBe(`Fixed 1 issue. 1 session picks this up after a restart. ${trust}`);
+    expect(afterFixMessage(1, ["a"], ["hooks.codex@Ubuntu"])).toBe(`Fixed 1 issue. 1 terminal picks this up after a restart. ${trust}`);
     expect(afterFixMessage(2, [], ["hooks.claude", "retention.claude"])).toBe("Fixed 2 issues.");
   });
 });

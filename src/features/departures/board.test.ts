@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { FIXTURES } from "../sidebar/fixtures";
 import { SCENARIO_ROWS_WITH_TOOLS } from "../window/scenario";
+import { withTwins } from "../sidebar/labels";
 import { boardHeight, boardRowLabel, boardRows, CARD_PX, fitRows, GROUP_PX, HEAD_PX, holdGroups, MORE_PX, ROW_PX, splitGroups, statusText, waitingText } from "./board";
 
 describe("statusText and waitingText", () => {
@@ -23,9 +24,9 @@ describe("statusText and waitingText", () => {
 
 describe("boardRows", () => {
   const rows = boardRows(SCENARIO_ROWS_WITH_TOOLS);
-  it("keeps the session number, the mark's name and an en dash where a value is unknown", () => {
+  it("keeps the mark's name and an en dash where a value is unknown", () => {
     const docker = rows.find((r) => r.agent === "docker")!;
-    expect(docker.number).toBe(8);
+    expect(docker).not.toHaveProperty("number");
     expect(docker.ctxText).toBe("–");
     expect(docker.statusText).toBe("RUNNING");
     expect(rows.find((r) => r.id === "working")!.ctxText).toMatch(/%$/);
@@ -39,22 +40,37 @@ describe("boardRows", () => {
         .sort((a, b) => (b.waitingMs ?? 0) - (a.waitingMs ?? 0))
         .map((f) => f.id),
     );
-    expect(g.others.map((r) => r.number)).toEqual([...g.others.map((r) => r.number)].sort((a, b) => a - b));
+    expect(g.others.map((r) => r.id)).toEqual(SCENARIO_ROWS_WITH_TOOLS.filter((s) => !g.gate.some((r) => r.id === s.id)).map((s) => s.id));
   });
-  it("names a row with its number first and everything it shows", () => {
+  it("keeps the rows that are not gate calls in the order they came in, and ties gate calls by that order", () => {
+    const at = (id: string, status: "working" | "needs-permission", waitingMs?: number) => ({ ...FIXTURES[2]!, id, status, waitingMs });
+    const g = splitGroups(boardRows([at("z", "working"), at("b", "needs-permission", 5000), at("a", "working"), at("c", "needs-permission", 5000), at("d", "needs-permission", 9000)]));
+    expect(g.others.map((r) => r.id)).toEqual(["z", "a"]);
+    expect(g.gate.map((r) => r.id)).toEqual(["d", "b", "c"]);
+  });
+  it("names a row with its name first and everything it shows", () => {
     const r = rows[0]!;
     const label = boardRowLabel(r);
-    expect(label.startsWith(`Session ${r.number}, ${r.name}`)).toBe(true);
+    expect(label.startsWith(`${r.name}, `)).toBe(true);
     expect(label).toContain(r.statusText.toLowerCase());
+  });
+  it("names a repeated name with its place right after the name, as the sidebar row does, and draws nothing new", () => {
+    const pwsh = { ...FIXTURES[2]!, name: "pwsh", project: "billing", projectKey: "billing" };
+    const [, second] = boardRows(withTwins([{ ...pwsh, id: "a" }, { ...pwsh, id: "b" }, { ...pwsh, id: "c" }]));
+    expect(boardRowLabel(second!).startsWith("pwsh, 2 of 3, ")).toBe(true);
+    expect(second!.name).toBe("pwsh");
+    const [only] = boardRows([{ ...pwsh, id: "a" }]);
+    expect(boardRowLabel(only!).startsWith("pwsh, ")).toBe(true);
+    expect(boardRowLabel(only!)).not.toContain(" of ");
   });
 });
 
 describe("holdGroups", () => {
   const rows = boardRows([
-    { ...FIXTURES[2]!, id: "became-gate", number: 1, status: "needs-permission" },
-    { ...FIXTURES[2]!, id: "stopped-gate", number: 2, status: "working" },
-    { ...FIXTURES[2]!, id: "other", number: 3, status: "working" },
-    { ...FIXTURES[2]!, id: "gate", number: 4, status: "needs-question" },
+    { ...FIXTURES[2]!, id: "became-gate", status: "needs-permission" },
+    { ...FIXTURES[2]!, id: "stopped-gate", status: "working" },
+    { ...FIXTURES[2]!, id: "other", status: "working" },
+    { ...FIXTURES[2]!, id: "gate", status: "needs-question" },
   ]);
   const hold = { order: ["gate", "stopped-gate", "other", "became-gate"], gate: ["stopped-gate", "gate"] };
   it("keeps held order and group membership even when gate flags change", () => {
@@ -65,8 +81,8 @@ describe("holdGroups", () => {
     expect(held.others[1]!.gate).toBe(true);
   });
   it("appends new ids to the end of the group their own gate flag picks", () => {
-    const newGate = { ...rows[0]!, id: "new-gate", number: 0, waitingMs: 600_000 };
-    const newOther = { ...rows[1]!, id: "new-other", number: 0 };
+    const newGate = { ...rows[0]!, id: "new-gate", waitingMs: 600_000 };
+    const newOther = { ...rows[1]!, id: "new-other" };
     const held = holdGroups(splitGroups([...rows, newGate, newOther]), hold);
     expect(held.gate).toEqual([rows[3], rows[1], newGate]);
     expect(held.others).toEqual([rows[2], rows[0], newOther]);
@@ -74,7 +90,7 @@ describe("holdGroups", () => {
 });
 
 describe("fitRows", () => {
-  const twelve = boardRows(Array.from({ length: 12 }, (_, i) => ({ ...FIXTURES[2]!, id: `s${i}`, number: i + 1, status: "working" as const, waitingMs: undefined })));
+  const twelve = boardRows(Array.from({ length: 12 }, (_, i) => ({ ...FIXTURES[2]!, id: `s${i}`, status: "working" as const, waitingMs: undefined })));
   it("shows as many rows as fit and counts the rest, never leaving a partial row", () => {
     const room = HEAD_PX + GROUP_PX + 5 * ROW_PX + 10;
     const f = fitRows(room, splitGroups(twelve));
@@ -89,7 +105,7 @@ describe("fitRows", () => {
   });
   it("never renders taller than the height it was given, at any height that has room for a row", () => {
     const gateRow = FIXTURES.find((f) => f.id === "needs-permission")!;
-    const mixed = splitGroups(boardRows([{ ...gateRow, id: "g", number: 99, waitingMs: 60_000 }, ...twelve.map((t) => ({ ...FIXTURES[2]!, status: "working" as const, waitingMs: undefined, id: t.id, number: t.number }))]));
+    const mixed = splitGroups(boardRows([{ ...gateRow, id: "g", waitingMs: 60_000 }, ...twelve.map((t) => ({ ...FIXTURES[2]!, status: "working" as const, waitingMs: undefined, id: t.id }))]));
     for (let h = HEAD_PX + 2 * GROUP_PX + MORE_PX + ROW_PX; h <= 1400; h += 7) expect(boardHeight(fitRows(h, mixed), false), `height ${h}`).toBeLessThanOrEqual(h);
   });
   it("counts an open inline request, which is taller than a row", () => {
@@ -101,7 +117,7 @@ describe("fitRows", () => {
   });
   it("keeps gate calls before anything else", () => {
     const gateRow = FIXTURES.find((f) => f.id === "needs-permission")!;
-    const rows = boardRows([{ ...gateRow, id: "g", number: 99 }, ...twelve.map((t) => ({ ...FIXTURES[2]!, status: "working" as const, waitingMs: undefined, id: t.id, number: t.number }))]);
+    const rows = boardRows([{ ...gateRow, id: "g" }, ...twelve.map((t) => ({ ...FIXTURES[2]!, status: "working" as const, waitingMs: undefined, id: t.id }))]);
     const f = fitRows(HEAD_PX + 2 * GROUP_PX + 3 * ROW_PX, splitGroups(rows));
     expect(f.gate.map((r) => r.id)).toEqual(["g"]);
     // Three rows of room, one of them the "+N more" line.

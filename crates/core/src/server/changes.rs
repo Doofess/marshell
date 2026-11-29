@@ -200,10 +200,10 @@ impl Drop for CancelOnDrop {
 pub async fn changes(State(st): State<AppState>, Path(tab): Path<String>, Json(req): Json<ChangesRequest>) -> Response {
     let reported = st.session(&tab).and_then(|s| s.current_cwd());
     let Some(row) = row_of(&st, &tab) else {
-        return (StatusCode::NOT_FOUND, "There is no such session.").into_response();
+        return (StatusCode::NOT_FOUND, "There is no such terminal.").into_response();
     };
     if candidate_of(&row, reported.clone()).is_none() {
-        return (StatusCode::NOT_FOUND, "This session has no folder.").into_response();
+        return (StatusCode::NOT_FOUND, "This terminal has no folder.").into_response();
     }
     let cancel = Arc::new(AtomicBool::new(false));
     let _stop = CancelOnDrop(cancel.clone());
@@ -259,7 +259,7 @@ pub(super) fn type_in(st: &AppState, tab: &str, session: &crate::pty::Session, b
 /// 404 unknown tab, 400 for a bad base, 409 for no agent or a session that takes no text now.
 pub async fn review(State(st): State<AppState>, Path(tab): Path<String>, Json(req): Json<ReviewRequest>) -> Response {
     let (Some(row), Some(session)) = (row_of(&st, &tab), st.session(&tab)) else {
-        return (StatusCode::NOT_FOUND, "There is no such session.").into_response();
+        return (StatusCode::NOT_FOUND, "There is no such terminal.").into_response();
     };
     // A base is typed into the prompt as it is, so it has no control character.
     let base = req.base.as_deref().filter(|b| !b.is_empty());
@@ -323,7 +323,7 @@ pub async fn comments(
     Json(req): Json<CommentsRequest>,
 ) -> Response {
     let (Some(row), Some(session)) = (row_of(&st, &tab), st.session(&tab)) else {
-        return (StatusCode::NOT_FOUND, "There is no such session.").into_response();
+        return (StatusCode::NOT_FOUND, "There is no such terminal.").into_response();
     };
     if let Some(why) = comments_refused(&req.text) {
         return (StatusCode::BAD_REQUEST, why).into_response();
@@ -437,12 +437,12 @@ mod tests {
         let text = cwd.to_string_lossy().into_owned();
         SessionInfo {
             tab_id: "t1".into(),
-            number: 1,
             name: "s1".into(),
             agent: None,
             profile_id: "p".into(),
             cwd: text.clone(),
             project: text,
+            subfolder: String::new(),
             mode: None,
             state: SessionState::Running,
             command: CommandState::Unknown,

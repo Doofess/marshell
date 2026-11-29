@@ -44,8 +44,6 @@ pub struct TrayItemDto {
     #[serde(default)]
     pub shortcut: Option<String>,
     #[serde(default)]
-    pub number: Option<u32>,
-    #[serde(default)]
     pub disabled: bool,
 }
 
@@ -63,14 +61,10 @@ pub fn tray_ready(app: &tauri::AppHandle) -> bool {
         .is_some_and(|s| s.ready.load(Ordering::SeqCst))
 }
 
-/// One plain line for a menu: the session number in front, `&` doubled so it is no mnemonic, control characters
+/// One plain line for a menu: `&` doubled so it is no mnemonic, control characters
 /// as spaces, cut to 64 characters, and the shortcut after a tab (the Windows menu convention, display only).
 pub fn menu_label(item: &TrayItemDto) -> String {
-    let text = match (item.kind, item.number) {
-        (TrayKind::Session, Some(n)) => format!("{n} · {}", item.label),
-        _ => item.label.clone(),
-    };
-    let mut line = one_line(&text);
+    let mut line = one_line(&item.label);
     if line.chars().count() > MAX_LABEL {
         line = line.chars().take(MAX_LABEL - 1).collect();
         line.push('…');
@@ -344,19 +338,25 @@ mod tests {
             label: label.into(),
             kind: TrayKind::Item,
             shortcut: None,
-            number: None,
             disabled: false,
         }
     }
 
     #[test]
-    fn a_session_item_reads_number_name_and_phrase() {
+    fn a_session_item_reads_name_and_phrase() {
         let session = TrayItemDto {
             kind: TrayKind::Session,
-            number: Some(3),
             ..item("api-server: Wants to run `npm test`")
         };
-        assert_eq!(menu_label(&session), "3 · api-server: Wants to run `npm test`");
+        assert_eq!(menu_label(&session), "api-server: Wants to run `npm test`");
+    }
+
+    #[test]
+    fn an_item_from_an_older_webview_with_a_number_still_parses() {
+        let json = r#"{ "id": "session-3", "label": "api: Wants to run", "kind": "session", "number": 3 }"#;
+        let item: TrayItemDto = serde_json::from_str(json).unwrap();
+        assert_eq!(menu_label(&item), "api: Wants to run");
+        assert!(!menu_label(&item).contains("3 · "));
     }
 
     #[test]
@@ -386,9 +386,9 @@ mod tests {
     fn bidi_controls_in_shortcuts_become_spaces() {
         let next = TrayItemDto {
             shortcut: Some("Ctrl+\u{202E}N".into()),
-            ..item("Go to the oldest waiting session")
+            ..item("Go to the oldest waiting terminal")
         };
-        assert_eq!(menu_label(&next), "Go to the oldest waiting session\tCtrl+ N");
+        assert_eq!(menu_label(&next), "Go to the oldest waiting terminal\tCtrl+ N");
     }
 
     #[test]
@@ -408,9 +408,9 @@ mod tests {
     fn the_shortcut_follows_a_tab() {
         let next = TrayItemDto {
             shortcut: Some("Ctrl+Shift+N".into()),
-            ..item("Go to the oldest waiting session")
+            ..item("Go to the oldest waiting terminal")
         };
-        assert_eq!(menu_label(&next), "Go to the oldest waiting session\tCtrl+Shift+N");
+        assert_eq!(menu_label(&next), "Go to the oldest waiting terminal\tCtrl+Shift+N");
         // After the cut, so a long label never loses it.
         let long = TrayItemDto {
             shortcut: Some("Ctrl+Shift+N".into()),
@@ -467,7 +467,6 @@ mod tests {
         assert_eq!(model.tooltip, "Marshell · 1 needs you");
         assert_eq!(model.items.len(), 4);
         assert_eq!(model.items[1].kind, TrayKind::Separator);
-        assert_eq!(model.items[2].number, Some(3));
         assert!(!model.items[0].disabled);
         assert!(model.items[3].disabled);
         assert_eq!(model.items[3].shortcut.as_deref(), Some("Ctrl+Shift+N"));

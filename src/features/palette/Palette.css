@@ -141,20 +141,7 @@
   text-underline-offset: 2px;
 }
 
-/* A session row: number, mark, name and where it runs, its state, and the shortcut when it has one. */
-.palette__num {
-  flex: none;
-  inline-size: 2ch;
-  color: var(--text-2);
-  font-family: var(--font-mono);
-  font-size: var(--text-12);
-  font-variant-numeric: tabular-nums;
-  text-align: end;
-}
-.palette__opt[data-exact] .palette__num {
-  color: var(--text-1);
-  font-weight: 700;
-}
+/* A session row: mark, name and where it runs, and its state. */
 .palette__mark,
 .palette__status {
   display: inline-flex;

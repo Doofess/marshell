@@ -75,7 +75,7 @@ describe("InstructionsPage", () => {
     expect(h).toContain("Every project");
     expect(h).toContain("No docs yet.");
     expect(h).toContain("New doc for every project");
-    expect(h).toContain("No project yet. Open a session in a folder, or add one in Settings → Projects.");
+    expect(h).toContain("No project yet. Open a terminal in a folder, or add one in Settings → Projects.");
   });
   it("lists docs as buttons with aria-current on the open one, and the project picker", () => {
     const h = opened(draft(), [row()]);

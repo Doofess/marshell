@@ -86,14 +86,15 @@ fn app_exe(env: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, String> {
     Ok(exe)
 }
 
-/// The app's command: no arguments, run in its own folder, and without the variables that tie a session to the
-/// terminal this CLI may be running in.
+/// The app's command: no arguments, run in its own folder, and without the variables that tie a terminal to the
+/// one this CLI may be running in. `SESSION_NUMBER` is no longer set, and is still stripped for a terminal an older
+/// build opened.
 fn app_command(exe: &Path) -> Command {
     let mut command = Command::new(exe);
     if let Some(dir) = exe.parent().filter(|d| !d.as_os_str().is_empty()) {
         command.current_dir(dir);
     }
-    for name in ["TAB_ID", "SESSION_NUMBER", "AGENT"] {
+    for name in ["TAB_ID", "TERMINAL_ID", "AGENT", "SESSION_NUMBER"] {
         command.env_remove(brand::env_var(name));
     }
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
@@ -305,14 +306,19 @@ mod tests {
             .filter(|(_, value)| value.is_none())
             .map(|(name, _)| name)
             .collect();
-        for name in ["MARSHELL_TAB_ID", "MARSHELL_SESSION_NUMBER", "MARSHELL_AGENT"] {
+        for name in [
+            "MARSHELL_TAB_ID",
+            "MARSHELL_TERMINAL_ID",
+            "MARSHELL_AGENT",
+            "MARSHELL_SESSION_NUMBER",
+        ] {
             assert!(
                 removed.contains(&OsStr::new(name)),
                 "{name} stays in the app's environment"
             );
         }
         // Nothing else is touched: MARSHELL_HOME and the rest pass through.
-        assert_eq!(removed.len(), 3);
+        assert_eq!(removed.len(), 4);
     }
 
     #[cfg(windows)]

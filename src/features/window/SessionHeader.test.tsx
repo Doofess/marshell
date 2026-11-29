@@ -2,6 +2,7 @@ import type { ComponentProps } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { FIXTURES } from "../sidebar/fixtures";
+import { terminalLabel } from "../sidebar/labels";
 import { SessionHeader, headerDanger, modeLabel } from "./SessionHeader";
 
 const row = (id: string) => FIXTURES.find((f) => f.id === id)!;
@@ -82,7 +83,7 @@ describe("SessionHeader", () => {
     expect(h).toContain('aria-label="Mode: Plan, as Claude Code last reported."');
     expect(h).toContain('title="Mode: Plan, as Claude Code last reported."');
   });
-  it("says a Qwen Code session's mode is the one it last reported, since its hooks carry the mode too", () => {
+  it("says a Qwen Code terminal's mode is the one it last reported, since its hooks carry the mode too", () => {
     const q = renderToStaticMarkup(<SessionHeader row={{ ...row("idle"), agent: "qwen", mode: "full-auto" }} />);
     expect(q).toContain('aria-label="Mode: Full auto, as Qwen Code last reported."');
     expect(q).not.toContain("Started in");
@@ -106,6 +107,7 @@ describe("SessionHeader", () => {
   });
   it("is a labelled banner-level region", () => {
     expect(h).toContain('role="group"');
-    expect(h).toContain('aria-label="Session 3, api-server"');
+    expect(h).toContain(`aria-label="${terminalLabel(row("working"))}"`);
+    expect(h).not.toMatch(/session-number/);
   });
 });

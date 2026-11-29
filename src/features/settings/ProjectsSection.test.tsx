@@ -21,7 +21,7 @@ describe("ProjectsView", () => {
   it("says there are no aliases, and no projects", () => {
     expect(html(state())).toContain("No aliases yet.");
     const h = html(state({ selected: null, phase: "idle" }), []);
-    expect(h).toContain("Start a session in a folder first; its project shows here.");
+    expect(h).toContain("Open a terminal in a folder first; its project shows here.");
     expect(h).not.toContain("Add alias");
   });
   it("shows the broken line beside a path that was not found", () => {

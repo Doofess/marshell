@@ -14,7 +14,7 @@ describe("StatusStrip", () => {
   it("is one named group of the session's facts", () => {
     const h = html();
     expect(h).toContain('role="group"');
-    expect(h).toContain('aria-label="Session status"');
+    expect(h).toContain('aria-label="Terminal status"');
     expect(count(h, /class="status-strip__item"/g)).toBe(statusItems(row("working"), SCENARIO_PLAN, SCENARIO_PORTS).length);
   });
   it("reads as words with spaces between the parts, the way a status line does", () => {
@@ -49,7 +49,7 @@ describe("StatusStrip", () => {
     expect(count(sick, /status-strip__glyph/g)).toBe(1);
   });
   it("leaves out what is unknown, and is empty, with no group role, when nothing is known", () => {
-    const bare = renderToStaticMarkup(<StatusStrip row={{ id: "x", number: 1, name: "x", project: "p", projectKey: "p", agent: "claude", status: "idle", phrase: "Idle" }} />);
+    const bare = renderToStaticMarkup(<StatusStrip row={{ id: "x", name: "x", project: "p", projectKey: "p", agent: "claude", status: "idle", phrase: "Idle" }} />);
     expect(bare).toContain('class="status-strip"');
     expect(bare).not.toContain("role=");
     expect(bare).not.toMatch(/status-strip__item/);

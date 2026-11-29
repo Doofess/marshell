@@ -10,12 +10,12 @@ import { toRow } from "./toRow";
 const profile = (id: string) => ({ id }) as Profile;
 const info = (patch: Partial<SessionInfo> = {}): SessionInfo => ({
   tab_id: "t1",
-  number: 1,
   name: "Claude Code",
   agent: "claude",
   profile_id: "pwsh",
   cwd: "C:\\dev\\my-app",
   project: "C:\\dev\\my-app",
+  subfolder: "",
   mode: null,
   state: { kind: "running" },
   command: { kind: "unknown" },

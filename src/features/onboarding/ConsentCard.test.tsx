@@ -111,7 +111,7 @@ describe("ConsentCard", () => {
     const h = renderToStaticMarkup(<ConsentCard scenario={CONSENT.antigravityHandOver} on={on} />);
     expect(h).toContain("Let Marshell set the mode");
     expect(h).toContain("Antigravity CLI is set to skip every permission prompt (<code>dangerouslySkipPermissions</code>), so Marshell can&#x27;t ask you about anything.");
-    expect(h).toContain("Turning it off lets each session&#x27;s mode decide; Bypass keeps today&#x27;s behaviour.");
+    expect(h).toContain("Turning it off lets each terminal&#x27;s mode decide; Bypass keeps today&#x27;s behaviour.");
     expect(h.match(/role="switch"/g)).toHaveLength(5);
     // The switch shows the plan's choice: on here, so the headline and the diff turn the setting off.
     const handOver = /<input([^>]*)>(?:(?!<input)[\s\S])*?Let Marshell set the mode/.exec(h)![1]!;

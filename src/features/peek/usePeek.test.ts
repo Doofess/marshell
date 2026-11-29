@@ -23,8 +23,9 @@ describe("usePeek helpers", () => {
     expect(h.current.state?.rows).toEqual(["last terminal row"]);
     h.unmount();
   });
-  it("names the dialog by session number and name", () => {
-    expect(peekName({ number: 6, name: "api-server" })).toBe("Peek: Session 6, api-server");
+  it("names the dialog by project and name", () => {
+    expect(peekName({ project: "billing", name: "api" })).toBe("Peek: billing · api");
+    expect(peekName({ project: "", name: "api" })).toBe("Peek: api");
   });
   it("keeps the popover inside the window", () => {
     expect(clampTop(100, 800, 300)).toBe(100);

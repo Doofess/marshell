@@ -19,7 +19,7 @@ export function NotificationsStep({ permission, os }: { permission: Notification
     <section className="notify-step" aria-label="Notifications">
       {permission === "not-asked" && (
         <p className="notify-step__ask">
-          Marshell can show a banner when a session needs you. <button type="button" className="notify-step__allow">Ask {word} to allow notifications</button>
+          Marshell can show a banner when a terminal needs you. <button type="button" className="notify-step__allow">Ask {word} to allow notifications</button>
         </p>
       )}
       {permission === "granted" && <p className="notify-step__state">Allowed. A banner never takes focus from what you are typing in.</p>}

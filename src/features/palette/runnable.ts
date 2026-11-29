@@ -22,11 +22,10 @@ export type RunFacts = {
   undoSave: boolean;
 };
 
-type Need = Exclude<keyof RunFacts, "sessions"> | "any session" | "two sessions";
+type Need = Exclude<keyof RunFacts, "sessions"> | "two sessions";
 
 const NEEDS: ReadonlyArray<[Need, readonly string[]]> = [
   ["focused", ["close", "rename", "focus-prompt", "find", "bookmark", "announce-status", "prompt-prev", "prompt-next", "move-up", "move-down"]],
-  ["any session", ["go-to-session"]],
   ["two sessions", ["move-up", "move-down"]],
   ["waiting", ["next-waiting"]],
   ["closed", ["reopen"]],
@@ -40,6 +39,6 @@ const NEEDS: ReadonlyArray<[Need, readonly string[]]> = [
 
 /** The palette commands that would do nothing now, each once; the palette leaves them out rather than list a row that does nothing. */
 export function cannotRun(f: RunFacts): readonly string[] {
-  const holds = (need: Need) => (need === "any session" ? f.sessions > 0 : need === "two sessions" ? f.sessions > 1 : f[need]);
+  const holds = (need: Need) => (need === "two sessions" ? f.sessions > 1 : f[need]);
   return [...new Set(NEEDS.filter(([need]) => !holds(need)).flatMap(([, ids]) => ids))];
 }

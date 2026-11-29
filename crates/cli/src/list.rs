@@ -1,4 +1,4 @@
-//! `marshell list [--json]`: the open sessions of the running app.
+//! `marshell list [--json]`: the open terminals of the running app.
 //!
 //! Exit codes: 0 listed, 1 the app is closed or could not be reached.
 
@@ -7,13 +7,15 @@ use marshell_protocol::api::{SessionInfo, SessionState};
 use serde::Serialize;
 use std::io::{self, Write};
 
-/// The table: a header and one row per session, padded with spaces. `"No sessions."` when there are none.
+/// The table: a header and one row per terminal, padded with spaces. `"No terminals."` when there are none.
 pub fn table(sessions: &[SessionInfo]) -> String {
     if sessions.is_empty() {
-        return "No sessions.".to_string();
+        return "No terminals.".to_string();
     }
     let admin = sessions.iter().any(|s| s.elevated);
-    let mut header: Vec<String> = ["#", "NAME", "AGENT", "STATE", "MODE"].map(String::from).into();
+    let mut header: Vec<String> = ["ID", "PROJECT", "NAME", "AGENT", "STATE", "MODE"]
+        .map(String::from)
+        .into();
     if admin {
         header.push("ADMIN".into());
     }
@@ -21,7 +23,8 @@ pub fn table(sessions: &[SessionInfo]) -> String {
     let mut rows = vec![header];
     for s in sessions {
         let mut row = vec![
-            s.number.to_string(),
+            s.tab_id.clone(),
+            project_name(&s.project),
             s.name.clone(),
             s.agent.clone().unwrap_or_else(|| "-".into()),
             state_word(s).to_string(),
@@ -49,11 +52,12 @@ pub fn table(sessions: &[SessionInfo]) -> String {
         .join("\n")
 }
 
-/// The sessions as a JSON array, one object per session.
+/// The terminals as a JSON array, one object per terminal.
 pub fn json(sessions: &[SessionInfo]) -> String {
     #[derive(Serialize)]
     struct Row<'a> {
-        number: u32,
+        id: &'a str,
+        /// The same as `id`: what alpha.2's skill and older scripts read.
         tab_id: &'a str,
         name: &'a str,
         agent: Option<&'a str>,
@@ -66,7 +70,7 @@ pub fn json(sessions: &[SessionInfo]) -> String {
     let rows: Vec<Row> = sessions
         .iter()
         .map(|s| Row {
-            number: s.number,
+            id: &s.tab_id,
             tab_id: &s.tab_id,
             name: &s.name,
             agent: s.agent.as_deref(),
@@ -78,6 +82,15 @@ pub fn json(sessions: &[SessionInfo]) -> String {
         })
         .collect();
     serde_json::to_string_pretty(&rows).unwrap_or_else(|_| "[]".into())
+}
+
+/// The last folder of a project path, split at both `/` and `\`, or `-` when there is none.
+fn project_name(project: &str) -> String {
+    project
+        .split(['/', '\\'])
+        .rfind(|part| !part.is_empty())
+        .unwrap_or("-")
+        .to_string()
 }
 
 fn state_word(s: &SessionInfo) -> &'static str {
@@ -130,41 +143,56 @@ mod tests {
 
     #[test]
     fn list_table_and_json() {
-        let mut shell = sample(2, "tab-b", SessionState::Exited { code: 3 });
+        let mut shell = sample("web", "tab-b", SessionState::Exited { code: 3 });
         shell.agent = None;
         shell.mode = None;
         shell.name = "build".into();
-        let sessions = vec![sample(1, "tab-a", SessionState::Running), shell];
+        let sessions = vec![sample("api", "tab-a", SessionState::Running), shell];
 
         let text = table(&sessions);
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 3, "{text}");
-        assert!(
-            lines[0].starts_with('#') && lines[0].contains("NAME") && lines[0].contains("STATE"),
+        assert_eq!(
+            lines[0].split_whitespace().collect::<Vec<_>>(),
+            ["ID", "PROJECT", "NAME", "AGENT", "STATE", "MODE", "CWD"],
+            "{text}"
+        );
+        assert_eq!(
+            lines[1].split_whitespace().take(4).collect::<Vec<_>>(),
+            ["tab-a", "work", "api", "claude"],
             "{text}"
         );
         assert!(
-            lines[1].contains("Session 1") && lines[1].contains("claude") && lines[1].contains("running"),
+            lines[1].contains("api") && lines[1].contains("claude") && lines[1].contains("running"),
             "{text}"
         );
         assert!(lines[2].contains("build") && lines[2].contains("exited"), "{text}");
         // Columns line up: every cell starts where the header's does.
         let name_col = lines[0].find("NAME").unwrap();
-        assert_eq!(lines[1].find("Session 1"), Some(name_col));
+        assert_eq!(lines[1].find("api"), Some(name_col));
         assert_eq!(lines[2].find("build"), Some(name_col));
         assert!(lines.iter().all(|l| l == &l.trim_end()), "no trailing spaces");
 
-        assert_eq!(table(&[]), "No sessions.");
+        assert_eq!(table(&[]), "No terminals.");
 
         let parsed: serde_json::Value = serde_json::from_str(&json(&sessions)).unwrap();
         assert_eq!(
             parsed[0],
             serde_json::json!({
-                "number": 1, "tab_id": "tab-a", "name": "Session 1", "agent": "claude", "state": "running",
+                "id": "tab-a", "tab_id": "tab-a", "name": "api", "agent": "claude", "state": "running",
                 "cwd": "C:\\work\\app", "project": "C:\\work", "mode": "plan",
                 "elevated": false,
             })
         );
+        // The id comes first, and no row has a number.
+        let keys: Vec<&str> = parsed[0].as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(
+            keys,
+            [
+                "id", "tab_id", "name", "agent", "state", "cwd", "project", "mode", "elevated"
+            ]
+        );
+        assert!(parsed[0].get("number").is_none());
         assert_eq!(parsed[1]["state"], "exited");
         assert!(parsed[1]["agent"].is_null() && parsed[1]["mode"].is_null());
         assert_eq!(json(&[]).trim(), "[]");
@@ -172,9 +200,9 @@ mod tests {
 
     #[test]
     fn an_elevated_row_is_marked_in_json_and_the_table() {
-        let mut admin = sample(2, "tab-b", SessionState::Running);
+        let mut admin = sample("web", "tab-b", SessionState::Running);
         admin.elevated = true;
-        let sessions = vec![sample(1, "tab-a", SessionState::Running), admin];
+        let sessions = vec![sample("api", "tab-a", SessionState::Running), admin];
         let text = table(&sessions);
         let lines: Vec<&str> = text.lines().collect();
         assert!(lines[0].contains("ADMIN"), "{text}");
@@ -191,14 +219,29 @@ mod tests {
     }
 
     #[test]
+    fn the_project_column_is_the_last_folder_or_a_dash() {
+        let mut slash = sample("api", "a", SessionState::Running);
+        slash.project = "/home/me/app/".into();
+        let mut back = sample("web", "b", SessionState::Running);
+        back.project = r"C:\work\site\".into();
+        let mut none = sample("docs", "c", SessionState::Running);
+        none.project = String::new();
+        let text = table(&[slash, back, none]);
+        let cols: Vec<Vec<&str>> = text.lines().map(|l| l.split_whitespace().collect()).collect();
+        assert_eq!(cols[1][1], "app", "{text}");
+        assert_eq!(cols[2][1], "site", "{text}");
+        assert_eq!(cols[3][1], "-", "{text}");
+    }
+
+    #[test]
     fn no_elevated_row_means_no_admin_column() {
-        let text = table(&[sample(1, "tab-a", SessionState::Running)]);
+        let text = table(&[sample("api", "tab-a", SessionState::Running)]);
         assert!(!text.contains("ADMIN"), "{text}");
     }
 
     #[test]
     fn a_running_row_whose_agent_ended_is_state_ended() {
-        let mut row = sample(5, "t", SessionState::Running);
+        let mut row = sample("db", "t", SessionState::Running);
         row.live = Some(ended_live());
         assert_eq!(state_word(&row), "ended");
         assert!(table(&[row.clone()]).contains("ended"));
@@ -211,7 +254,8 @@ mod tests {
 
     #[test]
     fn an_ended_row_is_state_ended() {
-        let parsed: serde_json::Value = serde_json::from_str(&json(&[sample(4, "t", SessionState::Ended)])).unwrap();
+        let parsed: serde_json::Value =
+            serde_json::from_str(&json(&[sample("ops", "t", SessionState::Ended)])).unwrap();
         assert_eq!(parsed[0]["state"], "ended");
     }
 }

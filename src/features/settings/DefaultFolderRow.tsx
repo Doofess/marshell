@@ -13,10 +13,10 @@ import "./DefaultFolderRow.css";
 
 const DASH = "–";
 const LABEL_ID = "default-folder-label";
-export const DEFAULT_FOLDER_HELP = "Where the shell panel and new sessions start when no folder is chosen and the shell profile sets none.";
+export const DEFAULT_FOLDER_HELP = "Where the shell panel and new terminals start when no folder is chosen and the shell profile sets none.";
 /** Said only for Marshell's own folder: a folder the person chose is never made. */
 export const MAKES_IT = "Marshell makes it when it's missing.";
-export const MISSING_LINE = "This folder isn't there now, so shells and sessions start in your home folder.";
+export const MISSING_LINE = "This folder isn't there now, so shells and terminals start in your home folder.";
 export const UNREADABLE = "Couldn't read the default folder. Try again in a moment.";
 
 export type DefaultFolderRowViewProps = {
@@ -29,7 +29,7 @@ export type DefaultFolderRowViewProps = {
   onReset: () => void;
 };
 
-/** Settings → Shell profiles → Default folder: where the shell panel and new sessions start when nothing else names a folder. */
+/** Settings → Shell profiles → Default folder: where the shell panel and new terminals start when nothing else names a folder. */
 export function DefaultFolderRowView({ folder, error, busy, chooseRef, onChoose, onReset }: DefaultFolderRowViewProps) {
   const path = folder === null ? DASH : (folder.path ?? "Your home folder");
   return (

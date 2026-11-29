@@ -104,7 +104,7 @@ export function ConsentCard({
           {d.skipsAll && (
             <p className="consent__handover">
               {name} is set to skip every permission prompt (<code>{d.skipsAll.setting}</code>), so Marshell can&apos;t ask you about anything. Turning it off lets each
-              session&apos;s mode decide; Bypass keeps today&apos;s behaviour.
+              terminal&apos;s mode decide; Bypass keeps today&apos;s behaviour.
             </p>
           )}
           <button type="button" className="consent__toggle" aria-expanded={open} onClick={onToggleDiff}>

@@ -26,9 +26,9 @@ describe("scripts api", () => {
     await allowScripts(endpoint, "C:/a", "h1");
     expect(call(allow)).toMatchObject({ url: "http://127.0.0.1:9/v1/scripts/allow", method: "POST", body: { cwd: "C:/a", hash: "h1" } });
 
-    const run = respond({ tab_id: "t1", number: 2 });
+    const run = respond({ tab_id: "t1" });
     vi.stubGlobal("fetch", run);
-    await expect(runScript(endpoint, { cwd: "C:/a", script: "run", hash: "h1" })).resolves.toEqual({ tab_id: "t1", number: 2 });
+    await expect(runScript(endpoint, { cwd: "C:/a", script: "run", hash: "h1" })).resolves.toEqual({ tab_id: "t1" });
     expect(call(run)).toMatchObject({ url: "http://127.0.0.1:9/v1/scripts/run", method: "POST", body: { cwd: "C:/a", script: "run", hash: "h1" } });
   });
 

@@ -35,7 +35,7 @@ export function SettingsShell({
         level={1}
         actions={
           <button type="button" className="settings__btn" onClick={onClose}>
-            Back to sessions
+            Back to terminals
           </button>
         }
       >

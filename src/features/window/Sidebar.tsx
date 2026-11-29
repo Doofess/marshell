@@ -254,12 +254,12 @@ export function Sidebar({
   const panel = shell ? shellLayout(height, lane.height, shell.collapsed, ROW_HEIGHT, shell.forceOpen) : null;
   const style = { inlineSize: width, ...(panel ? { "--shell-h": `${panel.height}px` } : {}), ...(footer || onOpenMenu ? {} : { "--footer-h": "0px" }) } as CSSProperties;
   return (
-    <aside ref={root} className="sidebar" style={style} data-shell={panel ? "" : undefined} aria-label="Sessions and approvals">
+    <aside ref={root} className="sidebar" style={style} data-shell={panel ? "" : undefined} aria-label="Terminals and approvals">
       <Lane requests={requests} sidebarHeight={height} renderCard={renderCard} onJump={onJumpRequest} />
       <div
         className="sidebar__list"
         role="listbox"
-        aria-label="Sessions"
+        aria-label="Terminals"
         onKeyDown={(e) => {
           // Esc on a row while Peek is open (a hover opened it): close it and go back to the terminal.
           if (e.key === "Escape" && peek.state && !e.defaultPrevented) {
@@ -287,7 +287,7 @@ export function Sidebar({
       })()}
       {menu && menuValid && onMenuRun !== undefined && (
         <ContextMenu
-          label={`Session ${rows.find((r) => r.id === menu.id)?.name ?? ""}`}
+          label={`Terminal ${rows.find((r) => r.id === menu.id)?.name ?? ""}`}
           items={menu.items}
           anchor={menu.anchor}
           onRun={(itemId) => {
@@ -296,8 +296,7 @@ export function Sidebar({
           }}
           onClose={({ refocus }) => {
             setMenu(null);
-            const n = rows.find((r) => r.id === menu.id)?.number;
-            if (refocus && n !== undefined) root.current?.querySelector<HTMLElement>(`[data-nav-row="${n}"]`)?.focus();
+            if (refocus) root.current?.querySelector<HTMLElement>(`[data-nav-row="${menu.id}"]`)?.focus();
           }}
         />
       )}

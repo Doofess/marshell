@@ -9,7 +9,7 @@ describe("ShortcutSheet", () => {
   it("lists every command that has a key, with the key written for the system", () => {
     const w = html("windows");
     const m = html("mac");
-    for (const c of COMMANDS.filter((c) => c.binding && !c.id.startsWith("focus-session-"))) {
+    for (const c of COMMANDS.filter((c) => c.binding)) {
       const escaped = c.label.replace(/'/g, "&#x27;");
       expect(w, c.id).toContain(escaped);
       expect(m, c.id).toContain(escaped);
@@ -18,12 +18,8 @@ describe("ShortcutSheet", () => {
     expect(m).toContain("⌘K");
     expect(m).not.toContain("Ctrl+Shift+K");
   });
-  it("shows the session keys once, as a range, not nine rows", () => {
-    const w = html("windows");
-    expect(w).toContain("Go to session 1 to 9");
-    expect(w).toContain("Ctrl+Shift+1 to 9");
-    expect(html("mac")).toContain("⌘1 to 9");
-    expect(w).not.toContain("Go to session 4<");
+  it("has no row that goes to a terminal by number", () => {
+    expect(html("windows")).not.toContain("Go to session");
   });
   it("teaches the navigation layer in its own words and says plain keys still reach the terminal", () => {
     const w = html("windows");
@@ -33,7 +29,7 @@ describe("ShortcutSheet", () => {
   });
   it("puts navigation first, and writes its chords with the navigation modifier", () => {
     const groups = sheetGroups("windows").map((g) => g.title);
-    expect(groups).toEqual(["Navigation", "Session", "Terminal", "Window", "App"]);
+    expect(groups).toEqual(["Navigation", "Terminals", "In the terminal", "Window", "App"]);
     const w = html("windows");
     expect(w).toContain("Go to the next terminal or panel");
     expect(w).toContain("Ctrl+Shift+Tab");
@@ -56,7 +52,6 @@ describe("ShortcutSheet", () => {
     for (const id of off) expect(labels).not.toContain(COMMANDS.find((c) => c.id === id)!.label);
     expect(labels).toContain("Command palette");
     expect(labels).toContain("Keyboard shortcuts");
-    expect(labels).toContain("Go to session 1 to 9");
   });
   it("drops a group with nothing left in it, and the rows that stand for commands that do not run", () => {
     const groups = sheetGroups("windows", undefined, (id) => COMMANDS.find((c) => c.id === id)?.group === "App");

@@ -24,6 +24,6 @@ export function perfLines(
   const tab = snapshot.sessions.find((s) => s.tab_id === tabId);
   if (tab) lines.push(`this tab ${tab.usage.processes} processes · ${mb(tab.usage.memory_bytes)} MB · cpu ${cpu(tab.usage.cpu_percent)}%`);
   const all = snapshot.sessions;
-  lines.push(`all tabs ${all.length} sessions · ${mb(sum(all.map((s) => s.usage.memory_bytes)))} MB · cpu ${cpu(sum(all.map((s) => s.usage.cpu_percent)))}%`);
+  lines.push(`all tabs ${all.length} terminals · ${mb(sum(all.map((s) => s.usage.memory_bytes)))} MB · cpu ${cpu(sum(all.map((s) => s.usage.cpu_percent)))}%`);
   return lines;
 }

@@ -955,7 +955,7 @@ pub async fn list(State(st): State<AppState>, Path(tab): Path<String>) -> Respon
             truncated,
         })
         .into_response(),
-        Ok(None) => (StatusCode::NOT_FOUND, "This session has no folder.").into_response(),
+        Ok(None) => (StatusCode::NOT_FOUND, "This terminal has no folder.").into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
@@ -1011,12 +1011,12 @@ mod tests {
         use marshell_protocol::api::{CommandState, SessionState};
         let row = SessionInfo {
             tab_id: "t1".into(),
-            number: 1,
             name: "s1".into(),
             agent: None,
             profile_id: "p".into(),
             cwd: repo.join("sub").to_string_lossy().into_owned(),
             project: repo.to_string_lossy().into_owned(),
+            subfolder: String::new(),
             mode: None,
             state: SessionState::Running,
             command: CommandState::Unknown,

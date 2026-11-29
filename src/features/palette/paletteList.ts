@@ -4,7 +4,7 @@ import { RECENT_LIMIT } from "../window/viewState";
 /** The five session modes, which sit behind "Change mode…" in the empty box. */
 export const MODE_IDS: readonly string[] = ["mode-manual", "mode-plan", "mode-auto-edit", "mode-full-auto", "mode-bypass"];
 
-const GROUP_ORDER: Command["group"][] = ["Session", "Terminal", "Window", "App"];
+const GROUP_ORDER: Command["group"][] = ["Terminals", "In the terminal", "Window", "App"];
 
 /**
  * The empty box's commands: `recent` is the saved ids that are offered and not moved, in order, no duplicates, at most RECENT_LIMIT;

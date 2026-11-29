@@ -1,13 +1,13 @@
 import { isTool, kindName, type SessionKind } from "../../components/AgentMark/kinds";
 import type { GlyphKind } from "../../components/StatusGlyph/glyphs";
+import type { Twin } from "../sidebar/labels";
 import type { RowModel } from "../sidebar/types";
 
 /** The board's columns, in order. Status and waiting are the two that flip. */
-export const COLUMNS = ["STATUS", "SESSION", "PROJECT / BRANCH", "AGENT", "WAITING", "CTX", "RECAP"] as const;
+export const COLUMNS = ["STATUS", "TERMINAL", "PROJECT / BRANCH", "AGENT", "WAITING", "CTX", "RECAP"] as const;
 
 export type BoardRow = {
   id: string;
-  number: number;
   name: string;
   where: string;
   agent: SessionKind;
@@ -20,6 +20,8 @@ export type BoardRow = {
   /** Needs the user: shown in the "Gate calls" group at the top. */
   gate: boolean;
   waitingMs?: number;
+  /** A repeated name's place in the list ("2 of 3"): heard, never drawn. */
+  twin?: Twin;
 };
 
 export const ROW_PX = 44;
@@ -68,7 +70,6 @@ export function boardRows(rows: RowModel[]): BoardRow[] {
     const manual = isTool(r.agent);
     return {
       id: r.id,
-      number: r.number,
       name: r.name,
       where: r.branch ? `${r.project} · ${r.branch}` : r.project,
       agent: r.agent,
@@ -80,14 +81,15 @@ export function boardRows(rows: RowModel[]): BoardRow[] {
       recap: r.recap?.text ?? "–",
       gate: r.status === "needs-permission" || r.status === "needs-question",
       waitingMs: r.waitingMs,
+      ...(r.twin ? { twin: r.twin } : {}),
     };
   });
 }
 
-/** Gate calls (oldest waiting first), then everything else by session number. */
+/** Gate calls (oldest waiting first, ties in the order given), then everything else in the order given (the sidebar's). */
 export function splitGroups(rows: BoardRow[]): { gate: BoardRow[]; others: BoardRow[] } {
-  const gate = rows.filter((r) => r.gate).sort((a, b) => (b.waitingMs ?? 0) - (a.waitingMs ?? 0) || a.number - b.number);
-  const others = rows.filter((r) => !r.gate).sort((a, b) => a.number - b.number);
+  const gate = rows.filter((r) => r.gate).sort((a, b) => (b.waitingMs ?? 0) - (a.waitingMs ?? 0));
+  const others = rows.filter((r) => !r.gate);
   return { gate, others };
 }
 
@@ -130,6 +132,9 @@ export function boardHeight(f: { gate: BoardRow[]; others: BoardRow[]; hidden: n
   return HEAD_PX + (f.gate.length ? GROUP_PX : 0) + (f.others.length ? GROUP_PX : 0) + (f.gate.length + f.others.length) * ROW_PX + (f.hidden > 0 ? MORE_PX : 0) + (cardOpen ? CARD_PX : 0);
 }
 
-/** The accessible name: number first, then every value the row shows, so label-in-name holds. */
+/**
+ * The accessible name: the name first, then every value the row shows, so label-in-name holds. A repeated name's place
+ * comes right after the name ("pwsh, 2 of 3, …"), as in the sidebar row's.
+ */
 export const boardRowLabel = (r: BoardRow): string =>
-  `Session ${r.number}, ${r.name}, ${r.statusText.toLowerCase()}, ${r.where}, ${r.agentName}, waiting ${r.waitingText.toLowerCase()}, context ${r.ctxText}, ${r.recap}`;
+  `${r.name}${r.twin ? `, ${r.twin.index} of ${r.twin.of}` : ""}, ${r.statusText.toLowerCase()}, ${r.where}, ${r.agentName}, waiting ${r.waitingText.toLowerCase()}, context ${r.ctxText}, ${r.recap}`;

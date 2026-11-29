@@ -7,10 +7,10 @@ describe("autoOpenNote", () => {
     expect(autoOpenNote("claude", { claude: "installed" })).toBeNull();
   });
   it("says whose hooks aren't set up", () => {
-    for (const state of ["none", "partial", "orphaned", undefined] as const) expect(autoOpenNote("codex", { codex: state })).toBe("Not in this session: Codex's hooks aren't set up.");
+    for (const state of ["none", "partial", "orphaned", undefined] as const) expect(autoOpenNote("codex", { codex: state })).toBe("Not in this terminal: Codex's hooks aren't set up.");
   });
   it("says an agent that reports no file writes", () => {
-    expect(autoOpenNote("my-agent", {})).toBe("Not in this session: my-agent reports no file writes.");
+    expect(autoOpenNote("my-agent", {})).toBe("Not in this terminal: my-agent reports no file writes.");
   });
 });
 

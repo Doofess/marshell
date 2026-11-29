@@ -4,7 +4,7 @@ import { nameContainsLabel } from "../../lib/labelInName";
 import { bannerFor } from "./banner";
 import { OsBanner } from "./OsBanner";
 
-const perm = { kind: "needs-permission" as const, number: 3, name: "api-server", project: "my-app", detail: "npm test" };
+const perm = { kind: "needs-permission" as const, name: "api-server", project: "my-app", detail: "npm test" };
 const OSES = ["windows", "mac", "linux"] as const;
 const html = (os: (typeof OSES)[number], risky = false) => renderToStaticMarkup(<OsBanner os={os} banner={bannerFor({ ...perm, risky }, os)!} />);
 
@@ -17,7 +17,7 @@ describe("OsBanner", () => {
       expect(h).toContain(">Marshell<");
       expect(h).toContain("api-server needs you");
       expect(h).toContain("Wants to run `npm test`");
-      expect(h).toContain("Session 3 · my-app");
+      expect(h).toContain("my-app · api-server");
     });
     it(`${os}: one button per action, each named by its own text`, () => {
       const h = html(os);

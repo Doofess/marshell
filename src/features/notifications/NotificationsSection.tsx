@@ -78,10 +78,10 @@ export function NotificationsView({
         <section className="notifications-dialog__group" aria-label="Notification centre">
           <h3 className="notifications-dialog__name">Notification centre</h3>
           <Switch
-            label="Open sessions from the notification centre"
+            label="Open terminals from the notification centre"
             checked={link}
             onChange={(on) => onLink?.(on)}
-            reason="Adds a marshell:// link for your Windows account. It can only bring Marshell forward and select a session."
+            reason="Adds a marshell:// link for your Windows account. It can only bring Marshell forward and select a terminal."
           />
         </section>
       )}

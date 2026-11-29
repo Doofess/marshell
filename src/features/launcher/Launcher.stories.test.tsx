@@ -11,8 +11,8 @@ describe("the launcher stories", () => {
     expect(names.length).toBeGreaterThanOrEqual(9);
     for (const n of names) expect((render(n).match(/class="theme-pair__panel"/g) ?? []).length, n).toBeGreaterThanOrEqual(n === "Interactive" ? 0 : 2);
   });
-  it("show the new session's number, 4, because 4 is the lowest one free", () => {
-    expect(render("Empty")).toContain("session 4");
+  it("say nothing of a number for the new terminal", () => {
+    expect(render("Empty")).not.toMatch(/\b(?:session|terminal) \d/i);
   });
   it("show a typed path that exists and one that doesn't", () => {
     expect(render("TypedPathFound")).toContain("Use");

@@ -180,35 +180,41 @@ async fn cwd_with_space() {
     assert!(text(&got.bytes).contains(&name), "cwd output: {}", text(&got.bytes));
 }
 
-/// The session sees its number and agent in its environment.
+/// The session sees its terminal id (its tab id) and agent in its environment, and no session number, even one the app itself
+/// inherited from a terminal an older build opened.
 #[cfg(windows)]
 #[tokio::test]
-async fn session_env_has_number() {
+async fn session_env_has_terminal_id() {
+    // No other test in this binary reads or sets it, so setting the process environment cannot race one.
+    unsafe { std::env::set_var("MARSHELL_SESSION_NUMBER", "3") };
     let (core, _home) = core().await;
     let shell = vec![
         "cmd".to_string(),
         "/c".to_string(),
-        "echo env=%MARSHELL_SESSION_NUMBER%,%MARSHELL_AGENT%".to_string(),
+        "echo env=%MARSHELL_TERMINAL_ID%,%MARSHELL_AGENT%,%MARSHELL_SESSION_NUMBER%".to_string(),
     ];
     let tab = create(&core, shell, None).await.unwrap();
+    // cmd leaves an unset variable as its own name.
+    let want = format!("env={tab},shell,%MARSHELL_SESSION_NUMBER%");
     let mut ws = connect(&core, &tab, 0).await;
-    let got = read_until(&mut ws, Duration::from_secs(10), |b| text(b).contains("env=1,shell")).await;
-    assert!(text(&got.bytes).contains("env=1,shell"), "output: {}", text(&got.bytes));
+    let got = read_until(&mut ws, Duration::from_secs(10), |b| text(b).contains(&want)).await;
+    assert!(text(&got.bytes).contains(&want), "output: {}", text(&got.bytes));
 }
 
 #[cfg(unix)]
 #[tokio::test]
-async fn session_env_has_number() {
+async fn session_env_has_terminal_id() {
     let (core, _home) = core().await;
     let shell = vec![
         "sh".to_string(),
         "-c".to_string(),
-        "echo env=$MARSHELL_SESSION_NUMBER,$MARSHELL_AGENT".to_string(),
+        "echo env=$MARSHELL_TERMINAL_ID,$MARSHELL_AGENT,$MARSHELL_SESSION_NUMBER.".to_string(),
     ];
     let tab = create(&core, shell, None).await.unwrap();
+    let want = format!("env={tab},shell,.");
     let mut ws = connect(&core, &tab, 0).await;
-    let got = read_until(&mut ws, Duration::from_secs(10), |b| text(b).contains("env=1,shell")).await;
-    assert!(text(&got.bytes).contains("env=1,shell"), "output: {}", text(&got.bytes));
+    let got = read_until(&mut ws, Duration::from_secs(10), |b| text(b).contains(&want)).await;
+    assert!(text(&got.bytes).contains(&want), "output: {}", text(&got.bytes));
 }
 
 #[tokio::test]

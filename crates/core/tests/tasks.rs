@@ -1346,13 +1346,13 @@ fn remove_plan_commands_and_warnings() {
     let (plan, _) = tasks::plan_remove(&task, 1, &home);
     assert_eq!(
         plan.warnings,
-        vec!["Closes 1 session running in this worktree.".to_string()]
+        vec!["Closes 1 terminal running in this worktree.".to_string()]
     );
     assert_eq!(plan.sessions, 1);
     let (plan, _) = tasks::plan_remove(&task, 2, &home);
     assert_eq!(
         plan.warnings,
-        vec!["Closes 2 sessions running in this worktree.".to_string()]
+        vec!["Closes 2 terminals running in this worktree.".to_string()]
     );
 }
 
@@ -1371,7 +1371,6 @@ async fn remove_closes_sessions_and_deletes_everything() {
     // A tab from an earlier run of the app, in the task folder.
     let old = marshell_protocol::api::SavedTab {
         tab_id: "old".into(),
-        number: 9,
         name: "Old".into(),
         agent: None,
         profile_id: "sleeper".into(),
@@ -1752,7 +1751,7 @@ async fn remove_closes_the_shell_panel_in_the_task_folder() {
     assert_eq!(plan.sessions, 1);
     assert_eq!(
         plan.warnings,
-        vec!["Closes 1 session running in this worktree.".to_string()]
+        vec!["Closes 1 terminal running in this worktree.".to_string()]
     );
 
     let req = RemoveRequest {
@@ -2083,7 +2082,7 @@ async fn merge_with_remove_shows_and_checks_the_sessions_it_closes() {
     let plan = merge_plan_of(&app, &task, true).await;
     assert_eq!(
         plan["warnings"],
-        serde_json::json!(["Closes 1 session running in this worktree."])
+        serde_json::json!(["Closes 1 terminal running in this worktree."])
     );
 
     // A request that didn't show the line is refused, and nothing is closed or merged.

@@ -57,8 +57,8 @@ describe("Sidebar", () => {
     expect(h).toContain("--footer-h:0px");
     expect(html()).not.toContain("--footer-h");
   });
-  it("keeps the lane header when nothing waits", () => {
-    expect(html({ requests: [] })).toContain("All clear");
+  it("draws no lane when nothing waits", () => {
+    expect(html({ requests: [] })).not.toContain("lane");
   });
   it("sets its own width", () => {
     expect(html({ width: 300 })).toContain("inline-size:300px");
@@ -74,11 +74,11 @@ describe("Sidebar: the session list scrolls", () => {
   it("renders every session, however many: the list scrolls instead of leaving rows out", () => {
     const h = html({ rows: twenty, height: 800 });
     expect((h.match(/role="option"/g) ?? []).length).toBe(20);
-    expect(h).not.toContain("more sessions");
+    expect(h).not.toContain("more terminals");
     expect(h).not.toContain("sidebar__more");
   });
   it("makes the list itself the listbox, so the scroller and the semantics are one element", () => {
-    expect(html()).toMatch(/<div class="sidebar__list" role="listbox" aria-label="Sessions">/);
+    expect(html()).toMatch(/<div class="sidebar__list" role="listbox" aria-label="Terminals">/);
   });
   it("keeps one tab stop, on the selected row", () => {
     const h = html({ rows: twenty, height: 800, selectedId: "s19" });
@@ -126,7 +126,7 @@ describe("Sidebar: rename and reorder", () => {
   it("marks every visible session selected and the focused one with data-focused, only when visible ids are passed", () => {
     const [a, b, c] = SCENARIO_ROWS.map((r) => r.id);
     const h = html({ visibleIds: [a!, b!], selectedId: b });
-    const row = (id: string) => h.match(new RegExp(`<div[^>]*data-nav-row="${SCENARIO_ROWS.find((r) => r.id === id)!.number}"[^>]*>`))![0];
+    const row = (id: string) => h.match(new RegExp(`<div[^>]*data-nav-row="${SCENARIO_ROWS.find((r) => r.id === id)!.id}"[^>]*>`))![0];
     expect(row(a!)).toContain('aria-selected="true"');
     expect(row(b!)).toContain('aria-selected="true"');
     expect(row(c!)).toContain('aria-selected="false"');

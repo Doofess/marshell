@@ -29,7 +29,7 @@ export function RegionComment({ target, busy, error, onAdd, onCancel }: Props) {
   const add = () => {
     if (!disabled) onAdd(text);
   };
-  const where = target === null ? "No session to add it to." : "refused" in target ? target.refused : target.via === "paste" ? `Adds to ${target.name}` : "Copies to the clipboard";
+  const where = target === null ? "No terminal to add it to." : "refused" in target ? target.refused : target.via === "paste" ? `Adds to ${target.name}` : "Copies to the clipboard";
   return (
     <div className="region-comment" role="group" aria-label="Region comment" onKeyDown={(e) => popoverKeyDown(e, onCancel)}>
       <label className="region-comment__label" htmlFor={id}>

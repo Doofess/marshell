@@ -20,10 +20,10 @@ describe("copyRecordingPath", () => {
     expect(announce).toHaveBeenCalledWith("Copied the recording's path.");
   });
   it("gives the reason when there is no recording", async () => {
-    vi.spyOn(sessions, "recordingPath").mockRejectedValue(new Error("This session has no recording."));
+    vi.spyOn(sessions, "recordingPath").mockRejectedValue(new Error("This terminal has no recording."));
     vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn() } });
     const announce = vi.fn();
     await copyRecordingPath(ep, "t", announce);
-    expect(announce).toHaveBeenCalledWith("Couldn't copy the recording's path: This session has no recording.");
+    expect(announce).toHaveBeenCalledWith("Couldn't copy the recording's path: This terminal has no recording.");
   });
 });

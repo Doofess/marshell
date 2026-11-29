@@ -73,7 +73,7 @@ describe("COMMANDS", () => {
 
   it("binds Review this task's changes to Ctrl+Shift+R (Cmd+R on macOS) in the Sessions group", () => {
     const c = commandById("review-task");
-    expect(c).toMatchObject({ label: "Review this task's changes", group: "Session", binding: { code: "KeyR" } });
+    expect(c).toMatchObject({ label: "Review this task's changes", group: "Terminals", binding: { code: "KeyR" } });
     expect(win("review-task")).toBe("Ctrl+Shift+R");
     expect(mac("review-task")).toBe("⌘R");
     // The cheat sheet lists every command in COMMANDS, so this one is on it.
@@ -100,7 +100,7 @@ describe("COMMANDS", () => {
   it("moves a session up or down the list with Alt+Shift+Up and Down", () => {
     expect(win("move-up")).toBe("Alt+Shift+↑");
     expect(win("move-down")).toBe("Alt+Shift+↓");
-    expect(commandById("move-up").group).toBe("Session");
+    expect(commandById("move-up").group).toBe("Terminals");
   });
 
   it("the split commands are gone", () => {
@@ -125,8 +125,8 @@ describe("COMMANDS", () => {
   it("jumps between prompts with PageUp and PageDown under Terminal", () => {
     const prev = commandById("prompt-prev");
     const next = commandById("prompt-next");
-    expect(prev).toMatchObject({ label: "Jump to the previous prompt", group: "Terminal", binding: { code: "PageUp" } });
-    expect(next).toMatchObject({ label: "Jump to the next prompt", group: "Terminal", binding: { code: "PageDown" } });
+    expect(prev).toMatchObject({ label: "Jump to the previous prompt", group: "In the terminal", binding: { code: "PageUp" } });
+    expect(next).toMatchObject({ label: "Jump to the next prompt", group: "In the terminal", binding: { code: "PageDown" } });
     expect(shortcutLabel(prev.binding!, "windows")).toBe("Ctrl+Shift+PageUp");
     expect(shortcutLabel(next.binding!, "mac")).toBe("⌘PageDown");
   });
@@ -147,20 +147,9 @@ describe("COMMANDS", () => {
 });
 
 describe("session numbers", () => {
-  it("goes to sessions 1 to 9 with Ctrl+Shift+1 to 9 (Cmd+1 to 9 on macOS), not Ctrl+digit, which terminals read as control codes", () => {
-    for (let n = 1; n <= 9; n++) {
-      const c = commandById(`focus-session-${n}`);
-      expect(c.label).toBe(`Go to session ${n}`);
-      expect(shortcutLabel(c.binding!, "windows")).toBe(`Ctrl+Shift+${n}`);
-      expect(shortcutLabel(c.binding!, "linux")).toBe(`Ctrl+Shift+${n}`);
-      expect(shortcutLabel(c.binding!, "mac")).toBe(`⌘${n}`);
-    }
-  });
-  it("reaches sessions past nine from the palette, by their number", () => {
-    const c = commandById("go-to-session");
-    expect(c.binding).toBeUndefined();
-    expect(c.label).toContain("Go to session");
-    expect(c.label).toContain("12");
+  it("no command goes to a terminal by number", () => {
+    for (const c of COMMANDS) expect(c.id, c.id).not.toMatch(/^focus-session-|^go-to-session$/);
+    for (const c of COMMANDS) expect(c.binding?.code ?? "", c.id).not.toMatch(/^Digit[1-9]$/);
   });
 });
 
@@ -181,7 +170,7 @@ describe("capture", () => {
   it("is Capture screen region under Terminal, on Ctrl+Shift+X, and clashes with nothing on any system", () => {
     const c = commandById("capture");
     expect(c.label).toBe("Capture screen region");
-    expect(c.group).toBe("Terminal");
+    expect(c.group).toBe("In the terminal");
     expect(c.binding?.code).toBe("KeyX");
     expect(shortcutLabel(c.binding!, "windows")).toBe("Ctrl+Shift+X");
     expect(shortcutLabel(c.binding!, "linux")).toBe("Ctrl+Shift+X");
@@ -201,15 +190,15 @@ describe("diagnostics command", () => {
 
 describe("edit-references command", () => {
   it("is in Tools with no key of its own", () => {
-    expect(commandById("edit-references")).toMatchObject({ label: "Edit this project's references", group: "Session" });
+    expect(commandById("edit-references")).toMatchObject({ label: "Edit this project's references", group: "Terminals" });
     expect(commandById("edit-references").binding).toBeUndefined();
   });
 });
 
 describe("repo script commands", () => {
   it("are Run and Stop in App, with no key of their own", () => {
-    expect(commandById("run-script")).toMatchObject({ label: "Run the repo's run script", group: "Session" });
-    expect(commandById("stop-script")).toMatchObject({ label: "Stop the repo's run script", group: "Session" });
+    expect(commandById("run-script")).toMatchObject({ label: "Run the repo's run script", group: "Terminals" });
+    expect(commandById("stop-script")).toMatchObject({ label: "Stop the repo's run script", group: "Terminals" });
     expect(commandById("run-script").binding).toBeUndefined();
     expect(commandById("stop-script").binding).toBeUndefined();
   });
@@ -233,7 +222,7 @@ describe("settings command", () => {
 
 describe("the four groups", () => {
   it("puts every command in one of the four groups, each group contiguous and in order", () => {
-    const order = ["Session", "Terminal", "Window", "App"];
+    const order = ["Terminals", "In the terminal", "Window", "App"];
     const seen = COMMANDS.map((c) => order.indexOf(c.group));
     expect(seen.every((g) => g >= 0)).toBe(true);
     expect([...seen].sort((a, b) => a - b)).toEqual(seen);

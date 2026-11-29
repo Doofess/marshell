@@ -11,8 +11,6 @@ import { topAction } from "../sessions/useNavigation";
 const BIG = { width: 1700, height: 900 } as const;
 const html = (p: Partial<Parameters<typeof MainWindow>[0]> = {}) => renderToStaticMarkup(<MainWindow width={1180} height={800} selectedId="working" {...p} />);
 
-const NUM: Record<string, number> = { "api-server": 3, billing: 1, infra: 2, landing: 5, search: 6 };
-
 describe("MainWindow: default", () => {
   it("keeps the ended agent's mode as text while its shell runs, with no button semantics or tab stop", () => {
     const row = { ...SCENARIO_ROWS[0]!, status: "ended" as const, mode: "plan" as const };
@@ -37,14 +35,14 @@ describe("MainWindow: default", () => {
     expect((h.match(/class="scripted-terminal" role="group" aria-label="Terminal for/g) ?? []).length).toBe(1);
   });
   it("shows the lane, with the oldest request expanded", () => {
-    expect(h).toContain("Needs you · 2");
+    expect(h).toContain('aria-label="Needs you"');
     expect(h).toContain("Which AWS region");
   });
   it("has Windows window controls and a palette button in the bar", () => {
     for (const s of ["Minimize", "Maximize", "Close", "Command palette"]) expect(h, s).toContain(`aria-label="${s}"`);
   });
   it("shows the session the user selected in the header", () => {
-    expect(h).toContain('aria-label="Session 3, api-server"');
+    expect(h).toContain('aria-label="my-app · api-server"');
   });
 });
 
@@ -123,7 +121,7 @@ describe("MainWindow: the palette button says what it is", () => {
     expect(h).not.toContain("M1 5h8M5 1v8");
   });
   it("names what it opens and the shortcut in its tooltip", () => {
-    expect(html()).toContain("Search sessions, projects and commands (Ctrl+Shift+K)");
+    expect(html()).toContain("Search terminals, projects and commands (Ctrl+Shift+K)");
     expect(html({ os: "mac" })).toContain("(⌘K)");
   });
   it("uses the same magnifier in the rail, where there is room for the icon only", () => {
@@ -264,7 +262,7 @@ describe("MainWindow: the shell panel in the sidebar", () => {
     }
   });
   it("has its own button for opening it as a session, named for the shell", () => {
-    expect(html(tall)).toContain('aria-label="Open PowerShell as a session"');
+    expect(html(tall)).toContain('aria-label="Move PowerShell to the list"');
   });
 });
 
@@ -299,13 +297,13 @@ describe("MainWindow: with no sessions", () => {
   for (const [name, p] of Object.entries(variants)) {
     it(`renders the empty state instead of throwing (${name})`, () => {
       const h = html({ rows: [], requests: [], selectedId: "none", ...p });
-      expect(h).toContain("No sessions yet. Start one with Ctrl+Shift+T.");
+      expect(h).toContain("No terminals yet. Start one with Ctrl+Shift+T.");
       expect(h).not.toContain('aria-label="Terminal for');
       expect(h).not.toContain('<form class="composer"');
     });
   }
   it("says the launcher shortcut for the platform", () => {
-    expect(html({ rows: [], requests: [], selectedId: "none", os: "mac" })).toContain("No sessions yet. Start one with ⌘T.");
+    expect(html({ rows: [], requests: [], selectedId: "none", os: "mac" })).toContain("No terminals yet. Start one with ⌘T.");
   });
   it("still has the bar and the window controls", () => {
     const h = html({ rows: [], requests: [], selectedId: "none" });
@@ -445,13 +443,13 @@ describe("MainWindow: focus mode and the sidebar width", () => {
 
 describe("MainWindow: keyboard navigation", () => {
   it("shows that nothing is selected, and the status bar says so", () => {
-    expect(html({ noneSelected: true })).toContain("No session selected · Tab to select a terminal");
+    expect(html({ noneSelected: true })).toContain("No terminal selected · Tab to select a terminal");
   });
   it("says it without a status bar too (the live window has none)", () => {
-    expect(html({ noneSelected: true, statusBar: false })).toContain("No session selected · Tab to select a terminal");
+    expect(html({ noneSelected: true, statusBar: false })).toContain("No terminal selected · Tab to select a terminal");
   });
   it("draws the cursor and its hint inside the window", () => {
-    const h = html({ navCursor: { rect: { x: 0, y: 40, w: 288, h: 56 }, label: "Session 1, billing" } });
+    const h = html({ navCursor: { rect: { x: 0, y: 40, w: 288, h: 56 }, label: "billing" } });
     expect(h).toContain('class="nav-cursor"');
     expect(h).toContain("Release Ctrl+Shift to select · Backspace for none");
   });
@@ -459,9 +457,9 @@ describe("MainWindow: keyboard navigation", () => {
     const h = html();
     expect(h).toContain('data-nav-pane="0"');
     expect(h).not.toContain('data-nav-pane="1"');
-    expect(h).toMatch(/data-nav-row="\d+"/);
+    expect(h).toMatch(/data-nav-row="[^"]+"/);
     expect(h).toContain('data-nav-top="palette"');
-    expect(html({ width: 940 })).toMatch(/<button[^>]*rail__item[^>]*data-nav-row="\d+"|<button[^>]*data-nav-row="\d+"[^>]*rail__item/);
+    expect(html({ width: 940 })).toMatch(/<button[^>]*rail__item[^>]*data-nav-row="[^"]+"|<button[^>]*data-nav-row="[^"]+"[^>]*rail__item/);
   });
 });
 
@@ -591,7 +589,7 @@ describe("MainWindow: the panel buttons", () => {
       expect(t).toContain('aria-disabled="true"');
       expect(t).not.toMatch(/\sdisabled/);
       expect(t).toContain('aria-expanded="false"');
-      expect(t).toContain('title="The side pane shows beside a session"');
+      expect(t).toContain('title="The side pane shows beside a terminal"');
     }
   });
   it("are aria-disabled while a main view replaces the terminal", () => {
@@ -604,10 +602,10 @@ describe("MainWindow: the panel buttons", () => {
     const h = withProps({ rows: [], selectedId: undefined, pane: <p>the pane</p>, paneShown: true, paneAlone: true });
     expect(h).toContain('data-pane="fill"');
     expect(h).toContain("the pane");
-    expect(h).not.toContain("No sessions yet.");
+    expect(h).not.toContain("No terminals yet.");
   });
   it("with no session a closed pane shows the empty state", () => {
-    expect(withProps({ rows: [], selectedId: undefined, pane: <p>the pane</p>, paneShown: false, paneAlone: true })).toContain("No sessions yet.");
+    expect(withProps({ rows: [], selectedId: undefined, pane: <p>the pane</p>, paneShown: false, paneAlone: true })).toContain("No terminals yet.");
   });
   it("the panel buttons work with no session", () => {
     const bs = buttons(withProps({ rows: [], selectedId: undefined, pane: stand, paneShown: true, paneAlone: true }));
@@ -692,7 +690,7 @@ describe("MainWindow: mainView", () => {
     expect(main(h)).not.toContain("scripted-terminal");
     expect(main(h)).not.toContain("preview-stand-in");
     expect(html({ mainView: view, rows: [] })).toContain("history-stand-in");
-    expect(html({ mainView: view, rows: [] })).not.toContain("No sessions yet");
+    expect(html({ mainView: view, rows: [] })).not.toContain("No terminals yet");
   });
   it("keeps the sidebar and the session header", () => {
     const h = html({ mainView: view });
