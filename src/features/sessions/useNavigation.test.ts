@@ -5,7 +5,7 @@ import { reduce } from "../../lib/navigation/machine";
 import { GRID_CONTEXT, GRID_LAYOUT, NAMES } from "../../lib/navigation/fixtures";
 import { INITIAL_NAV } from "../../lib/navigation/types";
 import { dispatchPage } from "../browser/pageStore";
-import { claimsKey, focusKindOf, labelOf, setNavState, step, subscribeNav, topAction, topName } from "./useNavigation";
+import { claimsKey, focusKindOf, labelOf, navNames, setNavState, step, subscribeNav, topAction, topName } from "./useNavigation";
 
 const key = (code: string, mods: { ctrl?: boolean; shift?: boolean } = { ctrl: true, shift: true }) => ({ code, key: code, ctrlKey: mods.ctrl ?? false, shiftKey: mods.shift ?? false, altKey: false, metaKey: false });
 
@@ -37,14 +37,24 @@ describe("topAction", () => {
 describe("labelOf", () => {
   it("the cursor's hint on a panel is its name", () => {
     const ctx = { ...GRID_CONTEXT, side: [{ id: "browser", name: "Browser" }, { id: "files", name: "Files" }] };
-    expect(labelOf({ kind: "side", panel: "browser" }, ctx)).toBe("Browser");
-    expect(labelOf({ kind: "side", panel: "files" }, ctx)).toBe("Files");
+    expect(labelOf({ kind: "side", panel: "browser" }, ctx, {})).toBe("Browser");
+    expect(labelOf({ kind: "side", panel: "files" }, ctx, {})).toBe("Files");
   });
   it("a row is named by its label, or Terminal when there is none", () => {
     const ctx = { panes: [null], layout: [], names: { "tab-a": "billing · api" } };
-    expect(labelOf({ kind: "row", id: "tab-a" }, ctx)).toBe("billing · api");
-    expect(labelOf({ kind: "row", id: "tab-z" }, ctx)).toBe("Terminal");
-    expect(labelOf({ kind: "pane", index: 0 }, { ...ctx, panes: ["tab-a"] })).toBe("billing · api");
+    const drawn = { "tab-a": "billing · api" };
+    expect(labelOf({ kind: "row", id: "tab-a" }, ctx, drawn)).toBe("billing · api");
+    expect(labelOf({ kind: "row", id: "tab-z" }, ctx, drawn)).toBe("Terminal");
+    expect(labelOf({ kind: "pane", index: 0 }, { ...ctx, panes: ["tab-a"] }, drawn)).toBe("billing · api");
+  });
+  it("the hint draws a repeated name without its place, which only the receipts say", () => {
+    const pwsh = { project: "billing", name: "pwsh" };
+    const { spoken, drawn } = navNames([{ ...pwsh, id: "a", twin: { index: 1, of: 2 } }, { ...pwsh, id: "b", twin: { index: 2, of: 2 } }, { project: "", name: "api", id: "c" }]);
+    expect(spoken).toEqual({ a: "billing · pwsh, 1 of 2", b: "billing · pwsh, 2 of 2", c: "api" });
+    expect(drawn).toEqual({ a: "billing · pwsh", b: "billing · pwsh", c: "api" });
+    const ctx = { panes: ["b"], layout: [], names: spoken };
+    expect(labelOf({ kind: "row", id: "b" }, ctx, drawn)).toBe("billing · pwsh");
+    expect(labelOf({ kind: "pane", index: 0 }, ctx, drawn)).toBe("billing · pwsh");
   });
 });
 

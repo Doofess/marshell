@@ -168,7 +168,7 @@ import { recordSetupDetection, type SetupDetections } from "./setupDetections";
 import { fetchSessionCommand, sessionResumeCommand } from "./resumeCommand";
 import { holdsResume, offersModeChange, offersResume, resumeBlockedReason, resumeStateOf, sessionRunning } from "./resumeState";
 import { PAUSED_TYPING_TEXT, agentLabel, SessionActions, closeBarText, needsCloseConfirm, pauseBarStale, pauseBarText, reopenBarText, restartBarStale, restartBarText } from "./sessionActions";
-import { topAction, useNavigation } from "./useNavigation";
+import { navNames, topAction, useNavigation } from "./useNavigation";
 import type { NavEffect } from "../../lib/navigation/types";
 import { installTabHold, sendHeldTab } from "../../lib/navigation/tabHold";
 import { Toast } from "./Toast";
@@ -179,7 +179,6 @@ import { handedOff } from "./handOff";
 import { focusShellTerminal, shellAutoFolded, shellTerminalFocused } from "./shellPanelFocus";
 import { shellPanelAsk } from "./shellPanelAsk";
 import { shellRespawn } from "./shellRespawn";
-import { spokenLabel } from "../sidebar/labels";
 import { ENDED_PHRASE, lastSegment, nameAgents, planRing } from "./toRow";
 import { useSessions } from "./useSessions";
 
@@ -1799,7 +1798,7 @@ export function LiveApp() {
   // Keyboard navigation (hold Ctrl+Shift): the cursor reaches the terminal, the session rows and the top bar.
   const paneOf = (id: string | null | undefined) => (id && infos.some((i) => i.tab_id === id) ? id : null);
   const navPanes = [paneOf(focusedId)];
-  const navNames = useMemo(() => Object.fromEntries(rows.map((r) => [r.id, spokenLabel(r)])), [rows]);
+  const navNamed = useMemo(() => navNames(rows), [rows]);
   // Each panel of the side pane on screen is a stop of the Tab chord; which one has the keyboard is `panelFocus`, so the chord knows which
   // stop it is leaving.
   // A "select-pane" that hid the covering pane, or put an expanded panel back: the receipt that follows it says so too (the announcer holds one notice).
@@ -1875,7 +1874,8 @@ export function LiveApp() {
     enabled: os !== undefined && !launcherOpen && overlay === null && review === null,
     panes: navPanes,
     selectedPane: 0,
-    names: navNames,
+    names: navNamed.spoken,
+    drawn: navNamed.drawn,
     side: panelsOn.map((id) => ({ id, name: PANEL_LABEL[id] })),
     sideFocused: panelFocus,
     root: ref,
