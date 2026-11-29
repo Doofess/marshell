@@ -2588,6 +2588,58 @@ Decisions from the 2026-10-10 coverage audit (`docs/superpowers/plan-coverage-au
         - **Next waiting (Ctrl+Shift+N) still goes to a card first while cards exist,** so a request the hook holds can be answered where it lands. From 6aa-2b, with no cards, it goes to the oldest waiting terminal.
         - **The lane keeps its 40% cap until 6aa-2b.** A request it can't show is reached by its row and Ctrl+Shift+N, as decision 14 has it.
         - **"Session" stays** in Resume session, History and its Go to session, `Couldn't resume the session: `, and what the Doctor says a CLI loads into each conversation.
+    - **Slice 6aa-2 decisions (2026-11-29): unread terminals.** The user answered two rounds of questions on 2026-11-29. The second round came after the user asked for the design to be read again from a UX point of view. These decisions build 6aa decision 5 and the 6aa rulings "Seen means drawn in the main area of a focused window" and "6aa-2 comes before projects exist", and they settle that block's question of how `UiView` reports what is on screen. Plan: `docs/superpowers/plans/2026-11-29-phase-6aa-2-unread.md`.
+      1. **"Unread" is the one word** for what a person reads or hears: on the row's tooltip, in accessible names and in the commands. "Unseen" goes from the screen and from speech, including the glyph's "Done, unseen".
+         - A screen reader hears "unread" once, right after the name, where the dot is drawn: "claude, unread, Claude Opus 5.5, Done."
+         - The commands are "Go to the oldest unread terminal", "Mark unread", "Mark read" and "Mark all terminals read".
+      2. **A terminal stays unread through its next turn.** Once a turn finishes unseen, the terminal stays unread until it is seen, whatever it does next.
+         - The bold name and the dot stay.
+         - The glyph shows what the terminal is doing now: Working, Needs you, Error or Exited.
+         - Next unread still goes there.
+         - The case this covers: another agent sends the terminal a prompt with `marshell send`, or the CLI starts a turn of its own for a background task.
+      3. **A turn that ends in an error counts as unread,** as a turn that ends Done does.
+         - Claude Code's and Qwen Code's `StopFailure` count, and so does Antigravity's Stop with an error.
+         - The row keeps its Error glyph and its one flash, and adds the bold name and the dot.
+         - The error comes only from the CLI's own report, never guessed.
+      4. **A terminal is seen only while it shows its last line,** drawn in the main area of a focused window.
+         - A turn that finishes while the person is scrolled up in the terminal's history stays unread until they scroll back down.
+         - A full-screen program on the alternate screen is always at its last line.
+      5. **Next unread goes to the oldest unread terminal first,** as Next waiting goes to the oldest waiting one. Going there marks it seen, so pressing again walks through the rest. From 6aa-3 it crosses projects, as Next waiting does (6aa rulings).
+      6. **Next unread's key is Ctrl+Shift+Alt+N** (⌘⌥N on macOS), beside Next waiting's Ctrl+Shift+N, as Reopen's Ctrl+Shift+Alt+T sits beside the launcher's T. Every free Ctrl+Shift letter was taken. A press with AltGr stays with the terminal, so a layout that types a character with AltGr+Shift+N keeps it.
+      7. **Only an agent's terminal with a finished turn can be marked unread.** Mark unread is offered once every finished turn has been seen, and it turns the last one back to unread. A plain shell, an agent with no finished turn, and an agent whose status is limited never show it, because they have no turns.
+      8. **Mark read and Mark all terminals read come with it.**
+         - The row's menu shows "Mark read" on an unread terminal and "Mark unread" on a read one, as mail does. An item that doesn't apply is hidden.
+         - The palette has both for the terminal on screen.
+         - "Mark all terminals read" is in the palette while any terminal is unread.
+         - None of the three has a default key. They can be bound like any command.
+      - Settled without asking (rulings for the user to overturn):
+        - **A terminal marked unread while it is on screen stays unread until the main area shows something else and comes back to it.** "Something else" is another terminal, History, or a view that covers the terminal. Leaving the window doesn't count, so a person who marks a terminal unread and switches to a browser comes back to find it still unread. Minimizing the window, hiding it to the tray, and scrolling the terminal up and back down don't count either. The first proposal let leaving the window count. It was changed in the UX pass because a mark meant as a reminder would be lost at the first switch.
+        - **A shell where an agent CLI ran has that agent's turns.** A pwsh tab where the person typed `claude` gets Claude Code's status on its row. So its finished turns count, and it offers Mark unread and Mark read as an agent's terminal does. When the agent quits back to the prompt, the tab keeps its turns and its dot for the life of the tab's process. A plain shell, in decision 7, is one where no agent has finished a turn.
+        - **A muted terminal becomes unread like any other,** and Next unread and Mark all terminals read include it. Mute takes away sounds, banners, the flash and the bounce, while a muted terminal still counts as waiting and keeps its glyphs ("Sidebar rows" table; slice 4b decision 1). By the same rule, a muted terminal's check doesn't play its draw.
+        - **The rail mark gets a small dot** while its terminal is unread. With the sidebar collapsed the rail is the whole list, and an unread mark that shows in one place and not the other can't be trusted. The first proposal left the dot for 6aa-3; it was changed in the UX pass.
+        - **The core keeps the turns.**
+          - Each terminal has a count of finished turns and a count of seen turns, and `SessionInfo` says when its oldest unread turn finished.
+          - A turn counts when its row turns Done or Error from the CLI's report. Claude Code's Stop counts when it shows, after its 1.5 s hold, and a Stop that waited for subagents counts when the wait settles.
+          - The counts aren't saved. After a restart the rows come back as "Ended last time" with no dot, and a new process in the tab (Resume, Reopen) starts with no turns.
+        - **Copilot CLI's unrecoverable `errorOccurred` counts as a failed turn,** though it leaves the row Idle with the error's words, not Error. Codex CLI reports no failed turn of its own, so its Stop is what counts.
+        - **What counts as on screen.** The app tells the core about a terminal only while the main area draws it at its last line in a focused window.
+          - Settings, the Departures board, the Doctor, Instructions, the launcher, History, an expanded side-pane panel, and a side pane that covers the terminal in a narrow window all hide it. The palette and menus don't. The plan checks each view against the code.
+          - The notifier and the attention that bells raise go by the same report. With the window focused, the notifier still sends no banner or sound, whatever is on screen (`crates/core/src/notify/engine.rs`). The report changes two things once the window loses focus. Time a terminal spent covered or scrolled up counts as out of sight for the 30 s before a Done banner. A reminder about a request for a covered terminal isn't dropped. A bell's attention on a covered or scrolled-up terminal stays until it is seen.
+          - The sidebar's and the rail's selected marks keep their own list, which doesn't change.
+        - **Seen takes no minimum time.** A terminal is seen as soon as the core hears the report, which the app sends at most every 200 ms.
+        - **Peek doesn't count as seen.** Peek also opens after a 350 ms hover, so a pointer passing over the list would clear terminals by accident. Mark read covers a terminal the person peeked at and already knows about.
+        - **Text sent with `marshell send` doesn't count as seen.** It clears a bell's attention, as it does today.
+        - **Next unread skips the terminal on screen,** so a quick second press doesn't come back to it before the core hears it was seen.
+          - On arrival it scrolls the terminal to its last line, so the result is in view and the turn is seen.
+          - A screen reader hears the terminal's name and its phrase.
+          - With nothing else unread it says so, in the copy table's words.
+          - The palette hides Next unread and Mark all terminals read while nothing is unread.
+        - **The dot has a tooltip** that says what it means, in the copy table's words.
+        - **The vivid drawn check stays for an unread Done, and the thinner check for a read one,** as the "Sidebar rows" table has them. Whether the check is vivid now follows the unread state.
+        - **A finished turn is still never announced** (the screen-reader rules). Mark unread, Mark read and Mark all terminals read announce their result, as an action does.
+        - **Until 6aa-3, unread shows on the row and the rail mark only.** The Departures board, the tray and the banners don't show it, and the project counts come with 6aa-3. An unread row scrolled out of the list gets no hint before those counts.
+        - **`marshell list --json` carries the new field,** and the plain table doesn't change.
+        - **The AltGr guard also covers Reopen's Ctrl+Shift+Alt+T in the terminal,** which today takes the key even with AltGr held. The live check confirms that a plain Ctrl+Shift+Alt+N still works on Windows. If Windows reports AltGr for a plain Ctrl+Alt as well, the key goes back to the user.
     - **Shell detection (2026-11-28).** In the same session the user asked for "a default shell program that you can set in settings". That setting already exists: Shell profiles → Make default, `default_id` in `profiles.json`. The user kept it, and the launcher's memory of the last shell per folder, as they are.
       - Finding more Windows shells was offered and dropped: Nushell, MSYS2 and Cygwin shells, the Visual Studio developer shells, and Windows Terminal's profiles.
       - On Linux and macOS, Marshell will list every shell in `/etc/shells`, with the login shell first and as the default. Today it offers only the login shell (`detect_profiles` in `crates/core/src/profiles/detect.rs`). This is built with the Linux and macOS work, because that code path can't run in the app on this PC.
