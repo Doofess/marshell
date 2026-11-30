@@ -1,12 +1,13 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-settings.json",
   "env": {
-    "CARGO_BUILD_JOBS": "4",
-    "SUPERPOWERS_DISABLE_TELEMETRY": "1"
+    "CARGO_BUILD_JOBS": "4"
   },
   "disableClaudeAiConnectors": true,
+  "worktree": {
+    "baseRef": "head"
+  },
   "enabledPlugins": {
-    "superpowers@skills-dir": true,
     "rust-analyzer@skills-dir": true,
     "typescript-native-lsp@skills-dir": true,
     "design@synced": false,
@@ -21,7 +22,6 @@
     "plugin-authoring": "off",
     "run": "off"
   },
-  "enabledMcpjsonServers": ["webview", "microsoft-learn", "context7"],
   "permissions": {
     "deny": [
       "Read(~/.claude/.credentials.json)",
@@ -31,8 +31,7 @@
       "Read(**/.env.*)",
       "mcp__webview__new_page",
       "mcp__webview__close_page",
-      "mcp__webview__select_page",
-      "Skill(superpowers:diagnosing-superpowers)"
+      "mcp__webview__select_page"
     ]
   },
   "hooks": {
@@ -57,7 +56,12 @@
             "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/guard-shell.mjs\"",
             "timeout": 30,
             "onFailure": "block"
-          },
+          }
+        ]
+      },
+      {
+        "matcher": "Bash|PowerShell|Monitor",
+        "hooks": [
           {
             "type": "command",
             "command": "python -I -S ~/.claude/skills/pre-merge-review/gate.py check; exit 0",
