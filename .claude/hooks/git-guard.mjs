@@ -12,6 +12,8 @@
 // reviewer: every git command that changes state (an allowlist of reads).
 // Every role: a git alias set with -c or `git config`, and a subcommand git doesn't have (an alias), are refused,
 // since the guard can't read what they run.
+// gh: the builder, scout and reviewer only read (issue view|list, pr view|list|diff|checks, repo view, label list,
+// gh api with GET and no fields); the merger gets no gh at all (the owner's decision, 2026-11-30).
 //
 // It reads git run directly, by a path, through `bash -c`, `pwsh -c`, `cmd /c`, `iex`, `eval`, `Start-Process` and
 // `xargs`/`find -exec`, so the obvious workaround after a refusal is refused too. It catches honest mistakes, not an
@@ -32,11 +34,12 @@ const ROLES = ["builder", "merger", "scout", "reviewer"];
 // The reason beside each role's refusals.
 const WHY = {
   builder:
-    "a builder's branch reaches the remote only through the merger, and a discard can wipe work another agent or the owner left in the tree.",
-  merger: "main changes only through a reviewed pull request, and a forced push can destroy another agent's commits.",
+    "a builder's branch reaches the remote only through the merger, a discard can wipe work another agent or the owner left in the tree, and writes to GitHub are the lead's.",
+  merger:
+    "main changes only through a reviewed pull request, a forced push can destroy another agent's commits, and GitHub is the lead's.",
   scout:
-    "a scout publishes only its research-* note branches, and a discard can wipe work another agent or the owner left in the tree.",
-  reviewer: "a reviewer reads git and changes no repository.",
+    "a scout publishes only its research-* note branches, a discard can wipe work another agent or the owner left in the tree, and writes to GitHub are the lead's.",
+  reviewer: "a reviewer reads git and GitHub and changes neither.",
 };
 
 // Fail-closed reasons: each refuses because a git command could otherwise run unchecked.
@@ -128,6 +131,7 @@ function cdTarget(args, dir) {
  */
 function collect(text, cwd, envLocated, tool) {
   const calls = [];
+  const ghCalls = []; // each gh call's words after `gh`
   const problems = [];
   const readText = (src, dir, depth) => {
     if (depth > MAX_DEPTH) {
@@ -191,6 +195,7 @@ function collect(text, cwd, envLocated, tool) {
       return;
     }
     if (name === "git-lfs") return again(["git", "lfs", ...args]);
+    if (name === "gh") return ghCalls.push(args);
     // A script run by its own name (`./x.sh`, `& ./x.ps1`), or sourced (`. ./x.ps1`, `source x.sh`).
     if (/\.(sh|bash|ps1|cmd|bat)$/.test(name) || isShebangScript(cmd.word, d)) return readScript(cmd.word, d, depth);
     if (name === "." || name === "source") return readScript(args[0], d, depth);
@@ -252,7 +257,7 @@ function collect(text, cwd, envLocated, tool) {
     }
     // Runners that append words to the command they start.
     if (["xargs", "parallel", "find", "fd"].includes(name)) {
-      const k = args.findIndex((a) => progName(a) === "git" || progName(a) === "git-lfs");
+      const k = args.findIndex((a) => ["git", "git-lfs", "gh"].includes(progName(a)));
       if (k < 0) return;
       let tail = args.slice(k + 1);
       const end = tail.findIndex((a) => a === ";" || a === "+" || a === "\\;");
@@ -261,7 +266,7 @@ function collect(text, cwd, envLocated, tool) {
     }
   };
   readText(text, cwd, 0);
-  return { calls, problems };
+  return { calls, ghCalls, problems };
 }
 
 const STDIN_SCRIPT = "a shell that reads its script from stdin, which the guard can't read; run git directly";
@@ -646,12 +651,56 @@ function mergerProblem(calls) {
   return null;
 }
 
+// gh is read-only for the builder, scout and reviewer (the owner's decision, 2026-11-30): these reads only, since a
+// list of reads stays right when gh adds a new write. The merger gets no gh at all.
+const GH_READS = new Set(["issue view", "issue list", "pr view", "pr list", "pr diff", "pr checks", "repo view", "label list"]);
+const GH_VALUE = new Set(["-R", "--repo", "--hostname"]);
+
+/** Why a gh call is refused, or null for a read. */
+function ghProblem(role, args) {
+  const shown = ["gh", ...args.filter((a) => a !== APPENDED)].join(" ");
+  if (role === "merger") return `a gh command (${shown}); the merger uses no gh`;
+  const words = [];
+  for (let i = 0; i < args.length && words.length < 2; i++) {
+    if (GH_VALUE.has(args[i])) i++;
+    else if (!args[i].startsWith("-")) words.push(args[i]);
+  }
+  const [group, verb] = words;
+  if (group === "api") return ghApiProblem(args.slice(args.indexOf("api") + 1), shown);
+  if (group && verb && verb !== APPENDED && GH_READS.has(`${group} ${verb}`)) return null;
+  const what = group && group !== APPENDED ? `gh ${group}${verb && verb !== APPENDED ? ` ${verb}` : ""}` : "gh with no command the guard can read";
+  return `${what}, which is no gh read; gh is read-only here (issue view|list, pr view|list|diff|checks, repo view, label list, api with GET)`;
+}
+
+/** `gh api` reads only with GET: no other -X/--method, and no field or --input, which make gh send POST. */
+function ghApiProblem(args, shown) {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    let method = null;
+    if (a === "-X" || a === "--method") method = args[++i] ?? "";
+    else if (a.startsWith("--method=")) method = a.slice("--method=".length);
+    else if (/^-X./.test(a)) method = a.slice(2);
+    if (method !== null && method.toUpperCase() !== "GET") return `gh api with -X ${method} (${shown}), a GitHub write; gh api reads with GET only`;
+    if (/^(-[fF]|--field|--raw-field|--input)(=|$)/.test(a) || /^-[fF]./.test(a)) {
+      return `gh api with ${a.split("=")[0]} (${shown}), which makes gh send POST; gh api reads with GET only`;
+    }
+  }
+  const endpoint = args.find((a, i) => !a.startsWith("-") && !["-X", "--method", "-H", "--header", "-q", "--jq", "-t", "--template", "-p", "--preview", "--hostname", "--cache"].includes(args[i - 1]));
+  if (!endpoint || endpoint === APPENDED) return `gh api with no endpoint the guard can read (${shown})`;
+  if (/^(https?:\/\/[^/]+\/(api\/)?)?graphql\/?$/i.test(endpoint)) return `gh api graphql (${shown}), which gh sends as POST; read with gh api and GET`;
+  return null;
+}
+
 const PER_CALL = { builder: builderProblem, scout: scoutProblem, reviewer: reviewerProblem };
 
 function evaluate(role, command, cwd, tool) {
   const envLocated = /(\$env:|\b)GIT_(DIR|WORK_TREE|COMMON_DIR)\s*=/i.test(command);
-  const { calls, problems } = collect(command, cwd, envLocated, tool);
+  const { calls, ghCalls, problems } = collect(command, cwd, envLocated, tool);
   if (problems.length) return problems[0];
+  for (const args of ghCalls) {
+    const problem = ghProblem(role, args);
+    if (problem) return problem;
+  }
   for (const call of calls) {
     const problem = aliasProblem(call);
     if (problem) return problem;

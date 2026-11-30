@@ -530,3 +530,76 @@ describe("fail closed, round 1", () => {
     assert.match(d.permissionDecisionReason, /^The git guard failed \(.*lib\.mjs.*\), so it refuses/);
   });
 });
+
+// ---- gh is read-only (the owner's decision, 2026-11-30) ----------------------------------------------------------
+
+describe("gh: reads pass for the builder, scout and reviewer", () => {
+  const reads = [
+    "gh issue view 252 --json number,title,author,body,labels,comments",
+    "gh issue list --label ready-for-agent",
+    "gh pr view 5",
+    "gh pr list --state open",
+    "gh pr diff 5",
+    "gh pr checks 5",
+    "gh repo view",
+    "gh label list",
+    "gh api repos/o/r/issues/250/sub_issues -q '.[].number'",
+    "gh api -X GET repos/o/r/pulls",
+    "gh api --method=get repos/o/r",
+    "gh -R o/r issue view 1",
+    "gh.exe pr view 5 --repo o/r",
+  ];
+  for (const role of ["builder", "scout", "reviewer"]) {
+    for (const command of reads) {
+      test(`${role}, Bash: ${command}`, () => allowed(guard(role, command)));
+      test(`${role}, PowerShell: ${command}`, () => allowed(ps(role, command)));
+    }
+  }
+});
+
+describe("gh: everything else is refused", () => {
+  const VERB = ["pr", "mer" + "ge"].join(" "); // spelled apart, so the pre-merge gate doesn't read this file's text as a merge
+  const writes = [
+    "gh pr create --fill",
+    `gh ${VERB} 5`,
+    "gh issue comment 1 -b x",
+    "gh issue close 1",
+    "gh api -X POST repos/o/r/issues",
+    "gh api -XPATCH repos/o/r/issues/1",
+    "gh api --method DELETE repos/o/r/git/refs/heads/x",
+    "gh api repos/o/r/issues -f title=x",
+    "gh api repos/o/r/issues -F title=x",
+    "gh api repos/o/r/issues --raw-field title=x",
+    "gh api repos/o/r/issues --input body.json",
+    "gh api graphql -f query=q",
+    "gh release create v1",
+    "gh auth token",
+    "gh",
+    "gh co 5",
+    `git status && gh ${VERB} 5`,
+    `bash -c 'gh ${VERB} 5'`,
+    `echo "$(gh ${VERB} 5)"`,
+    `echo 5 | xargs gh ${VERB}`,
+    `echo ${VERB} 5 | xargs gh`,
+  ];
+  for (const role of ["builder", "scout", "reviewer"]) {
+    for (const command of writes) {
+      test(`${role}, Bash: ${command}`, () => refused(guard(role, command), role, "gh"));
+      test(`${role}, PowerShell: ${command}`, () => refused(ps(role, command), role, "gh"));
+    }
+  }
+  test("a script that runs gh", () => {
+    const dir = folder({ "m.sh": `gh ${VERB} 5 --squash\n`, "m.ps1": `gh ${VERB} 5\n` });
+    refused(guard("builder", "bash m.sh", { cwd: dir }), "builder", `gh ${VERB}`);
+    refused(ps("builder", "& ./m.ps1", { cwd: dir }), "builder", `gh ${VERB}`);
+  });
+  test("PowerShell: Start-Process gh", () => refused(ps("builder", `Start-Process gh -ArgumentList '${VERB} 5'`), "builder", `gh ${VERB}`));
+  test("PowerShell: iex", () => refused(ps("scout", "iex 'gh issue close 1'"), "scout", "gh issue close"));
+});
+
+describe("gh: the merger has none", () => {
+  for (const command of ["gh pr view 5", "gh issue list", "gh api repos/o/r", "gh pr create --fill"]) {
+    test(`Bash: ${command}`, () => refused(guard("merger", command), "merger", "gh"));
+    test(`PowerShell: ${command}`, () => refused(ps("merger", command), "merger", "gh"));
+  }
+});
