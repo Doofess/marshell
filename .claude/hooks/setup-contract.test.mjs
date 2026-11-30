@@ -195,6 +195,13 @@ describe('the six area builders and the two writers (#260)', () => {
     assert.ok(existsSync(path.join(ROOT, '.claude', 'hooks', 'check-edit.mjs')));
   });
 
+  test('each works in its own worktree, which starts from the lead\'s current head', () => {
+    // Why: three or four writers run at once, and two in one checkout collide (#250); settings' baseRef makes the
+    // worktree start at the integration branch's tip, not the default branch.
+    assert.deepEqual(settings.worktree, { baseRef: 'head' });
+    for (const name of Object.keys(AREA_AGENTS)) assert.equal(agents[name].keys.isolation, 'worktree', name);
+  });
+
   test('each keeps AGENTS.md and SCOPE.md loaded and has a turn limit', () => {
     // omitClaudeMd: false keeps the project CLAUDE.md, which imports both.
     const claudeMd = readFileSync(path.join(ROOT, 'CLAUDE.md'), 'utf8').split(/\r?\n/);

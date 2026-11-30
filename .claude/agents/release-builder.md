@@ -13,6 +13,7 @@ mcpServers:
   - microsoft-learn:
       type: http
       url: https://learn.microsoft.com/api/mcp
+isolation: worktree
 omitClaudeMd: false
 maxTurns: 250
 hooks:
