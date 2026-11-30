@@ -18,12 +18,13 @@
 // agent set on getting round it: it is not a security boundary.
 //
 // Why it fails closed: an agent wired with this guard must not run git unchecked, so input it can't read, an unknown
-// role or a crash of its own is a refusal. What it can't catch itself (node missing, a syntax error) the agent file's
-// `onFailure: block` refuses.
+// role, a helper module that fails to load (imported inside the try at the end) or a crash of its own is a refusal.
+// What it can't catch itself (node missing, a syntax error in this file) the agent file's `onFailure: block` refuses.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
-import { readInput, toAbs } from "./lib.mjs";
-import { commandOf, stripBodies, tokenize } from "./shell-words.mjs";
+
+// Set from lib.mjs and shell-words.mjs inside the hook's try, so a load failure is a refusal.
+let readInput, toAbs, commandOf, stripBodies, tokenize;
 
 const SHELL_TOOLS = new Set(["Bash", "PowerShell"]);
 const ROLES = ["builder", "merger", "scout", "reviewer"];
@@ -43,7 +44,7 @@ const NO_ROLE =
   "The git guard was wired with no known role (builder, merger, scout or reviewer), so it refuses rather than let git run unchecked: fix the hook's argument.";
 const NO_INPUT = "The git guard could not read its input, so it refuses rather than let a git command run unchecked.";
 const CRASHED = (e) =>
-  `The git guard failed (${e && e.message ? e.message : e}), so it refuses rather than let a git command run unchecked; report this to the lead.`;
+  `The git guard failed (${String(e && e.message ? e.message : e).replace(/\s+/g, " ")}), so it refuses rather than let a git command run unchecked; report this to the lead.`;
 
 const MAIN = new Set(["main", "master"]);
 const UNKNOWN = Symbol("unknown folder");
@@ -61,7 +62,7 @@ const GIT_COMMANDS = new Set(
     "log ls-files ls-remote ls-tree mailinfo mailsplit maintenance merge merge-base merge-file merge-index merge-tree " +
     "mergetool mktag mktree multi-pack-index mv name-rev notes pack-objects pack-refs patch-id prune prune-packed pull " +
     "push range-diff read-tree rebase reflog remote repack replace request-pull rerere reset restore rev-list rev-parse " +
-    "revert rm send-email send-pack shortlog show show-branch show-ref sparse-checkout stash status stripspace " +
+    "revert rm send-email send-pack shortlog show show-branch show-ref sparse-checkout stage stash status stripspace " +
     "submodule subtree switch symbolic-ref tag unpack-file unpack-objects update-index update-ref update-server-info " +
     "var verify-commit verify-pack verify-tag version whatchanged worktree write-tree"
   ).split(" "),
@@ -125,7 +126,7 @@ function cdTarget(args, dir) {
  * Every git call a command makes, as `{ sub, rest, configs, loc }` (`loc`: the folder git acts in, or UNKNOWN), and the
  * problems met while reading it (a runner the guard can't read).
  */
-function collect(text, cwd, envLocated) {
+function collect(text, cwd, envLocated, tool) {
   const calls = [];
   const problems = [];
   const readText = (src, dir, depth) => {
@@ -134,16 +135,54 @@ function collect(text, cwd, envLocated) {
       return;
     }
     const body = stripBodies(src);
+    // `$(...)` and Bash backticks run their command wherever they stand, inside double quotes too.
+    for (const s of substitutions(body, tool)) {
+      if (s.program) problems.push(SUBSTITUTED_PROGRAM);
+      readText(s.inner, dir, depth + 1);
+    }
     let d = dir;
+    let prev = null; // the command before a `|`, which feeds the next one's stdin
     for (const seg of tokenize(body)) {
       const cmd = commandOf(seg.words);
+      const stdin = seg.sep === "|" ? prev : null;
+      prev = cmd;
       if (!cmd) continue;
       if (["cd", "chdir", "set-location", "sl", "pushd", "push-location"].includes(cmd.name)) d = cdTarget(cmd.args, d);
       else if (["popd", "pop-location"].includes(cmd.name)) d = UNKNOWN;
-      else readCall(cmd.name, cmd.args, d, depth, src, seg.sep === "|");
+      else readCall(cmd, d, depth, src, stdin);
     }
   };
-  const readCall = (name, args, d, depth, src, piped) => {
+  /** A script file a shell runs, read as if its commands were typed; refused when it can't be read. */
+  const readScript = (file, d, depth) => {
+    if (!file || hasVariable(file) || (d === UNKNOWN && !/^([a-z]:)?[\\/]/i.test(file))) {
+      problems.push(UNREADABLE_SCRIPT(file || "from stdin"));
+      return;
+    }
+    let content;
+    try {
+      const abs = toAbs(file, d === UNKNOWN ? undefined : d);
+      if (fs.statSync(abs).size > MAX_SCRIPT) throw new Error("too large");
+      content = fs.readFileSync(abs, "utf8");
+    } catch {
+      problems.push(UNREADABLE_SCRIPT(file));
+      return;
+    }
+    readText(content, d, depth + 1);
+  };
+  /** What a shell reading its script from stdin runs: a file `cat` or `Get-Content` feeds it, or text `echo` feeds it. */
+  const readStdin = (stdin, d, depth, src) => {
+    if (stdin && ["cat", "type", "get-content", "gc"].includes(stdin.name)) {
+      for (const f of stdin.args.filter((a) => !a.startsWith("-"))) readScript(f, d, depth);
+    } else if (stdin && ["echo", "printf", "write-output", "write-host"].includes(stdin.name)) {
+      readText(stdin.args.filter((a) => !a.startsWith("-")).join(" "), d, depth + 1);
+    } else if (stdin || mentionsGit(src)) problems.push(STDIN_SCRIPT);
+  };
+  const readCall = (cmd, d, depth, src, stdin) => {
+    const { name, args } = cmd;
+    const again = (words) => {
+      const inner = commandOf(toWords(words));
+      if (inner) readCall(inner, d, depth + 1, src, stdin);
+    };
     if (name === "git") {
       const g = parseGitWords(args);
       let loc = g.located || envLocated ? UNKNOWN : d;
@@ -151,34 +190,40 @@ function collect(text, cwd, envLocated) {
       calls.push({ sub: g.sub, rest: g.rest, configs: g.configs, loc });
       return;
     }
-    if (name === "git-lfs") return readCall("git", ["lfs", ...args], d, depth, src, piped);
+    if (name === "git-lfs") return again(["git", "lfs", ...args]);
+    // A script run by its own name (`./x.sh`, `& ./x.ps1`), or sourced (`. ./x.ps1`, `source x.sh`).
+    if (/\.(sh|bash|ps1|cmd|bat)$/.test(name) || isShebangScript(cmd.word, d)) return readScript(cmd.word, d, depth);
+    if (name === "." || name === "source") return readScript(args[0], d, depth);
     // A PowerShell script block after a cmdlet (`ForEach-Object { git ... }`, `Invoke-Command -ScriptBlock { ... }`).
     const block = args.indexOf("{");
-    if (block >= 0) {
-      const inner = args.slice(block + 1).filter((a) => a !== "}");
-      const cmd = commandOf(toWords(inner));
-      if (cmd) readCall(cmd.name, cmd.args, d, depth + 1, src, piped);
-    }
+    if (block >= 0) again(args.slice(block + 1).filter((a) => a !== "}"));
     // Wrappers that run the rest of their words as a command.
     if (["command", "exec", "builtin", "nice", "sudo", "wsl", "call", "start-job"].includes(name)) {
-      const rest = args.filter((a, i) => !(i === 0 && a.startsWith("-")));
-      const cmd = commandOf(toWords(rest));
-      if (cmd) readCall(cmd.name, cmd.args, d, depth + 1, src, piped);
-      return;
+      return again(args.filter((a, i) => !(i === 0 && a.startsWith("-"))));
     }
-    // Shells that take their script as an argument, or read it from stdin.
+    // Shells that take their script as an argument, as a file, or from stdin.
     if (["bash", "sh", "zsh", "dash", "ksh"].includes(name)) {
       const k = args.findIndex((a) => shortHas(a, "c"));
       if (k >= 0 && k + 1 < args.length) return readText(args[k + 1], d, depth + 1);
-      if (!args.some((a) => !a.startsWith("-")) && mentionsGit(src)) problems.push(STDIN_SCRIPT);
-      return;
+      const redirect = args.findIndex((a) => a.startsWith("<"));
+      if (redirect >= 0) return readScript(args[redirect] === "<" ? args[redirect + 1] : args[redirect].slice(1), d, depth);
+      const file = args.find((a, i) => !a.startsWith("-") && !["-o", "-O", "+O", "--rcfile", "--init-file"].includes(args[i - 1]));
+      if (file) return readScript(file, d, depth);
+      return readStdin(stdin, d, depth, src);
     }
     if (["pwsh", "powershell"].includes(name)) {
+      // An encoded command can't be read at all, so it is refused whatever it holds.
+      if (args.some((a) => ENCODED_FLAG.test(a))) return problems.push(ENCODED);
+      const f = args.findIndex((a) => /^-f(i(l(e)?)?)?$/i.test(a));
+      if (f >= 0) return readScript(args[f + 1], d, depth);
       const k = args.findIndex((a) => /^-c(o(m(m(a(n(d)?)?)?)?)?)?$/i.test(a));
+      if (k >= 0 && args[k + 1] === "-") return readStdin(stdin, d, depth, src);
       if (k >= 0) return readText(args.slice(k + 1).join(" "), d, depth + 1);
-      if (args.some((a) => /^-(e|ec|enc|encodedcommand)$/i.test(a)) && mentionsGit(src)) problems.push(ENCODED);
-      else if (name === "powershell" && args.some((a) => !a.startsWith("-"))) readText(args.filter((a) => !a.startsWith("-")).join(" "), d, depth + 1);
-      else if (!args.some((a) => /^-f(ile)?$/i.test(a)) && piped && mentionsGit(src)) problems.push(STDIN_SCRIPT);
+      const positional = args.filter((a, i) => !a.startsWith("-") && !PWSH_VALUE.test(args[i - 1] ?? ""));
+      // pwsh takes a bare word as a script file; Windows PowerShell takes it as a command.
+      if (positional.length && name === "pwsh") return readScript(positional[0], d, depth);
+      if (positional.length) return readText(positional.join(" "), d, depth + 1);
+      if (stdin) return readStdin(stdin, d, depth, src);
       return;
     }
     if (name === "cmd") {
@@ -202,10 +247,7 @@ function collect(text, cwd, envLocated) {
         } else if (file === null) file = a;
         else list.push(a);
       }
-      if (file) {
-        const cmd = commandOf(toWords([file, ...list.join(" ").split(/[\s,]+/).filter(Boolean)]));
-        if (cmd) readCall(cmd.name, cmd.args, d, depth + 1, src, piped);
-      }
+      if (file) again([file, ...list.join(" ").split(/[\s,]+/).filter(Boolean)]);
       return;
     }
     // Runners that append words to the command they start.
@@ -215,7 +257,7 @@ function collect(text, cwd, envLocated) {
       let tail = args.slice(k + 1);
       const end = tail.findIndex((a) => a === ";" || a === "+" || a === "\\;");
       if (end >= 0) tail = tail.slice(0, end);
-      readCall(progName(args[k]), [...tail, APPENDED], d, depth + 1, src, piped);
+      again([args[k], ...tail, APPENDED]);
     }
   };
   readText(text, cwd, 0);
@@ -224,7 +266,65 @@ function collect(text, cwd, envLocated) {
 
 const STDIN_SCRIPT = "a shell that reads its script from stdin, which the guard can't read; run git directly";
 const ENCODED = "an encoded PowerShell command, which the guard can't read; run git directly";
+// pwsh options whose value is the next word, not a script or a command.
+const PWSH_VALUE = /^-(executionpolicy|ep|ex|workingdirectory|wd|outputformat|of|o|inputformat|if|windowstyle|w|configurationname|config|settingsfile|custompipename|version|v)$/i;
+const ENCODED_FLAG =/^-(ec|e(n(c(o(d(e(d(c(o(m(m(a(n(d)?)?)?)?)?)?)?)?)?)?)?)?)?)(:.*)?$/i;
+const UNREADABLE_SCRIPT = (file) => `a script the guard can't read (${file}), so it can't tell what git it runs`;
+const SUBSTITUTED_PROGRAM = "a program named by a substitution (`$(...)` or backticks), which the guard can't read; run git by name";
+const MAX_SCRIPT = 1024 * 1024; // a script bigger than this is no script the guard reads
 const mentionsGit = (s) => /(^|[^\w.-])git(\.exe)?([^\w-]|$)/i.test(s);
+
+/** Whether a `./x` or `.\x` program with no extension is a script: its file starts with `#!`. */
+function isShebangScript(word, d) {
+  if (!/^\.{1,2}[\\/]/.test(word) || /\.\w+$/.test(word) || d === UNKNOWN) return false;
+  try {
+    const fd = fs.openSync(toAbs(word, d), "r");
+    const head = Buffer.alloc(2);
+    fs.readSync(fd, head, 0, 2, 0);
+    fs.closeSync(fd);
+    return head.toString() === "#!";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The command substitutions in a command: `$(...)` (Bash and PowerShell) and backticks (Bash), outside single quotes,
+ * as `{ inner, program }`; `program` when the substitution stands where a program does and has arguments after it.
+ */
+function substitutions(body, tool) {
+  const out = [];
+  let quote = null;
+  const add = (start, end, inner) => {
+    const before = body.slice(0, start);
+    const program = !quote && /(^|[;&|({\n]|\b(then|do|else|elif|if|while|until|time|nohup))\s*$/.test(before) && /^[ \t]+[^\s;&|)#]/.test(body.slice(end));
+    out.push({ inner, program });
+  };
+  for (let i = 0; i < body.length; i++) {
+    const c = body[i];
+    if (quote === "'") {
+      if (c === "'") quote = null;
+    } else if ((c === "\\" && tool === "Bash") || (c === "`" && tool === "PowerShell")) i++;
+    else if (c === '"') quote = quote ? null : '"';
+    else if (c === "'") quote = "'";
+    else if (c === "$" && body[i + 1] === "(") {
+      let depth = 0;
+      let j = i + 1;
+      for (; j < body.length; j++) {
+        if (body[j] === "(") depth++;
+        else if (body[j] === ")" && --depth === 0) break;
+      }
+      add(i, j + 1, body.slice(i + 2, j));
+      i = j;
+    } else if (c === "`") {
+      const j = body.indexOf("`", i + 1);
+      if (j < 0) break;
+      add(i, j + 1, body.slice(i + 1, j));
+      i = j;
+    }
+  }
+  return out;
+}
 
 // ---- reading git's arguments -------------------------------------------------------------------------------------
 
@@ -271,14 +371,46 @@ function branchAt(loc) {
   return r.status === 1 ? "" : UNKNOWN;
 }
 
-/** Whether `reset --hard <target>` discards nothing: a clean tree whose commits are all on <target>. */
+/**
+ * Whether `reset --hard <target>` discards nothing: a clean tree whose commits are all on <target>, or all reachable
+ * from a ref other than the branch checked out (main, origin/*, another branch or a tag), so none is lost.
+ */
 function discardsNothing(loc, target) {
   if (hasVariable(target)) return false;
   const status = git(loc, ["status", "--porcelain"]);
   if (!status || status.status !== 0 || status.stdout.trim()) return false;
   const ancestor = git(loc, ["merge-base", "--is-ancestor", "HEAD", target]);
-  return Boolean(ancestor) && ancestor.status === 0;
+  if (ancestor && ancestor.status === 0) return true;
+  const branch = branchAt(loc);
+  if (branch === UNKNOWN) return false;
+  const exclude = branch ? [`--exclude=${branch}`] : [];
+  const own = git(loc, ["rev-list", "HEAD", "--not", ...exclude, "--branches", "--remotes", "--tags"]);
+  return Boolean(own) && own.status === 0 && !own.stdout.trim();
 }
+
+/** Whether `name` names a local branch or a remote-tracking branch (`origin/x`, or `x` that checkout creates from it). */
+function isBranch(loc, name) {
+  if (!name || hasVariable(name) || name.startsWith("-")) return false;
+  const r = git(loc, ["for-each-ref", "--format=%(refname)", "refs/heads/", "refs/remotes/"]);
+  if (!r || r.status !== 0) return false;
+  return r.stdout
+    .split(/\r?\n/)
+    .some((ref) => ref === `refs/heads/${name}` || ref === `refs/remotes/${name}` || (ref.startsWith("refs/remotes/") && ref.split("/").slice(3).join("/") === name));
+}
+
+/** Whether `name` names a tag; UNKNOWN when the folder can't be read. */
+function isTag(loc, name) {
+  if (loc === UNKNOWN) return UNKNOWN;
+  const r = git(loc, ["show-ref", "--verify", "--quiet", `refs/tags/${name}`]);
+  return Boolean(r) && r.status === 0;
+}
+
+const mergeInProgress = (loc) => {
+  const r = git(loc, ["rev-parse", "-q", "--verify", "MERGE_HEAD"]);
+  return Boolean(r) && r.status === 0;
+};
+
+const pathExists = (loc, name) => loc !== UNKNOWN && fs.existsSync(toAbs(name, loc));
 
 // ---- the rules ---------------------------------------------------------------------------------------------------
 
@@ -310,7 +442,10 @@ function publishes(call) {
 
 const PUSH_PLAIN_FLAGS = new Set(["-u", "--set-upstream", "-q", "--quiet", "-v", "--verbose", "--progress", "--no-progress", "--porcelain"]);
 
-/** One push form only: `git push [-u] origin <branch>`; `allow(branch)` gives the role's own problem with the branch. */
+/**
+ * One push form only: `git push [-u] origin <branch>`, a branch and never a tag (a tag push starts the release
+ * workflow); `allow(branch)` gives the role's own problem with the branch.
+ */
 function pushProblem(call, form, allow) {
   if (call.sub !== "push") return `a push (git ${call.sub}); push only with ${form}`;
   const positional = [];
@@ -318,14 +453,17 @@ function pushProblem(call, form, allow) {
   for (const a of call.rest) {
     const name = a.split("=")[0];
     if (!a.startsWith("-") || a === "-") positional.push(a);
-    else if (["--force", "--force-with-lease", "--force-if-includes", "--mirror"].includes(name) || shortHas(a, "f")) return "a forced push";
-    else if (["--all", "--branches", "--tags"].includes(name)) return `a push of every branch or tag (${name})`;
+    else if (name === "--mirror") return "a mirror push, which pushes every ref, tags too";
+    else if (["--tags", "--follow-tags"].includes(name)) return `a push of tags (${name}), which starts the release workflow`;
+    else if (["--force", "--force-with-lease", "--force-if-includes"].includes(name) || shortHas(a, "f")) return "a forced push";
+    else if (["--all", "--branches"].includes(name)) return `a push of every branch (${name})`;
     else if (name === "--delete" || shortHas(a, "d")) return "deleting a remote branch";
     else if (!PUSH_PLAIN_FLAGS.has(a)) other ??= name;
   }
   for (const spec of positional.slice(1)) {
     if (spec.startsWith("+")) return "a forced push";
     if (spec.startsWith(":")) return "deleting a remote branch";
+    if (spec.split(":").some((s) => /^refs\/tags\//i.test(s))) return `a push of a tag (${spec}), which starts the release workflow`;
     if (spec.split(":").some(isMain)) return "a push of main";
   }
   if (other) return `a push with ${other}; push only with ${form}`;
@@ -333,6 +471,9 @@ function pushProblem(call, form, allow) {
   if (positional.length !== 2 || positional[0] !== "origin" || !PLAIN_BRANCH.test(branch) || /^(refs\/|HEAD$|@$)/.test(branch)) {
     return `a push of ${positional.join(" ") || "the current branch"}; push only with ${form}`;
   }
+  const tag = isTag(call.loc, branch);
+  if (tag === UNKNOWN) return `a push from a folder the guard can't read, so it can't tell whether ${branch} is a tag; push from the checkout, with a plain path`;
+  if (tag) return `a push of a tag (${branch}), which starts the release workflow`;
   return allow(branch);
 }
 
@@ -345,6 +486,11 @@ function discardProblem(call) {
     const forced = c.has("--force", "--patch", "-B", "--orphan", "--pathspec-from-file") || c.short("f") || c.short("p") || c.short("B");
     // `checkout -b <name> [<start>]` only starts a branch; anything else may overwrite files.
     if (creates && !forced && c.dashdash < 0 && c.names.length <= 1 && !c.names.includes(APPENDED)) return null;
+    // `checkout <branch>` and `checkout -t <remote>/<branch>` only switch, as long as the name is no path too.
+    const [name] = c.names;
+    if (!creates && !forced && c.dashdash < 0 && c.names.length === 1 && isBranch(loc, name) && !pathExists(loc, name)) return null;
+    // `checkout --ours|--theirs <path>` picks a side of a conflict, which is the merge's own work.
+    if (c.has("--ours", "--theirs") && !forced && c.names.length > 0 && !c.names.includes(APPENDED) && mergeInProgress(loc)) return null;
     return "git checkout, which can overwrite files in the tree; change branch with git switch <branch>, start one with git switch -c <name>";
   }
   if (sub === "switch") {
@@ -365,7 +511,7 @@ function discardProblem(call) {
     if (!r.has("--hard", "--merge", "--keep")) return null;
     const target = r.names[0] ?? "HEAD";
     if (r.names.length <= 1 && discardsNothing(loc, target)) return null;
-    return `git reset --hard, which would discard uncommitted work or commits that aren't on ${target}; it runs only in a clean tree whose commits are all on the target, such as a fresh worktree`;
+    return `git reset --hard, which would discard uncommitted work or commits that are on no other branch; it runs only in a clean tree whose commits are all on ${target} or another ref, such as a fresh worktree. To start from ${target} without discarding anything, use git switch -c <name> <ref>`;
   }
   if (sub === "stash") {
     const op = p(rest).names[0];
@@ -379,6 +525,12 @@ function discardProblem(call) {
   }
   if (sub === "checkout-index") return "git checkout-index, which overwrites files in the tree";
   if (sub === "read-tree" && (p(rest).has("--reset") || p(rest).short("u"))) return "git read-tree -u, which overwrites files in the tree";
+  if (sub === "worktree") {
+    const op = p(rest, ["-b", "-B", "--reason", "--expire"]).names[0];
+    if (op === "remove") return "git worktree remove, which deletes a worktree and any work left in it, another agent's too";
+    if (op === "prune") return "git worktree prune, which drops the records of other worktrees";
+  }
+  if (sub === "update-ref") return "git update-ref, which moves a branch's ref under whoever works on it";
   return null;
 }
 const p = (args, values) => parts(args, values);
@@ -461,11 +613,7 @@ function mergerCallProblem(call) {
     const written = renames ? r.names : lists ? [] : r.names.slice(0, 1);
     if (written.some(isMain)) return "moving main's ref (git branch)";
   }
-  if (sub === "update-ref") {
-    if (rest.includes("--stdin")) return "git update-ref --stdin, whose refs the guard can't see";
-    const target = p(rest, ["-m"]).names[0] ?? "";
-    if (isMain(target) || /^refs\/heads\/(main|master)$/i.test(target)) return `moving main's ref (git update-ref ${target})`;
-  }
+  if (sub === "update-ref") return "git update-ref, which moves a ref outside a merge; the merger moves the integration branch only by merging";
   if (sub === "rebase") {
     const r = p(rest, ["--onto", "-s", "--strategy", "-X", "--strategy-option", "-x", "--exec"]);
     const branch = r.has("--root") ? r.names[0] : r.names[1];
@@ -500,9 +648,9 @@ function mergerProblem(calls) {
 
 const PER_CALL = { builder: builderProblem, scout: scoutProblem, reviewer: reviewerProblem };
 
-function evaluate(role, command, cwd) {
+function evaluate(role, command, cwd, tool) {
   const envLocated = /(\$env:|\b)GIT_(DIR|WORK_TREE|COMMON_DIR)\s*=/i.test(command);
-  const { calls, problems } = collect(command, cwd, envLocated);
+  const { calls, problems } = collect(command, cwd, envLocated, tool);
   if (problems.length) return problems[0];
   for (const call of calls) {
     const problem = aliasProblem(call);
@@ -527,19 +675,22 @@ function main() {
   const role = process.argv[2];
   if (!ROLES.includes(role)) return emitDeny(NO_ROLE);
   const input = readInput();
-  if (!input) return emitDeny(NO_INPUT);
+  // No tool name means the guard can't tell a shell call from another tool's, so it refuses.
+  if (!input || typeof input.tool_name !== "string") return emitDeny(NO_INPUT);
   if (!SHELL_TOOLS.has(input.tool_name)) return;
   const command = input.tool_input?.command;
   if (typeof command !== "string") return emitDeny(NO_INPUT);
   if (!command.trim()) return;
   const cwd = typeof input.cwd === "string" && input.cwd ? input.cwd : process.cwd();
-  const problem = evaluate(role, command, cwd);
+  const problem = evaluate(role, command, cwd, input.tool_name);
   if (problem) {
     emitDeny(`Refused by the git guard (${role}): ${problem}. Why: ${WHY[role]} If you need the command itself, report it; don't route around the guard.`);
   }
 }
 
 try {
+  ({ readInput, toAbs } = await import("./lib.mjs"));
+  ({ commandOf, stripBodies, tokenize } = await import("./shell-words.mjs"));
   main();
 } catch (e) {
   // fail closed: a crash must not let a git command through unchecked

@@ -117,7 +117,7 @@ const KEYWORDS = new Set(["do", "then", "else", "elif", "if", "while", "until", 
 
 /**
  * The command word of a segment (lower case, no folder, no .exe) and its arguments, skipping shell keywords, env and
- * VAR=x prefixes.
+ * VAR=x prefixes. `word` is the command word as written (a script's path, say).
  */
 export function commandOf(words) {
   let i = 0;
@@ -136,5 +136,5 @@ export function commandOf(words) {
   }
   if (i >= words.length) return null;
   const name = words[i].t.replace(/\\/g, "/").split("/").pop().toLowerCase().replace(/\.exe$/, "");
-  return { name, args: words.slice(i + 1).map((w) => w.t) };
+  return { name, word: words[i].t, args: words.slice(i + 1).map((w) => w.t) };
 }
