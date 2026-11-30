@@ -1106,7 +1106,7 @@ fn file_note(file: &LoadedFile, load: &CliLoad) -> String {
     }
     parts.extend(file.notes.iter().cloned());
     if matches!(file.role, Role::Managed) {
-        parts.push("managed by your organisation".to_string());
+        parts.push("part of your organisation's policy settings".to_string());
     }
     parts.join(", ")
 }
@@ -2473,7 +2473,7 @@ mod tests {
                 "about 2 tokens, imported by CLAUDE.md",
                 "about 1 tokens, auto memory, first 200 lines",
                 "not loaded: not found",
-                "about 1 tokens, cut: the rest, managed by your organisation",
+                "about 1 tokens, cut: the rest, part of your organisation's policy settings",
             ]
         );
         assert_eq!(got[0].loads[0].files[2].when, DoctorLoadWhen::NotLoaded);
