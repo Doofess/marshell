@@ -22,7 +22,7 @@ A spec runs this way:
 
 1. implement-spec cuts the integration branch. Each builder works its ticket in its own worktree, on its own branch based on the integration branch.
 2. `marshell-reviewer` reviews each high-risk ticket. Then the merger merges the ticket into the integration branch. A ticket stays open while its work waits there.
-3. After the last merge, the live checker runs once on the integration branch. A failure becomes a fix ticket for that area's builder, with a failing test first.
+3. After the last merge, the live checker runs once on the integration branch, and the merger merges its branch, with its note in `docs/research/`, into the integration branch. A failure becomes a fix ticket for that area's builder, with a failing test first.
 4. `/mattpocock-skills:code-review` reviews the integration branch, and its fixes are split one builder per area.
 5. The integration branch reaches `main` in one PR. Its body carries a `Closes #<n>` line for the spec and for every ticket, never `Refs`: the live check has already run. The lead sets these lines before the pre-merge review, implement-spec's early draft PR included.
 6. Minors left open go to the PR's Known limits and to one leftovers issue labelled `needs-triage`.
