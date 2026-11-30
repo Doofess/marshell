@@ -30,5 +30,5 @@ export const midTurn = (status: string | undefined): boolean => status === "work
 /** What the receipt says about terminals that were left for the person to restart. */
 export function skippedReceipt(names: readonly string[]): string | null {
   if (names.length === 0) return null;
-  return names.length === 1 ? `${names[0]} wasn't restarted. Restart it from its tab.` : `${listNames(names)} weren't restarted. Restart them from their tabs.`;
+  return names.length === 1 ? `${names[0]} wasn't restarted. Restart it from its terminal.` : `${listNames(names)} weren't restarted. Restart them from their terminals.`;
 }
