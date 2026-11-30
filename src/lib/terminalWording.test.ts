@@ -18,8 +18,11 @@ import { SCOPE_LABEL } from "../features/settings/scope";
 import { cliTaskOpenFailure } from "../features/settings/cliTasks";
 import { ShortcutSheet } from "../features/shortcuts/ShortcutSheet";
 import type { Conversation } from "../generated/Conversation";
+import { history as historyApi } from "./api/history";
 import { COMMANDS } from "./keymap";
 
+// history.ts reaches the core through the Tauri bridge, which a node test has no window for.
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 // The review page parses the Colours story's CSS with ?raw, which Vitest hands over empty; the real page is built by `pnpm review:build`.
 vi.mock("../design/Colours.stories", () => ({ default: { title: "Design / Colours" }, Palette: { render: () => null } }));
 vi.setConfig({ testTimeout: 30_000 });
@@ -75,6 +78,17 @@ const history = (liveTab: string | null) =>
     }),
   );
 
+/** What resume says when the core starts a terminal but names none: the one reason the history client writes itself. */
+const missingTerminal = await (async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(null, { status: 204 })));
+  try {
+    const resumed = await historyApi.resume({ port: 9, token: "t", platform: "windows" }, "claude", "s", { cols: 80, rows: 24 });
+    return resumed.ok ? "" : resumed.reason;
+  } finally {
+    vi.unstubAllGlobals();
+  }
+})();
+
 /** Every string the four on-screen-words tickets changed (#256 to #258, and this one), by where a person meets it. */
 const CHANGED_COPY: Array<[string, string]> = [
   ["the own agent's mark name", AGENT_NAMES.generic],
@@ -94,7 +108,8 @@ const CHANGED_COPY: Array<[string, string]> = [
   ["the history import hint", HISTORY_IMPORT_HINT],
   ["a conversation with no terminal", copyOf(history(null))],
   ["a conversation held by a live terminal", copyOf(history("t1"))],
-  ["the sign-in and update terminal's error", cliTaskOpenFailure("the core is down")],
+  ["resume when the core names no terminal", missingTerminal],
+  ["the sign-in and update terminal's error",cliTaskOpenFailure("the core is down")],
   ...[0, 1, 2].map((n): [string, string] => [
     `the perf overlay with ${n} terminals`,
     perfLines({ startup_ms: 5, core: usage(1), sessions: Array.from({ length: n }, (_, i) => ({ tab_id: String.fromCharCode(97 + i), usage: usage(2) })), sampled_at_ms: 0 }, "a", { p50: 1, p95: 2, n: 3 }, "dom").join(" "),
