@@ -509,3 +509,118 @@ describe('MCP servers and guards across every agent file (#261)', () => {
     }
   });
 });
+
+// ---- the instruction files: the roster table, folder ownership, routing, and the old method gone (#262) -----------
+
+const claudeMd = () => readFileSync(path.join(ROOT, 'CLAUDE.md'), 'utf8').replace(/\r\n/g, '\n');
+
+/** CLAUDE.md's `## Roster` section, from its heading to the next `## ` heading. */
+function rosterSection() {
+  const text = claudeMd();
+  const start = text.indexOf('\n## Roster\n');
+  assert.notEqual(start, -1, 'CLAUDE.md has no "## Roster" section');
+  const end = text.indexOf('\n## ', start + 1);
+  return text.slice(start, end === -1 ? undefined : end);
+}
+
+/** The roster table's rows, as { name, model, effort, area }. */
+function rosterRows() {
+  return rosterSection()
+    .split('\n')
+    .map((line) => line.match(/^\| `([\w-]+)` \| (\w+), (\w+) \| (.+) \|$/))
+    .filter(Boolean)
+    .map(([, name, model, effort, area]) => ({ name, model: model.toLowerCase(), effort, area }));
+}
+
+/** Each `<folder>/` an ownership text names, with the entries listed after its colon ([] when it names the whole folder). */
+function groupsIn(text) {
+  return [...text.matchAll(/`([^`\s]+)\/`(?::\s*([^;`]+))?/g)].map(([, dir, names]) => ({
+    dir,
+    names: (names ?? '')
+      .split(',')
+      .map((name) => name.trim().replace(/\.$/, ''))
+      .filter(Boolean),
+  }));
+}
+
+/** An entry's name without its extensions, so `review-departures.test.ts` and `.js` are one entry. */
+const entryName = (file) => file.split('.')[0];
+
+// The roots whose every entry has one owner (#250, "Areas and ownership"): a folder or a module file, by name.
+const OWNED_ROOTS = ['src', 'src/features', 'crates', 'crates/core/src', 'src-tauri/src', 'scripts'];
+
+describe('the instruction files (#262)', () => {
+  test('the roster table lists every agent file once, with its model and effort, and no other agent', () => {
+    const rows = rosterRows();
+    const files = allAgents();
+    assert.deepEqual(rows.map((row) => row.name).sort(), Object.keys(files).sort());
+    for (const { name, model, effort } of rows) {
+      assert.deepEqual([model, effort], [files[name].keys.model, files[name].keys.effort], name);
+    }
+  });
+
+  test("every folder and module under the areas' roots has exactly one owner, an area or the shared list", () => {
+    const shared = rosterSection()
+      .split('\n')
+      .find((line) => line.startsWith('- **Shared, no owner:**'));
+    assert.ok(shared, 'the roster section lists the shared files');
+    const owners = new Map();
+    const owned = [...rosterRows().map((row) => [row.name, row.area]), ['shared', shared]];
+    for (const [owner, text] of owned) {
+      for (const { dir, names } of groupsIn(text)) {
+        for (const key of names.length ? names.map((name) => `${dir}/${name}`) : [dir]) {
+          // A deeper listing (`crates/core/src/server/`: changes) is its own key and wins over its folder's owner.
+          assert.ok(!owners.has(key), `${key} is listed for both ${owners.get(key)} and ${owner}`);
+          owners.set(key, owner);
+          const parent = path.join(ROOT, path.dirname(key));
+          const exists = names.length
+            ? existsSync(parent) && readdirSync(parent).some((file) => entryName(file) === path.basename(key))
+            : existsSync(path.join(ROOT, key));
+          assert.ok(exists, `${key} (${owner}) is not in the tree`);
+        }
+      }
+    }
+    const missing = [];
+    for (const root of OWNED_ROOTS) {
+      for (const name of new Set(readdirSync(path.join(ROOT, root)).map(entryName))) {
+        const key = `${root}/${name}`;
+        // A folder that holds another root (`src/features`, `crates/core`) is drawn by that root's entries.
+        if (OWNED_ROOTS.some((other) => other === key || other.startsWith(`${key}/`))) continue;
+        if (!owners.has(key)) missing.push(key);
+      }
+    }
+    assert.deepEqual(missing, [], "entries with no owner in CLAUDE.md's roster section");
+  });
+
+  test("Ticket routing sits in the Agent skills block, with the comment that keeps it when Matt's setup re-runs", () => {
+    const text = claudeMd();
+    const block = text.indexOf('\n## Agent skills\n');
+    const routing = text.indexOf('\n### Ticket routing\n');
+    const next = text.indexOf('\n## ', block + 1);
+    assert.ok(block !== -1 && routing > block && (next === -1 || routing < next));
+    assert.match(text.slice(routing + 1).split('\n')[1], /^<!-- Why: .*keep this subsection.* -->$/);
+  });
+
+  test('the old plan method is gone: no vendored folder, and no setup file names it', () => {
+    // Why: #250 replaced superpowers with Matt's chain, tdd, diagnosing-bugs and code-review, so each session loads one
+    // method; a stale step would send an agent to a skill or a ledger that no longer exists.
+    assert.equal(existsSync(path.join(ROOT, '.claude', 'skills', 'superpowers')), false);
+    const files = ['CLAUDE.md', 'AGENTS.md', path.join('.claude', 'settings.json')];
+    const walk = (dir) => {
+      for (const entry of readdirSync(path.join(ROOT, dir), { withFileTypes: true })) {
+        const rel = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(rel);
+        // The tests name the old method to prove it gone.
+        else if (/\.(md|mjs|json|ps1)$/.test(entry.name) && !entry.name.endsWith('.test.mjs')) files.push(rel);
+      }
+    };
+    for (const dir of ['agents', 'hooks', 'rules']) walk(path.join('.claude', dir));
+    for (const skill of ['agy-ask', 'marshell-live-check', 'marshell-ship']) walk(path.join('.claude', 'skills', skill));
+    walk(path.join('docs', 'agents'));
+    // The one mention left is the old plans folder, which AGENTS.md names as history.
+    const named = files.filter((file) =>
+      /superpowers(?!\/plans\/)|\bledger|writing-plans|executing-plans/i.test(readFileSync(path.join(ROOT, file), 'utf8')),
+    );
+    assert.deepEqual(named, []);
+  });
+});
