@@ -932,7 +932,7 @@ async fn delete_refuses_a_running_conversation() {
         (status, text.as_str()),
         (
             StatusCode::CONFLICT,
-            "This conversation is running in a tab. Close the tab first, then delete Marshell's copy."
+            "This conversation is running in a terminal. Close the terminal first, then delete Marshell's copy."
         )
     );
     assert!(archive_paths(env.home.path(), "claude", ID).0.exists());
