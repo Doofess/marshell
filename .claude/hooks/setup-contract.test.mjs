@@ -44,15 +44,26 @@ describe('project settings (#251)', () => {
     assert.equal(hook.onFailure, 'block');
   });
 
-  test('cargo runs only through the machine-wide lock: route-cargo reads Bash, PowerShell and Monitor, and fails closed (#259)', () => {
+  test('cargo runs through the machine-wide lock: route-cargo reads Bash, PowerShell and Monitor, and fails open (#259)', () => {
     const routes = (settings.hooks?.PreToolUse ?? []).flatMap((group) =>
       group.hooks.filter((hook) => hook.command.includes('.claude/hooks/route-cargo.mjs')).map((hook) => ({ group, hook })),
     );
     assert.equal(routes.length, 1);
     const { group, hook } = routes[0];
-    // Why Monitor: a build it watches must take the lock too. Why block: a hook that can't run would let cargo through.
+    // Why Monitor: a build it watches must take the lock too.
     assert.deepEqual(group.matcher.split('|').sort(), ['Bash', 'Monitor', 'PowerShell']);
-    assert.equal(hook.onFailure, 'block');
+    // Why not block: it is a router, not a guard, so a broken router lets commands run unrouted rather than refusing
+    // every shell call. The guards in the same matcher still block when node itself is missing.
+    assert.notEqual(hook.onFailure, 'block');
+  });
+
+  test('every PreToolUse hook but the router fails closed', () => {
+    const others = (settings.hooks?.PreToolUse ?? []).flatMap((group) =>
+      group.hooks.filter((hook) => !hook.command.includes('.claude/hooks/route-cargo.mjs')),
+    );
+    assert.ok(others.length >= 3, 'the guards are missing');
+    // Why: a guard that can't run (no node or python, a syntax error) would let what it guards through.
+    for (const hook of others) assert.equal(hook.onFailure, 'block', hook.command);
   });
 
   test('the cargo lock starts with one slot at -j 4, with its reason beside it', () => {
