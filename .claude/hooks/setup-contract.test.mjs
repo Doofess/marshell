@@ -3,7 +3,7 @@
 // as sections of their own, beside these.
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
@@ -269,6 +269,196 @@ describe('the six area builders and the two writers (#260)', () => {
       assert.ok(resumed, name);
       for (const part of ['`git rev-parse --show-toplevel`', '`git branch --show-current`', 'failing test first']) {
         assert.ok(resumed.includes(part), `${name}: ${part}`);
+      }
+    }
+  });
+});
+
+// ---- the scout, live checker, merger, test runner and reviewer (#261) ---------------------------------------------
+
+const RESEARCH = 'mattpocock-skills:research';
+const LIVE_CHECK = 'marshell-live-check';
+// name: model, effort, preloaded skills, tools, the git guard's role, omitClaudeMd, and whether it works in its own
+// worktree. The merger, test runner and scout omit the instruction files (#250, the lead's ruling); the reviewer keeps
+// them, and so does the live checker, which needs SCOPE.md's rules on real config, sessions and processes.
+const SUPPORT_AGENTS = {
+  scout: ['sonnet', 'medium', [RESEARCH], ['Bash', 'Edit', 'Glob', 'Grep', 'Read', 'WebFetch', 'WebSearch', 'Write'], 'scout', 'true', true],
+  'live-checker': ['sonnet', 'medium', [LIVE_CHECK], ['Bash', 'Edit', 'Glob', 'Grep', 'PowerShell', 'Read', 'Write'], 'builder', 'false', true],
+  merger: ['sonnet', 'medium', [], ['Bash', 'Edit', 'Glob', 'Grep', 'Read'], 'merger', 'true', false],
+  'test-runner': ['haiku', 'low', [], ['Bash', 'Read'], 'reviewer', 'true', false],
+  'marshell-reviewer': ['opus', 'xhigh', [], ['Bash', 'Glob', 'Grep', 'LSP', 'Read'], 'reviewer', 'false', false],
+};
+const WEBVIEW_OFF = ['mcp__webview__close_page', 'mcp__webview__new_page', 'mcp__webview__select_page'];
+
+/** A frontmatter value written as a JSON-style flow sequence or mapping, parsed; any other value as it stands. */
+const flow = (value) => (/^[[{]/.test(value) ? JSON.parse(value) : value);
+
+/** Every agent file under .claude/agents, by name. */
+function allAgents() {
+  const dir = path.join(ROOT, '.claude', 'agents');
+  return Object.fromEntries(
+    readdirSync(dir)
+      .filter((file) => file.endsWith('.md'))
+      .map((file) => [file.slice(0, -3), readAgent(file.slice(0, -3))]),
+  );
+}
+
+describe('the scout, live checker, merger, test runner and reviewer (#261)', () => {
+  const agents = Object.fromEntries(Object.keys(SUPPORT_AGENTS).map((name) => [name, readAgent(name)]));
+
+  test('each has its name, model, effort, preloaded skills and exactly its tools', () => {
+    for (const [name, [model, effort, skills, tools]] of Object.entries(SUPPORT_AGENTS)) {
+      const { keys } = agents[name];
+      assert.deepEqual([keys.name, keys.model, keys.effort], [name, model, effort], name);
+      assert.deepEqual(items(keys.skills), skills, name);
+      assert.deepEqual(keys.tools.split(', ').sort(), tools, name);
+      assert.doesNotMatch(keys.description, /: /, name); // an unquoted `: ` would break the YAML
+    }
+    assert.ok(existsSync(path.join(ROOT, '.claude', 'skills', LIVE_CHECK, 'SKILL.md')));
+  });
+
+  test('each runs the role git guard with its role on every shell tool, failing closed, with its reason beside it', () => {
+    for (const [name, [, , , , role]] of Object.entries(SUPPORT_AGENTS)) {
+      const guards = hooksOf(agents[name].front).filter((hook) => hook.event === 'PreToolUse' && hook.command.includes('git-guard.mjs'));
+      assert.deepEqual(
+        guards.map(({ matcher, command, onFailure }) => [matcher, command, onFailure]),
+        [['Bash|PowerShell|Monitor', `${HOOK('git-guard.mjs')}" ${role}`, 'block']],
+        name,
+      );
+      assert.match(guards[0].why, /^# Why: .{30,}/, name);
+    }
+  });
+
+  test('the instruction files load as #250 decided, each has a turn limit, and the writers work in their own worktree', () => {
+    for (const [name, [, , , , , omit, isolated]] of Object.entries(SUPPORT_AGENTS)) {
+      const { keys } = agents[name];
+      assert.equal(keys.omitClaudeMd, omit, name);
+      assert.match(keys.maxTurns, /^\d+$/, name);
+      // Why at least 30: a turn limit ends the agent with no report, so it is there to stop a runaway, not the job.
+      assert.ok(Number(keys.maxTurns) >= 30, name);
+      assert.equal(keys.isolation, isolated ? 'worktree' : undefined, name);
+    }
+  });
+
+  test('the scout brings the documentation servers, as .mcp.json defines them, and writes only notes in docs/research', () => {
+    const shared = readJson('.mcp.json').mcpServers;
+    const servers = serversOf(agents.scout.keys.mcpServers);
+    assert.deepEqual(Object.keys(servers).sort(), ['context7', 'microsoft-learn']);
+    for (const [server, fields] of Object.entries(servers)) {
+      assert.deepEqual(fields, { type: shared[server].type, url: shared[server].url }, server);
+    }
+    const notes = hooksOf(agents.scout.front).filter((hook) => hook.command.includes('notes-guard.mjs'));
+    assert.deepEqual(
+      notes.map(({ event, matcher, command, onFailure }) => [event, matcher, command, onFailure]),
+      [['PreToolUse', 'Edit|Write|MultiEdit|NotebookEdit', `${HOOK('notes-guard.mjs')}" docs/research`, 'block']],
+    );
+    assert.match(notes[0].why, /^# Why: .{30,}/);
+    const { body } = agents.scout;
+    assert.ok(body.includes('research-<topic>'));
+    assert.ok(body.includes('docs/research/'));
+  });
+
+  test('the wired notes guard refuses a scout write outside docs/research', () => {
+    const r = spawnSync(process.execPath, [path.join(ROOT, '.claude', 'hooks', 'notes-guard.mjs'), 'docs/research'], {
+      input: JSON.stringify({ tool_name: 'Write', tool_input: { file_path: path.join(ROOT, 'AGENTS.md') }, cwd: ROOT }),
+      encoding: 'utf8',
+    });
+    assert.equal(JSON.parse(r.stdout).hookSpecificOutput.permissionDecision, 'deny');
+  });
+
+  test('the live checker brings the webview server, as .mcp.json defines it, with the three page tools withheld', () => {
+    const shared = readJson('.mcp.json').mcpServers.webview;
+    const servers = serversOf(agents['live-checker'].keys.mcpServers);
+    assert.deepEqual(Object.keys(servers), ['webview']);
+    const fields = Object.fromEntries(Object.entries(servers.webview).map(([field, value]) => [field, flow(value)]));
+    assert.deepEqual(fields, shared);
+    // Why: select_page can bring the window to the front, and new_page and close_page open and close the app's webviews.
+    assert.deepEqual(agents['live-checker'].keys.disallowedTools.split(', ').sort(), WEBVIEW_OFF);
+  });
+
+  test("the live checker's instructions hold the owner's four rules", () => {
+    const { body } = agents['live-checker'];
+    assert.match(body, /never bring[^.\n]*window to the front/i);
+    assert.match(body, /stop only the PIDs you started/i);
+    assert.match(body, /real mouse or keyboard input[^\n]*lead/i);
+    assert.match(body, /needs? the owner[^\n]*stop and report what to ask/i);
+  });
+
+  test('marshell-live-check is written for the live checker, not only for the lead', () => {
+    const skill = readFileSync(path.join(ROOT, '.claude', 'skills', LIVE_CHECK, 'SKILL.md'), 'utf8');
+    assert.match(skill, /live checker/);
+    assert.doesNotMatch(skill, /never in a subagent|only in the lead|in this session/i);
+  });
+
+  test('the merger resolves only trivial conflicts and sends the rest back, and gets the after-edit format check', () => {
+    const { body, front } = agents.merger;
+    assert.match(body, /trivial/i);
+    assert.ok(body.includes('git merge --abort'));
+    assert.match(body, /back to the builder/i);
+    assert.match(body, /never[^\n]*force/i);
+    const checks = hooksOf(front).filter((hook) => hook.event === 'PostToolUse');
+    assert.deepEqual(
+      checks.map(({ matcher, command, onFailure }) => [matcher, command, onFailure]),
+      [['Edit|Write', `${HOOK('check-edit.mjs')}"`, undefined]],
+    );
+    assert.match(checks[0].why, /^# Why: .*advice.{20,}/i);
+  });
+
+  test("the wired guard script refuses the merger's worktree removal", () => {
+    const r = spawnSync(process.execPath, [path.join(ROOT, '.claude', 'hooks', 'git-guard.mjs'), 'merger'], {
+      input: JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'git worktree remove ../x' }, cwd: os.tmpdir() }),
+      encoding: 'utf8',
+    });
+    assert.equal(JSON.parse(r.stdout).hookSpecificOutput.permissionDecision, 'deny');
+  });
+
+  test("the test runner runs CI's checks one per call in the foreground, under the cargo lock, and reports result lines", () => {
+    const { body } = agents['test-runner'];
+    assert.match(body, /one (command )?per call/i);
+    assert.match(body, /foreground/i);
+    assert.match(body, /cargo lock/);
+    assert.match(body, /result line/);
+    assert.ok(body.includes('.claude/skills/marshell-ship/SKILL.md')); // CI's list lives there, once
+  });
+
+  test('marshell-reviewer reviews one high-risk ticket before the merger and grades as AGENTS.md says', () => {
+    const { body, keys } = agents['marshell-reviewer'];
+    assert.match(keys.description, /high-risk ticket/i);
+    assert.match(body, /before the merger/i);
+    assert.match(body, /AGENTS\.md/);
+  });
+
+  test('a resumed scout, live checker or merger first confirms where it works', () => {
+    for (const name of ['scout', 'live-checker', 'merger']) {
+      const resumed = agents[name].body.split('\n').find((line) => /resume/i.test(line));
+      assert.ok(resumed, name);
+      for (const part of ['`git rev-parse --show-toplevel`', '`git branch --show-current`', 'stop and report']) {
+        assert.ok(resumed.includes(part), `${name}: ${part}`);
+      }
+    }
+  });
+});
+
+describe('MCP servers and guards across every agent file (#261)', () => {
+  const agents = allAgents();
+  /** The agents whose frontmatter names a server, in mcpServers, tools or disallowedTools. */
+  const naming = (server) => Object.keys(agents).filter((name) => agents[name].front.includes(server)).sort();
+
+  test('webview appears in no agent but the live checker', () => {
+    assert.deepEqual(naming('webview'), ['live-checker']);
+  });
+
+  test('context7 and microsoft-learn appear in no agent but the scout and the six builders and two writers', () => {
+    const allowed = ['scout', ...Object.keys(AREA_AGENTS)].sort();
+    assert.deepEqual(naming('context7'), allowed);
+    assert.deepEqual(naming('microsoft-learn'), allowed);
+  });
+
+  test('every guard in every agent file fails closed and carries its reason', () => {
+    for (const [name, { front }] of Object.entries(agents)) {
+      for (const hook of hooksOf(front).filter((h) => h.event === 'PreToolUse')) {
+        assert.equal(hook.onFailure, 'block', `${name}: ${hook.command}`);
+        assert.match(hook.why ?? '', /^# Why: .{30,}/, `${name}: ${hook.command}`);
       }
     }
   });

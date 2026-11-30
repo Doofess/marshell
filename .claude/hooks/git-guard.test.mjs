@@ -507,6 +507,26 @@ describe("worktrees and refs", () => {
     test(`${role}: git worktree list passes`, () => allowed(guard(role, "git worktree list")));
   }
   test("builder: git worktree add passes", () => allowed(guard("builder", "git worktree add ../x -b x")));
+  // The lead removes builder worktrees after the PR merges, and a review fix resumes the builder in its own.
+  const mergerWorktree = [
+    "git worktree remove ../x",
+    "git worktree remove --force ../x",
+    "git worktree prune",
+    "git worktree add ../x -b x",
+    "git worktree move ../x ../y",
+    "git worktree lock ../x",
+    "git worktree repair",
+    "git worktree",
+    "git -C ../x worktree remove .",
+  ];
+  for (const command of mergerWorktree) {
+    test(`merger, Bash: ${command} is refused`, () => refused(guard("merger", command), "merger", "git worktree"));
+    test(`merger, PowerShell: ${command} is refused`, () => refused(ps("merger", command), "merger", "git worktree"));
+  }
+  test("merger: git worktree list passes", () => {
+    allowed(guard("merger", "git worktree list"));
+    allowed(ps("merger", "git worktree list --porcelain"));
+  });
   test("merger: git update-ref is refused", () => refused(guard("merger", "git update-ref refs/heads/agent-rollout HEAD"), "merger", "update-ref"));
   test("merger, PowerShell: git update-ref is refused", () => refused(ps("merger", "git update-ref HEAD abc"), "merger", "update-ref"));
 });

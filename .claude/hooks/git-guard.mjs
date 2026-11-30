@@ -7,7 +7,8 @@
 //           a soft or mixed reset, `stash list|show` and `clean -n` pass, and so does `reset --hard <ref>` in a clean
 //           tree whose commits are all on <ref>: a fresh worktree reset onto the integration branch.
 // merger:   a commit, merge or other history change where main is checked out; a checkout or switch to main; a write
-//           of main's ref; a push of main, every forced push, and every push but `git push [-u] origin <branch>`.
+//           of main's ref; a push of main, every forced push, and every push but `git push [-u] origin <branch>`;
+//           every `git worktree` but `list` (the lead removes builder worktrees after the PR merges).
 // scout:    the builder's discards, and every push but `git push [-u] origin research-<topic>`.
 // reviewer: every git command that changes state (an allowlist of reads).
 // Every role: a git alias set with -c or `git config`, and a subcommand git doesn't have (an alias), are refused,
@@ -676,6 +677,10 @@ function mergerCallProblem(call) {
     if (written.some(isMain)) return "moving main's ref (git branch)";
   }
   if (sub === "update-ref") return "git update-ref, which moves a ref outside a merge; the merger moves the integration branch only by merging";
+  // Why: the lead removes builder worktrees after the PR merges, and a review fix resumes the builder in its own.
+  if (sub === "worktree" && p(rest, ["-b", "-B", "--reason", "--expire"]).names[0] !== "list") {
+    return "git worktree, which the merger only lists: the lead removes builder worktrees after the PR merges, and a review fix resumes the builder in its own";
+  }
   if (sub === "rebase") {
     const r = p(rest, ["--onto", "-s", "--strategy", "-X", "--strategy-option", "-x", "--exec"]);
     const branch = r.has("--root") ? r.names[0] : r.names[1];
