@@ -47,7 +47,7 @@ const ZONES = [
   { x: 5, y: 11, width: 14, height: 12, tempo: 1.25, phase: 0.02 },
 ] as const;
 
-export function AgentMark({ agent, size = 16, working = false, label }: { agent: SessionKind; size?: 12 | 16 | 20; working?: boolean; /** The name of an agent whose mark is the generic one (a manifest agent): it replaces "Custom agent". */ label?: string }) {
+export function AgentMark({ agent, size = 16, working = false, label }: { agent: SessionKind; size?: 12 | 16 | 20; working?: boolean; /** The name of an agent whose mark is the generic one (a manifest agent): it replaces "Own agent". */ label?: string }) {
   // A manual CLI's mark is always still: it is drawn from its own path and `working` means nothing to it.
   if (isToolId(agent)) return <ToolMark tool={agent} size={size} />;
   return <VendorMark agent={agent} size={size} working={working} {...(label === undefined ? {} : { label })} />;

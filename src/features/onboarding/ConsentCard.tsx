@@ -157,7 +157,7 @@ export function ConsentCard({
       )}
       {d.managed && (
         <p className="consent__managed">
-          <code>{d.managed.path}</code> is managed by your organisation. Marshell can&apos;t change it.
+          <code>{d.managed.path}</code> holds your organisation&apos;s policy settings. Marshell can&apos;t change it.
         </p>
       )}
       {conflict && (

@@ -49,11 +49,11 @@ describe("deleteConversation", () => {
   it("keeps the conversation open and gives the core's reason when it refuses", async () => {
     vi.spyOn(history, "remove").mockResolvedValue({
       ok: false,
-      reason: "This conversation is running in a tab. Close the tab first, then delete Marshell's copy.",
+      reason: "This conversation is running in a terminal. Close the terminal first, then delete Marshell's copy.",
     });
     const h = handlers();
     await deleteConversation(ep, target, "t", h);
-    expect(h.refuse).toHaveBeenCalledWith("This conversation is running in a tab. Close the tab first, then delete Marshell's copy.");
+    expect(h.refuse).toHaveBeenCalledWith("This conversation is running in a terminal. Close the terminal first, then delete Marshell's copy.");
     expect(h.closed).not.toHaveBeenCalled();
     expect(h.focusList).not.toHaveBeenCalled();
     expect(h.announce).not.toHaveBeenCalled();

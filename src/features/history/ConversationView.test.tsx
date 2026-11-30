@@ -116,12 +116,13 @@ describe("ConversationView notices and buttons", () => {
   it("shows no notice for a tested version", () => {
     expect(html(conv([]))).not.toContain("Status limited");
   });
-  it("offers Resume, or Go to session when a live tab holds it", () => {
+  it("offers Resume, or Go to terminal when a live terminal holds it", () => {
     const a = html(conv([]));
     expect(a).toContain(">Resume<");
-    expect(a).not.toContain("Go to session");
+    expect(a).not.toContain("Go to terminal");
     const b = html(conv([]), { liveTab: "t9" });
-    expect(b).toContain(">Go to session<");
+    expect(b).toContain(">Go to terminal<");
+    expect(b).not.toContain("Go to session");
     expect(b).not.toContain(">Resume<");
   });
   it("keeps the no-archive copy exact", () => {
@@ -187,10 +188,10 @@ describe("ConversationView actions", () => {
     expect(out).toMatch(/<button[^>]*aria-haspopup="menu"[^>]*aria-expanded="false"[^>]*>More actions<\/button>/);
   });
 
-  it("while a tab runs the conversation the header offers Go to session, Fork, More actions in that order, and no Resume", () => {
+  it("while a terminal runs the conversation the header offers Go to terminal, Fork, More actions in that order, and no Resume", () => {
     const out = html(conv([]), { liveTab: "t1" });
     const labels = [...out.matchAll(/<button[^>]*class="conversation__action[^>]*>([^<]*)<\/button>/g)].map((m) => m[1]);
-    expect(labels).toEqual(["Go to session", "Fork", "More actions"]);
+    expect(labels).toEqual(["Go to terminal", "Fork", "More actions"]);
   });
 
   it("the menu lists the actions in order, with Unpin and Unarchive when set", () => {

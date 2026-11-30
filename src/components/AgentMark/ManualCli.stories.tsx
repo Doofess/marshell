@@ -15,7 +15,7 @@ const heading = { margin: "0 0 var(--space-2)", fontSize: "var(--text-12)", colo
 /** Every program Marshell recognises, in its group, at the three sizes the app draws a mark. They are drawn here as stand-ins; the programs' own logos get sourced before release. */
 export const ToolMarks: StoryObj = {
   render: () => (
-    <ThemePair label="Manual CLI marks: shells, dev tools, remote and cloud, anything else" stack>
+    <ThemePair label="Plain terminal marks: shells, dev tools, remote and cloud, anything else" stack>
       <div style={{ display: "grid", gap: "var(--space-5)" }}>
         {TOOL_GROUPS.map((group) => (
           <div key={group}>
@@ -64,7 +64,7 @@ export const StillNotMoving: StoryObj = {
 function Column({ ids, density }: { ids: string[]; density: "comfortable" | "expanded" }) {
   const rows = ids.map((id) => FIXTURES.find((f) => f.id === id)!);
   return (
-    <div role="listbox" aria-label="Sessions" style={{ inlineSize: 288, background: "var(--bg-raised)" }}>
+    <div role="listbox" aria-label="Terminals" style={{ inlineSize: 288, background: "var(--bg-raised)" }}>
       {rows.map((r, i) => (
         <SessionRow key={r.id} row={r} density={density} selected={r.id === "tool-docker"} tabStop={i === 0} />
       ))}
@@ -76,7 +76,7 @@ const MIXED = ["working", "tool-powershell", "tool-docker", "needs-permission", 
 /** Plain terminals sit in the same list as the agents: a mark, a name, what they are doing. No ring, model, mode or motion. */
 export const RowsComfortable: StoryObj = {
   render: () => (
-    <ThemePair label="Agents and manual CLIs in the same list (comfortable)">
+    <ThemePair label="Agents and plain terminals in the same list (comfortable)">
       <Column ids={MIXED} density="comfortable" />
     </ThemePair>
   ),

@@ -54,7 +54,7 @@ import { midTurn } from "../doctor/doctorRestart";
 import { LiveSettings } from "../settings/LiveSettings";
 import { closesSettings, isTextEntry, freshSettingsStart, paletteSection } from "../settings/settingsRouting";
 import { COMPANY_NAMES, type CompanyAgent, type SettingsSection } from "../settings/settingsSections";
-import { cliTaskRequest, exitedTasks, runningCount, updateResult, type CliTaskKind, type PendingTask } from "../settings/cliTasks";
+import { cliTaskOpenFailure, cliTaskRequest, exitedTasks, runningCount, updateResult, type CliTaskKind, type PendingTask } from "../settings/cliTasks";
 import { signInResult, UNREACHABLE } from "../accounts/accountsText";
 import { getAccount, getInstall } from "../../lib/api/accounts";
 import { pickFile } from "../../lib/filePicker";
@@ -2406,7 +2406,7 @@ export function LiveApp() {
       setOverlay(null);
       setTimeout(() => actions.focusTerminal(), 0);
     } catch (e) {
-      announce(`Couldn't open the tab: ${e instanceof ApiError ? e.message : String(e)}`);
+      announce(cliTaskOpenFailure(e instanceof ApiError ? e.message : String(e)));
     } finally {
       openingTask.current = false;
     }
