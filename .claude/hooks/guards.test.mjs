@@ -22,6 +22,7 @@ const R = {
   S7: "This can't be undone. Confirm with the user first.",
   S8: "Run cargo fmt --all before a Rust commit.",
   S9: `Run agy only through the agy-ask skill's script (node .claude/skills/agy-ask/run.mjs <brief file> <output file>), which starts it read-only with no shell; from the shell itself only agy --version, --help or models. Text that mentions agy is fine as a message: -m, --grep, --title or --body, or a quoted heredoc, in git commit, tag, notes, log or show, or gh pr or issue. To search for the word, use the Grep tool.`,
+  S10: "Run cargo through the machine-wide cargo lock, so parallel builds can't run rustc out of memory: node .claude/hooks/cargo-lock.mjs cargo <args>, from the repo root.",
   F1: "src/generated is written by ts-rs. Change crates/protocol and run cargo test -p marshell-protocol.",
   F3: "Capabilities, the CSP and the API guard change only with the user's word (SCOPE.md).",
   F4: "Real CLI configuration and Marshell data are off limits while developing (SCOPE.md).",
@@ -517,6 +518,44 @@ describe("S6: tauri dev outside a scratch environment", () => {
     ));
   test('no decision: grep -n "tauri dev" docs/PLAN.md', () => none(shell('grep -n "tauri dev" docs/PLAN.md')));
   test("no decision: pnpm tauri build", () => none(shell("pnpm tauri build --no-bundle")));
+});
+
+// ---- S10 ---------------------------------------------------------------------------------------------------------
+describe("S10: cargo only through the cargo lock", () => {
+  const bad = [
+    "cargo test -p marshell-core -j 4",
+    "cargo build",
+    "cd crates/core && cargo test -j 4",
+    "CARGO_BUILD_JOBS=4 cargo clippy --workspace --all-targets -- -D warnings",
+    "cargo.exe test",
+    "~/.cargo/bin/cargo test",
+    "cargo test 2>&1 | tail -5",
+    "cargo fmt --all",
+  ];
+  for (const c of bad) test(`Bash: ${c}`, () => denied(shell(c), R.S10));
+  test("PowerShell: cargo test --workspace -j 4", () => denied(ps("cargo test --workspace -j 4"), R.S10));
+  test("PowerShell: & cargo build", () => denied(ps("& cargo build"), R.S10));
+  test("Monitor: a cargo build it watches", () =>
+    denied(shell("cargo build 2>&1 | grep -m1 error", { tool: "Monitor" }), R.S10));
+  test("without any Claude Code variable (Copilot CLI)", () => {
+    const env = {};
+    for (const [k, v] of Object.entries(process.env)) if (!/^CLAUDE/i.test(k)) env[k] = v;
+    denied(shell("cargo test", { env: { ...env, ...FAKE_HOME_ENV } }), R.S10);
+  });
+  test("a second cargo after a locked one is still denied", () =>
+    denied(shell("node .claude/hooks/cargo-lock.mjs cargo build && cargo test"), R.S10));
+
+  const fine = [
+    "node .claude/hooks/cargo-lock.mjs cargo test -p marshell-core -j 4",
+    "node .claude/hooks/cargo-lock.mjs cargo test 2>&1 | tail -5",
+    "grep -n cargo Cargo.toml",
+    'git commit -m "run cargo test"',
+  ];
+  for (const c of fine) test(`no decision: ${c}`, () => none(shell(c)));
+  test("no decision: PowerShell through the lock", () =>
+    none(ps("node .claude/hooks/cargo-lock.mjs cargo test --workspace -j 4")));
+  test("no decision: Monitor through the lock", () =>
+    none(shell("node .claude/hooks/cargo-lock.mjs cargo build 2>&1 | grep -m1 error", { tool: "Monitor" })));
 });
 
 // ---- S7 ----------------------------------------------------------------------------------------------------------

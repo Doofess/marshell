@@ -5,6 +5,8 @@ import { spawnSync } from "node:child_process";
 import { ask, canon, deny, findGitRoot, homeKey, isMarshellRoot, key, runHook, toAbs } from "./lib.mjs";
 
 const SHELL_TOOLS = new Set(["Bash", "PowerShell"]);
+// Monitor runs a command in the Bash tool's shell, so only S10 reads it: a build it watches still takes the lock.
+const LOCKED_TOOLS = new Set(["Bash", "PowerShell", "Monitor"]);
 
 const S1 = "Stop processes by PID only, after listing the tree: real agent CLIs run on this machine (SCOPE.md).";
 const S2 = "Don't delete a variable-built path recursively. Use a literal scratch path, and ask before cleaning scratch folders.";
@@ -17,6 +19,9 @@ const S6 =
   "A live check runs with MARSHELL_HOME, CLAUDE_CONFIG_DIR, MARSHELL_CLAUDE_SETTINGS and MARSHELL_DEFAULT_FOLDER set to scratch folders. See the marshell-live-check skill.";
 const S7 = "This can't be undone. Confirm with the user first.";
 const S8 = "Run cargo fmt --all before a Rust commit.";
+// Why: parallel cargo builds ran rustc out of memory on this PC; cargo-lock.mjs gives one machine-wide slot (#259).
+const S10 =
+  "Run cargo through the machine-wide cargo lock, so parallel builds can't run rustc out of memory: node .claude/hooks/cargo-lock.mjs cargo <args>, from the repo root.";
 const S9 = `Run agy only through the agy-ask skill's script (node .claude/skills/agy-ask/run.mjs <brief file> <output file>), which starts it read-only with no shell; from the shell itself only agy --version, --help or models. Text that mentions agy is fine as a message: -m, --grep, --title or --body, or a quoted heredoc, in git commit, tag, notes, log or show, or gh pr or issue. To search for the word, use the Grep tool.`;
 
 // S9: any shell command that names agy as a program (agy, agy.exe, .cmd, .bat or .ps1, with or without a path) is
@@ -408,6 +413,9 @@ function rustNeedsFmt(target) {
   return fmt.status !== 0;
 }
 
+/** S10: whether a segment runs cargo itself. Through the lock, the segment's program is node, so it passes. */
+const runsCargo = (segs) => segs.some((s) => programName(s.words) === "cargo");
+
 function evaluate(command, cwd) {
   const body = stripBodies(command);
   const segs = tokenize(body);
@@ -502,6 +510,9 @@ function evaluate(command, cwd) {
     }
   }
 
+  // S10: cargo outside the lock. After the loop, so S6 still names `cargo tauri dev`'s own problem.
+  if (runsCargo(segs)) found(deny(S10));
+
   // S8 last: it starts processes, so it runs only when nothing cheaper has already denied.
   if (!denial) {
     for (const target of commitTargets) {
@@ -515,8 +526,9 @@ function evaluate(command, cwd) {
 }
 
 runHook((input) => {
-  if (!SHELL_TOOLS.has(input.tool_name)) return null;
+  if (!LOCKED_TOOLS.has(input.tool_name)) return null;
   const command = input.tool_input?.command;
   if (typeof command !== "string" || !command.trim()) return null;
+  if (!SHELL_TOOLS.has(input.tool_name)) return runsCargo(tokenize(stripBodies(command))) ? deny(S10) : null;
   return evaluate(command, typeof input.cwd === "string" && input.cwd ? input.cwd : process.cwd());
 });
