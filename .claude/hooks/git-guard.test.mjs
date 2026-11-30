@@ -199,49 +199,25 @@ describe("builder: allowed", () => {
   }
 });
 
-describe("builder: reset --hard only where it discards nothing", () => {
-  test("a fresh worktree resets onto the integration branch", () => {
-    const dir = repo("t252");
-    allowed(guard("builder", "git reset --hard agent-rollout", { cwd: dir }));
-    allowed(ps("builder", "git reset --hard agent-rollout", { cwd: dir }));
-    allowed(guard("builder", `git -C "${dir}" reset --hard agent-rollout`));
-    allowed(guard("builder", `cd "${dir}" && git reset --hard agent-rollout`));
-  });
-  test("an integration branch that moved ahead is still fine", () => {
-    const dir = repo("t252");
-    sh(dir, "switch", "-q", "agent-rollout");
-    fs.writeFileSync(path.join(dir, "b.txt"), "two\n");
-    sh(dir, "add", "b.txt");
-    sh(dir, "commit", "-q", "-m", "second");
-    sh(dir, "switch", "-q", "t252");
-    allowed(guard("builder", "git reset --hard agent-rollout", { cwd: dir }));
-  });
-  test("uncommitted changes are refused", () => {
-    const dir = repo("t252");
-    fs.writeFileSync(path.join(dir, "a.txt"), "changed\n");
-    refused(guard("builder", "git reset --hard agent-rollout", { cwd: dir }), "builder", "git reset --hard");
-  });
-  test("an untracked file is refused", () => {
-    const dir = repo("t252");
-    fs.writeFileSync(path.join(dir, "new.txt"), "x\n");
-    refused(ps("builder", "git reset --hard agent-rollout", { cwd: dir }), "builder", "git reset --hard");
-  });
-  test("a commit not on the target is refused", () => {
-    const dir = repo("t252");
-    fs.writeFileSync(path.join(dir, "b.txt"), "two\n");
-    sh(dir, "add", "b.txt");
-    sh(dir, "commit", "-q", "-m", "mine");
-    refused(guard("builder", "git reset --hard agent-rollout", { cwd: dir }), "builder", "git reset --hard");
-  });
-  test("a folder from a variable is refused", () => {
-    const dir = repo("t252");
-    refused(guard("builder", "cd $D && git reset --hard agent-rollout", { cwd: dir }), "builder", "git reset --hard");
-  });
-  test("--merge and --keep count as discards too", () => {
-    const dir = repo("t252");
-    fs.writeFileSync(path.join(dir, "a.txt"), "changed\n");
-    refused(guard("builder", "git reset --keep agent-rollout", { cwd: dir }), "builder", "git reset --hard");
-    refused(guard("builder", "git reset --merge HEAD", { cwd: dir }), "builder", "git reset --hard");
+describe("builder and scout: reset --hard is on SCOPE.md's ask-first list", () => {
+  for (const role of ["builder", "scout"]) {
+    test(`${role}: even a fresh worktree is refused, and the refusal names the ways to base one`, () => {
+      const dir = repo("t252");
+      for (const r of [guard(role, "git reset --hard agent-rollout", { cwd: dir }), ps(role, "git reset --hard agent-rollout", { cwd: dir })]) {
+        refused(r, role, "git reset --hard");
+        refused(r, role, "git merge --ff-only <integration branch>");
+        refused(r, role, "git switch -c <name> <ref>");
+      }
+    });
+    test(`${role}: --merge and --keep too`, () => {
+      const dir = repo("t252");
+      refused(guard(role, "git reset --keep agent-rollout", { cwd: dir }), role, "git reset --hard");
+      refused(ps(role, "git reset --merge HEAD", { cwd: dir }), role, "git reset --hard");
+    });
+  }
+  test("a soft or mixed reset still passes", () => {
+    allowed(guard("builder", "git reset --soft HEAD~1"));
+    allowed(ps("builder", "git reset HEAD~1"));
   });
 });
 
@@ -452,23 +428,6 @@ describe("builder: checkout of a branch, --ours/--theirs, stage", () => {
   test("--theirs with no merge is refused", () => refused(guard("builder", "git checkout --theirs a.txt", { cwd: dir }), "builder", "git checkout"));
   test("git stage passes like git add", () => allowed(guard("builder", "git stage a.txt", { cwd: dir })));
   test("PowerShell: git stage passes like git add", () => allowed(ps("builder", "git stage -A", { cwd: dir })));
-});
-
-describe("builder: reset --hard where HEAD's commits are on another ref", () => {
-  test("a worktree cut from main's tip resets onto an integration branch behind it", () => {
-    const dir = repo("main");
-    fs.writeFileSync(path.join(dir, "m.txt"), "m\n");
-    sh(dir, "add", "m.txt");
-    sh(dir, "commit", "-q", "-m", "on main");
-    sh(dir, "switch", "-q", "-c", "t252");
-    allowed(guard("builder", "git reset --hard agent-rollout", { cwd: dir }));
-    allowed(ps("builder", "git reset --hard agent-rollout", { cwd: dir }));
-  });
-  test("the refusal names git switch -c", () => {
-    const dir = repo("t252");
-    fs.writeFileSync(path.join(dir, "a.txt"), "changed\n");
-    refused(guard("builder", "git reset --hard agent-rollout", { cwd: dir }), "builder", "git switch -c <name> <ref>");
-  });
 });
 
 describe("a push of a tag", () => {
@@ -718,4 +677,56 @@ describe("the lead's rulings, round 2", () => {
     test(`Bash: ${command}`, () => allowed(guard("builder", command)));
   }
   test("PowerShell: git status; bash --version", () => allowed(ps("builder", "git status; bash --version")));
+});
+
+// ---- end review (spec #250) --------------------------------------------------------------------------------------
+
+describe("the shared command reader sees past timeout, env and assignments", () => {
+  test("merger, Bash: timeout 60 git push --force origin main", () =>
+    refused(guard("merger", "timeout 60 git push --force origin main"), "merger", "a forced push"));
+  test("merger, Bash: timeout -k 5 60 git push --force origin main", () =>
+    refused(guard("merger", "timeout -k 5 60 git push --force origin main"), "merger", "a forced push"));
+  test("builder, Bash: env -u X git push", () => refused(guard("builder", "env -u X git push origin x"), "builder", "a push"));
+  test("builder, PowerShell: $r = git push origin x", () => refused(ps("builder", "$r = git push origin x"), "builder", "a push"));
+  test("builder, PowerShell: $r=git push origin x", () => refused(ps("builder", "$r=git push origin x"), "builder", "a push"));
+  test("builder, PowerShell: $out = git status passes", () => allowed(ps("builder", "$out = git status")));
+});
+
+describe("a Monitor call is read like Bash", () => {
+  const monitor = (role, command) => guard(role, command, { tool: "Monitor" });
+  test("builder: git push", () => refused(monitor("builder", "git push origin x"), "builder", "a push"));
+  test("reviewer: git commit in a loop", () => refused(monitor("reviewer", "while true; do git commit -m x; sleep 5; done"), "reviewer", "changes state"));
+  test("merger: gh", () => refused(monitor("merger", "gh pr checks 5 --watch"), "merger", "gh"));
+  test("builder: a read passes", () => allowed(monitor("builder", "git log --oneline -1")));
+});
+
+describe("merger: reset --keep HEAD~1 undoes its own merge, reset --hard never", () => {
+  /** An integration branch with a merge on top, checked out. */
+  function merged(branch) {
+    const dir = repo(branch);
+    fs.writeFileSync(path.join(dir, "m.txt"), "m\n");
+    sh(dir, "add", "m.txt");
+    sh(dir, "commit", "-q", "-m", "a merge to undo");
+    return dir;
+  }
+  test("on the integration branch, reset --keep HEAD~1 passes", () => {
+    const dir = merged("agent-rollout-x");
+    allowed(guard("merger", "git reset --keep HEAD~1", { cwd: dir }));
+    allowed(ps("merger", "git reset --keep HEAD~1", { cwd: dir }));
+  });
+  test("on main, reset --keep HEAD~1 is refused", () => {
+    const dir = merged("main");
+    refused(guard("merger", "git reset --keep HEAD~1", { cwd: dir }), "merger", "on main");
+  });
+  test("reset --keep to anything but HEAD~1 is refused", () => {
+    const dir = merged("agent-rollout-x");
+    refused(guard("merger", "git reset --keep agent-rollout", { cwd: dir }), "merger", "git reset --keep HEAD~1");
+  });
+  for (const command of ["git reset --hard HEAD~1", "git reset --merge HEAD~1"]) {
+    test(`${command} is refused`, () => {
+      const dir = merged("agent-rollout-x");
+      refused(guard("merger", command, { cwd: dir }), "merger", "git reset --hard");
+      refused(ps("merger", command, { cwd: dir }), "merger", "git reset --hard");
+    });
+  }
 });
