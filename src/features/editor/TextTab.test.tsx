@@ -163,7 +163,7 @@ describe("TextTabView", () => {
 
   it("each_read_only_reason_shows_its_line", () => {
     expect(html(after(), { readOnly: "own" })).toContain("Marshell doesn&#x27;t save files in its own folder.");
-    expect(html(after(), { readOnly: "managed" })).toContain("This file holds your organization&#x27;s policy settings, so Marshell doesn&#x27;t save it.");
+    expect(html(after(), { readOnly: "managed" })).toContain("This file holds your organisation&#x27;s policy settings, so Marshell doesn&#x27;t save it.");
     expect(readOnlyLine("managed", "a.txt")).not.toContain("managed");
     expect(html(after(), { readOnly: "attribute" })).toContain("a.txt is read-only on disk.");
     expect(readOnlyLine("attribute", "b.md")).toBe("b.md is read-only on disk.");

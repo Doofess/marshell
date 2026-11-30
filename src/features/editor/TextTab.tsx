@@ -89,7 +89,7 @@ export function readOnlyLine(reason: ReadOnlyReason, name: string): string {
     case "own":
       return "Marshell doesn't save files in its own folder.";
     case "managed":
-      return "This file holds your organization's policy settings, so Marshell doesn't save it.";
+      return "This file holds your organisation's policy settings, so Marshell doesn't save it.";
     case "attribute":
       return `${name} is read-only on disk.`;
   }
