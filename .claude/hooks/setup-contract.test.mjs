@@ -419,6 +419,17 @@ describe('the scout, live checker, merger, test runner and reviewer (#261)', () 
     assert.match(body, /needs? the owner[^\n]*stop and report what to ask/i);
   });
 
+  test("live-check.ps1 starts the dev app through the machine-wide cargo lock, which the routing hook can't see it start", () => {
+    const script = readFileSync(path.join(ROOT, '.claude', 'skills', LIVE_CHECK, 'live-check.ps1'), 'utf8');
+    const starts = script.split(/\r?\n/).filter((line) => /Start-Process\b/.test(line) && /tauri/.test(line));
+    assert.equal(starts.length, 1, starts.join('\n'));
+    assert.match(starts[0], /-FilePath 'node' -ArgumentList "`"\$CargoLock`"", 'pnpm', 'tauri', 'dev'/);
+    const lock = script.match(/^\$CargoLock = (.+)$/m);
+    assert.ok(lock, 'the script names the lock it starts through');
+    assert.match(lock[1], /Join-Path \$PSScriptRoot '\.\.\\\.\.\\hooks\\cargo-lock\.mjs'/);
+    assert.ok(existsSync(path.join(ROOT, '.claude', 'hooks', 'cargo-lock.mjs')));
+  });
+
   test('marshell-live-check is written for the live checker, not only for the lead', () => {
     const skill = readFileSync(path.join(ROOT, '.claude', 'skills', LIVE_CHECK, 'SKILL.md'), 'utf8');
     assert.match(skill, /live checker/);
