@@ -62,6 +62,14 @@ describe("history", () => {
     await expect(history.resume(endpoint, "claude", "s", { cols: 80, rows: 24 })).rejects.toBeInstanceOf(ApiError);
   });
 
+  it("says which terminal is missing when the core starts one but names none", async () => {
+    vi.stubGlobal("fetch", respond(null, 204));
+    await expect(history.resume(endpoint, "claude", "s", { cols: 80, rows: 24 })).resolves.toEqual({
+      ok: false,
+      reason: "The core did not say which terminal it started.",
+    });
+  });
+
   it("lists with tag, bookmarked and archived when set, and leaves false booleans out", async () => {
     const f = respond([]);
     vi.stubGlobal("fetch", f);

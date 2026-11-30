@@ -35,7 +35,7 @@ export function Detected({ detections }: { detections: Detection[] }) {
               {problem && <p className="detected__problem">{problem}</p>}
               {d.installed && d.managed && (
                 <p className="detected__problem">
-                  <code dir="ltr">{d.managed.path}</code> is managed by your organisation. Marshell lists it and never changes it.
+                  <code dir="ltr">{d.managed.path}</code> holds your organisation&apos;s policy settings. Marshell lists it and never changes it.
                 </p>
               )}
             </div>

@@ -22,8 +22,8 @@ export function perfLines(
   lines.push(`startup ${snapshot.startup_ms === null ? DASH : Math.round(snapshot.startup_ms)} ms`);
   lines.push(`core ${mb(snapshot.core.memory_bytes)} MB · cpu ${cpu(snapshot.core.cpu_percent)}%`);
   const tab = snapshot.sessions.find((s) => s.tab_id === tabId);
-  if (tab) lines.push(`this tab ${tab.usage.processes} processes · ${mb(tab.usage.memory_bytes)} MB · cpu ${cpu(tab.usage.cpu_percent)}%`);
+  if (tab) lines.push(`this terminal ${tab.usage.processes} processes · ${mb(tab.usage.memory_bytes)} MB · cpu ${cpu(tab.usage.cpu_percent)}%`);
   const all = snapshot.sessions;
-  lines.push(`all tabs ${all.length} terminals · ${mb(sum(all.map((s) => s.usage.memory_bytes)))} MB · cpu ${cpu(sum(all.map((s) => s.usage.cpu_percent)))}%`);
+  lines.push(`all terminals ${all.length} · ${mb(sum(all.map((s) => s.usage.memory_bytes)))} MB · cpu ${cpu(sum(all.map((s) => s.usage.cpu_percent)))}%`);
   return lines;
 }

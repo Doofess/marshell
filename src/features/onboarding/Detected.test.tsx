@@ -22,7 +22,7 @@ describe("Detected", () => {
   it("says a file that does not parse, is read-only or is managed, in words", () => {
     expect(renderToStaticMarkup(<Detected detections={DETECTIONS.unparsable} />)).toContain("does not parse");
     expect(renderToStaticMarkup(<Detected detections={DETECTIONS.readOnly} />)).toContain("read-only");
-    expect(renderToStaticMarkup(<Detected detections={DETECTIONS.managedPresent} />)).toContain("managed by your organisation");
+    expect(renderToStaticMarkup(<Detected detections={DETECTIONS.managedPresent} />)).toContain("policy settings");
   });
   it("shows a CLI without an adapter as Found, with its program and a note, and no version", () => {
     const later: Detection = { cli: "codex", installed: true, exePath: "C:/bin/codex.cmd", configPath: "", configState: "ok", later: true };
