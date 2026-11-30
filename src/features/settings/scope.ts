@@ -1,6 +1,6 @@
 export type Scope = "user" | "project" | "local" | "managed" | "marshell";
 export const SCOPES: Scope[] = ["user", "project", "local", "managed", "marshell"];
-export const SCOPE_LABEL: Record<Scope, string> = { user: "User", project: "Project", local: "Local", managed: "Managed", marshell: "Marshell" };
+export const SCOPE_LABEL: Record<Scope, string> = { user: "User", project: "Project", local: "Local", managed: "Policy", marshell: "Marshell" };
 export const SCOPE_NOTE: Record<Scope, string> = {
   user: "Applies to every project on this computer.",
   project: "Applies to this project and is shared through git.",

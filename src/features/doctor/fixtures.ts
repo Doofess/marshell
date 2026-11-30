@@ -55,7 +55,7 @@ export const DOCTOR_REPORT: DoctorReport = {
     { id: "hooks.codex@Ubuntu", agent: "codex", distro: "Ubuntu", group: "broken", title: "Codex in Ubuntu has no Marshell hooks", detail: "Codex's requests in this distro only show in the terminal.", fixable: true, path: CODEX_HOOKS, open_agents: false },
     { id: "hooks.antigravity", agent: "antigravity", group: "broken", title: "Antigravity's settings file does not parse", detail: `${HOME}\\.gemini\\antigravity-cli\\settings.json`, fixable: false, cannot_fix: "The file does not parse (line 14). Marshell never edits a file it can't read.", open_agents: true },
     { id: "retention.claude", agent: "claude", group: "info", title: "Claude deletes transcripts after 30 days", detail: "Marshell keeps its own copy, but raising this to 365 days keeps Claude's own resume working.", fixable: true, path: CLAUDE, open_agents: false },
-    { id: "managed.claude", agent: "claude", group: "info", title: "Managed settings apply on top of yours", detail: "Your organisation manages some Claude settings in C:\\Program Files\\ClaudeCode\\managed-settings.json. Marshell lists them and never changes them.", fixable: false, open_agents: false },
+    { id: "managed.claude", agent: "claude", group: "info", title: "Policy settings apply on top of yours", detail: "C:\\Program Files\\ClaudeCode\\managed-settings.json is set by your organisation. Marshell reports it and never changes it.", fixable: false, open_agents: false },
   ],
 };
 

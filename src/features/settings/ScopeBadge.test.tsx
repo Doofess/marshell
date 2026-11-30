@@ -11,11 +11,12 @@ describe("ScopeBadge", () => {
       expect(h).toMatch(/<svg/);
       expect(h).toContain("title=");
     }
-    expect(renderToStaticMarkup(<ScopeBadge scope="managed" />)).toContain("Managed");
+    expect(renderToStaticMarkup(<ScopeBadge scope="managed" />)).toContain("Policy");
   });
   it("reads as one phrase to a screen reader: the word, then what it means", () => {
     const h = renderToStaticMarkup(<ScopeBadge scope="managed" />);
-    expect(h).toContain("Managed");
+    expect(h).toContain("Policy");
+    expect(h).not.toContain("Managed");
     expect(h).toContain("Set by your organisation.");
   });
 });
