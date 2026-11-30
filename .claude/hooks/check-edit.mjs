@@ -8,6 +8,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { findGitRoot } from "./lib.mjs";
 
 const MAX_LINES = 30;
 
@@ -18,14 +19,6 @@ function advice(file, diff) {
     `rustfmt would reformat ${file} (advice: the edit stands). Fix it now, or run cargo fmt --all before you commit:`,
     ...lines.map((line) => line.replace("<stdin>", file)),
   ].join("\n");
-}
-
-/** The folder at or above `start` that holds `.git`: the checkout whose rustfmt.toml applies. */
-function checkoutOf(start) {
-  for (let dir = start; ; dir = path.dirname(dir)) {
-    if (fs.existsSync(path.join(dir, ".git"))) return dir;
-    if (path.dirname(dir) === dir) return null;
-  }
 }
 
 /** The workspace's edition from the checkout's Cargo.toml, as cargo fmt would pass it. */
@@ -55,7 +48,8 @@ function main() {
   } catch {
     return 0;
   }
-  const root = checkoutOf(path.dirname(file)) ?? path.dirname(file);
+  // The checkout whose rustfmt.toml applies: the folder at or above the file that holds `.git`.
+  const root = findGitRoot(path.dirname(file)) ?? path.dirname(file);
   // Why stdin: rustfmt given a path also formats the modules it declares, which may be another agent's files.
   // On stdin, rustfmt reads rustfmt.toml from its working folder, and `--check` exits 0 even with a diff, so the diff
   // on stdout is the verdict.

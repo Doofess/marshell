@@ -3,7 +3,7 @@
 import fs from "node:fs";
 import { spawnSync } from "node:child_process";
 import { ask, canon, deny, findGitRoot, homeKey, isMarshellRoot, key, runHook, toAbs } from "./lib.mjs";
-import { ASSIGNMENT, commandOf, stripBodies, tokenize } from "./shell-words.mjs";
+import { ASSIGNMENT, GIT_GLOBAL_VALUE, commandOf, programName, stripBodies, tokenize } from "./shell-words.mjs";
 
 const SHELL_TOOLS = new Set(["Bash", "PowerShell"]);
 
@@ -31,9 +31,9 @@ const AGY_INFO = new Set(["--version", "--help", "models"]);
 const REDIRECT = /^(\d|\*)?>>?(&\d)?$/;
 
 /** The program name a segment runs, without its folder or a Windows extension. */
-function programName(words) {
+function segmentProgram(words) {
   const cmd = commandOf(words);
-  return cmd ? cmd.name.replace(/\.(cmd|bat|ps1)$/, "") : "";
+  return cmd ? programName(cmd.word, true) : "";
 }
 
 // Text that only mentions agy is data in a message slot of a message command: the value of -m, --message, --grep,
@@ -73,7 +73,7 @@ function messageText(words, i) {
 function messageSegment(seg) {
   const words = seg.words.map((w) => w.t);
   if (ASSIGNMENT.test(words[0] ?? "")) return false;
-  const name = programName(seg.words);
+  const name = segmentProgram(seg.words);
   if (FOLDER_CHANGES.has(name)) return true;
   if (name === "git") return GIT_MESSAGE.has(parseGit(words.slice(1)).sub);
   if (name === "gh") return GH_MESSAGE.has((words[1] ?? "").toLowerCase());
@@ -82,7 +82,7 @@ function messageSegment(seg) {
 
 /** S9: whether a command names agy as a program, or mentions it anywhere other than a message slot. */
 function namesAgy(command, body, segs) {
-  if (segs.some((s) => programName(s.words) === "agy")) return true;
+  if (segs.some((s) => segmentProgram(s.words) === "agy")) return true;
   if (!mentionsAgy(body) && !mentionsAgy(command)) return false;
   if (!segs.every(messageSegment)) return true;
   // Nothing in the command may start another command: no `$(` or backtick outside heredoc bodies, and none inside a
@@ -99,7 +99,7 @@ function namesAgy(command, body, segs) {
 
 /** S9: `agy --version`, `--help` or `models`, alone, with output redirects at most. */
 function agyInfoOnly(segs) {
-  if (segs.length !== 1 || programName(segs[0].words) !== "agy") return false;
+  if (segs.length !== 1 || segmentProgram(segs[0].words) !== "agy") return false;
   const words = segs[0].words.map((w) => w.t);
   const args = [];
   for (let i = 1; i < words.length; i++) {
@@ -114,7 +114,8 @@ function agyInfoOnly(segs) {
 
 // ---- reading the command -----------------------------------------------------------------------------------------
 
-// stripBodies, tokenize and commandOf are in shell-words.mjs, shared with git-guard.mjs.
+// stripBodies, tokenize, commandOf, programName and GIT_GLOBAL_VALUE are in shell-words.mjs, shared with git-guard.mjs
+// and route-cargo.mjs.
 
 /** git's subcommand and arguments, with its global options (-C dir, -c k=v, --no-pager ...) taken out. */
 function parseGit(args) {
@@ -123,7 +124,7 @@ function parseGit(args) {
   for (; i < args.length; i++) {
     const a = args[i];
     if (a === "-C") dirs.push(args[++i]);
-    else if (a === "-c" || a === "--git-dir" || a === "--work-tree" || a === "--namespace") i++;
+    else if (GIT_GLOBAL_VALUE.has(a)) i++;
     else if (!a.startsWith("-")) break;
   }
   return { dirs: dirs.filter((d) => typeof d === "string"), sub: (args[i] ?? "").toLowerCase(), rest: args.slice(i + 1) };

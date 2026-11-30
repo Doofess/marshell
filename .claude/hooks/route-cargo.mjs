@@ -1,6 +1,7 @@
 // PreToolUse hook for Bash, PowerShell and Monitor (#259): every cargo command, and every pnpm script that builds Rust,
 // runs through the machine-wide cargo lock (cargo-lock.mjs). For Bash and PowerShell it rewrites the command in place,
-// putting `node '<lock>'` in front of each such segment, and allows it; Monitor's rewrites aren't documented, so there it
+// putting `node '<lock>'` in front of each such segment, and allows it when nothing else runs beside it (otherwise it
+// leaves the decision to the normal permission flow); Monitor's rewrites aren't documented, so there it
 // refuses with the same command as a hint. Plain Node, no Claude Code variables: Copilot CLI loads this hook too.
 import fs from "node:fs";
 import path from "node:path";
@@ -9,13 +10,15 @@ import { fileURLToPath } from "node:url";
 // Why it fails open, where the guards fail closed: it is a router, not a guard, and a broken router must not refuse every
 // shell call. A helper that won't load, or a command it can't read, leaves the call unrouted with a note on stderr.
 // Set from shell-words.mjs inside the try at the end, so a load failure is caught there.
-let ASSIGNMENT, stripBodies, tokenize;
+let commandIndex, programName, stripBodies, tokenize;
 
 const LOCK = path.join(path.dirname(fileURLToPath(import.meta.url)), "cargo-lock.mjs").replace(/\\/g, "/");
-const PREFIX = `node '${LOCK}' `;
+// The lock's path in single quotes, for each shell: Bash closes and reopens the quote around a ', PowerShell doubles it.
+const QUOTED = { Bash: `'${LOCK.replace(/'/g, "'\\''")}'`, PowerShell: `'${LOCK.replace(/'/g, "''")}'` };
+const prefix = (tool) => `node ${QUOTED[tool]} `;
 const REWRITTEN = new Set(["Bash", "PowerShell"]);
 const MONITOR =
-  `Monitor commands can't be rerouted, so run cargo there through the machine-wide cargo lock, which keeps parallel builds from running rustc out of memory: ${PREFIX}cargo <args>, or ${PREFIX}pnpm <script>.`;
+  `Monitor commands can't be rerouted, so run cargo there through the machine-wide cargo lock, which keeps parallel builds from running rustc out of memory: ${prefix("Bash")}cargo <args>, or ${prefix("Bash")}pnpm <script>.`;
 
 // The package.json scripts that run cargo; route-cargo.test.mjs fails when package.json gains one that isn't listed.
 const RUST_SCRIPTS = new Set(["build:hook", "build:hook:release"]);
@@ -32,46 +35,6 @@ const CANDIDATE = new RegExp(
 const MARKER = /^\u0001(\d+)\u0001/;
 const MARKERS = /\u0001\d+\u0001/g;
 
-const programName = (value) =>
-  value.replace(/\\/g, "/").split("/").pop().toLowerCase().replace(/\.(exe|cmd|bat|ps1)$/, "");
-
-/** Shell keywords and wrappers that come before the command word: `do cargo`, `time cargo`, `{ cargo`. */
-const KEYWORDS = new Set(["do", "then", "else", "elif", "if", "while", "until", "time", "nohup", "!", "{", "}", "try", "catch", "finally"]);
-const PS_VARIABLE = /^\$[\w:]+$/;
-const PS_ASSIGN = /^[-+*/]?=$/;
-const ENV_VALUE_FLAGS = new Set(["-u", "--unset", "-C", "--chdir", "-S", "--split-string"]);
-const TIMEOUT_VALUE_FLAGS = new Set(["-s", "--signal", "-k", "--kill-after"]);
-
-/**
- * The index of a segment's command word, past what runs it: shell keywords, VAR=value prefixes, PowerShell's
- * `$out = `, `env` with its options, and `timeout` with its options and duration. -1 when there is none.
- */
-function commandIndex(words) {
-  let i = 0;
-  while (i < words.length) {
-    const { t, q } = words[i];
-    const low = t.toLowerCase();
-    if (!q && KEYWORDS.has(low)) {
-      i++;
-      if (low === "time") while (i < words.length && words[i].t.startsWith("-")) i++;
-      if (low === "catch") while (i < words.length && words[i].t.startsWith("[")) i++;
-    } else if (ASSIGNMENT.test(t)) i++;
-    else if (!q && PS_VARIABLE.test(t) && PS_ASSIGN.test(words[i + 1]?.t ?? "")) i += 2;
-    else if (!q && /^\$[\w:]+[-+*/]?=$/.test(t)) i++;
-    else if (!q && low === "env") {
-      i++;
-      while (i < words.length && (words[i].t.startsWith("-") || ASSIGNMENT.test(words[i].t))) {
-        i += ENV_VALUE_FLAGS.has(words[i].t) ? 2 : 1;
-      }
-    } else if (!q && low === "timeout") {
-      i++;
-      while (i < words.length && words[i].t.startsWith("-")) i += TIMEOUT_VALUE_FLAGS.has(words[i].t) ? 2 : 1;
-      i++; // the duration
-    } else return i;
-  }
-  return -1;
-}
-
 /** Whether a command builds Rust: cargo other than fmt, `pnpm tauri dev|build`, or a pnpm script that runs cargo. */
 function buildsRust(name, args) {
   if (name === "cargo") {
@@ -85,9 +48,13 @@ function buildsRust(name, args) {
 }
 
 /** The offsets in `command` of the command words to put the lock in front of. */
+/**
+ * The offsets in `command` of the command words to put the lock in front of, and whether every command in it is one
+ * of them (`all`).
+ */
 function routeStarts(command, tool) {
   const candidates = [...command.matchAll(CANDIDATE)].map((m) => m.index);
-  if (!candidates.length) return [];
+  if (!candidates.length) return { starts: [], all: false };
   let marked = command;
   for (let k = candidates.length - 1; k >= 0; k--) {
     marked = `${marked.slice(0, candidates[k])}\u0001${k}\u0001${marked.slice(candidates[k])}`;
@@ -97,14 +64,16 @@ function routeStarts(command, tool) {
   // A script block's brace starts a command (`% {cargo test}`), which the reader doesn't split at: make it a separator.
   marked = marked.replace(/\{(?=\s*\u0001\d+\u0001)/g, "{;");
   const starts = [];
+  let all = true;
   for (const seg of tokenize(stripBodies(marked))) {
     const at = commandIndex(seg.words);
-    const m = at >= 0 && MARKER.exec(seg.words[at].t);
-    if (!m) continue;
+    if (at < 0) continue;
+    const m = MARKER.exec(seg.words[at].t);
     const args = seg.words.slice(at + 1).map((w) => w.t.replace(MARKERS, ""));
-    if (buildsRust(programName(seg.words[at].t.replace(MARKERS, "")), args)) starts.push(candidates[Number(m[1])]);
+    if (m && buildsRust(programName(seg.words[at].t.replace(MARKERS, ""), true), args)) starts.push(candidates[Number(m[1])]);
+    else all = false;
   }
-  return starts;
+  return { starts, all };
 }
 
 function emit(hookSpecificOutput) {
@@ -123,21 +92,23 @@ function main() {
   const command = toolInput?.command;
   if (!REWRITTEN.has(tool) && tool !== "Monitor") return;
   if (typeof command !== "string" || !command.trim()) return;
-  const starts = routeStarts(command, tool);
+  const { starts, all } = routeStarts(command, tool);
   if (!starts.length) return;
-  if (!REWRITTEN.has(tool) || LOCK.includes("'")) {
+  if (!REWRITTEN.has(tool)) {
     emit({ permissionDecision: "deny", permissionDecisionReason: MONITOR });
     return;
   }
   let rewritten = command;
   for (const at of [...new Set(starts)].sort((a, b) => b - a)) {
-    rewritten = rewritten.slice(0, at) + PREFIX + rewritten.slice(at);
+    rewritten = rewritten.slice(0, at) + prefix(tool) + rewritten.slice(at);
   }
-  emit({ permissionDecision: "allow", updatedInput: { ...toolInput, command: rewritten } });
+  // Allow only a command made of routed calls alone: beside anything else, the normal permission flow (another hook's
+  // ask or deny, the settings' rules) still decides, so routing cargo never approves what runs with it.
+  emit({ ...(all ? { permissionDecision: "allow" } : {}), updatedInput: { ...toolInput, command: rewritten } });
 }
 
 try {
-  ({ ASSIGNMENT, stripBodies, tokenize } = await import("./shell-words.mjs"));
+  ({ commandIndex, programName, stripBodies, tokenize } = await import("./shell-words.mjs"));
   main();
 } catch (e) {
   // fail open (see the top): the call runs unrouted

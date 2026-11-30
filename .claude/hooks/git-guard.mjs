@@ -1,14 +1,16 @@
-// PreToolUse guard for Bash and PowerShell, wired per agent with its role:
+// PreToolUse guard for Bash, PowerShell and Monitor (read like Bash), wired per agent with its role:
 //   node .claude/hooks/git-guard.mjs builder | merger | scout | reviewer
 // It refuses each git command outside the role's reach and names the role and the reason.
 //
 // builder:  every push; any checkout, restore, reset, stash, clean or plumbing that would discard changes in the tree
 //           (the tree may hold another agent's or the owner's work). A branch switch, `checkout -b`, `restore --staged`,
-//           a soft or mixed reset, `stash list|show` and `clean -n` pass, and so does `reset --hard <ref>` in a clean
-//           tree whose commits are all on <ref>: a fresh worktree reset onto the integration branch.
+//           a soft or mixed reset, `stash list|show` and `clean -n` pass. `reset --hard` (and --merge, --keep) is on
+//           SCOPE.md's ask-first list, so it is refused in every form; a fresh worktree is based with
+//           `git merge --ff-only <integration branch>` or `git switch -c <name> <ref>`.
 // merger:   a commit, merge or other history change where main is checked out; a checkout or switch to main; a write
 //           of main's ref; a push of main, every forced push, and every push but `git push [-u] origin <branch>`;
-//           every `git worktree` but `list` (the lead removes builder worktrees after the PR merges).
+//           every `git worktree` but `list` (the lead removes builder worktrees after the PR merges); every
+//           `reset --hard` or `--merge`, and every `reset --keep` but `HEAD~1`, which undoes its own last merge.
 // scout:    the builder's discards, and every push but `git push [-u] origin research-<topic>`.
 // reviewer: every git command that changes state (an allowlist of reads).
 // Every role: a git alias set with -c or `git config`, and a subcommand git doesn't have (an alias), are refused,
@@ -28,9 +30,10 @@ import fs from "node:fs";
 import path from "node:path";
 
 // Set from lib.mjs and shell-words.mjs inside the hook's try, so a load failure is a refusal.
-let readInput, toAbs, commandOf, stripBodies, tokenize;
+let readInput, toAbs, commandOf, stripBodies, tokenize, programName, GIT_GLOBAL_VALUE;
 
-const SHELL_TOOLS = new Set(["Bash", "PowerShell"]);
+// Monitor runs its command in Bash, and agents wire this guard on it too, so its command is read like Bash's.
+const SHELL_TOOLS = new Set(["Bash", "PowerShell", "Monitor"]);
 const ROLES = ["builder", "merger", "scout", "reviewer"];
 
 // The reason beside each role's refusals.
@@ -73,9 +76,6 @@ const GIT_COMMANDS = new Set(
   ).split(" "),
 );
 
-// git's global options that take the next word as their value.
-const GLOBAL_VALUE = new Set(["--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix", "--attr-source", "--exec-path"]);
-
 // A reviewer's reads. Every other subcommand is refused, but for the read forms of the few in readForm().
 const READS = new Set(
   (
@@ -92,7 +92,6 @@ const APPENDED = "\u0000appended"; // a word a runner (xargs, find -exec) adds a
 
 const toWords = (strings) => strings.map((t) => ({ t, q: false }));
 const hasVariable = (s) => /[$%`]/.test(s);
-const progName = (word) => word.replace(/\\/g, "/").split("/").pop().toLowerCase().replace(/\.exe$/, "");
 
 /** A short flag cluster (`-fd`) holds the letter `c`. */
 const shortHas = (a, c) => /^-[A-Za-z]+$/.test(a) && a.slice(1).includes(c);
@@ -107,11 +106,11 @@ function parseGitWords(args) {
     const a = args[i];
     if (a === "-C") dirs.push(args[++i] ?? "");
     else if (a === "-c") configs.push(args[++i] ?? "");
-    else if (GLOBAL_VALUE.has(a)) {
+    else if (GIT_GLOBAL_VALUE.has(a)) {
       if (a === "--config-env") configs.push(args[i + 1] ?? "");
       if (a === "--git-dir" || a === "--work-tree") located = true;
       i++;
-    } else if (a.startsWith("--") && GLOBAL_VALUE.has(a.split("=")[0])) {
+    } else if (a.startsWith("--") && GIT_GLOBAL_VALUE.has(a.split("=")[0])) {
       const [name, value] = [a.split("=")[0], a.slice(a.indexOf("=") + 1)];
       if (name === "--config-env") configs.push(value);
       if (name === "--git-dir" || name === "--work-tree") located = true;
@@ -278,7 +277,7 @@ function collect(text, cwd, envLocated, tool) {
     }
     // Runners that append words to the command they start.
     if (["xargs", "parallel", "find", "fd"].includes(name)) {
-      const k = args.findIndex((a) => ["git", "git-lfs", "gh"].includes(progName(a)));
+      const k = args.findIndex((a) => ["git", "git-lfs", "gh"].includes(programName(a)));
       if (k < 0) return;
       let tail = args.slice(k + 1);
       const end = tail.findIndex((a) => a === ";" || a === "+" || a === "\\;");
@@ -425,23 +424,6 @@ function branchAt(loc) {
   return r.status === 1 ? "" : UNKNOWN;
 }
 
-/**
- * Whether `reset --hard <target>` discards nothing: a clean tree whose commits are all on <target>, or all reachable
- * from a ref other than the branch checked out (main, origin/*, another branch or a tag), so none is lost.
- */
-function discardsNothing(loc, target) {
-  if (hasVariable(target)) return false;
-  const status = git(loc, ["status", "--porcelain"]);
-  if (!status || status.status !== 0 || status.stdout.trim()) return false;
-  const ancestor = git(loc, ["merge-base", "--is-ancestor", "HEAD", target]);
-  if (ancestor && ancestor.status === 0) return true;
-  const branch = branchAt(loc);
-  if (branch === UNKNOWN) return false;
-  const exclude = branch ? [`--exclude=${branch}`] : [];
-  const own = git(loc, ["rev-list", "HEAD", "--not", ...exclude, "--branches", "--remotes", "--tags"]);
-  return Boolean(own) && own.status === 0 && !own.stdout.trim();
-}
-
 /** Whether `name` names a local branch or a remote-tracking branch (`origin/x`, or `x` that checkout creates from it). */
 function isBranch(loc, name) {
   if (!name || hasVariable(name) || name.startsWith("-")) return false;
@@ -557,47 +539,42 @@ function discardProblem(call) {
     return "git checkout, which can overwrite files in the tree; change branch with git switch <branch>, start one with git switch -c <name>";
   }
   if (sub === "switch") {
-    if (p(rest).has("--force", "--discard-changes", "--force-create", "--orphan") || p(rest).short("f") || p(rest).short("C")) {
+    if (parts(rest).has("--force", "--discard-changes", "--force-create", "--orphan") || parts(rest).short("f") || parts(rest).short("C")) {
       return "a forced git switch, which discards changes in the tree or resets a branch";
     }
     return null;
   }
   if (sub === "restore") {
-    const r = p(rest, ["-s", "--source", "--pathspec-from-file"]);
+    const r = parts(rest, ["-s", "--source", "--pathspec-from-file"]);
     const staged = r.has("--staged") || r.short("S");
     const worktree = r.has("--worktree") || r.short("W");
     if (staged && !worktree) return null;
     return "git restore, which overwrites files in the tree; to unstage, use git restore --staged <path>";
   }
-  if (sub === "reset") {
-    const r = p(rest);
-    if (!r.has("--hard", "--merge", "--keep")) return null;
-    const target = r.names[0] ?? "HEAD";
-    if (r.names.length <= 1 && discardsNothing(loc, target)) return null;
-    return `git reset --hard, which would discard uncommitted work or commits that are on no other branch; it runs only in a clean tree whose commits are all on ${target} or another ref, such as a fresh worktree. To start from ${target} without discarding anything, use git switch -c <name> <ref>`;
+  // SCOPE.md puts `git reset --hard` on the ask-first list, so it is refused in every form, a fresh worktree's too.
+  if (sub === "reset" && parts(rest).has("--hard", "--merge", "--keep")) {
+    return "git reset --hard (or --merge, --keep), which SCOPE.md puts on the ask-first list; base a fresh worktree with git merge --ff-only <integration branch>, or start from a ref with git switch -c <name> <ref>";
   }
   if (sub === "stash") {
-    const op = p(rest).names[0];
+    const op = parts(rest).names[0];
     if (op === "list" || op === "show") return null;
     return "git stash, which takes every change out of the tree, other people's too; commit your own work instead";
   }
   if (sub === "clean") {
-    const r = p(rest, ["-e", "--exclude"]);
+    const r = parts(rest, ["-e", "--exclude"]);
     if (r.has("--dry-run") || r.short("n")) return null;
     return "git clean, which deletes untracked files, other people's too";
   }
   if (sub === "checkout-index") return "git checkout-index, which overwrites files in the tree";
-  if (sub === "read-tree" && (p(rest).has("--reset") || p(rest).short("u"))) return "git read-tree -u, which overwrites files in the tree";
+  if (sub === "read-tree" && (parts(rest).has("--reset") || parts(rest).short("u"))) return "git read-tree -u, which overwrites files in the tree";
   if (sub === "worktree") {
-    const op = p(rest, ["-b", "-B", "--reason", "--expire"]).names[0];
+    const op = parts(rest, ["-b", "-B", "--reason", "--expire"]).names[0];
     if (op === "remove") return "git worktree remove, which deletes a worktree and any work left in it, another agent's too";
     if (op === "prune") return "git worktree prune, which drops the records of other worktrees";
   }
   if (sub === "update-ref") return "git update-ref, which moves a branch's ref under whoever works on it";
   return null;
 }
-const p = (args, values) => parts(args, values);
-
 function builderProblem(call) {
   if (publishes(call)) return `a push (git ${call.sub}); commit on your branch and report: the merger carries it`;
   return discardProblem(call);
@@ -618,25 +595,32 @@ function reviewerProblem(call) {
   return `a git command that changes state (git ${sub}); a reviewer only reads`;
 }
 
+// git branch's flags: those whose value is the next word, those that write every name given (rename, copy, delete),
+// those that write a branch, and those that only list.
+const BRANCH_VALUE = ["--contains", "--no-contains", "--merged", "--no-merged", "--points-at", "--format", "--sort", "-u", "--set-upstream-to"];
+const BRANCH_RENAME = ["-m", "-M", "--move", "-c", "-C", "--copy", "-d", "-D", "--delete"];
+const BRANCH_WRITE = [...BRANCH_RENAME, "-f", "--force", "-u", "--set-upstream-to", "--unset-upstream", "--edit-description"];
+const BRANCH_LIST = ["-l", "--list", "--show-current", "--contains", "--no-contains", "--merged", "--no-merged", "--points-at"];
+const RENAME_LETTERS = ["m", "M", "c", "C", "d", "D"]; // the same flags inside a short cluster (`-vd`)
+
 function readForm(sub, rest) {
   if (sub === "branch") {
-    const r = p(rest, ["--contains", "--no-contains", "--merged", "--no-merged", "--points-at", "--format", "--sort", "-u", "--set-upstream-to"]);
-    const writes = r.has("-d", "-D", "--delete", "-m", "-M", "--move", "-c", "-C", "--copy", "-f", "--force", "-u", "--set-upstream-to", "--unset-upstream", "--edit-description") || ["d", "D", "m", "M", "c", "C", "f"].some((c) => r.short(c));
-    const lists = r.has("-l", "--list", "--show-current", "--contains", "--no-contains", "--merged", "--no-merged", "--points-at");
-    return !writes && (lists || r.names.length === 0);
+    const r = parts(rest, BRANCH_VALUE);
+    const writes = r.has(...BRANCH_WRITE) || [...RENAME_LETTERS, "f"].some((c) => r.short(c));
+    return !writes && (r.has(...BRANCH_LIST) || r.names.length === 0);
   }
   if (sub === "tag") {
-    const r = p(rest, ["--contains", "--no-contains", "--merged", "--no-merged", "--points-at", "--sort", "--format", "-m", "--message", "-F", "--file", "-u", "--local-user"]);
+    const r = parts(rest, ["--contains", "--no-contains", "--merged", "--no-merged", "--points-at", "--sort", "--format", "-m", "--message", "-F", "--file", "-u", "--local-user"]);
     const writes = r.has("-d", "--delete", "-a", "--annotate", "-s", "--sign", "-u", "--local-user", "-f", "--force", "-m", "--message", "-F", "--file", "-e", "--edit") || ["d", "a", "s", "f", "m", "F", "e"].some((c) => r.short(c));
     return !writes && (r.names.length === 0 || r.has("-l", "--list", "--contains", "--points-at", "-v", "--verify"));
   }
-  const first = p(rest).names[0];
+  const first = parts(rest).names[0];
   if (sub === "stash") return first === "list" || first === "show";
   if (sub === "worktree") return first === "list";
   if (sub === "remote") return first === undefined || first === "show" || first === "get-url";
   if (sub === "reflog") return first === undefined || first === "show";
   if (sub === "config") {
-    const r = p(rest, ["-f", "--file", "--blob", "--type", "--default"]);
+    const r = parts(rest, ["-f", "--file", "--blob", "--type", "--default"]);
     const writes = r.has("--unset", "--unset-all", "--add", "--replace-all", "--rename-section", "--remove-section", "-e", "--edit");
     return !writes && (r.has("--get", "--get-all", "--get-regexp", "--list", "-l") || first === "get" || first === "list" || r.names.length === 1);
   }
@@ -647,6 +631,8 @@ function readForm(sub, rest) {
 // The merger.
 const MERGER_PUSH = "`git push [-u] origin <branch>`";
 const HISTORY = new Set(["commit", "merge", "pull", "rebase", "cherry-pick", "revert", "am", "reset"]);
+// checkout's and switch's flags that create a branch, their value its name.
+const CREATE_FLAGS = ["-b", "-B", "--orphan", "-c", "-C", "--create", "--force-create"];
 const UNKNOWN_BRANCH =
   "changing history where the guard can't tell the branch (a folder from a variable, `cd -`, --git-dir, GIT_DIR, a folder git can't read, or a branch move in the same command); run it on its own in the integration branch's checkout, with a plain path";
 
@@ -654,35 +640,43 @@ const UNKNOWN_BRANCH =
 function movesHead(call) {
   if (call.sub === "switch") return true;
   if (call.sub !== "checkout") return false;
-  return p(call.rest, ["-b", "-B", "--orphan"]).paths.length === 0;
+  return parts(call.rest, ["-b", "-B", "--orphan"]).paths.length === 0;
 }
 
 function mergerCallProblem(call) {
   const { sub, rest } = call;
   if (publishes(call)) return pushProblem(call, MERGER_PUSH, (b) => (isMain(b) ? "a push of main" : null));
   if (movesHead(call)) {
-    const r = p(rest, ["-b", "-B", "--orphan", "-c", "-C", "--create", "--force-create"]);
+    const r = parts(rest, CREATE_FLAGS);
     const named = [...r.names, ...r.flags.filter((f) => f.includes("=")).map((f) => f.split("=")[1])];
     // `-b main` and `-c main` create main; their value is the word after the flag.
-    for (let i = 0; i < rest.length; i++) if (["-b", "-B", "--orphan", "-c", "-C", "--create", "--force-create"].includes(rest[i])) named.push(rest[i + 1] ?? "");
+    for (let i = 0; i < rest.length; i++) if (CREATE_FLAGS.includes(rest[i])) named.push(rest[i + 1] ?? "");
     if (named.some((n) => PREVIOUS.test(n))) return "switching to the previous branch (`-`, `@{-N}`), which the guard can't resolve; name the branch";
     if (named.some(hasVariable)) return "switching to a branch named by a variable, which the guard can't resolve; name the branch";
     if (named.some(isMain)) return "moving to main; the merger stays on the integration branch";
   }
   if (sub === "branch") {
-    const r = p(rest, ["-u", "--set-upstream-to", "--contains", "--no-contains", "--merged", "--no-merged", "--points-at", "--format", "--sort"]);
-    const renames = r.has("-m", "-M", "--move", "-c", "-C", "--copy", "-d", "-D", "--delete") || ["m", "M", "c", "C", "d", "D"].some((c) => r.short(c));
-    const lists = r.has("-l", "--list", "--show-current", "--contains", "--no-contains", "--merged", "--no-merged", "--points-at");
-    const written = renames ? r.names : lists ? [] : r.names.slice(0, 1);
+    const r = parts(rest, BRANCH_VALUE);
+    const renames = r.has(...BRANCH_RENAME) || RENAME_LETTERS.some((c) => r.short(c));
+    const written = renames ? r.names : r.has(...BRANCH_LIST) ? [] : r.names.slice(0, 1);
     if (written.some(isMain)) return "moving main's ref (git branch)";
+  }
+  if (sub === "reset") {
+    const r = parts(rest);
+    if (r.has("--hard", "--merge")) {
+      return "git reset --hard or --merge, which discards uncommitted work; the merger undoes its own unpushed merge with git reset --keep HEAD~1";
+    }
+    if (r.has("--keep") && !(r.names.length === 1 && /^HEAD(~1?|\^)$/.test(r.names[0]))) {
+      return "a git reset --keep to anything but HEAD~1; the merger undoes only its own last merge, with git reset --keep HEAD~1";
+    }
   }
   if (sub === "update-ref") return "git update-ref, which moves a ref outside a merge; the merger moves the integration branch only by merging";
   // Why: the lead removes builder worktrees after the PR merges, and a review fix resumes the builder in its own.
-  if (sub === "worktree" && p(rest, ["-b", "-B", "--reason", "--expire"]).names[0] !== "list") {
+  if (sub === "worktree" && parts(rest, ["-b", "-B", "--reason", "--expire"]).names[0] !== "list") {
     return "git worktree, which the merger only lists: the lead removes builder worktrees after the PR merges, and a review fix resumes the builder in its own";
   }
   if (sub === "rebase") {
-    const r = p(rest, ["--onto", "-s", "--strategy", "-X", "--strategy-option", "-x", "--exec"]);
+    const r = parts(rest, ["--onto", "-s", "--strategy", "-X", "--strategy-option", "-x", "--exec"]);
     const branch = r.has("--root") ? r.names[0] : r.names[1];
     if (branch && isMain(branch)) return "moving to main (git rebase checks it out first); the merger stays on the integration branch";
   }
@@ -690,7 +684,7 @@ function mergerCallProblem(call) {
     for (const a of rest) if (!a.startsWith("-") && a.includes(":") && isMain(a.split(":").pop())) return `fetching into main (${a})`;
   }
   if (sub === "symbolic-ref") {
-    const names = p(rest, ["-m"]).names;
+    const names = parts(rest, ["-m"]).names;
     if (names.length >= 2 && isMain(names[1])) return "moving to main (git symbolic-ref); the merger stays on the integration branch";
   }
   return null;
@@ -701,7 +695,7 @@ function mergerProblem(calls) {
     const problem = mergerCallProblem(call);
     if (problem) return problem;
   }
-  const history = calls.filter((c) => HISTORY.has(c.sub) || (c.sub === "stash" && p(c.rest).names[0] === "pop"));
+  const history = calls.filter((c) => HISTORY.has(c.sub) || (c.sub === "stash" && parts(c.rest).names[0] === "pop"));
   if (!history.length) return null;
   // The branch is read before the command runs, so after a branch move in it the guard can't tell where a commit lands.
   if (calls.some(movesHead)) return UNKNOWN_BRANCH;
@@ -795,7 +789,7 @@ function main() {
   if (typeof command !== "string") return emitDeny(NO_INPUT);
   if (!command.trim()) return;
   const cwd = typeof input.cwd === "string" && input.cwd ? input.cwd : process.cwd();
-  const problem = evaluate(role, command, cwd, input.tool_name);
+  const problem = evaluate(role, command, cwd, input.tool_name === "Monitor" ? "Bash" : input.tool_name);
   if (problem) {
     emitDeny(`Refused by the git guard (${role}): ${problem}. Why: ${WHY[role]} If you need the command itself, report it; don't route around the guard.`);
   }
@@ -803,7 +797,7 @@ function main() {
 
 try {
   ({ readInput, toAbs } = await import("./lib.mjs"));
-  ({ commandOf, stripBodies, tokenize } = await import("./shell-words.mjs"));
+  ({ commandOf, stripBodies, tokenize, programName, GIT_GLOBAL_VALUE } = await import("./shell-words.mjs"));
   main();
 } catch (e) {
   // fail closed: a crash must not let a git command through unchecked

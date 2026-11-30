@@ -129,13 +129,25 @@ export const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 
 /** Shell keywords and wrappers that come before the real command word: `do rm`, `then git`, `try { git`, `time git`. */
 const KEYWORDS = new Set(["do", "then", "else", "elif", "if", "while", "until", "time", "nohup", "!", "{", "}", "try", "catch", "finally"]);
+const PS_VARIABLE = /^\$[\w:]+$/;
+const PS_ASSIGN = /^[-+*/]?=$/;
+const ENV_VALUE_FLAGS = new Set(["-u", "--unset", "-C", "--chdir", "-S", "--split-string"]);
+const TIMEOUT_VALUE_FLAGS = new Set(["-s", "--signal", "-k", "--kill-after"]);
+
+/** git's global options whose value is the next word (`git -C <dir> push`), shared by every reader of a git call. */
+export const GIT_GLOBAL_VALUE = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix", "--attr-source"]);
+
+/** A program word's name: lower case, no folder, no .exe; with `bare`, no .cmd, .bat or .ps1 either. */
+export function programName(word, bare = false) {
+  const name = String(word).replace(/\\/g, "/").split("/").pop().toLowerCase().replace(/\.exe$/, "");
+  return bare ? name.replace(/\.(cmd|bat|ps1)$/, "") : name;
+}
 
 /**
- * The command word of a segment (lower case, no folder, no .exe) and its arguments, skipping shell keywords, env and
- * VAR=x prefixes. `word` is the command word as written (a script's path, say), and `quoted` says it was quoted (a
- * PowerShell string literal at the head of a pipeline).
+ * The index of a segment's command word, past what runs it: shell keywords, VAR=value prefixes, PowerShell's
+ * `$out = `, `env` with its options, and `timeout` with its options and duration. -1 when there is none.
  */
-export function commandOf(words) {
+export function commandIndex(words) {
   let i = 0;
   while (i < words.length) {
     const { t, q } = words[i];
@@ -145,12 +157,31 @@ export function commandOf(words) {
       if (low === "time") while (i < words.length && words[i].t.startsWith("-")) i++;
       if (low === "catch") while (i < words.length && words[i].t.startsWith("[")) i++;
     } else if (ASSIGNMENT.test(t)) i++;
-    else if (!q && t.toLowerCase() === "env") {
+    else if (!q && PS_VARIABLE.test(t) && PS_ASSIGN.test(words[i + 1]?.t ?? "")) i += 2;
+    else if (!q && /^\$[\w:]+[-+*/]?=$/.test(t)) i++;
+    else if (!q && low === "env") {
       i++;
-      while (i < words.length && (words[i].t.startsWith("-") || ASSIGNMENT.test(words[i].t))) i++;
-    } else break;
+      while (i < words.length && (words[i].t.startsWith("-") || ASSIGNMENT.test(words[i].t))) {
+        i += ENV_VALUE_FLAGS.has(words[i].t) ? 2 : 1;
+      }
+    } else if (!q && low === "timeout") {
+      i++;
+      while (i < words.length && words[i].t.startsWith("-")) i += TIMEOUT_VALUE_FLAGS.has(words[i].t) ? 2 : 1;
+      i++; // the duration
+    } else return i;
   }
-  if (i >= words.length) return null;
-  const name = words[i].t.replace(/\\/g, "/").split("/").pop().toLowerCase().replace(/\.exe$/, "");
-  return { name, word: words[i].t, quoted: words[i].q, args: words.slice(i + 1).map((w) => w.t) };
+  return -1;
+}
+
+/**
+ * The command word of a segment (programName) and its arguments, past what commandIndex skips. `word` is the command
+ * word as written (a script's path, say), and `quoted` says it was quoted (a PowerShell string literal at the head of
+ * a pipeline).
+ */
+export function commandOf(words) {
+  const i = commandIndex(words);
+  if (i < 0) return null;
+  // PowerShell's `$r=git push`: one word, the program after its `=`.
+  const word = words[i].q ? words[i].t : words[i].t.replace(/^\$[\w:]+[-+*/]?=(?=.)/, "");
+  return { name: programName(word), word, quoted: words[i].q, args: words.slice(i + 1).map((w) => w.t) };
 }

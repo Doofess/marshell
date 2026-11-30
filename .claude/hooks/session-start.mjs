@@ -3,6 +3,7 @@
 import { readFileSync, existsSync, realpathSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
+import { findGitRoot } from './lib.mjs';
 
 // The hook's own budget is 5 s, and up to three git calls run one after another: 400 + 400 + 2000 ms at most.
 // A call that fails or times out returns null, and the note then says "unknown" rather than guessing.
@@ -11,16 +12,6 @@ function git(cwd, args, timeout = 400) {
   const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout, windowsHide: true });
   if (r.error || r.status !== 0) return null;
   return r.stdout;
-}
-
-function findCheckout(start) {
-  let dir = start;
-  for (;;) {
-    if (existsSync(path.join(dir, '.git'))) return dir;
-    const up = path.dirname(dir);
-    if (up === dir) return null;
-    dir = up;
-  }
 }
 
 // The two switches that hide claude.ai's synced skills and plugins are read only from the untracked
@@ -47,7 +38,7 @@ function main() {
   const input = JSON.parse(raw);
   if (!input || typeof input.cwd !== 'string' || input.cwd === '') return;
   const cwd = realpathSync.native(input.cwd);
-  const root = findCheckout(cwd);
+  const root = findGitRoot(cwd);
   if (!root) return;
 
   // A detached HEAD (a PR review leaves one) is named as such, so a resumed session doesn't commit on it unknowingly.
