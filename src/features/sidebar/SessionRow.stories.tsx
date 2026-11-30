@@ -10,7 +10,7 @@ export default meta;
 function Column({ density, width, ids }: { density: Density; width: number; ids?: string[] }) {
   const rows = ids ? FIXTURES.filter((f) => ids.includes(f.id)) : FIXTURES;
   return (
-    <div role="listbox" aria-label="Sessions" style={{ inlineSize: width, background: "var(--bg-raised)", borderInlineEnd: "1px solid var(--hairline)" }}>
+    <div role="listbox" aria-label="Terminals" style={{ inlineSize: width, background: "var(--bg-raised)", borderInlineEnd: "1px solid var(--hairline)" }}>
       {rows.map((r, i) => (
         <SessionRow key={r.id} row={r} density={density} selected={r.id === "working"} tabStop={rows.some((x) => x.id === "working") ? r.id === "working" : i === 0} />
       ))}
