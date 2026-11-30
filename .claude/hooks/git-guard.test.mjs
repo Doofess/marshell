@@ -680,6 +680,11 @@ describe("text fed to iex, eval or bash -c", () => {
     test(`Bash: ${command}`, () => refused(guard("builder", command, { cwd: dir }), "builder", "a push"));
   }
   test("PowerShell: Get-Content ok.ps1 | iex passes", () => allowed(ps("builder", "Get-Content ok.ps1 | iex", { cwd: dir })));
+  // A runner named inside quoted text is prose, not a command.
+  for (const command of ['git commit -m "fix(hooks): read iex (Get-Content x.ps1) like cat"', "echo 'try: iex (gc setup.ps1)'"]) {
+    test(`Bash: ${command}`, () => allowed(guard("builder", command, { cwd: dir })));
+    test(`PowerShell: ${command}`, () => allowed(ps("builder", command, { cwd: dir })));
+  }
   test("PowerShell: iex (Get-Content missing.ps1) is refused", () => refused(ps("builder", "iex (Get-Content missing.ps1)", { cwd: dir }), "builder", "can't read"));
 });
 

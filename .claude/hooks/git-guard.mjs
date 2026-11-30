@@ -148,6 +148,8 @@ function collect(text, cwd, envLocated, tool) {
     }
     // A file's text fed to a runner (`iex (Get-Content x)`, `eval "$(cat x)"`, `bash -c "$(cat x)"`) is read as a script.
     for (const m of body.matchAll(FED)) {
+      // Only a runner standing as a command word feeds a script; one named in quoted text is prose.
+      if (quotedAt(body, m.index + /^[\s;&|({]?/.exec(m[0])[0].length, lang)) continue;
       const reader = commandOf(tokenize(m[1])[0]?.words ?? []);
       if (reader && READERS.has(reader.name)) for (const f of reader.args.filter((a) => !a.startsWith("-"))) readScript(f, dir, depth);
     }
@@ -346,6 +348,20 @@ function substitutions(body, lang) {
     }
   }
   return out;
+}
+
+/** Whether position `at` in `s` lies inside single or double quotes. */
+function quotedAt(s, at, lang) {
+  let quote = null;
+  for (let i = 0; i < at; i++) {
+    const c = s[i];
+    if (quote === "'") {
+      if (c === "'") quote = null;
+    } else if ((c === "\\" && lang === "Bash") || (c === "`" && lang === "PowerShell")) i++;
+    else if (c === '"') quote = quote ? null : '"';
+    else if (c === "'" && !quote) quote = "'";
+  }
+  return quote !== null;
 }
 
 /** The index of the `)` that closes the `(` at `open`, past quoted text; the end of `s` when none does. */
