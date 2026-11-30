@@ -1,0 +1,128 @@
+# Marshell
+
+Marshell is a desktop app that runs and watches terminals, for AI agent CLIs and for any other program, grouped by project.
+
+## Language
+
+### Projects and terminals
+
+**Project**:
+A folder the user works in, a git repository or not. A repository's worktrees belong to its project.
+_Avoid_: workspace, repo
+
+**Terminal**:
+A program Marshell runs in a terminal it owns, whether an agent CLI or not.
+_Avoid_: session, tab
+
+**Terminal id**:
+A terminal's permanent identifier: never reused, kept across restarts, and never shown in the app.
+_Avoid_: session number, tab id
+
+**Terminal label**:
+The name a terminal is shown by: its project and its own name, as in "billing · claude".
+
+**Plain terminal**:
+A terminal that isn't running an agent CLI, whether a bare shell or another program.
+_Avoid_: manual CLI, plain shell
+
+**Session**:
+An agent CLI's conversation: what Resume session continues and History lists.
+
+### Agent CLIs
+
+**Agent CLI**:
+A coding-agent command-line program Marshell supports, such as Claude Code, Codex CLI, Antigravity, Qwen Code or Copilot CLI.
+_Avoid_: company
+
+**Vendor**:
+The company behind an agent CLI, whose colour and mark identify that CLI's terminals.
+
+**Own agent**:
+An agent CLI setup the user defines in Marshell, such as a preset for another model provider.
+_Avoid_: custom agent, custom CLI
+
+**Adapter**:
+Marshell's integration for one agent CLI: how it is found, launched, hooked and read.
+
+**Marshell skill**:
+The skill Marshell installs in each agent CLI so its agents can drive Marshell.
+
+### The window
+
+**Sidebar**:
+The window's left column, listing projects and terminals.
+
+**Rail**:
+The sidebar folded to a narrow strip of marks.
+
+**Main area**:
+Where the one terminal on screen is shown.
+
+**Side pane**:
+The pane at the main area's far edge that holds the panels.
+_Avoid_: preview pane
+
+**Panel**:
+One of the side pane's views: Browser, Files or Changes, each with its own tabs.
+
+**Tab**:
+One item open in a side-pane panel, such as a page in Browser, a file in Files or a diff in Changes.
+
+**Shell panel**:
+A plain scratch shell in the sidebar, which can be moved into the terminal list.
+
+**Page**:
+A full-window view, such as Doctor, History, Instructions or Settings.
+_Avoid_: Settings pane
+
+**Launcher**:
+The New terminal sheet, where a terminal's program, project and options are chosen.
+
+**Command palette**:
+The searchable list of every command.
+
+**Peek**:
+A short look at a terminal's recent screen without switching to it.
+
+**Prompt line**:
+The input docked under an agent CLI's terminal.
+_Avoid_: composer
+
+**Status bar**:
+The thin bar along the window's foot.
+
+**Departures board**:
+One board of every terminal and its status. Its Gate calls group holds the terminals that need you.
+
+### Status
+
+**Status**:
+What a terminal's glyph says about its program, such as Working, Needs you, Done or Ended.
+
+**Needs you**:
+The status of a terminal whose agent CLI is waiting for the user, at a permission prompt or a question. Commands call such a terminal "waiting".
+_Avoid_: attention, approval, held request
+
+**Attention**:
+A bell or notification that a terminal's program raises.
+
+### Configuration and instructions
+
+**Config service**:
+The one way Marshell changes an agent CLI's configuration: every change is previewed, backed up and undoable.
+
+**Managed file**:
+A file Marshell writes and tracks through the config service.
+
+**Policy settings**:
+An organisation's settings file that overrides the user's and that Marshell never writes.
+_Avoid_: managed settings
+
+**Doctor**:
+The page that checks each agent CLI's configuration and offers fixes.
+
+**Instruction file**:
+An agent CLI's own instructions file, such as `CLAUDE.md` or `AGENTS.md`.
+
+**Instruction library**:
+The named instruction docs Marshell keeps and copies into each agent CLI.
