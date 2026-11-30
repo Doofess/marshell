@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 // Why it fails open, where the guards fail closed: it is a router, not a guard, and a broken router must not refuse every
 // shell call. A helper that won't load, or a command it can't read, leaves the call unrouted with a note on stderr.
 // Set from shell-words.mjs inside the try at the end, so a load failure is caught there.
-let commandOf, stripBodies, tokenize;
+let ASSIGNMENT, stripBodies, tokenize;
 
 const LOCK = path.join(path.dirname(fileURLToPath(import.meta.url)), "cargo-lock.mjs").replace(/\\/g, "/");
 const PREFIX = `node '${LOCK}' `;
@@ -24,13 +24,53 @@ const TAURI_BUILDS = new Set(["dev", "build"]);
 // A word that may be a cargo or pnpm command word, with or without a folder, an extension or quotes. Each one found gets
 // a marker, and shell-words.mjs (the guards' own reader) decides which of them are command words of code: words in
 // heredoc bodies, here-strings, comments and quoted text never are.
-const CANDIDATE =
-  /(?<=^|[\s;&|(){}])["']?(?:[^\s;&|(){}'"<>]*[\\/])?(?:cargo|pnpm)(?:\.exe|\.cmd|\.bat|\.ps1)?["']?(?=$|[\s;&|()<>])/gi;
+const NAME = String.raw`(?:cargo|pnpm)(?:\.exe|\.cmd|\.bat|\.ps1)?`;
+const CANDIDATE = new RegExp(
+  String.raw`(?<=^|[\s;&|(){}])(?:"(?:[^"]*[\\/])?${NAME}"|'(?:[^']*[\\/])?${NAME}'|(?:[^\s;&|(){}'"<>]*[\\/])?${NAME})(?=$|[\s;&|()<>])`,
+  "gi",
+);
 const MARKER = /^\u0001(\d+)\u0001/;
 const MARKERS = /\u0001\d+\u0001/g;
 
 const programName = (value) =>
   value.replace(/\\/g, "/").split("/").pop().toLowerCase().replace(/\.(exe|cmd|bat|ps1)$/, "");
+
+/** Shell keywords and wrappers that come before the command word: `do cargo`, `time cargo`, `{ cargo`. */
+const KEYWORDS = new Set(["do", "then", "else", "elif", "if", "while", "until", "time", "nohup", "!", "{", "}", "try", "catch", "finally"]);
+const PS_VARIABLE = /^\$[\w:]+$/;
+const PS_ASSIGN = /^[-+*/]?=$/;
+const ENV_VALUE_FLAGS = new Set(["-u", "--unset", "-C", "--chdir", "-S", "--split-string"]);
+const TIMEOUT_VALUE_FLAGS = new Set(["-s", "--signal", "-k", "--kill-after"]);
+
+/**
+ * The index of a segment's command word, past what runs it: shell keywords, VAR=value prefixes, PowerShell's
+ * `$out = `, `env` with its options, and `timeout` with its options and duration. -1 when there is none.
+ */
+function commandIndex(words) {
+  let i = 0;
+  while (i < words.length) {
+    const { t, q } = words[i];
+    const low = t.toLowerCase();
+    if (!q && KEYWORDS.has(low)) {
+      i++;
+      if (low === "time") while (i < words.length && words[i].t.startsWith("-")) i++;
+      if (low === "catch") while (i < words.length && words[i].t.startsWith("[")) i++;
+    } else if (ASSIGNMENT.test(t)) i++;
+    else if (!q && PS_VARIABLE.test(t) && PS_ASSIGN.test(words[i + 1]?.t ?? "")) i += 2;
+    else if (!q && /^\$[\w:]+[-+*/]?=$/.test(t)) i++;
+    else if (!q && low === "env") {
+      i++;
+      while (i < words.length && (words[i].t.startsWith("-") || ASSIGNMENT.test(words[i].t))) {
+        i += ENV_VALUE_FLAGS.has(words[i].t) ? 2 : 1;
+      }
+    } else if (!q && low === "timeout") {
+      i++;
+      while (i < words.length && words[i].t.startsWith("-")) i += TIMEOUT_VALUE_FLAGS.has(words[i].t) ? 2 : 1;
+      i++; // the duration
+    } else return i;
+  }
+  return -1;
+}
 
 /** Whether a command builds Rust: cargo other than fmt, `pnpm tauri dev|build`, or a pnpm script that runs cargo. */
 function buildsRust(name, args) {
@@ -54,13 +94,15 @@ function routeStarts(command, tool) {
   }
   // In PowerShell a backslash escapes nothing (`"C:\dir\"` ends at its last quote), so it reads as any other character.
   if (tool === "PowerShell") marked = marked.replace(/\\/g, "/");
+  // A script block's brace starts a command (`% {cargo test}`), which the reader doesn't split at: make it a separator.
+  marked = marked.replace(/\{(?=\s*\u0001\d+\u0001)/g, "{;");
   const starts = [];
   for (const seg of tokenize(stripBodies(marked))) {
-    const cmd = commandOf(seg.words);
-    const m = cmd && MARKER.exec(cmd.word);
+    const at = commandIndex(seg.words);
+    const m = at >= 0 && MARKER.exec(seg.words[at].t);
     if (!m) continue;
-    const args = cmd.args.map((a) => a.replace(MARKERS, ""));
-    if (buildsRust(programName(cmd.word.replace(MARKERS, "")), args)) starts.push(candidates[Number(m[1])]);
+    const args = seg.words.slice(at + 1).map((w) => w.t.replace(MARKERS, ""));
+    if (buildsRust(programName(seg.words[at].t.replace(MARKERS, "")), args)) starts.push(candidates[Number(m[1])]);
   }
   return starts;
 }
@@ -95,7 +137,7 @@ function main() {
 }
 
 try {
-  ({ commandOf, stripBodies, tokenize } = await import("./shell-words.mjs"));
+  ({ ASSIGNMENT, stripBodies, tokenize } = await import("./shell-words.mjs"));
   main();
 } catch (e) {
   // fail open (see the top): the call runs unrouted

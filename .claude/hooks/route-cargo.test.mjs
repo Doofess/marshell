@@ -82,6 +82,34 @@ describe("route-cargo: rewrites cargo to run through the lock (#259)", () => {
       "PowerShell",
     ));
 
+  // A quoted path to cargo, with a space or braces in it.
+  test('PowerShell: & "C:\\Users\\Home Office\\.cargo\\bin\\cargo.exe" build', () =>
+    rewritten(
+      '& "C:\\Users\\Home Office\\.cargo\\bin\\cargo.exe" build',
+      `& ${L}"C:\\Users\\Home Office\\.cargo\\bin\\cargo.exe" build`,
+      "PowerShell",
+    ));
+  test('Bash: "/c/Users/Home Office/.cargo/bin/cargo.exe" test', () =>
+    rewritten('"/c/Users/Home Office/.cargo/bin/cargo.exe" test', `${L}"/c/Users/Home Office/.cargo/bin/cargo.exe" test`));
+  test('Bash: "${HOME}/.cargo/bin/cargo" test', () =>
+    rewritten('"${HOME}/.cargo/bin/cargo" test', `${L}"\${HOME}/.cargo/bin/cargo" test`));
+
+  // PowerShell script blocks with no space after the brace.
+  const blocks = [
+    ["if ($?) {cargo test}", `if ($?) {${L}cargo test}`],
+    ["try {cargo build} catch {}", `try {${L}cargo build} catch {}`],
+    ["1..2 | % {cargo test}", `1..2 | % {${L}cargo test}`],
+    ["& {cargo build}", `& {${L}cargo build}`],
+  ];
+  for (const [from, to] of blocks) test(`PowerShell: ${from}`, () => rewritten(from, to, "PowerShell"));
+
+  // A command after an assignment (PowerShell) or a prefix command (Bash).
+  test("PowerShell: $out = cargo test -p marshell-core 2>&1", () =>
+    rewritten("$out = cargo test -p marshell-core 2>&1", `$out = ${L}cargo test -p marshell-core 2>&1`, "PowerShell"));
+  test("PowerShell: $null = cargo build", () => rewritten("$null = cargo build", `$null = ${L}cargo build`, "PowerShell"));
+  test("Bash: timeout 600 cargo test", () => rewritten("timeout 600 cargo test", `timeout 600 ${L}cargo test`));
+  test("Bash: env -u X cargo test", () => rewritten("env -u X cargo test", `env -u X ${L}cargo test`));
+
   test("without any Claude Code variable (Copilot CLI)", () =>
     rewritten("cargo test", `${L}cargo test`, "Bash", { env: plainEnv() }));
 });
