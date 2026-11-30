@@ -216,7 +216,7 @@ function rowOf(info: SessionInfo, profiles: Profile[], setup: Partial<Record<Hoo
 
 /**
  * Gives each generic-marked agent row (Crush, Aider, an agent of the person's own) its catalog name, so the mark and the row say
- * "Crush" and not "Custom agent". Without a catalog entry the row keeps the foreground program's name, and without that, no name.
+ * "Crush" and not "Own agent". Without a catalog entry the row keeps the foreground program's name, and without that, no name.
  */
 export function nameAgents(rows: RowModel[], infos: SessionInfo[], agents: { id: string; name: string }[] | undefined): RowModel[] {
   if (agents === undefined) return rows;

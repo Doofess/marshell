@@ -13,6 +13,11 @@ export function cliTaskRequest(agent: CompanyAgent, kind: CliTaskKind, size: { c
   return { cols: size.cols, rows: size.rows, elevated: false, cli_task: { agent, kind } };
 }
 
+/** What the announcement says when the sign-in or update terminal could not be opened. */
+export function cliTaskOpenFailure(why: string): string {
+  return `Couldn't open the terminal: ${why}`;
+}
+
 /** How many sessions are running the CLI: started as it, or a shell with it in the foreground. */
 export function runningCount(sessions: SessionInfo[], agent: CompanyAgent): number {
   return sessions.filter((s) => s.state.kind === "running" && (s.agent === agent || s.foreground?.agent === agent)).length;

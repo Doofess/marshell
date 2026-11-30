@@ -23,8 +23,8 @@ describe("perfLines", () => {
       first,
       "startup 812 ms",
       "core 50 MB · cpu 1.3%",
-      "this tab 2 processes · 100 MB · cpu 3.0%",
-      "all tabs 2 terminals · 120 MB · cpu 3.5%",
+      "this terminal 2 processes · 100 MB · cpu 3.0%",
+      "all terminals 2 · 120 MB · cpu 3.5%",
     ]);
   });
   it("shows null values as a dash", () => {
@@ -37,8 +37,8 @@ describe("perfLines", () => {
       first,
       "startup – ms",
       "core – MB · cpu –%",
-      "this tab 1 processes · – MB · cpu –%",
-      "all tabs 1 terminals · – MB · cpu –%",
+      "this terminal 1 processes · – MB · cpu –%",
+      "all terminals 1 · – MB · cpu –%",
     ]);
   });
   it("counts a null as nothing in the sums", () => {
@@ -48,12 +48,12 @@ describe("perfLines", () => {
         { tab_id: "b", usage: { processes: 1, memory_bytes: 10 * MB, cpu_percent: null } },
       ],
     });
-    expect(perfLines(s, "a", latency, "webgl")[4]).toBe("all tabs 2 terminals · 10 MB · cpu 2.0%");
+    expect(perfLines(s, "a", latency, "webgl")[4]).toBe("all terminals 2 · 10 MB · cpu 2.0%");
   });
-  it("leaves out this tab when it has no session", () => {
+  it("leaves out this terminal when it has no session", () => {
     const lines = perfLines(snap(), "zzz", latency, "webgl");
     expect(lines).toHaveLength(4);
-    expect(lines.some((l) => l.startsWith("this tab"))).toBe(false);
+    expect(lines.some((l) => l.startsWith("this terminal"))).toBe(false);
   });
   it("shows only the first line and an unknown startup without a snapshot", () => {
     expect(perfLines(null, "a", latency, "webgl")).toEqual([first, "startup – ms"]);

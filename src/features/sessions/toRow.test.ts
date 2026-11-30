@@ -303,8 +303,8 @@ describe("toRow", () => {
       expect(named[1]!.agentName).toBeUndefined();
       expect(named[2]!.agentName).toBeUndefined();
       expect(rowLabel(named[0]!, "comfortable")).toContain("Crush");
-      expect(rowLabel(named[0]!, "comfortable")).not.toContain("Custom agent");
-      expect(rowLabel(named[1]!, "comfortable")).toContain("Custom agent");
+      expect(rowLabel(named[0]!, "comfortable")).not.toContain("Own agent");
+      expect(rowLabel(named[1]!, "comfortable")).toContain("Own agent");
     });
   });
 
