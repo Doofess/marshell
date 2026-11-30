@@ -63,12 +63,34 @@ function plainEnv(extra = {}) {
   return { ...env, ...extra };
 }
 
+// Every wrapper a test starts, so one that hangs is killed (by its PID) and the run ends with a failure, not a hang.
+const started = [];
+after(() => {
+  for (const child of started) if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+});
+
+/** Starts the lock around `program args`; resolves with its exit code and stderr when it closes. */
+function wrap(s, program, args, { env = {}, cwd } = {}) {
+  const child = spawn(process.execPath, [LOCK, program, ...args], {
+    env: plainEnv({ MARSHELL_CARGO_LOCK_DIR: s.lockDir, ...env }),
+    windowsHide: true,
+    cwd,
+  });
+  started.push(child);
+  let stderr = "";
+  child.stderr.on("data", (d) => (stderr += d));
+  child.stdout.resume();
+  const done = new Promise((resolve) => child.on("close", (status) => resolve({ status, stderr })));
+  return { child, done };
+}
+
 /** Starts the stand-in through the lock; resolves with its exit code and stderr when it closes. */
 function locked(s, name, ms, { code = 0, env = {} } = {}) {
   const child = spawn(process.execPath, [LOCK, process.execPath, s.standIn, s.log, name, String(ms), String(code)], {
     env: plainEnv({ MARSHELL_CARGO_LOCK_DIR: s.lockDir, ...env }),
     windowsHide: true,
   });
+  started.push(child);
   let stderr = "";
   child.stderr.on("data", (d) => (stderr += d));
   child.stdout.resume();
@@ -95,8 +117,12 @@ const alive = (pid) => {
   }
 };
 
+// A test that would wait forever on a lock fails at this limit instead.
+const LIMIT = { timeout: 30000 };
+const WINDOWS = { ...LIMIT, skip: process.platform !== "win32" && "Windows only" };
+
 describe("cargo lock (#259)", () => {
-  test("a second command waits until the first ends, then runs, and says it is waiting for the cargo lock", async () => {
+  test("a second command waits until the first ends, then runs, and says it is waiting for the cargo lock", LIMIT, async () => {
     const s = setup();
     const a = locked(s, "A", 1500);
     await until(() => line(s.log, "start", "A"), "A to start");
@@ -109,7 +135,7 @@ describe("cargo lock (#259)", () => {
     assert.ok(line(s.log, "start", "B").at >= line(s.log, "end", "A").at, "B started before A ended");
   });
 
-  test("a lock left by a killed process is released rather than blocking forever", async () => {
+  test("a lock left by a killed process is released rather than blocking forever", LIMIT, async () => {
     const s = setup();
     const a = locked(s, "A", 60000);
     const started = await until(() => line(s.log, "start", "A"), "A to start");
@@ -125,9 +151,38 @@ describe("cargo lock (#259)", () => {
     const rb = await locked(s, "B", 0).done;
     assert.equal(rb.status, 0, rb.stderr);
     assert.ok(line(s.log, "start", "B"), "B never ran");
+    assert.doesNotMatch(rb.stderr, /waiting for the cargo lock/i, "B waited on a dead holder");
   });
 
-  test("a .cmd program found on PATH by its bare name runs, as pnpm does on Windows", { skip: process.platform !== "win32" && "Windows only" }, async () => {
+  test("a record naming a live PID that holds nothing (a reused PID, or the waiter's own) blocks nobody", LIMIT, async () => {
+    const s = setup();
+    // The record a killed wrapper leaves, its PID since reused by a long-lived process: this test's own.
+    fs.mkdirSync(s.lockDir, { recursive: true });
+    const record = JSON.stringify({ pid: process.pid, started: Date.now() - 60000, command: "cargo build" });
+    for (let i = 0; i < 4; i++) fs.writeFileSync(path.join(s.lockDir, `slot-${i}.lock`), record);
+    const rb = await locked(s, "B", 0).done;
+    assert.equal(rb.status, 0, rb.stderr);
+    assert.ok(line(s.log, "start", "B"), "B never ran");
+  });
+
+  test("a .cmd target gets its arguments intact, and nothing in them runs", WINDOWS, async () => {
+    const s = setup();
+    const dir = path.dirname(s.log);
+    const bin = path.join(dir, "a bin");
+    fs.mkdirSync(bin);
+    const out = path.join(dir, "argv.json");
+    fs.writeFileSync(path.join(dir, "argv.mjs"), `import fs from "node:fs";\nfs.writeFileSync(process.argv[2], JSON.stringify(process.argv.slice(3)));\n`);
+    // A %* shim, as pnpm.cmd is: cmd parses the arguments a second time when it expands %*.
+    fs.writeFileSync(path.join(bin, "argv-marshell-test.cmd"), `@"${process.execPath}" "${path.join(dir, "argv.mjs")}" %*\r\n`);
+    const args = [out, 'a"&b|c<d>"', '{"build":{"x":"<y>"}}', 'x"&echo INJECTED>marker.txt&rem "'];
+    const r = await wrap(s, path.join(bin, "argv-marshell-test.cmd"), args, { cwd: dir }).done;
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(JSON.parse(fs.readFileSync(out, "utf8")), args.slice(1));
+    assert.equal(fs.existsSync(path.join(dir, "marker.txt")), false, "an argument ran as a command");
+    assert.equal(fs.existsSync(path.join(bin, "marker.txt")), false, "an argument ran as a command");
+  });
+
+  test("a .cmd program found on PATH by its bare name runs, as pnpm does on Windows", WINDOWS, async () => {
     const s = setup();
     const bin = path.join(path.dirname(s.log), "bin");
     fs.mkdirSync(bin);
@@ -144,7 +199,7 @@ describe("cargo lock (#259)", () => {
     assert.ok(line(s.log, "start", "A"), "the .cmd never ran, or split its argument");
   });
 
-  test("the command's exit code comes back, and it runs at -j 4 without any Claude Code variable", async () => {
+  test("the command's exit code comes back, and it runs at -j 4 without any Claude Code variable", LIMIT, async () => {
     const s = setup();
     const r = await locked(s, "A", 0, { code: 3, env: { CARGO_BUILD_JOBS: "" } }).done;
     assert.equal(r.status, 3, r.stderr);

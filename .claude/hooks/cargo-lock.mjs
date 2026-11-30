@@ -3,7 +3,9 @@
 // every pnpm script that builds Rust, for every agent CLI that loads the project hooks. Plain Node, no dependencies, and
 // no Claude Code variables: Copilot CLI runs it too.
 import { spawn } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 
@@ -12,63 +14,58 @@ export const SLOTS = 1;
 export const JOBS = "4";
 
 const POLL_MS = 250;
-// A slot file that can't be read yet is being written; past this age its writer died between creating and writing it.
-const UNREADABLE_GRACE_MS = 5000;
+const WIN = process.platform === "win32";
 
-/** The lock's folder: MARSHELL_CARGO_LOCK_DIR (tests), else one per user on this machine. */
+/** The lock's folder, for the records and (off Windows) the sockets: MARSHELL_CARGO_LOCK_DIR (tests), else per user. */
 function lockDir() {
   if (process.env.MARSHELL_CARGO_LOCK_DIR) return process.env.MARSHELL_CARGO_LOCK_DIR;
   const base = process.env.LOCALAPPDATA || path.join(os.homedir(), ".cache");
   return path.join(base, "marshell-cargo-lock");
 }
 
-const slotPath = (dir, i) => path.join(dir, `slot-${i}.lock`);
-
-function alive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (e) {
-    return e.code === "EPERM";
-  }
+// A slot is held by listening on a named pipe (Windows) or a unix socket, which the OS frees the moment its holder dies,
+// so neither a killed wrapper nor a reused PID can keep it. The wrapper holds it until its command ends. Known limits:
+// a killed wrapper's command can run on after the slot is freed: on Linux and macOS always, and on Windows when the
+// target is a .cmd (pnpm), whose grandchild (pnpm's node, and the cargo it starts) leaves the wrapper's job object.
+function slotAddress(dir, i) {
+  if (!WIN) return path.join(dir, `slot-${i}.sock`);
+  // A lock folder of its own (the tests) gets pipes of its own; the real lock's pipes are one set per machine.
+  const own = process.env.MARSHELL_CARGO_LOCK_DIR
+    ? `-${crypto.createHash("sha256").update(path.resolve(dir).toLowerCase()).digest("hex").slice(0, 16)}`
+    : "";
+  return `\\\\.\\pipe\\marshell-cargo-slot${own}-${i}`;
 }
 
-function readText(file) {
-  try {
-    return fs.readFileSync(file, "utf8");
-  } catch {
-    return null;
-  }
+// What a waiter shows: the holder's PID, command and start. Only the message reads it; it never decides who holds.
+const recordPath = (dir, i) => path.join(dir, `slot-${i}.lock`);
+
+/** Listens on `address`: the server when the slot was free, null when someone holds it. */
+function listen(address) {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer((socket) => socket.destroy());
+    server.once("error", (e) => (e.code === "EADDRINUSE" ? resolve(null) : reject(e)));
+    server.listen(address, () => {
+      server.unref();
+      resolve(server);
+    });
+  });
 }
 
-/** The holder of a slot as `{ text, holder, stale }`, or null when the slot is free. */
-function inspect(file) {
-  const text = readText(file);
-  if (text === null) return null;
-  let holder = null;
-  try {
-    holder = JSON.parse(text);
-  } catch {
-    // being written, or left half written
-  }
-  if (!holder || typeof holder !== "object") {
-    let age = 0;
-    try {
-      age = Date.now() - fs.statSync(file).mtimeMs;
-    } catch {
-      return null;
-    }
-    return { text, holder: null, stale: age > UNREADABLE_GRACE_MS };
-  }
-  // The slot is held while the wrapper that claimed it runs: on Windows the command dies with it (libuv's job object).
-  // Known limit: on Linux and macOS a killed wrapper's command runs on, so its slot frees before that build ends.
-  return { text, holder, stale: !alive(holder.pid) };
+/** Whether something listens on a unix socket file; a file nobody listens on is left by a holder that died. */
+function listening(address) {
+  return new Promise((resolve) => {
+    const socket = net.connect(address);
+    socket.once("connect", () => {
+      socket.destroy();
+      resolve(true);
+    });
+    socket.once("error", (e) => resolve(e.code !== "ECONNREFUSED" && e.code !== "ENOENT"));
+  });
 }
 
-/** Frees a slot whose holder is gone, under a short-lived breaker file so two waiters never free a live claim. */
-function breakStale(file, staleText) {
-  const breaker = `${file}.break`;
+/** Removes a dead holder's socket file, under a short-lived breaker file so two waiters never remove a live one. */
+async function breakStale(address) {
+  const breaker = `${address}.break`;
   let fd;
   try {
     fd = fs.openSync(breaker, "wx");
@@ -83,52 +80,60 @@ function breakStale(file, staleText) {
     return;
   }
   try {
-    if (readText(file) === staleText) fs.rmSync(file, { force: true });
+    if (!(await listening(address))) fs.rmSync(address, { force: true });
   } finally {
     fs.closeSync(fd);
     fs.rmSync(breaker, { force: true });
   }
 }
 
-/** Claims a free slot, freeing stale ones on the way. Returns its path, or `{ busy }` with the holders seen. */
-function tryClaim(dir, record) {
+function readRecord(dir, i) {
+  try {
+    return JSON.parse(fs.readFileSync(recordPath(dir, i), "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+/** Claims a free slot. Returns `{ server, slot }`, or `{ busy }` with the records of the holders seen. */
+async function tryClaim(dir, record) {
   const busy = [];
   for (let i = 0; i < SLOTS; i++) {
-    const file = slotPath(dir, i);
-    try {
-      const fd = fs.openSync(file, "wx");
+    const address = slotAddress(dir, i);
+    let server = await listen(address);
+    if (!server && !WIN && !(await listening(address))) {
+      await breakStale(address);
+      server = await listen(address);
+    }
+    if (server) {
       try {
-        fs.writeSync(fd, JSON.stringify(record));
-      } finally {
-        fs.closeSync(fd);
+        fs.writeFileSync(recordPath(dir, i), JSON.stringify(record));
+      } catch {
+        // the record is only for the waiting message
       }
-      return { file };
-    } catch (e) {
-      if (e.code !== "EEXIST") throw e;
+      return { server, slot: i };
     }
-    const seen = inspect(file);
-    if (seen?.stale) {
-      breakStale(file, seen.text);
-      i--; // try the same slot again
-      continue;
-    }
-    if (seen) busy.push(seen.holder);
+    busy.push(readRecord(dir, i));
   }
   return { busy };
 }
 
 function describeHolder(holder) {
-  if (!holder) return "another command";
+  if (!holder?.pid) return "another command";
   const since = holder.started ? ` since ${new Date(holder.started).toLocaleTimeString()}` : "";
-  return `PID ${holder.pid}${since}`;
+  const what = holder.command ? ` (${holder.command})` : "";
+  return `PID ${holder.pid}${what}${since}`;
 }
 
 const CMD_META = /([()\][%!^"`<>&|;, *?])/g;
 
-/** One argument for cmd.exe: quoted for the program's own parser, then cmd's metacharacters escaped with ^. */
+/**
+ * One argument for a .cmd or .bat run through cmd.exe: quoted for the program's own parser, then cmd's metacharacters
+ * escaped with ^ twice, because cmd parses the line once for `/c` and again when the script expands %* (pnpm.cmd does).
+ */
 function cmdArg(arg) {
   const quoted = `"${String(arg).replace(/(\\*)"/g, '$1$1\\"').replace(/(\\*)$/, "$1$1")}"`;
-  return quoted.replace(CMD_META, "^$1");
+  return quoted.replace(CMD_META, "^$1").replace(CMD_META, "^$1");
 }
 
 /**
@@ -136,7 +141,7 @@ function cmdArg(arg) {
  * on PATH by its bare name, or named outright, runs through cmd.exe with each argument escaped.
  */
 function commandLine(program, args, env) {
-  if (process.platform !== "win32") return [program, args, {}];
+  if (!WIN) return [program, args, {}];
   let found = program;
   if (!/[\\/]/.test(program) && !path.extname(program)) {
     const pathKey = Object.keys(env).find((k) => k.toLowerCase() === "path");
@@ -168,29 +173,23 @@ async function main(argv) {
   }
   const dir = lockDir();
   fs.mkdirSync(dir, { recursive: true });
-  const record = { pid: process.pid, started: Date.now(), cwd: process.cwd(), command: argv.join(" ") };
+  const record = () => ({ pid: process.pid, started: Date.now(), cwd: process.cwd(), command: argv.join(" ") });
 
-  let claim = tryClaim(dir, record);
-  if (!claim.file) {
+  let claim = await tryClaim(dir, record());
+  if (!claim.server) {
     process.stderr.write(
       `Waiting for the cargo lock, held by ${claim.busy.map(describeHolder).join(", ")}: one cargo command runs at a time on this PC.\n`,
     );
-    while (!claim.file) {
+    while (!claim.server) {
       await new Promise((r) => setTimeout(r, POLL_MS));
-      claim = tryClaim(dir, { ...record, started: Date.now() });
+      claim = await tryClaim(dir, record());
     }
     process.stderr.write("Got the cargo lock.\n");
   }
-  const file = claim.file;
-  const ours = () => {
-    try {
-      return JSON.parse(readText(file) ?? "null")?.pid === process.pid;
-    } catch {
-      return false;
-    }
-  };
+  const { server, slot } = claim;
   const release = () => {
-    if (ours()) fs.rmSync(file, { force: true });
+    server.close();
+    if (readRecord(dir, slot)?.pid === process.pid) fs.rmSync(recordPath(dir, slot), { force: true });
   };
   process.on("exit", release);
 
@@ -202,7 +201,6 @@ async function main(argv) {
     try {
       process.on(signal, () => {
         child.kill();
-        release();
         process.exit(130);
       });
     } catch {

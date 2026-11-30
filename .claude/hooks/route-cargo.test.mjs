@@ -74,6 +74,13 @@ describe("route-cargo: rewrites cargo to run through the lock (#259)", () => {
       "PowerShell",
     ));
 
+  test('PowerShell: a backslash before " is no escape, so the string ends there', () =>
+    rewritten(
+      'Set-Location "C:\\dev\\Airport\\"; cargo test',
+      `Set-Location "C:\\dev\\Airport\\"; ${L}cargo test`,
+      "PowerShell",
+    ));
+
   test("without any Claude Code variable (Copilot CLI)", () =>
     rewritten("cargo test", `${L}cargo test`, "Bash", { env: plainEnv() }));
 });
@@ -107,7 +114,17 @@ describe("route-cargo: what it leaves alone", () => {
     "cat > notes.txt <<'EOF'\ncargo test\nEOF",
   ];
   for (const c of alone) test(c, () => untouched(c));
-  test("PowerShell: a here-string", () => untouched("$x = @'\ncargo test\n'@", "PowerShell"));
+  // The apostrophe would open a quote if the here-string weren't read as one, and the cargo line would then be code.
+  test("PowerShell: a here-string", () => untouched("$x = @'\nit's done\ncargo test\n'@", "PowerShell"));
+  test("a commit message in a heredoc inside \"$(...)\", with an odd number of quotes", () =>
+    untouched(`git commit -m "$(cat <<'EOF'\nfix(x): a thing.\n\nHe said "hi\ncargo test passes\nEOF\n)"`));
+  test("a PR body in a heredoc inside \"$(...)\", with a table row that starts with cargo", () =>
+    untouched(`gh pr create --title "t" --body "$(cat <<'EOF'\nA 5" screen.\n\n| cargo test -j 4 | passes |\nEOF\n)"`));
+  test("a commit with a heredoc message, then a build after it, rewrites only the build", () =>
+    rewritten(
+      `git commit -m "$(cat <<'EOF'\nHe said "hi\ncargo test passes\nEOF\n)" && cargo build`,
+      `git commit -m "$(cat <<'EOF'\nHe said "hi\ncargo test passes\nEOF\n)" && ${L}cargo build`,
+    ));
   test("another tool", () => assert.equal(hook({ tool_name: "Edit", tool_input: { file_path: "cargo" } }), ""));
   for (const [what, stdin] of [["empty stdin", ""], ["non-JSON", "nope"], ["no tool_input", '{"tool_name":"Bash"}']]) {
     test(`fails open on ${what}`, () => assert.equal(hook(stdin), ""));
