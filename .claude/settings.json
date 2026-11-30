@@ -11,7 +11,8 @@
     "typescript-native-lsp@skills-dir": true,
     "design@synced": false,
     "engineering@synced": false,
-    "humanizer@synced": false
+    "humanizer@synced": false,
+    "mattpocock-skills@claude-plugins-official": true
   },
   "skillOverrides": {
     "claude-api": "off",
