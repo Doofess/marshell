@@ -134,6 +134,20 @@ A slice passes three gates, and none stands in for another:
 - Every reviewer here, `/code-review` included, grades as `AGENTS.md` (Working rules) says. A finding is checked against the code before anything changes, then fixed or answered as that section says.
 - On a high-risk slice, from time to time, add a second opinion from another model family: `agy-ask` with the review package, after `marshell-reviewer`. Its findings are triaged like any other.
 
+## Agent skills
+
+### Issue tracker
+
+GitHub Issues on `Doofess/marshell`, through `gh`; pull requests are not a request surface. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five default labels, each named after its role: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: `GLOSSARY.md` at the root, and `docs/adr/`. See `docs/agents/domain.md`.
+
 ## Tools
 
 - **Under `.claude/skills/`:**
