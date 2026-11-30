@@ -330,7 +330,7 @@ fn cli_items(f: &AgentFacts, banners_on: bool, out: &mut Vec<DoctorItem>) {
             "managed",
             DoctorGroup::Info,
             false,
-            format!("Managed settings apply on top of yours{place}"),
+            format!("Policy settings apply on top of yours{place}"),
             format!(
                 "{} is set by your organisation. Marshell reports it and never changes it.",
                 m.display()
@@ -657,7 +657,7 @@ mod tests {
             "managed.qwen",
             DoctorGroup::Info,
             false,
-            "Managed settings apply on top of yours",
+            "Policy settings apply on top of yours",
             "C:/org/settings.json is set by your organisation. Marshell reports it and never changes it.",
             None,
         );

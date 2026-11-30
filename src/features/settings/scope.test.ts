@@ -4,7 +4,7 @@ import { isReadOnlyScope, SCOPE_LABEL, SCOPE_NOTE, SCOPE_SHAPE, SCOPES } from ".
 describe("scopes", () => {
   it("has the five scopes, each with a word, a sentence and a shape", () => {
     expect(SCOPES).toEqual(["user", "project", "local", "managed", "marshell"]);
-    expect(SCOPES.map((s) => SCOPE_LABEL[s])).toEqual(["User", "Project", "Local", "Managed", "Marshell"]);
+    expect(SCOPES.map((s) => SCOPE_LABEL[s])).toEqual(["User", "Project", "Local", "Policy", "Marshell"]);
     expect(new Set(SCOPES.map((s) => SCOPE_SHAPE[s])).size).toBe(5);
     expect(SCOPE_NOTE.managed).toBe("Set by your organisation. Marshell can't change it.");
   });
