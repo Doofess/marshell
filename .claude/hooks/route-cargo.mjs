@@ -5,7 +5,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { commandOf, stripBodies, tokenize } from "./shell-words.mjs";
+
+// Why it fails open, where the guards fail closed: it is a router, not a guard, and a broken router must not refuse every
+// shell call. A helper that won't load, or a command it can't read, leaves the call unrouted with a note on stderr.
+// Set from shell-words.mjs inside the try at the end, so a load failure is caught there.
+let commandOf, stripBodies, tokenize;
 
 const LOCK = path.join(path.dirname(fileURLToPath(import.meta.url)), "cargo-lock.mjs").replace(/\\/g, "/");
 const PREFIX = `node '${LOCK}' `;
@@ -77,22 +81,23 @@ function main() {
   const command = toolInput?.command;
   if (!REWRITTEN.has(tool) && tool !== "Monitor") return;
   if (typeof command !== "string" || !command.trim()) return;
-  try {
-    const starts = routeStarts(command, tool);
-    if (!starts.length) return;
-    if (!REWRITTEN.has(tool) || LOCK.includes("'")) {
-      emit({ permissionDecision: "deny", permissionDecisionReason: MONITOR });
-      return;
-    }
-    let rewritten = command;
-    for (const at of [...new Set(starts)].sort((a, b) => b - a)) {
-      rewritten = rewritten.slice(0, at) + PREFIX + rewritten.slice(at);
-    }
-    emit({ permissionDecision: "allow", updatedInput: { ...toolInput, command: rewritten } });
-  } catch (e) {
-    // Fail closed for a command that may build Rust: a bug here must not let a build past the lock.
-    if (/cargo|pnpm/i.test(command)) emit({ permissionDecision: "deny", permissionDecisionReason: `route-cargo failed (${e?.message}). ${MONITOR}` });
+  const starts = routeStarts(command, tool);
+  if (!starts.length) return;
+  if (!REWRITTEN.has(tool) || LOCK.includes("'")) {
+    emit({ permissionDecision: "deny", permissionDecisionReason: MONITOR });
+    return;
   }
+  let rewritten = command;
+  for (const at of [...new Set(starts)].sort((a, b) => b - a)) {
+    rewritten = rewritten.slice(0, at) + PREFIX + rewritten.slice(at);
+  }
+  emit({ permissionDecision: "allow", updatedInput: { ...toolInput, command: rewritten } });
 }
 
-main();
+try {
+  ({ commandOf, stripBodies, tokenize } = await import("./shell-words.mjs"));
+  main();
+} catch (e) {
+  // fail open (see the top): the call runs unrouted
+  process.stderr.write(`route-cargo: not routed, ${String(e?.message ?? e).split("\n")[0]}\n`);
+}

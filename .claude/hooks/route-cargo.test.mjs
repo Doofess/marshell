@@ -4,6 +4,7 @@ import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -129,6 +130,26 @@ describe("route-cargo: what it leaves alone", () => {
   for (const [what, stdin] of [["empty stdin", ""], ["non-JSON", "nope"], ["no tool_input", '{"tool_name":"Bash"}']]) {
     test(`fails open on ${what}`, () => assert.equal(hook(stdin), ""));
   }
+});
+
+describe("route-cargo fails open: it routes, it doesn't guard", () => {
+  test("run from a folder without shell-words.mjs, it gives no decision and says why on stderr", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "route-cargo-alone-"));
+    try {
+      fs.copyFileSync(path.join(HERE, "route-cargo.mjs"), path.join(dir, "route-cargo.mjs"));
+      const r = spawnSync(process.execPath, [path.join(dir, "route-cargo.mjs")], {
+        input: JSON.stringify({ tool_name: "Bash", tool_input: { command: "cargo test" }, cwd: ROOT }),
+        encoding: "utf8",
+        timeout: 30000,
+      });
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(r.stdout, "");
+      assert.match(r.stderr, /route-cargo/);
+      assert.equal(r.stderr.trim().split("\n").length, 1, r.stderr);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("route-cargo: Monitor is refused with the wrapper hint", () => {
