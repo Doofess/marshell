@@ -10,9 +10,25 @@ Issues and specs for this repo live as GitHub issues on `Doofess/marshell`. Use 
 - **Make an issue a sub-issue of a parent**: `gh issue create --parent <parent> ...`, or `gh issue edit <parent> --add-sub-issue <child>` afterwards (`gh` 2.94+). Older `gh`: `gh api --method POST repos/<owner>/<repo>/issues/<parent>/sub_issues -F sub_issue_id=<child-db-id>` (database id, as in **Blocking** below). Without sub-issues, put `Part of #<parent>` at the top of the child body.
 - **Comment on an issue**: `gh issue comment <number> --body "..."`
 - **Apply / remove labels**: `gh issue edit <number> --add-label "..."` / `--remove-label "..."`
-- **Close**: `gh issue close <number> --comment "..."`
+- **Close** an issue that lands no code (see **How work closes**): `gh issue close <number> --comment "..."`
 
 Infer the repo from `git remote -v`; `gh` does this automatically when run inside a clone.
+
+## How work closes
+
+This repo closes work through pull requests (PRs) into `main`, each shipped by the `marshell-ship` skill.
+
+A spec runs this way:
+
+1. implement-spec cuts the integration branch. Each builder works its ticket in its own worktree, on its own branch based on the integration branch.
+2. `marshell-reviewer` reviews each high-risk ticket. Then the merger merges the ticket into the integration branch. A ticket stays open while its work waits there.
+3. After the last merge, the live checker runs once on the integration branch. A failure becomes a fix ticket for that area's builder, with a failing test first.
+4. `/mattpocock-skills:code-review` reviews the integration branch, and its fixes are split one builder per area.
+5. The integration branch reaches `main` in one PR. Its body carries a `Closes #<n>` line for the spec and for every ticket, never `Refs`: the live check has already run. The lead sets these lines before the pre-merge review, implement-spec's early draft PR included.
+6. Minors left open go to the PR's Known limits and to one leftovers issue labelled `needs-triage`.
+7. The lead closes the slice issue after the merge.
+
+A one-commit fix closes its own issue with its own PR.
 
 ## Pull requests as a triage surface
 
