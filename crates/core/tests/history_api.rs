@@ -19,7 +19,7 @@ const ID: &str = "00000000-0000-4000-8000-000000000001";
 const BASIC: &str = include_str!("fixtures/claude/transcripts/2.1.309/basic.jsonl");
 const NO_SUCH: &str = "No such conversation.";
 const NO_COPY: &str = "Marshell has no copy of this conversation yet.";
-const RUNNING_IN_A_TAB: &str = "This conversation is already running in a tab. Use Go to session.";
+const RUNNING_IN_A_TAB: &str = "This conversation is already running in a terminal. Use Go to terminal.";
 const NO_CONVERSATION: &str = "Claude Code no longer has this conversation, so it can't be resumed.";
 
 struct Env {
