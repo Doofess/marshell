@@ -98,9 +98,9 @@ impl From<anyhow::Error> for DeleteRefusal {
 impl std::fmt::Display for DeleteRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::RunningInATab => {
-                f.write_str("This conversation is running in a tab. Close the tab first, then delete Marshell's copy.")
-            }
+            Self::RunningInATab => f.write_str(
+                "This conversation is running in a terminal. Close the terminal first, then delete Marshell's copy.",
+            ),
             Self::Copying => f.write_str("Marshell is saving this conversation right now. Try again in a moment."),
             Self::Failed(err) => write!(f, "{err:#}"),
         }

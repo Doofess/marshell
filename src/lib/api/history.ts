@@ -53,7 +53,7 @@ async function startAgain(ep: Endpoint, path: string, size: Size): Promise<Resum
   const started = await refusable(async () => {
     created = await api<CreateSessionResponse>(ep, "POST", path, size);
   });
-  return started.ok && created ? { ok: true, tabId: created.tab_id } : started.ok ? { ok: false, reason: "The core did not say which tab it started." } : started;
+  return started.ok && created ? { ok: true, tabId: created.tab_id } : started.ok ? { ok: false, reason: "The core did not say which terminal it started." } : started;
 }
 
 export const history = {
