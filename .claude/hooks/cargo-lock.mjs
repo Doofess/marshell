@@ -1,6 +1,7 @@
 // The machine-wide cargo lock (#259): `node .claude/hooks/cargo-lock.mjs cargo <args>` waits for a free slot, runs the
-// command, and frees the slot when it ends. guard-shell.mjs (S10) refuses cargo run any other way, for every agent CLI
-// that loads the project hooks. Plain Node, no dependencies, and no Claude Code variables: Copilot CLI runs it too.
+// command, and frees the slot when it ends. route-cargo.mjs puts it in front of every cargo command (but cargo fmt) and
+// every pnpm script that builds Rust, for every agent CLI that loads the project hooks. Plain Node, no dependencies, and
+// no Claude Code variables: Copilot CLI runs it too.
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -61,6 +62,7 @@ function inspect(file) {
     return { text, holder: null, stale: age > UNREADABLE_GRACE_MS };
   }
   // The slot is held while the wrapper that claimed it runs: on Windows the command dies with it (libuv's job object).
+  // Known limit: on Linux and macOS a killed wrapper's command runs on, so its slot frees before that build ends.
   return { text, holder, stale: !alive(holder.pid) };
 }
 
@@ -121,6 +123,44 @@ function describeHolder(holder) {
   return `PID ${holder.pid}${since}`;
 }
 
+const CMD_META = /([()\][%!^"`<>&|;, *?])/g;
+
+/** One argument for cmd.exe: quoted for the program's own parser, then cmd's metacharacters escaped with ^. */
+function cmdArg(arg) {
+  const quoted = `"${String(arg).replace(/(\\*)"/g, '$1$1\\"').replace(/(\\*)$/, "$1$1")}"`;
+  return quoted.replace(CMD_META, "^$1");
+}
+
+/**
+ * What to spawn for `program args`. Node can't start a .cmd or .bat itself (pnpm is pnpm.cmd on Windows), so one found
+ * on PATH by its bare name, or named outright, runs through cmd.exe with each argument escaped.
+ */
+function commandLine(program, args, env) {
+  if (process.platform !== "win32") return [program, args, {}];
+  let found = program;
+  if (!/[\\/]/.test(program) && !path.extname(program)) {
+    const pathKey = Object.keys(env).find((k) => k.toLowerCase() === "path");
+    const dirs = (pathKey ? env[pathKey] : "").split(";").filter(Boolean);
+    const exts = (env.PATHEXT || ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean);
+    search: for (const dir of dirs) {
+      for (const ext of exts) {
+        const candidate = path.join(dir, program + ext);
+        try {
+          if (fs.statSync(candidate).isFile()) {
+            found = candidate;
+            break search;
+          }
+        } catch {
+          // not here
+        }
+      }
+    }
+  }
+  if (!/\.(cmd|bat)$/i.test(found)) return [program, args, {}];
+  const line = [found.replace(CMD_META, "^$1"), ...args.map(cmdArg)].join(" ");
+  return [env.ComSpec || "cmd.exe", ["/d", "/s", "/c", `"${line}"`], { windowsVerbatimArguments: true }];
+}
+
 async function main(argv) {
   if (argv.length === 0) {
     process.stderr.write("usage: node .claude/hooks/cargo-lock.mjs cargo <args>\n");
@@ -156,7 +196,8 @@ async function main(argv) {
 
   const env = { ...process.env };
   if (!env.CARGO_BUILD_JOBS) env.CARGO_BUILD_JOBS = JOBS;
-  const child = spawn(argv[0], argv.slice(1), { stdio: "inherit", env, windowsHide: true });
+  const [program, args, extra] = commandLine(argv[0], argv.slice(1), env);
+  const child = spawn(program, args, { stdio: "inherit", env, windowsHide: true, ...extra });
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK"]) {
     try {
       process.on(signal, () => {

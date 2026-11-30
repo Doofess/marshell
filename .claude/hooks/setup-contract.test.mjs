@@ -44,13 +44,13 @@ describe('project settings (#251)', () => {
     assert.equal(hook.onFailure, 'block');
   });
 
-  test('cargo runs only through the machine-wide lock: the shell guard reads Bash, PowerShell and Monitor, and fails closed', () => {
-    const guards = (settings.hooks?.PreToolUse ?? []).flatMap((group) =>
-      group.hooks.filter((hook) => hook.command.includes('.claude/hooks/guard-shell.mjs')).map((hook) => ({ group, hook })),
+  test('cargo runs only through the machine-wide lock: route-cargo reads Bash, PowerShell and Monitor, and fails closed (#259)', () => {
+    const routes = (settings.hooks?.PreToolUse ?? []).flatMap((group) =>
+      group.hooks.filter((hook) => hook.command.includes('.claude/hooks/route-cargo.mjs')).map((hook) => ({ group, hook })),
     );
-    assert.equal(guards.length, 1);
-    const { group, hook } = guards[0];
-    // Why Monitor: a build it watches must take the lock too. Why block: a guard that can't run would let cargo through.
+    assert.equal(routes.length, 1);
+    const { group, hook } = routes[0];
+    // Why Monitor: a build it watches must take the lock too. Why block: a hook that can't run would let cargo through.
     assert.deepEqual(group.matcher.split('|').sort(), ['Bash', 'Monitor', 'PowerShell']);
     assert.equal(hook.onFailure, 'block');
   });

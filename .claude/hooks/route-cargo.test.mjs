@@ -1,0 +1,126 @@
+// Tests for route-cargo.mjs (#259): the PreToolUse hook that reroutes cargo, and the pnpm scripts that build Rust,
+// through the machine-wide cargo lock. Each case runs the hook as a child process with a JSON stdin; nothing is built.
+import { test, describe } from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(HERE, "..", "..");
+// What the hook puts in front of a command it reroutes: the lock's absolute path, forward slashes, single quotes.
+const L = `node '${path.join(HERE, "cargo-lock.mjs").replace(/\\/g, "/")}' `;
+const MONITOR =
+  `Monitor commands can't be rerouted, so run cargo there through the machine-wide cargo lock, which keeps parallel builds from running rustc out of memory: ${L}cargo <args>, or ${L}pnpm <script>.`;
+
+function plainEnv() {
+  const env = {};
+  for (const [k, v] of Object.entries(process.env)) if (!/^CLAUDE/i.test(k)) env[k] = v;
+  return env;
+}
+
+function hook(input, { env = process.env } = {}) {
+  const r = spawnSync(process.execPath, [path.join(HERE, "route-cargo.mjs")], {
+    input: typeof input === "string" ? input : JSON.stringify(input),
+    encoding: "utf8",
+    env,
+    timeout: 30000,
+  });
+  assert.equal(r.status, 0, r.stderr);
+  return r.stdout;
+}
+
+/** The hook's answer for `command` run by `tool`, with the other fields a Bash call carries. */
+function route(command, tool = "Bash", opts = {}) {
+  const toolInput = { command, description: "a check", timeout: 600000, run_in_background: false };
+  return { toolInput, out: hook({ tool_name: tool, tool_input: toolInput, cwd: ROOT }, opts) };
+}
+
+/** Asserts the hook allows the call with the whole input kept and only the command rewritten to `expected`. */
+function rewritten(command, expected, tool = "Bash", opts) {
+  const { toolInput, out } = route(command, tool, opts);
+  assert.notEqual(out, "", `no rewrite for: ${command}`);
+  assert.deepEqual(JSON.parse(out), {
+    hookSpecificOutput: {
+      hookEventName: "PreToolUse",
+      permissionDecision: "allow",
+      updatedInput: { ...toolInput, command: expected },
+    },
+  });
+}
+
+const untouched = (command, tool = "Bash") => assert.equal(route(command, tool).out, "", `rewrote: ${command}`);
+
+describe("route-cargo: rewrites cargo to run through the lock (#259)", () => {
+  test("a plain cargo command keeps every other field of the input", () =>
+    rewritten("cargo test -p marshell-core -j 4", `${L}cargo test -p marshell-core -j 4`));
+
+  const bash = [
+    ["cd crates/core && cargo test 2>&1 | tail -5", `cd crates/core && ${L}cargo test 2>&1 | tail -5`],
+    ["CARGO_BUILD_JOBS=4 cargo clippy --workspace -- -D warnings", `CARGO_BUILD_JOBS=4 ${L}cargo clippy --workspace -- -D warnings`],
+    ["cargo build && cargo test", `${L}cargo build && ${L}cargo test`],
+    ["~/.cargo/bin/cargo.exe test", `${L}~/.cargo/bin/cargo.exe test`],
+    ['echo "start" ; cargo check', `echo "start" ; ${L}cargo check`],
+    ["cargo fmt --all && cargo test", `cargo fmt --all && ${L}cargo test`],
+  ];
+  for (const [from, to] of bash) test(`Bash: ${from}`, () => rewritten(from, to));
+
+  test("PowerShell: & cargo build", () => rewritten("& cargo build", `& ${L}cargo build`, "PowerShell"));
+  test("PowerShell: cargo test, then a script block", () =>
+    rewritten(
+      "cargo test --workspace -j 4; if ($?) { echo ok }",
+      `${L}cargo test --workspace -j 4; if ($?) { echo ok }`,
+      "PowerShell",
+    ));
+
+  test("without any Claude Code variable (Copilot CLI)", () =>
+    rewritten("cargo test", `${L}cargo test`, "Bash", { env: plainEnv() }));
+});
+
+describe("route-cargo: pnpm scripts that build Rust go through the lock", () => {
+  const forms = ["pnpm tauri dev", "pnpm tauri build --no-bundle", "pnpm build:hook", "pnpm run build:hook:release"];
+  for (const c of forms) test(c, () => rewritten(c, `${L}${c}`));
+
+  test("every package.json script that runs cargo", () => {
+    const scripts = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")).scripts;
+    const rust = Object.keys(scripts).filter((name) => /(^|[\s;&|])cargo\s+(?!fmt\b)/.test(scripts[name]));
+    assert.ok(rust.length > 0, "no script runs cargo: the check reads nothing");
+    for (const name of rust) rewritten(`pnpm ${name}`, `${L}pnpm ${name}`);
+  });
+
+  for (const c of ["pnpm test", "pnpm build", "pnpm tauri --version", "pnpm check:generated", "pnpm install"]) {
+    test(`untouched: ${c}`, () => untouched(c));
+  }
+});
+
+describe("route-cargo: what it leaves alone", () => {
+  const alone = [
+    // cargo fmt compiles nothing, and the lock exists for memory.
+    "cargo fmt --all",
+    "cargo fmt --all --check",
+    "cargo +nightly fmt -- --check",
+    `${L}cargo test -j 4`,
+    "grep -n cargo Cargo.toml",
+    'git commit -m "run cargo test"',
+    'echo "cargo build"',
+    "cat > notes.txt <<'EOF'\ncargo test\nEOF",
+  ];
+  for (const c of alone) test(c, () => untouched(c));
+  test("PowerShell: a here-string", () => untouched("$x = @'\ncargo test\n'@", "PowerShell"));
+  test("another tool", () => assert.equal(hook({ tool_name: "Edit", tool_input: { file_path: "cargo" } }), ""));
+  for (const [what, stdin] of [["empty stdin", ""], ["non-JSON", "nope"], ["no tool_input", '{"tool_name":"Bash"}']]) {
+    test(`fails open on ${what}`, () => assert.equal(hook(stdin), ""));
+  }
+});
+
+describe("route-cargo: Monitor is refused with the wrapper hint", () => {
+  const refused = (command) =>
+    assert.deepEqual(JSON.parse(route(command, "Monitor").out), {
+      hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: MONITOR },
+    });
+  test("a cargo build it watches", () => refused("cargo build 2>&1 | grep -m1 error"));
+  test("a pnpm script that builds Rust", () => refused("pnpm tauri build --no-bundle"));
+  test("cargo fmt is left alone", () => untouched("cargo fmt --all --check", "Monitor"));
+  test("a build already through the lock is left alone", () => untouched(`${L}cargo build 2>&1 | grep -m1 error`, "Monitor"));
+});

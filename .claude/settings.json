@@ -49,12 +49,23 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "Bash|PowerShell|Monitor",
+        "matcher": "Bash|PowerShell",
         "hooks": [
           {
             "type": "command",
             "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/guard-shell.mjs\"",
             "timeout": 30,
+            "onFailure": "block"
+          }
+        ]
+      },
+      {
+        "matcher": "Bash|PowerShell|Monitor",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/route-cargo.mjs\"",
+            "timeout": 10,
             "onFailure": "block"
           }
         ]

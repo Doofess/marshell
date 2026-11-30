@@ -127,6 +127,23 @@ describe("cargo lock (#259)", () => {
     assert.ok(line(s.log, "start", "B"), "B never ran");
   });
 
+  test("a .cmd program found on PATH by its bare name runs, as pnpm does on Windows", { skip: process.platform !== "win32" && "Windows only" }, async () => {
+    const s = setup();
+    const bin = path.join(path.dirname(s.log), "bin");
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, "standin-marshell-test.cmd"), `@"${process.execPath}" "${s.standIn}" %*\r\n`);
+    const pathKey = Object.keys(process.env).find((k) => k.toLowerCase() === "path") ?? "PATH";
+    const child = spawn(process.execPath, [LOCK, "standin-marshell-test", s.log, "A b", "0", "5"], {
+      env: plainEnv({ MARSHELL_CARGO_LOCK_DIR: s.lockDir, [pathKey]: `${bin};${process.env[pathKey]}` }),
+      windowsHide: true,
+    });
+    let stderr = "";
+    child.stderr.on("data", (d) => (stderr += d));
+    const status = await new Promise((resolve) => child.on("close", resolve));
+    assert.equal(status, 5, stderr);
+    assert.ok(line(s.log, "start", "A"), "the .cmd never ran, or split its argument");
+  });
+
   test("the command's exit code comes back, and it runs at -j 4 without any Claude Code variable", async () => {
     const s = setup();
     const r = await locked(s, "A", 0, { code: 3, env: { CARGO_BUILD_JOBS: "" } }).done;
