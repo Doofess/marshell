@@ -11,7 +11,7 @@ A folder the user works in, a git repository or not. A repository's worktrees be
 _Avoid_: workspace, repo
 
 **Terminal**:
-A program Marshell runs in a terminal it owns, whether an agent CLI or not.
+A program Marshell starts and shows in its window, whether an agent CLI or not, with its own screen, status and terminal id.
 _Avoid_: session, tab
 
 **Terminal id**:
