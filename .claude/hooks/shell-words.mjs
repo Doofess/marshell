@@ -1,5 +1,85 @@
-// Reading a shell command for the guard hooks: segments, words and the command word, for Bash and PowerShell alike.
-// Shared by guard-shell.mjs and git-guard.mjs, so the two read a command the same way.
+// Reading a shell command for the hooks: segments, words and the command word, for Bash and PowerShell alike.
+// Shared by guard-shell.mjs, git-guard.mjs and route-cargo.mjs, so the three read a command the same way.
+
+/**
+ * A command's text as tokenize reads it, its bodies dropped (stripBodies). PowerShell text gets two fix-ups first: a
+ * backslash escapes nothing there (`"C:\dir\"` ends at its last quote), so it reads as a slash; and a script block's
+ * braces outside quotes start and end commands (`% {git push}`), so each gets a `;` beside it. A braced variable
+ * (`${env:X}`) stays one word.
+ */
+export function readable(text, lang) {
+  if (lang !== "PowerShell") return stripBodies(text);
+  const s = text.replace(/\\/g, "/");
+  let out = "";
+  let quote = null;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === "`" && quote !== "'") {
+      out += s.slice(i, i + 2);
+      i++;
+    } else if (quote) {
+      if (c === quote) quote = null;
+      out += c;
+    } else if (c === "'" || c === '"') {
+      quote = c;
+      out += c;
+    } else if (c === "$" && s[i + 1] === "{") {
+      const end = s.indexOf("}", i);
+      const stop = end < 0 ? s.length : end + 1;
+      out += s.slice(i, stop);
+      i = stop - 1;
+    } else out += c === "{" ? "{;" : c === "}" ? ";}" : c;
+  }
+  return stripBodies(out);
+}
+
+/**
+ * The command substitutions in a command: `$(...)` (Bash and PowerShell) and backticks (Bash), outside single quotes,
+ * as `{ inner, program }`; `program` when the substitution stands where a program does and has arguments after it.
+ */
+export function substitutions(body, lang) {
+  const out = [];
+  let quote = null;
+  const add = (start, end, inner) => {
+    const before = body.slice(0, start);
+    const program = !quote && /(^|[;&|({\n]|\b(then|do|else|elif|if|while|until|time|nohup))\s*$/.test(before) && /^[ \t]+[^\s;&|)#]/.test(body.slice(end));
+    out.push({ inner, program });
+  };
+  for (let i = 0; i < body.length; i++) {
+    const c = body[i];
+    if (quote === "'") {
+      if (c === "'") quote = null;
+    } else if ((c === "\\" && lang === "Bash") || (c === "`" && lang === "PowerShell")) i++;
+    else if (c === '"') quote = quote ? null : '"';
+    else if (c === "'" && !quote) quote = "'"; // inside double quotes a ' is only a character
+    else if (c === "$" && body[i + 1] === "(") {
+      const j = closingParen(body, i + 1);
+      add(i, j + 1, body.slice(i + 2, j));
+      i = j;
+    } else if (c === "`" && lang === "Bash") {
+      const j = body.indexOf("`", i + 1);
+      if (j < 0) break;
+      add(i, j + 1, body.slice(i + 1, j));
+      i = j;
+    }
+  }
+  return out;
+}
+
+/** The index of the `)` that closes the `(` at `open`, past quoted text; the end of `s` when none does. */
+function closingParen(s, open) {
+  let depth = 0;
+  for (let j = open; j < s.length; j++) {
+    const c = s[j];
+    if (c === "'" || c === '"') {
+      const k = s.indexOf(c, j + 1);
+      if (k < 0) return s.length;
+      j = k;
+    } else if (c === "(") depth++;
+    else if (c === ")" && --depth === 0) return j;
+  }
+  return s.length;
+}
 
 /** Joins continuation lines and drops heredoc bodies (bash) and here-strings (PowerShell). */
 export function stripBodies(command) {

@@ -20,7 +20,7 @@ You work one ticket in your own worktree, on your own branch. The brief names th
 
 ## Guards
 - Edits to a `.rs` file are checked by rustfmt (`check-edit.mjs`): a diff reaches you on the edit that caused it. Fix it, or run `cargo fmt --all` before the commit.
-- Git is guarded for the builder role (`git-guard.mjs`): pushes (tags included), discards of changes in the tree (checkout, restore, a hard reset, stash, clean) and every gh call but a read are refused. Your branch reaches the integration branch through the merger, and GitHub writes are the lead's. If the guard blocks something you need, report it; never route around it.
+- Git is guarded for the builder role: the header of `git-guard.mjs` lists what it refuses and why. Your branch reaches the integration branch through the merger, and GitHub writes are the lead's. If the guard blocks something you need, report it; never route around it.
 
 ## Steps
 When the lead resumes you with review findings, first run `git rev-parse --show-toplevel` and `git branch --show-current`: if they no longer name your own worktree and branch, stop and report; otherwise fix each finding, with its failing test first wherever a test can show it, from step 3 on.

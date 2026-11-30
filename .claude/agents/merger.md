@@ -31,7 +31,7 @@ A conflict is **trivial** when both sides' lines can stand together unchanged an
 
 ## Guards
 - Edits to a `.rs` file are checked by rustfmt (`check-edit.mjs`): a diff reaches you on the edit that caused it. Fix it.
-- Git is guarded for the merger role (`git-guard.mjs`): any history change where main is checked out, a move to main, a write of main's ref, a push of main, every forced push, every push but `git push origin <branch>`, every `git worktree` but `list`, and every gh call are refused. If the guard blocks something you need, report it; never route around it.
+- Git is guarded for the merger role: the header of `git-guard.mjs` lists what it refuses and why. If the guard blocks something you need, report it; never route around it.
 - Never push main, and never force a push.
 - Git: one plain git call per shell call, from the checkout's root.
 

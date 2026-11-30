@@ -47,7 +47,7 @@ You research one question about Marshell's platforms and tools (Tauri, WebView2,
 
 ## Guards
 - Write and Edit land only in `docs/research/` of your own worktree (`notes-guard.mjs`).
-- Git is guarded for the scout role (`git-guard.mjs`): every push but `git push -u origin research-<topic>`, the discards (checkout, restore, a hard reset, stash, clean) and every gh call but a read are refused. If a guard blocks something you need, report it; never route around it.
+- Git is guarded for the scout role: the header of `git-guard.mjs` lists what it refuses and why. If a guard blocks something you need, report it; never route around it.
 - Git: one plain git call per shell call, from the worktree root. A refusal that starts "This agent is isolated in the worktree" is Claude Code's own isolation check: split the command as it says.
 
 ## Steps

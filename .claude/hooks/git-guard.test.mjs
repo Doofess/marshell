@@ -276,7 +276,6 @@ describe("merger", () => {
     test(`Bash: ${command}`, () => refused(guard("merger", command), "merger", fragment));
     test(`PowerShell: ${command}`, () => refused(ps("merger", command), "merger", fragment));
   }
-  test("restoring a file from main is no move to main", () => allowed(guard("merger", "git checkout main -- docs/PLAN.md")));
   test("reads and fetches pass", () => allowed(guard("merger", "git fetch origin && git log --oneline -3 && git status")));
 });
 
@@ -728,5 +727,130 @@ describe("merger: reset --keep HEAD~1 undoes its own merge, reset --hard never",
       refused(guard("merger", command, { cwd: dir }), "merger", "git reset --hard");
       refused(ps("merger", command, { cwd: dir }), "merger", "git reset --hard");
     });
+  }
+});
+
+// ---- pre-merge review of PR #264, round 1 ------------------------------------------------------------------------
+
+describe("PowerShell: a path in double quotes that ends in a backslash ends the string there", () => {
+  test('builder: Set-Location "C:\\dev\\x\\"; git push origin main', () =>
+    refused(ps("builder", 'Set-Location "C:\\dev\\x\\"; git push origin main'), "builder", "a push"));
+  test('builder: git log "C:\\x\\"; git stash', () => refused(ps("builder", 'git log "C:\\x\\"; git stash'), "builder", "git stash"));
+  test('builder: git log "C:\\x\\" alone passes', () => allowed(ps("builder", 'git log "C:\\x\\"')));
+});
+
+describe("PowerShell: a script block's brace with no space after it", () => {
+  const cases = [
+    ["1..3 | % {git push origin main}", "a push"],
+    ["& {git push}", "a push"],
+    ["Invoke-Command -ScriptBlock {git stash}", "git stash"],
+    ["if ($true) {git push}", "a push"],
+    ["try {git checkout .} catch {}", "git checkout"],
+  ];
+  for (const [command, fragment] of cases) test(`builder: ${command}`, () => refused(ps("builder", command), "builder", fragment));
+  test("reviewer: & {git log -1} passes", () => allowed(ps("reviewer", "& {git log -1}")));
+  test("reviewer: a braced variable stays one word", () => allowed(ps("reviewer", "git -C ${env:TEMP} status")));
+  test("merger: a brace inside quotes stays text", () => refused(ps("merger", "git switch '@{-1}'"), "merger", "previous branch"));
+});
+
+describe("backing out of a conflict passes for every role that writes", () => {
+  // Why: it is the flow's way to back out of a conflict (merger.md's step 3, a builder merging the integration tip).
+  for (const role of ["builder", "scout", "merger"]) {
+    for (const command of ["git merge --abort", "git cherry-pick --abort", "git revert --abort"]) {
+      test(`${role}: ${command}`, () => allowed(guard(role, command, { cwd: repo("agent-rollout-x") })));
+    }
+  }
+});
+
+describe("git branch: delete, force and move are refused for every role", () => {
+  const writes = [
+    "git branch -D worktree-agent-other",
+    "git branch -d worktree-agent-other",
+    "git branch --delete worktree-agent-other",
+    "git branch -vd worktree-agent-other",
+    "git branch -f worktree-agent-other HEAD",
+    "git branch --force worktree-agent-other HEAD",
+    "git branch -m worktree-agent-other y",
+    "git branch -M worktree-agent-other y",
+    "git branch --move worktree-agent-other y",
+    "git branch -C worktree-agent-other y",
+  ];
+  for (const role of ["builder", "scout", "merger"]) {
+    for (const command of writes) {
+      test(`${role}, Bash: ${command}`, () => refused(guard(role, command), role, "git branch"));
+      test(`${role}, PowerShell: ${command}`, () => refused(ps(role, command), role, "git branch"));
+    }
+    for (const command of ["git branch", "git branch -a", "git branch --show-current", "git branch fix-y", "git branch fix-y agent-rollout"]) {
+      test(`${role}: ${command} passes`, () => allowed(guard(role, command, { cwd: repo("agent-rollout-x") })));
+    }
+  }
+  test("merger: deleting main still names main", () => refused(guard("merger", "git branch -D main"), "merger", "main's ref"));
+});
+
+describe("merger: the discard rules, but for its own reset --keep HEAD~1", () => {
+  const cases = [
+    ["git stash", "git stash"],
+    ['git stash push -u -m "tag"', "git stash"],
+    ["git stash pop", "git stash"],
+    ["git clean -fdx", "git clean"],
+    ["git checkout -- .", "git checkout"],
+    ["git restore .", "git restore"],
+    ["git reset --soft HEAD~5", "git reset --keep HEAD~1"],
+    ["git reset HEAD~1", "git reset --keep HEAD~1"],
+    ["git checkout-index -a -f", "checkout-index"],
+  ];
+  for (const [command, fragment] of cases) {
+    test(`Bash: ${command}`, () => refused(guard("merger", command, { cwd: repo("agent-rollout-x") }), "merger", fragment));
+    test(`PowerShell: ${command}`, () => refused(ps("merger", command, { cwd: repo("agent-rollout-x") }), "merger", fragment));
+  }
+  test("restoring a file from main is a discard, not a move to main", () =>
+    refused(guard("merger", "git checkout main -- docs/PLAN.md"), "merger", "git checkout, which can overwrite"));
+  test("the conflict-side checkout passes during a merge", () => {
+    const dir = conflicted();
+    allowed(guard("merger", "git checkout --theirs a.txt", { cwd: dir }));
+    refused(guard("merger", "git checkout --theirs b.txt", { cwd: dir }), "merger", "git checkout");
+  });
+});
+
+/** The backticked commands in a markdown file's section, placeholders filled in. */
+function documented(file, heading, fill) {
+  const text = fs.readFileSync(path.resolve(HERE, "..", "..", file), "utf8").replace(/\r\n/g, "\n");
+  const start = text.indexOf(`\n## ${heading}\n`);
+  assert.ok(start >= 0, `${file} has no ## ${heading}`);
+  const end = text.indexOf("\n## ", start + 1);
+  const section = text.slice(start, end < 0 ? undefined : end);
+  const commands = [...section.matchAll(/`((?:git|gh|cargo|pnpm) [^`]*)`/g)].map((m) => m[1]);
+  assert.ok(commands.length > 0, `no commands in ${file}, ## ${heading}`);
+  return commands.map((c) => Object.entries(fill).reduce((s, [from, to]) => s.split(from).join(to), c));
+}
+
+describe("the merger's own steps still pass (.claude/agents/merger.md)", () => {
+  const commands = documented(".claude/agents/merger.md", "Steps", {
+    "<integration branch>": "agent-rollout-x",
+    "research-<topic>": "research-x",
+    "<branch>": "t252",
+    "<file>": "src/a.ts",
+    "<crate>": "marshell-core",
+  });
+  const ready = () => {
+    const dir = repo("agent-rollout-x");
+    sh(dir, "branch", "t252");
+    return dir;
+  };
+  for (const command of commands) {
+    test(`Bash: ${command}`, () => allowed(guard("merger", command, { cwd: ready() })));
+    test(`PowerShell: ${command}`, () => allowed(ps("merger", command, { cwd: ready() })));
+  }
+});
+
+describe("a builder's own steps still pass (.claude/skills/ticket-loop/SKILL.md)", () => {
+  const commands = documented(".claude/skills/ticket-loop/SKILL.md", "Steps", {
+    "<integration branch>": "agent-rollout",
+    "<your branch>": "t252",
+    "<n>": "252",
+  });
+  for (const command of commands) {
+    test(`Bash: ${command}`, () => allowed(guard("builder", command, { cwd: repo("t252") })));
+    test(`PowerShell: ${command}`, () => allowed(ps("builder", command, { cwd: repo("t252") })));
   }
 });
