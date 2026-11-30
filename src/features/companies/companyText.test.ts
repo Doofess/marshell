@@ -22,15 +22,15 @@ describe("companyText", () => {
   });
   it("rewriteNote", () => {
     expect(rewriteNote("antigravity", 0)).toBeNull();
-    expect(rewriteNote("antigravity", 1)).toBe("Antigravity is running in 1 tab. If it saves its settings, it may undo this change.");
-    expect(rewriteNote("antigravity", 3)).toBe("Antigravity is running in 3 tabs. If it saves its settings, it may undo this change.");
+    expect(rewriteNote("antigravity", 1)).toBe("Antigravity is running in 1 terminal. If it saves its settings, it may undo this change.");
+    expect(rewriteNote("antigravity", 3)).toBe("Antigravity is running in 3 terminals. If it saves its settings, it may undo this change.");
     expect(rewriteNote("claude", 2)).toBeNull();
     expect(rewriteNote("codex", 2)).toBeNull();
   });
   it("runningNote", () => {
     expect(runningNote("Claude Code", 0)).toBeNull();
-    expect(runningNote("Claude Code", 1)).toBe("Claude Code is running in 1 tab. The update may fail while it runs.");
-    expect(runningNote("Claude Code", 3)).toBe("Claude Code is running in 3 tabs. The update may fail while they run.");
+    expect(runningNote("Claude Code", 1)).toBe("Claude Code is running in 1 terminal. The update may fail while it runs.");
+    expect(runningNote("Claude Code", 3)).toBe("Claude Code is running in 3 terminals. The update may fail while they run.");
   });
   it("fileLine", () => {
     expect(fileLine(view({ kind: "missing" }))).toBe("C:/u/.claude/settings.json doesn't exist yet, so every setting has its default.");

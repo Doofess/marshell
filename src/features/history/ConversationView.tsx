@@ -284,7 +284,7 @@ export function ConversationView({
         <div className="conversation__actions">
           {liveTab !== null ? (
             <button type="button" className="conversation__action" onClick={() => onGoTo(liveTab)}>
-              Go to session
+              Go to terminal
             </button>
           ) : (
             <button ref={resumeRef} type="button" className="conversation__action" onClick={() => (resumeWarning ? onEditor("resume") : onResume())}>
