@@ -8,6 +8,9 @@ export function stripBodies(command) {
   const out = [];
   const pending = [];
   let quote = null; // a quote left open at the end of the previous line
+  // Each `$(` opened inside double quotes, with its count of open parentheses: inside it is code again, so a heredoc
+  // there (Claude Code's `git commit -m "$(cat <<'EOF'`) is one, and its `)` returns to the double quotes.
+  const frames = [];
   for (const line of s.split("\n")) {
     if (pending.length) {
       if (line.trim() === pending[0]) pending.shift();
@@ -19,9 +22,21 @@ export function stripBodies(command) {
     for (let i = 0; i < line.length; i++) {
       const c = line[i];
       if (quote) {
-        if (quote === '"' && (c === "\\" || c === "`")) i++;
+        if (quote === '"' && c === "$" && line[i + 1] === "(") {
+          frames.push(0);
+          quote = null;
+          i++;
+        } else if (quote === '"' && (c === "\\" || c === "`")) i++;
         else if (c === quote) quote = null;
         continue;
+      }
+      if (frames.length && (c === "(" || c === ")")) {
+        if (c === "(") frames[frames.length - 1]++;
+        else if (frames[frames.length - 1] === 0) {
+          frames.pop();
+          quote = '"';
+          continue;
+        } else frames[frames.length - 1]--;
       }
       if (c === "'" || c === '"') quote = c;
       else if (c === "#" && (i === 0 || /\s/.test(line[i - 1]))) break;
@@ -117,7 +132,8 @@ const KEYWORDS = new Set(["do", "then", "else", "elif", "if", "while", "until", 
 
 /**
  * The command word of a segment (lower case, no folder, no .exe) and its arguments, skipping shell keywords, env and
- * VAR=x prefixes. `word` is the command word as written (a script's path, say).
+ * VAR=x prefixes. `word` is the command word as written (a script's path, say), and `quoted` says it was quoted (a
+ * PowerShell string literal at the head of a pipeline).
  */
 export function commandOf(words) {
   let i = 0;
@@ -136,5 +152,5 @@ export function commandOf(words) {
   }
   if (i >= words.length) return null;
   const name = words[i].t.replace(/\\/g, "/").split("/").pop().toLowerCase().replace(/\.exe$/, "");
-  return { name, word: words[i].t, args: words.slice(i + 1).map((w) => w.t) };
+  return { name, word: words[i].t, quoted: words[i].q, args: words.slice(i + 1).map((w) => w.t) };
 }

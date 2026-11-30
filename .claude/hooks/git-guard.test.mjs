@@ -444,11 +444,10 @@ describe("builder: checkout of a branch, --ours/--theirs, stage", () => {
   });
   test("a branch from a folder the guard can't read is refused", () =>
     refused(guard("builder", "cd $D && git checkout other", { cwd: dir }), "builder", "git checkout"));
-  test("--theirs during a merge passes", () => {
+  test("--theirs on a path with no conflict is refused, even during a merge", () => {
     const merging = repo("t252");
     fs.writeFileSync(path.join(merging, ".git", "MERGE_HEAD"), sh(merging, "rev-parse", "HEAD") + "\n");
-    allowed(guard("builder", "git checkout --theirs a.txt", { cwd: merging }));
-    allowed(ps("builder", "git checkout --ours -- a.txt", { cwd: merging }));
+    refused(guard("builder", "git checkout --theirs a.txt", { cwd: merging }), "builder", "git checkout");
   });
   test("--theirs with no merge is refused", () => refused(guard("builder", "git checkout --theirs a.txt", { cwd: dir }), "builder", "git checkout"));
   test("git stage passes like git add", () => allowed(guard("builder", "git stage a.txt", { cwd: dir })));
@@ -602,4 +601,96 @@ describe("gh: the merger has none", () => {
     test(`Bash: ${command}`, () => refused(guard("merger", command), "merger", "gh"));
     test(`PowerShell: ${command}`, () => refused(ps("merger", command), "merger", "gh"));
   }
+});
+
+// ---- review round 2 ----------------------------------------------------------------------------------------------
+
+/** A builder's repo mid-merge: a.txt in conflict with agent-rollout, and an unrelated edit to b.txt. */
+function conflicted() {
+  const dir = repo("t252");
+  fs.writeFileSync(path.join(dir, "b.txt"), "b\n");
+  fs.writeFileSync(path.join(dir, "a.txt"), "mine\n");
+  sh(dir, "add", "a.txt", "b.txt");
+  sh(dir, "commit", "-q", "-m", "mine");
+  sh(dir, "switch", "-q", "agent-rollout");
+  fs.writeFileSync(path.join(dir, "a.txt"), "theirs\n");
+  sh(dir, "commit", "-q", "-am", "theirs");
+  sh(dir, "switch", "-q", "t252");
+  const merge = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "merge", "-q", "agent-rollout"], { cwd: dir, encoding: "utf8" });
+  assert.equal(merge.status, 1, "the merge should stop on a conflict");
+  fs.writeFileSync(path.join(dir, "b.txt"), "an unrelated edit\n");
+  return dir;
+}
+
+describe("checkout --ours|--theirs only on conflicted paths", () => {
+  const dir = conflicted();
+  for (const command of ["git checkout --theirs a.txt", "git checkout --ours -- a.txt", "git checkout --theirs ./a.txt"]) {
+    test(`Bash: ${command}`, () => allowed(guard("builder", command, { cwd: dir })));
+    test(`PowerShell: ${command}`, () => allowed(ps("builder", command, { cwd: dir })));
+  }
+  for (const command of ["git checkout --theirs .", "git checkout --ours -- .", "git checkout --theirs b.txt", "git checkout --theirs a.txt b.txt", "git checkout --theirs '*.txt'", "git checkout --theirs :/a.txt"]) {
+    test(`Bash: ${command}`, () => refused(guard("builder", command, { cwd: dir }), "builder", "git checkout"));
+    test(`PowerShell: ${command}`, () => refused(ps("builder", command, { cwd: dir }), "builder", "git checkout"));
+  }
+});
+
+describe("Claude Code's heredoc messages", () => {
+  const message = "fix(x): two cases, a) one and b) two :)\n\nIt no longer runs `git push` (see git push origin x) or $(git push).\n";
+  test("builder: git commit -m with a heredoc in $(...)", () =>
+    allowed(guard("builder", `git commit -m "$(cat <<'EOF'\n${message}EOF\n)"`)));
+  test("merger: git merge -m with a heredoc in $(...)", () => {
+    const dir = repo("agent-rollout-x");
+    allowed(guard("merger", `git merge --no-ff -m "$(cat <<'EOF'\n${message}EOF\n)" t252`, { cwd: dir }));
+  });
+  test("a ' inside double quotes doesn't hide a substitution", () => refused(guard("builder", `echo "it's $(git push)"`), "builder", "a push"));
+  test("PowerShell: a ' inside double quotes doesn't hide a substitution", () =>
+    refused(ps("builder", `Write-Output "it's $(git push)"`), "builder", "a push"));
+});
+
+describe("the repo's own PowerShell scripts", () => {
+  const ROOT = path.resolve(HERE, "..", "..");
+  for (const script of ["scripts/release/smoke.ps1", "scripts/release/hooks-check.ps1", ".claude/skills/marshell-live-check/live-check.ps1"]) {
+    test(`PowerShell: & ./${script}`, () => allowed(ps("builder", `& ./${script}`, { cwd: ROOT })));
+    test(`Bash: pwsh -File ${script}`, () => allowed(guard("builder", `pwsh -NoProfile -File ${script}`, { cwd: ROOT })));
+  }
+  test("a <# #> block's git push is prose", () => {
+    const dir = folder({ "doc.ps1": "<#\n.SYNOPSIS\ngit push origin x is never run here.\n#>\npnpm test # git push origin x isn't either\n" });
+    allowed(ps("builder", "& ./doc.ps1", { cwd: dir }));
+  });
+  test("a git push after the block is still read", () => {
+    const dir = folder({ "doc.ps1": "<# help #>\ngit push origin x\n" });
+    refused(ps("builder", "& ./doc.ps1", { cwd: dir }), "builder", "a push");
+  });
+});
+
+describe("a bare program name is no script file", () => {
+  const dir = folder({});
+  for (const command of ["pnpm.cmd test", "npx.cmd vitest run", "& pnpm.cmd test:claude"]) {
+    test(`PowerShell: ${command}`, () => allowed(ps("builder", command, { cwd: dir })));
+  }
+  test("Bash: pnpm.cmd test", () => allowed(guard("builder", "pnpm.cmd test", { cwd: dir })));
+});
+
+describe("text fed to iex, eval or bash -c", () => {
+  const dir = folder({ "push.sh": "git push origin x\n", "push.ps1": "git push origin x\n", "ok.ps1": "pnpm test\n" });
+  for (const command of ["'git push origin x' | iex", "Get-Content push.ps1 | Invoke-Expression", "iex (Get-Content push.ps1 -Raw)", "Invoke-Expression (gc push.ps1 -Raw)"]) {
+    test(`PowerShell: ${command}`, () => refused(ps("builder", command, { cwd: dir }), "builder", "a push"));
+  }
+  for (const command of ['eval "$(cat push.sh)"', 'bash -c "$(cat push.sh)"', "sh -c \"$(cat push.sh)\""]) {
+    test(`Bash: ${command}`, () => refused(guard("builder", command, { cwd: dir }), "builder", "a push"));
+  }
+  test("PowerShell: Get-Content ok.ps1 | iex passes", () => allowed(ps("builder", "Get-Content ok.ps1 | iex", { cwd: dir })));
+  test("PowerShell: iex (Get-Content missing.ps1) is refused", () => refused(ps("builder", "iex (Get-Content missing.ps1)", { cwd: dir }), "builder", "can't read"));
+});
+
+describe("the lead's rulings, round 2", () => {
+  for (const role of ["builder", "scout", "reviewer"]) {
+    test(`${role}: gh api with fields and -X GET`, () => allowed(guard(role, "gh api -X GET search/issues -f q=repo:o/r")));
+    test(`${role}: gh api with fields and --method GET`, () => allowed(ps(role, "gh api --method GET repos/o/r/issues -F per_page=5")));
+    test(`${role}: gh api with fields and no method`, () => refused(guard(role, "gh api search/issues -f q=x"), role, "gh api"));
+  }
+  for (const command of ["git status && bash --version", "sh --version", "git log -1; bash -l --version"]) {
+    test(`Bash: ${command}`, () => allowed(guard("builder", command)));
+  }
+  test("PowerShell: git status; bash --version", () => allowed(ps("builder", "git status; bash --version")));
 });
