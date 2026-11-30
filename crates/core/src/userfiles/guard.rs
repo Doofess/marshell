@@ -28,7 +28,7 @@ impl SaveRefusal {
     pub fn line(self) -> &'static str {
         match self {
             SaveRefusal::Own => "Marshell doesn't save files in its own folder.",
-            SaveRefusal::Managed => "This file is managed by your organization, so Marshell doesn't save it.",
+            SaveRefusal::Managed => "This file holds your organization's policy settings, so Marshell doesn't save it.",
         }
     }
 }
