@@ -41,7 +41,7 @@ Closes #<n>
 
 ## Live check
 
-<What the live checker ran in the real app and the result. Or "None: <why the criteria don't need one>.">
+<What the live checker ran in the real app and the result, linking docs/research/<date>-<topic>-live-check.md. Or "None: <why the criteria don't need one>.">
 
 ## Known limits
 
