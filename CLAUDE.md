@@ -44,8 +44,8 @@ The lead builds nothing, not even a one-commit fix: every change to the repo goe
 | `test-runner` | Haiku, low | CI's checks before a spec's PR, and any check whose log would fill your context |
 | `marshell-reviewer` | Opus, xhigh | Each high-risk ticket's diff, before the merger |
 
-- **Shared, no owner:** `src/`: App, assets, components, generated, lib, main, styles, test; `crates/`: protocol; `crates/core/src/`: lib, paths; `crates/core/src/server/`: mod; `crates/core/tests/`; `src-tauri/src/`: main; `scripts/`: check-generated; and `Cargo.lock`, `package.json` and `docs/PLAN.md`.
-- A builder edits the shared files its ticket needs. A finding in one goes to the builder whose ticket changed it.
+- **Shared, no owner:** `src/`: App, assets, components, generated, lib, main, styles, test; `src/features/window/`: MainWindow; `crates/`: protocol; `crates/core/src/`: lib, paths; `crates/core/src/server/`: mod; `crates/core/tests/`; `src-tauri/src/`: main; `scripts/`: check-generated; and `Cargo.lock`, `package.json` and `docs/PLAN.md`.
+- A builder edits the shared files its ticket needs, the keymap and shortcuts in `src/lib` (`keymap.ts`, `appShortcuts.ts`) among them (`ticket-loop` names them for the builders). A finding in one goes to the builder whose ticket changed it.
 - A folder that fits two areas went to the likelier one. A deeper listing wins over its folder's: `crates/core/src/server/` is core runtime's but for the routes other rows name. Anything the table doesn't list goes to you.
 
 ## Agent skills
@@ -81,7 +81,7 @@ The lead's section. A spec runs as "How work closes" in `docs/agents/issue-track
 - **Reviews:** three gates, and none stands in for another. `marshell-reviewer` reads each high-risk ticket before the merger; `/mattpocock-skills:code-review` reads the integration branch after the live check, its fixes split one builder per area; and the pre-merge review reads the PR's head (`marshell-ship`). Each grades as `AGENTS.md` (Working rules) says.
 - **High-risk** is the pty and ConPTY code, the local API's guard and token handling, config and instruction-file writes, parsers, and anything concurrent.
 - **A finding goes back to the ticket's own builder,** resumed with SendMessage in its own worktree, and the message says what to run first. Only when the resume fails does a fresh builder of that area take it, with a brief that names the old branch.
-- **When fix rounds on a guard, or another hook that reads text, keep opening new holes,** stop patching and take the design to the owner. #252 went three rounds before the owner chose to merge it.
+- **When fix rounds on a guard, or another hook that reads text, keep opening new holes,** stop patching and take the design to the owner.
 - **Live checks:** the live checker runs the spec's. A check that needs real mouse or keyboard input stays with you, run with the owner (Live check).
 - **Builder worktrees stay until the PR merges.** Then `marshell-ship` (After the merge) removes them; the merger doesn't tidy.
 - **A report is a claim.** Before a ticket counts as done, check that its commits exist, that `git diff --stat` shows only the ticket's files, and that the report quotes each test command with its result line.
@@ -121,7 +121,7 @@ The lead's section.
 
 ## Tools
 
-- **Under `.claude/skills/`:** frontend-design and typescript-native-lsp, vendored and pinned; rust-analyzer's language-server manifest, the repo's own; and the project skills `marshell-ship`, `marshell-live-check` and `agy-ask`. Each vendored folder's `VENDOR.md` has its commit and its refresh steps. Vendored files aren't edited, and a refresh is its own PR.
+- **Under `.claude/skills/`:** frontend-design and typescript-native-lsp, vendored and pinned; rust-analyzer's language-server manifest, the repo's own; and the project skills `marshell-ship`, `marshell-live-check`, `agy-ask` and `ticket-loop` (the builders' and writers' preloaded loop). Each vendored folder's `VENDOR.md` has its commit and its refresh steps. Vendored files aren't edited, and a refresh is its own PR.
 - **Language servers:** use them for definitions, references and types before grepping. When a server and the build disagree, `cargo` and `pnpm build` decide.
 - **frontend-design:** `docs/PLAN.md` and `.claude/rules/ui.md` win over it wherever they speak.
 - **`/code-review`** means Claude Code's built-in review. Matt Pocock's is always named in full, `/mattpocock-skills:code-review`.

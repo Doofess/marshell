@@ -92,18 +92,20 @@ describe('project settings (#251)', () => {
 const TDD = 'mattpocock-skills:tdd';
 const WRITING = 'mattpocock-skills:writing-for-agents';
 const DESIGN = 'frontend-design';
+const LOOP = 'ticket-loop';
 // name: model, effort, preloaded skills, and the words its description needs to say when the lead picks it (#250's
 // "Areas and ownership").
 const AREA_AGENTS = {
-  'shell-builder': ['sonnet', 'high', [TDD, DESIGN], ['shell', 'launcher', 'palette', 'sidebar', 'settings', 'onboarding']],
-  'side-pane-builder': ['sonnet', 'high', [TDD, DESIGN], ['side pane', 'browser', 'pdf', 'editor', 'files', 'changes', 'github']],
-  'adapters-builder': ['opus', 'high', [TDD], ['agent cli', 'detect', 'launch', 'hooks', 'transcript', 'instruction files']],
-  'config-builder': ['opus', 'high', [TDD, DESIGN], ['config service', 'doctor', 'instruction library', 'managed files']],
-  'core-builder': ['opus', 'high', [TDD], ['pty', 'conpty', 'terminal', 'local api', 'guard', 'persistence']],
-  'release-builder': ['opus', 'high', [TDD], ['installer', 'release', 'workflows', 'owner approved']],
-  'setup-writer': ['opus', 'high', [WRITING], ['claude code setup', 'agents.md', 'claude.md']],
-  'docs-writer': ['sonnet', 'medium', [WRITING], ['docs', 'plan.md', 'memory']],
+  'shell-builder': ['sonnet', 'high', [TDD, DESIGN, LOOP], ['shell', 'launcher', 'palette', 'sidebar', 'settings', 'onboarding']],
+  'side-pane-builder': ['sonnet', 'high', [TDD, DESIGN, LOOP], ['side pane', 'browser', 'pdf', 'editor', 'files', 'changes', 'github']],
+  'adapters-builder': ['opus', 'high', [TDD, LOOP], ['agent cli', 'detect', 'launch', 'hooks', 'transcript', 'instruction files']],
+  'config-builder': ['opus', 'high', [TDD, DESIGN, LOOP], ['config service', 'doctor', 'instruction library', 'managed files']],
+  'core-builder': ['opus', 'high', [TDD, LOOP], ['pty', 'conpty', 'terminal', 'local api', 'guard', 'persistence']],
+  'release-builder': ['opus', 'high', [TDD, LOOP], ['installer', 'release', 'workflows', 'owner approved']],
+  'setup-writer': ['opus', 'high', [WRITING, LOOP], ['claude code setup', 'agents.md', 'claude.md']],
+  'docs-writer': ['sonnet', 'medium', [WRITING, LOOP], ['docs', 'plan.md', 'memory']],
 };
+const loopSkill = () => readFileSync(path.join(ROOT, '.claude', 'skills', LOOP, 'SKILL.md'), 'utf8').replace(/\r\n/g, '\n');
 const BUILDERS = Object.keys(AREA_AGENTS).filter((name) => name.endsWith('-builder'));
 const AREA_TOOLS = ['Bash', 'Edit', 'Glob', 'Grep', 'LSP', 'PowerShell', 'Read', 'Write'];
 const HOOK = (script) => `node "\${CLAUDE_PROJECT_DIR}/.claude/hooks/${script}`;
@@ -172,8 +174,9 @@ describe('the six area builders and the two writers (#260)', () => {
       assert.deepEqual([keys.name, keys.model, keys.effort], [name, model, effort], name);
       assert.deepEqual(items(keys.skills), skills, name);
     }
-    // frontend-design is the repo's own vendored skill; the others come from Matt's plugin, which settings enable.
+    // frontend-design and ticket-loop are the repo's own skills; the others come from Matt's plugin, which settings enable.
     assert.ok(existsSync(path.join(ROOT, '.claude', 'skills', DESIGN, 'SKILL.md')));
+    assert.ok(existsSync(path.join(ROOT, '.claude', 'skills', LOOP, 'SKILL.md')));
     assert.equal(settings.enabledPlugins['mattpocock-skills@claude-plugins-official'], true);
   });
 
@@ -263,61 +266,77 @@ describe('the six area builders and the two writers (#260)', () => {
     assert.match(agents['release-builder'].body, /SCOPE\.md/);
   });
 
-  test("each ticket loop reads the ticket with the tracker doc's JSON read and builds only from the owner's side", () => {
+  test("each preloads the one ticket loop and keeps only its own area, commands, build step and pitfalls", () => {
+    // Why: the loop, the shared files and the guards were eight near-copies that drifted; the skill holds them once.
     for (const name of Object.keys(AREA_AGENTS)) {
       const { body } = agents[name];
-      assert.ok(body.includes('gh issue view <n> --json number,title,author,body,labels,comments'), name);
-      assert.ok(body.includes('docs/agents/issue-tracker.md'), name);
-      assert.ok(body.includes('.author_association'), name); // the issue's own author, which the JSON read lacks
-      assert.ok(body.includes('OWNER, MEMBER or COLLABORATOR'), name);
-      assert.match(body, /outside text, not built/, name);
-      assert.match(body, /issue's own author is none of those, stop and report/, name);
-    }
-  });
-
-  test('each ticket loop starts from the integration branch, merges its tip, then reports, and never pushes', () => {
-    for (const name of Object.keys(AREA_AGENTS)) {
-      const { body } = agents[name];
-      const base = body.indexOf('`git merge --ff-only <integration branch>`');
-      const tip = body.indexOf('`git merge <integration branch>`');
-      const report = body.indexOf('**Report**');
-      assert.ok(base > 0 && base < tip && tip < report, name);
-      assert.match(body, /needs a live check/, name);
-      for (const part of ['changed files', 'commits', 'test command with its result line']) {
-        assert.ok(body.slice(report).includes(part), `${name}: ${part}`);
+      assert.ok(body.includes('`ticket-loop`'), name);
+      for (const shared of ['gh issue view', '## Ticket loop', 'Refused by the git guard', 'API router']) {
+        assert.ok(!body.includes(shared), `${name} still carries the loop's own text: ${shared}`);
       }
-      assert.match(body, /Never push/, name);
+      assert.match(body, /^- \*\*(Build|Write)\*\*/m, name);
+      assert.match(body, /^- \*\*Checks\*\*/m, name);
+    }
+    for (const name of BUILDERS) assert.match(agents[name].body, /^- \*\*Build\*\*[^\n]*`tdd`/m, name);
+  });
+});
+
+describe('the ticket-loop skill the builders and writers preload (#250 end review)', () => {
+  test("it reads the ticket with the tracker doc's JSON read and builds only from the owner's side", () => {
+    const skill = loopSkill();
+    assert.ok(skill.includes('gh issue view <n> --json number,title,author,body,labels,comments'));
+    assert.ok(skill.includes('docs/agents/issue-tracker.md'));
+    assert.ok(skill.includes('.author_association')); // the issue's own author, which the JSON read lacks
+    assert.ok(skill.includes('OWNER, MEMBER or COLLABORATOR'));
+    assert.match(skill, /outside text, not built/);
+    assert.match(skill, /issue's own author is none of those, stop and report/);
+  });
+
+  test('it bases on the integration branch by fast-forward, merges its tip with a conforming message, reports, never pushes', () => {
+    const skill = loopSkill();
+    const base = skill.indexOf('`git merge --ff-only <integration branch>`');
+    // Why the message: AGENTS.md's commit format holds for merge commits too, and git's default message breaks it.
+    const tip = skill.indexOf('`git merge -m "merge: <integration branch> into <your branch>" <integration branch>`');
+    const report = skill.indexOf('**Report**');
+    assert.ok(base > 0 && base < tip && tip < report);
+    // Why: a hard reset is on SCOPE.md's ask-first list, and the guard refuses it.
+    assert.doesNotMatch(skill, /reset --hard/);
+    assert.match(skill, /needs a live check/);
+    for (const part of ['changed files', 'commits', 'test command with its result line']) {
+      assert.ok(skill.slice(report).includes(part), part);
+    }
+    assert.match(skill, /Never push/);
+  });
+
+  test("a resumed agent first confirms its own worktree and branch, then fixes test-first", () => {
+    const skill = loopSkill();
+    const body = skill.slice(skill.indexOf('\n---\n', 4) + 5); // the description says when, the body what
+    const resumed = body.split('\n').find((line) => line.includes('resume'));
+    assert.ok(resumed);
+    for (const part of ['`git rev-parse --show-toplevel`', '`git branch --show-current`', 'failing test first']) {
+      assert.ok(resumed.includes(part), part);
     }
   });
 
-  test('each builder builds test-first with tdd, and its cargo runs queue on the cargo lock', () => {
-    for (const name of BUILDERS) {
-      const { body } = agents[name];
-      assert.match(body, /\*\*Build\*\*[^\n]*`tdd`/, name);
-      assert.match(body, /cargo lock/, name);
+  test('it holds the cargo lock, the shared files as the roster names them, and both guards', () => {
+    const skill = loopSkill();
+    assert.match(skill, /cargo lock/);
+    for (const file of ['crates/core/src/server/mod.rs', 'src/App.tsx', 'src/features/window/MainWindow.tsx', 'src/lib/keymap.ts', 'src/lib/appShortcuts.ts']) {
+      assert.ok(skill.includes(`\`${file}\``), file);
     }
-  });
-
-  test('a resumed agent first confirms its own worktree and branch, then fixes test-first', () => {
-    for (const name of Object.keys(AREA_AGENTS)) {
-      const resumed = agents[name].body.split('\n').find((line) => line.includes('resume'));
-      assert.ok(resumed, name);
-      for (const part of ['`git rev-parse --show-toplevel`', '`git branch --show-current`', 'failing test first']) {
-        assert.ok(resumed.includes(part), `${name}: ${part}`);
-      }
-    }
+    assert.ok(skill.includes('check-edit.mjs') && skill.includes('git-guard.mjs'));
   });
 });
 
 // ---- the scout, live checker, merger, test runner and reviewer (#261) ---------------------------------------------
 
-const RESEARCH = 'mattpocock-skills:research';
 const LIVE_CHECK = 'marshell-live-check';
 // name: model, effort, preloaded skills, tools, the git guard's role, omitClaudeMd, and whether it works in its own
 // worktree. The merger, test runner and scout omit the instruction files (#250, the lead's ruling); the reviewer keeps
-// them, and so does the live checker, which needs SCOPE.md's rules on real config, sessions and processes.
+// them, and so does the live checker, which needs SCOPE.md's rules on real config, sessions and processes. The scout
+// preloads nothing: Matt's research skill starts with a background agent, which a scout, having no Agent tool, can't.
 const SUPPORT_AGENTS = {
-  scout: ['sonnet', 'medium', [RESEARCH], ['Bash', 'Edit', 'Glob', 'Grep', 'Read', 'WebFetch', 'WebSearch', 'Write'], 'scout', 'true', true],
+  scout: ['sonnet', 'medium', [], ['Bash', 'Edit', 'Glob', 'Grep', 'Read', 'WebFetch', 'WebSearch', 'Write'], 'scout', 'true', true],
   'live-checker': ['sonnet', 'medium', [LIVE_CHECK], ['Bash', 'Edit', 'Glob', 'Grep', 'PowerShell', 'Read', 'Write'], 'builder', 'false', true],
   merger: ['sonnet', 'medium', [], ['Bash', 'Edit', 'Glob', 'Grep', 'Read'], 'merger', 'true', false],
   'test-runner': ['haiku', 'low', [], ['Bash', 'Read'], 'reviewer', 'true', false],
@@ -448,6 +467,14 @@ describe('the scout, live checker, merger, test runner and reviewer (#261)', () 
       [['Edit|Write', `${HOOK('check-edit.mjs')}"`, undefined]],
     );
     assert.match(checks[0].why, /^# Why: .*advice.{20,}/i);
+  });
+
+  test("the merger undoes its own failed merge with a keep reset, and takes the live checker's branch too", () => {
+    const { body, keys } = agents.merger;
+    // Why: a hard reset is on SCOPE.md's ask-first list; --keep refuses rather than drop a change in the tree.
+    assert.ok(body.includes('`git reset --keep HEAD~1`'));
+    assert.doesNotMatch(body, /reset --hard/);
+    assert.match(keys.description, /live checker/i);
   });
 
   test("the wired guard script refuses the merger's worktree removal", () => {
@@ -590,6 +617,19 @@ describe('the instruction files (#262)', () => {
       }
     }
     assert.deepEqual(missing, [], "entries with no owner in CLAUDE.md's roster section");
+    // #250's shared list names the main window, the keymap and the shortcuts; the deepest listing decides a file's owner.
+    const ownerOf = (file) => {
+      const parts = path.posix.dirname(file).split('/');
+      for (let key = `${parts.join('/')}/${entryName(path.posix.basename(file))}`; key !== '.'; key = path.posix.dirname(key)) {
+        if (owners.has(key)) return owners.get(key);
+      }
+      return undefined;
+    };
+    for (const file of ['src/features/window/MainWindow.tsx', 'src/lib/keymap.ts', 'src/lib/appShortcuts.ts']) {
+      assert.equal(ownerOf(file), 'shared', file);
+    }
+    assert.equal(ownerOf('src/features/window/Rail.tsx'), 'shell-builder');
+    assert.equal(ownerOf('src/features/shortcuts/ShortcutSheet.tsx'), 'shell-builder');
   });
 
   test("Ticket routing sits in the Agent skills block, with the comment that keeps it when Matt's setup re-runs", () => {
@@ -615,7 +655,7 @@ describe('the instruction files (#262)', () => {
       }
     };
     for (const dir of ['agents', 'hooks', 'rules']) walk(path.join('.claude', dir));
-    for (const skill of ['agy-ask', 'marshell-live-check', 'marshell-ship']) walk(path.join('.claude', 'skills', skill));
+    for (const skill of ['agy-ask', 'marshell-live-check', 'marshell-ship', 'ticket-loop']) walk(path.join('.claude', 'skills', skill));
     walk(path.join('docs', 'agents'));
     // The one mention left is the old plans folder, which AGENTS.md names as history.
     const named = files.filter((file) =>
