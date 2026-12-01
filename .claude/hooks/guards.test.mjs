@@ -725,6 +725,21 @@ describe("S6: one reading of a tauri dev, shared with route-cargo", () => {
     "npm --prefix . run tauri dev",
     "cargo +stable tauri dev",
     "cargo --color always run -p marshell-app",
+    // JS runners read broadly (the owner's ruling, 2026-12-01): their option and alias spellings can't all be listed.
+    "npx --package @tauri-apps/cli tauri dev",
+    "pnpm --reporter append-only tauri dev",
+    "pnpm run --filter marshell tauri dev",
+    "pnpm exec --filter marshell tauri dev",
+    "npm run --prefix . tauri dev",
+    "npm run -w app tauri dev",
+    "pnpm run-script tauri dev",
+    "npm run-script tauri dev",
+    "npm x tauri dev",
+    "yarn workspace marshell tauri dev",
+    "npm -C . run tauri dev",
+    "bun --cwd . tauri dev",
+    // The broad reading's accepted cost, the owner's ruling of 2026-12-01: a filter named tauri reads as a tauri dev.
+    "pnpm --filter tauri dev",
   ];
   // tauri or dev somewhere else: a package name, an option's value, a test filter.
   const others = [
