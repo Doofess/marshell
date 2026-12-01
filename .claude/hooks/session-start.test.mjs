@@ -49,7 +49,8 @@ function withRepo(fn) {
   }
 }
 
-const ISOLATED = /^(HOME|USERPROFILE|CLAUDE_CONFIG_DIR|GIT_CONFIG_GLOBAL|GIT_CONFIG_NOSYSTEM|XDG_CONFIG_HOME)$/i;
+const ISOLATED =
+  /^(HOME|USERPROFILE|CLAUDE_CONFIG_DIR|GIT_CONFIG_GLOBAL|GIT_CONFIG_NOSYSTEM|XDG_CONFIG_HOME|SESSION_NOTE_OPTIONAL_MS)$/i;
 
 /** The hook's env: the real one with the home, git's global config and the system config moved to scratch. */
 function envFor(home, extra = {}) {
@@ -351,5 +352,32 @@ test('no_plugin_note_where_settings_do_not_enable_the_plugin', () => {
     assert.ok(pluginLine(context(run(dir, home))));
     claudeSettings(dir, SWITCHES_OFF, { enabledPlugins: { [MATT]: false } });
     assert.equal(context(run(dir, home)), 'Branch work, 1 uncommitted files.');
+  });
+});
+
+test('the_plugins_record_is_read_from_CLAUDE_CONFIG_DIR_when_it_is_set', () => {
+  // Why: a session with CLAUDE_CONFIG_DIR set (a scratch session) keeps its plugins record there, not under ~/.claude.
+  withRepo(({ root, dir, home }) => {
+    claudeSettings(dir, SWITCHES_OFF, ENABLED);
+    pluginRecord(home, [projectEntry(path.join(root, 'other'))]);
+    const config = path.join(root, 'config');
+    mkdirSync(path.join(config, 'plugins'), { recursive: true });
+    const record = { version: 2, plugins: { [MATT]: [projectEntry(dir)] } };
+    writeFileSync(path.join(config, 'plugins', 'installed_plugins.json'), JSON.stringify(record));
+    assert.equal(context(run(dir, home, { CLAUDE_CONFIG_DIR: config })), 'Branch work, 1 uncommitted files.');
+    // A blank value counts as unset: the home record decides.
+    assert.ok(pluginLine(context(run(dir, home, { CLAUDE_CONFIG_DIR: ' ' }))));
+  });
+});
+
+test('the_optional_checks_are_skipped_once_the_budget_is_spent_and_the_branch_line_still_comes', () => {
+  // Why: the hook has 5 s, and a note cut off by the timeout loses the branch line too; past the threshold the gate,
+  // identity and plugin checks give way.
+  withRepo(({ dir, home }) => {
+    claudeSettings(dir, SWITCHES_OFF, { ...WIRED, ...ENABLED });
+    git(dir, 'config', '--unset', 'user.name');
+    const full = context(run(dir, home)).split('\n');
+    assert.equal(full.length, 4, full.join('\n')); // the branch line, the gate, the identity and the plugin
+    assert.equal(context(run(dir, home, { SESSION_NOTE_OPTIONAL_MS: '0' })), 'Branch work, 1 uncommitted files.');
   });
 });
