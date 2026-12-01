@@ -722,7 +722,7 @@ describe('the instruction files (#262)', () => {
     // Why: #250 replaced superpowers with Matt's chain, tdd, diagnosing-bugs and code-review, so each session loads one
     // method; a stale step would send an agent to a skill or a ledger that no longer exists.
     assert.equal(existsSync(path.join(ROOT, '.claude', 'skills', 'superpowers')), false);
-    const files = ['CLAUDE.md', 'AGENTS.md', path.join('.claude', 'settings.json')];
+    const files = ['CLAUDE.md', 'AGENTS.md', 'SCOPE.md', path.join('.claude', 'settings.json')];
     const walk = (dir) => {
       for (const entry of readdirSync(path.join(ROOT, dir), { withFileTypes: true })) {
         const rel = path.join(dir, entry.name);
@@ -734,9 +734,12 @@ describe('the instruction files (#262)', () => {
     for (const dir of ['agents', 'hooks', 'rules']) walk(path.join('.claude', dir));
     for (const skill of ['agy-ask', 'marshell-live-check', 'marshell-ship', 'ticket-loop']) walk(path.join('.claude', 'skills', skill));
     walk(path.join('docs', 'agents'));
-    // The one mention left is the old plans folder, which AGENTS.md names as history.
+    // The one mention left is the old plans folder named as history, as AGENTS.md does; the slice's decisions list in
+    // PLAN.md §9 was the old method's record too (#273).
     const named = files.filter((file) =>
-      /superpowers(?!\/plans\/)|\bledger|writing-plans|executing-plans/i.test(readFileSync(path.join(ROOT, file), 'utf8')),
+      /superpowers(?!\/plans\/` is history)|\bledger|writing-plans|executing-plans|slice's decisions list/i.test(
+        readFileSync(path.join(ROOT, file), 'utf8'),
+      ),
     );
     assert.deepEqual(named, []);
   });
@@ -933,5 +936,147 @@ describe('agent files and skills say what is true for each agent, once (#271)', 
       .find((l) => l.includes('s6_raw_conpty_50mb'));
     assert.ok(line && line.includes('s6_throughput_50mb'));
     assert.match(line, /pty WebSocket[^\n]*you name them in the test runner's brief/);
+  });
+});
+
+// ---- the instruction files agree with each other and with what the setup does (#273) ------------------------------
+
+const LEAD_MARK = "The lead's section.";
+
+/** CLAUDE.md's `##` and `###` sections as { heading, lead, lines }; a `###` inside a lead's `##` is the lead's too. */
+function claudeSections() {
+  const sections = [];
+  let parentLead = false;
+  for (const line of claudeMd().split('\n')) {
+    const heading = line.match(/^(#{2,3}) (.+)$/);
+    if (heading) {
+      const own = { heading: heading[2], level: heading[1].length, lead: null, lines: [] };
+      if (own.level === 2) parentLead = false;
+      own.inherited = own.level === 3 && parentLead;
+      sections.push(own);
+      continue;
+    }
+    const current = sections.at(-1);
+    if (!current) continue;
+    current.lines.push(line);
+    // The marker is the section's first line of text; a Why comment may sit above it.
+    if (current.lead === null && line.trim() && !/^<!--.*-->$/.test(line.trim())) {
+      current.lead = line.trim().startsWith(LEAD_MARK);
+      if (current.level === 2) parentLead = current.lead;
+    }
+  }
+  return sections.map((s) => ({ ...s, lead: Boolean(s.lead || s.inherited) }));
+}
+
+const leadText = () => claudeSections().filter((s) => s.lead).flatMap((s) => s.lines).join('\n');
+
+/** The run steps ci.yml's Windows job runs, in order: a Linux-only step is skipped. */
+function ciRunSteps() {
+  const lines = readFileSync(path.join(ROOT, '.github', 'workflows', 'ci.yml'), 'utf8').split(/\r?\n/);
+  const steps = [];
+  for (const line of lines.slice(lines.findIndex((l) => /^ {4}steps:$/.test(l)) + 1)) {
+    if (/^ {6}- /.test(line)) steps.push({});
+    const field = line.match(/^ {6}(?:- | {2})(run|if): (.+)$/);
+    if (field && steps.length) steps.at(-1)[field[1]] = field[2].trim();
+  }
+  return steps.filter((step) => step.run && !/runner\.os == 'Linux'/.test(step.if ?? '')).map((step) => step.run);
+}
+
+describe('the instruction files agree with each other and with what the setup does (#273)', () => {
+  test("every lead-directed line in CLAUDE.md sits in a section that starts with the lead's marker", () => {
+    // Why: builders, the live checker and the reviewer load CLAUDE.md too, and a lead instruction outside a marked
+    // section reads as theirs (setup-review round 1 named three). Outside the lead's sections nothing says "you",
+    // and the lead's own moves (briefing, asking the owner, resuming an agent) appear only inside them.
+    assert.ok(claudeMd().includes(`A section that starts "${LEAD_MARK.slice(0, -1)}"`), 'CLAUDE.md defines the marker');
+    const stray = [];
+    for (const { heading, lead, lines } of claudeSections()) {
+      if (lead) continue;
+      for (const line of lines) {
+        if (/\byou(r|rs|rself)?\b/i.test(line) || /\b(brief it|ask the owner|resume it)\b/i.test(line)) stray.push(`${heading}: ${line}`);
+      }
+    }
+    assert.deepEqual(stray, []);
+    // The three lines the review named, each now under the marker.
+    const lead = leadText();
+    for (const phrase of ['Beside the roster', 'Ask the owner to start it', 'then resume it with the answer']) {
+      assert.ok(lead.includes(phrase), `"${phrase}" is not in a lead's section`);
+    }
+  });
+
+  test('CLAUDE.md lets the lead do lookups and one-line doc fixes, as the global rules do', () => {
+    // Why: the owner's decision of 2026-11-30; the old "not even a one-commit fix" line contradicted the global rules.
+    const lead = leadText();
+    assert.match(lead, /lookup/);
+    assert.match(lead, /one-line doc fix/);
+    assert.doesNotMatch(claudeMd(), /builds nothing, not even/);
+  });
+
+  test("Ticket routing is the lead's and points at the ticket loop for outside text, without restating it", () => {
+    const routing = claudeSections().find((s) => s.heading === 'Ticket routing');
+    assert.ok(routing && routing.lead, "Ticket routing is the lead's");
+    const text = routing.lines.join('\n');
+    assert.ok(text.includes('`ticket-loop`'));
+    assert.ok(!text.includes('OWNER, MEMBER or COLLABORATOR'), 'the routing line restates the loop');
+    assert.ok(loopSkill().includes('OWNER, MEMBER or COLLABORATOR'), 'the loop holds the rule');
+  });
+
+  test("CLAUDE.md's shared line lists every lockfile at the root, and its MCP line names the agents that hold the servers", () => {
+    const shared = rosterSection()
+      .split('\n')
+      .find((line) => line.startsWith('- **Shared, no owner:**'));
+    for (const lock of ['Cargo.lock', 'pnpm-lock.yaml']) {
+      assert.ok(existsSync(path.join(ROOT, lock)), lock);
+      assert.ok(shared.includes(`\`${lock}\``), `${lock} is missing from the shared line`);
+    }
+    assert.ok(!claudeMd().includes('names them for the builders'), 'the loop points at the shared line now');
+    const mcp = claudeMd()
+      .split('\n')
+      .find((line) => line.startsWith('- **MCP servers come only through agents.**'));
+    assert.ok(mcp.includes("the setup writer's") && !mcp.includes("the writers'"), 'the docs writer holds no server (#271)');
+  });
+
+  test("AGENTS.md names ci.yml as CI's list instead of restating it", () => {
+    // Why: three copies of CI's list disagreed (SIM 0006 attempt 3); other agent CLIs read AGENTS.md alone.
+    const line = readFileSync(path.join(ROOT, 'AGENTS.md'), 'utf8')
+      .split(/\r?\n/)
+      .find((l) => l.startsWith('CI '));
+    assert.ok(line, "AGENTS.md's CI line");
+    assert.ok(line.includes('`.github/workflows/ci.yml`'));
+    for (const step of ['clippy', 'check:generated', 'tauri build', 'format check']) assert.ok(!line.includes(step), step);
+  });
+
+  test("marshell-ship's step 1 runs ci.yml's run steps in order, but for -j 4 and the two S6 tests it names", () => {
+    // Why: the test runner runs this list before a PR, so a step CI adds and the list lacks first fails on GitHub.
+    const step = sectionOf(skillText('marshell-ship'), '1. Run what CI runs');
+    const block = step.split('```')[1].split('\n').map((l) => l.trim()).filter(Boolean);
+    const s6 = [...step.split('\n').find((l) => l.includes('CI also runs')).matchAll(/`(s6_\w+)`/g)].map((m) => m[1]);
+    assert.equal(s6.length, 2);
+    const ci = ciRunSteps();
+    assert.ok(ci.every((run) => run !== '|'), 'a multi-line Windows run step: read it into the list by hand');
+    for (const name of s6) assert.equal(ci.filter((run) => run.includes(name)).length, 1, name);
+    // The local list takes cargo's -j 4 (the cargo lock); CI's runner has the machine to itself.
+    assert.deepEqual(
+      block.map((command) => command.replace(/ -j 4\b/, '')),
+      ci.filter((run) => !s6.some((name) => run.includes(name))),
+    );
+  });
+
+  test("SCOPE.md's lines on the plans folder and section 9 read as the owner approved on 2026-12-01", () => {
+    const scope = readFileSync(path.join(ROOT, 'SCOPE.md'), 'utf8').replace(/\r\n/g, '\n');
+    const free = sectionOf(scope, 'Change freely, within the task');
+    assert.ok(free.includes('\n- The research notes in `docs/research/` for the work at hand.\n'));
+    assert.ok(free.includes('\n- `docs/PLAN.md`, only where a ticket changes a binding rule.\n'));
+    assert.doesNotMatch(free, /superpowers|§9/);
+  });
+
+  test("Antigravity's always-on rule points at AGENTS.md, and every path it names exists", () => {
+    // Why: it named an adapter file that never existed and sent Antigravity to PLAN.md and BRIEF.md alone; AGENTS.md
+    // sends every agent CLI to the spec issues, GLOSSARY.md and the ADRs.
+    const rule = readFileSync(path.join(ROOT, '.agents', 'rules', 'marshell-development.md'), 'utf8');
+    assert.match(rule, /^trigger: always_on$/m);
+    assert.ok(rule.includes('`AGENTS.md`'));
+    const paths = [...rule.matchAll(/`([^`\s]+)`/g)].map((m) => m[1]).filter((p) => /\/|\.\w+$/.test(p));
+    assert.ok(paths.length > 0);
+    for (const p of paths) assert.ok(existsSync(path.join(ROOT, p)), `${p} is not in the tree`);
   });
 });
