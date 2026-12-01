@@ -75,15 +75,32 @@ export function readGit(command, cwd, lang) {
     // (`exec bash <<A`) reads its own body and no call takes another's. Why: a shared queue let a wrapped shell take the
     // next shell's body (#265).
     const bodies = segs.map(() => []);
+    const subs = substitutions(body, lang);
+    let mark = "\u0001"; // a word the text doesn't hold, so only the probe below can make it
+    while (body.includes(mark)) mark += "\u0001";
     for (const f of found) {
-      // Only a `<<` tokenize reads as a word of its own segment opens that call's heredoc: one tokenize reads in a
-      // comment (`bash;#<<A`) or a quoted word (`bash -s"$(true <<A`) leaves the call reading its pipe (403d9bfe's review).
-      const probe = tokenize(`${body.slice(0, f.at)}<<\u0001 \u0001`);
+      const prefix = body.slice(0, f.at);
+      // Whether tokenize reads this `<<` as a word of its segment: not in a comment (`bash;#<<A`) or a quoted word.
+      const probe = tokenize(`${prefix}<<${mark} ${mark}`);
       const words = probe.at(-1)?.words ?? [];
-      if (words.at(-1)?.t === "\u0001" && words.at(-2)?.t.endsWith("<<\u0001")) bodies[probe.length - 1]?.push(f.body);
+      const word = words.at(-1)?.t === mark && words.at(-2)?.t.endsWith(`<<${mark}`);
+      // A `<<` inside `$(...)` or backticks is judged again by that substitution's own reading. Its body goes to a
+      // command that starts inside the substitution (`x=$(bash <<A`), never to the one around it.
+      const sub = subs.find((s) => s.start < f.at && f.at < s.end);
+      if (sub) {
+        const outside = tokenize(`${body.slice(0, sub.start)}$${mark}`).length - 1; // the segment around the substitution
+        if (word && probe.length - 1 > outside) bodies[probe.length - 1]?.push(f.body);
+        else if (word) problems.push(TWO_WAYS);
+      } else if (word && body.startsWith("<<", f.at) && !escaped(prefix, lang) && !inBraces(prefix, lang)) {
+        bodies[probe.length - 1]?.push(f.body);
+      } else {
+        // Why: where the stripper and the tokenizer disagree on a `<<`, a crafted command hid what ran (the owner's
+        // ruling on #265: fail closed). Also a `<<` blanked in a `<# #>`, escaped, or in an open `${...}`.
+        problems.push(TWO_WAYS);
+      }
     }
     // `$(...)` and Bash backticks run their command wherever they stand, inside double quotes too.
-    for (const s of substitutions(body, lang)) {
+    for (const s of subs) {
       if (s.program) problems.push(SUBSTITUTED_PROGRAM);
       readText(s.inner, dir, depth + 1, lang);
     }
@@ -273,6 +290,7 @@ const PWSH_VALUE = /^-(executionpolicy|ep|ex|workingdirectory|wd|outputformat|of
 const ENCODED_FLAG =/^-(ec|e(n(c(o(d(e(d(c(o(m(m(a(n(d)?)?)?)?)?)?)?)?)?)?)?)?)?)(:.*)?$/i;
 const UNREADABLE_SCRIPT = (file) => `a script the guard can't read (${file}), so it can't tell what git it runs`;
 const SUBSTITUTED_PROGRAM = "a program named by a substitution (`$(...)` or backticks), which the guard can't read; run git by name";
+const TWO_WAYS = "a `<<` the guard reads both as a heredoc and as text (in a comment, a quote, an escape or an open `${...}`), so it can't tell what the command runs; give each heredoc plainly to its command";
 const MAX_SCRIPT = 1024 * 1024; // a script bigger than this is no script the guard reads
 // Commands that print a file, so what they feed a runner is that file's text.
 const READERS = new Set(["cat", "type", "get-content", "gc"]);
@@ -306,6 +324,34 @@ function quotedAt(s, at, lang) {
     else if (c === "'" && !quote) quote = "'";
   }
   return quote !== null;
+}
+
+/** Whether `s` ends in an odd run of escapes (`\` in Bash, a backtick in PowerShell), which escapes what follows. */
+function escaped(s, lang) {
+  const esc = lang === "PowerShell" ? "`" : "\\";
+  let n = 0;
+  while (n < s.length && s[s.length - 1 - n] === esc) n++;
+  return n % 2 === 1;
+}
+
+/** Whether the end of `s` lies inside an open `${...}`; its word starts its quoting afresh, as bash reads it. */
+function inBraces(s, lang) {
+  const outer = []; // for each open `${`, the quote outside it
+  let quote = null;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (quote === "'") {
+      if (c === "'") quote = null;
+    } else if ((c === "\\" && lang === "Bash") || (c === "`" && lang === "PowerShell")) i++;
+    else if (c === '"') quote = quote ? null : '"';
+    else if (c === "'" && !quote) quote = "'";
+    else if (c === "$" && s[i + 1] === "{") {
+      outer.push(quote);
+      quote = null;
+      i++;
+    } else if (c === "}" && !quote && outer.length) quote = outer.pop();
+  }
+  return outer.length > 0;
 }
 
 // ---- reading git's arguments -------------------------------------------------------------------------------------

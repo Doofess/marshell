@@ -80,7 +80,8 @@ function scan(body, lang) {
 
 /**
  * The command substitutions in a command: `$(...)` (Bash and PowerShell) and backticks (Bash), outside single quotes,
- * as `{ inner, program }`; `program` when the substitution stands where a program does and has arguments after it.
+ * as `{ inner, program, start, end }`; `program` when the substitution stands where a program does and has arguments
+ * after it, and `start` and `end` its span in `body`.
  */
 export function substitutions(body, lang) {
   const out = [];
@@ -88,7 +89,7 @@ export function substitutions(body, lang) {
   const add = (start, end, inner) => {
     const before = body.slice(0, start);
     const program = !quote && /(^|[;&|({\n]|\b(then|do|else|elif|if|while|until|time|nohup))\s*$/.test(before) && /^[ \t]+[^\s;&|)#]/.test(body.slice(end));
-    out.push({ inner, program });
+    out.push({ inner, program, start, end });
   };
   for (let i = 0; i < body.length; i++) {
     const c = body[i];

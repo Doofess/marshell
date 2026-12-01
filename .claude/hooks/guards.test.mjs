@@ -1416,6 +1416,52 @@ describe("S10 reads a heredoc with the call that opened it, a wrapped shell's to
   }
 });
 
+describe("S10 and a `<<` its two readers read differently (the owner's ruling on #265)", () => {
+  const dir = workRepo();
+  /** S10's question, naming the `<<` it reads two ways. */
+  const askedTwoWays = (r) => {
+    assert.equal(r.status, 0, r.stderr);
+    const d = JSON.parse(r.stdout || "null")?.hookSpecificOutput;
+    assert.equal(d?.permissionDecision, "ask", r.stdout);
+    assert.ok(d.permissionDecisionReason.startsWith(`${R.S10Q}a \`<<\` the guard reads both as a heredoc and as text`), d.permissionDecisionReason);
+  };
+  const twoWays = [
+    ["Bash", shell, "echo 'git checkout .' | bash -s${x:+<<A}\nharmless\nA"],
+    ["Monitor", monitor, "echo 'git checkout .' | bash -s${x:+<<A}\nharmless\nA"],
+    ["PowerShell", ps, "echo 'git checkout .' | bash <# <<A #>\nharmless\nA"],
+    // The `<<` is the substitution's own, while the tokenizer reads it as a word of bash outside it.
+    ["Bash", shell, "echo 'git checkout .' | bash -s\"$(true \"\\\"\" <<A\nharmless\nA\n)\""],
+    ["Bash", shell, "echo 'git checkout .' | bash -s`true <<A\nharmless\nA\n`"],
+  ];
+  // Each pipes a discard into bash, which reads it: the refusal wins over the question.
+  for (const [tool, run, c] of twoWays) test(`${tool}: ${JSON.stringify(c)} is refused`, () => denied(run(c, { cwd: dir }), R.S10));
+  for (const [tool, run] of [["Bash", shell], ["Monitor", monitor]]) {
+    // In Bash, `<#` is an input redirect from a file the guard can't read (and bash's own syntax error).
+    test(`${tool}: "echo 'git checkout .' | bash <# <<A #>" asks`, () =>
+      asked(
+        run("echo 'git checkout .' | bash <# <<A #>\nharmless\nA", { cwd: dir }),
+        `${R.S10Q}a script the guard can't read (#), so it can't tell what git it runs.`,
+      ));
+    // bash reads `<<A` in `${...}` as text and runs the next lines, which the stripper took as a body.
+    test(`${tool}: echo \${x:+<<A} before git checkout . asks`, () => askedTwoWays(run("echo ${x:+<<A}\ngit checkout .\nA", { cwd: dir })));
+    // An escaped `\<<` is no heredoc to bash, which runs the next lines.
+    test(`${tool}: cat \\<<A before git checkout . asks`, () => askedTwoWays(run("cat \\<<A\ngit checkout .\nA", { cwd: dir })));
+    for (const c of [
+      "git commit -m \"$(cat <<'EOF'\nfix: a thing\nEOF\n)\"",
+      "cat <<EOF > f.txt\nhello\nEOF",
+      "bash <<'A'\ngit status\nA",
+      "bash -s${x}<<A\ngit status\nA",
+      "python - <<'PY'\nprint(1)\nPY",
+      "x=$(cat <<'EOF'\nhello\nEOF\n)",
+      "git commit -m \"`cat <<'EOF'\nfix: a thing\nEOF\n`\"",
+    ]) {
+      test(`${tool}: ${JSON.stringify(c)} passes`, () => none(run(c, { cwd: dir })));
+    }
+    test(`${tool}: a heredoc after a closed \${x} is bash's own, read over the pipe`, () =>
+      denied(run("echo hi | bash -s${x}<<A\ngit checkout .\nA", { cwd: dir }), R.S10));
+  }
+});
+
 describe("S11: config reads and a clone's own config pass, in Bash, PowerShell and Monitor", () => {
   const dir = workRepo();
   const ok = [
