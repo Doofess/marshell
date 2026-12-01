@@ -68,7 +68,10 @@ export function readGit(command, cwd, lang) {
       problems.push("a command nested deeper than the guard reads");
       return;
     }
-    const body = readable(src, lang);
+    const found = [];
+    const body = readable(src, lang, found);
+    // The heredoc bodies fed to a shell (`bash <<'EOF'`), in order: that shell's call below reads its body as typed.
+    const bodies = found.filter((f) => SHELLS.includes(commandOf(tokenize(f.before).at(-1)?.words ?? [])?.name)).map((f) => f.body);
     // `$(...)` and Bash backticks run their command wherever they stand, inside double quotes too.
     for (const s of substitutions(body, lang)) {
       if (s.program) problems.push(SUBSTITUTED_PROGRAM);
@@ -90,7 +93,7 @@ export function readGit(command, cwd, lang) {
       if (!cmd) continue;
       if (["cd", "chdir", "set-location", "sl", "pushd", "push-location"].includes(cmd.name)) d = cdTarget(cmd.args, d);
       else if (["popd", "pop-location"].includes(cmd.name)) d = UNKNOWN;
-      else readCall(cmd, d, depth, src, stdin, lang);
+      else readCall(cmd, d, depth, src, stdin, lang, bodies);
     }
   };
   /** A script file a shell runs, read as if its commands were typed, in its extension's language; refused when it can't be read. */
@@ -122,11 +125,11 @@ export function readGit(command, cwd, lang) {
       readText(stdin.word, d, depth + 1, lang);
     } else if (stdin || mentionsGit(src)) problems.push(STDIN_SCRIPT);
   };
-  const readCall = (cmd, d, depth, src, stdin, lang) => {
+  const readCall = (cmd, d, depth, src, stdin, lang, bodies) => {
     const { name, args } = cmd;
     const again = (words) => {
       const inner = commandOf(toWords(words));
-      if (inner) readCall(inner, d, depth + 1, src, stdin, lang);
+      if (inner) readCall(inner, d, depth + 1, src, stdin, lang, bodies);
     };
     if (name === "git") {
       const g = parseGitWords(args);
@@ -147,15 +150,32 @@ export function readGit(command, cwd, lang) {
       return again(args.filter((a, i) => !(i === 0 && a.startsWith("-"))));
     }
     // Shells that take their script as an argument, as a file, or from stdin.
-    if (["bash", "sh", "zsh", "dash", "ksh"].includes(name)) {
+    if (SHELLS.includes(name)) {
+      // Each heredoc on this call takes its body first, whichever branch reads the call, so a later shell's heredoc
+      // keeps its own body (the re-review of 8383abc6).
+      const heredocs = args.filter((a) => a.startsWith("<<") && !a.startsWith("<<<")).length;
+      const own = bodies?.splice(0, heredocs) ?? [];
       const k = args.findIndex((a) => shortHas(a, "c"));
       if (k >= 0 && k + 1 < args.length) return readText(args[k + 1], d, depth + 1, "Bash");
       const redirect = args.findIndex((a) => a.startsWith("<") && !a.startsWith("<<"));
       if (redirect >= 0) return readScript(args[redirect] === "<" ? args[redirect + 1] : args[redirect].slice(1), d, depth);
-      const file = args.find((a, i) => !a.startsWith("-") && !a.startsWith("<<") && !["-o", "-O", "+O", "--rcfile", "--init-file"].includes(args[i - 1]));
+      // A heredoc's delimiter (`<< EOF`) and a here-string's text (`<<< text`) are no script file.
+      const file = args.find((a, i) => !a.startsWith("-") && !a.startsWith("<<") && !/^<<[-<]?$/.test(args[i - 1] ?? "") && !["-o", "-O", "+O", "--rcfile", "--init-file"].includes(args[i - 1]));
       if (file) return readScript(file, d, depth);
+      // A here-string (`<<<"text"`, `<<< text`) is the shell's script; one from a variable can't be read.
+      const herestring = args.findIndex((a) => a.startsWith("<<<"));
+      if (herestring >= 0) {
+        const text = args[herestring] === "<<<" ? args[herestring + 1] : args[herestring].slice(3);
+        if (text !== undefined && !hasVariable(text)) return readText(text, d, depth + 1, "Bash");
+        return readStdin(stdin, d, depth, src, "Bash");
+      }
       // Only a pipe or a heredoc feeds it a script; flags alone (`bash --version`) run none.
-      if (stdin || args.some((a) => a.startsWith("<<"))) readStdin(stdin, d, depth, src, "Bash");
+      // Why: a discard typed into `bash <<'EOF'` passed S10 while the same line typed alone was refused (PR #274's round 3).
+      if (!stdin && own.length) {
+        for (const body of own) readText(body, d, depth + 1, "Bash");
+        return;
+      }
+      if (stdin || heredocs) readStdin(stdin, d, depth, src, "Bash");
       return;
     }
     if (["pwsh", "powershell"].includes(name)) {
@@ -236,6 +256,7 @@ function withoutOutputRedirects(words, lang) {
   return out;
 }
 
+const SHELLS = ["bash", "sh", "zsh", "dash", "ksh"]; // shells that take their script as an argument, a file or stdin
 const STDIN_SCRIPT ="a shell that reads its script from stdin, which the guard can't read; run git directly";
 const ENCODED = "an encoded PowerShell command, which the guard can't read; run git directly";
 // pwsh options whose value is the next word, not a script or a command.

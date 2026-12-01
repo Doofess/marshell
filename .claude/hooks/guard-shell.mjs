@@ -418,7 +418,7 @@ function rustNeedsFmt(target) {
 // and so do writes to a clone's own config.
 
 // git config's flags whose value is the next word, its subcommands (git 2.46 on) and the flags that read or write.
-const CONFIG_VALUE = ["-f", "--file", "--blob", "--type", "--default", "--comment", "--value", "--url"];
+const CONFIG_VALUE = ["-f", "--file", "--blob", "-t", "--type", "--default", "--comment", "--value", "--url"];
 const CONFIG_WRITE_SUBS = new Set(["set", "unset", "rename-section", "remove-section", "edit"]);
 const CONFIG_READ_SUBS = new Set(["get", "list"]);
 const CONFIG_WRITES = ["--add", "--replace-all", "--unset", "--unset-all", "--rename-section", "--remove-section", "--edit", "-e"];
@@ -431,18 +431,34 @@ function isMachineConfig(file, loc) {
   return v === `${home}/.gitconfig` || v === `${home}/.config/git/config` || v.endsWith("/etc/gitconfig");
 }
 
+/** Where a legacy `git config` call's key stands: the first word that is no option or option value (after `--`, the next). */
+function configKeyAt(rest) {
+  for (let i = 0; i < rest.length; i++) {
+    if (rest[i] === "--") return i + 1;
+    if (!rest[i].startsWith("-") || rest[i] === "-") return i;
+    if (CONFIG_VALUE.includes(rest[i])) i++;
+  }
+  return rest.length;
+}
+
 /** S11: whether a git call writes global or system git config. */
 function writesMachineConfig(call) {
   if (call.sub !== "config") return false;
-  const p = gitArgs(call.rest, CONFIG_VALUE);
-  const first = p.names[0];
+  const first = gitArgs(call.rest, CONFIG_VALUE).names[0];
+  // The legacy form (no subcommand) reads no option after its key: every word from the key on is the key, a value or
+  // a value pattern (`core.pager -R` writes `-R`; `user.name t --global` writes the clone's config). Probed with git.
+  const legacy = !CONFIG_WRITE_SUBS.has(first) && !CONFIG_READ_SUBS.has(first);
+  const at = legacy ? configKeyAt(call.rest) : call.rest.length;
+  const options = call.rest.slice(0, at);
+  const p = gitArgs(options, CONFIG_VALUE);
+  const names = [...p.names, ...call.rest.slice(at)];
   const writes =
     CONFIG_WRITE_SUBS.has(first) ||
-    (!CONFIG_READ_SUBS.has(first) && (p.has(...CONFIG_WRITES) || (!p.has(...CONFIG_READS) && p.names.length >= 2)));
+    (!CONFIG_READ_SUBS.has(first) && (p.has(...CONFIG_WRITES) || (!p.has(...CONFIG_READS) && names.length >= 2)));
   if (!writes) return false;
   if (p.has("--global", "--system")) return true;
   const files = [];
-  call.rest.forEach((a, i) => {
+  options.forEach((a, i) => {
     if ((a === "-f" || a === "--file") && i + 1 < call.rest.length) files.push(call.rest[i + 1]);
     else if (a.startsWith("--file=")) files.push(a.slice("--file=".length));
   });

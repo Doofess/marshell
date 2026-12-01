@@ -1304,7 +1304,12 @@ describe("S11: global and system git config writes are refused in every session"
     "git config --system --edit",
     "git config --global --type=bool core.x true",
     "git config --type bool --global core.x true",
-    "git config user.name t --global",
+    // git reads no option after the key, so a value that starts with a dash is still the value (PR #274's round 3).
+    "git config --global core.pager -R",
+    'git config --global alias.x "-c foo"',
+    // -t is --type: its value is no key (the re-review of 8383abc6).
+    "git config -t bool --global core.x true",
+    "git config -t int --global core.compression 9",
     "git config set --global user.name t",
     "git config unset --global user.name",
     "git config edit --system",
@@ -1328,11 +1333,41 @@ describe("S11: global and system git config writes are refused in every session"
   test("PowerShell: $HOME\\.gitconfig as the file", () => denied(ps("git config --file $HOME\\.gitconfig user.name t"), R.S11));
 });
 
+describe("S10 and S11 read a heredoc fed to a shell (PR #274's round 3)", () => {
+  const dir = workRepo();
+  for (const [tool, run] of [["Bash", shell], ["Monitor", monitor]]) {
+    test(`${tool}: bash <<'EOF' with git checkout -- .`, () => denied(run("bash <<'EOF'\ngit checkout -- .\nEOF", { cwd: dir }), R.S10));
+    test(`${tool}: sh <<EOF with git restore a.txt`, () => denied(run("sh <<EOF\ngit status\ngit restore a.txt\nEOF", { cwd: dir }), R.S10));
+    test(`${tool}: bash -s <<-'EOF' with git config --global`, () =>
+      denied(run("bash -s <<-'EOF'\n\tgit config --global user.name x\n\tEOF", { cwd: dir }), R.S11));
+    test(`${tool}: a heredoc after another one`, () =>
+      denied(run("cat <<'A' > notes.md\ngit checkout -- .\nA\nbash <<'B'\ngit config --global user.name x\nB", { cwd: dir }), R.S11));
+    test(`${tool}: bash << EOF, the delimiter spaced off`, () => denied(run("bash << EOF\ngit checkout -- .\nEOF", { cwd: dir }), R.S10));
+    // The re-review of 8383abc6: a here-string is the shell's script too, and a shell that doesn't read its heredoc
+    // still takes that body, so a later heredoc keeps its own.
+    test(`${tool}: bash <<<"git checkout -- ."`, () => denied(run('bash <<<"git checkout -- ."', { cwd: dir }), R.S10));
+    test(`${tool}: bash <<< 'git restore a.txt', spaced`, () => denied(run("bash <<< 'git restore a.txt'", { cwd: dir }), R.S10));
+    test(`${tool}: bash <<<"git status" passes`, () => none(run('bash <<<"git status"', { cwd: dir })));
+    test(`${tool}: a heredoc the shell doesn't read keeps the next one's body in place`, () =>
+      denied(run("bash -c 'cat' <<'A'\nharmless\nA\nbash <<'B'\ngit checkout -- .\nB", { cwd: dir }), R.S10));
+    test(`${tool}: bash <<'EOF' with git status passes`, () => none(run("bash <<'EOF'\ngit status\nEOF", { cwd: dir })));
+    test(`${tool}: a heredoc fed to cat or git commit is text`, () => {
+      none(run("cat <<'EOF' > notes.md\ngit checkout -- .\nEOF", { cwd: dir }));
+      none(run("git commit -F - <<'EOF'\ndocs: git checkout -- . is refused\nEOF", { cwd: dir }));
+    });
+  }
+});
+
 describe("S11: config reads and a clone's own config pass, in Bash, PowerShell and Monitor", () => {
   const dir = workRepo();
   const ok = [
     "git config --global --get user.name",
     "git config --global user.name",
+    "git config --global --get core.pager",
+    "git config --global core.pager",
+    "git config core.pager -R",
+    // After the key, --global is a value pattern: this writes the clone's own config (probed with git, 2026-12-01).
+    "git config user.name t --global",
     "git config --global --list",
     "git config --global -l",
     "git config --system --list",
