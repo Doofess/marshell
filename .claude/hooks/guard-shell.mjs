@@ -418,7 +418,7 @@ function rustNeedsFmt(target) {
 // and so do writes to a clone's own config.
 
 // git config's flags whose value is the next word, its subcommands (git 2.46 on) and the flags that read or write.
-const CONFIG_VALUE = ["-f", "--file", "--blob", "--type", "--default", "--comment", "--value", "--url"];
+const CONFIG_VALUE = ["-f", "--file", "--blob", "-t", "--type", "--default", "--comment", "--value", "--url"];
 const CONFIG_WRITE_SUBS = new Set(["set", "unset", "rename-section", "remove-section", "edit"]);
 const CONFIG_READ_SUBS = new Set(["get", "list"]);
 const CONFIG_WRITES = ["--add", "--replace-all", "--unset", "--unset-all", "--rename-section", "--remove-section", "--edit", "-e"];

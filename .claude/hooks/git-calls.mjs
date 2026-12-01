@@ -151,18 +151,31 @@ export function readGit(command, cwd, lang) {
     }
     // Shells that take their script as an argument, as a file, or from stdin.
     if (SHELLS.includes(name)) {
+      // Each heredoc on this call takes its body first, whichever branch reads the call, so a later shell's heredoc
+      // keeps its own body (the re-review of 8383abc6).
+      const heredocs = args.filter((a) => a.startsWith("<<") && !a.startsWith("<<<")).length;
+      const own = bodies?.splice(0, heredocs) ?? [];
       const k = args.findIndex((a) => shortHas(a, "c"));
       if (k >= 0 && k + 1 < args.length) return readText(args[k + 1], d, depth + 1, "Bash");
       const redirect = args.findIndex((a) => a.startsWith("<") && !a.startsWith("<<"));
       if (redirect >= 0) return readScript(args[redirect] === "<" ? args[redirect + 1] : args[redirect].slice(1), d, depth);
-      // A heredoc's delimiter (`<< EOF`) is no script file.
-      const file = args.find((a, i) => !a.startsWith("-") && !a.startsWith("<<") && !/^<<-?$/.test(args[i - 1] ?? "") && !["-o", "-O", "+O", "--rcfile", "--init-file"].includes(args[i - 1]));
+      // A heredoc's delimiter (`<< EOF`) and a here-string's text (`<<< text`) are no script file.
+      const file = args.find((a, i) => !a.startsWith("-") && !a.startsWith("<<") && !/^<<[-<]?$/.test(args[i - 1] ?? "") && !["-o", "-O", "+O", "--rcfile", "--init-file"].includes(args[i - 1]));
       if (file) return readScript(file, d, depth);
+      // A here-string (`<<<"text"`, `<<< text`) is the shell's script; one from a variable can't be read.
+      const herestring = args.findIndex((a) => a.startsWith("<<<"));
+      if (herestring >= 0) {
+        const text = args[herestring] === "<<<" ? args[herestring + 1] : args[herestring].slice(3);
+        if (text !== undefined && !hasVariable(text)) return readText(text, d, depth + 1, "Bash");
+        return readStdin(stdin, d, depth, src, "Bash");
+      }
       // Only a pipe or a heredoc feeds it a script; flags alone (`bash --version`) run none.
-      const heredoc = args.some((a) => a.startsWith("<<") && !a.startsWith("<<<"));
       // Why: a discard typed into `bash <<'EOF'` passed S10 while the same line typed alone was refused (PR #274's round 3).
-      if (!stdin && heredoc && bodies?.length) return readText(bodies.shift(), d, depth + 1, "Bash");
-      if (stdin || heredoc) readStdin(stdin, d, depth, src, "Bash");
+      if (!stdin && own.length) {
+        for (const body of own) readText(body, d, depth + 1, "Bash");
+        return;
+      }
+      if (stdin || heredocs) readStdin(stdin, d, depth, src, "Bash");
       return;
     }
     if (["pwsh", "powershell"].includes(name)) {

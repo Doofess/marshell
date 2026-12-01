@@ -746,6 +746,16 @@ describe("merger: HEAD stays on a local branch (the lead's ruling, #266's end re
   }
 });
 
+describe("a here-string or heredoc fed to a shell is its script (the re-review of 8383abc6)", () => {
+  test("merger: bash <<<\"git push origin main\"", () =>
+    refused(guard("merger", 'bash <<<"git push origin main"', { cwd: repo("agent-rollout-x") }), "merger", "a push of main"));
+  test("builder: sh <<<'git push --force origin x'", () => refused(guard("builder", "sh <<<'git push --force origin x'"), "builder", "a push"));
+  test("builder: bash <<<\"git checkout -- .\"", () => refused(guard("builder", 'bash <<<"git checkout -- ."'), "builder", "git checkout"));
+  test("builder: bash <<<\"git status\" passes", () => allowed(guard("builder", 'bash <<<"git status"', { cwd: repo("t252") })));
+  test("builder: a heredoc the shell doesn't read keeps the next one's body in place", () =>
+    refused(guard("builder", "bash -c 'cat' <<'A'\nharmless\nA\nbash <<'B'\ngit checkout -- .\nB", { cwd: repo("t252") }), "builder", "git checkout"));
+});
+
 describe("builder and scout: HEAD stays on a branch too (the lead's ruling, PR #274's review)", () => {
   const dir = repo("t252");
   fs.writeFileSync(path.join(dir, "a.txt"), "two\n");
