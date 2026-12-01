@@ -428,8 +428,14 @@ describe("builder: checkout of a branch, --ours/--theirs, stage", () => {
   test("PowerShell: git checkout -qB other is refused", () => refused(ps("builder", "git checkout -qB other", { cwd: dir }), "builder", "git checkout -B"));
   test("Bash: git checkout -bBranch passes", () => allowed(guard("builder", "git checkout -bBranch", { cwd: dir })));
   test("Bash: git switch -cCase passes", () => allowed(guard("builder", "git switch -cCase", { cwd: dir })));
-  test("Bash: a commit by its hash passes for the builder", () =>
-    allowed(guard("builder", `git checkout ${sh(dir, "rev-parse", "HEAD")}`, { cwd: dir })));
+  // A cluster that ends in -b or -c takes the next word as the new branch's name (PR #274's review).
+  for (const command of ["git checkout -qb newb", "git switch -qc newc", "git checkout -qbnewb"]) {
+    test(`Bash: ${command} passes`, () => allowed(guard("builder", command, { cwd: dir })));
+    test(`PowerShell: ${command} passes`, () => allowed(ps("builder", command, { cwd: dir })));
+  }
+  // The lead's ruling (PR #274's review): HEAD stays on a branch for the builder too.
+  test("Bash: a commit by its hash is refused for the builder", () =>
+    refused(guard("builder", `git checkout ${sh(dir, "rev-parse", "HEAD")}`, { cwd: dir }), "builder", "detached HEAD"));
   test("a path is still refused", () => refused(guard("builder", "git checkout a.txt", { cwd: dir }), "builder", "git checkout"));
   test("a name that is no branch is refused", () => refused(guard("builder", "git checkout nosuch", { cwd: dir }), "builder", "git checkout"));
   test("a branch that is also a path is refused", () => {
@@ -735,10 +741,41 @@ describe("merger: HEAD stays on a local branch (the lead's ruling, #266's end re
     test(`Bash: ${command}`, () => refused(guard("merger", command, { cwd: dir }), "merger", "detached HEAD"));
     test(`PowerShell: ${command}`, () => refused(ps("merger", command, { cwd: dir }), "merger", "detached HEAD"));
   }
-  for (const command of ["git checkout t252", "git switch t252", "git checkout -b x", "git switch -c x v1"]) {
+  for (const command of ["git checkout t252", "git switch t252", "git checkout -b x", "git switch -c x v1", "git switch -cdev", "git switch -qc newc"]) {
     test(`Bash: ${command} passes`, () => allowed(guard("merger", command, { cwd: dir })));
   }
-  test("the builder's checkout of a commit still passes", () => allowed(guard("builder", `git checkout ${sha}`, { cwd: dir })));
+});
+
+describe("builder and scout: HEAD stays on a branch too (the lead's ruling, PR #274's review)", () => {
+  const dir = repo("t252");
+  fs.writeFileSync(path.join(dir, "a.txt"), "two\n");
+  sh(dir, "commit", "-q", "-am", "second");
+  sh(dir, "tag", "v1", "HEAD~1");
+  sh(dir, "branch", "other");
+  sh(dir, "update-ref", "refs/remotes/origin/feature", "HEAD");
+  const sha = sh(dir, "rev-parse", "HEAD~1");
+  for (const role of ["builder", "scout"]) {
+    for (const command of [`git checkout ${sha}`, "git checkout HEAD~1", "git checkout v1", "git checkout --detach", "git switch -d other", "git switch --detach other"]) {
+      test(`${role}, Bash: ${command}`, () => refused(guard(role, command, { cwd: dir }), role, "detached HEAD"));
+      test(`${role}, PowerShell: ${command}`, () => refused(ps(role, command, { cwd: dir }), role, "detached HEAD"));
+    }
+    for (const command of ["git checkout other", "git switch other", "git checkout -b x", "git switch -c x v1", "git checkout feature", "git checkout -t origin/feature", "git switch -cdev"]) {
+      test(`${role}, Bash: ${command} passes`, () => allowed(guard(role, command, { cwd: dir })));
+    }
+  }
+  test("builder: git checkout - passes when the previous branch is a branch", () => {
+    const moved = repo("t252");
+    sh(moved, "switch", "-q", "agent-rollout");
+    sh(moved, "switch", "-q", "t252");
+    allowed(guard("builder", "git checkout -", { cwd: moved }));
+    allowed(guard("builder", "git switch -", { cwd: moved }));
+  });
+  test("builder: git checkout - is refused when the previous checkout was detached", () => {
+    const moved = repo("t252");
+    sh(moved, "switch", "-q", "--detach", "HEAD");
+    sh(moved, "switch", "-q", "t252");
+    refused(guard("builder", "git checkout -", { cwd: moved }), "builder", "detached HEAD");
+  });
 });
 
 describe("merger: reset --keep HEAD~1 undoes its own merge, reset --hard never", () => {
