@@ -51,4 +51,3 @@ You build Marshell's core runtime: `src/features/terminal`, and in `crates/core/
 ## Pitfalls
 - The pty facts that bit before are in `.claude/rules/pty.md`, and the API's in `.claude/rules/local-api.md`; read the one for the folder you touch before the first edit.
 - A new worktree needs `pnpm fetch:conpty` once before the host tests, or the Store-PowerShell host tests time out.
-- Tests start processes only by full path, give them scratch homes (`MARSHELL_HOME`), and stop only what they started. Marshell itself never presses Enter in a terminal.
