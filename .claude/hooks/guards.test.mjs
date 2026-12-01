@@ -1446,6 +1446,10 @@ describe("S10 and a `<<` its two readers read differently (the owner's ruling on
     test(`${tool}: echo \${x:+<<A} before git checkout . asks`, () => askedTwoWays(run("echo ${x:+<<A}\ngit checkout .\nA", { cwd: dir })));
     // An escaped `\<<` is no heredoc to bash, which runs the next lines.
     test(`${tool}: cat \\<<A before git checkout . asks`, () => askedTwoWays(run("cat \\<<A\ngit checkout .\nA", { cwd: dir })));
+    // A `$(` in a comment opens no substitution, so its `<<` is in the comment too (9ef74ebd's review).
+    for (const c of ["true;# $( <<A\ngit checkout .\nA", "true|# $( <<A\ngit checkout .\nA", "true;#$(<<A\ngit checkout .\nA"]) {
+      test(`${tool}: ${JSON.stringify(c)} asks`, () => askedTwoWays(run(c, { cwd: dir })));
+    }
     for (const c of [
       "git commit -m \"$(cat <<'EOF'\nfix: a thing\nEOF\n)\"",
       "cat <<EOF > f.txt\nhello\nEOF",
@@ -1454,6 +1458,10 @@ describe("S10 and a `<<` its two readers read differently (the owner's ruling on
       "python - <<'PY'\nprint(1)\nPY",
       "x=$(cat <<'EOF'\nhello\nEOF\n)",
       "git commit -m \"`cat <<'EOF'\nfix: a thing\nEOF\n`\"",
+      "git commit -m \"$(cat <<'EOF'\nfix: use $(x), ${y} and <<Z, it's done\nEOF\n)\"",
+      "git add -A && git commit -m \"$(cat <<'EOF'\nfix: a thing\nEOF\n)\"",
+      "echo \"${x:-$(cat <<EOF\nhello\nEOF\n)}\"",
+      "x=$(cat <<EOF\nhello\nEOF\n)",
     ]) {
       test(`${tool}: ${JSON.stringify(c)} passes`, () => none(run(c, { cwd: dir })));
     }

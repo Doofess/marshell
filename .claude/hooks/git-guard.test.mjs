@@ -804,6 +804,10 @@ describe("a heredoc is read by the call that opened it, a wrapped shell's too (#
     ["Bash", "x=`bash <<A\ngit push origin main\nA\n`", TWO_WAYS],
     // A command that starts inside `$(...)` still reads its own heredoc.
     ["Bash", "x=$(bash <<A\ngit push origin main\nA\n)", "a push"],
+    // A `$(` in a comment opens no substitution, so its `<<` is in the comment too (9ef74ebd's review).
+    ...["Bash", "Monitor"].flatMap((tool) =>
+      ["true;# $( <<A\ngit checkout .\nA", "true|# $( <<A\ngit checkout .\nA", "true;#$(<<A\ngit checkout .\nA"].map((c) => [tool, c, TWO_WAYS]),
+    ),
   ];
   for (const role of ["builder", "merger"]) {
     for (const [tool, command, fragment] of twoWays) {
@@ -819,6 +823,10 @@ describe("a heredoc is read by the call that opened it, a wrapped shell's too (#
       "python - <<'PY'\nprint(1)\nPY",
       "x=$(cat <<'EOF'\nhello\nEOF\n)",
       "git commit -m \"`cat <<'EOF'\nfix: a thing\nEOF\n`\"",
+      "git commit -m \"$(cat <<'EOF'\nfix: use $(x), ${y} and <<Z, it's done\nEOF\n)\"",
+      "git add -A && git commit -m \"$(cat <<'EOF'\nfix: a thing\nEOF\n)\"",
+      "echo \"${x:-$(cat <<EOF\nhello\nEOF\n)}\"",
+      "x=$(cat <<EOF\nhello\nEOF\n)",
     ]) {
       test(`builder, ${tool}: ${JSON.stringify(command)} passes`, () => allowed(guard("builder", command, { cwd: dir, tool })));
     }

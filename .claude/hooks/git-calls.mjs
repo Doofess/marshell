@@ -86,9 +86,11 @@ export function readGit(command, cwd, lang) {
       const word = words.at(-1)?.t === mark && words.at(-2)?.t.endsWith(`<<${mark}`);
       // A `<<` inside `$(...)` or backticks is judged again by that substitution's own reading. Its body goes to a
       // command that starts inside the substitution (`x=$(bash <<A`), never to the one around it.
+      // A `$(` the tokenizer reads in a comment (`true;# $( <<A`) opens none: its marker is dropped with the comment.
       const sub = subs.find((s) => s.start < f.at && f.at < s.end);
-      if (sub) {
-        const outside = tokenize(`${body.slice(0, sub.start)}$${mark}`).length - 1; // the segment around the substitution
+      const around = sub ? tokenize(`${body.slice(0, sub.start)}$${mark}`) : [];
+      if (around.at(-1)?.words.at(-1)?.t.endsWith(`$${mark}`)) {
+        const outside = around.length - 1; // the segment around the substitution
         if (word && probe.length - 1 > outside) bodies[probe.length - 1]?.push(f.body);
         else if (word) problems.push(TWO_WAYS);
       } else if (word && body.startsWith("<<", f.at) && !escaped(prefix, lang) && !inBraces(prefix, lang)) {
