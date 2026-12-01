@@ -706,6 +706,58 @@ describe("S6: in Bash and Monitor only an exported or prefix assignment reaches 
   test("Monitor: export, then marshell new --start", () => none(monitor(`export ${assigns.join(" ")}; marshell new --start`)));
 });
 
+describe("S6: one reading of a tauri dev, shared with route-cargo", () => {
+  // tauri is the runner's first word that isn't a flag (after pnpm run or exec), and dev the next one after it.
+  const starts = [
+    "cargo tauri --verbose dev",
+    "pnpm tauri -v dev",
+    "pnpm run tauri -- --verbose dev",
+    "cargo-tauri dev",
+    "cargo-tauri.exe dev",
+    "pnpm tauri dev",
+    "npx tauri dev",
+    `${LOCK} pnpm tauri dev`,
+    `${LOCK} cargo tauri dev`,
+  ];
+  // tauri or dev somewhere else: a package name, an option's value, a test filter.
+  const others = [
+    "cargo tree -i tauri -e dev",
+    "cargo tree --invert tauri --edges dev",
+    "cargo doc -p tauri --profile dev",
+    "cargo build -p tauri --profile dev",
+    "pnpm tauri --config dev build",
+    "cargo test tauri dev",
+    "pnpm tauri build --verbose",
+    "pnpm tauri info",
+    "cargo tauri --version",
+    "pnpm why tauri",
+    "cargo tree -i tauri",
+    "cargo update -p tauri",
+    "pnpm tauri build --config dev",
+  ];
+  const tools = { Bash: shell, PowerShell: ps, Monitor: monitor };
+  for (const [tool, run] of Object.entries(tools)) {
+    const set = tool === "PowerShell" ? SCRATCH_PS : SCRATCH_BASH;
+    for (const c of starts) {
+      test(`${tool}, without the scratch set: ${c}`, () => denied(run(c), R.S6));
+      test(`${tool}, with the scratch set: ${c}`, () => none(run(`${set} ${c}`)));
+    }
+    for (const c of others) test(`no decision (${tool}): ${c}`, () => none(run(c)));
+  }
+});
+
+describe("S6: in PowerShell only assignments before the start reach it", () => {
+  test("PowerShell: the start first, all nine after it", () => denied(ps(`pnpm tauri dev; ${SCRATCH_PS}`), R.S6));
+  test("PowerShell: the wrapped start first, all nine after it on their own lines", () =>
+    denied(ps(`${LOCK} pnpm tauri dev\n${SCRATCH_PS.split("; ").join("\n")}`), R.S6));
+  test("PowerShell: eight before the start, MARSHELL_HOME after it", () =>
+    denied(ps(`${scratchPs({ MARSHELL_HOME: undefined })} target\\debug\\marshell-app.exe; $env:MARSHELL_HOME = "C:\\s\\mh"`), R.S6));
+  test("PowerShell: all nine on their own lines, then the start", () =>
+    none(ps(`${SCRATCH_PS.split("; ").join("\n")}\n${LOCK} pnpm tauri dev`)));
+  test("PowerShell: all nine before the start; what follows it doesn't count", () =>
+    none(ps(`${SCRATCH_PS} pnpm tauri dev; $env:CODEX_HOME = "$HOME\\.codex"`)));
+});
+
 describe("S6: $USERPROFILE in a value is the one the command set", () => {
   const PS_SET = (userprofileFirst) => {
     const rest = [

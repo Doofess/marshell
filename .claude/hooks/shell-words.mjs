@@ -263,6 +263,33 @@ export function programName(word, bare = false) {
   return bare ? name.replace(/\.(cmd|bat|ps1)$/, "") : name;
 }
 
+const TAURI_RUNNERS = new Set(["pnpm", "npm", "npx", "yarn", "bun", "bunx", "pnpx", "cargo"]);
+// tauri's options that take a value, so `tauri --config dev build` runs build.
+const TAURI_VALUE_FLAGS = new Set(["-c", "--config", "-f", "--features", "-t", "--target"]);
+
+/**
+ * Whether a command (its programName and arguments) runs `tauri dev`: tauri itself (`tauri`, `cargo-tauri`), or tauri
+ * as a runner's first word that isn't a flag (after `run` or `exec`), and then dev as tauri's first word that is
+ * neither a flag nor a flag's value. tauri or dev anywhere else is a package name, an option's value or a filter
+ * (`cargo tree -i tauri -e dev`). One reading for guard-shell.mjs's S6 and route-cargo.mjs's Monitor hint.
+ */
+export function isTauriDev(name, args) {
+  const words = args.map((a) => a.toLowerCase());
+  let rest;
+  if (name === "tauri" || name === "cargo-tauri") rest = words;
+  else if (TAURI_RUNNERS.has(name)) {
+    let i = words.findIndex((a) => !a.startsWith("-"));
+    if (name !== "cargo" && (words[i] === "run" || words[i] === "exec")) i = words.findIndex((a, k) => k > i && !a.startsWith("-"));
+    if (i < 0 || words[i] !== "tauri") return false;
+    rest = words.slice(i + 1);
+  } else return false;
+  for (let j = 0; j < rest.length; j++) {
+    if (TAURI_VALUE_FLAGS.has(rest[j])) j++;
+    else if (!rest[j].startsWith("-")) return rest[j] === "dev";
+  }
+  return false;
+}
+
 /**
  * The index of a segment's command word, past what runs it: shell keywords, VAR=value prefixes, PowerShell's
  * `$out = `, `env` with its options, and `timeout` with its options and duration. -1 when there is none.

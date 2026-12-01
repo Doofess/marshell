@@ -258,6 +258,12 @@ describe("route-cargo: a tauri dev in Monitor is refused with the live-check scr
   test("pnpm run tauri dev, with its output piped", () => refused("pnpm run tauri dev 2>&1 | grep -m1 error"));
   test("cargo tauri dev", () => refused("cargo tauri dev"));
   test("a tauri dev beside another build", () => refused("cargo build && pnpm tauri dev"));
+  // One reading of a tauri dev, shared with guard-shell's S6 (shell-words.mjs): flags between tauri and dev skipped.
+  test("cargo tauri --verbose dev, as S6 reads it", () => refused("cargo tauri --verbose dev"));
+  test("cargo tree -i tauri -e dev gets the wrapper hint: tauri there is a package name", () =>
+    assert.deepEqual(JSON.parse(route("cargo tree -i tauri -e dev", "Monitor").out), {
+      hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: MONITOR },
+    }));
   test("Bash and PowerShell still only rewrite a tauri dev", () => {
     for (const tool of ["Bash", "PowerShell"]) {
       const out = JSON.parse(route("pnpm tauri dev", tool).out).hookSpecificOutput;

@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 // Why it fails open, where the guards fail closed: it is a router, not a guard, and a broken router must not refuse every
 // shell call. A helper that won't load, or a command it can't read, leaves the call unrouted with a note on stderr.
 // Set from shell-words.mjs inside the try at the end, so a load failure is caught there.
-let commandIndex, programName, readable, tokenize;
+let commandIndex, isTauriDev, programName, readable, tokenize;
 
 const LOCK = path.join(path.dirname(fileURLToPath(import.meta.url)), "cargo-lock.mjs").replace(/\\/g, "/");
 // The lock's path in single quotes, for each shell: Bash closes and reopens the quote around a ', PowerShell doubles it.
@@ -51,13 +51,6 @@ function buildsRust(name, args) {
   return args[0] !== "exec" && RUST_SCRIPTS.has(rest[0]);
 }
 
-/** Whether a command that builds Rust is a `tauri dev`: `pnpm [run|exec] tauri dev` or `cargo tauri dev`. */
-function tauriDev(name, args) {
-  const rest = name === "pnpm" && (args[0] === "run" || args[0] === "exec") ? args.slice(1) : args;
-  const words = rest.filter((a) => !a.startsWith("-"));
-  return words[0] === "tauri" && words[1] === "dev";
-}
-
 /** `starts`: the offsets in `command` of the command words to put the lock in front of; `dev`: whether one is a tauri dev. */
 function routeStarts(command, tool) {
   const candidates = [...command.matchAll(CANDIDATE)].map((m) => m.index);
@@ -76,7 +69,7 @@ function routeStarts(command, tool) {
     const args = seg.words.slice(at + 1).map((w) => w.t.replace(MARKERS, ""));
     if (m && buildsRust(name, args)) {
       starts.push(candidates[Number(m[1])]);
-      if (tauriDev(name, args)) dev = true;
+      if (isTauriDev(name, args)) dev = true;
     }
   }
   return { starts, dev };
@@ -114,7 +107,7 @@ function main() {
 }
 
 try {
-  ({ commandIndex, programName, readable, tokenize } = await import("./shell-words.mjs"));
+  ({ commandIndex, isTauriDev, programName, readable, tokenize } = await import("./shell-words.mjs"));
   main();
 } catch (e) {
   // fail open (see the top): the call runs unrouted
