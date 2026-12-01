@@ -102,6 +102,7 @@ describe("route-cargo: rewrites cargo to run through the lock (#259)", () => {
     ["& {cargo build}", `& {${L}cargo build}`],
     ["if ($?) {cargo test}", `if ($?) {${L}cargo test}`],
     ["1..2 | % {cargo test}", `1..2 | % {${L}cargo test}`],
+    ["1..2 | %{cargo test}", `1..2 | %{${L}cargo test}`],
   ];
   for (const [from, to] of blocks) test(`PowerShell: ${from}`, () => rewritten(from, to, "PowerShell"));
 

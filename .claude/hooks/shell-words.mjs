@@ -4,29 +4,26 @@
 /**
  * A command's text as tokenize reads it, its bodies dropped (stripBodies). PowerShell text gets two fix-ups first: a
  * backslash escapes nothing there (`"C:\dir\"` ends at its last quote), so it reads as a slash; and a script block's
- * braces outside quotes start and end commands (`% {git push}`), so each gets a `;` beside it. A brace is a script
- * block's only at a token's edge (the owner's decision): a `{` at the start or after whitespace, `;`, `|`, `&`, `(`,
- * `)` or another `{`, and its `}` before whitespace, `;`, `|`, `)`, another `}` or the end, or right after a `}`.
- * Inside a word (`HEAD@{1}`, `repos/{owner}`, `${env:X}`) a brace and its partner stay part of the word.
+ * braces outside quotes start and end commands (`%{git push}`), so each gets a `;` beside it. The owner's rule
+ * (2026-12-01): a `{` opens a script block unless it directly follows `@`, `$` or `/`; then it and its matching `}`
+ * are text, and the word stays whole (`HEAD@{1}`, `${env:X}`, `repos/{owner}`). Every other `}` closes a block.
  */
 export function readable(text, lang) {
   if (lang !== "PowerShell") return stripBodies(text);
   const s = stripBodies(text.replace(/\\/g, "/"));
   const { code, comment } = scan(s, lang);
-  const open = []; // for each `{` still open, whether it opened a script block
+  const open = []; // for each `{` still open, whether it is text in a word
   let out = "";
   for (let i = 0; i < s.length; i++) {
     const c = code[i];
     // A comment's text is dropped: an apostrophe in it would open a quote for tokenize.
     if (comment[i]) out += c;
     else if (c === "{") {
-      const block = i === 0 || /[\s;|&(){]/.test(s[i - 1]);
-      open.push(block);
-      out += block ? "{;" : c;
-    } else if (c === "}") {
-      const opened = open.length ? open.pop() : true;
-      out += opened && (i + 1 === s.length || /[\s;|)}]/.test(s[i + 1]) || s[i - 1] === "}") ? ";}" : c;
-    } else out += s[i];
+      const text = i > 0 && /[@$/]/.test(s[i - 1]);
+      open.push(text);
+      out += text ? c : "{;";
+    } else if (c === "}") out += open.pop() ? c : ";}";
+    else out += s[i];
   }
   return out;
 }

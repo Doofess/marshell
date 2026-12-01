@@ -767,6 +767,13 @@ describe("PowerShell: a script block's brace with no space after it", () => {
     ["if ($true){git push}", "a push"],
     ["& {& {git stash}}", "git stash, which takes"],
     ["1..2 | % {if ($_){git push origin main}}", "a push"],
+    // The owner's rule (2026-12-01): a `{` opens a script block unless it directly follows `@`, `$` or `/`.
+    ["1..3 | %{git push origin main}", "a push"],
+    ["Get-ChildItem -Directory | %{ git -C $_.FullName stash }", "git stash, which takes"],
+    ["Get-ChildItem | ?{ git stash; $true }", "git stash, which takes"],
+    ["if ($x) { git status }else{ git push origin main }", "a push"],
+    ["try { git status } catch{ git stash }", "git stash, which takes"],
+    ["Get-ChildItem | ForEach-Object -Process{git stash}", "git stash, which takes"],
   ];
   for (const [command, fragment] of edges) {
     test(`builder: ${command}`, () => refused(ps("builder", command), "builder", fragment));
@@ -775,7 +782,16 @@ describe("PowerShell: a script block's brace with no space after it", () => {
     refused(ps("builder", "git stash drop stash@{0} --quiet"), "builder", "git stash"));
   test("merger: a braced variable stays one word, so git -C ${env:X} is read", () =>
     refused(ps("merger", "git -C ${env:X} push origin main"), "merger", "a push of main"));
-  for (const command of ["git log -1 HEAD@{1}", "git show stash@{0} --stat", "gh api repos/{owner}/{repo}/issues/252 --jq .author_association"]) {
+  const words = [
+    "git log -1 HEAD@{1}",
+    "git show stash@{0} --stat",
+    "git rev-parse @{u}",
+    "git log main@{1.day.ago}",
+    "gh api repos/{owner}/{repo}/pulls/264",
+    "gh api repos/{owner}/{repo}/issues/252 --jq .author_association",
+    "git -C ${env:X} log",
+  ];
+  for (const command of words) {
     test(`builder: ${command} passes`, () => allowed(ps("builder", command)));
   }
 });
