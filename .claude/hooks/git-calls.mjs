@@ -70,8 +70,12 @@ export function readGit(command, cwd, lang) {
     }
     const found = [];
     const body = readable(src, lang, found);
-    // The heredoc bodies fed to a shell (`bash <<'EOF'`), in order: that shell's call below reads its body as typed.
-    const bodies = found.filter((f) => SHELLS.includes(commandOf(tokenize(f.before).at(-1)?.words ?? [])?.name)).map((f) => f.body);
+    const segs = tokenize(body);
+    // Each heredoc body belongs to the segment whose `<<` opened it, so a shell reached through a wrapper
+    // (`exec bash <<A`) reads its own body and no call takes another's. Why: a shared queue let a wrapped shell take the
+    // next shell's body (#265).
+    const bodies = segs.map(() => []);
+    for (const f of found) bodies[tokenize(body.slice(0, f.at) + "<<").length - 1]?.push(f.body);
     // `$(...)` and Bash backticks run their command wherever they stand, inside double quotes too.
     for (const s of substitutions(body, lang)) {
       if (s.program) problems.push(SUBSTITUTED_PROGRAM);
@@ -86,14 +90,14 @@ export function readGit(command, cwd, lang) {
     }
     let d = dir;
     let prev = null; // the command before a `|`, which feeds the next one's stdin
-    for (const seg of tokenize(body)) {
+    for (const [i, seg] of segs.entries()) {
       const cmd = commandOf(withoutOutputRedirects(seg.words, lang));
       const stdin = seg.sep === "|" ? prev : null;
       prev = cmd;
       if (!cmd) continue;
       if (["cd", "chdir", "set-location", "sl", "pushd", "push-location"].includes(cmd.name)) d = cdTarget(cmd.args, d);
       else if (["popd", "pop-location"].includes(cmd.name)) d = UNKNOWN;
-      else readCall(cmd, d, depth, src, stdin, lang, bodies);
+      else readCall(cmd, d, depth, src, stdin, lang, bodies[i]);
     }
   };
   /** A script file a shell runs, read as if its commands were typed, in its extension's language; refused when it can't be read. */
@@ -151,10 +155,8 @@ export function readGit(command, cwd, lang) {
     }
     // Shells that take their script as an argument, as a file, or from stdin.
     if (SHELLS.includes(name)) {
-      // Each heredoc on this call takes its body first, whichever branch reads the call, so a later shell's heredoc
-      // keeps its own body (the re-review of 8383abc6).
       const heredocs = args.filter((a) => a.startsWith("<<") && !a.startsWith("<<<")).length;
-      const own = bodies?.splice(0, heredocs) ?? [];
+      const own = bodies ?? []; // the bodies of this call's own heredocs (readText)
       const k = args.findIndex((a) => shortHas(a, "c"));
       if (k >= 0 && k + 1 < args.length) return readText(args[k + 1], d, depth + 1, "Bash");
       const redirect = args.findIndex((a) => a.startsWith("<") && !a.startsWith("<<"));

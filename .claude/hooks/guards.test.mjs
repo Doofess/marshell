@@ -1391,6 +1391,20 @@ describe("S10 reads a shell's own heredoc over a pipe into it (PR #274's round 4
   }
 });
 
+describe("S10 reads a heredoc with the call that opened it, a wrapped shell's too (#265)", () => {
+  const dir = workRepo();
+  for (const [tool, run] of [["Bash", shell], ["Monitor", monitor]]) {
+    for (const wrapper of ["command", "exec", "builtin", "nice", "sudo", "wsl", "call", "start-job"]) {
+      test(`${tool}: ${wrapper} bash <<A with git checkout ., then echo hi | bash <<B`, () =>
+        denied(run(`${wrapper} bash <<A\ngit checkout .\nA\necho hi | bash <<B\ngit status\nB`, { cwd: dir }), R.S10));
+      test(`${tool}: ${wrapper} bash <<A, then bash <<B with git checkout -- ., reads B's own body`, () =>
+        denied(run(`${wrapper} bash <<A\ngit status\nA\nbash <<B\ngit checkout -- .\nB`, { cwd: dir }), R.S10));
+      test(`${tool}: ${wrapper} bash <<A and echo hi | bash <<B, both git status, pass`, () =>
+        none(run(`${wrapper} bash <<A\ngit status\nA\necho hi | bash <<B\ngit status\nB`, { cwd: dir })));
+    }
+  }
+});
+
 describe("S11: config reads and a clone's own config pass, in Bash, PowerShell and Monitor", () => {
   const dir = workRepo();
   const ok = [

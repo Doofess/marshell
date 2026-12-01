@@ -758,6 +758,18 @@ describe("a here-string or heredoc fed to a shell is its script (the re-review o
     refused(guard("builder", "bash -c 'cat' <<'A'\nharmless\nA\nbash <<'B'\ngit checkout -- .\nB", { cwd: repo("t252") }), "builder", "git checkout"));
 });
 
+describe("a heredoc is read by the call that opened it, a wrapped shell's too (#265)", () => {
+  const dir = repo("t252");
+  for (const wrapper of ["command", "exec", "builtin", "nice", "sudo", "wsl", "call", "start-job"]) {
+    test(`builder: ${wrapper} bash <<A with a push, then bash -c with its own heredoc`, () =>
+      refused(guard("builder", `${wrapper} bash <<A\ngit push origin main\nA\nbash -c "echo" <<B\ngit status\nB`, { cwd: dir }), "builder", "a push"));
+    test(`builder: ${wrapper} bash <<A, then bash <<B with a discard, reads B's own body`, () =>
+      refused(guard("builder", `${wrapper} bash <<A\ngit status\nA\nbash <<B\ngit checkout -- .\nB`, { cwd: dir }), "builder", "git checkout"));
+    test(`builder: ${wrapper} bash <<A and bash <<B, both git status, pass`, () =>
+      allowed(guard("builder", `${wrapper} bash <<A\ngit status\nA\nbash <<B\ngit status\nB`, { cwd: dir })));
+  }
+});
+
 describe("builder and scout: HEAD stays on a branch too (the lead's ruling, PR #274's review)", () => {
   const dir = repo("t252");
   fs.writeFileSync(path.join(dir, "a.txt"), "two\n");

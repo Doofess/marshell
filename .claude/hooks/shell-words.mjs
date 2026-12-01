@@ -7,15 +7,18 @@
  * braces outside quotes start and end commands (`%{git push}`), so each gets a `;` beside it. The owner's rule
  * (2026-12-01): a `{` opens a script block unless it directly follows `@`, `$` or `/`; then it and its matching `}`
  * are text, and the word stays whole (`HEAD@{1}`, `${env:X}`, `repos/{owner}`). Every other `}` closes a block.
- * `bodies` collects the heredoc bodies dropped, as stripBodies says.
+ * `bodies` collects the heredoc bodies dropped, as stripBodies says, each `at` an index in the text returned.
  */
 export function readable(text, lang, bodies) {
   if (lang !== "PowerShell") return stripBodies(text, bodies);
-  const s = stripBodies(text.replace(/\\/g, "/"), bodies);
+  const found = [];
+  const s = stripBodies(text.replace(/\\/g, "/"), found);
   const { code, comment } = scan(s, lang);
   const open = []; // for each `{` still open, whether it is text in a word
+  const moved = []; // each index of s, as an index of out
   let out = "";
   for (let i = 0; i < s.length; i++) {
+    moved[i] = out.length;
     const c = code[i];
     // A comment's text is dropped: an apostrophe in it would open a quote for tokenize.
     if (comment[i]) out += c;
@@ -26,6 +29,7 @@ export function readable(text, lang, bodies) {
     } else if (c === "}") out += open.pop() ? c : ";}";
     else out += s[i];
   }
+  for (const f of found) bodies?.push({ ...f, at: moved[f.at] ?? out.length });
   return out;
 }
 
@@ -124,15 +128,16 @@ function closingParen(s, open) {
 
 /**
  * Joins continuation lines and drops heredoc bodies (bash) and here-strings (PowerShell). With `bodies`, each heredoc
- * body it drops is pushed there in order, as `{ before, body }`: `before` is its opener's line up to the `<<`, which
- * says what reads the body (git-calls.mjs reads a body fed to a shell as commands).
+ * body it drops is pushed there in order, as `{ at, body }`: `at` is its `<<`'s index in the text returned, which says
+ * what reads the body (git-calls.mjs gives each body to the call whose segment holds it).
  */
 export function stripBodies(command, bodies) {
   let s = command.replace(/\r\n?/g, "\n").replace(/\\\n/g, " ").replace(/`\n/g, " ");
   s = s.replace(/@(['"])[ \t]*\n[\s\S]*?\n[ \t]*\1@/g, '""');
   const out = [];
+  let length = 0; // where the next line pushed to out starts in the text returned
   const pending = [];
-  const opened = []; // each pending heredoc's `before`, in step with `pending`
+  const opened = []; // each pending heredoc's `at`, in step with `pending`
   let lines = []; // the body of pending[0] so far
   let quote = null; // a quote left open at the end of the previous line
   // Each `$(` opened inside double quotes, with its count of open parentheses: inside it is code again, so a heredoc
@@ -142,12 +147,14 @@ export function stripBodies(command, bodies) {
     if (pending.length) {
       if (line.trim() === pending[0]) {
         pending.shift();
-        bodies?.push({ before: opened.shift(), body: lines.join("\n") });
+        bodies?.push({ at: opened.shift(), body: lines.join("\n") });
         lines = [];
       } else lines.push(line);
       continue;
     }
     out.push(line);
+    const start = length;
+    length += line.length + 1;
     // A `<<EOF` inside quotes or after a comment opens no heredoc: the shell runs the next lines, so they stay.
     const code = new Array(line.length).fill(false);
     for (let i = 0; i < line.length; i++) {
@@ -177,12 +184,12 @@ export function stripBodies(command, bodies) {
     for (let m = opener.exec(line); m; m = opener.exec(line)) {
       if (code[m.index]) {
         pending.push(m[2]);
-        opened.push(line.slice(0, m.index));
+        opened.push(start + m.index);
       }
     }
   }
   // A heredoc the text never closes runs to its end, as bash reads it.
-  if (pending.length) bodies?.push({ before: opened.shift(), body: lines.join("\n") });
+  if (pending.length) bodies?.push({ at: opened.shift(), body: lines.join("\n") });
   return out.join("\n");
 }
 
