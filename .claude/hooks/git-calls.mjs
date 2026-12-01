@@ -347,6 +347,35 @@ export const PREVIOUS = /^(-|@\{-\d+\})$/; // `checkout -` and `@{-N}`: the bran
 /** A short flag cluster in `flags` holds `c`; a cluster that starts with a flag in `valued` is that flag's value (`-bnew`). */
 const clusterHas = (flags, c, valued) => flags.some((f) => !valued.some((v) => f.startsWith(v) && f.length > v.length) && shortHas(f, c));
 
+/**
+ * The words with each short cluster split as git reads it: one flag per letter, until a letter in `valued` (the flags
+ * that take a value), which keeps the rest of the cluster as its value (`-qbnew` is `-q -bnew`) or, ending the
+ * cluster, takes the next word (`-qb new` is `-q -b new`). Why: `-qb <new>` read `<new>` as a checkout target (PR #274's
+ * review). Words after `--` are paths, left whole.
+ */
+export function splitShort(words, valued) {
+  const out = [];
+  let paths = false;
+  for (const w of words) {
+    if (w === "--") paths = true;
+    if (paths || !/^-[A-Za-z]{2,}$/.test(w) || valued.includes(w[1])) {
+      out.push(w);
+      continue;
+    }
+    for (let i = 1; i < w.length; i++) {
+      if (valued.includes(w[i])) {
+        out.push(`-${w.slice(i)}`);
+        break;
+      }
+      out.push(`-${w[i]}`);
+    }
+  }
+  return out;
+}
+
+// The short flags of checkout and switch whose value is the next word, or the rest of their cluster.
+export const SHORT_VALUED = { checkout: "bB", switch: "cC", restore: "s" };
+
 /** Whether `git checkout <name>`, with nothing else, only moves HEAD: the name is a branch or a commit and no path. */
 function switchesTo(loc, name) {
   if (PREVIOUS.test(name)) return true;
@@ -361,7 +390,8 @@ const CHECKOUT_DISCARD = "git checkout, which can overwrite files in the tree; c
 
 /** Why a git call can overwrite or drop uncommitted changes in the tree, or null when it can't. */
 export function treeDiscard(call) {
-  const { sub, rest, loc } = call;
+  const { sub, loc } = call;
+  const rest = SHORT_VALUED[sub] ? splitShort(call.rest, SHORT_VALUED[sub]) : call.rest;
   if (sub === "checkout") {
     const c = parts(rest, ["-b", "-B", "--orphan", "--pathspec-from-file", "--conflict"]);
     const has = (ch) => clusterHas(c.flags, ch, ["-b", "-B"]);

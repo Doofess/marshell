@@ -1107,6 +1107,9 @@ describe("S10: what isn't a discard passes, in Bash, PowerShell and Monitor", ()
     "git checkout -b new",
     "git checkout -b new feature",
     "git checkout -bnew",
+    // A cluster that ends in -b or -c takes the next word as the new branch's name (PR #274's review).
+    "git checkout -qb newb",
+    "git switch -qc newc",
     "git checkout -B new main",
     "git checkout --orphan fresh",
     "git checkout -m feature",

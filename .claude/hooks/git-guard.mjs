@@ -5,7 +5,9 @@
 // builder:  every push; any checkout, restore, reset, stash, clean or plumbing that would discard changes in the tree
 //           (the tree may hold another agent's or the owner's work): the checkout, restore, switch, checkout-index and
 //           read-tree discards as git-calls.mjs's treeDiscard reads them, then `checkout -B`, `switch -C`, `--orphan`,
-//           any checkout-index and `read-tree -u` on top. A branch switch, `checkout -b`, `restore --staged`,
+//           any checkout-index and `read-tree -u` on top; and a checkout or switch that leaves a detached HEAD (a commit,
+//           a tag, HEAD~N, --detach), where its next commit lands on no branch. A switch to a branch by name (a remote
+//           branch's short name, `-t`, or `-` when it names a branch, too), `checkout -b`, `restore --staged`,
 //           a soft or mixed reset, `stash list|show` and `clean -n` pass. `reset --hard` (and --merge, --keep) is on
 //           SCOPE.md's ask-first list, so it is refused in every form; a fresh worktree is based with
 //           `git merge --ff-only <integration branch>` or `git switch -c <name> <ref>`.
@@ -15,7 +17,7 @@
 //           every `git worktree` but `list` (the lead removes builder worktrees after the PR merges); the builder's
 //           discards, since it works in the lead's own checkout; and every reset but `reset --keep HEAD~1`, which
 //           undoes its own last merge.
-// scout:    the builder's discards, and every push but `git push [-u] origin research-<topic>`.
+// scout:    the builder's discards and detached HEADs, and every push but `git push [-u] origin research-<topic>`.
 // reviewer: every git command that changes state (an allowlist of reads).
 // Builder, scout and merger: `git branch` with a delete, force or move flag (SCOPE.md asks first before an unmerged
 // branch is deleted, and the lead removes branches after the PR merges); listing and creating a branch pass.
@@ -36,7 +38,7 @@
 // What it can't catch itself (node missing, a syntax error in this file) the agent file's `onFailure: block` refuses.
 
 // Set from lib.mjs and git-calls.mjs inside the hook's try, so a load failure is a refusal.
-let readInput, readGit, treeDiscard, UNKNOWN, APPENDED, PREVIOUS, hasVariable, shortHas, parts, git;
+let readInput, readGit, treeDiscard, splitShort, SHORT_VALUED, UNKNOWN, APPENDED, PREVIOUS, hasVariable, shortHas, parts, git;
 
 // Monitor runs its command in Bash, and agents wire this guard on it too, so its command is read like Bash's.
 const SHELL_TOOLS = new Set(["Bash", "PowerShell", "Monitor"]);
@@ -101,12 +103,26 @@ function branchAt(loc) {
   return r.status === 1 ? "" : UNKNOWN;
 }
 
-/** Whether `name` names a local branch (refs/heads/<name>); UNKNOWN when git can't read the folder's repo. */
-function isLocalBranch(loc, name) {
-  if (!name || hasVariable(name) || name.startsWith("-")) return false;
+/**
+ * Whether checking out `name` leaves HEAD on a branch: a local branch, the branch before (`-`, `@{-N}`) when it was
+ * one, or with `dwim` a remote branch's short name, which checkout turns into a local branch. UNKNOWN when git can't
+ * read the folder's repo.
+ */
+function onBranch(loc, name, dwim) {
+  if (!name || name === APPENDED || hasVariable(name)) return false;
+  if (PREVIOUS.test(name)) {
+    const r = git(loc, ["rev-parse", "--symbolic-full-name", name === "-" ? "@{-1}" : name]);
+    if (!r || r.status !== 0) return UNKNOWN;
+    return r.stdout.trim().startsWith("refs/heads/");
+  }
+  if (name.startsWith("-")) return false;
   const r = git(loc, ["show-ref", "--verify", "--quiet", `refs/heads/${name}`]);
   if (!r || (r.status !== 0 && r.status !== 1)) return UNKNOWN;
-  return r.status === 0;
+  if (r.status === 0) return true;
+  if (!dwim) return false;
+  const refs = git(loc, ["for-each-ref", "--format=%(refname)", "refs/remotes/"]);
+  if (!refs || refs.status !== 0) return UNKNOWN;
+  return refs.stdout.split(/\r?\n/).some((ref) => ref.split("/").slice(3).join("/") === name);
 }
 
 /** Whether `name` names a tag; UNKNOWN when the folder can't be read. */
@@ -182,10 +198,32 @@ function pushProblem(call, form, allow) {
 }
 
 /**
- * Whether `-B` (checkout) or `-C` (switch) stands in the words, alone or in a short cluster (`-qB`). A cluster that
- * starts with the create flag (`-b`, `-c`) holds the new branch's name after it (`-bBranch`), not the reset flag.
+ * Whether `-B` (checkout) or `-C` (switch) stands in a call, alone or in a short cluster (`-qB`), read as git splits
+ * clusters: after `-b` or `-c` the cluster's rest is the new branch's name (`-bBranch`), not the reset flag.
  */
-const resetsBranch = (words, letter, create) => words.some((a) => a.startsWith(`-${letter}`) || (shortHas(a, letter) && !a.startsWith(create)));
+const resetsBranch = (call, letter) => splitShort(call.rest, SHORT_VALUED[call.sub]).some((a) => a.startsWith(`-${letter}`));
+
+// The lead's rulings (#266's end review; PR #274's review): HEAD stays on a branch for every role that writes.
+const DETACHED =
+  "a checkout or switch that leaves a detached HEAD (a commit, a tag, HEAD~N or --detach), where the next commit or merge lands on no branch; switch to a branch by name, or start one with git switch -c <name>";
+
+/**
+ * Why a checkout or switch would leave HEAD on no branch, or null. Creating a branch keeps HEAD on one, as does
+ * `--track` (`checkout -t origin/x` creates x) and a remote branch's short name, for every role but the merger, whose
+ * steps never switch branches. Where git can't read the repo, treeDiscard and the history checks refuse instead.
+ */
+function detachProblem(call, role) {
+  if (!movesHead(call)) return null;
+  const words = splitShort(call.rest, SHORT_VALUED[call.sub]);
+  const r = parts(words, CREATE_FLAGS);
+  const tracks = role !== "merger" && (r.has("--track") || r.short("t"));
+  const creates = tracks || r.has(...CREATE_FLAGS) || words.some((w) => /^-[bBcC]./.test(w));
+  // switch's -d is --detach; after the split a `-c<name>` cluster stays whole (`-cdev`).
+  if (r.has("--detach") || (call.sub === "switch" && words.includes("-d"))) return DETACHED;
+  // `--ours`/`--theirs` names files, not a branch: treeDiscard reads those.
+  if (creates || r.has("--ours", "--theirs") || r.names.length === 0) return null;
+  return onBranch(call.loc, r.names[0], role !== "merger") === false ? DETACHED : null;
+}
 
 /**
  * The builder's, scout's and merger's discards: git-calls.mjs's treeDiscard (checkout, restore, switch, checkout-index
@@ -196,10 +234,10 @@ function discardProblem(call) {
   const tree = treeDiscard(call);
   if (tree) return tree;
   // A branch reset or replaced (`checkout -B`, `switch -C`, `--orphan`) moves a branch another agent may work on.
-  if (sub === "checkout" && (parts(rest, ["-b", "-B", "--orphan"]).has("--orphan") || resetsBranch(rest, "B", "-b"))) {
+  if (sub === "checkout" && (parts(rest, ["-b", "-B", "--orphan"]).has("--orphan") || resetsBranch(call, "B"))) {
     return "git checkout -B or --orphan, which resets or replaces a branch another agent may work on; start one with git switch -c <name>";
   }
-  if (sub === "switch" && (parts(rest, ["-c", "--create"]).has("--force-create", "--orphan") || resetsBranch(rest, "C", "-c"))) {
+  if (sub === "switch" && (parts(rest, ["-c", "--create"]).has("--force-create", "--orphan") || resetsBranch(call, "C"))) {
     return "a forced git switch (-C or --orphan), which resets or replaces a branch another agent may work on; start one with git switch -c <name>";
   }
   // SCOPE.md puts `git reset --hard` on the ask-first list, so it is refused in every form, a fresh worktree's too.
@@ -245,7 +283,7 @@ function branchProblem(call) {
 
 function builderProblem(call) {
   if (publishes(call)) return `a push (git ${call.sub}); commit on your branch and report: the merger carries it`;
-  return discardProblem(call) ?? branchProblem(call);
+  return discardProblem(call) ?? detachProblem(call, "builder") ?? branchProblem(call);
 }
 
 const SCOUT_PUSH = "`git push [-u] origin research-<topic>`";
@@ -253,7 +291,7 @@ function scoutProblem(call) {
   if (publishes(call)) {
     return pushProblem(call, SCOUT_PUSH, (b) => (b.startsWith("research-") ? null : `a push of ${b}; a scout pushes only research-* branches`));
   }
-  return discardProblem(call) ?? branchProblem(call);
+  return discardProblem(call) ?? detachProblem(call, "scout") ?? branchProblem(call);
 }
 
 /** The reviewer: an allowlist of reads. */
@@ -315,23 +353,20 @@ function mergerCallProblem(call) {
   const { sub, rest } = call;
   if (publishes(call)) return pushProblem(call, MERGER_PUSH, (b) => (isMain(b) ? "a push of main" : null));
   if (movesHead(call)) {
-    const r = parts(rest, CREATE_FLAGS);
+    // Read as git splits short clusters, so `-qc main` creates main too.
+    const words = splitShort(rest, SHORT_VALUED[sub]);
+    const r = parts(words, CREATE_FLAGS);
     const named = [...r.names, ...r.flags.filter((f) => f.includes("=")).map((f) => f.split("=")[1])];
-    // `-b main` and `-c main` create main; their value is the word after the flag.
-    for (let i = 0; i < rest.length; i++) if (CREATE_FLAGS.includes(rest[i])) named.push(rest[i + 1] ?? "");
+    // `-b main` and `-c main` create main; their value is the word after the flag, or the rest of its cluster.
+    for (let i = 0; i < words.length; i++) {
+      if (CREATE_FLAGS.includes(words[i])) named.push(words[i + 1] ?? "");
+      else if (/^-[bBcC]./.test(words[i])) named.push(words[i].slice(2));
+    }
     if (named.some((n) => PREVIOUS.test(n))) return "switching to the previous branch (`-`, `@{-N}`), which the guard can't resolve; name the branch";
     if (named.some(hasVariable)) return "switching to a branch named by a variable, which the guard can't resolve; name the branch";
     if (named.some(isMain)) return "moving to main; the merger stays on the integration branch";
-    // The lead's ruling (#266's end review): HEAD stays on a local branch, since the merger's next git merge on a
-    // detached HEAD lands on no branch. Creating a branch (-b, -c) keeps HEAD on one.
-    const creates = r.has(...CREATE_FLAGS) || r.flags.some((f) => /^-[bBcC]./.test(f) || resetsBranch([f], "B", "-b") || resetsBranch([f], "C", "-c"));
-    const detaches = r.has("--detach") || (sub === "switch" && r.short("d"));
-    // `--ours`/`--theirs` names files, not a branch: treeDiscard reads those. Where git can't read the repo, the
-    // checks below (treeDiscard, the branch the history lands on) refuse instead.
-    const sides = r.has("--ours", "--theirs");
-    if (detaches || (!creates && !sides && r.names.length > 0 && isLocalBranch(call.loc, r.names[0]) === false)) {
-      return "a checkout or switch that leaves a detached HEAD (a commit, a tag, HEAD~N or --detach); the merger switches only to a local branch, by name, so its next merge lands on a branch";
-    }
+    const detached = detachProblem(call, "merger");
+    if (detached) return detached;
   }
   if (sub === "branch") {
     const r = parts(rest, BRANCH_VALUE);
@@ -477,7 +512,7 @@ function main() {
 
 try {
   ({ readInput } = await import("./lib.mjs"));
-  ({ readGit, treeDiscard, UNKNOWN, APPENDED, PREVIOUS, hasVariable, shortHas, parts, git } = await import("./git-calls.mjs"));
+  ({ readGit, treeDiscard, splitShort, SHORT_VALUED, UNKNOWN, APPENDED, PREVIOUS, hasVariable, shortHas, parts, git } = await import("./git-calls.mjs"));
   main();
 } catch (e) {
   // fail closed: a crash must not let a git command through unchecked
