@@ -1021,6 +1021,13 @@ describe("S10: discards of uncommitted work are refused in every session", () =>
     fs.writeFileSync(script, "#!/bin/sh\ngit status\ngit checkout -- .\n");
     denied(shell(`bash "${fwd(script)}"`, { cwd: dir }), R.S10);
   });
+  // `*>` redirects every stream only in PowerShell; in Bash and cmd the `*` is a glob or a pathspec (#272's re-review).
+  for (const c of ["git checkout feature *>/dev/null", "git checkout -- *>/dev/null", 'cmd /c "git checkout -- *>nul"']) {
+    test(`Bash: ${c}`, () => denied(shell(c, { cwd: dir }), R.S10));
+    test(`Monitor: ${c}`, () => denied(monitor(c, { cwd: dir }), R.S10));
+  }
+  test("PowerShell: git checkout feature *>$null passes", () => none(ps("git checkout feature *>$null", { cwd: dir })));
+  test("PowerShell: git checkout feature *>> log.txt passes", () => none(ps("git checkout feature *>> log.txt", { cwd: dir })));
   test("Bash: a variable folder can't be read, so a one-word checkout is refused", () =>
     denied(shell('cd "$WT" && git checkout feature', { cwd: dir }), R.S10));
   test("the refusal is a deny, not an ask, whatever S7 says beside it", () =>

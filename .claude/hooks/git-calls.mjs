@@ -83,7 +83,7 @@ export function readGit(command, cwd, tool) {
     let d = dir;
     let prev = null; // the command before a `|`, which feeds the next one's stdin
     for (const seg of tokenize(body)) {
-      const cmd = commandOf(withoutOutputRedirects(seg.words));
+      const cmd = commandOf(withoutOutputRedirects(seg.words, lang));
       const stdin = seg.sep === "|" ? prev : null;
       prev = cmd;
       if (!cmd) continue;
@@ -213,22 +213,24 @@ export function readGit(command, cwd, tool) {
   return { calls, ghCalls, problems };
 }
 
-// An unquoted output redirect: `>`, `>>`, `2>`, `&>`, PowerShell's `*>`, alone (its target the next word), with its
-// target attached (`2>/dev/null`, `2>$null`) or onto another stream (`2>&1`).
-const OUTPUT_REDIRECT = /^(?:\d+|&|\*)?>>?/;
-const BARE_REDIRECT = /^(?:\d+|&|\*)?>>?$/;
+// An unquoted output redirect: `>`, `>>`, `2>`, `&>`, alone (its target the next word), with its target attached
+// (`2>/dev/null`, `2>$null`) or onto another stream (`2>&1`). `*>` is one only in PowerShell: in Bash and cmd the `*`
+// is a glob or a pathspec that git gets (`git checkout x *>/dev/null` overwrites every top-level path).
+const REDIRECT = { any: /^(?:\d+|&)?>>?/, bare: /^(?:\d+|&)?>>?$/ };
+const PS_REDIRECT = { any: /^(?:\d+|&|\*)?>>?/, bare: /^(?:\d+|&|\*)?>>?$/ };
 
 /**
- * A segment's words without its output redirects, which are the shell's and never an argument. Why: `git checkout x
- * 2>&1` read `2>&1` as a path, and `git config --global k 2>&1` as a value to write (#272's review). An input redirect
- * (`<`) stays: a shell reads its script from it.
+ * A segment's words without its output redirects, which are the shell's and never an argument; `lang` is the text's
+ * language. Why: `git checkout x 2>&1` read `2>&1` as a path, and `git config --global k 2>&1` as a value to write
+ * (#272's review). An input redirect (`<`) stays: a shell reads its script from it.
  */
-function withoutOutputRedirects(words) {
+function withoutOutputRedirects(words, lang) {
+  const re = lang === "PowerShell" ? PS_REDIRECT : REDIRECT;
   const out = [];
   for (let i = 0; i < words.length; i++) {
     const w = words[i];
-    if (w.q || !OUTPUT_REDIRECT.test(w.t)) out.push(w);
-    else if (BARE_REDIRECT.test(w.t)) i++; // its target is the next word
+    if (w.q || !re.any.test(w.t)) out.push(w);
+    else if (re.bare.test(w.t)) i++; // its target is the next word
   }
   return out;
 }
