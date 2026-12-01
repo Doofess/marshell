@@ -36,10 +36,10 @@ describe("skippedReceipt", () => {
     expect(skippedReceipt([])).toBeNull();
   });
   it("words one terminal", () => {
-    expect(skippedReceipt(["billing · claude"])).toBe("billing · claude wasn't restarted. Restart it from its tab.");
+    expect(skippedReceipt(["billing · claude"])).toBe("billing · claude wasn't restarted. Restart it from its terminal.");
   });
   it("words several, joined with and", () => {
-    expect(skippedReceipt(["billing · claude", "web · codex"])).toBe("billing · claude and web · codex weren't restarted. Restart them from their tabs.");
-    expect(skippedReceipt(["a", "b", "c"])).toBe("a, b and c weren't restarted. Restart them from their tabs.");
+    expect(skippedReceipt(["billing · claude", "web · codex"])).toBe("billing · claude and web · codex weren't restarted. Restart them from their terminals.");
+    expect(skippedReceipt(["a", "b", "c"])).toBe("a, b and c weren't restarted. Restart them from their terminals.");
   });
 });

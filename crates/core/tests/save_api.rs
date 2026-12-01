@@ -366,7 +366,7 @@ async fn save_refuses_a_managed_name() {
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(
         text(&body),
-        "This file is managed by your organization, so Marshell doesn't save it."
+        "This file holds your organisation's policy settings, so Marshell doesn't save it."
     );
     assert_eq!(std::fs::read(&file).unwrap(), b"{}");
     assert!(no_snapshots(&s));

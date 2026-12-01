@@ -570,7 +570,7 @@ fn inventory_items(inv: &Inventory, out: &mut Vec<(DoctorItem, Option<Switch>)>)
                 command,
                 state: CommandState::NotOnPath,
             } => (
-                format!("Its command, {command}, isn't on the PATH Marshell's tabs get."),
+                format!("Its command, {command}, isn't on the PATH Marshell's terminals get."),
                 true,
             ),
             Transport::Nothing => ("Its entry has no command and no URL.".to_string(), false),
@@ -932,7 +932,7 @@ mod tests {
         assert!(on_path.unchecked);
         assert_eq!(
             on_path.detail,
-            "Its command, npx-x, isn't on the PATH Marshell's tabs get. The fix turns it off and doesn't delete it."
+            "Its command, npx-x, isn't on the PATH Marshell's terminals get. The fix turns it off and doesn't delete it."
         );
         let absolute = items.iter().find(|it| it.title.contains("gone")).unwrap();
         assert!(absolute.fixable && !absolute.unchecked);

@@ -7,7 +7,8 @@ start: creates <Scratch>\mh (MARSHELL_HOME), <Scratch>\cc (CLAUDE_CONFIG_DIR, fo
        check starts and the transcripts History copies), <Scratch>\cx (CODEX_HOME, so History never reads the
        real ~/.codex) and <Scratch>\proj\.claude\settings.local.json seeded with {} (MARSHELL_CLAUDE_SETTINGS, where
        Marshell installs Claude's hooks, so onboarding's "Set up" never writes the real ~/.claude), starts
-       `pnpm tauri dev` in this checkout with CDP on 127.0.0.1:9333, and records the root PID in <Scratch>\pids.json.
+       `pnpm tauri dev` in this checkout through the machine-wide cargo lock (.claude/hooks/cargo-lock.mjs) with CDP
+       on 127.0.0.1:9333, and records the root PID (the lock's node.exe) in <Scratch>\pids.json.
        -Seed <folder> first copies <folder>\cc and <folder>\cx into them, so the app finds them on its first run.
 tree:  prints the process tree under the recorded root PID and stops nothing.
 stop:  prints the tree and stops it by PID, leaves first. If the tree holds an agent CLI (claude.exe,
@@ -80,6 +81,9 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $AgentNames = @('claude.exe', 'codex.exe', 'node_repl.exe', 'agy.exe', 'copilot.exe')
+# Why: the dev app's Rust build would run beside another agent's and run rustc out of memory (#259), and this script
+# starts it out of the routing hook's sight; the lock holds its slot until stop ends the tree.
+$CargoLock = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\hooks\cargo-lock.mjs'))
 
 if (-not [System.IO.Path]::IsPathRooted($Scratch)) { throw "Scratch must be an absolute path: $Scratch" }
 # In PowerShell 7, GetFullPath also expands 8.3 short names (C:\Users\JANEDO~1) in the part that exists.
@@ -228,11 +232,13 @@ function Start-DevApp([string]$RepoPath, $Homes, [string]$LogName) {
             Write-Host "$name cleared"
         }
     }
-    $proc = Start-Process -FilePath 'cmd.exe' -ArgumentList '/d', '/c', 'pnpm tauri dev' -WorkingDirectory $RepoPath `
+    # Through the cargo lock, which runs pnpm and frees its slot when stop ends the tree; it waits while another build
+    # holds the slot, and says so in the .err.log.
+    $proc = Start-Process -FilePath 'node' -ArgumentList "`"$CargoLock`"", 'pnpm', 'tauri', 'dev' -WorkingDirectory $RepoPath `
         -NoNewWindow -PassThru -RedirectStandardOutput (Join-Path $Scratch "$LogName.out.log") `
         -RedirectStandardError (Join-Path $Scratch "$LogName.err.log")
-    $created = (Get-CimInstance Win32_Process -Filter "ProcessId = $($proc.Id)" -Property CreationDate).CreationDate
-    [pscustomobject]@{ Id = $proc.Id; Created = $created.ToUniversalTime().ToString('o') }
+    $root = Get-CimInstance Win32_Process -Filter "ProcessId = $($proc.Id)" -Property Name, CreationDate
+    [pscustomobject]@{ Id = $proc.Id; Name = $root.Name; Created = $root.CreationDate.ToUniversalTime().ToString('o') }
 }
 
 function Show-Tree($tree) {
@@ -326,7 +332,7 @@ switch ($Mode) {
                 claudeSettings = $settings; agyHome = $agyHome; copilotHome = $copilotDir
             }) 'dev'
         [ordered]@{
-            root = $proc.Id; name = 'cmd.exe'; created = $proc.Created
+            root = $proc.Id; name = $proc.Name; created = $proc.Created
             repo = $repo; marshellHome = $mh.FullName; claudeConfigDir = $cc.FullName; codexHome = $cx.FullName; codexAuth = [bool]$CodexAuth; agyAuth = [bool]$AgyAuth; agyHome = $agyHome; qwenFake = $fakeRec; copilotFake = $copilotFakeRec; copilotHome = $copilotDir; claudeSettings = $settings; cdp = "http://127.0.0.1:$Port"
         } | ConvertTo-Json | Set-Content -LiteralPath $PidsFile -Encoding utf8NoBOM
         Write-Output "Started pnpm tauri dev in $repo, root PID $($proc.Id)."
@@ -354,6 +360,7 @@ switch ($Mode) {
         $proc = Start-DevApp $rec.repo $rec 'dev2'
         # stop already deleted the sign-in copies and ended the fake models; this run has neither.
         $rec.root = $proc.Id
+        $rec.name = $proc.Name
         $rec.created = $proc.Created
         $rec.codexAuth = $false
         $rec.agyAuth = $false

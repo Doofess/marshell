@@ -46,7 +46,7 @@ describe("CompanyView", () => {
   it("shows the newer version and the running note", () => {
     const html = render({ install: install({ newer_version: "2.2.0" }), running: 2 });
     expect(html).toContain("Version 2.2.0 is available.");
-    expect(html).toContain("Claude Code is running in 2 tabs. The update may fail while they run.");
+    expect(html).toContain("Claude Code is running in 2 terminals. The update may fail while they run.");
   });
   it("shows no scope badge for a setting the file doesn't set", () => {
     const html = render({ view: view({ curated: [{ key: "effortLevel", value: null, scope: "user" }] }) });
@@ -268,7 +268,7 @@ describe("CompanyView", () => {
       expect(h).toContain("Review changes");
     });
     it("warns at Review that a running Antigravity may undo the change, and leaves Apply as it is", () => {
-      const line = "Antigravity is running in 2 tabs. If it saves its settings, it may undo this change.";
+      const line = "Antigravity is running in 2 terminals. If it saves its settings, it may undo this change.";
       const h = render({ agent: "antigravity", name: "Antigravity", view: agy([days]), running: 2, review: { kind: "review", plan: plan(false) } });
       expect(h).toContain(`<p class="change-bar__note">${line}</p>`);
       expect(h).toMatch(/<button[^>]*>Apply<\/button>/);
@@ -354,7 +354,7 @@ describe("CompanyView", () => {
       const h = q({ install: qwenInstall({ update_command: null, install: { kind: "unknown" } }) });
       expect(h).not.toContain("Update Qwen Code");
       expect(h).toContain("<code>qwen update</code>");
-      expect(q({ running: 2 })).toContain("Qwen Code is running in 2 tabs. The update may fail while they run.");
+      expect(q({ running: 2 })).toContain("Qwen Code is running in 2 terminals. The update may fail while they run.");
     });
     it("adds no running warning at Review", () => {
       const h = q({ running: 2, review: { kind: "review", plan: { preview: { changeset_id: "c", title: "t", reason: "r", stale: false, can_apply: true, files: [] } as unknown as ConfigPreview, normalized: false } } });
@@ -391,7 +391,7 @@ describe("CompanyView", () => {
       expect(h).not.toContain("Update Copilot CLI");
       expect(h).toContain("<code>copilot update</code>");
       expect(h).toContain("<code>npm install -g @github/copilot@latest</code>");
-      expect(c({ running: 2 })).toContain("Copilot CLI is running in 2 tabs. The update may fail while they run.");
+      expect(c({ running: 2 })).toContain("Copilot CLI is running in 2 terminals. The update may fail while they run.");
     });
   });
 });

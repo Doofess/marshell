@@ -3,6 +3,7 @@
 import fs from "node:fs";
 import { spawnSync } from "node:child_process";
 import { ask, canon, deny, findGitRoot, homeKey, isMarshellRoot, key, runHook, toAbs } from "./lib.mjs";
+import { ASSIGNMENT, GIT_GLOBAL_VALUE, commandOf, programName, stripBodies, tokenize } from "./shell-words.mjs";
 
 const SHELL_TOOLS = new Set(["Bash", "PowerShell"]);
 
@@ -30,9 +31,9 @@ const AGY_INFO = new Set(["--version", "--help", "models"]);
 const REDIRECT = /^(\d|\*)?>>?(&\d)?$/;
 
 /** The program name a segment runs, without its folder or a Windows extension. */
-function programName(words) {
+function segmentProgram(words) {
   const cmd = commandOf(words);
-  return cmd ? cmd.name.replace(/\.(cmd|bat|ps1)$/, "") : "";
+  return cmd ? programName(cmd.word, true) : "";
 }
 
 // Text that only mentions agy is data in a message slot of a message command: the value of -m, --message, --grep,
@@ -72,7 +73,7 @@ function messageText(words, i) {
 function messageSegment(seg) {
   const words = seg.words.map((w) => w.t);
   if (ASSIGNMENT.test(words[0] ?? "")) return false;
-  const name = programName(seg.words);
+  const name = segmentProgram(seg.words);
   if (FOLDER_CHANGES.has(name)) return true;
   if (name === "git") return GIT_MESSAGE.has(parseGit(words.slice(1)).sub);
   if (name === "gh") return GH_MESSAGE.has((words[1] ?? "").toLowerCase());
@@ -81,7 +82,7 @@ function messageSegment(seg) {
 
 /** S9: whether a command names agy as a program, or mentions it anywhere other than a message slot. */
 function namesAgy(command, body, segs) {
-  if (segs.some((s) => programName(s.words) === "agy")) return true;
+  if (segs.some((s) => segmentProgram(s.words) === "agy")) return true;
   if (!mentionsAgy(body) && !mentionsAgy(command)) return false;
   if (!segs.every(messageSegment)) return true;
   // Nothing in the command may start another command: no `$(` or backtick outside heredoc bodies, and none inside a
@@ -98,7 +99,7 @@ function namesAgy(command, body, segs) {
 
 /** S9: `agy --version`, `--help` or `models`, alone, with output redirects at most. */
 function agyInfoOnly(segs) {
-  if (segs.length !== 1 || programName(segs[0].words) !== "agy") return false;
+  if (segs.length !== 1 || segmentProgram(segs[0].words) !== "agy") return false;
   const words = segs[0].words.map((w) => w.t);
   const args = [];
   for (let i = 1; i < words.length; i++) {
@@ -113,143 +114,8 @@ function agyInfoOnly(segs) {
 
 // ---- reading the command -----------------------------------------------------------------------------------------
 
-/** Joins continuation lines and drops heredoc bodies (bash) and here-strings (PowerShell). */
-function stripBodies(command) {
-  let s = command.replace(/\r\n?/g, "\n").replace(/\\\n/g, " ").replace(/`\n/g, " ");
-  s = s.replace(/@(['"])[ \t]*\n[\s\S]*?\n[ \t]*\1@/g, '""');
-  const out = [];
-  const pending = [];
-  let quote = null; // a quote left open at the end of the previous line
-  for (const line of s.split("\n")) {
-    if (pending.length) {
-      if (line.trim() === pending[0]) pending.shift();
-      continue;
-    }
-    out.push(line);
-    // A `<<EOF` inside quotes or after a comment opens no heredoc: the shell runs the next lines, so they stay.
-    const code = new Array(line.length).fill(false);
-    for (let i = 0; i < line.length; i++) {
-      const c = line[i];
-      if (quote) {
-        if (quote === '"' && (c === "\\" || c === "`")) i++;
-        else if (c === quote) quote = null;
-        continue;
-      }
-      if (c === "'" || c === '"') quote = c;
-      else if (c === "#" && (i === 0 || /\s/.test(line[i - 1]))) break;
-      else code[i] = true;
-    }
-    const opener = /(?<!<)<<-?[ \t]*(['"]?)([A-Za-z_][\w.-]*)\1(?!<)/g;
-    for (let m = opener.exec(line); m; m = opener.exec(line)) if (code[m.index]) pending.push(m[2]);
-  }
-  return out.join("\n");
-}
-
-/**
- * Splits a command into segments at ; && || | & newline and parentheses. Quoted text stays inside its word, so a
- * quoted string never starts a command. Each segment is `{ sep, words: [{ t, q }] }`, `sep` being the separator before it.
- */
-function tokenize(s) {
-  const segs = [];
-  let words = [];
-  let sep = "";
-  let cur = "";
-  let has = false;
-  let quoted = false;
-  const endWord = () => {
-    if (has) words.push({ t: cur, q: quoted });
-    cur = "";
-    has = false;
-    quoted = false;
-  };
-  const endSeg = (next, soft = false) => {
-    endWord();
-    const had = words.length > 0;
-    if (had) segs.push({ sep, words });
-    words = [];
-    if (had || !soft) sep = next;
-  };
-  for (let i = 0; i < s.length; i++) {
-    const c = s[i];
-    if (c === " " || c === "\t") endWord();
-    else if (c === "\n") endSeg("\n");
-    else if (c === ";") endSeg(";");
-    else if (c === "|") {
-      if (s[i + 1] === "|") {
-        i++;
-        endSeg("||");
-      } else {
-        if (s[i + 1] === "&") i++;
-        endSeg("|");
-      }
-    } else if (c === "&") {
-      if (s[i + 1] === "&") {
-        i++;
-        endSeg("&&");
-      } else if ((has && /[<>]$/.test(cur)) || s[i + 1] === ">") {
-        cur += c;
-        has = true;
-      } else if (has || words.length > 0) endSeg("&");
-      // else: PowerShell's call operator at the start of a segment, dropped
-    } else if (c === "(" || c === ")") endSeg(c, true);
-    else if (c === "#" && !has) {
-      const nl = s.indexOf("\n", i);
-      i = nl === -1 ? s.length : nl - 1;
-    } else if (c === "'") {
-      const end = s.indexOf("'", i + 1);
-      const stop = end === -1 ? s.length : end;
-      cur += s.slice(i + 1, stop);
-      has = quoted = true;
-      i = stop;
-    } else if (c === '"') {
-      let j = i + 1;
-      let buf = "";
-      while (j < s.length && s[j] !== '"') {
-        if ((s[j] === "\\" || s[j] === "`") && s[j + 1] === '"') {
-          buf += '"';
-          j += 2;
-        } else buf += s[j++];
-      }
-      cur += buf;
-      has = quoted = true;
-      i = j;
-    } else {
-      cur += c;
-      has = true;
-    }
-  }
-  endSeg("");
-  return segs;
-}
-
-const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
-
-/** Shell keywords and wrappers that come before the real command word: `do rm`, `then git`, `try { git`, `time git`. */
-const KEYWORDS = new Set(["do", "then", "else", "elif", "if", "while", "until", "time", "nohup", "!", "{", "}", "try", "catch", "finally"]);
-
-/**
- * The command word of a segment (lower case, no folder, no .exe) and its arguments, skipping shell keywords, env and
- * VAR=x prefixes.
- */
-function commandOf(words) {
-  let i = 0;
-  while (i < words.length) {
-    const { t, q } = words[i];
-    const low = t.toLowerCase();
-    if (!q && KEYWORDS.has(low)) {
-      i++;
-      if (low === "time") while (i < words.length && words[i].t.startsWith("-")) i++;
-      if (low === "catch") while (i < words.length && words[i].t.startsWith("[")) i++;
-    } else if (ASSIGNMENT.test(t)) i++;
-    else if (!q && t.toLowerCase() === "env") {
-      i++;
-      while (i < words.length && (words[i].t.startsWith("-") || ASSIGNMENT.test(words[i].t))) i++;
-    } else break;
-  }
-  if (i >= words.length) return null;
-  const name = words[i].t.replace(/\\/g, "/").split("/").pop().toLowerCase().replace(/\.exe$/, "");
-  return { name, args: words.slice(i + 1).map((w) => w.t) };
-}
+// stripBodies, tokenize, commandOf, programName and GIT_GLOBAL_VALUE are in shell-words.mjs, shared with git-guard.mjs
+// and route-cargo.mjs.
 
 /** git's subcommand and arguments, with its global options (-C dir, -c k=v, --no-pager ...) taken out. */
 function parseGit(args) {
@@ -258,7 +124,7 @@ function parseGit(args) {
   for (; i < args.length; i++) {
     const a = args[i];
     if (a === "-C") dirs.push(args[++i]);
-    else if (a === "-c" || a === "--git-dir" || a === "--work-tree" || a === "--namespace") i++;
+    else if (GIT_GLOBAL_VALUE.has(a)) i++;
     else if (!a.startsWith("-")) break;
   }
   return { dirs: dirs.filter((d) => typeof d === "string"), sub: (args[i] ?? "").toLowerCase(), rest: args.slice(i + 1) };

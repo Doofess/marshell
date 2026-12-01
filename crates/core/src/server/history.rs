@@ -28,7 +28,7 @@ use std::sync::Arc;
 const AGENTS: [&str; 4] = ["claude", "codex", "qwen", "copilot"];
 
 /// Resume's refusal when a live tab already holds the conversation.
-pub(super) const RUNNING_IN_A_TAB: &str = "This conversation is already running in a tab. Use Go to session.";
+pub(super) const RUNNING_IN_A_TAB: &str = "This conversation is already running in a terminal. Use Go to terminal.";
 
 /// Fork starts from a Claude Code conversation only.
 const FORK_CLAUDE_ONLY: &str = "Fork works only for Claude Code conversations.";

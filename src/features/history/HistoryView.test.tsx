@@ -164,17 +164,17 @@ describe("HistoryView conversation pane", () => {
     turns: [{ index: 0, at_ms: 0, prompt: "hello", items: [] }],
   };
 
-  it("shows the conversation beside the list, and the live tab for a session that is open", () => {
+  it("shows the conversation beside the list, and the live terminal for a conversation that is open", () => {
     const out = html({ entries: two, conversation: conv, liveTabFor: (e) => (e.tab_id === "t1" ? "t1" : null) });
     expect(out).toContain('aria-label="Fix the invoice rounding"');
-    expect(out).toContain("Go to session");
+    expect(out).toContain("Go to terminal");
     expect(out).not.toContain(">Resume<");
     expect(html({ entries: two, conversation: conv })).toContain(">Resume<");
   });
 
-  it("offers Go to session for a conversation whose tab is live even when the list doesn't hold it", () => {
+  it("offers Go to terminal for a conversation whose terminal is live even when the list doesn't hold it", () => {
     const out = html({ entries: [], conversation: { ...conv, tab_id: "t9" }, liveTabFor: (e) => (e.tab_id === "t9" ? "t9" : null) });
-    expect(out).toContain("Go to session");
+    expect(out).toContain("Go to terminal");
     expect(out).not.toContain(">Resume<");
     expect(html({ entries: [], conversation: { ...conv, tab_id: "" }, liveTabFor: () => "t9" })).toContain(">Resume<");
   });

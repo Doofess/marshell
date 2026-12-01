@@ -79,7 +79,7 @@ type Link = Parameters<NonNullable<HistoryViewProps["onLink"]>>[0];
 
 export type LiveHistoryProps = {
   endpoint: Endpoint;
-  /** The window's sessions: an entry whose tab is a live row among them offers "Go to session". */
+  /** The window's terminals: an entry whose terminal is a live row among them offers "Go to terminal". */
   rows: RowModel[];
   os: Os;
   /** The size a resumed session starts at. */

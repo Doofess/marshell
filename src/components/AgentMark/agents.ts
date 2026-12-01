@@ -30,7 +30,7 @@ export const AGENT_NAMES: Record<AgentId, string> = {
   grok: "Grok",
   kimi: "Kimi",
   deepseek: "DeepSeek",
-  generic: "Custom agent",
+  generic: "Own agent",
 };
 
 export const MARK_PATHS: Record<AgentId, string> = {

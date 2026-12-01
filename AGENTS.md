@@ -6,14 +6,16 @@ Marshell is a Windows-first desktop terminal session manager for AI coding-agent
 
 ## Read before changing code
 
-- `docs/PLAN.md` is the detailed product, UX, architecture, and implementation plan. Its UX and accessibility decisions are binding. §9 lists the phases and, per slice, the decisions the user made.
+- The spec issue of the slice you work on, on GitHub: its decisions and acceptance criteria, with its tickets as sub-issues (`docs/agents/issue-tracker.md` says how to read one). What comes next, and what blocks it, is the road map, pinned issue #236.
+- `docs/PLAN.md` is the detailed product, UX, architecture, and implementation plan. Its UX and accessibility decisions are binding. §9's per-slice decision lists are the history of slices already built.
+- `GLOSSARY.md` holds the project's words, and `docs/adr/` its hard-to-reverse choices. Use the glossary's words, and read the ADRs that touch the area you work in.
 - `docs/BRIEF.md` records the original brief and amendments. Prefer the amendments and the detailed plan where older text conflicts.
-- `docs/superpowers/plans/` holds one implementation plan per slice; the newest one for the area you touch says what was built and why.
+- `docs/superpowers/plans/` is history: one plan per slice built before the spec issues, each saying what was built and why.
 - `docs/research/` and `docs/spikes/` contain evidence and platform constraints; check relevant material before changing adapter behavior or infrastructure.
 - For Codex CLI adapter, hook, or instruction-file work, read `docs/research/codex-cli.md` first; it records verified behavior, source links, known fixture mismatches, and open verification items.
 - `docs/IDEAS.md` is a scratchpad, not a commitment.
 
-The codebase is still being built. Treat the source and current phase plans as authoritative for what exists today; do not assume every planned feature is implemented.
+The codebase is still being built. Treat the source as authoritative for what exists today; do not assume every planned feature is implemented.
 
 ## Project map
 
@@ -34,7 +36,8 @@ Use pnpm for the frontend and Cargo for Rust; both versions are pinned (`package
 - `pnpm tauri dev`: run the desktop app.
 - `pnpm test`: frontend tests (Vitest in a node environment with no DOM; components are tested through `renderToStaticMarkup`). One file: `pnpm test <path>`.
 - `pnpm build`: TypeScript check and Vite production build.
-- `cargo test --workspace -j 4`: Rust tests. One crate: `cargo test -p marshell-core -j 4`. More jobs can run rustc out of memory on the development PC.
+- `cargo test --workspace -j 4`: Rust tests. One crate: `cargo test -p marshell-core -j 4`.
+- Every cargo command but `cargo fmt`, and every pnpm script that builds Rust, waits on one machine-wide lock and runs at `-j 4`: rustc ran out of memory above `-j 4`, and a shared target folder breaks tests. A project hook in `.claude/settings.json` routes each one through the lock. A CLI that doesn't apply that hook's rewrite runs the wrapper itself: `node .claude/hooks/cargo-lock.mjs cargo <args>`, or `node .claude/hooks/cargo-lock.mjs pnpm <script>`.
 - `pnpm check:generated`: fails when `src/generated/` is stale or uses `bigint`.
 - `cargo fmt --all` and `cargo clippy --workspace --all-targets -- -D warnings`.
 
@@ -60,7 +63,7 @@ A tag `v0.1.0-alpha.N` starts the release workflow (`.github/workflows/release.y
 - Avoid unrelated cleanup. Inspect `git status` before editing and do not overwrite or revert pre-existing user changes.
 - Follow nearby code style and make focused changes. New dependencies follow the policy in `SCOPE.md`.
 - Commit messages read `type(scope): what changed, as a sentence`, as in `git log`.
-- Every branch is worked in its own git worktree, and the main checkout stays on `main`. Another slice's worktree and plan ledger are never yours to touch. (Where each CLI keeps its worktrees is in that CLI's own file; Claude Code's is in `CLAUDE.md`.)
+- Every branch is worked in its own git worktree, and the main checkout stays on `main`. Another agent's or another slice's worktree is never yours to touch. (Where each CLI keeps its worktrees is in that CLI's own file; Claude Code's is in `CLAUDE.md`.)
 - A review grades by what a person using Marshell gets if the branch ships:
   - first: data loss, a security hole, a crash, and a write to a real user config;
   - next: a broken keyboard or forced-colors path, and an unmet plan decision;
@@ -69,6 +72,7 @@ A tag `v0.1.0-alpha.N` starts the release workflow (`.github/workflows/release.y
 
 ## Gotchas
 
+- The code calls a terminal a session or a tab (`SessionInfo`, `tab_id`, `/v1/sessions`), on purpose: `docs/adr/0002-code-keeps-session-and-tab-names.md`.
 - xterm.js 6 on Windows: Ctrl+V reaches the CLI as ^V and fires no paste event, and Ctrl+Shift+V is the terminal's paste.
 - Enabling Tauri's native file drop disables in-page HTML5 drag and drop on Windows.
 - The webview's CSP allows only the app and loopback. A request to anywhere else is blocked in dev and in the build, and shows only as a CSP error in the webview console.
@@ -77,7 +81,7 @@ A tag `v0.1.0-alpha.N` starts the release workflow (`.github/workflows/release.y
 
 ## Tool files other agents load
 
-- **`.mcp.json`:** Claude Code, Copilot CLI (in a trusted folder) and Qwen Code (after approval) all read it.
+- **`.mcp.json`:** Copilot CLI (in a trusted folder) and Qwen Code (after approval) read it. Claude Code's settings approve none of its servers: Claude Code's agents bring their own in their agent files.
   - **`webview`** attaches to the dev app's webview over CDP (port 9333), for live checks only. Never call its `select_page` (it can bring the window to the front), `new_page` or `close_page`. It starts through `cmd /c npx`, so for now the entry works on Windows only.
   - **`microsoft-learn` and `context7`** are documentation servers. A query names a library or an API and a topic, never project details, paths or code.
 - **`.claude/settings.json` hooks:** by `docs/research/2026-11-06-copilot-cli.md`, Copilot CLI loads them too. One of them refuses `gh pr merge` until a pre-merge review of the PR's head commit is recorded with Claude Code's `pre-merge-review` skill. An agent that can't record one leaves the merge to the user.
