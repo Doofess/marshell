@@ -81,7 +81,7 @@ A tag `v0.1.0-alpha.N` starts the release workflow (`.github/workflows/release.y
 
 ## Tool files other agents load
 
-- **`.mcp.json`:** Copilot CLI (in a trusted folder) and Qwen Code (after approval) read it. Claude Code's settings approve none of its servers: Claude Code's agents bring their own in their agent files.
+- **`.mcp.json`:** Copilot CLI (in a trusted folder) and Qwen Code (after approval) read it. Claude Code's settings disable all of its servers (`disabledMcpjsonServers`), and Claude Code's agents bring their own in their agent files.
   - **`webview`** attaches to the dev app's webview over CDP (port 9333), for live checks only. Never call its `select_page` (it can bring the window to the front), `new_page` or `close_page`. It starts through `cmd /c npx`, so for now the entry works on Windows only.
   - **`microsoft-learn` and `context7`** are documentation servers. A query names a library or an API and a topic, never project details, paths or code.
 - **`.claude/settings.json` hooks:** by `docs/research/2026-11-06-copilot-cli.md`, Copilot CLI loads them too. One of them refuses `gh pr merge` until a pre-merge review of the PR's head commit is recorded with Claude Code's `pre-merge-review` skill. An agent that can't record one leaves the merge to the user.

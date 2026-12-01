@@ -72,7 +72,8 @@ Every count comes from the test runner's run on this head. A section with nothin
 2. **The known flake:** a failure in `a_status_line_update_does_not_cancel_the_held_done` is the known hook timing flake. It gets one rerun (`gh run rerun <run id> --failed`), and the PR summary names it. Any other failure, or a second failure of that test, is a real failure.
 3. **Check that the pre-merge gate is live.** Run `echo gh pr merge 999999` with the Bash tool.
    - The gate reads merge text anywhere in a command, so it must refuse the call ("Merge refused: could not read PR 999999 …").
-   - If the command runs and prints the text instead, the gate isn't live. The cause is a missing Python, a missing `~/.claude/skills/pre-merge-review/gate.py`, or the hook not loaded. Stop and tell the user; don't merge.
+   - If the command runs and prints the text instead, the gate's hook isn't loaded. Stop and tell the user; don't merge.
+   - A missing Python or `~/.claude/skills/pre-merge-review/gate.py` refuses every shell call instead, with a hook error, and the SessionStart note names the cause.
 4. **Pre-merge review:** follow the `pre-merge-review` skill for the PR's URL: auto-merge off, `/code-review` at `high` on the head commit, triage, fixes, record. New commits mean a new head and a new review.
 5. **Merge:** once CI is green and the review is recorded for the current head, `gh pr merge <n> --merge --match-head-commit <head sha>` (the repo's style). `<head sha>` is the full 40-character `headRefOid` from `gh pr view <n> --json headRefOid`. The gate compares the whole value and refuses a short one.
 6. **Fast-forward the main checkout.** The main checkout is the first path that `git worktree list` prints (`C:/dev/Airport` on the desktop).

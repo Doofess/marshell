@@ -125,7 +125,7 @@ The lead's section.
 - **Language servers:** use them for definitions, references and types before grepping. When a server and the build disagree, `cargo` and `pnpm build` decide.
 - **frontend-design:** `docs/PLAN.md` and `.claude/rules/ui.md` win over it wherever they speak.
 - **`/code-review`** means Claude Code's built-in review. Matt Pocock's is always named in full, `/mattpocock-skills:code-review`.
-- **MCP servers come only through agents.** The lead loads none, and `.claude/settings.json` approves none from `.mcp.json`, which stays for the other agent CLIs. `webview` is in the live checker's file alone; `context7` and `microsoft-learn` are in the builders', the writers' and the scout's.
+- **MCP servers come only through agents.** The lead loads none: `.claude/settings.json` lists every `.mcp.json` server in `disabledMcpjsonServers`, which rejects it in every permission mode, bypass included. `.mcp.json` stays for the other agent CLIs, and a server added there goes on that list too. `webview` is in the live checker's file alone; `context7` and `microsoft-learn` are in the builders', the writers' and the scout's. An agent file defines each server inline, since a bare name resolves through `.mcp.json` and is rejected with it.
 - **No dynamic workflow** (the Workflow tool, `/batch`, `ultracode`) and no agent team unless the owner asks for one in this session. `/setup-review` is the owner's to type.
 - **Cargo:** `CARGO_BUILD_JOBS=4` is set for every session and agent, under the cargo lock (Running agents). Run cargo and pnpm checks in the foreground, one command per call.
 - **Editing:** change files with Edit and Write. A Python or shell heredoc that rewrites a file fails often here, and it goes around the file guard.

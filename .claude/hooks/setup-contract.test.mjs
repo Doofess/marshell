@@ -3,7 +3,7 @@
 // as sections of their own, beside these.
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
@@ -26,24 +26,89 @@ describe('project settings (#251)', () => {
     assert.deepEqual((settings.permissions?.deny ?? []).filter(named), []);
   });
 
-  test('Claude Code approves no .mcp.json server, and .mcp.json keeps its three for the other CLIs', () => {
-    // Why: the lead loads no MCP server; agents bring their own in frontmatter, and Copilot CLI and Qwen Code still
-    // read .mcp.json.
+  test('Claude Code disables every .mcp.json server, and .mcp.json keeps its three for the other CLIs', () => {
+    // Why: the lead loads no MCP server. Under bypassPermissions with skipDangerousModePermissionPrompt (the owner's
+    // user settings) Claude Code approves a pending .mcp.json server by itself; a name in disabledMcpjsonServers is
+    // rejected before that step (docs/research/2026-12-01-mcp-disable.md). Copilot CLI and Qwen Code still read
+    // .mcp.json and read no MCP key from Claude Code's settings.
+    const servers = Object.keys(readJson('.mcp.json').mcpServers).sort();
+    assert.deepEqual(servers, ['context7', 'microsoft-learn', 'webview']);
+    const disabled = settings.disabledMcpjsonServers ?? [];
+    assert.deepEqual(servers.filter((name) => !disabled.includes(name)), [], '.mcp.json servers missing from disabledMcpjsonServers');
     assert.equal('enabledMcpjsonServers' in settings, false);
     assert.equal(settings.enableAllProjectMcpServers ?? false, false);
-    assert.deepEqual(Object.keys(readJson('.mcp.json').mcpServers).sort(), ['context7', 'microsoft-learn', 'webview']);
   });
 
-  test("the pre-merge gate reads Bash, PowerShell and Monitor commands, and fails closed", () => {
-    const gates = (settings.hooks?.PreToolUse ?? []).flatMap((group) =>
+  const gates = () =>
+    (settings.hooks?.PreToolUse ?? []).flatMap((group) =>
       group.hooks.filter((hook) => hook.command.includes('pre-merge-review/gate.py')).map((hook) => ({ group, hook })),
     );
-    assert.equal(gates.length, 1);
-    const { group, hook } = gates[0];
+
+  test("the pre-merge gate reads Bash, PowerShell and Monitor commands, and fails closed", () => {
+    assert.equal(gates().length, 1);
+    const { group, hook } = gates()[0];
     // Why Monitor: it runs a shell command too, so a `gh pr merge` started from it must not skip the reviewed head.
     assert.deepEqual(group.matcher.split('|').sort(), ['Bash', 'Monitor', 'PowerShell']);
-    // Why: a gate hook that can't run (no python, a syntax error) would let the merge through; block makes it refuse.
+    // Why: block refuses the call when the hook exits non-zero, so a missing python or gate.py refuses instead of
+    // letting a merge through. It works only while the command's exit status is the gate's own: a trailing
+    // `; exit 0` or `|| true` turned that failure into an allow before #267.
     assert.equal(hook.onFailure, 'block');
+    assert.equal(hook.command, 'python -I -S ~/.claude/skills/pre-merge-review/gate.py check');
+  });
+
+  /** The shell Claude Code runs a command hook in: Git Bash on Windows, sh elsewhere (its hooks docs, "Exec form and shell form"). */
+  function hookShell() {
+    if (process.platform !== 'win32') return 'sh';
+    if (process.env.CLAUDE_CODE_GIT_BASH_PATH) return process.env.CLAUDE_CODE_GIT_BASH_PATH;
+    const exec = spawnSync('git', ['--exec-path'], { encoding: 'utf8' }).stdout.trim(); // <Git>/mingw64/libexec/git-core
+    const bash = path.resolve(exec, '..', '..', '..', 'bin', 'bash.exe');
+    assert.ok(existsSync(bash), `no Git Bash at ${bash}`);
+    return bash;
+  }
+
+  /** The gate's settings command, run as its hook runs, with a scratch home and a tool call on stdin. */
+  function runGate(home, command, extraEnv = {}) {
+    const set = { HOME: home, USERPROFILE: home, ...extraEnv };
+    // Windows env names ignore case, so a replaced variable goes first under any spelling (Path, PATH).
+    const kept = Object.entries(process.env).filter(([k]) => !Object.keys(set).some((s) => s.toLowerCase() === k.toLowerCase()));
+    return spawnSync(hookShell(), ['-c', gates()[0].hook.command], {
+      input: JSON.stringify({ tool_name: 'Bash', tool_input: { command }, cwd: home }),
+      encoding: 'utf8',
+      env: { ...Object.fromEntries(kept), ...set },
+    });
+  }
+
+  test("the gate's settings command exits non-zero when it can't run, so onFailure blocks, and exits 0 when it can", () => {
+    // Why: a wiring that exits 0 on failure lets a merge through unreviewed, and one that fails on success refuses
+    // every shell call; both are pinned by running the command, not by reading it.
+    const home = mkdtempSync(path.join(os.tmpdir(), 'gate-home-'));
+    try {
+      const missing = runGate(home, 'gh pr merge 1');
+      assert.notEqual(missing.status, 0, 'gate.py missing');
+      const gateDir = path.join(home, '.claude', 'skills', 'pre-merge-review');
+      mkdirSync(gateDir, { recursive: true });
+      // A stand-in with the real gate's contract: `check`, the tool call on stdin, a deny JSON for a merge, exit 0.
+      writeFileSync(
+        path.join(gateDir, 'gate.py'),
+        [
+          'import json, sys',
+          "if sys.argv[1:] != ['check'] or not sys.flags.isolated or not sys.flags.no_site: sys.exit(3)",
+          "command = json.load(sys.stdin)['tool_input']['command']",
+          "if 'gh pr merge' in command:",
+          "    print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny'}}))",
+          '',
+        ].join('\n'),
+      );
+      const allowed = runGate(home, 'ls');
+      assert.deepEqual([allowed.status, allowed.stdout], [0, ''], allowed.stderr);
+      const merge = runGate(home, 'gh pr merge 1');
+      assert.equal(merge.status, 0, merge.stderr);
+      assert.equal(JSON.parse(merge.stdout).hookSpecificOutput.permissionDecision, 'deny');
+      const noPython = runGate(home, 'ls', { PATH: '' });
+      assert.notEqual(noPython.status, 0, 'python not found');
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 
   test('cargo runs through the machine-wide lock: route-cargo reads Bash, PowerShell and Monitor, and fails open (#259)', () => {
@@ -187,8 +252,8 @@ describe('the six area builders and the two writers (#260)', () => {
   });
 
   test('each brings context7 and microsoft-learn in its own frontmatter, defined as .mcp.json defines them', () => {
-    // Why: the lead loads no MCP server, and Claude Code no longer approves .mcp.json; an agent's own servers start
-    // for that agent only.
+    // Why: the lead loads no MCP server, as settings disable .mcp.json's; an agent's own servers start for that agent
+    // only.
     const shared = readJson('.mcp.json').mcpServers;
     for (const name of Object.keys(AREA_AGENTS)) {
       const servers = serversOf(agents[name].keys.mcpServers);
@@ -516,6 +581,17 @@ describe('MCP servers and guards across every agent file (#261)', () => {
   const agents = allAgents();
   /** The agents whose frontmatter names a server, in mcpServers, tools or disallowedTools. */
   const naming = (server) => Object.keys(agents).filter((name) => agents[name].front.includes(server)).sort();
+
+  test("every agent's MCP server is defined inline, never named bare", () => {
+    // Why: an inline server has agent scope and skips disabledMcpjsonServers; a bare name resolves through .mcp.json,
+    // whose servers settings disable, so it would start nothing (docs/research/2026-12-01-mcp-disable.md).
+    for (const [name, { keys }] of Object.entries(agents)) {
+      for (const line of Array.isArray(keys.mcpServers) ? keys.mcpServers : []) {
+        if (/^ {2}- /.test(line)) assert.match(line, /^ {2}- [\w-]+:$/, `${name}: ${line.trim()}`);
+      }
+      assert.ok(typeof keys.mcpServers !== 'string' || keys.mcpServers === '', `${name}: mcpServers written on one line`);
+    }
+  });
 
   test('webview appears in no agent but the live checker', () => {
     assert.deepEqual(naming('webview'), ['live-checker']);
