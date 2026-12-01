@@ -1006,6 +1006,8 @@ describe("S10: discards of uncommitted work are refused in every session", () =>
     "pwsh -c 'git restore a.txt'",
     "pwsh -NoProfile -Command 'git checkout -- .'",
     'echo "git checkout -- ." | bash',
+    "git checkout -- . 2>&1",
+    "git checkout a.txt >/dev/null",
   ];
   for (const [tool, run] of TOOLS) {
     for (const c of bad) test(`${tool}: ${c}`, () => denied(run(c, { cwd: dir }), R.S10));
@@ -1086,6 +1088,12 @@ describe("S10: what isn't a discard passes, in Bash, PowerShell and Monitor", ()
     'grep -n "git checkout -- ." docs/x.md',
     "echo git restore a.txt",
     'bash -c "git restore --staged a.txt"',
+    // An output redirect is the shell's, not a path (#272's review).
+    "git checkout feature 2>&1",
+    "git checkout feature >/dev/null",
+    "git checkout feature > out.txt",
+    "git checkout feature 2>$null",
+    "git restore --staged a.txt 2>&1",
   ];
   for (const [tool, run] of TOOLS) {
     for (const c of ok) test(`${tool}: ${c}`, () => none(run(c, { cwd: dir })));
@@ -1174,6 +1182,7 @@ describe("S11: global and system git config writes are refused in every session"
     "git status; git config --global init.defaultBranch main",
     // A scratch GIT_CONFIG_GLOBAL isn't read: git config --file <scratch file> is the way to a scratch config.
     "GIT_CONFIG_GLOBAL=/tmp/g git config --global user.name t",
+    "git config --global user.name t 2>&1",
   ];
   for (const [tool, run] of TOOLS) {
     for (const c of bad) test(`${tool}: ${c}`, () => denied(run(c), R.S11));
@@ -1208,6 +1217,11 @@ describe("S11: config reads and a clone's own config pass, in Bash, PowerShell a
     "git -c user.name=t -c user.email=t@example.invalid commit -m x",
     'git commit -m "docs: git config --global is refused"',
     'grep -rn "git config --global" docs/',
+    // A key alone is a read; an output redirect after it is the shell's (#272's review).
+    "git config --global user.email 2>&1",
+    "git config --global user.email 2>/dev/null",
+    "git config --global user.email 2>$null",
+    "git config --global user.email > out.txt",
   ];
   for (const [tool, run] of TOOLS) {
     for (const c of ok) test(`${tool}: ${c}`, () => none(run(c, { cwd: dir })));
@@ -1299,6 +1313,23 @@ describe("S8: Rust commit needs cargo fmt", () => {
   test("unformatted .rs staged, PowerShell Set-Location", cargo, () => {
     const dir = rustRepo(UNFORMATTED);
     denied(ps(`Set-Location "${dir}"; git commit -m "x"`, { cwd: os.tmpdir(), ...opts }), R.S8);
+  });
+  // #272's review: a commit after popd, or after a cd to a $HOME path, is still checked where the commit runs.
+  test("unformatted .rs staged, pushd src && cargo test && popd && git commit", cargo, () => {
+    const dir = rustRepo(UNFORMATTED);
+    denied(shell("pushd src && cargo test && popd && git commit -m x", { cwd: dir, ...opts }), R.S8);
+  });
+  test("unformatted .rs staged, cd \"$HOME/<repo>\" && git commit", cargo, () => {
+    const dir = rustRepo(UNFORMATTED);
+    // Home is the repo's parent; cargo keeps the real toolchain folders.
+    const env = {
+      ...process.env,
+      USERPROFILE: path.dirname(dir),
+      HOME: path.dirname(dir),
+      CARGO_HOME: process.env.CARGO_HOME ?? path.join(os.homedir(), ".cargo"),
+      RUSTUP_HOME: process.env.RUSTUP_HOME ?? path.join(os.homedir(), ".rustup"),
+    };
+    denied(shell(`cd "$HOME/${path.basename(dir)}" && git commit -m x`, { cwd: os.tmpdir(), env }), R.S8);
   });
   test("formatted .rs staged gives no decision", cargo, () => {
     const dir = rustRepo(FORMATTED);

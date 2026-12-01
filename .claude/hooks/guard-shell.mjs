@@ -547,10 +547,21 @@ function evaluate(command, cwd, lang) {
     if (startsApp(run, dir) && !scratchSet(lang === "PowerShell" ? psAssignments(body) : bashAssignments(segs, at))) found(deny(S6));
     if (uninstallsWithConsent(run, seg.sep === "|")) found(deny(S6U));
 
-    // directory changes, for S6's cargo run in the app's crate
+    // directory changes, for S6's cargo run in the app's crate and S8's commit folder
     if (["cd", "chdir", "set-location", "sl", "pushd", "push-location"].includes(name)) {
       const target = plain.find((a) => a.toLowerCase() !== "/d" && a !== "-");
       if (target && dir) dir = toAbs(target, dir);
+    }
+
+    // S8: a commit typed in the command is checked in this folder, which keeps its place across popd and expands
+    // $HOME, where readGit gives up (#272's review); readGit adds the commits it reads in runners and scripts.
+    if (name === "git") {
+      const g = parseGitWords(args);
+      if (g.sub === "commit") {
+        let target = dir;
+        for (const d of g.dirs) target = target ? toAbs(d, target) : toAbs(d);
+        if (target) commitTargets.push(target);
+      }
     }
   }
 
@@ -579,9 +590,9 @@ function evaluate(command, cwd, lang) {
     } else if (sub === "commit" && call.loc !== UNKNOWN) commitTargets.push(call.loc);
   }
 
-  // S8 last: it starts processes, so it runs only when nothing cheaper has already denied.
+  // S8 last: it starts processes, so it runs only when nothing cheaper has already denied. Each folder is checked once.
   if (!denial) {
-    for (const target of commitTargets) {
+    for (const target of new Map(commitTargets.map((t) => [key(t), t])).values()) {
       if (rustNeedsFmt(target)) {
         found(deny(S8));
         break;

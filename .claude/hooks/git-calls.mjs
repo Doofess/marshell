@@ -83,7 +83,7 @@ export function readGit(command, cwd, tool) {
     let d = dir;
     let prev = null; // the command before a `|`, which feeds the next one's stdin
     for (const seg of tokenize(body)) {
-      const cmd = commandOf(seg.words);
+      const cmd = commandOf(withoutOutputRedirects(seg.words));
       const stdin = seg.sep === "|" ? prev : null;
       prev = cmd;
       if (!cmd) continue;
@@ -213,7 +213,27 @@ export function readGit(command, cwd, tool) {
   return { calls, ghCalls, problems };
 }
 
-const STDIN_SCRIPT = "a shell that reads its script from stdin, which the guard can't read; run git directly";
+// An unquoted output redirect: `>`, `>>`, `2>`, `&>`, PowerShell's `*>`, alone (its target the next word), with its
+// target attached (`2>/dev/null`, `2>$null`) or onto another stream (`2>&1`).
+const OUTPUT_REDIRECT = /^(?:\d+|&|\*)?>>?/;
+const BARE_REDIRECT = /^(?:\d+|&|\*)?>>?$/;
+
+/**
+ * A segment's words without its output redirects, which are the shell's and never an argument. Why: `git checkout x
+ * 2>&1` read `2>&1` as a path, and `git config --global k 2>&1` as a value to write (#272's review). An input redirect
+ * (`<`) stays: a shell reads its script from it.
+ */
+function withoutOutputRedirects(words) {
+  const out = [];
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    if (w.q || !OUTPUT_REDIRECT.test(w.t)) out.push(w);
+    else if (BARE_REDIRECT.test(w.t)) i++; // its target is the next word
+  }
+  return out;
+}
+
+const STDIN_SCRIPT ="a shell that reads its script from stdin, which the guard can't read; run git directly";
 const ENCODED = "an encoded PowerShell command, which the guard can't read; run git directly";
 // pwsh options whose value is the next word, not a script or a command.
 const PWSH_VALUE = /^-(executionpolicy|ep|ex|workingdirectory|wd|outputformat|of|o|inputformat|if|windowstyle|w|configurationname|config|settingsfile|custompipename|version|v)$/i;
