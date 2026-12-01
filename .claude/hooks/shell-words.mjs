@@ -264,12 +264,29 @@ export function programName(word, bare = false) {
 }
 
 const TAURI_RUNNERS = new Set(["pnpm", "npm", "npx", "yarn", "bun", "bunx", "pnpx", "cargo"]);
+// Each runner's own options that take the next word as their value (`pnpm -C . tauri dev`); `--flag=value` is one word.
+const RUNNER_VALUE_FLAGS = {
+  pnpm: new Set(["-C", "--dir", "--filter", "-F"]),
+  npm: new Set(["--prefix", "-w", "--workspace"]),
+  yarn: new Set(["--cwd"]),
+  cargo: new Set(["--color", "--config", "-Z", "--manifest-path", "-C"]),
+};
+
+/** The index of a runner's first word: past its own options, their values and cargo's `+toolchain`. -1 when none. */
+export function runnerWord(name, args) {
+  const takes = RUNNER_VALUE_FLAGS[name];
+  for (let i = 0; i < args.length; i++) {
+    if (takes?.has(args[i])) i++;
+    else if (!args[i].startsWith("-") && !(name === "cargo" && args[i].startsWith("+"))) return i;
+  }
+  return -1;
+}
 // tauri's options that take a value, so `tauri --config dev build` runs build.
 const TAURI_VALUE_FLAGS = new Set(["-c", "--config", "-f", "--features", "-t", "--target"]);
 
 /**
  * Whether a command (its programName and arguments) runs `tauri dev`: tauri itself (`tauri`, `cargo-tauri`), or tauri
- * as a runner's first word that isn't a flag (after `run` or `exec`), and then dev as tauri's first word that is
+ * as a runner's first word (runnerWord; after `run` or `exec`), and then dev as tauri's first word that is
  * neither a flag nor a flag's value. tauri or dev anywhere else is a package name, an option's value or a filter
  * (`cargo tree -i tauri -e dev`). One reading for guard-shell.mjs's S6 and route-cargo.mjs's Monitor hint.
  */
@@ -278,7 +295,7 @@ export function isTauriDev(name, args) {
   let rest;
   if (name === "tauri" || name === "cargo-tauri") rest = words;
   else if (TAURI_RUNNERS.has(name)) {
-    let i = words.findIndex((a) => !a.startsWith("-"));
+    let i = runnerWord(name, args);
     if (name !== "cargo" && (words[i] === "run" || words[i] === "exec")) i = words.findIndex((a, k) => k > i && !a.startsWith("-"));
     if (i < 0 || words[i] !== "tauri") return false;
     rest = words.slice(i + 1);

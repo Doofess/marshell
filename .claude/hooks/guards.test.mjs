@@ -718,6 +718,13 @@ describe("S6: one reading of a tauri dev, shared with route-cargo", () => {
     "npx tauri dev",
     `${LOCK} pnpm tauri dev`,
     `${LOCK} cargo tauri dev`,
+    // The runner's own options and their values, and cargo's +toolchain, come before its first word.
+    "pnpm -C . tauri dev",
+    "pnpm --dir . tauri dev",
+    "pnpm --filter marshell tauri dev",
+    "npm --prefix . run tauri dev",
+    "cargo +stable tauri dev",
+    "cargo --color always run -p marshell-app",
   ];
   // tauri or dev somewhere else: a package name, an option's value, a test filter.
   const others = [
@@ -734,6 +741,9 @@ describe("S6: one reading of a tauri dev, shared with route-cargo", () => {
     "cargo tree -i tauri",
     "cargo update -p tauri",
     "pnpm tauri build --config dev",
+    "pnpm -C . build",
+    "pnpm --filter x test",
+    "cargo +stable test",
   ];
   const tools = { Bash: shell, PowerShell: ps, Monitor: monitor };
   for (const [tool, run] of Object.entries(tools)) {
