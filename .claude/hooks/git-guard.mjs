@@ -9,10 +9,15 @@
 //           `git merge --ff-only <integration branch>` or `git switch -c <name> <ref>`.
 // merger:   a commit, merge or other history change where main is checked out; a checkout or switch to main; a write
 //           of main's ref; a push of main, every forced push, and every push but `git push [-u] origin <branch>`;
-//           every `git worktree` but `list` (the lead removes builder worktrees after the PR merges); every
-//           `reset --hard` or `--merge`, and every `reset --keep` but `HEAD~1`, which undoes its own last merge.
+//           every `git worktree` but `list` (the lead removes builder worktrees after the PR merges); the builder's
+//           discards, since it works in the lead's own checkout; and every reset but `reset --keep HEAD~1`, which
+//           undoes its own last merge.
 // scout:    the builder's discards, and every push but `git push [-u] origin research-<topic>`.
 // reviewer: every git command that changes state (an allowlist of reads).
+// Builder, scout and merger: `git branch` with a delete, force or move flag (SCOPE.md asks first before an unmerged
+// branch is deleted, and the lead removes branches after the PR merges); listing and creating a branch pass.
+// Every role but the reviewer may run `merge --abort`, `cherry-pick --abort` and `revert --abort`, while `reset --merge`
+// stays refused: it is the flow's way to back out of a conflict (merger.md's step 3, a builder merging the integration tip).
 // Every role: a git alias set with -c or `git config`, and a subcommand git doesn't have (an alias), are refused,
 // since the guard can't read what they run.
 // gh: the builder, scout and reviewer only read (issue view|list, pr view|list|diff|checks, repo view, label list,
@@ -30,7 +35,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 // Set from lib.mjs and shell-words.mjs inside the hook's try, so a load failure is a refusal.
-let readInput, toAbs, commandOf, stripBodies, tokenize, programName, GIT_GLOBAL_VALUE;
+let readInput, toAbs, commandOf, readable, substitutions, tokenize, programName, GIT_GLOBAL_VALUE;
 
 // Monitor runs its command in Bash, and agents wire this guard on it too, so its command is read like Bash's.
 const SHELL_TOOLS = new Set(["Bash", "PowerShell", "Monitor"]);
@@ -140,7 +145,7 @@ function collect(text, cwd, envLocated, tool) {
       problems.push("a command nested deeper than the guard reads");
       return;
     }
-    const body = stripBodies(src);
+    const body = readable(src, lang);
     // `$(...)` and Bash backticks run their command wherever they stand, inside double quotes too.
     for (const s of substitutions(body, lang)) {
       if (s.program) problems.push(SUBSTITUTED_PROGRAM);
@@ -214,9 +219,6 @@ function collect(text, cwd, envLocated, tool) {
     const scriptPath = /[\\/]/.test(cmd.word) && (/\.(sh|bash|ps1|cmd|bat)$/.test(name) || isShebangScript(cmd.word, d));
     if (scriptPath) return readScript(cmd.word, d, depth);
     if (name === "." || name === "source") return readScript(args[0], d, depth);
-    // A PowerShell script block after a cmdlet (`ForEach-Object { git ... }`, `Invoke-Command -ScriptBlock { ... }`).
-    const block = args.indexOf("{");
-    if (block >= 0) again(args.slice(block + 1).filter((a) => a !== "}"));
     // Wrappers that run the rest of their words as a command.
     if (["command", "exec", "builtin", "nice", "sudo", "wsl", "call", "start-job"].includes(name)) {
       return again(args.filter((a, i) => !(i === 0 && a.startsWith("-"))));
@@ -317,39 +319,6 @@ function isShebangScript(word, d) {
   }
 }
 
-/**
- * The command substitutions in a command: `$(...)` (Bash and PowerShell) and backticks (Bash), outside single quotes,
- * as `{ inner, program }`; `program` when the substitution stands where a program does and has arguments after it.
- */
-function substitutions(body, lang) {
-  const out = [];
-  let quote = null;
-  const add = (start, end, inner) => {
-    const before = body.slice(0, start);
-    const program = !quote && /(^|[;&|({\n]|\b(then|do|else|elif|if|while|until|time|nohup))\s*$/.test(before) && /^[ \t]+[^\s;&|)#]/.test(body.slice(end));
-    out.push({ inner, program });
-  };
-  for (let i = 0; i < body.length; i++) {
-    const c = body[i];
-    if (quote === "'") {
-      if (c === "'") quote = null;
-    } else if ((c === "\\" && lang === "Bash") || (c === "`" && lang === "PowerShell")) i++;
-    else if (c === '"') quote = quote ? null : '"';
-    else if (c === "'" && !quote) quote = "'"; // inside double quotes a ' is only a character
-    else if (c === "$" && body[i + 1] === "(") {
-      const j = closingParen(body, i + 1);
-      add(i, j + 1, body.slice(i + 2, j));
-      i = j;
-    } else if (c === "`" && lang === "Bash") {
-      const j = body.indexOf("`", i + 1);
-      if (j < 0) break;
-      add(i, j + 1, body.slice(i + 1, j));
-      i = j;
-    }
-  }
-  return out;
-}
-
 /** Whether position `at` in `s` lies inside single or double quotes. */
 function quotedAt(s, at, lang) {
   let quote = null;
@@ -362,21 +331,6 @@ function quotedAt(s, at, lang) {
     else if (c === "'" && !quote) quote = "'";
   }
   return quote !== null;
-}
-
-/** The index of the `)` that closes the `(` at `open`, past quoted text; the end of `s` when none does. */
-function closingParen(s, open) {
-  let depth = 0;
-  for (let j = open; j < s.length; j++) {
-    const c = s[j];
-    if (c === "'" || c === '"') {
-      const k = s.indexOf(c, j + 1);
-      if (k < 0) return s.length;
-      j = k;
-    } else if (c === "(") depth++;
-    else if (c === ")" && --depth === 0) return j;
-  }
-  return s.length;
 }
 
 // ---- reading git's arguments -------------------------------------------------------------------------------------
@@ -575,9 +529,25 @@ function discardProblem(call) {
   if (sub === "update-ref") return "git update-ref, which moves a branch's ref under whoever works on it";
   return null;
 }
+
+// git branch's flags that delete, force or move a branch (-C copies over one by force).
+const BRANCH_DROP = ["-d", "-D", "--delete", "-f", "--force", "-m", "-M", "--move", "-C"];
+
+/**
+ * The builder's, scout's and merger's git branch: listing and creating pass; deleting, forcing or moving a branch is
+ * refused, since SCOPE.md asks first before an unmerged branch is deleted and the lead removes branches after the PR merges.
+ */
+function branchProblem(call) {
+  if (call.sub !== "branch") return null;
+  const r = parts(call.rest, BRANCH_VALUE);
+  const flag = r.flags.find((f) => BRANCH_DROP.includes(f.split("=")[0])) ?? r.flags.find((f) => ["d", "D", "f", "m", "M", "C"].some((c) => shortHas(f, c)));
+  if (!flag) return null;
+  return `git branch ${flag}, which deletes, forces or moves a branch another agent may work on; the lead removes branches after the PR merges`;
+}
+
 function builderProblem(call) {
   if (publishes(call)) return `a push (git ${call.sub}); commit on your branch and report: the merger carries it`;
-  return discardProblem(call);
+  return discardProblem(call) ?? branchProblem(call);
 }
 
 const SCOUT_PUSH = "`git push [-u] origin research-<topic>`";
@@ -585,7 +555,7 @@ function scoutProblem(call) {
   if (publishes(call)) {
     return pushProblem(call, SCOUT_PUSH, (b) => (b.startsWith("research-") ? null : `a push of ${b}; a scout pushes only research-* branches`));
   }
-  return discardProblem(call);
+  return discardProblem(call) ?? branchProblem(call);
 }
 
 /** The reviewer: an allowlist of reads. */
@@ -661,14 +631,16 @@ function mergerCallProblem(call) {
     const written = renames ? r.names : r.has(...BRANCH_LIST) ? [] : r.names.slice(0, 1);
     if (written.some(isMain)) return "moving main's ref (git branch)";
   }
+  // The merger's one reset undoes its own unpushed merge; any other moves the integration branch or drops work.
   if (sub === "reset") {
     const r = parts(rest);
     if (r.has("--hard", "--merge")) {
       return "git reset --hard or --merge, which discards uncommitted work; the merger undoes its own unpushed merge with git reset --keep HEAD~1";
     }
-    if (r.has("--keep") && !(r.names.length === 1 && /^HEAD(~1?|\^)$/.test(r.names[0]))) {
-      return "a git reset --keep to anything but HEAD~1; the merger undoes only its own last merge, with git reset --keep HEAD~1";
+    if (!(r.has("--keep") && r.names.length === 1 && /^HEAD(~1?|\^)$/.test(r.names[0]))) {
+      return "a git reset other than git reset --keep HEAD~1, which undoes the merger's own last merge; unstage with git restore --staged <path>";
     }
+    return null;
   }
   if (sub === "update-ref") return "git update-ref, which moves a ref outside a merge; the merger moves the integration branch only by merging";
   // Why: the lead removes builder worktrees after the PR merges, and a review fix resumes the builder in its own.
@@ -687,7 +659,8 @@ function mergerCallProblem(call) {
     const names = parts(rest, ["-m"]).names;
     if (names.length >= 2 && isMain(names[1])) return "moving to main (git symbolic-ref); the merger stays on the integration branch";
   }
-  return null;
+  // The merger works in the lead's own checkout, so the builder's discards are refused there too.
+  return discardProblem(call) ?? branchProblem(call);
 }
 
 function mergerProblem(calls) {
@@ -695,7 +668,7 @@ function mergerProblem(calls) {
     const problem = mergerCallProblem(call);
     if (problem) return problem;
   }
-  const history = calls.filter((c) => HISTORY.has(c.sub) || (c.sub === "stash" && parts(c.rest).names[0] === "pop"));
+  const history = calls.filter((c) => HISTORY.has(c.sub));
   if (!history.length) return null;
   // The branch is read before the command runs, so after a branch move in it the guard can't tell where a commit lands.
   if (calls.some(movesHead)) return UNKNOWN_BRANCH;
@@ -797,7 +770,7 @@ function main() {
 
 try {
   ({ readInput, toAbs } = await import("./lib.mjs"));
-  ({ commandOf, stripBodies, tokenize, programName, GIT_GLOBAL_VALUE } = await import("./shell-words.mjs"));
+  ({ commandOf, readable, substitutions, tokenize, programName, GIT_GLOBAL_VALUE } = await import("./shell-words.mjs"));
   main();
 } catch (e) {
   // fail closed: a crash must not let a git command through unchecked

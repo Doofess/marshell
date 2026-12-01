@@ -224,6 +224,42 @@ describe("route-cargo: a lock path with a ' in it is quoted for each shell", () 
   });
 });
 
+describe("route-cargo: no allow for a cargo call that runs or writes something more (PR #264 review)", () => {
+  // Still routed through the lock, but the normal permission flow decides: routing never approves what runs with cargo.
+  const bash = [
+    ['cargo test "$(rm -rf target2)"', `${L}cargo test "$(rm -rf target2)"`],
+    ["cargo test `rm -rf target2`", `${L}cargo test \`rm -rf target2\``],
+    ['cargo test "`rm -rf target2`"', `${L}cargo test "\`rm -rf target2\`"`],
+    ["cargo test > ~/.bashrc", `${L}cargo test > ~/.bashrc`],
+    ["cargo test >>log.txt", `${L}cargo test >>log.txt`],
+    ["cargo test 2>err.txt", `${L}cargo test 2>err.txt`],
+    ["cargo test < input.txt", `${L}cargo test < input.txt`],
+    ['env -S "rm -rf x" cargo test', `env -S "rm -rf x" ${L}cargo test`],
+    ['env --split-string="rm -rf x" cargo test', `env --split-string="rm -rf x" ${L}cargo test`],
+  ];
+  for (const [from, to] of bash) test(`Bash: ${from}`, () => routedOnly(from, to));
+  // The redirect operator outside quotes counts, whatever its target looks like.
+  for (const target of ['>"$HOME/.bashrc"', '2>"err.txt"', ">'out.txt'"]) {
+    test(`Bash: cargo test ${target}`, () => routedOnly(`cargo test ${target}`, `${L}cargo test ${target}`));
+  }
+  test('PowerShell: cargo test *>"log.txt"', () => routedOnly('cargo test *>"log.txt"', `${L}cargo test *>"log.txt"`, "PowerShell"));
+  const powershell = [
+    ['cargo test "$(Remove-Item -Recurse x)"', `${L}cargo test "$(Remove-Item -Recurse x)"`],
+    ["cargo build > out.txt", `${L}cargo build > out.txt`],
+  ];
+  for (const [from, to] of powershell) test(`PowerShell: ${from}`, () => routedOnly(from, to, "PowerShell"));
+  // Text in single quotes runs nothing, and joining stderr to stdout writes no file.
+  const allowed = [
+    ["cargo test -p marshell-core", `${L}cargo test -p marshell-core`],
+    ["cargo test '$(not run)'", `${L}cargo test '$(not run)'`],
+    ["cargo test 2>&1", `${L}cargo test 2>&1`],
+    ["env -u X cargo test", `env -u X ${L}cargo test`],
+  ];
+  for (const [from, to] of allowed) test(`Bash, allowed: ${from}`, () => rewritten(from, to));
+  test("PowerShell, allowed: a braced variable", () =>
+    rewritten("cargo test --target-dir ${env:TEMP}/t", `${L}cargo test --target-dir \${env:TEMP}/t`, "PowerShell"));
+});
+
 describe("route-cargo: Monitor is refused with the wrapper hint", () => {
   const refused = (command) =>
     assert.deepEqual(JSON.parse(route(command, "Monitor").out), {

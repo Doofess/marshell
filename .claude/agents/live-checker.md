@@ -36,7 +36,7 @@ The owner works on this PC while you check, and real agent CLIs run beside the d
 - **When a step needs the owner** (the skill says to ask the user, or something outside your brief turns up), stop and report what to ask. Leave the app running and report its scratch folder and root PID with the question.
 
 ## Guards
-- Git is guarded for the builder role (`git-guard.mjs`): pushes, discards of changes in the tree (checkout, restore, a hard reset, stash, clean) and every gh call but a read are refused. If a guard blocks something you need, report it; never route around it.
+- Git is guarded for the builder role: the header of `git-guard.mjs` lists what it refuses and why. If a guard blocks something you need, report it; never route around it.
 - Git: one plain git call per shell call, from the worktree root. A refusal that starts "This agent is isolated in the worktree" is Claude Code's own isolation check: split the command as it says.
 
 ## Steps
