@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 // Why it fails open, where the guards fail closed: it is a router, not a guard, and a broken router must not refuse every
 // shell call. A helper that won't load, or a command it can't read, leaves the call unrouted with a note on stderr.
 // Set from shell-words.mjs inside the try at the end, so a load failure is caught there.
-let commandIndex, programName, readable, substitutions, tokenize;
+let codeOnly, commandIndex, programName, readable, substitutions, tokenize;
 
 const LOCK = path.join(path.dirname(fileURLToPath(import.meta.url)), "cargo-lock.mjs").replace(/\\/g, "/");
 // The lock's path in single quotes, for each shell: Bash closes and reopens the quote around a ', PowerShell doubles it.
@@ -47,9 +47,8 @@ function buildsRust(name, args) {
   return args[0] !== "exec" && RUST_SCRIPTS.has(rest[0]);
 }
 
-// An unquoted word that redirects to or from a file; joining one stream to another (`2>&1`) writes none.
-const REDIRECT = /[<>]/;
-const JOINED = /^(\d|\*)?>&\d$/;
+// A redirect operator outside quotes, whatever its target; joining one stream to another (`2>&1`) writes no file.
+const JOINED = /[<>]&\d/g;
 // env's options that carry a command of their own (`env -S "rm -rf x" cargo test`).
 const CARRIES = /^(-S|--split-string)/;
 
@@ -66,7 +65,7 @@ function routeStarts(command, tool) {
   }
   const body = readable(marked, tool);
   const starts = [];
-  let all = substitutions(body, tool).length === 0;
+  let all = substitutions(body, tool).length === 0 && !/[<>]/.test(codeOnly(body, tool).replace(JOINED, ""));
   for (const seg of tokenize(body)) {
     const at = commandIndex(seg.words);
     if (at < 0) continue;
@@ -74,7 +73,7 @@ function routeStarts(command, tool) {
     const args = seg.words.slice(at + 1).map((w) => w.t.replace(MARKERS, ""));
     if (m && buildsRust(programName(seg.words[at].t.replace(MARKERS, ""), true), args)) starts.push(candidates[Number(m[1])]);
     else all = false;
-    if (seg.words.some((w, i) => (!w.q && REDIRECT.test(w.t) && !JOINED.test(w.t)) || (i < at && CARRIES.test(w.t)))) all = false;
+    if (seg.words.slice(0, at).some((w) => CARRIES.test(w.t))) all = false;
   }
   return { starts, all };
 }
@@ -111,7 +110,7 @@ function main() {
 }
 
 try {
-  ({ commandIndex, programName, readable, substitutions, tokenize } = await import("./shell-words.mjs"));
+  ({ codeOnly, commandIndex, programName, readable, substitutions, tokenize } = await import("./shell-words.mjs"));
   main();
 } catch (e) {
   // fail open (see the top): the call runs unrouted

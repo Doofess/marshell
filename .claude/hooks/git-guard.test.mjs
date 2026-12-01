@@ -751,6 +751,13 @@ describe("PowerShell: a script block's brace with no space after it", () => {
   test("reviewer: & {git log -1} passes", () => allowed(ps("reviewer", "& {git log -1}")));
   test("reviewer: a braced variable stays one word", () => allowed(ps("reviewer", "git -C ${env:TEMP} status")));
   test("merger: a brace inside quotes stays text", () => refused(ps("merger", "git switch '@{-1}'"), "merger", "previous branch"));
+  // An apostrophe in a here-string or a comment opens no quote, so the block after it is still read.
+  test("builder: a here-string with an apostrophe, then {git push", () =>
+    refused(ps("builder", "git commit -m @'\nfix: the builder's guard\n'@\nif ($?) {git push origin main}"), "builder", "a push"));
+  test("builder: a comment with an apostrophe, then {git stash", () =>
+    refused(ps("builder", "# the merger's step\n& {git stash}"), "builder", "git stash"));
+  test("builder: a block comment with an apostrophe, then {git stash", () =>
+    refused(ps("builder", "<# the merger's step #> & {git stash}"), "builder", "git stash"));
 });
 
 describe("backing out of a conflict passes for every role that writes", () => {

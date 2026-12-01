@@ -238,6 +238,11 @@ describe("route-cargo: no allow for a cargo call that runs or writes something m
     ['env --split-string="rm -rf x" cargo test', `env --split-string="rm -rf x" ${L}cargo test`],
   ];
   for (const [from, to] of bash) test(`Bash: ${from}`, () => routedOnly(from, to));
+  // The redirect operator outside quotes counts, whatever its target looks like.
+  for (const target of ['>"$HOME/.bashrc"', '2>"err.txt"', ">'out.txt'"]) {
+    test(`Bash: cargo test ${target}`, () => routedOnly(`cargo test ${target}`, `${L}cargo test ${target}`));
+  }
+  test('PowerShell: cargo test *>"log.txt"', () => routedOnly('cargo test *>"log.txt"', `${L}cargo test *>"log.txt"`, "PowerShell"));
   const powershell = [
     ['cargo test "$(Remove-Item -Recurse x)"', `${L}cargo test "$(Remove-Item -Recurse x)"`],
     ["cargo build > out.txt", `${L}cargo build > out.txt`],

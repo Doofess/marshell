@@ -9,28 +9,71 @@
  */
 export function readable(text, lang) {
   if (lang !== "PowerShell") return stripBodies(text);
-  const s = text.replace(/\\/g, "/");
+  const s = stripBodies(text.replace(/\\/g, "/"));
+  const { code, comment } = scan(s, lang);
   let out = "";
-  let quote = null;
   for (let i = 0; i < s.length; i++) {
-    const c = s[i];
-    if (c === "`" && quote !== "'") {
-      out += s.slice(i, i + 2);
-      i++;
-    } else if (quote) {
-      if (c === quote) quote = null;
-      out += c;
-    } else if (c === "'" || c === '"') {
-      quote = c;
-      out += c;
-    } else if (c === "$" && s[i + 1] === "{") {
+    const c = code[i];
+    // A comment's text is dropped: an apostrophe in it would open a quote for tokenize.
+    if (comment[i]) out += c;
+    else if (c === "$" && code[i + 1] === "{") {
       const end = s.indexOf("}", i);
       const stop = end < 0 ? s.length : end + 1;
       out += s.slice(i, stop);
       i = stop - 1;
-    } else out += c === "{" ? "{;" : c === "}" ? ";}" : c;
+    } else out += c === "{" ? "{;" : c === "}" ? ";}" : s[i];
   }
-  return stripBodies(out);
+  return out;
+}
+
+/**
+ * `body` with every character that isn't code blanked to a space (newlines kept, so offsets hold): quoted text with its
+ * quotes, escaped characters with their escape (`\` in Bash, a backtick in PowerShell), and comments. Run it on a body
+ * whose heredocs and here-strings stripBodies already dropped.
+ */
+export function codeOnly(body, lang) {
+  return scan(body, lang).code;
+}
+
+/** codeOnly's scan: the code-only text, and which characters are comments. */
+function scan(body, lang) {
+  const esc = lang === "PowerShell" ? "`" : "\\";
+  const out = body.split("");
+  const comment = new Array(body.length).fill(false);
+  const blank = (from, to, isComment = false) => {
+    for (let k = from; k < to && k < out.length; k++) {
+      if (out[k] !== "\n") out[k] = " ";
+      comment[k] = isComment;
+    }
+  };
+  let quote = null;
+  for (let i = 0; i < body.length; i++) {
+    const c = body[i];
+    if (quote === "'") {
+      blank(i, i + 1);
+      if (c === "'") quote = null;
+    } else if (c === esc) {
+      blank(i, i + 2);
+      i++;
+    } else if (quote === '"') {
+      blank(i, i + 1);
+      if (c === '"') quote = null;
+    } else if (c === "'" || c === '"') {
+      blank(i, i + 1);
+      quote = c;
+    } else if (lang === "PowerShell" && c === "<" && body[i + 1] === "#") {
+      const end = body.indexOf("#>", i + 2);
+      const stop = end < 0 ? body.length : end + 2;
+      blank(i, stop, true);
+      i = stop - 1;
+    } else if (c === "#" && (i === 0 || /[\s;&|(){}]/.test(body[i - 1]))) {
+      const end = body.indexOf("\n", i);
+      const stop = end < 0 ? body.length : end;
+      blank(i, stop, true);
+      i = stop - 1;
+    }
+  }
+  return { code: out.join(""), comment };
 }
 
 /**
