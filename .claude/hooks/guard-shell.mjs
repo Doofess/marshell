@@ -221,9 +221,11 @@ function touchesSensitiveFile(name, args) {
 
 // S6 and S6U read through the cargo-lock wrapper, the form AGENTS.md gives the other agent CLIs and route-cargo.mjs
 // writes: `node <path>/cargo-lock.mjs <command>` runs <command>. No other wrapper is read; crafted forms are #265's.
+// The command comes back under its bare name, as route-cargo reads it: pnpm.cmd and pnpm.ps1 run pnpm.
 function throughLock(cmd) {
-  if (cmd.name !== "node" || cmd.args.length < 2 || programName(cmd.args[0]) !== "cargo-lock.mjs") return cmd;
-  return { name: programName(cmd.args[1]), word: cmd.args[1], args: cmd.args.slice(2) };
+  const name = programName(cmd.word, true);
+  if (name !== "node" || cmd.args.length < 2 || programName(cmd.args[0]) !== "cargo-lock.mjs") return { ...cmd, name };
+  return { name: programName(cmd.args[1], true), word: cmd.args[1], args: cmd.args.slice(2) };
 }
 
 /**

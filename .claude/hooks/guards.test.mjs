@@ -771,6 +771,29 @@ describe("S6: one reading of a tauri dev, shared with route-cargo", () => {
   }
 });
 
+describe("S6: a runner named with .cmd or .ps1 is the runner", () => {
+  const starts = [
+    "pnpm.cmd tauri dev",
+    "npx.cmd tauri dev",
+    "npm.cmd run tauri dev",
+    "& .\\node_modules\\.bin\\tauri.cmd dev",
+    "pnpm.ps1 tauri dev",
+    `${LOCK} pnpm.cmd tauri dev`,
+    "cargo.exe run -p marshell-app",
+  ];
+  const tools = { Bash: shell, PowerShell: ps, Monitor: monitor };
+  for (const [tool, run] of Object.entries(tools)) {
+    const set = tool === "PowerShell" ? SCRATCH_PS : SCRATCH_BASH;
+    for (const c of starts) {
+      test(`${tool}, without the scratch set: ${c}`, () => denied(run(c), R.S6));
+      // In Bash a `&` after the prefix sends it to the background on its own, so the start is written plainly there.
+      const plain = tool === "PowerShell" ? c : c.replace(/^& \.\\(.*?) dev$/, (_, p) => `./${p.replace(/\\/g, "/")} dev`);
+      test(`${tool}, with the scratch set: ${plain}`, () => none(run(`${set} ${plain}`)));
+    }
+    test(`no decision (${tool}): pnpm.cmd build`, () => none(run("pnpm.cmd build")));
+  }
+});
+
 describe("S6: in PowerShell only assignments before the start reach it", () => {
   test("PowerShell: the start first, all nine after it", () => denied(ps(`pnpm tauri dev; ${SCRATCH_PS}`), R.S6));
   test("PowerShell: the wrapped start first, all nine after it on their own lines", () =>
