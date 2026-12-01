@@ -5,14 +5,15 @@ import { readFileSync, existsSync, realpathSync, statSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
-import { findGitRoot } from './lib.mjs';
+import { findGitRoot, key } from './lib.mjs';
 
 // The hook's own budget is 5 s. At most four git calls and one python call run one after another:
 // 400 + 400 + 2000 + 400 + 1000 ms. A call that fails or times out returns null, and the note then says "unknown" or
 // says nothing rather than guessing. windowsHide: no console window flashes up or takes focus on Windows.
-function git(cwd, args, timeout = 400) {
+// `ok` lists the exit statuses that count as an answer (git config's 1 is "no such key").
+function git(cwd, args, timeout = 400, ok = [0]) {
   const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout, windowsHide: true });
-  if (r.error || r.status !== 0) return null;
+  if (r.error || !ok.includes(r.status)) return null;
   return r.stdout;
 }
 
@@ -61,15 +62,11 @@ function gateWarning(settings) {
 // A fresh clone has no commit identity unless one is set by hand, and every agent commit then fails (#267). Read
 // through git, so the global and system config count; a failed read says nothing.
 function identityWarning(cwd) {
-  const r = spawnSync('git', ['-C', cwd, 'config', '--get-regexp', '^user\\.(name|email)$'], {
-    encoding: 'utf8',
-    timeout: 400,
-    windowsHide: true,
-  });
   // Exit 1 is git config's "no such key"; anything else is a failed read.
-  if (r.error || (r.status !== 0 && r.status !== 1)) return null;
+  const out = git(cwd, ['config', '--get-regexp', '^user\\.(name|email)$'], 400, [0, 1]);
+  if (out === null) return null;
   const value = {};
-  for (const line of r.stdout.split(/\r?\n/)) {
+  for (const line of out.split(/\r?\n/)) {
     const m = line.match(/^user\.(name|email)(?: (.*))?$/i);
     if (m) value[m[1].toLowerCase()] = (m[2] ?? '').trim(); // the last value wins, as it does for git commit
   }
@@ -100,11 +97,9 @@ function mainCheckout(root) {
   }
 }
 
-// Windows paths compare without case; the record can spell the folder either way (Claude Code's plugin docs).
-const pathKey = (p) => {
-  const resolved = path.resolve(p).replace(/[\\/]+$/, '');
-  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-};
+// The record can spell the folder with either case or slash (Claude Code's plugin docs). lib's `key` folds both;
+// resolving first also drops a trailing separator, which `key` alone keeps.
+const pathKey = (p) => key(path.resolve(p));
 
 function pluginWarning(root, settings) {
   if (settings?.enabledPlugins?.[MATT] !== true) return null;
