@@ -61,8 +61,10 @@ test("refuses_bad_arguments", () => {
 test("the_output_goes_only_to_a_file_under_the_temp_folder", () => {
   const s = scratch();
   try {
-    // The worktree's own folder exists but isn't under the temp folder (a repo file, or real config, would be the same).
-    assert.match(parseArgs([s.brief, path.resolve("agy-x.txt")]).error, /under the temp folder/);
+    // The temp folder's parent exists and is never under the temp folder, wherever the checkout sits (a repo file, or
+    // real config, would be the same).
+    const outside = path.join(path.dirname(realpathSync.native(tmpdir())), "agy-x.txt");
+    assert.match(parseArgs([s.brief, outside]).error, /under the temp folder/);
     assert.match(parseArgs([s.brief, s.dir]).error, /is a folder/);
     assert.equal(parseArgs([s.brief, path.join(s.dir, "nested-ok.txt")]).error, undefined);
   } finally {
