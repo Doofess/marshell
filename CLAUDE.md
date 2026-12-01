@@ -157,6 +157,8 @@ The lead's section.
 
 ## Compact instructions
 
+The lead's section.
+
 When compacting, keep:
 
 - the worktree's path and its branch;
