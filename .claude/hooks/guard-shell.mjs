@@ -1,11 +1,13 @@
-// PreToolUse guard for Bash and PowerShell: rules S1 to S8 of SCOPE.md and the live-check rules.
+// PreToolUse guard for Bash, PowerShell and Monitor: rules S1 to S9 of SCOPE.md and the live-check rules.
 // A rule matches only where a command word starts a segment, so mentioning a command is never running it.
 import fs from "node:fs";
 import { spawnSync } from "node:child_process";
 import { ask, canon, deny, findGitRoot, homeKey, isMarshellRoot, key, runHook, toAbs } from "./lib.mjs";
 import { ASSIGNMENT, GIT_GLOBAL_VALUE, commandOf, programName, stripBodies, tokenize } from "./shell-words.mjs";
 
-const SHELL_TOOLS = new Set(["Bash", "PowerShell"]);
+// Why Monitor: the lead and general-purpose agents hold it and it runs a shell command, so S1 to S9 must reach it.
+// Its command is read like Bash's, as git-guard.mjs and route-cargo.mjs read it; this guard reads every tool's alike.
+const SHELL_TOOLS = new Set(["Bash", "PowerShell", "Monitor"]);
 
 const S1 = "Stop processes by PID only, after listing the tree: real agent CLIs run on this machine (SCOPE.md).";
 const S2 = "Don't delete a variable-built path recursively. Use a literal scratch path, and ask before cleaning scratch folders.";
@@ -15,7 +17,9 @@ const S3D =
 const S4 = "Credential files and the real Marshell token are off limits (SCOPE.md). A live check reads its scratch home's token.";
 const S5 = "Don't name a test binary like a real CLI. Use a name like codex-marshell-test.exe.";
 const S6 =
-  "A live check runs with MARSHELL_HOME, CLAUDE_CONFIG_DIR, MARSHELL_CLAUDE_SETTINGS and MARSHELL_DEFAULT_FOLDER set to scratch folders. See the marshell-live-check skill.";
+  "The app starts only in a live check, with MARSHELL_HOME, MARSHELL_DEFAULT_FOLDER, MARSHELL_CLAUDE_SETTINGS, CLAUDE_CONFIG_DIR, CODEX_HOME, COPILOT_HOME and USERPROFILE set to scratch folders (AGENTS.md): run .claude/skills/marshell-live-check/live-check.ps1 start, as the marshell-live-check skill says.";
+const S6U =
+  "marshell uninstall with --yes, -y or piped input writes the real agent CLI configs, Codex's ~/.agents skill, ~/.gemini and the WSL distros, which no scratch variable fully redirects, so no session runs it. Plain marshell uninstall only shows what would change; the uninstall code is tested in-process with temporary homes.";
 const S7 = "This can't be undone. Confirm with the user first.";
 const S8 = "Run cargo fmt --all before a Rust commit.";
 const S9 = `Run agy only through the agy-ask skill's script (node .claude/skills/agy-ask/run.mjs <brief file> <output file>), which starts it read-only with no shell; from the shell itself only agy --version, --help or models. Text that mentions agy is fine as a message: -m, --grep, --title or --body, or a quoted heredoc, in git commit, tag, notes, log or show, or gh pr or issue. To search for the word, use the Grep tool.`;
@@ -145,7 +149,8 @@ function listsProcessesByName(cmd) {
 }
 
 const RM_FLAGS =/^-[rRfiIvdx]*[rR][rRfiIvdx]*$|^--recursive$|^-r(e(c(u(r(s(e)?)?)?)?)?)?$/i;
-const SENSITIVE_SUFFIXES = ["/.codex/auth.json", "/.marshell/run/endpoint.json"];
+// Codex's sign-in, Antigravity's and Qwen Code's (both keep Gemini CLI's oauth_creds.json), and Marshell's token.
+const SENSITIVE_SUFFIXES = ["/.codex/auth.json", "/.gemini/oauth_creds.json", "/.qwen/oauth_creds.json", "/.marshell/run/endpoint.json"];
 
 function isEnvFile(base) {
   if (base === ".env") return true;
@@ -231,10 +236,74 @@ function isTauriDev(name, args) {
   return name === "tauri" && toks[1] === "dev";
 }
 
+// S6 and S6U read through the cargo-lock wrapper, the form AGENTS.md gives the other agent CLIs and route-cargo.mjs
+// writes: `node <path>/cargo-lock.mjs <command>` runs <command>. No other wrapper is read; crafted forms are #265's.
+function throughLock(cmd) {
+  if (cmd.name !== "node" || cmd.args.length < 2 || programName(cmd.args[0]) !== "cargo-lock.mjs") return cmd;
+  return { name: programName(cmd.args[1]), word: cmd.args[1], args: cmd.args.slice(2) };
+}
+
+/** `cargo run`'s targets (the values of -p, --package and --bin) and the arguments after `--`; null for other cargo commands. */
+function cargoRun(name, args) {
+  if (name !== "cargo") return null;
+  const dash = args.indexOf("--");
+  const own = dash < 0 ? args : args.slice(0, dash);
+  if (own.find((a) => !a.startsWith("-") && !a.startsWith("+")) !== "run") return null;
+  const targets = [];
+  for (let i = 0; i < own.length; i++) {
+    const m = /^(?:--package=|--bin=|-p)(.+)$/.exec(own[i]);
+    if (m) targets.push(m[1]);
+    else if (["-p", "--package", "--bin"].includes(own[i]) && i + 1 < own.length) targets.push(own[++i]);
+  }
+  return { targets, rest: dash < 0 ? [] : args.slice(dash + 1) };
+}
+
+const APP = "marshell-app";
+// Programs that start the program they are given: a word among their arguments that names the app starts it. cmd
+// runs only the word after its /c or /k as a program (`cmd /c dir <app's path>` only lists it).
+const LAUNCHERS = new Set(["start-process", "saps", "start", "invoke-item", "ii"]);
+const launched = (cmd) => {
+  if (LAUNCHERS.has(cmd.name)) return cmd.args;
+  const c = cmd.name === "cmd" ? cmd.args.findIndex((a) => /^\/[ck]$/i.test(a)) : -1;
+  return c < 0 ? [] : cmd.args.slice(c + 1, c + 2);
+};
+
+/** The marshell CLI's arguments when the command runs it (the binary, or cargo run of its crate); else null. */
+function cliArgs(cmd) {
+  if (programName(cmd.word, true) === "marshell") return cmd.args;
+  const run = cargoRun(cmd.name, cmd.args);
+  return run && run.targets.some((t) => t === "marshell-cli" || t === "marshell") ? run.rest : null;
+}
+
 /**
- * S6: whether the same command sets `name` to something non-empty, and whether any value it sets points into the real
- * home's .marshell or .claude folder, or at ~/.claude.json.
+ * S6: whether a command starts the app: `tauri dev`, the app binary run directly, cargo run of the app's crate, or
+ * `marshell new|focus --start`, which launches the app with the caller's env.
  */
+function startsApp(cmd) {
+  if (isTauriDev(cmd.name, cmd.args) || programName(cmd.word, true) === APP) return true;
+  if (launched(cmd).some((a) => programName(pathPart(a), true) === APP)) return true;
+  if (cargoRun(cmd.name, cmd.args)?.targets.includes(APP)) return true;
+  const cli = cliArgs(cmd);
+  return !!cli && ["new", "focus"].includes((cli[0] ?? "").toLowerCase()) && cli.includes("--start");
+}
+
+/** S6U: `marshell uninstall` with consent: --yes, -y, or input piped (`piped`) or redirected in. */
+function uninstallsWithConsent(cmd, piped) {
+  const cli = cliArgs(cmd);
+  if (!cli || (cli[0] ?? "").toLowerCase() !== "uninstall") return false;
+  return piped || cli.slice(1).some((a) => a === "--yes" || a === "-y" || a.startsWith("<"));
+}
+
+// S6: the scratch set AGENTS.md lists for a live check, which the live-check script sets. Why all seven: a brief that
+// named four once let a run write the real ~/.claude/settings.json, and each of the others moves real files.
+const SCRATCH_SET = [
+  "MARSHELL_HOME", "MARSHELL_DEFAULT_FOLDER", "MARSHELL_CLAUDE_SETTINGS", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "COPILOT_HOME", "USERPROFILE",
+];
+// The real homes no scratch variable may name: the home folder itself, ~/.claude.json, and these folders in it with
+// anything inside (Marshell's, each agent CLI's, Codex's skills folder, and the app's default folder).
+const REAL_DIRS = [".marshell", ".claude", ".codex", ".copilot", ".gemini", ".qwen", ".agents", "Marshell"];
+
+/** S6: whether the same command sets `name` to something non-empty, and whether any value it sets names a real home. */
 function envSetting(command, name) {
   // `$env:NAME = value` (PowerShell) or `NAME=value` straight after the equals sign (so `NAME= cmd` is empty).
   const assign = new RegExp(`(?:\\$\\{?env:${name}\\}?\\s*=\\s*|(?<![\\w$:])${name}=)("([^"]*)"|'([^']*)'|[^\\s;&|)]*)`, "gi");
@@ -245,17 +314,21 @@ function envSetting(command, name) {
     const value = m[2] ?? m[3] ?? m[1];
     if (value.trim()) set = true;
     const v = key(canon(toAbs(value)));
-    if (v === `${home}/.claude.json`) real = true;
-    // The app's own default folder, Marshell in the real home folder, and anything in it: the app makes the whole path.
-    const own = key(`${home}/Marshell`);
-    if (v === own || v.startsWith(`${own}/`)) real = true;
-    for (const dir of [".marshell", ".claude"]) {
-      const base = `${home}/${dir}`;
+    if (v === home || v === `${home}/.claude.json`) real = true;
+    for (const dir of REAL_DIRS) {
+      const base = key(`${home}/${dir}`);
       if (v === base || v.startsWith(`${base}/`)) real = true;
     }
   }
   return { set, real };
 }
+
+/** S6: whether the command sets every variable of the scratch set, none to a real home. */
+const scratchSet = (command) =>
+  SCRATCH_SET.every((name) => {
+    const e = envSetting(command, name);
+    return e.set && !e.real;
+  });
 
 /** S8: whether `target` is a checkout of this repo with staged Rust files that `cargo fmt --all --check` rejects. */
 function rustNeedsFmt(target) {
@@ -327,16 +400,11 @@ function evaluate(command, cwd) {
       if (args.some((a) => ["claude.exe", "codex.exe"].includes(lastSegment(a)))) found(deny(S5));
     }
 
-    // S6: tauri dev outside scratch folders
-    if (isTauriDev(name, args)) {
-      const home = envSetting(body, "MARSHELL_HOME");
-      const config = envSetting(body, "CLAUDE_CONFIG_DIR");
-      const settings = envSetting(body, "MARSHELL_CLAUDE_SETTINGS");
-      // The app makes its default folder at start, so without a scratch one it makes Marshell in the real home folder.
-      const folder = envSetting(body, "MARSHELL_DEFAULT_FOLDER");
-      const all = [home, config, settings, folder];
-      if (all.some((e) => !e.set || e.real)) found(deny(S6));
-    }
+    // S6: a start of the app without the whole scratch set; S6U: uninstall with consent, whatever the env. Both read
+    // through the cargo-lock wrapper.
+    const run = throughLock(cmd);
+    if (startsApp(run) && !scratchSet(body)) found(deny(S6));
+    if (uninstallsWithConsent(run, seg.sep === "|")) found(deny(S6U));
 
     // directory changes, for S8
     if (["cd", "chdir", "set-location", "sl", "pushd"].includes(name)) {

@@ -740,3 +740,26 @@ describe('the instruction files (#262)', () => {
     assert.deepEqual(named, []);
   });
 });
+
+describe("the shell guard's reach (#270)", () => {
+  const shellGuards = () =>
+    (settings.hooks?.PreToolUse ?? []).flatMap((group) =>
+      group.hooks.filter((hook) => hook.command.includes('.claude/hooks/guard-shell.mjs')).map((hook) => ({ group, hook })),
+    );
+
+  test('guard-shell reads Bash, PowerShell and Monitor commands, and fails closed', () => {
+    assert.equal(shellGuards().length, 1);
+    const { group, hook } = shellGuards()[0];
+    // Why Monitor: the lead and general-purpose agents hold it, and it runs a shell command, so S1 to S9 must reach it.
+    assert.deepEqual(group.matcher.split('|').sort(), ['Bash', 'Monitor', 'PowerShell']);
+    assert.equal(hook.onFailure, 'block');
+  });
+
+  test("the Read tool is denied each sign-in file S4 refuses in the shell", () => {
+    // Why: S4 covers only shell commands; these entries keep the Read tool off the same files.
+    const deny = settings.permissions?.deny ?? [];
+    for (const file of ['~/.claude/.credentials.json', '~/.codex/auth.json', '~/.gemini/oauth_creds.json', '~/.qwen/oauth_creds.json']) {
+      assert.ok(deny.includes(`Read(${file})`), file);
+    }
+  });
+});

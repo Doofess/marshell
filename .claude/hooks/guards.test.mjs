@@ -18,7 +18,8 @@ const R = {
   S3D: "The stash is shared by every session and worktree, so clear or an unnamed drop can destroy another session's work. Drop a stash by its SHA, and only your own.",
   S4: "Credential files and the real Marshell token are off limits (SCOPE.md). A live check reads its scratch home's token.",
   S5: "Don't name a test binary like a real CLI. Use a name like codex-marshell-test.exe.",
-  S6: "A live check runs with MARSHELL_HOME, CLAUDE_CONFIG_DIR, MARSHELL_CLAUDE_SETTINGS and MARSHELL_DEFAULT_FOLDER set to scratch folders. See the marshell-live-check skill.",
+  S6: "The app starts only in a live check, with MARSHELL_HOME, MARSHELL_DEFAULT_FOLDER, MARSHELL_CLAUDE_SETTINGS, CLAUDE_CONFIG_DIR, CODEX_HOME, COPILOT_HOME and USERPROFILE set to scratch folders (AGENTS.md): run .claude/skills/marshell-live-check/live-check.ps1 start, as the marshell-live-check skill says.",
+  S6U: "marshell uninstall with --yes, -y or piped input writes the real agent CLI configs, Codex's ~/.agents skill, ~/.gemini and the WSL distros, which no scratch variable fully redirects, so no session runs it. Plain marshell uninstall only shows what would change; the uninstall code is tested in-process with temporary homes.",
   S7: "This can't be undone. Confirm with the user first.",
   S8: "Run cargo fmt --all before a Rust commit.",
   S9: `Run agy only through the agy-ask skill's script (node .claude/skills/agy-ask/run.mjs <brief file> <output file>), which starts it read-only with no shell; from the shell itself only agy --version, --help or models. Text that mentions agy is fine as a message: -m, --grep, --title or --body, or a quoted heredoc, in git commit, tag, notes, log or show, or gh pr or issue. To search for the word, use the Grep tool.`,
@@ -121,6 +122,43 @@ function shortPath(p) {
 }
 const SHORT_HOME = shortPath(FAKE_HOME);
 const NO_SHORT = !SHORT_HOME && "no 8.3 short name for the temp home on this machine";
+
+// S6's scratch set, as AGENTS.md lists it for a live check: each variable with a scratch value and a real one.
+const SCRATCH_SET = {
+  MARSHELL_HOME: { bash: "/tmp/mh", ps: "C:\\s\\mh", realBash: "~/.marshell", realPs: "$HOME\\.marshell" },
+  MARSHELL_DEFAULT_FOLDER: { bash: "/tmp/home/Marshell", ps: "C:\\s\\home\\Marshell", realBash: "$HOME/Marshell", realPs: "$HOME\\Marshell" },
+  MARSHELL_CLAUDE_SETTINGS: {
+    bash: "/tmp/proj/.claude/settings.local.json",
+    ps: "C:\\s\\proj\\.claude\\settings.local.json",
+    realBash: "~/.claude/settings.json",
+    realPs: "$HOME\\.claude\\settings.json",
+  },
+  CLAUDE_CONFIG_DIR: { bash: "/tmp/cc", ps: "C:\\s\\cc", realBash: "~/.claude", realPs: "$HOME\\.claude" },
+  CODEX_HOME: { bash: "/tmp/cx", ps: "C:\\s\\cx", realBash: "~/.codex", realPs: "$HOME\\.codex" },
+  COPILOT_HOME: { bash: "/tmp/home/.copilot", ps: "C:\\s\\home\\.copilot", realBash: "$HOME/.copilot", realPs: "$HOME\\.copilot" },
+  USERPROFILE: { bash: "/tmp/home", ps: "C:\\s\\home", realBash: "$HOME", realPs: "$HOME" },
+};
+/** The scratch set as Bash prefix words; `over` replaces a value, and an `undefined` one leaves the variable out. */
+function scratchBash(over = {}) {
+  return Object.entries(SCRATCH_SET)
+    .map(([name, v]) => [name, name in over ? over[name] : v.bash])
+    .filter(([, value]) => value !== undefined)
+    .map(([name, value]) => `${name}=${value}`)
+    .join(" ");
+}
+/** The scratch set as PowerShell `$env:` assignments, each ending in `;`, as scratchBash. */
+function scratchPs(over = {}) {
+  return Object.entries(SCRATCH_SET)
+    .map(([name, v]) => [name, name in over ? over[name] : v.ps])
+    .filter(([, value]) => value !== undefined)
+    .map(([name, value]) => `$env:${name} = "${value}";`)
+    .join(" ");
+}
+const SCRATCH_BASH = scratchBash();
+const SCRATCH_PS = scratchPs();
+// The cargo-lock wrapper as AGENTS.md gives it to the other agent CLIs, and as route-cargo.mjs writes it.
+const LOCK = `node '${fwd(path.join(HERE, "cargo-lock.mjs"))}'`;
+const monitor = (command, opts = {}) => shell(command, { ...opts, tool: "Monitor" });
 
 // cargo is needed for the S8 tests that run `cargo fmt`, with the same env the hook child gets (the real home).
 const HAS_CARGO = spawnSync("cargo", ["fmt", "--version"], { env: process.env, encoding: "utf8" }).status === 0;
@@ -496,27 +534,236 @@ describe("S6: tauri dev outside a scratch environment", () => {
   ];
   for (const c of badPs) test(`PowerShell: ${c}`, () => denied(ps(c), R.S6));
 
-  const SCRATCH4 =
-    "MARSHELL_HOME=/tmp/mh CLAUDE_CONFIG_DIR=/tmp/cc MARSHELL_CLAUDE_SETTINGS=/tmp/p/settings.local.json MARSHELL_DEFAULT_FOLDER=/tmp/home/Marshell";
-  test("Bash: all four set to scratch folders", () =>
-    none(shell(`${SCRATCH4} WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9333 pnpm tauri dev`)));
-  test("Bash: env prefix with all four set", () => none(shell(`env ${SCRATCH4} pnpm tauri dev`)));
-  test("Bash: nohup with all four set", () => none(shell(`${SCRATCH4} nohup pnpm tauri dev &`)));
-  test("PowerShell: all four set to scratch folders", () =>
-    none(
-      ps(
-        '$env:MARSHELL_HOME="C:\\s\\mh"; $env:CLAUDE_CONFIG_DIR="C:\\s\\cc"; $env:MARSHELL_CLAUDE_SETTINGS="C:\\s\\p\\settings.local.json"; $env:MARSHELL_DEFAULT_FOLDER="C:\\s\\home\\Marshell"; pnpm tauri dev',
-      ),
-    ));
+  test("Bash: all seven set to scratch folders", () =>
+    none(shell(`${SCRATCH_BASH} WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9333 pnpm tauri dev`)));
+  test("Bash: env prefix with all seven set", () => none(shell(`env ${SCRATCH_BASH} pnpm tauri dev`)));
+  test("Bash: nohup with all seven set", () => none(shell(`${SCRATCH_BASH} nohup pnpm tauri dev &`)));
+  test("PowerShell: all seven set to scratch folders", () => none(ps(`${SCRATCH_PS} pnpm tauri dev`)));
   test("Bash: 8.3 short name of the home folder is the real home", { skip: NO_SHORT }, () =>
+    denied(shell(scratchBash({ MARSHELL_HOME: `${fwd(SHORT_HOME)}/.marshell` }) + " pnpm tauri dev"), R.S6));
+  // A partial set, as in the recorded incident, where a brief named four homes and a run wrote ~/.claude/settings.json.
+  test("Bash: the four variables the guard used to check are a partial set", () =>
     denied(
       shell(
-        `MARSHELL_HOME=${fwd(SHORT_HOME)}/.marshell CLAUDE_CONFIG_DIR=/c/s/cc MARSHELL_CLAUDE_SETTINGS=/c/s/p/settings.local.json MARSHELL_DEFAULT_FOLDER=/c/s/home/Marshell pnpm tauri dev`,
+        "MARSHELL_HOME=/tmp/mh CLAUDE_CONFIG_DIR=/tmp/cc MARSHELL_CLAUDE_SETTINGS=/tmp/p/settings.local.json MARSHELL_DEFAULT_FOLDER=/tmp/home/Marshell pnpm tauri dev",
       ),
       R.S6,
     ));
   test('no decision: grep -n "tauri dev" docs/PLAN.md', () => none(shell('grep -n "tauri dev" docs/PLAN.md')));
   test("no decision: pnpm tauri build", () => none(shell("pnpm tauri build --no-bundle")));
+});
+
+// ---- S6's reach (#270) -------------------------------------------------------------------------------------------
+describe("S6: every start of the app, through the cargo-lock wrapper too", () => {
+  // Each form starts the app (or the dev app) with the caller's env.
+  const starts = [
+    `${LOCK} pnpm tauri dev`,
+    `${LOCK} cargo tauri dev`,
+    "node .claude/hooks/cargo-lock.mjs pnpm tauri dev",
+    `${LOCK} pnpm tauri dev 2>&1 | tee dev.log`,
+    "target/debug/marshell-app.exe",
+    "./target/release/marshell-app",
+    "cargo run -p marshell-app",
+    "cargo run --package=marshell-app --release",
+    `${LOCK} cargo run -p marshell-app`,
+    "marshell new --start",
+    "marshell new --agent claude --cwd C:/s/proj --start",
+    "marshell focus t3fa91c02b7de --start",
+    "target/debug/marshell.exe focus t1 --start",
+    "cargo run -p marshell-cli -- new --start",
+    `${LOCK} cargo run --bin marshell -- focus t1 --start`,
+  ];
+  for (const c of starts) {
+    test(`Bash, without the scratch set: ${c}`, () => denied(shell(c), R.S6));
+    test(`Bash, with the scratch set: ${c}`, () => none(shell(`${SCRATCH_BASH} ${c}`)));
+  }
+  const startsPs = [
+    `${LOCK} pnpm tauri dev`,
+    `& ${LOCK} pnpm tauri dev`,
+    '& "C:\\dev\\x\\target\\debug\\marshell-app.exe"',
+    ".\\target\\debug\\marshell-app.exe",
+    "Start-Process target\\debug\\marshell-app.exe",
+    "Start-Process -FilePath 'C:\\dev\\x\\target\\release\\marshell-app.exe' -NoNewWindow",
+    "& marshell.exe new --start",
+  ];
+  for (const c of startsPs) {
+    test(`PowerShell, without the scratch set: ${c}`, () => denied(ps(c), R.S6));
+    test(`PowerShell, with the scratch set: ${c}`, () => none(ps(`${SCRATCH_PS} ${c}`)));
+  }
+  for (const c of [`${LOCK} pnpm tauri dev`, "marshell new --start", "target/debug/marshell-app.exe"]) {
+    test(`Monitor, without the scratch set: ${c}`, () => denied(monitor(c), R.S6));
+    test(`Monitor, with the scratch set: ${c}`, () => none(monitor(`${SCRATCH_BASH} ${c}`)));
+  }
+
+  // Commands that don't start the app.
+  const ok = [
+    `${LOCK} pnpm tauri build --no-bundle`,
+    `${LOCK} cargo test -p marshell-app -j 4`,
+    `${LOCK} cargo build -p marshell-app`,
+    "cargo test -p marshell-app",
+    "cargo run -p marshell-cli -- list --json",
+    "marshell new --agent claude",
+    "marshell focus t1",
+    "marshell list --json",
+    'marshell send t1 "--start"',
+    "marshell open https://example.com",
+    "ls target/debug/marshell-app.exe",
+    'grep -rn "marshell-app" docs/',
+    'git commit -m "fix: marshell new --start and marshell-app.exe"',
+    "node scripts/check-generated.mjs",
+    "node .claude/hooks/cargo-lock.mjs cargo fmt --all",
+  ];
+  for (const c of ok) test(`no decision: ${c}`, () => none(shell(c)));
+  const okPs = [
+    "Get-Item target\\debug\\marshell-app.exe",
+    "cmd /c dir target\\debug\\marshell-app.exe",
+    "cmd /c pnpm tauri build --no-bundle",
+    "Start-Process pwsh -ArgumentList '-NoProfile', '-File', 'x.ps1'",
+    "Get-Process marshell-app",
+    "Test-Path $env:USERPROFILE\\.marshell\\bin\\marshell.exe",
+  ];
+  for (const c of okPs) test(`no decision (PowerShell): ${c}`, () => none(ps(c)));
+  test("PowerShell, without the scratch set: cmd /c target\\debug\\marshell-app.exe", () =>
+    denied(ps("cmd /c target\\debug\\marshell-app.exe"), R.S6));
+});
+
+describe("S6: the whole scratch set, each variable set and not a real home", () => {
+  for (const [name, v] of Object.entries(SCRATCH_SET)) {
+    test(`Bash: ${name} missing`, () => denied(shell(`${scratchBash({ [name]: undefined })} pnpm tauri dev`), R.S6));
+    test(`Bash: ${name} empty`, () => denied(shell(`${scratchBash({ [name]: "" })} pnpm tauri dev`), R.S6));
+    test(`Bash: ${name}=${v.realBash}`, () => denied(shell(`${scratchBash({ [name]: v.realBash })} pnpm tauri dev`), R.S6));
+    test(`PowerShell: ${name} missing`, () => denied(ps(`${scratchPs({ [name]: undefined })} ${LOCK} pnpm tauri dev`), R.S6));
+    test(`PowerShell: ${name} = ${v.realPs}`, () => denied(ps(`${scratchPs({ [name]: v.realPs })} ${LOCK} pnpm tauri dev`), R.S6));
+    test(`Monitor: ${name} missing`, () => denied(monitor(`${scratchBash({ [name]: undefined })} marshell new --start`), R.S6));
+  }
+  // The other agent CLIs' folders, and Codex's skills folder, are real homes whichever variable names them.
+  for (const real of ["~/.gemini", "~/.qwen", "~/.agents", "~/.codex/sessions", "~"]) {
+    test(`Bash: MARSHELL_HOME=${real}`, () => denied(shell(`${scratchBash({ MARSHELL_HOME: real })} pnpm tauri dev`), R.S6));
+  }
+  // Scratch folders under the real profile (the live-check script's are under %TEMP%) aren't real homes.
+  test("Bash: every variable under the real profile's temp folder", () => {
+    // Quoted: the temp folder's path may hold a space.
+    const t = (rel) => `"${fwd(FAKE_HOME)}/AppData/Local/Temp/lc-270/${rel}"`;
+    const set = {
+      MARSHELL_HOME: t("mh"),
+      MARSHELL_DEFAULT_FOLDER: t("home/Marshell"),
+      MARSHELL_CLAUDE_SETTINGS: t("proj/.claude/settings.local.json"),
+      CLAUDE_CONFIG_DIR: t("cc"),
+      CODEX_HOME: t("cx"),
+      COPILOT_HOME: t("home/.copilot"),
+      USERPROFILE: t("home"),
+    };
+    none(shell(`${scratchBash(set)} pnpm tauri dev`));
+  });
+});
+
+describe("S6: the live-check script's own dev start passes", () => {
+  // Start-DevApp in .claude/skills/marshell-live-check/live-check.ps1, typed out with a scratch folder under %TEMP%.
+  const t = `${FAKE_HOME}\\AppData\\Local\\Temp\\lc-270`;
+  const lines = [
+    `$env:MARSHELL_HOME = '${t}\\mh'`,
+    `$env:CLAUDE_CONFIG_DIR = '${t}\\cc'`,
+    `$env:CODEX_HOME = '${t}\\cx'`,
+    `$env:MARSHELL_CLAUDE_SETTINGS = '${t}\\proj\\.claude\\settings.local.json'`,
+    `$env:COPILOT_HOME = '${t}\\home\\.copilot'`,
+    "if (-not $env:CARGO_HOME) { $env:CARGO_HOME = Join-Path $HOME '.cargo' }",
+    "if (-not $env:RUSTUP_HOME) { $env:RUSTUP_HOME = Join-Path $HOME '.rustup' }",
+    `$env:USERPROFILE = '${t}\\home'`,
+    `$env:MARSHELL_DOWNLOADS = '${t}\\home\\Downloads'`,
+    `$env:MARSHELL_DEFAULT_FOLDER = '${t}\\home\\Marshell'`,
+    '$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=9333"',
+    `${LOCK} pnpm tauri dev`,
+  ];
+  test("PowerShell: its env and the wrapped pnpm tauri dev", () => none(ps(lines.join("\n"))));
+  test("PowerShell: running the script itself", () =>
+    none(ps(`pwsh -NoProfile -File .claude/skills/marshell-live-check/live-check.ps1 start -Scratch '${t}' -AgyAuth -CodexAuth`)));
+});
+
+describe("S6U: marshell uninstall with consent, whatever the env", () => {
+  const bad = [
+    "marshell uninstall --yes",
+    "marshell uninstall -y",
+    "echo y | marshell uninstall",
+    "yes | marshell uninstall",
+    "marshell uninstall < answers.txt",
+    "marshell uninstall <<< y",
+    "target/debug/marshell.exe uninstall --yes",
+    "cargo run -p marshell-cli -- uninstall --yes",
+    `${LOCK} cargo run -p marshell-cli -- uninstall -y`,
+    `${SCRATCH_BASH} QWEN_HOME=/tmp/qw marshell uninstall --yes`,
+    `printf 'y\\n' | ${SCRATCH_BASH} marshell uninstall`,
+  ];
+  for (const c of bad) test(`Bash: ${c}`, () => denied(shell(c), R.S6U));
+  const badPs = [
+    "'y' | marshell uninstall",
+    "& \"$env:USERPROFILE\\.marshell\\bin\\marshell.exe\" uninstall --yes",
+    `${SCRATCH_PS} marshell uninstall -y`,
+  ];
+  for (const c of badPs) test(`PowerShell: ${c}`, () => denied(ps(c), R.S6U));
+  test("Monitor: marshell uninstall --yes", () => denied(monitor("marshell uninstall --yes"), R.S6U));
+
+  // Without consent it shows what would change and writes nothing: end of input is a no.
+  const ok = [
+    "marshell uninstall",
+    "marshell uninstall 2>&1 | tee out.txt",
+    "echo before; marshell uninstall",
+    "target/debug/marshell.exe uninstall",
+    "cargo run -p marshell-cli -- uninstall",
+    'git commit -m "docs: marshell uninstall --yes is refused"',
+    'grep -rn "uninstall --yes" docs/',
+    "cargo test -p marshell-cli uninstall",
+  ];
+  for (const c of ok) test(`no decision: ${c}`, () => none(shell(c)));
+  test("no decision (Monitor): marshell uninstall", () => none(monitor("marshell uninstall")));
+});
+
+describe("S4: Antigravity's and Qwen Code's sign-in files", () => {
+  const bad = [
+    "cat ~/.gemini/oauth_creds.json",
+    "cp ~/.gemini/oauth_creds.json /tmp/x/",
+    "cat $HOME/.qwen/oauth_creds.json",
+    "cp ~/.qwen/oauth_creds.json /tmp/x/oauth_creds.json",
+  ];
+  for (const c of bad) test(`Bash: ${c}`, () => denied(shell(c), R.S4));
+  const badPs = [
+    "Get-Content $env:USERPROFILE\\.gemini\\oauth_creds.json",
+    "Copy-Item $HOME\\.qwen\\oauth_creds.json C:\\s\\home\\.qwen\\",
+    "Copy-Item -Path:$env:USERPROFILE\\.gemini\\oauth_creds.json -Destination C:\\s",
+  ];
+  for (const c of badPs) test(`PowerShell: ${c}`, () => denied(ps(c), R.S4));
+  test("Monitor: cat ~/.qwen/oauth_creds.json", () => denied(monitor("cat ~/.qwen/oauth_creds.json"), R.S4));
+  const ok = [
+    "cat ~/.gemini/settings.json",
+    "ls ~/.gemini",
+    'grep -rn "oauth_creds.json" docs/',
+    'git commit -m "docs: never read ~/.qwen/oauth_creds.json"',
+  ];
+  for (const c of ok) test(`no decision: ${c}`, () => none(shell(c)));
+});
+
+describe("Monitor commands meet S1 to S9 as Bash commands do", () => {
+  const cases = [
+    ["S1", "taskkill /IM claude.exe /F"],
+    ["S1", "pkill -f claude"],
+    ["S2", 'rm -rf "$TMP/mh"'],
+    ["S3", "git stash pop"],
+    ["S3D", "git stash clear"],
+    ["S4", "cat ~/.claude/.credentials.json"],
+    ["S4", "tail -f ~/.codex/auth.json"],
+    ["S5", "cp build/out.exe /tmp/codex.exe"],
+    ["S6", "pnpm tauri dev"],
+    ["S9", 'agy -p "hi"'],
+  ];
+  for (const [rule, c] of cases) test(`${rule}: ${c}`, () => denied(monitor(c), R[rule]));
+  test("S7: git push --force asks", () => asked(monitor("git push --force origin x"), R.S7));
+  test("a loop that kills by name", () => denied(monitor("while true; do pkill node; sleep 5; done"), R.S1));
+  const ok = [
+    "tail -f C:/s/dev.out.log",
+    "while true; do git log --oneline -1; sleep 30; done",
+    "agy --version",
+    "gh pr checks 5 --watch",
+  ];
+  for (const c of ok) test(`no decision: ${c}`, () => none(monitor(c)));
 });
 
 // ---- S7 ----------------------------------------------------------------------------------------------------------
