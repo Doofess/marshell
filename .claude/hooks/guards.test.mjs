@@ -762,6 +762,17 @@ describe("S6: cargo run of the app's crate, inside src-tauri or by its manifest"
   }
   test("PowerShell, from the root: Set-Location src-tauri; cargo run", () =>
     denied(ps("Set-Location src-tauri; cargo run", { cwd: repo }), R.S6));
+  test("PowerShell, from the root: Push-Location src-tauri; cargo run", () => {
+    denied(ps("Push-Location src-tauri; cargo run", { cwd: repo }), R.S6);
+    denied(ps("push-location src-tauri; cargo run; Pop-Location", { cwd: repo }), R.S6);
+  });
+  test("cargo's alias r: cargo r in src-tauri, and cargo r -p marshell-app from the root", () => {
+    denied(shell("cargo r", { cwd: tauriDir }), R.S6);
+    denied(shell("cargo r -p marshell-app", { cwd: repo }), R.S6);
+    denied(shell(`${LOCK} cargo r --release`, { cwd: tauriDir }), R.S6);
+    none(shell(`${SCRATCH_BASH} cargo r`, { cwd: tauriDir }));
+    none(shell("cargo r -p marshell-cli -- list --json", { cwd: repo }));
+  });
   const ok = [
     ["in src-tauri", tauriDir, "cargo test"],
     ["in src-tauri", tauriDir, "cargo build"],

@@ -251,7 +251,8 @@ function cargoRun(name, args) {
   if (name !== "cargo") return null;
   const dash = args.indexOf("--");
   const own = dash < 0 ? args : args.slice(0, dash);
-  if (own.find((a) => !a.startsWith("-") && !a.startsWith("+")) !== "run") return null;
+  // `r` is cargo's built-in alias for run.
+  if (!["run", "r"].includes(own.find((a) => !a.startsWith("-") && !a.startsWith("+")))) return null;
   const targets = [];
   let manifest = null;
   for (let i = 0; i < own.length; i++) {
@@ -460,7 +461,7 @@ function evaluate(command, cwd, lang) {
     if (uninstallsWithConsent(run, seg.sep === "|")) found(deny(S6U));
 
     // directory changes, for S8
-    if (["cd", "chdir", "set-location", "sl", "pushd"].includes(name)) {
+    if (["cd", "chdir", "set-location", "sl", "pushd", "push-location"].includes(name)) {
       const target = plain.find((a) => a.toLowerCase() !== "/d" && a !== "-");
       if (target && dir) dir = toAbs(target, dir);
     }
