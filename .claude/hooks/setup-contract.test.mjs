@@ -986,16 +986,27 @@ describe('the instruction files agree with each other and with what the setup do
   test("every lead-directed line in CLAUDE.md sits in a section that starts with the lead's marker", () => {
     // Why: builders, the live checker and the reviewer load CLAUDE.md too, and a lead instruction outside a marked
     // section reads as theirs (setup-review round 1 named three). Outside the lead's sections nothing says "you",
-    // and the lead's own moves (briefing, asking the owner, resuming an agent) appear only inside them.
+    // and the lead's own moves (briefing, asking the owner, resuming an agent) and state (the frontier, each builder's
+    // branch, the review round, rulings, live-check PIDs) appear only inside them. The end review found "Compact
+    // instructions" unmarked, which "you" alone missed.
     assert.ok(claudeMd().includes(`A section that starts "${LEAD_MARK.slice(0, -1)}"`), 'CLAUDE.md defines the marker');
     const stray = [];
     for (const { heading, lead, lines } of claudeSections()) {
       if (lead) continue;
       for (const line of lines) {
-        if (/\byou(r|rs|rself)?\b/i.test(line) || /\b(brief it|ask the owner|resume it)\b/i.test(line)) stray.push(`${heading}: ${line}`);
+        if (
+          /\byou(r|rs|rself)?\b/i.test(line) ||
+          /\b(brief it|ask the owner|resume it)\b/i.test(line) ||
+          /\b(frontier|each builder's|review round|rulings?|PIDs started)\b/i.test(line)
+        ) {
+          stray.push(`${heading}: ${line}`);
+        }
       }
     }
     assert.deepEqual(stray, []);
+    for (const name of ['Which path the work takes', 'Flow', 'Running agents', 'Sessions', 'Compact instructions']) {
+      assert.ok(claudeSections().find((s) => s.heading === name)?.lead, `"${name}" lacks the lead's marker`);
+    }
     // The three lines the review named, each now under the marker.
     const lead = leadText();
     for (const phrase of ['Beside the roster', 'Ask the owner to start it', 'then resume it with the answer']) {
