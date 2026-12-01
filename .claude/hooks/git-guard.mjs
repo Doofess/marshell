@@ -120,6 +120,10 @@ function onBranch(loc, name, dwim) {
   if (!r || (r.status !== 0 && r.status !== 1)) return UNKNOWN;
   if (r.status === 0) return true;
   if (!dwim) return false;
+  // git resolves a commit (a tag, a hash) before it guesses a remote branch, so such a name detaches (round 4).
+  const commit = git(loc, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${name}^{commit}`]);
+  if (!commit) return UNKNOWN;
+  if (commit.status === 0) return false;
   const refs = git(loc, ["for-each-ref", "--format=%(refname)", "refs/remotes/"]);
   if (!refs || refs.status !== 0) return UNKNOWN;
   return refs.stdout.split(/\r?\n/).some((ref) => ref.split("/").slice(3).join("/") === name);

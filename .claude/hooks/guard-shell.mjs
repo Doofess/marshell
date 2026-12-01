@@ -7,7 +7,7 @@ import fs from "node:fs";
 import { spawnSync } from "node:child_process";
 import { P, ask, canon, deny, findGitRoot, homeKey, isMarshellRoot, key, runHook, toAbs } from "./lib.mjs";
 import { ASSIGNMENT, commandIndex, commandOf, cargoWord, isTauriDev, programName, stripBodies, tokenize } from "./shell-words.mjs";
-import { UNKNOWN, parseGitWords, parts as gitArgs, readGit, treeDiscard } from "./git-calls.mjs";
+import { UNKNOWN, mentionsGit, parseGitWords, parts as gitArgs, readGit, treeDiscard } from "./git-calls.mjs";
 
 // Why Monitor: the lead and general-purpose agents hold it and it runs a shell command, so its rules must reach it.
 // Its command is read like Bash's, as git-guard.mjs and route-cargo.mjs read it; this guard reads every tool's alike.
@@ -30,6 +30,9 @@ const S9 = `Run agy only through the agy-ask skill's script (node .claude/skills
 // S10 and S11 hold in every session, the lead's and general-purpose agents' included, which no roster git guard covers.
 const S10 =
   "Uncommitted work in a tree may be the owner's or another agent's, and a worker once wiped the lead's, so no session discards it: no checkout or restore of files from git, and no forced checkout or switch. Unstage with git restore --staged <path>, change branch with git switch <branch>, and set your own work aside with a WIP commit.";
+// S10's question: what the guard couldn't read follows it, from git-calls.mjs's problems.
+const S10Q =
+  "The guard can't read the git this command runs, so it can't tell whether it discards uncommitted work or writes global git config: ";
 const S11 =
   "Global and system git config is shared by every repo on this PC, so no session writes it: git config --global or --system, or a --file that is the global config. Reads pass (--get, --list, a key alone), and so do writes to a clone's own config (git config user.email <address>) and to a scratch file (git config --file <scratch file>).";
 
@@ -544,7 +547,12 @@ function evaluate(command, cwd, lang) {
   }
 
   // The git rules, on every git call the command makes, through runners and script files too (git-calls.mjs).
-  for (const call of readGit(command, cwd, lang).calls) {
+  const git = readGit(command, cwd, lang);
+  // S10's question, the owner's design (PR #274's round 4): git the guard can't read (a pipe or stdin into a shell, a
+  // script it can't open, an encoded command) may discard work or write global config, so the owner decides at the
+  // prompt. Only where the command names git; a refusal below still wins.
+  if (git.problems.length && mentionsGit(command)) found(ask(`${S10Q}${git.problems[0]}.`));
+  for (const call of git.calls) {
     const { sub, rest } = call;
     const hasFlag = (re) => rest.some((a) => re.test(a));
     // S10: a discard can wipe uncommitted edits the owner or another agent left in the tree.

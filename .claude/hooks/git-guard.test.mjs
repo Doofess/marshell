@@ -752,6 +752,8 @@ describe("a here-string or heredoc fed to a shell is its script (the re-review o
   test("builder: sh <<<'git push --force origin x'", () => refused(guard("builder", "sh <<<'git push --force origin x'"), "builder", "a push"));
   test("builder: bash <<<\"git checkout -- .\"", () => refused(guard("builder", 'bash <<<"git checkout -- ."'), "builder", "git checkout"));
   test("builder: bash <<<\"git status\" passes", () => allowed(guard("builder", 'bash <<<"git status"', { cwd: repo("t252") })));
+  test("builder: echo hi | bash <<'EOF' reads the heredoc, which the redirect makes bash's stdin (PR #274's round 4)", () =>
+    refused(guard("builder", "echo hi | bash <<'EOF'\ngit checkout -- .\nEOF", { cwd: repo("t252") }), "builder", "git checkout"));
   test("builder: a heredoc the shell doesn't read keeps the next one's body in place", () =>
     refused(guard("builder", "bash -c 'cat' <<'A'\nharmless\nA\nbash <<'B'\ngit checkout -- .\nB", { cwd: repo("t252") }), "builder", "git checkout"));
 });
@@ -782,6 +784,14 @@ describe("builder and scout: HEAD stays on a branch too (the lead's ruling, PR #
   test("builder, PowerShell: git switch $b is refused as a name the guard can't resolve", () => unresolved(ps("builder", "git switch $b", { cwd: dir })));
   test("builder: git switch with an xargs word is refused as a name the guard can't resolve", () =>
     unresolved(guard("builder", "echo other | xargs git switch", { cwd: dir })));
+  // git resolves a commit (a tag) before it guesses a remote branch (PR #274's round 4).
+  test("builder: git checkout v2 detaches when v2 is a tag and origin/v2 a remote branch", () => {
+    const both = repo("t252");
+    sh(both, "tag", "v2");
+    sh(both, "update-ref", "refs/remotes/origin/v2", "HEAD");
+    refused(guard("builder", "git checkout v2", { cwd: both }), "builder", "detached HEAD");
+    allowed(guard("builder", "git checkout feature", { cwd: dir }));
+  });
   test("builder: git checkout - passes when the previous branch is a branch", () => {
     const moved = repo("t252");
     sh(moved, "switch", "-q", "agent-rollout");

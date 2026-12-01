@@ -24,6 +24,7 @@ const R = {
   S8: "Run cargo fmt --all before a Rust commit.",
   S9: `Run agy only through the agy-ask skill's script (node .claude/skills/agy-ask/run.mjs <brief file> <output file>), which starts it read-only with no shell; from the shell itself only agy --version, --help or models. Text that mentions agy is fine as a message: -m, --grep, --title or --body, or a quoted heredoc, in git commit, tag, notes, log or show, or gh pr or issue. To search for the word, use the Grep tool.`,
   S10: "Uncommitted work in a tree may be the owner's or another agent's, and a worker once wiped the lead's, so no session discards it: no checkout or restore of files from git, and no forced checkout or switch. Unstage with git restore --staged <path>, change branch with git switch <branch>, and set your own work aside with a WIP commit.",
+  S10Q: "The guard can't read the git this command runs, so it can't tell whether it discards uncommitted work or writes global git config: ",
   S11: "Global and system git config is shared by every repo on this PC, so no session writes it: git config --global or --system, or a --file that is the global config. Reads pass (--get, --list, a key alone), and so do writes to a clone's own config (git config user.email <address>) and to a scratch file (git config --file <scratch file>).",
   F1: "src/generated is written by ts-rs. Change crates/protocol and run cargo test -p marshell-protocol.",
   F3: "Capabilities, the CSP and the API guard change only with the user's word (SCOPE.md).",
@@ -1355,6 +1356,38 @@ describe("S10 and S11 read a heredoc fed to a shell (PR #274's round 3)", () => 
       none(run("cat <<'EOF' > notes.md\ngit checkout -- .\nEOF", { cwd: dir }));
       none(run("git commit -F - <<'EOF'\ndocs: git checkout -- . is refused\nEOF", { cwd: dir }));
     });
+  }
+});
+
+describe("S10 asks when git in the command can't be read (the owner's design, PR #274's round 4)", () => {
+  const dir = workRepo();
+  /** S10's question: an ask whose reason names what the guard couldn't read. */
+  const askedUnread = (r) => {
+    assert.equal(r.status, 0, r.stderr);
+    const d = JSON.parse(r.stdout || "null")?.hookSpecificOutput;
+    assert.equal(d?.permissionDecision, "ask", r.stdout);
+    assert.ok(d.permissionDecisionReason.startsWith(R.S10Q), d.permissionDecisionReason);
+    // What it couldn't read follows the prefix.
+    assert.match(d.permissionDecisionReason.slice(R.S10Q.length), /^\S.{10,}\.$/);
+  };
+  const unread = [
+    "cat <<'EOF' | bash\ngit checkout -- .\nEOF",
+    'bash "$f"; git log -1',
+    "pwsh -NoProfile -Command - <<'EOF'\ngit checkout -- .\nEOF",
+  ];
+  const noGit = ["cat <<'EOF' | bash\necho hi\nEOF", 'bash "$f"'];
+  for (const [tool, run] of TOOLS) {
+    for (const c of unread) test(`${tool}: ${JSON.stringify(c)} asks`, () => askedUnread(run(c, { cwd: dir })));
+    for (const c of noGit) test(`${tool}: ${JSON.stringify(c)}, no git word, passes`, () => none(run(c, { cwd: dir })));
+  }
+  test("a refusal still wins over the question", () => denied(shell('bash "$f"; git checkout -- .', { cwd: dir }), R.S10));
+});
+
+describe("S10 reads a shell's own heredoc over a pipe into it (PR #274's round 4)", () => {
+  const dir = workRepo();
+  for (const [tool, run] of [["Bash", shell], ["Monitor", monitor]]) {
+    test(`${tool}: echo hi | bash <<'EOF' with git checkout -- .`, () =>
+      denied(run("echo hi | bash <<'EOF'\ngit checkout -- .\nEOF", { cwd: dir }), R.S10));
   }
 });
 
