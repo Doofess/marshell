@@ -18,7 +18,7 @@ const R = {
   S3D: "The stash is shared by every session and worktree, so clear or an unnamed drop can destroy another session's work. Drop a stash by its SHA, and only your own.",
   S4: "Credential files and the real Marshell token are off limits (SCOPE.md). A live check reads its scratch home's token.",
   S5: "Don't name a test binary like a real CLI. Use a name like codex-marshell-test.exe.",
-  S6: "The app starts only in a live check, with MARSHELL_HOME, MARSHELL_DEFAULT_FOLDER, MARSHELL_CLAUDE_SETTINGS, CLAUDE_CONFIG_DIR, CODEX_HOME, COPILOT_HOME and USERPROFILE set to scratch folders (AGENTS.md): run .claude/skills/marshell-live-check/live-check.ps1 start, as the marshell-live-check skill says.",
+  S6: "The app starts only in a live check, with MARSHELL_HOME, MARSHELL_DEFAULT_FOLDER, MARSHELL_DOWNLOADS, MARSHELL_CLAUDE_SETTINGS, CLAUDE_CONFIG_DIR, CODEX_HOME, COPILOT_HOME, QWEN_HOME and USERPROFILE set to scratch folders (AGENTS.md), each exported or set on the start itself: run .claude/skills/marshell-live-check/live-check.ps1 start, as the marshell-live-check skill says.",
   S6U: "marshell uninstall with --yes, -y or piped input writes the real agent CLI configs, Codex's ~/.agents skill, ~/.gemini and the WSL distros, which no scratch variable fully redirects, so no session runs it. Plain marshell uninstall only shows what would change; the uninstall code is tested in-process with temporary homes.",
   S7: "This can't be undone. Confirm with the user first.",
   S8: "Run cargo fmt --all before a Rust commit.",
@@ -136,6 +136,8 @@ const SCRATCH_SET = {
   CLAUDE_CONFIG_DIR: { bash: "/tmp/cc", ps: "C:\\s\\cc", realBash: "~/.claude", realPs: "$HOME\\.claude" },
   CODEX_HOME: { bash: "/tmp/cx", ps: "C:\\s\\cx", realBash: "~/.codex", realPs: "$HOME\\.codex" },
   COPILOT_HOME: { bash: "/tmp/home/.copilot", ps: "C:\\s\\home\\.copilot", realBash: "$HOME/.copilot", realPs: "$HOME\\.copilot" },
+  QWEN_HOME: { bash: "/tmp/home/.qwen", ps: "C:\\s\\home\\.qwen", realBash: "~/.qwen", realPs: "$HOME\\.qwen" },
+  MARSHELL_DOWNLOADS: { bash: "/tmp/home/Downloads", ps: "C:\\s\\home\\Downloads", realBash: "~/Downloads", realPs: "$HOME\\Downloads" },
   USERPROFILE: { bash: "/tmp/home", ps: "C:\\s\\home", realBash: "$HOME", realPs: "$HOME" },
 };
 /** The scratch set as Bash prefix words; `over` replaces a value, and an `undefined` one leaves the variable out. */
@@ -651,6 +653,8 @@ describe("S6: the whole scratch set, each variable set and not a real home", () 
       CLAUDE_CONFIG_DIR: t("cc"),
       CODEX_HOME: t("cx"),
       COPILOT_HOME: t("home/.copilot"),
+      QWEN_HOME: t("home/.qwen"),
+      MARSHELL_DOWNLOADS: t("home/Downloads"),
       USERPROFILE: t("home"),
     };
     none(shell(`${scratchBash(set)} pnpm tauri dev`));
@@ -669,6 +673,7 @@ describe("S6: the live-check script's own dev start passes", () => {
     "if (-not $env:CARGO_HOME) { $env:CARGO_HOME = Join-Path $HOME '.cargo' }",
     "if (-not $env:RUSTUP_HOME) { $env:RUSTUP_HOME = Join-Path $HOME '.rustup' }",
     `$env:USERPROFILE = '${t}\\home'`,
+    `$env:QWEN_HOME = '${t}\\home\\.qwen'`,
     `$env:MARSHELL_DOWNLOADS = '${t}\\home\\Downloads'`,
     `$env:MARSHELL_DEFAULT_FOLDER = '${t}\\home\\Marshell'`,
     '$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=9333"',
@@ -677,6 +682,95 @@ describe("S6: the live-check script's own dev start passes", () => {
   test("PowerShell: its env and the wrapped pnpm tauri dev", () => none(ps(lines.join("\n"))));
   test("PowerShell: running the script itself", () =>
     none(ps(`pwsh -NoProfile -File .claude/skills/marshell-live-check/live-check.ps1 start -Scratch '${t}' -AgyAuth -CodexAuth`)));
+});
+
+describe("S6: in Bash and Monitor only an exported or prefix assignment reaches the app", () => {
+  const names = Object.keys(SCRATCH_SET);
+  const assigns = names.map((n) => `${n}=${SCRATCH_SET[n].bash}`);
+  // Plain shell variables: the app is started with the real homes.
+  test("Bash: newline-joined assignments, then pnpm tauri dev", () => denied(shell(`${assigns.join("\n")}\npnpm tauri dev`), R.S6));
+  test("Bash: ;-joined assignments, then the wrapped tauri dev", () =>
+    denied(shell(`${assigns.join("; ")}; ${LOCK} pnpm tauri dev`), R.S6));
+  test("Monitor: ;-joined assignments, then marshell new --start", () =>
+    denied(monitor(`${assigns.join("; ")}; marshell new --start`), R.S6));
+  test("Bash: an export after the start", () => denied(shell(`pnpm tauri dev; export ${assigns.join(" ")}`), R.S6));
+  test("Bash: a prefix on another command", () => denied(shell(`${SCRATCH_BASH} true; pnpm tauri dev`), R.S6));
+  // Exported, or a prefix on the start's own command, reaches it.
+  test("Bash: export, then pnpm tauri dev", () => none(shell(`export ${assigns.join(" ")}; pnpm tauri dev`)));
+  test("Bash: one export per line, then the wrapped tauri dev", () =>
+    none(shell(`${assigns.map((a) => `export ${a}`).join("\n")}\n${LOCK} pnpm tauri dev`)));
+  test("Bash: assignments, then export by name", () => none(shell(`${assigns.join("; ")}; export ${names.join(" ")}; pnpm tauri dev`)));
+  test("Bash: a prefix after cd", () => none(shell(`cd C:/dev/x && ${SCRATCH_BASH} pnpm tauri dev`)));
+  test("Monitor: export, then marshell new --start", () => none(monitor(`export ${assigns.join(" ")}; marshell new --start`)));
+});
+
+describe("S6: $USERPROFILE in a value is the one the command set", () => {
+  const PS_SET = (userprofileFirst) => {
+    const rest = [
+      "$env:MARSHELL_HOME = 'C:\\s\\mh'",
+      "$env:CLAUDE_CONFIG_DIR = 'C:\\s\\cc'",
+      "$env:CODEX_HOME = 'C:\\s\\cx'",
+      "$env:MARSHELL_CLAUDE_SETTINGS = 'C:\\s\\proj\\.claude\\settings.local.json'",
+      '$env:COPILOT_HOME = "$env:USERPROFILE\\.copilot"',
+      '$env:QWEN_HOME = "$env:USERPROFILE\\.qwen"',
+      '$env:MARSHELL_DOWNLOADS = "$env:USERPROFILE\\Downloads"',
+      '$env:MARSHELL_DEFAULT_FOLDER = "$env:USERPROFILE\\Marshell"',
+    ];
+    const up = "$env:USERPROFILE = 'C:\\s\\home'";
+    return (userprofileFirst ? [up, ...rest] : [...rest, up]).join("; ");
+  };
+  test("PowerShell: set first, then used in the other values", () => none(ps(`${PS_SET(true)}; target\\debug\\marshell-app.exe`)));
+  test("PowerShell: used before it is set is the real profile", () => denied(ps(`${PS_SET(false)}; target\\debug\\marshell-app.exe`), R.S6));
+  const homesFromProfile = { USERPROFILE: undefined, COPILOT_HOME: "$USERPROFILE/.copilot", QWEN_HOME: "${USERPROFILE}/.qwen" };
+  test("Bash: a prefix sees the USERPROFILE before it", () =>
+    none(shell(`USERPROFILE=/tmp/home ${scratchBash(homesFromProfile)} pnpm tauri dev`)));
+  test("Bash: a prefix before USERPROFILE's sees the real profile", () =>
+    denied(shell(`${scratchBash(homesFromProfile)} USERPROFILE=/tmp/home pnpm tauri dev`), R.S6));
+});
+
+describe("S6: cmd's detached start", () => {
+  for (const c of ['cmd /c start "" target\\debug\\marshell-app.exe', "cmd /c start target\\debug\\marshell-app.exe", 'cmd /c start "Marshell" /b C:\\x\\marshell-app.exe']) {
+    test(`PowerShell, without the scratch set: ${c}`, () => denied(ps(c), R.S6));
+    test(`PowerShell, with the scratch set: ${c}`, () => none(ps(`${SCRATCH_PS} ${c}`)));
+  }
+  for (const c of ["cmd /c start .", 'cmd /c start "" notepad.exe', "cmd /c dir target\\debug\\marshell-app.exe"]) {
+    test(`no decision (PowerShell): ${c}`, () => none(ps(c)));
+  }
+});
+
+describe("S6: cargo run of the app's crate, inside src-tauri or by its manifest", () => {
+  const repo = mkRepo();
+  const tauriDir = path.join(repo, "src-tauri");
+  const other = mkRepo({ marshell: false });
+  fs.mkdirSync(path.join(other, "src-tauri"));
+  const inTauri = ["cargo run", "cargo run --release", `${LOCK} cargo run`, "cargo run -- --flag"];
+  for (const c of inTauri) {
+    test(`in src-tauri, without the scratch set: ${c}`, () => denied(shell(c, { cwd: tauriDir }), R.S6));
+    test(`in src-tauri, with the scratch set: ${c}`, () => none(shell(`${SCRATCH_BASH} ${c}`, { cwd: tauriDir })));
+  }
+  const fromRoot = [
+    "cd src-tauri && cargo run",
+    "cargo run --manifest-path src-tauri/Cargo.toml",
+    "cargo run --manifest-path=src-tauri/Cargo.toml --release",
+    `${LOCK} cargo run --manifest-path src-tauri/Cargo.toml`,
+  ];
+  for (const c of fromRoot) {
+    test(`from the root, without the scratch set: ${c}`, () => denied(shell(c, { cwd: repo }), R.S6));
+    // The set as a prefix on the start's own command, after any cd.
+    const withSet = c.replace(/cargo run|node /, (m) => `${SCRATCH_BASH} ${m}`);
+    test(`from the root, with the scratch set: ${withSet}`, () => none(shell(withSet, { cwd: repo })));
+  }
+  test("PowerShell, from the root: Set-Location src-tauri; cargo run", () =>
+    denied(ps("Set-Location src-tauri; cargo run", { cwd: repo }), R.S6));
+  const ok = [
+    ["in src-tauri", tauriDir, "cargo test"],
+    ["in src-tauri", tauriDir, "cargo build"],
+    ["in src-tauri", tauriDir, "cargo run -p marshell-cli -- list --json"],
+    ["from the root", repo, "cargo run -p marshell-cli -- list"],
+    ["from the root", repo, "cargo test --manifest-path src-tauri/Cargo.toml"],
+    ["in another repo's src-tauri", path.join(other, "src-tauri"), "cargo run"],
+  ];
+  for (const [where, cwd, c] of ok) test(`no decision, ${where}: ${c}`, () => none(shell(c, { cwd })));
 });
 
 describe("S6U: marshell uninstall with consent, whatever the env", () => {
