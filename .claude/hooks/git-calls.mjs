@@ -171,7 +171,8 @@ export function readGit(command, cwd, lang) {
       }
       // Only a pipe or a heredoc feeds it a script; flags alone (`bash --version`) run none.
       // Why: a discard typed into `bash <<'EOF'` passed S10 while the same line typed alone was refused (PR #274's round 3).
-      if (!stdin && own.length) {
+      // The heredoc wins over a pipe into the same shell: the redirect replaces the piped stdin (round 4).
+      if (own.length) {
         for (const body of own) readText(body, d, depth + 1, "Bash");
         return;
       }
@@ -269,7 +270,7 @@ const MAX_SCRIPT = 1024 * 1024; // a script bigger than this is no script the gu
 const READERS = new Set(["cat", "type", "get-content", "gc"]);
 // A runner given a file's text in parentheses: `iex (Get-Content x)`, `eval "$(cat x)"`, `bash -c "$(cat x)"`.
 const FED = /(?:^|[\s;&|({])(?:iex|invoke-expression|eval|(?:ba|z|da|k)?sh\s+-\w*c|pwsh\s+-c(?:ommand)?|powershell\s+-c(?:ommand)?)\s+["']?\$?\(([^()]*)\)/gi;
-const mentionsGit = (s) => /(^|[^\w.-])git(\.exe)?([^\w-]|$)/i.test(s);
+export const mentionsGit = (s) => /(^|[^\w.-])git(\.exe)?([^\w-]|$)/i.test(s);
 
 /** Whether a `./x` or `.\x` program with no extension is a script: its file starts with `#!`. */
 function isShebangScript(word, d) {
