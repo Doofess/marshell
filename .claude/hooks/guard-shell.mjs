@@ -1,4 +1,5 @@
-// PreToolUse guard for Bash, PowerShell and Monitor: rules S1 to S11 of SCOPE.md and the live-check rules.
+// PreToolUse guard for Bash, PowerShell and Monitor. Rules S1 to S9 hold SCOPE.md and the live-check rules; S10
+// (discards of uncommitted work) and S11 (global and system git config writes) are spec #266's, for every session.
 // A rule matches only where a command word starts a segment, so mentioning a command is never running it.
 // Its git rules (S3, S7, S8, S10, S11) read git as git-calls.mjs does, which git-guard.mjs shares: through `bash -c`,
 // `pwsh -c`, `cmd /c`, `iex`, script files and the like too.
@@ -6,7 +7,7 @@ import fs from "node:fs";
 import { spawnSync } from "node:child_process";
 import { P, ask, canon, deny, findGitRoot, homeKey, isMarshellRoot, key, runHook, toAbs } from "./lib.mjs";
 import { ASSIGNMENT, commandIndex, commandOf, isTauriDev, programName, stripBodies, tokenize } from "./shell-words.mjs";
-import { APPENDED, UNKNOWN, git, hasVariable, isBranch, onlyConflicted, parseGitWords, parts, pathExists, readGit, shortHas } from "./git-calls.mjs";
+import { UNKNOWN, parseGitWords, parts as gitArgs, readGit, treeDiscard } from "./git-calls.mjs";
 
 // Why Monitor: the lead and general-purpose agents hold it and it runs a shell command, so its rules must reach it.
 // Its command is read like Bash's, as git-guard.mjs and route-cargo.mjs read it; this guard reads every tool's alike.
@@ -392,55 +393,7 @@ function rustNeedsFmt(target) {
 // stay S7's question, a bare stash stays S3's refusal, and #264's rulings stand: reset --keep, merge --abort,
 // worktree remove and git rm -f pass (#265 lists git rm -f).
 
-const PREVIOUS = /^(-|@\{-\d+\})$/; // `checkout -` and `@{-N}`: the branch before
-/** A short flag cluster in `flags` holds `c`; a cluster that starts with a flag in `valued` is that flag's value (`-bnew`). */
-const clusterHas = (flags, c, valued) => flags.some((f) => !valued.some((v) => f.startsWith(v) && f.length > v.length) && shortHas(f, c));
-
-/** Whether `git checkout <name>`, with nothing else, only moves HEAD: the name is a branch or a commit and no path. */
-function switchesTo(loc, name) {
-  if (PREVIOUS.test(name)) return true;
-  // Unread, git may take the name as a path; so may we not.
-  if (loc === UNKNOWN || name === APPENDED || hasVariable(name) || pathExists(loc, name)) return false;
-  if (isBranch(loc, name)) return true;
-  const r = git(loc, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${name}^{commit}`]);
-  return Boolean(r) && r.status === 0;
-}
-
-/** S10: whether a git call can overwrite or drop uncommitted changes in the tree. */
-function discards(call) {
-  const { sub, rest, loc } = call;
-  if (sub === "checkout") {
-    const c = parts(rest, ["-b", "-B", "--orphan", "--pathspec-from-file", "--conflict"]);
-    const has = (ch) => clusterHas(c.flags, ch, ["-b", "-B"]);
-    // A forced switch drops local changes; --patch and a pathspec file restore files.
-    if (c.has("--force", "--patch", "--pathspec-from-file") || has("f") || has("p")) return true;
-    // `--ours`/`--theirs` picks a side of a conflict: only on files git lists as unmerged, never `.` or a folder.
-    if (c.has("--ours", "--theirs")) return !(c.names.length > 0 && onlyConflicted(loc, c.names));
-    const before = c.dashdash < 0 ? c.names : c.names.slice(0, c.dashdash);
-    // Paths after `--`, or a second word (`checkout <tree-ish> <path>`), restore files from git.
-    if (c.paths.length || before.length > 1) return true;
-    const creates = c.has("-b", "-B", "--orphan") || c.flags.some((f) => /^-[bB]./.test(f));
-    if (creates || before.length === 0) return false;
-    return !switchesTo(loc, before[0]);
-  }
-  if (sub === "restore") {
-    const r = parts(rest, ["-s", "--source", "--pathspec-from-file"]);
-    const has = (ch) => clusterHas(r.flags, ch, ["-s"]);
-    // Only the index (--staged alone) leaves the tree's files alone.
-    return !(r.has("--staged") || has("S")) || r.has("--worktree") || has("W");
-  }
-  if (sub === "switch") {
-    const r = parts(rest, ["-c", "-C", "--create", "--force-create", "--orphan"]);
-    return r.has("--force", "--discard-changes") || clusterHas(r.flags, "f", ["-c", "-C"]);
-  }
-  // Plumbing: -f overwrites files in the tree; read-tree --reset -u does too.
-  if (sub === "checkout-index") return parts(rest, ["--prefix", "--stage"]).has("--force") || parts(rest).short("f");
-  if (sub === "read-tree") {
-    const r = parts(rest, ["--prefix", "--index-output", "--exclude-per-directory"]);
-    return r.has("--reset") && r.short("u");
-  }
-  return false;
-}
+// The discards themselves are read in git-calls.mjs (treeDiscard), which git-guard.mjs shares.
 
 // ---- S11: global and system git config writes ----------------------------------------------------------------------
 // Why: global and system git config is shared by every repo on the PC, claude-setup and the wiki included. Reads pass,
@@ -463,7 +416,7 @@ function isMachineConfig(file, loc) {
 /** S11: whether a git call writes global or system git config. */
 function writesMachineConfig(call) {
   if (call.sub !== "config") return false;
-  const p = parts(call.rest, CONFIG_VALUE);
+  const p = gitArgs(call.rest, CONFIG_VALUE);
   const first = p.names[0];
   const writes =
     CONFIG_WRITE_SUBS.has(first) ||
@@ -561,7 +514,7 @@ function evaluate(command, cwd, lang) {
     const { sub, rest } = call;
     const hasFlag = (re) => rest.some((a) => re.test(a));
     // S10: a discard can wipe uncommitted edits the owner or another agent left in the tree.
-    if (discards(call)) found(deny(S10));
+    if (treeDiscard(call)) found(deny(S10));
     // S11: global and system git config is shared by every repo on the PC.
     if (writesMachineConfig(call)) found(deny(S11));
     if (sub === "stash") {

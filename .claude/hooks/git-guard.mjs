@@ -3,11 +3,14 @@
 // It refuses each git command outside the role's reach and names the role and the reason.
 //
 // builder:  every push; any checkout, restore, reset, stash, clean or plumbing that would discard changes in the tree
-//           (the tree may hold another agent's or the owner's work). A branch switch, `checkout -b`, `restore --staged`,
+//           (the tree may hold another agent's or the owner's work): the checkout, restore, switch, checkout-index and
+//           read-tree discards as git-calls.mjs's treeDiscard reads them, then `checkout -B`, `switch -C`, `--orphan`,
+//           any checkout-index and `read-tree -u` on top. A branch switch, `checkout -b`, `restore --staged`,
 //           a soft or mixed reset, `stash list|show` and `clean -n` pass. `reset --hard` (and --merge, --keep) is on
 //           SCOPE.md's ask-first list, so it is refused in every form; a fresh worktree is based with
 //           `git merge --ff-only <integration branch>` or `git switch -c <name> <ref>`.
-// merger:   a commit, merge or other history change where main is checked out; a checkout or switch to main; a write
+// merger:   a commit, merge or other history change where main is checked out; a checkout or switch to main, or to
+//           anything but a local branch by name (a detached HEAD would take its next merge off every branch); a write
 //           of main's ref; a push of main, every forced push, and every push but `git push [-u] origin <branch>`;
 //           every `git worktree` but `list` (the lead removes builder worktrees after the PR merges); the builder's
 //           discards, since it works in the lead's own checkout; and every reset but `reset --keep HEAD~1`, which
@@ -33,7 +36,7 @@
 // What it can't catch itself (node missing, a syntax error in this file) the agent file's `onFailure: block` refuses.
 
 // Set from lib.mjs and git-calls.mjs inside the hook's try, so a load failure is a refusal.
-let readInput, readGit, UNKNOWN, APPENDED, hasVariable, shortHas, parts, git, isBranch, onlyConflicted, pathExists;
+let readInput, readGit, treeDiscard, UNKNOWN, APPENDED, PREVIOUS, hasVariable, shortHas, parts, git;
 
 // Monitor runs its command in Bash, and agents wire this guard on it too, so its command is read like Bash's.
 const SHELL_TOOLS = new Set(["Bash", "PowerShell", "Monitor"]);
@@ -86,7 +89,6 @@ const READS = new Set(
 );
 
 const isMain = (ref) => MAIN.has(String(ref).toLowerCase().replace(/^refs\/heads\//, "").replace(/^heads\//, ""));
-const PREVIOUS = /^(-|@\{-\d+\})$/;
 const PLAIN_BRANCH = /^[\w.-]+(\/[\w.-]+)*$/;
 
 // ---- asking git --------------------------------------------------------------------------------------------------
@@ -97,6 +99,14 @@ function branchAt(loc) {
   if (!r) return UNKNOWN;
   if (r.status === 0) return r.stdout.trim();
   return r.status === 1 ? "" : UNKNOWN;
+}
+
+/** Whether `name` names a local branch (refs/heads/<name>); UNKNOWN when git can't read the folder's repo. */
+function isLocalBranch(loc, name) {
+  if (!name || hasVariable(name) || name.startsWith("-")) return false;
+  const r = git(loc, ["show-ref", "--verify", "--quiet", `refs/heads/${name}`]);
+  if (!r || (r.status !== 0 && r.status !== 1)) return UNKNOWN;
+  return r.status === 0;
 }
 
 /** Whether `name` names a tag; UNKNOWN when the folder can't be read. */
@@ -171,34 +181,26 @@ function pushProblem(call, form, allow) {
   return allow(branch);
 }
 
-/** The builder's and the scout's discards: commands that can overwrite or drop changes in the tree. */
+/**
+ * Whether `-B` (checkout) or `-C` (switch) stands in the words, alone or in a short cluster (`-qB`). A cluster that
+ * starts with the create flag (`-b`, `-c`) holds the new branch's name after it (`-bBranch`), not the reset flag.
+ */
+const resetsBranch = (words, letter, create) => words.some((a) => a.startsWith(`-${letter}`) || (shortHas(a, letter) && !a.startsWith(create)));
+
+/**
+ * The builder's, scout's and merger's discards: git-calls.mjs's treeDiscard (checkout, restore, switch, checkout-index
+ * and read-tree, read as guard-shell.mjs's S10 reads them), then these roles' own refusals below, each with its reason.
+ */
 function discardProblem(call) {
-  const { sub, rest, loc } = call;
-  if (sub === "checkout") {
-    const c = parts(rest, ["-b", "-B", "--orphan", "--pathspec-from-file", "--conflict"]);
-    const creates = c.has("-b") || c.flags.some((f) => /^-b./.test(f));
-    const forced = c.has("--force", "--patch", "-B", "--orphan", "--pathspec-from-file") || c.short("f") || c.short("p") || c.short("B");
-    // `checkout -b <name> [<start>]` only starts a branch; anything else may overwrite files.
-    if (creates && !forced && c.dashdash < 0 && c.names.length <= 1 && !c.names.includes(APPENDED)) return null;
-    // `checkout <branch>` and `checkout -t <remote>/<branch>` only switch, as long as the name is no path too.
-    const [name] = c.names;
-    if (!creates && !forced && c.dashdash < 0 && c.names.length === 1 && isBranch(loc, name) && !pathExists(loc, name)) return null;
-    // `checkout --ours|--theirs <path>` picks a side of a conflict: only conflicted files, never `.` or a folder.
-    if (c.has("--ours", "--theirs") && !forced && c.names.length > 0 && onlyConflicted(loc, c.names)) return null;
-    return "git checkout, which can overwrite files in the tree; change branch with git switch <branch>, start one with git switch -c <name>";
+  const { sub, rest } = call;
+  const tree = treeDiscard(call);
+  if (tree) return tree;
+  // A branch reset or replaced (`checkout -B`, `switch -C`, `--orphan`) moves a branch another agent may work on.
+  if (sub === "checkout" && (parts(rest, ["-b", "-B", "--orphan"]).has("--orphan") || resetsBranch(rest, "B", "-b"))) {
+    return "git checkout -B or --orphan, which resets or replaces a branch another agent may work on; start one with git switch -c <name>";
   }
-  if (sub === "switch") {
-    if (parts(rest).has("--force", "--discard-changes", "--force-create", "--orphan") || parts(rest).short("f") || parts(rest).short("C")) {
-      return "a forced git switch, which discards changes in the tree or resets a branch";
-    }
-    return null;
-  }
-  if (sub === "restore") {
-    const r = parts(rest, ["-s", "--source", "--pathspec-from-file"]);
-    const staged = r.has("--staged") || r.short("S");
-    const worktree = r.has("--worktree") || r.short("W");
-    if (staged && !worktree) return null;
-    return "git restore, which overwrites files in the tree; to unstage, use git restore --staged <path>";
+  if (sub === "switch" && (parts(rest, ["-c", "--create"]).has("--force-create", "--orphan") || resetsBranch(rest, "C", "-c"))) {
+    return "a forced git switch (-C or --orphan), which resets or replaces a branch another agent may work on; start one with git switch -c <name>";
   }
   // SCOPE.md puts `git reset --hard` on the ask-first list, so it is refused in every form, a fresh worktree's too.
   if (sub === "reset" && parts(rest).has("--hard", "--merge", "--keep")) {
@@ -214,8 +216,9 @@ function discardProblem(call) {
     if (r.has("--dry-run") || r.short("n")) return null;
     return "git clean, which deletes untracked files, other people's too";
   }
-  if (sub === "checkout-index") return "git checkout-index, which overwrites files in the tree";
-  if (sub === "read-tree" && (parts(rest).has("--reset") || parts(rest).short("u"))) return "git read-tree -u, which overwrites files in the tree";
+  // Plumbing that writes files into the tree, -f or --reset aside: these roles have porcelain for it.
+  if (sub === "checkout-index") return "git checkout-index, which writes files into the tree";
+  if (sub === "read-tree" && parts(rest).short("u")) return "git read-tree -u, which writes files into the tree";
   if (sub === "worktree") {
     const op = parts(rest, ["-b", "-B", "--reason", "--expire"]).names[0];
     if (op === "remove") return "git worktree remove, which deletes a worktree and any work left in it, another agent's too";
@@ -319,6 +322,16 @@ function mergerCallProblem(call) {
     if (named.some((n) => PREVIOUS.test(n))) return "switching to the previous branch (`-`, `@{-N}`), which the guard can't resolve; name the branch";
     if (named.some(hasVariable)) return "switching to a branch named by a variable, which the guard can't resolve; name the branch";
     if (named.some(isMain)) return "moving to main; the merger stays on the integration branch";
+    // The lead's ruling (#266's end review): HEAD stays on a local branch, since the merger's next git merge on a
+    // detached HEAD lands on no branch. Creating a branch (-b, -c) keeps HEAD on one.
+    const creates = r.has(...CREATE_FLAGS) || r.flags.some((f) => /^-[bBcC]./.test(f) || resetsBranch([f], "B", "-b") || resetsBranch([f], "C", "-c"));
+    const detaches = r.has("--detach") || (sub === "switch" && r.short("d"));
+    // `--ours`/`--theirs` names files, not a branch: treeDiscard reads those. Where git can't read the repo, the
+    // checks below (treeDiscard, the branch the history lands on) refuse instead.
+    const sides = r.has("--ours", "--theirs");
+    if (detaches || (!creates && !sides && r.names.length > 0 && isLocalBranch(call.loc, r.names[0]) === false)) {
+      return "a checkout or switch that leaves a detached HEAD (a commit, a tag, HEAD~N or --detach); the merger switches only to a local branch, by name, so its next merge lands on a branch";
+    }
   }
   if (sub === "branch") {
     const r = parts(rest, BRANCH_VALUE);
@@ -419,8 +432,8 @@ function ghApiProblem(args, shown) {
 
 const PER_CALL = { builder: builderProblem, scout: scoutProblem, reviewer: reviewerProblem };
 
-function evaluate(role, command, cwd, tool) {
-  const { calls, ghCalls, problems } = readGit(command, cwd, tool);
+function evaluate(role, command, cwd, lang) {
+  const { calls, ghCalls, problems } = readGit(command, cwd, lang);
   if (problems.length) return problems[0];
   for (const args of ghCalls) {
     const problem = ghProblem(role, args);
@@ -464,7 +477,7 @@ function main() {
 
 try {
   ({ readInput } = await import("./lib.mjs"));
-  ({ readGit, UNKNOWN, APPENDED, hasVariable, shortHas, parts, git, isBranch, onlyConflicted, pathExists } = await import("./git-calls.mjs"));
+  ({ readGit, treeDiscard, UNKNOWN, APPENDED, PREVIOUS, hasVariable, shortHas, parts, git } = await import("./git-calls.mjs"));
   main();
 } catch (e) {
   // fail closed: a crash must not let a git command through unchecked

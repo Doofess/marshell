@@ -422,6 +422,14 @@ describe("builder: checkout of a branch, --ours/--theirs, stage", () => {
   test("PowerShell: git checkout other *>$null", () => allowed(ps("builder", "git checkout other *>$null", { cwd: dir })));
   test("a redirect hides no path", () => refused(guard("builder", "git checkout a.txt 2>&1", { cwd: dir }), "builder", "git checkout"));
   test("a quoted > is a word, not a redirect", () => refused(guard("builder", 'git checkout ">" a.txt', { cwd: dir }), "builder", "git checkout"));
+  // -B and -C reset a branch inside a short cluster too; after -b or -c the cluster's rest is the new branch's name.
+  test("Bash: git checkout -qB other is refused", () => refused(guard("builder", "git checkout -qB other", { cwd: dir }), "builder", "git checkout -B"));
+  test("Bash: git switch -qC other is refused", () => refused(guard("builder", "git switch -qC other", { cwd: dir }), "builder", "forced git switch"));
+  test("PowerShell: git checkout -qB other is refused", () => refused(ps("builder", "git checkout -qB other", { cwd: dir }), "builder", "git checkout -B"));
+  test("Bash: git checkout -bBranch passes", () => allowed(guard("builder", "git checkout -bBranch", { cwd: dir })));
+  test("Bash: git switch -cCase passes", () => allowed(guard("builder", "git switch -cCase", { cwd: dir })));
+  test("Bash: a commit by its hash passes for the builder", () =>
+    allowed(guard("builder", `git checkout ${sh(dir, "rev-parse", "HEAD")}`, { cwd: dir })));
   test("a path is still refused", () => refused(guard("builder", "git checkout a.txt", { cwd: dir }), "builder", "git checkout"));
   test("a name that is no branch is refused", () => refused(guard("builder", "git checkout nosuch", { cwd: dir }), "builder", "git checkout"));
   test("a branch that is also a path is refused", () => {
@@ -709,6 +717,28 @@ describe("a Monitor call is read like Bash", () => {
   test("reviewer: git commit in a loop", () => refused(monitor("reviewer", "while true; do git commit -m x; sleep 5; done"), "reviewer", "changes state"));
   test("merger: gh", () => refused(monitor("merger", "gh pr checks 5 --watch"), "merger", "gh"));
   test("builder: a read passes", () => allowed(monitor("builder", "git log --oneline -1")));
+});
+
+describe("merger: HEAD stays on a local branch (the lead's ruling, #266's end review)", () => {
+  // The integration checkout on agent-rollout-x, a second commit, a tag v1 and a branch t252.
+  const ready = () => {
+    const dir = repo("agent-rollout-x");
+    fs.writeFileSync(path.join(dir, "a.txt"), "two\n");
+    sh(dir, "commit", "-q", "-am", "second");
+    sh(dir, "tag", "v1", "HEAD~1");
+    sh(dir, "branch", "t252");
+    return dir;
+  };
+  const dir = ready();
+  const sha = sh(dir, "rev-parse", "HEAD~1");
+  for (const command of [`git checkout ${sha}`, "git checkout HEAD~1", "git checkout v1", "git checkout --detach", "git switch --detach", "git switch -d HEAD~1"]) {
+    test(`Bash: ${command}`, () => refused(guard("merger", command, { cwd: dir }), "merger", "detached HEAD"));
+    test(`PowerShell: ${command}`, () => refused(ps("merger", command, { cwd: dir }), "merger", "detached HEAD"));
+  }
+  for (const command of ["git checkout t252", "git switch t252", "git checkout -b x", "git switch -c x v1"]) {
+    test(`Bash: ${command} passes`, () => allowed(guard("merger", command, { cwd: dir })));
+  }
+  test("the builder's checkout of a commit still passes", () => allowed(guard("builder", `git checkout ${sha}`, { cwd: dir })));
 });
 
 describe("merger: reset --keep HEAD~1 undoes its own merge, reset --hard never", () => {

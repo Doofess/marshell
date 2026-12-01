@@ -53,16 +53,17 @@ function cdTarget(args, dir) {
 
 /**
  * Every git call a command makes, as `{ sub, rest, configs, loc }` (`loc`: the folder git acts in, or UNKNOWN), every
- * gh call's words after `gh`, and the problems met while reading it (a runner the guard can't read). `tool` is the
+ * gh call's words after `gh`, and the problems met while reading it (a runner the guard can't read). `lang` is the
  * language the command is in: "Bash" (Monitor's too) or "PowerShell".
  */
-export function readGit(command, cwd, tool) {
+export function readGit(command, cwd, lang) {
   const envLocated = /(\$env:|\b)GIT_(DIR|WORK_TREE|COMMON_DIR)\s*=/i.test(command);
   const calls = [];
   const ghCalls = [];
   const problems = [];
-  // `lang` is the language the text is in (Bash, PowerShell or cmd), which says what quotes, escapes and substitutes.
-  const readText = (src, dir, depth, lang = tool) => {
+  // Each reader's `lang` is the language its text is in (Bash, PowerShell or cmd), which says what quotes, escapes
+  // and substitutes: the command's own, or a runner's (`cmd /c`, `pwsh -c`, a script's extension).
+  const readText = (src, dir, depth, lang) => {
     if (depth > MAX_DEPTH) {
       problems.push("a command nested deeper than the guard reads");
       return;
@@ -209,7 +210,7 @@ export function readGit(command, cwd, tool) {
       again([args[k], ...tail, APPENDED]);
     }
   };
-  readText(command, cwd, 0);
+  readText(command, cwd, 0, lang);
   return { calls, ghCalls, problems };
 }
 
@@ -336,3 +337,65 @@ export function onlyConflicted(loc, names) {
 }
 
 export const pathExists = (loc, name) => loc !== UNKNOWN && fs.existsSync(toAbs(name, loc));
+
+// ---- discards of uncommitted work --------------------------------------------------------------------------------
+// The one reading of the checkout, restore, switch, checkout-index and read-tree calls that overwrite or drop
+// uncommitted changes in the tree. guard-shell.mjs's S10 refuses them in every session; git-guard.mjs refuses them for
+// its roles and adds its role-only refusals on top. Why one: two readings had drifted (#266's end review).
+
+export const PREVIOUS = /^(-|@\{-\d+\})$/; // `checkout -` and `@{-N}`: the branch before
+/** A short flag cluster in `flags` holds `c`; a cluster that starts with a flag in `valued` is that flag's value (`-bnew`). */
+const clusterHas = (flags, c, valued) => flags.some((f) => !valued.some((v) => f.startsWith(v) && f.length > v.length) && shortHas(f, c));
+
+/** Whether `git checkout <name>`, with nothing else, only moves HEAD: the name is a branch or a commit and no path. */
+function switchesTo(loc, name) {
+  if (PREVIOUS.test(name)) return true;
+  // Unread, git may take the name as a path; so may we not.
+  if (loc === UNKNOWN || name === APPENDED || hasVariable(name) || pathExists(loc, name)) return false;
+  if (isBranch(loc, name)) return true;
+  const r = git(loc, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${name}^{commit}`]);
+  return Boolean(r) && r.status === 0;
+}
+
+const CHECKOUT_DISCARD = "git checkout, which can overwrite files in the tree; change branch with git switch <branch>, start one with git switch -c <name>";
+
+/** Why a git call can overwrite or drop uncommitted changes in the tree, or null when it can't. */
+export function treeDiscard(call) {
+  const { sub, rest, loc } = call;
+  if (sub === "checkout") {
+    const c = parts(rest, ["-b", "-B", "--orphan", "--pathspec-from-file", "--conflict"]);
+    const has = (ch) => clusterHas(c.flags, ch, ["-b", "-B"]);
+    // A forced switch drops local changes; --patch and a pathspec file restore files.
+    if (c.has("--force", "--patch", "--pathspec-from-file") || has("f") || has("p")) return CHECKOUT_DISCARD;
+    // `--ours`/`--theirs` picks a side of a conflict: only on files git lists as unmerged, never `.` or a folder.
+    if (c.has("--ours", "--theirs")) return c.names.length > 0 && onlyConflicted(loc, c.names) ? null : CHECKOUT_DISCARD;
+    const before = c.dashdash < 0 ? c.names : c.names.slice(0, c.dashdash);
+    // Paths after `--`, or a second word (`checkout <tree-ish> <path>`), restore files from git.
+    if (c.paths.length || before.length > 1) return CHECKOUT_DISCARD;
+    const creates = c.has("-b", "-B", "--orphan") || c.flags.some((f) => /^-[bB]./.test(f));
+    if (creates || before.length === 0) return null;
+    return switchesTo(loc, before[0]) ? null : CHECKOUT_DISCARD;
+  }
+  if (sub === "restore") {
+    const r = parts(rest, ["-s", "--source", "--pathspec-from-file"]);
+    const has = (ch) => clusterHas(r.flags, ch, ["-s"]);
+    // Only the index (--staged alone) leaves the tree's files alone.
+    if ((r.has("--staged") || has("S")) && !(r.has("--worktree") || has("W"))) return null;
+    return "git restore, which overwrites files in the tree; to unstage, use git restore --staged <path>";
+  }
+  if (sub === "switch") {
+    const r = parts(rest, ["-c", "-C", "--create", "--force-create", "--orphan"]);
+    if (r.has("--force", "--discard-changes") || clusterHas(r.flags, "f", ["-c", "-C"])) {
+      return "a forced git switch, which discards changes in the tree";
+    }
+    return null;
+  }
+  // Plumbing: checkout-index -f overwrites files in the tree; read-tree --reset drops staged work, with -u the tree's too.
+  if (sub === "checkout-index" && (parts(rest, ["--prefix", "--stage"]).has("--force") || parts(rest).short("f"))) {
+    return "git checkout-index -f, which overwrites files in the tree";
+  }
+  if (sub === "read-tree" && parts(rest, ["--prefix", "--index-output", "--exclude-per-directory"]).has("--reset")) {
+    return "git read-tree --reset, which drops staged changes, and with -u the tree's";
+  }
+  return null;
+}

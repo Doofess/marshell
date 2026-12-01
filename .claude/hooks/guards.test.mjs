@@ -1048,6 +1048,8 @@ describe("S10: discards of uncommitted work are refused in every session", () =>
     "git checkout-index -f -a",
     "git checkout-index -af",
     "git read-tree -u --reset HEAD",
+    // --reset alone drops staged work (#266's end review).
+    "git read-tree --reset HEAD",
     "git status && git checkout -- .",
     "git add a.txt; git restore src/b.ts",
     "cd src && git checkout b.ts",
