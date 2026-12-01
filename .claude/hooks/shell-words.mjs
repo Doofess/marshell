@@ -4,38 +4,35 @@
 /**
  * A command's text as tokenize reads it, its bodies dropped (stripBodies). PowerShell text gets two fix-ups first: a
  * backslash escapes nothing there (`"C:\dir\"` ends at its last quote), so it reads as a slash; and a script block's
- * braces outside quotes start and end commands (`% {git push}`), so each gets a `;` beside it. A braced variable
- * (`${env:X}`) stays one word.
+ * braces outside quotes start and end commands (`%{git push}`), so each gets a `;` beside it. The owner's rule
+ * (2026-12-01): a `{` opens a script block unless it directly follows `@`, `$` or `/`; then it and its matching `}`
+ * are text, and the word stays whole (`HEAD@{1}`, `${env:X}`, `repos/{owner}`). Every other `}` closes a block.
  */
 export function readable(text, lang) {
   if (lang !== "PowerShell") return stripBodies(text);
   const s = stripBodies(text.replace(/\\/g, "/"));
   const { code, comment } = scan(s, lang);
+  const open = []; // for each `{` still open, whether it is text in a word
   let out = "";
   for (let i = 0; i < s.length; i++) {
     const c = code[i];
     // A comment's text is dropped: an apostrophe in it would open a quote for tokenize.
     if (comment[i]) out += c;
-    else if (c === "$" && code[i + 1] === "{") {
-      const end = s.indexOf("}", i);
-      const stop = end < 0 ? s.length : end + 1;
-      out += s.slice(i, stop);
-      i = stop - 1;
-    } else out += c === "{" ? "{;" : c === "}" ? ";}" : s[i];
+    else if (c === "{") {
+      const text = i > 0 && /[@$/]/.test(s[i - 1]);
+      open.push(text);
+      out += text ? c : "{;";
+    } else if (c === "}") out += open.pop() ? c : ";}";
+    else out += s[i];
   }
   return out;
 }
 
 /**
- * `body` with every character that isn't code blanked to a space (newlines kept, so offsets hold): quoted text with its
- * quotes, escaped characters with their escape (`\` in Bash, a backtick in PowerShell), and comments. Run it on a body
- * whose heredocs and here-strings stripBodies already dropped.
+ * `body` with every character that isn't code blanked to a space (newlines kept, so offsets hold), and which of them
+ * are comments: quoted text with its quotes, escaped characters with their escape (`\` in Bash, a backtick in
+ * PowerShell), and comments. Run it on a body whose heredocs and here-strings stripBodies already dropped.
  */
-export function codeOnly(body, lang) {
-  return scan(body, lang).code;
-}
-
-/** codeOnly's scan: the code-only text, and which characters are comments. */
 function scan(body, lang) {
   const esc = lang === "PowerShell" ? "`" : "\\";
   const out = body.split("");

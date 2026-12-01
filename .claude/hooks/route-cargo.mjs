@@ -1,8 +1,7 @@
 // PreToolUse hook for Bash, PowerShell and Monitor (#259): every cargo command, and every pnpm script that builds Rust,
 // runs through the machine-wide cargo lock (cargo-lock.mjs). For Bash and PowerShell it rewrites the command in place,
-// putting `node '<lock>'` in front of each such segment, and allows it when nothing else runs beside it (otherwise it
-// leaves the decision to the normal permission flow); Monitor's rewrites aren't documented, so there it
-// refuses with the same command as a hint. Plain Node, no Claude Code variables: Copilot CLI loads this hook too.
+// putting `node '<lock>'` in front of each such segment, and leaves the decision to the normal permission flow;
+// Monitor's rewrites aren't documented, so there it refuses with the same command as a hint. Plain Node, no Claude Code variables: Copilot CLI loads this hook too.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,7 +9,7 @@ import { fileURLToPath } from "node:url";
 // Why it fails open, where the guards fail closed: it is a router, not a guard, and a broken router must not refuse every
 // shell call. A helper that won't load, or a command it can't read, leaves the call unrouted with a note on stderr.
 // Set from shell-words.mjs inside the try at the end, so a load failure is caught there.
-let codeOnly, commandIndex, programName, readable, substitutions, tokenize;
+let commandIndex, programName, readable, tokenize;
 
 const LOCK = path.join(path.dirname(fileURLToPath(import.meta.url)), "cargo-lock.mjs").replace(/\\/g, "/");
 // The lock's path in single quotes, for each shell: Bash closes and reopens the quote around a ', PowerShell doubles it.
@@ -47,35 +46,23 @@ function buildsRust(name, args) {
   return args[0] !== "exec" && RUST_SCRIPTS.has(rest[0]);
 }
 
-// A redirect operator outside quotes, whatever its target; joining one stream to another (`2>&1`) writes no file.
-const JOINED = /[<>]&\d/g;
-// env's options that carry a command of their own (`env -S "rm -rf x" cargo test`).
-const CARRIES = /^(-S|--split-string)/;
-
-/**
- * The offsets in `command` of the command words to put the lock in front of, and whether the command is those routed
- * calls alone (`all`): no other command, no substitution, no redirect to a file, no env -S.
- */
+/** The offsets in `command` of the command words to put the lock in front of. */
 function routeStarts(command, tool) {
   const candidates = [...command.matchAll(CANDIDATE)].map((m) => m.index);
-  if (!candidates.length) return { starts: [], all: false };
+  if (!candidates.length) return [];
   let marked = command;
   for (let k = candidates.length - 1; k >= 0; k--) {
     marked = `${marked.slice(0, candidates[k])}\u0001${k}\u0001${marked.slice(candidates[k])}`;
   }
-  const body = readable(marked, tool);
   const starts = [];
-  let all = substitutions(body, tool).length === 0 && !/[<>]/.test(codeOnly(body, tool).replace(JOINED, ""));
-  for (const seg of tokenize(body)) {
+  for (const seg of tokenize(readable(marked, tool))) {
     const at = commandIndex(seg.words);
     if (at < 0) continue;
     const m = MARKER.exec(seg.words[at].t);
     const args = seg.words.slice(at + 1).map((w) => w.t.replace(MARKERS, ""));
     if (m && buildsRust(programName(seg.words[at].t.replace(MARKERS, ""), true), args)) starts.push(candidates[Number(m[1])]);
-    else all = false;
-    if (seg.words.slice(0, at).some((w) => CARRIES.test(w.t))) all = false;
   }
-  return { starts, all };
+  return starts;
 }
 
 function emit(hookSpecificOutput) {
@@ -94,7 +81,7 @@ function main() {
   const command = toolInput?.command;
   if (!REWRITTEN.has(tool) && tool !== "Monitor") return;
   if (typeof command !== "string" || !command.trim()) return;
-  const { starts, all } = routeStarts(command, tool);
+  const starts = routeStarts(command, tool);
   if (!starts.length) return;
   if (!REWRITTEN.has(tool)) {
     emit({ permissionDecision: "deny", permissionDecisionReason: MONITOR });
@@ -104,13 +91,13 @@ function main() {
   for (const at of [...new Set(starts)].sort((a, b) => b - a)) {
     rewritten = rewritten.slice(0, at) + prefix(tool) + rewritten.slice(at);
   }
-  // Allow only a command made of routed calls alone: beside anything else, the normal permission flow (another hook's
-  // ask or deny, the settings' rules) still decides, so routing cargo never approves what runs with it.
-  emit({ ...(all ? { permissionDecision: "allow" } : {}), updatedInput: { ...toolInput, command: rewritten } });
+  // The rewrite alone, with no permission decision: the normal permission flow (another hook's ask or deny, the
+  // settings' rules) decides every call, so routing never approves what runs (the owner's decision, review round 2).
+  emit({ updatedInput: { ...toolInput, command: rewritten } });
 }
 
 try {
-  ({ codeOnly, commandIndex, programName, readable, substitutions, tokenize } = await import("./shell-words.mjs"));
+  ({ commandIndex, programName, readable, tokenize } = await import("./shell-words.mjs"));
   main();
 } catch (e) {
   // fail open (see the top): the call runs unrouted

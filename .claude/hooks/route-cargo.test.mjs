@@ -39,22 +39,16 @@ function route(command, tool = "Bash", opts = {}) {
 }
 
 /**
- * Asserts the hook rewrites only the command, to `expected`, keeping the rest of the input. It allows the call only
- * when every segment is a routed call (`allow`); otherwise it gives no decision, so the normal permission flow applies.
+ * Asserts the hook rewrites only the command, to `expected`, keeping the rest of the input, and gives no permission
+ * decision: the normal permission flow decides every call (the owner's decision, review round 2).
  */
-function rewritten(command, expected, tool = "Bash", opts, allow = true) {
+function rewritten(command, expected, tool = "Bash", opts) {
   const { toolInput, out } = route(command, tool, opts);
   assert.notEqual(out, "", `no rewrite for: ${command}`);
   assert.deepEqual(JSON.parse(out), {
-    hookSpecificOutput: {
-      hookEventName: "PreToolUse",
-      ...(allow ? { permissionDecision: "allow" } : {}),
-      updatedInput: { ...toolInput, command: expected },
-    },
+    hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: { ...toolInput, command: expected } },
   });
 }
-/** A rewrite of a command with segments that aren't routed calls: no decision of its own. */
-const routedOnly = (command, expected, tool = "Bash", opts) => rewritten(command, expected, tool, opts, false);
 
 const untouched = (command, tool = "Bash") => assert.equal(route(command, tool).out, "", `rewrote: ${command}`);
 
@@ -62,34 +56,29 @@ describe("route-cargo: rewrites cargo to run through the lock (#259)", () => {
   test("a plain cargo command keeps every other field of the input", () =>
     rewritten("cargo test -p marshell-core -j 4", `${L}cargo test -p marshell-core -j 4`));
 
-  // Every segment a routed call: allowed.
   const bash = [
     ["CARGO_BUILD_JOBS=4 cargo clippy --workspace -- -D warnings", `CARGO_BUILD_JOBS=4 ${L}cargo clippy --workspace -- -D warnings`],
     ["cargo build && cargo test", `${L}cargo build && ${L}cargo test`],
     ["~/.cargo/bin/cargo.exe test", `${L}~/.cargo/bin/cargo.exe test`],
-  ];
-  for (const [from, to] of bash) test(`Bash: ${from}`, () => rewritten(from, to));
-  // Another command beside it: rewritten, with no decision, so another hook's ask or deny and the settings still apply.
-  const mixed = [
     ["cd crates/core && cargo test 2>&1 | tail -5", `cd crates/core && ${L}cargo test 2>&1 | tail -5`],
     ['echo "start" ; cargo check', `echo "start" ; ${L}cargo check`],
     ["cargo fmt --all && cargo test", `cargo fmt --all && ${L}cargo test`],
     ["cargo test && git push --force origin main", `${L}cargo test && git push --force origin main`],
   ];
-  for (const [from, to] of mixed) test(`Bash, no decision: ${from}`, () => routedOnly(from, to));
+  for (const [from, to] of bash) test(`Bash: ${from}`, () => rewritten(from, to));
 
   test("PowerShell: & cargo build", () => rewritten("& cargo build", `& ${L}cargo build`, "PowerShell"));
   test("PowerShell: cargo test, then a script block", () =>
-    routedOnly(
+    rewritten(
       "cargo test --workspace -j 4; if ($?) { echo ok }",
       `${L}cargo test --workspace -j 4; if ($?) { echo ok }`,
       "PowerShell",
     ));
-  test("PowerShell, no decision: cargo test; Remove-Item -Recurse x", () =>
-    routedOnly("cargo test; Remove-Item -Recurse x", `${L}cargo test; Remove-Item -Recurse x`, "PowerShell"));
+  test("PowerShell: cargo test; Remove-Item -Recurse x", () =>
+    rewritten("cargo test; Remove-Item -Recurse x", `${L}cargo test; Remove-Item -Recurse x`, "PowerShell"));
 
   test('PowerShell: a backslash before " is no escape, so the string ends there', () =>
-    routedOnly(
+    rewritten(
       'Set-Location "C:\\dev\\Airport\\"; cargo test',
       `Set-Location "C:\\dev\\Airport\\"; ${L}cargo test`,
       "PowerShell",
@@ -111,14 +100,11 @@ describe("route-cargo: rewrites cargo to run through the lock (#259)", () => {
   const blocks = [
     ["try {cargo build} catch {}", `try {${L}cargo build} catch {}`],
     ["& {cargo build}", `& {${L}cargo build}`],
-  ];
-  for (const [from, to] of blocks) test(`PowerShell: ${from}`, () => rewritten(from, to, "PowerShell"));
-  // `$?` and `1..2` are commands of their own, so these get no decision.
-  const mixedBlocks = [
     ["if ($?) {cargo test}", `if ($?) {${L}cargo test}`],
     ["1..2 | % {cargo test}", `1..2 | % {${L}cargo test}`],
+    ["1..2 | %{cargo test}", `1..2 | %{${L}cargo test}`],
   ];
-  for (const [from, to] of mixedBlocks) test(`PowerShell, no decision: ${from}`, () => routedOnly(from, to, "PowerShell"));
+  for (const [from, to] of blocks) test(`PowerShell: ${from}`, () => rewritten(from, to, "PowerShell"));
 
   // A command after an assignment (PowerShell) or a prefix command (Bash).
   test("PowerShell: $out = cargo test -p marshell-core 2>&1", () =>
@@ -167,7 +153,7 @@ describe("route-cargo: what it leaves alone", () => {
   test("a PR body in a heredoc inside \"$(...)\", with a table row that starts with cargo", () =>
     untouched(`gh pr create --title "t" --body "$(cat <<'EOF'\nA 5" screen.\n\n| cargo test -j 4 | passes |\nEOF\n)"`));
   test("a commit with a heredoc message, then a build after it, rewrites only the build", () =>
-    routedOnly(
+    rewritten(
       `git commit -m "$(cat <<'EOF'\nHe said "hi\ncargo test passes\nEOF\n)" && cargo build`,
       `git commit -m "$(cat <<'EOF'\nHe said "hi\ncargo test passes\nEOF\n)" && ${L}cargo build`,
     ));
@@ -213,10 +199,8 @@ describe("route-cargo: a lock path with a ' in it is quoted for each shell", () 
         return JSON.parse(r.stdout).hookSpecificOutput;
       };
       const bash = run("Bash");
-      assert.equal(bash.permissionDecision, "allow");
       assert.equal(bash.updatedInput.command, `node '${lock.replace(/'/g, "'\\''")}' cargo test`);
       const ps = run("PowerShell");
-      assert.equal(ps.permissionDecision, "allow");
       assert.equal(ps.updatedInput.command, `node '${lock.replace(/'/g, "''")}' cargo test`);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
@@ -224,40 +208,27 @@ describe("route-cargo: a lock path with a ' in it is quoted for each shell", () 
   });
 });
 
-describe("route-cargo: no allow for a cargo call that runs or writes something more (PR #264 review)", () => {
-  // Still routed through the lock, but the normal permission flow decides: routing never approves what runs with cargo.
-  const bash = [
-    ['cargo test "$(rm -rf target2)"', `${L}cargo test "$(rm -rf target2)"`],
-    ["cargo test `rm -rf target2`", `${L}cargo test \`rm -rf target2\``],
-    ['cargo test "`rm -rf target2`"', `${L}cargo test "\`rm -rf target2\`"`],
-    ["cargo test > ~/.bashrc", `${L}cargo test > ~/.bashrc`],
-    ["cargo test >>log.txt", `${L}cargo test >>log.txt`],
-    ["cargo test 2>err.txt", `${L}cargo test 2>err.txt`],
-    ["cargo test < input.txt", `${L}cargo test < input.txt`],
-    ['env -S "rm -rf x" cargo test', `env -S "rm -rf x" ${L}cargo test`],
-    ['env --split-string="rm -rf x" cargo test', `env --split-string="rm -rf x" ${L}cargo test`],
+describe("route-cargo never approves: every routed command gets no permission decision (the owner's decision)", () => {
+  // Routing only rewrites; the normal permission flow (another hook's ask or deny, the settings' rules) decides the call.
+  const commands = [
+    ["Bash", "cargo test -p marshell-core"],
+    ["Bash", "cargo publish"],
+    ["Bash", "cargo build && cargo test"],
+    ["Bash", 'cargo test "$(rm -rf target2)"'],
+    ["Bash", "cargo test > ~/.bashrc"],
+    ["Bash", 'env -S "rm -rf x" cargo test'],
+    ["Bash", "pnpm tauri build --no-bundle"],
+    ["PowerShell", "cargo test -p marshell-core"],
+    ["PowerShell", "& {cargo build}"],
+    ["PowerShell", "cargo test --target-dir ${env:TEMP}/t"],
   ];
-  for (const [from, to] of bash) test(`Bash: ${from}`, () => routedOnly(from, to));
-  // The redirect operator outside quotes counts, whatever its target looks like.
-  for (const target of ['>"$HOME/.bashrc"', '2>"err.txt"', ">'out.txt'"]) {
-    test(`Bash: cargo test ${target}`, () => routedOnly(`cargo test ${target}`, `${L}cargo test ${target}`));
+  for (const [tool, command] of commands) {
+    test(`${tool}: ${command}`, () => {
+      const out = JSON.parse(route(command, tool).out).hookSpecificOutput;
+      assert.ok(out.updatedInput.command.includes(L), out.updatedInput.command);
+      assert.equal("permissionDecision" in out, false, JSON.stringify(out));
+    });
   }
-  test('PowerShell: cargo test *>"log.txt"', () => routedOnly('cargo test *>"log.txt"', `${L}cargo test *>"log.txt"`, "PowerShell"));
-  const powershell = [
-    ['cargo test "$(Remove-Item -Recurse x)"', `${L}cargo test "$(Remove-Item -Recurse x)"`],
-    ["cargo build > out.txt", `${L}cargo build > out.txt`],
-  ];
-  for (const [from, to] of powershell) test(`PowerShell: ${from}`, () => routedOnly(from, to, "PowerShell"));
-  // Text in single quotes runs nothing, and joining stderr to stdout writes no file.
-  const allowed = [
-    ["cargo test -p marshell-core", `${L}cargo test -p marshell-core`],
-    ["cargo test '$(not run)'", `${L}cargo test '$(not run)'`],
-    ["cargo test 2>&1", `${L}cargo test 2>&1`],
-    ["env -u X cargo test", `env -u X ${L}cargo test`],
-  ];
-  for (const [from, to] of allowed) test(`Bash, allowed: ${from}`, () => rewritten(from, to));
-  test("PowerShell, allowed: a braced variable", () =>
-    rewritten("cargo test --target-dir ${env:TEMP}/t", `${L}cargo test --target-dir \${env:TEMP}/t`, "PowerShell"));
 });
 
 describe("route-cargo: Monitor is refused with the wrapper hint", () => {
