@@ -6,7 +6,7 @@
 import fs from "node:fs";
 import { spawnSync } from "node:child_process";
 import { P, ask, canon, deny, findGitRoot, homeKey, isMarshellRoot, key, runHook, toAbs } from "./lib.mjs";
-import { ASSIGNMENT, commandIndex, commandOf, isTauriDev, programName, stripBodies, tokenize } from "./shell-words.mjs";
+import { ASSIGNMENT, commandIndex, commandOf, cargoWord, isTauriDev, programName, stripBodies, tokenize } from "./shell-words.mjs";
 import { UNKNOWN, parseGitWords, parts as gitArgs, readGit, treeDiscard } from "./git-calls.mjs";
 
 // Why Monitor: the lead and general-purpose agents hold it and it runs a shell command, so its rules must reach it.
@@ -235,7 +235,7 @@ function cargoRun(name, args) {
   const dash = args.indexOf("--");
   const own = dash < 0 ? args : args.slice(0, dash);
   // `r` is cargo's built-in alias for run.
-  if (!["run", "r"].includes(own.find((a) => !a.startsWith("-") && !a.startsWith("+")))) return null;
+  if (!["run", "r"].includes(own[cargoWord(own)])) return null;
   const targets = [];
   let manifest = null;
   for (let i = 0; i < own.length; i++) {

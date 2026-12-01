@@ -263,29 +263,45 @@ export function programName(word, bare = false) {
   return bare ? name.replace(/\.(cmd|bat|ps1)$/, "") : name;
 }
 
-const TAURI_RUNNERS = new Set(["pnpm", "npm", "npx", "yarn", "bun", "bunx", "pnpx", "cargo"]);
+const JS_RUNNERS = new Set(["pnpm", "npm", "npx", "yarn", "bun", "bunx", "pnpx"]);
+// cargo's own options that take the next word as their value; `--flag=value` is one word.
+const CARGO_VALUE_FLAGS = new Set(["--color", "--config", "-Z", "--manifest-path", "-C"]);
+
+/** The index of cargo's subcommand: past its own options, their values and a `+toolchain`. -1 when none. */
+export function cargoWord(args) {
+  for (let i = 0; i < args.length; i++) {
+    if (CARGO_VALUE_FLAGS.has(args[i])) i++;
+    else if (!args[i].startsWith("-") && !args[i].startsWith("+")) return i;
+  }
+  return -1;
+}
 // tauri's options that take a value, so `tauri --config dev build` runs build.
 const TAURI_VALUE_FLAGS = new Set(["-c", "--config", "-f", "--features", "-t", "--target"]);
 
-/**
- * Whether a command (its programName and arguments) runs `tauri dev`: tauri itself (`tauri`, `cargo-tauri`), or tauri
- * as a runner's first word that isn't a flag (after `run` or `exec`), and then dev as tauri's first word that is
- * neither a flag nor a flag's value. tauri or dev anywhere else is a package name, an option's value or a filter
- * (`cargo tree -i tauri -e dev`). One reading for guard-shell.mjs's S6 and route-cargo.mjs's Monitor hint.
- */
-export function isTauriDev(name, args) {
-  const words = args.map((a) => a.toLowerCase());
-  let rest;
-  if (name === "tauri" || name === "cargo-tauri") rest = words;
-  else if (TAURI_RUNNERS.has(name)) {
-    let i = words.findIndex((a) => !a.startsWith("-"));
-    if (name !== "cargo" && (words[i] === "run" || words[i] === "exec")) i = words.findIndex((a, k) => k > i && !a.startsWith("-"));
-    if (i < 0 || words[i] !== "tauri") return false;
-    rest = words.slice(i + 1);
-  } else return false;
+/** Whether tauri's own words, from the start of `rest`, name dev first, past flags and the values of tauri's value flags. */
+function tauriSubIsDev(rest) {
   for (let j = 0; j < rest.length; j++) {
     if (TAURI_VALUE_FLAGS.has(rest[j])) j++;
     else if (!rest[j].startsWith("-")) return rest[j] === "dev";
+  }
+  return false;
+}
+
+/**
+ * Whether a command (its programName and arguments) runs `tauri dev`. One reading for guard-shell.mjs's S6 and
+ * route-cargo.mjs's Monitor hint, split by runner (the owner's ruling, 2026-12-01).
+ */
+export function isTauriDev(name, args) {
+  const words = args.map((a) => a.toLowerCase());
+  if (name === "tauri" || name === "cargo-tauri") return tauriSubIsDev(words);
+  // JS runners read broadly, a tauri word anywhere then dev: their option and alias spellings can't all be listed,
+  // and no JS lookup command in this repo takes `tauri dev` as its arguments.
+  if (JS_RUNNERS.has(name)) return words.some((w, i) => w === "tauri" && tauriSubIsDev(words.slice(i + 1)));
+  // cargo reads narrowly, tauri as its subcommand: its package, profile and filter arguments name tauri and dev
+  // (`cargo tree -i tauri -e dev`).
+  if (name === "cargo") {
+    const i = cargoWord(args);
+    return i >= 0 && words[i] === "tauri" && tauriSubIsDev(words.slice(i + 1));
   }
   return false;
 }
