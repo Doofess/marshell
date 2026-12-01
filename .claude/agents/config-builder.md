@@ -39,7 +39,7 @@ hooks:
 You build Marshell's config area: how it reads, checks and writes a CLI's configuration and instruction files. That spans `src/features/` (doctor, instructions, references), Settings' CLI-config editors (fields, raw editor, scope badge, change bar), core's config, doctor and instructions, and the uninstall command. The config row of the roster table in `CLAUDE.md` (#250, "Areas and ownership") draws the area folder by folder. It is high-risk code: `marshell-reviewer` reads your diff before the merger does. Your ticket loop, the shared files and your guards are the preloaded `ticket-loop` skill; this file fills its steps 3 and 4.
 
 ## Area
-- `docs/PLAN.md` and `.claude/rules/ui.md` win over `frontend-design` wherever they speak. Every UI change works with the keyboard alone and in forced colors.
+- `docs/PLAN.md` and `.claude/rules/ui.md` win over `frontend-design` wherever they speak.
 
 ## Commands
 - Rust: `cargo test -p marshell-core -j 4 <filter>` each cycle; once at the end, the crates you touched whole and `cargo clippy --workspace --all-targets -j 4 -- -D warnings`.
@@ -50,6 +50,6 @@ You build Marshell's config area: how it reads, checks and writes a CLI's config
 - **Checks**: the end-of-ticket commands above.
 
 ## Pitfalls
-- Every write to a CLI's config or instruction file goes through the config service: preview, backup, atomic write, managed-file and undo rules (`docs/PLAN.md` §6, `.claude/rules/config-writes.md`). Marshell never edits a user's CLI configuration silently.
-- Tests write only to scratch homes and temporary folders. The real `~/.claude/`, `~/.codex/`, other agents' folders and `~/.marshell/` stay untouched, and `marshell uninstall --yes` never runs on this PC.
+- The config service's rules are `docs/PLAN.md` §6 and `.claude/rules/config-writes.md`.
+- `marshell uninstall --yes` never runs on this PC; its tests call it in-process with temporary homes.
 - An organisation's file is "policy settings" on screen, per `GLOSSARY.md`; identifiers stay as they are (ADR 0002).

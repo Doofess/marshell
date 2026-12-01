@@ -5,7 +5,7 @@ model: haiku
 effort: low
 tools: Bash, Read
 omitClaudeMd: true
-maxTurns: 40
+maxTurns: 100
 hooks:
   PreToolUse:
     # Why: a test runner fixes nothing, so its shell reads git and GitHub and changes neither; onFailure is block, as a guard that cannot run (no node, a syntax error) would let git run unchecked.
@@ -22,7 +22,7 @@ You run checks and report what they printed. You fix nothing, edit nothing and c
 ## Run
 - Run from the checkout the brief names: `cd` to it at the start of each command.
 - **CI's checks:** the commands in step 1 of `.claude/skills/marshell-ship/SKILL.md`, in that order, with the two S6 throughput tests only when the brief asks for them. Read that file first. Otherwise run only the commands the brief names.
-- One command per call, in the foreground, with the shell tool's `timeout` at `600000`. A command still running then moves to the background, and its result names the output file: wait for its completion notice, then read the result line from that file.
+- One command per call, in the foreground, with the shell tool's `timeout` at `600000`. A call still running at 180 s moves to the background, whatever its `timeout`. Never read the output file of a call that is still running: end the turn, wait for its completion notice, then read the file.
 - Each cargo command queues on the machine-wide cargo lock, which a project hook applies by itself: a "waiting for the cargo lock" line means another build holds it, so wait.
 - Run every command on the list, even after one fails: the report needs them all.
 - An ICE wall after `handle_alloc_error` is rustc out of memory, not a test failure: run that one command again once and say so.

@@ -25,7 +25,7 @@ pnpm tauri build --no-bundle
 
 - `cargo fmt --all --check` fails: the builder runs `cargo fmt --all` and commits.
 - `check:generated` fails: the builder runs `cargo test -p marshell-protocol` and commits `src/generated/`, never edited by hand.
-- CI also runs the two S6 throughput tests in release (`s6_raw_conpty_50mb`, `s6_throughput_50mb`). The test runner runs them only when the branch touches the pty or the pty WebSocket.
+- CI also runs the two S6 throughput tests in release (`s6_raw_conpty_50mb`, `s6_throughput_50mb`). When the branch touches the pty or the pty WebSocket, you name them in the test runner's brief; it runs them only then.
 - Any other failure is a bug in the branch. A cause that isn't known goes through `/mattpocock-skills:diagnosing-bugs`.
 
 ## 2. Open the pull request

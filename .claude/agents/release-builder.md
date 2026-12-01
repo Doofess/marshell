@@ -49,5 +49,5 @@ You build Marshell's release area: the installer, the release scripts in `script
 - **Checks**: the end-of-ticket commands above.
 
 ## Pitfalls
-- A tag `v0.1.0-alpha.N` starts a real release: tags and releases are the lead's, with the owner.
-- A pull request that touches the installer or `scripts/release/` gets the installer's build and smoke test as a dry run in CI; that run is the proof of an installer change, so name it in your report as still to come.
+- Tags and releases are the lead's, with the owner.
+- CI's installer dry run (`AGENTS.md`, Commands) is the proof of an installer change: name it in your report as still to come.
