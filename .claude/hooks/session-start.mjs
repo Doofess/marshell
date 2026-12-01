@@ -116,7 +116,7 @@ function pluginWarning(root, settings) {
     Array.isArray(entries) &&
     entries.some((e) => e?.scope === 'project' && typeof e.projectPath === 'string' && pathKey(e.projectPath) === pathKey(main));
   if (installed) return null;
-  return `Matt's plugin (${MATT}) has no project-scope install for this clone's main checkout, ${main}, so its skills, the builders' and writers' preloaded ones among them, don't load. Run \`claude plugin install ${MATT} --scope project\` there, then start a new session.`;
+  return `Matt's plugin (${MATT}) has no project-scope install for this clone's main checkout, ${main}, so its skills, the builders' and writers' preloaded ones among them, don't load. README's Develop steps install it once per clone (step 8), then start a new session.`;
 }
 
 function main() {

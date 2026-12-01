@@ -51,7 +51,7 @@ describe('project settings (#251)', () => {
     assert.deepEqual(group.matcher.split('|').sort(), ['Bash', 'Monitor', 'PowerShell']);
     // Why: block refuses the call when the hook exits non-zero, so a missing python or gate.py refuses instead of
     // letting a merge through. It works only while the command's exit status is the gate's own: a trailing
-    // `; exit 0` or `|| true` turned that failure into an allow before #267.
+    // `; exit 0` (or `|| true`) turns that failure into an allow; `; exit 0` did before #267.
     assert.equal(hook.onFailure, 'block');
     assert.equal(hook.command, 'python -I -S ~/.claude/skills/pre-merge-review/gate.py check');
   });
