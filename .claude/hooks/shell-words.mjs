@@ -7,10 +7,11 @@
  * braces outside quotes start and end commands (`%{git push}`), so each gets a `;` beside it. The owner's rule
  * (2026-12-01): a `{` opens a script block unless it directly follows `@`, `$` or `/`; then it and its matching `}`
  * are text, and the word stays whole (`HEAD@{1}`, `${env:X}`, `repos/{owner}`). Every other `}` closes a block.
+ * `bodies` collects the heredoc bodies dropped, as stripBodies says.
  */
-export function readable(text, lang) {
-  if (lang !== "PowerShell") return stripBodies(text);
-  const s = stripBodies(text.replace(/\\/g, "/"));
+export function readable(text, lang, bodies) {
+  if (lang !== "PowerShell") return stripBodies(text, bodies);
+  const s = stripBodies(text.replace(/\\/g, "/"), bodies);
   const { code, comment } = scan(s, lang);
   const open = []; // for each `{` still open, whether it is text in a word
   let out = "";
@@ -121,19 +122,29 @@ function closingParen(s, open) {
   return s.length;
 }
 
-/** Joins continuation lines and drops heredoc bodies (bash) and here-strings (PowerShell). */
-export function stripBodies(command) {
+/**
+ * Joins continuation lines and drops heredoc bodies (bash) and here-strings (PowerShell). With `bodies`, each heredoc
+ * body it drops is pushed there in order, as `{ before, body }`: `before` is its opener's line up to the `<<`, which
+ * says what reads the body (git-calls.mjs reads a body fed to a shell as commands).
+ */
+export function stripBodies(command, bodies) {
   let s = command.replace(/\r\n?/g, "\n").replace(/\\\n/g, " ").replace(/`\n/g, " ");
   s = s.replace(/@(['"])[ \t]*\n[\s\S]*?\n[ \t]*\1@/g, '""');
   const out = [];
   const pending = [];
+  const opened = []; // each pending heredoc's `before`, in step with `pending`
+  let lines = []; // the body of pending[0] so far
   let quote = null; // a quote left open at the end of the previous line
   // Each `$(` opened inside double quotes, with its count of open parentheses: inside it is code again, so a heredoc
   // there (Claude Code's `git commit -m "$(cat <<'EOF'`) is one, and its `)` returns to the double quotes.
   const frames = [];
   for (const line of s.split("\n")) {
     if (pending.length) {
-      if (line.trim() === pending[0]) pending.shift();
+      if (line.trim() === pending[0]) {
+        pending.shift();
+        bodies?.push({ before: opened.shift(), body: lines.join("\n") });
+        lines = [];
+      } else lines.push(line);
       continue;
     }
     out.push(line);
@@ -163,8 +174,15 @@ export function stripBodies(command) {
       else code[i] = true;
     }
     const opener = /(?<!<)<<-?[ \t]*(['"]?)([A-Za-z_][\w.-]*)\1(?!<)/g;
-    for (let m = opener.exec(line); m; m = opener.exec(line)) if (code[m.index]) pending.push(m[2]);
+    for (let m = opener.exec(line); m; m = opener.exec(line)) {
+      if (code[m.index]) {
+        pending.push(m[2]);
+        opened.push(line.slice(0, m.index));
+      }
+    }
   }
+  // A heredoc the text never closes runs to its end, as bash reads it.
+  if (pending.length) bodies?.push({ before: opened.shift(), body: lines.join("\n") });
   return out.join("\n");
 }
 
@@ -261,6 +279,49 @@ export const GIT_GLOBAL_VALUE = new Set(["-C", "-c", "--git-dir", "--work-tree",
 export function programName(word, bare = false) {
   const name = String(word).replace(/\\/g, "/").split("/").pop().toLowerCase().replace(/\.exe$/, "");
   return bare ? name.replace(/\.(cmd|bat|ps1)$/, "") : name;
+}
+
+const JS_RUNNERS = new Set(["pnpm", "npm", "npx", "yarn", "bun", "bunx", "pnpx"]);
+// cargo's own options that take the next word as their value; `--flag=value` is one word.
+const CARGO_VALUE_FLAGS = new Set(["--color", "--config", "-Z", "--manifest-path", "-C"]);
+
+/** The index of cargo's subcommand: past its own options, their values and a `+toolchain`. -1 when none. */
+export function cargoWord(args) {
+  for (let i = 0; i < args.length; i++) {
+    if (CARGO_VALUE_FLAGS.has(args[i])) i++;
+    else if (!args[i].startsWith("-") && !args[i].startsWith("+")) return i;
+  }
+  return -1;
+}
+// tauri's options that take a value, so `tauri --config dev build` runs build.
+const TAURI_VALUE_FLAGS = new Set(["-c", "--config", "-f", "--features", "-t", "--target"]);
+
+/** Whether tauri's own words, from the start of `rest`, name dev first, past flags and the values of tauri's value flags. */
+function tauriSubIsDev(rest) {
+  for (let j = 0; j < rest.length; j++) {
+    if (TAURI_VALUE_FLAGS.has(rest[j])) j++;
+    else if (!rest[j].startsWith("-")) return rest[j] === "dev";
+  }
+  return false;
+}
+
+/**
+ * Whether a command (its programName and arguments) runs `tauri dev`. One reading for guard-shell.mjs's S6 and
+ * route-cargo.mjs's Monitor hint, split by runner (the owner's ruling, 2026-12-01).
+ */
+export function isTauriDev(name, args) {
+  const words = args.map((a) => a.toLowerCase());
+  if (name === "tauri" || name === "cargo-tauri") return tauriSubIsDev(words);
+  // JS runners read broadly, a tauri word anywhere then dev: their option and alias spellings can't all be listed,
+  // and no JS lookup command in this repo takes `tauri dev` as its arguments.
+  if (JS_RUNNERS.has(name)) return words.some((w, i) => w === "tauri" && tauriSubIsDev(words.slice(i + 1)));
+  // cargo reads narrowly, tauri as its subcommand: its package, profile and filter arguments name tauri and dev
+  // (`cargo tree -i tauri -e dev`).
+  if (name === "cargo") {
+    const i = cargoWord(args);
+    return i >= 0 && words[i] === "tauri" && tauriSubIsDev(words.slice(i + 1));
+  }
+  return false;
 }
 
 /**

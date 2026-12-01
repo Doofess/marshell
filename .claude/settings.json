@@ -4,6 +4,7 @@
     "CARGO_BUILD_JOBS": "4"
   },
   "disableClaudeAiConnectors": true,
+  "disabledMcpjsonServers": ["webview", "microsoft-learn", "context7"],
   "worktree": {
     "baseRef": "head"
   },
@@ -26,6 +27,8 @@
     "deny": [
       "Read(~/.claude/.credentials.json)",
       "Read(~/.codex/auth.json)",
+      "Read(~/.gemini/oauth_creds.json)",
+      "Read(~/.qwen/oauth_creds.json)",
       "Read(~/.marshell/run/endpoint.json)",
       "Read(**/.env)",
       "Read(**/.env.*)",
@@ -49,7 +52,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "Bash|PowerShell",
+        "matcher": "Bash|PowerShell|Monitor",
         "hooks": [
           {
             "type": "command",
@@ -74,7 +77,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python -I -S ~/.claude/skills/pre-merge-review/gate.py check; exit 0",
+            "command": "python -I -S ~/.claude/skills/pre-merge-review/gate.py check",
             "timeout": 30,
             "onFailure": "block"
           }

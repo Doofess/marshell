@@ -41,7 +41,7 @@ Use pnpm for the frontend and Cargo for Rust; both versions are pinned (`package
 - `pnpm check:generated`: fails when `src/generated/` is stale or uses `bigint`.
 - `cargo fmt --all` and `cargo clippy --workspace --all-targets -- -D warnings`.
 
-CI (`.github/workflows/ci.yml`, Windows only for now) runs the format check, clippy with warnings as errors, both test suites, `check:generated`, `pnpm build`, and `pnpm tauri build --no-bundle`.
+CI runs what `.github/workflows/ci.yml` runs, on Windows only for now: that file is the list.
 
 A tag `v0.1.0-alpha.N` starts the release workflow (`.github/workflows/release.yml`), which builds the installer, smoke-tests it and publishes an alpha. A pull request that touches the installer or `scripts/release/` gets the same build and smoke test as a dry run. `docs/RELEASING.md` has the steps; don't push a tag unless the task is a release.
 
@@ -50,7 +50,7 @@ A tag `v0.1.0-alpha.N` starts the release workflow (`.github/workflows/release.y
 - Before calling a change done, run the checks that cover it and report the command and what it printed: the crate's `cargo test` for Rust, `pnpm test <file>` for the frontend, `pnpm check:generated` after a protocol change.
 - Before a pull request, run what CI runs. Run `cargo fmt --all` before every Rust commit.
 - Don't start `pnpm tauri dev`, a release build, or the accessibility matrix unless the task calls for it (a live check or a release).
-- A live check gives Marshell and every CLI it starts a scratch home, so it never touches the real ones: `MARSHELL_HOME`, `MARSHELL_DEFAULT_FOLDER`, `MARSHELL_CLAUDE_SETTINGS`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`, and `USERPROFILE` for Antigravity's `~/.gemini` and Qwen Code's `~/.qwen`. Stop only what it started, by PID.
+- A live check gives Marshell and every CLI it starts a scratch home, so it never touches the real ones: `MARSHELL_HOME`, `MARSHELL_DEFAULT_FOLDER`, `MARSHELL_DOWNLOADS`, `MARSHELL_CLAUDE_SETTINGS`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`, `QWEN_HOME`, and `USERPROFILE` for Antigravity's `~/.gemini`. Stop only what it started, by PID.
 
 ## Working rules
 
@@ -81,10 +81,10 @@ A tag `v0.1.0-alpha.N` starts the release workflow (`.github/workflows/release.y
 
 ## Tool files other agents load
 
-- **`.mcp.json`:** Copilot CLI (in a trusted folder) and Qwen Code (after approval) read it. Claude Code's settings approve none of its servers: Claude Code's agents bring their own in their agent files.
+- **`.mcp.json`:** Copilot CLI (in a trusted folder) and Qwen Code (after approval) read it. Claude Code's settings disable all of its servers (`disabledMcpjsonServers`), and Claude Code's agents bring their own in their agent files.
   - **`webview`** attaches to the dev app's webview over CDP (port 9333), for live checks only. Never call its `select_page` (it can bring the window to the front), `new_page` or `close_page`. It starts through `cmd /c npx`, so for now the entry works on Windows only.
   - **`microsoft-learn` and `context7`** are documentation servers. A query names a library or an API and a topic, never project details, paths or code.
-- **`.claude/settings.json` hooks:** by `docs/research/2026-11-06-copilot-cli.md`, Copilot CLI loads them too. One of them refuses `gh pr merge` until a pre-merge review of the PR's head commit is recorded with Claude Code's `pre-merge-review` skill. An agent that can't record one leaves the merge to the user.
+- **`.claude/settings.json` hooks:** by `docs/research/2026-11-06-copilot-cli.md`, Copilot CLI loads them too. One of them refuses `gh pr merge` until a pre-merge review of the PR's head commit is recorded with Claude Code's `pre-merge-review` skill. An agent that can't record one leaves the merge to the user. A gate that can't run refuses every shell call, in Copilot CLI too: no python, no `~/.claude/skills/pre-merge-review/gate.py`, or a shell that doesn't expand `~` (Windows PowerShell 5.1 when PowerShell 7 is missing).
 
 ## Platform context
 

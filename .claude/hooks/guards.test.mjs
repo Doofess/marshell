@@ -18,10 +18,14 @@ const R = {
   S3D: "The stash is shared by every session and worktree, so clear or an unnamed drop can destroy another session's work. Drop a stash by its SHA, and only your own.",
   S4: "Credential files and the real Marshell token are off limits (SCOPE.md). A live check reads its scratch home's token.",
   S5: "Don't name a test binary like a real CLI. Use a name like codex-marshell-test.exe.",
-  S6: "A live check runs with MARSHELL_HOME, CLAUDE_CONFIG_DIR, MARSHELL_CLAUDE_SETTINGS and MARSHELL_DEFAULT_FOLDER set to scratch folders. See the marshell-live-check skill.",
+  S6: "The app starts only in a live check, with MARSHELL_HOME, MARSHELL_DEFAULT_FOLDER, MARSHELL_DOWNLOADS, MARSHELL_CLAUDE_SETTINGS, CLAUDE_CONFIG_DIR, CODEX_HOME, COPILOT_HOME, QWEN_HOME and USERPROFILE set to scratch folders (AGENTS.md), each exported or set on the start itself: run .claude/skills/marshell-live-check/live-check.ps1 start, as the marshell-live-check skill says.",
+  S6U: "marshell uninstall with --yes, -y or piped input writes the real agent CLI configs, Codex's ~/.agents skill, ~/.gemini and the WSL distros, which no scratch variable fully redirects, so no session runs it. Plain marshell uninstall only shows what would change; the uninstall code is tested in-process with temporary homes.",
   S7: "This can't be undone. Confirm with the user first.",
   S8: "Run cargo fmt --all before a Rust commit.",
   S9: `Run agy only through the agy-ask skill's script (node .claude/skills/agy-ask/run.mjs <brief file> <output file>), which starts it read-only with no shell; from the shell itself only agy --version, --help or models. Text that mentions agy is fine as a message: -m, --grep, --title or --body, or a quoted heredoc, in git commit, tag, notes, log or show, or gh pr or issue. To search for the word, use the Grep tool.`,
+  S10: "Uncommitted work in a tree may be the owner's or another agent's, and a worker once wiped the lead's, so no session discards it: no checkout or restore of files from git, and no forced checkout or switch. Unstage with git restore --staged <path>, change branch with git switch <branch>, and set your own work aside with a WIP commit.",
+  S10Q: "The guard can't read the git this command runs, so it can't tell whether it discards uncommitted work or writes global git config: ",
+  S11: "Global and system git config is shared by every repo on this PC, so no session writes it: git config --global or --system, or a --file that is the global config. Reads pass (--get, --list, a key alone), and so do writes to a clone's own config (git config user.email <address>) and to a scratch file (git config --file <scratch file>).",
   F1: "src/generated is written by ts-rs. Change crates/protocol and run cargo test -p marshell-protocol.",
   F3: "Capabilities, the CSP and the API guard change only with the user's word (SCOPE.md).",
   F4: "Real CLI configuration and Marshell data are off limits while developing (SCOPE.md).",
@@ -121,6 +125,45 @@ function shortPath(p) {
 }
 const SHORT_HOME = shortPath(FAKE_HOME);
 const NO_SHORT = !SHORT_HOME && "no 8.3 short name for the temp home on this machine";
+
+// S6's scratch set, as AGENTS.md lists it for a live check: each variable with a scratch value and a real one.
+const SCRATCH_SET = {
+  MARSHELL_HOME: { bash: "/tmp/mh", ps: "C:\\s\\mh", realBash: "~/.marshell", realPs: "$HOME\\.marshell" },
+  MARSHELL_DEFAULT_FOLDER: { bash: "/tmp/home/Marshell", ps: "C:\\s\\home\\Marshell", realBash: "$HOME/Marshell", realPs: "$HOME\\Marshell" },
+  MARSHELL_CLAUDE_SETTINGS: {
+    bash: "/tmp/proj/.claude/settings.local.json",
+    ps: "C:\\s\\proj\\.claude\\settings.local.json",
+    realBash: "~/.claude/settings.json",
+    realPs: "$HOME\\.claude\\settings.json",
+  },
+  CLAUDE_CONFIG_DIR: { bash: "/tmp/cc", ps: "C:\\s\\cc", realBash: "~/.claude", realPs: "$HOME\\.claude" },
+  CODEX_HOME: { bash: "/tmp/cx", ps: "C:\\s\\cx", realBash: "~/.codex", realPs: "$HOME\\.codex" },
+  COPILOT_HOME: { bash: "/tmp/home/.copilot", ps: "C:\\s\\home\\.copilot", realBash: "$HOME/.copilot", realPs: "$HOME\\.copilot" },
+  QWEN_HOME: { bash: "/tmp/home/.qwen", ps: "C:\\s\\home\\.qwen", realBash: "~/.qwen", realPs: "$HOME\\.qwen" },
+  MARSHELL_DOWNLOADS: { bash: "/tmp/home/Downloads", ps: "C:\\s\\home\\Downloads", realBash: "~/Downloads", realPs: "$HOME\\Downloads" },
+  USERPROFILE: { bash: "/tmp/home", ps: "C:\\s\\home", realBash: "$HOME", realPs: "$HOME" },
+};
+/** The scratch set as Bash prefix words; `over` replaces a value, and an `undefined` one leaves the variable out. */
+function scratchBash(over = {}) {
+  return Object.entries(SCRATCH_SET)
+    .map(([name, v]) => [name, name in over ? over[name] : v.bash])
+    .filter(([, value]) => value !== undefined)
+    .map(([name, value]) => `${name}=${value}`)
+    .join(" ");
+}
+/** The scratch set as PowerShell `$env:` assignments, each ending in `;`, as scratchBash. */
+function scratchPs(over = {}) {
+  return Object.entries(SCRATCH_SET)
+    .map(([name, v]) => [name, name in over ? over[name] : v.ps])
+    .filter(([, value]) => value !== undefined)
+    .map(([name, value]) => `$env:${name} = "${value}";`)
+    .join(" ");
+}
+const SCRATCH_BASH = scratchBash();
+const SCRATCH_PS = scratchPs();
+// The cargo-lock wrapper as AGENTS.md gives it to the other agent CLIs, and as route-cargo.mjs writes it.
+const LOCK = `node '${fwd(path.join(HERE, "cargo-lock.mjs"))}'`;
+const monitor = (command, opts = {}) => shell(command, { ...opts, tool: "Monitor" });
 
 // cargo is needed for the S8 tests that run `cargo fmt`, with the same env the hook child gets (the real home).
 const HAS_CARGO = spawnSync("cargo", ["fmt", "--version"], { env: process.env, encoding: "utf8" }).status === 0;
@@ -496,27 +539,465 @@ describe("S6: tauri dev outside a scratch environment", () => {
   ];
   for (const c of badPs) test(`PowerShell: ${c}`, () => denied(ps(c), R.S6));
 
-  const SCRATCH4 =
-    "MARSHELL_HOME=/tmp/mh CLAUDE_CONFIG_DIR=/tmp/cc MARSHELL_CLAUDE_SETTINGS=/tmp/p/settings.local.json MARSHELL_DEFAULT_FOLDER=/tmp/home/Marshell";
-  test("Bash: all four set to scratch folders", () =>
-    none(shell(`${SCRATCH4} WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9333 pnpm tauri dev`)));
-  test("Bash: env prefix with all four set", () => none(shell(`env ${SCRATCH4} pnpm tauri dev`)));
-  test("Bash: nohup with all four set", () => none(shell(`${SCRATCH4} nohup pnpm tauri dev &`)));
-  test("PowerShell: all four set to scratch folders", () =>
-    none(
-      ps(
-        '$env:MARSHELL_HOME="C:\\s\\mh"; $env:CLAUDE_CONFIG_DIR="C:\\s\\cc"; $env:MARSHELL_CLAUDE_SETTINGS="C:\\s\\p\\settings.local.json"; $env:MARSHELL_DEFAULT_FOLDER="C:\\s\\home\\Marshell"; pnpm tauri dev',
-      ),
-    ));
+  test("Bash: all seven set to scratch folders", () =>
+    none(shell(`${SCRATCH_BASH} WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9333 pnpm tauri dev`)));
+  test("Bash: env prefix with all seven set", () => none(shell(`env ${SCRATCH_BASH} pnpm tauri dev`)));
+  test("Bash: nohup with all seven set", () => none(shell(`${SCRATCH_BASH} nohup pnpm tauri dev &`)));
+  test("PowerShell: all seven set to scratch folders", () => none(ps(`${SCRATCH_PS} pnpm tauri dev`)));
   test("Bash: 8.3 short name of the home folder is the real home", { skip: NO_SHORT }, () =>
+    denied(shell(scratchBash({ MARSHELL_HOME: `${fwd(SHORT_HOME)}/.marshell` }) + " pnpm tauri dev"), R.S6));
+  // A partial set, as in the recorded incident, where a brief named four homes and a run wrote ~/.claude/settings.json.
+  test("Bash: the four variables the guard used to check are a partial set", () =>
     denied(
       shell(
-        `MARSHELL_HOME=${fwd(SHORT_HOME)}/.marshell CLAUDE_CONFIG_DIR=/c/s/cc MARSHELL_CLAUDE_SETTINGS=/c/s/p/settings.local.json MARSHELL_DEFAULT_FOLDER=/c/s/home/Marshell pnpm tauri dev`,
+        "MARSHELL_HOME=/tmp/mh CLAUDE_CONFIG_DIR=/tmp/cc MARSHELL_CLAUDE_SETTINGS=/tmp/p/settings.local.json MARSHELL_DEFAULT_FOLDER=/tmp/home/Marshell pnpm tauri dev",
       ),
       R.S6,
     ));
   test('no decision: grep -n "tauri dev" docs/PLAN.md', () => none(shell('grep -n "tauri dev" docs/PLAN.md')));
   test("no decision: pnpm tauri build", () => none(shell("pnpm tauri build --no-bundle")));
+});
+
+// ---- S6's reach (#270) -------------------------------------------------------------------------------------------
+describe("S6: every start of the app, through the cargo-lock wrapper too", () => {
+  // Each form starts the app (or the dev app) with the caller's env.
+  const starts = [
+    `${LOCK} pnpm tauri dev`,
+    `${LOCK} cargo tauri dev`,
+    "node .claude/hooks/cargo-lock.mjs pnpm tauri dev",
+    `${LOCK} pnpm tauri dev 2>&1 | tee dev.log`,
+    "target/debug/marshell-app.exe",
+    "./target/release/marshell-app",
+    "cargo run -p marshell-app",
+    "cargo run --package=marshell-app --release",
+    `${LOCK} cargo run -p marshell-app`,
+    "marshell new --start",
+    "marshell new --agent claude --cwd C:/s/proj --start",
+    "marshell focus t3fa91c02b7de --start",
+    "target/debug/marshell.exe focus t1 --start",
+    "cargo run -p marshell-cli -- new --start",
+    `${LOCK} cargo run --bin marshell -- focus t1 --start`,
+  ];
+  for (const c of starts) {
+    test(`Bash, without the scratch set: ${c}`, () => denied(shell(c), R.S6));
+    test(`Bash, with the scratch set: ${c}`, () => none(shell(`${SCRATCH_BASH} ${c}`)));
+  }
+  const startsPs = [
+    `${LOCK} pnpm tauri dev`,
+    `& ${LOCK} pnpm tauri dev`,
+    '& "C:\\dev\\x\\target\\debug\\marshell-app.exe"',
+    ".\\target\\debug\\marshell-app.exe",
+    "Start-Process target\\debug\\marshell-app.exe",
+    "Start-Process -FilePath 'C:\\dev\\x\\target\\release\\marshell-app.exe' -NoNewWindow",
+    "& marshell.exe new --start",
+  ];
+  for (const c of startsPs) {
+    test(`PowerShell, without the scratch set: ${c}`, () => denied(ps(c), R.S6));
+    test(`PowerShell, with the scratch set: ${c}`, () => none(ps(`${SCRATCH_PS} ${c}`)));
+  }
+  for (const c of [`${LOCK} pnpm tauri dev`, "marshell new --start", "target/debug/marshell-app.exe"]) {
+    test(`Monitor, without the scratch set: ${c}`, () => denied(monitor(c), R.S6));
+    test(`Monitor, with the scratch set: ${c}`, () => none(monitor(`${SCRATCH_BASH} ${c}`)));
+  }
+
+  // Commands that don't start the app.
+  const ok = [
+    `${LOCK} pnpm tauri build --no-bundle`,
+    `${LOCK} cargo test -p marshell-app -j 4`,
+    `${LOCK} cargo build -p marshell-app`,
+    "cargo test -p marshell-app",
+    "cargo run -p marshell-cli -- list --json",
+    "marshell new --agent claude",
+    "marshell focus t1",
+    "marshell list --json",
+    'marshell send t1 "--start"',
+    "marshell open https://example.com",
+    "ls target/debug/marshell-app.exe",
+    'grep -rn "marshell-app" docs/',
+    'git commit -m "fix: marshell new --start and marshell-app.exe"',
+    "node scripts/check-generated.mjs",
+    "node .claude/hooks/cargo-lock.mjs cargo fmt --all",
+  ];
+  for (const c of ok) test(`no decision: ${c}`, () => none(shell(c)));
+  const okPs = [
+    "Get-Item target\\debug\\marshell-app.exe",
+    "cmd /c dir target\\debug\\marshell-app.exe",
+    "cmd /c pnpm tauri build --no-bundle",
+    "Start-Process pwsh -ArgumentList '-NoProfile', '-File', 'x.ps1'",
+    "Get-Process marshell-app",
+    "Test-Path $env:USERPROFILE\\.marshell\\bin\\marshell.exe",
+  ];
+  for (const c of okPs) test(`no decision (PowerShell): ${c}`, () => none(ps(c)));
+  test("PowerShell, without the scratch set: cmd /c target\\debug\\marshell-app.exe", () =>
+    denied(ps("cmd /c target\\debug\\marshell-app.exe"), R.S6));
+});
+
+describe("S6: the whole scratch set, each variable set and not a real home", () => {
+  for (const [name, v] of Object.entries(SCRATCH_SET)) {
+    test(`Bash: ${name} missing`, () => denied(shell(`${scratchBash({ [name]: undefined })} pnpm tauri dev`), R.S6));
+    test(`Bash: ${name} empty`, () => denied(shell(`${scratchBash({ [name]: "" })} pnpm tauri dev`), R.S6));
+    test(`Bash: ${name}=${v.realBash}`, () => denied(shell(`${scratchBash({ [name]: v.realBash })} pnpm tauri dev`), R.S6));
+    test(`PowerShell: ${name} missing`, () => denied(ps(`${scratchPs({ [name]: undefined })} ${LOCK} pnpm tauri dev`), R.S6));
+    test(`PowerShell: ${name} = ${v.realPs}`, () => denied(ps(`${scratchPs({ [name]: v.realPs })} ${LOCK} pnpm tauri dev`), R.S6));
+    test(`Monitor: ${name} missing`, () => denied(monitor(`${scratchBash({ [name]: undefined })} marshell new --start`), R.S6));
+  }
+  // The other agent CLIs' folders, and Codex's skills folder, are real homes whichever variable names them.
+  for (const real of ["~/.gemini", "~/.qwen", "~/.agents", "~/.codex/sessions", "~"]) {
+    test(`Bash: MARSHELL_HOME=${real}`, () => denied(shell(`${scratchBash({ MARSHELL_HOME: real })} pnpm tauri dev`), R.S6));
+  }
+  // Scratch folders under the real profile (the live-check script's are under %TEMP%) aren't real homes.
+  test("Bash: every variable under the real profile's temp folder", () => {
+    // Quoted: the temp folder's path may hold a space.
+    const t = (rel) => `"${fwd(FAKE_HOME)}/AppData/Local/Temp/lc-270/${rel}"`;
+    const set = {
+      MARSHELL_HOME: t("mh"),
+      MARSHELL_DEFAULT_FOLDER: t("home/Marshell"),
+      MARSHELL_CLAUDE_SETTINGS: t("proj/.claude/settings.local.json"),
+      CLAUDE_CONFIG_DIR: t("cc"),
+      CODEX_HOME: t("cx"),
+      COPILOT_HOME: t("home/.copilot"),
+      QWEN_HOME: t("home/.qwen"),
+      MARSHELL_DOWNLOADS: t("home/Downloads"),
+      USERPROFILE: t("home"),
+    };
+    none(shell(`${scratchBash(set)} pnpm tauri dev`));
+  });
+});
+
+describe("S6: the live-check script's own dev start passes", () => {
+  // Start-DevApp in .claude/skills/marshell-live-check/live-check.ps1, typed out with a scratch folder under %TEMP%.
+  const t = `${FAKE_HOME}\\AppData\\Local\\Temp\\lc-270`;
+  const lines = [
+    `$env:MARSHELL_HOME = '${t}\\mh'`,
+    `$env:CLAUDE_CONFIG_DIR = '${t}\\cc'`,
+    `$env:CODEX_HOME = '${t}\\cx'`,
+    `$env:MARSHELL_CLAUDE_SETTINGS = '${t}\\proj\\.claude\\settings.local.json'`,
+    `$env:COPILOT_HOME = '${t}\\home\\.copilot'`,
+    "if (-not $env:CARGO_HOME) { $env:CARGO_HOME = Join-Path $HOME '.cargo' }",
+    "if (-not $env:RUSTUP_HOME) { $env:RUSTUP_HOME = Join-Path $HOME '.rustup' }",
+    `$env:USERPROFILE = '${t}\\home'`,
+    `$env:QWEN_HOME = '${t}\\home\\.qwen'`,
+    `$env:MARSHELL_DOWNLOADS = '${t}\\home\\Downloads'`,
+    `$env:MARSHELL_DEFAULT_FOLDER = '${t}\\home\\Marshell'`,
+    '$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=9333"',
+    `${LOCK} pnpm tauri dev`,
+  ];
+  test("PowerShell: its env and the wrapped pnpm tauri dev", () => none(ps(lines.join("\n"))));
+  test("PowerShell: running the script itself", () =>
+    none(ps(`pwsh -NoProfile -File .claude/skills/marshell-live-check/live-check.ps1 start -Scratch '${t}' -AgyAuth -CodexAuth`)));
+});
+
+describe("S6: in Bash and Monitor only an exported or prefix assignment reaches the app", () => {
+  const names = Object.keys(SCRATCH_SET);
+  const assigns = names.map((n) => `${n}=${SCRATCH_SET[n].bash}`);
+  // Plain shell variables: the app is started with the real homes.
+  test("Bash: newline-joined assignments, then pnpm tauri dev", () => denied(shell(`${assigns.join("\n")}\npnpm tauri dev`), R.S6));
+  test("Bash: ;-joined assignments, then the wrapped tauri dev", () =>
+    denied(shell(`${assigns.join("; ")}; ${LOCK} pnpm tauri dev`), R.S6));
+  test("Monitor: ;-joined assignments, then marshell new --start", () =>
+    denied(monitor(`${assigns.join("; ")}; marshell new --start`), R.S6));
+  test("Bash: an export after the start", () => denied(shell(`pnpm tauri dev; export ${assigns.join(" ")}`), R.S6));
+  test("Bash: a prefix on another command", () => denied(shell(`${SCRATCH_BASH} true; pnpm tauri dev`), R.S6));
+  // Exported, or a prefix on the start's own command, reaches it.
+  test("Bash: export, then pnpm tauri dev", () => none(shell(`export ${assigns.join(" ")}; pnpm tauri dev`)));
+  test("Bash: one export per line, then the wrapped tauri dev", () =>
+    none(shell(`${assigns.map((a) => `export ${a}`).join("\n")}\n${LOCK} pnpm tauri dev`)));
+  test("Bash: assignments, then export by name", () => none(shell(`${assigns.join("; ")}; export ${names.join(" ")}; pnpm tauri dev`)));
+  test("Bash: a prefix after cd", () => none(shell(`cd C:/dev/x && ${SCRATCH_BASH} pnpm tauri dev`)));
+  test("Monitor: export, then marshell new --start", () => none(monitor(`export ${assigns.join(" ")}; marshell new --start`)));
+});
+
+describe("S6: one reading of a tauri dev, shared with route-cargo", () => {
+  // tauri is the runner's first word that isn't a flag (after pnpm run or exec), and dev the next one after it.
+  const starts = [
+    "cargo tauri --verbose dev",
+    "pnpm tauri -v dev",
+    "pnpm run tauri -- --verbose dev",
+    "cargo-tauri dev",
+    "cargo-tauri.exe dev",
+    "pnpm tauri dev",
+    "npx tauri dev",
+    `${LOCK} pnpm tauri dev`,
+    `${LOCK} cargo tauri dev`,
+    // The runner's own options and their values, and cargo's +toolchain, come before its first word.
+    "pnpm -C . tauri dev",
+    "pnpm --dir . tauri dev",
+    "pnpm --filter marshell tauri dev",
+    "npm --prefix . run tauri dev",
+    "cargo +stable tauri dev",
+    "cargo --color always run -p marshell-app",
+    // JS runners read broadly (the owner's ruling, 2026-12-01): their option and alias spellings can't all be listed.
+    "npx --package @tauri-apps/cli tauri dev",
+    "pnpm --reporter append-only tauri dev",
+    "pnpm run --filter marshell tauri dev",
+    "pnpm exec --filter marshell tauri dev",
+    "npm run --prefix . tauri dev",
+    "npm run -w app tauri dev",
+    "pnpm run-script tauri dev",
+    "npm run-script tauri dev",
+    "npm x tauri dev",
+    "yarn workspace marshell tauri dev",
+    "npm -C . run tauri dev",
+    "bun --cwd . tauri dev",
+    // The broad reading's accepted cost, the owner's ruling of 2026-12-01: a filter named tauri reads as a tauri dev.
+    "pnpm --filter tauri dev",
+  ];
+  // tauri or dev somewhere else: a package name, an option's value, a test filter.
+  const others = [
+    "cargo tree -i tauri -e dev",
+    "cargo tree --invert tauri --edges dev",
+    "cargo doc -p tauri --profile dev",
+    "cargo build -p tauri --profile dev",
+    "pnpm tauri --config dev build",
+    "cargo test tauri dev",
+    "pnpm tauri build --verbose",
+    "pnpm tauri info",
+    "cargo tauri --version",
+    "pnpm why tauri",
+    "cargo tree -i tauri",
+    "cargo update -p tauri",
+    "pnpm tauri build --config dev",
+    "pnpm -C . build",
+    "pnpm --filter x test",
+    "cargo +stable test",
+  ];
+  const tools = { Bash: shell, PowerShell: ps, Monitor: monitor };
+  for (const [tool, run] of Object.entries(tools)) {
+    const set = tool === "PowerShell" ? SCRATCH_PS : SCRATCH_BASH;
+    for (const c of starts) {
+      test(`${tool}, without the scratch set: ${c}`, () => denied(run(c), R.S6));
+      test(`${tool}, with the scratch set: ${c}`, () => none(run(`${set} ${c}`)));
+    }
+    for (const c of others) test(`no decision (${tool}): ${c}`, () => none(run(c)));
+  }
+});
+
+describe("S6: a runner named with .cmd or .ps1 is the runner", () => {
+  const starts = [
+    "pnpm.cmd tauri dev",
+    "npx.cmd tauri dev",
+    "npm.cmd run tauri dev",
+    "& .\\node_modules\\.bin\\tauri.cmd dev",
+    "pnpm.ps1 tauri dev",
+    `${LOCK} pnpm.cmd tauri dev`,
+    "cargo.exe run -p marshell-app",
+  ];
+  const tools = { Bash: shell, PowerShell: ps, Monitor: monitor };
+  for (const [tool, run] of Object.entries(tools)) {
+    const set = tool === "PowerShell" ? SCRATCH_PS : SCRATCH_BASH;
+    for (const c of starts) {
+      test(`${tool}, without the scratch set: ${c}`, () => denied(run(c), R.S6));
+      // In Bash a `&` after the prefix sends it to the background on its own, so the start is written plainly there.
+      const plain = tool === "PowerShell" ? c : c.replace(/^& \.\\(.*?) dev$/, (_, p) => `./${p.replace(/\\/g, "/")} dev`);
+      test(`${tool}, with the scratch set: ${plain}`, () => none(run(`${set} ${plain}`)));
+    }
+    test(`no decision (${tool}): pnpm.cmd build`, () => none(run("pnpm.cmd build")));
+  }
+});
+
+describe("S6: in PowerShell only assignments before the start reach it", () => {
+  test("PowerShell: the start first, all nine after it", () => denied(ps(`pnpm tauri dev; ${SCRATCH_PS}`), R.S6));
+  test("PowerShell: the wrapped start first, all nine after it on their own lines", () =>
+    denied(ps(`${LOCK} pnpm tauri dev\n${SCRATCH_PS.split("; ").join("\n")}`), R.S6));
+  test("PowerShell: eight before the start, MARSHELL_HOME after it", () =>
+    denied(ps(`${scratchPs({ MARSHELL_HOME: undefined })} target\\debug\\marshell-app.exe; $env:MARSHELL_HOME = "C:\\s\\mh"`), R.S6));
+  test("PowerShell: all nine on their own lines, then the start", () =>
+    none(ps(`${SCRATCH_PS.split("; ").join("\n")}\n${LOCK} pnpm tauri dev`)));
+  test("PowerShell: all nine before the start; what follows it doesn't count", () =>
+    none(ps(`${SCRATCH_PS} pnpm tauri dev; $env:CODEX_HOME = "$HOME\\.codex"`)));
+});
+
+describe("S6: $USERPROFILE in a value is the one the command set", () => {
+  const PS_SET = (userprofileFirst) => {
+    const rest = [
+      "$env:MARSHELL_HOME = 'C:\\s\\mh'",
+      "$env:CLAUDE_CONFIG_DIR = 'C:\\s\\cc'",
+      "$env:CODEX_HOME = 'C:\\s\\cx'",
+      "$env:MARSHELL_CLAUDE_SETTINGS = 'C:\\s\\proj\\.claude\\settings.local.json'",
+      '$env:COPILOT_HOME = "$env:USERPROFILE\\.copilot"',
+      '$env:QWEN_HOME = "$env:USERPROFILE\\.qwen"',
+      '$env:MARSHELL_DOWNLOADS = "$env:USERPROFILE\\Downloads"',
+      '$env:MARSHELL_DEFAULT_FOLDER = "$env:USERPROFILE\\Marshell"',
+    ];
+    const up = "$env:USERPROFILE = 'C:\\s\\home'";
+    return (userprofileFirst ? [up, ...rest] : [...rest, up]).join("; ");
+  };
+  test("PowerShell: set first, then used in the other values", () => none(ps(`${PS_SET(true)}; target\\debug\\marshell-app.exe`)));
+  test("PowerShell: used before it is set is the real profile", () => denied(ps(`${PS_SET(false)}; target\\debug\\marshell-app.exe`), R.S6));
+  const homesFromProfile = { USERPROFILE: undefined, COPILOT_HOME: "$USERPROFILE/.copilot", QWEN_HOME: "${USERPROFILE}/.qwen" };
+  test("Bash: a prefix sees the USERPROFILE before it", () =>
+    none(shell(`USERPROFILE=/tmp/home ${scratchBash(homesFromProfile)} pnpm tauri dev`)));
+  test("Bash: a prefix before USERPROFILE's sees the real profile", () =>
+    denied(shell(`${scratchBash(homesFromProfile)} USERPROFILE=/tmp/home pnpm tauri dev`), R.S6));
+});
+
+describe("S6: cmd's detached start", () => {
+  for (const c of ['cmd /c start "" target\\debug\\marshell-app.exe', "cmd /c start target\\debug\\marshell-app.exe", 'cmd /c start "Marshell" /b C:\\x\\marshell-app.exe']) {
+    test(`PowerShell, without the scratch set: ${c}`, () => denied(ps(c), R.S6));
+    test(`PowerShell, with the scratch set: ${c}`, () => none(ps(`${SCRATCH_PS} ${c}`)));
+  }
+  for (const c of ["cmd /c start .", 'cmd /c start "" notepad.exe', "cmd /c dir target\\debug\\marshell-app.exe"]) {
+    test(`no decision (PowerShell): ${c}`, () => none(ps(c)));
+  }
+});
+
+describe("S6: cargo run of the app's crate, inside src-tauri or by its manifest", () => {
+  const repo = mkRepo();
+  const tauriDir = path.join(repo, "src-tauri");
+  const other = mkRepo({ marshell: false });
+  fs.mkdirSync(path.join(other, "src-tauri"));
+  const inTauri = ["cargo run", "cargo run --release", `${LOCK} cargo run`, "cargo run -- --flag"];
+  for (const c of inTauri) {
+    test(`in src-tauri, without the scratch set: ${c}`, () => denied(shell(c, { cwd: tauriDir }), R.S6));
+    test(`in src-tauri, with the scratch set: ${c}`, () => none(shell(`${SCRATCH_BASH} ${c}`, { cwd: tauriDir })));
+  }
+  const fromRoot = [
+    "cd src-tauri && cargo run",
+    "cargo run --manifest-path src-tauri/Cargo.toml",
+    "cargo run --manifest-path=src-tauri/Cargo.toml --release",
+    `${LOCK} cargo run --manifest-path src-tauri/Cargo.toml`,
+  ];
+  for (const c of fromRoot) {
+    test(`from the root, without the scratch set: ${c}`, () => denied(shell(c, { cwd: repo }), R.S6));
+    // The set as a prefix on the start's own command, after any cd.
+    const withSet = c.replace(/cargo run|node /, (m) => `${SCRATCH_BASH} ${m}`);
+    test(`from the root, with the scratch set: ${withSet}`, () => none(shell(withSet, { cwd: repo })));
+  }
+  test("PowerShell, from the root: Set-Location src-tauri; cargo run", () =>
+    denied(ps("Set-Location src-tauri; cargo run", { cwd: repo }), R.S6));
+  test("PowerShell, from the root: Push-Location src-tauri; cargo run", () => {
+    denied(ps("Push-Location src-tauri; cargo run", { cwd: repo }), R.S6);
+    denied(ps("push-location src-tauri; cargo run; Pop-Location", { cwd: repo }), R.S6);
+  });
+  test("cargo's alias r: cargo r in src-tauri, and cargo r -p marshell-app from the root", () => {
+    denied(shell("cargo r", { cwd: tauriDir }), R.S6);
+    denied(shell("cargo r -p marshell-app", { cwd: repo }), R.S6);
+    denied(shell(`${LOCK} cargo r --release`, { cwd: tauriDir }), R.S6);
+    none(shell(`${SCRATCH_BASH} cargo r`, { cwd: tauriDir }));
+    none(shell("cargo r -p marshell-cli -- list --json", { cwd: repo }));
+  });
+  const ok = [
+    ["in src-tauri", tauriDir, "cargo test"],
+    ["in src-tauri", tauriDir, "cargo build"],
+    ["in src-tauri", tauriDir, "cargo run -p marshell-cli -- list --json"],
+    ["from the root", repo, "cargo run -p marshell-cli -- list"],
+    ["from the root", repo, "cargo test --manifest-path src-tauri/Cargo.toml"],
+    ["in another repo's src-tauri", path.join(other, "src-tauri"), "cargo run"],
+  ];
+  for (const [where, cwd, c] of ok) test(`no decision, ${where}: ${c}`, () => none(shell(c, { cwd })));
+});
+
+describe("S6U: marshell uninstall with consent, whatever the env", () => {
+  const bad = [
+    "marshell uninstall --yes",
+    "marshell uninstall -y",
+    "echo y | marshell uninstall",
+    "yes | marshell uninstall",
+    "marshell uninstall < answers.txt",
+    "marshell uninstall <<< y",
+    "target/debug/marshell.exe uninstall --yes",
+    "cargo run -p marshell-cli -- uninstall --yes",
+    `${LOCK} cargo run -p marshell-cli -- uninstall -y`,
+    `${SCRATCH_BASH} QWEN_HOME=/tmp/qw marshell uninstall --yes`,
+    `printf 'y\\n' | ${SCRATCH_BASH} marshell uninstall`,
+  ];
+  for (const c of bad) test(`Bash: ${c}`, () => denied(shell(c), R.S6U));
+  const badPs = [
+    "'y' | marshell uninstall",
+    "& \"$env:USERPROFILE\\.marshell\\bin\\marshell.exe\" uninstall --yes",
+    `${SCRATCH_PS} marshell uninstall -y`,
+  ];
+  for (const c of badPs) test(`PowerShell: ${c}`, () => denied(ps(c), R.S6U));
+  test("Monitor: marshell uninstall --yes", () => denied(monitor("marshell uninstall --yes"), R.S6U));
+
+  // Without consent it shows what would change and writes nothing: end of input is a no.
+  const ok = [
+    "marshell uninstall",
+    "marshell uninstall 2>&1 | tee out.txt",
+    "echo before; marshell uninstall",
+    "target/debug/marshell.exe uninstall",
+    "cargo run -p marshell-cli -- uninstall",
+    'git commit -m "docs: marshell uninstall --yes is refused"',
+    'grep -rn "uninstall --yes" docs/',
+    "cargo test -p marshell-cli uninstall",
+  ];
+  for (const c of ok) test(`no decision: ${c}`, () => none(shell(c)));
+  test("no decision (Monitor): marshell uninstall", () => none(monitor("marshell uninstall")));
+});
+
+describe("S6U and S6: cargo run of the CLI's crate with no target, in its folder or by its manifest", () => {
+  const repo = mkRepo();
+  fs.mkdirSync(path.join(repo, "crates", "cli"), { recursive: true });
+  const cliDir = path.join(repo, "crates", "cli");
+  const refused = [
+    "cd crates/cli && cargo run -- uninstall --yes",
+    "cargo run --manifest-path crates/cli/Cargo.toml -- uninstall --yes",
+    "cargo run --manifest-path=crates/cli/Cargo.toml -- uninstall -y",
+    `cd crates/cli && ${LOCK} cargo run -- uninstall --yes`,
+    `${LOCK} cargo run --manifest-path crates/cli/Cargo.toml -- uninstall --yes`,
+    "echo y | cargo run --manifest-path crates/cli/Cargo.toml -- uninstall",
+  ];
+  const tools = { Bash: shell, PowerShell: ps, Monitor: monitor };
+  for (const [tool, run] of Object.entries(tools)) {
+    for (const c of refused) test(`${tool}, from the root: ${c}`, () => denied(run(c, { cwd: repo }), R.S6U));
+    test(`${tool}, in crates/cli: cargo run -- uninstall --yes`, () => denied(run("cargo run -- uninstall --yes", { cwd: cliDir }), R.S6U));
+    test(`${tool}, from the root: cd crates/cli && cargo run -- new --start`, () =>
+      denied(run("cd crates/cli && cargo run -- new --start", { cwd: repo }), R.S6));
+    for (const c of ["cd crates/cli && cargo run -- uninstall", "cd crates/cli && cargo test", "cargo run --manifest-path crates/cli/Cargo.toml -- list --json"]) {
+      test(`no decision (${tool}), from the root: ${c}`, () => none(run(c, { cwd: repo })));
+    }
+  }
+  test("PowerShell, from the root: Push-Location crates/cli; cargo run -- uninstall --yes", () =>
+    denied(ps("Push-Location crates/cli; cargo run -- uninstall --yes", { cwd: repo }), R.S6U));
+});
+
+describe("S4: Antigravity's and Qwen Code's sign-in files", () => {
+  const bad = [
+    "cat ~/.gemini/oauth_creds.json",
+    "cp ~/.gemini/oauth_creds.json /tmp/x/",
+    "cat $HOME/.qwen/oauth_creds.json",
+    "cp ~/.qwen/oauth_creds.json /tmp/x/oauth_creds.json",
+  ];
+  for (const c of bad) test(`Bash: ${c}`, () => denied(shell(c), R.S4));
+  const badPs = [
+    "Get-Content $env:USERPROFILE\\.gemini\\oauth_creds.json",
+    "Copy-Item $HOME\\.qwen\\oauth_creds.json C:\\s\\home\\.qwen\\",
+    "Copy-Item -Path:$env:USERPROFILE\\.gemini\\oauth_creds.json -Destination C:\\s",
+  ];
+  for (const c of badPs) test(`PowerShell: ${c}`, () => denied(ps(c), R.S4));
+  test("Monitor: cat ~/.qwen/oauth_creds.json", () => denied(monitor("cat ~/.qwen/oauth_creds.json"), R.S4));
+  const ok = [
+    "cat ~/.gemini/settings.json",
+    "ls ~/.gemini",
+    'grep -rn "oauth_creds.json" docs/',
+    'git commit -m "docs: never read ~/.qwen/oauth_creds.json"',
+  ];
+  for (const c of ok) test(`no decision: ${c}`, () => none(shell(c)));
+});
+
+describe("Monitor commands meet S1 to S9 as Bash commands do", () => {
+  const cases = [
+    ["S1", "taskkill /IM claude.exe /F"],
+    ["S1", "pkill -f claude"],
+    ["S2", 'rm -rf "$TMP/mh"'],
+    ["S3", "git stash pop"],
+    ["S3D", "git stash clear"],
+    ["S4", "cat ~/.claude/.credentials.json"],
+    ["S4", "tail -f ~/.codex/auth.json"],
+    ["S5", "cp build/out.exe /tmp/codex.exe"],
+    ["S6", "pnpm tauri dev"],
+    ["S9", 'agy -p "hi"'],
+  ];
+  for (const [rule, c] of cases) test(`${rule}: ${c}`, () => denied(monitor(c), R[rule]));
+  test("S7: git push --force asks", () => asked(monitor("git push --force origin x"), R.S7));
+  test("a loop that kills by name", () => denied(monitor("while true; do pkill node; sleep 5; done"), R.S1));
+  const ok = [
+    "tail -f C:/s/dev.out.log",
+    "while true; do git log --oneline -1; sleep 30; done",
+    "agy --version",
+    "gh pr checks 5 --watch",
+  ];
+  for (const c of ok) test(`no decision: ${c}`, () => none(monitor(c)));
 });
 
 // ---- S7 ----------------------------------------------------------------------------------------------------------
@@ -554,6 +1035,449 @@ describe("S7: irreversible git operations ask", () => {
   for (const c of ok) test(`no decision: ${c}`, () => none(shell(c, { cwd: FAKE_HOME })));
 
   test("deny wins over ask", () => denied(shell("git push --force && taskkill /IM x.exe"), R.S1));
+});
+
+// ---- S10, S11: every session, the lead's and general-purpose agents' included (#272) ------------------------------
+
+/** A repo on main with a.txt and src/b.ts committed, a branch `feature`, and an uncommitted edit to a.txt. */
+function workRepo() {
+  const dir = tmp("guards-work-");
+  git(dir, "init", "-q", "-b", "main");
+  fs.mkdirSync(path.join(dir, "src"));
+  fs.writeFileSync(path.join(dir, "a.txt"), "one\n");
+  fs.writeFileSync(path.join(dir, "src", "b.ts"), "export {};\n");
+  git(dir, "add", ".");
+  git(dir, "commit", "-q", "-m", "first");
+  fs.writeFileSync(path.join(dir, "a.txt"), "two\n");
+  git(dir, "commit", "-q", "-am", "second");
+  git(dir, "branch", "feature");
+  fs.writeFileSync(path.join(dir, "a.txt"), "uncommitted\n");
+  return dir;
+}
+
+/** A repo mid-merge: a.txt in conflict with `theirs`, and an unrelated uncommitted edit to b.txt. */
+function conflictRepo() {
+  const dir = tmp("guards-conflict-");
+  git(dir, "init", "-q", "-b", "main");
+  fs.writeFileSync(path.join(dir, "a.txt"), "base\n");
+  fs.writeFileSync(path.join(dir, "b.txt"), "b\n");
+  git(dir, "add", ".");
+  git(dir, "commit", "-q", "-m", "base");
+  git(dir, "switch", "-q", "-c", "theirs");
+  fs.writeFileSync(path.join(dir, "a.txt"), "theirs\n");
+  git(dir, "commit", "-q", "-am", "theirs");
+  git(dir, "switch", "-q", "main");
+  fs.writeFileSync(path.join(dir, "a.txt"), "mine\n");
+  git(dir, "commit", "-q", "-am", "mine");
+  const merge = spawnSync("git", [...GIT_ID, "-C", dir, "merge", "-q", "theirs"], { encoding: "utf8" });
+  assert.equal(merge.status, 1, "the merge should stop on a conflict");
+  fs.writeFileSync(path.join(dir, "b.txt"), "an unrelated edit\n");
+  return dir;
+}
+
+/** The hook asked or said nothing: whatever it decided, it didn't refuse. */
+function notDenied(r) {
+  assert.equal(r.status, 0, r.stderr);
+  if (r.stdout.trim()) assert.notEqual(JSON.parse(r.stdout).hookSpecificOutput.permissionDecision, "deny", r.stdout);
+}
+
+const TOOLS = [
+  ["Bash", shell],
+  ["PowerShell", ps],
+  ["Monitor", monitor],
+];
+
+describe("S10: discards of uncommitted work are refused in every session", () => {
+  const dir = workRepo();
+  const bad = [
+    "git checkout -- a.txt",
+    "git checkout -- .",
+    "git checkout .",
+    "git checkout a.txt",
+    "git checkout src",
+    "git checkout HEAD -- a.txt",
+    "git checkout HEAD a.txt",
+    "git checkout feature -- src",
+    "git checkout feature src/b.ts",
+    "git checkout -f feature",
+    "git checkout --force feature",
+    "git checkout -fb other",
+    "git checkout -p",
+    "git checkout --patch -- a.txt",
+    "git checkout --ours a.txt",
+    "git checkout --theirs -- .",
+    "git checkout src/gone.ts",
+    "git checkout --pathspec-from-file=list.txt",
+    "git restore a.txt",
+    "git restore .",
+    "git restore -- a.txt",
+    "git restore --worktree a.txt",
+    "git restore -W a.txt",
+    "git restore --staged --worktree a.txt",
+    "git restore -SW a.txt",
+    "git restore -s HEAD~1 a.txt",
+    "git restore --source=HEAD a.txt",
+    "git switch -f feature",
+    "git switch --force feature",
+    "git switch --discard-changes feature",
+    "git checkout-index -f -a",
+    "git checkout-index -af",
+    "git read-tree -u --reset HEAD",
+    // --reset alone drops staged work (#266's end review).
+    "git read-tree --reset HEAD",
+    "git status && git checkout -- .",
+    "git add a.txt; git restore src/b.ts",
+    "cd src && git checkout b.ts",
+    "git.exe checkout -- .",
+    'bash -c "git checkout -- ."',
+    "sh -c 'git restore a.txt'",
+    'cmd /c "git checkout -- ."',
+    "pwsh -c 'git restore a.txt'",
+    "pwsh -NoProfile -Command 'git checkout -- .'",
+    'echo "git checkout -- ." | bash',
+    "git checkout -- . 2>&1",
+    "git checkout a.txt >/dev/null",
+  ];
+  for (const [tool, run] of TOOLS) {
+    for (const c of bad) test(`${tool}: ${c}`, () => denied(run(c, { cwd: dir }), R.S10));
+  }
+  test("Bash: git -C <repo> checkout -- . from another folder", () => denied(shell(`git -C "${fwd(dir)}" checkout -- .`), R.S10));
+  test("PowerShell: Set-Location <repo>; git checkout a.txt", () => denied(ps(`Set-Location '${dir}'; git checkout a.txt`), R.S10));
+  test("PowerShell: iex 'git checkout -- .'", () => denied(ps("iex 'git checkout -- .'", { cwd: dir }), R.S10));
+  test("PowerShell: a script block", () => denied(ps("if ($true) {git restore a.txt}", { cwd: dir }), R.S10));
+  test("Bash: a script file it runs", () => {
+    const script = path.join(tmp("guards-script-"), "undo.sh");
+    fs.writeFileSync(script, "#!/bin/sh\ngit status\ngit checkout -- .\n");
+    denied(shell(`bash "${fwd(script)}"`, { cwd: dir }), R.S10);
+  });
+  // `*>` redirects every stream only in PowerShell; in Bash and cmd the `*` is a glob or a pathspec (#272's re-review).
+  for (const c of ["git checkout feature *>/dev/null", "git checkout -- *>/dev/null", 'cmd /c "git checkout -- *>nul"']) {
+    test(`Bash: ${c}`, () => denied(shell(c, { cwd: dir }), R.S10));
+    test(`Monitor: ${c}`, () => denied(monitor(c, { cwd: dir }), R.S10));
+  }
+  test("PowerShell: git checkout feature *>$null passes", () => none(ps("git checkout feature *>$null", { cwd: dir })));
+  test("PowerShell: git checkout feature *>> log.txt passes", () => none(ps("git checkout feature *>> log.txt", { cwd: dir })));
+  test("Bash: a variable folder can't be read, so a one-word checkout is refused", () =>
+    denied(shell('cd "$WT" && git checkout feature', { cwd: dir }), R.S10));
+  test("the refusal is a deny, not an ask, whatever S7 says beside it", () =>
+    denied(shell("git checkout -- . && git push --force origin x", { cwd: dir }), R.S10));
+});
+
+describe("S10: what isn't a discard passes, in Bash, PowerShell and Monitor", () => {
+  const dir = workRepo();
+  const ok = [
+    "git restore --staged a.txt",
+    "git restore -S a.txt",
+    "git restore --staged .",
+    "git restore --staged -- a.txt src/b.ts",
+    "git restore --staged --source=HEAD~1 a.txt",
+    "git checkout feature",
+    "git checkout main",
+    "git checkout feature --",
+    "git checkout -",
+    "git checkout @{-1}",
+    "git checkout HEAD~1",
+    "git checkout --detach",
+    "git checkout --detach feature",
+    "git checkout -b new",
+    "git checkout -b new feature",
+    "git checkout -bnew",
+    // A cluster that ends in -b or -c takes the next word as the new branch's name (PR #274's review).
+    "git checkout -qb newb",
+    "git switch -qc newc",
+    "git checkout -B new main",
+    "git checkout --orphan fresh",
+    "git checkout -m feature",
+    "git checkout",
+    "git switch feature",
+    "git switch -",
+    "git switch -c new",
+    "git switch -c new feature",
+    "git switch -cfix",
+    "git switch -C new main",
+    "git switch --detach HEAD~1",
+    "git switch -m feature",
+    "git reset",
+    "git reset -- a.txt",
+    "git reset HEAD a.txt",
+    "git reset --soft HEAD~1",
+    "git reset --mixed HEAD~1",
+    "git reset --keep HEAD~1",
+    "git merge --abort",
+    "git rebase --abort",
+    "git cherry-pick --abort",
+    "git revert --abort",
+    "git am --abort",
+    "git stash list",
+    'git stash push -u -m "wip-272"',
+    "git rm -f a.txt",
+    "git rm --cached a.txt",
+    "git worktree list",
+    "git worktree add .claude/worktrees/fix-x -b fix-x origin/main",
+    "git worktree remove .claude/worktrees/fix-x",
+    "git worktree remove --force .claude/worktrees/fix-x",
+    "git worktree prune",
+    "git checkout-index -a",
+    "git read-tree -m -u HEAD",
+    "git log --oneline -- a.txt",
+    "git diff -- .",
+    "git status --short",
+    "git show HEAD:a.txt",
+    'git commit -m "docs: git checkout -- . and git restore a.txt are refused"',
+    'grep -n "git checkout -- ." docs/x.md',
+    "echo git restore a.txt",
+    'bash -c "git restore --staged a.txt"',
+    // An output redirect is the shell's, not a path (#272's review).
+    "git checkout feature 2>&1",
+    "git checkout feature >/dev/null",
+    "git checkout feature > out.txt",
+    "git checkout feature 2>$null",
+    "git restore --staged a.txt 2>&1",
+  ];
+  for (const [tool, run] of TOOLS) {
+    for (const c of ok) test(`${tool}: ${c}`, () => none(run(c, { cwd: dir })));
+  }
+  test("a tag and a commit by its hash are no paths", () => {
+    git(dir, "tag", "v1", "HEAD~1");
+    const sha = git(dir, "rev-parse", "HEAD~1").trim();
+    for (const [, run] of TOOLS) {
+      none(run("git checkout v1", { cwd: dir }));
+      none(run(`git checkout ${sha}`, { cwd: dir }));
+      none(run(`git checkout ${sha.slice(0, 8)}`, { cwd: dir }));
+    }
+  });
+  test("a folder below the repo: a branch passes, a path there is refused", () => {
+    const sub = path.join(dir, "src");
+    none(shell("git checkout feature", { cwd: sub }));
+    none(ps("git checkout feature", { cwd: sub }));
+    denied(shell("git checkout b.ts", { cwd: sub }), R.S10);
+    denied(ps("git checkout b.ts", { cwd: sub }), R.S10);
+  });
+  test("a scratch config file passes", () => {
+    for (const [, run] of TOOLS) none(run("git config --file C:/s/t272/x.cfg user.name t", { cwd: dir }));
+  });
+  test("Bash: a remote branch checkout creates its local branch", () => {
+    const remote = workRepo();
+    git(remote, "branch", "from-remote");
+    const clone = tmp("guards-clone-");
+    git(clone, "clone", "-q", remote, ".");
+    none(shell("git checkout from-remote", { cwd: clone }));
+    none(ps("git checkout -t origin/from-remote", { cwd: clone }));
+  });
+});
+
+describe("S10: --ours and --theirs pick a side of a conflict only on conflicted files", () => {
+  const dir = conflictRepo();
+  for (const [tool, run] of TOOLS) {
+    for (const c of ["git checkout --theirs a.txt", "git checkout --ours -- a.txt", "git checkout --theirs ./a.txt"]) {
+      test(`${tool}: ${c}`, () => none(run(c, { cwd: dir })));
+    }
+    for (const c of ["git checkout --theirs .", "git checkout --ours -- b.txt", "git checkout --theirs a.txt b.txt", "git checkout --theirs '*.txt'"]) {
+      test(`${tool}: ${c}`, () => denied(run(c, { cwd: dir }), R.S10));
+    }
+  }
+});
+
+describe("S7: SCOPE.md's ask-first discards still ask, reset --merge with them", () => {
+  // SCOPE.md puts git reset --hard and git clean -f on its ask-first list, so they ask rather than refuse.
+  const dir = workRepo();
+  for (const [tool, run] of TOOLS) {
+    for (const c of ["git reset --hard", "git reset --merge HEAD~1", "git clean -fd", 'bash -c "git reset --hard HEAD~1"']) {
+      test(`${tool}: ${c}`, () => asked(run(c, { cwd: dir }), R.S7));
+    }
+  }
+  test("a bare stash stays S3's refusal (SCOPE.md: never)", () => denied(shell("git stash", { cwd: dir }), R.S3));
+  test("a bare stash through bash -c too", () => denied(shell("bash -c 'git stash'", { cwd: dir }), R.S3));
+});
+
+describe("S11: global and system git config writes are refused in every session", () => {
+  const bad = [
+    "git config --global user.email x@example.invalid",
+    'git config --global user.name "A Name"',
+    "git config --system core.autocrlf false",
+    "git config --global --add safe.directory C:/x",
+    "git config --global --unset user.name",
+    "git config --global --unset-all safe.directory",
+    "git config --global --replace-all core.editor vim",
+    "git config --global --remove-section alias",
+    "git config --global --rename-section a b",
+    "git config --global -e",
+    "git config --system --edit",
+    "git config --global --type=bool core.x true",
+    "git config --type bool --global core.x true",
+    // git reads no option after the key, so a value that starts with a dash is still the value (PR #274's round 3).
+    "git config --global core.pager -R",
+    'git config --global alias.x "-c foo"',
+    // -t is --type: its value is no key (the re-review of 8383abc6).
+    "git config -t bool --global core.x true",
+    "git config -t int --global core.compression 9",
+    "git config set --global user.name t",
+    "git config unset --global user.name",
+    "git config edit --system",
+    "git config rename-section --global a b",
+    "git config remove-section --global a",
+    "git config -f ~/.gitconfig user.name t",
+    "git config --file=~/.gitconfig user.name t",
+    "git config --file ~/.config/git/config user.name t",
+    "git -C C:/x config --global user.name t",
+    "git -c core.quotepath=false config --global user.name t",
+    'bash -c "git config --global user.name t"',
+    "pwsh -c 'git config --system core.x y'",
+    "git status; git config --global init.defaultBranch main",
+    // A scratch GIT_CONFIG_GLOBAL isn't read: git config --file <scratch file> is the way to a scratch config.
+    "GIT_CONFIG_GLOBAL=/tmp/g git config --global user.name t",
+    "git config --global user.name t 2>&1",
+  ];
+  for (const [tool, run] of TOOLS) {
+    for (const c of bad) test(`${tool}: ${c}`, () => denied(run(c), R.S11));
+  }
+  test("PowerShell: $HOME\\.gitconfig as the file", () => denied(ps("git config --file $HOME\\.gitconfig user.name t"), R.S11));
+});
+
+describe("S10 and S11 read a heredoc fed to a shell (PR #274's round 3)", () => {
+  const dir = workRepo();
+  for (const [tool, run] of [["Bash", shell], ["Monitor", monitor]]) {
+    test(`${tool}: bash <<'EOF' with git checkout -- .`, () => denied(run("bash <<'EOF'\ngit checkout -- .\nEOF", { cwd: dir }), R.S10));
+    test(`${tool}: sh <<EOF with git restore a.txt`, () => denied(run("sh <<EOF\ngit status\ngit restore a.txt\nEOF", { cwd: dir }), R.S10));
+    test(`${tool}: bash -s <<-'EOF' with git config --global`, () =>
+      denied(run("bash -s <<-'EOF'\n\tgit config --global user.name x\n\tEOF", { cwd: dir }), R.S11));
+    test(`${tool}: a heredoc after another one`, () =>
+      denied(run("cat <<'A' > notes.md\ngit checkout -- .\nA\nbash <<'B'\ngit config --global user.name x\nB", { cwd: dir }), R.S11));
+    test(`${tool}: bash << EOF, the delimiter spaced off`, () => denied(run("bash << EOF\ngit checkout -- .\nEOF", { cwd: dir }), R.S10));
+    // The re-review of 8383abc6: a here-string is the shell's script too, and a shell that doesn't read its heredoc
+    // still takes that body, so a later heredoc keeps its own.
+    test(`${tool}: bash <<<"git checkout -- ."`, () => denied(run('bash <<<"git checkout -- ."', { cwd: dir }), R.S10));
+    test(`${tool}: bash <<< 'git restore a.txt', spaced`, () => denied(run("bash <<< 'git restore a.txt'", { cwd: dir }), R.S10));
+    test(`${tool}: bash <<<"git status" passes`, () => none(run('bash <<<"git status"', { cwd: dir })));
+    test(`${tool}: a heredoc the shell doesn't read keeps the next one's body in place`, () =>
+      denied(run("bash -c 'cat' <<'A'\nharmless\nA\nbash <<'B'\ngit checkout -- .\nB", { cwd: dir }), R.S10));
+    test(`${tool}: bash <<'EOF' with git status passes`, () => none(run("bash <<'EOF'\ngit status\nEOF", { cwd: dir })));
+    test(`${tool}: a heredoc fed to cat or git commit is text`, () => {
+      none(run("cat <<'EOF' > notes.md\ngit checkout -- .\nEOF", { cwd: dir }));
+      none(run("git commit -F - <<'EOF'\ndocs: git checkout -- . is refused\nEOF", { cwd: dir }));
+    });
+  }
+});
+
+describe("S10 asks when git in the command can't be read (the owner's design, PR #274's round 4)", () => {
+  const dir = workRepo();
+  /** S10's question: an ask whose reason names what the guard couldn't read. */
+  const askedUnread = (r) => {
+    assert.equal(r.status, 0, r.stderr);
+    const d = JSON.parse(r.stdout || "null")?.hookSpecificOutput;
+    assert.equal(d?.permissionDecision, "ask", r.stdout);
+    assert.ok(d.permissionDecisionReason.startsWith(R.S10Q), d.permissionDecisionReason);
+    // What it couldn't read follows the prefix.
+    assert.match(d.permissionDecisionReason.slice(R.S10Q.length), /^\S.{10,}\.$/);
+  };
+  const unread = [
+    "cat <<'EOF' | bash\ngit checkout -- .\nEOF",
+    'bash "$f"; git log -1',
+    "pwsh -NoProfile -Command - <<'EOF'\ngit checkout -- .\nEOF",
+  ];
+  const noGit = ["cat <<'EOF' | bash\necho hi\nEOF", 'bash "$f"'];
+  for (const [tool, run] of TOOLS) {
+    for (const c of unread) test(`${tool}: ${JSON.stringify(c)} asks`, () => askedUnread(run(c, { cwd: dir })));
+    for (const c of noGit) test(`${tool}: ${JSON.stringify(c)}, no git word, passes`, () => none(run(c, { cwd: dir })));
+  }
+  test("a refusal still wins over the question", () => denied(shell('bash "$f"; git checkout -- .', { cwd: dir }), R.S10));
+});
+
+describe("S10 reads a shell's own heredoc over a pipe into it (PR #274's round 4)", () => {
+  const dir = workRepo();
+  for (const [tool, run] of [["Bash", shell], ["Monitor", monitor]]) {
+    test(`${tool}: echo hi | bash <<'EOF' with git checkout -- .`, () =>
+      denied(run("echo hi | bash <<'EOF'\ngit checkout -- .\nEOF", { cwd: dir }), R.S10));
+  }
+});
+
+describe("S11: config reads and a clone's own config pass, in Bash, PowerShell and Monitor", () => {
+  const dir = workRepo();
+  const ok = [
+    "git config --global --get user.name",
+    "git config --global user.name",
+    "git config --global --get core.pager",
+    "git config --global core.pager",
+    "git config core.pager -R",
+    // After the key, --global is a value pattern: this writes the clone's own config (probed with git, 2026-12-01).
+    "git config user.name t --global",
+    "git config --global --list",
+    "git config --global -l",
+    "git config --system --list",
+    "git config --list --show-origin",
+    "git config --show-origin --global --list",
+    "git config --global --get-all safe.directory",
+    "git config --global --get-regexp ^user",
+    "git config --get user.email",
+    "git config get --global user.name",
+    "git config list --global",
+    "git config get --all --global safe.directory",
+    "git config user.email x@example.invalid",
+    "git config --local user.email x@example.invalid",
+    "git config --worktree core.sparseCheckout true",
+    "git config set user.email x@example.invalid",
+    "git config --unset user.name",
+    "git config --add remote.origin.fetch +refs/heads/*:refs/remotes/origin/*",
+    "git config -f .gitmodules submodule.x.url y",
+    "git config --file scratch/test.cfg a.b c",
+    "git -c user.name=t -c user.email=t@example.invalid commit -m x",
+    'git commit -m "docs: git config --global is refused"',
+    'grep -rn "git config --global" docs/',
+    // A key alone is a read; an output redirect after it is the shell's (#272's review).
+    "git config --global user.email 2>&1",
+    "git config --global user.email 2>/dev/null",
+    "git config --global user.email 2>$null",
+    "git config --global user.email > out.txt",
+  ];
+  for (const [tool, run] of TOOLS) {
+    for (const c of ok) test(`${tool}: ${c}`, () => none(run(c, { cwd: dir })));
+  }
+});
+
+/** The `git ...` commands quoted in a markdown section of a repo file, with placeholders filled. */
+function documentedGit(file, heading, fill) {
+  const text = fs.readFileSync(path.resolve(HERE, "..", "..", file), "utf8").replace(/\r\n/g, "\n");
+  const start = text.indexOf(`\n## ${heading}\n`);
+  assert.ok(start >= 0, `${file} has no ## ${heading}`);
+  const end = text.indexOf("\n## ", start + 1);
+  const section = text.slice(start, end < 0 ? undefined : end);
+  const commands = [...section.matchAll(/`(git [^`]*)`/g)].map((m) => m[1]);
+  assert.ok(commands.length > 0, `no git commands in ${file}, ## ${heading}`);
+  return commands.map((c) => Object.entries(fill).reduce((s, [from, to]) => s.split(from).join(to), c));
+}
+
+describe("S10 and S11 refuse none of the steps every role runs", () => {
+  // Why: the shell guard runs in every session, so a false refusal here stops the lead, the merger or a builder.
+  const dir = workRepo();
+  const fill = {
+    "<main checkout>": fwd(dir),
+    "<path>": ".claude/worktrees/fix-x",
+    "<name>": "fix-x",
+    "<branch>": "feature",
+    "<integration branch>": "feature",
+    "<your branch>": "main",
+    "<file>": "a.txt",
+    "<ticket>": "272",
+    "<what it brings>": "the shell guard",
+    "<topic>": "x",
+    "<n>": "272",
+  };
+  const commands = [
+    ...documentedGit(".claude/skills/marshell-ship/SKILL.md", "3. CI, review and merge", fill),
+    ...documentedGit("CLAUDE.md", "Worktrees", fill),
+    ...documentedGit(".claude/agents/merger.md", "Steps", fill),
+    ...documentedGit(".claude/skills/ticket-loop/SKILL.md", "Steps", fill),
+    // The brief's list for #272: the merger's undo, every role's way out of a conflict, and the lead's cleanup.
+    "git reset --keep HEAD~1",
+    "git merge --abort",
+    "git worktree remove .claude/worktrees/fix-x",
+    "git worktree remove --force .claude/worktrees/fix-x",
+    "git branch -D fix-x",
+    "git worktree add .claude/worktrees/fix-x -b fix-x origin/main",
+  ];
+  for (const [tool, run] of TOOLS) {
+    for (const c of commands) test(`${tool}: ${c}`, () => notDenied(run(c, { cwd: dir })));
+  }
 });
 
 // ---- S8 ----------------------------------------------------------------------------------------------------------
@@ -595,6 +1519,23 @@ describe("S8: Rust commit needs cargo fmt", () => {
   test("unformatted .rs staged, PowerShell Set-Location", cargo, () => {
     const dir = rustRepo(UNFORMATTED);
     denied(ps(`Set-Location "${dir}"; git commit -m "x"`, { cwd: os.tmpdir(), ...opts }), R.S8);
+  });
+  // #272's review: a commit after popd, or after a cd to a $HOME path, is still checked where the commit runs.
+  test("unformatted .rs staged, pushd src && cargo test && popd && git commit", cargo, () => {
+    const dir = rustRepo(UNFORMATTED);
+    denied(shell("pushd src && cargo test && popd && git commit -m x", { cwd: dir, ...opts }), R.S8);
+  });
+  test("unformatted .rs staged, cd \"$HOME/<repo>\" && git commit", cargo, () => {
+    const dir = rustRepo(UNFORMATTED);
+    // Home is the repo's parent; cargo keeps the real toolchain folders.
+    const env = {
+      ...process.env,
+      USERPROFILE: path.dirname(dir),
+      HOME: path.dirname(dir),
+      CARGO_HOME: process.env.CARGO_HOME ?? path.join(os.homedir(), ".cargo"),
+      RUSTUP_HOME: process.env.RUSTUP_HOME ?? path.join(os.homedir(), ".rustup"),
+    };
+    denied(shell(`cd "$HOME/${path.basename(dir)}" && git commit -m x`, { cwd: os.tmpdir(), env }), R.S8);
   });
   test("formatted .rs staged gives no decision", cargo, () => {
     const dir = rustRepo(FORMATTED);

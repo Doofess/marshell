@@ -8,18 +8,18 @@ description: The ticket loop of a Marshell builder or writer, from reading the t
 You work one ticket in your own worktree, on your own branch. The brief names the ticket, the integration branch and pointers, which it does not retell. Your agent file holds your area, your commands, your **Build** (or **Write**) and **Checks** steps and your pitfalls; this skill holds the rest.
 
 ## Area
-- You may edit the shared files your ticket needs, as `CLAUDE.md`'s roster lists them: the protocol crate (then regenerate `src/generated/` with `cargo test -p marshell-protocol`), the API router (`crates/core/src/server/mod.rs`), the app root (`src/App.tsx`), the main window (`src/features/window/MainWindow.tsx`), the keymap and shortcuts (`src/lib/keymap.ts`, `src/lib/appShortcuts.ts`), `src/styles`, `src/components`, `Cargo.lock`, `package.json` and `docs/PLAN.md`. A lockfile change goes in the commit that needs it.
+- You may edit the shared files your ticket needs: `CLAUDE.md`'s "Shared, no owner" line lists them. After a change to the protocol crate (`crates/protocol`), regenerate `src/generated/` with `cargo test -p marshell-protocol`. A lockfile change goes in the commit that needs it.
 - Another ticket of the same spec that changes the same shared file is blocked by yours or blocks it, so that file is yours alone for now.
 - A change outside your area and the shared files is another builder's: name it in your report.
 
 ## Commands
-- Run cargo plainly, one command per call, in the foreground: each cargo command queues on the machine-wide cargo lock (#259), which a project hook applies by itself.
+- Run cargo plainly, one command per call, in the foreground: each cargo command queues on the machine-wide cargo lock (#259), which a project hook applies by itself. A call still running at 180 s moves to the background, whatever its `timeout`. Never read the output file of a call that is still running: end the turn, wait for its completion notice, then read the file.
 - Git: one plain git call per shell call, from the worktree root. A refusal that starts "This agent is isolated in the worktree" is Claude Code's own isolation check: split the command as it says. One that starts "Refused by the git guard" is your guard: see Guards.
 - Scratch files go only in the folder your brief names.
 - If you preload `tdd`: you have no Skill tool, so its pointer to `codebase-design` leads nowhere. Settle seams from the ticket, and name a seam it leaves open in your report.
 
 ## Guards
-- Edits to a `.rs` file are checked by rustfmt (`check-edit.mjs`): a diff reaches you on the edit that caused it. Fix it, or run `cargo fmt --all` before the commit.
+- Where your agent file wires `check-edit.mjs`, each edit to a `.rs` file is checked by rustfmt: a diff reaches you on the edit that caused it. Fix it, or run `cargo fmt --all` before the commit.
 - Git is guarded for the builder role: the header of `git-guard.mjs` lists what it refuses and why. Your branch reaches the integration branch through the merger, and GitHub writes are the lead's. If the guard blocks something you need, report it; never route around it.
 
 ## Steps

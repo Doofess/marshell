@@ -26,8 +26,6 @@ The lead's section.
 
 ## Roster
 
-The lead builds nothing, not even a one-commit fix: every change to the repo goes to the agent whose area it is. Brief it with the ticket, the integration branch and pointers; its file holds its area's commands, pitfalls and guards. Beside the roster, the lead keeps `Explore`, `Plan`, `general-purpose`, `agy-ask`, `marshell-ship` and the pre-merge gate.
-
 | Agent | Model, effort | Its area, folder by folder, or when the lead uses it |
 | --- | --- | --- |
 | `shell-builder` | Sonnet, high | Shell, the app's chrome and navigation. `src/features/`: accounts, appMenu, appearance, approval, attention, capture, composer, departures, diagnostics, lane, launcher, notifications, onboarding, palette, peek, perf, scripts, sessions, settings, shortcuts, sidebar, tray, window; `src/`: design; `crates/core/src/`: folders, notify, wt; `crates/core/src/server/`: folders, shell_panel; `src-tauri/src/`: attention, capture, diagnostics, export, file_picker, folder_picker, link, notify, toast, tray, window_bg, window_strip, window_theme; `scripts/`: a11y-checks, a11y-matrix, build-review, review-departures, review-terminal |
@@ -41,12 +39,12 @@ The lead builds nothing, not even a one-commit fix: every change to the repo goe
 | `scout` | Sonnet, medium | A fact a grilling or a ticket leans on, answered in a dated note in `docs/research/` on a `research-<topic>` branch |
 | `live-checker` | Sonnet, medium | A spec's live check, once, on its integration branch after the last merge (Flow) |
 | `merger` | Sonnet, medium | Each ticket's branch into the integration branch, once its builder reported done and, for a high-risk ticket, `marshell-reviewer` passed it |
-| `test-runner` | Haiku, low | CI's checks before a spec's PR, and any check whose log would fill your context |
+| `test-runner` | Haiku, low | CI's checks before a spec's PR, and any check whose log would fill the lead's context |
 | `marshell-reviewer` | Opus, xhigh | Each high-risk ticket's diff, before the merger |
 
-- **Shared, no owner:** `src/`: App, assets, components, generated, lib, main, styles, test; `src/features/window/`: MainWindow; `crates/`: protocol; `crates/core/src/`: lib, paths; `crates/core/src/server/`: mod; `crates/core/tests/`; `src-tauri/src/`: main; `scripts/`: check-generated; and `Cargo.lock`, `package.json` and `docs/PLAN.md`.
-- A builder edits the shared files its ticket needs, the keymap and shortcuts in `src/lib` (`keymap.ts`, `appShortcuts.ts`) among them (`ticket-loop` names them for the builders). A finding in one goes to the builder whose ticket changed it.
-- A folder that fits two areas went to the likelier one. A deeper listing wins over its folder's: `crates/core/src/server/` is core runtime's but for the routes other rows name. Anything the table doesn't list goes to you.
+- **Shared, no owner:** `src/`: App, assets, components, generated, lib, main, styles, test; `src/features/window/`: MainWindow; `crates/`: protocol; `crates/core/src/`: lib, paths; `crates/core/src/server/`: mod; `crates/core/tests/`; `src-tauri/src/`: main; `scripts/`: check-generated; and `Cargo.lock`, `package.json`, `pnpm-lock.yaml` and `docs/PLAN.md`.
+- A builder edits the shared files its ticket needs, the keymap and shortcuts in `src/lib` (`keymap.ts`, `appShortcuts.ts`) among them (`ticket-loop` points here). A finding in one goes to the builder whose ticket changed it.
+- A folder that fits two areas went to the likelier one. A deeper listing wins over its folder's: `crates/core/src/server/` is core runtime's but for the routes other rows name. Anything the table doesn't list goes to the lead.
 
 ## Agent skills
 
@@ -65,13 +63,15 @@ Single-context: `GLOSSARY.md` at the root, and `docs/adr/`. See `docs/agents/dom
 ### Ticket routing
 <!-- Why: added for the roster, outside Matt's setup, which rewrites this block in place when re-run: keep this subsection. -->
 
+The lead's section.
+
 Each ticket stays inside one area of the roster table (Roster), so one spawn builds it, and its title starts with that area ("Shell:", "Side pane:", "Setup:").
 - A slice that crosses areas becomes one ticket per area, joined by "Blocked by" edges. The slice's end-to-end check is an acceptance criterion of its last ticket, the one the others block.
 - Tickets in one spec that change the same shared file block each other.
 - A code ticket's own doc lines stay in that ticket, with its builder.
 - A criterion that needs the real app reads "needs a live check".
 - Research is no ticket: the scout's note, on a `research-<topic>` branch linked from the slice issue, reaches the integration branch through the merger.
-- A builder builds from the issue's body and from the comments whose author association is OWNER, MEMBER or COLLABORATOR, and lists any other comment as outside text, not built. It stops when the issue's own author is none of those.
+- Which comments a builder builds from, and when it stops instead, is `ticket-loop`'s step 1.
 
 ## Flow
 
@@ -82,7 +82,7 @@ The lead's section. A spec runs as "How work closes" in `docs/agents/issue-track
 - **High-risk** is the pty and ConPTY code, the local API's guard and token handling, config and instruction-file writes, parsers, and anything concurrent.
 - **A finding goes back to the ticket's own builder,** resumed with SendMessage in its own worktree, and the message says what to run first. Only when the resume fails does a fresh builder of that area take it, with a brief that names the old branch.
 - **When fix rounds on a guard, or another hook that reads text, keep opening new holes,** stop patching and take the design to the owner.
-- **Live checks:** the live checker runs the spec's. A check that needs real mouse or keyboard input stays with you, run with the owner (Live check).
+- **Live checks:** the live checker runs the spec's. A check that needs real mouse or keyboard input stays with you, run with the owner (Live check). When the live checker stops for the owner, ask the owner, then resume it with the answer.
 - **Builder worktrees stay until the PR merges.** Then `marshell-ship` (After the merge) removes them; the merger doesn't tidy.
 - **A report is a claim.** Before a ticket counts as done, check that its commits exist, that `git diff --stat` shows only the ticket's files, and that the report quotes each test command with its result line.
 
@@ -90,6 +90,7 @@ The lead's section. A spec runs as "How work closes" in `docs/agents/issue-track
 
 The lead's section.
 
+- **You build nothing but a one-line doc fix,** and do lookups yourself: every other change to the repo, a one-commit fix included, goes to the agent whose area it is (Roster). Brief it with the ticket, the integration branch and pointers; its file holds its area's commands, pitfalls and guards. Beside the roster you keep `Explore`, `Plan`, `general-purpose`, `agy-ask`, `marshell-ship` and the pre-merge gate.
 - **Three to four agents run at once,** in the background, wherever they can't collide. Each writer works in a worktree of its own (`isolation: worktree`), which `worktree.baseRef: "head"` starts at your HEAD, so a spec's session sits on its integration branch. The merger works in your checkout, so one merger runs at a time and the tree stays clean while it does.
 - **The cargo lock:** every cargo command, and every pnpm script that builds Rust, waits on one machine-wide lock with one slot at `-j 4`; a project hook (`route-cargo.mjs`) applies it to every agent and to you. Why: rustc ran out of memory above `-j 4`, and a shared target folder breaks tests, because they compile in another worktree's manifest path. The slot count rises only after a measured run.
 - A subagent sees nothing of this conversation and can't ask the owner. A question in its report is yours to answer from the spec, or to take to the owner.
@@ -101,15 +102,7 @@ The lead's section.
 
 ## Worktrees
 
-`AGENTS.md` (Working rules) gives every branch its own worktree and keeps the main checkout on `main`. The agents' worktrees are Claude Code's own (Running agents). The lead's, for a spec's integration branch or a `fix-<name>` branch:
-
-1. From the main checkout, after `git fetch origin`: `git worktree add .claude/worktrees/<name> -b <branch> origin/main`. Claude Code's cleanup leaves a worktree made this way alone.
-2. Copy `.claude/settings.local.json` into it, then run `pnpm install` and `pnpm fetch:conpty` there.
-   - `.worktreeinclude` copies that file only for worktrees Claude Code creates.
-   - The file must hold `"syncClaudeAiSkills": false` and `"syncClaudeAiPlugins": false`, which hide claude.ai's synced skills and plugins. Only that untracked file can set them, and the SessionStart note warns when they're missing.
-3. The spec runs in a new `claude` session started inside the worktree, so the hooks, the language servers, the plugins and the settings are the worktree's own. Ask the owner to start it, and stop there.
-   - After EnterWorktree from the main checkout, hooks and language servers keep reading the main checkout's files.
-   - A one-commit fix may enter its worktree that way all the same. Then `cargo` and `pnpm build` decide, never a language server.
+`AGENTS.md` (Working rules) gives every branch its own worktree and keeps the main checkout on `main`. The agents' worktrees are Claude Code's own (Running agents).
 
 - In a worktree session, git runs as plain single commands from the worktree's root. These are all refused:
   - git aimed at the main checkout or a sibling worktree (`git -C`, a `cd` first);
@@ -119,13 +112,25 @@ The lead's section.
   Anything that needs more goes in a script file in the scratchpad, run with `bash <file>`.
 - Stay at the worktree's root. A `cd` into a subfolder moves the session's working directory, and the plugins load from it.
 
+### The lead's worktrees
+
+The lead's section. For a spec's integration branch or a `fix-<name>` branch:
+
+1. From the main checkout, after `git fetch origin`: `git worktree add .claude/worktrees/<name> -b <branch> origin/main`. Claude Code's cleanup leaves a worktree made this way alone.
+2. Copy `.claude/settings.local.json` into it, then run `pnpm install` and `pnpm fetch:conpty` there.
+   - `.worktreeinclude` copies that file only for worktrees Claude Code creates.
+   - The file must hold `"syncClaudeAiSkills": false` and `"syncClaudeAiPlugins": false`, which hide claude.ai's synced skills and plugins. Only that untracked file can set them, and the SessionStart note warns when they're missing.
+3. The spec runs in a new `claude` session started inside the worktree, so the hooks, the language servers, the plugins and the settings are the worktree's own. Ask the owner to start it, and stop there.
+   - After EnterWorktree from the main checkout, hooks and language servers keep reading the main checkout's files.
+   - A one-commit fix may enter its worktree that way all the same. Then `cargo` and `pnpm build` decide, never a language server.
+
 ## Tools
 
 - **Under `.claude/skills/`:** frontend-design and typescript-native-lsp, vendored and pinned; rust-analyzer's language-server manifest, the repo's own; and the project skills `marshell-ship`, `marshell-live-check`, `agy-ask` and `ticket-loop` (the builders' and writers' preloaded loop). Each vendored folder's `VENDOR.md` has its commit and its refresh steps. Vendored files aren't edited, and a refresh is its own PR.
 - **Language servers:** use them for definitions, references and types before grepping. When a server and the build disagree, `cargo` and `pnpm build` decide.
 - **frontend-design:** `docs/PLAN.md` and `.claude/rules/ui.md` win over it wherever they speak.
 - **`/code-review`** means Claude Code's built-in review. Matt Pocock's is always named in full, `/mattpocock-skills:code-review`.
-- **MCP servers come only through agents.** The lead loads none, and `.claude/settings.json` approves none from `.mcp.json`, which stays for the other agent CLIs. `webview` is in the live checker's file alone; `context7` and `microsoft-learn` are in the builders', the writers' and the scout's.
+- **MCP servers come only through agents.** The lead loads none: `.claude/settings.json` lists every `.mcp.json` server in `disabledMcpjsonServers`, which rejects it in every permission mode, bypass included. `.mcp.json` stays for the other agent CLIs, and a server added there goes on that list too. `webview` is in the live checker's file alone; `context7` and `microsoft-learn` are in the builders', the setup writer's and the scout's. An agent file defines each server inline, since a bare name resolves through `.mcp.json` and is rejected with it.
 - **No dynamic workflow** (the Workflow tool, `/batch`, `ultracode`) and no agent team unless the owner asks for one in this session. `/setup-review` is the owner's to type.
 - **Cargo:** `CARGO_BUILD_JOBS=4` is set for every session and agent, under the cargo lock (Running agents). Run cargo and pnpm checks in the foreground, one command per call.
 - **Editing:** change files with Edit and Write. A Python or shell heredoc that rewrites a file fails often here, and it goes around the file guard.
@@ -140,7 +145,7 @@ The live checker runs it with the `marshell-live-check` skill, once per spec (Fl
 - the webview is driven through the `webview` MCP server over CDP;
 - only what it started is stopped.
 
-A check that needs real mouse or keyboard input (the tray, a native menu, a notification, the window frame) stays with the lead and runs with the owner, because it shares the desktop the owner is working on. When the live checker needs the owner, it stops and reports; ask the owner, then resume it with the answer. Agent sessions in a live check are ones the check starts for it. Pressing Enter in one is part of the check, never part of the feature.
+A check that needs real mouse or keyboard input (the tray, a native menu, a notification, the window frame) stays with the lead and runs with the owner, because it shares the desktop the owner is working on. When the live checker needs the owner, it stops and reports to the lead. Agent sessions in a live check are ones the check starts for it. Pressing Enter in one is part of the check, never part of the feature.
 
 ## Sessions
 
@@ -151,6 +156,8 @@ The lead's section.
 - Project history (rulings, leftovers, lessons) goes in the wiki, under the global rules' Memory section. Auto memory keeps only the owner's preferences and corrections, and a fact about the code goes in the repo, where every agent reads it.
 
 ## Compact instructions
+
+The lead's section.
 
 When compacting, keep:
 

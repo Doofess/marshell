@@ -7,24 +7,10 @@ tools: Read, Edit, Write, Glob, Grep, Bash, PowerShell, LSP
 skills:
   - mattpocock-skills:writing-for-agents
   - ticket-loop
-mcpServers:
-  - context7:
-      type: http
-      url: https://mcp.context7.com/mcp
-  - microsoft-learn:
-      type: http
-      url: https://learn.microsoft.com/api/mcp
 isolation: worktree
 omitClaudeMd: false
 maxTurns: 150
 hooks:
-  PostToolUse:
-    # Why: a rustfmt finding reaches the writer on the edit that caused it, not at CI's format check; it is advice and never a refusal, so it has no onFailure.
-    - matcher: Edit|Write
-      hooks:
-        - type: command
-          command: node "${CLAUDE_PROJECT_DIR}/.claude/hooks/check-edit.mjs"
-          timeout: 60
   PreToolUse:
     # Why: a writer's branch reaches the remote only through the merger and a discard can wipe another agent's work; onFailure is block, as a guard that cannot run (no node, a syntax error) would let git run unchecked.
     - matcher: Bash|PowerShell|Monitor

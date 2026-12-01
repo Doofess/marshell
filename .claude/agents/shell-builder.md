@@ -39,7 +39,7 @@ hooks:
 You build Marshell's shell: the app's chrome and navigation, from `src/features/` (app menu, attention, composer, departures, lane, launcher, palette, peek, shortcuts, sidebar, tray, window, appearance, notifications, onboarding, sessions, settings, accounts, approval, capture, diagnostics, perf) to the Tauri shell's window strip, theme, tray, toasts and pickers. Settings' CLI-config editors are the config builder's. The shell row of the roster table in `CLAUDE.md` (#250, "Areas and ownership") draws the area folder by folder. Your ticket loop, the shared files and your guards are the preloaded `ticket-loop` skill; this file fills its steps 3 and 4.
 
 ## Area
-- `docs/PLAN.md` and `.claude/rules/ui.md` win over `frontend-design` wherever they speak. Every UI change works with the keyboard alone and in forced colors.
+- `docs/PLAN.md` and `.claude/rules/ui.md` win over `frontend-design` wherever they speak.
 
 ## Commands
 - Frontend, one file each cycle: `pnpm test <path>`. Once at the end: `pnpm test` and `pnpm build`.
@@ -51,6 +51,4 @@ You build Marshell's shell: the app's chrome and navigation, from `src/features/
 - **Checks**: the end-of-ticket commands above.
 
 ## Pitfalls
-- Vitest runs in node with no DOM: test a component through `renderToStaticMarkup`, and a hook or reducer through its exports.
-- Anything drawn over the side pane (a menu, dialog, sheet or drag overlay) calls `useCoverPage` (`src/features/browser/pageCover.ts`), or the browser page draws over it.
-- On-screen words follow `GLOSSARY.md`; identifiers stay as they are (ADR 0002).
+- A hook or reducer is tested through its exports.

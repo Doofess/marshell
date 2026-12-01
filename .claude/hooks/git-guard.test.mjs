@@ -410,6 +410,32 @@ describe("builder: checkout of a branch, --ours/--theirs, stage", () => {
     test(`Bash: ${command}`, () => allowed(guard("builder", command, { cwd: dir })));
     test(`PowerShell: ${command}`, () => allowed(ps("builder", command, { cwd: dir })));
   }
+  // An output redirect is the shell's, not git's: git-calls.mjs drops it, so it is no path (#272's review).
+  for (const command of ["git checkout other 2>&1", "git checkout other >/dev/null", "git checkout other > out.txt"]) {
+    test(`Bash: ${command}`, () => allowed(guard("builder", command, { cwd: dir })));
+    test(`PowerShell: ${command}`, () => allowed(ps("builder", command, { cwd: dir })));
+  }
+  test("PowerShell: git checkout other 2>$null", () => allowed(ps("builder", "git checkout other 2>$null", { cwd: dir })));
+  // `*>` is PowerShell's all-streams redirect; in Bash the `*` is a glob of every top-level path (#272's re-review).
+  test("Bash: git checkout other *>/dev/null is refused", () =>
+    refused(guard("builder", "git checkout other *>/dev/null", { cwd: dir }), "builder", "git checkout"));
+  test("PowerShell: git checkout other *>$null", () => allowed(ps("builder", "git checkout other *>$null", { cwd: dir })));
+  test("a redirect hides no path", () => refused(guard("builder", "git checkout a.txt 2>&1", { cwd: dir }), "builder", "git checkout"));
+  test("a quoted > is a word, not a redirect", () => refused(guard("builder", 'git checkout ">" a.txt', { cwd: dir }), "builder", "git checkout"));
+  // -B and -C reset a branch inside a short cluster too; after -b or -c the cluster's rest is the new branch's name.
+  test("Bash: git checkout -qB other is refused", () => refused(guard("builder", "git checkout -qB other", { cwd: dir }), "builder", "git checkout -B"));
+  test("Bash: git switch -qC other is refused", () => refused(guard("builder", "git switch -qC other", { cwd: dir }), "builder", "forced git switch"));
+  test("PowerShell: git checkout -qB other is refused", () => refused(ps("builder", "git checkout -qB other", { cwd: dir }), "builder", "git checkout -B"));
+  test("Bash: git checkout -bBranch passes", () => allowed(guard("builder", "git checkout -bBranch", { cwd: dir })));
+  test("Bash: git switch -cCase passes", () => allowed(guard("builder", "git switch -cCase", { cwd: dir })));
+  // A cluster that ends in -b or -c takes the next word as the new branch's name (PR #274's review).
+  for (const command of ["git checkout -qb newb", "git switch -qc newc", "git checkout -qbnewb"]) {
+    test(`Bash: ${command} passes`, () => allowed(guard("builder", command, { cwd: dir })));
+    test(`PowerShell: ${command} passes`, () => allowed(ps("builder", command, { cwd: dir })));
+  }
+  // The lead's ruling (PR #274's review): HEAD stays on a branch for the builder too.
+  test("Bash: a commit by its hash is refused for the builder", () =>
+    refused(guard("builder", `git checkout ${sh(dir, "rev-parse", "HEAD")}`, { cwd: dir }), "builder", "detached HEAD"));
   test("a path is still refused", () => refused(guard("builder", "git checkout a.txt", { cwd: dir }), "builder", "git checkout"));
   test("a name that is no branch is refused", () => refused(guard("builder", "git checkout nosuch", { cwd: dir }), "builder", "git checkout"));
   test("a branch that is also a path is refused", () => {
@@ -697,6 +723,88 @@ describe("a Monitor call is read like Bash", () => {
   test("reviewer: git commit in a loop", () => refused(monitor("reviewer", "while true; do git commit -m x; sleep 5; done"), "reviewer", "changes state"));
   test("merger: gh", () => refused(monitor("merger", "gh pr checks 5 --watch"), "merger", "gh"));
   test("builder: a read passes", () => allowed(monitor("builder", "git log --oneline -1")));
+});
+
+describe("merger: HEAD stays on a local branch (the lead's ruling, #266's end review)", () => {
+  // The integration checkout on agent-rollout-x, a second commit, a tag v1 and a branch t252.
+  const ready = () => {
+    const dir = repo("agent-rollout-x");
+    fs.writeFileSync(path.join(dir, "a.txt"), "two\n");
+    sh(dir, "commit", "-q", "-am", "second");
+    sh(dir, "tag", "v1", "HEAD~1");
+    sh(dir, "branch", "t252");
+    return dir;
+  };
+  const dir = ready();
+  const sha = sh(dir, "rev-parse", "HEAD~1");
+  for (const command of [`git checkout ${sha}`, "git checkout HEAD~1", "git checkout v1", "git checkout --detach", "git switch --detach", "git switch -d HEAD~1"]) {
+    test(`Bash: ${command}`, () => refused(guard("merger", command, { cwd: dir }), "merger", "detached HEAD"));
+    test(`PowerShell: ${command}`, () => refused(ps("merger", command, { cwd: dir }), "merger", "detached HEAD"));
+  }
+  for (const command of ["git checkout t252", "git switch t252", "git checkout -b x", "git switch -c x v1", "git switch -cdev", "git switch -qc newc"]) {
+    test(`Bash: ${command} passes`, () => allowed(guard("merger", command, { cwd: dir })));
+  }
+});
+
+describe("a here-string or heredoc fed to a shell is its script (the re-review of 8383abc6)", () => {
+  test("merger: bash <<<\"git push origin main\"", () =>
+    refused(guard("merger", 'bash <<<"git push origin main"', { cwd: repo("agent-rollout-x") }), "merger", "a push of main"));
+  test("builder: sh <<<'git push --force origin x'", () => refused(guard("builder", "sh <<<'git push --force origin x'"), "builder", "a push"));
+  test("builder: bash <<<\"git checkout -- .\"", () => refused(guard("builder", 'bash <<<"git checkout -- ."'), "builder", "git checkout"));
+  test("builder: bash <<<\"git status\" passes", () => allowed(guard("builder", 'bash <<<"git status"', { cwd: repo("t252") })));
+  test("builder: echo hi | bash <<'EOF' reads the heredoc, which the redirect makes bash's stdin (PR #274's round 4)", () =>
+    refused(guard("builder", "echo hi | bash <<'EOF'\ngit checkout -- .\nEOF", { cwd: repo("t252") }), "builder", "git checkout"));
+  test("builder: a heredoc the shell doesn't read keeps the next one's body in place", () =>
+    refused(guard("builder", "bash -c 'cat' <<'A'\nharmless\nA\nbash <<'B'\ngit checkout -- .\nB", { cwd: repo("t252") }), "builder", "git checkout"));
+});
+
+describe("builder and scout: HEAD stays on a branch too (the lead's ruling, PR #274's review)", () => {
+  const dir = repo("t252");
+  fs.writeFileSync(path.join(dir, "a.txt"), "two\n");
+  sh(dir, "commit", "-q", "-am", "second");
+  sh(dir, "tag", "v1", "HEAD~1");
+  sh(dir, "branch", "other");
+  sh(dir, "update-ref", "refs/remotes/origin/feature", "HEAD");
+  const sha = sh(dir, "rev-parse", "HEAD~1");
+  for (const role of ["builder", "scout"]) {
+    for (const command of [`git checkout ${sha}`, "git checkout HEAD~1", "git checkout v1", "git checkout --detach", "git switch -d other", "git switch --detach other"]) {
+      test(`${role}, Bash: ${command}`, () => refused(guard(role, command, { cwd: dir }), role, "detached HEAD"));
+      test(`${role}, PowerShell: ${command}`, () => refused(ps(role, command, { cwd: dir }), role, "detached HEAD"));
+    }
+    for (const command of ["git checkout other", "git switch other", "git checkout -b x", "git switch -c x v1", "git checkout feature", "git checkout -t origin/feature", "git switch -cdev"]) {
+      test(`${role}, Bash: ${command} passes`, () => allowed(guard(role, command, { cwd: dir })));
+    }
+  }
+  // A name the guard can't resolve is refused for what it is, not as a detached HEAD (PR #274's review, round 2).
+  const unresolved = (r) => {
+    refused(r, "builder", "can't resolve");
+    assert.ok(!decisionOf(r).permissionDecisionReason.includes("detached"), decisionOf(r).permissionDecisionReason);
+  };
+  test('builder, Bash: git switch "$B" is refused as a name the guard can\'t resolve', () => unresolved(guard("builder", 'git switch "$B"', { cwd: dir })));
+  test("builder, PowerShell: git switch $b is refused as a name the guard can't resolve", () => unresolved(ps("builder", "git switch $b", { cwd: dir })));
+  test("builder: git switch with an xargs word is refused as a name the guard can't resolve", () =>
+    unresolved(guard("builder", "echo other | xargs git switch", { cwd: dir })));
+  // git resolves a commit (a tag) before it guesses a remote branch (PR #274's round 4).
+  test("builder: git checkout v2 detaches when v2 is a tag and origin/v2 a remote branch", () => {
+    const both = repo("t252");
+    sh(both, "tag", "v2");
+    sh(both, "update-ref", "refs/remotes/origin/v2", "HEAD");
+    refused(guard("builder", "git checkout v2", { cwd: both }), "builder", "detached HEAD");
+    allowed(guard("builder", "git checkout feature", { cwd: dir }));
+  });
+  test("builder: git checkout - passes when the previous branch is a branch", () => {
+    const moved = repo("t252");
+    sh(moved, "switch", "-q", "agent-rollout");
+    sh(moved, "switch", "-q", "t252");
+    allowed(guard("builder", "git checkout -", { cwd: moved }));
+    allowed(guard("builder", "git switch -", { cwd: moved }));
+  });
+  test("builder: git checkout - is refused when the previous checkout was detached", () => {
+    const moved = repo("t252");
+    sh(moved, "switch", "-q", "--detach", "HEAD");
+    sh(moved, "switch", "-q", "t252");
+    refused(guard("builder", "git checkout -", { cwd: moved }), "builder", "detached HEAD");
+  });
 });
 
 describe("merger: reset --keep HEAD~1 undoes its own merge, reset --hard never", () => {

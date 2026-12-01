@@ -3,16 +3,21 @@
 // It refuses each git command outside the role's reach and names the role and the reason.
 //
 // builder:  every push; any checkout, restore, reset, stash, clean or plumbing that would discard changes in the tree
-//           (the tree may hold another agent's or the owner's work). A branch switch, `checkout -b`, `restore --staged`,
+//           (the tree may hold another agent's or the owner's work): the checkout, restore, switch, checkout-index and
+//           read-tree discards as git-calls.mjs's treeDiscard reads them, then `checkout -B`, `switch -C`, `--orphan`,
+//           any checkout-index and `read-tree -u` on top; and a checkout or switch that leaves a detached HEAD (a commit,
+//           a tag, HEAD~N, --detach), where its next commit lands on no branch. A switch to a branch by name (a remote
+//           branch's short name, `-t`, or `-` when it names a branch, too), `checkout -b`, `restore --staged`,
 //           a soft or mixed reset, `stash list|show` and `clean -n` pass. `reset --hard` (and --merge, --keep) is on
 //           SCOPE.md's ask-first list, so it is refused in every form; a fresh worktree is based with
 //           `git merge --ff-only <integration branch>` or `git switch -c <name> <ref>`.
-// merger:   a commit, merge or other history change where main is checked out; a checkout or switch to main; a write
+// merger:   a commit, merge or other history change where main is checked out; a checkout or switch to main, or to
+//           anything but a local branch by name (a detached HEAD would take its next merge off every branch); a write
 //           of main's ref; a push of main, every forced push, and every push but `git push [-u] origin <branch>`;
 //           every `git worktree` but `list` (the lead removes builder worktrees after the PR merges); the builder's
 //           discards, since it works in the lead's own checkout; and every reset but `reset --keep HEAD~1`, which
 //           undoes its own last merge.
-// scout:    the builder's discards, and every push but `git push [-u] origin research-<topic>`.
+// scout:    the builder's discards and detached HEADs, and every push but `git push [-u] origin research-<topic>`.
 // reviewer: every git command that changes state (an allowlist of reads).
 // Builder, scout and merger: `git branch` with a delete, force or move flag (SCOPE.md asks first before an unmerged
 // branch is deleted, and the lead removes branches after the PR merges); listing and creating a branch pass.
@@ -23,19 +28,17 @@
 // gh: the builder, scout and reviewer only read (issue view|list, pr view|list|diff|checks, repo view, label list,
 // gh api with GET and no fields); the merger gets no gh at all (the owner's decision, 2026-11-30).
 //
-// It reads git run directly, by a path, through `bash -c`, `pwsh -c`, `cmd /c`, `iex`, `eval`, `Start-Process` and
-// `xargs`/`find -exec`, so the obvious workaround after a refusal is refused too. It catches honest mistakes, not an
-// agent set on getting round it: it is not a security boundary.
+// It reads git as git-calls.mjs does, which guard-shell.mjs shares: run directly, by a path, through `bash -c`,
+// `pwsh -c`, `cmd /c`, `iex`, `eval`, `Start-Process`, `xargs`/`find -exec` and script files, so the obvious workaround
+// after a refusal is refused too. It catches honest mistakes, not an agent set on getting round it: it is not a
+// security boundary. Every session, these roles' included, also meets guard-shell.mjs's S10 and S11; both may refuse.
 //
 // Why it fails closed: an agent wired with this guard must not run git unchecked, so input it can't read, an unknown
 // role, a helper module that fails to load (imported inside the try at the end) or a crash of its own is a refusal.
 // What it can't catch itself (node missing, a syntax error in this file) the agent file's `onFailure: block` refuses.
-import { spawnSync } from "node:child_process";
-import fs from "node:fs";
-import path from "node:path";
 
-// Set from lib.mjs and shell-words.mjs inside the hook's try, so a load failure is a refusal.
-let readInput, toAbs, commandOf, readable, substitutions, tokenize, programName, GIT_GLOBAL_VALUE;
+// Set from lib.mjs and git-calls.mjs inside the hook's try, so a load failure is a refusal.
+let readInput, readGit, treeDiscard, splitShort, SHORT_VALUED, UNKNOWN, APPENDED, PREVIOUS, hasVariable, shortHas, parts, git;
 
 // Monitor runs its command in Bash, and agents wire this guard on it too, so its command is read like Bash's.
 const SHELL_TOOLS = new Set(["Bash", "PowerShell", "Monitor"]);
@@ -60,10 +63,6 @@ const CRASHED = (e) =>
   `The git guard failed (${String(e && e.message ? e.message : e).replace(/\s+/g, " ")}), so it refuses rather than let a git command run unchecked; report this to the lead.`;
 
 const MAIN = new Set(["main", "master"]);
-const UNKNOWN = Symbol("unknown folder");
-const MAX_DEPTH = 4; // nested runners (`bash -c "pwsh -c ..."`) read this deep
-const GIT_TIMEOUT = 5000; // one git call asking the repo's state
-
 // Subcommands git ships. Anything else is an alias or an outside program the guard can't read.
 const GIT_COMMANDS = new Set(
   (
@@ -91,284 +90,10 @@ const READS = new Set(
   ).split(" "),
 );
 
-const APPENDED = "\u0000appended"; // a word a runner (xargs, find -exec) adds at run time
-
-// ---- reading the command -----------------------------------------------------------------------------------------
-
-const toWords = (strings) => strings.map((t) => ({ t, q: false }));
-const hasVariable = (s) => /[$%`]/.test(s);
-
-/** A short flag cluster (`-fd`) holds the letter `c`. */
-const shortHas = (a, c) => /^-[A-Za-z]+$/.test(a) && a.slice(1).includes(c);
-
-/** git's global options, subcommand and the rest, from the words after `git`. */
-function parseGitWords(args) {
-  const dirs = [];
-  const configs = [];
-  let located = false;
-  let i = 0;
-  for (; i < args.length; i++) {
-    const a = args[i];
-    if (a === "-C") dirs.push(args[++i] ?? "");
-    else if (a === "-c") configs.push(args[++i] ?? "");
-    else if (GIT_GLOBAL_VALUE.has(a)) {
-      if (a === "--config-env") configs.push(args[i + 1] ?? "");
-      if (a === "--git-dir" || a === "--work-tree") located = true;
-      i++;
-    } else if (a.startsWith("--") && GIT_GLOBAL_VALUE.has(a.split("=")[0])) {
-      const [name, value] = [a.split("=")[0], a.slice(a.indexOf("=") + 1)];
-      if (name === "--config-env") configs.push(value);
-      if (name === "--git-dir" || name === "--work-tree") located = true;
-    } else if (!a.startsWith("-")) break;
-  }
-  return { dirs, configs, located, sub: (args[i] ?? "").toLowerCase(), rest: args.slice(i + 1) };
-}
-
-/** The folder a `cd` moves to, or UNKNOWN when it can't be read (a variable, `-`, no argument). */
-function cdTarget(args, dir) {
-  const target = args.find((a) => !a.startsWith("-") && a.toLowerCase() !== "/d");
-  if (!target || hasVariable(target) || dir === UNKNOWN) return UNKNOWN;
-  return toAbs(target, dir);
-}
-
-/**
- * Every git call a command makes, as `{ sub, rest, configs, loc }` (`loc`: the folder git acts in, or UNKNOWN), and the
- * problems met while reading it (a runner the guard can't read).
- */
-function collect(text, cwd, envLocated, tool) {
-  const calls = [];
-  const ghCalls = []; // each gh call's words after `gh`
-  const problems = [];
-  // `lang` is the language the text is in (Bash, PowerShell or cmd), which says what quotes, escapes and substitutes.
-  const readText = (src, dir, depth, lang = tool) => {
-    if (depth > MAX_DEPTH) {
-      problems.push("a command nested deeper than the guard reads");
-      return;
-    }
-    const body = readable(src, lang);
-    // `$(...)` and Bash backticks run their command wherever they stand, inside double quotes too.
-    for (const s of substitutions(body, lang)) {
-      if (s.program) problems.push(SUBSTITUTED_PROGRAM);
-      readText(s.inner, dir, depth + 1, lang);
-    }
-    // A file's text fed to a runner (`iex (Get-Content x)`, `eval "$(cat x)"`, `bash -c "$(cat x)"`) is read as a script.
-    for (const m of body.matchAll(FED)) {
-      // Only a runner standing as a command word feeds a script; one named in quoted text is prose.
-      if (quotedAt(body, m.index + /^[\s;&|({]?/.exec(m[0])[0].length, lang)) continue;
-      const reader = commandOf(tokenize(m[1])[0]?.words ?? []);
-      if (reader && READERS.has(reader.name)) for (const f of reader.args.filter((a) => !a.startsWith("-"))) readScript(f, dir, depth);
-    }
-    let d = dir;
-    let prev = null; // the command before a `|`, which feeds the next one's stdin
-    for (const seg of tokenize(body)) {
-      const cmd = commandOf(seg.words);
-      const stdin = seg.sep === "|" ? prev : null;
-      prev = cmd;
-      if (!cmd) continue;
-      if (["cd", "chdir", "set-location", "sl", "pushd", "push-location"].includes(cmd.name)) d = cdTarget(cmd.args, d);
-      else if (["popd", "pop-location"].includes(cmd.name)) d = UNKNOWN;
-      else readCall(cmd, d, depth, src, stdin, lang);
-    }
-  };
-  /** A script file a shell runs, read as if its commands were typed, in its extension's language; refused when it can't be read. */
-  const readScript = (file, d, depth) => {
-    if (!file || hasVariable(file) || (d === UNKNOWN && !/^([a-z]:)?[\\/]/i.test(file))) {
-      problems.push(UNREADABLE_SCRIPT(file || "from stdin"));
-      return;
-    }
-    let content;
-    try {
-      const abs = toAbs(file, d === UNKNOWN ? undefined : d);
-      if (fs.statSync(abs).size > MAX_SCRIPT) throw new Error("too large");
-      content = fs.readFileSync(abs, "utf8");
-    } catch {
-      problems.push(UNREADABLE_SCRIPT(file));
-      return;
-    }
-    const lang = /\.ps(m?)1$/i.test(file) ? "PowerShell" : /\.(cmd|bat)$/i.test(file) ? "cmd" : "Bash";
-    // A PowerShell `<# ... #>` block is help text, not commands.
-    readText(lang === "PowerShell" ? content.replace(/<#[\s\S]*?#>/g, "") : content, d, depth + 1, lang);
-  };
-  /** What a runner reading stdin runs: a file `cat` or `Get-Content` feeds it, text `echo` feeds it, or a string literal. */
-  const readStdin = (stdin, d, depth, src, lang) => {
-    if (stdin && READERS.has(stdin.name)) {
-      for (const f of stdin.args.filter((a) => !a.startsWith("-"))) readScript(f, d, depth);
-    } else if (stdin && ["echo", "printf", "write-output", "write-host"].includes(stdin.name)) {
-      readText(stdin.args.filter((a) => !a.startsWith("-")).join(" "), d, depth + 1, lang);
-    } else if (stdin && stdin.quoted && !stdin.args.length) {
-      readText(stdin.word, d, depth + 1, lang);
-    } else if (stdin || mentionsGit(src)) problems.push(STDIN_SCRIPT);
-  };
-  const readCall = (cmd, d, depth, src, stdin, lang) => {
-    const { name, args } = cmd;
-    const again = (words) => {
-      const inner = commandOf(toWords(words));
-      if (inner) readCall(inner, d, depth + 1, src, stdin, lang);
-    };
-    if (name === "git") {
-      const g = parseGitWords(args);
-      let loc = g.located || envLocated ? UNKNOWN : d;
-      for (const sub of g.dirs) loc = loc === UNKNOWN || hasVariable(sub) ? UNKNOWN : toAbs(sub, loc);
-      calls.push({ sub: g.sub, rest: g.rest, configs: g.configs, loc });
-      return;
-    }
-    if (name === "git-lfs") return again(["git", "lfs", ...args]);
-    if (name === "gh") return ghCalls.push(args);
-    // A script run by its path (`./x.sh`, `& ./x.ps1`), or sourced (`. ./x.ps1`, `source x.sh`). A bare name
-    // (`pnpm.cmd`) is a program found on PATH, not a file here.
-    const scriptPath = /[\\/]/.test(cmd.word) && (/\.(sh|bash|ps1|cmd|bat)$/.test(name) || isShebangScript(cmd.word, d));
-    if (scriptPath) return readScript(cmd.word, d, depth);
-    if (name === "." || name === "source") return readScript(args[0], d, depth);
-    // Wrappers that run the rest of their words as a command.
-    if (["command", "exec", "builtin", "nice", "sudo", "wsl", "call", "start-job"].includes(name)) {
-      return again(args.filter((a, i) => !(i === 0 && a.startsWith("-"))));
-    }
-    // Shells that take their script as an argument, as a file, or from stdin.
-    if (["bash", "sh", "zsh", "dash", "ksh"].includes(name)) {
-      const k = args.findIndex((a) => shortHas(a, "c"));
-      if (k >= 0 && k + 1 < args.length) return readText(args[k + 1], d, depth + 1, "Bash");
-      const redirect = args.findIndex((a) => a.startsWith("<") && !a.startsWith("<<"));
-      if (redirect >= 0) return readScript(args[redirect] === "<" ? args[redirect + 1] : args[redirect].slice(1), d, depth);
-      const file = args.find((a, i) => !a.startsWith("-") && !a.startsWith("<<") && !["-o", "-O", "+O", "--rcfile", "--init-file"].includes(args[i - 1]));
-      if (file) return readScript(file, d, depth);
-      // Only a pipe or a heredoc feeds it a script; flags alone (`bash --version`) run none.
-      if (stdin || args.some((a) => a.startsWith("<<"))) readStdin(stdin, d, depth, src, "Bash");
-      return;
-    }
-    if (["pwsh", "powershell"].includes(name)) {
-      // An encoded command can't be read at all, so it is refused whatever it holds.
-      if (args.some((a) => ENCODED_FLAG.test(a))) return problems.push(ENCODED);
-      const f = args.findIndex((a) => /^-f(i(l(e)?)?)?$/i.test(a));
-      if (f >= 0) return readScript(args[f + 1], d, depth);
-      const k = args.findIndex((a) => /^-c(o(m(m(a(n(d)?)?)?)?)?)?$/i.test(a));
-      if (k >= 0 && args[k + 1] === "-") return readStdin(stdin, d, depth, src, "PowerShell");
-      if (k >= 0) return readText(args.slice(k + 1).join(" "), d, depth + 1, "PowerShell");
-      const positional = args.filter((a, i) => !a.startsWith("-") && !PWSH_VALUE.test(args[i - 1] ?? ""));
-      // pwsh takes a bare word as a script file; Windows PowerShell takes it as a command.
-      if (positional.length && name === "pwsh") return readScript(positional[0], d, depth);
-      if (positional.length) return readText(positional.join(" "), d, depth + 1, "PowerShell");
-      if (stdin) return readStdin(stdin, d, depth, src, "PowerShell");
-      return;
-    }
-    if (name === "cmd") {
-      const k = args.findIndex((a) => /^\/[ck]$/i.test(a));
-      if (k >= 0) readText(args.slice(k + 1).join(" "), d, depth + 1, "cmd");
-      return;
-    }
-    if (["iex", "invoke-expression", "eval"].includes(name)) {
-      const runs = name === "eval" ? "Bash" : "PowerShell";
-      const text = args.filter((a) => !/^-command$/i.test(a)).join(" ");
-      if (text.trim()) readText(text, d, depth + 1, runs);
-      else if (stdin) readStdin(stdin, d, depth, src, runs);
-      return;
-    }
-    if (["start-process", "saps", "start"].includes(name)) {
-      let file = null;
-      const list = [];
-      for (let i = 0; i < args.length; i++) {
-        const a = args[i];
-        if (/^-(filepath|path)$/i.test(a)) file = args[++i];
-        else if (/^-(argumentlist|args)$/i.test(a)) list.push(args[++i] ?? "");
-        else if (a.startsWith("-")) {
-          if (/^-(workingdirectory|verb|windowstyle|redirectstandard\w+)$/i.test(a)) i++;
-        } else if (file === null) file = a;
-        else list.push(a);
-      }
-      if (file) again([file, ...list.join(" ").split(/[\s,]+/).filter(Boolean)]);
-      return;
-    }
-    // Runners that append words to the command they start.
-    if (["xargs", "parallel", "find", "fd"].includes(name)) {
-      const k = args.findIndex((a) => ["git", "git-lfs", "gh"].includes(programName(a)));
-      if (k < 0) return;
-      let tail = args.slice(k + 1);
-      const end = tail.findIndex((a) => a === ";" || a === "+" || a === "\\;");
-      if (end >= 0) tail = tail.slice(0, end);
-      again([args[k], ...tail, APPENDED]);
-    }
-  };
-  readText(text, cwd, 0);
-  return { calls, ghCalls, problems };
-}
-
-const STDIN_SCRIPT = "a shell that reads its script from stdin, which the guard can't read; run git directly";
-const ENCODED = "an encoded PowerShell command, which the guard can't read; run git directly";
-// pwsh options whose value is the next word, not a script or a command.
-const PWSH_VALUE = /^-(executionpolicy|ep|ex|workingdirectory|wd|outputformat|of|o|inputformat|if|windowstyle|w|configurationname|config|settingsfile|custompipename|version|v)$/i;
-const ENCODED_FLAG =/^-(ec|e(n(c(o(d(e(d(c(o(m(m(a(n(d)?)?)?)?)?)?)?)?)?)?)?)?)?)(:.*)?$/i;
-const UNREADABLE_SCRIPT = (file) => `a script the guard can't read (${file}), so it can't tell what git it runs`;
-const SUBSTITUTED_PROGRAM = "a program named by a substitution (`$(...)` or backticks), which the guard can't read; run git by name";
-const MAX_SCRIPT = 1024 * 1024; // a script bigger than this is no script the guard reads
-// Commands that print a file, so what they feed a runner is that file's text.
-const READERS = new Set(["cat", "type", "get-content", "gc"]);
-// A runner given a file's text in parentheses: `iex (Get-Content x)`, `eval "$(cat x)"`, `bash -c "$(cat x)"`.
-const FED = /(?:^|[\s;&|({])(?:iex|invoke-expression|eval|(?:ba|z|da|k)?sh\s+-\w*c|pwsh\s+-c(?:ommand)?|powershell\s+-c(?:ommand)?)\s+["']?\$?\(([^()]*)\)/gi;
-const mentionsGit = (s) => /(^|[^\w.-])git(\.exe)?([^\w-]|$)/i.test(s);
-
-/** Whether a `./x` or `.\x` program with no extension is a script: its file starts with `#!`. */
-function isShebangScript(word, d) {
-  if (!/^\.{1,2}[\\/]/.test(word) || /\.\w+$/.test(word) || d === UNKNOWN) return false;
-  try {
-    const fd = fs.openSync(toAbs(word, d), "r");
-    const head = Buffer.alloc(2);
-    fs.readSync(fd, head, 0, 2, 0);
-    fs.closeSync(fd);
-    return head.toString() === "#!";
-  } catch {
-    return false;
-  }
-}
-
-/** Whether position `at` in `s` lies inside single or double quotes. */
-function quotedAt(s, at, lang) {
-  let quote = null;
-  for (let i = 0; i < at; i++) {
-    const c = s[i];
-    if (quote === "'") {
-      if (c === "'") quote = null;
-    } else if ((c === "\\" && lang === "Bash") || (c === "`" && lang === "PowerShell")) i++;
-    else if (c === '"') quote = quote ? null : '"';
-    else if (c === "'" && !quote) quote = "'";
-  }
-  return quote !== null;
-}
-
-// ---- reading git's arguments -------------------------------------------------------------------------------------
-
-/** The positional words and the flags of a subcommand's arguments; `values` are flags whose value is the next word. */
-function parts(args, values = []) {
-  const names = [];
-  const flags = [];
-  let dashdash = -1;
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i];
-    if (a === "--") {
-      dashdash = names.length;
-      names.push(...args.slice(i + 1));
-      break;
-    }
-    if (a.startsWith("-") && a.length > 1) {
-      flags.push(a);
-      if (values.includes(a)) i++;
-    } else names.push(a);
-  }
-  const has = (...fs) => flags.some((f) => fs.includes(f.split("=")[0]));
-  const short = (c) => flags.some((f) => shortHas(f, c));
-  return { names, flags, has, short, paths: dashdash < 0 ? [] : names.slice(dashdash), dashdash };
-}
-
 const isMain = (ref) => MAIN.has(String(ref).toLowerCase().replace(/^refs\/heads\//, "").replace(/^heads\//, ""));
-const PREVIOUS = /^(-|@\{-\d+\})$/;
 const PLAIN_BRANCH = /^[\w.-]+(\/[\w.-]+)*$/;
 
 // ---- asking git --------------------------------------------------------------------------------------------------
-
-function git(loc, args) {
-  if (loc === UNKNOWN || !fs.existsSync(loc)) return null;
-  const r = spawnSync("git", ["-C", loc, ...args], { encoding: "utf8", timeout: GIT_TIMEOUT, windowsHide: true });
-  if (r.error || r.status === null) return null;
-  return r;
-}
 
 /** The branch checked out where git acts: its name, "" on a detached HEAD, or UNKNOWN. */
 function branchAt(loc) {
@@ -378,14 +103,30 @@ function branchAt(loc) {
   return r.status === 1 ? "" : UNKNOWN;
 }
 
-/** Whether `name` names a local branch or a remote-tracking branch (`origin/x`, or `x` that checkout creates from it). */
-function isBranch(loc, name) {
-  if (!name || hasVariable(name) || name.startsWith("-")) return false;
-  const r = git(loc, ["for-each-ref", "--format=%(refname)", "refs/heads/", "refs/remotes/"]);
-  if (!r || r.status !== 0) return false;
-  return r.stdout
-    .split(/\r?\n/)
-    .some((ref) => ref === `refs/heads/${name}` || ref === `refs/remotes/${name}` || (ref.startsWith("refs/remotes/") && ref.split("/").slice(3).join("/") === name));
+/**
+ * Whether checking out `name` leaves HEAD on a branch: a local branch, the branch before (`-`, `@{-N}`) when it was
+ * one, or with `dwim` a remote branch's short name, which checkout turns into a local branch. UNKNOWN when git can't
+ * read the folder's repo.
+ */
+function onBranch(loc, name, dwim) {
+  if (!name || name === APPENDED || hasVariable(name)) return false;
+  if (PREVIOUS.test(name)) {
+    const r = git(loc, ["rev-parse", "--symbolic-full-name", name === "-" ? "@{-1}" : name]);
+    if (!r || r.status !== 0) return UNKNOWN;
+    return r.stdout.trim().startsWith("refs/heads/");
+  }
+  if (name.startsWith("-")) return false;
+  const r = git(loc, ["show-ref", "--verify", "--quiet", `refs/heads/${name}`]);
+  if (!r || (r.status !== 0 && r.status !== 1)) return UNKNOWN;
+  if (r.status === 0) return true;
+  if (!dwim) return false;
+  // git resolves a commit (a tag, a hash) before it guesses a remote branch, so such a name detaches (round 4).
+  const commit = git(loc, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${name}^{commit}`]);
+  if (!commit) return UNKNOWN;
+  if (commit.status === 0) return false;
+  const refs = git(loc, ["for-each-ref", "--format=%(refname)", "refs/remotes/"]);
+  if (!refs || refs.status !== 0) return UNKNOWN;
+  return refs.stdout.split(/\r?\n/).some((ref) => ref.split("/").slice(3).join("/") === name);
 }
 
 /** Whether `name` names a tag; UNKNOWN when the folder can't be read. */
@@ -394,22 +135,6 @@ function isTag(loc, name) {
   const r = git(loc, ["show-ref", "--verify", "--quiet", `refs/tags/${name}`]);
   return Boolean(r) && r.status === 0;
 }
-
-/** Whether a merge is in progress and every name is a file git lists as unmerged (no `.`, folder, glob or magic). */
-function onlyConflicted(loc, names) {
-  const merging = git(loc, ["rev-parse", "-q", "--verify", "MERGE_HEAD"]);
-  if (!merging || merging.status !== 0) return false;
-  const prefix = git(loc, ["rev-parse", "--show-prefix"]);
-  const unmerged = git(loc, ["diff", "--name-only", "--diff-filter=U"]);
-  if (!prefix || prefix.status !== 0 || !unmerged || unmerged.status !== 0) return false;
-  const conflicted = new Set(unmerged.stdout.split(/\r?\n/).filter(Boolean));
-  return names.every((n) => {
-    if (n === APPENDED || hasVariable(n) || /[*?[\]:]/.test(n)) return false;
-    return conflicted.has(path.posix.normalize(prefix.stdout.trim() + n.replace(/\\/g, "/")));
-  });
-}
-
-const pathExists = (loc, name) => loc !== UNKNOWN && fs.existsSync(toAbs(name, loc));
 
 // ---- the rules ---------------------------------------------------------------------------------------------------
 
@@ -476,34 +201,52 @@ function pushProblem(call, form, allow) {
   return allow(branch);
 }
 
-/** The builder's and the scout's discards: commands that can overwrite or drop changes in the tree. */
+/**
+ * Whether `-B` (checkout) or `-C` (switch) stands in a call, alone or in a short cluster (`-qB`), read as git splits
+ * clusters: after `-b` or `-c` the cluster's rest is the new branch's name (`-bBranch`), not the reset flag.
+ */
+const resetsBranch = (call, letter) => splitShort(call.rest, SHORT_VALUED[call.sub]).some((a) => a.startsWith(`-${letter}`));
+
+// The lead's rulings (#266's end review; PR #274's review): HEAD stays on a branch for every role that writes.
+const DETACHED =
+  "a checkout or switch that leaves a detached HEAD (a commit, a tag, HEAD~N or --detach), where the next commit or merge lands on no branch; switch to a branch by name, or start one with git switch -c <name>";
+const UNRESOLVED =
+  "a checkout or switch to a branch named by a variable or a word a runner adds at run time, which the guard can't resolve, so it can't tell HEAD stays on a branch; name the branch literally";
+
+/**
+ * Why a checkout or switch would leave HEAD on no branch, or null. Creating a branch keeps HEAD on one, as does
+ * `--track` (`checkout -t origin/x` creates x) and a remote branch's short name, for every role but the merger, whose
+ * steps never switch branches. Where git can't read the repo, treeDiscard and the history checks refuse instead.
+ */
+function detachProblem(call, role) {
+  if (!movesHead(call)) return null;
+  const words = splitShort(call.rest, SHORT_VALUED[call.sub]);
+  const r = parts(words, CREATE_FLAGS);
+  const tracks = role !== "merger" && (r.has("--track") || r.short("t"));
+  const creates = tracks || r.has(...CREATE_FLAGS) || words.some((w) => /^-[bBcC]./.test(w));
+  // switch's -d is --detach; after the split a `-c<name>` cluster stays whole (`-cdev`).
+  if (r.has("--detach") || (call.sub === "switch" && words.includes("-d"))) return DETACHED;
+  // `--ours`/`--theirs` names files, not a branch: treeDiscard reads those.
+  if (creates || r.has("--ours", "--theirs") || r.names.length === 0) return null;
+  // A name the guard can't read is refused for that, not as a detached HEAD.
+  if (r.names[0] === APPENDED || hasVariable(r.names[0])) return UNRESOLVED;
+  return onBranch(call.loc, r.names[0], role !== "merger") === false ? DETACHED : null;
+}
+
+/**
+ * The builder's, scout's and merger's discards: git-calls.mjs's treeDiscard (checkout, restore, switch, checkout-index
+ * and read-tree, read as guard-shell.mjs's S10 reads them), then these roles' own refusals below, each with its reason.
+ */
 function discardProblem(call) {
-  const { sub, rest, loc } = call;
-  if (sub === "checkout") {
-    const c = parts(rest, ["-b", "-B", "--orphan", "--pathspec-from-file", "--conflict"]);
-    const creates = c.has("-b") || c.flags.some((f) => /^-b./.test(f));
-    const forced = c.has("--force", "--patch", "-B", "--orphan", "--pathspec-from-file") || c.short("f") || c.short("p") || c.short("B");
-    // `checkout -b <name> [<start>]` only starts a branch; anything else may overwrite files.
-    if (creates && !forced && c.dashdash < 0 && c.names.length <= 1 && !c.names.includes(APPENDED)) return null;
-    // `checkout <branch>` and `checkout -t <remote>/<branch>` only switch, as long as the name is no path too.
-    const [name] = c.names;
-    if (!creates && !forced && c.dashdash < 0 && c.names.length === 1 && isBranch(loc, name) && !pathExists(loc, name)) return null;
-    // `checkout --ours|--theirs <path>` picks a side of a conflict: only conflicted files, never `.` or a folder.
-    if (c.has("--ours", "--theirs") && !forced && c.names.length > 0 && onlyConflicted(loc, c.names)) return null;
-    return "git checkout, which can overwrite files in the tree; change branch with git switch <branch>, start one with git switch -c <name>";
+  const { sub, rest } = call;
+  const tree = treeDiscard(call);
+  if (tree) return tree;
+  // A branch reset or replaced (`checkout -B`, `switch -C`, `--orphan`) moves a branch another agent may work on.
+  if (sub === "checkout" && (parts(rest, ["-b", "-B", "--orphan"]).has("--orphan") || resetsBranch(call, "B"))) {
+    return "git checkout -B or --orphan, which resets or replaces a branch another agent may work on; start one with git switch -c <name>";
   }
-  if (sub === "switch") {
-    if (parts(rest).has("--force", "--discard-changes", "--force-create", "--orphan") || parts(rest).short("f") || parts(rest).short("C")) {
-      return "a forced git switch, which discards changes in the tree or resets a branch";
-    }
-    return null;
-  }
-  if (sub === "restore") {
-    const r = parts(rest, ["-s", "--source", "--pathspec-from-file"]);
-    const staged = r.has("--staged") || r.short("S");
-    const worktree = r.has("--worktree") || r.short("W");
-    if (staged && !worktree) return null;
-    return "git restore, which overwrites files in the tree; to unstage, use git restore --staged <path>";
+  if (sub === "switch" && (parts(rest, ["-c", "--create"]).has("--force-create", "--orphan") || resetsBranch(call, "C"))) {
+    return "a forced git switch (-C or --orphan), which resets or replaces a branch another agent may work on; start one with git switch -c <name>";
   }
   // SCOPE.md puts `git reset --hard` on the ask-first list, so it is refused in every form, a fresh worktree's too.
   if (sub === "reset" && parts(rest).has("--hard", "--merge", "--keep")) {
@@ -519,8 +262,9 @@ function discardProblem(call) {
     if (r.has("--dry-run") || r.short("n")) return null;
     return "git clean, which deletes untracked files, other people's too";
   }
-  if (sub === "checkout-index") return "git checkout-index, which overwrites files in the tree";
-  if (sub === "read-tree" && (parts(rest).has("--reset") || parts(rest).short("u"))) return "git read-tree -u, which overwrites files in the tree";
+  // Plumbing that writes files into the tree, -f or --reset aside: these roles have porcelain for it.
+  if (sub === "checkout-index") return "git checkout-index, which writes files into the tree";
+  if (sub === "read-tree" && parts(rest).short("u")) return "git read-tree -u, which writes files into the tree";
   if (sub === "worktree") {
     const op = parts(rest, ["-b", "-B", "--reason", "--expire"]).names[0];
     if (op === "remove") return "git worktree remove, which deletes a worktree and any work left in it, another agent's too";
@@ -547,7 +291,7 @@ function branchProblem(call) {
 
 function builderProblem(call) {
   if (publishes(call)) return `a push (git ${call.sub}); commit on your branch and report: the merger carries it`;
-  return discardProblem(call) ?? branchProblem(call);
+  return discardProblem(call) ?? detachProblem(call, "builder") ?? branchProblem(call);
 }
 
 const SCOUT_PUSH = "`git push [-u] origin research-<topic>`";
@@ -555,7 +299,7 @@ function scoutProblem(call) {
   if (publishes(call)) {
     return pushProblem(call, SCOUT_PUSH, (b) => (b.startsWith("research-") ? null : `a push of ${b}; a scout pushes only research-* branches`));
   }
-  return discardProblem(call) ?? branchProblem(call);
+  return discardProblem(call) ?? detachProblem(call, "scout") ?? branchProblem(call);
 }
 
 /** The reviewer: an allowlist of reads. */
@@ -617,13 +361,20 @@ function mergerCallProblem(call) {
   const { sub, rest } = call;
   if (publishes(call)) return pushProblem(call, MERGER_PUSH, (b) => (isMain(b) ? "a push of main" : null));
   if (movesHead(call)) {
-    const r = parts(rest, CREATE_FLAGS);
+    // Read as git splits short clusters, so `-qc main` creates main too.
+    const words = splitShort(rest, SHORT_VALUED[sub]);
+    const r = parts(words, CREATE_FLAGS);
     const named = [...r.names, ...r.flags.filter((f) => f.includes("=")).map((f) => f.split("=")[1])];
-    // `-b main` and `-c main` create main; their value is the word after the flag.
-    for (let i = 0; i < rest.length; i++) if (CREATE_FLAGS.includes(rest[i])) named.push(rest[i + 1] ?? "");
+    // `-b main` and `-c main` create main; their value is the word after the flag, or the rest of its cluster.
+    for (let i = 0; i < words.length; i++) {
+      if (CREATE_FLAGS.includes(words[i])) named.push(words[i + 1] ?? "");
+      else if (/^-[bBcC]./.test(words[i])) named.push(words[i].slice(2));
+    }
     if (named.some((n) => PREVIOUS.test(n))) return "switching to the previous branch (`-`, `@{-N}`), which the guard can't resolve; name the branch";
     if (named.some(hasVariable)) return "switching to a branch named by a variable, which the guard can't resolve; name the branch";
     if (named.some(isMain)) return "moving to main; the merger stays on the integration branch";
+    const detached = detachProblem(call, "merger");
+    if (detached) return detached;
   }
   if (sub === "branch") {
     const r = parts(rest, BRANCH_VALUE);
@@ -724,9 +475,8 @@ function ghApiProblem(args, shown) {
 
 const PER_CALL = { builder: builderProblem, scout: scoutProblem, reviewer: reviewerProblem };
 
-function evaluate(role, command, cwd, tool) {
-  const envLocated = /(\$env:|\b)GIT_(DIR|WORK_TREE|COMMON_DIR)\s*=/i.test(command);
-  const { calls, ghCalls, problems } = collect(command, cwd, envLocated, tool);
+function evaluate(role, command, cwd, lang) {
+  const { calls, ghCalls, problems } = readGit(command, cwd, lang);
   if (problems.length) return problems[0];
   for (const args of ghCalls) {
     const problem = ghProblem(role, args);
@@ -769,8 +519,8 @@ function main() {
 }
 
 try {
-  ({ readInput, toAbs } = await import("./lib.mjs"));
-  ({ commandOf, readable, substitutions, tokenize, programName, GIT_GLOBAL_VALUE } = await import("./shell-words.mjs"));
+  ({ readInput } = await import("./lib.mjs"));
+  ({ readGit, treeDiscard, splitShort, SHORT_VALUED, UNKNOWN, APPENDED, PREVIOUS, hasVariable, shortHas, parts, git } = await import("./git-calls.mjs"));
   main();
 } catch (e) {
   // fail closed: a crash must not let a git command through unchecked
