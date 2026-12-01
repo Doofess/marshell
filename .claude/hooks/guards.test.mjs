@@ -706,6 +706,29 @@ describe("S6: in Bash and Monitor only an exported or prefix assignment reaches 
   test("Monitor: export, then marshell new --start", () => none(monitor(`export ${assigns.join(" ")}; marshell new --start`)));
 });
 
+describe("S6: one reading of a tauri dev, shared with route-cargo", () => {
+  // Flags between tauri and dev, which route-cargo already read as a tauri dev.
+  for (const c of ["cargo tauri --verbose dev", "pnpm tauri --verbose dev", "pnpm run tauri -- --verbose dev", "cargo-tauri dev"]) {
+    test(`Bash, without the scratch set: ${c}`, () => denied(shell(c), R.S6));
+    test(`Bash, with the scratch set: ${c}`, () => none(shell(`${SCRATCH_BASH} ${c}`)));
+  }
+  for (const c of ["pnpm tauri build --verbose", "pnpm tauri info", "cargo tauri --version"]) {
+    test(`no decision: ${c}`, () => none(shell(c)));
+  }
+});
+
+describe("S6: in PowerShell only assignments before the start reach it", () => {
+  test("PowerShell: the start first, all nine after it", () => denied(ps(`pnpm tauri dev; ${SCRATCH_PS}`), R.S6));
+  test("PowerShell: the wrapped start first, all nine after it on their own lines", () =>
+    denied(ps(`${LOCK} pnpm tauri dev\n${SCRATCH_PS.split("; ").join("\n")}`), R.S6));
+  test("PowerShell: eight before the start, MARSHELL_HOME after it", () =>
+    denied(ps(`${scratchPs({ MARSHELL_HOME: undefined })} target\\debug\\marshell-app.exe; $env:MARSHELL_HOME = "C:\\s\\mh"`), R.S6));
+  test("PowerShell: all nine on their own lines, then the start", () =>
+    none(ps(`${SCRATCH_PS.split("; ").join("\n")}\n${LOCK} pnpm tauri dev`)));
+  test("PowerShell: all nine before the start; what follows it doesn't count", () =>
+    none(ps(`${SCRATCH_PS} pnpm tauri dev; $env:CODEX_HOME = "$HOME\\.codex"`)));
+});
+
 describe("S6: $USERPROFILE in a value is the one the command set", () => {
   const PS_SET = (userprofileFirst) => {
     const rest = [

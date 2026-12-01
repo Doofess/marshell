@@ -5,7 +5,7 @@
 import fs from "node:fs";
 import { spawnSync } from "node:child_process";
 import { P, ask, canon, deny, findGitRoot, homeKey, isMarshellRoot, key, runHook, toAbs } from "./lib.mjs";
-import { ASSIGNMENT, commandIndex, commandOf, programName, stripBodies, tokenize } from "./shell-words.mjs";
+import { ASSIGNMENT, commandIndex, commandOf, isTauriDev, programName, stripBodies, tokenize } from "./shell-words.mjs";
 import { APPENDED, UNKNOWN, git, hasVariable, isBranch, onlyConflicted, parseGitWords, parts, pathExists, readGit, shortHas } from "./git-calls.mjs";
 
 // Why Monitor: the lead and general-purpose agents hold it and it runs a shell command, so its rules must reach it.
@@ -218,19 +218,6 @@ function touchesSensitiveFile(name, args) {
   });
 }
 
-/** S6: `tauri dev` in a runner command. */
-function isTauriDev(name, args) {
-  if (!["pnpm", "npm", "npx", "yarn", "bun", "bunx", "pnpx", "cargo", "cargo-tauri", "tauri"].includes(name)) return false;
-  const toks = [name, ...args].map((a) => a.toLowerCase());
-  for (let i = 0; i < toks.length; i++) {
-    if (toks[i] !== "tauri") continue;
-    let j = i + 1;
-    while (toks[j] === "--") j++;
-    if (toks[j] === "dev") return true;
-  }
-  return name === "tauri" && toks[1] === "dev";
-}
-
 // S6 and S6U read through the cargo-lock wrapper, the form AGENTS.md gives the other agent CLIs and route-cargo.mjs
 // writes: `node <path>/cargo-lock.mjs <command>` runs <command>. No other wrapper is read; crafted forms are #265's.
 function throughLock(cmd) {
@@ -375,8 +362,12 @@ function scratchSet(assignments) {
   return SCRATCH_SET.every((name) => last.get(name) === true);
 }
 
-/** The scratch assignments of a PowerShell command, in order. */
-const psAssignments = (body) => [...body.matchAll(PS_ASSIGN)].map((m) => [m[1], m[3] ?? m[4] ?? m[2]]);
+/**
+ * The scratch assignments of a PowerShell command that come before its segment `at`, the start, in order. An
+ * assignment's segment is the count of segments in the text before it.
+ */
+const psAssignments = (body, at) =>
+  [...body.matchAll(PS_ASSIGN)].filter((m) => tokenize(body.slice(0, m.index)).length < at).map((m) => [m[1], m[3] ?? m[4] ?? m[2]]);
 
 /** S8: whether `target` is a checkout of this repo with staged Rust files that `cargo fmt --all --check` rejects. */
 function rustNeedsFmt(target) {
@@ -544,7 +535,7 @@ function evaluate(command, cwd, lang) {
     // S6: a start of the app without the whole scratch set; S6U: uninstall with consent, whatever the env. Both read
     // through the cargo-lock wrapper.
     const run = throughLock(cmd);
-    if (startsApp(run, dir) && !scratchSet(lang === "PowerShell" ? psAssignments(body) : bashAssignments(segs, at))) found(deny(S6));
+    if (startsApp(run, dir) && !scratchSet(lang === "PowerShell" ? psAssignments(body, at) : bashAssignments(segs, at))) found(deny(S6));
     if (uninstallsWithConsent(run, seg.sep === "|")) found(deny(S6U));
 
     // directory changes, for S6's cargo run in the app's crate and S8's commit folder

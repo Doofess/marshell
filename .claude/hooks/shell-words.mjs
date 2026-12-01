@@ -263,6 +263,25 @@ export function programName(word, bare = false) {
   return bare ? name.replace(/\.(cmd|bat|ps1)$/, "") : name;
 }
 
+const TAURI_RUNNERS = new Set(["pnpm", "npm", "npx", "yarn", "bun", "bunx", "pnpx", "cargo", "cargo-tauri", "tauri"]);
+
+/**
+ * Whether a command (its programName and arguments) runs `tauri dev`: a runner whose words hold tauri, then dev past
+ * any flags and `--`. One reading for guard-shell.mjs's S6 and route-cargo.mjs's Monitor hint, so the two agree.
+ */
+export function isTauriDev(name, args) {
+  if (!TAURI_RUNNERS.has(name)) return false;
+  // cargo-tauri is tauri's own CLI under cargo's name for it.
+  const toks = [name === "cargo-tauri" ? "tauri" : name, ...args].map((a) => a.toLowerCase());
+  for (let i = 0; i < toks.length; i++) {
+    if (toks[i] !== "tauri") continue;
+    let j = i + 1;
+    while (toks[j]?.startsWith("-")) j++;
+    if (toks[j] === "dev") return true;
+  }
+  return false;
+}
+
 /**
  * The index of a segment's command word, past what runs it: shell keywords, VAR=value prefixes, PowerShell's
  * `$out = `, `env` with its options, and `timeout` with its options and duration. -1 when there is none.
