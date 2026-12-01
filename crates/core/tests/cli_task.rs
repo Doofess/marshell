@@ -129,7 +129,7 @@ async fn cli_task_with_anything_else_is_refused() {
         body.as_object_mut().unwrap().extend(other.as_object().unwrap().clone());
         let (status, text) = create(&app, body).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{other}");
-        assert_eq!(text, "A sign-in or update tab takes nothing else.", "{other}");
+        assert_eq!(text, "A sign-in or update terminal takes nothing else.", "{other}");
     }
     assert_eq!(sessions(&app).await["sessions"].as_array().unwrap().len(), 0);
 }
