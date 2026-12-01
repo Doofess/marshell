@@ -924,6 +924,32 @@ describe("S6U: marshell uninstall with consent, whatever the env", () => {
   test("no decision (Monitor): marshell uninstall", () => none(monitor("marshell uninstall")));
 });
 
+describe("S6U and S6: cargo run of the CLI's crate with no target, in its folder or by its manifest", () => {
+  const repo = mkRepo();
+  fs.mkdirSync(path.join(repo, "crates", "cli"), { recursive: true });
+  const cliDir = path.join(repo, "crates", "cli");
+  const refused = [
+    "cd crates/cli && cargo run -- uninstall --yes",
+    "cargo run --manifest-path crates/cli/Cargo.toml -- uninstall --yes",
+    "cargo run --manifest-path=crates/cli/Cargo.toml -- uninstall -y",
+    `cd crates/cli && ${LOCK} cargo run -- uninstall --yes`,
+    `${LOCK} cargo run --manifest-path crates/cli/Cargo.toml -- uninstall --yes`,
+    "echo y | cargo run --manifest-path crates/cli/Cargo.toml -- uninstall",
+  ];
+  const tools = { Bash: shell, PowerShell: ps, Monitor: monitor };
+  for (const [tool, run] of Object.entries(tools)) {
+    for (const c of refused) test(`${tool}, from the root: ${c}`, () => denied(run(c, { cwd: repo }), R.S6U));
+    test(`${tool}, in crates/cli: cargo run -- uninstall --yes`, () => denied(run("cargo run -- uninstall --yes", { cwd: cliDir }), R.S6U));
+    test(`${tool}, from the root: cd crates/cli && cargo run -- new --start`, () =>
+      denied(run("cd crates/cli && cargo run -- new --start", { cwd: repo }), R.S6));
+    for (const c of ["cd crates/cli && cargo run -- uninstall", "cd crates/cli && cargo test", "cargo run --manifest-path crates/cli/Cargo.toml -- list --json"]) {
+      test(`no decision (${tool}), from the root: ${c}`, () => none(run(c, { cwd: repo })));
+    }
+  }
+  test("PowerShell, from the root: Push-Location crates/cli; cargo run -- uninstall --yes", () =>
+    denied(ps("Push-Location crates/cli; cargo run -- uninstall --yes", { cwd: repo }), R.S6U));
+});
+
 describe("S4: Antigravity's and Qwen Code's sign-in files", () => {
   const bad = [
     "cat ~/.gemini/oauth_creds.json",
