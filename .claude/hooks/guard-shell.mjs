@@ -250,12 +250,24 @@ function cargoRun(name, args) {
   return { targets, manifest, rest: dash < 0 ? [] : args.slice(dash + 1) };
 }
 
-/** Whether `dir` is a Marshell checkout's src-tauri folder or inside it, where cargo run with no target runs the app. */
-function inAppCrate(dir) {
+/**
+ * Whether `dir` is a Marshell checkout's crate folder `crate` (its path from the root, as parts) or inside it, where
+ * cargo run with no target runs that crate's binary.
+ */
+function inCrate(dir, crate) {
   const parts = dir.replace(/\\/g, "/").split("/");
-  const at = parts.map((p) => p.toLowerCase()).lastIndexOf("src-tauri");
-  return at > 0 && isMarshellRoot(parts.slice(0, at).join("/"));
+  const low = parts.map((p) => p.toLowerCase());
+  for (let at = low.length - crate.length; at > 0; at--) {
+    if (crate.every((c, k) => low[at + k] === c) && isMarshellRoot(parts.slice(0, at).join("/"))) return true;
+  }
+  return false;
 }
+const APP_CRATE = ["src-tauri"];
+const CLI_CRATE = ["crates", "cli"];
+
+/** Whether a target-less `cargo run` run in `dir` runs the crate in `crate`: by its --manifest-path, else by `dir`. */
+const runsCrate = (run, dir, crate) =>
+  !!run && !run.targets.length && inCrate(run.manifest ? P.dirname(toAbs(run.manifest, dir)) : dir, crate);
 
 const APP = "marshell-app";
 // Programs that start the program they are given: a word among their arguments that names the app starts it. cmd
@@ -270,11 +282,15 @@ const launched = (cmd) => {
   return programName(rest[0] ?? "", true) === "start" ? rest.slice(1) : rest.slice(0, 1);
 };
 
-/** The marshell CLI's arguments when the command runs it (the binary, or cargo run of its crate); else null. */
-function cliArgs(cmd) {
+/**
+ * The marshell CLI's arguments when the command, run in `dir`, runs it: the binary, or cargo run of its crate (by name,
+ * by its manifest, or in its folder); else null.
+ */
+function cliArgs(cmd, dir) {
   if (programName(cmd.word, true) === "marshell") return cmd.args;
   const run = cargoRun(cmd.name, cmd.args);
-  return run && run.targets.some((t) => t === "marshell-cli" || t === "marshell") ? run.rest : null;
+  if (run?.targets.some((t) => t === "marshell-cli" || t === "marshell")) return run.rest;
+  return runsCrate(run, dir, CLI_CRATE) ? run.rest : null;
 }
 
 /**
@@ -287,14 +303,14 @@ function startsApp(cmd, dir) {
   if (launched(cmd).some((a) => programName(pathPart(a), true) === APP)) return true;
   const run = cargoRun(cmd.name, cmd.args);
   if (run?.targets.includes(APP)) return true;
-  if (run && !run.targets.length && inAppCrate(run.manifest ? P.dirname(toAbs(run.manifest, dir)) : dir)) return true;
-  const cli = cliArgs(cmd);
+  if (runsCrate(run, dir, APP_CRATE)) return true;
+  const cli = cliArgs(cmd, dir);
   return !!cli && ["new", "focus"].includes((cli[0] ?? "").toLowerCase()) && cli.includes("--start");
 }
 
-/** S6U: `marshell uninstall` with consent: --yes, -y, or input piped (`piped`) or redirected in. */
-function uninstallsWithConsent(cmd, piped) {
-  const cli = cliArgs(cmd);
+/** S6U: `marshell uninstall`, run in `dir`, with consent: --yes, -y, or input piped (`piped`) or redirected in. */
+function uninstallsWithConsent(cmd, dir, piped) {
+  const cli = cliArgs(cmd, dir);
   if (!cli || (cli[0] ?? "").toLowerCase() !== "uninstall") return false;
   return piped || cli.slice(1).some((a) => a === "--yes" || a === "-y" || a.startsWith("<"));
 }
@@ -491,7 +507,7 @@ function evaluate(command, cwd, lang) {
     // through the cargo-lock wrapper.
     const run = throughLock(cmd);
     if (startsApp(run, dir) && !scratchSet(lang === "PowerShell" ? psAssignments(body, at) : bashAssignments(segs, at))) found(deny(S6));
-    if (uninstallsWithConsent(run, seg.sep === "|")) found(deny(S6U));
+    if (uninstallsWithConsent(run, dir, seg.sep === "|")) found(deny(S6U));
 
     // directory changes, for S6's cargo run in the app's crate and S8's commit folder
     if (["cd", "chdir", "set-location", "sl", "pushd", "push-location"].includes(name)) {
