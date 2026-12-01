@@ -1,11 +1,14 @@
-// PreToolUse guard for Bash, PowerShell and Monitor: rules S1 to S9 of SCOPE.md and the live-check rules.
+// PreToolUse guard for Bash, PowerShell and Monitor: rules S1 to S11 of SCOPE.md and the live-check rules.
 // A rule matches only where a command word starts a segment, so mentioning a command is never running it.
+// Its git rules (S3, S7, S8, S10, S11) read git as git-calls.mjs does, which git-guard.mjs shares: through `bash -c`,
+// `pwsh -c`, `cmd /c`, `iex`, script files and the like too.
 import fs from "node:fs";
 import { spawnSync } from "node:child_process";
 import { P, ask, canon, deny, findGitRoot, homeKey, isMarshellRoot, key, runHook, toAbs } from "./lib.mjs";
-import { ASSIGNMENT, GIT_GLOBAL_VALUE, commandIndex, commandOf, programName, stripBodies, tokenize } from "./shell-words.mjs";
+import { ASSIGNMENT, commandIndex, commandOf, programName, stripBodies, tokenize } from "./shell-words.mjs";
+import { APPENDED, UNKNOWN, git, hasVariable, isBranch, onlyConflicted, parseGitWords, parts, pathExists, readGit, shortHas } from "./git-calls.mjs";
 
-// Why Monitor: the lead and general-purpose agents hold it and it runs a shell command, so S1 to S9 must reach it.
+// Why Monitor: the lead and general-purpose agents hold it and it runs a shell command, so its rules must reach it.
 // Its command is read like Bash's, as git-guard.mjs and route-cargo.mjs read it; this guard reads every tool's alike.
 const SHELL_TOOLS = new Set(["Bash", "PowerShell", "Monitor"]);
 
@@ -23,6 +26,11 @@ const S6U =
 const S7 = "This can't be undone. Confirm with the user first.";
 const S8 = "Run cargo fmt --all before a Rust commit.";
 const S9 = `Run agy only through the agy-ask skill's script (node .claude/skills/agy-ask/run.mjs <brief file> <output file>), which starts it read-only with no shell; from the shell itself only agy --version, --help or models. Text that mentions agy is fine as a message: -m, --grep, --title or --body, or a quoted heredoc, in git commit, tag, notes, log or show, or gh pr or issue. To search for the word, use the Grep tool.`;
+// S10 and S11 hold in every session, the lead's and general-purpose agents' included, which no roster git guard covers.
+const S10 =
+  "Uncommitted work in a tree may be the owner's or another agent's, and a worker once wiped the lead's, so no session discards it: no checkout or restore of files from git, and no forced checkout or switch. Unstage with git restore --staged <path>, change branch with git switch <branch>, and set your own work aside with a WIP commit.";
+const S11 =
+  "Global and system git config is shared by every repo on this PC, so no session writes it: git config --global or --system, or a --file that is the global config. Reads pass (--get, --list, a key alone), and so do writes to a clone's own config (git config user.email <address>) and to a scratch file (git config --file <scratch file>).";
 
 // S9: any shell command that names agy as a program (agy, agy.exe, .cmd, .bat or .ps1, with or without a path) is
 // refused unless it is `agy --version`, `--help` or `models` on its own. A headless run goes through
@@ -79,7 +87,7 @@ function messageSegment(seg) {
   if (ASSIGNMENT.test(words[0] ?? "")) return false;
   const name = segmentProgram(seg.words);
   if (FOLDER_CHANGES.has(name)) return true;
-  if (name === "git") return GIT_MESSAGE.has(parseGit(words.slice(1)).sub);
+  if (name === "git") return GIT_MESSAGE.has(parseGitWords(words.slice(1)).sub);
   if (name === "gh") return GH_MESSAGE.has((words[1] ?? "").toLowerCase());
   return false;
 }
@@ -118,21 +126,8 @@ function agyInfoOnly(segs) {
 
 // ---- reading the command -----------------------------------------------------------------------------------------
 
-// stripBodies, tokenize, commandOf, programName and GIT_GLOBAL_VALUE are in shell-words.mjs, shared with git-guard.mjs
-// and route-cargo.mjs.
-
-/** git's subcommand and arguments, with its global options (-C dir, -c k=v, --no-pager ...) taken out. */
-function parseGit(args) {
-  const dirs = [];
-  let i = 0;
-  for (; i < args.length; i++) {
-    const a = args[i];
-    if (a === "-C") dirs.push(args[++i]);
-    else if (GIT_GLOBAL_VALUE.has(a)) i++;
-    else if (!a.startsWith("-")) break;
-  }
-  return { dirs: dirs.filter((d) => typeof d === "string"), sub: (args[i] ?? "").toLowerCase(), rest: args.slice(i + 1) };
-}
+// stripBodies, tokenize, commandOf and programName are in shell-words.mjs, shared with git-guard.mjs and
+// route-cargo.mjs; parseGitWords and readGit are in git-calls.mjs, shared with git-guard.mjs.
 
 /** The value of `--flag=value` or `-Flag:value`, else the word itself. */
 const pathPart = (a) => (a.startsWith("-") ? a.replace(/^-+[^=:]*[=:]/, "") : a);
@@ -210,7 +205,7 @@ function patternCmdFiles(name, args) {
 /** The operands of a command that it reads or copies, for S4. */
 function readOperands(name, args) {
   if (NON_READERS.has(name)) return [];
-  if (name === "git") return GIT_NON_READERS.has(parseGit(args).sub) ? [] : args;
+  if (name === "git") return GIT_NON_READERS.has(parseGitWords(args).sub) ? [] : args;
   if (PATTERN_CMDS.has(name)) return patternCmdFiles(name, args);
   return args;
 }
@@ -400,6 +395,98 @@ function rustNeedsFmt(target) {
   return fmt.status !== 0;
 }
 
+// ---- S10: discards of uncommitted work ---------------------------------------------------------------------------
+// Why: the lead's checkout holds uncommitted edits while general-purpose agents and the merger work in it, and a worker
+// once wiped them. A discard there is refused in every session. SCOPE.md's ask-first discards (reset --hard, clean -f)
+// stay S7's question, a bare stash stays S3's refusal, and #264's rulings stand: reset --keep, merge --abort,
+// worktree remove and git rm -f pass (#265 lists git rm -f).
+
+const PREVIOUS = /^(-|@\{-\d+\})$/; // `checkout -` and `@{-N}`: the branch before
+/** A short flag cluster in `flags` holds `c`; a cluster that starts with a flag in `valued` is that flag's value (`-bnew`). */
+const clusterHas = (flags, c, valued) => flags.some((f) => !valued.some((v) => f.startsWith(v) && f.length > v.length) && shortHas(f, c));
+
+/** Whether `git checkout <name>`, with nothing else, only moves HEAD: the name is a branch or a commit and no path. */
+function switchesTo(loc, name) {
+  if (PREVIOUS.test(name)) return true;
+  // Unread, git may take the name as a path; so may we not.
+  if (loc === UNKNOWN || name === APPENDED || hasVariable(name) || pathExists(loc, name)) return false;
+  if (isBranch(loc, name)) return true;
+  const r = git(loc, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${name}^{commit}`]);
+  return Boolean(r) && r.status === 0;
+}
+
+/** S10: whether a git call can overwrite or drop uncommitted changes in the tree. */
+function discards(call) {
+  const { sub, rest, loc } = call;
+  if (sub === "checkout") {
+    const c = parts(rest, ["-b", "-B", "--orphan", "--pathspec-from-file", "--conflict"]);
+    const has = (ch) => clusterHas(c.flags, ch, ["-b", "-B"]);
+    // A forced switch drops local changes; --patch and a pathspec file restore files.
+    if (c.has("--force", "--patch", "--pathspec-from-file") || has("f") || has("p")) return true;
+    // `--ours`/`--theirs` picks a side of a conflict: only on files git lists as unmerged, never `.` or a folder.
+    if (c.has("--ours", "--theirs")) return !(c.names.length > 0 && onlyConflicted(loc, c.names));
+    const before = c.dashdash < 0 ? c.names : c.names.slice(0, c.dashdash);
+    // Paths after `--`, or a second word (`checkout <tree-ish> <path>`), restore files from git.
+    if (c.paths.length || before.length > 1) return true;
+    const creates = c.has("-b", "-B", "--orphan") || c.flags.some((f) => /^-[bB]./.test(f));
+    if (creates || before.length === 0) return false;
+    return !switchesTo(loc, before[0]);
+  }
+  if (sub === "restore") {
+    const r = parts(rest, ["-s", "--source", "--pathspec-from-file"]);
+    const has = (ch) => clusterHas(r.flags, ch, ["-s"]);
+    // Only the index (--staged alone) leaves the tree's files alone.
+    return !(r.has("--staged") || has("S")) || r.has("--worktree") || has("W");
+  }
+  if (sub === "switch") {
+    const r = parts(rest, ["-c", "-C", "--create", "--force-create", "--orphan"]);
+    return r.has("--force", "--discard-changes") || clusterHas(r.flags, "f", ["-c", "-C"]);
+  }
+  // Plumbing: -f overwrites files in the tree; read-tree --reset -u does too.
+  if (sub === "checkout-index") return parts(rest, ["--prefix", "--stage"]).has("--force") || parts(rest).short("f");
+  if (sub === "read-tree") {
+    const r = parts(rest, ["--prefix", "--index-output", "--exclude-per-directory"]);
+    return r.has("--reset") && r.short("u");
+  }
+  return false;
+}
+
+// ---- S11: global and system git config writes ----------------------------------------------------------------------
+// Why: global and system git config is shared by every repo on the PC, claude-setup and the wiki included. Reads pass,
+// and so do writes to a clone's own config.
+
+// git config's flags whose value is the next word, its subcommands (git 2.46 on) and the flags that read or write.
+const CONFIG_VALUE = ["-f", "--file", "--blob", "--type", "--default", "--comment", "--value", "--url"];
+const CONFIG_WRITE_SUBS = new Set(["set", "unset", "rename-section", "remove-section", "edit"]);
+const CONFIG_READ_SUBS = new Set(["get", "list"]);
+const CONFIG_WRITES = ["--add", "--replace-all", "--unset", "--unset-all", "--rename-section", "--remove-section", "--edit", "-e"];
+const CONFIG_READS = ["--get", "--get-all", "--get-regexp", "--get-urlmatch", "--get-color", "--get-colorbool", "--list", "-l"];
+
+/** Whether a config file is the global one (~/.gitconfig, ~/.config/git/config) or a system one (etc/gitconfig). */
+function isMachineConfig(file, loc) {
+  const v = key(canon(toAbs(file, loc === UNKNOWN ? undefined : loc)));
+  const home = homeKey();
+  return v === `${home}/.gitconfig` || v === `${home}/.config/git/config` || v.endsWith("/etc/gitconfig");
+}
+
+/** S11: whether a git call writes global or system git config. */
+function writesMachineConfig(call) {
+  if (call.sub !== "config") return false;
+  const p = parts(call.rest, CONFIG_VALUE);
+  const first = p.names[0];
+  const writes =
+    CONFIG_WRITE_SUBS.has(first) ||
+    (!CONFIG_READ_SUBS.has(first) && (p.has(...CONFIG_WRITES) || (!p.has(...CONFIG_READS) && p.names.length >= 2)));
+  if (!writes) return false;
+  if (p.has("--global", "--system")) return true;
+  const files = [];
+  call.rest.forEach((a, i) => {
+    if ((a === "-f" || a === "--file") && i + 1 < call.rest.length) files.push(call.rest[i + 1]);
+    else if (a.startsWith("--file=")) files.push(a.slice("--file=".length));
+  });
+  return files.some((f) => isMachineConfig(f, call.loc));
+}
+
 /** `lang` is "PowerShell" or "Bash" (Monitor's commands run in Bash); only S6's reading of assignments differs. */
 function evaluate(command, cwd, lang) {
   const body = stripBodies(command);
@@ -460,39 +547,52 @@ function evaluate(command, cwd, lang) {
     if (startsApp(run, dir) && !scratchSet(lang === "PowerShell" ? psAssignments(body) : bashAssignments(segs, at))) found(deny(S6));
     if (uninstallsWithConsent(run, seg.sep === "|")) found(deny(S6U));
 
-    // directory changes, for S8
+    // directory changes, for S6's cargo run in the app's crate and S8's commit folder
     if (["cd", "chdir", "set-location", "sl", "pushd", "push-location"].includes(name)) {
       const target = plain.find((a) => a.toLowerCase() !== "/d" && a !== "-");
       if (target && dir) dir = toAbs(target, dir);
     }
 
+    // S8: a commit typed in the command is checked in this folder, which keeps its place across popd and expands
+    // $HOME, where readGit gives up (#272's review); readGit adds the commits it reads in runners and scripts.
     if (name === "git") {
-      const { dirs, sub, rest } = parseGit(args);
-      const hasFlag = (re) => rest.some((a) => re.test(a));
-      if (sub === "stash") {
-        const opIdx = rest.findIndex((a) => !a.startsWith("-"));
-        const op = opIdx < 0 ? "" : rest[opIdx].toLowerCase();
-        const withMessage = hasFlag(/^(-m.*|--message(=.*)?)$/);
-        if (op === "clear" || (op === "drop" && !rest.slice(opIdx + 1).some((a) => !a.startsWith("-")))) found(deny(S3D));
-        else if (op === "pop" || op === "save" || ((op === "" || op === "push") && !withMessage)) found(deny(S3));
-      } else if (sub === "push" && hasFlag(/^(--force(-with-lease(=.*)?)?|-[nvqud46]*f[nvqud46]*)$/)) found(ask(S7));
-      else if (sub === "push" && (hasFlag(/^(--delete|-[nvqfu46]*d[nvqfu46]*)$/) || rest.some((a) => /^\+?:./.test(a)))) found(ask(S7));
-      else if (sub === "reset" && rest.includes("--hard")) found(ask(S7));
-      else if (sub === "clean" && hasFlag(/^(--force|-[a-zA-Z]*f[a-zA-Z]*)$/)) found(ask(S7));
-      else if (sub === "branch" && (hasFlag(/^-[a-zA-Z]*D[a-zA-Z]*$/) || (hasFlag(/^(--delete|-[a-zA-Z]*d[a-zA-Z]*)$/) && hasFlag(/^(--force|-[a-zA-Z]*f[a-zA-Z]*)$/)))) {
-        found(ask(S7));
-      }
-      else if (sub === "commit") {
+      const g = parseGitWords(args);
+      if (g.sub === "commit") {
         let target = dir;
-        for (const d of dirs) target = target ? toAbs(d, target) : toAbs(d);
+        for (const d of g.dirs) target = target ? toAbs(d, target) : toAbs(d);
         if (target) commitTargets.push(target);
       }
     }
   }
 
-  // S8 last: it starts processes, so it runs only when nothing cheaper has already denied.
+  // The git rules, on every git call the command makes, through runners and script files too (git-calls.mjs).
+  for (const call of readGit(command, cwd, lang).calls) {
+    const { sub, rest } = call;
+    const hasFlag = (re) => rest.some((a) => re.test(a));
+    // S10: a discard can wipe uncommitted edits the owner or another agent left in the tree.
+    if (discards(call)) found(deny(S10));
+    // S11: global and system git config is shared by every repo on the PC.
+    if (writesMachineConfig(call)) found(deny(S11));
+    if (sub === "stash") {
+      const opIdx = rest.findIndex((a) => !a.startsWith("-"));
+      const op = opIdx < 0 ? "" : rest[opIdx].toLowerCase();
+      const withMessage = hasFlag(/^(-m.*|--message(=.*)?)$/);
+      if (op === "clear" || (op === "drop" && !rest.slice(opIdx + 1).some((a) => !a.startsWith("-")))) found(deny(S3D));
+      else if (op === "pop" || op === "save" || ((op === "" || op === "push") && !withMessage)) found(deny(S3));
+    } else if (sub === "push" && hasFlag(/^(--force(-with-lease(=.*)?)?|-[nvqud46]*f[nvqud46]*)$/)) found(ask(S7));
+    else if (sub === "push" && (hasFlag(/^(--delete|-[nvqfu46]*d[nvqfu46]*)$/) || rest.some((a) => /^\+?:./.test(a)))) found(ask(S7));
+    // SCOPE.md puts reset --hard and clean -f on its ask-first list, so they ask rather than refuse; reset --merge
+    // drops staged work as --hard does.
+    else if (sub === "reset" && (rest.includes("--hard") || rest.includes("--merge"))) found(ask(S7));
+    else if (sub === "clean" && hasFlag(/^(--force|-[a-zA-Z]*f[a-zA-Z]*)$/)) found(ask(S7));
+    else if (sub === "branch" && (hasFlag(/^-[a-zA-Z]*D[a-zA-Z]*$/) || (hasFlag(/^(--delete|-[a-zA-Z]*d[a-zA-Z]*)$/) && hasFlag(/^(--force|-[a-zA-Z]*f[a-zA-Z]*)$/)))) {
+      found(ask(S7));
+    } else if (sub === "commit" && call.loc !== UNKNOWN) commitTargets.push(call.loc);
+  }
+
+  // S8 last: it starts processes, so it runs only when nothing cheaper has already denied. Each folder is checked once.
   if (!denial) {
-    for (const target of commitTargets) {
+    for (const target of new Map(commitTargets.map((t) => [key(t), t])).values()) {
       if (rustNeedsFmt(target)) {
         found(deny(S8));
         break;

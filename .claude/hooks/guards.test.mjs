@@ -23,6 +23,8 @@ const R = {
   S7: "This can't be undone. Confirm with the user first.",
   S8: "Run cargo fmt --all before a Rust commit.",
   S9: `Run agy only through the agy-ask skill's script (node .claude/skills/agy-ask/run.mjs <brief file> <output file>), which starts it read-only with no shell; from the shell itself only agy --version, --help or models. Text that mentions agy is fine as a message: -m, --grep, --title or --body, or a quoted heredoc, in git commit, tag, notes, log or show, or gh pr or issue. To search for the word, use the Grep tool.`,
+  S10: "Uncommitted work in a tree may be the owner's or another agent's, and a worker once wiped the lead's, so no session discards it: no checkout or restore of files from git, and no forced checkout or switch. Unstage with git restore --staged <path>, change branch with git switch <branch>, and set your own work aside with a WIP commit.",
+  S11: "Global and system git config is shared by every repo on this PC, so no session writes it: git config --global or --system, or a --file that is the global config. Reads pass (--get, --list, a key alone), and so do writes to a clone's own config (git config user.email <address>) and to a scratch file (git config --file <scratch file>).",
   F1: "src/generated is written by ts-rs. Change crates/protocol and run cargo test -p marshell-protocol.",
   F3: "Capabilities, the CSP and the API guard change only with the user's word (SCOPE.md).",
   F4: "Real CLI configuration and Marshell data are off limits while developing (SCOPE.md).",
@@ -908,6 +910,377 @@ describe("S7: irreversible git operations ask", () => {
   test("deny wins over ask", () => denied(shell("git push --force && taskkill /IM x.exe"), R.S1));
 });
 
+// ---- S10, S11: every session, the lead's and general-purpose agents' included (#272) ------------------------------
+
+/** A repo on main with a.txt and src/b.ts committed, a branch `feature`, and an uncommitted edit to a.txt. */
+function workRepo() {
+  const dir = tmp("guards-work-");
+  git(dir, "init", "-q", "-b", "main");
+  fs.mkdirSync(path.join(dir, "src"));
+  fs.writeFileSync(path.join(dir, "a.txt"), "one\n");
+  fs.writeFileSync(path.join(dir, "src", "b.ts"), "export {};\n");
+  git(dir, "add", ".");
+  git(dir, "commit", "-q", "-m", "first");
+  fs.writeFileSync(path.join(dir, "a.txt"), "two\n");
+  git(dir, "commit", "-q", "-am", "second");
+  git(dir, "branch", "feature");
+  fs.writeFileSync(path.join(dir, "a.txt"), "uncommitted\n");
+  return dir;
+}
+
+/** A repo mid-merge: a.txt in conflict with `theirs`, and an unrelated uncommitted edit to b.txt. */
+function conflictRepo() {
+  const dir = tmp("guards-conflict-");
+  git(dir, "init", "-q", "-b", "main");
+  fs.writeFileSync(path.join(dir, "a.txt"), "base\n");
+  fs.writeFileSync(path.join(dir, "b.txt"), "b\n");
+  git(dir, "add", ".");
+  git(dir, "commit", "-q", "-m", "base");
+  git(dir, "switch", "-q", "-c", "theirs");
+  fs.writeFileSync(path.join(dir, "a.txt"), "theirs\n");
+  git(dir, "commit", "-q", "-am", "theirs");
+  git(dir, "switch", "-q", "main");
+  fs.writeFileSync(path.join(dir, "a.txt"), "mine\n");
+  git(dir, "commit", "-q", "-am", "mine");
+  const merge = spawnSync("git", [...GIT_ID, "-C", dir, "merge", "-q", "theirs"], { encoding: "utf8" });
+  assert.equal(merge.status, 1, "the merge should stop on a conflict");
+  fs.writeFileSync(path.join(dir, "b.txt"), "an unrelated edit\n");
+  return dir;
+}
+
+/** The hook asked or said nothing: whatever it decided, it didn't refuse. */
+function notDenied(r) {
+  assert.equal(r.status, 0, r.stderr);
+  if (r.stdout.trim()) assert.notEqual(JSON.parse(r.stdout).hookSpecificOutput.permissionDecision, "deny", r.stdout);
+}
+
+const TOOLS = [
+  ["Bash", shell],
+  ["PowerShell", ps],
+  ["Monitor", monitor],
+];
+
+describe("S10: discards of uncommitted work are refused in every session", () => {
+  const dir = workRepo();
+  const bad = [
+    "git checkout -- a.txt",
+    "git checkout -- .",
+    "git checkout .",
+    "git checkout a.txt",
+    "git checkout src",
+    "git checkout HEAD -- a.txt",
+    "git checkout HEAD a.txt",
+    "git checkout feature -- src",
+    "git checkout feature src/b.ts",
+    "git checkout -f feature",
+    "git checkout --force feature",
+    "git checkout -fb other",
+    "git checkout -p",
+    "git checkout --patch -- a.txt",
+    "git checkout --ours a.txt",
+    "git checkout --theirs -- .",
+    "git checkout src/gone.ts",
+    "git checkout --pathspec-from-file=list.txt",
+    "git restore a.txt",
+    "git restore .",
+    "git restore -- a.txt",
+    "git restore --worktree a.txt",
+    "git restore -W a.txt",
+    "git restore --staged --worktree a.txt",
+    "git restore -SW a.txt",
+    "git restore -s HEAD~1 a.txt",
+    "git restore --source=HEAD a.txt",
+    "git switch -f feature",
+    "git switch --force feature",
+    "git switch --discard-changes feature",
+    "git checkout-index -f -a",
+    "git checkout-index -af",
+    "git read-tree -u --reset HEAD",
+    "git status && git checkout -- .",
+    "git add a.txt; git restore src/b.ts",
+    "cd src && git checkout b.ts",
+    "git.exe checkout -- .",
+    'bash -c "git checkout -- ."',
+    "sh -c 'git restore a.txt'",
+    'cmd /c "git checkout -- ."',
+    "pwsh -c 'git restore a.txt'",
+    "pwsh -NoProfile -Command 'git checkout -- .'",
+    'echo "git checkout -- ." | bash',
+    "git checkout -- . 2>&1",
+    "git checkout a.txt >/dev/null",
+  ];
+  for (const [tool, run] of TOOLS) {
+    for (const c of bad) test(`${tool}: ${c}`, () => denied(run(c, { cwd: dir }), R.S10));
+  }
+  test("Bash: git -C <repo> checkout -- . from another folder", () => denied(shell(`git -C "${fwd(dir)}" checkout -- .`), R.S10));
+  test("PowerShell: Set-Location <repo>; git checkout a.txt", () => denied(ps(`Set-Location '${dir}'; git checkout a.txt`), R.S10));
+  test("PowerShell: iex 'git checkout -- .'", () => denied(ps("iex 'git checkout -- .'", { cwd: dir }), R.S10));
+  test("PowerShell: a script block", () => denied(ps("if ($true) {git restore a.txt}", { cwd: dir }), R.S10));
+  test("Bash: a script file it runs", () => {
+    const script = path.join(tmp("guards-script-"), "undo.sh");
+    fs.writeFileSync(script, "#!/bin/sh\ngit status\ngit checkout -- .\n");
+    denied(shell(`bash "${fwd(script)}"`, { cwd: dir }), R.S10);
+  });
+  // `*>` redirects every stream only in PowerShell; in Bash and cmd the `*` is a glob or a pathspec (#272's re-review).
+  for (const c of ["git checkout feature *>/dev/null", "git checkout -- *>/dev/null", 'cmd /c "git checkout -- *>nul"']) {
+    test(`Bash: ${c}`, () => denied(shell(c, { cwd: dir }), R.S10));
+    test(`Monitor: ${c}`, () => denied(monitor(c, { cwd: dir }), R.S10));
+  }
+  test("PowerShell: git checkout feature *>$null passes", () => none(ps("git checkout feature *>$null", { cwd: dir })));
+  test("PowerShell: git checkout feature *>> log.txt passes", () => none(ps("git checkout feature *>> log.txt", { cwd: dir })));
+  test("Bash: a variable folder can't be read, so a one-word checkout is refused", () =>
+    denied(shell('cd "$WT" && git checkout feature', { cwd: dir }), R.S10));
+  test("the refusal is a deny, not an ask, whatever S7 says beside it", () =>
+    denied(shell("git checkout -- . && git push --force origin x", { cwd: dir }), R.S10));
+});
+
+describe("S10: what isn't a discard passes, in Bash, PowerShell and Monitor", () => {
+  const dir = workRepo();
+  const ok = [
+    "git restore --staged a.txt",
+    "git restore -S a.txt",
+    "git restore --staged .",
+    "git restore --staged -- a.txt src/b.ts",
+    "git restore --staged --source=HEAD~1 a.txt",
+    "git checkout feature",
+    "git checkout main",
+    "git checkout feature --",
+    "git checkout -",
+    "git checkout @{-1}",
+    "git checkout HEAD~1",
+    "git checkout --detach",
+    "git checkout --detach feature",
+    "git checkout -b new",
+    "git checkout -b new feature",
+    "git checkout -bnew",
+    "git checkout -B new main",
+    "git checkout --orphan fresh",
+    "git checkout -m feature",
+    "git checkout",
+    "git switch feature",
+    "git switch -",
+    "git switch -c new",
+    "git switch -c new feature",
+    "git switch -cfix",
+    "git switch -C new main",
+    "git switch --detach HEAD~1",
+    "git switch -m feature",
+    "git reset",
+    "git reset -- a.txt",
+    "git reset HEAD a.txt",
+    "git reset --soft HEAD~1",
+    "git reset --mixed HEAD~1",
+    "git reset --keep HEAD~1",
+    "git merge --abort",
+    "git rebase --abort",
+    "git cherry-pick --abort",
+    "git revert --abort",
+    "git am --abort",
+    "git stash list",
+    'git stash push -u -m "wip-272"',
+    "git rm -f a.txt",
+    "git rm --cached a.txt",
+    "git worktree list",
+    "git worktree add .claude/worktrees/fix-x -b fix-x origin/main",
+    "git worktree remove .claude/worktrees/fix-x",
+    "git worktree remove --force .claude/worktrees/fix-x",
+    "git worktree prune",
+    "git checkout-index -a",
+    "git read-tree -m -u HEAD",
+    "git log --oneline -- a.txt",
+    "git diff -- .",
+    "git status --short",
+    "git show HEAD:a.txt",
+    'git commit -m "docs: git checkout -- . and git restore a.txt are refused"',
+    'grep -n "git checkout -- ." docs/x.md',
+    "echo git restore a.txt",
+    'bash -c "git restore --staged a.txt"',
+    // An output redirect is the shell's, not a path (#272's review).
+    "git checkout feature 2>&1",
+    "git checkout feature >/dev/null",
+    "git checkout feature > out.txt",
+    "git checkout feature 2>$null",
+    "git restore --staged a.txt 2>&1",
+  ];
+  for (const [tool, run] of TOOLS) {
+    for (const c of ok) test(`${tool}: ${c}`, () => none(run(c, { cwd: dir })));
+  }
+  test("a tag and a commit by its hash are no paths", () => {
+    git(dir, "tag", "v1", "HEAD~1");
+    const sha = git(dir, "rev-parse", "HEAD~1").trim();
+    for (const [, run] of TOOLS) {
+      none(run("git checkout v1", { cwd: dir }));
+      none(run(`git checkout ${sha}`, { cwd: dir }));
+      none(run(`git checkout ${sha.slice(0, 8)}`, { cwd: dir }));
+    }
+  });
+  test("a folder below the repo: a branch passes, a path there is refused", () => {
+    const sub = path.join(dir, "src");
+    none(shell("git checkout feature", { cwd: sub }));
+    none(ps("git checkout feature", { cwd: sub }));
+    denied(shell("git checkout b.ts", { cwd: sub }), R.S10);
+    denied(ps("git checkout b.ts", { cwd: sub }), R.S10);
+  });
+  test("a scratch config file passes", () => {
+    for (const [, run] of TOOLS) none(run("git config --file C:/s/t272/x.cfg user.name t", { cwd: dir }));
+  });
+  test("Bash: a remote branch checkout creates its local branch", () => {
+    const remote = workRepo();
+    git(remote, "branch", "from-remote");
+    const clone = tmp("guards-clone-");
+    git(clone, "clone", "-q", remote, ".");
+    none(shell("git checkout from-remote", { cwd: clone }));
+    none(ps("git checkout -t origin/from-remote", { cwd: clone }));
+  });
+});
+
+describe("S10: --ours and --theirs pick a side of a conflict only on conflicted files", () => {
+  const dir = conflictRepo();
+  for (const [tool, run] of TOOLS) {
+    for (const c of ["git checkout --theirs a.txt", "git checkout --ours -- a.txt", "git checkout --theirs ./a.txt"]) {
+      test(`${tool}: ${c}`, () => none(run(c, { cwd: dir })));
+    }
+    for (const c of ["git checkout --theirs .", "git checkout --ours -- b.txt", "git checkout --theirs a.txt b.txt", "git checkout --theirs '*.txt'"]) {
+      test(`${tool}: ${c}`, () => denied(run(c, { cwd: dir }), R.S10));
+    }
+  }
+});
+
+describe("S7: SCOPE.md's ask-first discards still ask, reset --merge with them", () => {
+  // SCOPE.md puts git reset --hard and git clean -f on its ask-first list, so they ask rather than refuse.
+  const dir = workRepo();
+  for (const [tool, run] of TOOLS) {
+    for (const c of ["git reset --hard", "git reset --merge HEAD~1", "git clean -fd", 'bash -c "git reset --hard HEAD~1"']) {
+      test(`${tool}: ${c}`, () => asked(run(c, { cwd: dir }), R.S7));
+    }
+  }
+  test("a bare stash stays S3's refusal (SCOPE.md: never)", () => denied(shell("git stash", { cwd: dir }), R.S3));
+  test("a bare stash through bash -c too", () => denied(shell("bash -c 'git stash'", { cwd: dir }), R.S3));
+});
+
+describe("S11: global and system git config writes are refused in every session", () => {
+  const bad = [
+    "git config --global user.email x@example.invalid",
+    'git config --global user.name "A Name"',
+    "git config --system core.autocrlf false",
+    "git config --global --add safe.directory C:/x",
+    "git config --global --unset user.name",
+    "git config --global --unset-all safe.directory",
+    "git config --global --replace-all core.editor vim",
+    "git config --global --remove-section alias",
+    "git config --global --rename-section a b",
+    "git config --global -e",
+    "git config --system --edit",
+    "git config --global --type=bool core.x true",
+    "git config --type bool --global core.x true",
+    "git config user.name t --global",
+    "git config set --global user.name t",
+    "git config unset --global user.name",
+    "git config edit --system",
+    "git config rename-section --global a b",
+    "git config remove-section --global a",
+    "git config -f ~/.gitconfig user.name t",
+    "git config --file=~/.gitconfig user.name t",
+    "git config --file ~/.config/git/config user.name t",
+    "git -C C:/x config --global user.name t",
+    "git -c core.quotepath=false config --global user.name t",
+    'bash -c "git config --global user.name t"',
+    "pwsh -c 'git config --system core.x y'",
+    "git status; git config --global init.defaultBranch main",
+    // A scratch GIT_CONFIG_GLOBAL isn't read: git config --file <scratch file> is the way to a scratch config.
+    "GIT_CONFIG_GLOBAL=/tmp/g git config --global user.name t",
+    "git config --global user.name t 2>&1",
+  ];
+  for (const [tool, run] of TOOLS) {
+    for (const c of bad) test(`${tool}: ${c}`, () => denied(run(c), R.S11));
+  }
+  test("PowerShell: $HOME\\.gitconfig as the file", () => denied(ps("git config --file $HOME\\.gitconfig user.name t"), R.S11));
+});
+
+describe("S11: config reads and a clone's own config pass, in Bash, PowerShell and Monitor", () => {
+  const dir = workRepo();
+  const ok = [
+    "git config --global --get user.name",
+    "git config --global user.name",
+    "git config --global --list",
+    "git config --global -l",
+    "git config --system --list",
+    "git config --list --show-origin",
+    "git config --show-origin --global --list",
+    "git config --global --get-all safe.directory",
+    "git config --global --get-regexp ^user",
+    "git config --get user.email",
+    "git config get --global user.name",
+    "git config list --global",
+    "git config get --all --global safe.directory",
+    "git config user.email x@example.invalid",
+    "git config --local user.email x@example.invalid",
+    "git config --worktree core.sparseCheckout true",
+    "git config set user.email x@example.invalid",
+    "git config --unset user.name",
+    "git config --add remote.origin.fetch +refs/heads/*:refs/remotes/origin/*",
+    "git config -f .gitmodules submodule.x.url y",
+    "git config --file scratch/test.cfg a.b c",
+    "git -c user.name=t -c user.email=t@example.invalid commit -m x",
+    'git commit -m "docs: git config --global is refused"',
+    'grep -rn "git config --global" docs/',
+    // A key alone is a read; an output redirect after it is the shell's (#272's review).
+    "git config --global user.email 2>&1",
+    "git config --global user.email 2>/dev/null",
+    "git config --global user.email 2>$null",
+    "git config --global user.email > out.txt",
+  ];
+  for (const [tool, run] of TOOLS) {
+    for (const c of ok) test(`${tool}: ${c}`, () => none(run(c, { cwd: dir })));
+  }
+});
+
+/** The `git ...` commands quoted in a markdown section of a repo file, with placeholders filled. */
+function documentedGit(file, heading, fill) {
+  const text = fs.readFileSync(path.resolve(HERE, "..", "..", file), "utf8").replace(/\r\n/g, "\n");
+  const start = text.indexOf(`\n## ${heading}\n`);
+  assert.ok(start >= 0, `${file} has no ## ${heading}`);
+  const end = text.indexOf("\n## ", start + 1);
+  const section = text.slice(start, end < 0 ? undefined : end);
+  const commands = [...section.matchAll(/`(git [^`]*)`/g)].map((m) => m[1]);
+  assert.ok(commands.length > 0, `no git commands in ${file}, ## ${heading}`);
+  return commands.map((c) => Object.entries(fill).reduce((s, [from, to]) => s.split(from).join(to), c));
+}
+
+describe("S10 and S11 refuse none of the steps every role runs", () => {
+  // Why: the shell guard runs in every session, so a false refusal here stops the lead, the merger or a builder.
+  const dir = workRepo();
+  const fill = {
+    "<main checkout>": fwd(dir),
+    "<path>": ".claude/worktrees/fix-x",
+    "<name>": "fix-x",
+    "<branch>": "feature",
+    "<integration branch>": "feature",
+    "<your branch>": "main",
+    "<file>": "a.txt",
+    "<ticket>": "272",
+    "<what it brings>": "the shell guard",
+    "<topic>": "x",
+    "<n>": "272",
+  };
+  const commands = [
+    ...documentedGit(".claude/skills/marshell-ship/SKILL.md", "3. CI, review and merge", fill),
+    ...documentedGit("CLAUDE.md", "Worktrees", fill),
+    ...documentedGit(".claude/agents/merger.md", "Steps", fill),
+    ...documentedGit(".claude/skills/ticket-loop/SKILL.md", "Steps", fill),
+    // The brief's list for #272: the merger's undo, every role's way out of a conflict, and the lead's cleanup.
+    "git reset --keep HEAD~1",
+    "git merge --abort",
+    "git worktree remove .claude/worktrees/fix-x",
+    "git worktree remove --force .claude/worktrees/fix-x",
+    "git branch -D fix-x",
+    "git worktree add .claude/worktrees/fix-x -b fix-x origin/main",
+  ];
+  for (const [tool, run] of TOOLS) {
+    for (const c of commands) test(`${tool}: ${c}`, () => notDenied(run(c, { cwd: dir })));
+  }
+});
+
 // ---- S8 ----------------------------------------------------------------------------------------------------------
 describe("S8: Rust commit needs cargo fmt", () => {
   const UNFORMATTED = "pub fn   a( ) { }\n";
@@ -947,6 +1320,23 @@ describe("S8: Rust commit needs cargo fmt", () => {
   test("unformatted .rs staged, PowerShell Set-Location", cargo, () => {
     const dir = rustRepo(UNFORMATTED);
     denied(ps(`Set-Location "${dir}"; git commit -m "x"`, { cwd: os.tmpdir(), ...opts }), R.S8);
+  });
+  // #272's review: a commit after popd, or after a cd to a $HOME path, is still checked where the commit runs.
+  test("unformatted .rs staged, pushd src && cargo test && popd && git commit", cargo, () => {
+    const dir = rustRepo(UNFORMATTED);
+    denied(shell("pushd src && cargo test && popd && git commit -m x", { cwd: dir, ...opts }), R.S8);
+  });
+  test("unformatted .rs staged, cd \"$HOME/<repo>\" && git commit", cargo, () => {
+    const dir = rustRepo(UNFORMATTED);
+    // Home is the repo's parent; cargo keeps the real toolchain folders.
+    const env = {
+      ...process.env,
+      USERPROFILE: path.dirname(dir),
+      HOME: path.dirname(dir),
+      CARGO_HOME: process.env.CARGO_HOME ?? path.join(os.homedir(), ".cargo"),
+      RUSTUP_HOME: process.env.RUSTUP_HOME ?? path.join(os.homedir(), ".rustup"),
+    };
+    denied(shell(`cd "$HOME/${path.basename(dir)}" && git commit -m x`, { cwd: os.tmpdir(), env }), R.S8);
   });
   test("formatted .rs staged gives no decision", cargo, () => {
     const dir = rustRepo(FORMATTED);

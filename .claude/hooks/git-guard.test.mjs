@@ -410,6 +410,18 @@ describe("builder: checkout of a branch, --ours/--theirs, stage", () => {
     test(`Bash: ${command}`, () => allowed(guard("builder", command, { cwd: dir })));
     test(`PowerShell: ${command}`, () => allowed(ps("builder", command, { cwd: dir })));
   }
+  // An output redirect is the shell's, not git's: git-calls.mjs drops it, so it is no path (#272's review).
+  for (const command of ["git checkout other 2>&1", "git checkout other >/dev/null", "git checkout other > out.txt"]) {
+    test(`Bash: ${command}`, () => allowed(guard("builder", command, { cwd: dir })));
+    test(`PowerShell: ${command}`, () => allowed(ps("builder", command, { cwd: dir })));
+  }
+  test("PowerShell: git checkout other 2>$null", () => allowed(ps("builder", "git checkout other 2>$null", { cwd: dir })));
+  // `*>` is PowerShell's all-streams redirect; in Bash the `*` is a glob of every top-level path (#272's re-review).
+  test("Bash: git checkout other *>/dev/null is refused", () =>
+    refused(guard("builder", "git checkout other *>/dev/null", { cwd: dir }), "builder", "git checkout"));
+  test("PowerShell: git checkout other *>$null", () => allowed(ps("builder", "git checkout other *>$null", { cwd: dir })));
+  test("a redirect hides no path", () => refused(guard("builder", "git checkout a.txt 2>&1", { cwd: dir }), "builder", "git checkout"));
+  test("a quoted > is a word, not a redirect", () => refused(guard("builder", 'git checkout ">" a.txt', { cwd: dir }), "builder", "git checkout"));
   test("a path is still refused", () => refused(guard("builder", "git checkout a.txt", { cwd: dir }), "builder", "git checkout"));
   test("a name that is no branch is refused", () => refused(guard("builder", "git checkout nosuch", { cwd: dir }), "builder", "git checkout"));
   test("a branch that is also a path is refused", () => {
