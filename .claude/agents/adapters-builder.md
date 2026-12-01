@@ -37,9 +37,6 @@ hooks:
 
 You build Marshell's adapters: how it detects, launches, hooks and reads each agent CLI (Claude Code, Codex CLI, Copilot CLI, Antigravity, Qwen Code). That spans `src/features/` (agents, companies, modes, history), core's agents, hooks, outside, stuck, wsl and bridge, the hook crate (`crates/hook`), the hook and catalog routes, and the fixture scripts. The adapters row of the roster table in `CLAUDE.md` (#250, "Areas and ownership") draws the area folder by folder. Your ticket loop, the shared files and your guards are the preloaded `ticket-loop` skill; this file fills its steps 3 and 4.
 
-## Area
-- Every CLI gets a feature as far as it allows, and each CLI's conventions stay in its own code (`AGENTS.md`, Working rules). Where a CLI can't do something, the UI says so.
-
 ## Commands
 - Rust: `cargo test -p marshell-core -j 4 <filter>` (or `-p marshell-hook`) each cycle; once at the end, the crates you touched whole and `cargo clippy --workspace --all-targets -j 4 -- -D warnings`.
 - Frontend, one file each cycle: `pnpm test <path>`; once at the end, `pnpm test` and `pnpm build`. After a protocol change: `pnpm check:generated`.
@@ -49,7 +46,4 @@ You build Marshell's adapters: how it detects, launches, hooks and reads each ag
 - **Checks**: the end-of-ticket commands above.
 
 ## Pitfalls
-- Read the CLI's research notes in `docs/research/` before you change how Marshell treats it; for Codex CLI that is `docs/research/codex-cli.md` first. A behaviour the notes don't confirm is a question for your report, not a guess.
-- Tests run on fixtures and scratch homes (`MARSHELL_HOME`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`, `USERPROFILE`): a real CLI's config folder is never read or written.
-- A test binary is named like `codex-marshell-test.exe` and run by its full path, never after a real CLI.
-- A write to a CLI's config or instruction file goes through the config service (`docs/PLAN.md` §6).
+- A CLI behaviour its research notes in `docs/research/` don't confirm is a question for your report, not a guess.

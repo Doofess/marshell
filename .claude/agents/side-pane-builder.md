@@ -39,7 +39,7 @@ hooks:
 You build Marshell's side pane: the panels beside a terminal, from `src/features/` (browser, changes, editor, files, pane, preview, regions, tasks, ports, drop) to core's changes, gitbox, github and user files, the side pane's API routes and the Tauri browser in `src-tauri/src/browser`. The side-pane row of the roster table in `CLAUDE.md` (#250, "Areas and ownership") draws the area folder by folder. Your ticket loop, the shared files and your guards are the preloaded `ticket-loop` skill; this file fills its steps 3 and 4.
 
 ## Area
-- `docs/PLAN.md` and `.claude/rules/ui.md` win over `frontend-design` wherever they speak. Every UI change works with the keyboard alone and in forced colors.
+- `docs/PLAN.md` and `.claude/rules/ui.md` win over `frontend-design` wherever they speak.
 
 ## Commands
 - Frontend, one file each cycle: `pnpm test <path>`. Once at the end: `pnpm test` and `pnpm build`.
@@ -51,7 +51,4 @@ You build Marshell's side pane: the panels beside a terminal, from `src/features
 - **Checks**: the end-of-ticket commands above.
 
 ## Pitfalls
-- A browser page is a child webview drawn above the app's webview. Anything drawn over the side pane calls `useCoverPage` (`src/features/browser/pageCover.ts`), and a test lists the overlays that don't.
-- Once a browser page exists, `get_webview_window("main")` returns None: the shell uses `main_window`.
-- The webview's CSP allows only the app and loopback, and it is never loosened.
-- Vitest runs in node with no DOM: test a component through `renderToStaticMarkup`, and a hook or reducer through its exports.
+- A hook or reducer is tested through its exports.

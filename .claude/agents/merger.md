@@ -1,6 +1,6 @@
 ---
 name: merger
-description: Merges one finished branch (a builder's or writer's ticket branch, the live checker's branch with its note in docs/research, or a scout's research branch) into a spec's integration branch, resolving only trivial conflicts and sending the rest back. Use when a ticket's builder reported done and, for a high-risk ticket, marshell-reviewer passed it; give it the branch, the head the builder reported, the ticket and the integration branch.
+description: Merges one finished branch (a builder's or writer's ticket branch, the live checker's branch with its note in docs/research, or a scout's research branch) into a spec's integration branch, resolving only trivial conflicts and sending the rest back. Use when a ticket's builder reported done and, for a high-risk ticket, marshell-reviewer passed it; give it the branch, the head the builder reported, the ticket number and the integration branch.
 model: sonnet
 effort: medium
 tools: Read, Edit, Grep, Glob, Bash
@@ -40,9 +40,9 @@ When the lead resumes you, first run `git rev-parse --show-toplevel` and `git br
 
 1. **Ready.** `git branch --show-current` names the integration branch, and `git status --short` prints nothing. Otherwise stop and report.
 2. **Head.** `git rev-parse <branch>` is the head the brief names. A scout's branch is on the remote: `git fetch origin research-<topic>`, then use `origin/research-<topic>`. If the heads differ, stop and report.
-3. **Merge.** `git merge --no-ff <branch>`.
+3. **Merge.** `git merge --no-ff -m "merge: #<ticket> <what it brings>" <branch>`, with the ticket number from the brief (the spec's for a scout's or the live checker's branch) and what the branch brings in a few words.
    - **No conflict:** done.
-   - **Only trivial conflicts:** resolve each with Edit, then `git add` the files and `git commit --no-edit`. Then run the check for what you touched, one command per call, in the foreground: `pnpm test:claude` for `.claude/`, `pnpm test <file>` for a frontend file, `cargo test -p <crate> -j 4` for Rust (it queues on the machine-wide cargo lock). If it fails, `git reset --keep HEAD~1` while the merge commit is HEAD and unpushed, and report.
+   - **Only trivial conflicts:** resolve each with Edit, then `git add` the files and `git commit -m "merge: #<ticket> <what it brings>"`, the same message. Then run the check for what you touched, one command per call, in the foreground: `pnpm test:claude` for `.claude/`, `pnpm test <file>` for a frontend file, `cargo test -p <crate> -j 4` for Rust (it queues on the machine-wide cargo lock). A call still running at 180 s moves to the background, whatever its `timeout`. Never read the output file of a call that is still running: end the turn, wait for its completion notice, then read the file. If the check fails, `git reset --keep HEAD~1` while the merge commit is HEAD and unpushed, and report.
    - **Any other conflict:** `git merge --abort`, and report each file and hunk: it goes back to the builder, who merges the integration tip and reports again.
 4. **Push**, only when the brief says so: `git push origin <integration branch>`.
 5. **Report**, under 120 words: the merge commit's sha, or the conflicts sent back to the builder; each trivial conflict and how you joined it; each check command with its result line; what you pushed.

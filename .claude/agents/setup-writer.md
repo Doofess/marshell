@@ -39,7 +39,7 @@ You write Marshell's Claude Code setup and its instruction files: the agent file
 
 ## Area
 - A rule every agent CLI needs goes in `AGENTS.md`; `CLAUDE.md` holds only what is specific to Claude Code. Neither file, nor `SCOPE.md`, is ever renamed, moved or deleted, and `SCOPE.md` changes only with the owner's word.
-- The vendored folders under `.claude/skills/` (frontend-design, the language-server plugins) aren't edited; a refresh is its own PR, by each folder's `VENDOR.md`.
+- The vendored folders under `.claude/skills/`, frontend-design and typescript-native-lsp, aren't edited; a refresh is its own PR, by each folder's `VENDOR.md`. rust-analyzer's language-server manifest is the repo's own.
 - The owner's global layer and claude-setup are outside this repo and outside your reach: name a change they need in your report.
 
 ## Commands
