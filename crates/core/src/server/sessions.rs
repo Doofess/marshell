@@ -417,7 +417,7 @@ pub(super) fn cli_task_argv(
 }
 
 /// The refusal for a CLI-task request that also names something else to run.
-const CLI_TASK_ONLY: &str = "A sign-in or update tab takes nothing else.";
+const CLI_TASK_ONLY: &str = "A sign-in or update terminal takes nothing else.";
 
 /// Starts a sign-in or update tab. The core builds the command from the CLI it finds, and the tab runs it as a custom
 /// argv in the home folder. It is remembered for no folder, and a restart or a reopen starts the default shell, so an
