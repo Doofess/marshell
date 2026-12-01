@@ -1,0 +1,316 @@
+// Reading the git calls a shell command makes, for the guards: git run directly, by a path, through `bash -c`,
+// `pwsh -c`, `cmd /c`, `iex`, `eval`, `Start-Process`, `xargs`/`find -exec` and script files, so the obvious workaround
+// after a refusal is read too. Shared by git-guard.mjs (each role's git) and guard-shell.mjs (every session's), so the
+// two read git one way. It catches honest mistakes, not an agent set on getting round it: it is not a security boundary.
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { toAbs } from "./lib.mjs";
+import { GIT_GLOBAL_VALUE, commandOf, programName, readable, substitutions, tokenize } from "./shell-words.mjs";
+
+export const UNKNOWN = Symbol("unknown folder");
+export const APPENDED = "\u0000appended"; // a word a runner (xargs, find -exec) adds at run time
+const MAX_DEPTH = 4; // nested runners (`bash -c "pwsh -c ..."`) read this deep
+const GIT_TIMEOUT = 5000; // one git call asking the repo's state
+
+// ---- reading the command -----------------------------------------------------------------------------------------
+
+const toWords = (strings) => strings.map((t) => ({ t, q: false }));
+export const hasVariable = (s) => /[$%`]/.test(s);
+
+/** A short flag cluster (`-fd`) holds the letter `c`. */
+export const shortHas = (a, c) => /^-[A-Za-z]+$/.test(a) && a.slice(1).includes(c);
+
+/** git's global options, subcommand and the rest, from the words after `git`. */
+export function parseGitWords(args) {
+  const dirs = [];
+  const configs = [];
+  let located = false;
+  let i = 0;
+  for (; i < args.length; i++) {
+    const a = args[i];
+    if (a === "-C") dirs.push(args[++i] ?? "");
+    else if (a === "-c") configs.push(args[++i] ?? "");
+    else if (GIT_GLOBAL_VALUE.has(a)) {
+      if (a === "--config-env") configs.push(args[i + 1] ?? "");
+      if (a === "--git-dir" || a === "--work-tree") located = true;
+      i++;
+    } else if (a.startsWith("--") && GIT_GLOBAL_VALUE.has(a.split("=")[0])) {
+      const [name, value] = [a.split("=")[0], a.slice(a.indexOf("=") + 1)];
+      if (name === "--config-env") configs.push(value);
+      if (name === "--git-dir" || name === "--work-tree") located = true;
+    } else if (!a.startsWith("-")) break;
+  }
+  return { dirs, configs, located, sub: (args[i] ?? "").toLowerCase(), rest: args.slice(i + 1) };
+}
+
+/** The folder a `cd` moves to, or UNKNOWN when it can't be read (a variable, `-`, no argument). */
+function cdTarget(args, dir) {
+  const target = args.find((a) => !a.startsWith("-") && a.toLowerCase() !== "/d");
+  if (!target || hasVariable(target) || dir === UNKNOWN) return UNKNOWN;
+  return toAbs(target, dir);
+}
+
+/**
+ * Every git call a command makes, as `{ sub, rest, configs, loc }` (`loc`: the folder git acts in, or UNKNOWN), every
+ * gh call's words after `gh`, and the problems met while reading it (a runner the guard can't read). `tool` is the
+ * language the command is in: "Bash" (Monitor's too) or "PowerShell".
+ */
+export function readGit(command, cwd, tool) {
+  const envLocated = /(\$env:|\b)GIT_(DIR|WORK_TREE|COMMON_DIR)\s*=/i.test(command);
+  const calls = [];
+  const ghCalls = [];
+  const problems = [];
+  // `lang` is the language the text is in (Bash, PowerShell or cmd), which says what quotes, escapes and substitutes.
+  const readText = (src, dir, depth, lang = tool) => {
+    if (depth > MAX_DEPTH) {
+      problems.push("a command nested deeper than the guard reads");
+      return;
+    }
+    const body = readable(src, lang);
+    // `$(...)` and Bash backticks run their command wherever they stand, inside double quotes too.
+    for (const s of substitutions(body, lang)) {
+      if (s.program) problems.push(SUBSTITUTED_PROGRAM);
+      readText(s.inner, dir, depth + 1, lang);
+    }
+    // A file's text fed to a runner (`iex (Get-Content x)`, `eval "$(cat x)"`, `bash -c "$(cat x)"`) is read as a script.
+    for (const m of body.matchAll(FED)) {
+      // Only a runner standing as a command word feeds a script; one named in quoted text is prose.
+      if (quotedAt(body, m.index + /^[\s;&|({]?/.exec(m[0])[0].length, lang)) continue;
+      const reader = commandOf(tokenize(m[1])[0]?.words ?? []);
+      if (reader && READERS.has(reader.name)) for (const f of reader.args.filter((a) => !a.startsWith("-"))) readScript(f, dir, depth);
+    }
+    let d = dir;
+    let prev = null; // the command before a `|`, which feeds the next one's stdin
+    for (const seg of tokenize(body)) {
+      const cmd = commandOf(seg.words);
+      const stdin = seg.sep === "|" ? prev : null;
+      prev = cmd;
+      if (!cmd) continue;
+      if (["cd", "chdir", "set-location", "sl", "pushd", "push-location"].includes(cmd.name)) d = cdTarget(cmd.args, d);
+      else if (["popd", "pop-location"].includes(cmd.name)) d = UNKNOWN;
+      else readCall(cmd, d, depth, src, stdin, lang);
+    }
+  };
+  /** A script file a shell runs, read as if its commands were typed, in its extension's language; refused when it can't be read. */
+  const readScript = (file, d, depth) => {
+    if (!file || hasVariable(file) || (d === UNKNOWN && !/^([a-z]:)?[\\/]/i.test(file))) {
+      problems.push(UNREADABLE_SCRIPT(file || "from stdin"));
+      return;
+    }
+    let content;
+    try {
+      const abs = toAbs(file, d === UNKNOWN ? undefined : d);
+      if (fs.statSync(abs).size > MAX_SCRIPT) throw new Error("too large");
+      content = fs.readFileSync(abs, "utf8");
+    } catch {
+      problems.push(UNREADABLE_SCRIPT(file));
+      return;
+    }
+    const lang = /\.ps(m?)1$/i.test(file) ? "PowerShell" : /\.(cmd|bat)$/i.test(file) ? "cmd" : "Bash";
+    // A PowerShell `<# ... #>` block is help text, not commands.
+    readText(lang === "PowerShell" ? content.replace(/<#[\s\S]*?#>/g, "") : content, d, depth + 1, lang);
+  };
+  /** What a runner reading stdin runs: a file `cat` or `Get-Content` feeds it, text `echo` feeds it, or a string literal. */
+  const readStdin = (stdin, d, depth, src, lang) => {
+    if (stdin && READERS.has(stdin.name)) {
+      for (const f of stdin.args.filter((a) => !a.startsWith("-"))) readScript(f, d, depth);
+    } else if (stdin && ["echo", "printf", "write-output", "write-host"].includes(stdin.name)) {
+      readText(stdin.args.filter((a) => !a.startsWith("-")).join(" "), d, depth + 1, lang);
+    } else if (stdin && stdin.quoted && !stdin.args.length) {
+      readText(stdin.word, d, depth + 1, lang);
+    } else if (stdin || mentionsGit(src)) problems.push(STDIN_SCRIPT);
+  };
+  const readCall = (cmd, d, depth, src, stdin, lang) => {
+    const { name, args } = cmd;
+    const again = (words) => {
+      const inner = commandOf(toWords(words));
+      if (inner) readCall(inner, d, depth + 1, src, stdin, lang);
+    };
+    if (name === "git") {
+      const g = parseGitWords(args);
+      let loc = g.located || envLocated ? UNKNOWN : d;
+      for (const sub of g.dirs) loc = loc === UNKNOWN || hasVariable(sub) ? UNKNOWN : toAbs(sub, loc);
+      calls.push({ sub: g.sub, rest: g.rest, configs: g.configs, loc });
+      return;
+    }
+    if (name === "git-lfs") return again(["git", "lfs", ...args]);
+    if (name === "gh") return ghCalls.push(args);
+    // A script run by its path (`./x.sh`, `& ./x.ps1`), or sourced (`. ./x.ps1`, `source x.sh`). A bare name
+    // (`pnpm.cmd`) is a program found on PATH, not a file here.
+    const scriptPath = /[\\/]/.test(cmd.word) && (/\.(sh|bash|ps1|cmd|bat)$/.test(name) || isShebangScript(cmd.word, d));
+    if (scriptPath) return readScript(cmd.word, d, depth);
+    if (name === "." || name === "source") return readScript(args[0], d, depth);
+    // Wrappers that run the rest of their words as a command.
+    if (["command", "exec", "builtin", "nice", "sudo", "wsl", "call", "start-job"].includes(name)) {
+      return again(args.filter((a, i) => !(i === 0 && a.startsWith("-"))));
+    }
+    // Shells that take their script as an argument, as a file, or from stdin.
+    if (["bash", "sh", "zsh", "dash", "ksh"].includes(name)) {
+      const k = args.findIndex((a) => shortHas(a, "c"));
+      if (k >= 0 && k + 1 < args.length) return readText(args[k + 1], d, depth + 1, "Bash");
+      const redirect = args.findIndex((a) => a.startsWith("<") && !a.startsWith("<<"));
+      if (redirect >= 0) return readScript(args[redirect] === "<" ? args[redirect + 1] : args[redirect].slice(1), d, depth);
+      const file = args.find((a, i) => !a.startsWith("-") && !a.startsWith("<<") && !["-o", "-O", "+O", "--rcfile", "--init-file"].includes(args[i - 1]));
+      if (file) return readScript(file, d, depth);
+      // Only a pipe or a heredoc feeds it a script; flags alone (`bash --version`) run none.
+      if (stdin || args.some((a) => a.startsWith("<<"))) readStdin(stdin, d, depth, src, "Bash");
+      return;
+    }
+    if (["pwsh", "powershell"].includes(name)) {
+      // An encoded command can't be read at all, so it is refused whatever it holds.
+      if (args.some((a) => ENCODED_FLAG.test(a))) return problems.push(ENCODED);
+      const f = args.findIndex((a) => /^-f(i(l(e)?)?)?$/i.test(a));
+      if (f >= 0) return readScript(args[f + 1], d, depth);
+      const k = args.findIndex((a) => /^-c(o(m(m(a(n(d)?)?)?)?)?)?$/i.test(a));
+      if (k >= 0 && args[k + 1] === "-") return readStdin(stdin, d, depth, src, "PowerShell");
+      if (k >= 0) return readText(args.slice(k + 1).join(" "), d, depth + 1, "PowerShell");
+      const positional = args.filter((a, i) => !a.startsWith("-") && !PWSH_VALUE.test(args[i - 1] ?? ""));
+      // pwsh takes a bare word as a script file; Windows PowerShell takes it as a command.
+      if (positional.length && name === "pwsh") return readScript(positional[0], d, depth);
+      if (positional.length) return readText(positional.join(" "), d, depth + 1, "PowerShell");
+      if (stdin) return readStdin(stdin, d, depth, src, "PowerShell");
+      return;
+    }
+    if (name === "cmd") {
+      const k = args.findIndex((a) => /^\/[ck]$/i.test(a));
+      if (k >= 0) readText(args.slice(k + 1).join(" "), d, depth + 1, "cmd");
+      return;
+    }
+    if (["iex", "invoke-expression", "eval"].includes(name)) {
+      const runs = name === "eval" ? "Bash" : "PowerShell";
+      const text = args.filter((a) => !/^-command$/i.test(a)).join(" ");
+      if (text.trim()) readText(text, d, depth + 1, runs);
+      else if (stdin) readStdin(stdin, d, depth, src, runs);
+      return;
+    }
+    if (["start-process", "saps", "start"].includes(name)) {
+      let file = null;
+      const list = [];
+      for (let i = 0; i < args.length; i++) {
+        const a = args[i];
+        if (/^-(filepath|path)$/i.test(a)) file = args[++i];
+        else if (/^-(argumentlist|args)$/i.test(a)) list.push(args[++i] ?? "");
+        else if (a.startsWith("-")) {
+          if (/^-(workingdirectory|verb|windowstyle|redirectstandard\w+)$/i.test(a)) i++;
+        } else if (file === null) file = a;
+        else list.push(a);
+      }
+      if (file) again([file, ...list.join(" ").split(/[\s,]+/).filter(Boolean)]);
+      return;
+    }
+    // Runners that append words to the command they start.
+    if (["xargs", "parallel", "find", "fd"].includes(name)) {
+      const k = args.findIndex((a) => ["git", "git-lfs", "gh"].includes(programName(a)));
+      if (k < 0) return;
+      let tail = args.slice(k + 1);
+      const end = tail.findIndex((a) => a === ";" || a === "+" || a === "\\;");
+      if (end >= 0) tail = tail.slice(0, end);
+      again([args[k], ...tail, APPENDED]);
+    }
+  };
+  readText(command, cwd, 0);
+  return { calls, ghCalls, problems };
+}
+
+const STDIN_SCRIPT = "a shell that reads its script from stdin, which the guard can't read; run git directly";
+const ENCODED = "an encoded PowerShell command, which the guard can't read; run git directly";
+// pwsh options whose value is the next word, not a script or a command.
+const PWSH_VALUE = /^-(executionpolicy|ep|ex|workingdirectory|wd|outputformat|of|o|inputformat|if|windowstyle|w|configurationname|config|settingsfile|custompipename|version|v)$/i;
+const ENCODED_FLAG =/^-(ec|e(n(c(o(d(e(d(c(o(m(m(a(n(d)?)?)?)?)?)?)?)?)?)?)?)?)?)(:.*)?$/i;
+const UNREADABLE_SCRIPT = (file) => `a script the guard can't read (${file}), so it can't tell what git it runs`;
+const SUBSTITUTED_PROGRAM = "a program named by a substitution (`$(...)` or backticks), which the guard can't read; run git by name";
+const MAX_SCRIPT = 1024 * 1024; // a script bigger than this is no script the guard reads
+// Commands that print a file, so what they feed a runner is that file's text.
+const READERS = new Set(["cat", "type", "get-content", "gc"]);
+// A runner given a file's text in parentheses: `iex (Get-Content x)`, `eval "$(cat x)"`, `bash -c "$(cat x)"`.
+const FED = /(?:^|[\s;&|({])(?:iex|invoke-expression|eval|(?:ba|z|da|k)?sh\s+-\w*c|pwsh\s+-c(?:ommand)?|powershell\s+-c(?:ommand)?)\s+["']?\$?\(([^()]*)\)/gi;
+const mentionsGit = (s) => /(^|[^\w.-])git(\.exe)?([^\w-]|$)/i.test(s);
+
+/** Whether a `./x` or `.\x` program with no extension is a script: its file starts with `#!`. */
+function isShebangScript(word, d) {
+  if (!/^\.{1,2}[\\/]/.test(word) || /\.\w+$/.test(word) || d === UNKNOWN) return false;
+  try {
+    const fd = fs.openSync(toAbs(word, d), "r");
+    const head = Buffer.alloc(2);
+    fs.readSync(fd, head, 0, 2, 0);
+    fs.closeSync(fd);
+    return head.toString() === "#!";
+  } catch {
+    return false;
+  }
+}
+
+/** Whether position `at` in `s` lies inside single or double quotes. */
+function quotedAt(s, at, lang) {
+  let quote = null;
+  for (let i = 0; i < at; i++) {
+    const c = s[i];
+    if (quote === "'") {
+      if (c === "'") quote = null;
+    } else if ((c === "\\" && lang === "Bash") || (c === "`" && lang === "PowerShell")) i++;
+    else if (c === '"') quote = quote ? null : '"';
+    else if (c === "'" && !quote) quote = "'";
+  }
+  return quote !== null;
+}
+
+// ---- reading git's arguments -------------------------------------------------------------------------------------
+
+/** The positional words and the flags of a subcommand's arguments; `values` are flags whose value is the next word. */
+export function parts(args, values = []) {
+  const names = [];
+  const flags = [];
+  let dashdash = -1;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "--") {
+      dashdash = names.length;
+      names.push(...args.slice(i + 1));
+      break;
+    }
+    if (a.startsWith("-") && a.length > 1) {
+      flags.push(a);
+      if (values.includes(a)) i++;
+    } else names.push(a);
+  }
+  const has = (...fs) => flags.some((f) => fs.includes(f.split("=")[0]));
+  const short = (c) => flags.some((f) => shortHas(f, c));
+  return { names, flags, has, short, paths: dashdash < 0 ? [] : names.slice(dashdash), dashdash };
+}
+
+// ---- asking git --------------------------------------------------------------------------------------------------
+
+/** git run in `loc` with `args`, or null when the folder can't be read or git doesn't answer. */
+export function git(loc, args) {
+  if (loc === UNKNOWN || !fs.existsSync(loc)) return null;
+  const r = spawnSync("git", ["-C", loc, ...args], { encoding: "utf8", timeout: GIT_TIMEOUT, windowsHide: true });
+  if (r.error || r.status === null) return null;
+  return r;
+}
+
+/** Whether `name` names a local branch or a remote-tracking branch (`origin/x`, or `x` that checkout creates from it). */
+export function isBranch(loc, name) {
+  if (!name || hasVariable(name) || name.startsWith("-")) return false;
+  const r = git(loc, ["for-each-ref", "--format=%(refname)", "refs/heads/", "refs/remotes/"]);
+  if (!r || r.status !== 0) return false;
+  return r.stdout
+    .split(/\r?\n/)
+    .some((ref) => ref === `refs/heads/${name}` || ref === `refs/remotes/${name}` || (ref.startsWith("refs/remotes/") && ref.split("/").slice(3).join("/") === name));
+}
+
+/** Whether a merge is in progress and every name is a file git lists as unmerged (no `.`, folder, glob or magic). */
+export function onlyConflicted(loc, names) {
+  const merging = git(loc, ["rev-parse", "-q", "--verify", "MERGE_HEAD"]);
+  if (!merging || merging.status !== 0) return false;
+  const prefix = git(loc, ["rev-parse", "--show-prefix"]);
+  const unmerged = git(loc, ["diff", "--name-only", "--diff-filter=U"]);
+  if (!prefix || prefix.status !== 0 || !unmerged || unmerged.status !== 0) return false;
+  const conflicted = new Set(unmerged.stdout.split(/\r?\n/).filter(Boolean));
+  return names.every((n) => {
+    if (n === APPENDED || hasVariable(n) || /[*?[\]:]/.test(n)) return false;
+    return conflicted.has(path.posix.normalize(prefix.stdout.trim() + n.replace(/\\/g, "/")));
+  });
+}
+
+export const pathExists = (loc, name) => loc !== UNKNOWN && fs.existsSync(toAbs(name, loc));
