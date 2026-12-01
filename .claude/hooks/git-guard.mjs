@@ -9,7 +9,8 @@
 //           a soft or mixed reset, `stash list|show` and `clean -n` pass. `reset --hard` (and --merge, --keep) is on
 //           SCOPE.md's ask-first list, so it is refused in every form; a fresh worktree is based with
 //           `git merge --ff-only <integration branch>` or `git switch -c <name> <ref>`.
-// merger:   a commit, merge or other history change where main is checked out; a checkout or switch to main; a write
+// merger:   a commit, merge or other history change where main is checked out; a checkout or switch to main, or to
+//           anything but a local branch by name (a detached HEAD would take its next merge off every branch); a write
 //           of main's ref; a push of main, every forced push, and every push but `git push [-u] origin <branch>`;
 //           every `git worktree` but `list` (the lead removes builder worktrees after the PR merges); the builder's
 //           discards, since it works in the lead's own checkout; and every reset but `reset --keep HEAD~1`, which
@@ -100,6 +101,14 @@ function branchAt(loc) {
   return r.status === 1 ? "" : UNKNOWN;
 }
 
+/** Whether `name` names a local branch (refs/heads/<name>); UNKNOWN when git can't read the folder's repo. */
+function isLocalBranch(loc, name) {
+  if (!name || hasVariable(name) || name.startsWith("-")) return false;
+  const r = git(loc, ["show-ref", "--verify", "--quiet", `refs/heads/${name}`]);
+  if (!r || (r.status !== 0 && r.status !== 1)) return UNKNOWN;
+  return r.status === 0;
+}
+
 /** Whether `name` names a tag; UNKNOWN when the folder can't be read. */
 function isTag(loc, name) {
   if (loc === UNKNOWN) return UNKNOWN;
@@ -173,6 +182,12 @@ function pushProblem(call, form, allow) {
 }
 
 /**
+ * Whether `-B` (checkout) or `-C` (switch) stands in the words, alone or in a short cluster (`-qB`). A cluster that
+ * starts with the create flag (`-b`, `-c`) holds the new branch's name after it (`-bBranch`), not the reset flag.
+ */
+const resetsBranch = (words, letter, create) => words.some((a) => a.startsWith(`-${letter}`) || (shortHas(a, letter) && !a.startsWith(create)));
+
+/**
  * The builder's, scout's and merger's discards: git-calls.mjs's treeDiscard (checkout, restore, switch, checkout-index
  * and read-tree, read as guard-shell.mjs's S10 reads them), then these roles' own refusals below, each with its reason.
  */
@@ -181,10 +196,10 @@ function discardProblem(call) {
   const tree = treeDiscard(call);
   if (tree) return tree;
   // A branch reset or replaced (`checkout -B`, `switch -C`, `--orphan`) moves a branch another agent may work on.
-  if (sub === "checkout" && (parts(rest, ["-b", "-B", "--orphan"]).has("--orphan") || rest.some((a) => /^-B/.test(a)))) {
+  if (sub === "checkout" && (parts(rest, ["-b", "-B", "--orphan"]).has("--orphan") || resetsBranch(rest, "B", "-b"))) {
     return "git checkout -B or --orphan, which resets or replaces a branch another agent may work on; start one with git switch -c <name>";
   }
-  if (sub === "switch" && (parts(rest, ["-c", "--create"]).has("--force-create", "--orphan") || rest.some((a) => /^-C/.test(a)))) {
+  if (sub === "switch" && (parts(rest, ["-c", "--create"]).has("--force-create", "--orphan") || resetsBranch(rest, "C", "-c"))) {
     return "a forced git switch (-C or --orphan), which resets or replaces a branch another agent may work on; start one with git switch -c <name>";
   }
   // SCOPE.md puts `git reset --hard` on the ask-first list, so it is refused in every form, a fresh worktree's too.
@@ -307,6 +322,16 @@ function mergerCallProblem(call) {
     if (named.some((n) => PREVIOUS.test(n))) return "switching to the previous branch (`-`, `@{-N}`), which the guard can't resolve; name the branch";
     if (named.some(hasVariable)) return "switching to a branch named by a variable, which the guard can't resolve; name the branch";
     if (named.some(isMain)) return "moving to main; the merger stays on the integration branch";
+    // The lead's ruling (#266's end review): HEAD stays on a local branch, since the merger's next git merge on a
+    // detached HEAD lands on no branch. Creating a branch (-b, -c) keeps HEAD on one.
+    const creates = r.has(...CREATE_FLAGS) || r.flags.some((f) => /^-[bBcC]./.test(f) || resetsBranch([f], "B", "-b") || resetsBranch([f], "C", "-c"));
+    const detaches = r.has("--detach") || (sub === "switch" && r.short("d"));
+    // `--ours`/`--theirs` names files, not a branch: treeDiscard reads those. Where git can't read the repo, the
+    // checks below (treeDiscard, the branch the history lands on) refuse instead.
+    const sides = r.has("--ours", "--theirs");
+    if (detaches || (!creates && !sides && r.names.length > 0 && isLocalBranch(call.loc, r.names[0]) === false)) {
+      return "a checkout or switch that leaves a detached HEAD (a commit, a tag, HEAD~N or --detach); the merger switches only to a local branch, by name, so its next merge lands on a branch";
+    }
   }
   if (sub === "branch") {
     const r = parts(rest, BRANCH_VALUE);
