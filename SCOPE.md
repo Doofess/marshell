@@ -6,8 +6,8 @@ This file says what a coding agent working in this repo may change on its own, w
 
 - Source and tests in `src/`, `crates/`, `src-tauri/src/` and `scripts/`.
 - `src/generated/`, but only by running the generator (`cargo test -p marshell-protocol`).
-- The slice's plan in `docs/superpowers/plans/` and the research notes in `docs/research/` for the work at hand.
-- In `docs/PLAN.md` §9, the decisions the user made, recorded in the slice's decisions list.
+- The research notes in `docs/research/` for the work at hand.
+- `docs/PLAN.md`, only where a ticket changes a binding rule.
 
 ## Ask the user first
 
