@@ -206,6 +206,8 @@ const resetsBranch = (call, letter) => splitShort(call.rest, SHORT_VALUED[call.s
 // The lead's rulings (#266's end review; PR #274's review): HEAD stays on a branch for every role that writes.
 const DETACHED =
   "a checkout or switch that leaves a detached HEAD (a commit, a tag, HEAD~N or --detach), where the next commit or merge lands on no branch; switch to a branch by name, or start one with git switch -c <name>";
+const UNRESOLVED =
+  "a checkout or switch to a branch named by a variable or a word a runner adds at run time, which the guard can't resolve, so it can't tell HEAD stays on a branch; name the branch literally";
 
 /**
  * Why a checkout or switch would leave HEAD on no branch, or null. Creating a branch keeps HEAD on one, as does
@@ -222,6 +224,8 @@ function detachProblem(call, role) {
   if (r.has("--detach") || (call.sub === "switch" && words.includes("-d"))) return DETACHED;
   // `--ours`/`--theirs` names files, not a branch: treeDiscard reads those.
   if (creates || r.has("--ours", "--theirs") || r.names.length === 0) return null;
+  // A name the guard can't read is refused for that, not as a detached HEAD.
+  if (r.names[0] === APPENDED || hasVariable(r.names[0])) return UNRESOLVED;
   return onBranch(call.loc, r.names[0], role !== "merger") === false ? DETACHED : null;
 }
 
