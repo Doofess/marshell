@@ -41,7 +41,7 @@ Use pnpm for the frontend and Cargo for Rust; both versions are pinned (`package
 - `pnpm check:generated`: fails when `src/generated/` is stale or uses `bigint`.
 - `cargo fmt --all` and `cargo clippy --workspace --all-targets -- -D warnings`.
 
-CI (`.github/workflows/ci.yml`, Windows only for now) runs the format check, clippy with warnings as errors, both test suites, `check:generated`, `pnpm build`, and `pnpm tauri build --no-bundle`.
+CI runs what `.github/workflows/ci.yml` runs, on Windows only for now: that file is the list.
 
 A tag `v0.1.0-alpha.N` starts the release workflow (`.github/workflows/release.yml`), which builds the installer, smoke-tests it and publishes an alpha. A pull request that touches the installer or `scripts/release/` gets the same build and smoke test as a dry run. `docs/RELEASING.md` has the steps; don't push a tag unless the task is a release.
 

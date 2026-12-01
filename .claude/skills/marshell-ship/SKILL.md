@@ -9,10 +9,11 @@ The branch is a spec's integration branch, after its end review, or a one-commit
 
 ## 1. Run what CI runs
 
-The test runner runs these in the branch's worktree, in `.github/workflows/ci.yml`'s order plus the Claude Code hook tests, and reports each command with its result line. The PR quotes the counts.
+The test runner runs these in the branch's worktree, in `.github/workflows/ci.yml`'s order, and reports each command with its result line. The PR quotes the counts.
 
 ```
 pnpm install --frozen-lockfile
+pnpm fetch:conpty
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace -j 4
