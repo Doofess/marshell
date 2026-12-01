@@ -1402,6 +1402,17 @@ describe("S10 reads a heredoc with the call that opened it, a wrapped shell's to
       test(`${tool}: ${wrapper} bash <<A and echo hi | bash <<B, both git status, pass`, () =>
         none(run(`${wrapper} bash <<A\ngit status\nA\necho hi | bash <<B\ngit status\nB`, { cwd: dir })));
     }
+    // The review of 403d9bfe: a `<<` that tokenize reads in a comment or a quoted word is no heredoc of that call, so
+    // the shell still reads the pipe.
+    for (const c of [
+      "echo 'git checkout .' | bash;#<<A\nharmless\nA",
+      "echo 'git checkout .' | bash|#<<A\nharmless\nA",
+      "echo 'git checkout .' | bash&#<<A\nharmless\nA",
+      "echo 'git checkout .' | bash -s\"$(true <<A\nharmless\nA\n)\"",
+      "echo 'git checkout .' | bash \"-s${x:-$(true <<A\nharmless\nA\n)}\"",
+    ]) {
+      test(`${tool}: ${JSON.stringify(c)} reads the pipe`, () => denied(run(c, { cwd: dir }), R.S10));
+    }
   }
 });
 

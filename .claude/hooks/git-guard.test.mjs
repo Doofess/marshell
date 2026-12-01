@@ -768,6 +768,20 @@ describe("a heredoc is read by the call that opened it, a wrapped shell's too (#
     test(`builder: ${wrapper} bash <<A and bash <<B, both git status, pass`, () =>
       allowed(guard("builder", `${wrapper} bash <<A\ngit status\nA\nbash <<B\ngit status\nB`, { cwd: dir })));
   }
+  // The review of 403d9bfe: a `<<` that tokenize reads in a comment or a quoted word is no heredoc of that call, so
+  // the shell still reads the pipe.
+  const piped = [
+    ["echo 'git checkout .' | bash;#<<A\nharmless\nA", "checkout"],
+    ["echo 'git checkout .' | bash|#<<A\nharmless\nA", "checkout"],
+    ["echo 'git checkout .' | bash&#<<A\nharmless\nA", "checkout"],
+    ["echo 'git push origin main' | bash -s\"$(true <<A\nharmless\nA\n)\"", "a push"],
+    ["echo 'git checkout .' | bash \"-s${x:-$(true <<A\nharmless\nA\n)}\"", "checkout"],
+  ];
+  for (const role of ["builder", "merger"]) {
+    for (const [command, fragment] of piped) {
+      test(`${role}: ${JSON.stringify(command)} reads the pipe`, () => refused(guard(role, command, { cwd: dir }), role, fragment));
+    }
+  }
 });
 
 describe("builder and scout: HEAD stays on a branch too (the lead's ruling, PR #274's review)", () => {

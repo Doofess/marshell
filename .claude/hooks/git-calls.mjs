@@ -75,7 +75,13 @@ export function readGit(command, cwd, lang) {
     // (`exec bash <<A`) reads its own body and no call takes another's. Why: a shared queue let a wrapped shell take the
     // next shell's body (#265).
     const bodies = segs.map(() => []);
-    for (const f of found) bodies[tokenize(body.slice(0, f.at) + "<<").length - 1]?.push(f.body);
+    for (const f of found) {
+      // Only a `<<` tokenize reads as a word of its own segment opens that call's heredoc: one tokenize reads in a
+      // comment (`bash;#<<A`) or a quoted word (`bash -s"$(true <<A`) leaves the call reading its pipe (403d9bfe's review).
+      const probe = tokenize(`${body.slice(0, f.at)}<<\u0001 \u0001`);
+      const words = probe.at(-1)?.words ?? [];
+      if (words.at(-1)?.t === "\u0001" && words.at(-2)?.t.endsWith("<<\u0001")) bodies[probe.length - 1]?.push(f.body);
+    }
     // `$(...)` and Bash backticks run their command wherever they stand, inside double quotes too.
     for (const s of substitutions(body, lang)) {
       if (s.program) problems.push(SUBSTITUTED_PROGRAM);
