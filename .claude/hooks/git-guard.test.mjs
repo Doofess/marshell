@@ -763,6 +763,15 @@ describe("builder and scout: HEAD stays on a branch too (the lead's ruling, PR #
       test(`${role}, Bash: ${command} passes`, () => allowed(guard(role, command, { cwd: dir })));
     }
   }
+  // A name the guard can't resolve is refused for what it is, not as a detached HEAD (PR #274's review, round 2).
+  const unresolved = (r) => {
+    refused(r, "builder", "can't resolve");
+    assert.ok(!decisionOf(r).permissionDecisionReason.includes("detached"), decisionOf(r).permissionDecisionReason);
+  };
+  test('builder, Bash: git switch "$B" is refused as a name the guard can\'t resolve', () => unresolved(guard("builder", 'git switch "$B"', { cwd: dir })));
+  test("builder, PowerShell: git switch $b is refused as a name the guard can't resolve", () => unresolved(ps("builder", "git switch $b", { cwd: dir })));
+  test("builder: git switch with an xargs word is refused as a name the guard can't resolve", () =>
+    unresolved(guard("builder", "echo other | xargs git switch", { cwd: dir })));
   test("builder: git checkout - passes when the previous branch is a branch", () => {
     const moved = repo("t252");
     sh(moved, "switch", "-q", "agent-rollout");
