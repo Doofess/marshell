@@ -54,7 +54,7 @@ flowchart LR
     Core -->|"preview, hash check, snapshot"| Cfg
 ```
 
-`ts-rs` generates 188 Rust protocol types into `src/generated/`, and CI fails if they are stale. On the front end, each of the 37 folders in `src/features/` holds one area's components, state and tests, and `src/lib/api/` has a typed client module per API area. State lives in hooks and `useSyncExternalStore` stores, with no store library.
+`ts-rs` generates the TypeScript types for the Rust protocol into `src/generated/`, and CI fails if they are stale. On the front end, each folder in `src/features/` holds one area's components, state and tests, and `src/lib/api/` has a typed client module per API area. State lives in hooks and `useSyncExternalStore` stores, with no store library.
 
 ## Design decisions
 
@@ -76,8 +76,8 @@ flowchart LR
 
 ## Testing and quality
 
-- Rust: 2,955 `#[test]` and `#[tokio::test]` functions and 52 integration-test files. Hook tests replay 79 hook and status-line bodies recorded from the five real CLIs.
-- TypeScript: 421 Vitest files with about 4,500 cases (grep for `it(` and `test(`). 39 tests read the stylesheets, for example to check that a component uses design tokens only. 30 Storybook stories.
+- Rust: unit and integration tests. Hook tests replay hook and status-line bodies recorded from the real CLIs.
+- TypeScript: Vitest tests, some of which read the stylesheets, for example to check that a component uses design tokens only, and Storybook stories.
 - CI runs on every push to `main` and every pull request, on Windows: rustfmt, clippy with warnings as errors, all tests, the generated-types check, `tsc --noEmit`, a Tauri build and two 50 MB throughput tests.
 - The release workflow installs the build, reinstalls it over the running app the way an update does, and uninstalls it before publishing.
 
@@ -87,7 +87,29 @@ Download `Marshell_0.1.0-alpha.1_x64-setup.exe` from the [v0.1.0-alpha.1 pre-rel
 
 ### Develop
 
-You need Windows 11, Rust 1.98.1 (pinned in `rust-toolchain.toml`), Node 24, pnpm 12.10.1 and WebView2.
+On a new PC, in this order:
+
+1. Set up the global layer with [claude-setup's new-machine steps](https://github.com/Doofess/claude-setup). They install Git, the GitHub CLI (`gh`), Python, Node and Claude Code, and sign you in. Use the Node they install. Marshell's agent setup (`.claude/`) builds on the global layer.
+2. Install [PowerShell 7](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows) (`pwsh`).
+3. Install the MSVC build tools: the C++ workload of the Visual Studio Build Tools. Rust on Windows needs them to link.
+4. Install Rust through [rustup](https://rustup.rs). `rust-toolchain.toml` pins the version, and rustup fetches it on the first `cargo` run.
+5. Check that WebView2 is present. Windows 11 ships with it.
+6. Clone this repo. The clone needs a commit identity (`user.name` and `user.email`) before you commit.
+7. Turn on pnpm through corepack. Current Node versions no longer bundle corepack, so install it first. `package.json`'s `packageManager` field pins the pnpm version, and corepack fetches that one.
+
+   ```sh
+   npm install --global corepack
+   corepack enable pnpm
+   ```
+
+8. Once per clone, install the project's plugins for it, then check. `install.cmd` is in your claude-setup clone, and `<clone>` is this repo's folder.
+
+   ```sh
+   install.cmd -Project <clone>
+   install.cmd -Check -Project <clone>
+   ```
+
+Then:
 
 ```sh
 pnpm install
@@ -117,7 +139,7 @@ pnpm check:generated
 
 ## How it was built
 
-Built with AI coding agents (Claude Code). The plan and the decisions taken slice by slice are in [docs/PLAN.md](docs/PLAN.md).
+Built with AI coding agents (Claude Code). The plan is in [docs/PLAN.md](docs/PLAN.md). What comes next, and what blocks it, is the [road map](https://github.com/Doofess/marshell/issues/236). A slice's decisions are in its spec issue, linked from the road map; PLAN.md section 9 holds the decisions of the slices built before the spec issues, as history.
 
 ## License
 
