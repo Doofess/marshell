@@ -241,3 +241,28 @@ describe("route-cargo: Monitor is refused with the wrapper hint", () => {
   test("cargo fmt is left alone", () => untouched("cargo fmt --all --check", "Monitor"));
   test("a build already through the lock is left alone", () => untouched(`${L}cargo build 2>&1 | grep -m1 error`, "Monitor"));
 });
+
+describe("route-cargo: a tauri dev in Monitor is refused with the live-check script as the hint (#270)", () => {
+  // Why: the bare wrapper would start the dev app against the real homes, which guard-shell's S6 refuses; the
+  // live-check script takes the lock and sets every scratch home, so it is the safe next try.
+  const LIVE =
+    "The dev app runs only in a live check, through the live-check script, which takes the machine-wide cargo lock and sets every home to a scratch folder: from the checkout's root, pwsh -NoProfile -File .claude/skills/marshell-live-check/live-check.ps1 start -Scratch <new folder>, as the marshell-live-check skill says.";
+  const refused = (command) =>
+    assert.deepEqual(JSON.parse(route(command, "Monitor").out), {
+      hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: LIVE },
+    });
+  test("pnpm tauri dev, with a hint that names a script that exists", () => {
+    refused("pnpm tauri dev");
+    assert.ok(fs.existsSync(path.join(ROOT, ".claude", "skills", "marshell-live-check", "live-check.ps1")));
+  });
+  test("pnpm run tauri dev, with its output piped", () => refused("pnpm run tauri dev 2>&1 | grep -m1 error"));
+  test("cargo tauri dev", () => refused("cargo tauri dev"));
+  test("a tauri dev beside another build", () => refused("cargo build && pnpm tauri dev"));
+  test("Bash and PowerShell still only rewrite a tauri dev", () => {
+    for (const tool of ["Bash", "PowerShell"]) {
+      const out = JSON.parse(route("pnpm tauri dev", tool).out).hookSpecificOutput;
+      assert.equal("permissionDecision" in out, false, JSON.stringify(out));
+      assert.ok(out.updatedInput.command.endsWith("pnpm tauri dev"), out.updatedInput.command);
+    }
+  });
+});

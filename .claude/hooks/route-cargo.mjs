@@ -1,7 +1,8 @@
 // PreToolUse hook for Bash, PowerShell and Monitor (#259): every cargo command, and every pnpm script that builds Rust,
 // runs through the machine-wide cargo lock (cargo-lock.mjs). For Bash and PowerShell it rewrites the command in place,
 // putting `node '<lock>'` in front of each such segment, and leaves the decision to the normal permission flow;
-// Monitor's rewrites aren't documented, so there it refuses with the same command as a hint. Plain Node, no Claude Code variables: Copilot CLI loads this hook too.
+// Monitor's rewrites aren't documented, so there it refuses with the same command as a hint (for a tauri dev, the
+// live-check script). Plain Node, no Claude Code variables: Copilot CLI loads this hook too.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,6 +19,10 @@ const prefix = (tool) => `node ${QUOTED[tool]} `;
 const REWRITTEN = new Set(["Bash", "PowerShell"]);
 const MONITOR =
   `Monitor commands can't be rerouted, so run cargo there through the machine-wide cargo lock, which keeps parallel builds from running rustc out of memory: ${prefix("Bash")}cargo <args>, or ${prefix("Bash")}pnpm <script>.`;
+// Why a tauri dev gets its own hint: the bare wrapper would start the dev app against the real homes, which
+// guard-shell.mjs's S6 refuses; the live-check script takes the lock and sets every scratch home.
+const MONITOR_DEV =
+  "The dev app runs only in a live check, through the live-check script, which takes the machine-wide cargo lock and sets every home to a scratch folder: from the checkout's root, pwsh -NoProfile -File .claude/skills/marshell-live-check/live-check.ps1 start -Scratch <new folder>, as the marshell-live-check skill says.";
 
 // The package.json scripts that run cargo; route-cargo.test.mjs fails when package.json gains one that isn't listed.
 const RUST_SCRIPTS = new Set(["build:hook", "build:hook:release"]);
@@ -46,23 +51,35 @@ function buildsRust(name, args) {
   return args[0] !== "exec" && RUST_SCRIPTS.has(rest[0]);
 }
 
-/** The offsets in `command` of the command words to put the lock in front of. */
+/** Whether a command that builds Rust is a `tauri dev`: `pnpm [run|exec] tauri dev` or `cargo tauri dev`. */
+function tauriDev(name, args) {
+  const rest = name === "pnpm" && (args[0] === "run" || args[0] === "exec") ? args.slice(1) : args;
+  const words = rest.filter((a) => !a.startsWith("-"));
+  return words[0] === "tauri" && words[1] === "dev";
+}
+
+/** `starts`: the offsets in `command` of the command words to put the lock in front of; `dev`: whether one is a tauri dev. */
 function routeStarts(command, tool) {
   const candidates = [...command.matchAll(CANDIDATE)].map((m) => m.index);
-  if (!candidates.length) return [];
+  const starts = [];
+  let dev = false;
+  if (!candidates.length) return { starts, dev };
   let marked = command;
   for (let k = candidates.length - 1; k >= 0; k--) {
     marked = `${marked.slice(0, candidates[k])}\u0001${k}\u0001${marked.slice(candidates[k])}`;
   }
-  const starts = [];
   for (const seg of tokenize(readable(marked, tool))) {
     const at = commandIndex(seg.words);
     if (at < 0) continue;
     const m = MARKER.exec(seg.words[at].t);
+    const name = programName(seg.words[at].t.replace(MARKERS, ""), true);
     const args = seg.words.slice(at + 1).map((w) => w.t.replace(MARKERS, ""));
-    if (m && buildsRust(programName(seg.words[at].t.replace(MARKERS, ""), true), args)) starts.push(candidates[Number(m[1])]);
+    if (m && buildsRust(name, args)) {
+      starts.push(candidates[Number(m[1])]);
+      if (tauriDev(name, args)) dev = true;
+    }
   }
-  return starts;
+  return { starts, dev };
 }
 
 function emit(hookSpecificOutput) {
@@ -81,10 +98,10 @@ function main() {
   const command = toolInput?.command;
   if (!REWRITTEN.has(tool) && tool !== "Monitor") return;
   if (typeof command !== "string" || !command.trim()) return;
-  const starts = routeStarts(command, tool);
+  const { starts, dev } = routeStarts(command, tool);
   if (!starts.length) return;
   if (!REWRITTEN.has(tool)) {
-    emit({ permissionDecision: "deny", permissionDecisionReason: MONITOR });
+    emit({ permissionDecision: "deny", permissionDecisionReason: dev ? MONITOR_DEV : MONITOR });
     return;
   }
   let rewritten = command;

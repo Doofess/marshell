@@ -742,6 +742,46 @@ describe('the instruction files (#262)', () => {
   });
 });
 
+describe("the shell guard's reach (#270)", () => {
+  const shellGuards = () =>
+    (settings.hooks?.PreToolUse ?? []).flatMap((group) =>
+      group.hooks.filter((hook) => hook.command.includes('.claude/hooks/guard-shell.mjs')).map((hook) => ({ group, hook })),
+    );
+
+  test('guard-shell reads Bash, PowerShell and Monitor commands, and fails closed', () => {
+    assert.equal(shellGuards().length, 1);
+    const { group, hook } = shellGuards()[0];
+    // Why Monitor: the lead and general-purpose agents hold it, and it runs a shell command, so S1 to S9 must reach it.
+    assert.deepEqual(group.matcher.split('|').sort(), ['Bash', 'Monitor', 'PowerShell']);
+    assert.equal(hook.onFailure, 'block');
+  });
+
+  test("the Read tool is denied each sign-in file S4 refuses in the shell", () => {
+    // Why: S4 covers only shell commands; these entries keep the Read tool off the same files.
+    const deny = settings.permissions?.deny ?? [];
+    for (const file of ['~/.claude/.credentials.json', '~/.codex/auth.json', '~/.gemini/oauth_creds.json', '~/.qwen/oauth_creds.json']) {
+      assert.ok(deny.includes(`Read(${file})`), file);
+    }
+  });
+
+  test("S6's scratch set, AGENTS.md's live-check list and the homes live-check.ps1 sets are one set", () => {
+    // Why: S6 refuses an app start without each variable, so a home the script sets and S6 doesn't require lets a
+    // hand-written start reach a real home, and one S6 requires that the script doesn't set refuses every live check.
+    const guard = readFileSync(path.join(ROOT, '.claude', 'hooks', 'guard-shell.mjs'), 'utf8');
+    const s6 = /const SCRATCH_SET = \[([^\]]*)\]/.exec(guard)[1].match(/[A-Z][A-Z0-9_]+/g).sort();
+    const line = readFileSync(path.join(ROOT, 'AGENTS.md'), 'utf8').split(/\r?\n/).find((l) => l.startsWith('- A live check gives Marshell'));
+    assert.ok(line, "AGENTS.md's live-check line");
+    const agents = [...line.matchAll(/`([A-Z][A-Z0-9_]+)`/g)].map((m) => m[1]).sort();
+    const script = readFileSync(path.join(ROOT, '.claude', 'skills', 'marshell-live-check', 'live-check.ps1'), 'utf8');
+    const start = /^function Start-DevApp[\s\S]*?^\}/m.exec(script)[0];
+    // Not homes: the build's own CARGO_HOME and RUSTUP_HOME stay the real ones, and the webview flag opens CDP.
+    const notHomes = ['CARGO_HOME', 'RUSTUP_HOME', 'WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'];
+    const sets = [...new Set([...start.matchAll(/\$env:([A-Z][A-Z0-9_]+)\s*=(?!=)/g)].map((m) => m[1]))].filter((n) => !notHomes.includes(n)).sort();
+    assert.deepEqual(agents, s6, "AGENTS.md's list against S6's");
+    assert.deepEqual(sets, s6, "live-check.ps1's Start-DevApp against S6's");
+  });
+});
+
 // ---- agent files and skills say what is true for each agent, once (#271) ------------------------------------------
 
 // Why: a background subagent's foreground call moves to the background at 180 s whatever its `timeout` (probed

@@ -1,11 +1,13 @@
-// PreToolUse guard for Bash and PowerShell: rules S1 to S8 of SCOPE.md and the live-check rules.
+// PreToolUse guard for Bash, PowerShell and Monitor: rules S1 to S9 of SCOPE.md and the live-check rules.
 // A rule matches only where a command word starts a segment, so mentioning a command is never running it.
 import fs from "node:fs";
 import { spawnSync } from "node:child_process";
-import { ask, canon, deny, findGitRoot, homeKey, isMarshellRoot, key, runHook, toAbs } from "./lib.mjs";
-import { ASSIGNMENT, GIT_GLOBAL_VALUE, commandOf, programName, stripBodies, tokenize } from "./shell-words.mjs";
+import { P, ask, canon, deny, findGitRoot, homeKey, isMarshellRoot, key, runHook, toAbs } from "./lib.mjs";
+import { ASSIGNMENT, GIT_GLOBAL_VALUE, commandIndex, commandOf, programName, stripBodies, tokenize } from "./shell-words.mjs";
 
-const SHELL_TOOLS = new Set(["Bash", "PowerShell"]);
+// Why Monitor: the lead and general-purpose agents hold it and it runs a shell command, so S1 to S9 must reach it.
+// Its command is read like Bash's, as git-guard.mjs and route-cargo.mjs read it; this guard reads every tool's alike.
+const SHELL_TOOLS = new Set(["Bash", "PowerShell", "Monitor"]);
 
 const S1 = "Stop processes by PID only, after listing the tree: real agent CLIs run on this machine (SCOPE.md).";
 const S2 = "Don't delete a variable-built path recursively. Use a literal scratch path, and ask before cleaning scratch folders.";
@@ -15,7 +17,9 @@ const S3D =
 const S4 = "Credential files and the real Marshell token are off limits (SCOPE.md). A live check reads its scratch home's token.";
 const S5 = "Don't name a test binary like a real CLI. Use a name like codex-marshell-test.exe.";
 const S6 =
-  "A live check runs with MARSHELL_HOME, CLAUDE_CONFIG_DIR, MARSHELL_CLAUDE_SETTINGS and MARSHELL_DEFAULT_FOLDER set to scratch folders. See the marshell-live-check skill.";
+  "The app starts only in a live check, with MARSHELL_HOME, MARSHELL_DEFAULT_FOLDER, MARSHELL_DOWNLOADS, MARSHELL_CLAUDE_SETTINGS, CLAUDE_CONFIG_DIR, CODEX_HOME, COPILOT_HOME, QWEN_HOME and USERPROFILE set to scratch folders (AGENTS.md), each exported or set on the start itself: run .claude/skills/marshell-live-check/live-check.ps1 start, as the marshell-live-check skill says.";
+const S6U =
+  "marshell uninstall with --yes, -y or piped input writes the real agent CLI configs, Codex's ~/.agents skill, ~/.gemini and the WSL distros, which no scratch variable fully redirects, so no session runs it. Plain marshell uninstall only shows what would change; the uninstall code is tested in-process with temporary homes.";
 const S7 = "This can't be undone. Confirm with the user first.";
 const S8 = "Run cargo fmt --all before a Rust commit.";
 const S9 = `Run agy only through the agy-ask skill's script (node .claude/skills/agy-ask/run.mjs <brief file> <output file>), which starts it read-only with no shell; from the shell itself only agy --version, --help or models. Text that mentions agy is fine as a message: -m, --grep, --title or --body, or a quoted heredoc, in git commit, tag, notes, log or show, or gh pr or issue. To search for the word, use the Grep tool.`;
@@ -145,7 +149,8 @@ function listsProcessesByName(cmd) {
 }
 
 const RM_FLAGS =/^-[rRfiIvdx]*[rR][rRfiIvdx]*$|^--recursive$|^-r(e(c(u(r(s(e)?)?)?)?)?)?$/i;
-const SENSITIVE_SUFFIXES = ["/.codex/auth.json", "/.marshell/run/endpoint.json"];
+// Codex's sign-in, Antigravity's and Qwen Code's (both keep Gemini CLI's oauth_creds.json), and Marshell's token.
+const SENSITIVE_SUFFIXES = ["/.codex/auth.json", "/.gemini/oauth_creds.json", "/.qwen/oauth_creds.json", "/.marshell/run/endpoint.json"];
 
 function isEnvFile(base) {
   if (base === ".env") return true;
@@ -231,31 +236,152 @@ function isTauriDev(name, args) {
   return name === "tauri" && toks[1] === "dev";
 }
 
+// S6 and S6U read through the cargo-lock wrapper, the form AGENTS.md gives the other agent CLIs and route-cargo.mjs
+// writes: `node <path>/cargo-lock.mjs <command>` runs <command>. No other wrapper is read; crafted forms are #265's.
+function throughLock(cmd) {
+  if (cmd.name !== "node" || cmd.args.length < 2 || programName(cmd.args[0]) !== "cargo-lock.mjs") return cmd;
+  return { name: programName(cmd.args[1]), word: cmd.args[1], args: cmd.args.slice(2) };
+}
+
 /**
- * S6: whether the same command sets `name` to something non-empty, and whether any value it sets points into the real
- * home's .marshell or .claude folder, or at ~/.claude.json.
+ * `cargo run`'s targets (the values of -p, --package and --bin), its --manifest-path and the arguments after `--`;
+ * null for other cargo commands.
  */
-function envSetting(command, name) {
-  // `$env:NAME = value` (PowerShell) or `NAME=value` straight after the equals sign (so `NAME= cmd` is empty).
-  const assign = new RegExp(`(?:\\$\\{?env:${name}\\}?\\s*=\\s*|(?<![\\w$:])${name}=)("([^"]*)"|'([^']*)'|[^\\s;&|)]*)`, "gi");
+function cargoRun(name, args) {
+  if (name !== "cargo") return null;
+  const dash = args.indexOf("--");
+  const own = dash < 0 ? args : args.slice(0, dash);
+  // `r` is cargo's built-in alias for run.
+  if (!["run", "r"].includes(own.find((a) => !a.startsWith("-") && !a.startsWith("+")))) return null;
+  const targets = [];
+  let manifest = null;
+  for (let i = 0; i < own.length; i++) {
+    const m = /^(?:--package=|--bin=|-p)(.+)$/.exec(own[i]);
+    if (m) targets.push(m[1]);
+    else if (["-p", "--package", "--bin"].includes(own[i]) && i + 1 < own.length) targets.push(own[++i]);
+    else if (own[i].startsWith("--manifest-path=")) manifest = own[i].slice("--manifest-path=".length);
+    else if (own[i] === "--manifest-path" && i + 1 < own.length) manifest = own[++i];
+  }
+  return { targets, manifest, rest: dash < 0 ? [] : args.slice(dash + 1) };
+}
+
+/** Whether `dir` is a Marshell checkout's src-tauri folder or inside it, where cargo run with no target runs the app. */
+function inAppCrate(dir) {
+  const parts = dir.replace(/\\/g, "/").split("/");
+  const at = parts.map((p) => p.toLowerCase()).lastIndexOf("src-tauri");
+  return at > 0 && isMarshellRoot(parts.slice(0, at).join("/"));
+}
+
+const APP = "marshell-app";
+// Programs that start the program they are given: a word among their arguments that names the app starts it. cmd
+// runs only the word after its /c or /k as a program (`cmd /c dir <app's path>` only lists it), and when that word is
+// start, start's own arguments (`cmd /c start "" <app>`, cmd's detached start).
+const LAUNCHERS = new Set(["start-process", "saps", "start", "invoke-item", "ii"]);
+const launched = (cmd) => {
+  if (LAUNCHERS.has(cmd.name)) return cmd.args;
+  const c = cmd.name === "cmd" ? cmd.args.findIndex((a) => /^\/[ck]$/i.test(a)) : -1;
+  if (c < 0) return [];
+  const rest = cmd.args.slice(c + 1);
+  return programName(rest[0] ?? "", true) === "start" ? rest.slice(1) : rest.slice(0, 1);
+};
+
+/** The marshell CLI's arguments when the command runs it (the binary, or cargo run of its crate); else null. */
+function cliArgs(cmd) {
+  if (programName(cmd.word, true) === "marshell") return cmd.args;
+  const run = cargoRun(cmd.name, cmd.args);
+  return run && run.targets.some((t) => t === "marshell-cli" || t === "marshell") ? run.rest : null;
+}
+
+/**
+ * S6: whether a command run in `dir` starts the app: `tauri dev`, the app binary run directly, cargo run of the app's
+ * crate (by name, by its manifest, or in its folder), or `marshell new|focus --start`, which launches the app with
+ * the caller's env.
+ */
+function startsApp(cmd, dir) {
+  if (isTauriDev(cmd.name, cmd.args) || programName(cmd.word, true) === APP) return true;
+  if (launched(cmd).some((a) => programName(pathPart(a), true) === APP)) return true;
+  const run = cargoRun(cmd.name, cmd.args);
+  if (run?.targets.includes(APP)) return true;
+  if (run && !run.targets.length && inAppCrate(run.manifest ? P.dirname(toAbs(run.manifest, dir)) : dir)) return true;
+  const cli = cliArgs(cmd);
+  return !!cli && ["new", "focus"].includes((cli[0] ?? "").toLowerCase()) && cli.includes("--start");
+}
+
+/** S6U: `marshell uninstall` with consent: --yes, -y, or input piped (`piped`) or redirected in. */
+function uninstallsWithConsent(cmd, piped) {
+  const cli = cliArgs(cmd);
+  if (!cli || (cli[0] ?? "").toLowerCase() !== "uninstall") return false;
+  return piped || cli.slice(1).some((a) => a === "--yes" || a === "-y" || a.startsWith("<"));
+}
+
+// S6: the scratch set AGENTS.md lists for a live check, which the live-check script sets (setup-contract.test.mjs
+// keeps the three equal). Why all of them: a brief that named four once let a run write the real
+// ~/.claude/settings.json, and each of the others moves real files.
+const SCRATCH_SET = [
+  "MARSHELL_HOME", "MARSHELL_DEFAULT_FOLDER", "MARSHELL_DOWNLOADS", "MARSHELL_CLAUDE_SETTINGS", "CLAUDE_CONFIG_DIR", "CODEX_HOME",
+  "COPILOT_HOME", "QWEN_HOME", "USERPROFILE",
+];
+// The real homes no scratch variable may name: the home folder itself, ~/.claude.json, and these folders in it with
+// anything inside (Marshell's, each agent CLI's, Codex's skills folder, the app's default folder and Downloads).
+const REAL_DIRS = [".marshell", ".claude", ".codex", ".copilot", ".gemini", ".qwen", ".agents", "Marshell", "Downloads"];
+// `$env:NAME = value` in PowerShell, which sets the process's environment wherever it stands in the command.
+const PS_ASSIGN = new RegExp(`\\$\\{?env:(${SCRATCH_SET.join("|")})\\}?\\s*=(?!=)\\s*("([^"]*)"|'([^']*)'|[^\\s;&|)]*)`, "gi");
+// USERPROFILE read in a value: the one the command set before it, if it set one (else lib.mjs reads the real one).
+const PROFILE_READ = /%USERPROFILE%|\$\{(?:env:)?USERPROFILE\}|\$(?:env:)?USERPROFILE(?![A-Za-z0-9_])/gi;
+
+/** Whether a value names a real home. */
+function realHome(value) {
   const home = homeKey();
-  let set = false;
-  let real = false;
-  for (const m of command.matchAll(assign)) {
-    const value = m[2] ?? m[3] ?? m[1];
-    if (value.trim()) set = true;
-    const v = key(canon(toAbs(value)));
-    if (v === `${home}/.claude.json`) real = true;
-    // The app's own default folder, Marshell in the real home folder, and anything in it: the app makes the whole path.
-    const own = key(`${home}/Marshell`);
-    if (v === own || v.startsWith(`${own}/`)) real = true;
-    for (const dir of [".marshell", ".claude"]) {
-      const base = `${home}/${dir}`;
-      if (v === base || v.startsWith(`${base}/`)) real = true;
+  const v = key(canon(toAbs(value)));
+  if (v === home || v === `${home}/.claude.json`) return true;
+  return REAL_DIRS.some((dir) => {
+    const base = key(`${home}/${dir}`);
+    return v === base || v.startsWith(`${base}/`);
+  });
+}
+
+/**
+ * The assignments that reach a start in Bash or Monitor, in order: `export NAME=value` (or `export NAME` of a plain
+ * assignment) in an earlier segment, then the start's own prefix (`NAME=value cmd`, `env NAME=value cmd`). A plain
+ * `NAME=value;` isn't exported, so the app doesn't see it.
+ */
+function bashAssignments(segs, at) {
+  const plain = new Map();
+  const out = [];
+  const split = (w) => [w.slice(0, w.indexOf("=")), w.slice(w.indexOf("=") + 1)];
+  for (const seg of segs.slice(0, at)) {
+    const words = seg.words.map((w) => w.t);
+    const cmd = commandOf(seg.words);
+    if (!cmd && words.every((w) => ASSIGNMENT.test(w))) for (const w of words) plain.set(...split(w));
+    else if (cmd?.name === "export") {
+      for (const a of cmd.args) {
+        if (ASSIGNMENT.test(a)) out.push(split(a));
+        else if (plain.has(a)) out.push([a, plain.get(a)]);
+      }
     }
   }
-  return { set, real };
+  const words = segs[at].words;
+  const ci = commandIndex(words);
+  for (const w of words.slice(0, ci < 0 ? words.length : ci)) if (ASSIGNMENT.test(w.t)) out.push(split(w.t));
+  return out;
 }
+
+/** S6: whether the assignments, in order, set every variable of the scratch set to something non-empty and not real. */
+function scratchSet(assignments) {
+  const last = new Map();
+  let profile = null;
+  for (const [rawName, raw] of assignments) {
+    const name = rawName.toUpperCase();
+    if (!SCRATCH_SET.includes(name)) continue;
+    const value = profile === null ? raw : raw.replace(PROFILE_READ, () => profile);
+    last.set(name, value.trim() !== "" && !realHome(value));
+    if (name === "USERPROFILE" && value.trim()) profile = value;
+  }
+  return SCRATCH_SET.every((name) => last.get(name) === true);
+}
+
+/** The scratch assignments of a PowerShell command, in order. */
+const psAssignments = (body) => [...body.matchAll(PS_ASSIGN)].map((m) => [m[1], m[3] ?? m[4] ?? m[2]]);
 
 /** S8: whether `target` is a checkout of this repo with staged Rust files that `cargo fmt --all --check` rejects. */
 function rustNeedsFmt(target) {
@@ -274,7 +400,8 @@ function rustNeedsFmt(target) {
   return fmt.status !== 0;
 }
 
-function evaluate(command, cwd) {
+/** `lang` is "PowerShell" or "Bash" (Monitor's commands run in Bash); only S6's reading of assignments differs. */
+function evaluate(command, cwd, lang) {
   const body = stripBodies(command);
   const segs = tokenize(body);
   let denial = null;
@@ -290,7 +417,7 @@ function evaluate(command, cwd) {
   // S9: a command that names agy runs only as agy --version, --help or models; a headless run goes through run.mjs.
   if (namesAgy(command, body, segs) && !agyInfoOnly(segs)) found(deny(S9));
 
-  for (const seg of segs) {
+  for (const [at, seg] of segs.entries()) {
     const cmd = commandOf(seg.words);
     // A pipeline continues across | and across the parentheses of a script block or `(...).Method()`.
     if (seg.sep !== "|" && seg.sep !== "(" && seg.sep !== ")") head = cmd;
@@ -327,19 +454,14 @@ function evaluate(command, cwd) {
       if (args.some((a) => ["claude.exe", "codex.exe"].includes(lastSegment(a)))) found(deny(S5));
     }
 
-    // S6: tauri dev outside scratch folders
-    if (isTauriDev(name, args)) {
-      const home = envSetting(body, "MARSHELL_HOME");
-      const config = envSetting(body, "CLAUDE_CONFIG_DIR");
-      const settings = envSetting(body, "MARSHELL_CLAUDE_SETTINGS");
-      // The app makes its default folder at start, so without a scratch one it makes Marshell in the real home folder.
-      const folder = envSetting(body, "MARSHELL_DEFAULT_FOLDER");
-      const all = [home, config, settings, folder];
-      if (all.some((e) => !e.set || e.real)) found(deny(S6));
-    }
+    // S6: a start of the app without the whole scratch set; S6U: uninstall with consent, whatever the env. Both read
+    // through the cargo-lock wrapper.
+    const run = throughLock(cmd);
+    if (startsApp(run, dir) && !scratchSet(lang === "PowerShell" ? psAssignments(body) : bashAssignments(segs, at))) found(deny(S6));
+    if (uninstallsWithConsent(run, seg.sep === "|")) found(deny(S6U));
 
     // directory changes, for S8
-    if (["cd", "chdir", "set-location", "sl", "pushd"].includes(name)) {
+    if (["cd", "chdir", "set-location", "sl", "pushd", "push-location"].includes(name)) {
       const target = plain.find((a) => a.toLowerCase() !== "/d" && a !== "-");
       if (target && dir) dir = toAbs(target, dir);
     }
@@ -384,5 +506,6 @@ runHook((input) => {
   if (!SHELL_TOOLS.has(input.tool_name)) return null;
   const command = input.tool_input?.command;
   if (typeof command !== "string" || !command.trim()) return null;
-  return evaluate(command, typeof input.cwd === "string" && input.cwd ? input.cwd : process.cwd());
+  const cwd = typeof input.cwd === "string" && input.cwd ? input.cwd : process.cwd();
+  return evaluate(command, cwd, input.tool_name === "PowerShell" ? "PowerShell" : "Bash");
 });

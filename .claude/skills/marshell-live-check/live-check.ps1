@@ -23,7 +23,8 @@ Nothing here deletes a folder. With -CodexAuth, start copies ~/.codex/auth.json 
        to the real ones first. start and restart also set MARSHELL_DOWNLOADS to <Scratch>\home\Downloads, where
        "Save screenshot" then writes (the core's Downloads folder doesn't follow USERPROFILE), and
        MARSHELL_DEFAULT_FOLDER to <Scratch>\home\Marshell, the default folder the app then makes and starts
-       shells in (the home folder Windows reports doesn't follow USERPROFILE either). With -AgyAuth, it also copies ~/.gemini/oauth_creds.json and google_accounts.json into
+       shells in (the home folder Windows reports doesn't follow USERPROFILE either), and QWEN_HOME to
+       <Scratch>\home\.qwen (Qwen reads it before the profile). With -AgyAuth, it also copies ~/.gemini/oauth_creds.json and google_accounts.json into
        <Scratch>\home\.gemini (nothing else), and stop deletes those two copies.
        With -QwenFake, start also runs fake-openai.mjs (a scripted OpenAI-compatible model on 127.0.0.1:-QwenPort,
        logging every request to <Scratch>\qwen-fake.jsonl), points OPENAI_BASE_URL, OPENAI_API_KEY and OPENAI_MODEL
@@ -212,6 +213,10 @@ function Start-DevApp([string]$RepoPath, $Homes, [string]$LogName) {
     if (-not $env:CARGO_HOME) { $env:CARGO_HOME = Join-Path $HOME '.cargo' }
     if (-not $env:RUSTUP_HOME) { $env:RUSTUP_HOME = Join-Path $HOME '.rustup' }
     $env:USERPROFILE = $Homes.agyHome
+    # Qwen Code and the core read QWEN_HOME before the profile, so one in the caller's env would reach a real Qwen home.
+    # This one is the scratch profile's .qwen, where -QwenFake writes its settings.
+    $env:QWEN_HOME = Join-Path $Homes.agyHome '.qwen'
+    Write-Host "QWEN_HOME=$($env:QWEN_HOME)"
     # The core asks the system for the Downloads folder, which doesn't follow USERPROFILE: a page's screenshot would
     # land in the person's real Downloads. start made this folder; restart finds it there.
     $env:MARSHELL_DOWNLOADS = Join-Path $Homes.agyHome 'Downloads'

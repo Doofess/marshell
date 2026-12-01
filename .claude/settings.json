@@ -27,6 +27,8 @@
     "deny": [
       "Read(~/.claude/.credentials.json)",
       "Read(~/.codex/auth.json)",
+      "Read(~/.gemini/oauth_creds.json)",
+      "Read(~/.qwen/oauth_creds.json)",
       "Read(~/.marshell/run/endpoint.json)",
       "Read(**/.env)",
       "Read(**/.env.*)",
@@ -50,7 +52,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "Bash|PowerShell",
+        "matcher": "Bash|PowerShell|Monitor",
         "hooks": [
           {
             "type": "command",
