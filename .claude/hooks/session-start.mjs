@@ -5,11 +5,24 @@ import { readFileSync, existsSync, realpathSync, statSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
+import { performance } from 'node:perf_hooks';
 import { findGitRoot, key } from './lib.mjs';
 
-// The hook's own budget is 5 s. At most four git calls and one python call run one after another:
-// 400 + 400 + 2000 + 400 + 1000 ms. A call that fails or times out returns null, and the note then says "unknown" or
-// says nothing rather than guessing. windowsHide: no console window flashes up or takes focus on Windows.
+// The hook's own budget is 5 s, and a hook cut off by it loses the whole note. The branch and status lines come first,
+// from up to three git calls (400 + 400 + 2000 ms). The optional checks (the gate's cause, the identity, the plugin)
+// start only while less than OPTIONAL_MS has passed since the process started, node's start-up included, and each of
+// their child calls gets at most what is left of it, so the note is written about 3 s in, plus one child's kill.
+// SESSION_NOTE_OPTIONAL_MS lowers the threshold, for the tests; it can't raise it.
+const OPTIONAL_MS = (() => {
+  const v = Number(process.env.SESSION_NOTE_OPTIONAL_MS?.trim() || NaN);
+  return Number.isFinite(v) && v >= 0 ? Math.min(v, 3000) : 3000;
+})();
+const left = () => OPTIONAL_MS - performance.now();
+/** A child call's timeout: its own, cut to what is left of the optional checks' time. */
+const within = (ms) => Math.max(1, Math.min(ms, Math.floor(left())));
+
+// A call that fails or times out returns null, and the note then says "unknown" or says nothing rather than guessing.
+// windowsHide: no console window flashes up or takes focus on Windows.
 // `ok` lists the exit statuses that count as an answer (git config's 1 is "no such key").
 function git(cwd, args, timeout = 400, ok = [0]) {
   const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout, windowsHide: true });
@@ -49,7 +62,7 @@ function gateWarning(settings) {
   if (!JSON.stringify(settings?.hooks ?? {}).includes('pre-merge-review/gate.py')) return null;
   const causes = [];
   // A timeout says nothing: python may only be slow to start.
-  const py = spawnSync('python', ['-I', '-S', '-c', ''], { stdio: 'ignore', timeout: 1000, windowsHide: true });
+  const py = spawnSync('python', ['-I', '-S', '-c', ''], { stdio: 'ignore', timeout: within(1000), windowsHide: true });
   if (py.error && py.error.code !== 'ETIMEDOUT') causes.push(`python doesn't start (${py.error.code ?? py.error.message})`);
   else if (!py.error && py.status !== 0) causes.push(`python exits ${py.status}`);
   // The hook's shell expands ~ from HOME, as this hook's own command line ran in it.
@@ -63,7 +76,7 @@ function gateWarning(settings) {
 // through git, so the global and system config count; a failed read says nothing.
 function identityWarning(cwd) {
   // Exit 1 is git config's "no such key"; anything else is a failed read.
-  const out = git(cwd, ['config', '--get-regexp', '^user\\.(name|email)$'], 400, [0, 1]);
+  const out = git(cwd, ['config', '--get-regexp', '^user\\.(name|email)$'], within(400), [0, 1]);
   if (out === null) return null;
   const value = {};
   for (const line of out.split(/\r?\n/)) {
@@ -105,7 +118,9 @@ function pluginWarning(root, settings) {
   if (settings?.enabledPlugins?.[MATT] !== true) return null;
   const main = mainCheckout(root);
   if (!main) return null;
-  const record = readJson(path.join(os.homedir(), '.claude', 'plugins', 'installed_plugins.json'));
+  // CLAUDE_CONFIG_DIR moves Claude Code's config folder, the plugins record with it; blank counts as unset.
+  const config = process.env.CLAUDE_CONFIG_DIR?.trim() || path.join(os.homedir(), '.claude');
+  const record = readJson(path.join(config, 'plugins', 'installed_plugins.json'));
   const entries = record?.plugins?.[MATT];
   const installed =
     Array.isArray(entries) &&
@@ -137,8 +152,16 @@ function main() {
   const out = [`${where}, ${changes}.`];
 
   const settings = readJson(path.join(root, '.claude', 'settings.json'));
-  const warnings = [gateWarning(settings), identityWarning(cwd)];
-  if (settings !== undefined) warnings.push(localSettingsWarning(root), pluginWarning(root, settings));
+  const warnings = [];
+  const optional = (check) => {
+    if (left() > 0) warnings.push(check());
+  };
+  optional(() => gateWarning(settings));
+  optional(() => identityWarning(cwd));
+  if (settings !== undefined) {
+    warnings.push(localSettingsWarning(root));
+    optional(() => pluginWarning(root, settings));
+  }
   for (const warning of warnings) if (warning) out.push(warning);
 
   process.stdout.write(
