@@ -759,9 +759,22 @@ describe("PowerShell: a script block's brace with no space after it", () => {
   test("builder: a block comment with an apostrophe, then {git stash", () =>
     refused(ps("builder", "<# the merger's step #> & {git stash}"), "builder", "git stash"));
   // The owner's decision (review round 2): a brace is a script block's only at a token's edge, never inside a word.
-  for (const [command, fragment] of [["% {git push}", "a push"], ["& {git stash}", "git stash"], ["git reset HEAD@{1} --hard", "git reset --hard"]]) {
+  // A brace after `)` or another brace is at a token's edge too.
+  const edges = [
+    ["% {git push}", "a push"],
+    ["& {git stash}", "git stash"],
+    ["git reset HEAD@{1} --hard", "git reset --hard"],
+    ["if ($true){git push}", "a push"],
+    ["& {& {git stash}}", "git stash, which takes"],
+    ["1..2 | % {if ($_){git push origin main}}", "a push"],
+  ];
+  for (const [command, fragment] of edges) {
     test(`builder: ${command}`, () => refused(ps("builder", command), "builder", fragment));
   }
+  test("builder: git stash drop stash@{0} --quiet still reads stash@{0} as a word", () =>
+    refused(ps("builder", "git stash drop stash@{0} --quiet"), "builder", "git stash"));
+  test("merger: a braced variable stays one word, so git -C ${env:X} is read", () =>
+    refused(ps("merger", "git -C ${env:X} push origin main"), "merger", "a push of main"));
   for (const command of ["git log -1 HEAD@{1}", "git show stash@{0} --stat", "gh api repos/{owner}/{repo}/issues/252 --jq .author_association"]) {
     test(`builder: ${command} passes`, () => allowed(ps("builder", command)));
   }

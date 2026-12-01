@@ -5,9 +5,9 @@
  * A command's text as tokenize reads it, its bodies dropped (stripBodies). PowerShell text gets two fix-ups first: a
  * backslash escapes nothing there (`"C:\dir\"` ends at its last quote), so it reads as a slash; and a script block's
  * braces outside quotes start and end commands (`% {git push}`), so each gets a `;` beside it. A brace is a script
- * block's only at a token's edge (the owner's decision): a `{` at the start or after whitespace, `;`, `|`, `&` or `(`,
- * and its `}` before whitespace, `;`, `|`, `)` or the end. Inside a word (`HEAD@{1}`, `repos/{owner}`, `${env:X}`) a
- * brace and its partner stay part of the word.
+ * block's only at a token's edge (the owner's decision): a `{` at the start or after whitespace, `;`, `|`, `&`, `(`,
+ * `)` or another `{`, and its `}` before whitespace, `;`, `|`, `)`, another `}` or the end, or right after a `}`.
+ * Inside a word (`HEAD@{1}`, `repos/{owner}`, `${env:X}`) a brace and its partner stay part of the word.
  */
 export function readable(text, lang) {
   if (lang !== "PowerShell") return stripBodies(text);
@@ -20,12 +20,12 @@ export function readable(text, lang) {
     // A comment's text is dropped: an apostrophe in it would open a quote for tokenize.
     if (comment[i]) out += c;
     else if (c === "{") {
-      const block = i === 0 || /[\s;|&(]/.test(s[i - 1]);
+      const block = i === 0 || /[\s;|&(){]/.test(s[i - 1]);
       open.push(block);
       out += block ? "{;" : c;
     } else if (c === "}") {
       const opened = open.length ? open.pop() : true;
-      out += opened && (i + 1 === s.length || /[\s;|)]/.test(s[i + 1])) ? ";}" : c;
+      out += opened && (i + 1 === s.length || /[\s;|)}]/.test(s[i + 1]) || s[i - 1] === "}") ? ";}" : c;
     } else out += s[i];
   }
   return out;
