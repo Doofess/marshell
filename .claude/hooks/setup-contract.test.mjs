@@ -1117,4 +1117,29 @@ describe("friction fixes from spec #266's build (#276)", () => {
     assert.ok(pointer.includes('round budget') && pointer.includes('`marshell-ship`'), "the Flow line doesn't point at the budget");
     for (const part of ['#265', 'Important', 'two fix rounds']) assert.ok(!pointer.includes(part), `the pointer restates the rule: ${part}`);
   });
+
+  test("a copy made for a path test gets its own install, said once in ticket-loop and once in the test runner's file", () => {
+    // Why: on #269 a copy of a worktree had a junction to that worktree's node_modules, and pnpm's pre-run install in
+    // the copy emptied the real one. Only the two files whose agents run tests in a copy or another checkout say it.
+    const homes = {
+      'ticket-loop': sectionOf(loopSkill(), 'Commands'),
+      'test-runner': sectionOf(readAgent('test-runner').body, 'Run'),
+    };
+    for (const [name, section] of Object.entries(homes)) {
+      const line = section.split('\n').find((l) => l.includes('path test'));
+      assert.ok(line, `${name} has no line on a copy for a path test`);
+      for (const part of ['gets its own `pnpm install --frozen-lockfile`', '#269']) {
+        assert.ok(line.includes(part), `${name}'s line lacks "${part}"`);
+      }
+    }
+    const others = [
+      ...readdirSync(path.join(ROOT, '.claude', 'agents')).filter((f) => f !== 'test-runner.md').map((f) => path.join('.claude', 'agents', f)),
+      ...readdirSync(path.join(ROOT, '.claude', 'skills'))
+        .filter((d) => d !== LOOP && existsSync(path.join(ROOT, '.claude', 'skills', d, 'SKILL.md')))
+        .map((d) => path.join('.claude', 'skills', d, 'SKILL.md')),
+      'AGENTS.md',
+      'CLAUDE.md',
+    ];
+    for (const file of others) assert.ok(!readFileSync(path.join(ROOT, file), 'utf8').includes('path test'), `${file} repeats the line`);
+  });
 });
