@@ -127,7 +127,7 @@ export function hookShell() {
 
 // ---- the bash parse check ----------------------------------------------------------------------------------------
 //
-// Parses each Bash command a guard test let through with `bash -n -c`, and fails each one bash can't parse (#276 item 4).
+// Parses each Bash command a guard test let through with `bash -n`, and fails each one bash can't parse (#276 item 4).
 // Why: a guard test asserts only the guard's verdict, so a test can call honest a command bash can't parse, as
 // 76ea0e12's `echo "${x:-it's}"; cat <<EOF` was. `-n` reads and runs nothing, and bash reads no BASH_ENV under it, so
 // the commands need no sandbox. Whether bash runs git the guard missed is #265's (the owner's ruling on #276).
@@ -141,14 +141,19 @@ async function pool(tasks, workers) {
   await Promise.all(Array.from({ length: Math.min(workers, tasks.length) }, worker));
 }
 
-/** `bash -n -c <command>`, stdin and stdout closed: { status, stderr }. */
+/**
+ * `bash -n` with `command` on stdin: { status, stderr }. Why stdin: Git Bash's runtime rewrites an argument node didn't
+ * quote (globs, quotes, a newline), so `-c <command>` could hand bash other text (PR #279's review).
+ */
 function parse(exe, command) {
   return new Promise((resolve) => {
-    const child = spawn(exe, ["-n", "-c", command], { cwd: os.tmpdir(), windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
+    const child = spawn(exe, ["-n"], { cwd: os.tmpdir(), windowsHide: true, stdio: ["pipe", "ignore", "pipe"] });
     let stderr = "";
     child.stderr.on("data", (d) => (stderr += d));
+    child.stdin.on("error", () => {}); // bash that quit early; its status says so
     child.on("error", (e) => (stderr += e.message));
     child.on("close", (status) => resolve({ status, stderr }));
+    child.stdin.end(command);
   });
 }
 
@@ -159,7 +164,7 @@ function parse(exe, command) {
 export async function bashParseCheck(commands, { workers = 8 } = {}) {
   const exe = process.platform === "win32" ? gitBashPath() : "bash";
   if (!exe) return { skipped: "no Git Bash (neither CLAUDE_CODE_GIT_BASH_PATH nor a bash.exe beside git's install)" };
-  if (spawnSync(exe, ["-n", "-c", ":"], { windowsHide: true }).status !== 0) return { skipped: `${exe} doesn't run` };
+  if (spawnSync(exe, ["-n"], { input: ":", windowsHide: true }).status !== 0) return { skipped: `${exe} doesn't run` };
   const started = Date.now();
   const unique = [...new Set(commands)];
   const found = [];
