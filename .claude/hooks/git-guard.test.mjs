@@ -815,6 +815,20 @@ describe("a heredoc is read by the call that opened it, a wrapped shell's too (#
     }
   }
   for (const tool of ["Bash", "Monitor"]) {
+    for (const role of ["builder", "merger"]) {
+      // bash 5.3 reads a `'` in a double-quoted `${...}` as a quote, so `'}'` closes no brace and the `<<A` is text,
+      // while the stripper takes the next line as its body (PR #278's review).
+      for (const command of [
+        "echo \"${x:-'}'\"<<A\"}\"\ngit checkout .\nA",
+        "echo \"${x#'}'\"<<A\"}\"\ngit checkout .\nA",
+        "echo \"${x:-$'}'\"<<A\"}\"\ngit checkout .\nA",
+      ]) {
+        test(`${role}, ${tool}: ${JSON.stringify(command)} is refused`, () => refused(guard(role, command, { cwd: dir, tool }), role, TWO_WAYS));
+      }
+      // In an unquoted `${...}`, `'a'` is a quote that closes, and the `<<A` after it is still in the open brace.
+      test(`${role}, ${tool}: a \`<<\` after a quote in an unquoted \${...} is refused`, () =>
+        refused(guard(role, "echo ${x:-'a'<<A}\ngit checkout .\nA", { cwd: dir, tool }), role, TWO_WAYS));
+    }
     for (const command of [
       "git commit -m \"$(cat <<'EOF'\nfix: a thing\nEOF\n)\"",
       "cat <<EOF > f.txt\nhello\nEOF",

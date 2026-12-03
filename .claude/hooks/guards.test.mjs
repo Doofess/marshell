@@ -1467,6 +1467,18 @@ describe("S10 and a `<<` its two readers read differently (the owner's ruling on
     }
     test(`${tool}: a heredoc after a closed \${x} is bash's own, read over the pipe`, () =>
       denied(run("echo hi | bash -s${x}<<A\ngit checkout .\nA", { cwd: dir }), R.S10));
+    // bash 5.3 reads a `'` in a double-quoted `${...}` as a quote, so `'}'` closes no brace and the `<<A` is text,
+    // while the stripper takes the next line as its body (PR #278's review).
+    for (const c of [
+      "echo \"${x:-'}'\"<<A\"}\"\ngit checkout .\nA",
+      "echo \"${x#'}'\"<<A\"}\"\ngit checkout .\nA",
+      "echo \"${x:-$'}'\"<<A\"}\"\ngit checkout .\nA",
+    ]) {
+      test(`${tool}: ${JSON.stringify(c)} asks`, () => askedTwoWays(run(c, { cwd: dir })));
+    }
+    // In an unquoted `${...}`, `'a'` is a quote that closes, and the `<<A` after it is still in the open brace.
+    test(`${tool}: a \`<<\` after a quote in an unquoted \${...} asks`, () =>
+      askedTwoWays(run("echo ${x:-'a'<<A}\ngit checkout .\nA", { cwd: dir })));
   }
 });
 

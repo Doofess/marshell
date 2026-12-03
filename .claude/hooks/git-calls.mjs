@@ -84,8 +84,10 @@ export function readGit(command, cwd, lang) {
       const probe = tokenize(`${prefix}<<${mark} ${mark}`);
       const words = probe.at(-1)?.words ?? [];
       const word = words.at(-1)?.t === mark && words.at(-2)?.t.endsWith(`<<${mark}`);
-      // A `<<` inside `$(...)` or backticks is judged again by that substitution's own reading. Its body goes to a
-      // command that starts inside the substitution (`x=$(bash <<A`), never to the one around it.
+      // A `<<` inside `$(...)` or backticks: its body goes to a command that starts inside the substitution
+      // (`x=$(bash <<A`), never to the one around it, and one tokenize reads as a word of the command around it is read
+      // two ways. One tokenize reads as quoted text (`echo "$(bash <<A`) adds nothing here, and the substitution's
+      // reading below gets its text with the body already stripped, so that body goes unread: a known gap, on #265.
       // A `$(` the tokenizer reads in a comment (`true;# $( <<A`) opens none: its marker is dropped with the comment.
       const sub = subs.find((s) => s.start < f.at && f.at < s.end);
       const around = sub ? tokenize(`${body.slice(0, sub.start)}$${mark}`) : [];
@@ -336,7 +338,11 @@ function escaped(s, lang) {
   return n % 2 === 1;
 }
 
-/** Whether the end of `s` lies inside an open `${...}`; its word starts its quoting afresh, as bash reads it. */
+/**
+ * Whether the end of `s` lies inside an open `${...}`; its word starts its quoting afresh, as bash reads it.
+ * A `'` opens a quote even in a `${...}` inside double quotes: bash 5.3 reads it so, and reading it as text let
+ * `"${x:-'}'"<<A"}"` through (PR #278).
+ */
 function inBraces(s, lang) {
   const outer = []; // for each open `${`, the quote outside it
   let quote = null;
