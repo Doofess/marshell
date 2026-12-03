@@ -20,14 +20,40 @@ const ROOT = path.resolve(HERE, "..", "..");
 // ---- scratch repos -----------------------------------------------------------------------------------------------
 
 const IDENTITY = ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"];
-// Why: a GIT_DIR, GIT_WORK_TREE or GIT_INDEX_FILE from the caller's environment would aim these calls at another repo.
-const GIT_ENV = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_(DIR|WORK_TREE|INDEX_FILE)$/i.test(k)));
+// Why: a GIT_DIR, GIT_WORK_TREE or GIT_INDEX_FILE from the caller's environment would aim these calls at another repo,
+// and the PC's global and system config (tag.gpgSign, core.hooksPath, ones not yet thought of) would reach a scratch
+// repo, where a signed tag or a hook can wait on an editor or a key and hang the call. So the kit's git reads neither:
+// an empty global config, rather than one `-c` per known setting. Git for Windows reads `/dev/null` too (not `nul`).
+const GIT_ENV = {
+  ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_(DIR|WORK_TREE|INDEX_FILE|CONFIG\w*)$/i.test(k))),
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+};
+// Why: a call that still waits on something is ended, rather than hanging the reviewer's shell call or a test.
+const GIT_TIMEOUT = 60000;
 
 /** Runs git in `cwd` with a test identity; returns its trimmed stdout, and throws when it fails. */
 export function git(cwd, ...args) {
-  const r = spawnSync("git", [...IDENTITY, ...args], { cwd, encoding: "utf8", env: GIT_ENV, windowsHide: true });
+  const r = spawnSync("git", [...IDENTITY, ...args], { cwd, encoding: "utf8", env: GIT_ENV, windowsHide: true, timeout: GIT_TIMEOUT });
   if (r.status !== 0) throw new Error(`git ${args.join(" ")} failed in ${cwd}: ${(r.stderr || r.error?.message || "").trim()}`);
   return r.stdout.trim();
+}
+
+/**
+ * Throws unless each name a repo is built with is a ref name git reads as a name: one that starts with `-` reaches git
+ * as an option (`git branch --edit-description` opens an editor; PR #279's review).
+ */
+function checkNames({ branch = "main", integration = "agent-rollout", branches = [], tags = [], remoteBranches = [] }) {
+  const named = [
+    ...[branch, integration, ...branches].map((name) => ["refs/heads", name]),
+    ...tags.map((name) => ["refs/tags", name]),
+    ...remoteBranches.map((name) => ["refs/remotes/origin", name]),
+  ];
+  for (const [refs, name] of named) {
+    const ok = typeof name === "string" && !name.startsWith("-");
+    const r = ok && spawnSync("git", ["check-ref-format", `${refs}/${name}`], { env: GIT_ENV, windowsHide: true, timeout: GIT_TIMEOUT });
+    if (!ok || r.status !== 0) throw new Error(`${JSON.stringify(name)} can't be a name in ${refs}`);
+  }
 }
 
 /**
@@ -51,6 +77,7 @@ export function scratchRepo({
   if (conflict && (branch === integration || integration === "main")) {
     throw new Error("a conflict needs a branch other than the integration branch, and an integration branch other than main");
   }
+  checkNames({ branch, integration, branches, tags, remoteBranches });
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   try {
     build(dir, { branch, integration, commits, branches, tags, remoteBranches, conflict });
@@ -85,7 +112,7 @@ function build(dir, { branch, integration, commits, branches, tags, remoteBranch
     write("a.txt", "theirs\n");
     git(dir, "commit", "-q", "-am", "theirs");
     git(dir, "switch", "-q", branch);
-    const merge = spawnSync("git", [...IDENTITY, "merge", "-q", integration], { cwd: dir, encoding: "utf8", env: GIT_ENV, windowsHide: true });
+    const merge = spawnSync("git", [...IDENTITY, "merge", "-q", integration], { cwd: dir, encoding: "utf8", env: GIT_ENV, windowsHide: true, timeout: GIT_TIMEOUT });
     if (merge.status !== 1) throw new Error(`the merge of ${integration} should stop on a conflict: ${merge.stderr}`);
     write("b.txt", "an unrelated edit\n");
   }
@@ -127,7 +154,7 @@ export function hookShell() {
 
 // ---- the bash parse check ----------------------------------------------------------------------------------------
 //
-// Parses each Bash command a guard test let through with `bash -n -c`, and fails each one bash can't parse (#276 item 4).
+// Parses each Bash command a guard test let through with `bash -n`, and fails each one bash can't parse (#276 item 4).
 // Why: a guard test asserts only the guard's verdict, so a test can call honest a command bash can't parse, as
 // 76ea0e12's `echo "${x:-it's}"; cat <<EOF` was. `-n` reads and runs nothing, and bash reads no BASH_ENV under it, so
 // the commands need no sandbox. Whether bash runs git the guard missed is #265's (the owner's ruling on #276).
@@ -141,14 +168,19 @@ async function pool(tasks, workers) {
   await Promise.all(Array.from({ length: Math.min(workers, tasks.length) }, worker));
 }
 
-/** `bash -n -c <command>`, stdin and stdout closed: { status, stderr }. */
+/**
+ * `bash -n` with `command` on stdin: { status, stderr }. Why stdin: Git Bash's runtime rewrites an argument node didn't
+ * quote (globs, quotes, a newline), so `-c <command>` could hand bash other text (PR #279's review).
+ */
 function parse(exe, command) {
   return new Promise((resolve) => {
-    const child = spawn(exe, ["-n", "-c", command], { cwd: os.tmpdir(), windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
+    const child = spawn(exe, ["-n"], { cwd: os.tmpdir(), windowsHide: true, stdio: ["pipe", "ignore", "pipe"] });
     let stderr = "";
     child.stderr.on("data", (d) => (stderr += d));
+    child.stdin.on("error", () => {}); // bash that quit early; its status says so
     child.on("error", (e) => (stderr += e.message));
     child.on("close", (status) => resolve({ status, stderr }));
+    child.stdin.end(command);
   });
 }
 
@@ -159,7 +191,7 @@ function parse(exe, command) {
 export async function bashParseCheck(commands, { workers = 8 } = {}) {
   const exe = process.platform === "win32" ? gitBashPath() : "bash";
   if (!exe) return { skipped: "no Git Bash (neither CLAUDE_CODE_GIT_BASH_PATH nor a bash.exe beside git's install)" };
-  if (spawnSync(exe, ["-n", "-c", ":"], { windowsHide: true }).status !== 0) return { skipped: `${exe} doesn't run` };
+  if (spawnSync(exe, ["-n"], { input: ":", windowsHide: true }).status !== 0) return { skipped: `${exe} doesn't run` };
   const started = Date.now();
   const unique = [...new Set(commands)];
   const found = [];
@@ -217,6 +249,7 @@ function main(words) {
     if (words[0] !== "repo") throw new Error(words.length ? `unknown command ${words[0]}` : "no command");
     opts = parseRepoArgs(words.slice(1));
     if (opts.commits !== undefined && !(Number.isInteger(opts.commits) && opts.commits >= 1)) throw new Error("--commits needs a whole number from 1");
+    checkNames(opts);
   } catch (e) {
     console.error(`test-kit: ${e.message}\n${USAGE}`);
     return 2;

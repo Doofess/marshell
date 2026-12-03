@@ -1119,7 +1119,9 @@ describe("friction fixes from spec #266's build (#276)", () => {
     for (const [name, section] of Object.entries(homes)) {
       const line = section.split('\n').find((l) => l.includes('path test'));
       assert.ok(line, `${name} has no line on a copy for a path test`);
-      for (const part of ['gets its own `pnpm install --frozen-lockfile`', '#269']) {
+      // The copy starts without node_modules and never links to another checkout's: an install run through a junction
+      // empties the real one (PR #279's review).
+      for (const part of ['without `node_modules`', 'its own `pnpm install --frozen-lockfile`', "never a junction or link to another checkout's", '#269']) {
         assert.ok(line.includes(part), `${name}'s line lacks "${part}"`);
       }
     }
