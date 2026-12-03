@@ -41,6 +41,8 @@ function allowed(r) {
 }
 
 const ps = (role, command, opts = {}) => guard(role, command, { ...opts, tool: "PowerShell" });
+// git-calls.mjs's problem for a `<<` its two readers read differently (#265).
+const TWO_WAYS = "a `<<` the guard reads both as a heredoc and as text";
 
 // ---- scratch repos -----------------------------------------------------------------------------------------------
 const created = [];
@@ -756,6 +758,81 @@ describe("a here-string or heredoc fed to a shell is its script (the re-review o
     refused(guard("builder", "echo hi | bash <<'EOF'\ngit checkout -- .\nEOF", { cwd: repo("t252") }), "builder", "git checkout"));
   test("builder: a heredoc the shell doesn't read keeps the next one's body in place", () =>
     refused(guard("builder", "bash -c 'cat' <<'A'\nharmless\nA\nbash <<'B'\ngit checkout -- .\nB", { cwd: repo("t252") }), "builder", "git checkout"));
+});
+
+describe("a heredoc is read by the call that opened it, a wrapped shell's too (#265)", () => {
+  const dir = repo("t252");
+  for (const wrapper of ["command", "exec", "builtin", "nice", "sudo", "wsl", "call", "start-job"]) {
+    test(`builder: ${wrapper} bash <<A with a push, then bash -c with its own heredoc`, () =>
+      refused(guard("builder", `${wrapper} bash <<A\ngit push origin main\nA\nbash -c "echo" <<B\ngit status\nB`, { cwd: dir }), "builder", "a push"));
+    test(`builder: ${wrapper} bash <<A, then bash <<B with a discard, reads B's own body`, () =>
+      refused(guard("builder", `${wrapper} bash <<A\ngit status\nA\nbash <<B\ngit checkout -- .\nB`, { cwd: dir }), "builder", "git checkout"));
+    test(`builder: ${wrapper} bash <<A and bash <<B, both git status, pass`, () =>
+      allowed(guard("builder", `${wrapper} bash <<A\ngit status\nA\nbash <<B\ngit status\nB`, { cwd: dir })));
+  }
+  // The review of 403d9bfe: a `<<` that tokenize reads in a comment or a quoted word is no heredoc of that call, so
+  // the shell still reads the pipe. One in a comment is now also a `<<` read two ways (the owner's ruling).
+  const piped = [
+    ["echo 'git checkout .' | bash;#<<A\nharmless\nA", TWO_WAYS],
+    ["echo 'git checkout .' | bash|#<<A\nharmless\nA", TWO_WAYS],
+    ["echo 'git checkout .' | bash&#<<A\nharmless\nA", TWO_WAYS],
+    ["echo 'git push origin main' | bash -s\"$(true <<A\nharmless\nA\n)\"", "a push"],
+    ["echo 'git checkout .' | bash \"-s${x:-$(true <<A\nharmless\nA\n)}\"", "checkout"],
+  ];
+  for (const role of ["builder", "merger"]) {
+    for (const [command, fragment] of piped) {
+      test(`${role}: ${JSON.stringify(command)} reads the pipe`, () => refused(guard(role, command, { cwd: dir }), role, fragment));
+    }
+  }
+  // The owner's ruling (#265, 2026-12-01): a `<<` the heredoc stripper opens but the tokenizer doesn't read as a word
+  // of a command is a command the guard can't read, which the roles refuse.
+  const twoWays = [
+    ["Bash", "echo 'git checkout .' | bash -s${x:+<<A}\nharmless\nA", TWO_WAYS],
+    ["Monitor", "echo 'git checkout .' | bash -s${x:+<<A}\nharmless\nA", TWO_WAYS],
+    ["PowerShell", "echo 'git checkout .' | bash <# <<A #>\nharmless\nA", TWO_WAYS],
+    // In Bash, `<#` is an input redirect from a file the guard can't read (and bash's own syntax error).
+    ["Bash", "echo 'git checkout .' | bash <# <<A #>\nharmless\nA", "a script the guard can't read"],
+    ["Monitor", "echo 'git checkout .' | bash <# <<A #>\nharmless\nA", "a script the guard can't read"],
+    // bash reads `<<A` in `${...}` as text and runs the next lines, which the stripper took as a body.
+    ["Bash", "echo ${x:+<<A}\ngit checkout .\nA", TWO_WAYS],
+    ["Monitor", "echo ${x:+<<A}\ngit checkout .\nA", TWO_WAYS],
+    // An escaped `\<<` is no heredoc to bash, which runs the next lines.
+    ["Bash", "cat \\<<A\ngit checkout .\nA", TWO_WAYS],
+    // The `<<` is the substitution's own, while the tokenizer reads it as a word of bash outside it.
+    ["Bash", "echo 'git checkout .' | bash -s\"$(true \"\\\"\" <<A\nharmless\nA\n)\"", TWO_WAYS],
+    ["Bash", "echo 'git checkout .' | bash -s`true <<A\nharmless\nA\n`", TWO_WAYS],
+    ["Bash", "x=`bash <<A\ngit push origin main\nA\n`", TWO_WAYS],
+    // A command that starts inside `$(...)` still reads its own heredoc.
+    ["Bash", "x=$(bash <<A\ngit push origin main\nA\n)", "a push"],
+    // A `$(` in a comment opens no substitution, so its `<<` is in the comment too (9ef74ebd's review).
+    ...["Bash", "Monitor"].flatMap((tool) =>
+      ["true;# $( <<A\ngit checkout .\nA", "true|# $( <<A\ngit checkout .\nA", "true;#$(<<A\ngit checkout .\nA"].map((c) => [tool, c, TWO_WAYS]),
+    ),
+  ];
+  for (const role of ["builder", "merger"]) {
+    for (const [tool, command, fragment] of twoWays) {
+      test(`${role}, ${tool}: ${JSON.stringify(command)} is refused`, () => refused(guard(role, command, { cwd: dir, tool }), role, fragment));
+    }
+  }
+  for (const tool of ["Bash", "Monitor"]) {
+    for (const command of [
+      "git commit -m \"$(cat <<'EOF'\nfix: a thing\nEOF\n)\"",
+      "cat <<EOF > f.txt\nhello\nEOF",
+      "bash <<'A'\ngit status\nA",
+      "bash -s${x}<<A\ngit status\nA",
+      "python - <<'PY'\nprint(1)\nPY",
+      "x=$(cat <<'EOF'\nhello\nEOF\n)",
+      "git commit -m \"`cat <<'EOF'\nfix: a thing\nEOF\n`\"",
+      "git commit -m \"$(cat <<'EOF'\nfix: use $(x), ${y} and <<Z, it's done\nEOF\n)\"",
+      "git add -A && git commit -m \"$(cat <<'EOF'\nfix: a thing\nEOF\n)\"",
+      "echo \"${x:-$(cat <<EOF\nhello\nEOF\n)}\"",
+      "x=$(cat <<EOF\nhello\nEOF\n)",
+    ]) {
+      test(`builder, ${tool}: ${JSON.stringify(command)} passes`, () => allowed(guard("builder", command, { cwd: dir, tool })));
+    }
+    test(`builder, ${tool}: a heredoc after a closed \${x} is bash's own, read over the pipe`, () =>
+      refused(guard("builder", "echo hi | bash -s${x}<<A\ngit checkout .\nA", { cwd: dir, tool }), "builder", "checkout"));
+  }
 });
 
 describe("builder and scout: HEAD stays on a branch too (the lead's ruling, PR #274's review)", () => {
