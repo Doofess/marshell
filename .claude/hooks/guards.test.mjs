@@ -1467,6 +1467,14 @@ describe("S10 and a `<<` its two readers read differently (the owner's ruling on
     }
     test(`${tool}: a heredoc after a closed \${x} is bash's own, read over the pipe`, () =>
       denied(run("echo hi | bash -s${x}<<A\ngit checkout .\nA", { cwd: dir }), R.S10));
+    // A `'` in a `${...}` opened inside double quotes is text to bash, so it opens no quote (#278's review).
+    test(`${tool}: a \`'\` in a double-quoted \${...} leaves a later heredoc plain`, () =>
+      none(run("echo \"${x:-it's}\"; cat <<EOF\nhello\nEOF\ngit status", { cwd: dir })));
+    test(`${tool}: a heredoc after a double-quoted \${x:-it's} is read`, () =>
+      denied(run("echo \"${x:-it's}\"; bash <<A\ngit checkout .\nA", { cwd: dir }), R.S10));
+    // In an unquoted `${...}`, `'a'` is a quote that closes, and the `<<A` after it is still in the open brace.
+    test(`${tool}: a \`<<\` after a quote in an unquoted \${...} asks`, () =>
+      askedTwoWays(run("echo ${x:-'a'<<A}\ngit checkout .\nA", { cwd: dir })));
   }
 });
 

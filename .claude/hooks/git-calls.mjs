@@ -84,8 +84,10 @@ export function readGit(command, cwd, lang) {
       const probe = tokenize(`${prefix}<<${mark} ${mark}`);
       const words = probe.at(-1)?.words ?? [];
       const word = words.at(-1)?.t === mark && words.at(-2)?.t.endsWith(`<<${mark}`);
-      // A `<<` inside `$(...)` or backticks is judged again by that substitution's own reading. Its body goes to a
-      // command that starts inside the substitution (`x=$(bash <<A`), never to the one around it.
+      // A `<<` inside `$(...)` or backticks: its body goes to a command that starts inside the substitution
+      // (`x=$(bash <<A`), never to the one around it, and one tokenize reads as a word of the command around it is read
+      // two ways. One tokenize reads as quoted text (`echo "$(bash <<A`) adds nothing here, and the substitution's
+      // reading below gets its text with the body already stripped, so that body goes unread: a known gap, on #265.
       // A `$(` the tokenizer reads in a comment (`true;# $( <<A`) opens none: its marker is dropped with the comment.
       const sub = subs.find((s) => s.start < f.at && f.at < s.end);
       const around = sub ? tokenize(`${body.slice(0, sub.start)}$${mark}`) : [];
@@ -336,22 +338,28 @@ function escaped(s, lang) {
   return n % 2 === 1;
 }
 
-/** Whether the end of `s` lies inside an open `${...}`; its word starts its quoting afresh, as bash reads it. */
+/**
+ * Whether the end of `s` lies inside an open `${...}`; its word starts its quoting afresh, as bash reads it, but a `'`
+ * in one opened inside double quotes is text. Why: `echo "${x:-it's}"` read as an open quote refused a later heredoc
+ * (#278's review).
+ */
 function inBraces(s, lang) {
-  const outer = []; // for each open `${`, the quote outside it
+  const outer = []; // for each open `${`, the quote outside it and whether double quotes hold it
   let quote = null;
+  let dq = false; // inside a `${` that double quotes hold
   for (let i = 0; i < s.length; i++) {
     const c = s[i];
     if (quote === "'") {
       if (c === "'") quote = null;
     } else if ((c === "\\" && lang === "Bash") || (c === "`" && lang === "PowerShell")) i++;
     else if (c === '"') quote = quote ? null : '"';
-    else if (c === "'" && !quote) quote = "'";
+    else if (c === "'" && !quote && !dq) quote = "'";
     else if (c === "$" && s[i + 1] === "{") {
-      outer.push(quote);
+      outer.push({ quote, dq });
+      dq = dq || quote === '"';
       quote = null;
       i++;
-    } else if (c === "}" && !quote && outer.length) quote = outer.pop();
+    } else if (c === "}" && !quote && outer.length) ({ quote, dq } = outer.pop());
   }
   return outer.length > 0;
 }
