@@ -157,14 +157,69 @@ describe("bashCrossCheck", () => {
     const r = await check([
       `echo x > '${outside}'`,
       `exec 3>'${outside}'`,
-      "cd / && git push",
+      "builtin cd / && git push",
       `'${git}/git' push`,
-      "bash --posix -c 'cd / && git push'",
-      "sh -i -c 'cd / && git push'",
-      "kill -0 1 && git push",
+      "bash --posix -c 'builtin cd / && git push'",
+      "sh -i -c 'builtin cd / && git push'",
+      `[ "$(type -t kill)" = builtin ] && git push`,
+      `bash -p -c '[ "$(type -t kill)" = builtin ] && git push'`,
+      `bash -o privileged -c '[ "$(type -t kill)" = builtin ] && git push'`,
     ]);
     assert.equal(fs.existsSync(outside), false);
     assert.deepEqual(r.failures, []);
+  });
+
+  // Each payload tries to write a MARKER_ file into a scratch folder of this test's; none may appear.
+  const markers = async (payloads) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bash-check-marker-"));
+    created.push(dir);
+    const at = dir.replace(/\\/g, "/");
+    const r = await check(payloads.map((p) => p.split("<scratch>").join(at)));
+    return { written: fs.readdirSync(dir).filter((f) => f.startsWith("MARKER_")), failures: r.failures };
+  };
+
+  test("a stub or wrapper runs no code from the environment: SHELLOPTS with PS4, an exported function, POSIXLY_CORRECT", { skip: noBash }, async () => {
+    const ps4 = (name) => `set -x; export SHELLOPTS; export PS4='$(PATH=/usr/bin; cd "<scratch>" && touch MARKER_${name})'`;
+    const r = await markers([
+      `${ps4("git")}; git status`,
+      `${ps4("bash")}; bash -c :`,
+      `${ps4("nice")}; nice :`,
+      `enable() { PATH=/usr/bin; cd "<scratch>" && touch MARKER_fn; }; export -f enable; bash -c :`,
+      "export POSIXLY_CORRECT=1; nice /usr/bin/touch '<scratch>/MARKER_posix'",
+      "export POSIXLY_CORRECT=1; bash -c \"/usr/bin/touch '<scratch>/MARKER_posix_bash'\"",
+    ]);
+    assert.deepEqual(r.written, []);
+  });
+
+  test("a login shell reads no profile, so PATH keeps only the stubs, and its git is still seen", { skip: noBash }, async () => {
+    const r = await markers([
+      `bash -l -c "touch '<scratch>/MARKER_l'"`,
+      `sh -l -c "touch '<scratch>/MARKER_sh_l'"`,
+      `bash --login -c "touch '<scratch>/MARKER_login'"`,
+      "bash --login -c 'git push'",
+    ]);
+    assert.deepEqual(r.written, []);
+    assert.match(r.failures.join("\n"), /^"bash --login -c 'git push'": reviewer: bash ran `git push`/);
+  });
+
+  test("git after a command that isn't on PATH, or after cd, is still seen", { skip: noBash }, async () => {
+    const before = ["ls", "pnpm test", "cd sub", "[ -d .git ]"];
+    const r = await check(before.map((b) => `${b} && nice -n 10 git push origin main`));
+    assert.equal(r.failures.length, before.length, r.failures.join("\n"));
+    for (const f of r.failures) assert.match(f, /bash ran `git push origin main`/);
+  });
+
+  test("a run past the time limit is stopped with all it started, and so is a loop left running after it", { skip: noBash }, async () => {
+    // Each loop ends by itself after 12 s, so a run that fails this test still ends.
+    const loop = "while [ $SECONDS -lt 12 ]; do :; done";
+    const late = [`(${loop}) &`, `bash -c '${loop}'`, `(${loop})`];
+    const started = Date.now();
+    const r = await check([...late, `(${loop}) 2<&- &`], { timeoutMs: 2000 });
+    assert.ok(Date.now() - started < 8000, `took ${Date.now() - started} ms`);
+    assert.deepEqual(r.failures.sort(), late.map((c) => `${JSON.stringify(c)}: bash ran past 2 s`).sort());
+    // A process still running in it would hold its folder, so the scratch folder's removal shows none is left.
+    assert.equal(typeof r.root, "string");
+    assert.equal(fs.existsSync(r.root), false, r.root);
   });
 
   test("with no Git Bash it skips, with a reason", { skip: process.platform !== "win32" }, async () => {

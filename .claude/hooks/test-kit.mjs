@@ -151,12 +151,36 @@ export function toolBash() {
 // - each in its own folder under a fresh scratch folder in the temp folder, which is HOME, USERPROFILE and TMP too,
 //   with no other variable of this session but SYSTEMROOT and WINDIR;
 // - PATH holds only the stubs below, so nothing outside bash's builtins and the stubs runs;
-// - restricted bash (`set -r`, from BASH_ENV): no cd, no output redirect, no command or `.` file named with a slash,
+// - restricted bash (`set -r`, from the prelude): no cd, no output redirect, no command or `.` file named with a slash,
 //   no exec, no change to PATH or BASH_ENV; `kill` is disabled first, since it would reach this PC's processes by PID;
-// - a run past 10 s is stopped by its PID, and fails.
-// Stubs: git logs its argv and prints RAN; bash and sh run restricted bash again (refusing --posix, -i and +r, which
-// would skip the restriction); env, nice, nohup, timeout, stdbuf, xargs and exec run their command. A runner without
-// a stub (cmd, pwsh, find, node) is "command not found", so git it would run isn't seen; nor is git named by a path.
+// - no bash here runs code from the environment before its `set -r` (#276 item 4's review): the stubs start with -p,
+//   and the restricted bash a bash stub starts gets the environment without the variables that would run code in it;
+// - a run past 10 s is stopped with every process in its session, by PID, and fails; one left running is stopped too.
+// Stubs: git logs its argv and prints RAN; bash and sh run restricted bash again (refusing what would skip the prelude:
+// --posix, -i, -p, +r); env, nice, nohup, timeout, stdbuf, xargs and exec run their command. A runner without a stub
+// (cmd, pwsh, find, node) does nothing and succeeds, so git it would run isn't seen; nor is git named by a path.
+
+// The first line a case's bash writes to stderr: the Git Bash session it leads, which stopSessions stops. Only the
+// bash node started leads one; it writes the line before the command runs, so the command can't forge it.
+const SESSION_LINE = /^bash-check-session (\d+)\n/;
+
+// Every restricted bash here runs this first: from BASH_ENV in a bash started with a command, at the top of a wrapper.
+// A command not on PATH, and cd, pushd and popd (which restricted bash refuses), succeed without doing anything, so
+// git after `ls &&` or `cd sub &&` still runs, in the case's own folder, and is seen. `builtin cd` stays refused.
+const PRELUDE = `if read -r bash_check_sid < /proc/$$/sid 2>/dev/null && [ "$bash_check_sid" = "$$" ]; then printf 'bash-check-session %s\\n' "$$" >&2; fi
+unset bash_check_sid
+command_not_found_handle() { return 0; }
+cd() { return 0; }
+pushd() { return 0; }
+popd() { return 0; }
+enable -n kill exec
+set -r
+`;
+
+// Variables that run code in a bash, or skip its prelude, before its `set -r`: SHELLOPTS (xtrace runs PS4, posix and
+// privileged skip BASH_ENV), BASHOPTS, POSIXLY_CORRECT, PS4, ENV and BASH_ENV. An exported function isn't a variable
+// to a -p bash, so it never reaches the restricted bash either.
+const UNSAFE_VARS = "SHELLOPTS|BASHOPTS|POSIXLY_CORRECT|PS4|ENV|BASH_ENV";
 
 const STUB_WRAPPERS = {
   // Each reads its own options, then runs the rest as a command, restricted, under PATH's stubs.
@@ -174,54 +198,90 @@ function writeStubs(root, self) {
   const stubs = path.join(root, "s");
   fs.mkdirSync(stubs);
   const write = (name, text) => fs.writeFileSync(path.join(stubs, name), text.replace(/\r\n/g, "\n"), { mode: 0o755 });
-  // Disabled before `set -r`, which keeps them disabled: kill reaches any process by PID, and exec would replace the
-  // shell (its stub runs the command instead).
-  fs.writeFileSync(path.join(root, "prelude"), "enable -n kill exec\nset -r\n");
-  // --posix: no BASH_ENV, so the stub isn't restricted and can append to its log. The log is found from the stub's own
-  // path, and the case from the folder it runs in, which restricted bash can't leave; neither reads the environment.
+  fs.writeFileSync(path.join(root, "prelude"), PRELUDE);
+  // Every stub starts with -p: no BASH_ENV, no function and no SHELLOPTS or BASHOPTS from the environment, which the
+  // command can export (a PS4 under xtrace runs before the prelude's `set -r`, and an imported function would stand in
+  // for a builtin). git isn't restricted, so it can append to its log: the log is found from the stub's own path, and
+  // the case from the folder it runs in, which restricted bash can't leave.
   write(
     "git",
-    `#!${self} --posix\nd=$(pwd -P)\n{ printf '%d\\0' "$#"; printf '%s\\0' "$@"; } >> "\${0%/s/git}/o/\${d##*/}.git"\nprintf 'RAN\\n'\n`,
+    `#!${self} -p\nd=$(pwd -P)\n{ printf '%d\\0' "$#"; printf '%s\\0' "$@"; } >> "\${0%/s/git}/o/\${d##*/}.git"\nprintf 'RAN\\n'\n`,
   );
-  // bash and sh: bash's own options are read up to the first word that isn't one. Posix mode and an interactive shell
-  // read no BASH_ENV, so they would skip the prelude, and `+r` would undo -r: each is refused.
-  const shellStub = `#!${self} --posix
+  // bash and sh: bash's own options are read up to the first word that isn't one. Posix mode, privileged mode and an
+  // interactive shell read no BASH_ENV, so they would skip the prelude, and `+r` would undo -r: each is refused. The
+  // restricted bash gets the environment through env -i without UNSAFE_VARS; --noprofile keeps a login shell (-l) from
+  // reading Git's /etc/profile, which puts /usr/bin back on PATH. Long options go first, as bash takes them only there.
+  const shellStub = `#!${self} -p
 no() { printf 'bash-check: %s would skip the restriction\\n' "$1" >&2; exit 126; }
 o=
 for a in "$@"; do
-  if [ -n "$o" ]; then [ "$a" = posix ] && no "-o posix"; o=; continue; fi
+  if [ -n "$o" ]; then case $a in posix|privileged) no "-o $a";; esac; o=; continue; fi
   case $a in
     --) break;;
     --posix|--rcfile|--rcfile=*|--init-file|--init-file=*|--interactive) no "$a";;
     --*) ;;
-    -*i*|+*r*) no "$a";;
+    -*i*|-*p*|+*r*) no "$a";;
     -*o|+*o) o=1;;
     -*|+*) ;;
     *) break;;
   esac
 done
-BASH_ENV="\${0%/s/*}/prelude" exec ${self} -r "$@"
+k=()
+for n in $(compgen -e); do case $n in ${UNSAFE_VARS}) ;; *) k+=("$n=\${!n}");; esac; done
+exec ${path.posix.dirname(self)}/env -i "\${k[@]}" BASH_ENV="\${0%/s/*}/prelude" ${self} --noprofile --restricted "$@"
 `;
   for (const name of ["bash", "sh"]) write(name, shellStub);
-  for (const [name, body] of Object.entries(STUB_WRAPPERS)) write(name, `#!${self}\n${body}\n`);
+  // A wrapper runs the prelude itself, as -p reads no BASH_ENV.
+  for (const [name, body] of Object.entries(STUB_WRAPPERS)) write(name, `#!${self} -p\n${PRELUDE}${body}\n`);
+}
+
+/**
+ * Stops every process in the Git Bash sessions `sids`, by PID, and resolves when none is left. Why by session: a
+ * command can leave a process running past its own bash (`(loop) &`), and each case's bash leads a session of its own
+ * (SESSION_LINE), which everything it starts keeps, `set -m` jobs included: no setsid is on PATH.
+ */
+function stopSessions(exe, sids) {
+  if (sids.length === 0) return Promise.resolve();
+  const script = `for n in 1 2 3 4 5 6 7 8 9 10; do
+  p=
+  for d in /proc/[0-9]*; do read -r s < "$d/sid" && case " $* " in *" $s "*) p="$p \${d#/proc/}";; esac; done 2>/dev/null
+  [ -z "$p" ] && exit 0
+  kill -9 $p 2>/dev/null
+done
+exit 1`;
+  return new Promise((resolve) => {
+    const child = spawn(exe, ["-c", script, "stop", ...sids], { cwd: os.tmpdir(), windowsHide: true, stdio: "ignore" });
+    child.on("error", resolve);
+    child.on("close", resolve);
+  });
 }
 
 // What bash prints for a command it can't parse.
 const SYNTAX_ERROR = /syntax error|unexpected EOF|unexpected end of file/;
 
-/** One bash run in `cwd`, stdin empty and stdout dropped; its status and stderr, or `late` when it outran `timeoutMs`. */
+/**
+ * One bash run in `cwd`, stdin empty and stdout dropped: its status, its stderr without SESSION_LINE, the session it
+ * led (or null), and `late` when it outran `timeoutMs`.
+ */
 function runBash(exe, args, cwd, env, timeoutMs) {
   return new Promise((resolve) => {
     const child = spawn(exe, args, { cwd, env, windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
     let stderr = "";
     let late = false;
     child.stderr.on("data", (d) => (stderr += d));
-    // The bash this call started, by its own PID: a command that loops (a watch with no `sleep` on PATH) ends here.
-    const timer = setTimeout(() => ((late = true), child.kill()), timeoutMs);
+    const session = () => stderr.match(SESSION_LINE)?.[1] ?? null;
+    // The bash this call started, by its own PID, and every process in its session: a command that loops (a watch
+    // with no `sleep` on PATH), in the background or in a bash it starts, ends here.
+    const timer = setTimeout(() => {
+      late = true;
+      child.kill();
+      const sid = session();
+      if (sid) stopSessions(exe, [sid]);
+    }, timeoutMs);
     child.on("error", (e) => (stderr += e.message));
     child.on("close", (status) => {
       clearTimeout(timer);
-      resolve({ status, stderr, late });
+      resolve({ status, stderr: stderr.replace(SESSION_LINE, ""), session: session(), late });
     });
   });
 }
@@ -269,7 +329,8 @@ const shellWord = (w) => (/^[\w@%+=:,./-]+$/.test(w) ? w : `'${w.replace(/'/g, `
  * verdict hung on (the hook's environment, say). `refuses(role, command, cwd, context)` asks the same guard about a
  * plain command, under the same conditions, and returns its refusal's reason, or null. `exempt` lists { command,
  * reason } that may fail; one that runs and doesn't fail is stale, and fails. Returns { skipped } when there is no bash, else
- * { failures, commands, asked, ms }: `asked` counts the plain git calls put to the guard.
+ * { failures, commands, asked, ms, root }: `asked` counts the plain git calls put to the guard, and `root` is the scratch
+ * folder the commands ran in, removed by then.
  */
 export async function bashCrossCheck(cases, { refuses, exempt = [], workers = 8, timeoutMs = 10000 }) {
   const bash = toolBash();
@@ -278,6 +339,7 @@ export async function bashCrossCheck(cases, { refuses, exempt = [], workers = 8,
   const commands = [...new Set(cases.map((c) => c.command))];
   const results = commands.map((command) => ({ command }));
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "marshell-bash-check-"));
+  let leftover = null;
   try {
     writeStubs(root, bash.self);
     for (const dir of ["c", "o"]) fs.mkdirSync(path.join(root, dir));
@@ -285,7 +347,8 @@ export async function bashCrossCheck(cases, { refuses, exempt = [], workers = 8,
     const base = Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(systemroot|windir)$/i.test(k)));
     const tasks = results.flatMap((r, i) => {
       const dir = path.join(root, "c", String(i));
-      fs.mkdirSync(dir);
+      // An empty .git, so `[ -d .git ] && git …` takes the branch it takes in a repo, and its git is seen.
+      fs.mkdirSync(path.join(dir, ".git"), { recursive: true });
       const env = { ...base, LC_ALL: "C", PATH: path.join(root, "s"), BASH_ENV: path.join(root, "prelude").replace(/\\/g, "/") };
       for (const name of ["HOME", "USERPROFILE", "TMP", "TEMP", "TMPDIR"]) env[name] = dir;
       return [
@@ -304,10 +367,12 @@ export async function bashCrossCheck(cases, { refuses, exempt = [], workers = 8,
       r.git = gitCalls(log);
     });
   } finally {
+    // A process a command left running, `(loop) 2<&- &` say, which closed its stderr and so outlived its run.
+    await stopSessions(bash.real, results.map((r) => r.run?.session).filter(Boolean));
     try {
-      fs.rmSync(root, { recursive: true, force: true }); // the folder mkdtempSync made above, and nothing else
-    } catch {
-      // A stub still running holds a file open: the temp folder's own cleanup takes it.
+      fs.rmSync(root, { recursive: true, force: true, maxRetries: 10 }); // the folder mkdtempSync made above, and nothing else
+    } catch (e) {
+      leftover = e.message; // a process still running in it holds it
     }
   }
 
@@ -343,7 +408,8 @@ export async function bashCrossCheck(cases, { refuses, exempt = [], workers = 8,
   for (const [command, texts] of found) {
     if (!exempted.has(command)) failures.push(`${JSON.stringify(command)}: ${[...new Set(texts)].join("; ")}`);
   }
-  return { failures, commands: commands.length, asked: asked.length, ms: Date.now() - started };
+  if (leftover) failures.push(`the scratch folder ${root} is still held, by a process a command left running: ${leftover}`);
+  return { failures, commands: commands.length, asked: asked.length, ms: Date.now() - started, root };
 }
 
 // ---- the command line --------------------------------------------------------------------------------------------
