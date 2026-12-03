@@ -8,6 +8,7 @@ import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { hookShell } from './test-kit.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -55,16 +56,6 @@ describe('project settings (#251)', () => {
     assert.equal(hook.onFailure, 'block');
     assert.equal(hook.command, 'python -I -S ~/.claude/skills/pre-merge-review/gate.py check');
   });
-
-  /** The shell Claude Code runs a command hook in: Git Bash on Windows, sh elsewhere (its hooks docs, "Exec form and shell form"). */
-  function hookShell() {
-    if (process.platform !== 'win32') return 'sh';
-    if (process.env.CLAUDE_CODE_GIT_BASH_PATH) return process.env.CLAUDE_CODE_GIT_BASH_PATH;
-    const exec = spawnSync('git', ['--exec-path'], { encoding: 'utf8' }).stdout.trim(); // <Git>/mingw64/libexec/git-core
-    const bash = path.resolve(exec, '..', '..', '..', 'bin', 'bash.exe');
-    assert.ok(existsSync(bash), `no Git Bash at ${bash}`);
-    return bash;
-  }
 
   /** The gate's settings command, run as its hook runs, with a scratch home and a tool call on stdin. */
   function runGate(home, command, extraEnv = {}) {
@@ -1089,5 +1080,59 @@ describe('the instruction files agree with each other and with what the setup do
     const paths = [...rule.matchAll(/`([^`\s]+)`/g)].map((m) => m[1]).filter((p) => /\/|\.\w+$/.test(p));
     assert.ok(paths.length > 0);
     for (const p of paths) assert.ok(existsSync(path.join(ROOT, p)), `${p} is not in the tree`);
+  });
+});
+
+// ---- friction fixes from spec #266's build (#276) ------------------------------------------------------------------
+
+const GUARD_PARSERS = ['guard-shell.mjs', 'git-guard.mjs', 'git-calls.mjs', 'shell-words.mjs', 'route-cargo.mjs'];
+
+describe("friction fixes from spec #266's build (#276)", () => {
+  test("a guard-parser PR's round budget is stated once, in marshell-ship's step 3, and CLAUDE.md's Flow points at it", () => {
+    // Why: spec #266 ran five review rounds, each finding new edge forms; the owner's ruling on #276 (2026-12-03) caps
+    // them. One statement, so the two files can't drift apart.
+    const step = sectionOf(skillText('marshell-ship'), '3. CI, review and merge');
+    const rule = step.split('\n').find((line) => line.includes('round budget'));
+    assert.ok(rule, "marshell-ship's step 3 states no round budget");
+    for (const file of GUARD_PARSERS) {
+      assert.ok(rule.includes(`\`${file}\``), `the rule doesn't name ${file}`);
+      assert.ok(existsSync(path.join(ROOT, '.claude', 'hooks', file)), `${file} is not in .claude/hooks`);
+    }
+    for (const part of ['findings it introduces', '`main` already has', '#265', 'first two fix rounds', 'regressions and Important findings', 'only records']) {
+      assert.ok(rule.includes(part), `the rule lacks "${part}"`);
+    }
+    const flow = claudeSections().find((s) => s.heading === 'Flow');
+    const pointer = flow.lines.find((line) => line.startsWith('- **When fix rounds on a guard'));
+    assert.ok(pointer, "CLAUDE.md's Flow line on guard fix rounds");
+    assert.ok(pointer.includes('take the design to the owner'), 'the Flow line keeps its own stop-and-ask rule');
+    assert.ok(pointer.includes('round budget') && pointer.includes('`marshell-ship`'), "the Flow line doesn't point at the budget");
+    for (const part of ['#265', 'Important', 'two fix rounds']) assert.ok(!pointer.includes(part), `the pointer restates the rule: ${part}`);
+  });
+
+  test("a copy made for a path test gets its own install, said once in ticket-loop and once in the test runner's file", () => {
+    // Why: on #269 a copy of a worktree had a junction to that worktree's node_modules, and pnpm's pre-run install in
+    // the copy emptied the real one. Only the two files whose agents run tests in a copy or another checkout say it.
+    const homes = {
+      'ticket-loop': sectionOf(loopSkill(), 'Commands'),
+      'test-runner': sectionOf(readAgent('test-runner').body, 'Run'),
+    };
+    for (const [name, section] of Object.entries(homes)) {
+      const line = section.split('\n').find((l) => l.includes('path test'));
+      assert.ok(line, `${name} has no line on a copy for a path test`);
+      // The copy starts without node_modules and never links to another checkout's: an install run through a junction
+      // empties the real one (PR #279's review).
+      for (const part of ['without `node_modules`', 'its own `pnpm install --frozen-lockfile`', "never a junction or link to another checkout's", '#269']) {
+        assert.ok(line.includes(part), `${name}'s line lacks "${part}"`);
+      }
+    }
+    const others = [
+      ...readdirSync(path.join(ROOT, '.claude', 'agents')).filter((f) => f !== 'test-runner.md').map((f) => path.join('.claude', 'agents', f)),
+      ...readdirSync(path.join(ROOT, '.claude', 'skills'))
+        .filter((d) => d !== LOOP && existsSync(path.join(ROOT, '.claude', 'skills', d, 'SKILL.md')))
+        .map((d) => path.join('.claude', 'skills', d, 'SKILL.md')),
+      'AGENTS.md',
+      'CLAUDE.md',
+    ];
+    for (const file of others) assert.ok(!readFileSync(path.join(ROOT, file), 'utf8').includes('path test'), `${file} repeats the line`);
   });
 });

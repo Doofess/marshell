@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { bashParseCheck, documented } from "./test-kit.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WIN = process.platform === "win32";
@@ -66,7 +67,7 @@ function run(hook, stdin, { env, realHome } = {}) {
 }
 
 function shell(command, { cwd = FAKE_HOME, tool = "Bash", env, realHome } = {}) {
-  return run("guard-shell.mjs", JSON.stringify({ tool_name: tool, tool_input: { command }, cwd }), { env, realHome });
+  return { ...run("guard-shell.mjs", JSON.stringify({ tool_name: tool, tool_input: { command }, cwd }), { env, realHome }), call: { command, tool } };
 }
 const ps = (command, opts = {}) => shell(command, { ...opts, tool: "PowerShell" });
 
@@ -82,9 +83,12 @@ function decision(r, kind, reason) {
 }
 const denied = (r, reason) => decision(r, "deny", reason);
 const asked = (r, reason) => decision(r, "ask", reason);
+// The Bash commands guard-shell.mjs let through in a test, which the bash parse check at the end parses.
+const letThrough = [];
 function none(r) {
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout, "");
+  if (r.call?.tool === "Bash") letThrough.push(r.call.command);
 }
 
 const GIT_ID = ["-c", "user.name=t", "-c", "user.email=t@t"];
@@ -1525,17 +1529,7 @@ describe("S11: config reads and a clone's own config pass, in Bash, PowerShell a
   }
 });
 
-/** The `git ...` commands quoted in a markdown section of a repo file, with placeholders filled. */
-function documentedGit(file, heading, fill) {
-  const text = fs.readFileSync(path.resolve(HERE, "..", "..", file), "utf8").replace(/\r\n/g, "\n");
-  const start = text.indexOf(`\n## ${heading}\n`);
-  assert.ok(start >= 0, `${file} has no ## ${heading}`);
-  const end = text.indexOf("\n## ", start + 1);
-  const section = text.slice(start, end < 0 ? undefined : end);
-  const commands = [...section.matchAll(/`(git [^`]*)`/g)].map((m) => m[1]);
-  assert.ok(commands.length > 0, `no git commands in ${file}, ## ${heading}`);
-  return commands.map((c) => Object.entries(fill).reduce((s, [from, to]) => s.split(from).join(to), c));
-}
+const documentedGit = (file, heading, fill) => documented(file, heading, fill, ["git"]);
 
 describe("S10 and S11 refuse none of the steps every role runs", () => {
   // Why: the shell guard runs in every session, so a false refusal here stops the lead, the merger or a builder.
@@ -1558,6 +1552,8 @@ describe("S10 and S11 refuse none of the steps every role runs", () => {
     ...documentedGit("CLAUDE.md", "Worktrees", fill),
     ...documentedGit(".claude/agents/merger.md", "Steps", fill),
     ...documentedGit(".claude/skills/ticket-loop/SKILL.md", "Steps", fill),
+    // marshell-reviewer's way to build a probe repo (#276).
+    ...documented(".claude/agents/marshell-reviewer.md", "Probe repos", fill, ["node"]),
     // The brief's list for #272: the merger's undo, every role's way out of a conflict, and the lead's cleanup.
     "git reset --keep HEAD~1",
     "git merge --abort",
@@ -1807,5 +1803,16 @@ describe("file rules", () => {
       none(edit(path.join(home, ".gemini-notes", "a.md")));
       none(edit(path.join(home, ".qwenish", "a.md")));
     });
+  });
+});
+
+// ---- the bash parse check (#276 item 4) --------------------------------------------------------------------------
+
+describe("bash parses each command guard-shell.mjs let through", () => {
+  test("in Git Bash, by `bash -n`", async (t) => {
+    const r = await bashParseCheck(letThrough);
+    if (r.skipped) return t.skip(r.skipped);
+    t.diagnostic(`${r.commands} commands parsed in ${r.ms} ms`);
+    assert.deepEqual(r.failures, []);
   });
 });
