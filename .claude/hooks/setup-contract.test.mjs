@@ -8,6 +8,7 @@ import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { hookShell } from './test-kit.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -55,16 +56,6 @@ describe('project settings (#251)', () => {
     assert.equal(hook.onFailure, 'block');
     assert.equal(hook.command, 'python -I -S ~/.claude/skills/pre-merge-review/gate.py check');
   });
-
-  /** The shell Claude Code runs a command hook in: Git Bash on Windows, sh elsewhere (its hooks docs, "Exec form and shell form"). */
-  function hookShell() {
-    if (process.platform !== 'win32') return 'sh';
-    if (process.env.CLAUDE_CODE_GIT_BASH_PATH) return process.env.CLAUDE_CODE_GIT_BASH_PATH;
-    const exec = spawnSync('git', ['--exec-path'], { encoding: 'utf8' }).stdout.trim(); // <Git>/mingw64/libexec/git-core
-    const bash = path.resolve(exec, '..', '..', '..', 'bin', 'bash.exe');
-    assert.ok(existsSync(bash), `no Git Bash at ${bash}`);
-    return bash;
-  }
 
   /** The gate's settings command, run as its hook runs, with a scratch home and a tool call on stdin. */
   function runGate(home, command, extraEnv = {}) {

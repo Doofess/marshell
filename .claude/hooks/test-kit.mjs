@@ -8,7 +8,7 @@
 // Why marshell-reviewer builds probe repos only with this: its git guard refuses every git command that changes state,
 // in a scratch repo too (the owner's ruling on #276), so the kit's git runs here, out of the guard's sight, and the
 // reviewer's own command holds no git text.
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -104,6 +104,73 @@ export function documented(file, heading, fill = {}, programs = ["git", "gh", "c
   const commands = [...section.matchAll(pattern)].map((m) => m[1]);
   if (commands.length === 0) throw new Error(`no ${programs.join(", ")} commands in ${file}, ## ${heading}`);
   return commands.map((c) => Object.entries(fill).reduce((s, [from, to]) => s.split(from).join(to), c));
+}
+
+// ---- Git Bash ----------------------------------------------------------------------------------------------------
+
+/** Git Bash's path, or null when there is none: CLAUDE_CODE_GIT_BASH_PATH, else the bash.exe beside git's install. */
+function gitBashPath() {
+  if (process.env.CLAUDE_CODE_GIT_BASH_PATH) return fs.existsSync(process.env.CLAUDE_CODE_GIT_BASH_PATH) ? process.env.CLAUDE_CODE_GIT_BASH_PATH : null;
+  const exec = spawnSync("git", ["--exec-path"], { encoding: "utf8", windowsHide: true }).stdout?.trim(); // <Git>/mingw64/libexec/git-core
+  if (!exec) return null;
+  const bash = path.resolve(exec, "..", "..", "..", "bin", "bash.exe");
+  return fs.existsSync(bash) ? bash : null;
+}
+
+/** The shell Claude Code runs a command hook in: Git Bash on Windows, sh elsewhere (its hooks docs, "Exec form and shell form"). */
+export function hookShell() {
+  if (process.platform !== "win32") return "sh";
+  const bash = gitBashPath();
+  if (!bash) throw new Error("no Git Bash: set CLAUDE_CODE_GIT_BASH_PATH, or install Git for Windows");
+  return bash;
+}
+
+// ---- the bash parse check ----------------------------------------------------------------------------------------
+//
+// Parses each Bash command a guard test let through with `bash -n -c`, and fails each one bash can't parse (#276 item 4).
+// Why: a guard test asserts only the guard's verdict, so a test can call honest a command bash can't parse, as
+// 76ea0e12's `echo "${x:-it's}"; cat <<EOF` was. `-n` reads and runs nothing, and bash reads no BASH_ENV under it, so
+// the commands need no sandbox. Whether bash runs git the guard missed is #265's (the owner's ruling on #276).
+
+/** Runs each task, `workers` at a time. */
+async function pool(tasks, workers) {
+  let next = 0;
+  const worker = async () => {
+    while (next < tasks.length) await tasks[next++]();
+  };
+  await Promise.all(Array.from({ length: Math.min(workers, tasks.length) }, worker));
+}
+
+/** `bash -n -c <command>`, stdin and stdout closed: { status, stderr }. */
+function parse(exe, command) {
+  return new Promise((resolve) => {
+    const child = spawn(exe, ["-n", "-c", command], { cwd: os.tmpdir(), windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
+    let stderr = "";
+    child.stderr.on("data", (d) => (stderr += d));
+    child.on("error", (e) => (stderr += e.message));
+    child.on("close", (status) => resolve({ status, stderr }));
+  });
+}
+
+/**
+ * Parses each of `commands` in the bash the Bash tool runs (Git Bash on Windows). Returns { skipped } with the reason
+ * when there is none, else { failures, commands, ms }: a line per command bash can't parse, with bash's first line.
+ */
+export async function bashParseCheck(commands, { workers = 8 } = {}) {
+  const exe = process.platform === "win32" ? gitBashPath() : "bash";
+  if (!exe) return { skipped: "no Git Bash (neither CLAUDE_CODE_GIT_BASH_PATH nor a bash.exe beside git's install)" };
+  if (spawnSync(exe, ["-n", "-c", ":"], { windowsHide: true }).status !== 0) return { skipped: `${exe} doesn't run` };
+  const started = Date.now();
+  const unique = [...new Set(commands)];
+  const found = [];
+  await pool(
+    unique.map((command, i) => async () => {
+      const r = await parse(exe, command);
+      if (r.status !== 0) found[i] = `${JSON.stringify(command)}: bash -n: ${r.stderr.trim().split("\n")[0]}`;
+    }),
+    workers,
+  );
+  return { failures: found.filter(Boolean), commands: unique.length, ms: Date.now() - started };
 }
 
 // ---- the command line --------------------------------------------------------------------------------------------

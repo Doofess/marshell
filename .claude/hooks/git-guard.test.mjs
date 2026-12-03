@@ -7,7 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { documented, git as sh, scratchRepo } from "./test-kit.mjs";
+import { bashParseCheck, documented, git as sh, scratchRepo } from "./test-kit.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const HOOK = path.join(HERE, "git-guard.mjs");
@@ -18,7 +18,7 @@ function runRaw(args, stdin) {
 }
 
 function guard(role, command, { tool = "Bash", cwd = os.tmpdir() } = {}) {
-  return runRaw([role], JSON.stringify({ tool_name: tool, tool_input: { command }, cwd }));
+  return { ...runRaw([role], JSON.stringify({ tool_name: tool, tool_input: { command }, cwd })), call: { command, tool } };
 }
 
 /** The decision the hook printed, or null for none. */
@@ -37,8 +37,11 @@ function refused(r, role, fragment) {
   if (fragment) assert.ok(d.permissionDecisionReason.includes(fragment), d.permissionDecisionReason);
 }
 
+// The Bash commands a test let through, which the bash parse check at the end parses.
+const letThrough = [];
 function allowed(r) {
   assert.equal(decisionOf(r), null);
+  if (r.call?.tool === "Bash") letThrough.push(r.call.command);
 }
 
 const ps = (role, command, opts = {}) => guard(role, command, { ...opts, tool: "PowerShell" });
@@ -1098,4 +1101,15 @@ describe("reviewer: a probe repo comes from test-kit.mjs, and its git stays read
     test(`Bash: ${command} passes`, () => allowed(guard("reviewer", command, { cwd: dir })));
     test(`PowerShell: ${command} passes`, () => allowed(ps("reviewer", command, { cwd: dir })));
   }
+});
+
+// ---- the bash parse check (#276 item 4) --------------------------------------------------------------------------
+
+describe("bash parses each command a test let through", () => {
+  test("in Git Bash, by `bash -n`", async (t) => {
+    const r = await bashParseCheck(letThrough);
+    if (r.skipped) return t.skip(r.skipped);
+    t.diagnostic(`${r.commands} commands parsed in ${r.ms} ms`);
+    assert.deepEqual(r.failures, []);
+  });
 });

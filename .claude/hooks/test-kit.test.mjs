@@ -1,5 +1,5 @@
 // Tests for test-kit.mjs, the hook tests' shared code: its scratch repos, built in-process and from its command line,
-// which marshell-reviewer runs to build a probe repo (#276).
+// which marshell-reviewer runs to build a probe repo (#276), and its bash parse check (#276 item 4).
 import { test, describe, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -7,7 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { documented, git, scratchRepo } from "./test-kit.mjs";
+import { bashParseCheck, documented, git, hookShell, scratchRepo } from "./test-kit.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const KIT = path.join(HERE, "test-kit.mjs");
@@ -104,3 +104,59 @@ describe("the command line", () => {
     });
   }
 });
+
+describe("bashParseCheck", () => {
+  const noBash = process.platform === "win32" && !hookShellOrNull();
+
+  test("a command bash can't parse fails with bash's message, as 76ea0e12's honest cases do", { skip: noBash }, async () => {
+    const r = await bashParseCheck([
+      "echo \"${x:-it's}\"; cat <<EOF\nhello\nEOF",
+      "echo \"${x:-${y:-it's}}\"; cat <<EOF\nhello\nEOF",
+      "echo \"it's\"; cat <<EOF\nhello\nEOF",
+    ]);
+    assert.equal(r.failures.length, 2, r.failures.join("\n"));
+    for (const f of r.failures) assert.match(f, /^"echo \\"\$\{.*: bash -n: .*unexpected EOF/);
+  });
+
+  test("it runs nothing: no command, substitution or BASH_ENV writes its marker", { skip: noBash }, async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bash-parse-marker-"));
+    created.push(dir);
+    const at = dir.replace(/\\/g, "/");
+    fs.writeFileSync(path.join(dir, "env.sh"), `touch '${at}/MARKER_env'\n`);
+    const saved = process.env.BASH_ENV;
+    process.env.BASH_ENV = `${at}/env.sh`;
+    try {
+      const r = await bashParseCheck([
+        `touch '${at}/MARKER'; echo $(touch '${at}/MARKER2')`,
+        `echo \`touch '${at}/MARKER3'\` <(touch '${at}/MARKER4')`,
+        `bash -c "touch '${at}/MARKER5'"; cat <<EOF\n$(touch '${at}/MARKER6')\nEOF`,
+      ]);
+      assert.deepEqual(r.failures, []);
+    } finally {
+      if (saved === undefined) delete process.env.BASH_ENV;
+      else process.env.BASH_ENV = saved;
+    }
+    assert.deepEqual(fs.readdirSync(dir).filter((f) => f.startsWith("MARKER")), []);
+  });
+
+  test("with no Git Bash it skips, with a reason", { skip: process.platform !== "win32" }, async () => {
+    const saved = process.env.CLAUDE_CODE_GIT_BASH_PATH;
+    process.env.CLAUDE_CODE_GIT_BASH_PATH = path.join(os.tmpdir(), "no-such-bash", "bash.exe");
+    try {
+      const r = await bashParseCheck(["git status"]);
+      assert.match(r.skipped, /no Git Bash/);
+    } finally {
+      if (saved === undefined) delete process.env.CLAUDE_CODE_GIT_BASH_PATH;
+      else process.env.CLAUDE_CODE_GIT_BASH_PATH = saved;
+    }
+  });
+});
+
+/** Git Bash's path, or null when there is none. */
+function hookShellOrNull() {
+  try {
+    return hookShell();
+  } catch {
+    return null;
+  }
+}

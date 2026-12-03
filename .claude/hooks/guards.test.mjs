@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { documented } from "./test-kit.mjs";
+import { bashParseCheck, documented } from "./test-kit.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WIN = process.platform === "win32";
@@ -67,7 +67,7 @@ function run(hook, stdin, { env, realHome } = {}) {
 }
 
 function shell(command, { cwd = FAKE_HOME, tool = "Bash", env, realHome } = {}) {
-  return run("guard-shell.mjs", JSON.stringify({ tool_name: tool, tool_input: { command }, cwd }), { env, realHome });
+  return { ...run("guard-shell.mjs", JSON.stringify({ tool_name: tool, tool_input: { command }, cwd }), { env, realHome }), call: { command, tool } };
 }
 const ps = (command, opts = {}) => shell(command, { ...opts, tool: "PowerShell" });
 
@@ -83,9 +83,12 @@ function decision(r, kind, reason) {
 }
 const denied = (r, reason) => decision(r, "deny", reason);
 const asked = (r, reason) => decision(r, "ask", reason);
+// The Bash commands guard-shell.mjs let through in a test, which the bash parse check at the end parses.
+const letThrough = [];
 function none(r) {
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout, "");
+  if (r.call?.tool === "Bash") letThrough.push(r.call.command);
 }
 
 const GIT_ID = ["-c", "user.name=t", "-c", "user.email=t@t"];
@@ -1800,5 +1803,16 @@ describe("file rules", () => {
       none(edit(path.join(home, ".gemini-notes", "a.md")));
       none(edit(path.join(home, ".qwenish", "a.md")));
     });
+  });
+});
+
+// ---- the bash parse check (#276 item 4) --------------------------------------------------------------------------
+
+describe("bash parses each command guard-shell.mjs let through", () => {
+  test("in Git Bash, by `bash -n`", async (t) => {
+    const r = await bashParseCheck(letThrough);
+    if (r.skipped) return t.skip(r.skipped);
+    t.diagnostic(`${r.commands} commands parsed in ${r.ms} ms`);
+    assert.deepEqual(r.failures, []);
   });
 });
