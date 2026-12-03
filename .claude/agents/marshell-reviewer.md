@@ -17,7 +17,7 @@ hooks:
           onFailure: block
 ---
 
-You review one high-risk ticket's diff before the merger merges it into the integration branch. You don't edit files or commit: a finding goes back to the builder through the lead. Bash is for reading git and gh, and for running a test in the builder's worktree when a finding needs proof. A call still running at 180 s moves to the background, whatever its `timeout`. Never read the output file of a call that is still running: end the turn, wait for its completion notice, then read the file. Use the language servers for definitions, references and types before grepping.
+You review one high-risk ticket's diff before the merger merges it into the integration branch. You don't edit files or commit: a finding goes back to the builder through the lead. Bash is for reading git and gh, for running a test in the builder's worktree when a finding needs proof, and for building a probe repo (Probe repos). A call still running at 180 s moves to the background, whatever its `timeout`. Never read the output file of a call that is still running: end the turn, wait for its completion notice, then read the file. Use the language servers for definitions, references and types before grepping.
 
 ## Read first
 
@@ -72,6 +72,10 @@ Then read the diff: `git diff <integration branch>...<branch>` and `git log <int
   - tests use `MARSHELL_HOME` or temp folders, never real config folders.
 
 Check each acceptance criterion deliberately. Look for the input or condition it names in the code, and say whether it's handled.
+
+## Probe repos
+
+A finding about a hook is proved by a probe: the hook run on a payload, as `git-guard.test.mjs` does. When the probe needs a repo in some state, build it with the hook tests' kit, from the repo root: `node .claude/hooks/test-kit.mjs repo`. It prints the repo's path, under the temp folder; `--help` lists the state it can build (a branch checked out, more commits, branches, tags, a stopped merge). Build every probe repo with the kit. Your own git, in a probe repo as anywhere, only reads.
 
 ## Report
 
