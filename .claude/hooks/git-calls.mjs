@@ -339,27 +339,25 @@ function escaped(s, lang) {
 }
 
 /**
- * Whether the end of `s` lies inside an open `${...}`; its word starts its quoting afresh, as bash reads it, but a `'`
- * in one opened inside double quotes is text. Why: `echo "${x:-it's}"` read as an open quote refused a later heredoc
- * (#278's review).
+ * Whether the end of `s` lies inside an open `${...}`; its word starts its quoting afresh, as bash reads it.
+ * A `'` opens a quote even in a `${...}` inside double quotes: bash 5.3 reads it so, and reading it as text let
+ * `"${x:-'}'"<<A"}"` through (PR #278).
  */
 function inBraces(s, lang) {
-  const outer = []; // for each open `${`, the quote outside it and whether double quotes hold it
+  const outer = []; // for each open `${`, the quote outside it
   let quote = null;
-  let dq = false; // inside a `${` that double quotes hold
   for (let i = 0; i < s.length; i++) {
     const c = s[i];
     if (quote === "'") {
       if (c === "'") quote = null;
     } else if ((c === "\\" && lang === "Bash") || (c === "`" && lang === "PowerShell")) i++;
     else if (c === '"') quote = quote ? null : '"';
-    else if (c === "'" && !quote && !dq) quote = "'";
+    else if (c === "'" && !quote) quote = "'";
     else if (c === "$" && s[i + 1] === "{") {
-      outer.push({ quote, dq });
-      dq = dq || quote === '"';
+      outer.push(quote);
       quote = null;
       i++;
-    } else if (c === "}" && !quote && outer.length) ({ quote, dq } = outer.pop());
+    } else if (c === "}" && !quote && outer.length) quote = outer.pop();
   }
   return outer.length > 0;
 }
