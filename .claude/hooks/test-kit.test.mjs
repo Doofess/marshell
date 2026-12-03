@@ -156,6 +156,17 @@ describe("bashParseCheck", () => {
     for (const f of r.failures) assert.match(f, /^"echo \\"\$\{.*: bash -n: .*unexpected EOF/);
   });
 
+  // Git Bash's runtime rewrites an argument node didn't quote (no space, tab or `"`): it strips quotes and cuts at a
+  // newline, so a command passed as an argument could reach bash parseable (PR #279's review).
+  test("bash reads each command as written: a quote in a word with no space, or after a newline, still opens", { skip: noBash }, async () => {
+    const r = await bashParseCheck(["echo'unclosed", "x\n'", "echo'closed'"]);
+    assert.deepEqual(
+      r.failures.map((f) => f.split(": bash -n: ")[0]),
+      ['"echo\'unclosed"', '"x\\n\'"'],
+    );
+    for (const f of r.failures) assert.match(f, /unexpected EOF/);
+  });
+
   test("it runs nothing: no command, substitution or BASH_ENV writes its marker", { skip: noBash }, async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bash-parse-marker-"));
     created.push(dir);
