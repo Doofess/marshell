@@ -808,6 +808,10 @@ describe("a heredoc is read by the call that opened it, a wrapped shell's too (#
     ...["Bash", "Monitor"].flatMap((tool) =>
       ["true;# $( <<A\ngit checkout .\nA", "true|# $( <<A\ngit checkout .\nA", "true;#$(<<A\ngit checkout .\nA"].map((c) => [tool, c, TWO_WAYS]),
     ),
+    // A quote or a backtick in a comment opens nothing, so the `<<` after it is in the comment too (3bacbed2's review).
+    ...["Bash", "Monitor"].flatMap((tool) =>
+      ["true;# \"$(<<A\ngit checkout .\nA", "true;# `<<A\ngit checkout .\nA\n`", "true;# ` <<A\ngit checkout .\nA\n` x"].map((c) => [tool, c, TWO_WAYS]),
+    ),
   ];
   for (const role of ["builder", "merger"]) {
     for (const [tool, command, fragment] of twoWays) {
@@ -827,6 +831,10 @@ describe("a heredoc is read by the call that opened it, a wrapped shell's too (#
       "git add -A && git commit -m \"$(cat <<'EOF'\nfix: a thing\nEOF\n)\"",
       "echo \"${x:-$(cat <<EOF\nhello\nEOF\n)}\"",
       "x=$(cat <<EOF\nhello\nEOF\n)",
+      // A quote or a backtick in a comment hides no later `$(` (3bacbed2's review).
+      "# don't push yet\ngit commit -m \"$(cat <<'EOF'\nmsg\nEOF\n)\"",
+      "git add -A # it's staged\ngit commit -m \"$(cat <<'EOF'\nmsg\nEOF\n)\"",
+      "# it`s fine\ngit commit -m \"$(cat <<'EOF'\nmsg\nEOF\n)\"",
     ]) {
       test(`builder, ${tool}: ${JSON.stringify(command)} passes`, () => allowed(guard("builder", command, { cwd: dir, tool })));
     }

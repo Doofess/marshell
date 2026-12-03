@@ -86,6 +86,10 @@ function scan(body, lang) {
 export function substitutions(body, lang) {
   const out = [];
   let quote = null;
+  // Why: a quote or a backtick in a comment (`# don't`) opened a quote here that hid a later `$(`, while tokenize
+  // drops the comment, so an honest commit heredoc was read two ways (#265). Comments are where tokenize finds them.
+  const comments = new Set();
+  tokenize(body, comments);
   const add = (start, end, inner) => {
     const before = body.slice(0, start);
     const program = !quote && /(^|[;&|({\n]|\b(then|do|else|elif|if|while|until|time|nohup))\s*$/.test(before) && /^[ \t]+[^\s;&|)#]/.test(body.slice(end));
@@ -98,7 +102,10 @@ export function substitutions(body, lang) {
     } else if ((c === "\\" && lang === "Bash") || (c === "`" && lang === "PowerShell")) i++;
     else if (c === '"') quote = quote ? null : '"';
     else if (c === "'" && !quote) quote = "'"; // inside double quotes a ' is only a character
-    else if (c === "$" && body[i + 1] === "(") {
+    else if (c === "#" && !quote && comments.has(i)) {
+      const nl = body.indexOf("\n", i);
+      i = nl === -1 ? body.length : nl - 1;
+    } else if (c === "$" && body[i + 1] === "(") {
       const j = closingParen(body, i + 1);
       add(i, j + 1, body.slice(i + 2, j));
       i = j;
@@ -197,8 +204,9 @@ export function stripBodies(command, bodies) {
 /**
  * Splits a command into segments at ; && || | & newline and parentheses. Quoted text stays inside its word, so a
  * quoted string never starts a command. Each segment is `{ sep, words: [{ t, q }] }`, `sep` being the separator before it.
+ * With `comments`, the index of each `#` it reads as a comment's start is added there.
  */
-export function tokenize(s) {
+export function tokenize(s, comments) {
   const segs = [];
   let words = [];
   let sep = "";
@@ -242,6 +250,7 @@ export function tokenize(s) {
       // else: PowerShell's call operator at the start of a segment, dropped
     } else if (c === "(" || c === ")") endSeg(c, true);
     else if (c === "#" && !has) {
+      comments?.add(i);
       const nl = s.indexOf("\n", i);
       i = nl === -1 ? s.length : nl - 1;
     } else if (c === "'") {

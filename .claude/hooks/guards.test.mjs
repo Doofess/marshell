@@ -1450,6 +1450,10 @@ describe("S10 and a `<<` its two readers read differently (the owner's ruling on
     for (const c of ["true;# $( <<A\ngit checkout .\nA", "true|# $( <<A\ngit checkout .\nA", "true;#$(<<A\ngit checkout .\nA"]) {
       test(`${tool}: ${JSON.stringify(c)} asks`, () => askedTwoWays(run(c, { cwd: dir })));
     }
+    // A quote or a backtick in a comment opens nothing, so the `<<` after it is in the comment too (3bacbed2's review).
+    for (const c of ["true;# \"$(<<A\ngit checkout .\nA", "true;# `<<A\ngit checkout .\nA\n`", "true;# ` <<A\ngit checkout .\nA\n` x"]) {
+      test(`${tool}: ${JSON.stringify(c)} asks`, () => askedTwoWays(run(c, { cwd: dir })));
+    }
     for (const c of [
       "git commit -m \"$(cat <<'EOF'\nfix: a thing\nEOF\n)\"",
       "cat <<EOF > f.txt\nhello\nEOF",
@@ -1462,6 +1466,10 @@ describe("S10 and a `<<` its two readers read differently (the owner's ruling on
       "git add -A && git commit -m \"$(cat <<'EOF'\nfix: a thing\nEOF\n)\"",
       "echo \"${x:-$(cat <<EOF\nhello\nEOF\n)}\"",
       "x=$(cat <<EOF\nhello\nEOF\n)",
+      // A quote or a backtick in a comment hides no later `$(` (3bacbed2's review).
+      "# don't push yet\ngit commit -m \"$(cat <<'EOF'\nmsg\nEOF\n)\"",
+      "git add -A # it's staged\ngit commit -m \"$(cat <<'EOF'\nmsg\nEOF\n)\"",
+      "# it`s fine\ngit commit -m \"$(cat <<'EOF'\nmsg\nEOF\n)\"",
     ]) {
       test(`${tool}: ${JSON.stringify(c)} passes`, () => none(run(c, { cwd: dir })));
     }
