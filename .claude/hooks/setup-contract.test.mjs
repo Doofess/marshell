@@ -1091,3 +1091,30 @@ describe('the instruction files agree with each other and with what the setup do
     for (const p of paths) assert.ok(existsSync(path.join(ROOT, p)), `${p} is not in the tree`);
   });
 });
+
+// ---- friction fixes from spec #266's build (#276) ------------------------------------------------------------------
+
+const GUARD_PARSERS = ['guard-shell.mjs', 'git-guard.mjs', 'git-calls.mjs', 'shell-words.mjs', 'route-cargo.mjs'];
+
+describe("friction fixes from spec #266's build (#276)", () => {
+  test("a guard-parser PR's round budget is stated once, in marshell-ship's step 3, and CLAUDE.md's Flow points at it", () => {
+    // Why: spec #266 ran five review rounds, each finding new edge forms; the owner's ruling on #276 (2026-12-03) caps
+    // them. One statement, so the two files can't drift apart.
+    const step = sectionOf(skillText('marshell-ship'), '3. CI, review and merge');
+    const rule = step.split('\n').find((line) => line.includes('round budget'));
+    assert.ok(rule, "marshell-ship's step 3 states no round budget");
+    for (const file of GUARD_PARSERS) {
+      assert.ok(rule.includes(`\`${file}\``), `the rule doesn't name ${file}`);
+      assert.ok(existsSync(path.join(ROOT, '.claude', 'hooks', file)), `${file} is not in .claude/hooks`);
+    }
+    for (const part of ['findings it introduces', '`main` already has', '#265', 'first two fix rounds', 'regressions and Important findings', 'only records']) {
+      assert.ok(rule.includes(part), `the rule lacks "${part}"`);
+    }
+    const flow = claudeSections().find((s) => s.heading === 'Flow');
+    const pointer = flow.lines.find((line) => line.startsWith('- **When fix rounds on a guard'));
+    assert.ok(pointer, "CLAUDE.md's Flow line on guard fix rounds");
+    assert.ok(pointer.includes('take the design to the owner'), 'the Flow line keeps its own stop-and-ask rule');
+    assert.ok(pointer.includes('round budget') && pointer.includes('`marshell-ship`'), "the Flow line doesn't point at the budget");
+    for (const part of ['#265', 'Important', 'two fix rounds']) assert.ok(!pointer.includes(part), `the pointer restates the rule: ${part}`);
+  });
+});
