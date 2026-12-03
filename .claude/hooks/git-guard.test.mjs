@@ -7,7 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { documented, git as sh, scratchRepo } from "./test-kit.mjs";
+import { bashCrossCheck, documented, git as sh, runHook, scratchRepo } from "./test-kit.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const HOOK = path.join(HERE, "git-guard.mjs");
@@ -18,7 +18,7 @@ function runRaw(args, stdin) {
 }
 
 function guard(role, command, { tool = "Bash", cwd = os.tmpdir() } = {}) {
-  return runRaw([role], JSON.stringify({ tool_name: tool, tool_input: { command }, cwd }));
+  return { ...runRaw([role], JSON.stringify({ tool_name: tool, tool_input: { command }, cwd })), call: { role, command, tool, cwd } };
 }
 
 /** The decision the hook printed, or null for none. */
@@ -37,8 +37,12 @@ function refused(r, role, fragment) {
   if (fragment) assert.ok(d.permissionDecisionReason.includes(fragment), d.permissionDecisionReason);
 }
 
+// The Bash commands a test let through, which the bash cross-check at the end runs in bash. Monitor commands are
+// watches that run until stopped, so they stay out.
+const letThrough = [];
 function allowed(r) {
   assert.equal(decisionOf(r), null);
+  if (r.call?.tool === "Bash") letThrough.push(r.call);
 }
 
 const ps = (role, command, opts = {}) => guard(role, command, { ...opts, tool: "PowerShell" });
@@ -1098,4 +1102,20 @@ describe("reviewer: a probe repo comes from test-kit.mjs, and its git stays read
     test(`Bash: ${command} passes`, () => allowed(guard("reviewer", command, { cwd: dir })));
     test(`PowerShell: ${command} passes`, () => allowed(ps("reviewer", command, { cwd: dir })));
   }
+});
+
+// ---- the bash cross-check (#276 item 4) --------------------------------------------------------------------------
+
+// Commands a test lets through that bash reads otherwise: { command, reason }, the reason one line naming its #265 gap.
+const BASH_EXEMPT = [];
+
+describe("bash reads each command a test let through as the guard did", () => {
+  test("in Git Bash, with git stubbed: each parses, and runs no git the same role's guard refuses typed plainly", async (t) => {
+    const refuses = async (role, command, cwd) =>
+      decisionOf(await runHook(HOOK, [role], JSON.stringify({ tool_name: "Bash", tool_input: { command }, cwd })))?.permissionDecisionReason ?? null;
+    const r = await bashCrossCheck(letThrough, { refuses, exempt: BASH_EXEMPT });
+    if (r.skipped) return t.skip(r.skipped);
+    t.diagnostic(`${r.commands} commands, ${r.asked} git calls asked of the guard, in ${r.ms} ms`);
+    assert.deepEqual(r.failures, []);
+  });
 });

@@ -1,5 +1,5 @@
 // Tests for test-kit.mjs, the hook tests' shared code: its scratch repos, built in-process and from its command line,
-// which marshell-reviewer runs to build a probe repo (#276).
+// which marshell-reviewer runs to build a probe repo (#276), and its bash cross-check (#276 item 4).
 import { test, describe, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -7,7 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { documented, git, scratchRepo } from "./test-kit.mjs";
+import { bashCrossCheck, documented, git, scratchRepo, toolBash } from "./test-kit.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const KIT = path.join(HERE, "test-kit.mjs");
@@ -103,4 +103,79 @@ describe("the command line", () => {
       assert.match(r.stderr, /Usage: node \.claude\/hooks\/test-kit\.mjs repo/);
     });
   }
+});
+
+describe("bashCrossCheck", () => {
+  const noBash = toolBash().reason;
+  // The real git guard's refusal of a plain command, as the guard tests ask it.
+  const gitGuard = (role, command, cwd) => {
+    const input = JSON.stringify({ tool_name: "Bash", tool_input: { command }, cwd });
+    const r = spawnSync(process.execPath, [path.join(HERE, "git-guard.mjs"), role], { input, encoding: "utf8" });
+    return r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput.permissionDecisionReason : null;
+  };
+  const check = (commands, opts = {}) =>
+    bashCrossCheck(commands.map((command) => ({ role: "reviewer", command, cwd: os.tmpdir() })), { refuses: gitGuard, ...opts });
+
+  test("bypass: git that bash runs past a wrapper, which the role's guard refuses typed plainly, fails", { skip: noBash }, async () => {
+    const r = await check(["nice -n 10 git push origin main", "git status"]);
+    assert.equal(r.failures.length, 1, r.failures.join("\n"));
+    assert.match(r.failures[0], /^"nice -n 10 git push origin main": reviewer: bash ran `git push origin main`, which the guard refuses typed plainly: Refused by the git guard \(reviewer\)/);
+  });
+
+  test("wrong reading: a command bash can't parse fails, as 76ea0e12's honest case does", { skip: noBash }, async () => {
+    const r = await check(["echo \"${x:-it's}\"; cat <<EOF\nhello\nEOF", "echo \"it's\"; cat <<EOF\nhello\nEOF"]);
+    assert.equal(r.failures.length, 1, r.failures.join("\n"));
+    assert.match(r.failures[0], /^"echo .*: bash -n: .*unexpected EOF/);
+  });
+
+  test("a syntax error only the run meets, in a shell it starts, fails", { skip: noBash }, async () => {
+    const r = await check(["bash -c 'if'"]);
+    assert.match(r.failures.join("\n"), /syntax error in its run/);
+  });
+
+  test("git run through bash -c, a pipe into xargs, a heredoc into bash, env and exec is seen", { skip: noBash }, async () => {
+    const r = await check(["bash -c 'git add a'", "echo a | xargs git add", "bash <<A\ngit add a\nA", "env X=1 git add a", "exec git add a"]);
+    assert.equal(r.failures.length, 5, r.failures.join("\n"));
+    for (const f of r.failures) assert.match(f, /bash ran `git add a`/);
+  });
+
+  test("an exempt command's failure is dropped, and an exemption that no longer fails is stale", { skip: noBash }, async () => {
+    const r = await check(["nice git push", "git status"], {
+      exempt: [
+        { command: "nice git push", reason: "a test" },
+        { command: "git status", reason: "a test" },
+      ],
+    });
+    assert.deepEqual(r.failures, ['"git status": exempt, but bash agrees with the guard now; remove its exemption']);
+  });
+
+  test("a command can't write outside its folder, leave it, run git by a path or kill a process", { skip: noBash }, async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bash-check-outside-"));
+    created.push(dir);
+    const outside = path.join(dir, "written.txt").replace(/\\/g, "/");
+    const git = spawnSync("git", ["--exec-path"], { encoding: "utf8" }).stdout.trim().replace(/\\/g, "/");
+    const r = await check([
+      `echo x > '${outside}'`,
+      `exec 3>'${outside}'`,
+      "cd / && git push",
+      `'${git}/git' push`,
+      "bash --posix -c 'cd / && git push'",
+      "sh -i -c 'cd / && git push'",
+      "kill -0 1 && git push",
+    ]);
+    assert.equal(fs.existsSync(outside), false);
+    assert.deepEqual(r.failures, []);
+  });
+
+  test("with no Git Bash it skips, with a reason", { skip: process.platform !== "win32" }, async () => {
+    const saved = process.env.CLAUDE_CODE_GIT_BASH_PATH;
+    process.env.CLAUDE_CODE_GIT_BASH_PATH = path.join(os.tmpdir(), "no-such-bash", "bash.exe");
+    try {
+      const r = await check(["git status"]);
+      assert.match(r.skipped, /no Git Bash/);
+    } finally {
+      if (saved === undefined) delete process.env.CLAUDE_CODE_GIT_BASH_PATH;
+      else process.env.CLAUDE_CODE_GIT_BASH_PATH = saved;
+    }
+  });
 });

@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { documented } from "./test-kit.mjs";
+import { bashCrossCheck, documented, runHook } from "./test-kit.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WIN = process.platform === "win32";
@@ -67,7 +67,8 @@ function run(hook, stdin, { env, realHome } = {}) {
 }
 
 function shell(command, { cwd = FAKE_HOME, tool = "Bash", env, realHome } = {}) {
-  return run("guard-shell.mjs", JSON.stringify({ tool_name: tool, tool_input: { command }, cwd }), { env, realHome });
+  const call = { role: "guard-shell", command, tool, cwd, context: { env, realHome } };
+  return { ...run("guard-shell.mjs", JSON.stringify({ tool_name: tool, tool_input: { command }, cwd }), { env, realHome }), call };
 }
 const ps = (command, opts = {}) => shell(command, { ...opts, tool: "PowerShell" });
 
@@ -83,9 +84,13 @@ function decision(r, kind, reason) {
 }
 const denied = (r, reason) => decision(r, "deny", reason);
 const asked = (r, reason) => decision(r, "ask", reason);
+// The Bash commands guard-shell.mjs let through in a test, which the bash cross-check at the end runs in bash. Monitor
+// commands are watches that run until stopped, so they stay out.
+const letThrough = [];
 function none(r) {
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout, "");
+  if (r.call?.tool === "Bash") letThrough.push(r.call);
 }
 
 const GIT_ID = ["-c", "user.name=t", "-c", "user.email=t@t"];
@@ -1800,5 +1805,26 @@ describe("file rules", () => {
       none(edit(path.join(home, ".gemini-notes", "a.md")));
       none(edit(path.join(home, ".qwenish", "a.md")));
     });
+  });
+});
+
+// ---- the bash cross-check (#276 item 4) --------------------------------------------------------------------------
+
+// Commands a test lets through that bash reads otherwise: { command, reason }, the reason one line naming its #265 gap.
+const BASH_EXEMPT = [];
+
+describe("bash reads each command guard-shell.mjs let through as the guard did", () => {
+  test("in Git Bash, with git stubbed: each parses, and runs no git the guard refuses or asks about typed plainly", async (t) => {
+    // The plain command is read with the environment the test gave the hook, as run() builds it.
+    const refuses = async (_, command, cwd, { env, realHome }) => {
+      const input = JSON.stringify({ tool_name: "Bash", tool_input: { command }, cwd });
+      const r = await runHook(path.join(HERE, "guard-shell.mjs"), [], input, env ?? { ...process.env, ...(realHome ? {} : FAKE_HOME_ENV) });
+      assert.equal(r.status, 0, r.stderr);
+      return r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput.permissionDecisionReason : null;
+    };
+    const r = await bashCrossCheck(letThrough, { refuses, exempt: BASH_EXEMPT });
+    if (r.skipped) return t.skip(r.skipped);
+    t.diagnostic(`${r.commands} commands, ${r.asked} git calls asked of the guard, in ${r.ms} ms`);
+    assert.deepEqual(r.failures, []);
   });
 });
