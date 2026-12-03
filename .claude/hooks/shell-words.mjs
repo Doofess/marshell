@@ -87,9 +87,12 @@ export function substitutions(body, lang) {
   const out = [];
   let quote = null;
   // Why: a quote or a backtick in a comment (`# don't`) opened a quote here that hid a later `$(`, while tokenize
-  // drops the comment, so an honest commit heredoc was read two ways (#265). Comments are where tokenize finds them.
+  // drops the comment, so an honest commit heredoc was read two ways (#265). In a span tokenize reads as a comment, a
+  // quote or a lone backtick opens nothing; a `$(...)` or a backtick pair there is still read, since tokenize marks
+  // comments where bash runs on (`$(true)#$(git ...)`, 7d544718's review).
   const comments = new Set();
   tokenize(body, comments);
+  let commentEnd = -1;
   const add = (start, end, inner) => {
     const before = body.slice(0, start);
     const program = !quote && /(^|[;&|({\n]|\b(then|do|else|elif|if|while|until|time|nohup))\s*$/.test(before) && /^[ \t]+[^\s;&|)#]/.test(body.slice(end));
@@ -97,20 +100,24 @@ export function substitutions(body, lang) {
   };
   for (let i = 0; i < body.length; i++) {
     const c = body[i];
+    if (c === "#" && !quote && comments.has(i)) {
+      const nl = body.indexOf("\n", i);
+      commentEnd = nl === -1 ? body.length : nl;
+    }
+    const inComment = i < commentEnd;
     if (quote === "'") {
       if (c === "'") quote = null;
     } else if ((c === "\\" && lang === "Bash") || (c === "`" && lang === "PowerShell")) i++;
+    else if (inComment && (c === '"' || c === "'")) continue;
     else if (c === '"') quote = quote ? null : '"';
     else if (c === "'" && !quote) quote = "'"; // inside double quotes a ' is only a character
-    else if (c === "#" && !quote && comments.has(i)) {
-      const nl = body.indexOf("\n", i);
-      i = nl === -1 ? body.length : nl - 1;
-    } else if (c === "$" && body[i + 1] === "(") {
+    else if (c === "$" && body[i + 1] === "(") {
       const j = closingParen(body, i + 1);
       add(i, j + 1, body.slice(i + 2, j));
       i = j;
     } else if (c === "`" && lang === "Bash") {
       const j = body.indexOf("`", i + 1);
+      if (inComment && (j < 0 || j >= commentEnd)) continue;
       if (j < 0) break;
       add(i, j + 1, body.slice(i + 1, j));
       i = j;

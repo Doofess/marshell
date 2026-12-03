@@ -1475,6 +1475,16 @@ describe("S10 and a `<<` its two readers read differently (the owner's ruling on
     }
     test(`${tool}: a heredoc after a closed \${x} is bash's own, read over the pipe`, () =>
       denied(run("echo hi | bash -s${x}<<A\ngit checkout .\nA", { cwd: dir }), R.S10));
+    // tokenize reads a comment where bash runs on, so a `$(` there is still read (7d544718's review).
+    for (const c of [
+      "echo $(true)#$(git checkout .)",
+      "echo a\\ #$(git checkout .)",
+      "echo a\\\n#$(git checkout .)",
+      "echo ${x:- #} $(git checkout .)",
+      "cmd /c 'echo x #y & echo $(git checkout .) | bash'",
+    ]) {
+      test(`${tool}: ${JSON.stringify(c)} is refused`, () => denied(run(c, { cwd: dir }), R.S10));
+    }
   }
 });
 

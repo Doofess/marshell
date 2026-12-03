@@ -840,6 +840,18 @@ describe("a heredoc is read by the call that opened it, a wrapped shell's too (#
     }
     test(`builder, ${tool}: a heredoc after a closed \${x} is bash's own, read over the pipe`, () =>
       refused(guard("builder", "echo hi | bash -s${x}<<A\ngit checkout .\nA", { cwd: dir, tool }), "builder", "checkout"));
+    // tokenize reads a comment where bash runs on, so a `$(` there is still read (7d544718's review).
+    for (const command of [
+      "echo $(true)#$(git checkout .)",
+      "echo a\\ #$(git checkout .)",
+      "echo a\\\n#$(git checkout .)",
+      "echo ${x:- #} $(git checkout .)",
+      "cmd /c 'echo x #y & echo $(git checkout .) | bash'",
+    ]) {
+      for (const role of ["builder", "merger"]) {
+        test(`${role}, ${tool}: ${JSON.stringify(command)} is refused`, () => refused(guard(role, command, { cwd: dir, tool }), role, "checkout"));
+      }
+    }
   }
 });
 
