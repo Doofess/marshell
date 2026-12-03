@@ -7,6 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { documented, git as sh, scratchRepo } from "./test-kit.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const HOOK = path.join(HERE, "git-guard.mjs");
@@ -50,25 +51,10 @@ after(() => {
   for (const dir of created) fs.rmSync(dir, { recursive: true, force: true });
 });
 
-function sh(cwd, ...args) {
-  const r = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...args], {
-    cwd,
-    encoding: "utf8",
-  });
-  assert.equal(r.status, 0, r.stderr);
-  return r.stdout.trim();
-}
-
 /** A repo with one commit on main and an integration branch `agent-rollout` at the same commit, checked out on `branch`. */
-function repo(branch = "main") {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "git-guard-"));
+function repo(branch = "main", opts = {}) {
+  const dir = scratchRepo({ branch, prefix: "git-guard-", ...opts });
   created.push(dir);
-  sh(dir, "init", "-q", "-b", "main");
-  fs.writeFileSync(path.join(dir, "a.txt"), "one\n");
-  sh(dir, "add", "a.txt");
-  sh(dir, "commit", "-q", "-m", "first");
-  sh(dir, "branch", "agent-rollout");
-  if (branch !== "main") sh(dir, "switch", "-q", "-c", branch);
   return dir;
 }
 
@@ -612,21 +598,7 @@ describe("gh: the merger has none", () => {
 // ---- review round 2 ----------------------------------------------------------------------------------------------
 
 /** A builder's repo mid-merge: a.txt in conflict with agent-rollout, and an unrelated edit to b.txt. */
-function conflicted() {
-  const dir = repo("t252");
-  fs.writeFileSync(path.join(dir, "b.txt"), "b\n");
-  fs.writeFileSync(path.join(dir, "a.txt"), "mine\n");
-  sh(dir, "add", "a.txt", "b.txt");
-  sh(dir, "commit", "-q", "-m", "mine");
-  sh(dir, "switch", "-q", "agent-rollout");
-  fs.writeFileSync(path.join(dir, "a.txt"), "theirs\n");
-  sh(dir, "commit", "-q", "-am", "theirs");
-  sh(dir, "switch", "-q", "t252");
-  const merge = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "merge", "-q", "agent-rollout"], { cwd: dir, encoding: "utf8" });
-  assert.equal(merge.status, 1, "the merge should stop on a conflict");
-  fs.writeFileSync(path.join(dir, "b.txt"), "an unrelated edit\n");
-  return dir;
-}
+const conflicted = () => repo("t252", { conflict: true });
 
 describe("checkout --ours|--theirs only on conflicted paths", () => {
   const dir = conflicted();
@@ -1054,18 +1026,6 @@ describe("merger: the discard rules, but for its own reset --keep HEAD~1", () =>
   });
 });
 
-/** The backticked commands in a markdown file's section, placeholders filled in. */
-function documented(file, heading, fill) {
-  const text = fs.readFileSync(path.resolve(HERE, "..", "..", file), "utf8").replace(/\r\n/g, "\n");
-  const start = text.indexOf(`\n## ${heading}\n`);
-  assert.ok(start >= 0, `${file} has no ## ${heading}`);
-  const end = text.indexOf("\n## ", start + 1);
-  const section = text.slice(start, end < 0 ? undefined : end);
-  const commands = [...section.matchAll(/`((?:git|gh|cargo|pnpm) [^`]*)`/g)].map((m) => m[1]);
-  assert.ok(commands.length > 0, `no commands in ${file}, ## ${heading}`);
-  return commands.map((c) => Object.entries(fill).reduce((s, [from, to]) => s.split(from).join(to), c));
-}
-
 describe("the merger's own steps still pass (.claude/agents/merger.md)", () => {
   const commands = documented(".claude/agents/merger.md", "Steps", {
     "<integration branch>": "agent-rollout-x",
@@ -1094,5 +1054,48 @@ describe("a builder's own steps still pass (.claude/skills/ticket-loop/SKILL.md)
   for (const command of commands) {
     test(`Bash: ${command}`, () => allowed(guard("builder", command, { cwd: repo("t252") })));
     test(`PowerShell: ${command}`, () => allowed(ps("builder", command, { cwd: repo("t252") })));
+  }
+});
+
+// ---- marshell-reviewer's probe repos (#276) ----------------------------------------------------------------------
+
+describe("reviewer: a probe repo comes from test-kit.mjs, and its git stays read-only (#276)", () => {
+  // Why: the owner's ruling on #276 gives the reviewer the kit, not a path rule, so its guard refuses git that changes
+  // state in a scratch repo exactly as anywhere else.
+  const dir = repo("t252");
+  fs.writeFileSync(path.join(dir, "probe.sh"), "git init\ngit add a.txt\ngit commit -m x\n");
+  const both = [
+    "git init",
+    "git init -q probe",
+    "git -C probe init",
+    "git add a.txt",
+    "git add -A",
+    "git commit -m x",
+    "git commit -qam x",
+    // git run through another program, where the guard reads it
+    "bash -c 'git init'",
+    'sh -c "git add a.txt"',
+    "pwsh -c 'git commit -m x'",
+    'cmd /c "git init"',
+    "echo a.txt | xargs git add",
+    "bash probe.sh",
+  ];
+  for (const command of both) {
+    test(`Bash: ${command}`, () => refused(guard("reviewer", command, { cwd: dir }), "reviewer", "changes state"));
+    test(`PowerShell: ${command}`, () => refused(ps("reviewer", command, { cwd: dir }), "reviewer", "changes state"));
+  }
+  for (const command of ["env git init", "timeout 5 git commit -m x", "eval 'git add a.txt'", "find . -name a.txt -exec git add {} +"]) {
+    test(`Bash: ${command}`, () => refused(guard("reviewer", command, { cwd: dir }), "reviewer", "changes state"));
+  }
+  for (const command of ["Start-Process git -ArgumentList init", "'git commit -m x' | iex"]) {
+    test(`PowerShell: ${command}`, () => refused(ps("reviewer", command, { cwd: dir }), "reviewer", "changes state"));
+  }
+
+  const kit = documented(".claude/agents/marshell-reviewer.md", "Probe repos", {}, ["node"]);
+  test("marshell-reviewer.md names the kit's repo command", () =>
+    assert.ok(kit.some((c) => c.startsWith("node .claude/hooks/test-kit.mjs repo")), kit.join("\n")));
+  for (const command of kit) {
+    test(`Bash: ${command} passes`, () => allowed(guard("reviewer", command, { cwd: dir })));
+    test(`PowerShell: ${command} passes`, () => allowed(ps("reviewer", command, { cwd: dir })));
   }
 });

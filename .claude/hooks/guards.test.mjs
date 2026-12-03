@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { documented } from "./test-kit.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WIN = process.platform === "win32";
@@ -1525,17 +1526,7 @@ describe("S11: config reads and a clone's own config pass, in Bash, PowerShell a
   }
 });
 
-/** The `git ...` commands quoted in a markdown section of a repo file, with placeholders filled. */
-function documentedGit(file, heading, fill) {
-  const text = fs.readFileSync(path.resolve(HERE, "..", "..", file), "utf8").replace(/\r\n/g, "\n");
-  const start = text.indexOf(`\n## ${heading}\n`);
-  assert.ok(start >= 0, `${file} has no ## ${heading}`);
-  const end = text.indexOf("\n## ", start + 1);
-  const section = text.slice(start, end < 0 ? undefined : end);
-  const commands = [...section.matchAll(/`(git [^`]*)`/g)].map((m) => m[1]);
-  assert.ok(commands.length > 0, `no git commands in ${file}, ## ${heading}`);
-  return commands.map((c) => Object.entries(fill).reduce((s, [from, to]) => s.split(from).join(to), c));
-}
+const documentedGit = (file, heading, fill) => documented(file, heading, fill, ["git"]);
 
 describe("S10 and S11 refuse none of the steps every role runs", () => {
   // Why: the shell guard runs in every session, so a false refusal here stops the lead, the merger or a builder.
@@ -1558,6 +1549,8 @@ describe("S10 and S11 refuse none of the steps every role runs", () => {
     ...documentedGit("CLAUDE.md", "Worktrees", fill),
     ...documentedGit(".claude/agents/merger.md", "Steps", fill),
     ...documentedGit(".claude/skills/ticket-loop/SKILL.md", "Steps", fill),
+    // marshell-reviewer's way to build a probe repo (#276).
+    ...documented(".claude/agents/marshell-reviewer.md", "Probe repos", fill, ["node"]),
     // The brief's list for #272: the merger's undo, every role's way out of a conflict, and the lead's cleanup.
     "git reset --keep HEAD~1",
     "git merge --abort",
