@@ -86,18 +86,25 @@ describe("Next unread's arrival", () => {
         focus: () => calls.push("focus"),
         scrollToLastLine: (t: string) => calls.push(`scroll ${t}`),
         announce: (s: string) => calls.push(`say ${s}`),
+        arrive: (t: string) => calls.push(`arrive ${t}`),
       },
     };
   };
   it("selects and focuses the oldest unread terminal first, then scrolls it to its last line", () => {
     const { calls, to } = arrival();
     expect(goToNextUnread([info("b", turns(1, 20)), info("a", turns(1, 10))], null, to)).toBe("a");
-    expect(calls).toEqual(["select a", "settle", "focus", "scroll a"]);
+    expect(calls).toEqual(["select a", "arrive a", "settle", "focus", "scroll a"]);
   });
   it("skips the terminal on screen", () => {
     const { calls, to } = arrival();
     expect(goToNextUnread([info("a", turns(1, 10)), info("b", turns(1, 20))], "a", to)).toBe("b");
-    expect(calls).toEqual(["select b", "settle", "focus", "scroll b"]);
+    expect(calls).toEqual(["select b", "arrive b", "settle", "focus", "scroll b"]);
+  });
+  // From History nothing is on screen, so the oldest unread terminal may be the one already selected: no switch announces it (#289).
+  it("announces the arrival itself, so a landing on the terminal already selected is heard too", () => {
+    const { calls, to } = arrival();
+    expect(goToNextUnread([info("a", turns(1, 10))], null, to)).toBe("a");
+    expect(calls).toContain("arrive a");
   });
   it("says Nothing unread, and moves nothing, when there is nowhere to go", () => {
     const { calls, to } = arrival();

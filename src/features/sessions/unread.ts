@@ -45,12 +45,17 @@ export type Arrival = {
   focus(): void;
   scrollToLastLine(tab: string): void;
   announce(text: string): void;
+  /**
+   * Says the terminal's name, as a switch to it would. The switch's own announcement stays silent when the terminal is already
+   * the selected one (From History), so every arrival says it here, and it is said again even when it repeats the last words.
+   */
+  arrive(tab: string): void;
 };
 
 /**
  * Next unread: goes to the oldest unread terminal of the list (not the one on screen, never the shell panel's) and says
  * "Nothing unread" when there is nowhere to go. The terminal is selected and given the keyboard first, then scrolled to its last
- * line, so the turn is seen. The switch's own announcement says its name and phrase. Returns the tab it went to.
+ * line, so the turn is seen. Every arrival says the terminal's name, the one already selected included. Returns the tab it went to.
  */
 export function goToNextUnread(list: ReadonlyArray<Pick<SessionInfo, "tab_id" | "turns">>, onScreen: string | null, to: Arrival): string | null {
   const next = nextUnread(list, onScreen);
@@ -59,6 +64,7 @@ export function goToNextUnread(list: ReadonlyArray<Pick<SessionInfo, "tab_id" | 
     return null;
   }
   to.select(next);
+  to.arrive(next);
   to.settle(() => {
     to.focus();
     to.scrollToLastLine(next);
