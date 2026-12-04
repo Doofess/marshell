@@ -60,6 +60,12 @@ Focused Context is the context-engineering practice (and architectural pattern) 
 **Compaction**:
 Compaction is the automated or user-triggered context-management process in an AI agent harness that summarizes and compresses older conversation history and verbose tool outputs into a condensed state recap when the session approaches the model's context window limit.
 
+**Handoff**:
+Handoff is the structured transfer of control, task state, and distilled context from one agent, phase, or execution session to another—allowing a new context window or specialized agent to pick up work cleanly without losing critical decisions or inheriting bloated history. In short: a .md file from which one session can pick up the work of another.
+
+**Ticket**:
+A handoff artifact scoping one session of work. Stands alone or hangs off a spec. Can block or be blocked by sibling tickets.
+
 **Tool**:
 Any ability that the agent has and comes with it by default e.g. Bash / PowerShell / Terminal, Monitor / BackgroundTask, AskUserQuestion, Read, Write and etc.
 
@@ -161,10 +167,14 @@ _Avoid_: attention, approval, held request
 A bell or notification that a terminal's program raises.
 
 **Turn**:
-One run of an agent CLI's work, from a prompt to the CLI's own report that it finished as Done or Error.
+In an AI agent system, a Turn is a single execution cycle in which the model is invoked, performs reasoning, and emits an output—either a tool call (for the harness to run) or a final response (to return control to the user).
+
+**Cycle**:
+One run of an agent CLI's work, from a prompt to the CLI's own report that it finished as Done or Error. The code, the local API and `docs/PLAN.md` still call it a turn (`Turns`, `count_turn`, `turns.rs`).
+_Avoid_: turn
 
 **Unread**:
-A terminal with a finished turn the user hasn't seen at its last line.
+A terminal with a finished cycle the user hasn't seen at its last line.
 _Avoid_: unseen, Done unseen
 
 ### Configuration and instructions
