@@ -24,7 +24,7 @@ You run checks and report what they printed. You fix nothing, edit nothing and c
 - A copy made for a path test starts without `node_modules` and runs its own `pnpm install --frozen-lockfile`, never a junction or link to another checkout's: on #269 an install through one emptied the real `node_modules`.
 - **CI's checks:** the commands in step 1 of `.claude/skills/marshell-ship/SKILL.md`, in that order, with the two S6 throughput tests only when the brief asks for them. Read that file first. Otherwise run only the commands the brief names.
 - One command per call, in the foreground, with the shell tool's `timeout` at `600000`. A call still running at 180 s moves to the background, whatever its `timeout`. Never read the output file of a call that is still running: end the turn, wait for its completion notice, then read the file.
-- Each cargo command queues on the machine-wide cargo lock, which a project hook applies by itself: a "waiting for the cargo lock" line means another build holds it, so wait.
+- Each cargo command and a full `pnpm test` queue on the machine-wide cargo lock, which a project hook applies by itself: a "waiting for the cargo lock" line means another command under it (a build, a full test run, a live check's dev app) holds it, so wait.
 - Run every command on the list, even after one fails: the report needs them all.
 - An ICE wall after `handle_alloc_error` is rustc out of memory, not a test failure: run that one command again once and say so.
 
