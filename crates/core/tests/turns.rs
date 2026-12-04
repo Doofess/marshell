@@ -311,6 +311,53 @@ async fn a_turn_that_finishes_on_screen_is_seen_at_once() {
 }
 
 #[tokio::test]
+async fn a_turn_that_finishes_after_the_window_is_hidden_or_blurred_stays_unread() {
+    let st = state();
+    let app = router(st.clone());
+    let tab = start(&app, Some("claude")).await;
+    // The last report listed the tab in a focused window; the shell then hides the window, with no new report.
+    view(&app, true, &[&tab], Some(&tab)).await;
+    st.set_window_hidden(true);
+    let hidden = finish_a_turn(&app, &tab).await;
+    st.set_window_hidden(false);
+    view(&app, true, &[&tab], Some(&tab)).await;
+    // The shell sees the window lose focus, with no new report either.
+    st.window_blurred();
+    let blurred = finish_a_turn(&app, &tab).await;
+    stop(&st, &tab);
+    assert_eq!((hidden.finished, hidden.seen), (1, 0));
+    assert_eq!((blurred.finished, blurred.seen), (2, 1));
+}
+
+#[tokio::test]
+async fn a_stop_failure_counts_and_an_interrupt_does_not() {
+    let st = state();
+    let app = router(st.clone());
+    let tab = start(&app, Some("claude")).await;
+    claude(&app, &tab, event("UserPromptSubmit")).await;
+    // Esc: Claude Code sends no Stop, and its idle prompt finds the turn still busy.
+    claude(
+        &app,
+        &tab,
+        serde_json::json!({ "hook_event_name": "Notification", "notification_type": "idle_prompt" }),
+    )
+    .await;
+    let interrupted = (live_state(&app, &tab).await, turns(&app, &tab).await);
+    claude(&app, &tab, event("UserPromptSubmit")).await;
+    claude(
+        &app,
+        &tab,
+        serde_json::json!({ "hook_event_name": "StopFailure", "error": "rate_limit" }),
+    )
+    .await;
+    let failed = (live_state(&app, &tab).await, turns(&app, &tab).await);
+    stop(&st, &tab);
+    assert_eq!(interrupted, (LiveState::Idle, Turns::default()));
+    assert_eq!(failed.0, LiveState::Error);
+    assert_eq!((failed.1.finished, failed.1.seen), (1, 0));
+}
+
+#[tokio::test]
 async fn mark_unread_holds_until_the_main_area_shows_something_else_and_comes_back() {
     let st = state();
     let app = router(st.clone());

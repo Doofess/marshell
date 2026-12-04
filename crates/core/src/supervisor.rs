@@ -352,6 +352,63 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_turn_that_finishes_in_a_window_hidden_through_the_shared_flag_stays_unread() {
+        use marshell_protocol::api::{LiveState, LiveStatus};
+        let (_home, sup, _events) = started().await;
+        let state = sup.current_for_test().as_ref().unwrap().state.clone();
+        state.registry().reserve(
+            "t1",
+            crate::registry::Relaunch {
+                elevated: false,
+                profile_id: "pwsh".into(),
+                agent: Some("claude".into()),
+                cwd: "C:/work".into(),
+                mode: None,
+                name: "A".into(),
+                preset: None,
+            },
+        );
+        state.report_view(marshell_protocol::api::UiView {
+            window_focused: true,
+            visible_tabs: vec!["t1".into()],
+            main_tab: Some("t1".into()),
+        });
+        let finish = |since_ms: u64| {
+            let live = |state, since_ms| LiveStatus {
+                state,
+                phrase: String::new(),
+                since_ms,
+                recap: None,
+                model: None,
+                effort: None,
+                context_pct: None,
+                five_hour_pct: None,
+                five_hour_resets_at: None,
+                seven_day_pct: None,
+                subagents: 0,
+                subagents_finished: 0,
+                last_turn_event_ms: 0,
+            };
+            state
+                .registry()
+                .update_live("t1", |_| Some(live(LiveState::Working, since_ms)));
+            state
+                .registry()
+                .update_live("t1", |_| Some(live(LiveState::Done, since_ms + 1)));
+            let turns = state.registry().row("t1").unwrap().turns;
+            (turns.finished, turns.seen)
+        };
+        // On screen: seen as it finishes. Hidden by the shell, which sets the supervisor's flag: unread.
+        let shown = finish(1);
+        sup.set_window_hidden(true);
+        let hidden = finish(10);
+        sup.set_window_hidden(false);
+        sup.shutdown();
+        assert_eq!(shown, (1, 1));
+        assert_eq!(hidden, (2, 1));
+    }
+
+    #[tokio::test]
     async fn restarts_when_state_is_poisoned() {
         let (_home, sup, _events) = started().await;
         let session = Session::spawn("tpoison".into(), long_running()).unwrap();
