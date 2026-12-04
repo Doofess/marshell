@@ -26,7 +26,7 @@ A terminal that isn't running an agent CLI, whether a bare shell or another prog
 _Avoid_: manual CLI, plain shell
 
 **Session**:
-A single, continuous run or working instance of an AI agent that tracks its conversation history, state, tool calls, and results across multiple steps or user turns. One per terminal that runs an agent CLI. Resume session continues one, and History lists them.
+A single, continuous run or working instance of an AI agent that tracks its conversation history, state, tool calls, and results across multiple steps or user turns. One per terminal that runs an agent CLI. Resume session continues one, and History lists them. In short: an AI agent, plus its terminal and its CLI.
 
 ### Agent CLIs
 
@@ -35,6 +35,9 @@ A command-line interface tool built by an external developer, vendor, or communi
 
 **Harness**:
 The software infrastructure surrounding an AI model that turns its raw reasoning into real, multi-step action. Every agent CLI is a harness.
+
+**AI agent**:
+An AI Agent is an autonomous software system—not just a language model—that combines an LLM (the reasoning engine), tools (actions), and memory/state inside a continuous execution loop (the harness/runtime) to accomplish a multi-step goal. In short: an LLM plus a harness.
 
 **Tool**:
 Any ability that the agent has and comes with it by default e.g. Bash / PowerShell / Terminal, Monitor / BackgroundTask, AskUserQuestion, Read, Write and etc.
