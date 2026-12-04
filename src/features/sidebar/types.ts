@@ -32,6 +32,8 @@ export type RowModel = {
   status: GlyphKind;
   /** A turn finished while the terminal wasn't seen and it hasn't been seen since: the name is bold and a dot shows, whatever the glyph. */
   unread?: boolean;
+  /** The core's count of the terminal's finished turns (`turns.finished`). A rise is a cycle that finished, whatever the stream showed of it; Mark unread leaves it alone. Absent while none has. */
+  finished?: number;
   /** Line 2, e.g. "Wants to run `npm test`". */
   phrase: string;
   /** The row offers "set up": a Claude Code session whose hooks are not installed, so its status is limited. */
