@@ -34,7 +34,7 @@ A single, continuous run or working instance of an AI agent that tracks its conv
 A command-line interface tool built by an external developer, vendor, or community rather than the creator of your operating system or the target platform/service you are managing.
 
 **Harness**:
-The software infrastructure surrounding an AI model that turns its raw reasoning into real, multi-step action. Every agent CLI is a harness. In short: the "car".
+The software infrastructure surrounding an AI model that turns its raw reasoning into real, multi-step action. Every agent CLI is a harness. A runtime means the same thing. In short: the "car".
 
 **LLM**:
 An LLM (Large Language Model) is a deep-learning foundation model—built on the Transformer architecture with billions of learned parameters—that takes a sequence of input tokens and autoregressively predicts the most probable next tokens. In short: the brain.
