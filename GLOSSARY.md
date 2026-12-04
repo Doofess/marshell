@@ -72,7 +72,7 @@ An AI Agent Skill is a modular, self-contained directory (anchored by a SKILL.md
 An AI Agent Plugin is a versioned, installable package (anchored by a plugin.json manifest) that bundles multiple agent extensions—such as Skills, MCP servers, Hooks, and custom Subagents—into a single distributable unit.
 
 **Agent file**:
-Declarative agent personas with YAML frontmatter. Comes with a list of capabilities for it to use, e.g. `.claude/agents/<name>.md`.
+Declarative agent personas with YAML frontmatter. Comes with a list of capabilities for it to use, e.g. `.claude/agents/<name>.md`. A pre-made agent means the same thing.
 
 **Capability**:
 What an agent can do, in all its kinds: Tools, Hooks, Skills, Plugins, MCPs, LSPs and Connectors.
