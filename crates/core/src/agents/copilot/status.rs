@@ -87,15 +87,21 @@ pub fn fold_event(prev: Option<&LiveStatus>, body: &Value, now_ms: u64) -> Optio
 }
 
 /// `fold_event`, and whether the event ended a turn that failed: an unrecoverable `errorOccurred` leaves the row Idle
-/// with the error's words, but it is a finished turn (`Registry::update_live_turn`). One that comes after the turn's
-/// `agentStop` (a Done row) is that turn's, already counted; which order Copilot sends them in is not recorded, so
-/// `fold_event` also takes a late `agentStop` as the error's turn.
+/// with the error's words, but it is a finished turn (`Registry::update_live_turn`) when the row showed one running.
+/// One at startup or between prompts ran no turn, and one after the turn's `agentStop` (a Done row) or another error
+/// is that turn's, already counted. 1.0.106 sends no `agentStop` after a failed turn
+/// (`docs/research/2026-12-04-copilot-error-order.md`); `fold_event` still takes a late one as the error's turn.
 pub fn fold_turn(prev: Option<&LiveStatus>, body: &Value, now_ms: u64) -> Option<Fold> {
     let live = fold_event(prev, body, now_ms)?;
-    let after_done = prev.is_some_and(|live| live.state == LiveState::Done);
+    let in_turn = prev.is_some_and(|live| {
+        matches!(
+            live.state,
+            LiveState::Working | LiveState::NeedsPermission | LiveState::NeedsQuestion
+        )
+    });
     Some(Fold {
         live,
-        failed_turn: is_unrecoverable(body) && !after_done,
+        failed_turn: is_unrecoverable(body) && in_turn,
     })
 }
 
@@ -354,6 +360,25 @@ mod tests {
             other["error"] = error;
             assert_eq!(fold(Some(&working), &other, 9).phrase, "API error");
         }
+    }
+
+    #[test]
+    fn an_unrecoverable_error_is_a_failed_turn_only_while_a_turn_runs() {
+        let error = json!({"hook_event_name": "errorOccurred", "error": {"message": "boom"}, "recoverable": false});
+        let failed = |prev: Option<&LiveStatus>| fold_turn(prev, &error, 9).expect("an event that folds").failed_turn;
+        let started = fold(None, &hook!("sessionStart", "sessionStart"), 5);
+        let working = fold(None, &hook!("userPromptSubmitted", "userPromptSubmitted"), 5);
+        let asking = fold(None, &hook!("notification", "notification-permission_prompt"), 5);
+        let question = fold(None, &hook!("notification", "notification-elicitation_dialog"), 5);
+        let done = fold(None, &hook!("agentStop", "agentStop"), 5);
+        // At startup or between prompts no turn ran, and after the turn's agentStop it is already counted.
+        assert!(!failed(None), "no row yet");
+        assert!(!failed(Some(&started)), "idle");
+        assert!(!failed(Some(&done)), "done");
+        assert!(!failed(Some(&fold(Some(&working), &error, 7))), "a second error");
+        assert!(failed(Some(&working)), "working");
+        assert!(failed(Some(&asking)), "needs permission");
+        assert!(failed(Some(&question)), "needs a question");
     }
 
     #[test]

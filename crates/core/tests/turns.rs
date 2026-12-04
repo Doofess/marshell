@@ -748,6 +748,28 @@ async fn copilots_unrecoverable_error_counts_as_a_failed_turn_and_its_row_stays_
     assert_eq!((failed.1.finished, failed.1.seen), (1, 0));
 }
 
+#[tokio::test]
+async fn copilots_unrecoverable_error_with_no_turn_running_finishes_no_turn() {
+    let st = state();
+    let app = router(st.clone());
+    let tab = start(&app, Some("copilot")).await;
+    // At startup, before any event, then between prompts after sessionStart.
+    hook(&app, "copilot", &tab, copilot_error("Model unavailable", false)).await;
+    let startup = (live_of(&app, &tab).await, turns(&app, &tab).await);
+    hook(&app, "copilot", &tab, copilot("sessionStart", serde_json::json!({}))).await;
+    hook(&app, "copilot", &tab, copilot_error("Model unavailable", false)).await;
+    let idle = (live_of(&app, &tab).await, turns(&app, &tab).await);
+    stop(&st, &tab);
+    assert_eq!(
+        startup,
+        ((LiveState::Idle, "Model unavailable".to_string()), Turns::default())
+    );
+    assert_eq!(
+        idle,
+        ((LiveState::Idle, "Model unavailable".to_string()), Turns::default())
+    );
+}
+
 /// Sends `agent`'s prompt then `end` to a fresh tab, and answers the row's state and its turns after the end.
 async fn one_turn(agent: &str, prompt: serde_json::Value, end: serde_json::Value) -> (LiveState, Turns) {
     let st = state();
@@ -853,8 +875,8 @@ fn copilot_stop() -> serde_json::Value {
     copilot("agentStop", serde_json::json!({ "stopReason": "end_turn" }))
 }
 
-// Whether Copilot sends `errorOccurred` before or after `agentStop` for one turn is not in its research notes or the
-// fixtures (none records an `errorOccurred`), so both orders are held to one turn.
+// Copilot 1.0.106 sends no `agentStop` after a failed turn (`docs/research/2026-12-04-copilot-error-order.md`), and no
+// version seen sends `recoverable: false`; both orders are still held to one turn.
 
 #[tokio::test]
 async fn copilots_agent_stop_after_an_unrecoverable_error_is_the_same_turn() {
