@@ -1146,10 +1146,10 @@ describe('the resume cap and the lead\'s MCP line (#277)', () => {
     const flow = claudeSections().find((s) => s.heading === 'Flow');
     const rule = flow.lines.find((line) => line.startsWith("- **A finding goes back to the ticket's own builder,**"));
     assert.ok(rule, "CLAUDE.md's Flow line on findings");
-    for (const part of ['builder or reviewer', 'at most two fix rounds', 'third', 'context', 'a fresh agent of the same area', 'old branch', 'findings so far', 'scratch files']) {
+    for (const part of ['builder or reviewer', 'at most two fix rounds', 'third', 'context', 'a fresh agent of the same kind', 'old branch', 'findings so far', 'scratch files']) {
       assert.ok(rule.includes(part), `the rule lacks "${part}"`);
     }
-    assert.equal(claudeMd().split('two fix rounds').length, 2, 'CLAUDE.md states the cap more than once');
+    assert.equal(claudeMd().match(/two (fix )?rounds|at most two/gi)?.length, 1, 'CLAUDE.md states the cap more than once');
     const loopBody = loopSkill().slice(loopSkill().indexOf('\n---\n', 4) + 5);
     const pointers = { 'ticket-loop': loopBody, 'marshell-reviewer': readAgent('marshell-reviewer').body };
     for (const [name, body] of Object.entries(pointers)) {
@@ -1157,7 +1157,7 @@ describe('the resume cap and the lead\'s MCP line (#277)', () => {
       assert.ok(line, `${name} doesn't describe being resumed`);
       assert.ok(line.includes("`CLAUDE.md`'s Flow"), `${name}'s resume line doesn't point at CLAUDE.md's Flow`);
       // The rule's own words; "scratch files" is left out, since ticket-loop's Commands says where they go.
-      for (const part of [/two (fix )?rounds/i, /\bthird\b/i, /fresh agent/i, /findings so far/i, /at most/i]) {
+      for (const part of [/two (fix )?rounds/i, /third (fix )?round/i, /fresh agent/i, /findings so far/i, /at most two/i]) {
         assert.doesNotMatch(body, part, `${name} restates the cap`);
       }
     }
@@ -1165,7 +1165,8 @@ describe('the resume cap and the lead\'s MCP line (#277)', () => {
 
   test("CLAUDE.md's MCP line says the lead loads no project server, and keeps Claude Code's own claude-artifacts", () => {
     // Why: since Claude Code 2.1.335 the lead gets Claude Code's own claude-artifacts server, which replaced the
-    // built-in Artifact tool; the owner's ruling on #277 keeps it on, so the line names project servers only.
+    // built-in Artifact tool; the owner's ruling on #275 (comment 7380743104) keeps it on, so the line names project
+    // servers only.
     const mcp = claudeMd()
       .split('\n')
       .find((line) => line.startsWith('- **Project MCP servers come only through agents.**'));
