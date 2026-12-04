@@ -60,6 +60,9 @@ Focused Context is the context-engineering practice (and architectural pattern) 
 **Compaction**:
 Compaction is the automated or user-triggered context-management process in an AI agent harness that summarizes and compresses older conversation history and verbose tool outputs into a condensed state recap when the session approaches the model's context window limit.
 
+**Artifact**:
+In AI agent systems, an Artifact is a concrete, persistent, inspectable output or state object produced during an agent run—stored outside the ephemeral chat stream so it can be viewed, edited, versioned, verified, or passed to downstream steps and humans. e.g. PLAN.md SPEC.md HANDOFF.md
+
 **Handoff**:
 Handoff is the structured transfer of control, task state, and distilled context from one agent, phase, or execution session to another—allowing a new context window or specialized agent to pick up work cleanly without losing critical decisions or inheriting bloated history. In short: a .md file from which one session can pick up the work of another.
 
