@@ -7,7 +7,7 @@ Marshell is a desktop app that runs and watches terminals, for AI agent CLIs and
 ### Projects and terminals
 
 **Project**:
-A folder the user works in, a git repository or not. A repository's worktrees belong to its project.
+A Project is the workspace boundary—typically a directory or Git repository root—that defines the agent's local scope, configuration hierarchy, permissions, and persistent state. A repository's worktrees belong to its project.
 _Avoid_: workspace, repo
 
 **Terminal**:
