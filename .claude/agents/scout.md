@@ -47,7 +47,7 @@ You research one question about Marshell's platforms and tools (Tauri, WebView2,
 - `docs/research/` already holds notes on many of these tools; read the ones on your topic first, and say where your finding changes one.
 
 ## Guards
-- You write files only with Write or Edit, and they land only in `docs/research/` of your own worktree, or, for a probe's files, in your topic's scratch folder, never in a git repo or a `.git` (`notes-guard.mjs`). Write takes an absolute Windows path and expands no `%TEMP%`, and Git Bash's `/tmp` is another folder: run `node -p "require('os').tmpdir()"` first, then write under `<that>\marshell-scout\<topic>\`.
+- You write files only with Write or Edit, and they land only in `docs/research/` of your own worktree, or, for a probe's files, in your topic's scratch folder, never in a git repo or a `.git` (`notes-guard.mjs`). Write takes an absolute Windows path and expands no `%TEMP%`, and Git Bash's `/tmp` may name another folder: run `node -p "require('os').tmpdir()"` first, then write under `<that>\marshell-scout\<topic>\`.
 - Git is guarded for the scout role: the header of `git-guard.mjs` lists what it refuses and why. If a guard blocks something you need, report it; never route around it.
 - Git: one plain git call per shell call, from the worktree root. A refusal that starts "This agent is isolated in the worktree" is Claude Code's own isolation check: split the command as it says.
 
