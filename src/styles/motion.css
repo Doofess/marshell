@@ -234,6 +234,17 @@
   :root:not([data-motion="reduce"]) .session-row[data-muted] .status-glyph {
     animation: none;
   }
+  /* Nor does its check draw, wherever the glyph is drawn (row, rail, palette, menu): the glyph carries the mark itself.
+     The draw runs on the check inside the glyph, so the rule above doesn't reach it. */
+  :root:not([data-motion="reduce"]) .status-glyph[data-muted][data-kind="done-unseen"] .g-check {
+    stroke-dasharray: none;
+    animation: none;
+  }
+  /* The draw is for a cycle that just finished. A check made unread by Mark unread (`data-marked` on the glyph) is a mark, not news. */
+  :root:not([data-motion="reduce"]) .status-glyph[data-marked][data-kind="done-unseen"] .g-check {
+    stroke-dasharray: none;
+    animation: none;
+  }
 }
 
 /* Reduced: the working dot holds still and the ¾ arc shows instead. */

@@ -43,7 +43,7 @@ import { opensApi } from "../../lib/api/opens";
 import { tasksApi } from "../../lib/api/tasks";
 import { findCommand } from "../../lib/bindings";
 import { cancelsCloseBar, commandShortcut, sessionShortcut, waitsForPalette, type SessionShortcut } from "../../lib/appShortcuts";
-import { nextWaiting } from "../lane/laneLayout";
+import { nextUnread, nextWaiting } from "../lane/laneLayout";
 import { focusPendingCard } from "../approval/focusPendingCard";
 import { commandById, MOVED_COMMANDS, osOfPlatform, shortcutLabel } from "../../lib/keymap";
 import { paletteSessions } from "../palette/sessions";
@@ -125,12 +125,18 @@ import { listen } from "@tauri-apps/api/event";
 import { homeDir } from "@tauri-apps/api/path";
 import { needsYouCount } from "../attention/attention";
 import { useAttention } from "../attention/useAttention";
+import { useMarkedRows } from "../attention/markedRows";
 import { useRowFlash } from "../attention/rowFlash";
 import { notify } from "../../lib/api/notify";
 import { jumpCloses, trayClosesOverlay, traySessions, useTray, useTrayActions, type TrayAction } from "../tray/useTray";
 import { CloseDialog } from "../window/CloseDialog";
 import { QuitDialog, quitStopFailed } from "../window/QuitDialog";
 import { chooseClose as applyCloseChoice } from "../window/closeChoice";
+import type { PaneMode } from "../window/paneLayout";
+import { selectedOnScreen, type Layer, type OnScreenFacts } from "../notifications/onScreen";
+import { useAtLastLine } from "../notifications/useAtLastLine";
+import { scrollToLastLine } from "../terminal/terminals";
+import { anyUnread, canMarkUnread, goToNextUnread, isUnread, runMark } from "./unread";
 import { useViewReport } from "../notifications/useViewReport";
 import { focusTarget, linkFocusSelector } from "../notifications/notificationLink";
 import { terminalThemeOf, wtFont } from "../appearance/terminalSettings";
@@ -141,7 +147,7 @@ import { jumpWords } from "../terminal/promptMarks";
 import { terminalFocusProps } from "../terminal/terminalFocus";
 import { resolveTerminalFont } from "../terminal/terminalFont";
 import { TerminalView, type TerminalThemeProp } from "../terminal/TerminalView";
-import type { Notice } from "../window/announce";
+import { arrivalAnnouncement, type Notice } from "../window/announce";
 import { sidebarMode } from "../window/layout";
 import { MainWindow } from "../window/MainWindow";
 import { useViewState } from "../window/useViewState";
@@ -241,7 +247,9 @@ export function LiveApp() {
   // Each hook agent's (Claude Code, Codex, Antigravity) hook state, read when the window opens and again after each change in the Agents dialog or the onboarding. Never polled.
   const [{ detections, detectionFailed }, setSetupDetections] = useState<SetupDetections>(() => ({ detections: [], detectionFailed: new Set() }));
   const [hooks, setHooks] = useState<Partial<Record<HookAgent, HookInstall>>>({});
-  const { endpoint, profiles, rows, infos, closed, permissions, opens, now, selectedId, loaded, select, reloadProfiles, error, doctor } = useSessions(hooks, detections);
+  const { endpoint, profiles, rows: unmarkedRows, infos, closed, shellPanel, permissions, opens, now, selectedId, loaded, select, reloadProfiles, error, doctor } = useSessions(hooks, detections);
+  // A row whose unread check came from Mark unread says so (`marked`), so no glyph draws that check in as if a cycle had finished.
+  const rows = useMarkedRows(unmarkedRows);
   // The company CLIs found on this machine: Settings lists Accounts and a section for each. Read with the hooks.
   const [found, setFound] = useState<ReadonlySet<CompanyAgent>>(() => new Set());
   const readFound = useCallback(async (): Promise<ReadonlySet<CompanyAgent>> => {
@@ -290,6 +298,8 @@ export function LiveApp() {
   const [linkHeld, setLinkHeld] = useState(false);
   // What the main area shows: the sessions, or the History view over them (the sidebar stays). Going to any session closes it.
   const [mainView, setMainView] = useState<"sessions" | "history">("sessions");
+  // How the side pane sits (MainWindow tells it): "cover" takes the terminal's place, so the terminal isn't seen.
+  const [paneMode, setPaneMode] = useState<PaneMode>("hidden");
   // The Menu: where it sits and what had the focus, so Esc and the menu key put it back.
   const [menu, setMenu] = useState<MenuState>(null);
   const mainViewRef = useRef(mainView);
@@ -833,6 +843,19 @@ export function LiveApp() {
   const shownPdf = (): PdfCommands | null => shownTabAnswer((key) => regionTabs.current.get(key)?.pdf?.() ?? null);
   const shownPdfRef = useRef(shownPdf);
   shownPdfRef.current = shownPdf;
+  // The Review sheet. It holds its own snapshot (the task, its changes, the session it was opened for), not a view of the lists above,
+  // so a task list or a session list that changes under it, a merge removing the task included, never unmounts it while the core works.
+  const [review, setReview] = useState<{ endpoint: Endpoint; tabId: string; task: Task; changes: TaskChanges } | null>(null);
+  // The core decides what is unread, and whether a banner is worth showing, from what the window really draws: the main area's
+  // terminal and the shell panel's, each at its last line with nothing over it (`onScreenReport`). Next unread skips only the selected
+  // terminal the core counts seen (`selectedOnScreen`), so a terminal scrolled up or under Settings can still be picked.
+  const selectedAtLastLine = useAtLastLine(focusedId || null);
+  const panelAtLastLine = useAtLastLine(panelTab?.tabId ?? null);
+  const layers: Layer[] = [...(overlay === null ? [] : [overlay]), ...(launcherOpen ? ["launcher" as const] : []), ...(review === null ? [] : ["review" as const]), ...(onboarding ? ["onboarding" as const] : [])];
+  const viewFacts: Omit<OnScreenFacts, "windowFocused"> = { mainView, layers, paneMode, selected: focusedId || null, selectedAtLastLine, panel: panelTab?.tabId ?? null, panelAtLastLine };
+  const shownTerminal = selectedOnScreen({ ...viewFacts, windowFocused: true });
+  const shownTerminalRef = useRef(shownTerminal);
+  shownTerminalRef.current = shownTerminal;
   // A command that would do nothing now (Close with no session in focus, Reopen with nothing closed) is left out too.
   const idle = cannotRun({
     textTab: textNow !== null,
@@ -842,6 +865,11 @@ export function LiveApp() {
     focused: focusedInfo !== undefined,
     sessions: rows.length,
     waiting: nextWaiting(requests) !== null,
+    // Next unread skips the selected terminal only while the core counts it seen, and the shell panel is never in `infos`.
+    unread: nextUnread(infos, shownTerminal) !== null,
+    anyUnread: anyUnread(infos, shellPanel),
+    canMarkUnread: mainView !== "history" && canMarkUnread(focusedInfo, focusedRow),
+    canMarkRead: mainView !== "history" && isUnread(focusedInfo),
     closed: (closed?.length ?? 0) > 0,
     shellPanel: sidebarExpanded,
     sidebarToggle: sidebarToggleFor(sidebarPref, sidebarMode(width, sidebarPref)) !== null,
@@ -850,9 +878,6 @@ export function LiveApp() {
   // An Ended administrator row's Resume reads "Reopen as administrator" in the palette too.
   const liveLabels = useMemo(() => (focusedRow?.elevated ? { ...paletteLabels, resume: REOPEN_AS_ADMIN } : paletteLabels), [paletteLabels, focusedRow?.elevated]);
 
-  // The Review sheet. It holds its own snapshot (the task, its changes, the session it was opened for), not a view of the lists above,
-  // so a task list or a session list that changes under it, a merge removing the task included, never unmounts it while the core works.
-  const [review, setReview] = useState<{ endpoint: Endpoint; tabId: string; task: Task; changes: TaskChanges } | null>(null);
   const reviewRef = useRef(review);
   reviewRef.current = review;
   const opening = useRef(false);
@@ -1770,6 +1795,12 @@ export function LiveApp() {
         case "unmute":
           if (endpoint) void sessions.setMuted(endpoint, id, itemId === "mute").catch(() => announce("Couldn't change the mute. Try again."));
           break;
+        case "mark-read":
+        case "mark-unread": {
+          const name = rows.find((r) => r.id === id)?.name;
+          if (endpoint && name !== undefined) void runMark(itemId === "mark-read" ? "read" : "unread", { endpoint, tab: id, name }, announce);
+          break;
+        }
         // Selects the setup tab; the row has no button for it, as the buttons covered the status.
         case "setup-output": {
           const tabId = rows.find((r) => r.id === id)?.setupNote?.tabId;
@@ -2123,6 +2154,38 @@ export function LiveApp() {
           }
           return true;
         }
+        // The oldest unread terminal of the list, never the one the core counts seen (drawn at its last line, nothing over it): selected, given the keyboard, then scrolled to its last line.
+        // Every arrival says the terminal's name and its phrase, even the one already selected (from History), where no switch would. It goes out as a
+        // navigation notice, which the window's announcer says again even if identical, and which stands in for the switch's own
+        // announcement, so a different terminal is not said twice. With nowhere to go, "Nothing unread" is said.
+        case "nextUnread": {
+          const { infos: list, rows } = stateRef.current;
+          goToNextUnread(list, shownTerminalRef.current, {
+            select: pick,
+            arrive: (tab) => {
+              const row = rows.find((r) => r.id === tab);
+              if (row) announce(arrivalAnnouncement(row), true);
+            },
+            settle: (then) => void setTimeout(then, 0),
+            focus: () => actions.focusTerminal(),
+            scrollToLastLine: (tab) => void scrollToLastLine(tab),
+            announce,
+          });
+          return true;
+        }
+        // Mark unread and Mark read act on the terminal on screen; Mark all terminals read on every one, the shell panel's too.
+        case "mark": {
+          const ep = endpointRef.current;
+          const s = stateRef.current;
+          if (!ep) return true;
+          if (shortcut.what === "all") void runMark("all", { endpoint: ep, tab: "", name: "" }, announce);
+          else {
+            const tab = mainViewRef.current === "history" ? "" : s.focusedId;
+            const name = s.rows.find((r) => r.id === tab)?.name;
+            if (tab && name !== undefined) void runMark(shortcut.what, { endpoint: ep, tab, name }, announce);
+          }
+          return true;
+        }
         // Marks the focused session's current point. The answer, or the refusal, is announced.
         case "bookmark": {
           const ep = endpointRef.current;
@@ -2134,7 +2197,7 @@ export function LiveApp() {
           return false;
       }
     },
-    [dispatch, announce, sendNav, toggleSidebar],
+    [dispatch, announce, sendNav, toggleSidebar, pick, actions],
   );
   // Review (Ctrl+Shift+R) is read apart from the rest because the window owns the key everywhere, the launcher, the overlays and the
   // sheet included: it is always prevented (it is the webview's hard reload), and acted on only when nothing else holds the keys.
@@ -2743,10 +2806,9 @@ export function LiveApp() {
     os ? (
       <PanelStack panels={stackPanels(stack)} weights={stack.weights} render={renderPanel} onWeights={(weights) => paneDispatch({ type: "weights", session: owner.key, weights })} onDividerGone={() => focusPane(currentPanel() ?? "files")} />
     ) : undefined;
-  // The core decides whether a banner is worth showing from this: whether the window has focus and which sessions are on screen.
-  // Under the History view the terminals stay mounted but none is on screen, so none is reported (or marked in the sidebar) as seen.
+  // The sidebar marks the selected row as on screen, except under the History view, where the terminals stay mounted but none is drawn.
   const onScreenIds = mainView === "history" || !focusedId ? [] : [focusedId];
-  useViewReport(endpoint, onScreenIds);
+  useViewReport(endpoint, viewFacts);
   return (
     <PaneContext.Provider value={paneOpener}>
     <PagePaneContext.Provider value={browserTabs(os) ? pageOpener : null}>
@@ -2768,6 +2830,7 @@ export function LiveApp() {
           paneAlone
           paneExpanded={stack.expanded !== null}
           onTerminalsCovered={keyboardIntoExpanded}
+          onPaneMode={setPaneMode}
           paneWidth={view.pane.width}
           onPaneWidth={(w) => paneDispatch({ type: "width", width: w })}
           onDividerGone={() => focusPane(currentPanel() ?? "files")}

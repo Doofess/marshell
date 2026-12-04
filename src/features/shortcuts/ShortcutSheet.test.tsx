@@ -18,6 +18,14 @@ describe("ShortcutSheet", () => {
     expect(m).toContain("⌘K");
     expect(m).not.toContain("Ctrl+Shift+K");
   });
+  it("lists the three Mark commands with no key, saying so, and no other command without one", () => {
+    const rows = sheetGroups("windows").flatMap((g) => g.rows);
+    for (const label of ["Mark unread", "Mark read", "Mark all terminals read"]) expect(rows.find((r) => r.label === label)?.keys, label).toBe("Not bound");
+    expect(rows.find((r) => r.label === "Go to the oldest unread terminal")?.keys).toBe("Ctrl+Shift+Alt+N");
+    expect(rows.map((r) => r.label)).not.toContain("Pause terminal");
+    expect(html("mac")).toContain("⌘⌥N");
+    expect(html("windows")).toMatch(/Mark all terminals read<\/span><span class="shortcuts__keys[^"]*">Not bound</);
+  });
   it("has no row that goes to a terminal by number", () => {
     expect(html("windows")).not.toContain("Go to session");
   });

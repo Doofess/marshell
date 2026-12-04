@@ -342,6 +342,7 @@ fn config(home: &Path, default_folder: Option<PathBuf>) -> CoreConfig {
         focus: None,
         notify_paused: Default::default(),
         window_hidden: Default::default(),
+        in_front: None,
         import: None,
         doctor_on_start: false,
         default_folder,

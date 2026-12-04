@@ -540,7 +540,8 @@ async fn fold_live_with(
 ) {
     if !matches!(role, HookRole::Event | HookRole::Permission | HookRole::Statusline)
         || (role == HookRole::Statusline && !matches!(agent, "claude" | "antigravity" | "qwen" | "copilot"))
-        || !st.registry().is_open(tab)
+        // An open row, or the shell panel's shell: its turns count before it is on the list (`Registry::folds_live`).
+        || !st.registry().folds_live(tab)
     {
         return;
     }
@@ -603,8 +604,9 @@ async fn fold_live_with(
                 st.registry()
                     .update_live(tab, |prev| Some(copilot::status::fold_statusline(prev, body, at_ms)));
             } else {
+                // An unrecoverable error ends a failed turn though the row reads Idle.
                 st.registry()
-                    .update_live(tab, |prev| copilot::status::fold_event(prev, body, at_ms));
+                    .update_live_turn(tab, |prev| copilot::status::fold_turn(prev, body, at_ms));
             }
             st.registry().set_status_note(tab, None);
         }

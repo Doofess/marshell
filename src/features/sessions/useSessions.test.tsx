@@ -93,6 +93,17 @@ describe("SessionsStore", () => {
     expect(store.getState().loaded).toBe(true);
   });
 
+  it("keeps the shell panel's turns beside the list, and drops them when the panel has no shell", async () => {
+    const { store, socket } = await started();
+    expect(store.getState().shellPanel).toBeNull();
+    const panel = { tab_id: "p1", turns: { finished: 1, seen: 0, oldest_unread_ms: 7 } };
+    socket().onSnapshot({ ...snap([1]), shell_panel: panel });
+    expect(store.getState().shellPanel).toEqual(panel);
+    expect(store.getState().infos.map((i) => i.tab_id)).toEqual(["t1"]);
+    socket().onSnapshot(snap([1]));
+    expect(store.getState().shellPanel).toBeNull();
+  });
+
   it("selects the new session", async () => {
     const { store, socket } = await started();
     socket().onSnapshot(snap([]));

@@ -16,14 +16,26 @@ describe("attentionFlashes", () => {
   it("does not flash the first snapshot", () => {
     expect(attentionFlashes(null, [row("needs-permission")])).toEqual([]);
   });
-  // The live app reads every finished turn as done-seen (toRow's GLYPH), so a turn ending into done-seen is Done and flashes.
+  // A turn ending while the terminal is on screen is done-seen, and one ending off screen is done-unseen: both are Done and flash.
   it.each<GlyphKind>(["needs-permission", "needs-question", "done-unseen", "done-seen", "error"])("flashes working → %s", (status) => {
     expect(attentionFlashes(new Map([["one", "working"]]), [row(status)])).toEqual(["one"]);
   });
   it.each<[GlyphKind, GlyphKind]>([
     ["working", "idle"], ["idle", "working"], ["needs-permission", "needs-permission"], ["done-unseen", "done-seen"],
+    // Mark unread turns a read check into an unread one with no turn finishing: a mark, not news.
+    ["done-seen", "done-unseen"],
   ])("does not flash %s → %s", (from, to) => {
     expect(attentionFlashes(new Map([["one", from]]), [row(to)])).toEqual([]);
+  });
+  // The sessions stream keeps only the latest value: a cycle that ran off screen can leave one Done check turning into the other.
+  it.each<[GlyphKind, GlyphKind]>([["done-seen", "done-unseen"], ["done-unseen", "done-seen"]])("flashes %s → %s when a cycle finished in between (finished went up)", (from, to) => {
+    expect(attentionFlashes(new Map([["one", from]]), [row(to, { finished: 3 })], new Map([["one", 2]]))).toEqual(["one"]);
+  });
+  it.each<[GlyphKind, GlyphKind]>([["done-seen", "done-unseen"], ["done-unseen", "done-seen"]])("does not flash %s → %s when finished stayed the same", (from, to) => {
+    expect(attentionFlashes(new Map([["one", from]]), [row(to, { finished: 2 })], new Map([["one", 2]]))).toEqual([]);
+  });
+  it("flashes a Done that finished another cycle and kept its check", () => {
+    expect(attentionFlashes(new Map([["one", "done-unseen"]]), [row("done-unseen", { finished: 3 })], new Map([["one", 2]]))).toEqual(["one"]);
   });
   it("skips a muted row entering needs-permission", () => {
     expect(attentionFlashes(new Map([["one", "working"]]), [row("needs-permission", { muted: true })])).toEqual([]);
@@ -57,6 +69,21 @@ describe("useRowFlash", () => {
     expect(h.flush()[0]!.flash).toBe(true);
     vi.advanceTimersByTime(1);
     expect(h.flush()[0]!.flash).toBeFalsy();
+    h.unmount();
+  });
+
+  it("flashes a read Done that turns unread with a cycle finished in between, and not one that was only marked", () => {
+    frames();
+    let rows = [row("done-seen", { finished: 1 })];
+    const h = mountHook(() => useRowFlash(rows));
+    rows = [row("done-unseen", { finished: 2 })];
+    h.rerender();
+    expect(h.current[0]!.flash).toBe(true);
+    vi.advanceTimersByTime(600);
+    rows = [row("done-seen", { finished: 2 })];
+    h.rerender();
+    rows = [row("done-unseen", { finished: 2 })];
+    expect(h.rerender()[0]!.flash).toBeFalsy();
     h.unmount();
   });
 

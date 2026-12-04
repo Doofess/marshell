@@ -46,6 +46,31 @@ describe("TerminalView: the replay gate", () => {
   });
 });
 
+describe("TerminalView: the key handler", () => {
+  const src = readFileSync(new URL("./TerminalView.tsx", import.meta.url), "utf8");
+  const handler = /attachCustomKeyEventHandler\(\(e\) => \{([\s\S]*?)\n    \}\);/.exec(src)?.[1] ?? "";
+  it("asks shortcutOwner who an app shortcut belongs to", () => {
+    expect(handler).toContain("shortcutOwner(e, osOfPlatform(endpoint.platform))");
+    expect(handler).not.toContain("sessionShortcut(");
+  });
+  it("keeps a shortcut pressed with AltGr from the window, whose own listener would run it and cancel the character", () => {
+    expect(handler).toMatch(/owner === "terminal"\) \{\s*e\.stopPropagation\(\);\s*return true;/);
+    expect(handler).toMatch(/owner === "app"\) return false;/);
+  });
+});
+
+describe("TerminalView: the last line", () => {
+  const src = readFileSync(new URL("./TerminalView.tsx", import.meta.url), "utf8");
+  it("registers the terminal with its last-line state and the scroll there, and reports each change", () => {
+    expect(src).toMatch(/const lastLine = trackLastLine\(term, \(\) => registration\.changed\(\)\);/);
+    expect(src).toMatch(/registerTerminal\(tabId, \{[^}]*atLastLine: \(\) => lastLine\.current\(\),[^}]*scrollToLastLine: \(\) => term\.scrollToBottom\(\)/);
+  });
+  it("stops tracking with the terminal's other subscriptions", () => {
+    const subs = /const subs = \[([\s\S]*?)\];/.exec(src)?.[1] ?? "";
+    expect(subs).toMatch(/\blastLine,/);
+  });
+});
+
 describe("TerminalView: options", () => {
   it("turns on xterm's proposed API, which the exit-code marks need (registerDecoration throws without it)", () => {
     const o = terminalOptions({ fontFamily: "x", fontSize: 13, theme: {}, minimumContrastRatio: 1 });

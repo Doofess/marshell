@@ -4,8 +4,9 @@ import { Terminal, type ITerminalOptions } from "@xterm/xterm";
 import { useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { focusOnChange, focusOnUnblock } from "./terminalFocus";
 import type { Endpoint } from "../../generated/Endpoint";
-import { sessionShortcut } from "../../lib/appShortcuts";
 import { osOfPlatform } from "../../lib/keymap";
+import { shortcutOwner } from "./terminalKeys";
+import { trackLastLine } from "./lastLine";
 import { onCoreEvent } from "../../lib/api/coreEvents";
 import { claimsKey } from "../sessions/useNavigation";
 import { imageOnlyPaste } from "../regions/imagePaste";
@@ -233,7 +234,13 @@ export function TerminalView({ endpoint, tabId, elevated = false, placeholder, o
     // The providers are disposed with the terminal. The web address goes first, so xterm gives it a stretch both would claim.
     term.registerLinkProvider(urlLinkProvider(term, endpoint.platform, openWeb, inPane));
     term.registerLinkProvider(pathLinkProvider(term, tabId, endpoint.platform, (entry) => paneRef.current(entry)));
-    const unregister = registerTerminal(tabId, () => term.buffer.active);
+    // Whether the terminal shows its last line, for the on-screen report, and the scroll there, for Next unread's arrival.
+    const lastLine = trackLastLine(term, () => registration.changed());
+    const registration = registerTerminal(tabId, {
+      buffer: () => term.buffer.active,
+      atLastLine: () => lastLine.current(),
+      scrollToLastLine: () => term.scrollToBottom(),
+    });
     term.attachCustomKeyEventHandler((e) => {
       if (isPerfToggle(e)) {
         setPerfOpen((open) => !open);
@@ -241,7 +248,14 @@ export function TerminalView({ endpoint, tabId, elevated = false, placeholder, o
       }
       // The app's session shortcuts (launcher, close, reopen, rename, go to, move) belong to the app: the terminal must not type
       // them (Ctrl+T and Ctrl+W are control codes). The app hears the same key on the window.
-      if (e.type === "keydown" && sessionShortcut(e, osOfPlatform(endpoint.platform)) !== null) return false;
+      const owner = shortcutOwner(e, osOfPlatform(endpoint.platform));
+      if (owner === "app") return false;
+      // Pressed with AltGr, it types a character on some layouts: the terminal keeps it, and the window's listener, which would run
+      // the shortcut and cancel the character, never hears it (terminalKeys.ts).
+      if (owner === "terminal") {
+        e.stopPropagation();
+        return true;
+      }
       // So do the navigation chords once navigation has started (Ctrl+Shift+arrow selects a word until then).
       if (e.type === "keydown" && claimsKey(e, osOfPlatform(endpoint.platform), "terminal")) return false;
       return true;
@@ -322,6 +336,7 @@ export function TerminalView({ endpoint, tabId, elevated = false, placeholder, o
       term.onWriteParsed(() => meter.markOutput()),
       tracker,
       schemeMode,
+      lastLine,
     ];
 
     // While the host resizes, the fit and the draw share the observer's frame, so the canvas xterm clears on a grid change is
@@ -395,7 +410,7 @@ export function TerminalView({ endpoint, tabId, elevated = false, placeholder, o
       subs.forEach((s) => s.dispose());
       socket.close();
       socketRef.current = null;
-      unregister();
+      registration.unregister();
       term.dispose();
       termRef.current = null;
       fitRef.current = null;

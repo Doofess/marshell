@@ -2623,7 +2623,7 @@ Decisions from the 2026-10-10 coverage audit (`docs/superpowers/plan-coverage-au
           - Each terminal has a count of finished turns and a count of seen turns, and `SessionInfo` says when its oldest unread turn finished.
           - A turn counts when its row turns Done or Error from the CLI's report. Claude Code's Stop counts when it shows, after its 1.5 s hold, and a Stop that waited for subagents counts when the wait settles.
           - The counts aren't saved. After a restart the rows come back as "Ended last time" with no dot, and a new process in the tab (Resume, Reopen) starts with no turns.
-        - **Copilot CLI's unrecoverable `errorOccurred` counts as a failed turn,** though it leaves the row Idle with the error's words, not Error. Codex CLI reports no failed turn of its own, so its Stop is what counts.
+        - **Copilot CLI reports no failed turn Marshell can count (ruled 2026-12-04; story 7 of #284 is superseded).** Copilot CLI 1.0.106 sends no `agentStop` for a failed turn and marks every `errorOccurred` `recoverable: true` (`docs/research/2026-12-04-copilot-error-order.md`). The row keeps Idle with the error's words, not Error. An unrecoverable `errorOccurred`, should a later version send one, still counts as a failed turn. Codex CLI reports no failed turn of its own either, so its Stop is what counts.
         - **What counts as on screen.** The app tells the core about a terminal only while the main area draws it at its last line in a focused window.
           - Settings, the Departures board, the Doctor, Instructions, the launcher, History, an expanded side-pane panel, and a side pane that covers the terminal in a narrow window all hide it. The palette and menus don't. The plan checks each view against the code.
           - The notifier and the attention that bells raise go by the same report. With the window focused, the notifier still sends no banner or sound, whatever is on screen (`crates/core/src/notify/engine.rs`). The report changes two things once the window loses focus. Time a terminal spent covered or scrolled up counts as out of sight for the 30 s before a Done banner. A reminder about a request for a covered terminal isn't dropped. A bell's attention on a covered or scrolled-up terminal stays until it is seen.
@@ -2636,12 +2636,39 @@ Decisions from the 2026-10-10 coverage audit (`docs/superpowers/plan-coverage-au
           - A screen reader hears the terminal's name and its phrase.
           - With nothing else unread it says so, in the copy table's words.
           - The palette hides Next unread and Mark all terminals read while nothing is unread.
+          - The palette also hides Next unread when the only unread terminal is the one on screen, since it would have nowhere to go (owner ruling, 2026-12-04).
         - **The dot has a tooltip** that says what it means, in the copy table's words.
         - **The vivid drawn check stays for an unread Done, and the thinner check for a read one,** as the "Sidebar rows" table has them. Whether the check is vivid now follows the unread state.
         - **A finished turn is still never announced** (the screen-reader rules). Mark unread, Mark read and Mark all terminals read announce their result, as an action does.
         - **Until 6aa-3, unread shows on the row and the rail mark only.** The Departures board, the tray and the banners don't show it, and the project counts come with 6aa-3. An unread row scrolled out of the list gets no hint before those counts.
         - **`marshell list --json` carries the new field,** and the plain table doesn't change.
         - **The AltGr guard also covers Reopen's Ctrl+Shift+Alt+T in the terminal,** which today takes the key even with AltGr held. The live check confirms that a plain Ctrl+Shift+Alt+N still works on Windows. If Windows reports AltGr for a plain Ctrl+Alt as well, the key goes back to the user.
+      - **Rulings of the grilling on 2026-12-04** (spec #284; the owner's answers, which are the later word where they differ from the list above):
+        - **An interrupted turn doesn't count.** Esc in Claude Code and Codex CLI's Interrupt end a turn the person was at the terminal for, and the CLI reports no finish.
+        - **Seen needs the main area's terminal drawn at its last line in a focused window.** The Review sheet and onboarding hide it, as Settings, the Departures board, the Doctor, Instructions, History, an expanded side-pane panel and a side pane that covers it in a narrow window do.
+        - **The launcher doesn't hide it** (this overturns the 2026-11-29 list), and neither do the keyboard shortcuts sheet, the command palette, a menu or the Quit, Close, Save, Clear data, Scripts trust and Export dialogs: the last line is still drawn under them. The request drawer covers only a narrow window's right side and never hides it.
+        - **The shell panel's turns count.** An agent run in the shell panel has turns, seen while the panel is open and drawn at its last line in a focused window, and "Open as a session" carries them over, so a dot shows only for turns nobody saw.
+        - **Next unread walks the terminal list only.** The shell panel has no row to show a dot on, so it is never picked. With nowhere to go it says "Nothing unread".
+        - **"Mark all terminals read" covers the shell panel's turns** too, and the palette offers it while any terminal is unread.
+        - **The Mark commands announce their result:** "<name> marked unread.", "<name> marked read." and "All terminals marked read." None of the three has a default key, and binding them waits for the slice that builds rebinding. They are listed in the palette and on the shortcuts sheet like any command.
+        - **The dot's tooltip** reads "Unread: finished since you last looked".
+        - **Closing an unread terminal asks nothing extra.** It closes as a read one does.
+        - **The owner ruled on 2026-12-04 that the vivid drawn check for an unread Done shows wherever a Done glyph is drawn** (header, composer, lane, palette, all-sessions menu), while the bold name, the dot and the word "unread" stay on the row and the rail until 6aa-3.
+        - **Copy:**
+
+          | Where | Words |
+          | --- | --- |
+          | Dot tooltip | Unread: finished since you last looked |
+          | Next unread, nothing to go to | Nothing unread |
+          | Mark unread done | `<name>` marked unread. |
+          | Mark read done | `<name>` marked read. |
+          | Mark all done | All terminals marked read. |
+          | Mark all refused | Couldn't mark the terminals read. |
+          | Mark unread refused | Couldn't mark `<name>` unread. |
+          | Mark read refused | Couldn't mark `<name>` read. |
+          | Shortcuts sheet, a command with no key | Not bound |
+          | Commands | Go to the oldest unread terminal; Mark unread; Mark read; Mark all terminals read |
+          | Accessible name | `<name>`, unread, `<agent model>`, `<glyph label>`. |
     - **Shell detection (2026-11-28).** In the same session the user asked for "a default shell program that you can set in settings". That setting already exists: Shell profiles → Make default, `default_id` in `profiles.json`. The user kept it, and the launcher's memory of the last shell per folder, as they are.
       - Finding more Windows shells was offered and dropped: Nushell, MSYS2 and Cygwin shells, the Visual Studio developer shells, and Windows Terminal's profiles.
       - On Linux and macOS, Marshell will list every shell in `/etc/shells`, with the login shell first and as the default. Today it offers only the login shell (`detect_profiles` in `crates/core/src/profiles/detect.rs`). This is built with the Linux and macOS work, because that code path can't run in the app on this PC.

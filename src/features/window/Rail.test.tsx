@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { FIXTURES } from "../sidebar/fixtures";
+import type { RowModel } from "../sidebar/types";
 import { Rail } from "./Rail";
 
 const rows = ["needs-permission", "working", "done-unseen"].map((id) => FIXTURES.find((f) => f.id === id)!);
@@ -50,6 +51,43 @@ describe("Rail", () => {
     expect(h).not.toContain('data-kind="working"');
     const other = renderToStaticMarkup(<Rail rows={[FIXTURES.find((f) => f.id === "done-unseen")!]} needsYou={0} />);
     expect(other).toContain('data-kind="done-unseen"');
+  });
+});
+
+describe("Rail (unread)", () => {
+  const unread = FIXTURES.find((f) => f.id === "done-unseen")!;
+  const read = FIXTURES.find((f) => f.id === "done-seen")!;
+  const items = (h: string) => h.match(/<button[^>]*rail__item[\s\S]*?<\/button>/g)!;
+
+  it("draws a small dot on an unread session's mark, hidden from the screen reader", () => {
+    const [item] = items(renderToStaticMarkup(<Rail rows={[unread]} needsYou={0} />));
+    expect(item).toContain('class="rail__dot" aria-hidden="true"');
+  });
+  it("draws none on a read session", () => {
+    expect(renderToStaticMarkup(<Rail rows={[read]} needsYou={0} />)).not.toContain("rail__dot");
+  });
+  it.each<RowModel["status"]>(["error", "working", "ended", "done-unseen"])("draws it on an unread %s session too, beside that glyph", (status) => {
+    const [item] = items(renderToStaticMarkup(<Rail rows={[{ ...unread, status }]} needsYou={0} />));
+    expect(item).toContain("rail__dot");
+  });
+  it("says unread in the button's name, right after the session's name, and not unseen", () => {
+    const [item] = items(renderToStaticMarkup(<Rail rows={[unread]} needsYou={0} />));
+    expect(item).toContain(`aria-label="${unread.name}, unread, `);
+    expect(item).not.toMatch(/aria-label="[^"]*unseen/i);
+  });
+  it("marks a muted session's item, so its check does not play its draw", () => {
+    const muted = items(renderToStaticMarkup(<Rail rows={[{ ...unread, muted: true }, read]} needsYou={0} />));
+    expect(muted[0]).toContain("data-muted");
+    expect(/<svg class="status-glyph"[^>]*>/.exec(muted[0]!)![0]).toContain("data-muted");
+    expect(muted[1]).not.toContain("data-muted");
+  });
+  it("marks the glyph of a session the person marked unread, so its check does not redraw", () => {
+    const glyph = (row: RowModel) => /<svg class="status-glyph"[^>]*>/.exec(items(renderToStaticMarkup(<Rail rows={[row]} needsYou={0} />))[0]!)![0];
+    expect(glyph({ ...unread, marked: true })).toContain("data-marked");
+    expect(glyph(unread)).not.toContain("data-marked");
+  });
+  it("tells nothing of unread to the other rows' names", () => {
+    expect(items(renderToStaticMarkup(<Rail rows={[read]} needsYou={0} />))[0]).not.toContain("unread");
   });
 });
 

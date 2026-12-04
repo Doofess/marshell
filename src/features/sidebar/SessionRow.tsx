@@ -6,7 +6,7 @@ import { RenameBox } from "./RenameBox";
 import { inRenameBox, keyboardAnchor, opensRowMenu } from "./rowMenu";
 import { selectsByCtrlSpace } from "./rowPick";
 import { formatAge, formatUsage, modeCaution, subagentsText } from "./format";
-import { rowLabel, rowTitle } from "./labels";
+import { rowLabel, rowTitle, UNREAD_TOOLTIP } from "./labels";
 import { splitForMiddle } from "./truncate";
 import type { Density, RowModel } from "./types";
 import "./SessionRow.css";
@@ -94,7 +94,7 @@ export function SessionRow({
       data-status={row.status}
       data-needs-you={NEEDS_YOU.has(row.status) || undefined}
       data-blocked={blocked(row.status)}
-      data-unseen={row.status === "done-unseen" || undefined}
+      data-unread={row.unread || undefined}
       data-ended={row.status === "ended" || undefined}
       data-muted={row.muted || undefined}
       data-flash={row.flash || undefined}
@@ -146,7 +146,7 @@ export function SessionRow({
           <span className="session-row__name" dir="auto">
             {row.name}
           </span>{" "}
-          {row.status === "done-unseen" && <span className="session-row__unread" />}
+          {row.unread && <span className="session-row__unread" title={UNREAD_TOOLTIP} />}
           <span className="session-row__project" dir="auto">
             {row.project}
           </span>
@@ -177,7 +177,7 @@ export function SessionRow({
           {caution && <AuxGlyph kind="caution" label={caution} />}
           {row.muted && <AuxGlyph kind="muted" />}
           {/* A working session shows as its vendor mark moving, so it needs no glyph. */}
-          {row.status !== "working" && <StatusGlyph kind={row.status} />}
+          {row.status !== "working" && <StatusGlyph kind={row.status} muted={row.muted} marked={row.marked} />}
           {time !== undefined && <> <span className="session-row__time">{formatAge(time)}</span></>}
           <ContextRing pct={row.contextPct} />
         </span>

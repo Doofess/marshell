@@ -58,6 +58,7 @@ export function Rail({
                 "rail__item",
               )}
               data-visible={visibleIds?.includes(r.id) || undefined}
+              data-muted={r.muted || undefined}
               data-agent={r.agent}
               data-nav-row={r.id}
               aria-label={rowLabel(r)}
@@ -81,8 +82,9 @@ export function Rail({
                   working={r.status === "working"}
                 />
                 {r.status !== "working" && (
-                  <StatusGlyph kind={r.status} size={12} />
+                  <StatusGlyph kind={r.status} size={12} muted={r.muted} marked={r.marked} />
                 )}
+                {r.unread && <span className="rail__dot" aria-hidden="true" />}
               </span>
             </button>
           ))}

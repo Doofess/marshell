@@ -6,6 +6,7 @@ import type { PermissionView } from "../../generated/PermissionView";
 import type { Profile } from "../../generated/Profile";
 import type { SessionInfo } from "../../generated/SessionInfo";
 import type { SessionsSnapshot } from "../../generated/SessionsSnapshot";
+import type { ShellPanelTurns } from "../../generated/ShellPanelTurns";
 import { getEndpoint, resetEndpoint } from "../../lib/api/client";
 import { onCoreEvent } from "../../lib/api/coreEvents";
 import { EventSocket } from "../../lib/api/events";
@@ -24,6 +25,8 @@ export type SessionsState = {
   infos: SessionInfo[];
   /** Recently closed sessions. Never shown as live rows: an entry can carry a stale state or number. */
   closed: SessionInfo[];
+  /** The shell panel's terminal and its turns, which are no row of the list ("Mark all terminals read" covers them). Null while the panel has no shell. */
+  shellPanel: ShellPanelTurns | null;
   /** The permission requests being held, oldest first. Replaced whole by every `permissions` frame. */
   permissions: PermissionView[];
   /** The doctor frame: how many issues the last check found. Null until the first one arrives. */
@@ -38,7 +41,7 @@ export type SessionsState = {
   error: string | null;
 };
 
-const EMPTY: SessionsState = { endpoint: null, profiles: [], infos: [], closed: [], permissions: [], doctor: null, opens: [], selectedId: undefined, loaded: false, restarts: 0, error: null };
+const EMPTY: SessionsState = { endpoint: null, profiles: [], infos: [], closed: [], shellPanel: null, permissions: [], doctor: null, opens: [], selectedId: undefined, loaded: false, restarts: 0, error: null };
 const FAILED_TEXT = "Marshell's core stopped and could not restart. Restart Marshell to continue.";
 
 /** Which session is selected after the list changed: the newest one, else the same one, else its neighbour. */
@@ -147,7 +150,7 @@ export class SessionsStore {
     const first = !this.gotSnapshot;
     this.gotSnapshot = true;
     const selectedId = nextSelection(this.state.infos, snapshot.sessions, this.state.selectedId, first);
-    this.set({ infos: snapshot.sessions, closed: snapshot.closed, selectedId, loaded: true });
+    this.set({ infos: snapshot.sessions, closed: snapshot.closed, shellPanel: snapshot.shell_panel ?? null, selectedId, loaded: true });
   }
 }
 
@@ -157,6 +160,7 @@ export function useSessions(setup?: Partial<Record<HookAgent, HookInstall>>, det
   rows: RowModel[];
   infos: SessionInfo[];
   closed: SessionInfo[];
+  shellPanel: ShellPanelTurns | null;
   permissions: PermissionView[];
   /** The doctor frame: how many issues the last check found. Null until the first one arrives. */
   doctor: DoctorSummary | null;

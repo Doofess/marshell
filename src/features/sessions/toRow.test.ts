@@ -411,6 +411,48 @@ describe("toRow: live status", () => {
     expect(row(live({ state, phrase: "p" })).status).toBe(glyph);
     expect(row(live({ state, phrase: "p" })).phrase).toBe("p");
   });
+  describe("unread, from the turns field", () => {
+    const unread = { finished: 2, seen: 1, oldest_unread_ms: NOW - 9000 };
+    const read = { finished: 2, seen: 2, oldest_unread_ms: null };
+
+    it("maps a Done with an unread turn to the vivid check, and a read one to the thin check", () => {
+      expect(row(live({ state: "done" }), { turns: unread })).toMatchObject({ status: "done-unseen", unread: true });
+      expect(row(live({ state: "done" }), { turns: read })).toMatchObject({ status: "done-seen" });
+      expect(row(live({ state: "done" }), { turns: read }).unread).toBeUndefined();
+    });
+
+    it("carries the count of finished turns, so a rise reads as a cycle that finished", () => {
+      expect(row(live({ state: "done" }), { turns: unread }).finished).toBe(2);
+      expect(row(live({ state: "done" }), { turns: read }).finished).toBe(2);
+      expect(row(live({ state: "done" })).finished).toBeUndefined();
+    });
+
+    it("maps a Done with no turns at all to the thin check, as before", () => {
+      expect(row(live({ state: "done" }))).toMatchObject({ status: "done-seen" });
+      expect(row(live({ state: "done" })).unread).toBeUndefined();
+    });
+
+    it.each(["idle", "working", "needs_permission", "needs_question", "error", "ended"] as const)("marks a %s row unread and keeps its glyph", (state) => {
+      const plain = row(live({ state, phrase: "p" }));
+      const r = row(live({ state, phrase: "p" }), { turns: unread });
+      expect(r.unread).toBe(true);
+      expect(r.status).toBe(plain.status);
+    });
+
+    it("marks an exited, an ended and a plain-limited row unread whatever its glyph", () => {
+      expect(toRow(info({ agent: "claude", state: { kind: "exited", code: 1 }, turns: unread }), PROFILES, {}, NOW)).toMatchObject({ status: "ended", unread: true });
+      expect(toRow(info({ agent: "claude", state: { kind: "ended" }, turns: unread }), PROFILES, {}, NOW)).toMatchObject({ status: "ended", unread: true });
+      expect(toRow(info({ agent: "claude", turns: unread }), PROFILES, { claude: "installed" }, NOW)).toMatchObject({ status: "limited", unread: true });
+    });
+
+    it("marks a shell with an agent in it unread too", () => {
+      expect(toRow(info({ turns: unread }), PROFILES, {}, NOW)).toMatchObject({ status: "idle", unread: true });
+    });
+
+    it("is not unread when the oldest-unread time is none, whatever the counts say", () => {
+      expect(row(live({ state: "done" }), { turns: { finished: 3, seen: 0, oldest_unread_ms: null } }).unread).toBeUndefined();
+    });
+  });
   it("carries model, effort, context and subagents, and leaves out what is null or 0", () => {
     const r = row(live({ model: "Opus", effort: "high", context_pct: 42, subagents: 2 }));
     expect(r).toMatchObject({ model: "Opus", effort: "high", contextPct: 42, subagents: 2 });

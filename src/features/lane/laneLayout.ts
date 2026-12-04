@@ -19,6 +19,21 @@ export function nextWaiting(items: ApprovalRequest[]): { kind: "card" | "termina
   return waiting[0] ? { kind: "terminal", request: waiting[0] } : null;
 }
 
+/**
+ * Where Ctrl+Shift+Alt+N goes: the oldest unread terminal of the terminal list, ties by id, never the one on screen (a quick second
+ * press must not come back to it before the core hears it was seen). The shell panel's terminal is no list entry (its turns arrive
+ * beside the list, `SessionsSnapshot.shell_panel`), so it is never picked. Null when there is nowhere to go.
+ */
+export function nextUnread(list: ReadonlyArray<{ tab_id: string; turns?: { oldest_unread_ms: number | null } }>, onScreen: string | null): string | null {
+  let best: { id: string; since: number } | null = null;
+  for (const t of list) {
+    const since = t.turns?.oldest_unread_ms;
+    if (since == null || t.tab_id === onScreen) continue;
+    if (best === null || since < best.since || (since === best.since && t.tab_id.localeCompare(best.id) < 0)) best = { id: t.tab_id, since };
+  }
+  return best?.id ?? null;
+}
+
 export type LaneLayout = {
   height: number;
   /** True when the lane shows less than its natural layout; never a scroll, the rest is reached by its row and Ctrl+Shift+N. */

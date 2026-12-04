@@ -72,4 +72,16 @@ describe("SessionRow.css (blocked rows)", () => {
     expect(r('.session-row[aria-selected="true"]')).toContain("1px dashed Highlight");
     expect(r(".session-row[data-focused]")).toContain("2px solid Highlight");
   });
+  it("bolds the name of an unread row, whatever the glyph", () => {
+    expect(rule(".session-row[data-unread] .session-row__name")).toMatch(/font-weight:\s*600/);
+    expect(css).not.toContain("data-unseen");
+  });
+  it("keeps the unread dot visible in forced colours, in a system colour", () => {
+    const fc = css.slice(css.indexOf("@media (forced-colors: active)"));
+    const i = fc.indexOf(".session-row__unread {");
+    expect(i).toBeGreaterThan(-1);
+    const r = fc.slice(i, fc.indexOf("}", i));
+    expect(r).toContain("forced-color-adjust: none");
+    expect(r).toMatch(/background:\s*CanvasText/);
+  });
 });

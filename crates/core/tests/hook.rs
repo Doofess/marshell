@@ -1237,6 +1237,7 @@ async fn a_late_event_after_the_prompt_mark_does_not_mark_the_row_again() {
     let away = marshell_protocol::api::UiView {
         window_focused: false,
         visible_tabs: Vec::new(),
+        main_tab: None,
     };
     st.registry().mark(&tab, marshell_core::pty::Mark::Executed, &away);
     st.registry().mark(&tab, marshell_core::pty::Mark::PromptStart, &away);

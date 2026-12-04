@@ -66,8 +66,9 @@ describe("freshSettingsStart", () => {
 });
 
 describe("closesSettings", () => {
-  it("is true for a jump to a session: the oldest waiting and a palette session", () => {
+  it("is true for a jump to a session: the oldest waiting, the oldest unread and a palette session", () => {
     expect(closesSettings("next-waiting")).toBe(true);
+    expect(closesSettings("next-unread")).toBe(true);
     expect(closesSettings("session:tab-a")).toBe(true);
   });
   it("is false for everything else", () => {

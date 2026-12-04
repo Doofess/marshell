@@ -37,6 +37,15 @@ describe("LivePalette", () => {
     expect(show(["review-task"])).not.toContain("Review this task");
     expect(LIVE_COMMANDS.map((c) => c.id)).toContain("review-task");
   });
+  it("offers Next unread and the three Mark commands, each hidden where the window says it would do nothing", () => {
+    const show = (hidden?: string[]) => renderToStaticMarkup(<LivePalette sessions={PALETTE_SESSIONS} os="windows" hidden={hidden} onRun={() => {}} onClose={() => {}} />);
+    const all = ["next-unread", "mark-unread", "mark-read", "mark-all-read"];
+    expect(LIVE_COMMANDS.map((c) => c.id)).toEqual(expect.arrayContaining(all));
+    for (const label of ["Go to the oldest unread terminal", "Mark unread", "Mark read", "Mark all terminals read"]) expect(show(), label).toContain(label);
+    expect(show(all)).not.toContain("Go to the oldest unread terminal");
+    expect(show(all)).not.toContain("Mark all terminals read");
+    expect(show(["mark-unread", "mark-all-read"])).toContain("Mark read");
+  });
   it("offers Clean up a missing task unless the window hides it (no task's folder is gone)", () => {
     const show = (hidden?: string[]) => renderToStaticMarkup(<LivePalette sessions={PALETTE_SESSIONS} os="windows" hidden={hidden} onRun={() => {}} onClose={() => {}} />);
     expect(show()).toContain("Clean up a missing task…");

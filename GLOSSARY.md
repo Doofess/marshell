@@ -7,11 +7,14 @@ Marshell is a desktop app that runs and watches terminals, for AI agent CLIs and
 ### Projects and terminals
 
 **Project**:
-A folder the user works in, a git repository or not. A repository's worktrees belong to its project.
+A Project is the workspace boundary—typically a directory or Git repository root—that defines the agent's local scope, configuration hierarchy, permissions, and persistent state. A repository's worktrees belong to its project.
 _Avoid_: workspace, repo
 
+**Worktree**:
+A Worktree (short for working tree) is an isolated directory workspace containing a live, editable copy of a project's files where an agent or developer performs changes, builds, and tests independently from other workspaces. Git project or not.
+
 **Terminal**:
-A program Marshell starts and shows in its window, whether an agent CLI or not, with its own screen, status and terminal id.
+A single instance run of a command prompt software e.g. pwsh, bash, git and etc. Marshell shows each one in its window, whether it runs an agent CLI or not, with its own screen, status and terminal id. A shell means the same thing, but the docs and the app say terminal.
 _Avoid_: session, tab
 
 **Terminal id**:
@@ -26,9 +29,81 @@ A terminal that isn't running an agent CLI, whether a bare shell or another prog
 _Avoid_: manual CLI, plain shell
 
 **Session**:
-An agent CLI's conversation: what Resume session continues and History lists.
+A single, continuous run or working instance of an AI agent that tracks its conversation history, state, tool calls, and results across multiple steps or user turns. One at a time per terminal that runs an agent CLI. Resume session continues one, and History lists them. In short: an AI agent, plus its terminal and its CLI.
 
 ### Agent CLIs
+
+**CLI**:
+A command-line interface tool built by an external developer, vendor, or community rather than the creator of your operating system or the target platform/service you are managing.
+
+**Harness**:
+The software infrastructure surrounding an AI model that turns its raw reasoning into real, multi-step action. Every agent CLI is a harness. A runtime means the same thing. In short: the "car".
+
+**LLM**:
+An LLM (Large Language Model) is a deep-learning foundation model—built on the Transformer architecture with billions of learned parameters—that takes a sequence of input tokens and autoregressively predicts the most probable next tokens. In short: the brain.
+
+**Model**:
+A Model is the specific trained LLM endpoint and configuration selected to power an inference pass—defining its reasoning capability, output speed, context window size, and token cost.
+
+**AI agent**:
+An AI Agent is an autonomous software system—not just a language model—that combines an LLM (the reasoning engine), tools (actions), and memory/state inside a continuous execution loop (the harness/runtime) to accomplish a multi-step goal. In short: an LLM plus a harness.
+
+**Prompt**:
+In an AI agent system, a Prompt is the structured text (and multimodal input) assembled by the harness and sent to the LLM at every turn of the agent loop to define its identity, rules, available tools, context, and current task.
+
+**Token**:
+A Token is the atomic unit of text (a word, subword chunk, punctuation mark, whitespace, or byte sequence) that an LLM actually reads and generates.
+
+**Context window**:
+A Context Window is the maximum number of tokens (chunks of text—roughly ~0.75 words or ~4 characters per token in English) that an LLM can process and attend to in a single inference pass.
+
+**Context**:
+Context is the entire active payload of tokens inside the model's context window (its working memory) at any given step of the agent loop. In short: input plus output.
+
+**Focused context**:
+Focused Context is the context-engineering practice (and architectural pattern) of feeding an LLM only the minimal, high-signal information and tools strictly relevant to the current subtask—stripping out unrelated files, stale conversation history, and unused tool schemas.
+
+**Compaction**:
+Compaction is the automated or user-triggered context-management process in an AI agent harness that summarizes and compresses older conversation history and verbose tool outputs into a condensed state recap when the session approaches the model's context window limit.
+
+**Artifact**:
+In AI agent systems, an Artifact is a concrete, persistent, inspectable output or state object produced during an agent run—stored outside the ephemeral chat stream so it can be viewed, edited, versioned, verified, or passed to downstream steps and humans. e.g. PLAN.md SPEC.md HANDOFF.md. Claude's artifacts (the pages Claude publishes on claude.ai) are a different thing.
+
+**Handoff**:
+Handoff is the structured transfer of control, task state, and distilled context from one agent, phase, or execution session to another—allowing a new context window or specialized agent to pick up work cleanly without losing critical decisions or inheriting bloated history. In short: a .md file from which one session can pick up the work of another.
+
+**Ticket**:
+A handoff artifact scoping one session of work. Stands alone or hangs off a spec. Can block or be blocked by sibling tickets.
+
+**Permissions**:
+Permissions are the deterministic security and approval rules enforced by the harness runtime—not by the LLM—that govern which tools, file paths, shell commands, network domains, and MCP calls the agent can execute automatically, which require human confirmation, and which are strictly blocked.
+
+**Mode**:
+In an AI agent harness (such as Claude Code, Gemini CLI, or Cursor), a Mode is a runtime operational posture that governs which tools are enabled, how actions are approved, and how the agent structures its workflow—without changing the underlying codebase or restarting the session. e.g. plan mode, auto mode
+
+**Effort**:
+In modern AI models and agent harnesses (such as Claude Code, OpenAI Codex, and Gemini), Effort (or Reasoning Effort) is a runtime parameter that controls how much internal thinking, planning, and multi-step verification a model allocates before generating an answer or calling a tool.
+
+**Usage**:
+In AI agent systems, Usage is the metered consumption of compute, tokens, and rate-limit quota generated across an agent's turns, subagents, and tool executions—determining both API/subscription cost and remaining capacity before throttling.
+
+**Quota**:
+The limits of the user's own account.
+
+**Triage**:
+In AI agent systems, Triage is the initial classification, prioritization, and routing step where an incoming request, bug report, or alert is rapidly assessed so it can be sent to the right specialist agent, workflow, or human—before expensive deep execution begins.
+
+**Tool**:
+Any ability that the agent has and comes with it by default e.g. Bash / PowerShell / Terminal, Monitor / BackgroundTask, AskUserQuestion, Read, Write and etc.
+
+**MCP**:
+Model Context Protocol (MCP) is an open JSON-RPC 2.0 standard that connects an AI agent harness (Host) to external integrations (MCP Servers)—functioning as a standardized "USB-C port" so any compatible client can discover and call external tools without custom glue code.
+
+**Connector**:
+An AI Agent Connector is a pre-built, user-facing integration (often packaged with one-click OAuth authentication and a remote MCP server) that links an AI assistant or agent platform directly to an external SaaS app, workspace, or data source—such as Gmail, Google Drive, Slack, Notion, GitHub, or Jira. In short: MCP plus OAuth.
+
+**LSP**:
+Language Server Protocol (LSP) is an open JSON-RPC 2.0 standard (originally created by Microsoft for VS Code) that decouples code editors/AI agents (Clients) from language-specific static analysis engines (Language Servers).
 
 **Agent CLI**:
 A coding-agent command-line program Marshell supports, such as Claude Code, Codex CLI, Antigravity, Qwen Code or Copilot CLI.
@@ -43,6 +118,18 @@ _Avoid_: custom agent, custom CLI
 
 **Adapter**:
 Marshell's integration for one agent CLI: how it is found, launched, hooked and read.
+
+**Skill**:
+An AI Agent Skill is a modular, self-contained directory (anchored by a SKILL.md file) that packages domain-specific instructions, workflows, scripts, and reference assets so an agent can load specialized expertise on demand—rather than stuffing everything into its permanent system prompt.
+
+**Plugin**:
+An AI Agent Plugin is a versioned, installable package (anchored by a plugin.json manifest) that bundles multiple agent extensions—such as Skills, MCP servers, Hooks, and custom Subagents—into a single distributable unit.
+
+**Agent file**:
+Declarative agent personas with YAML frontmatter. Comes with a list of capabilities for it to use, e.g. `.claude/agents/<name>.md`. A pre-made agent means the same thing.
+
+**Capability**:
+What an agent can do, in all its kinds: Tools, Hooks, Skills, Plugins, MCPs, LSPs and Connectors.
 
 **Marshell skill**:
 The skill Marshell installs in each agent CLI so its agents can drive Marshell.
@@ -106,6 +193,17 @@ _Avoid_: attention, approval, held request
 **Attention**:
 A bell or notification that a terminal's program raises.
 
+**Turn**:
+In an AI agent system, a Turn is a single execution cycle in which the model is invoked, performs reasoning, and emits an output—either a tool call (for the harness to run) or a final response (to return control to the user).
+
+**Cycle**:
+One run of an agent CLI's work, from a prompt to the CLI's own report that it finished as Done or Error. The code, the local API and `docs/PLAN.md` still call it a turn (`Turns`, `count_turn`, `turns.rs`).
+_Avoid_: turn
+
+**Unread**:
+A terminal with a finished cycle the user hasn't seen at its last line.
+_Avoid_: unseen, Done unseen
+
 ### Configuration and instructions
 
 **Config service**:
@@ -120,6 +218,9 @@ _Avoid_: managed settings
 
 **Doctor**:
 The page that checks each agent CLI's configuration and offers fixes.
+
+**Instructions**:
+In AI agent systems, Instructions define how the agent should behave across turns (persistent rules, role, constraints, and standards), while a Prompt is what the agent is being asked to act on right now (the immediate trigger, task, or full compiled turn payload). They are baked into a skill, an agent file or an instruction file.
 
 **Instruction file**:
 An agent CLI's own instructions file, such as `CLAUDE.md` or `AGENTS.md`.

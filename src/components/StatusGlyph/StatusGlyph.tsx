@@ -58,11 +58,17 @@ const shapes: Record<GlyphKind, ReactNode> = {
   paused: <path d="M5.75 3.75v8.5M10.25 3.75v8.5" fill="none" stroke="currentColor" strokeWidth="2.25" strokeLinecap="round" />,
 };
 
-export function StatusGlyph({ kind, size = 16, label }: { kind: GlyphKind; size?: 12 | 16; label?: string }) {
+/**
+ * `muted` marks the glyph of a muted terminal: its check does not play its draw, wherever the glyph is drawn (motion.css).
+ * `marked` marks an unread check that Mark unread made, not a cycle that finished: it does not draw either.
+ */
+export function StatusGlyph({ kind, size = 16, label, muted, marked }: { kind: GlyphKind; size?: 12 | 16; label?: string; muted?: boolean; marked?: boolean }) {
   return (
     <svg
       className="status-glyph"
       data-kind={kind}
+      data-muted={muted || undefined}
+      data-marked={marked || undefined}
       role="img"
       aria-label={label ?? GLYPHS[kind].label}
       width={size}

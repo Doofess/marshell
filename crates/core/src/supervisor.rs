@@ -186,6 +186,10 @@ mod tests {
     type Events = Arc<Mutex<Vec<CoreEvent>>>;
 
     async fn started() -> (tempfile::TempDir, Arc<Supervisor>, Events) {
+        started_with(None).await
+    }
+
+    async fn started_with(in_front: Option<server::InFront>) -> (tempfile::TempDir, Arc<Supervisor>, Events) {
         let home = tempfile::tempdir().unwrap();
         let cfg = CoreConfig {
             home: home.path().to_path_buf(),
@@ -195,6 +199,7 @@ mod tests {
             focus: None,
             notify_paused: Default::default(),
             window_hidden: Default::default(),
+            in_front,
             import: None,
             doctor_on_start: false,
             default_folder: None,
@@ -341,6 +346,7 @@ mod tests {
         let view = marshell_protocol::api::UiView {
             window_focused: true,
             visible_tabs: vec!["t1".into()],
+            main_tab: None,
         };
         state.report_view(view.clone());
         assert!(!state.effective_view().window_focused);
@@ -348,6 +354,89 @@ mod tests {
         sup.set_window_hidden(false);
         assert_eq!(state.effective_view(), view);
         sup.shutdown();
+    }
+
+    #[tokio::test]
+    async fn the_shells_word_on_the_window_in_front_reaches_a_restarted_core() {
+        let front = Arc::new(AtomicBool::new(false));
+        let probe = front.clone();
+        let (_home, sup, _events) = started_with(Some(Arc::new(move || probe.load(Ordering::SeqCst)))).await;
+        stop_server(&sup).await;
+        assert!(sup.check_and_restart().await);
+        let state = sup.current_for_test().as_ref().unwrap().state.clone();
+        let view = marshell_protocol::api::UiView {
+            window_focused: true,
+            visible_tabs: vec!["t1".into()],
+            main_tab: None,
+        };
+        state.report_view(view.clone());
+        let behind = state.effective_view();
+        // What a session's bells and notifications read.
+        let behind_for_marks = state.view_reader()();
+        front.store(true, Ordering::SeqCst);
+        let in_front = state.effective_view();
+        sup.shutdown();
+        assert!(!behind.window_focused);
+        assert_eq!(behind.visible_tabs, ["t1"]);
+        assert_eq!(behind_for_marks, behind);
+        assert_eq!(in_front, view);
+    }
+
+    #[tokio::test]
+    async fn a_turn_that_finishes_in_a_window_hidden_through_the_shared_flag_stays_unread() {
+        use marshell_protocol::api::{LiveState, LiveStatus};
+        let (_home, sup, _events) = started().await;
+        let state = sup.current_for_test().as_ref().unwrap().state.clone();
+        state.registry().reserve(
+            "t1",
+            crate::registry::Relaunch {
+                elevated: false,
+                profile_id: "pwsh".into(),
+                agent: Some("claude".into()),
+                cwd: "C:/work".into(),
+                mode: None,
+                name: "A".into(),
+                preset: None,
+            },
+        );
+        state.report_view(marshell_protocol::api::UiView {
+            window_focused: true,
+            visible_tabs: vec!["t1".into()],
+            main_tab: Some("t1".into()),
+        });
+        let finish = |since_ms: u64| {
+            let live = |state, since_ms| LiveStatus {
+                state,
+                phrase: String::new(),
+                since_ms,
+                recap: None,
+                model: None,
+                effort: None,
+                context_pct: None,
+                five_hour_pct: None,
+                five_hour_resets_at: None,
+                seven_day_pct: None,
+                subagents: 0,
+                subagents_finished: 0,
+                last_turn_event_ms: 0,
+            };
+            state
+                .registry()
+                .update_live("t1", |_| Some(live(LiveState::Working, since_ms)));
+            state
+                .registry()
+                .update_live("t1", |_| Some(live(LiveState::Done, since_ms + 1)));
+            let turns = state.registry().row("t1").unwrap().turns;
+            (turns.finished, turns.seen)
+        };
+        // On screen: seen as it finishes. Hidden by the shell, which sets the supervisor's flag: unread.
+        let shown = finish(1);
+        sup.set_window_hidden(true);
+        let hidden = finish(10);
+        sup.set_window_hidden(false);
+        sup.shutdown();
+        assert_eq!(shown, (1, 1));
+        assert_eq!(hidden, (2, 1));
     }
 
     #[tokio::test]
@@ -378,6 +467,7 @@ mod tests {
             state.report_view(marshell_protocol::api::UiView {
                 window_focused: true,
                 visible_tabs: vec!["t1".into()],
+                main_tab: None,
             });
             state.view()
         };

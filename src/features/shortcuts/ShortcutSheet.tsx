@@ -3,10 +3,12 @@ import { COMMANDS, NAV_COMMAND_IDS, shortcutLabel, type Command, type Os } from 
 import { DEFAULT_NAV_MODIFIER, navModifierLabel, type NavModifier } from "../../lib/navigation/modifier";
 import "./ShortcutSheet.css";
 
-type Row = { key: string; label: string; keys: string };
+type Row = { key: string; label: string; keys: string; bound?: boolean };
 type Group = { title: string; rows: Row[] };
 
 const GROUPS: Array<Command["group"]> = ["Terminals", "In the terminal", "Window", "App"];
+/** What the key cell says for a command the sheet lists with no key (`Command.onSheet`). */
+const NOT_BOUND = "Not bound";
 const isNav = (c: Command) => (NAV_COMMAND_IDS as readonly string[]).includes(c.id);
 
 /**
@@ -16,7 +18,7 @@ const isNav = (c: Command) => (NAV_COMMAND_IDS as readonly string[]).includes(c.
 export function sheetGroups(os: Os, nav: NavModifier = DEFAULT_NAV_MODIFIER, runs: (id: string) => boolean = () => true): Group[] {
   const mod = navModifierLabel(os, nav);
   const join = (key: string) => (os === "mac" ? `${mod}${key}` : `${mod}+${key}`);
-  const row = (c: Command): Row => ({ key: c.id, label: c.label, keys: shortcutLabel(c.binding!, os, nav) });
+  const row = (c: Command): Row => ({ key: c.id, label: c.label, keys: c.binding ? shortcutLabel(c.binding, os, nav) : NOT_BOUND, bound: c.binding !== undefined });
   const navigation: Group = {
     title: "Navigation",
     rows: [
@@ -25,7 +27,7 @@ export function sheetGroups(os: Os, nav: NavModifier = DEFAULT_NAV_MODIFIER, run
     ],
   };
   const rest = GROUPS.map((title): Group => {
-    return { title, rows: COMMANDS.filter((c) => c.group === title && c.binding && !isNav(c) && runs(c.id)).map(row) };
+    return { title, rows: COMMANDS.filter((c) => c.group === title && (c.binding || c.onSheet) && !isNav(c) && runs(c.id)).map(row) };
   });
   return [navigation, ...rest].filter((g) => g.rows.length > 0);
 }
@@ -53,7 +55,7 @@ export function ShortcutSheet({ os, nav = DEFAULT_NAV_MODIFIER, runs, titleId: g
             {g.rows.map((r) => (
               <li key={r.key} className="shortcuts__row">
                 <span className="shortcuts__label">{r.label}</span>
-                <kbd className="shortcuts__keys">{r.keys}</kbd>
+                {r.bound === false ? <span className="shortcuts__keys shortcuts__keys--none">{r.keys}</span> : <kbd className="shortcuts__keys">{r.keys}</kbd>}
               </li>
             ))}
           </ul>

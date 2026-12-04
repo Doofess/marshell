@@ -358,6 +358,7 @@ async fn start_writes_endpoint_file_and_serves() {
         focus: None,
         notify_paused: Default::default(),
         window_hidden: Default::default(),
+        in_front: None,
         import: None,
         doctor_on_start: false,
         default_folder: None,
@@ -391,6 +392,7 @@ async fn start_core(home: &std::path::Path) -> marshell_core::server::RunningCor
         focus: None,
         notify_paused: Default::default(),
         window_hidden: Default::default(),
+        in_front: None,
         import: None,
         doctor_on_start: false,
         default_folder: None,
@@ -1110,7 +1112,8 @@ async fn ui_view_put_is_visible_through_the_state() {
         *view.borrow(),
         marshell_protocol::api::UiView {
             window_focused: false,
-            visible_tabs: vec![]
+            visible_tabs: vec![],
+            main_tab: None
         }
     );
     let body = serde_json::json!({ "window_focused": true, "visible_tabs": ["a", "b"] });
@@ -1120,7 +1123,8 @@ async fn ui_view_put_is_visible_through_the_state() {
         *view.borrow(),
         marshell_protocol::api::UiView {
             window_focused: true,
-            visible_tabs: vec!["a".into(), "b".into()]
+            visible_tabs: vec!["a".into(), "b".into()],
+            main_tab: None
         }
     );
 }

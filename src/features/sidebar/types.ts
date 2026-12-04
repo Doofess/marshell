@@ -30,6 +30,10 @@ export type RowModel = {
   /** The agent's own name, when its mark is the generic one (a manifest agent such as Crush): the mark and the row say it instead of "Own agent". */
   agentName?: string;
   status: GlyphKind;
+  /** A turn finished while the terminal wasn't seen and it hasn't been seen since: the name is bold and a dot shows, whatever the glyph. */
+  unread?: boolean;
+  /** The core's count of the terminal's finished turns (`turns.finished`). A rise is a cycle that finished, whatever the stream showed of it; Mark unread leaves it alone. Absent while none has. */
+  finished?: number;
   /** Line 2, e.g. "Wants to run `npm test`". */
   phrase: string;
   /** The row offers "set up": a Claude Code session whose hooks are not installed, so its status is limited. */
@@ -47,6 +51,8 @@ export type RowModel = {
   /** Undefined hides the ring. */
   contextPct?: number;
   muted?: boolean;
+  /** Its unread check came from Mark unread, not from a cycle finishing: the glyph does not draw it in. */
+  marked?: boolean;
   elevated?: boolean;
   mode?: Mode;
   model?: string;

@@ -51,6 +51,15 @@ export function switchAnnouncement(row: RowModel | null): string {
   return placedNeed(row) || spokenLabel(row);
 }
 
+/**
+ * Next unread arrived at this terminal: what a switch says (its name, or what it needs), then the phrase the row shows. Only this
+ * arrival says the phrase; an ordinary switch says what `switchAnnouncement` does.
+ */
+export function arrivalAnnouncement(row: RowModel): string {
+  const phrase = row.phrase.replace(/`/g, "");
+  return phrase ? `${switchAnnouncement(row)}. ${phrase}` : switchAnnouncement(row);
+}
+
 /** "Read the focused session's status": the state and the phrase the row shows. */
 export function statusSentence(row: RowModel | null): string {
   if (!row) return "No terminal selected";

@@ -20,6 +20,7 @@ async fn core() -> (RunningCore, tempfile::TempDir) {
         focus: None,
         notify_paused: Default::default(),
         window_hidden: Default::default(),
+        in_front: None,
         import: None,
         doctor_on_start: false,
         default_folder: None,

@@ -1034,6 +1034,7 @@ mod tests {
             script: None,
             setup: None,
             references: None,
+            turns: Default::default(),
         };
         assert_eq!(project_root(Some(&row), Some(plain)), Some(Root::Checkout(repo)));
     }

@@ -68,3 +68,10 @@
   font-size: var(--text-12);
   white-space: nowrap;
 }
+
+/* A command listed with no key: words, not a keycap. */
+.shortcuts__keys--none {
+  background: none;
+  color: var(--text-2);
+  font-family: inherit;
+}

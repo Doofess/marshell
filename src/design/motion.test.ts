@@ -60,4 +60,12 @@ describe("motion.css", () => {
   it("never bounces a muted session's badge", () => {
     expect(css).toMatch(/\.session-row\[data-muted\][^{]*\.status-glyph[^{]*\{[^}]*animation:\s*none/);
   });
+  it("never plays a muted session's check draw wherever the glyph is drawn: the rule is on the glyph's own attribute, not on a row or a menu", () => {
+    expect(css).toMatch(/\.status-glyph\[data-muted\][^{]*\.g-check[^{]*\{[^}]*animation:\s*none/);
+    expect(css).not.toMatch(/\.(session-row|rail__item)\[data-muted\][^{]*\.g-check/);
+  });
+  it("plays the check's draw only when a cycle finished: a glyph the person marked unread does not redraw it", () => {
+    expect(css).toMatch(/\.status-glyph[^{]*\[data-marked\][^{]*\.g-check[^{]*\{[^}]*animation:\s*none/);
+    expect(css).toMatch(/\.status-glyph\[data-kind="done-unseen"\] \.g-check\s*\{[^}]*animation:\s*g-draw/);
+  });
 });

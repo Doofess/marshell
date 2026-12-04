@@ -59,6 +59,9 @@ export function withTwins<T extends { name: string; projectKey: string; twin?: T
 /** A terminal named away from its row for a screen reader: `terminalLabel` and, for a repeated name, its place: "billing · pwsh, 2 of 3". Never drawn. */
 export const spokenLabel = (r: { project?: string; name: string; twin?: Twin }): string => terminalLabel(r) + (r.twin ? `, ${r.twin.index} of ${r.twin.of}` : "");
 
+/** What the unread dot says when the pointer rests on it. */
+export const UNREAD_TOOLTIP = "Unread: finished since you last looked";
+
 /** Strips Markdown code ticks so screen readers don't read "backtick". */
 const plain = (s: string) => s.replace(/`/g, "");
 
@@ -95,7 +98,9 @@ export function rowLabel(r: RowModel, density: Density = "comfortable"): string 
   }
   // A setup note already ends its sentence; the name's own period isn't doubled after it.
   const place = r.twin ? `, ${r.twin.index} of ${r.twin.of}` : "";
-  const parts = [`${r.name}${place}, ${seen.filter(Boolean).join(" ").replace(/\.$/, "")}.`, `${agentAndModel(r)}, ${GLYPHS[r.status].label}.`];
+  // "unread" is said where the dot is drawn, right after the name, whatever the glyph says. The glyph's own label stays "Done".
+  const unread = r.unread ? ", unread" : "";
+  const parts = [`${r.name}${place}${unread}, ${seen.filter(Boolean).join(" ").replace(/\.$/, "")}.`, `${agentAndModel(r)}, ${GLYPHS[r.status].label}.`];
   if (r.elevated) parts.push("Administrator.");
   if (caution) parts.push(`${caution}.`);
   if (r.muted) parts.push("Muted.");

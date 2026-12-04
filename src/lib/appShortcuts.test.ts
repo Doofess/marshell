@@ -102,6 +102,20 @@ describe("the needs-you shortcut", () => {
   });
 });
 
+describe("the unread shortcuts", () => {
+  it("Ctrl+Shift+Alt+N (⌘⌥N) goes to the oldest unread terminal, and plain Ctrl+Shift+N is still Next waiting", () => {
+    expect(sessionShortcut(ev("KeyN", { ...cs, altKey: true }), "windows")).toEqual({ kind: "nextUnread" });
+    expect(sessionShortcut(ev("KeyN", { metaKey: true, altKey: true }), "mac")).toEqual({ kind: "nextUnread" });
+    expect(sessionShortcut(ev("KeyN", cs), "windows")).toEqual({ kind: "nextWaiting" });
+    expect(commandShortcut("next-unread")).toEqual({ kind: "nextUnread" });
+  });
+  it("the three Mark commands are run by the window with no key of their own", () => {
+    expect(commandShortcut("mark-unread")).toEqual({ kind: "mark", what: "unread" });
+    expect(commandShortcut("mark-read")).toEqual({ kind: "mark", what: "read" });
+    expect(commandShortcut("mark-all-read")).toEqual({ kind: "mark", what: "all" });
+  });
+});
+
 describe("terminal numbers", () => {
   it("Ctrl+Shift+1 resolves to no app shortcut", () => {
     expect(sessionShortcut(ev("Digit1", cs), "windows")).toBeNull();
@@ -233,6 +247,9 @@ describe("waitsForPalette", () => {
   });
   it("the file tree's command waits too: in the narrow layout the tree's filter box takes the keyboard from the file, and it can only tell once the file has it back (live check 6w)", () => {
     expect(waitsForPalette(commandShortcut("files-tree"))).toBe(true);
+  });
+  it("Next unread waits too: it moves the keyboard into the terminal, which the palette's own return of the focus would undo", () => {
+    expect(waitsForPalette(commandShortcut("next-unread"))).toBe(true);
   });
   it("the other commands run at once", () => {
     expect(waitsForPalette({ kind: "focusMode" })).toBe(false);

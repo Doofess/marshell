@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { FIXTURES } from "./fixtures";
 import { SessionRow } from "./SessionRow";
+import type { RowModel } from "./types";
 
 describe("SessionRow", () => {
   it("has one fixture per glyph state (and the manual CLI's running) plus the modifiers", () => {
@@ -71,6 +72,55 @@ describe("SessionRow (final review)", () => {
     expect(FIXTURES.some((f) => f.id === "crowded")).toBe(true);
     expect(FIXTURES.some((f) => f.id === "emoji-name")).toBe(true);
     expect(FIXTURES.some((f) => f.id === "muted-needs-you" && f.muted && f.status === "needs-permission")).toBe(true);
+  });
+});
+
+describe("SessionRow (unread)", () => {
+  const done: RowModel = { ...FIXTURES.find((f) => f.id === "done-seen")!, name: "claude", agent: "claude", model: "Opus 5.5", phrase: "", project: "", projectKey: "", branch: undefined, contextPct: undefined, ageMs: undefined };
+  const html = (row: RowModel) => renderToStaticMarkup(<SessionRow row={row} density="comfortable" />);
+  const unreadOf = (status: RowModel["status"]): RowModel => ({ ...done, status, unread: true });
+
+  it("draws the bold-name flag, the dot and its tooltip on an unread Done, with the vivid check", () => {
+    const h = html(unreadOf("done-unseen"));
+    expect(h).toContain("data-unread");
+    expect(h).toContain('class="session-row__unread" title="Unread: finished since you last looked"');
+    expect(h).toContain('data-kind="done-unseen"');
+  });
+  it.each<RowModel["status"]>(["done-unseen", "error", "working", "ended"])("draws the flag and the dot on an unread %s row, whatever the glyph", (status) => {
+    const h = html(unreadOf(status));
+    expect(h).toContain("data-unread");
+    expect(h).toContain("session-row__unread");
+  });
+  it("keeps the glyph of what the terminal does now on an unread Error and Exited row", () => {
+    expect(html(unreadOf("error"))).toContain('data-kind="error"');
+    expect(html(unreadOf("ended"))).toContain('data-kind="ended"');
+  });
+  it("draws the thin check, no flag and no dot on a read Done", () => {
+    const h = html({ ...done, status: "done-seen" });
+    expect(h).toContain('data-kind="done-seen"');
+    expect(h).not.toContain("data-unread");
+    expect(h).not.toContain("session-row__unread");
+  });
+  it("puts the dot right after the name, ahead of the project", () => {
+    const h = html({ ...unreadOf("done-unseen"), project: "my-app", projectKey: "my-app" });
+    expect(h).toMatch(/session-row__name"[^>]*>[^<]*<\/span> <span class="session-row__unread"[^>]*><\/span><span class="session-row__project"/);
+  });
+  it("names it unread right after the name, and the glyph Done, never unseen", () => {
+    for (const status of ["done-unseen", "done-seen"] as const) {
+      const h = html({ ...unreadOf(status), project: "my-app", projectKey: "my-app" });
+      expect(h).toContain('aria-label="claude, unread, my-app Opus 5.5. Claude Opus 5.5, Done."');
+      expect(h).not.toMatch(/(aria-label|title)="[^"]*unseen/i);
+    }
+  });
+  it("marks a muted unread row as muted, so its check does not play its draw", () => {
+    const h = html({ ...unreadOf("done-unseen"), muted: true });
+    expect(h).toContain("data-muted");
+    expect(h).toContain("data-unread");
+    expect(/<svg class="status-glyph"[^>]*>/.exec(h)![0]).toContain("data-muted");
+  });
+  it("marks the glyph of a row the person marked unread, so its check does not redraw", () => {
+    expect(/<svg class="status-glyph"[^>]*>/.exec(html({ ...unreadOf("done-unseen"), marked: true }))![0]).toContain("data-marked");
+    expect(/<svg class="status-glyph"[^>]*>/.exec(html(unreadOf("done-unseen")))![0]).not.toContain("data-marked");
   });
 });
 

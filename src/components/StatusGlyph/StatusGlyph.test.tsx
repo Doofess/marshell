@@ -18,6 +18,11 @@ describe("glyph registry", () => {
       if (g.motion) expect(g.reduced, k).toBeTruthy();
     }
   });
+  it("says Done for both checks and never \"unseen\": the word is unread, and it is the row's, not the glyph's", () => {
+    expect(GLYPHS["done-unseen"].label).toBe("Done");
+    expect(GLYPHS["done-seen"].label).toBe("Done");
+    for (const k of kinds) expect(`${GLYPHS[k].label} ${GLYPHS[k].reduced ?? ""}`, k).not.toMatch(/unseen/i);
+  });
   it("labels are sentence case words, not empty", () => {
     for (const k of kinds) expect(GLYPHS[k].label, k).toMatch(/^[A-Z][a-z ,:]+$/);
   });
@@ -41,6 +46,14 @@ describe("StatusGlyph", () => {
     expect(renderToStaticMarkup(<StatusGlyph kind="error" label="Stopped: rate limit" />)).toContain(
       'aria-label="Stopped: rate limit"',
     );
+  });
+  it("marks the glyph of a terminal the person marked unread, so its check's draw stops wherever the glyph is drawn", () => {
+    expect(renderToStaticMarkup(<StatusGlyph kind="done-unseen" marked />)).toContain("data-marked");
+    expect(renderToStaticMarkup(<StatusGlyph kind="done-unseen" />)).not.toContain("data-marked");
+  });
+  it("marks a muted terminal's glyph itself, so its check's draw stops wherever the glyph is drawn", () => {
+    expect(renderToStaticMarkup(<StatusGlyph kind="done-unseen" muted />)).toContain("data-muted");
+    expect(renderToStaticMarkup(<StatusGlyph kind="done-unseen" />)).not.toContain("data-muted");
   });
   it("sizes to 12 or 16", () => {
     expect(renderToStaticMarkup(<StatusGlyph kind="idle" size={12} />)).toContain('width="12"');

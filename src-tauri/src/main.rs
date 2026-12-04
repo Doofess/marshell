@@ -201,6 +201,31 @@ pub fn main_window(app: &tauri::AppHandle) -> Option<tauri::Window> {
     app.get_window("main")
 }
 
+/// The core's probe of whether the app's window is the one in front, so a focused report the shell's blur overtook
+/// can't count a turn as seen. The handle is read once, on the main thread at setup: the core asks from its own
+/// threads, and a read through Tauri there would wait on the event loop. Windows only, as `browser::still_in_front`
+/// is: elsewhere the webview's report decides alone.
+fn in_front_probe(app: &tauri::AppHandle) -> Option<marshell_core::server::InFront> {
+    #[cfg(windows)]
+    {
+        let Some(hwnd) = main_window(app).and_then(|w| w.hwnd().ok()) else {
+            eprintln!("Marshell: no window handle, a report the window's blur overtook may count a turn as seen");
+            return None;
+        };
+        let hwnd = hwnd.0 as usize;
+        Some(Arc::new(move || {
+            // SAFETY: takes no argument and returns a handle that is only compared, never used.
+            let front = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+            front as usize == hwnd
+        }))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = app;
+        None
+    }
+}
+
 /// What the close button does.
 enum CloseAction {
     Quit,
@@ -445,6 +470,7 @@ fn main() {
                 focus: None,
                 notify_paused: Default::default(),
                 window_hidden: Default::default(),
+                in_front: in_front_probe(app.handle()),
                 import: marshell_core::history::import::system_roots(),
                 doctor_on_start: true,
                 default_folder: marshell_core::paths::builtin_default_folder(),

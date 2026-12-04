@@ -6,6 +6,7 @@
 //! keeps its launch mode.
 
 use crate::agents::common::{blank, first_line, pct_of, relative, str_at, wants_phrase};
+use crate::registry::Fold;
 use marshell_protocol::api::{LiveState, LiveStatus};
 use serde_json::Value;
 
@@ -70,10 +71,10 @@ pub fn fold_event(prev: Option<&LiveStatus>, body: &Value, now_ms: u64) -> Optio
             // `agent_idle` is a background agent, not the turn ending.
             _ => return None,
         },
+        // An unrecoverable error already ended this turn: the row keeps the error's words.
+        "agentStop" if ended_by_error(prev) => return None,
         "agentStop" => (LiveState::Done, "Done".to_string()),
-        "errorOccurred" if body.get("recoverable").and_then(Value::as_bool) == Some(false) => {
-            (LiveState::Idle, error_phrase(body))
-        }
+        "errorOccurred" if is_unrecoverable(body) => (LiveState::Idle, error_phrase(body)),
         "sessionEnd" => (LiveState::Ended, "Ended".to_string()),
         _ => return None,
     };
@@ -83,6 +84,37 @@ pub fn fold_event(prev: Option<&LiveStatus>, body: &Value, now_ms: u64) -> Optio
     next.state = state;
     next.phrase = phrase;
     Some(next)
+}
+
+/// `fold_event`, and whether the event ended a turn that failed: an unrecoverable `errorOccurred` leaves the row Idle
+/// with the error's words, but it is a finished turn (`Registry::update_live_turn`) when the row showed one running.
+/// One at startup or between prompts ran no turn, and one after the turn's `agentStop` (a Done row) or another error
+/// is that turn's, already counted. 1.0.106 sends no `agentStop` after a failed turn
+/// (`docs/research/2026-12-04-copilot-error-order.md`); `fold_event` still takes a late one as the error's turn.
+pub fn fold_turn(prev: Option<&LiveStatus>, body: &Value, now_ms: u64) -> Option<Fold> {
+    let live = fold_event(prev, body, now_ms)?;
+    let in_turn = prev.is_some_and(|live| {
+        matches!(
+            live.state,
+            LiveState::Working | LiveState::NeedsPermission | LiveState::NeedsQuestion
+        )
+    });
+    Some(Fold {
+        live,
+        failed_turn: is_unrecoverable(body) && in_turn,
+    })
+}
+
+/// Whether the row shows a turn an unrecoverable error ended: Idle with the error's words. No other Copilot event or
+/// status line leaves Idle with words (`error_phrase` is never empty), and the next prompt makes the row Working.
+fn ended_by_error(prev: Option<&LiveStatus>) -> bool {
+    prev.is_some_and(|live| live.state == LiveState::Idle && !live.phrase.is_empty())
+}
+
+/// An `errorOccurred` that ends the turn: Copilot does not retry it.
+fn is_unrecoverable(body: &Value) -> bool {
+    body.get("hook_event_name").and_then(Value::as_str) == Some("errorOccurred")
+        && body.get("recoverable").and_then(Value::as_bool) == Some(false)
 }
 
 /// The status after a status line: the model, and the context percentage when Copilot knows the model's window (a
@@ -328,6 +360,25 @@ mod tests {
             other["error"] = error;
             assert_eq!(fold(Some(&working), &other, 9).phrase, "API error");
         }
+    }
+
+    #[test]
+    fn an_unrecoverable_error_is_a_failed_turn_only_while_a_turn_runs() {
+        let error = json!({"hook_event_name": "errorOccurred", "error": {"message": "boom"}, "recoverable": false});
+        let failed = |prev: Option<&LiveStatus>| fold_turn(prev, &error, 9).expect("an event that folds").failed_turn;
+        let started = fold(None, &hook!("sessionStart", "sessionStart"), 5);
+        let working = fold(None, &hook!("userPromptSubmitted", "userPromptSubmitted"), 5);
+        let asking = fold(None, &hook!("notification", "notification-permission_prompt"), 5);
+        let question = fold(None, &hook!("notification", "notification-elicitation_dialog"), 5);
+        let done = fold(None, &hook!("agentStop", "agentStop"), 5);
+        // At startup or between prompts no turn ran, and after the turn's agentStop it is already counted.
+        assert!(!failed(None), "no row yet");
+        assert!(!failed(Some(&started)), "idle");
+        assert!(!failed(Some(&done)), "done");
+        assert!(!failed(Some(&fold(Some(&working), &error, 7))), "a second error");
+        assert!(failed(Some(&working)), "working");
+        assert!(failed(Some(&asking)), "needs permission");
+        assert!(failed(Some(&question)), "needs a question");
     }
 
     #[test]

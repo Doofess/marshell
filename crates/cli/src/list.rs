@@ -3,7 +3,7 @@
 //! Exit codes: 0 listed, 1 the app is closed or could not be reached.
 
 use crate::client::{Client, NOT_RUNNING};
-use marshell_protocol::api::{SessionInfo, SessionState};
+use marshell_protocol::api::{SessionInfo, SessionState, Turns};
 use serde::Serialize;
 use std::io::{self, Write};
 
@@ -66,6 +66,8 @@ pub fn json(sessions: &[SessionInfo]) -> String {
         project: &'a str,
         mode: Option<String>,
         elevated: bool,
+        /// Always present: finished and seen turns, and when the oldest unread one finished (null while none is).
+        turns: &'a Turns,
     }
     let rows: Vec<Row> = sessions
         .iter()
@@ -79,6 +81,7 @@ pub fn json(sessions: &[SessionInfo]) -> String {
             project: &s.project,
             mode: mode_word(s),
             elevated: s.elevated,
+            turns: &s.turns,
         })
         .collect();
     serde_json::to_string_pretty(&rows).unwrap_or_else(|_| "[]".into())
@@ -182,6 +185,7 @@ mod tests {
                 "id": "tab-a", "tab_id": "tab-a", "name": "api", "agent": "claude", "state": "running",
                 "cwd": "C:\\work\\app", "project": "C:\\work", "mode": "plan",
                 "elevated": false,
+                "turns": { "finished": 0, "seen": 0, "oldest_unread_ms": null },
             })
         );
         // The id comes first, and no row has a number.
@@ -189,7 +193,7 @@ mod tests {
         assert_eq!(
             keys,
             [
-                "id", "tab_id", "name", "agent", "state", "cwd", "project", "mode", "elevated"
+                "id", "tab_id", "name", "agent", "state", "cwd", "project", "mode", "elevated", "turns"
             ]
         );
         assert!(parsed[0].get("number").is_none());
@@ -216,6 +220,23 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(&json(&sessions)).unwrap();
         assert_eq!(parsed[0]["elevated"], false);
         assert_eq!(parsed[1]["elevated"], true);
+    }
+
+    #[test]
+    fn json_carries_the_turns_and_the_table_does_not() {
+        let mut unread = sample("api", "tab-a", SessionState::Running);
+        unread.turns = marshell_protocol::api::Turns {
+            finished: 3,
+            seen: 1,
+            oldest_unread_ms: Some(1_700_000_000_000),
+        };
+        let plain = sample("api", "tab-a", SessionState::Running);
+        let parsed: serde_json::Value = serde_json::from_str(&json(&[unread.clone()])).unwrap();
+        assert_eq!(
+            parsed[0]["turns"],
+            serde_json::json!({ "finished": 3, "seen": 1, "oldest_unread_ms": 1_700_000_000_000u64 })
+        );
+        assert_eq!(table(&[unread]), table(&[plain]));
     }
 
     #[test]

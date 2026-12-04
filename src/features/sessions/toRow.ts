@@ -40,8 +40,8 @@ export const ENDED_PHRASE = "Ended last time";
 export const LIMITED_NOTE = "Status limited";
 
 /**
- * The glyph for a live state. A finished turn reads done-seen: the live app has no "seen" mechanism yet (nothing marks a row
- * as looked at), so a finished turn must not keep a row flagged as unseen for ever.
+ * The glyph for a live state. A finished turn reads done-seen, the thin check; `toRow` turns it into done-unseen, the vivid
+ * check, when the core's turns say the terminal is unread.
  */
 const GLYPH: Record<LiveState, GlyphKind> = {
   idle: "idle",
@@ -128,6 +128,12 @@ function fallbackRow(info: SessionInfo, base: Omit<RowModel, "status" | "phrase"
  */
 export function toRow(info: SessionInfo, profiles: Profile[], setup?: Partial<Record<HookAgent, HookInstall>>, now: number = Date.now(), detections: Detection[] = []): RowModel {
   const row = rowOf(info, profiles, setup, now);
+  // Unread is the core's word, from the turns field, and holds whatever the glyph says now; only a Done changes its check by it.
+  if (info.turns?.finished !== undefined) row.finished = info.turns.finished;
+  if (info.turns?.oldest_unread_ms != null) {
+    row.unread = true;
+    if (row.status === "done-seen") row.status = "done-unseen";
+  }
   if (row.mode !== undefined && info.agent !== null && profiles.find((p) => p.id === info.profile_id)?.family !== "wsl") row.mode = effectiveMode(row.mode, detections.some((d) => d.cli === info.agent && d.skipsAll !== undefined));
   const outcome = info.setup?.outcome;
   if (info.setup === undefined || outcome === undefined || outcome.kind === "passed") return row;
