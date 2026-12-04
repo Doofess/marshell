@@ -540,7 +540,8 @@ async fn fold_live_with(
 ) {
     if !matches!(role, HookRole::Event | HookRole::Permission | HookRole::Statusline)
         || (role == HookRole::Statusline && !matches!(agent, "claude" | "antigravity" | "qwen" | "copilot"))
-        || !st.registry().is_open(tab)
+        // An open row, or the shell panel's shell: its turns count before it is on the list (`Registry::folds_live`).
+        || !st.registry().folds_live(tab)
     {
         return;
     }

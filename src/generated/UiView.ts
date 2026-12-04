@@ -3,4 +3,13 @@
 /**
  * What the user is looking at, as the UI reports it to the core.
  */
-export type UiView = { window_focused: boolean, visible_tabs: Array<string>, };
+export type UiView = { window_focused: boolean, 
+/**
+ * The terminals drawn at their last line with no hiding view over them: the main area's and the shell panel's.
+ */
+visible_tabs: Array<string>, 
+/**
+ * The terminal the main area draws, whatever its scroll and whether the window has focus. None while a hiding view
+ * covers the main area. An app from before it sends none.
+ */
+main_tab: string | null, };

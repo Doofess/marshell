@@ -11,7 +11,7 @@ use crate::profiles::detect::{
     resume_args,
 };
 use crate::pty::{FreezeError, Session, SpawnSpec};
-use crate::registry::{Relaunch, ResumeRefusal};
+use crate::registry::{MarkRefusal, Relaunch, ResumeRefusal};
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -1025,6 +1025,31 @@ pub async fn muted(
     } else {
         Err((StatusCode::NOT_FOUND, "No such terminal.".into()))
     }
+}
+
+/// Mark unread: the terminal's last finished turn is unread again, held so until the main area shows something else and
+/// comes back to it. 409 when no turn has finished in it.
+pub async fn mark_unread(State(st): State<AppState>, Path(tab): Path<String>) -> Result<StatusCode, ApiError> {
+    match st.0.registry.mark_unread(&tab) {
+        Ok(()) => Ok(StatusCode::NO_CONTENT),
+        Err(MarkRefusal::NotFound) => Err((StatusCode::NOT_FOUND, "No such terminal.".into())),
+        Err(MarkRefusal::NoTurn) => Err((StatusCode::CONFLICT, "This terminal has no finished turn.".into())),
+    }
+}
+
+/// Mark read: every finished turn of the terminal is seen.
+pub async fn mark_read(State(st): State<AppState>, Path(tab): Path<String>) -> Result<StatusCode, ApiError> {
+    if st.0.registry.mark_read(&tab) {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err((StatusCode::NOT_FOUND, "No such terminal.".into()))
+    }
+}
+
+/// Mark all terminals read: every open terminal's, muted ones included.
+pub async fn mark_all_read(State(st): State<AppState>) -> StatusCode {
+    st.0.registry.mark_all_read();
+    StatusCode::NO_CONTENT
 }
 
 pub async fn reorder(State(st): State<AppState>, Json(req): Json<ReorderRequest>) -> Result<StatusCode, ApiError> {

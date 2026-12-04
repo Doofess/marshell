@@ -152,8 +152,10 @@ mod tests {
                 script: None,
                 setup: None,
                 references: None,
+                turns: Default::default(),
             }],
             closed: Vec::new(),
+            shell_panel: None,
         }
     }
 
@@ -246,6 +248,7 @@ mod tests {
         let view = UiView {
             window_focused: true,
             visible_tabs: vec!["t1".into()],
+            main_tab: None,
         };
         let attention = || state.registry().snapshot().sessions[0].attention.clone();
         state
@@ -260,12 +263,54 @@ mod tests {
     }
 
     #[test]
+    fn a_bells_attention_on_a_covered_or_scrolled_up_tab_stays_until_it_is_seen() {
+        let home = tempfile::tempdir().unwrap();
+        let state = AppState::new("t".into(), 1, vec![], home.path().into(), vec![]);
+        state.registry().reserve(
+            "t1",
+            crate::registry::Relaunch {
+                elevated: false,
+                profile_id: "pwsh".into(),
+                agent: Some("grok".into()),
+                cwd: "C:/work".into(),
+                mode: None,
+                name: "A".into(),
+                preset: None,
+            },
+        );
+        // The main area draws t1 in a focused window, but scrolled up or covered: not in `visible_tabs`.
+        let covered = UiView {
+            window_focused: true,
+            visible_tabs: Vec::new(),
+            main_tab: Some("t1".into()),
+        };
+        let attention = || state.registry().snapshot().sessions[0].attention.clone();
+        state.report_view(covered.clone());
+        state
+            .registry()
+            .mark("t1", crate::pty::Mark::Bell, &state.effective_view());
+        assert!(attention().is_some());
+        state.report_view(UiView {
+            window_focused: false,
+            ..covered.clone()
+        });
+        state.report_view(covered.clone());
+        assert!(attention().is_some());
+        state.report_view(UiView {
+            visible_tabs: vec!["t1".into()],
+            ..covered
+        });
+        assert_eq!(attention(), None);
+    }
+
+    #[test]
     fn a_hidden_window_has_no_tab_in_view() {
         let home = tempfile::tempdir().unwrap();
         let state = AppState::new("t".into(), 1, vec![], home.path().into(), vec![]);
         let view = UiView {
             window_focused: true,
             visible_tabs: vec!["t1".into()],
+            main_tab: None,
         };
         state.report_view(view.clone());
         let start = Instant::now();

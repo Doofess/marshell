@@ -11,6 +11,7 @@ import type { SessionMode } from "./SessionMode";
 import type { SessionState } from "./SessionState";
 import type { SetupResult } from "./SetupResult";
 import type { Stuck } from "./Stuck";
+import type { Turns } from "./Turns";
 
 /**
  * One session as the core lists it. The core owns the id, name and order.
@@ -100,4 +101,9 @@ setup?: SetupResult,
  * The note added to the agent's latest prompt, when it named an alias. Absent when that prompt named none. Only the
  * aliases and their paths, never the prompt. A Restart or resume clears it.
  */
-references?: ReferenceNote, };
+references?: ReferenceNote, 
+/**
+ * The agent's finished turns in this terminal and how many the person has seen. Absent while no turn has finished.
+ * Kept for the life of the tab's process: a restart of the app, a Restart, a Resume and a Reopen start from none.
+ */
+turns?: Turns, };
