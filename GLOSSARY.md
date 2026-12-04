@@ -69,6 +69,9 @@ Handoff is the structured transfer of control, task state, and distilled context
 **Ticket**:
 A handoff artifact scoping one session of work. Stands alone or hangs off a spec. Can block or be blocked by sibling tickets.
 
+**Triage**:
+In AI agent systems, Triage is the initial classification, prioritization, and routing step where an incoming request, bug report, or alert is rapidly assessed so it can be sent to the right specialist agent, workflow, or human—before expensive deep execution begins.
+
 **Tool**:
 Any ability that the agent has and comes with it by default e.g. Bash / PowerShell / Terminal, Monitor / BackgroundTask, AskUserQuestion, Read, Write and etc.
 
