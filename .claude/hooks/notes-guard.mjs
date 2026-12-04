@@ -5,14 +5,20 @@
 //
 // Why: a scout's job is research notes, and its Write and Edit exist only for them; code, setup and plans are the
 // builders' and writers'.
-// The scratch folder: a path under the OS temp folder (os.tmpdir()) whose folder is in no git checkout. Why: a probe
-// needs files (a fake server, a recorder), and a scout with no way to write them wrote them through `node -e`, around
-// this guard (SIM 0010, #295); no checkout means never the repo, a worktree or the wiki clone. Both sides are compared
-// after realpath, so an 8.3 short name, a `..` or a junction can't move a path in or out. A temp folder that is a drive
-// root, or is or holds the home folder, gives no scratch folder, as it would open real config (~/.claude) to the scout.
+// The scratch folder: a path strictly under <os.tmpdir()>/marshell-scout/, with no .git in any folder from the file's
+// up to marshell-scout itself. Why: a probe needs files (a fake server, a recorder), and a scout with no way to write
+// them wrote them through `node -e`, around this guard (SIM 0010, #295). Why one folder of its own: the rest of temp
+// holds the lead's scratchpad, which it runs scripts from, and a live check's scratch homes, where a planted
+// settings.json would run hooks. Why the .git check stops at marshell-scout: a checkout inside it (a repo or worktree
+// made there) stays out, and a .git above temp (a dotfiles repo in the home folder) can't turn the rule off.
+// What is compared: the file's longest existing prefix after realpath (8.3 short names, `..`, junctions and symlinks
+// resolved), against realpath(os.tmpdir()) joined with a literal marshell-scout, so a marshell-scout that is itself a
+// link leads out and is refused. Outside this guard: a hard link, or a link a shell command makes between this check
+// and the write; the guards' promise covers honest calls (SIM 0005).
 // Why it fails closed: input it can't read, a missing or climbing folder argument, a cwd in no checkout, a helper module
 // that fails to load (imported inside the try at the end) or a crash of its own is a refusal, as a write must not land
 // unchecked. What it can't catch itself (node missing, a syntax error here) the agent file's `onFailure: block` refuses.
+import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -21,7 +27,8 @@ let P, canon, findGitRoot, key, readInput, toAbs;
 
 const FILE_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
 const WHY =
-  "a scout writes only research notes, in its own worktree's notes folder, and probe files, in a scratch folder under the OS temp folder that is in no git checkout; code, setup and plans are the builders' and writers'.";
+  "a scout writes only research notes, in its own worktree's notes folder, and a probe's files, in its scratch folder under the OS temp folder; code, setup and plans are the builders' and writers'.";
+const SCRATCH = "marshell-scout";
 const TAIL = " If you need a file elsewhere, report it; don't route around the guard.";
 
 function emitDeny(reason) {
@@ -48,23 +55,21 @@ function main() {
   const notes = key(canon(P.join(root, ...parts)));
   const file = canon(toAbs(raw, cwd));
   if (key(file).startsWith(`${notes}/`)) return;
-  if (inScratch(file)) return;
-  refuse(`${file} is outside the notes folder ${P.join(root, ...parts)} and outside a scratch folder (under the temp folder, in no checkout)`);
+  // marshell-scout itself is not realpath'd, so a link there leads out of it.
+  const scratch = P.join(canon(P.resolve(os.tmpdir())), SCRATCH);
+  if (inScratch(file, scratch)) return;
+  refuse(`${file} is outside the notes folder ${P.join(root, ...parts)} and outside the scratch folder ${scratch} (or in a checkout inside it)`);
 }
 
-/** True when the canonical `file` is under the OS temp folder and its folder is in no git checkout (header: scratch). */
-function inScratch(file) {
-  const temp = canon(P.resolve(os.tmpdir()));
-  if (P.dirname(temp) === temp) return false; // a drive root holds every folder on its drive
-  const home = canon(P.resolve(os.homedir()));
-  if (key(home) === key(temp) || under(home, temp)) return false; // it would hold ~/.claude
-  return under(file, temp) && findGitRoot(P.dirname(file)) === null;
-}
-
-/** True when `p` lies strictly below the folder `base`, both canonical. */
-function under(p, base) {
-  const b = key(base);
-  return key(p).startsWith(b.endsWith("/") ? b : `${b}/`);
+/** True when the canonical `file` is below `scratch` and in no checkout inside it (header: scratch). */
+function inScratch(file, scratch) {
+  const base = key(scratch);
+  if (!key(file).startsWith(`${base}/`)) return false;
+  for (let dir = P.dirname(file); ; dir = P.dirname(dir)) {
+    if (fs.existsSync(P.join(dir, ".git"))) return false; // a repo or worktree made in the scratch folder
+    if (key(dir) === base) return true; // never above it: a .git over temp must not turn the rule off
+    if (P.dirname(dir) === dir) return false; // can't happen past the prefix check; fail closed all the same
+  }
 }
 
 try {

@@ -41,8 +41,6 @@ function write(cwd, filePath, { tool = "Write", folder = "docs/research", env } 
 
 /** The env that makes the hook's os.tmpdir() return `dir`, on Windows and elsewhere. */
 const tempEnv = (dir) => ({ TEMP: dir, TMP: dir, TMPDIR: dir });
-/** The env that makes the hook's os.homedir() return `dir`. */
-const homeEnv = (dir) => ({ USERPROFILE: dir, HOME: dir });
 
 function decisionOf(r) {
   assert.equal(r.status, 0, r.stderr);
@@ -90,69 +88,91 @@ describe("notes guard: every other path is refused", () => {
   });
 });
 
-describe("notes guard: a probe file in a scratch folder under the OS temp folder, in no checkout, passes", () => {
+// The hook reads the temp folder from os.tmpdir(), so these cases point TEMP at a fake one and never touch the real
+// marshell-scout folder.
+const realTemp = fs.realpathSync.native(os.tmpdir());
+// On this PC TEMP holds the 8.3 form (C:\Users\HOMEOF~1\...), and so does the GitHub runner's.
+const shortTemp = key(os.tmpdir()) !== key(realTemp) ? os.tmpdir() : null;
+const noShort = !shortTemp && "TEMP holds no 8.3 short form here";
+
+/**
+ * A fresh fake temp folder by its long path. `inRepo` puts a .git above it, as a dotfiles repo in the home folder
+ * would; without it, a refusal can't come from a checkout above temp.
+ */
+function fakeTemp({ inRepo = false } = {}) {
+  const top = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "notes-guard-temp-")));
+  created.push(top);
+  if (inRepo) fs.mkdirSync(path.join(top, ".git"));
+  const temp = path.join(top, "Temp");
+  fs.mkdirSync(temp);
+  return temp;
+}
+/** `long` under the real temp folder, written through its 8.3 short form. */
+const short = (long) => path.join(shortTemp, path.relative(realTemp, long));
+
+describe("notes guard: a probe file under <temp>/marshell-scout/ passes", () => {
   const { root } = checkouts();
-  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "notes-guard-scratch-"));
-  created.push(scratch);
-  const longTemp = fs.realpathSync.native(os.tmpdir());
-  // On this PC TEMP holds the 8.3 form (C:\Users\HOMEOF~1\...), and so does the GitHub runner's.
-  const shortTemp = key(os.tmpdir()) !== key(longTemp) ? os.tmpdir() : null;
-  const name = path.basename(scratch);
-  test("Write by the long path", () => allowed(write(root, path.join(longTemp, name, "probe.mjs"))));
-  test("Write by the 8.3 short path", { skip: !shortTemp && "TEMP holds no 8.3 short form here" }, () => {
-    allowed(write(root, path.join(shortTemp, name, "probe.mjs")));
+  const temp = fakeTemp({ inRepo: true });
+  const env = tempEnv(temp);
+  const file = path.join(temp, "marshell-scout", "copilot-error-order", "probe.mjs");
+  test("Write by the long path, into a folder not made yet", () => allowed(write(root, file, { env })));
+  test("Write by the 8.3 short path", { skip: noShort }, () => allowed(write(root, short(file), { env })));
+  test("TEMP in the 8.3 short form", { skip: noShort }, () => allowed(write(root, file, { env: tempEnv(short(temp)) })));
+  test("a .git above the temp folder doesn't turn it off", () => {
+    assert.ok(fs.existsSync(path.join(temp, "..", ".git")));
+    allowed(write(root, file, { env }));
   });
-  test("Write into a folder not made yet", () => allowed(write(root, path.join(scratch, "fake-server", "server.mjs"))));
-  test("Write straight into the temp folder", () => allowed(write(root, path.join(longTemp, "notes-guard-probe.txt"))));
+  test("a file straight in marshell-scout", () => allowed(write(root, path.join(temp, "marshell-scout", "probe.mjs"), { env })));
   test("Edit, MultiEdit and NotebookEdit too", () => {
-    allowed(write(root, path.join(scratch, "probe.mjs"), { tool: "Edit" }));
-    allowed(write(root, path.join(scratch, "probe.mjs"), { tool: "MultiEdit" }));
-    allowed(runRaw(["docs/research"], JSON.stringify({ tool_name: "NotebookEdit", tool_input: { notebook_path: path.join(scratch, "a.ipynb") }, cwd: root })));
+    allowed(write(root, file, { tool: "Edit", env }));
+    allowed(write(root, file, { tool: "MultiEdit", env }));
+    const nb = { tool_name: "NotebookEdit", tool_input: { notebook_path: path.join(temp, "marshell-scout", "t", "a.ipynb") }, cwd: root };
+    allowed(runRaw(["docs/research"], JSON.stringify(nb), env));
   });
-  test("docs/research still passes", () => allowed(write(root, "docs/research/2026-12-04-topic.md")));
+  test("the real temp folder, TEMP left alone", () => allowed(write(root, path.join(os.tmpdir(), "marshell-scout", "notes-guard-topic", "probe.mjs"))));
+  test("docs/research still passes", () => allowed(write(root, "docs/research/2026-12-04-topic.md", { env })));
 });
 
-describe("notes guard: a checkout, a worktree or a way out of the temp folder is no scratch folder", () => {
-  const { root, sibling, parent } = checkouts();
+describe("notes guard: anywhere else in temp, a checkout in marshell-scout, or a link out of it is refused", () => {
+  const { root, sibling } = checkouts();
+  const temp = fakeTemp();
+  const env = tempEnv(temp);
+  const scout = path.join(temp, "marshell-scout");
+  fs.mkdirSync(path.join(scout, "repo", ".git"), { recursive: true });
   // A worktree's .git is a file naming its git folder.
-  const worktree = path.join(parent, "worktree");
-  fs.mkdirSync(path.join(worktree, "src"), { recursive: true });
-  fs.writeFileSync(path.join(worktree, ".git"), "gitdir: elsewhere\n");
-  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "notes-guard-scratch-"));
-  created.push(scratch);
-  const link = path.join(scratch, "link");
-  fs.symlinkSync(sibling, link, "junction");
+  fs.mkdirSync(path.join(scout, "worktree"), { recursive: true });
+  fs.writeFileSync(path.join(scout, "worktree", ".git"), "gitdir: elsewhere\n");
+  fs.symlinkSync(sibling, path.join(scout, "link"), "junction");
   const sep = path.sep;
   const repo = path.resolve(path.dirname(HOOK), "..", "..");
   const cases = [
-    ["a checkout under the temp folder", path.join(sibling, "src", "a.ts")],
-    ["a checkout's folder not made yet, under the temp folder", path.join(sibling, "new", "a.ts")],
-    ["a worktree under the temp folder", path.join(worktree, "src", "a.ts")],
-    ["a junction in a scratch folder to a checkout", path.join(link, "src", "a.ts")],
+    ["temp's top level", path.join(temp, "a.md")],
+    ["another agent's scratchpad", path.join(temp, "claude", "s", "x", "scratchpad", "f")],
+    ["another temp folder", path.join(temp, "other", "f")],
+    ["marshell-scout itself, as a file", scout],
+    ["a folder whose name only starts the same", path.join(temp, "marshell-scout-old", "f")],
+    ["a climb out of marshell-scout with ..", `${scout}${sep}topic${sep}..${sep}..${sep}a.md`],
+    ["a checkout in marshell-scout", path.join(scout, "repo", "src", "a.ts")],
+    ["a checkout's folder not made yet, in marshell-scout", path.join(scout, "repo", "new", "a.ts")],
+    ["a worktree in marshell-scout", path.join(scout, "worktree", "a.ts")],
+    ["a junction in marshell-scout to a checkout", path.join(scout, "link", "src", "a.ts")],
     ["the scout's own checkout outside its notes folder", path.join(root, "src", "a.ts")],
     ["the checkout these tests run in", path.join(repo, "AGENTS.md")],
-    ["a climb out of the temp folder with ..", `${os.tmpdir()}${sep}..${sep}a.md`],
-    ["a climb out of a scratch folder with ..", `${scratch}${sep}..${sep}..${sep}a.md`],
   ];
-  for (const [name, file] of cases) test(`Write: ${name}`, () => refused(write(root, file), "outside"));
-});
+  for (const [name, file] of cases) test(`Write: ${name}`, () => refused(write(root, file, { env }), "outside"));
 
-describe("notes guard: a temp folder that is a drive root or holds the home folder gives no scratch folder", () => {
-  const { root } = checkouts();
-  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "notes-guard-scratch-"));
-  created.push(scratch);
-  const longTemp = fs.realpathSync.native(os.tmpdir());
-  const file = path.join(scratch, "probe.mjs");
-  const driveRoot = path.parse(longTemp).root;
-  test("TEMP set to the drive root", () => refused(write(root, file, { env: tempEnv(driveRoot) }), "outside"));
-  // With the home folder on the same drive the home rule refuses too; this case leaves the drive-root rule alone.
-  test("TEMP set to the drive root, with the home folder on another drive", { skip: process.platform !== "win32" && "one root on POSIX" }, () => {
-    const other = /^[yY]:/.test(driveRoot) ? "Z:\\nohome" : "Y:\\nohome";
-    refused(write(root, file, { env: { ...tempEnv(driveRoot), ...homeEnv(other) } }), "outside");
+  test("marshell-scout that is itself a checkout", () => {
+    const t = fakeTemp();
+    fs.mkdirSync(path.join(t, "marshell-scout", ".git"), { recursive: true });
+    refused(write(root, path.join(t, "marshell-scout", "topic", "f"), { env: tempEnv(t) }), "outside");
   });
-  test("the home folder is the temp folder", () => refused(write(root, file, { env: homeEnv(longTemp) }), "outside"));
-  test("the home folder sits inside the temp folder", () => refused(write(root, file, { env: homeEnv(scratch) }), "outside"));
-  test("the same file passes with TEMP left alone", () => allowed(write(root, file)));
+  test("marshell-scout that is a junction to a folder elsewhere", () => {
+    const t = fakeTemp();
+    const elsewhere = path.join(t, "..", "elsewhere");
+    fs.mkdirSync(elsewhere);
+    fs.symlinkSync(elsewhere, path.join(t, "marshell-scout"), "junction");
+    refused(write(root, path.join(t, "marshell-scout", "topic", "f"), { env: tempEnv(t) }), "outside");
+  });
 });
 
 describe("notes guard: fails closed", () => {
