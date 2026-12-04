@@ -87,6 +87,9 @@ In modern AI models and agent harnesses (such as Claude Code, OpenAI Codex, and 
 **Usage**:
 In AI agent systems, Usage is the metered consumption of compute, tokens, and rate-limit quota generated across an agent's turns, subagents, and tool executions—determining both API/subscription cost and remaining capacity before throttling.
 
+**Quota**:
+The limits of the user's own account.
+
 **Triage**:
 In AI agent systems, Triage is the initial classification, prioritization, and routing step where an incoming request, bug report, or alert is rapidly assessed so it can be sent to the right specialist agent, workflow, or human—before expensive deep execution begins.
 
