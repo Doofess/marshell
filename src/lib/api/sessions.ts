@@ -124,6 +124,12 @@ export const sessions = {
   cont: (ep: Endpoint, tabId: string): Promise<Started> => refusable(() => api<void>(ep, "POST", `${tab(tabId)}/continue`)),
   /** Mutes or unmutes a session's banners and sounds. Rejects with a 404 ApiError for a tab the core doesn't know. */
   setMuted: (ep: Endpoint, tabId: string, muted: boolean): Promise<void> => api<void>(ep, "PUT", `${tab(tabId)}/muted`, { muted }),
+  /** Mark unread: the terminal's last finished turn is unread again. A 409 ("This terminal has no finished turn.") comes back as `{ ok: false, reason }`; an unknown tab rejects with a 404 ApiError. */
+  markUnread: (ep: Endpoint, tabId: string): Promise<Started> => refusable(() => api<void>(ep, "POST", `${tab(tabId)}/unread`)),
+  /** Mark read: every finished turn of the terminal is seen. An unknown tab rejects with a 404 ApiError. */
+  markRead: (ep: Endpoint, tabId: string): Promise<Started> => refusable(() => api<void>(ep, "POST", `${tab(tabId)}/read`)),
+  /** Mark all terminals read: every open terminal's turns, the shell panel's and the muted ones included. */
+  markAllRead: (ep: Endpoint): Promise<void> => api<void>(ep, "POST", "/v1/sessions/read"),
   /** Ends an agent tab's process and starts it again in `mode`, in the same row. Answers like `resume`. */
   restart: (ep: Endpoint, tabId: string, mode: SessionMode, size: { cols: number; rows: number }): Promise<Started> =>
     refusable(() => api<CreateSessionResponse>(ep, "POST", `${tab(tabId)}/restart`, { mode, ...size } satisfies RestartRequest)),

@@ -32,6 +32,13 @@ describe("shortcutOwner, the terminal's key handler", () => {
   it("leaves Reopen's chord to the terminal when AltGr is held: AltGr+Shift+T types a character on some layouts", () => {
     expect(shortcutOwner(key("KeyT", { ...reopen, altGraph: true }), "windows")).toBe("terminal");
   });
+  it("gives Next unread's chord to the app, and leaves it to the terminal when AltGr is held: AltGr+Shift+N types a character on some layouts", () => {
+    const nextUnread = { ctrl: true, shift: true, alt: true };
+    expect(shortcutOwner(key("KeyN", nextUnread), "windows")).toBe("app");
+    expect(shortcutOwner(key("KeyN", { ...nextUnread, altGraph: true }), "windows")).toBe("terminal");
+    expect(shortcutOwner({ ...key("KeyN", { alt: true }), metaKey: true }, "mac")).toBe("app");
+    expect(shortcutOwner({ ...key("KeyN", { alt: true, altGraph: true }), metaKey: true }, "mac")).toBe("terminal");
+  });
   it("leaves any app shortcut pressed with AltGr to the terminal", () => {
     expect(shortcutOwner(key("KeyT", { ctrl: true, shift: true }), "windows")).toBe("app");
     expect(shortcutOwner(key("KeyT", { ctrl: true, shift: true, altGraph: true }), "windows")).toBe("terminal");

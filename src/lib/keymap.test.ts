@@ -71,6 +71,25 @@ describe("COMMANDS", () => {
     expect(win("shell-panel")).toBe("Ctrl+Shift+S");
   });
 
+  it("binds Next unread to Ctrl+Shift+Alt+N (⌘⌥N on macOS), beside Next waiting's Ctrl+Shift+N, and clashes with nothing", () => {
+    expect(commandById("next-unread")).toMatchObject({ label: "Go to the oldest unread terminal", group: "Terminals" });
+    expect(win("next-unread")).toBe("Ctrl+Shift+Alt+N");
+    expect(mac("next-unread")).toBe("⌘⌥N");
+    expect(shortcutLabel(commandById("next-unread").binding!, "linux")).toBe("Ctrl+Shift+Alt+N");
+    for (const os of ["windows", "mac", "linux"] as const) {
+      const clash = COMMANDS.filter((c) => c.id !== "next-unread" && c.binding && bindingConflicts(c.binding, commandById("next-unread").binding!, os));
+      expect(clash.map((c) => c.id), os).toEqual([]);
+      expect(reservedReason(commandById("next-unread").binding!, os), os).toBeNull();
+    }
+  });
+
+  it("has the three Mark commands, in the copy table's words, with no default key", () => {
+    expect(commandById("mark-unread")).toMatchObject({ label: "Mark unread", group: "Terminals" });
+    expect(commandById("mark-read")).toMatchObject({ label: "Mark read", group: "Terminals" });
+    expect(commandById("mark-all-read")).toMatchObject({ label: "Mark all terminals read", group: "Terminals" });
+    for (const id of ["mark-unread", "mark-read", "mark-all-read"]) expect(commandById(id).binding, id).toBeUndefined();
+  });
+
   it("binds Review this task's changes to Ctrl+Shift+R (Cmd+R on macOS) in the Sessions group", () => {
     const c = commandById("review-task");
     expect(c).toMatchObject({ label: "Review this task's changes", group: "Terminals", binding: { code: "KeyR" } });

@@ -25,6 +25,10 @@ export type SessionMenuFacts = {
   elevated?: boolean;
   /** A running session that cannot be paused (administrator): Pause is listed disabled, with the reason. */
   pauseUnavailable?: boolean;
+  /** The terminal is unread: Mark read is offered. */
+  unread?: boolean;
+  /** The terminal is read and has a finished turn, and its status isn't limited: Mark unread is offered. */
+  markableUnread?: boolean;
 };
 
 /** The label an Ended elevated row's Resume takes (the button, the row menu and the palette); undefined keeps "Resume". */
@@ -34,6 +38,9 @@ export const resumeLabel = (elevated: boolean | undefined): string | undefined =
 export function sessionMenuItems(facts: SessionMenuFacts, os: Os): MenuItem[] {
   const shortcut = (id: string) => shortcutLabel(commandById(id).binding!, os);
   const items: MenuItem[] = [{ id: "rename", label: "Rename", shortcut: shortcut("rename") }];
+  // As mail has it: the one that applies, never both.
+  if (facts.unread) items.push({ id: "mark-read", label: "Mark read" });
+  else if (facts.markableUnread) items.push({ id: "mark-unread", label: "Mark unread" });
   if (facts.resumable) items.push({ id: "resume", label: resumeLabel(facts.elevated) ?? "Resume" });
   // On every agent session, running or not (slice 6h1 decision 11): a running one answers "End the session first." instead of opening.
   if (facts.agent) items.push({ id: "copy-resume", label: "Copy resume command" }, { id: "open-outside", label: "Open in system terminal" });

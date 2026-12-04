@@ -114,6 +114,32 @@ describe("sessions.resume", () => {
   });
 });
 
+describe("the Mark commands' routes", () => {
+  it("posts mark unread and mark read to the tab's own route, encoding the id", async () => {
+    const unread = respond(null, 204);
+    vi.stubGlobal("fetch", unread);
+    await expect(sessions.markUnread(endpoint, "t 1")).resolves.toEqual({ ok: true });
+    expect(call(unread)).toMatchObject({ url: "http://127.0.0.1:9/v1/sessions/t%201/unread", method: "POST" });
+    const read = respond(null, 204);
+    vi.stubGlobal("fetch", read);
+    await expect(sessions.markRead(endpoint, "t 1")).resolves.toEqual({ ok: true });
+    expect(call(read)).toMatchObject({ url: "http://127.0.0.1:9/v1/sessions/t%201/read", method: "POST" });
+  });
+  it("returns the core's words when a terminal has no finished turn (409), and rejects for an unknown one (404)", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("This terminal has no finished turn.", { status: 409 })));
+    await expect(sessions.markUnread(endpoint, "t1")).resolves.toEqual({ ok: false, reason: "This terminal has no finished turn." });
+    vi.stubGlobal("fetch", vi.fn().mockImplementation(async () => new Response("No such terminal.", { status: 404 })));
+    await expect(sessions.markUnread(endpoint, "t1")).rejects.toBeInstanceOf(ApiError);
+    await expect(sessions.markRead(endpoint, "t1")).rejects.toBeInstanceOf(ApiError);
+  });
+  it("posts mark all read to the list's own route", async () => {
+    const all = respond(null, 204);
+    vi.stubGlobal("fetch", all);
+    await sessions.markAllRead(endpoint);
+    expect(call(all)).toMatchObject({ url: "http://127.0.0.1:9/v1/sessions/read", method: "POST" });
+  });
+});
+
 describe("sessions.restart", () => {
   it("posts the mode and size and resolves ok", async () => {
     const ok = respond({ tab_id: "t 1" });

@@ -8,6 +8,7 @@ import type { Endpoint } from "../../generated/Endpoint";
 import { sessions } from "../../lib/api/sessions";
 import { ENDED_FIRST, copyResumeCommand, openInSystemTerminal } from "./resumeActions";
 import { offersModeChange, resumeBlockedReason } from "./resumeState";
+import { canMarkUnread, isUnread } from "./unread";
 
 /** What the window knows about a session, as the row menu's item list needs it. */
 export function menuFacts(
@@ -38,6 +39,8 @@ export function menuFacts(
     pauseUnavailable: info !== undefined && info.state.kind === "running" && !info.paused && info.elevated === true,
     elevated: info?.elevated === true,
     paused: info !== undefined && info.state.kind === "running" && info.paused,
+    unread: isUnread(info),
+    markableUnread: canMarkUnread(info, row),
   };
 }
 
@@ -68,6 +71,8 @@ export function focusAfterMenu(itemId: string, confirms: boolean): "row" | "term
     case "open-outside":
     case "mute":
     case "unmute":
+    case "mark-read":
+    case "mark-unread":
       return "row";
     case "continue":
       return "terminal";

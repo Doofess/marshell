@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { APPROVALS } from "../approval/fixtures";
 import type { ApprovalRequest } from "../approval/types";
-import { LANE, laneLayout, nextWaiting, orderLane, pending } from "./laneLayout";
+import { LANE, laneLayout, nextUnread, nextWaiting, orderLane, pending } from "./laneLayout";
 
 const req = (id: string, waitingMs: number, phase: "pending" | "terminal" = "pending"): ApprovalRequest => ({
   ...APPROVALS.safeBash,
@@ -39,6 +39,33 @@ describe("nextWaiting (Ctrl+Shift+N)", () => {
   });
   it("is nothing when only answered requests are left", () => {
     expect(nextWaiting([req("a", 1, "terminal")])).toBeNull();
+  });
+});
+
+describe("nextUnread (Ctrl+Shift+Alt+N)", () => {
+  const term = (tab_id: string, oldest: number | null | undefined) => ({ tab_id, turns: oldest === undefined ? undefined : { finished: 1, seen: oldest === null ? 1 : 0, oldest_unread_ms: oldest } });
+
+  it("is the oldest unread terminal, as Next waiting is the oldest waiting one", () => {
+    expect(nextUnread([term("b", 3000), term("a", 1000), term("c", 2000)], null)).toBe("a");
+  });
+  it("breaks ties by id so the order never flickers", () => {
+    expect(nextUnread([term("z", 5), term("a", 5)], null)).toBe("a");
+  });
+  it("skips a terminal that is read, and one that has no turns", () => {
+    expect(nextUnread([term("read", null), term("plain", undefined), term("new", 9)], null)).toBe("new");
+  });
+  it("skips the terminal on screen, so a quick second press does not come back to it", () => {
+    expect(nextUnread([term("shown", 1), term("other", 2)], "shown")).toBe("other");
+  });
+  it("is nothing when the only unread terminal is the one on screen, or none is unread", () => {
+    expect(nextUnread([term("shown", 1), term("read", null)], "shown")).toBeNull();
+    expect(nextUnread([term("read", null)], null)).toBeNull();
+    expect(nextUnread([], null)).toBeNull();
+  });
+  it("does not mutate its input", () => {
+    const input = [term("b", 2), term("a", 1)];
+    nextUnread(input, null);
+    expect(input.map((t) => t.tab_id)).toEqual(["b", "a"]);
   });
 });
 

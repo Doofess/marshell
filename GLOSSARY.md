@@ -106,6 +106,13 @@ _Avoid_: attention, approval, held request
 **Attention**:
 A bell or notification that a terminal's program raises.
 
+**Turn**:
+One run of an agent CLI's work, from a prompt to the CLI's own report that it finished as Done or Error.
+
+**Unread**:
+A terminal with a finished turn the user hasn't seen at its last line.
+_Avoid_: unseen, Done unseen
+
 ### Configuration and instructions
 
 **Config service**:

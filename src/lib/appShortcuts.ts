@@ -71,7 +71,11 @@ export type SessionShortcut =
   /** Bookmark the current point of the focused Claude Code session (Ctrl+Shift+B). */
   | { kind: "bookmark" }
   /** Focus the needs-you lane's target card, the oldest waiting request (Ctrl+Shift+N; Cmd+N on macOS). */
-  | { kind: "nextWaiting" };
+  | { kind: "nextWaiting" }
+  /** Go to the oldest unread terminal of the list and scroll it to its last line (Ctrl+Shift+Alt+N; ⌘⌥N on macOS). */
+  | { kind: "nextUnread" }
+  /** "Mark unread" and "Mark read" for the terminal on screen, and "Mark all terminals read". None has a key of its own. */
+  | { kind: "mark"; what: "unread" | "read" | "all" };
 
 /** Escape while the busy-close bar is up cancels it, even with focus in the terminal (where the window takes the key first). */
 export function cancelsCloseBar(e: { key: string; ctrlKey: boolean; shiftKey: boolean; altKey: boolean; metaKey: boolean; isComposing?: boolean }, barOpen: boolean): boolean {
@@ -92,6 +96,8 @@ const AFTER_PALETTE: ReadonlySet<SessionShortcut["kind"]> = new Set<SessionShort
   "openFile",
   "history",
   "menu",
+  // Selects a terminal and gives it the keyboard.
+  "nextUnread",
   "paneTab",
   "closePaneTab",
   "browse",
@@ -230,6 +236,14 @@ export function commandShortcut(id: string): SessionShortcut | null {
       return { kind: "capture" };
     case "next-waiting":
       return { kind: "nextWaiting" };
+    case "next-unread":
+      return { kind: "nextUnread" };
+    case "mark-unread":
+      return { kind: "mark", what: "unread" };
+    case "mark-read":
+      return { kind: "mark", what: "read" };
+    case "mark-all-read":
+      return { kind: "mark", what: "all" };
     case "bookmark":
       return { kind: "bookmark" };
     case "history":

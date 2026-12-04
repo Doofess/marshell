@@ -61,6 +61,10 @@ describe("focusAfterMenu", () => {
   it("puts focus back on the row after Resume, as Esc does", () => {
     expect(focusAfterMenu("resume", false)).toBe("row");
   });
+  it("puts focus back on the row after Mark read and Mark unread, as after Mute: the item that had it is gone", () => {
+    expect(focusAfterMenu("mark-read", false)).toBe("row");
+    expect(focusAfterMenu("mark-unread", false)).toBe("row");
+  });
   it("puts focus in the terminal after a Close that goes straight through", () => {
     expect(focusAfterMenu("close", false)).toBe("terminal");
   });

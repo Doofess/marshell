@@ -20,6 +20,14 @@ export type RunFacts = {
   saveTab: boolean;
   /** That tab has a save that can be undone now. */
   undoSave: boolean;
+  /** Next unread has somewhere to go: a terminal of the list other than the one on screen is unread. (The shell panel never counts.) */
+  unread: boolean;
+  /** Any terminal is unread, the shell panel's included: Mark all terminals read has something to clear. */
+  anyUnread: boolean;
+  /** The terminal on screen has a finished turn, all seen, and a status that isn't limited: Mark unread applies. */
+  canMarkUnread: boolean;
+  /** The terminal on screen is unread: Mark read applies. */
+  canMarkRead: boolean;
 };
 
 type Need = Exclude<keyof RunFacts, "sessions"> | "two sessions";
@@ -35,6 +43,10 @@ const NEEDS: ReadonlyArray<[Need, readonly string[]]> = [
   ["saveTab", ["pane-save", "pane-undo-save"]],
   ["pdfTab", ["pane-pdf-find", "pane-pdf-outline", "pane-pdf-pages", "pane-pdf-notes"]],
   ["undoSave", ["pane-undo-save"]],
+  ["unread", ["next-unread"]],
+  ["anyUnread", ["mark-all-read"]],
+  ["canMarkUnread", ["mark-unread"]],
+  ["canMarkRead", ["mark-read"]],
 ];
 
 /** The palette commands that would do nothing now, each once; the palette leaves them out rather than list a row that does nothing. */
