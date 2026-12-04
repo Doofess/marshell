@@ -7,6 +7,8 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use marshell_core::server::{AppState, router};
 use marshell_protocol::api::{LiveState, Turns};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tower::ServiceExt;
 
@@ -373,6 +375,54 @@ async fn a_turn_that_finishes_after_the_window_is_hidden_or_blurred_stays_unread
     stop(&st, &tab);
     assert_eq!((hidden.finished, hidden.seen), (1, 0));
     assert_eq!((blurred.finished, blurred.seen), (2, 1));
+}
+
+/// The state with the shell's word on whether the window is in front, which the test moves through the flag.
+fn state_in_front() -> (AppState, Arc<AtomicBool>) {
+    let front = Arc::new(AtomicBool::new(true));
+    let probe = front.clone();
+    let st = state().with_window_in_front(Arc::new(move || probe.load(Ordering::SeqCst)));
+    (st, front)
+}
+
+#[tokio::test]
+async fn a_focused_report_the_shells_blur_overtook_does_not_see_a_turn_that_finishes_after_it() {
+    let (st, front) = state_in_front();
+    let app = router(st.clone());
+    let tab = start(&app, Some("claude")).await;
+    view(&app, true, &[&tab], Some(&tab)).await;
+    // The person alt-tabs away just as the webview sends a focused report: the shell's blur lands first.
+    front.store(false, Ordering::SeqCst);
+    st.window_blurred();
+    view(&app, true, &[&tab], Some(&tab)).await;
+    let away = finish_a_turn(&app, &tab).await;
+    stop(&st, &tab);
+    assert_eq!((away.finished, away.seen), (1, 0));
+    assert!(away.oldest_unread_ms.is_some());
+}
+
+#[tokio::test]
+async fn a_window_back_in_front_sees_a_turn_whether_its_report_lands_before_or_after() {
+    let (st, front) = state_in_front();
+    let app = router(st.clone());
+    let tab = start(&app, Some("claude")).await;
+    view(&app, true, &[&tab], Some(&tab)).await;
+    front.store(false, Ordering::SeqCst);
+    st.window_blurred();
+    view(&app, false, &[&tab], Some(&tab)).await;
+    // Back in front, then the webview's focused report.
+    front.store(true, Ordering::SeqCst);
+    view(&app, true, &[&tab], Some(&tab)).await;
+    let report_after = finish_a_turn(&app, &tab).await;
+    front.store(false, Ordering::SeqCst);
+    st.window_blurred();
+    // The focused report lands while another window is still in front, and the window comes back with no new one.
+    view(&app, true, &[&tab], Some(&tab)).await;
+    front.store(true, Ordering::SeqCst);
+    let report_before = finish_a_turn(&app, &tab).await;
+    stop(&st, &tab);
+    assert_eq!(report_after, all_read(1));
+    assert_eq!(report_before, all_read(2));
 }
 
 #[tokio::test]
