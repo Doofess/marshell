@@ -5,16 +5,18 @@
 //
 // Why: a scout's job is research notes, and its Write and Edit exist only for them; code, setup and plans are the
 // builders' and writers'.
-// The scratch folder: a path strictly under <os.tmpdir()>/marshell-scout/, with no .git in any folder from the file's
-// up to marshell-scout itself. Why: a probe needs files (a fake server, a recorder), and a scout with no way to write
-// them wrote them through `node -e`, around this guard (SIM 0010, #295). Why one folder of its own: the rest of temp
-// holds the lead's scratchpad, which it runs scripts from, and a live check's scratch homes, where a planted
-// settings.json would run hooks. Why the .git check stops at marshell-scout: a checkout inside it (a repo or worktree
-// made there) stays out, and a .git above temp (a dotfiles repo in the home folder) can't turn the rule off.
-// What is compared: the file's longest existing prefix after realpath (8.3 short names, `..`, junctions and symlinks
-// resolved), against realpath(os.tmpdir()) joined with a literal marshell-scout, so a marshell-scout that is itself a
-// link leads out and is refused. Outside this guard: a hard link, or a link a shell command makes between this check
-// and the write; the guards' promise covers honest calls (SIM 0005).
+// The scratch folder: a path strictly under <os.tmpdir()>/marshell-scout/, shared by every scout, each in its own
+// <topic> subfolder. The path has no segment named .git, and no folder from the file's up to marshell-scout holds a
+// .git. Why: a probe needs files (a fake server, a recorder), and a scout with no way to write them wrote them through
+// `node -e`, around this guard (SIM 0010, #295). Why one folder of the scouts' own: the rest of temp holds the lead's
+// scratchpad, which it runs scripts from, and a live check's scratch homes, where a planted settings.json would run
+// hooks. Why the .git rules: a checkout in it (a repo or worktree made there, or one a write of .git would make) stays
+// out, and the walk stops at marshell-scout so a .git above temp (a dotfiles repo in the home folder) can't turn the
+// rule off.
+// What is compared: the file's longest existing prefix after realpath (8.3 short names and `..` resolved), against
+// realpath(os.tmpdir()) joined with a literal marshell-scout.
+// Outside this guard: hard links, and links a shell command makes at any time (dangling ones, loops, junctions planted
+// before the check or between it and the write); the guards' promise covers honest calls (SIM 0005).
 // Why it fails closed: input it can't read, a missing or climbing folder argument, a cwd in no checkout, a helper module
 // that fails to load (imported inside the try at the end) or a crash of its own is a refusal, as a write must not land
 // unchecked. What it can't catch itself (node missing, a syntax error here) the agent file's `onFailure: block` refuses.
@@ -55,7 +57,6 @@ function main() {
   const notes = key(canon(P.join(root, ...parts)));
   const file = canon(toAbs(raw, cwd));
   if (key(file).startsWith(`${notes}/`)) return;
-  // marshell-scout itself is not realpath'd, so a link there leads out of it.
   const scratch = P.join(canon(P.resolve(os.tmpdir())), SCRATCH);
   if (inScratch(file, scratch)) return;
   refuse(`${file} is outside the notes folder ${P.join(root, ...parts)} and outside the scratch folder ${scratch} (or in a checkout inside it)`);
@@ -65,6 +66,8 @@ function main() {
 function inScratch(file, scratch) {
   const base = key(scratch);
   if (!key(file).startsWith(`${base}/`)) return false;
+  // Writing x/.git or x/.git/config would make a checkout there, which the walk below would then refuse too late.
+  if (key(file).slice(base.length + 1).split("/").includes(".git")) return false;
   for (let dir = P.dirname(file); ; dir = P.dirname(dir)) {
     if (fs.existsSync(P.join(dir, ".git"))) return false; // a repo or worktree made in the scratch folder
     if (key(dir) === base) return true; // never above it: a .git over temp must not turn the rule off

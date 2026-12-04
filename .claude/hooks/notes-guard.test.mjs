@@ -9,8 +9,6 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const HOOK = path.join(path.dirname(fileURLToPath(import.meta.url)), "notes-guard.mjs");
-const key = (p) => (process.platform === "win32" ? String(p).toLowerCase() : String(p));
-
 const created = [];
 after(() => {
   for (const dir of created) fs.rmSync(dir, { recursive: true, force: true });
@@ -92,8 +90,8 @@ describe("notes guard: every other path is refused", () => {
 // marshell-scout folder.
 const realTemp = fs.realpathSync.native(os.tmpdir());
 // On this PC TEMP holds the 8.3 form (C:\Users\HOMEOF~1\...), and so does the GitHub runner's.
-const shortTemp = key(os.tmpdir()) !== key(realTemp) ? os.tmpdir() : null;
-const noShort = !shortTemp && "TEMP holds no 8.3 short form here";
+const shortTemp = process.platform === "win32" && os.tmpdir().includes("~") ? os.tmpdir() : null;
+const noShort = !shortTemp && "TEMP holds no 8.3 short form (a ~) here";
 
 /**
  * A fresh fake temp folder by its long path. `inRepo` puts a .git above it, as a dotfiles repo in the home folder
@@ -156,6 +154,10 @@ describe("notes guard: anywhere else in temp, a checkout in marshell-scout, or a
     ["a checkout's folder not made yet, in marshell-scout", path.join(scout, "repo", "new", "a.ts")],
     ["a worktree in marshell-scout", path.join(scout, "worktree", "a.ts")],
     ["a junction in marshell-scout to a checkout", path.join(scout, "link", "src", "a.ts")],
+    ["a .git gitdir file, which would make a worktree", path.join(scout, "x", ".git")],
+    ["a file in a .git folder, which would make a repo", path.join(scout, "x", ".git", "config")],
+    ["a .GIT folder in another case", path.join(scout, "x", ".GIT", "config")],
+    ["a .git straight in marshell-scout", path.join(scout, ".git", "config")],
     ["the scout's own checkout outside its notes folder", path.join(root, "src", "a.ts")],
     ["the checkout these tests run in", path.join(repo, "AGENTS.md")],
   ];
