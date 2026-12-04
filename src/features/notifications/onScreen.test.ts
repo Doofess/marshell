@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { onScreenReport, type Layer, type OnScreenFacts } from "./onScreen";
+import { onScreenReport, selectedOnScreen, type Layer, type OnScreenFacts } from "./onScreen";
 
 /** A window showing terminal "a" in the main area at its last line, with a shell panel "p" drawn at its last line. */
 const base: OnScreenFacts = {
@@ -91,5 +91,36 @@ describe("the shell panel's terminal", () => {
 
   it("stays under the harmless layers", () => {
     expect(report({ layers: ["palette", "launcher", "shortcuts", "dialog", "menu", "drawer"] }).visible_tabs).toEqual(["a", "p"]);
+  });
+});
+
+describe("the selected terminal Next unread skips (selectedOnScreen)", () => {
+  const shown = (over: Partial<OnScreenFacts> = {}) => selectedOnScreen({ ...base, ...over });
+
+  it("is the selected terminal while it is drawn at its last line", () => {
+    expect(shown()).toBe("a");
+  });
+
+  it("is none while it is scrolled up, or has no terminal drawn", () => {
+    expect(shown({ selectedAtLastLine: false })).toBeNull();
+    expect(shown({ selectedAtLastLine: null })).toBeNull();
+  });
+
+  it.each<Layer>(["settings", "departures", "doctor", "instructions", "review", "onboarding"])("is none under %s", (layer) => {
+    expect(shown({ layers: [layer] })).toBeNull();
+  });
+
+  it("is none under History and a covering side pane", () => {
+    expect(shown({ mainView: "history" })).toBeNull();
+    expect(shown({ paneMode: "cover" })).toBeNull();
+  });
+
+  it("stays under the harmless layers, and in an unfocused window (the key press brings the focus)", () => {
+    expect(shown({ layers: ["palette", "launcher", "drawer"] })).toBe("a");
+    expect(shown({ windowFocused: false })).toBe("a");
+  });
+
+  it("is none with no terminal selected, and never the shell panel's", () => {
+    expect(shown({ selected: null, selectedAtLastLine: null })).toBeNull();
   });
 });
