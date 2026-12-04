@@ -46,12 +46,26 @@ describe("Rail.css unread dot", () => {
   it("sits in a cut-out gap of the rail's own surface, so it never touches a vendor mark's colour", () => {
     const surface = /background:\s*(var\(--[\w-]+\))/.exec(rule(css, ".rail"))?.[1];
     expect(surface).toBeDefined();
-    expect(rule(css, ".rail__dot")).toMatch(/box-shadow:\s*0 0 0 [\d.]+px var\(--rail-gap\)/);
-    // The gap is the rail's surface; under a hover or selected fill (translucent text colour) it carries that fill too, so no ring shows.
-    expect(rule(css, ".rail__item")).toContain(`--rail-gap: ${surface}`);
-    const gap = (sel: string) => /--rail-gap:\s*([^;]+);/.exec(rule(css, sel))?.[1];
-    for (const sel of ['.rail__item[aria-current="true"]', ".rail__item[data-visible]", ".rail__item:active"]) expect(gap(sel), sel).toBe(`color-mix(in oklch, var(--text-1) 7%, ${surface})`);
-    expect(gap(".rail__item:hover")).toBe(`color-mix(in oklch, var(--text-1) 4%, ${surface})`);
+    // Three layers, the top one first: the selected fill, the hover fill, then the rail's surface. A state turns its own layer on.
+    expect(rule(css, ".rail__dot")).toMatch(
+      /box-shadow:\s*0 0 0 [\d.]+px var\(--gap-selected\),\s*0 0 0 [\d.]+px var\(--gap-hover\),\s*0 0 0 [\d.]+px var\(--rail-gap\)/,
+    );
+    const item = rule(css, ".rail__item");
+    expect(item).toContain(`--rail-gap: ${surface}`);
+    expect(item).toMatch(/--gap-selected:\s*transparent/);
+    expect(item).toMatch(/--gap-hover:\s*transparent/);
+  });
+  it("wears the item's own fill in the gap, by the same token, so no appearance shows a ring", () => {
+    // High contrast raises --selected and --hover to 20% (appearance.css); a gap with its own copy of 7% and 4% would show as a ring.
+    const fill = (sel: string, prop: string) => new RegExp(`${prop}:[^;]*var\\((--selected|--hover)\\)`).exec(rule(css, sel))?.[1];
+    for (const sel of ['.rail__item[aria-current="true"]', ".rail__item[data-visible]", ".rail__item:active"]) {
+      expect(rule(css, sel), sel).toMatch(/--gap-selected:\s*var\(--selected\)/);
+      expect(fill(sel, "box-shadow"), sel).toBe("--selected");
+    }
+    expect(rule(css, ".rail__item:hover")).toMatch(/--gap-hover:\s*var\(--hover\)/);
+    expect(fill(".rail__item:hover", "background")).toBe("--hover");
+    expect(css).not.toMatch(/--rail-gap:\s*color-mix/);
+    expect(css).not.toMatch(/--gap-(selected|hover):[^;]*\d%/);
   });
   it("takes the gap in Canvas in forced colors, where the rail's surface is Canvas", () => {
     const fc = css.slice(css.indexOf("@media (forced-colors: active)"));
