@@ -30,6 +30,9 @@ An agent CLI's conversation: what Resume session continues and History lists.
 
 ### Agent CLIs
 
+**Harness**:
+The software infrastructure surrounding an AI model that turns its raw reasoning into real, multi-step action. Every agent CLI is a harness.
+
 **Agent CLI**:
 A coding-agent command-line program Marshell supports, such as Claude Code, Codex CLI, Antigravity, Qwen Code or Copilot CLI.
 _Avoid_: company
