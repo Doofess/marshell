@@ -165,7 +165,7 @@ _Avoid_: managed settings
 The page that checks each agent CLI's configuration and offers fixes.
 
 **Instructions**:
-A baked prompt in a skill, an agent file or an instruction file.
+In AI agent systems, Instructions define how the agent should behave across turns (persistent rules, role, constraints, and standards), while a Prompt is what the agent is being asked to act on right now (the immediate trigger, task, or full compiled turn payload). They are baked into a skill, an agent file or an instruction file.
 
 **Instruction file**:
 An agent CLI's own instructions file, such as `CLAUDE.md` or `AGENTS.md`.
