@@ -132,13 +132,27 @@ describe("runMark", () => {
     expect(fake.markAllRead).toHaveBeenCalledWith(ep);
     expect(say.mock.calls.map((c) => c[0])).toEqual(["claude marked unread.", "claude marked read.", "All terminals marked read."]);
   });
-  it("says the core's reason when it refuses, and that it failed when the call does", async () => {
+  it("says the copy table's words when the core refuses or the call fails, never the core's reason", async () => {
     const say = vi.fn();
     const fake = api();
     fake.markUnread.mockResolvedValue({ ok: false, reason: "This terminal has no finished turn." });
     await runMark("unread", target, say, fake);
     fake.markRead.mockRejectedValue(new Error("No such terminal."));
     await runMark("read", target, say, fake);
-    expect(say.mock.calls.map((c) => c[0])).toEqual(["This terminal has no finished turn.", "Couldn't mark claude read."]);
+    expect(say.mock.calls.map((c) => c[0])).toEqual(["Couldn't mark claude unread.", "Couldn't mark claude read."]);
+  });
+  it("says the copy table's words when a refusal comes for Mark read", async () => {
+    const say = vi.fn();
+    const fake = api();
+    fake.markRead.mockResolvedValue({ ok: false, reason: "No such terminal." });
+    await runMark("read", target, say, fake);
+    expect(say).toHaveBeenCalledWith("Couldn't mark claude read.");
+  });
+  it("says the copy table's words when Mark all terminals read fails", async () => {
+    const say = vi.fn();
+    const fake = api();
+    fake.markAllRead.mockRejectedValue(new Error("down"));
+    await runMark("all", target, say, fake);
+    expect(say).toHaveBeenCalledWith("Couldn't mark the terminals read.");
   });
 });

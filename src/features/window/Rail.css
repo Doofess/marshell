@@ -114,8 +114,12 @@
   background: transparent;
   color: var(--text-1);
   font: inherit;
-  /* The unread dot is cut out of whatever it overlaps in this colour: the rail, plus the fill the item wears. */
+  /* The unread dot is cut out of whatever it overlaps in the rail's colour, plus the fills the item wears. Each fill is a layer
+     of the gap (--gap-selected, --gap-hover) turned on by its state with the same token the item is filled with, so the gap
+     follows that fill in every appearance (high contrast makes both 20%). */
   --rail-gap: var(--bg-raised);
+  --gap-selected: transparent;
+  --gap-hover: transparent;
 }
 .rail__stripe {
   position: absolute;
@@ -144,15 +148,16 @@
   block-size: 7px;
   border-radius: 50%;
   background: var(--text-1);
-  box-shadow: 0 0 0 2px var(--rail-gap);
+  /* The top layer first, as the item paints them: the selected fill over the hover fill over the rail. */
+  box-shadow: 0 0 0 2px var(--gap-selected), 0 0 0 2px var(--gap-hover), 0 0 0 2px var(--rail-gap);
 }
 .rail__item[aria-current="true"] {
-  --rail-gap: color-mix(in oklch, var(--text-1) 7%, var(--bg-raised));
+  --gap-selected: var(--selected);
   box-shadow: inset 0 0 0 100vmax var(--selected);
 }
 /* Every session on screen is filled; the focused one keeps aria-current's look, so the two read the same on the rail. */
 .rail__item[data-visible] {
-  --rail-gap: color-mix(in oklch, var(--text-1) 7%, var(--bg-raised));
+  --gap-selected: var(--selected);
   box-shadow: inset 0 0 0 100vmax var(--selected);
 }
 .rail__item:focus-visible {
@@ -160,12 +165,12 @@
   outline-offset: -2px;
 }
 .rail__item:active {
-  --rail-gap: color-mix(in oklch, var(--text-1) 7%, var(--bg-raised));
+  --gap-selected: var(--selected);
   box-shadow: inset 0 0 0 100vmax var(--selected);
 }
 @media (hover: hover) and (pointer: fine) {
   .rail__item:hover {
-    --rail-gap: color-mix(in oklch, var(--text-1) 4%, var(--bg-raised));
+    --gap-hover: var(--hover);
     background: var(--hover);
   }
 }

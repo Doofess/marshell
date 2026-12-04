@@ -12,6 +12,8 @@ export const NOTHING_UNREAD = "Nothing unread";
 export const MARKED_ALL_READ = "All terminals marked read.";
 export const markedUnread = (name: string): string => `${name} marked unread.`;
 export const markedRead = (name: string): string => `${name} marked read.`;
+export const COULDNT_MARK_ALL_READ = "Couldn't mark the terminals read.";
+export const couldntMark = (name: string, what: "unread" | "read"): string => `Couldn't mark ${name} ${what}.`;
 
 /** A terminal is unread while the core has an oldest unread turn for it. */
 export const turnsUnread = (turns: Turns | null | undefined): boolean => turns?.oldest_unread_ms != null;
@@ -46,7 +48,7 @@ export type Arrival = {
   scrollToLastLine(tab: string): void;
   announce(text: string): void;
   /**
-   * Says the terminal's name, as a switch to it would. The switch's own announcement stays silent when the terminal is already
+   * Says the terminal's name and its phrase (a switch says only the name). The switch's own announcement stays silent when the terminal is already
    * the selected one (From History), so every arrival says it here, and it is said again even when it repeats the last words.
    */
   arrive(tab: string): void;
@@ -55,7 +57,7 @@ export type Arrival = {
 /**
  * Next unread: goes to the oldest unread terminal of the list (not the one on screen, never the shell panel's) and says
  * "Nothing unread" when there is nowhere to go. The terminal is selected and given the keyboard first, then scrolled to its last
- * line, so the turn is seen. Every arrival says the terminal's name, the one already selected included. Returns the tab it went to.
+ * line, so the turn is seen. Every arrival says the terminal's name and its phrase, the one already selected included. Returns the tab it went to.
  */
 export function goToNextUnread(list: ReadonlyArray<Pick<SessionInfo, "tab_id" | "turns">>, onScreen: string | null, to: Arrival): string | null {
   const next = nextUnread(list, onScreen);
@@ -76,7 +78,7 @@ type MarkApi = Pick<typeof sessions, "markUnread" | "markRead" | "markAllRead">;
 
 /**
  * Mark unread or Mark read for one terminal, and Mark all terminals read: asks the core, then announces the result in the copy
- * table's words, or the core's own words when it refuses.
+ * table's words. A refusal and a failed call say the same "Couldn't mark ...", never the core's own reason.
  */
 export async function runMark(
   what: "unread" | "read" | "all",
@@ -90,9 +92,9 @@ export async function runMark(
       return announce(MARKED_ALL_READ);
     }
     const r = what === "unread" ? await api.markUnread(target.endpoint, target.tab) : await api.markRead(target.endpoint, target.tab);
-    if (!r.ok) return announce(r.reason);
+    if (!r.ok) return announce(couldntMark(target.name, what));
     announce(what === "unread" ? markedUnread(target.name) : markedRead(target.name));
   } catch {
-    announce(what === "all" ? "Couldn't mark the terminals read." : `Couldn't mark ${target.name} ${what}.`);
+    announce(what === "all" ? COULDNT_MARK_ALL_READ : couldntMark(target.name, what));
   }
 }

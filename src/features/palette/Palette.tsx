@@ -105,7 +105,7 @@ function SessionOption({ hit, id, active, os, onRun }: OptionProps & { hit: Sess
         </span>
       </span>
       <span className="palette__status" aria-hidden="true">
-        <StatusGlyph kind={s.status} />
+        <StatusGlyph kind={s.status} muted={s.muted} />
       </span>
     </li>
   );

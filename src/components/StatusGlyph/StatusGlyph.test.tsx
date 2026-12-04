@@ -47,6 +47,10 @@ describe("StatusGlyph", () => {
       'aria-label="Stopped: rate limit"',
     );
   });
+  it("marks a muted terminal's glyph itself, so its check's draw stops wherever the glyph is drawn", () => {
+    expect(renderToStaticMarkup(<StatusGlyph kind="done-unseen" muted />)).toContain("data-muted");
+    expect(renderToStaticMarkup(<StatusGlyph kind="done-unseen" />)).not.toContain("data-muted");
+  });
   it("sizes to 12 or 16", () => {
     expect(renderToStaticMarkup(<StatusGlyph kind="idle" size={12} />)).toContain('width="12"');
     expect(renderToStaticMarkup(<StatusGlyph kind="idle" />)).toContain('width="16"');

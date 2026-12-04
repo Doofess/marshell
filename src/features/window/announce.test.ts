@@ -3,7 +3,7 @@ import { FIXTURES } from "../sidebar/fixtures";
 import { pendingSessionCount } from "../lane/laneLayout";
 import { APPROVALS } from "../approval/fixtures";
 import { terminalLabel, withTwins } from "../sidebar/labels";
-import { announcementStep, coveredByNotice, laneAnnouncement, nextAnnouncement, sessionAnnouncement, statusSentence, switchAnnouncement } from "./announce";
+import { announcementStep, arrivalAnnouncement, coveredByNotice, laneAnnouncement, nextAnnouncement, sessionAnnouncement, statusSentence, switchAnnouncement } from "./announce";
 
 const row = (id: string) => FIXTURES.find((f) => f.id === id)!;
 
@@ -77,6 +77,25 @@ describe("announcementStep: what the announcer says when the focused row renders
   });
   it("says nothing on the first render", () => {
     expect(announcementStep(null, row("needs-permission")).text).toBe("");
+  });
+});
+
+describe("arrivalAnnouncement: Next unread says the terminal's name and its phrase", () => {
+  it("says the name as a switch would, then the phrase the row shows", () => {
+    expect(arrivalAnnouncement(row("done-unseen"))).toBe("marketing · landing. Done · edited 4 files");
+  });
+  it("keeps what a terminal that needs you says, and its phrase after it", () => {
+    expect(arrivalAnnouncement({ ...row("needs-permission"), project: "billing", name: "api", phrase: "Wants to run a command" })).toBe(
+      "billing · api is waiting for your approval. Wants to run a command",
+    );
+  });
+  it("reads a repeated name with its place, and leaves the code's backticks out of the phrase", () => {
+    const twins = withTwins([{ ...row("done-unseen"), id: "x1", phrase: "Edited `a.ts`" }, { ...row("done-unseen"), id: "x2" }]);
+    expect(arrivalAnnouncement(twins[0]!)).toBe("marketing · landing, 1 of 2. Edited a.ts");
+  });
+  it("says only the name when the row has no phrase, and leaves an ordinary switch as it was", () => {
+    expect(arrivalAnnouncement({ ...row("done-unseen"), phrase: "" })).toBe("marketing · landing");
+    expect(switchAnnouncement(row("done-unseen"))).toBe("marketing · landing");
   });
 });
 

@@ -2636,6 +2636,7 @@ Decisions from the 2026-10-10 coverage audit (`docs/superpowers/plan-coverage-au
           - A screen reader hears the terminal's name and its phrase.
           - With nothing else unread it says so, in the copy table's words.
           - The palette hides Next unread and Mark all terminals read while nothing is unread.
+          - The palette also hides Next unread when the only unread terminal is the one on screen, since it would have nowhere to go (owner ruling, 2026-12-04).
         - **The dot has a tooltip** that says what it means, in the copy table's words.
         - **The vivid drawn check stays for an unread Done, and the thinner check for a read one,** as the "Sidebar rows" table has them. Whether the check is vivid now follows the unread state.
         - **A finished turn is still never announced** (the screen-reader rules). Mark unread, Mark read and Mark all terminals read announce their result, as an action does.

@@ -146,7 +146,7 @@ import { jumpWords } from "../terminal/promptMarks";
 import { terminalFocusProps } from "../terminal/terminalFocus";
 import { resolveTerminalFont } from "../terminal/terminalFont";
 import { TerminalView, type TerminalThemeProp } from "../terminal/TerminalView";
-import { switchAnnouncement, type Notice } from "../window/announce";
+import { arrivalAnnouncement, type Notice } from "../window/announce";
 import { sidebarMode } from "../window/layout";
 import { MainWindow } from "../window/MainWindow";
 import { useViewState } from "../window/useViewState";
@@ -2142,7 +2142,7 @@ export function LiveApp() {
           return true;
         }
         // The oldest unread terminal of the list, never the one on screen: selected, given the keyboard, then scrolled to its last line.
-        // Every arrival says the terminal's name, even the one already selected (from History), where no switch would. It goes out as a
+        // Every arrival says the terminal's name and its phrase, even the one already selected (from History), where no switch would. It goes out as a
         // navigation notice, which the window's announcer says again even if identical, and which stands in for the switch's own
         // announcement, so a different terminal is not said twice. With nowhere to go, "Nothing unread" is said.
         case "nextUnread": {
@@ -2151,7 +2151,7 @@ export function LiveApp() {
             select: pick,
             arrive: (tab) => {
               const row = rows.find((r) => r.id === tab);
-              if (row) announce(switchAnnouncement(row), true);
+              if (row) announce(arrivalAnnouncement(row), true);
             },
             settle: (then) => void setTimeout(then, 0),
             focus: () => actions.focusTerminal(),
