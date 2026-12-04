@@ -37,7 +37,7 @@ import { windowTitle } from "./windowTitle";
 import { Sidebar, type SidebarFooter } from "./Sidebar";
 import { shellNameFor } from "./ShellPanel";
 import { LayoutContext, mainRoom, type Layout } from "./paneColumn";
-import { PANE, dividerLeft, dividerState, draggedWidth, emptySlot, paneGeometry, paneMotionKey } from "./paneLayout";
+import { PANE, dividerLeft, dividerState, draggedWidth, emptySlot, paneGeometry, paneMotionKey, type PaneMode } from "./paneLayout";
 import { useLayoutMotion } from "./motion";
 import { usePaneHold } from "./paneHold";
 import { FitHoldContext } from "../terminal/fitHold";
@@ -188,6 +188,8 @@ export type MainWindowProps = {
    * terminal is still drawn and may take the keyboard. The app moves a keyboard left on a hidden terminal.
    */
   onTerminalsCovered?: () => void;
+  /** How the pane sits now ("cover" is a narrow window or an expanded panel, which takes the terminal's place), told at once and on each change. The on-screen report reads it. */
+  onPaneMode?: (mode: PaneMode) => void;
   /** The divider had the keyboard and is going, because the window got so narrow that the pane covers the terminal: somewhere else takes the keyboard. */
   onDividerGone?: () => void;
   /** The width of 80 terminal columns: the pane stops there, down to its own minimum. */
@@ -288,6 +290,7 @@ export function MainWindow({
   paneWidth = null,
   onPaneWidth,
   onTerminalsCovered,
+  onPaneMode,
   onDividerGone,
   terminalMinWidth = 0,
   mainView,
@@ -399,6 +402,13 @@ export function MainWindow({
   useEffect(() => {
     if (terminalsCovered) toldCovered.current?.();
   }, [terminalsCovered]);
+  // The mode itself goes to the app as it changes, with no wait for the motion: a terminal under a pane that is sliding over it is
+  // already not seen.
+  const toldMode = useRef(onPaneMode);
+  toldMode.current = onPaneMode;
+  useEffect(() => {
+    toldMode.current?.(geometry.mode);
+  }, [geometry.mode]);
   // The request-details drawer lies over the pane in a narrow window, where a browser tab's page would be drawn above it.
   useCoverPage(drawer && Boolean(drawerCard || requests[0]) && paneDrawn);
   // A hide freezes its page first (the pane is held shown meanwhile), and the picture stays until the pane has folded and unmounted.

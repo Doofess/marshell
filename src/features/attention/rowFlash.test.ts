@@ -16,12 +16,14 @@ describe("attentionFlashes", () => {
   it("does not flash the first snapshot", () => {
     expect(attentionFlashes(null, [row("needs-permission")])).toEqual([]);
   });
-  // The live app reads every finished turn as done-seen (toRow's GLYPH), so a turn ending into done-seen is Done and flashes.
+  // A turn ending while the terminal is on screen is done-seen, and one ending off screen is done-unseen: both are Done and flash.
   it.each<GlyphKind>(["needs-permission", "needs-question", "done-unseen", "done-seen", "error"])("flashes working → %s", (status) => {
     expect(attentionFlashes(new Map([["one", "working"]]), [row(status)])).toEqual(["one"]);
   });
   it.each<[GlyphKind, GlyphKind]>([
     ["working", "idle"], ["idle", "working"], ["needs-permission", "needs-permission"], ["done-unseen", "done-seen"],
+    // Mark unread turns a read check into an unread one with no turn finishing: a mark, not news.
+    ["done-seen", "done-unseen"],
   ])("does not flash %s → %s", (from, to) => {
     expect(attentionFlashes(new Map([["one", from]]), [row(to)])).toEqual([]);
   });

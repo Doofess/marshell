@@ -44,6 +44,17 @@ export const hooks = {
     host.effects.push(() => { s.cleanup?.(); s.cleanup = effect(); });
   },
   useId() { return hooks.useMemo(() => "test-id", []); },
+  /** Reads the snapshot on each render and renders again when the store tells of a change that moved it. */
+  useSyncExternalStore(subscribe: (onChange: () => void) => () => void, getSnapshot: () => any) {
+    const [, bump] = hooks.useState(0);
+    const read = hooks.useRef(getSnapshot);
+    read.current = getSnapshot;
+    const value = getSnapshot();
+    const shown = hooks.useRef(value);
+    shown.current = value;
+    hooks.useEffect(() => subscribe(() => { if (!Object.is(read.current(), shown.current)) bump((n: number) => n + 1); }), [subscribe]);
+    return value;
+  },
 };
 export function mountHook<T>(render: () => T) {
   const host: Host = { slots: [], cursor: 0, dirty: true, effects: [] };

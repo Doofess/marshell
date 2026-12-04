@@ -21,12 +21,23 @@ describe("the check itself (as axe makes it)", () => {
 });
 
 describe("label in name: every control's name contains the text it shows", () => {
+  // An unread row's name says "unread" right after the terminal's name (the spec's order, "claude, unread, ..."), where the dot is drawn
+  // between the name and the project. The dot is a picture, so the word has no visible text to match: it is set aside here, and
+  // everything else the row shows must still be in the name, in order.
+  const unreadSetAside = (html: string) => html.replace(/(aria-label="[^"]*?), unread,/, "$1,");
   for (const density of ["compact", "comfortable", "expanded"] as Density[]) {
     it(`sidebar rows, ${density}`, () => {
-      const bad = FIXTURES.filter((row) => !nameContainsLabel(renderToStaticMarkup(<SessionRow row={row} density={density} />))).map((r) => r.id);
+      const bad = FIXTURES.filter((row) => !nameContainsLabel(unreadSetAside(renderToStaticMarkup(<SessionRow row={row} density={density} />)))).map((r) => r.id);
       expect(bad).toEqual([]);
     });
   }
+  it("an unread row says unread after its name, once, and nothing else of the dot is a word", () => {
+    const row = FIXTURES.find((f) => f.id === "done-unseen")!;
+    const html = renderToStaticMarkup(<SessionRow row={row} density="comfortable" />);
+    expect(html).toContain(`aria-label="${row.name}, unread, `);
+    expect(unreadSetAside(html)).not.toContain("unread,");
+    expect(visibleText(html)).not.toContain("unread");
+  });
 
   it("all-sessions menu rows", () => {
     const html = renderToStaticMarkup(<AllSessionsMenu rows={FIXTURES} />);

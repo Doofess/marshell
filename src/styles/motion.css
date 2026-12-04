@@ -234,6 +234,12 @@
   :root:not([data-motion="reduce"]) .session-row[data-muted] .status-glyph {
     animation: none;
   }
+  /* Nor does its check draw: that runs on the check inside the glyph, so the rule above doesn't reach it. */
+  :root:not([data-motion="reduce"]) .session-row[data-muted] .status-glyph[data-kind="done-unseen"] .g-check,
+  :root:not([data-motion="reduce"]) .rail__item[data-muted] .status-glyph[data-kind="done-unseen"] .g-check {
+    stroke-dasharray: none;
+    animation: none;
+  }
 }
 
 /* Reduced: the working dot holds still and the ¾ arc shows instead. */
