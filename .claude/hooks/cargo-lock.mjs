@@ -1,6 +1,6 @@
 // The machine-wide cargo lock (#259): `node .claude/hooks/cargo-lock.mjs cargo <args>` waits for a free slot, runs the
-// command, and frees the slot when it ends. route-cargo.mjs puts it in front of every cargo command (but cargo fmt) and
-// every pnpm script that builds Rust, for every agent CLI that loads the project hooks. Plain Node, no dependencies, and
+// command, and frees the slot when it ends. route-cargo.mjs puts it in front of every cargo command (but cargo fmt),
+// every pnpm script that builds Rust and a whole-suite pnpm test, for every agent CLI that loads the project hooks. Plain Node, no dependencies, and
 // no Claude Code variables: Copilot CLI runs it too.
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
@@ -178,7 +178,7 @@ async function main(argv) {
   let claim = await tryClaim(dir, record());
   if (!claim.server) {
     process.stderr.write(
-      `Waiting for the cargo lock, held by ${claim.busy.map(describeHolder).join(", ")}: one cargo command runs at a time on this PC.\n`,
+      `Waiting for the cargo lock, held by ${claim.busy.map(describeHolder).join(", ")}: one command under the lock runs at a time on this PC.\n`,
     );
     while (!claim.server) {
       await new Promise((r) => setTimeout(r, POLL_MS));

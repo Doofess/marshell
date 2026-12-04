@@ -1,5 +1,5 @@
-// PreToolUse hook for Bash, PowerShell and Monitor (#259): every cargo command, and every pnpm script that builds Rust,
-// runs through the machine-wide cargo lock (cargo-lock.mjs). For Bash and PowerShell it rewrites the command in place,
+// PreToolUse hook for Bash, PowerShell and Monitor (#259): every cargo command, every pnpm script that builds Rust, and
+// a whole-suite `pnpm test` (#296) run through the machine-wide cargo lock (cargo-lock.mjs). For Bash and PowerShell it rewrites the command in place,
 // putting `node '<lock>'` in front of each such segment, and leaves the decision to the normal permission flow;
 // Monitor's rewrites aren't documented, so there it refuses with the same command as a hint (for a tauri dev, the
 // live-check script). Plain Node, no Claude Code variables: Copilot CLI loads this hook too.
@@ -27,6 +27,19 @@ const MONITOR_DEV =
 // The package.json scripts that run cargo; route-cargo.test.mjs fails when package.json gains one that isn't listed.
 const RUST_SCRIPTS = new Set(["build:hook", "build:hook:release"]);
 const TAURI_BUILDS = new Set(["dev", "build"]);
+// A redirection word (`2>&1`, `>`, `*>&1`, `<in`); a bare operator takes the next word as its target.
+const REDIRECT = /^(?:[0-9*&]?>>?|<)(.*)$/;
+
+/** Whether `pnpm test`'s own arguments run the whole suite: flags and redirections only, no path or file. */
+function wholeSuite(args) {
+  for (let i = 0; i < args.length; i++) {
+    const redirect = REDIRECT.exec(args[i]);
+    if (redirect) {
+      if (!redirect[1]) i++;
+    } else if (!args[i].startsWith("-")) return false;
+  }
+  return true;
+}
 
 // A word that may be a cargo or pnpm command word, with or without a folder, an extension or quotes. Each one found gets
 // a marker, and shell-words.mjs (the guards' own reader) decides which of them are command words of code: words in
@@ -39,8 +52,11 @@ const CANDIDATE = new RegExp(
 const MARKER = /^\u0001(\d+)\u0001/;
 const MARKERS = /\u0001\d+\u0001/g;
 
-/** Whether a command builds Rust: cargo other than fmt, `pnpm tauri dev|build`, or a pnpm script that runs cargo. */
-function buildsRust(name, args) {
+/**
+ * Whether a command takes the lock: cargo other than fmt, `pnpm tauri dev|build`, a pnpm script that runs cargo, or a
+ * whole-suite `pnpm test`.
+ */
+function takesLock(name, args) {
   if (name === "cargo") {
     // cargo fmt compiles nothing, and the lock exists for memory, so it runs at once.
     return args.find((a) => !a.startsWith("-") && !a.startsWith("+")) !== "fmt";
@@ -48,7 +64,10 @@ function buildsRust(name, args) {
   if (name !== "pnpm") return false;
   const rest = args[0] === "run" || args[0] === "exec" ? args.slice(1) : args;
   if (rest[0] === "tauri") return TAURI_BUILDS.has(rest[1]);
-  return args[0] !== "exec" && RUST_SCRIPTS.has(rest[0]);
+  if (args[0] === "exec") return false;
+  // Why the whole suite (#296): two full Vitest suites at once starve each other into timeouts; one file runs at once.
+  if (rest[0] === "test") return wholeSuite(rest.slice(1));
+  return RUST_SCRIPTS.has(rest[0]);
 }
 
 /** `starts`: the offsets in `command` of the command words to put the lock in front of; `dev`: whether one is a tauri dev. */
@@ -67,7 +86,7 @@ function routeStarts(command, tool) {
     const m = MARKER.exec(seg.words[at].t);
     const name = programName(seg.words[at].t.replace(MARKERS, ""), true);
     const args = seg.words.slice(at + 1).map((w) => w.t.replace(MARKERS, ""));
-    if (m && buildsRust(name, args)) {
+    if (m && takesLock(name, args)) {
       starts.push(candidates[Number(m[1])]);
       if (isTauriDev(name, args)) dev = true;
     }

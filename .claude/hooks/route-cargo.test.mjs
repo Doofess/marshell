@@ -128,9 +128,45 @@ describe("route-cargo: pnpm scripts that build Rust go through the lock", () => 
     for (const name of rust) rewritten(`pnpm ${name}`, `${L}pnpm ${name}`);
   });
 
-  for (const c of ["pnpm test", "pnpm build", "pnpm tauri --version", "pnpm check:generated", "pnpm install"]) {
+  for (const c of ["pnpm build", "pnpm tauri --version", "pnpm check:generated", "pnpm install"]) {
     test(`untouched: ${c}`, () => untouched(c));
   }
+});
+
+describe("route-cargo: a whole-suite pnpm test goes through the lock (#296)", () => {
+  // Why: two full Vitest suites at once starve each other into timeouts; one file or a few run at once, unlocked.
+  const whole = [
+    ["pnpm test", `${L}pnpm test`],
+    ["pnpm test --run", `${L}pnpm test --run`],
+    ["pnpm run test", `${L}pnpm run test`],
+    ["pnpm test 2>&1 | tail -5", `${L}pnpm test 2>&1 | tail -5`],
+    ["pnpm test > out.txt", `${L}pnpm test > out.txt`],
+    ["pnpm test --run 2>err.txt", `${L}pnpm test --run 2>err.txt`],
+    ["git status && pnpm test", `git status && ${L}pnpm test`],
+  ];
+  for (const [from, to] of whole) test(`Bash: ${from}`, () => rewritten(from, to));
+  test("PowerShell: pnpm test *>&1 | Select-Object -Last 5", () =>
+    rewritten("pnpm test *>&1 | Select-Object -Last 5", `${L}pnpm test *>&1 | Select-Object -Last 5`, "PowerShell"));
+
+  const filtered = [
+    "pnpm test src/foo.test.ts",
+    "pnpm test src/a.test.ts src/b.test.ts",
+    "pnpm test --run src/foo.test.ts",
+    "pnpm test -- src/foo.test.ts",
+    "pnpm test > out.txt src/foo.test.ts",
+    "pnpm run test src/foo.test.ts",
+    "pnpm test:claude",
+    "pnpm exec test",
+    `${L}pnpm test`,
+  ];
+  for (const c of filtered) test(`untouched: ${c}`, () => untouched(c));
+
+  test("a cargo run and a full pnpm test take the same lock, so they wait on each other", () =>
+    rewritten("cargo test -p marshell-core -j 4 && pnpm test", `${L}cargo test -p marshell-core -j 4 && ${L}pnpm test`));
+  test("Monitor refuses a full pnpm test with the wrapper hint", () =>
+    assert.deepEqual(JSON.parse(route("pnpm test", "Monitor").out), {
+      hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: MONITOR },
+    }));
 });
 
 describe("route-cargo: what it leaves alone", () => {
