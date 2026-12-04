@@ -78,6 +78,7 @@ describe("Rail (unread)", () => {
   it("marks a muted session's item, so its check does not play its draw", () => {
     const muted = items(renderToStaticMarkup(<Rail rows={[{ ...unread, muted: true }, read]} needsYou={0} />));
     expect(muted[0]).toContain("data-muted");
+    expect(/<svg class="status-glyph"[^>]*>/.exec(muted[0]!)![0]).toContain("data-muted");
     expect(muted[1]).not.toContain("data-muted");
   });
   it("tells nothing of unread to the other rows' names", () => {

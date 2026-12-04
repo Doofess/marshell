@@ -177,7 +177,7 @@ export function SessionRow({
           {caution && <AuxGlyph kind="caution" label={caution} />}
           {row.muted && <AuxGlyph kind="muted" />}
           {/* A working session shows as its vendor mark moving, so it needs no glyph. */}
-          {row.status !== "working" && <StatusGlyph kind={row.status} />}
+          {row.status !== "working" && <StatusGlyph kind={row.status} muted={row.muted} />}
           {time !== undefined && <> <span className="session-row__time">{formatAge(time)}</span></>}
           <ContextRing pct={row.contextPct} />
         </span>

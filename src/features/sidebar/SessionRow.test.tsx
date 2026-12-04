@@ -116,6 +116,7 @@ describe("SessionRow (unread)", () => {
     const h = html({ ...unreadOf("done-unseen"), muted: true });
     expect(h).toContain("data-muted");
     expect(h).toContain("data-unread");
+    expect(/<svg class="status-glyph"[^>]*>/.exec(h)![0]).toContain("data-muted");
   });
 });
 

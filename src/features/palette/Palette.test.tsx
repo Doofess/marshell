@@ -8,6 +8,7 @@ import { Palette, keepActiveInView, pressInPalette, type QuickFiles } from "./Pa
 const html = (query = "", os: "windows" | "mac" | "linux" = "windows", activeIndex = 0) => renderToStaticMarkup(<Palette view={{ query, activeIndex }} os={os} />);
 const withSessions = (query = "", os: "windows" | "mac" | "linux" = "windows", activeIndex = 0) =>
   renderToStaticMarkup(<Palette view={{ query, activeIndex }} sessions={PALETTE_SESSIONS} os={os} />);
+const mutedSessions = PALETTE_SESSIONS.map((s) => ({ ...s, muted: true }));
 const count = (s: string, re: RegExp) => (s.match(re) ?? []).length;
 const options = (h: string) => count(h, /role="option"/g);
 
@@ -121,6 +122,13 @@ describe("Palette: open terminals, found by their text", () => {
     expect(rows.length).toBe(PALETTE_SESSIONS.length);
     for (const r of rows) expect(r).not.toContain("Ctrl+Shift+");
     expect(withSessions("", "mac").match(/data-kind="session"[\s\S]*?<\/li>/)![0]).not.toContain("palette__kbd");
+  });
+  it("marks a muted terminal's glyph, so its check does not play its draw here either", () => {
+    const rows = (sessions: typeof PALETTE_SESSIONS) =>
+      [...renderToStaticMarkup(<Palette view={{ query: "", activeIndex: 0 }} sessions={sessions} os="windows" />).matchAll(/<svg class="status-glyph"[^>]*>/g)].map((m) => m[0]);
+    expect(rows(mutedSessions).length).toBe(PALETTE_SESSIONS.length);
+    for (const g of rows(mutedSessions)) expect(g).toContain("data-muted");
+    for (const g of rows(PALETTE_SESSIONS)) expect(g).not.toContain("data-muted");
   });
   it("lists the terminals and every command", () => {
     expect(options(h)).toBe(PALETTE_SESSIONS.length + COMMANDS.length);
