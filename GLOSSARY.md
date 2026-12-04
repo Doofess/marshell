@@ -42,6 +42,9 @@ Any ability that the agent has and comes with it by default e.g. Bash / PowerShe
 **MCP**:
 Model Context Protocol (MCP) is an open JSON-RPC 2.0 standard that connects an AI agent harness (Host) to external integrations (MCP Servers)—functioning as a standardized "USB-C port" so any compatible client can discover and call external tools without custom glue code.
 
+**LSP**:
+Language Server Protocol (LSP) is an open JSON-RPC 2.0 standard (originally created by Microsoft for VS Code) that decouples code editors/AI agents (Clients) from language-specific static analysis engines (Language Servers).
+
 **Agent CLI**:
 A coding-agent command-line program Marshell supports, such as Claude Code, Codex CLI, Antigravity, Qwen Code or Copilot CLI.
 _Avoid_: company
