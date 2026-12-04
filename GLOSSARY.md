@@ -51,6 +51,9 @@ Context is the entire active payload of tokens inside the model's context window
 **Focused context**:
 Focused Context is the context-engineering practice (and architectural pattern) of feeding an LLM only the minimal, high-signal information and tools strictly relevant to the current subtask—stripping out unrelated files, stale conversation history, and unused tool schemas.
 
+**Compaction**:
+Compaction is the automated or user-triggered context-management process in an AI agent harness that summarizes and compresses older conversation history and verbose tool outputs into a condensed state recap when the session approaches the model's context window limit.
+
 **Tool**:
 Any ability that the agent has and comes with it by default e.g. Bash / PowerShell / Terminal, Monitor / BackgroundTask, AskUserQuestion, Read, Write and etc.
 
