@@ -10,6 +10,9 @@ Marshell is a desktop app that runs and watches terminals, for AI agent CLIs and
 A Project is the workspace boundary—typically a directory or Git repository root—that defines the agent's local scope, configuration hierarchy, permissions, and persistent state. A repository's worktrees belong to its project.
 _Avoid_: workspace, repo
 
+**Worktree**:
+A Worktree (short for working tree) is an isolated directory workspace containing a live, editable copy of a project's files where an agent or developer performs changes, builds, and tests independently from other workspaces. Git project or not.
+
 **Terminal**:
 A single instance run of a command prompt software e.g. pwsh, bash, git and etc. Marshell shows each one in its window, whether it runs an agent CLI or not, with its own screen, status and terminal id. A shell means the same thing, but the docs and the app say terminal.
 _Avoid_: session, tab
