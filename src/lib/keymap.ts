@@ -15,7 +15,14 @@ export type Binding = { code: string; alt?: boolean; plain?: boolean; nav?: bool
   /** Cmd+Shift with the key, on macOS only (the Changes panel: Cmd+H is Hide and Cmd+Alt+H Hide Others). */
   cmdShift?: true;
 };
-export type Command = { id: string; label: string; binding?: Binding; group: "Terminals" | "In the terminal" | "Window" | "App" };
+export type Command = {
+  id: string;
+  label: string;
+  binding?: Binding;
+  group: "Terminals" | "In the terminal" | "Window" | "App";
+  /** Listed on the shortcuts sheet although it has no key (it reads "Not bound"). Any other command without a key is left off the sheet. */
+  onSheet?: true;
+};
 
 const KEY_TEXT: Record<string, string> = { ArrowLeft: "←", ArrowRight: "→", ArrowUp: "↑", ArrowDown: "↓" };
 
@@ -46,6 +53,12 @@ export const COMMANDS: Command[] = [
   // Opens the launcher with the Administrator chip on. Windows only; the window hides it elsewhere.
   { id: "new-session-admin", label: "New terminal as administrator", group: "Terminals" },
   { id: "next-waiting", label: "Go to the oldest waiting terminal", group: "Terminals", binding: { code: "KeyN" } },
+  // Beside Next waiting, as Reopen sits beside the launcher: every free Ctrl+Shift letter was taken. The terminal leaves it to itself when AltGr is held.
+  { id: "next-unread", label: "Go to the oldest unread terminal", group: "Terminals", binding: { code: "KeyN", alt: true } },
+  // Unbound until the slice that builds rebinding; the palette runs them, and the shortcuts sheet lists them.
+  { id: "mark-unread", label: "Mark unread", group: "Terminals", onSheet: true },
+  { id: "mark-read", label: "Mark read", group: "Terminals", onSheet: true },
+  { id: "mark-all-read", label: "Mark all terminals read", group: "Terminals", onSheet: true },
   { id: "close", label: "Close terminal", group: "Terminals", binding: { code: "KeyW" } },
   { id: "reopen", label: "Reopen closed terminal", group: "Terminals", binding: { code: "KeyT", alt: true } },
   { id: "rename", label: "Rename terminal", group: "Terminals", binding: { code: "F2", plain: true } },

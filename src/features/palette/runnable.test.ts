@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { cannotRun, type RunFacts } from "./runnable";
 
-const ALL: RunFacts = { focused: true, sessions: 2, waiting: true, closed: true, shellPanel: true, sidebarToggle: true, textTab: true, pdfTab: true, saveTab: true, undoSave: true };
+const ALL: RunFacts = { focused: true, sessions: 2, waiting: true, closed: true, shellPanel: true, sidebarToggle: true, textTab: true, pdfTab: true, saveTab: true, undoSave: true, unread: true, anyUnread: true, canMarkUnread: true, canMarkRead: true };
 const sorted = (xs: readonly string[]) => [...xs].sort();
 
 describe("cannotRun", () => {
@@ -13,6 +13,18 @@ describe("cannotRun", () => {
     expect(cannotRun({ ...ALL, closed: false })).toEqual(["reopen"]);
     expect(cannotRun({ ...ALL, shellPanel: false })).toEqual(["shell-panel"]);
     expect(cannotRun({ ...ALL, sidebarToggle: false })).toEqual(["sidebar"]);
+  });
+
+  it("next_unread_and_mark_all_are_hidden_while_nothing_is_unread", () => {
+    expect(cannotRun({ ...ALL, unread: false })).toEqual(["next-unread"]);
+    expect(cannotRun({ ...ALL, anyUnread: false })).toEqual(["mark-all-read"]);
+  });
+
+  it("mark_unread_and_mark_read_show_for_the_terminal_on_screen_where_they_apply", () => {
+    expect(cannotRun({ ...ALL, canMarkUnread: false })).toEqual(["mark-unread"]);
+    expect(cannotRun({ ...ALL, canMarkRead: false })).toEqual(["mark-read"]);
+    // Only the shell panel unread: Mark all shows, Next unread (which never picks the panel) does not.
+    expect(sorted(cannotRun({ ...ALL, unread: false, canMarkRead: false }))).toEqual(["mark-read", "next-unread"]);
   });
 
   it("the_six_file_commands_show_only_for_a_text_tab", () => {
@@ -45,7 +57,7 @@ describe("cannotRun", () => {
   });
 
   it("lists each command once when several facts are missing", () => {
-    const out = cannotRun({ focused: false, sessions: 0, waiting: false, closed: false, shellPanel: false, sidebarToggle: false, textTab: false, pdfTab: false, saveTab: false, undoSave: false });
+    const out = cannotRun({ focused: false, sessions: 0, waiting: false, closed: false, shellPanel: false, sidebarToggle: false, textTab: false, pdfTab: false, saveTab: false, undoSave: false, unread: false, anyUnread: false, canMarkUnread: false, canMarkRead: false });
     expect(new Set(out).size).toBe(out.length);
     expect(out).toContain("move-up");
   });

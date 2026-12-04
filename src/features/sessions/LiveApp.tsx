@@ -43,7 +43,7 @@ import { opensApi } from "../../lib/api/opens";
 import { tasksApi } from "../../lib/api/tasks";
 import { findCommand } from "../../lib/bindings";
 import { cancelsCloseBar, commandShortcut, sessionShortcut, waitsForPalette, type SessionShortcut } from "../../lib/appShortcuts";
-import { nextWaiting } from "../lane/laneLayout";
+import { nextUnread, nextWaiting } from "../lane/laneLayout";
 import { focusPendingCard } from "../approval/focusPendingCard";
 import { commandById, MOVED_COMMANDS, osOfPlatform, shortcutLabel } from "../../lib/keymap";
 import { paletteSessions } from "../palette/sessions";
@@ -134,6 +134,8 @@ import { chooseClose as applyCloseChoice } from "../window/closeChoice";
 import type { PaneMode } from "../window/paneLayout";
 import type { Layer } from "../notifications/onScreen";
 import { useAtLastLine } from "../notifications/useAtLastLine";
+import { scrollToLastLine } from "../terminal/terminals";
+import { anyUnread, canMarkUnread, goToNextUnread, isUnread, runMark } from "./unread";
 import { useViewReport } from "../notifications/useViewReport";
 import { focusTarget, linkFocusSelector } from "../notifications/notificationLink";
 import { terminalThemeOf, wtFont } from "../appearance/terminalSettings";
@@ -244,7 +246,7 @@ export function LiveApp() {
   // Each hook agent's (Claude Code, Codex, Antigravity) hook state, read when the window opens and again after each change in the Agents dialog or the onboarding. Never polled.
   const [{ detections, detectionFailed }, setSetupDetections] = useState<SetupDetections>(() => ({ detections: [], detectionFailed: new Set() }));
   const [hooks, setHooks] = useState<Partial<Record<HookAgent, HookInstall>>>({});
-  const { endpoint, profiles, rows, infos, closed, permissions, opens, now, selectedId, loaded, select, reloadProfiles, error, doctor } = useSessions(hooks, detections);
+  const { endpoint, profiles, rows, infos, closed, shellPanel, permissions, opens, now, selectedId, loaded, select, reloadProfiles, error, doctor } = useSessions(hooks, detections);
   // The company CLIs found on this machine: Settings lists Accounts and a section for each. Read with the hooks.
   const [found, setFound] = useState<ReadonlySet<CompanyAgent>>(() => new Set());
   const readFound = useCallback(async (): Promise<ReadonlySet<CompanyAgent>> => {
@@ -847,6 +849,11 @@ export function LiveApp() {
     focused: focusedInfo !== undefined,
     sessions: rows.length,
     waiting: nextWaiting(requests) !== null,
+    // The terminal on screen is the main area's, which History replaces. Next unread skips it, and the shell panel is never in `infos`.
+    unread: nextUnread(infos, mainView === "history" || !focusedId ? null : focusedId) !== null,
+    anyUnread: anyUnread(infos, shellPanel),
+    canMarkUnread: mainView !== "history" && canMarkUnread(focusedInfo, focusedRow),
+    canMarkRead: mainView !== "history" && isUnread(focusedInfo),
     closed: (closed?.length ?? 0) > 0,
     shellPanel: sidebarExpanded,
     sidebarToggle: sidebarToggleFor(sidebarPref, sidebarMode(width, sidebarPref)) !== null,
@@ -1775,6 +1782,12 @@ export function LiveApp() {
         case "unmute":
           if (endpoint) void sessions.setMuted(endpoint, id, itemId === "mute").catch(() => announce("Couldn't change the mute. Try again."));
           break;
+        case "mark-read":
+        case "mark-unread": {
+          const name = rows.find((r) => r.id === id)?.name;
+          if (endpoint && name !== undefined) void runMark(itemId === "mark-read" ? "read" : "unread", { endpoint, tab: id, name }, announce);
+          break;
+        }
         // Selects the setup tab; the row has no button for it, as the buttons covered the status.
         case "setup-output": {
           const tabId = rows.find((r) => r.id === id)?.setupNote?.tabId;
@@ -2128,6 +2141,32 @@ export function LiveApp() {
           }
           return true;
         }
+        // The oldest unread terminal of the list, never the one on screen: selected, given the keyboard, then scrolled to its last line.
+        // The switch's own announcement says its name and phrase; with nowhere to go, "Nothing unread" is said.
+        case "nextUnread": {
+          const { infos: list, focusedId: shown } = stateRef.current;
+          goToNextUnread(list, mainViewRef.current === "history" || !shown ? null : shown, {
+            select: pick,
+            settle: (then) => void setTimeout(then, 0),
+            focus: () => actions.focusTerminal(),
+            scrollToLastLine: (tab) => void scrollToLastLine(tab),
+            announce,
+          });
+          return true;
+        }
+        // Mark unread and Mark read act on the terminal on screen; Mark all terminals read on every one, the shell panel's too.
+        case "mark": {
+          const ep = endpointRef.current;
+          const s = stateRef.current;
+          if (!ep) return true;
+          if (shortcut.what === "all") void runMark("all", { endpoint: ep, tab: "", name: "" }, announce);
+          else {
+            const tab = mainViewRef.current === "history" ? "" : s.focusedId;
+            const name = s.rows.find((r) => r.id === tab)?.name;
+            if (tab && name !== undefined) void runMark(shortcut.what, { endpoint: ep, tab, name }, announce);
+          }
+          return true;
+        }
         // Marks the focused session's current point. The answer, or the refusal, is announced.
         case "bookmark": {
           const ep = endpointRef.current;
@@ -2139,7 +2178,7 @@ export function LiveApp() {
           return false;
       }
     },
-    [dispatch, announce, sendNav, toggleSidebar],
+    [dispatch, announce, sendNav, toggleSidebar, pick, actions],
   );
   // Review (Ctrl+Shift+R) is read apart from the rest because the window owns the key everywhere, the launcher, the overlays and the
   // sheet included: it is always prevented (it is the webview's hard reload), and acted on only when nothing else holds the keys.

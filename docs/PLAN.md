@@ -2642,6 +2642,28 @@ Decisions from the 2026-10-10 coverage audit (`docs/superpowers/plan-coverage-au
         - **Until 6aa-3, unread shows on the row and the rail mark only.** The Departures board, the tray and the banners don't show it, and the project counts come with 6aa-3. An unread row scrolled out of the list gets no hint before those counts.
         - **`marshell list --json` carries the new field,** and the plain table doesn't change.
         - **The AltGr guard also covers Reopen's Ctrl+Shift+Alt+T in the terminal,** which today takes the key even with AltGr held. The live check confirms that a plain Ctrl+Shift+Alt+N still works on Windows. If Windows reports AltGr for a plain Ctrl+Alt as well, the key goes back to the user.
+      - **Rulings of the grilling on 2026-12-04** (spec #284; the owner's answers, which are the later word where they differ from the list above):
+        - **An interrupted turn doesn't count.** Esc in Claude Code and Codex CLI's Interrupt end a turn the person was at the terminal for, and the CLI reports no finish.
+        - **Seen needs the main area's terminal drawn at its last line in a focused window.** The Review sheet and onboarding hide it, as Settings, the Departures board, the Doctor, Instructions, History, an expanded side-pane panel and a side pane that covers it in a narrow window do.
+        - **The launcher doesn't hide it** (this overturns the 2026-11-29 list), and neither do the keyboard shortcuts sheet, the command palette, a menu or the Quit, Close, Save, Clear data, Scripts trust and Export dialogs: the last line is still drawn under them. The request drawer covers only a narrow window's right side and never hides it.
+        - **The shell panel's turns count.** An agent run in the shell panel has turns, seen while the panel is open and drawn at its last line in a focused window, and "Open as a session" carries them over, so a dot shows only for turns nobody saw.
+        - **Next unread walks the terminal list only.** The shell panel has no row to show a dot on, so it is never picked. With nowhere to go it says "Nothing unread".
+        - **"Mark all terminals read" covers the shell panel's turns** too, and the palette offers it while any terminal is unread.
+        - **The Mark commands announce their result:** "<name> marked unread.", "<name> marked read." and "All terminals marked read." None of the three has a default key, and binding them waits for the slice that builds rebinding. They are listed in the palette and on the shortcuts sheet like any command.
+        - **The dot's tooltip** reads "Unread: finished since you last looked".
+        - **Closing an unread terminal asks nothing extra.** It closes as a read one does.
+        - **The owner ruled on 2026-12-04 that the vivid drawn check for an unread Done shows wherever a Done glyph is drawn** (header, composer, lane, palette, all-sessions menu), while the bold name, the dot and the word "unread" stay on the row and the rail until 6aa-3.
+        - **Copy:**
+
+          | Where | Words |
+          | --- | --- |
+          | Dot tooltip | Unread: finished since you last looked |
+          | Next unread, nothing to go to | Nothing unread |
+          | Mark unread done | `<name>` marked unread. |
+          | Mark read done | `<name>` marked read. |
+          | Mark all done | All terminals marked read. |
+          | Commands | Go to the oldest unread terminal; Mark unread; Mark read; Mark all terminals read |
+          | Accessible name | `<name>`, unread, `<agent model>`, `<glyph label>`. |
     - **Shell detection (2026-11-28).** In the same session the user asked for "a default shell program that you can set in settings". That setting already exists: Shell profiles → Make default, `default_id` in `profiles.json`. The user kept it, and the launcher's memory of the last shell per folder, as they are.
       - Finding more Windows shells was offered and dropped: Nushell, MSYS2 and Cygwin shells, the Visual Studio developer shells, and Windows Terminal's profiles.
       - On Linux and macOS, Marshell will list every shell in `/etc/shells`, with the login shell first and as the default. Today it offers only the login shell (`detect_profiles` in `crates/core/src/profiles/detect.rs`). This is built with the Linux and macOS work, because that code path can't run in the app on this PC.

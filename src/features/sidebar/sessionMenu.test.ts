@@ -129,6 +129,41 @@ describe("Mute notifications", () => {
   });
 });
 
+describe("Mark read and Mark unread", () => {
+  const unread = (finished: number, oldest: number | null) => ({ finished, seen: oldest === null ? finished : 0, oldest_unread_ms: oldest });
+  const agent = (turns?: SessionInfo["turns"]) => ({ tab_id: "x", agent: "claude", state: { kind: "running" }, paused: false, ...(turns ? { turns } : {}) }) as SessionInfo;
+  const itemsFor = (info: SessionInfo, status: "done-seen" | "limited" | "working" = "done-seen", statusNote?: string) =>
+    sessionMenuItems(menuFacts("x", { infos: [info], rows: [{ ...FIXTURES[0]!, id: "x", status, ...(statusNote ? { statusNote } : {}) }], profiles: [] }), "windows").flatMap((i) => ("separator" in i ? [] : [i.id === "mark-read" || i.id === "mark-unread" ? i.label : i.id]));
+  const marks = (xs: string[]) => xs.filter((x) => x.startsWith("Mark"));
+
+  it("shows Mark read on an unread terminal and not Mark unread, as mail does", () => {
+    expect(marks(itemsFor(agent(unread(1, 100))))).toEqual(["Mark read"]);
+  });
+  it("shows Mark unread on a read terminal with a finished turn, and not Mark read", () => {
+    expect(marks(itemsFor(agent(unread(2, null))))).toEqual(["Mark unread"]);
+  });
+  it("shows neither on an agent with no finished turn, or a plain shell", () => {
+    expect(marks(itemsFor(agent()))).toEqual([]);
+    expect(marks(itemsFor(agent(unread(0, null))))).toEqual([]);
+    expect(marks(itemsFor({ ...agent(), agent: null }))).toEqual([]);
+  });
+  it("hides Mark unread where the status is limited, but a terminal that is already unread still offers Mark read", () => {
+    expect(marks(itemsFor(agent(unread(1, null)), "limited"))).toEqual([]);
+    expect(marks(itemsFor(agent(unread(1, null)), "working", "Status limited"))).toEqual([]);
+    expect(marks(itemsFor(agent(unread(1, 100)), "limited"))).toEqual(["Mark read"]);
+  });
+  it("puts the item right after Rename, and leaves it out of a menu whose facts say nothing", () => {
+    expect(ids({ ...none, unread: true }).slice(0, 2)).toEqual(["rename", "mark-read"]);
+    expect(ids({ ...none, markableUnread: true }).slice(0, 2)).toEqual(["rename", "mark-unread"]);
+    expect(ids(none)).not.toContain("mark-read");
+    expect(ids(none)).not.toContain("mark-unread");
+  });
+  it("has no key of its own", () => {
+    const item = sessionMenuItems({ ...none, unread: true }, "windows").find((i) => "id" in i && i.id === "mark-read");
+    expect(item).toEqual({ id: "mark-read", label: "Mark read" });
+  });
+});
+
 describe("Bookmark", () => {
   it("the row menu shows Bookmark for a Claude tab only", () => {
     expect(ids(all)).toContain("bookmark");
