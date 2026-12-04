@@ -383,8 +383,11 @@ describe('the ticket-loop skill the builders and writers preload (#250 end revie
     const skill = loopSkill();
     const step = skill.split('\n').find((line) => line.startsWith('3. **Build**'));
     assert.ok(step, "ticket-loop's step 3");
-    for (const part of ['Edit or Write', '`replace_all`', "`CLAUDE.md`'s Editing"]) assert.ok(step.includes(part), `step 3 lacks "${part}"`);
-    assert.doesNotMatch(skill, /heredoc|python|\bsed\b|\bawk\b|file guard|fails often/i, 'ticket-loop names a banned tool or restates the why');
+    // replace_all works within one file, so a rename across files is one Edit per file (PR #298's review).
+    for (const part of ['Edit or Write', 'within a file', '`replace_all`', 'one Edit per file', "`CLAUDE.md`'s Editing"]) {
+      assert.ok(step.includes(part), `step 3 lacks "${part}"`);
+    }
+    assert.doesNotMatch(step, /heredoc|python|\bsed\b|\bawk\b|file guard|fails often/i, 'ticket-loop names a banned tool or restates the why');
     const editing = claudeMd().split('\n').find((line) => line.startsWith('- **Editing:**'));
     assert.ok(editing && editing.includes('heredoc'), "CLAUDE.md's Editing line keeps the why");
   });
