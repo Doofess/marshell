@@ -11,7 +11,7 @@ A folder the user works in, a git repository or not. A repository's worktrees be
 _Avoid_: workspace, repo
 
 **Terminal**:
-A single instance run of a command prompt software e.g. pwsh, bash, git and etc. Marshell shows each one in its window, whether it runs an agent CLI or not, with its own screen, status and terminal id.
+A single instance run of a command prompt software e.g. pwsh, bash, git and etc. Marshell shows each one in its window, whether it runs an agent CLI or not, with its own screen, status and terminal id. A shell means the same thing.
 _Avoid_: session, tab
 
 **Terminal id**:
