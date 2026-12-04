@@ -1,6 +1,6 @@
 // The machine-wide cargo lock (#259): `node .claude/hooks/cargo-lock.mjs cargo <args>` waits for a free slot, runs the
 // command, and frees the slot when it ends. route-cargo.mjs puts it in front of every cargo command (but cargo fmt),
-// every pnpm script that builds Rust and a whole-suite pnpm test, for every agent CLI that loads the project hooks. Plain Node, no dependencies, and
+// every pnpm script that builds Rust and a pnpm test that names no test file, for every agent CLI that loads the project hooks. Plain Node, no dependencies, and
 // no Claude Code variables: Copilot CLI runs it too.
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
