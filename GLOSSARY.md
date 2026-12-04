@@ -42,6 +42,9 @@ An AI Agent is an autonomous software system—not just a language model—that 
 **Prompt**:
 In an AI agent system, a Prompt is the structured text (and multimodal input) assembled by the harness and sent to the LLM at every turn of the agent loop to define its identity, rules, available tools, context, and current task.
 
+**Context**:
+Context is the entire active payload of tokens inside the model's context window (its working memory) at any given step of the agent loop. In short: input plus output.
+
 **Tool**:
 Any ability that the agent has and comes with it by default e.g. Bash / PowerShell / Terminal, Monitor / BackgroundTask, AskUserQuestion, Read, Write and etc.
 
