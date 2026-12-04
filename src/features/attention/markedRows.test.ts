@@ -29,6 +29,19 @@ describe("useMarkedRows: a check that is unread because the person marked it, no
     expect(run([row("done-seen")], [row("done-unseen")])).toEqual([undefined, true]);
   });
 
+  it("marks a read Done that turns unread while finished stays the same", () => {
+    expect(run([row("done-seen", { finished: 2 })], [row("done-unseen", { finished: 2 })])).toEqual([undefined, true]);
+  });
+
+  // The sessions stream keeps only the latest value, so a short cycle can run off screen with its Working never reaching the UI.
+  it("does not mark a read Done that turns unread with a finished turn more: a cycle ran in between", () => {
+    expect(run([row("done-seen", { finished: 2 })], [row("done-unseen", { finished: 3 })])).toEqual([undefined, undefined]);
+  });
+
+  it("drops the mark when another cycle finishes while the row stays unread", () => {
+    expect(run([row("done-seen", { finished: 2 })], [row("done-unseen", { finished: 2 })], [row("done-unseen", { finished: 3 })])).toEqual([undefined, true, undefined]);
+  });
+
   it("keeps the mark while the row stays unread, and across other updates", () => {
     expect(run([row("done-seen")], [row("done-unseen")], [row("done-unseen", { name: "Renamed" })])).toEqual([undefined, true, true]);
   });
