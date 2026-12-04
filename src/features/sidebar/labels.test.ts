@@ -104,6 +104,36 @@ describe("rowLabel", () => {
   });
 });
 
+describe("rowLabel and an unread terminal", () => {
+  const done: RowModel = { ...base, name: "claude", branch: undefined, model: "Opus 5.5", status: "done-unseen", unread: true, waitingMs: undefined, phrase: "", contextPct: undefined };
+
+  it("says unread once, right after the name, before the agent and the glyph", () => {
+    expect(rowLabel(done)).toBe("claude, unread, my-app Opus 5.5. Claude Opus 5.5, Done.");
+    expect(rowLabel(done).split("unread").length - 1).toBe(1);
+  });
+  it.each<[RowModel["status"], string]>([
+    ["done-unseen", "Done"],
+    ["error", "Error"],
+    ["working", "Working"],
+    ["ended", "Ended"],
+  ])("says it after the name on a %s row, and keeps the glyph's own label", (status, label) => {
+    const l = rowLabel({ ...done, status });
+    expect(l.startsWith("claude, unread, ")).toBe(true);
+    expect(l).toContain(`, ${label}.`);
+  });
+  it("says nothing of it on a read row", () => {
+    const { unread: _unread, ...read } = done;
+    expect(rowLabel({ ...read, status: "done-seen" })).not.toContain("unread");
+  });
+  it("puts it after a twin's place, so the name and its place stay together", () => {
+    expect(rowLabel({ ...done, twin: { index: 2, of: 3 } }).startsWith("claude, 2 of 3, unread, ")).toBe(true);
+  });
+  it("calls both checks Done, and never unseen", () => {
+    expect(rowLabel({ ...done, status: "done-seen" })).toContain(", Done.");
+    expect(rowLabel(done)).not.toMatch(/unseen/i);
+  });
+});
+
 describe("rowLabel and the age", () => {
   it("says <1m while the age is under a minute, so a focused row is not re-announced every second", () => {
     const l = rowLabel({ ...base, waitingMs: 12_000 });

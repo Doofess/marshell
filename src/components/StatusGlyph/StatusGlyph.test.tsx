@@ -18,6 +18,11 @@ describe("glyph registry", () => {
       if (g.motion) expect(g.reduced, k).toBeTruthy();
     }
   });
+  it("says Done for both checks and never \"unseen\": the word is unread, and it is the row's, not the glyph's", () => {
+    expect(GLYPHS["done-unseen"].label).toBe("Done");
+    expect(GLYPHS["done-seen"].label).toBe("Done");
+    for (const k of kinds) expect(`${GLYPHS[k].label} ${GLYPHS[k].reduced ?? ""}`, k).not.toMatch(/unseen/i);
+  });
   it("labels are sentence case words, not empty", () => {
     for (const k of kinds) expect(GLYPHS[k].label, k).toMatch(/^[A-Z][a-z ,:]+$/);
   });

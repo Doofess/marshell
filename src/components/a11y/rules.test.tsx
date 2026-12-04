@@ -37,9 +37,10 @@ describe("every status is readable without colour", () => {
     // Needs-permission and needs-question share the badge on purpose; the mark inside (padlock, question mark) tells them apart.
     expect(new Set(shapes).size).toBe(shapes.length);
   });
-  it("no two statuses share a name", () => {
-    const names = STATUSES.map((k) => GLYPHS[k].label);
+  it("no two statuses share a name, but the two Done checks: both are Done, and unread is the row's word, not the glyph's", () => {
+    const names = STATUSES.filter((k) => k !== "done-unseen").map((k) => GLYPHS[k].label);
     expect(new Set(names).size).toBe(names.length);
+    expect(GLYPHS["done-unseen"].label).toBe(GLYPHS["done-seen"].label);
   });
   it("every status is shown by some fixture, and each row says it in words (the label) next to the glyph", () => {
     for (const kind of STATUSES) {

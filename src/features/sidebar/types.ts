@@ -30,6 +30,8 @@ export type RowModel = {
   /** The agent's own name, when its mark is the generic one (a manifest agent such as Crush): the mark and the row say it instead of "Own agent". */
   agentName?: string;
   status: GlyphKind;
+  /** A turn finished while the terminal wasn't seen and it hasn't been seen since: the name is bold and a dot shows, whatever the glyph. */
+  unread?: boolean;
   /** Line 2, e.g. "Wants to run `npm test`". */
   phrase: string;
   /** The row offers "set up": a Claude Code session whose hooks are not installed, so its status is limited. */

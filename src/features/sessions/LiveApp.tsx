@@ -131,6 +131,9 @@ import { jumpCloses, trayClosesOverlay, traySessions, useTray, useTrayActions, t
 import { CloseDialog } from "../window/CloseDialog";
 import { QuitDialog, quitStopFailed } from "../window/QuitDialog";
 import { chooseClose as applyCloseChoice } from "../window/closeChoice";
+import type { PaneMode } from "../window/paneLayout";
+import type { Layer } from "../notifications/onScreen";
+import { useAtLastLine } from "../notifications/useAtLastLine";
 import { useViewReport } from "../notifications/useViewReport";
 import { focusTarget, linkFocusSelector } from "../notifications/notificationLink";
 import { terminalThemeOf, wtFont } from "../appearance/terminalSettings";
@@ -290,6 +293,8 @@ export function LiveApp() {
   const [linkHeld, setLinkHeld] = useState(false);
   // What the main area shows: the sessions, or the History view over them (the sidebar stays). Going to any session closes it.
   const [mainView, setMainView] = useState<"sessions" | "history">("sessions");
+  // How the side pane sits (MainWindow tells it): "cover" takes the terminal's place, so the terminal isn't seen.
+  const [paneMode, setPaneMode] = useState<PaneMode>("hidden");
   // The Menu: where it sits and what had the focus, so Esc and the menu key put it back.
   const [menu, setMenu] = useState<MenuState>(null);
   const mainViewRef = useRef(mainView);
@@ -2743,10 +2748,14 @@ export function LiveApp() {
     os ? (
       <PanelStack panels={stackPanels(stack)} weights={stack.weights} render={renderPanel} onWeights={(weights) => paneDispatch({ type: "weights", session: owner.key, weights })} onDividerGone={() => focusPane(currentPanel() ?? "files")} />
     ) : undefined;
-  // The core decides whether a banner is worth showing from this: whether the window has focus and which sessions are on screen.
-  // Under the History view the terminals stay mounted but none is on screen, so none is reported (or marked in the sidebar) as seen.
+  // The sidebar marks the selected row as on screen, except under the History view, where the terminals stay mounted but none is drawn.
   const onScreenIds = mainView === "history" || !focusedId ? [] : [focusedId];
-  useViewReport(endpoint, onScreenIds);
+  // The core decides what is unread, and whether a banner is worth showing, from what the window really draws: the main area's
+  // terminal and the shell panel's, each at its last line with nothing over it (`onScreenReport`).
+  const selectedAtLastLine = useAtLastLine(focusedId || null);
+  const panelAtLastLine = useAtLastLine(panelTab?.tabId ?? null);
+  const layers: Layer[] = [...(overlay === null ? [] : [overlay]), ...(launcherOpen ? ["launcher" as const] : []), ...(review === null ? [] : ["review" as const]), ...(onboarding ? ["onboarding" as const] : [])];
+  useViewReport(endpoint, { mainView, layers, paneMode, selected: focusedId || null, selectedAtLastLine, panel: panelTab?.tabId ?? null, panelAtLastLine });
   return (
     <PaneContext.Provider value={paneOpener}>
     <PagePaneContext.Provider value={browserTabs(os) ? pageOpener : null}>
@@ -2768,6 +2777,7 @@ export function LiveApp() {
           paneAlone
           paneExpanded={stack.expanded !== null}
           onTerminalsCovered={keyboardIntoExpanded}
+          onPaneMode={setPaneMode}
           paneWidth={view.pane.width}
           onPaneWidth={(w) => paneDispatch({ type: "width", width: w })}
           onDividerGone={() => focusPane(currentPanel() ?? "files")}

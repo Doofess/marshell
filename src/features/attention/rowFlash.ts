@@ -7,15 +7,16 @@ export const FLASH_MS = 600;
 const ATTENTION: ReadonlySet<GlyphKind> = new Set(["needs-permission", "needs-question", "done-unseen", "done-seen", "error"]);
 
 /**
- * The rows whose status just changed into one that wants the user's eye. The live app reads every finished turn as done-seen
- * (it has no "seen" yet), so done-seen counts as Done, except when it comes from done-unseen: that is the row being looked at.
+ * The rows whose status just changed into one that wants the user's eye. A turn that ends while its terminal is seen reads done-seen
+ * and one that ends unseen reads done-unseen: both are Done. A move between the two is the person looking, or Mark unread.
  */
 export function attentionFlashes(prev: ReadonlyMap<string, GlyphKind> | null, rows: RowModel[]): string[] {
   if (prev === null) return [];
   return rows.filter((row) => {
     const was = prev.get(row.id);
     if (row.muted || was === undefined || was === row.status || !ATTENTION.has(row.status)) return false;
-    return !(was === "done-unseen" && row.status === "done-seen");
+    // Between the two Done checks nothing finished: the person looked (unseen to seen) or marked it unread (seen to unseen).
+    return !((was === "done-unseen" && row.status === "done-seen") || (was === "done-seen" && row.status === "done-unseen"));
   }).map((row) => row.id);
 }
 
