@@ -30,6 +30,9 @@ An agent CLI's conversation: what Resume session continues and History lists.
 
 ### Agent CLIs
 
+**CLI**:
+A command-line interface tool built by an external developer, vendor, or community rather than the creator of your operating system or the target platform/service you are managing.
+
 **Harness**:
 The software infrastructure surrounding an AI model that turns its raw reasoning into real, multi-step action. Every agent CLI is a harness.
 
