@@ -129,6 +129,7 @@ function fallbackRow(info: SessionInfo, base: Omit<RowModel, "status" | "phrase"
 export function toRow(info: SessionInfo, profiles: Profile[], setup?: Partial<Record<HookAgent, HookInstall>>, now: number = Date.now(), detections: Detection[] = []): RowModel {
   const row = rowOf(info, profiles, setup, now);
   // Unread is the core's word, from the turns field, and holds whatever the glyph says now; only a Done changes its check by it.
+  if (info.turns?.finished !== undefined) row.finished = info.turns.finished;
   if (info.turns?.oldest_unread_ms != null) {
     row.unread = true;
     if (row.status === "done-seen") row.status = "done-unseen";

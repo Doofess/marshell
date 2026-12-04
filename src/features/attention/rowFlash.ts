@@ -8,15 +8,20 @@ const ATTENTION: ReadonlySet<GlyphKind> = new Set(["needs-permission", "needs-qu
 
 /**
  * The rows whose status just changed into one that wants the user's eye. A turn that ends while its terminal is seen reads done-seen
- * and one that ends unseen reads done-unseen: both are Done. A move between the two is the person looking, or Mark unread.
+ * and one that ends unseen reads done-unseen: both are Done. A move between the two is the person looking, or Mark unread, unless
+ * the core's count of finished turns (`finished`, per row in `prevFinished`) went up: the sessions stream keeps only the latest
+ * value, so a cycle can run between two snapshots and show as Done to Done. A rise is news, with the status the same or not.
  */
-export function attentionFlashes(prev: ReadonlyMap<string, GlyphKind> | null, rows: RowModel[]): string[] {
+export function attentionFlashes(prev: ReadonlyMap<string, GlyphKind> | null, rows: RowModel[], prevFinished: ReadonlyMap<string, number> = new Map()): string[] {
   if (prev === null) return [];
   return rows.filter((row) => {
     const was = prev.get(row.id);
-    if (row.muted || was === undefined || was === row.status || !ATTENTION.has(row.status)) return false;
-    // Between the two Done checks nothing finished: the person looked (unseen to seen) or marked it unread (seen to unseen).
-    return !((was === "done-unseen" && row.status === "done-seen") || (was === "done-seen" && row.status === "done-unseen"));
+    if (row.muted || was === undefined || !ATTENTION.has(row.status)) return false;
+    const done = (kind: GlyphKind) => kind === "done-seen" || kind === "done-unseen";
+    const cycled = done(row.status) && done(was) && (row.finished ?? 0) > (prevFinished.get(row.id) ?? 0);
+    if (was === row.status) return cycled;
+    // Between the two Done checks nothing finished unless the count rose: the person looked (unseen to seen) or marked it unread (seen to unseen).
+    return cycled || !(done(was) && done(row.status));
   }).map((row) => row.id);
 }
 
@@ -28,12 +33,14 @@ function cancel(flash: Flash) {
 
 export function useRowFlash(rows: RowModel[]): RowModel[] {
   const prev = useRef<ReadonlyMap<string, GlyphKind> | null>(null);
+  const prevFinished = useRef<ReadonlyMap<string, number>>(new Map());
   const runs = useRef(new Map<string, Flash>());
   const [flashing, setFlashing] = useState<ReadonlySet<string>>(() => new Set());
 
   useEffect(() => {
-    const ids = attentionFlashes(prev.current, rows);
+    const ids = attentionFlashes(prev.current, rows, prevFinished.current);
     prev.current = new Map(rows.map((row) => [row.id, row.status]));
+    prevFinished.current = new Map(rows.map((row) => [row.id, row.finished ?? 0]));
     const present = new Set(rows.filter((row) => !row.muted).map((row) => row.id));
     const clear = (id: string) => setFlashing((current) => {
       const next = new Set(current);
@@ -73,6 +80,7 @@ export function useRowFlash(rows: RowModel[]): RowModel[] {
     for (const run of runs.current.values()) cancel(run);
     runs.current.clear();
     prev.current = null;
+    prevFinished.current = new Map();
   }, []);
 
   // Memoised so the sidebar keeps the same rows between renders while nothing changes.

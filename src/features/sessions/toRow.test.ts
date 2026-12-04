@@ -421,6 +421,12 @@ describe("toRow: live status", () => {
       expect(row(live({ state: "done" }), { turns: read }).unread).toBeUndefined();
     });
 
+    it("carries the count of finished turns, so a rise reads as a cycle that finished", () => {
+      expect(row(live({ state: "done" }), { turns: unread }).finished).toBe(2);
+      expect(row(live({ state: "done" }), { turns: read }).finished).toBe(2);
+      expect(row(live({ state: "done" })).finished).toBeUndefined();
+    });
+
     it("maps a Done with no turns at all to the thin check, as before", () => {
       expect(row(live({ state: "done" }))).toMatchObject({ status: "done-seen" });
       expect(row(live({ state: "done" })).unread).toBeUndefined();
