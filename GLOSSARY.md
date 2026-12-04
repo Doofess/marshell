@@ -75,6 +75,9 @@ Permissions are the deterministic security and approval rules enforced by the ha
 **Mode**:
 In an AI agent harness (such as Claude Code, Gemini CLI, or Cursor), a Mode is a runtime operational posture that governs which tools are enabled, how actions are approved, and how the agent structures its workflow—without changing the underlying codebase or restarting the session. e.g. plan mode, auto mode
 
+**Effort**:
+In modern AI models and agent harnesses (such as Claude Code, OpenAI Codex, and Gemini), Effort (or Reasoning Effort) is a runtime parameter that controls how much internal thinking, planning, and multi-step verification a model allocates before generating an answer or calling a tool.
+
 **Triage**:
 In AI agent systems, Triage is the initial classification, prioritization, and routing step where an incoming request, bug report, or alert is rapidly assessed so it can be sent to the right specialist agent, workflow, or human—before expensive deep execution begins.
 
