@@ -39,6 +39,9 @@ The software infrastructure surrounding an AI model that turns its raw reasoning
 **AI agent**:
 An AI Agent is an autonomous software system—not just a language model—that combines an LLM (the reasoning engine), tools (actions), and memory/state inside a continuous execution loop (the harness/runtime) to accomplish a multi-step goal. In short: an LLM plus a harness.
 
+**Prompt**:
+In an AI agent system, a Prompt is the structured text (and multimodal input) assembled by the harness and sent to the LLM at every turn of the agent loop to define its identity, rules, available tools, context, and current task.
+
 **Tool**:
 Any ability that the agent has and comes with it by default e.g. Bash / PowerShell / Terminal, Monitor / BackgroundTask, AskUserQuestion, Read, Write and etc.
 
