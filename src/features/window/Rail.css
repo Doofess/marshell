@@ -114,6 +114,8 @@
   background: transparent;
   color: var(--text-1);
   font: inherit;
+  /* The unread dot is cut out of whatever it overlaps in this colour: the rail, plus the fill the item wears. */
+  --rail-gap: var(--bg-raised);
 }
 .rail__stripe {
   position: absolute;
@@ -130,7 +132,10 @@
   gap: 3px;
   line-height: 0;
 }
-/* Unread: a small dot at the vendor mark's corner. */
+/*
+ * Unread: a small dot at the vendor mark's corner, set in a gap of the rail's own colour so it never sits against a vendor mark
+ * (the Copilot CLI mark gave it 2.06:1). The gap is the surface's colour, not a stroke; noBoxedOutlines.test.ts lists it.
+ */
 .rail__dot {
   position: absolute;
   inset-block-start: -3px;
@@ -139,12 +144,15 @@
   block-size: 7px;
   border-radius: 50%;
   background: var(--text-1);
+  box-shadow: 0 0 0 2px var(--rail-gap);
 }
 .rail__item[aria-current="true"] {
+  --rail-gap: color-mix(in oklch, var(--text-1) 7%, var(--bg-raised));
   box-shadow: inset 0 0 0 100vmax var(--selected);
 }
 /* Every session on screen is filled; the focused one keeps aria-current's look, so the two read the same on the rail. */
 .rail__item[data-visible] {
+  --rail-gap: color-mix(in oklch, var(--text-1) 7%, var(--bg-raised));
   box-shadow: inset 0 0 0 100vmax var(--selected);
 }
 .rail__item:focus-visible {
@@ -152,10 +160,12 @@
   outline-offset: -2px;
 }
 .rail__item:active {
+  --rail-gap: color-mix(in oklch, var(--text-1) 7%, var(--bg-raised));
   box-shadow: inset 0 0 0 100vmax var(--selected);
 }
 @media (hover: hover) and (pointer: fine) {
   .rail__item:hover {
+    --rail-gap: color-mix(in oklch, var(--text-1) 4%, var(--bg-raised));
     background: var(--hover);
   }
 }
@@ -167,10 +177,11 @@
   .rail__tool {
     outline: 1px solid CanvasText;
   }
-  /* The dot's fill would be dropped here, so it is painted in a system colour (the row's dot is too). */
+  /* The dot's fill would be dropped here, so it is painted in a system colour (the row's dot is too); its gap is Canvas, the rail's forced surface. */
   .rail__dot {
     forced-color-adjust: none;
     background: CanvasText;
+    box-shadow: 0 0 0 2px Canvas;
   }
   /* The selected item is told apart by an inset fill, which High Contrast drops, so it takes a system-colour outline like a selected row. */
   .rail__item[data-visible] {

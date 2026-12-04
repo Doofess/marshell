@@ -44,6 +44,9 @@ const STRAY_OUTLINE = /(?:^|[\s;])outline:\s*(?=\S)(?!none\b|0\b)(?![^;]*\btrans
  */
 const ALLOWED: Record<string, Record<string, string>> = {
   "features/window/MainWindow.css": { ".window": "The OS window's own edge, which a real window has; not a control." },
+  "features/window/Rail.css": {
+    ".rail__dot": "A cut-out gap in the rail's own colour around the unread dot, so it never sits against a vendor mark (#284 ruling 3); it is invisible against the rail, so it draws no stroke around anything.",
+  },
   "features/drop/Drop.css": {
     ".terminal-host[data-drop-over]::after, .panel-stack[data-drop-over]::after": "The dashed outline marks where a dragged file will land (plan 2.5c, Global Constraints); it is a drop cue shown only during a drag, not a control.",
   },
