@@ -5,6 +5,7 @@ import type { Turns } from "../../generated/Turns";
 import { sessions } from "../../lib/api/sessions";
 import { nextUnread } from "../lane/laneLayout";
 import type { RowModel } from "../sidebar/types";
+import { LIMITED_NOTE } from "./toRow";
 
 /** What the announcer says for Next unread with nowhere to go, and for each Mark command's result (spec #284's copy table). */
 export const NOTHING_UNREAD = "Nothing unread";
@@ -16,14 +17,19 @@ export const markedRead = (name: string): string => `${name} marked read.`;
 export const turnsUnread = (turns: Turns | null | undefined): boolean => turns?.oldest_unread_ms != null;
 export const isUnread = (info: Pick<SessionInfo, "turns"> | undefined): boolean => turnsUnread(info?.turns);
 
-/** Whether the row's status is limited: the app is guessing it from output, not hearing it from the CLI. */
-const limited = (row: Pick<RowModel, "status" | "statusNote"> | undefined): boolean => row?.status === "limited" || row?.statusNote !== undefined;
+/**
+ * Whether the row's status is limited: the app is guessing it from output or a prompt's text, not hearing it from the CLI. The
+ * row mapper marks that three ways: the glyph "limited", `note` starting "Status limited" (the pty fallback and a limited
+ * Needs you), and the core's own `statusNote`.
+ */
+const limited = (row: Pick<RowModel, "status" | "statusNote" | "note"> | undefined): boolean =>
+  row?.status === "limited" || row?.statusNote !== undefined || row?.note?.startsWith(LIMITED_NOTE) === true;
 
 /**
  * Whether Mark unread applies: the terminal has a finished turn, every finished turn has been seen, and its status isn't limited.
  * A plain shell and an agent with no finished turn have no turns to turn back; a limited status is a guess, not the CLI's report.
  */
-export function canMarkUnread(info: Pick<SessionInfo, "turns"> | undefined, row: Pick<RowModel, "status" | "statusNote"> | undefined): boolean {
+export function canMarkUnread(info: Pick<SessionInfo, "turns"> | undefined, row: Pick<RowModel, "status" | "statusNote" | "note"> | undefined): boolean {
   return (info?.turns?.finished ?? 0) > 0 && !isUnread(info) && !limited(row);
 }
 

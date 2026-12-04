@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Endpoint } from "../../generated/Endpoint";
+import type { LiveStatus } from "../../generated/LiveStatus";
+import type { Profile } from "../../generated/Profile";
 import type { SessionInfo } from "../../generated/SessionInfo";
+import { toRow } from "./toRow";
 import { MARKED_ALL_READ, NOTHING_UNREAD, anyUnread, canMarkUnread, goToNextUnread, isUnread, markedRead, markedUnread, runMark } from "./unread";
 
 const ep = { port: 1, token: "t", platform: "windows" } as Endpoint;
@@ -40,6 +43,32 @@ describe("what is unread, and what can be marked unread", () => {
     expect(anyUnread([info("a", turns(1, null))], { tab_id: "p", turns: turns(1, 9) })).toBe(true);
     expect(anyUnread([], { tab_id: "p", turns: turns(1, null) })).toBe(false);
     expect(anyUnread([], undefined)).toBe(false);
+  });
+});
+
+describe("Mark unread on the rows the row mapper really builds", () => {
+  const profile = { id: "pwsh", name: "pwsh", command: ["pwsh"], family: "power_shell", cwd: null, env: [], shell_integration: true, detected: true } as Profile;
+  const liveStatus = { state: "done", phrase: "Done", since_ms: 0, recap: null, model: null, effort: null, context_pct: null, five_hour_pct: null, five_hour_resets_at: null, seven_day_pct: null, subagents: 0 } as LiveStatus;
+  const agent = (patch: Partial<SessionInfo>): SessionInfo =>
+    ({ tab_id: "t1", name: "claude", agent: "claude", profile_id: "pwsh", cwd: "C:\\a", project: "C:\\a", subfolder: "", mode: null, state: { kind: "running" }, command: { kind: "unknown" }, paused: false, elevated: false, foreground: null, live: null, activity: null, status_note: null, muted: false, attention: null, stuck: null, turns: turns(2, null), ...patch }) as SessionInfo;
+  const offered = (patch: Partial<SessionInfo>, setup?: Parameters<typeof toRow>[2]) => {
+    const i = agent(patch);
+    return canMarkUnread(i, toRow(i, [profile], setup));
+  };
+
+  it("is offered on a live row with a finished turn", () => {
+    expect(offered({ live: liveStatus })).toBe(true);
+    expect(offered({ live: { ...liveStatus, state: "idle" } })).toBe(true);
+  });
+  it("is not offered where the row says its status is limited, however the mapper marks it", () => {
+    // The limited Needs you over live status: marked by `note`, with no `statusNote`.
+    expect(offered({ live: liveStatus, attention: { message: "Waiting", since_ms: 1, limited: true } })).toBe(false);
+    // The pty fallback: Working or Idle from output, noted "Status limited".
+    expect(offered({ activity: "working" }, { claude: "installed" })).toBe(false);
+    expect(offered({ activity: "idle", status_note: "Hooks not trusted yet" }, { claude: "installed" })).toBe(false);
+    // An agent whose hooks aren't set up, and one with no activity at all: the glyph itself is "limited".
+    expect(offered({}, { claude: "none" })).toBe(false);
+    expect(offered({})).toBe(false);
   });
 });
 
