@@ -2623,7 +2623,7 @@ Decisions from the 2026-10-10 coverage audit (`docs/superpowers/plan-coverage-au
           - Each terminal has a count of finished turns and a count of seen turns, and `SessionInfo` says when its oldest unread turn finished.
           - A turn counts when its row turns Done or Error from the CLI's report. Claude Code's Stop counts when it shows, after its 1.5 s hold, and a Stop that waited for subagents counts when the wait settles.
           - The counts aren't saved. After a restart the rows come back as "Ended last time" with no dot, and a new process in the tab (Resume, Reopen) starts with no turns.
-        - **Copilot CLI's unrecoverable `errorOccurred` counts as a failed turn,** though it leaves the row Idle with the error's words, not Error. Codex CLI reports no failed turn of its own, so its Stop is what counts.
+        - **Copilot CLI reports no failed turn Marshell can count (ruled 2026-12-04; story 7 of #284 is superseded).** Copilot CLI 1.0.106 sends no `agentStop` for a failed turn and marks every `errorOccurred` `recoverable: true` (`docs/research/2026-12-04-copilot-error-order.md`). The row keeps Idle with the error's words, not Error. An unrecoverable `errorOccurred`, should a later version send one, still counts as a failed turn. Codex CLI reports no failed turn of its own either, so its Stop is what counts.
         - **What counts as on screen.** The app tells the core about a terminal only while the main area draws it at its last line in a focused window.
           - Settings, the Departures board, the Doctor, Instructions, the launcher, History, an expanded side-pane panel, and a side pane that covers the terminal in a narrow window all hide it. The palette and menus don't. The plan checks each view against the code.
           - The notifier and the attention that bells raise go by the same report. With the window focused, the notifier still sends no banner or sound, whatever is on screen (`crates/core/src/notify/engine.rs`). The report changes two things once the window loses focus. Time a terminal spent covered or scrolled up counts as out of sight for the 30 s before a Done banner. A reminder about a request for a covered terminal isn't dropped. A bell's attention on a covered or scrolled-up terminal stays until it is seen.
@@ -2662,6 +2662,10 @@ Decisions from the 2026-10-10 coverage audit (`docs/superpowers/plan-coverage-au
           | Mark unread done | `<name>` marked unread. |
           | Mark read done | `<name>` marked read. |
           | Mark all done | All terminals marked read. |
+          | Mark all refused | Couldn't mark the terminals read. |
+          | Mark unread refused | Couldn't mark `<name>` unread. |
+          | Mark read refused | Couldn't mark `<name>` read. |
+          | Shortcuts sheet, a command with no key | Not bound |
           | Commands | Go to the oldest unread terminal; Mark unread; Mark read; Mark all terminals read |
           | Accessible name | `<name>`, unread, `<agent model>`, `<glyph label>`. |
     - **Shell detection (2026-11-28).** In the same session the user asked for "a default shell program that you can set in settings". That setting already exists: Shell profiles → Make default, `default_id` in `profiles.json`. The user kept it, and the launcher's memory of the last shell per folder, as they are.
