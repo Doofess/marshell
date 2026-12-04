@@ -402,6 +402,23 @@ async fn a_focused_report_the_shells_blur_overtook_does_not_see_a_turn_that_fini
 }
 
 #[tokio::test]
+async fn a_focused_report_that_lands_while_the_window_is_behind_does_not_see_a_turn_that_finished_before_it() {
+    let (st, front) = state_in_front();
+    let app = router(st.clone());
+    let tab = start(&app, Some("claude")).await;
+    view(&app, true, &[&tab], Some(&tab)).await;
+    front.store(false, Ordering::SeqCst);
+    st.window_blurred();
+    let away = finish_a_turn(&app, &tab).await;
+    // The webview's focused report, built before the person left, lands only now.
+    view(&app, true, &[&tab], Some(&tab)).await;
+    let after = turns(&app, &tab).await;
+    stop(&st, &tab);
+    assert_eq!((away.finished, away.seen), (1, 0));
+    assert_eq!(after, away);
+}
+
+#[tokio::test]
 async fn a_window_back_in_front_sees_a_turn_whether_its_report_lands_before_or_after() {
     let (st, front) = state_in_front();
     let app = router(st.clone());

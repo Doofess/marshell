@@ -371,11 +371,14 @@ mod tests {
         };
         state.report_view(view.clone());
         let behind = state.effective_view();
+        // What a session's bells and notifications read.
+        let behind_for_marks = state.view_reader()();
         front.store(true, Ordering::SeqCst);
         let in_front = state.effective_view();
         sup.shutdown();
         assert!(!behind.window_focused);
         assert_eq!(behind.visible_tabs, ["t1"]);
+        assert_eq!(behind_for_marks, behind);
         assert_eq!(in_front, view);
     }
 
