@@ -30,6 +30,12 @@ fn sleeper_profile() -> marshell_protocol::api::Profile {
     }
 }
 
+/// The versions of the other four CLIs' fixtures, pinned so no test runs a real one and each one's live status folds.
+const CODEX: &str = "0.163.0";
+const QWEN: &str = "0.26.5";
+const AGY: &str = "1.4.7";
+const COPILOT: &str = "1.0.106";
+
 fn state() -> AppState {
     common::tie_children_to_test();
     let home = tempfile::tempdir().unwrap().keep();
@@ -45,7 +51,14 @@ fn state() -> AppState {
     .with_context_budget(Duration::from_secs(30))
     .with_tab_path(|| None)
     .with_claude_version(Some(KNOWN.into()))
-    .with_claude_compact_paths(user_home, Vec::new())
+    .with_claude_compact_paths(user_home.clone(), Vec::new())
+    .with_codex_version(Some(CODEX.into()))
+    .with_qwen_home(user_home.clone())
+    .with_qwen_version(Some(QWEN.into()))
+    .with_agy_home(user_home.clone())
+    .with_agy_version(Some(AGY.into()))
+    .with_copilot_home(user_home)
+    .with_copilot_version(Some(COPILOT.into()))
     .with_done_settle(SETTLE)
     .with_subagent_wait(Duration::from_millis(200));
     st.history().set_settle(Duration::from_millis(10));
@@ -91,14 +104,47 @@ async fn start(app: &axum::Router, agent: Option<&str>) -> String {
 
 /// Sends one Claude Code hook event for `tab`.
 async fn claude(app: &axum::Router, tab: &str, body: serde_json::Value) {
+    hook(app, "claude", tab, body).await;
+}
+
+/// Sends one hook event of `agent` for `tab`, as its bridge does. Only Claude Code holds a Stop: every other CLI's
+/// event has folded when the route answers.
+async fn hook(app: &axum::Router, agent: &str, tab: &str, body: serde_json::Value) {
     let req = base("POST", "/v1/hook")
         .header("x-marshell-role", "event")
-        .header("x-marshell-agent", "claude")
+        .header("x-marshell-agent", agent)
         .header("x-marshell-tab", tab)
         .header("x-marshell-version", "0.0.0")
         .body(Body::from(body.to_string()))
         .unwrap();
     assert_eq!(send(app, req).await.0, StatusCode::NO_CONTENT);
+}
+
+/// A Copilot CLI body: Copilot's bodies carry no event name, and its bridge adds it from its `--event` flag.
+fn copilot(name: &str, mut body: serde_json::Value) -> serde_json::Value {
+    body["hook_event_name"] = name.into();
+    body
+}
+
+/// Copilot CLI's `errorOccurred`, in the shape its research note records (`error{message,name}`, `recoverable`).
+fn copilot_error(message: &str, recoverable: bool) -> serde_json::Value {
+    copilot(
+        "errorOccurred",
+        serde_json::json!({
+            "error": { "message": message, "name": "Error" },
+            "errorContext": "model_call",
+            "recoverable": recoverable,
+        }),
+    )
+}
+
+/// The row's state and phrase.
+async fn live_of(app: &axum::Router, tab: &str) -> (LiveState, String) {
+    let live = row(app, tab).await["live"].clone();
+    (
+        serde_json::from_value(live["state"].clone()).unwrap(),
+        live["phrase"].as_str().unwrap_or_default().to_string(),
+    )
 }
 
 fn event(name: &str) -> serde_json::Value {
@@ -683,6 +729,165 @@ async fn mark_read_ends_a_mark_unread_hold() {
     let next = finish_a_turn(&app, &a).await;
     stop(&st, &a);
     assert_eq!(next, all_read(2));
+}
+
+#[tokio::test]
+async fn copilots_unrecoverable_error_counts_as_a_failed_turn_and_its_row_stays_idle_with_the_words() {
+    let st = state();
+    let app = router(st.clone());
+    let tab = start(&app, Some("copilot")).await;
+    hook(&app, "copilot", &tab, copilot_prompt()).await;
+    // A recoverable error is Copilot retrying: the turn goes on.
+    hook(&app, "copilot", &tab, copilot_error("Rate limited, retrying", true)).await;
+    let recoverable = (live_of(&app, &tab).await.0, turns(&app, &tab).await);
+    hook(&app, "copilot", &tab, copilot_error("Model unavailable", false)).await;
+    let failed = (live_of(&app, &tab).await, turns(&app, &tab).await);
+    stop(&st, &tab);
+    assert_eq!(recoverable, (LiveState::Working, Turns::default()));
+    assert_eq!(failed.0, (LiveState::Idle, "Model unavailable".to_string()));
+    assert_eq!((failed.1.finished, failed.1.seen), (1, 0));
+}
+
+/// Sends `agent`'s prompt then `end` to a fresh tab, and answers the row's state and its turns after the end.
+async fn one_turn(agent: &str, prompt: serde_json::Value, end: serde_json::Value) -> (LiveState, Turns) {
+    let st = state();
+    let app = router(st.clone());
+    let tab = start(&app, Some(agent)).await;
+    hook(&app, agent, &tab, prompt).await;
+    let working = turns(&app, &tab).await;
+    hook(&app, agent, &tab, end).await;
+    let after = (live_of(&app, &tab).await.0, turns(&app, &tab).await);
+    stop(&st, &tab);
+    assert_eq!(working, Turns::default(), "{agent}: a prompt finished a turn");
+    after
+}
+
+fn one_unread(after: &(LiveState, Turns)) -> (u32, u32, bool) {
+    (after.1.finished, after.1.seen, after.1.oldest_unread_ms.is_some())
+}
+
+#[tokio::test]
+async fn codexs_stop_counts_and_its_interrupt_does_not() {
+    let done = one_turn("codex", event("UserPromptSubmit"), event("Stop")).await;
+    let interrupted = one_turn("codex", event("UserPromptSubmit"), event("Interrupt")).await;
+    assert_eq!(done.0, LiveState::Done);
+    assert_eq!(one_unread(&done), (1, 0, true));
+    assert_eq!(interrupted, (LiveState::Idle, Turns::default()));
+}
+
+#[tokio::test]
+async fn qwens_stop_and_stop_failure_each_count() {
+    let done = one_turn("qwen", event("UserPromptSubmit"), event("Stop")).await;
+    let failed = one_turn(
+        "qwen",
+        event("UserPromptSubmit"),
+        serde_json::json!({ "hook_event_name": "StopFailure", "error": "rate_limit" }),
+    )
+    .await;
+    assert_eq!(done.0, LiveState::Done);
+    assert_eq!(one_unread(&done), (1, 0, true));
+    assert_eq!(failed.0, LiveState::Error);
+    assert_eq!(one_unread(&failed), (1, 0, true));
+}
+
+#[tokio::test]
+async fn antigravitys_stop_and_its_stop_with_an_error_each_count() {
+    let prompt = || serde_json::json!({ "hook_event_name": "PreInvocation", "invocationNum": 0 });
+    // agy's own Stop carries `"error": ""` when the turn went well.
+    let done = one_turn(
+        "antigravity",
+        prompt(),
+        serde_json::json!({ "hook_event_name": "Stop", "error": "" }),
+    )
+    .await;
+    let failed = one_turn(
+        "antigravity",
+        prompt(),
+        serde_json::json!({ "hook_event_name": "Stop", "error": "Model quota exceeded" }),
+    )
+    .await;
+    assert_eq!(done.0, LiveState::Done);
+    assert_eq!(one_unread(&done), (1, 0, true));
+    assert_eq!(failed.0, LiveState::Error);
+    assert_eq!(one_unread(&failed), (1, 0, true));
+}
+
+#[tokio::test]
+async fn copilots_agent_stop_counts() {
+    let done = one_turn("copilot", copilot_prompt(), copilot_stop()).await;
+    assert_eq!(done.0, LiveState::Done);
+    assert_eq!(one_unread(&done), (1, 0, true));
+}
+
+#[tokio::test]
+async fn a_shell_tab_where_an_agent_was_typed_counts_its_turns() {
+    let st = state();
+    let app = router(st.clone());
+    let tab = start(&app, None).await;
+    // What the foreground watcher records when `codex` is typed at the shell's prompt.
+    let generation = st.registry().generation(&tab).unwrap();
+    st.registry().set_foreground(
+        &tab,
+        generation,
+        Some(marshell_protocol::api::Foreground {
+            program: "codex".into(),
+            command_line: None,
+            agent: Some("codex".into()),
+        }),
+    );
+    hook(&app, "codex", &tab, event("UserPromptSubmit")).await;
+    hook(&app, "codex", &tab, event("Stop")).await;
+    let after = (live_of(&app, &tab).await.0, turns(&app, &tab).await);
+    stop(&st, &tab);
+    assert_eq!(after.0, LiveState::Done);
+    assert_eq!(one_unread(&after), (1, 0, true));
+}
+
+/// Copilot's prompt event.
+fn copilot_prompt() -> serde_json::Value {
+    copilot("userPromptSubmitted", serde_json::json!({}))
+}
+
+/// Copilot's per-turn Done.
+fn copilot_stop() -> serde_json::Value {
+    copilot("agentStop", serde_json::json!({ "stopReason": "end_turn" }))
+}
+
+// Whether Copilot sends `errorOccurred` before or after `agentStop` for one turn is not in its research notes or the
+// fixtures (none records an `errorOccurred`), so both orders are held to one turn.
+
+#[tokio::test]
+async fn copilots_agent_stop_after_an_unrecoverable_error_is_the_same_turn() {
+    let st = state();
+    let app = router(st.clone());
+    let tab = start(&app, Some("copilot")).await;
+    hook(&app, "copilot", &tab, copilot_prompt()).await;
+    hook(&app, "copilot", &tab, copilot_error("Model unavailable", false)).await;
+    hook(&app, "copilot", &tab, copilot_stop()).await;
+    let after = (live_of(&app, &tab).await, turns(&app, &tab).await);
+    stop(&st, &tab);
+    assert_eq!(after.0, (LiveState::Idle, "Model unavailable".to_string()));
+    assert_eq!((after.1.finished, after.1.seen), (1, 0));
+}
+
+#[tokio::test]
+async fn copilots_unrecoverable_error_after_agent_stop_is_the_same_turn_and_the_next_turn_counts() {
+    let st = state();
+    let app = router(st.clone());
+    let tab = start(&app, Some("copilot")).await;
+    hook(&app, "copilot", &tab, copilot_prompt()).await;
+    hook(&app, "copilot", &tab, copilot_stop()).await;
+    hook(&app, "copilot", &tab, copilot_error("Model unavailable", false)).await;
+    let after = (live_of(&app, &tab).await, turns(&app, &tab).await);
+    // A new prompt and its agentStop are the next turn.
+    hook(&app, "copilot", &tab, copilot_prompt()).await;
+    hook(&app, "copilot", &tab, copilot_stop()).await;
+    let next = (live_of(&app, &tab).await.0, turns(&app, &tab).await);
+    stop(&st, &tab);
+    assert_eq!(after.0, (LiveState::Idle, "Model unavailable".to_string()));
+    assert_eq!((after.1.finished, after.1.seen), (1, 0));
+    assert_eq!(next.0, LiveState::Done);
+    assert_eq!((next.1.finished, next.1.seen), (2, 0));
 }
 
 #[tokio::test]

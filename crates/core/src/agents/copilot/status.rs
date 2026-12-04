@@ -6,6 +6,7 @@
 //! keeps its launch mode.
 
 use crate::agents::common::{blank, first_line, pct_of, relative, str_at, wants_phrase};
+use crate::registry::Fold;
 use marshell_protocol::api::{LiveState, LiveStatus};
 use serde_json::Value;
 
@@ -70,10 +71,10 @@ pub fn fold_event(prev: Option<&LiveStatus>, body: &Value, now_ms: u64) -> Optio
             // `agent_idle` is a background agent, not the turn ending.
             _ => return None,
         },
+        // An unrecoverable error already ended this turn: the row keeps the error's words.
+        "agentStop" if ended_by_error(prev) => return None,
         "agentStop" => (LiveState::Done, "Done".to_string()),
-        "errorOccurred" if body.get("recoverable").and_then(Value::as_bool) == Some(false) => {
-            (LiveState::Idle, error_phrase(body))
-        }
+        "errorOccurred" if is_unrecoverable(body) => (LiveState::Idle, error_phrase(body)),
         "sessionEnd" => (LiveState::Ended, "Ended".to_string()),
         _ => return None,
     };
@@ -83,6 +84,31 @@ pub fn fold_event(prev: Option<&LiveStatus>, body: &Value, now_ms: u64) -> Optio
     next.state = state;
     next.phrase = phrase;
     Some(next)
+}
+
+/// `fold_event`, and whether the event ended a turn that failed: an unrecoverable `errorOccurred` leaves the row Idle
+/// with the error's words, but it is a finished turn (`Registry::update_live_turn`). One that comes after the turn's
+/// `agentStop` (a Done row) is that turn's, already counted; which order Copilot sends them in is not recorded, so
+/// `fold_event` also takes a late `agentStop` as the error's turn.
+pub fn fold_turn(prev: Option<&LiveStatus>, body: &Value, now_ms: u64) -> Option<Fold> {
+    let live = fold_event(prev, body, now_ms)?;
+    let after_done = prev.is_some_and(|live| live.state == LiveState::Done);
+    Some(Fold {
+        live,
+        failed_turn: is_unrecoverable(body) && !after_done,
+    })
+}
+
+/// Whether the row shows a turn an unrecoverable error ended: Idle with the error's words. No other Copilot event or
+/// status line leaves Idle with words (`error_phrase` is never empty), and the next prompt makes the row Working.
+fn ended_by_error(prev: Option<&LiveStatus>) -> bool {
+    prev.is_some_and(|live| live.state == LiveState::Idle && !live.phrase.is_empty())
+}
+
+/// An `errorOccurred` that ends the turn: Copilot does not retry it.
+fn is_unrecoverable(body: &Value) -> bool {
+    body.get("hook_event_name").and_then(Value::as_str) == Some("errorOccurred")
+        && body.get("recoverable").and_then(Value::as_bool) == Some(false)
 }
 
 /// The status after a status line: the model, and the context percentage when Copilot knows the model's window (a
