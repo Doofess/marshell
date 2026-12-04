@@ -36,6 +36,9 @@ A command-line interface tool built by an external developer, vendor, or communi
 **Harness**:
 The software infrastructure surrounding an AI model that turns its raw reasoning into real, multi-step action. Every agent CLI is a harness.
 
+**LLM**:
+An LLM (Large Language Model) is a deep-learning foundation model—built on the Transformer architecture with billions of learned parameters—that takes a sequence of input tokens and autoregressively predicts the most probable next tokens.
+
 **AI agent**:
 An AI Agent is an autonomous software system—not just a language model—that combines an LLM (the reasoning engine), tools (actions), and memory/state inside a continuous execution loop (the harness/runtime) to accomplish a multi-step goal. In short: an LLM plus a harness.
 
