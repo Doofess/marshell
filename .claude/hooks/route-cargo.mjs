@@ -37,11 +37,23 @@ const TEST_FILE = /[\\/]|\.(?:tsx?|jsx?|mjs|cjs)$/i;
 
 /** Whether `pnpm test`'s own arguments, past redirections and their targets, name no test file. */
 function namesNoTestFile(args) {
+  let positional = false;
+  let value = false;
   for (let i = 0; i < args.length; i++) {
-    const redirect = REDIRECT.exec(args[i]);
+    const word = args[i];
+    const redirect = REDIRECT.exec(word);
     if (redirect) {
       if (!redirect[1]) i++;
-    } else if (!args[i].startsWith("-") && TEST_FILE.test(args[i])) return false;
+      value = false;
+    } else if (!positional && word === "--") {
+      positional = true;
+      value = false;
+    }
+    // Why a word after a flag with no `=` is its value, with no list of Vitest flags: a flag that takes none then hides
+    // the file after it (`--run src/foo.test.ts`), which costs a wait; a value read as a file would skip the lock.
+    else if (!positional && word.startsWith("-")) value = !word.includes("=");
+    else if (value) value = false;
+    else if (TEST_FILE.test(word)) return false;
   }
   return true;
 }
