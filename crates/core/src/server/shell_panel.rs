@@ -1,5 +1,6 @@
 //! The sidebar's shell panel: one pty of its own, kept out of the tab list and out of layout.json
-//! (it has no registry row) until "Open in a pane" adopts it as a tab.
+//! (it has no registry row) until "Open in a pane" adopts it as a tab. The registry keeps its agent's turns meanwhile
+//! (`Registry::open_panel`), and the row it is adopted as takes them over.
 
 use super::AppState;
 use super::sessions::{folder_for, resolve, spawn_into_map};
@@ -30,6 +31,21 @@ pub(super) struct PanelShell {
     project: String,
 }
 
+impl PanelShell {
+    /// How the shell runs: a plain shell of its profile, in the folder it started in.
+    fn relaunch(&self) -> Relaunch {
+        Relaunch {
+            elevated: false,
+            profile_id: self.profile_id.clone(),
+            agent: None,
+            cwd: self.cwd.clone(),
+            mode: None,
+            name: self.name.clone(),
+            preset: None,
+        }
+    }
+}
+
 /// What adopting answers: only the tab's id. Only `open` answers with the folder too.
 #[derive(Serialize)]
 pub struct PanelResponse {
@@ -49,6 +65,8 @@ fn alive_panel(st: &AppState) -> Option<(String, String)> {
         return Some((tab_id, cwd));
     }
     *panel = None;
+    // Its turns went with the process; the exit callback has normally dropped them already.
+    st.0.registry.drop_panel(&tab_id);
     // The finished process is no use to anyone; drop it from the map too.
     discard_recording(st, st.remove_session(&tab_id));
     None
@@ -134,6 +152,7 @@ impl AppState {
         }
         let tab_id = panel.take().map(|p| p.tab_id)?;
         drop(panel);
+        self.0.registry.drop_panel(&tab_id);
         // The caller closes the session, which is never adopted from here.
         discard_recording(self, self.session(&tab_id));
         Some(tab_id)
@@ -199,8 +218,11 @@ pub async fn open(
             }));
         }
         // The stored one has exited: ours replaces it, and the finished process leaves the map.
+        st.0.registry.drop_panel(&other);
         discard_recording(&st, st.remove_session(&other));
     }
+    // Under the panel's lock, as adopting is: its agent's reports fold and its turns count from now, off the list.
+    st.0.registry.open_panel(&tab_id, shell.relaunch(), PANEL_GENERATION);
     *panel = Some(shell);
     Ok(Json(ShellPanelResponse {
         tab_id,
@@ -227,24 +249,13 @@ pub(super) fn take_and_adopt(st: &AppState, only: Option<&str>) -> Option<String
     }
     let shell = panel.take()?;
     let Some(session) = st.session(&shell.tab_id).filter(|s| !s.has_exited()) else {
+        st.0.registry.drop_panel(&shell.tab_id);
         discard_recording(st, st.remove_session(&shell.tab_id));
         return None;
     };
-    let tab_id = shell.tab_id;
-    adopt_session(
-        &st.0.registry,
-        &session,
-        Relaunch {
-            elevated: false,
-            profile_id: shell.profile_id,
-            agent: None,
-            cwd: shell.cwd,
-            mode: None,
-            name: shell.name,
-            preset: None,
-        },
-    );
-    Some(tab_id)
+    // The registry moves the panel's turns into the row in the same critical section that adds it.
+    adopt_session(&st.0.registry, &session, shell.relaunch());
+    Some(shell.tab_id)
 }
 
 /// Gives a running pty a registry row, with the folder its shell last reported: the panel's marks reach no row, so

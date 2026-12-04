@@ -181,6 +181,7 @@ mod tests {
         let empty = SessionsSnapshot {
             sessions: Vec::new(),
             closed: Vec::new(),
+            shell_panel: None,
         };
         let (tx, mut rx) = watch::channel(empty.clone());
         rx.borrow_and_update();

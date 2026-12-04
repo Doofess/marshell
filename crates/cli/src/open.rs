@@ -212,6 +212,7 @@ mod tests {
             Ok(SessionsSnapshot {
                 sessions: vec![sample("web", "tab-b", SessionState::Running)],
                 closed: vec![],
+                shell_panel: None,
             })
         }
         fn open(&self, tab: &str, req: &OpenRequest) -> Opened {

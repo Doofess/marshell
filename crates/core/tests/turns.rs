@@ -470,8 +470,8 @@ async fn mark_unread_is_refused_for_a_terminal_with_no_finished_turn() {
     assert_eq!(after, (Turns::default(), Turns::default()));
 }
 
-/// Opens the shell panel's shell and adopts it as a tab, as "Open in a pane" or an agent started in it does.
-async fn adopted_panel(app: &axum::Router) -> String {
+/// Opens the shell panel's shell and returns its tab. It stays in the panel, off the terminal list.
+async fn open_panel(app: &axum::Router) -> String {
     let body = serde_json::json!({ "cols": 80, "rows": 24 });
     let (status, text) = send(
         app,
@@ -482,6 +482,14 @@ async fn adopted_panel(app: &axum::Router) -> String {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{text}");
+    serde_json::from_str::<serde_json::Value>(&text).unwrap()["tab_id"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+/// Adopts the panel's shell as a tab, as "Open in a pane" or an agent started in it does, and returns its tab.
+async fn adopt_panel(app: &axum::Router) -> String {
     let (status, text) = send(app, base("POST", "/v1/shell-panel/adopt").body(Body::empty()).unwrap()).await;
     assert_eq!(status, StatusCode::OK, "{text}");
     serde_json::from_str::<serde_json::Value>(&text).unwrap()["tab_id"]
@@ -490,43 +498,125 @@ async fn adopted_panel(app: &axum::Router) -> String {
         .to_string()
 }
 
+/// `GET /v1/sessions` whole.
+async fn snapshot(app: &axum::Router) -> serde_json::Value {
+    let (status, text) = send(app, base("GET", "/v1/sessions").body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::OK);
+    serde_json::from_str(&text).unwrap()
+}
+
+/// The shell panel's turns as a client reads them from `GET /v1/sessions`: None while the panel has no shell, or while
+/// its shell is not `tab`.
+async fn panel_turns(app: &axum::Router, tab: &str) -> Option<Turns> {
+    let panel = snapshot(app).await.get("shell_panel").cloned()?;
+    (panel["tab_id"] == tab).then(|| serde_json::from_value(panel["turns"].clone()).unwrap())
+}
+
+/// One finished turn in the panel's shell, not yet adopted: a prompt, a Stop, and the hold settled.
+async fn finish_a_panel_turn(app: &axum::Router, tab: &str) -> Option<Turns> {
+    let before = panel_turns(app, tab).await.map_or(0, |t| t.finished);
+    claude(app, tab, event("UserPromptSubmit")).await;
+    claude(app, tab, event("Stop")).await;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let turns = panel_turns(app, tab).await;
+        if turns.as_ref().is_some_and(|t| t.finished > before) || Instant::now() > deadline {
+            return turns;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+/// The finished and seen counts, None while there is no panel shell to read.
+fn counts(turns: &Option<Turns>) -> Option<(u32, u32)> {
+    turns.as_ref().map(|t| (t.finished, t.seen))
+}
+
 #[tokio::test]
-async fn mark_read_and_mark_all_read_clear_unread_on_muted_and_panel_terminals() {
+async fn the_shell_panels_turns_count_are_seen_on_screen_cleared_by_mark_all_and_carried_into_its_row() {
+    let st = state();
+    let app = router(st.clone());
+    let panel = open_panel(&app).await;
+    let listed = snapshot(&app).await["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|s| s["tab_id"] == panel.as_str());
+    // Off screen: the window is focused, but only the main area's terminal is drawn.
+    view(&app, true, &[], None).await;
+    let off_screen = finish_a_panel_turn(&app, &panel).await;
+    // The panel open and drawn at its last line.
+    view(&app, true, &[&panel], None).await;
+    let shown = panel_turns(&app, &panel).await;
+    view(&app, true, &[], None).await;
+    let again = finish_a_panel_turn(&app, &panel).await;
+    assert_eq!(mark(&app, "read").await.0, StatusCode::NO_CONTENT);
+    let all_read_now = panel_turns(&app, &panel).await;
+    let last = finish_a_panel_turn(&app, &panel).await;
+    let adopted = adopt_panel(&app).await;
+    let row = turns(&app, &adopted).await;
+    let after = snapshot(&app).await.get("shell_panel").cloned();
+    stop(&st, &panel);
+
+    assert!(!listed, "the panel's shell is on the terminal list");
+    assert_eq!(counts(&off_screen), Some((1, 0)));
+    assert!(off_screen.unwrap().oldest_unread_ms.is_some());
+    assert_eq!(shown, Some(all_read(1)));
+    assert_eq!(counts(&again), Some((2, 1)));
+    assert_eq!(all_read_now, Some(all_read(2)));
+    assert_eq!(counts(&last), Some((3, 2)));
+    // Adopting carries the turns over: the row's dot is only for the turn nobody saw.
+    assert_eq!(adopted, panel);
+    assert_eq!((row.finished, row.seen), (3, 2));
+    assert_eq!(after, None);
+}
+
+#[tokio::test]
+async fn the_shell_panels_turns_go_with_its_shell_when_it_exits() {
+    let st = state();
+    let app = router(st.clone());
+    let panel = open_panel(&app).await;
+    let unread = finish_a_panel_turn(&app, &panel).await;
+    stop(&st, &panel);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut after = snapshot(&app).await.get("shell_panel").cloned();
+    while after.is_some() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        after = snapshot(&app).await.get("shell_panel").cloned();
+    }
+
+    assert_eq!(counts(&unread), Some((1, 0)));
+    assert_eq!(after, None);
+}
+
+#[tokio::test]
+async fn mark_read_and_mark_all_read_clear_unread_on_muted_terminals() {
     let st = state();
     let app = router(st.clone());
     let a = start(&app, Some("claude")).await;
     let muted = start(&app, Some("claude")).await;
-    let panel = adopted_panel(&app).await;
     let req = base("PUT", &format!("/v1/sessions/{muted}/muted"))
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(r#"{"muted":true}"#))
         .unwrap();
     assert_eq!(send(&app, req).await.0, StatusCode::NO_CONTENT);
-    for tab in [&a, &muted, &panel] {
+    for tab in [&a, &muted] {
         finish_a_turn(&app, tab).await;
     }
-    let before = [
-        turns(&app, &a).await,
-        turns(&app, &muted).await,
-        turns(&app, &panel).await,
-    ];
+    let before = [turns(&app, &a).await, turns(&app, &muted).await];
 
     assert_eq!(mark(&app, &format!("{muted}/read")).await.0, StatusCode::NO_CONTENT);
     let one = [turns(&app, &muted).await, turns(&app, &a).await];
     assert_eq!(mark(&app, "read").await.0, StatusCode::NO_CONTENT);
-    let all = [
-        turns(&app, &a).await,
-        turns(&app, &muted).await,
-        turns(&app, &panel).await,
-    ];
-    for tab in [&a, &muted, &panel] {
+    let all = [turns(&app, &a).await, turns(&app, &muted).await];
+    for tab in [&a, &muted] {
         stop(&st, tab);
     }
 
     assert!(before.iter().all(|t| (t.finished, t.seen) == (1, 0)), "{before:?}");
     assert_eq!(one[0], all_read(1));
     assert_eq!((one[1].finished, one[1].seen), (1, 0));
-    assert_eq!(all, [all_read(1), all_read(1), all_read(1)]);
+    assert_eq!(all, [all_read(1), all_read(1)]);
 }
 
 #[tokio::test]

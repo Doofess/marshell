@@ -788,6 +788,7 @@ mod tests {
         SessionsSnapshot {
             sessions: rows,
             closed: Vec::new(),
+            shell_panel: None,
         }
     }
 

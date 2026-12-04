@@ -416,6 +416,19 @@ pub struct SessionsSnapshot {
     pub sessions: Vec<SessionInfo>,
     /// Recently closed sessions, newest first.
     pub closed: Vec<SessionInfo>,
+    /// The sidebar's shell panel while it holds a shell that is not on the list: its terminal has no row until it is
+    /// adopted, so its turns are told here ("Mark all terminals read" covers it). None while the panel has no shell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub shell_panel: Option<ShellPanelTurns>,
+}
+
+/// The shell panel's terminal and its turns, counted and seen as a row's are. Adopting it as a tab carries them over.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ShellPanelTurns {
+    pub tab_id: String,
+    pub turns: Turns,
 }
 
 /// One tab as layout.json remembers it. Enough to list it as Ended and to start it again with Resume.

@@ -155,6 +155,7 @@ mod tests {
                 turns: Default::default(),
             }],
             closed: Vec::new(),
+            shell_panel: None,
         }
     }
 
