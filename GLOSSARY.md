@@ -45,6 +45,9 @@ An AI Agent is an autonomous software system—not just a language model—that 
 **Prompt**:
 In an AI agent system, a Prompt is the structured text (and multimodal input) assembled by the harness and sent to the LLM at every turn of the agent loop to define its identity, rules, available tools, context, and current task.
 
+**Token**:
+A Token is the atomic unit of text (a word, subword chunk, punctuation mark, whitespace, or byte sequence) that an LLM actually reads and generates.
+
 **Context window**:
 A Context Window is the maximum number of tokens (chunks of text—roughly ~0.75 words or ~4 characters per token in English) that an LLM can process and attend to in a single inference pass.
 
