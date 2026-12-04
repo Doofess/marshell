@@ -9,7 +9,7 @@ type Group = { title: string; rows: Row[] };
 const GROUPS: Array<Command["group"]> = ["Terminals", "In the terminal", "Window", "App"];
 /** What the key cell says for a command the sheet lists with no key (`Command.onSheet`). */
 const NOT_BOUND = "Not bound";
-const isNav =(c: Command) => (NAV_COMMAND_IDS as readonly string[]).includes(c.id);
+const isNav = (c: Command) => (NAV_COMMAND_IDS as readonly string[]).includes(c.id);
 
 /**
  * The cheat sheet's rows, grouped. The navigation chords come first. With `runs`,
