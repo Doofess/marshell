@@ -234,6 +234,32 @@ pub struct SessionInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub references: Option<ReferenceNote>,
+    /// The agent's finished turns in this terminal and how many the person has seen. Absent while no turn has finished.
+    /// Kept for the life of the tab's process: a restart of the app, a Restart, a Resume and a Reopen start from none.
+    #[serde(default, skip_serializing_if = "Turns::is_empty")]
+    #[ts(optional, as = "Option<Turns>")]
+    pub turns: Turns,
+}
+
+/// A terminal's finished turns: an agent's turn counts when its row changes into Done or Error by the CLI's own report,
+/// or when the CLI's status fold reports a failed turn. The terminal is unread while `seen` is below `finished`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Turns {
+    pub finished: u32,
+    /// Never above `finished`.
+    pub seen: u32,
+    /// When the oldest unread turn finished, in ms since the Unix epoch. None while nothing is unread. Mark unread sets
+    /// it to the last turn's finish time.
+    #[ts(type = "number | null")]
+    pub oldest_unread_ms: Option<u64>,
+}
+
+impl Turns {
+    /// No turn has finished.
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 impl SessionInfo {
@@ -2318,7 +2344,12 @@ impl Default for NotifySettings {
 #[ts(export)]
 pub struct UiView {
     pub window_focused: bool,
+    /// The terminals drawn at their last line with no hiding view over them: the main area's and the shell panel's.
     pub visible_tabs: Vec<String>,
+    /// The terminal the main area draws, whatever its scroll and whether the window has focus. None while a hiding view
+    /// covers the main area. An app from before it sends none.
+    #[serde(default)]
+    pub main_tab: Option<String>,
 }
 
 /// A file the core found for the user to import from (the core only reads it).
@@ -2567,6 +2598,7 @@ mod tests {
         let view = UiView {
             window_focused: true,
             visible_tabs: vec!["a".into(), "b".into()],
+            main_tab: None,
         };
         let json = serde_json::to_string(&view).unwrap();
         assert_eq!(serde_json::from_str::<UiView>(&json).unwrap(), view);
@@ -2640,6 +2672,7 @@ mod tests {
             script: None,
             setup: None,
             references: None,
+            turns: Default::default(),
         };
         let mut value = serde_json::to_value(&info).unwrap();
         value.as_object_mut().unwrap().remove("muted");

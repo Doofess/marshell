@@ -67,6 +67,7 @@ async fn put_view(app: &axum::Router, focused: bool) {
     let view = UiView {
         window_focused: focused,
         visible_tabs: vec!["t1".into()],
+        main_tab: None,
     };
     let req = base("PUT", "/v1/ui/view")
         .body(Body::from(serde_json::to_vec(&view).unwrap()))

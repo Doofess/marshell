@@ -129,6 +129,7 @@ pub struct CoreConfig {
 }
 
 /// The view with a hidden window counted as unfocused: the shell's visibility wins over the webview's last report.
+/// `main_tab` stays as reported: hiding to the tray never releases Mark unread's hold.
 fn effective(reported: &marshell_protocol::api::UiView, hidden: bool) -> marshell_protocol::api::UiView {
     let mut view = reported.clone();
     if hidden {
@@ -136,6 +137,15 @@ fn effective(reported: &marshell_protocol::api::UiView, hidden: bool) -> marshel
         view.visible_tabs.clear();
     }
     view
+}
+
+/// `effective` of the channel's current view, for a reader that outlives the call: it holds the channel and the flag,
+/// not the state. Each read borrows the channel only to clone the view.
+fn view_reader_of(
+    view: tokio::sync::watch::Receiver<marshell_protocol::api::UiView>,
+    hidden: Arc<AtomicBool>,
+) -> impl Fn() -> marshell_protocol::api::UiView + Send + Sync + 'static {
+    move || effective(&view.borrow(), hidden.load(Ordering::SeqCst))
 }
 
 /// Runs `<exe> <args>` and returns its exit code and output; `None` when it can't start or times out.
@@ -351,6 +361,10 @@ struct Inner {
     previews: crate::diagnostics::export::Previews,
     /// What the UI last reported it shows, for the notifier to read.
     view: tokio::sync::watch::Sender<marshell_protocol::api::UiView>,
+    /// Taken by `report_view` across storing a report and applying it to the registry, so two reports that race are
+    /// applied in the order they were stored. Lock order: this, then the registry's lock; nothing takes them the other
+    /// way round.
+    view_order: Mutex<()>,
     notify_paused: Arc<AtomicBool>,
     window_hidden: Arc<AtomicBool>,
     focus: Option<FocusSink>,
@@ -412,6 +426,14 @@ impl AppState {
             preset: tab.preset.clone(),
             elevated: tab.elevated,
         });
+        let (view, _) = tokio::sync::watch::channel(marshell_protocol::api::UiView {
+            window_focused: false,
+            visible_tabs: Vec::new(),
+            main_tab: None,
+        });
+        let window_hidden: Arc<AtomicBool> = Arc::default();
+        // A turn that finishes on a tab on screen is seen at once: the app reports a view only when it changes.
+        registry.set_view_source(Arc::new(view_reader_of(view.subscribe(), window_hidden.clone())));
         let shell_dir = match crate::shell::install(&home) {
             Ok(dir) => Some(dir),
             Err(err) => {
@@ -498,13 +520,10 @@ impl AppState {
             running_distros: running_distros_of_wsl,
             sampler: Mutex::new(crate::diagnostics::perf::Sampler::new()),
             previews: crate::diagnostics::export::Previews::default(),
-            view: tokio::sync::watch::channel(marshell_protocol::api::UiView {
-                window_focused: false,
-                visible_tabs: Vec::new(),
-            })
-            .0,
+            view,
+            view_order: Mutex::new(()),
             notify_paused: Arc::default(),
-            window_hidden: Arc::default(),
+            window_hidden,
             focus: None,
             elevated_spawner: production_elevated_spawner(),
             doctor: crate::doctor::DoctorState::default(),
@@ -553,7 +572,11 @@ impl AppState {
     pub(crate) fn with_notification_flags(mut self, paused: Arc<AtomicBool>, hidden: Arc<AtomicBool>) -> Self {
         let inner = Arc::get_mut(&mut self.0).expect("with_notification_flags runs before the state is shared");
         inner.notify_paused = paused;
-        inner.window_hidden = hidden;
+        inner.window_hidden = hidden.clone();
+        // The registry's reader must follow the shared flag, not the one this state started with.
+        inner
+            .registry
+            .set_view_source(Arc::new(view_reader_of(inner.view.subscribe(), hidden)));
         self
     }
     /// Names Claude Code's settings file, in place of the environment. Call it before the state is cloned.
@@ -1074,9 +1097,12 @@ impl AppState {
     }
     /// Records what the UI reports it shows.
     pub fn report_view(&self, view: marshell_protocol::api::UiView) {
+        let _order = self.0.view_order.lock().unwrap();
+        let applied = effective(&view, self.0.window_hidden.load(Ordering::SeqCst));
+        // Stored first: a turn that finishes before the registry applies this reads it, so the two agree.
         self.0.view.send_replace(view);
-        // What the person is looking at in a focused window has had their attention.
-        self.registry().clear_attention_seen(&self.effective_view());
+        // What the person is looking at in a focused window has been seen: its turns and its attention.
+        self.registry().apply_view(&applied);
     }
     pub fn notify_paused(&self) -> bool {
         self.0.notify_paused.load(Ordering::SeqCst)
@@ -1091,9 +1117,7 @@ impl AppState {
     /// `effective_view` for a callback that outlives the call. It holds the channel and the flag, not
     /// the state: the state owns the sessions that own the callback.
     pub(crate) fn view_reader(&self) -> impl Fn() -> marshell_protocol::api::UiView + Send + Sync + 'static {
-        let view = self.0.view.subscribe();
-        let hidden = self.0.window_hidden.clone();
-        move || effective(&view.borrow(), hidden.load(Ordering::SeqCst))
+        view_reader_of(self.0.view.subscribe(), self.0.window_hidden.clone())
     }
     /// The window lost focus, as the shell saw it. A webview that died or hung while focused can no longer say
     /// so, and its last report would otherwise keep every notification back.
@@ -1460,6 +1484,9 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/sessions", get(sessions::list).post(sessions::create))
         .route("/v1/sessions/reorder", post(sessions::reorder))
         .route("/v1/sessions/reopen", post(sessions::reopen))
+        .route("/v1/sessions/read", post(sessions::mark_all_read))
+        .route("/v1/sessions/{tab}/unread", post(sessions::mark_unread))
+        .route("/v1/sessions/{tab}/read", post(sessions::mark_read))
         .route("/v1/sessions/{tab}/resume", post(sessions::resume))
         .route("/v1/sessions/{tab}/bookmark", post(history::bookmark_now))
         .route("/v1/sessions/{tab}/restart", post(sessions::restart))

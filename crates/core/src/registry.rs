@@ -2,8 +2,10 @@
 //! The UI never invents any of these; it reads them from `snapshot()` or
 //! follows `subscribe()`.
 
+mod turns;
+
 use std::collections::VecDeque;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use crate::pty::Mark;
@@ -54,6 +56,31 @@ pub struct Relaunch {
     /// Runs as administrator through the elevated helper. A restart, resume or reopen starts it elevated again
     /// (a new UAC prompt) and never falls back to an ordinary start.
     pub elevated: bool,
+}
+
+/// What a CLI's status fold made of one report, for `update_live_turn`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Fold {
+    pub live: LiveStatus,
+    /// The report ended a turn that failed, though `live` is not Error.
+    pub failed_turn: bool,
+}
+
+impl From<LiveStatus> for Fold {
+    fn from(live: LiveStatus) -> Self {
+        Fold {
+            live,
+            failed_turn: false,
+        }
+    }
+}
+
+/// Why `mark_unread` said no.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarkRefusal {
+    NotFound,
+    /// No turn has finished in the tab's process: there is nothing to turn back to unread.
+    NoTurn,
 }
 
 /// Why `begin_resume` said no.
@@ -111,6 +138,8 @@ pub struct Entry {
     /// The session id of the last SessionEnd a hook reported for this process: a hook of that session that arrives
     /// later (a status line) must not mark the row again. Reset by a restart or resume. Not serialized.
     ended_session: Option<String>,
+    /// Beside `info.turns`: when the last turn finished. Reset with the turns by a restart or resume. Not serialized.
+    turn_state: turns::TurnState,
 }
 
 impl Entry {
@@ -208,6 +237,18 @@ impl Entry {
         }
     }
 
+    /// The one counting point: every writer of a finished turn's status calls this after it set `info.live`, with the
+    /// status's turn key from before. Counts a turn that finished since then (`turns::finished`), seen at once when
+    /// `view` (read only then) shows the tab.
+    fn count_turn(&mut self, prev: Option<(LiveState, u64)>, failed: bool, view: &ViewSource) {
+        if let Some(live) = &self.info.live
+            && turns::finished(prev, live, failed)
+        {
+            let on_screen = turns::on_screen(&view(), &self.info.tab_id);
+            self.turn_state.count(&mut self.info.turns, live.since_ms, on_screen);
+        }
+    }
+
     fn clear_stuck_outside_working(&mut self) {
         match self.info.live.as_ref().map(|live| live.state) {
             None | Some(LiveState::Ended) => {
@@ -229,6 +270,8 @@ struct State {
     last_generation: u64,
     /// Newest first.
     closed: VecDeque<Entry>,
+    /// The tab the main area drew at the last view report (`UiView::main_tab`), for Mark unread's hold.
+    main_tab: Option<String>,
 }
 
 impl State {
@@ -245,9 +288,16 @@ impl State {
     }
 }
 
+/// What the person sees now, as the notifier reads it: the app's last view report with the window's hidden state
+/// applied (`AppState::effective_view`).
+pub type ViewSource = Arc<dyn Fn() -> UiView + Send + Sync>;
+
 pub struct Registry {
     state: Mutex<State>,
     tx: watch::Sender<SessionsSnapshot>,
+    /// Read when a turn finishes, to see it at once on a tab on screen. Called under the state lock: it must take no
+    /// lock that a holder of a `watch::Ref` or of a view source waits on while it wants the state lock.
+    view: RwLock<ViewSource>,
 }
 
 impl Default for Registry {
@@ -262,12 +312,29 @@ impl Registry {
             open: Vec::new(),
             last_generation: 0,
             closed: VecDeque::new(),
+            main_tab: None,
         };
         let (tx, _rx) = watch::channel(state.snapshot());
+        let nothing_seen: ViewSource = Arc::new(|| UiView {
+            window_focused: false,
+            visible_tabs: Vec::new(),
+            main_tab: None,
+        });
         Self {
             state: Mutex::new(state),
             tx,
+            view: RwLock::new(nothing_seen),
         }
+    }
+
+    /// Where a finished turn reads what the person sees. Until it is set, nothing is on screen.
+    pub fn set_view_source(&self, view: ViewSource) {
+        *self.view.write().unwrap() = view;
+    }
+
+    /// The view source, cloned before the state lock is taken so the two locks are never held together.
+    fn view_source(&self) -> ViewSource {
+        self.view.read().unwrap().clone()
     }
 
     /// Adds a Running row at the end and returns the generation of the process about to start. Two rows may have the
@@ -344,6 +411,7 @@ impl Registry {
                 script,
                 setup,
                 references: None,
+                turns: Default::default(),
             },
             spec: relaunch,
             generation,
@@ -361,6 +429,7 @@ impl Registry {
             foreground_from_hooks: false,
             executed_seen: false,
             ended_session: None,
+            turn_state: Default::default(),
         });
         self.tx.send_replace(state.snapshot());
     }
@@ -399,6 +468,7 @@ impl Registry {
                     script: None,
                     setup: None,
                     references: None,
+                    turns: Default::default(),
                 },
                 spec: relaunch_of(tab),
                 generation,
@@ -416,6 +486,7 @@ impl Registry {
                 foreground_from_hooks: false,
                 executed_seen: false,
                 ended_session: None,
+                turn_state: Default::default(),
             });
         }
         self.tx.send_replace(state.snapshot());
@@ -472,6 +543,9 @@ impl Registry {
         entry.info.subfolder = crate::projects::subfolder_of(&entry.spec.cwd, &entry.info.project);
         entry.generation = generation;
         entry.session_started = false;
+        // A new process has no turns, and no Mark unread hold.
+        entry.info.turns = Default::default();
+        entry.turn_state = Default::default();
         let relaunch = entry.spec.clone();
         self.tx.send_replace(state.snapshot());
         Ok((relaunch, previous, generation))
@@ -506,6 +580,9 @@ impl Registry {
         entry.info.subfolder = crate::projects::subfolder_of(&entry.spec.cwd, &entry.info.project);
         entry.generation = generation;
         entry.session_started = false;
+        // A new process has no turns, and no Mark unread hold.
+        entry.info.turns = Default::default();
+        entry.turn_state = Default::default();
         let relaunch = entry.spec.clone();
         self.tx.send_replace(state.snapshot());
         Ok((relaunch, generation))
@@ -909,6 +986,78 @@ impl Registry {
         }
     }
 
+    /// Applies a view report, already counted unfocused and empty for a hidden window (`AppState::effective_view`), in
+    /// one critical section: its main-area tab moves each Mark unread hold on, then each tab it shows
+    /// (`turns::on_screen`) has its finished turns seen, unless still held, and its attention cleared. Broadcasts once,
+    /// only on a change.
+    pub fn apply_view(&self, view: &UiView) {
+        let mut state = self.state.lock().unwrap();
+        state.main_tab = view.main_tab.clone();
+        let mut changed = false;
+        for entry in state.open.iter_mut() {
+            entry
+                .turn_state
+                .follow_main(view.main_tab.as_deref() == Some(entry.info.tab_id.as_str()));
+            if !turns::on_screen(view, &entry.info.tab_id) {
+                continue;
+            }
+            changed |= entry.turn_state.see(&mut entry.info.turns);
+            if !entry.agent_prompt {
+                changed |= entry.drop_attention();
+            }
+        }
+        if changed {
+            self.tx.send_replace(state.snapshot());
+        }
+    }
+
+    /// Mark unread: the tab's last finished turn is unread again, and stays so until the main area has shown something
+    /// else and then this tab again. Refused for an unknown tab and for one with no finished turn. Broadcasts on a
+    /// change.
+    pub fn mark_unread(&self, tab_id: &str) -> Result<(), MarkRefusal> {
+        let mut state = self.state.lock().unwrap();
+        let on_main = state.main_tab.as_deref() == Some(tab_id);
+        let entry = state
+            .open
+            .iter_mut()
+            .find(|e| e.info.tab_id == tab_id)
+            .ok_or(MarkRefusal::NotFound)?;
+        let before = entry.info.turns.clone();
+        if !entry.turn_state.mark_unread(&mut entry.info.turns, on_main) {
+            return Err(MarkRefusal::NoTurn);
+        }
+        if entry.info.turns != before {
+            self.tx.send_replace(state.snapshot());
+        }
+        Ok(())
+    }
+
+    /// Mark read: every finished turn of the tab is seen, and a Mark unread hold is over. False for an unknown tab.
+    /// Broadcasts on a change.
+    pub fn mark_read(&self, tab_id: &str) -> bool {
+        let mut state = self.state.lock().unwrap();
+        let Some(entry) = state.open.iter_mut().find(|e| e.info.tab_id == tab_id) else {
+            return false;
+        };
+        if entry.turn_state.mark_read(&mut entry.info.turns) {
+            self.tx.send_replace(state.snapshot());
+        }
+        true
+    }
+
+    /// Mark all read: `mark_read` for every open tab, muted ones and the one adopted from the shell panel included.
+    /// Broadcasts once, on a change.
+    pub fn mark_all_read(&self) {
+        let mut state = self.state.lock().unwrap();
+        let mut changed = false;
+        for entry in state.open.iter_mut() {
+            changed |= entry.turn_state.mark_read(&mut entry.info.turns);
+        }
+        if changed {
+            self.tx.send_replace(state.snapshot());
+        }
+    }
+
     /// The person is looking at these sessions: with the window focused, their attention is seen.
     /// Broadcasts only on a change.
     pub fn clear_attention_seen(&self, view: &UiView) {
@@ -1018,15 +1167,28 @@ impl Registry {
 
     /// Folds a report from the agent into the tab's live status: `f` gets the current one and
     /// returns the next, or None to leave it. Applied only to an open Running row. Live status
-    /// replaces any output activity. Broadcasts only on a change.
+    /// replaces any output activity. A change into Done or Error is a finished turn. Broadcasts only on a change.
     pub fn update_live(&self, tab_id: &str, f: impl FnOnce(Option<&LiveStatus>) -> Option<LiveStatus>) {
+        self.update_live_turn(tab_id, |prev| f(prev).map(Fold::from));
+    }
+
+    /// `update_live`, for a fold that can also say its event ended a turn that failed while the row shows another
+    /// state (Copilot CLI's unrecoverable `errorOccurred` leaves the row Idle with the error's words). Such a turn
+    /// counts once: a repeat that keeps the status's state and time is the same turn.
+    pub fn update_live_turn(&self, tab_id: &str, f: impl FnOnce(Option<&LiveStatus>) -> Option<Fold>) {
+        let view = self.view_source();
         let mut state = self.state.lock().unwrap();
         if let Some(entry) = state.open.iter_mut().find(|e| e.info.tab_id == tab_id)
             && entry.info.state == SessionState::Running
-            && let Some(next) = f(entry.info.live.as_ref())
+            && let Some(Fold {
+                live: next,
+                failed_turn,
+            }) = f(entry.info.live.as_ref())
             && entry.info.live.as_ref() != Some(&next)
         {
+            let prev = turns::key(entry.info.live.as_ref());
             entry.info.live = Some(next);
+            entry.count_turn(prev, failed_turn, &view);
             entry.clear_stuck_outside_working();
             entry.info.activity = None;
             entry.drop_attention();
@@ -1180,16 +1342,19 @@ impl Registry {
     /// row still Working and waiting. Broadcasts once and returns true on a change;
     /// otherwise changes nothing and returns false.
     pub fn settle_subagent_wait(&self, tab_id: &str) -> bool {
+        let view = self.view_source();
         let mut state = self.state.lock().unwrap();
         if let Some(entry) = state.open.iter_mut().find(|e| e.info.tab_id == tab_id)
             && entry.awaits_subagents_end()
             && let Some(live) = entry.info.live.as_mut()
         {
+            let prev = turns::key(Some(live));
             live.state = LiveState::Done;
             live.phrase = "Done".to_string();
             live.since_ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_millis() as u64);
+            entry.count_turn(prev, false, &view);
             entry.clear_stuck_outside_working();
             entry.waiting = false;
             entry.pending_done = None;
@@ -1220,11 +1385,13 @@ impl Registry {
     /// of the Stop, over whatever a status line said since (or as the whole status when the row had
     /// none). Broadcasts once; otherwise changes nothing.
     pub fn settle_done(&self, tab_id: &str) {
+        let view = self.view_source();
         let mut state = self.state.lock().unwrap();
         if let Some(entry) = state.open.iter_mut().find(|e| e.info.tab_id == tab_id)
             && let Some(done) = entry.pending_done.take()
             && entry.info.state == SessionState::Running
         {
+            let prev = turns::key(entry.info.live.as_ref());
             if let Some(live) = entry.info.live.as_mut() {
                 live.state = done.state;
                 live.phrase = done.phrase;
@@ -1238,6 +1405,7 @@ impl Registry {
             } else {
                 return;
             }
+            entry.count_turn(prev, false, &view);
             entry.clear_stuck_outside_working();
             self.tx.send_replace(state.snapshot());
         }
@@ -2677,6 +2845,7 @@ mod tests {
         UiView {
             window_focused: false,
             visible_tabs: Vec::new(),
+            main_tab: None,
         }
     }
 
@@ -2690,6 +2859,7 @@ mod tests {
         let seen = UiView {
             window_focused: true,
             visible_tabs: vec!["a".into()],
+            main_tab: None,
         };
         reg.mark("a", Mark::Notify(Some("Build done".into())), &seen);
         reg.mark("a", Mark::Bell, &seen);
@@ -2703,10 +2873,12 @@ mod tests {
             UiView {
                 window_focused: false,
                 visible_tabs: vec!["a".into()],
+                main_tab: None,
             },
             UiView {
                 window_focused: true,
                 visible_tabs: vec!["b".into()],
+                main_tab: None,
             },
             away(),
         ];
@@ -2742,6 +2914,7 @@ mod tests {
         reg.clear_attention_seen(&UiView {
             window_focused: true,
             visible_tabs: vec!["a".into()],
+            main_tab: None,
         });
         assert!(row(&reg, "a").attention.is_some());
         // An unknown tab is ignored.
@@ -2964,6 +3137,7 @@ mod tests {
         reg.clear_attention_seen(&UiView {
             window_focused: true,
             visible_tabs: vec!["a".into()],
+            main_tab: None,
         });
         assert_eq!(row(&reg, "a").attention, None);
         assert!(row(&reg, "b").attention.is_some());
@@ -2977,6 +3151,7 @@ mod tests {
         reg.clear_attention_seen(&UiView {
             window_focused: false,
             visible_tabs: vec!["a".into()],
+            main_tab: None,
         });
         assert!(row(&reg, "a").attention.is_some());
     }

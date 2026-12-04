@@ -341,6 +341,7 @@ mod tests {
         let view = marshell_protocol::api::UiView {
             window_focused: true,
             visible_tabs: vec!["t1".into()],
+            main_tab: None,
         };
         state.report_view(view.clone());
         assert!(!state.effective_view().window_focused);
@@ -378,6 +379,7 @@ mod tests {
             state.report_view(marshell_protocol::api::UiView {
                 window_focused: true,
                 visible_tabs: vec!["t1".into()],
+                main_tab: None,
             });
             state.view()
         };

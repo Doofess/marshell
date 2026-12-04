@@ -182,6 +182,7 @@ impl Engine {
             view: UiView {
                 window_focused: false,
                 visible_tabs: Vec::new(),
+                main_tab: None,
             },
             tabs: HashMap::new(),
             windows: HashMap::new(),
@@ -730,6 +731,7 @@ mod tests {
             script: None,
             setup: None,
             references: None,
+            turns: Default::default(),
         }
     }
 
@@ -827,6 +829,7 @@ mod tests {
                 UiView {
                     window_focused: focused,
                     visible_tabs: tabs.iter().map(|t| t.to_string()).collect(),
+                    main_tab: None,
                 },
                 now,
             );
@@ -1503,6 +1506,46 @@ mod tests {
         h.view(30.0, true, &["t2"]);
         h.view(31.0, false, &["t2"]);
         assert_eq!(h.tick(61.0).len(), 1);
+    }
+
+    /// The main area draws t1 but it isn't at its last line, or a view covers it: `visible_tabs` leaves it out.
+    fn view_covered(h: &mut H, secs: f64, focused: bool) {
+        let now = h.at(secs);
+        h.e.set_view(
+            UiView {
+                window_focused: focused,
+                visible_tabs: Vec::new(),
+                main_tab: Some("t1".into()),
+            },
+            now,
+        );
+    }
+
+    #[test]
+    fn time_covered_or_scrolled_up_in_a_focused_window_counts_as_out_of_sight_for_done() {
+        let mut h = H::new();
+        h.obs(0.0, vec![working(1, 1)], &[]);
+        view_covered(&mut h, 1.0, true);
+        view_covered(&mut h, 40.0, false);
+        let req = only(h.obs(41.0, vec![done(1, 5)], &[]));
+        assert_eq!(banner(&req).title, "s1 is done");
+        // The same window with t1 at its last line saw it: no banner within the 30 s.
+        let mut h = H::new();
+        h.obs(0.0, vec![working(1, 1)], &[]);
+        h.view(1.0, true, &["t1"]);
+        h.view(40.0, false, &["t1"]);
+        assert!(h.obs(41.0, vec![done(1, 5)], &[]).is_empty());
+    }
+
+    #[test]
+    fn a_request_on_a_covered_tab_keeps_its_reminder() {
+        let mut h = H::new();
+        h.obs(0.0, vec![idle(1)], &[]);
+        h.obs(1.0, vec![question(1, 5)], &[]);
+        view_covered(&mut h, 30.0, true);
+        view_covered(&mut h, 31.0, false);
+        let req = only(h.tick(61.0));
+        assert_eq!(banner(&req).body, "s1 has waited 1 min for an answer");
     }
 
     #[test]

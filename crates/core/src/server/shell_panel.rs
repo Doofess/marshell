@@ -113,6 +113,7 @@ impl AppState {
             script: None,
             setup: None,
             references: None,
+            turns: Default::default(),
         })
     }
 

@@ -1110,7 +1110,8 @@ async fn ui_view_put_is_visible_through_the_state() {
         *view.borrow(),
         marshell_protocol::api::UiView {
             window_focused: false,
-            visible_tabs: vec![]
+            visible_tabs: vec![],
+            main_tab: None
         }
     );
     let body = serde_json::json!({ "window_focused": true, "visible_tabs": ["a", "b"] });
@@ -1120,7 +1121,8 @@ async fn ui_view_put_is_visible_through_the_state() {
         *view.borrow(),
         marshell_protocol::api::UiView {
             window_focused: true,
-            visible_tabs: vec!["a".into(), "b".into()]
+            visible_tabs: vec!["a".into(), "b".into()],
+            main_tab: None
         }
     );
 }
