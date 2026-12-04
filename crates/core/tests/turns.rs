@@ -572,6 +572,57 @@ async fn the_shell_panels_turns_count_are_seen_on_screen_cleared_by_mark_all_and
 }
 
 #[tokio::test]
+async fn a_stop_held_in_the_panel_when_it_is_adopted_counts_in_its_row() {
+    let st = state();
+    let app = router(st.clone());
+    let panel = open_panel(&app).await;
+    claude(&app, &panel, event("UserPromptSubmit")).await;
+    claude(&app, &panel, event("Stop")).await;
+    // Adopted while the Stop is still held (`SETTLE`): the hold settles in the row.
+    let adopted = adopt_panel(&app).await;
+    let after = finished(&app, &adopted, 1).await;
+    let state = live_state(&app, &adopted).await;
+    stop(&st, &adopted);
+
+    assert_eq!((after.finished, after.seen), (1, 0));
+    assert_eq!(state, LiveState::Done);
+}
+
+#[tokio::test]
+async fn a_subagent_wait_in_the_panel_when_it_is_adopted_counts_in_its_row() {
+    let st = state();
+    let app = router(st.clone());
+    let panel = open_panel(&app).await;
+    let subagent = |event: &str, id: &str| serde_json::json!({ "hook_event_name": event, "agent_id": id });
+    claude(&app, &panel, event("UserPromptSubmit")).await;
+    claude(&app, &panel, subagent("SubagentStart", "a")).await;
+    claude(&app, &panel, subagent("SubagentStart", "b")).await;
+    claude(
+        &app,
+        &panel,
+        serde_json::json!({ "hook_event_name": "Stop", "background_tasks": [
+            { "id": "a", "type": "subagent", "status": "running" },
+            { "id": "b", "type": "subagent", "status": "running" }
+        ] }),
+    )
+    .await;
+    // Adopted while the main turn waits for two subagents: the row goes on waiting for both.
+    let adopted = adopt_panel(&app).await;
+    claude(&app, &adopted, subagent("SubagentStop", "a")).await;
+    // Well past the 200 ms wait: with `b` still running, nothing has finished.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let one_left = turns(&app, &adopted).await;
+    claude(&app, &adopted, subagent("SubagentStop", "b")).await;
+    let after = finished(&app, &adopted, 1).await;
+    let state = live_state(&app, &adopted).await;
+    stop(&st, &adopted);
+
+    assert_eq!(one_left, Turns::default());
+    assert_eq!((after.finished, after.seen), (1, 0));
+    assert_eq!(state, LiveState::Done);
+}
+
+#[tokio::test]
 async fn the_shell_panels_turns_go_with_its_shell_when_it_exits() {
     let st = state();
     let app = router(st.clone());
