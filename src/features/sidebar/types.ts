@@ -49,6 +49,8 @@ export type RowModel = {
   /** Undefined hides the ring. */
   contextPct?: number;
   muted?: boolean;
+  /** Its unread check came from Mark unread, not from a cycle finishing: the glyph does not draw it in. */
+  marked?: boolean;
   elevated?: boolean;
   mode?: Mode;
   model?: string;

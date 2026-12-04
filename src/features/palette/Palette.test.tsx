@@ -130,6 +130,12 @@ describe("Palette: open terminals, found by their text", () => {
     for (const g of rows(mutedSessions)) expect(g).toContain("data-muted");
     for (const g of rows(PALETTE_SESSIONS)) expect(g).not.toContain("data-muted");
   });
+  it("marks the glyph of a terminal the person marked unread, so its check does not redraw here either", () => {
+    const glyphs = (sessions: typeof PALETTE_SESSIONS) =>
+      [...renderToStaticMarkup(<Palette view={{ query: "", activeIndex: 0 }} sessions={sessions} os="windows" />).matchAll(/<svg class="status-glyph"[^>]*>/g)].map((m) => m[0]);
+    for (const g of glyphs(PALETTE_SESSIONS.map((s) => ({ ...s, marked: true })))) expect(g).toContain("data-marked");
+    for (const g of glyphs(PALETTE_SESSIONS)) expect(g).not.toContain("data-marked");
+  });
   it("lists the terminals and every command", () => {
     expect(options(h)).toBe(PALETTE_SESSIONS.length + COMMANDS.length);
   });

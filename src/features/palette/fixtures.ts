@@ -3,7 +3,7 @@ import type { GlyphKind } from "../../components/StatusGlyph/glyphs";
 import type { SessionRef } from "../launcher/filter";
 
 /** What the palette needs to list a session: its id, where it runs, what it runs, and what it is doing. */
-export type PaletteSession = SessionRef & { kind: SessionKind; status: GlyphKind; muted?: boolean; twin?: { index: number; of: number } };
+export type PaletteSession = SessionRef & { kind: SessionKind; status: GlyphKind; muted?: boolean; marked?: boolean; twin?: { index: number; of: number } };
 
 /**
  * Open sessions in the stories, in the sidebar's order. Three are manual CLIs.

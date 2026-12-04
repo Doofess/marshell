@@ -21,6 +21,11 @@ describe("AllSessionsMenu", () => {
     for (const g of glyphs(twenty.map((r) => ({ ...r, muted: true })))) expect(g).toContain("data-muted");
     for (const g of glyphs(twenty.map((r) => ({ ...r, muted: false })))) expect(g).not.toContain("data-muted");
   });
+  it("marks the glyph of a terminal the person marked unread, so its check does not redraw here either", () => {
+    const glyphs = (rows: typeof twenty) => [...html({ rows }).matchAll(/<svg class="status-glyph"[^>]*>/g)].map((m) => m[0]);
+    for (const g of glyphs(twenty.map((r) => ({ ...r, marked: true })))) expect(g).toContain("data-marked");
+    for (const g of glyphs(twenty)) expect(g).not.toContain("data-marked");
+  });
   it("takes its own title, and counts what it holds", () => {
     const h = html({ title: "Needs you" });
     expect(h).toContain('aria-label="Needs you"');

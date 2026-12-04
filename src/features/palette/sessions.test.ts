@@ -15,6 +15,11 @@ describe("paletteSessions: the sidebar's rows, as the palette lists them", () =>
     expect(muted[0]).toMatchObject({ muted: true });
     expect(muted[1]).not.toHaveProperty("muted");
   });
+  it("carries a marked row's mark, so the palette's check does not redraw after Mark unread", () => {
+    const marked = paletteSessions([{ ...FIXTURES[0]!, marked: true }, { ...FIXTURES[1]! }]);
+    expect(marked[0]).toMatchObject({ marked: true });
+    expect(marked[1]).not.toHaveProperty("marked");
+  });
   it("keeps the sidebar's order and carries no number", () => {
     expect(out.map((s) => s.id)).toEqual(FIXTURES.map((r) => r.id));
     for (const s of out) expect(s).not.toHaveProperty("number");

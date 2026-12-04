@@ -64,4 +64,8 @@ describe("motion.css", () => {
     expect(css).toMatch(/\.status-glyph\[data-muted\][^{]*\.g-check[^{]*\{[^}]*animation:\s*none/);
     expect(css).not.toMatch(/\.(session-row|rail__item)\[data-muted\][^{]*\.g-check/);
   });
+  it("plays the check's draw only when a cycle finished: a glyph the person marked unread does not redraw it", () => {
+    expect(css).toMatch(/\.status-glyph[^{]*\[data-marked\][^{]*\.g-check[^{]*\{[^}]*animation:\s*none/);
+    expect(css).toMatch(/\.status-glyph\[data-kind="done-unseen"\] \.g-check\s*\{[^}]*animation:\s*g-draw/);
+  });
 });

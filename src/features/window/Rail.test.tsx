@@ -81,6 +81,11 @@ describe("Rail (unread)", () => {
     expect(/<svg class="status-glyph"[^>]*>/.exec(muted[0]!)![0]).toContain("data-muted");
     expect(muted[1]).not.toContain("data-muted");
   });
+  it("marks the glyph of a session the person marked unread, so its check does not redraw", () => {
+    const glyph = (row: RowModel) => /<svg class="status-glyph"[^>]*>/.exec(items(renderToStaticMarkup(<Rail rows={[row]} needsYou={0} />))[0]!)![0];
+    expect(glyph({ ...unread, marked: true })).toContain("data-marked");
+    expect(glyph(unread)).not.toContain("data-marked");
+  });
   it("tells nothing of unread to the other rows' names", () => {
     expect(items(renderToStaticMarkup(<Rail rows={[read]} needsYou={0} />))[0]).not.toContain("unread");
   });

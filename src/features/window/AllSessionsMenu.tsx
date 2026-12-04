@@ -23,7 +23,7 @@ export function AllSessionsMenu({ rows, selectedId, title = "All terminals" }: {
         {rows.map((r) => (
           <button key={r.id} type="button" {...selectedProps(r.id === selectedId, "current", "all-sessions__row")} data-agent={r.agent} aria-label={`${spokenLabel(r)}, ${r.phrase.replace(/`/g, "")}. ${kindName(r.agent, r.agentName)}, ${GLYPHS[r.status].label}.`}>
             <span className="all-sessions__stripe" aria-hidden="true" />
-            <StatusGlyph kind={r.status} muted={r.muted} />
+            <StatusGlyph kind={r.status} muted={r.muted} marked={r.marked} />
             {/* Project first, then the name, as terminalLabel says them: the button's name leads with the same words. */}
             <span className="all-sessions__project" dir="auto">
               {r.project}

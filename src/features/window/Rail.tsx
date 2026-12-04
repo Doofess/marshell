@@ -82,7 +82,7 @@ export function Rail({
                   working={r.status === "working"}
                 />
                 {r.status !== "working" && (
-                  <StatusGlyph kind={r.status} size={12} muted={r.muted} />
+                  <StatusGlyph kind={r.status} size={12} muted={r.muted} marked={r.marked} />
                 )}
                 {r.unread && <span className="rail__dot" aria-hidden="true" />}
               </span>

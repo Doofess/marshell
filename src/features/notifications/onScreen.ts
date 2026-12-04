@@ -55,3 +55,13 @@ export function onScreenReport(f: OnScreenFacts): ViewReport {
   if (!windowHidden && f.panel !== null && f.panelAtLastLine === true) visible.push(f.panel);
   return { window_focused: f.windowFocused, visible_tabs: visible, main_tab: main };
 }
+
+/**
+ * The selected terminal when the core counts it seen: it is in the report's `visible_tabs` (drawn at its last line, nothing hiding
+ * it), else null. Next unread skips only this one: a terminal scrolled up, or under Settings, keeps its unread cycle and may be picked.
+ * The window's focus is left out: a key press or the palette is a focused window's.
+ */
+export function selectedOnScreen(f: OnScreenFacts): string | null {
+  if (f.selected === null) return null;
+  return onScreenReport({ ...f, windowFocused: true }).visible_tabs.includes(f.selected) ? f.selected : null;
+}

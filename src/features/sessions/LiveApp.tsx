@@ -125,6 +125,7 @@ import { listen } from "@tauri-apps/api/event";
 import { homeDir } from "@tauri-apps/api/path";
 import { needsYouCount } from "../attention/attention";
 import { useAttention } from "../attention/useAttention";
+import { useMarkedRows } from "../attention/markedRows";
 import { useRowFlash } from "../attention/rowFlash";
 import { notify } from "../../lib/api/notify";
 import { jumpCloses, trayClosesOverlay, traySessions, useTray, useTrayActions, type TrayAction } from "../tray/useTray";
@@ -132,7 +133,7 @@ import { CloseDialog } from "../window/CloseDialog";
 import { QuitDialog, quitStopFailed } from "../window/QuitDialog";
 import { chooseClose as applyCloseChoice } from "../window/closeChoice";
 import type { PaneMode } from "../window/paneLayout";
-import type { Layer } from "../notifications/onScreen";
+import { selectedOnScreen, type Layer, type OnScreenFacts } from "../notifications/onScreen";
 import { useAtLastLine } from "../notifications/useAtLastLine";
 import { scrollToLastLine } from "../terminal/terminals";
 import { anyUnread, canMarkUnread, goToNextUnread, isUnread, runMark } from "./unread";
@@ -246,7 +247,9 @@ export function LiveApp() {
   // Each hook agent's (Claude Code, Codex, Antigravity) hook state, read when the window opens and again after each change in the Agents dialog or the onboarding. Never polled.
   const [{ detections, detectionFailed }, setSetupDetections] = useState<SetupDetections>(() => ({ detections: [], detectionFailed: new Set() }));
   const [hooks, setHooks] = useState<Partial<Record<HookAgent, HookInstall>>>({});
-  const { endpoint, profiles, rows, infos, closed, shellPanel, permissions, opens, now, selectedId, loaded, select, reloadProfiles, error, doctor } = useSessions(hooks, detections);
+  const { endpoint, profiles, rows: unmarkedRows, infos, closed, shellPanel, permissions, opens, now, selectedId, loaded, select, reloadProfiles, error, doctor } = useSessions(hooks, detections);
+  // A row whose unread check came from Mark unread says so (`marked`), so no glyph draws that check in as if a cycle had finished.
+  const rows = useMarkedRows(unmarkedRows);
   // The company CLIs found on this machine: Settings lists Accounts and a section for each. Read with the hooks.
   const [found, setFound] = useState<ReadonlySet<CompanyAgent>>(() => new Set());
   const readFound = useCallback(async (): Promise<ReadonlySet<CompanyAgent>> => {
@@ -840,6 +843,19 @@ export function LiveApp() {
   const shownPdf = (): PdfCommands | null => shownTabAnswer((key) => regionTabs.current.get(key)?.pdf?.() ?? null);
   const shownPdfRef = useRef(shownPdf);
   shownPdfRef.current = shownPdf;
+  // The Review sheet. It holds its own snapshot (the task, its changes, the session it was opened for), not a view of the lists above,
+  // so a task list or a session list that changes under it, a merge removing the task included, never unmounts it while the core works.
+  const [review, setReview] = useState<{ endpoint: Endpoint; tabId: string; task: Task; changes: TaskChanges } | null>(null);
+  // The core decides what is unread, and whether a banner is worth showing, from what the window really draws: the main area's
+  // terminal and the shell panel's, each at its last line with nothing over it (`onScreenReport`). Next unread skips only the selected
+  // terminal the core counts seen (`selectedOnScreen`), so a terminal scrolled up or under Settings can still be picked.
+  const selectedAtLastLine = useAtLastLine(focusedId || null);
+  const panelAtLastLine = useAtLastLine(panelTab?.tabId ?? null);
+  const layers: Layer[] = [...(overlay === null ? [] : [overlay]), ...(launcherOpen ? ["launcher" as const] : []), ...(review === null ? [] : ["review" as const]), ...(onboarding ? ["onboarding" as const] : [])];
+  const viewFacts: Omit<OnScreenFacts, "windowFocused"> = { mainView, layers, paneMode, selected: focusedId || null, selectedAtLastLine, panel: panelTab?.tabId ?? null, panelAtLastLine };
+  const shownTerminal = selectedOnScreen({ ...viewFacts, windowFocused: true });
+  const shownTerminalRef = useRef(shownTerminal);
+  shownTerminalRef.current = shownTerminal;
   // A command that would do nothing now (Close with no session in focus, Reopen with nothing closed) is left out too.
   const idle = cannotRun({
     textTab: textNow !== null,
@@ -849,8 +865,8 @@ export function LiveApp() {
     focused: focusedInfo !== undefined,
     sessions: rows.length,
     waiting: nextWaiting(requests) !== null,
-    // The terminal on screen is the main area's, which History replaces. Next unread skips it, and the shell panel is never in `infos`.
-    unread: nextUnread(infos, mainView === "history" || !focusedId ? null : focusedId) !== null,
+    // Next unread skips the selected terminal only while the core counts it seen, and the shell panel is never in `infos`.
+    unread: nextUnread(infos, shownTerminal) !== null,
     anyUnread: anyUnread(infos, shellPanel),
     canMarkUnread: mainView !== "history" && canMarkUnread(focusedInfo, focusedRow),
     canMarkRead: mainView !== "history" && isUnread(focusedInfo),
@@ -862,9 +878,6 @@ export function LiveApp() {
   // An Ended administrator row's Resume reads "Reopen as administrator" in the palette too.
   const liveLabels = useMemo(() => (focusedRow?.elevated ? { ...paletteLabels, resume: REOPEN_AS_ADMIN } : paletteLabels), [paletteLabels, focusedRow?.elevated]);
 
-  // The Review sheet. It holds its own snapshot (the task, its changes, the session it was opened for), not a view of the lists above,
-  // so a task list or a session list that changes under it, a merge removing the task included, never unmounts it while the core works.
-  const [review, setReview] = useState<{ endpoint: Endpoint; tabId: string; task: Task; changes: TaskChanges } | null>(null);
   const reviewRef = useRef(review);
   reviewRef.current = review;
   const opening = useRef(false);
@@ -2141,13 +2154,13 @@ export function LiveApp() {
           }
           return true;
         }
-        // The oldest unread terminal of the list, never the one on screen: selected, given the keyboard, then scrolled to its last line.
+        // The oldest unread terminal of the list, never the one the core counts seen (drawn at its last line, nothing over it): selected, given the keyboard, then scrolled to its last line.
         // Every arrival says the terminal's name and its phrase, even the one already selected (from History), where no switch would. It goes out as a
         // navigation notice, which the window's announcer says again even if identical, and which stands in for the switch's own
         // announcement, so a different terminal is not said twice. With nowhere to go, "Nothing unread" is said.
         case "nextUnread": {
-          const { infos: list, focusedId: shown, rows } = stateRef.current;
-          goToNextUnread(list, mainViewRef.current === "history" || !shown ? null : shown, {
+          const { infos: list, rows } = stateRef.current;
+          goToNextUnread(list, shownTerminalRef.current, {
             select: pick,
             arrive: (tab) => {
               const row = rows.find((r) => r.id === tab);
@@ -2795,12 +2808,7 @@ export function LiveApp() {
     ) : undefined;
   // The sidebar marks the selected row as on screen, except under the History view, where the terminals stay mounted but none is drawn.
   const onScreenIds = mainView === "history" || !focusedId ? [] : [focusedId];
-  // The core decides what is unread, and whether a banner is worth showing, from what the window really draws: the main area's
-  // terminal and the shell panel's, each at its last line with nothing over it (`onScreenReport`).
-  const selectedAtLastLine = useAtLastLine(focusedId || null);
-  const panelAtLastLine = useAtLastLine(panelTab?.tabId ?? null);
-  const layers: Layer[] = [...(overlay === null ? [] : [overlay]), ...(launcherOpen ? ["launcher" as const] : []), ...(review === null ? [] : ["review" as const]), ...(onboarding ? ["onboarding" as const] : [])];
-  useViewReport(endpoint, { mainView, layers, paneMode, selected: focusedId || null, selectedAtLastLine, panel: panelTab?.tabId ?? null, panelAtLastLine });
+  useViewReport(endpoint, viewFacts);
   return (
     <PaneContext.Provider value={paneOpener}>
     <PagePaneContext.Provider value={browserTabs(os) ? pageOpener : null}>
