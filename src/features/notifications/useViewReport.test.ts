@@ -46,7 +46,7 @@ it("reports once on mount, with the main area's terminal named", () => {
   h.unmount();
 });
 
-it("reports a blur and a focus, at most once per 200 ms", () => {
+it("reports a blur and a focus, at most once per 200 ms", async () => {
   const h = mountHook(() => useViewReport(ep(1), showing("a"), send));
   send.mockClear();
   focused = false;
@@ -56,15 +56,15 @@ it("reports a blur and a focus, at most once per 200 ms", () => {
   win.dispatchEvent(new Event("focus"));
   focused = false;
   win.dispatchEvent(new Event("blur"));
-  vi.advanceTimersByTime(250);
+  await vi.advanceTimersByTimeAsync(250);
   expect(send).toHaveBeenCalledExactlyOnceWith(ep(1), report("a", false));
   h.unmount();
 });
 
-it("reports a change in what is on screen", () => {
+it("reports a change in what is on screen", async () => {
   let facts = showing("a");
   const h = mountHook(() => useViewReport(ep(1), facts, send));
-  vi.advanceTimersByTime(250);
+  await vi.advanceTimersByTimeAsync(250);
   send.mockClear();
   facts = { ...showing("a"), selectedAtLastLine: false };
   h.rerender();
@@ -72,9 +72,10 @@ it("reports a change in what is on screen", () => {
   h.unmount();
 });
 
-it("sends a change of the main-area terminal at once, even inside the 200 ms gap", () => {
+it("sends a change of the main-area terminal at once, even inside the 200 ms gap", async () => {
   let facts = showing("a");
   const h = mountHook(() => useViewReport(ep(1), facts, send));
+  await settle();
   send.mockClear();
   facts = showing("b");
   h.rerender();
@@ -82,70 +83,74 @@ it("sends a change of the main-area terminal at once, even inside the 200 ms gap
   h.unmount();
 });
 
-it("sends a quick switch away and back, A to B to A, so the core hears the B in between", () => {
+it("sends a quick switch away and back, A to B to A, so the core hears the B in between", async () => {
   let facts = showing("a");
   const h = mountHook(() => useViewReport(ep(1), facts, send));
+  await settle();
   send.mockClear();
   facts = showing("b");
   h.rerender();
   facts = showing("a");
   h.rerender();
+  await settle();
   expect(send.mock.calls.map((c) => c[1].main_tab)).toEqual(["b", "a"]);
   h.unmount();
 });
 
-it("sends the main area going to nothing (History, a covering view) and coming back", () => {
+it("sends the main area going to nothing (History, a covering view) and coming back", async () => {
   let facts = showing("a");
   const h = mountHook(() => useViewReport(ep(1), facts, send));
+  await settle();
   send.mockClear();
   facts = { ...showing("a"), mainView: "history" };
   h.rerender();
   facts = showing("a");
   h.rerender();
+  await settle();
   expect(send.mock.calls.map((c) => c[1].main_tab)).toEqual([null, "a"]);
   h.unmount();
 });
 
-it("still holds back a change that is not the main terminal's", () => {
+it("still holds back a change that is not the main terminal's", async () => {
   let facts = showing("a");
   const h = mountHook(() => useViewReport(ep(1), facts, send));
-  vi.advanceTimersByTime(250);
+  await vi.advanceTimersByTimeAsync(250);
   facts = { ...showing("a"), selectedAtLastLine: false };
   h.rerender();
   send.mockClear();
   facts = showing("a");
   h.rerender();
   expect(send).not.toHaveBeenCalled();
-  vi.advanceTimersByTime(250);
+  await vi.advanceTimersByTimeAsync(250);
   expect(send).toHaveBeenCalledExactlyOnceWith(ep(1), report("a"));
   h.unmount();
 });
 
-it("never sends the same value twice", () => {
+it("never sends the same value twice", async () => {
   const h = mountHook(() => useViewReport(ep(1), showing("a"), send));
-  vi.advanceTimersByTime(250);
+  await vi.advanceTimersByTimeAsync(250);
   send.mockClear();
   win.dispatchEvent(new Event("focus"));
-  vi.advanceTimersByTime(250);
+  await vi.advanceTimersByTimeAsync(250);
   win.dispatchEvent(new Event("blur"));
-  vi.advanceTimersByTime(250);
+  await vi.advanceTimersByTimeAsync(250);
   expect(send).not.toHaveBeenCalled();
   h.unmount();
 });
 
-it("sends again after a core restart, which hands over a new endpoint", () => {
+it("sends again after a core restart, which hands over a new endpoint", async () => {
   let endpoint = ep(1);
   const h = mountHook(() => useViewReport(endpoint, showing("a"), send));
-  vi.advanceTimersByTime(250);
+  await vi.advanceTimersByTimeAsync(250);
   send.mockClear();
   endpoint = ep(2);
   h.rerender();
-  vi.advanceTimersByTime(250);
+  await vi.advanceTimersByTimeAsync(250);
   expect(send).toHaveBeenCalledExactlyOnceWith(ep(2), report("a"));
   h.unmount();
 });
 
-it("sends nothing without an endpoint and nothing after unmount", () => {
+it("sends nothing without an endpoint and nothing after unmount", async () => {
   mountHook(() => useViewReport(undefined, showing("a"), send)).unmount();
   expect(send).not.toHaveBeenCalled();
   const h = mountHook(() => useViewReport(ep(1), showing("a"), send));
@@ -153,21 +158,126 @@ it("sends nothing without an endpoint and nothing after unmount", () => {
   h.unmount();
   focused = false;
   win.dispatchEvent(new Event("blur"));
-  vi.advanceTimersByTime(500);
+  await vi.advanceTimersByTimeAsync(500);
   expect(send).not.toHaveBeenCalled();
 });
 
-it("reports the window as focused while a page has the keyboard, though the document says it has no focus", () => {
+/** A `send` whose promises the test settles by hand, like requests that are still on the wire. */
+const gated = () => {
+  const calls: { report: ViewReport; resolve: () => void; reject: () => void }[] = [];
+  const fn = vi.fn(
+    (_ep: Endpoint, r: ViewReport) => new Promise<void>((resolve, reject) => calls.push({ report: r, resolve, reject: () => reject(new Error("down")) })),
+  );
+  return { fn, calls, mains: () => calls.map((c) => c.report.main_tab) };
+};
+const settle = () => vi.advanceTimersByTimeAsync(0);
+
+it("starts no send before the one in flight has settled, so the core hears the main areas in order", async () => {
+  const g = gated();
+  let facts = showing("a");
+  const h = mountHook(() => useViewReport(ep(1), facts, g.fn));
+  facts = showing("b");
+  h.rerender();
+  facts = showing("c");
+  h.rerender();
+  expect(g.mains()).toEqual(["a"]);
+  g.calls[0]?.resolve();
+  await settle();
+  expect(g.mains()).toEqual(["a", "b"]);
+  g.calls[1]?.resolve();
+  await settle();
+  expect(g.mains()).toEqual(["a", "b", "c"]);
+  h.unmount();
+});
+
+it("still delivers the B of a quick A, B, A while the first send is in flight, before the second A", async () => {
+  const g = gated();
+  let facts = showing("a");
+  const h = mountHook(() => useViewReport(ep(1), facts, g.fn));
+  g.calls[0]?.resolve();
+  await settle();
+  facts = showing("b");
+  h.rerender();
+  facts = showing("a");
+  h.rerender();
+  expect(g.mains()).toEqual(["a", "b"]);
+  g.calls[1]?.resolve();
+  await settle();
+  expect(g.mains()).toEqual(["a", "b", "a"]);
+  h.unmount();
+});
+
+it("coalesces changes that are not the main terminal's into the latest while a send is in flight, after the 200 ms gap", async () => {
+  const g = gated();
+  const h = mountHook(() => useViewReport(ep(1), showing("a"), g.fn));
+  focused = false;
+  win.dispatchEvent(new Event("blur"));
+  focused = true;
+  win.dispatchEvent(new Event("focus"));
+  focused = false;
+  win.dispatchEvent(new Event("blur"));
+  await vi.advanceTimersByTimeAsync(500);
+  expect(g.calls).toHaveLength(1);
+  g.calls[0]?.resolve();
+  await settle();
+  expect(g.calls.map((c) => c.report.window_focused)).toEqual([true, false]);
+  h.unmount();
+});
+
+it("folds a change that is not the main terminal's into the main-area report queued behind the one in flight", async () => {
+  const g = gated();
+  let facts = showing("a");
+  const h = mountHook(() => useViewReport(ep(1), facts, g.fn));
+  facts = showing("b");
+  h.rerender();
+  facts = { ...showing("b"), selectedAtLastLine: false };
+  h.rerender();
+  g.calls[0]?.resolve();
+  await settle();
+  expect(g.calls.map((c) => c.report)).toEqual([report("a"), { window_focused: true, visible_tabs: [], main_tab: "b" }]);
+  h.unmount();
+});
+
+it("goes on to the queued report after a send fails, and forgets the failed value", async () => {
+  const g = gated();
+  let facts = showing("a");
+  const h = mountHook(() => useViewReport(ep(1), facts, g.fn));
+  facts = showing("b");
+  h.rerender();
+  g.calls[0]?.reject();
+  await settle();
+  expect(g.mains()).toEqual(["a", "b"]);
+  g.calls[1]?.resolve();
+  await settle();
+  facts = showing("a");
+  h.rerender();
+  expect(g.mains()).toEqual(["a", "b", "a"]);
+  h.unmount();
+});
+
+it("sends nothing more after unmount, though a send was in flight and a report queued", async () => {
+  const g = gated();
+  let facts = showing("a");
+  const h = mountHook(() => useViewReport(ep(1), facts, g.fn));
+  facts = showing("b");
+  h.rerender();
+  h.unmount();
+  g.calls[0]?.resolve();
+  await vi.advanceTimersByTimeAsync(500);
+  expect(g.mains()).toEqual(["a"]);
+});
+
+it("reports the window as focused while a page has the keyboard, though the document says it has no focus", async () => {
   focused = false;
   const h = mountHook(() => useViewReport(ep(1), showing("a"), send));
-  vi.advanceTimersByTime(250);
+  await vi.advanceTimersByTimeAsync(250);
   dispatchPage({ type: "opening", key: "s/p" });
   send.mockClear();
   dispatchPage({ type: "focus", key: "s/p", focused: true });
-  vi.advanceTimersByTime(250);
+  await vi.advanceTimersByTimeAsync(250);
   expect(send).toHaveBeenCalledExactlyOnceWith(ep(1), report("a"));
   dispatchPage({ type: "focus", key: "s/p", focused: false });
-  vi.advanceTimersByTime(250);
+  await vi.advanceTimersByTimeAsync(250);
   expect(send).toHaveBeenLastCalledWith(ep(1), report("a", false));
   h.unmount();
 });
