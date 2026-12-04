@@ -33,3 +33,22 @@ describe.each([
     expect(fc.slice(i, fc.indexOf("}", i))).toMatch(/color:\s*ButtonText/);
   });
 });
+
+describe("Rail.css unread dot", () => {
+  const css = read("./Rail.css");
+  it("is a small round dot pinned to the mark's corner, in a logical inset", () => {
+    const r = rule(css, ".rail__dot");
+    expect(r).toMatch(/position:\s*absolute/);
+    expect(r).toMatch(/border-radius:\s*50%/);
+    expect(r).toMatch(/inset-inline-end:/);
+    expect(r).not.toMatch(/(^|[\s;{])(left|right)\s*:/m);
+  });
+  it("stays visible in forced colors, painted in a system colour", () => {
+    const fc = css.slice(css.indexOf("@media (forced-colors: active)"));
+    const i = fc.indexOf(".rail__dot {");
+    expect(i).toBeGreaterThan(-1);
+    const r = fc.slice(i, fc.indexOf("}", i));
+    expect(r).toContain("forced-color-adjust: none");
+    expect(r).toMatch(/background:\s*CanvasText/);
+  });
+});

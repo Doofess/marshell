@@ -124,10 +124,21 @@
 }
 /* The vendor mark is the item's picture; the status glyph sits under it (a working session's moving mark is its status). */
 .rail__mark {
+  position: relative;
   display: grid;
   justify-items: center;
   gap: 3px;
   line-height: 0;
+}
+/* Unread: a small dot at the vendor mark's corner. */
+.rail__dot {
+  position: absolute;
+  inset-block-start: -3px;
+  inset-inline-end: -5px;
+  inline-size: 7px;
+  block-size: 7px;
+  border-radius: 50%;
+  background: var(--text-1);
 }
 .rail__item[aria-current="true"] {
   box-shadow: inset 0 0 0 100vmax var(--selected);
@@ -155,6 +166,11 @@
   }
   .rail__tool {
     outline: 1px solid CanvasText;
+  }
+  /* The dot's fill would be dropped here, so it is painted in a system colour (the row's dot is too). */
+  .rail__dot {
+    forced-color-adjust: none;
+    background: CanvasText;
   }
   /* The selected item is told apart by an inset fill, which High Contrast drops, so it takes a system-colour outline like a selected row. */
   .rail__item[data-visible] {

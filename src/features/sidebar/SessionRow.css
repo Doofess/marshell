@@ -127,7 +127,7 @@
   unicode-bidi: plaintext;
   font-weight: 500;
 }
-.session-row[data-unseen] .session-row__name {
+.session-row[data-unread] .session-row__name {
   max-inline-size: calc(100% - 10px);
   font-weight: 600;
 }

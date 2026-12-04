@@ -1,0 +1,95 @@
+import { describe, expect, it } from "vitest";
+import { onScreenReport, type Layer, type OnScreenFacts } from "./onScreen";
+
+/** A window showing terminal "a" in the main area at its last line, with a shell panel "p" drawn at its last line. */
+const base: OnScreenFacts = {
+  mainView: "sessions",
+  layers: [],
+  paneMode: "hidden",
+  selected: "a",
+  selectedAtLastLine: true,
+  panel: "p",
+  panelAtLastLine: true,
+  windowFocused: true,
+};
+const report = (over: Partial<OnScreenFacts> = {}) => onScreenReport({ ...base, ...over });
+
+describe("the main-area terminal", () => {
+  it("is on screen at its last line, in a focused window, and is the main tab", () => {
+    expect(report({ panel: null })).toEqual({ window_focused: true, visible_tabs: ["a"], main_tab: "a" });
+  });
+
+  it("is the main tab but not on screen while scrolled up", () => {
+    expect(report({ selectedAtLastLine: false, panel: null })).toEqual({ window_focused: true, visible_tabs: [], main_tab: "a" });
+  });
+
+  it("is not on screen with no terminal behind it, and still the main tab", () => {
+    expect(report({ selectedAtLastLine: null, panel: null })).toEqual({ window_focused: true, visible_tabs: [], main_tab: "a" });
+  });
+
+  it("is named with the window unfocused, and the report says so", () => {
+    expect(report({ windowFocused: false, panel: null })).toEqual({ window_focused: false, visible_tabs: ["a"], main_tab: "a" });
+  });
+
+  it("is nothing when no terminal is selected", () => {
+    expect(report({ selected: null, selectedAtLastLine: null, panel: null })).toEqual({ window_focused: true, visible_tabs: [], main_tab: null });
+  });
+});
+
+describe("what hides the main-area terminal", () => {
+  it.each<Layer>(["settings", "departures", "doctor", "instructions", "review", "onboarding"])("%s hides it", (layer) => {
+    expect(report({ layers: [layer], panel: null })).toEqual({ window_focused: true, visible_tabs: [], main_tab: null });
+  });
+
+  it("History hides it", () => {
+    expect(report({ mainView: "history", panel: null })).toEqual({ window_focused: true, visible_tabs: [], main_tab: null });
+  });
+
+  it.each(["cover"] as const)("a side pane in %s mode hides it (an expanded panel, or a narrow window)", (paneMode) => {
+    expect(report({ paneMode, panel: null })).toEqual({ window_focused: true, visible_tabs: [], main_tab: null });
+  });
+
+  it.each(["hidden", "beside", "fill"] as const)("a side pane in %s mode leaves it", (paneMode) => {
+    expect(report({ paneMode, panel: null })).toEqual({ window_focused: true, visible_tabs: ["a"], main_tab: "a" });
+  });
+
+  it.each<Layer>(["palette", "menu", "launcher", "shortcuts", "dialog", "drawer"])("%s leaves it", (layer) => {
+    expect(report({ layers: [layer], panel: null })).toEqual({ window_focused: true, visible_tabs: ["a"], main_tab: "a" });
+  });
+
+  it("a hiding layer among the harmless ones still hides it", () => {
+    expect(report({ layers: ["palette", "settings", "drawer"], panel: null }).visible_tabs).toEqual([]);
+  });
+});
+
+describe("the shell panel's terminal", () => {
+  it("counts beside the main one while drawn at its last line", () => {
+    expect(report()).toEqual({ window_focused: true, visible_tabs: ["a", "p"], main_tab: "a" });
+  });
+
+  it("counts with no terminal in the main area", () => {
+    expect(report({ selected: null, selectedAtLastLine: null }).visible_tabs).toEqual(["p"]);
+  });
+
+  it("does not count while scrolled up, or when it has no terminal drawn", () => {
+    expect(report({ panelAtLastLine: false }).visible_tabs).toEqual(["a"]);
+    expect(report({ panelAtLastLine: null }).visible_tabs).toEqual(["a"]);
+  });
+
+  it("is never the main tab", () => {
+    expect(report({ selected: null, selectedAtLastLine: null }).main_tab).toBeNull();
+  });
+
+  it.each<Layer>(["settings", "departures", "doctor", "instructions", "review", "onboarding"])("%s hides it too", (layer) => {
+    expect(report({ layers: [layer] }).visible_tabs).toEqual([]);
+  });
+
+  it("stays under History and a covering side pane, which cover only the main area", () => {
+    expect(report({ mainView: "history" })).toEqual({ window_focused: true, visible_tabs: ["p"], main_tab: null });
+    expect(report({ paneMode: "cover" })).toEqual({ window_focused: true, visible_tabs: ["p"], main_tab: null });
+  });
+
+  it("stays under the harmless layers", () => {
+    expect(report({ layers: ["palette", "launcher", "shortcuts", "dialog", "menu", "drawer"] }).visible_tabs).toEqual(["a", "p"]);
+  });
+});
