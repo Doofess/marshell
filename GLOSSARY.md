@@ -59,6 +59,9 @@ _Avoid_: custom agent, custom CLI
 **Adapter**:
 Marshell's integration for one agent CLI: how it is found, launched, hooked and read.
 
+**Skill**:
+An AI Agent Skill is a modular, self-contained directory (anchored by a SKILL.md file) that packages domain-specific instructions, workflows, scripts, and reference assets so an agent can load specialized expertise on demand—rather than stuffing everything into its permanent system prompt.
+
 **Marshell skill**:
 The skill Marshell installs in each agent CLI so its agents can drive Marshell.
 
