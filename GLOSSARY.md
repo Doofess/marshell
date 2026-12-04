@@ -36,6 +36,9 @@ A command-line interface tool built by an external developer, vendor, or communi
 **Harness**:
 The software infrastructure surrounding an AI model that turns its raw reasoning into real, multi-step action. Every agent CLI is a harness.
 
+**Tool**:
+Any ability that the agent has and comes with it by default e.g. Bash / PowerShell / Terminal, Monitor / BackgroundTask, AskUserQuestion, Read, Write and etc.
+
 **Agent CLI**:
 A coding-agent command-line program Marshell supports, such as Claude Code, Codex CLI, Antigravity, Qwen Code or Copilot CLI.
 _Avoid_: company
