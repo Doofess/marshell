@@ -62,6 +62,9 @@ Marshell's integration for one agent CLI: how it is found, launched, hooked and 
 **Skill**:
 An AI Agent Skill is a modular, self-contained directory (anchored by a SKILL.md file) that packages domain-specific instructions, workflows, scripts, and reference assets so an agent can load specialized expertise on demand—rather than stuffing everything into its permanent system prompt.
 
+**Plugin**:
+An AI Agent Plugin is a versioned, installable package (anchored by a plugin.json manifest) that bundles multiple agent extensions—such as Skills, MCP servers, Hooks, and custom Subagents—into a single distributable unit.
+
 **Marshell skill**:
 The skill Marshell installs in each agent CLI so its agents can drive Marshell.
 
