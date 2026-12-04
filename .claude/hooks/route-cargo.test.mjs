@@ -128,9 +128,80 @@ describe("route-cargo: pnpm scripts that build Rust go through the lock", () => 
     for (const name of rust) rewritten(`pnpm ${name}`, `${L}pnpm ${name}`);
   });
 
-  for (const c of ["pnpm test", "pnpm build", "pnpm tauri --version", "pnpm check:generated", "pnpm install"]) {
+  for (const c of ["pnpm build", "pnpm tauri --version", "pnpm check:generated", "pnpm install"]) {
     test(`untouched: ${c}`, () => untouched(c));
   }
+});
+
+describe("route-cargo: a pnpm test that names no test file goes through the lock (#296)", () => {
+  // Why: two full Vitest suites at once starve each other into timeouts; a run that names a test file runs at once.
+  // It locks by default: failing toward the lock costs a wait, failing away from it brings the timeouts back.
+  const whole = [
+    "pnpm test",
+    "pnpm test --run",
+    "pnpm run test",
+    "pnpm test --reporter verbose",
+    "pnpm test -t name",
+    "pnpm test --project x",
+    "pnpm test --pool forks",
+    "pnpm test unread",
+    "pnpm test --config=vite/x.ts",
+    // A word after a flag with no `=` is that flag's value, so a flag that takes none locks with its file (a wait).
+    "pnpm test --config vite/x.ts",
+    "pnpm test --outputFile reports/out.json",
+    "pnpm test -t 'parses foo.ts'",
+    "pnpm test --run src/foo.test.ts",
+    "pnpm test --run > out.txt",
+    "pnpm test -- --run",
+    "pnpm test 2>&1 | tail -5",
+    "pnpm test > out.txt",
+    "pnpm test > src/out.ts",
+    "pnpm test --run 2>err.txt",
+    "pnpm test >& logs/out.txt",
+    "pnpm test &>> logs/out.txt",
+    "pnpm test <<< src/in.ts",
+    "pnpm test 10> logs/out.txt",
+  ];
+  for (const c of whole) test(`Bash: ${c}`, () => rewritten(c, `${L}${c}`));
+  test("Bash: git status && pnpm test", () => rewritten("git status && pnpm test", `git status && ${L}pnpm test`));
+  test("PowerShell: pnpm test *>&1 | Select-Object -Last 5", () =>
+    rewritten("pnpm test *>&1 | Select-Object -Last 5", `${L}pnpm test *>&1 | Select-Object -Last 5`, "PowerShell"));
+
+  const named = [
+    "pnpm test src/foo.test.ts",
+    "pnpm test foo.test.ts",
+    "pnpm test foo.test.tsx",
+    "pnpm test lib.test.js",
+    "pnpm test a.test.mjs",
+    "pnpm test a.test.cjs",
+    "pnpm test a.test.jsx",
+    "pnpm test src/features/sidebar",
+    "pnpm test src/a.test.ts src/b.test.ts",
+    "pnpm test -- src/foo.test.ts",
+    "pnpm test --run -- src/foo.test.ts",
+    "pnpm test --reporter verbose src/foo.test.ts",
+    "pnpm test --run=true src/foo.test.ts",
+    "pnpm test > out.txt src/foo.test.ts",
+    "pnpm run test src/foo.test.ts",
+    "pnpm test:claude",
+    "pnpm exec test",
+    `${L}pnpm test`,
+  ];
+  for (const c of named) test(`untouched: ${c}`, () => untouched(c));
+  test("PowerShell: pnpm test src\\foo.test.ts", () => untouched("pnpm test src\\foo.test.ts", "PowerShell"));
+
+  test("a cargo run and a full pnpm test take the same lock, so they wait on each other", () =>
+    rewritten("cargo test -p marshell-core -j 4 && pnpm test", `${L}cargo test -p marshell-core -j 4 && ${L}pnpm test`));
+
+  // A full suite gets its own reason in Monitor; a command that also builds Rust keeps cargo's.
+  const MONITOR_TEST = `Monitor commands can't be rerouted, so run a full pnpm test there through the machine-wide cargo lock, which keeps two full Vitest suites from timing each other out: ${L}pnpm test <args>.`;
+  const monitor = (command, reason) =>
+    assert.deepEqual(JSON.parse(route(command, "Monitor").out), {
+      hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason },
+    });
+  test("Monitor refuses a full pnpm test with its own reason and the wrapper hint", () => monitor("pnpm test", MONITOR_TEST));
+  test("Monitor refuses a full pnpm test beside a cargo build with cargo's reason", () =>
+    monitor("pnpm test && cargo build", MONITOR));
 });
 
 describe("route-cargo: what it leaves alone", () => {

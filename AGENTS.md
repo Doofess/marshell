@@ -37,7 +37,7 @@ Use pnpm for the frontend and Cargo for Rust; both versions are pinned (`package
 - `pnpm test`: frontend tests (Vitest in a node environment with no DOM; components are tested through `renderToStaticMarkup`). One file: `pnpm test <path>`.
 - `pnpm build`: TypeScript check and Vite production build.
 - `cargo test --workspace -j 4`: Rust tests. One crate: `cargo test -p marshell-core -j 4`.
-- Every cargo command but `cargo fmt`, and every pnpm script that builds Rust, waits on one machine-wide lock and runs at `-j 4`: rustc ran out of memory above `-j 4`, and a shared target folder breaks tests. A project hook in `.claude/settings.json` routes each one through the lock. A CLI that doesn't apply that hook's rewrite runs the wrapper itself: `node .claude/hooks/cargo-lock.mjs cargo <args>`, or `node .claude/hooks/cargo-lock.mjs pnpm <script>`.
+- Every cargo command but `cargo fmt`, every pnpm script that builds Rust, and a `pnpm test` that names no test file wait on one machine-wide lock, and cargo runs at `-j 4`: rustc ran out of memory above `-j 4`, a shared target folder breaks tests, and two full suites at once hit Vitest timeouts. A project hook in `.claude/settings.json` routes each one through the lock. A CLI that doesn't apply that hook's rewrite runs the wrapper itself: `node .claude/hooks/cargo-lock.mjs cargo <args>`, or `node .claude/hooks/cargo-lock.mjs pnpm <script>`.
 - `pnpm check:generated`: fails when `src/generated/` is stale or uses `bigint`.
 - `cargo fmt --all` and `cargo clippy --workspace --all-targets -- -D warnings`.
 

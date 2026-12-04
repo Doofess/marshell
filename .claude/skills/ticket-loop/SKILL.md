@@ -13,7 +13,7 @@ You work one ticket in your own worktree, on your own branch. The brief names th
 - A change outside your area and the shared files is another builder's: name it in your report.
 
 ## Commands
-- Run cargo plainly, one command per call, in the foreground: each cargo command queues on the machine-wide cargo lock (#259), which a project hook applies by itself. A call still running at 180 s moves to the background, whatever its `timeout`. Never read the output file of a call that is still running: end the turn, wait for its completion notice, then read the file.
+- Run cargo and a full `pnpm test` plainly, one command per call, in the foreground: each queues on the machine-wide cargo lock (#259), which a project hook applies by itself. A call still running at 180 s moves to the background, whatever its `timeout`. Never read the output file of a call that is still running: end the turn, wait for its completion notice, then read the file.
 - Git: one plain git call per shell call, from the worktree root. A refusal that starts "This agent is isolated in the worktree" is Claude Code's own isolation check: split the command as it says. One that starts "Refused by the git guard" is your guard: see Guards.
 - Scratch files go only in the folder your brief names.
 - A copy of your worktree made for a path test starts without `node_modules` and runs its own `pnpm install --frozen-lockfile`, never a junction or link to another checkout's: on #269 an install through one emptied the real `node_modules`.
