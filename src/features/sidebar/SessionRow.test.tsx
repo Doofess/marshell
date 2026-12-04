@@ -118,6 +118,10 @@ describe("SessionRow (unread)", () => {
     expect(h).toContain("data-unread");
     expect(/<svg class="status-glyph"[^>]*>/.exec(h)![0]).toContain("data-muted");
   });
+  it("marks the glyph of a row the person marked unread, so its check does not redraw", () => {
+    expect(/<svg class="status-glyph"[^>]*>/.exec(html({ ...unreadOf("done-unseen"), marked: true }))![0]).toContain("data-marked");
+    expect(/<svg class="status-glyph"[^>]*>/.exec(html(unreadOf("done-unseen")))![0]).not.toContain("data-marked");
+  });
 });
 
 describe("SessionRow (agent mark and model)", () => {

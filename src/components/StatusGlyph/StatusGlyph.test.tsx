@@ -47,6 +47,10 @@ describe("StatusGlyph", () => {
       'aria-label="Stopped: rate limit"',
     );
   });
+  it("marks the glyph of a terminal the person marked unread, so its check's draw stops wherever the glyph is drawn", () => {
+    expect(renderToStaticMarkup(<StatusGlyph kind="done-unseen" marked />)).toContain("data-marked");
+    expect(renderToStaticMarkup(<StatusGlyph kind="done-unseen" />)).not.toContain("data-marked");
+  });
   it("marks a muted terminal's glyph itself, so its check's draw stops wherever the glyph is drawn", () => {
     expect(renderToStaticMarkup(<StatusGlyph kind="done-unseen" muted />)).toContain("data-muted");
     expect(renderToStaticMarkup(<StatusGlyph kind="done-unseen" />)).not.toContain("data-muted");
