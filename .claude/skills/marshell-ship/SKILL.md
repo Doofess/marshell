@@ -84,3 +84,4 @@ Every count comes from the test runner's run on this head. A section with nothin
 7. **After the merge.**
    - For a spec, close the slice issue: `gh issue close <n>`.
    - List the builders' worktrees and branches, the shipped branch's worktree and the scratch folders for the user. Remove them only after their OK: literal paths only, `git branch -D` included. A worktree is removed with `git worktree remove <path>`, and with `--force` only when `git status --porcelain` in it lists untracked files alone.
+   - Then run `cargo clean --profile dev` in the main checkout, and quote its "Removed ... total" line in your report. It deletes `target/debug` and keeps `target/release`'s installer: cargo never deletes old artifacts, and on 2026-12-04 `target/debug` held 96 GB.
