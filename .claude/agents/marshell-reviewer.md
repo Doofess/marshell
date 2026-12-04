@@ -28,6 +28,8 @@ These are binding:
 
 Then read the diff: `git diff <integration branch>...<branch>` and `git log <integration branch>..<branch>`. Check `git rev-parse <branch>` against the head the brief names first; if they differ, stop and report. Open the full files where a hunk needs context.
 
+When the lead resumes you for a fix round, within the cap in `CLAUDE.md`'s Flow, check the new head it names the same way, then review the fix commits against the findings and the checks below.
+
 ## Check every area the diff touches
 
 - **Tauri shell:**

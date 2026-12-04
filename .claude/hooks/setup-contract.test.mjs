@@ -28,7 +28,7 @@ describe('project settings (#251)', () => {
   });
 
   test('Claude Code disables every .mcp.json server, and .mcp.json keeps its three for the other CLIs', () => {
-    // Why: the lead loads no MCP server. Under bypassPermissions with skipDangerousModePermissionPrompt (the owner's
+    // Why: the lead loads no project MCP server. Under bypassPermissions with skipDangerousModePermissionPrompt (the owner's
     // user settings) Claude Code approves a pending .mcp.json server by itself; a name in disabledMcpjsonServers is
     // rejected before that step (docs/research/2026-12-01-mcp-disable.md). Copilot CLI and Qwen Code still read
     // .mcp.json and read no MCP key from Claude Code's settings.
@@ -246,8 +246,8 @@ describe('the six area builders and the two writers (#260)', () => {
   });
 
   test('each brings context7 and microsoft-learn in its own frontmatter, defined as .mcp.json defines them', () => {
-    // Why: the lead loads no MCP server, as settings disable .mcp.json's; an agent's own servers start for that agent
-    // only.
+    // Why: the lead loads no project MCP server, as settings disable .mcp.json's; an agent's own servers start for that
+    // agent only.
     const shared = readJson('.mcp.json').mcpServers;
     for (const name of CODE_AGENTS) {
       const servers = serversOf(agents[name].keys.mcpServers);
@@ -1033,7 +1033,7 @@ describe('the instruction files agree with each other and with what the setup do
     assert.ok(!claudeMd().includes('names them for the builders'), 'the loop points at the shared line now');
     const mcp = claudeMd()
       .split('\n')
-      .find((line) => line.startsWith('- **MCP servers come only through agents.**'));
+      .find((line) => line.startsWith('- **Project MCP servers come only through agents.**'));
     assert.ok(mcp.includes("the setup writer's") && !mcp.includes("the writers'"), 'the docs writer holds no server (#271)');
   });
 
@@ -1134,5 +1134,48 @@ describe("friction fixes from spec #266's build (#276)", () => {
       'CLAUDE.md',
     ];
     for (const file of others) assert.ok(!readFileSync(path.join(ROOT, file), 'utf8').includes('path test'), `${file} repeats the line`);
+  });
+});
+
+// ---- the resume cap and the lead's MCP line (#277) -----------------------------------------------------------------
+
+describe('the resume cap and the lead\'s MCP line (#277)', () => {
+  test("the resume cap is stated once, in CLAUDE.md's Flow, and ticket-loop and marshell-reviewer point at it", () => {
+    // Why: on #265 the setup writer and marshell-reviewer were each resumed four times and grew to 200k-250k tokens of
+    // context; the owner's ruling of 2026-12-03 caps the rounds. One statement, so the three files can't drift apart.
+    const flow = claudeSections().find((s) => s.heading === 'Flow');
+    const rule = flow.lines.find((line) => line.startsWith("- **A finding goes back to the ticket's own builder,**"));
+    assert.ok(rule, "CLAUDE.md's Flow line on findings");
+    for (const part of ['An agent is resumed','at most two fix rounds', 'third', 'context', 'a fresh agent of the same kind', 'old branch', 'findings so far', 'scratch files']) {
+      assert.ok(rule.includes(part), `the rule lacks "${part}"`);
+    }
+    assert.equal(claudeMd().match(/two (fix )?rounds|at most two/gi)?.length, 1, 'CLAUDE.md states the cap more than once');
+    const loopBody = loopSkill().slice(loopSkill().indexOf('\n---\n', 4) + 5);
+    const pointers = { 'ticket-loop': loopBody, 'marshell-reviewer': readAgent('marshell-reviewer').body };
+    for (const [name, body] of Object.entries(pointers)) {
+      const line = body.split('\n').find((l) => /resumes you/.test(l));
+      assert.ok(line, `${name} doesn't describe being resumed`);
+      assert.ok(line.includes("`CLAUDE.md`'s Flow"), `${name}'s resume line doesn't point at CLAUDE.md's Flow`);
+      // The rule's own words; "scratch files" is left out, since ticket-loop's Commands says where they go.
+      for (const part of [/two (fix )?rounds/i, /third (fix )?round/i, /fresh agent/i, /findings so far/i, /at most two/i]) {
+        assert.doesNotMatch(body, part, `${name} restates the cap`);
+      }
+    }
+    // Why: a fix on a high-risk ticket can bring in a new bug, so a fix round keeps the area checklist.
+    const reviewerResume = readAgent('marshell-reviewer').body.split('\n').find((l) => /resumes you/.test(l));
+    assert.ok(reviewerResume.includes('the checks below'), "marshell-reviewer's fix round skips its checklist");
+  });
+
+  test("CLAUDE.md's MCP line says the lead loads no project server, and keeps Claude Code's own claude-artifacts", () => {
+    // Why: since Claude Code 2.1.335 the lead gets Claude Code's own claude-artifacts server, which replaced the
+    // built-in Artifact tool; the owner's ruling on #275 (comment 7380743104) keeps it on, so the line names project
+    // servers only.
+    const mcp = claudeMd()
+      .split('\n')
+      .find((line) => line.startsWith('- **Project MCP servers come only through agents.**'));
+    assert.ok(mcp, "CLAUDE.md's MCP line");
+    assert.ok(mcp.includes('The lead loads no project MCP server'));
+    assert.ok(mcp.includes("Claude Code's own `claude-artifacts` server stays on for the lead"));
+    assert.ok(!mcp.includes('The lead loads none'), 'the old wording');
   });
 });
