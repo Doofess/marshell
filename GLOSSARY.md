@@ -84,6 +84,9 @@ In an AI agent harness (such as Claude Code, Gemini CLI, or Cursor), a Mode is a
 **Effort**:
 In modern AI models and agent harnesses (such as Claude Code, OpenAI Codex, and Gemini), Effort (or Reasoning Effort) is a runtime parameter that controls how much internal thinking, planning, and multi-step verification a model allocates before generating an answer or calling a tool.
 
+**Usage**:
+In AI agent systems, Usage is the metered consumption of compute, tokens, and rate-limit quota generated across an agent's turns, subagents, and tool executions—determining both API/subscription cost and remaining capacity before throttling.
+
 **Triage**:
 In AI agent systems, Triage is the initial classification, prioritization, and routing step where an incoming request, bug report, or alert is rapidly assessed so it can be sent to the right specialist agent, workflow, or human—before expensive deep execution begins.
 
