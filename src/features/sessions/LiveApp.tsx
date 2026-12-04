@@ -146,7 +146,7 @@ import { jumpWords } from "../terminal/promptMarks";
 import { terminalFocusProps } from "../terminal/terminalFocus";
 import { resolveTerminalFont } from "../terminal/terminalFont";
 import { TerminalView, type TerminalThemeProp } from "../terminal/TerminalView";
-import type { Notice } from "../window/announce";
+import { switchAnnouncement, type Notice } from "../window/announce";
 import { sidebarMode } from "../window/layout";
 import { MainWindow } from "../window/MainWindow";
 import { useViewState } from "../window/useViewState";
@@ -2142,11 +2142,17 @@ export function LiveApp() {
           return true;
         }
         // The oldest unread terminal of the list, never the one on screen: selected, given the keyboard, then scrolled to its last line.
-        // The switch's own announcement says its name and phrase; with nowhere to go, "Nothing unread" is said.
+        // Every arrival says the terminal's name, even the one already selected (from History), where no switch would. It goes out as a
+        // navigation notice, which the window's announcer says again even if identical, and which stands in for the switch's own
+        // announcement, so a different terminal is not said twice. With nowhere to go, "Nothing unread" is said.
         case "nextUnread": {
-          const { infos: list, focusedId: shown } = stateRef.current;
+          const { infos: list, focusedId: shown, rows } = stateRef.current;
           goToNextUnread(list, mainViewRef.current === "history" || !shown ? null : shown, {
             select: pick,
+            arrive: (tab) => {
+              const row = rows.find((r) => r.id === tab);
+              if (row) announce(switchAnnouncement(row), true);
+            },
             settle: (then) => void setTimeout(then, 0),
             focus: () => actions.focusTerminal(),
             scrollToLastLine: (tab) => void scrollToLastLine(tab),
