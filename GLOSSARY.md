@@ -11,7 +11,7 @@ A folder the user works in, a git repository or not. A repository's worktrees be
 _Avoid_: workspace, repo
 
 **Terminal**:
-A single instance run of a command prompt software e.g. pwsh, bash, git and etc. Marshell shows each one in its window, whether it runs an agent CLI or not, with its own screen, status and terminal id. A shell means the same thing.
+A single instance run of a command prompt software e.g. pwsh, bash, git and etc. Marshell shows each one in its window, whether it runs an agent CLI or not, with its own screen, status and terminal id. A shell means the same thing, but the docs and the app say terminal.
 _Avoid_: session, tab
 
 **Terminal id**:
@@ -26,7 +26,7 @@ A terminal that isn't running an agent CLI, whether a bare shell or another prog
 _Avoid_: manual CLI, plain shell
 
 **Session**:
-A single, continuous run or working instance of an AI agent that tracks its conversation history, state, tool calls, and results across multiple steps or user turns. One per terminal that runs an agent CLI. Resume session continues one, and History lists them. In short: an AI agent, plus its terminal and its CLI.
+A single, continuous run or working instance of an AI agent that tracks its conversation history, state, tool calls, and results across multiple steps or user turns. One at a time per terminal that runs an agent CLI. Resume session continues one, and History lists them. In short: an AI agent, plus its terminal and its CLI.
 
 ### Agent CLIs
 
@@ -70,6 +70,9 @@ An AI Agent Skill is a modular, self-contained directory (anchored by a SKILL.md
 
 **Plugin**:
 An AI Agent Plugin is a versioned, installable package (anchored by a plugin.json manifest) that bundles multiple agent extensions—such as Skills, MCP servers, Hooks, and custom Subagents—into a single distributable unit.
+
+**Capability**:
+What an agent can do, in all its kinds: Tools, Hooks, Skills, Plugins, MCPs, LSPs and Connectors.
 
 **Marshell skill**:
 The skill Marshell installs in each agent CLI so its agents can drive Marshell.
@@ -154,6 +157,9 @@ _Avoid_: managed settings
 
 **Doctor**:
 The page that checks each agent CLI's configuration and offers fixes.
+
+**Instructions**:
+A baked prompt in a skill, an agent file or an instruction file.
 
 **Instruction file**:
 An agent CLI's own instructions file, such as `CLAUDE.md` or `AGENTS.md`.
