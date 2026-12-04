@@ -246,8 +246,8 @@ describe('the six area builders and the two writers (#260)', () => {
   });
 
   test('each brings context7 and microsoft-learn in its own frontmatter, defined as .mcp.json defines them', () => {
-    // Why: the lead loads no MCP server, as settings disable .mcp.json's; an agent's own servers start for that agent
-    // only.
+    // Why: the lead loads no project MCP server, as settings disable .mcp.json's; an agent's own servers start for that
+    // agent only.
     const shared = readJson('.mcp.json').mcpServers;
     for (const name of CODE_AGENTS) {
       const servers = serversOf(agents[name].keys.mcpServers);
@@ -1146,7 +1146,7 @@ describe('the resume cap and the lead\'s MCP line (#277)', () => {
     const flow = claudeSections().find((s) => s.heading === 'Flow');
     const rule = flow.lines.find((line) => line.startsWith("- **A finding goes back to the ticket's own builder,**"));
     assert.ok(rule, "CLAUDE.md's Flow line on findings");
-    for (const part of ['builder or reviewer', 'at most two fix rounds', 'third', 'context', 'a fresh agent of the same kind', 'old branch', 'findings so far', 'scratch files']) {
+    for (const part of ['An agent is resumed','at most two fix rounds', 'third', 'context', 'a fresh agent of the same kind', 'old branch', 'findings so far', 'scratch files']) {
       assert.ok(rule.includes(part), `the rule lacks "${part}"`);
     }
     assert.equal(claudeMd().match(/two (fix )?rounds|at most two/gi)?.length, 1, 'CLAUDE.md states the cap more than once');
@@ -1161,6 +1161,9 @@ describe('the resume cap and the lead\'s MCP line (#277)', () => {
         assert.doesNotMatch(body, part, `${name} restates the cap`);
       }
     }
+    // Why: a fix on a high-risk ticket can bring in a new bug, so a fix round keeps the area checklist.
+    const reviewerResume = readAgent('marshell-reviewer').body.split('\n').find((l) => /resumes you/.test(l));
+    assert.ok(reviewerResume.includes('the checks below'), "marshell-reviewer's fix round skips its checklist");
   });
 
   test("CLAUDE.md's MCP line says the lead loads no project server, and keeps Claude Code's own claude-artifacts", () => {
