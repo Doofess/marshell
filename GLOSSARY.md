@@ -26,7 +26,7 @@ A terminal that isn't running an agent CLI, whether a bare shell or another prog
 _Avoid_: manual CLI, plain shell
 
 **Session**:
-An agent CLI's conversation: what Resume session continues and History lists.
+A single, continuous run or working instance of an AI agent that tracks its conversation history, state, tool calls, and results across multiple steps or user turns. One per terminal that runs an agent CLI. Resume session continues one, and History lists them.
 
 ### Agent CLIs
 
