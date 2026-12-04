@@ -42,6 +42,9 @@ Any ability that the agent has and comes with it by default e.g. Bash / PowerShe
 **MCP**:
 Model Context Protocol (MCP) is an open JSON-RPC 2.0 standard that connects an AI agent harness (Host) to external integrations (MCP Servers)—functioning as a standardized "USB-C port" so any compatible client can discover and call external tools without custom glue code.
 
+**Connector**:
+An AI Agent Connector is a pre-built, user-facing integration (often packaged with one-click OAuth authentication and a remote MCP server) that links an AI assistant or agent platform directly to an external SaaS app, workspace, or data source—such as Gmail, Google Drive, Slack, Notion, GitHub, or Jira. In short: MCP plus OAuth.
+
 **LSP**:
 Language Server Protocol (LSP) is an open JSON-RPC 2.0 standard (originally created by Microsoft for VS Code) that decouples code editors/AI agents (Clients) from language-specific static analysis engines (Language Servers).
 
