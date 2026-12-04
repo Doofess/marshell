@@ -126,15 +126,44 @@ it("still holds back a change that is not the main terminal's", async () => {
   h.unmount();
 });
 
-it("never sends the same value twice", async () => {
+it("never sends the same value twice, on a blur that changes nothing", async () => {
+  const h = mountHook(() => useViewReport(ep(1), showing("a"), send));
+  await vi.advanceTimersByTimeAsync(250);
+  send.mockClear();
+  win.dispatchEvent(new Event("blur"));
+  await vi.advanceTimersByTimeAsync(250);
+  win.dispatchEvent(new Event("blur"));
+  await vi.advanceTimersByTimeAsync(250);
+  expect(send).not.toHaveBeenCalled();
+  h.unmount();
+});
+
+it("sends the current report on every focus gain, even one equal to the last sent (the window shown again from the tray)", async () => {
   const h = mountHook(() => useViewReport(ep(1), showing("a"), send));
   await vi.advanceTimersByTimeAsync(250);
   send.mockClear();
   win.dispatchEvent(new Event("focus"));
   await vi.advanceTimersByTimeAsync(250);
-  win.dispatchEvent(new Event("blur"));
+  expect(send).toHaveBeenCalledExactlyOnceWith(ep(1), report("a"));
+  win.dispatchEvent(new Event("focus"));
   await vi.advanceTimersByTimeAsync(250);
-  expect(send).not.toHaveBeenCalled();
+  expect(send).toHaveBeenCalledTimes(2);
+  h.unmount();
+});
+
+it("sends a focus gain once only, though a send is in flight and the gap has not passed", async () => {
+  const g = gated();
+  const h = mountHook(() => useViewReport(ep(1), showing("a"), g.fn));
+  g.calls[0]?.resolve();
+  await settle();
+  win.dispatchEvent(new Event("focus"));
+  win.dispatchEvent(new Event("focus"));
+  expect(g.calls).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(250);
+  expect(g.calls).toHaveLength(2);
+  g.calls[1]?.resolve();
+  await vi.advanceTimersByTimeAsync(500);
+  expect(g.calls).toHaveLength(2);
   h.unmount();
 });
 
@@ -253,6 +282,96 @@ it("goes on to the queued report after a send fails, and forgets the failed valu
   h.rerender();
   expect(g.mains()).toEqual(["a", "b", "a"]);
   h.unmount();
+});
+
+it("forgets a failed value, so a report equal to it is sent again", async () => {
+  const g = gated();
+  const h = mountHook(() => useViewReport(ep(1), showing("a"), g.fn));
+  g.calls[0]?.reject();
+  await settle();
+  // A blur that changes nothing is dropped as a repeat, unless the failed `a` was forgotten.
+  win.dispatchEvent(new Event("blur"));
+  await vi.advanceTimersByTimeAsync(250);
+  expect(g.mains()).toEqual(["a", "a"]);
+  g.calls[1]?.resolve();
+  await settle();
+  win.dispatchEvent(new Event("focus"));
+  await vi.advanceTimersByTimeAsync(250);
+  expect(g.mains()).toEqual(["a", "a", "a"]);
+  h.unmount();
+});
+
+it("retries a failed main-area change once, so the core hears the B of a quick A, B, A though the B failed", async () => {
+  const g = gated();
+  let facts = showing("a");
+  const h = mountHook(() => useViewReport(ep(1), facts, g.fn));
+  g.calls[0]?.resolve();
+  await settle();
+  facts = showing("b");
+  h.rerender();
+  facts = showing("a");
+  h.rerender();
+  g.calls[1]?.reject();
+  await settle();
+  expect(g.mains()).toEqual(["a", "b", "b"]);
+  g.calls[2]?.resolve();
+  await settle();
+  expect(g.mains()).toEqual(["a", "b", "b", "a"]);
+  h.unmount();
+});
+
+it("gives up on a main-area change after one retry, so a dead core is not spun on", async () => {
+  const g = gated();
+  let facts = showing("a");
+  const h = mountHook(() => useViewReport(ep(1), facts, g.fn));
+  g.calls[0]?.resolve();
+  await settle();
+  facts = showing("b");
+  h.rerender();
+  facts = showing("a");
+  h.rerender();
+  g.calls[1]?.reject();
+  await settle();
+  g.calls[2]?.reject();
+  await settle();
+  expect(g.mains()).toEqual(["a", "b", "b", "a"]);
+  g.calls[3]?.reject();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(g.mains()).toEqual(["a", "b", "b", "a", "a"]);
+  g.calls[4]?.reject();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(g.mains()).toEqual(["a", "b", "b", "a", "a"]);
+  h.unmount();
+});
+
+it("does not retry a failed report that left the main area alone", async () => {
+  const g = gated();
+  let facts = showing("a");
+  const h = mountHook(() => useViewReport(ep(1), facts, g.fn));
+  g.calls[0]?.resolve();
+  await settle();
+  facts = { ...showing("a"), selectedAtLastLine: false };
+  h.rerender();
+  await vi.advanceTimersByTimeAsync(250);
+  expect(g.calls).toHaveLength(2);
+  g.calls[1]?.reject();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(g.calls).toHaveLength(2);
+  h.unmount();
+});
+
+it("sends no retry after unmount", async () => {
+  const g = gated();
+  let facts = showing("a");
+  const h = mountHook(() => useViewReport(ep(1), facts, g.fn));
+  g.calls[0]?.resolve();
+  await settle();
+  facts = showing("b");
+  h.rerender();
+  h.unmount();
+  g.calls[1]?.reject();
+  await vi.advanceTimersByTimeAsync(500);
+  expect(g.mains()).toEqual(["a", "b"]);
 });
 
 it("sends nothing more after unmount, though a send was in flight and a report queued", async () => {
