@@ -48,6 +48,9 @@ In an AI agent system, a Prompt is the structured text (and multimodal input) as
 **Context**:
 Context is the entire active payload of tokens inside the model's context window (its working memory) at any given step of the agent loop. In short: input plus output.
 
+**Focused context**:
+Focused Context is the context-engineering practice (and architectural pattern) of feeding an LLM only the minimal, high-signal information and tools strictly relevant to the current subtask—stripping out unrelated files, stale conversation history, and unused tool schemas.
+
 **Tool**:
 Any ability that the agent has and comes with it by default e.g. Bash / PowerShell / Terminal, Monitor / BackgroundTask, AskUserQuestion, Read, Write and etc.
 
