@@ -377,17 +377,17 @@ describe('the ticket-loop skill the builders and writers preload (#250 end revie
     }
   });
 
-  test("its editing step says to change files with Edit or Write, and points at CLAUDE.md's Editing for why (#297)", () => {
+  test("its editing step says to make each hand edit with Edit or Write, and points at CLAUDE.md's Editing for why (#297)", () => {
     // Why: on #285 a builder rewrote a source file by script, past the rule that sat only in CLAUDE.md. The step states
-    // the target and names no other way, and CLAUDE.md keeps the one statement of why.
+    // the target and names no other way, and CLAUDE.md keeps the one statement of why. "Hand edit" leaves the
+    // generator, lockfile and cargo fmt writes the same skill asks for (PR #298's round 2).
     const skill = loopSkill();
     const step = skill.split('\n').find((line) => line.startsWith('3. **Build**'));
     assert.ok(step, "ticket-loop's step 3");
-    // replace_all works within one file, so a rename across files is one Edit per file (PR #298's review).
-    for (const part of ['Edit or Write', 'within a file', '`replace_all`', 'one Edit per file', "`CLAUDE.md`'s Editing"]) {
+    for (const part of ['hand edit with Edit or Write', 'one file per call', 'rename', "`CLAUDE.md`'s Editing"]) {
       assert.ok(step.includes(part), `step 3 lacks "${part}"`);
     }
-    assert.doesNotMatch(step, /heredoc|python|\bsed\b|\bawk\b|file guard|fails often/i, 'ticket-loop names a banned tool or restates the why');
+    assert.doesNotMatch(step, /heredoc|python|\bsed\b|\bawk\b|file guard|fails often|replace_all/i, 'step 3 names a banned tool, restates the why or keeps replace_all');
     const editing = claudeMd().split('\n').find((line) => line.startsWith('- **Editing:**'));
     assert.ok(editing && editing.includes('heredoc'), "CLAUDE.md's Editing line keeps the why");
   });
