@@ -72,6 +72,9 @@ A handoff artifact scoping one session of work. Stands alone or hangs off a spec
 **Permissions**:
 Permissions are the deterministic security and approval rules enforced by the harness runtime—not by the LLM—that govern which tools, file paths, shell commands, network domains, and MCP calls the agent can execute automatically, which require human confirmation, and which are strictly blocked.
 
+**Mode**:
+In an AI agent harness (such as Claude Code, Gemini CLI, or Cursor), a Mode is a runtime operational posture that governs which tools are enabled, how actions are approved, and how the agent structures its workflow—without changing the underlying codebase or restarting the session. e.g. plan mode, auto mode
+
 **Triage**:
 In AI agent systems, Triage is the initial classification, prioritization, and routing step where an incoming request, bug report, or alert is rapidly assessed so it can be sent to the right specialist agent, workflow, or human—before expensive deep execution begins.
 
