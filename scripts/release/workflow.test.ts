@@ -112,3 +112,12 @@ describe("the release workflow and the winget hold", () => {
     ).toEqual(["release", "Bring the fork up to date", "Submit to microsoft/winget-pkgs"]);
   });
 });
+
+// A bare `pnpm tauri build` bundles no helper programs: only the release config stages them (issue #305).
+describe("the local installer script", () => {
+  it("runs the release workflow's build command", () => {
+    const scripts = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")).scripts;
+    const run = trimmed(step("build", "Build the installer")).filter((line) => line.startsWith("run: "));
+    expect(run).toEqual([`run: pnpm ${scripts["build:installer"]}`]);
+  });
+});

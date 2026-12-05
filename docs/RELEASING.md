@@ -35,6 +35,10 @@ The smoke test is `scripts/release/smoke.ps1`. It installs silently, checks the 
 
 To try a change to the installer without releasing, open a pull request (the dry run starts by itself) or run the workflow by hand with `action: dry-run`.
 
+## An installer for your own PC
+
+Build it with `pnpm build:installer`, after `pnpm fetch:conpty`. It runs the release workflow's build command, so `src-tauri/tauri.release.conf.json` stages `marshell-hook.exe`, `marshell.exe` and `marshell-host.exe` in `src-tauri/staged/` and bundles them. Never use a bare `pnpm tauri build`: its installer carries only `marshell-app.exe` and ConPTY, and onboarding's Set up then refuses, because the hook program is missing (issue #305).
+
 ## The winget token
 
 `winget-submit` needs a GitHub token of the repo owner's, because the pull request on `microsoft/winget-pkgs` comes from the owner's fork.
