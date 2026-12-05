@@ -2356,4 +2356,254 @@ mod tests {
         assert!(release.check(&file).is_ok());
         assert_eq!(dev.check(&file), Err(Refusal::DevBuild));
     }
+
+    // ---- a dev build's allow-list (the owner's ruling of 2026-12-05) ----
+
+    /// A live check's layout in a temp folder (`out`): a stand-in for the real profile (`me`), and a scratch folder in
+    /// its temp folder holding a scratch root for each variable a live check sets.
+    struct Live {
+        _dir: tempfile::TempDir,
+        /// The temp folder, outside the profile.
+        out: PathBuf,
+        profile: PathBuf,
+        vars: Vec<(&'static str, PathBuf)>,
+    }
+
+    const PROFILE_VAR: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+
+    fn live() -> Live {
+        let dir = tempfile::tempdir().unwrap();
+        let out = canonical(dir.path());
+        let profile = out.join("me");
+        let lc = profile.join("AppData").join("Local").join("Temp").join("lc");
+        let vars = vec![
+            ("MARSHELL_HOME", lc.join("home")),
+            ("MARSHELL_DEFAULT_FOLDER", lc.join("projects")),
+            ("MARSHELL_CLAUDE_SETTINGS", lc.join("claude").join("settings.json")),
+            ("CLAUDE_CONFIG_DIR", lc.join("claude-config")),
+            ("CODEX_HOME", lc.join("codex")),
+            ("COPILOT_HOME", lc.join("copilot")),
+            ("QWEN_HOME", lc.join("qwen")),
+            (PROFILE_VAR, lc.join("user")),
+        ];
+        for (name, path) in &vars {
+            let folder = if *name == "MARSHELL_CLAUDE_SETTINGS" {
+                path.parent().unwrap()
+            } else {
+                path.as_path()
+            };
+            fs::create_dir_all(folder).unwrap();
+        }
+        Live {
+            _dir: dir,
+            out,
+            profile,
+            vars,
+        }
+    }
+
+    impl Live {
+        fn var(&self, name: &str) -> PathBuf {
+            self.vars.iter().find(|(n, _)| *n == name).unwrap().1.clone()
+        }
+
+        fn set(&mut self, name: &'static str, path: PathBuf) {
+            self.vars.retain(|(n, _)| *n != name);
+            self.vars.push((name, path));
+        }
+
+        fn env(&self) -> Box<dyn Fn(&str) -> Option<String>> {
+            let vars: Vec<(String, String)> = self
+                .vars
+                .iter()
+                .map(|(n, p)| (n.to_string(), p.to_string_lossy().into_owned()))
+                .collect();
+            Box::new(move |k: &str| vars.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()))
+        }
+
+        /// The guard a release build makes here with these projects open, as `for_home` does (the profile, Marshell's
+        /// `agents` and `instructions`, the projects, the CLI home variables' folders), and the same guard a dev build
+        /// fences; `scratch` says whether `MARSHELL_HOME` is a scratch home.
+        fn guards(&self, projects: &[PathBuf], scratch: bool) -> (Guard, Guard) {
+            let home = self.var("MARSHELL_HOME");
+            let env = self.env();
+            let mut allowed = vec![self.profile.clone(), home.join("agents"), home.join("instructions")];
+            allowed.extend(projects.iter().cloned());
+            allowed.extend(agent_homes(&*env, &home).open);
+            let release = Guard::new(allowed, vec![], home);
+            let fence = DevFence::from_parts(&*env, Some(self.profile.clone()), scratch);
+            let dev = release.clone().fenced(fence);
+            (release, dev)
+        }
+    }
+
+    /// Beside a scratch home, a dev build writes under each scratch root, also through a junction that lands inside
+    /// one, as a release build does.
+    #[test]
+    fn a_dev_build_with_a_scratch_home_writes_under_each_scratch_root() {
+        let l = live();
+        let app = l.var("MARSHELL_DEFAULT_FOLDER").join("app");
+        let sub = l.var("CODEX_HOME").join("sub");
+        fs::create_dir_all(&app).unwrap();
+        fs::create_dir_all(&sub).unwrap();
+        let linked = app.join("linked");
+        let junction = link_dir(&linked, &sub);
+        let (release, dev) = l.guards(std::slice::from_ref(&app), true);
+        let home = l.var("MARSHELL_HOME");
+        let mut open = vec![
+            home.join("agents").join("x.md"),
+            home.join("instructions").join("x.md"),
+            app.join("AGENTS.md"),
+            app.join(".claude").join("settings.json"),
+            l.var("MARSHELL_CLAUDE_SETTINGS"),
+            l.var("CLAUDE_CONFIG_DIR")
+                .join("skills")
+                .join("marshell")
+                .join("SKILL.md"),
+            l.var("CODEX_HOME").join("hooks.json"),
+            l.var("COPILOT_HOME").join("settings.json"),
+            l.var("QWEN_HOME").join("settings.json"),
+            l.var(PROFILE_VAR).join(".gemini").join("config").join("hooks.json"),
+        ];
+        match junction {
+            Ok(()) => open.push(linked.join("x.json")),
+            Err(e) => eprintln!("skipped the junction case: cannot create a junction here: {e}"),
+        }
+        for file in open {
+            assert!(release.check(&file).is_ok(), "{}", file.display());
+            assert!(dev.check(&file).is_ok(), "{}", file.display());
+        }
+    }
+
+    /// Beside a scratch home, a dev build refuses whatever is outside its roots, by every spelling the reviews of #323
+    /// found to reach the real profile, though a release build opens each: a project outside the roots, its `\\?\`
+    /// form, a WSL distro's `/mnt/c` and `/c` (`[automount] root = /`) mounts, the profile through a junction out of
+    /// it and its link's target. Admin shares and other shares are refused too.
+    #[cfg(windows)]
+    #[test]
+    fn a_dev_build_with_a_scratch_home_refuses_every_spelling_outside_its_roots() {
+        let l = live();
+        let dotfiles = l.out.join("dotfiles");
+        let project = l.out.join("proj");
+        for folder in [dotfiles.join("claude"), dotfiles.join(".codex"), project.clone()] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        let junctions = link_dir(&l.profile.join(".claude"), &dotfiles.join("claude"))
+            .and_then(|()| link_dir(&l.profile.join(".codex"), &dotfiles.join(".codex")));
+        let profile_text = l.profile.to_string_lossy().into_owned();
+        let (drive, below) = profile_text.split_once(r":\").unwrap();
+        let drive = drive.to_ascii_lowercase();
+        let distro = "MarshellTestDistro";
+        let mnt = PathBuf::from(format!(r"\\wsl.localhost\{distro}\mnt\{drive}\{below}"));
+        let root_mount = PathBuf::from(format!(r"\\wsl.localhost\{distro}\{drive}\{below}"));
+        let unread = [mnt.clone(), root_mount.clone()];
+        let (release, dev) = l.guards(&[project.clone(), dotfiles.clone()], true);
+        let (release, dev) = (release.with_unread(&unread), dev.with_unread(&unread));
+        let mut both = vec![
+            project.join("AGENTS.md"),
+            PathBuf::from(format!(r"\\?\{}", project.join("AGENTS.md").display())),
+            mnt.join(".claude").join("settings.json"),
+            root_mount.join(".claude").join("settings.json"),
+            root_mount.join("code").join("AGENTS.md"),
+        ];
+        match junctions {
+            Ok(()) => both.extend([
+                l.profile.join(".claude").join("settings.json"),
+                dotfiles.join(".codex").join("config.toml"),
+            ]),
+            Err(e) => eprintln!("skipped the junction cases: cannot create a junction here: {e}"),
+        }
+        for file in &both {
+            assert!(release.check(file).is_ok(), "{}", file.display());
+            assert_eq!(dev.check(file), Err(Refusal::DevBuild), "{}", file.display());
+        }
+        let claude = l.profile.join(".claude").join("settings.json");
+        for file in [
+            through_admin_share(r"\\localhost\", &claude),
+            through_admin_share(r"\\?\UNC\localhost\", &claude),
+            PathBuf::from(r"\\localhost\marshell-no-share\x.json"),
+        ] {
+            assert_eq!(dev.check(&file), Err(Refusal::DevBuild), "{}", file.display());
+        }
+    }
+
+    /// A junction inside a scratch root that leads out of it is refused, to a folder a release build opens or to the
+    /// real profile's own CLI folder.
+    #[test]
+    fn a_junction_in_a_scratch_root_that_leads_out_of_it_is_refused() {
+        let l = live();
+        let elsewhere = l.out.join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        fs::create_dir_all(l.profile.join(".claude")).unwrap();
+        let codex = l.var("CODEX_HOME");
+        let made = link_dir(&codex.join("out"), &elsewhere)
+            .and_then(|()| link_dir(&codex.join("real"), &l.profile.join(".claude")));
+        if let Err(e) = made {
+            eprintln!("skipped: cannot create a junction here: {e}");
+            return;
+        }
+        let (release, dev) = l.guards(std::slice::from_ref(&elsewhere), true);
+        for file in [
+            codex.join("out").join("hooks.json"),
+            codex.join("real").join("settings.json"),
+        ] {
+            assert!(release.check(&file).is_ok(), "{}", file.display());
+            assert_eq!(dev.check(&file), Err(Refusal::DevBuild), "{}", file.display());
+        }
+    }
+
+    /// A plain dev run (no scratch home) has no roots: it writes nothing, not a project, not Marshell's own folders,
+    /// and not what the CLI home variables name.
+    #[test]
+    fn a_plain_dev_run_writes_nothing() {
+        let l = live();
+        let app = l.profile.join("code").join("app");
+        let (release, dev) = l.guards(std::slice::from_ref(&app), false);
+        for file in [
+            app.join("AGENTS.md"),
+            l.var("MARSHELL_HOME").join("agents").join("x.md"),
+            l.var("MARSHELL_DEFAULT_FOLDER").join("app").join("AGENTS.md"),
+            l.var("MARSHELL_CLAUDE_SETTINGS"),
+            l.var("CODEX_HOME").join("hooks.json"),
+            l.var("QWEN_HOME").join("settings.json"),
+            l.var(PROFILE_VAR).join(".claude").join("settings.json"),
+        ] {
+            assert!(release.check(&file).is_ok(), "{}", file.display());
+            assert_eq!(dev.check(&file), Err(Refusal::DevBuild), "{}", file.display());
+        }
+    }
+
+    /// A scratch root that is the real profile, holds it, is a junction to it, or holds where one of its CLI folders
+    /// really is, opens nothing.
+    #[test]
+    fn a_scratch_root_that_is_or_holds_the_real_profile_opens_nothing() {
+        let mut l = live();
+        let dots = l.out.join("dots");
+        fs::create_dir_all(dots.join("claude")).unwrap();
+        let app = l.profile.join("code").join("app");
+        fs::create_dir_all(&app).unwrap();
+        let link_me = l.out.join("link-me");
+        let made =
+            link_dir(&link_me, &l.profile).and_then(|()| link_dir(&l.profile.join(".claude"), &dots.join("claude")));
+        if let Err(e) = made {
+            eprintln!("skipped: cannot create a junction here: {e}");
+            return;
+        }
+        // The profile itself, a folder above it, a junction to it, and where its `.claude` really is.
+        l.set("CODEX_HOME", l.profile.clone());
+        l.set("MARSHELL_DEFAULT_FOLDER", l.out.clone());
+        l.set("QWEN_HOME", link_me.clone());
+        l.set("COPILOT_HOME", dots.clone());
+        let beside = l.out.join("beside");
+        let (release, dev) = l.guards(&[app.clone(), beside.clone()], true);
+        for file in [
+            l.profile.join("notes.json"),
+            beside.join("AGENTS.md"),
+            link_me.join("code").join("app").join("AGENTS.md"),
+            dots.join("other.json"),
+        ] {
+            assert!(release.check(&file).is_ok(), "{}", file.display());
+            assert_eq!(dev.check(&file), Err(Refusal::DevBuild), "{}", file.display());
+        }
+    }
 }
