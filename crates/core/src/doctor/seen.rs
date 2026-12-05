@@ -8,8 +8,8 @@
 //! same at the start and after the reads hasn't changed since the run started, however late its time. Apply, Undo and
 //! Keep my file write just before the run they start, and without this every request joined to that run ran again.
 //!
-//! A file on a network share is never stamped: touching a WSL distro's share starts a stopped distro, and another share
-//! can stall when it is offline. A request during a run joins it whatever happened to such a file.
+//! A file on a network share or a mapped network drive is never stamped: touching a WSL distro's share starts a stopped
+//! distro, and another share can stall when it is offline. A request during a run joins it whatever happened to such a file.
 
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
@@ -38,6 +38,34 @@ fn seen(path: &std::path::Path) -> Seen {
         },
         Err(_) => Seen::Missing,
     }
+}
+
+/// The upper-case drive letter a path starts with (`C:` or `\\?\C:`), if it starts with one.
+fn drive_letter(path: &std::path::Path) -> Option<char> {
+    let text = path.to_string_lossy();
+    let text = text.strip_prefix(r"\\?\").unwrap_or(&text);
+    let mut chars = text.chars();
+    match (chars.next(), chars.next()) {
+        (Some(letter), Some(':')) if letter.is_ascii_alphabetic() => Some(letter.to_ascii_uppercase()),
+        _ => None,
+    }
+}
+
+/// Whether a drive letter names a network drive. Asks for the drive's type only, which reads no share: a mapped drive
+/// whose share is offline answers at once.
+#[cfg(windows)]
+fn drive_is_remote(letter: char) -> bool {
+    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+    // DRIVE_REMOTE, from winbase.h.
+    const DRIVE_REMOTE: u32 = 4;
+    let root: Vec<u16> = format!("{letter}:\\").encode_utf16().chain([0]).collect();
+    // SAFETY: `root` is a NUL-terminated UTF-16 string that outlives the call.
+    unsafe { GetDriveTypeW(root.as_ptr()) == DRIVE_REMOTE }
+}
+
+#[cfg(not(windows))]
+fn drive_is_remote(_letter: char) -> bool {
+    false
 }
 
 /// The files one run read, with what each was when the run stamped it.
@@ -72,16 +100,42 @@ impl ReadFiles {
         at_start: &AtStart,
         look: &dyn Fn(&std::path::Path) -> Seen,
     ) -> ReadFiles {
+        Self::stamp_on(paths, started, at_start, look, &drive_is_remote)
+    }
+
+    /// `drive_is_remote` answers for an upper-case drive letter; each letter is asked once per stamp.
+    fn stamp_on(
+        paths: impl IntoIterator<Item = PathBuf>,
+        started: SystemTime,
+        at_start: &AtStart,
+        look: &dyn Fn(&std::path::Path) -> Seen,
+        drive_is_remote: &dyn Fn(char) -> bool,
+    ) -> ReadFiles {
         let since = started.checked_sub(MARGIN).unwrap_or(started);
         // No UNC or device path is stamped, by the guard the instruction files' reader uses (`server::refused`). A
         // distro's file, in any spelling of its share: touching `\\wsl.localhost` or `\\wsl$` starts the distro, and the
         // next run re-stamps before it asks which distros run (PLAN.md, slice 7a decisions 7 and 47). A project on
         // another network share: `metadata` can stall on a share that is offline, at every request during a run
-        // (pre-merge review of #327). `again` and `changed` look only at what is stamped here. So a request during a run
-        // joins it even when such a file was edited since the run read it; the next run reads the edit.
+        // (pre-merge review of #327). A file on a mapped network drive (`Z:\` on a share) likewise, round 2.
+        // `again` and `changed` look only at what is stamped here. So a request during a run joins it even when such a
+        // file was edited since the run read it; the next run reads the edit.
+        let mut remote: Vec<(char, bool)> = Vec::new();
+        let mut on_remote_drive = |p: &std::path::Path| {
+            let Some(letter) = drive_letter(p) else {
+                return false;
+            };
+            if let Some((_, is)) = remote.iter().find(|(l, _)| *l == letter) {
+                return *is;
+            }
+            let is = drive_is_remote(letter);
+            remote.push((letter, is));
+            is
+        };
         let mut paths: Vec<PathBuf> = paths
             .into_iter()
-            .filter(|p| !p.as_os_str().is_empty() && !crate::server::refused(&p.to_string_lossy()))
+            .filter(|p| {
+                !p.as_os_str().is_empty() && !crate::server::refused(&p.to_string_lossy()) && !on_remote_drive(p)
+            })
             .collect();
         paths.sort();
         paths.dedup();
