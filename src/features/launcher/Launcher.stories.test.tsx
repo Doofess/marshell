@@ -29,6 +29,14 @@ describe("the launcher stories", () => {
       expect(h, n).toContain('role="checkbox"');
     }
   });
+  it("show the mode chip's dropdown, and an Interactive story whose chips all open one", () => {
+    const modes = render("Modes");
+    expect(modes).toContain('aria-label="Modes"');
+    expect(modes).toContain(">Bypass<");
+    const live = (stories.Interactive.render as unknown as () => React.ReactElement)().type as unknown as { toString(): string };
+    expect(String(live)).toContain("modesOpen");
+    expect(String(live)).toContain("onModes");
+  });
   it("show the missing line, the checking note and the unreached note", () => {
     expect(render("AgentMissingInTheShell")).toContain("Not in WSL: Antigravity (not installed), GitHub Copilot (Marshell runs it in WSL later)");
     expect(render("CheckingTheShell")).toContain("Checking which agents WSL has…");

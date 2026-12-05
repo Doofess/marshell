@@ -279,6 +279,11 @@ Decided 2026-10-15: **Marshell sets the mode**, the same five for every agent CL
 - It reads as one sentence of chips: `[Claude] in [my-app · main] · [Plan] · [Quick] · [worktree ☐]`, followed by a prompt box. Since slice 6o the shell comes first, `[PowerShell 7] running [Claude] in [my-app · main] · …`, and a Name field sits beside Start (6o decisions 4 to 8).
 - Typing filters projects. Tab moves between chips, and letters pick values.
 - The folder field also takes a full path in the running OS's syntax, offered as a "Use <path>" row. A "Browse…" row at the end of the list, and Ctrl+O in the field, open the OS folder picker (decided 2026-10-18; built in slice 3f).
+- **Amended 2026-12-05 (#317, owner's dogfood request): the choice chips are dropdowns that morph up from the chip.** The shell, agent, folder · branch and mode chips each open a menu listing their choices; worktree and Administrator stay on/off toggles, and Pace still cycles.
+  - **Motion:** the chip grows into its menu, opening upward from the chip's bottom edge in `--dur-enter` (180 ms) with `--ease-out`, and the items fade in. Closing shrinks the menu back into the chip in `--dur-exit` (140 ms). Under `prefers-reduced-motion`, or the app's reduced-motion switch, it opens and closes at once. The menu is drawn inside the launcher, so it covers the side pane's page through the launcher's own `useCoverPage`.
+  - **Keyboard, as before:** Tab moves between chips, a letter picks, Esc closes the launcher. Enter, Space or Alt+Down opens a chip's dropdown; arrows move inside it, Enter picks, Esc closes it and focus stays on the chip. Listbox semantics: the chip has `aria-expanded` and `aria-controls`, the menu is a `listbox` of `option`s, and `aria-selected` marks the current choice (the highlighted row is `aria-activedescendant`).
+  - **Pointer:** a click outside the menu closes it without picking. **Forced colors:** the menu has a visible border, and the highlighted option is drawn with the system Highlight.
+  - The mode chip may disappear later with the permission modes (slice 6aa-2b); it is built like the other choice chips until then.
 - Enter launches. The terminal appears **in under 100 ms** showing "Starting Claude Code in my-app…" and never waits for the process.
 
 **5 parallel agents (glance → jump → act):**

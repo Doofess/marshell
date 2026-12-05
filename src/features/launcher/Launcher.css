@@ -35,6 +35,8 @@
   block-size: 100%;
   min-block-size: 480px;
   overflow: clip;
+  /* A size container: the dropdowns measure the room above the sentence in its units (`--menu-room`). */
+  container-type: size;
   color: var(--text-1);
   font-size: var(--text-13);
   line-height: 20px;
@@ -107,17 +109,83 @@
   background: var(--accent);
 }
 
-/* The shell and agent lists: choices in wrapping rows. The line under the active one is the shape that does not rely on colour. */
-.launcher__programs {
-  display: grid;
-  gap: var(--space-2);
-  padding: var(--space-2);
+/*
+ * The choice chips' dropdowns (#317). A chip and its menu share a `.launcher__drop`; the menu is anchored with its bottom edge on
+ * the chip's, so it covers the chip and grows up from it: it starts as a strip the height of the chip (`--chip-h`) and reveals
+ * upward (the keyframes below). The surface is the menu's; the lists inside it are bare, and keep their own scrolling.
+ */
+.launcher__drop {
+  position: relative;
+  display: inline-flex;
+}
+.launcher__menu {
+  --chip-h: 28px;
+  /* The room the sentence has above it in the launcher, so a long list scrolls instead of leaving the window. */
+  --menu-room: max(96px, calc(20cqb + var(--space-4) - var(--space-2)));
+  position: absolute;
+  inset-block-end: 0;
+  inset-inline-start: 0;
+  z-index: 2;
+  min-inline-size: 100%;
+  max-inline-size: 22rem;
+  inline-size: max-content;
   border-radius: var(--radius);
   background: var(--bg-raised);
+  box-shadow: 0 6px 24px color-mix(in oklch, var(--text-1) 22%, transparent);
+  transform-origin: bottom left;
+}
+/* While it shrinks back into its chip a press goes through it to what is under it. */
+.launcher__menu[data-closing] {
+  pointer-events: none;
+}
+@keyframes launcher-drop-open {
+  from {
+    clip-path: inset(calc(100% - var(--chip-h)) 0 0 0 round var(--radius));
+    background-color: var(--fill);
+  }
+  to {
+    clip-path: inset(0 0 0 0 round var(--radius));
+    background-color: var(--bg-raised);
+  }
+}
+@keyframes launcher-drop-items {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+/*
+ * Full motion only when the OS allows it and the app's switch is not "reduce" (the rule of motion.css). Open: the menu grows from
+ * the chip in --dur-enter, ease-out, and its rows fade in. Close: the same keyframes run backwards in --dur-exit, and the launcher
+ * drops the menu once that time is up (`EXIT_MS`). Reduced motion has no animation at all, so the menu opens and closes at once.
+ */
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion="reduce"]) .launcher__menu {
+    animation: launcher-drop-open var(--dur-enter) var(--ease-out);
+  }
+  :root:not([data-motion="reduce"]) .launcher__menu[data-closing] {
+    animation: launcher-drop-open var(--dur-exit) var(--ease-out) reverse forwards;
+  }
+  :root:not([data-motion="reduce"]) .launcher__menu :is(.launcher__program, .launcher__opt) {
+    animation: launcher-drop-items var(--dur-enter) var(--ease-out);
+  }
+  :root:not([data-motion="reduce"]) .launcher__menu[data-closing] :is(.launcher__program, .launcher__opt) {
+    animation: launcher-drop-items var(--dur-exit) var(--ease-out) reverse forwards;
+  }
+}
+
+/* The shell, agent and mode lists: one choice under another. The line under the active one is the shape that does not rely on colour. */
+.launcher__programs {
+  padding: var(--space-1);
+  max-block-size: var(--menu-room);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+.launcher__programs::-webkit-scrollbar {
+  display: none;
 }
 .launcher__choices {
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
   gap: 2px;
 }
 .launcher__program {
@@ -146,12 +214,11 @@
   margin: 0;
   padding: 0;
   list-style: none;
-  max-block-size: 220px;
+  max-block-size: min(220px, var(--menu-room));
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: none;
   border-radius: var(--radius);
-  background: var(--bg-raised);
 }
 .launcher__list::-webkit-scrollbar {
   display: none;
@@ -533,9 +600,15 @@
   .launcher__program {
     outline: 1px solid CanvasText;
   }
+  /* Inside the menu's own edge, which clips the scrolling list, so neither outline is cut off. */
+  .launcher__menu {
+    outline: 1px solid CanvasText;
+    outline-offset: -1px;
+  }
   .launcher__opt[data-active],
   .launcher__program[data-active] {
     outline: 2px solid Highlight;
+    outline-offset: -2px;
   }
   .launcher__chip:focus-visible,
   .launcher__chip[aria-disabled="true"]:focus-visible,
