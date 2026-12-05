@@ -38,12 +38,8 @@ fn main() -> ExitCode {
             println!("marshell {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
-        Ok(Command::List { json }) => {
-            exit(list::run(&env, json, &mut stdout(), &mut stderr()))
-        }
-        Ok(Command::Send { terminal, text }) => {
-            exit(send::run(&env, &terminal, &text, &mut stdout(), &mut stderr()))
-        }
+        Ok(Command::List { json }) => exit(list::run(&env, json, &mut stdout(), &mut stderr())),
+        Ok(Command::Send { terminal, text }) => exit(send::run(&env, &terminal, &text, &mut stdout(), &mut stderr())),
         Ok(Command::New {
             agent,
             cwd,

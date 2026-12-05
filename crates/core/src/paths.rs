@@ -18,11 +18,40 @@ pub fn dev_home() -> Option<PathBuf> {
     dev_home_from(std::env::var_os(brand::env_var("HOME")), dirs::home_dir())
 }
 
-fn dev_home_from(over: Option<std::ffi::OsString>, user_home: Option<PathBuf>) -> Option<PathBuf> {
+/// `dev_home` with `$MARSHELL_HOME` and the OS's profile passed in.
+pub fn dev_home_from(over: Option<std::ffi::OsString>, user_home: Option<PathBuf>) -> Option<PathBuf> {
     match over {
         Some(dir) if !dir.is_empty() => None,
         _ => user_home.map(|home| home.join(brand::DEV_HOME_DIR_NAME)),
     }
+}
+
+/// The user profile as the OS reports it (`dirs::home_dir`), which `USERPROFILE` doesn't move.
+pub fn os_profile() -> Option<PathBuf> {
+    dirs::home_dir()
+}
+
+/// Whether `$MARSHELL_HOME` names a scratch home, as a live check sets it along with every CLI's home variable: set,
+/// not empty, and neither `~/.marshell` nor the `~/.marshell-dev` a dev build defaults to and hands everything it
+/// starts. Only then does a dev build's fence open the folders the CLI home variables name (`DevFence`, the owner's
+/// ruling of 2026-12-05).
+pub fn scratch_home() -> bool {
+    scratch_home_from(std::env::var_os(brand::env_var("HOME")), dirs::home_dir().as_deref())
+}
+
+/// `scratch_home` with `$MARSHELL_HOME` and the OS's profile passed in.
+pub fn scratch_home_from(over: Option<std::ffi::OsString>, os_profile: Option<&Path>) -> bool {
+    let Some(home) = over.filter(|home| !home.is_empty()) else {
+        return false;
+    };
+    let home = home.to_string_lossy();
+    // With no profile to tell the defaults by, no home counts as scratch: the fence stays closed.
+    let Some(profile) = os_profile else {
+        return false;
+    };
+    ![brand::HOME_DIR_NAME, brand::DEV_HOME_DIR_NAME]
+        .iter()
+        .any(|name| crate::projects::same_path(&home, &profile.join(name).to_string_lossy()))
 }
 
 /// Where a picture of a page is saved: `$MARSHELL_DOWNLOADS` when set and not empty (tests and live checks),
@@ -230,6 +259,26 @@ mod tests {
         // A set home (a live check's scratch one) wins: nothing to set.
         assert_eq!(dev_home_from(Some("D:/scratch".into()), Some(user)), None);
         assert_eq!(dev_home_from(None, None), None);
+    }
+
+    /// Only a `MARSHELL_HOME` set to a home of its own is a scratch home: not an unset or empty one, and not the
+    /// `~/.marshell-dev` a dev app hands the programs it starts, nor the real `~/.marshell`, by any spelling.
+    #[test]
+    fn only_a_home_of_its_own_is_a_scratch_home() {
+        let profile = PathBuf::from("profile");
+        let own = |name: &str| Some(profile.join(name).into_os_string());
+        assert!(scratch_home_from(Some("scratch-home".into()), Some(&profile)));
+        assert!(!scratch_home_from(Some("scratch-home".into()), None));
+        assert!(!scratch_home_from(None, Some(&profile)));
+        assert!(!scratch_home_from(Some("".into()), Some(&profile)));
+        assert!(!scratch_home_from(own(".marshell-dev"), Some(&profile)));
+        assert!(!scratch_home_from(own(".marshell"), Some(&profile)));
+        let trailing = format!(
+            "{}{}",
+            profile.join(".marshell-dev").display(),
+            std::path::MAIN_SEPARATOR
+        );
+        assert!(!scratch_home_from(Some(trailing.into()), Some(&profile)));
     }
 
     #[test]
