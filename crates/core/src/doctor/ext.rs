@@ -328,6 +328,9 @@ pub struct Inventory {
     pub skills: Vec<Skill>,
     /// Config files that exist and don't parse: (file, message).
     pub unreadable: Vec<(PathBuf, String)>,
+    /// Every config file the reader looked for, there or not, empty or not: the Doctor stamps them, so one made or
+    /// changed during a run means one more run (#309).
+    pub read: Vec<PathBuf>,
     pub hints: Hints,
     /// One sentence about how this CLI's cost is counted, if it needs one.
     pub cost_note: Option<&'static str>,
@@ -769,6 +772,7 @@ mod tests {
             servers: vec![],
             skills: vec![],
             unreadable: vec![],
+            read: vec![],
             hints: Hints::default(),
             cost_note: None,
         }

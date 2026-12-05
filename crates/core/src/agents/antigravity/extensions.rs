@@ -23,6 +23,7 @@ pub fn inventory(roots: &ExtRoots, projects: &[PathBuf], command: &dyn Fn(&str) 
         servers: Vec::new(),
         skills: Vec::new(),
         unreadable: Vec::new(),
+        read: Vec::new(),
         hints: Hints {
             move_server: |_, project| {
                 format!(
@@ -43,7 +44,14 @@ pub fn inventory(roots: &ExtRoots, projects: &[PathBuf], command: &dyn Fn(&str) 
     let config = gemini.join("config");
     // `trustedWorkspaces` (an array of folder paths) is in `~/.gemini/antigravity-cli/settings.json`. A broken
     // settings file isn't reported on, and trusts nothing.
-    let trusted: Vec<String> = read_json(&gemini.join("antigravity-cli").join("settings.json"), &mut Vec::new())
+    let settings = gemini.join("antigravity-cli").join("settings.json");
+    // Every config file looked for, there or not, as the Doctor stamps them; `config.json` marks plugins off.
+    inv.read.extend([
+        settings.clone(),
+        config.join("mcp_config.json"),
+        config.join("config.json"),
+    ]);
+    let trusted: Vec<String> = read_json(&settings, &mut Vec::new())
         .and_then(|v| v.get("trustedWorkspaces").cloned())
         .and_then(|v| v.as_array().cloned())
         .unwrap_or_default()
@@ -66,6 +74,7 @@ pub fn inventory(roots: &ExtRoots, projects: &[PathBuf], command: &dyn Fn(&str) 
     }
     for project in projects {
         let file = project.join(".agents").join("mcp_config.json");
+        inv.read.push(file.clone());
         if let Some(value) = read_json(&file, &mut inv.unreadable) {
             servers_of(
                 &value,
@@ -82,6 +91,7 @@ pub fn inventory(roots: &ExtRoots, projects: &[PathBuf], command: &dyn Fn(&str) 
     let plugins = enabled_plugins(&config, &mut inv.unreadable);
     for (dir, folder) in &plugins {
         let file = folder.join("mcp_config.json");
+        inv.read.push(file.clone());
         if let Some(value) = read_json(&file, &mut inv.unreadable) {
             servers_of(
                 &value,

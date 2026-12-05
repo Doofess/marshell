@@ -422,8 +422,8 @@ async fn run_once(st: &AppState, read: ReadFacts) -> Result<(u32, u64), u64> {
 }
 
 /// The config files a run's facts and inventories came from, there or not: managed.json, each CLI's hooks and settings
-/// files, Codex's `config.toml`, the organisation's file, Copilot CLI's hooks folder, and the MCP servers' and skills'
-/// files. Claude Code's `.claude.json` is left out: Claude Code rewrites it as it runs, many times a minute, so counting
+/// files, Codex's `config.toml`, the organisation's file, Copilot CLI's hooks folder, every MCP config file each CLI's
+/// reader looked for, and the skills' files. Claude Code's `.claude.json` is left out: Claude Code rewrites it as it runs, many times a minute, so counting
 /// it would make nearly every Run again during a run one more run, which #309 is about.
 fn config_files_of(st: &AppState, gathered: &Gathered) -> Vec<PathBuf> {
     use crate::agents::antigravity::hooks as agy;
@@ -449,6 +449,8 @@ fn config_files_of(st: &AppState, gathered: &Gathered) -> Vec<PathBuf> {
         }
     }
     for inventory in &gathered.ext {
+        // Every MCP config file the reader looked for, there or not: one made during a run is a change too.
+        out.extend(inventory.read.iter().cloned());
         out.extend(inventory.servers.iter().map(|s| s.file.clone()));
         out.extend(inventory.skills.iter().map(|s| s.file.clone()));
         out.extend(inventory.unreadable.iter().map(|(file, _)| file.clone()));
@@ -2300,6 +2302,51 @@ pub(in crate::server) mod tests {
         assert_eq!(on_open(&st), Opened::Answered);
         std::fs::write(&file, "{\"model\": \"x\"}").unwrap();
         assert_eq!(on_open(&st), Opened::Follow);
+    }
+
+    // Review of #309: an MCP config file the run looked for and found missing (or empty) wasn't stamped, so one made
+    // during the run left Run again joined to it, and the new server never got a row.
+    #[test]
+    fn the_mcp_files_a_run_looked_for_are_stamped_there_or_not() {
+        use crate::agents::{antigravity, claude, codex, copilot, qwen};
+        let dir = tempfile::tempdir().unwrap();
+        let st = state(dir.path());
+        let home = dir.path().join("user");
+        let project = dir.path().join("code");
+        std::fs::create_dir_all(&project).unwrap();
+        let roots = crate::doctor::ext::ExtRoots::under(&home);
+        let projects = vec![project.clone()];
+        let judge = |_: &str| crate::doctor::ext::CommandState::NotChecked;
+        let gathered = Gathered {
+            facts: Vec::new(),
+            stopped: Vec::new(),
+            ext: vec![
+                claude::extensions::inventory(&roots, &projects, &judge),
+                codex::extensions::inventory(&roots, &projects, &judge),
+                antigravity::extensions::inventory(&roots, &projects, &judge),
+                qwen::extensions::inventory(&roots, &projects, &judge),
+                copilot::extensions::inventory(&roots, &projects, &judge),
+            ],
+            ext_homes: Vec::new(),
+            distro_homes: Vec::new(),
+            usage: Default::default(),
+            projects: projects.clone(),
+        };
+        let files = config_files_of(&st, &gathered);
+        for missing in [
+            home.join(".gemini").join("config").join("mcp_config.json"),
+            project.join(".agents").join("mcp_config.json"),
+            project.join(".mcp.json"),
+            roots.claude_settings.clone(),
+            roots.codex_home.join("config.toml"),
+            project.join(".codex").join("config.toml"),
+        ] {
+            assert!(
+                files.contains(&missing),
+                "{} isn't stamped: {files:?}",
+                missing.display()
+            );
+        }
     }
 
     // Review of #309: opening the Doctor compared a going run's stamps and found nothing changed, but that run ended

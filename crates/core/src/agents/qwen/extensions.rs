@@ -598,6 +598,8 @@ pub fn inventory(roots: &ExtRoots, projects: &[PathBuf], command: &dyn Fn(&str) 
         },
         servers,
         skills,
+        // Every JSON file asked for is in the cache, there or not.
+        read: files.cache.into_keys().collect(),
         unreadable: files.unreadable,
         hints: Hints {
             move_server: |_, project| {

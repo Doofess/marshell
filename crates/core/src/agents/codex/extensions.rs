@@ -39,6 +39,7 @@ pub fn inventory(roots: &ExtRoots, projects: &[PathBuf], command: &dyn Fn(&str) 
         servers: Vec::new(),
         skills: Vec::new(),
         unreadable: Vec::new(),
+        read: Vec::new(),
         hints: Hints {
             move_server: |name, project| {
                 format!(
@@ -56,6 +57,7 @@ pub fn inventory(roots: &ExtRoots, projects: &[PathBuf], command: &dyn Fn(&str) 
         cost_note: None,
     };
     let config = roots.codex_home.join("config.toml");
+    inv.read.push(config.clone());
     let user = read_doc(&config, &mut inv.unreadable);
 
     if let Some(doc) = &user {
@@ -71,6 +73,7 @@ pub fn inventory(roots: &ExtRoots, projects: &[PathBuf], command: &dyn Fn(&str) 
     }
     for project in projects {
         let file = project.join(".codex").join("config.toml");
+        inv.read.push(file.clone());
         if let Some(doc) = read_doc(&file, &mut inv.unreadable) {
             servers_of(
                 &doc,
@@ -86,6 +89,7 @@ pub fn inventory(roots: &ExtRoots, projects: &[PathBuf], command: &dyn Fn(&str) 
 
     let plugins = enabled_plugins(user.as_ref(), &roots.codex_home);
     for (id, folder) in &plugins {
+        inv.read.push(plugin_mcp_file(folder));
         plugin_servers(id, folder, &roots.home, command, &mut inv.servers, &mut inv.unreadable);
     }
 
@@ -381,6 +385,11 @@ fn last_subfolder(dir: &Path) -> Option<PathBuf> {
     folders.pop()
 }
 
+/// The file a plugin's servers are in.
+fn plugin_mcp_file(folder: &Path) -> PathBuf {
+    folder.join(".mcp.json")
+}
+
 /// A plugin's servers, from `.mcp.json` `mcpServers`. They have no switch of their own.
 fn plugin_servers(
     id: &str,
@@ -390,7 +399,7 @@ fn plugin_servers(
     out: &mut Vec<Server>,
     unreadable: &mut Vec<(PathBuf, String)>,
 ) {
-    let file = folder.join(".mcp.json");
+    let file = plugin_mcp_file(folder);
     let text = match std::fs::read_to_string(&file) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,

@@ -36,6 +36,8 @@ const DEFAULT_TIMEOUT_SECS: u64 = 30;
 struct Files {
     cache: HashMap<PathBuf, Option<Value>>,
     unreadable: Vec<(PathBuf, String)>,
+    /// Every JSON file loaded, there or not: `config.json` is loaded without the cache.
+    looked: Vec<PathBuf>,
 }
 
 impl Files {
@@ -51,6 +53,9 @@ impl Files {
     }
 
     fn load(&mut self, path: &Path) -> Option<Value> {
+        if !self.looked.iter().any(|p| p == path) {
+            self.looked.push(path.to_path_buf());
+        }
         if std::fs::metadata(path).is_ok_and(|m| m.len() > MAX_CONFIG_BYTES) {
             return self.fail(path, TOO_LARGE_DETAIL.to_string());
         }
@@ -847,6 +852,7 @@ pub fn inventory(roots: &ExtRoots, projects: &[PathBuf], command: &dyn Fn(&str) 
         },
         servers,
         skills,
+        read: files.looked,
         unreadable: files.unreadable,
         hints: Hints {
             move_server: |_, project| {
