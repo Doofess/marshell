@@ -223,6 +223,8 @@
   padding-inline: var(--space-2);
   border-radius: var(--radius);
   white-space: nowrap;
+  /* Dim by its own rule, as `.launcher__opt` is (owner's ruling, 2026-12-05). */
+  color: var(--text-2);
 }
 .launcher__program[data-current] {
   background: var(--fill);
@@ -264,6 +266,8 @@
   gap: var(--space-3);
   padding-block: 6px;
   padding-inline: var(--space-3);
+  /* Dim by its own rule, not by what the sentence above passes down: the active row's strong text must stay a second cue (owner's ruling, 2026-12-05). */
+  color: var(--text-2);
 }
 /* The active row is a fill and the strong foreground: no coloured bar (#313; the bar is the sidebar's selected terminal's alone). */
 .launcher__opt[data-active] {

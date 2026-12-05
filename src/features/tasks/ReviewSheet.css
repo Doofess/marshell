@@ -39,6 +39,8 @@
   padding-block: 6px;
   padding-inline: var(--space-3);
   cursor: pointer;
+  /* The other files are dim, so the chosen file's strong text is a second cue beside its fill (owner's ruling, 2026-12-05). */
+  color: var(--text-2);
 }
 /* The chosen file: a fill and strong text, no bar (#313); the Highlight outline in forced colours is below. */
 .review__file[data-selected] {
@@ -60,7 +62,6 @@
   min-inline-size: 0;
   font-family: var(--font-mono);
   font-size: var(--text-12);
-  color: var(--text-1);
   overflow-wrap: anywhere;
 }
 

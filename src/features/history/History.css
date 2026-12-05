@@ -122,6 +122,8 @@
   gap: var(--space-1);
   padding: var(--space-2) var(--space-4);
   cursor: default;
+  /* The other rows are dim, so the selected row's strong text is a second cue beside its fill (owner's ruling, 2026-12-05). */
+  color: var(--text-2);
 }
 /* The selected row: SelectedMark's fill and strong text, which move nothing; no coloured bar, that is the sidebar terminal's alone (#313). */
 .history__row[aria-selected="true"] {
@@ -165,7 +167,6 @@
   -webkit-line-clamp: 2;
   overflow: clip;
   overflow-wrap: anywhere;
-  color: var(--text-1);
   font-size: var(--text-12);
   line-height: 1.45;
 }
