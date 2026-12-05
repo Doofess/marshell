@@ -87,7 +87,7 @@ pub fn inventory(roots: &ExtRoots, projects: &[PathBuf], command: &dyn Fn(&str) 
         }
     }
 
-    let plugins = enabled_plugins(user.as_ref(), &roots.codex_home);
+    let plugins = enabled_plugins(user.as_ref(), &roots.codex_home, &mut inv.read);
     for (id, folder) in &plugins {
         inv.read.push(plugin_mcp_file(folder));
         plugin_servers(id, folder, &roots.home, command, &mut inv.servers, &mut inv.unreadable);
@@ -341,8 +341,9 @@ fn trusted(user: Option<&DocumentMut>, project: &Path) -> bool {
 }
 
 /// The plugins `[plugins."<plugin>@<market>"]` marks `enabled = true`, each with its folder in Codex's cache:
-/// `latest` when it exists, else the version folder that sorts last. A plugin with no folder is left out.
-fn enabled_plugins(user: Option<&DocumentMut>, codex_home: &Path) -> Vec<(String, PathBuf)> {
+/// `latest` when it exists, else the version folder that sorts last. A plugin with no folder is left out. Each plugin's
+/// folder of versions goes in `listed`, there or not: a version installed or removed changes it.
+fn enabled_plugins(user: Option<&DocumentMut>, codex_home: &Path, listed: &mut Vec<PathBuf>) -> Vec<(String, PathBuf)> {
     let Some(table) = user.and_then(|d| d.get("plugins")).and_then(Item::as_table_like) else {
         return Vec::new();
     };
@@ -360,6 +361,7 @@ fn enabled_plugins(user: Option<&DocumentMut>, codex_home: &Path) -> Vec<(String
             continue;
         }
         let base = codex_home.join("plugins").join("cache").join(market).join(plugin);
+        listed.push(base.clone());
         let latest = base.join("latest");
         let folder = if latest.is_dir() {
             Some(latest)

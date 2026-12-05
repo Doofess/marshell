@@ -45,11 +45,13 @@ pub fn inventory(roots: &ExtRoots, projects: &[PathBuf], command: &dyn Fn(&str) 
     // `trustedWorkspaces` (an array of folder paths) is in `~/.gemini/antigravity-cli/settings.json`. A broken
     // settings file isn't reported on, and trusts nothing.
     let settings = gemini.join("antigravity-cli").join("settings.json");
-    // Every config file looked for, there or not, as the Doctor stamps them; `config.json` marks plugins off.
+    // Every config file looked for, there or not, as the Doctor stamps them; `config.json` marks plugins off. The
+    // plugins folder is listed, so it counts as a folder: a plugin installed or removed changes it.
     inv.read.extend([
         settings.clone(),
         config.join("mcp_config.json"),
         config.join("config.json"),
+        config.join("plugins"),
     ]);
     let trusted: Vec<String> = read_json(&settings, &mut Vec::new())
         .and_then(|v| v.get("trustedWorkspaces").cloned())

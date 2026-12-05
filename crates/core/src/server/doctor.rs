@@ -423,7 +423,7 @@ async fn run_once(st: &AppState, read: ReadFacts) -> Result<(u32, u64), u64> {
 
 /// The config files a run's facts and inventories came from, there or not: managed.json, each CLI's hooks and settings
 /// files, Codex's `config.toml`, the organisation's file, Copilot CLI's hooks folder, every MCP config file each CLI's
-/// reader looked for, and the skills' files. Claude Code's `.claude.json` is left out: Claude Code rewrites it as it runs, many times a minute, so counting
+/// reader looked for and every plugin or extension folder it listed (`Inventory::read`), and the skills' files. Claude Code's `.claude.json` is left out: Claude Code rewrites it as it runs, many times a minute, so counting
 /// it would make nearly every Run again during a run one more run, which #309 is about.
 fn config_files_of(st: &AppState, gathered: &Gathered) -> Vec<PathBuf> {
     use crate::agents::antigravity::hooks as agy;
@@ -2315,6 +2315,13 @@ pub(in crate::server) mod tests {
         let project = dir.path().join("code");
         std::fs::create_dir_all(&project).unwrap();
         let roots = crate::doctor::ext::ExtRoots::under(&home);
+        // A Codex plugin turned on whose cache folder isn't there yet.
+        std::fs::create_dir_all(&roots.codex_home).unwrap();
+        std::fs::write(
+            roots.codex_home.join("config.toml"),
+            "[plugins.\"demo@market\"]\nenabled = true\n",
+        )
+        .unwrap();
         let projects = vec![project.clone()];
         let judge = |_: &str| crate::doctor::ext::CommandState::NotChecked;
         let gathered = Gathered {
@@ -2345,6 +2352,14 @@ pub(in crate::server) mod tests {
             project.join(".qwen").join("settings.json"),
             // Only Copilot CLI looks for this one.
             roots.copilot_dir.join("mcp-config.json"),
+            // The folders listed for plugins, as folders: one installed during a run changes its folder.
+            home.join(".gemini").join("config").join("plugins"),
+            roots
+                .codex_home
+                .join("plugins")
+                .join("cache")
+                .join("market")
+                .join("demo"),
         ] {
             assert!(
                 files.contains(&missing),
@@ -2352,6 +2367,47 @@ pub(in crate::server) mod tests {
                 missing.display()
             );
         }
+    }
+
+    // Review of #309: the folders a CLI lists for its extensions weren't stamped, so an extension installed after the run
+    // listed them left Run again joined to that run, and the extension's servers never got a row.
+    #[test]
+    fn a_qwen_extension_installed_during_a_run_brings_one_more_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = state(dir.path());
+        let home = dir.path().join("user");
+        let roots = crate::doctor::ext::ExtRoots::under(&home);
+        let extensions = roots.qwen_dir.join("extensions");
+        std::fs::create_dir_all(&extensions).unwrap();
+        let judge = |_: &str| crate::doctor::ext::CommandState::NotChecked;
+        let gathered = Gathered {
+            facts: Vec::new(),
+            stopped: Vec::new(),
+            ext: vec![crate::agents::qwen::extensions::inventory(&roots, &[], &judge)],
+            ext_homes: Vec::new(),
+            distro_homes: Vec::new(),
+            usage: Default::default(),
+            projects: Vec::new(),
+        };
+        // The run that is going read the folder as the run before left it, so its stamps are sure.
+        let files = config_files_of(&st, &gathered);
+        let before = ReadFiles::stamp(files.clone(), SystemTime::now(), &AtStart::default());
+        let read = ReadFiles::stamp(files, SystemTime::now(), &before.again());
+        {
+            let mut flags = st.doctor().run.lock().unwrap();
+            flags.running = true;
+            flags.read = Some(Arc::new(read));
+        }
+        assert_eq!(on_open(&st), Opened::Answered);
+
+        let installed = extensions.join("demo");
+        std::fs::create_dir_all(&installed).unwrap();
+        std::fs::write(
+            installed.join("qwen-extension.json"),
+            r#"{"name": "demo", "mcpServers": {"demo": {"command": "demo"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(on_open(&st), Opened::Follow);
     }
 
     // Review of #309: opening the Doctor compared a going run's stamps and found nothing changed, but that run ended
