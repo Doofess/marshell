@@ -3,6 +3,7 @@ name: merger
 description: Merges one finished branch (a builder's or writer's ticket branch, the live checker's branch with its note in docs/research, or a scout's research branch) into a spec's integration branch, resolving only trivial conflicts and sending the rest back. Use when a ticket's builder reported done and, for a high-risk ticket, marshell-reviewer passed it; give it the branch, the head the builder reported, the ticket number and the integration branch.
 model: sonnet
 effort: medium
+color: pink
 tools: Read, Edit, Grep, Glob, Bash
 omitClaudeMd: true
 maxTurns: 60

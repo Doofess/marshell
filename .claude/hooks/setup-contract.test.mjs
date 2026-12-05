@@ -1209,3 +1209,39 @@ describe('the resume cap and the lead\'s MCP line (#277)', () => {
     assert.ok(!mcp.includes('The lead loads none'), 'the old wording');
   });
 });
+
+describe("each agent's colour (owner's request, 2026-12-05)", () => {
+  // Why: builders run in parallel, so each has its own colour to tell them apart in the transcript; support agents
+  // share one by role. Claude Code accepts only these eight (code.claude.com/docs/en/sub-agents, "color").
+  const COLOURS = ['red', 'blue', 'green', 'yellow', 'purple', 'orange', 'pink', 'cyan'];
+  const AGENT_COLOURS = {
+    'shell-builder': 'blue',
+    'side-pane-builder': 'cyan',
+    'adapters-builder': 'purple',
+    'config-builder': 'orange',
+    'core-builder': 'red',
+    'release-builder': 'pink',
+    'setup-writer': 'yellow',
+    'docs-writer': 'yellow',
+    scout: 'green',
+    'live-checker': 'green',
+    'test-runner': 'green',
+    'marshell-reviewer': 'pink',
+    merger: 'pink',
+  };
+
+  test('every agent file has its colour, one Claude Code accepts, right after its effort line', () => {
+    const agents = allAgents();
+    assert.deepEqual(Object.keys(agents).sort(), Object.keys(AGENT_COLOURS).sort());
+    for (const [name, { keys, front }] of Object.entries(agents)) {
+      assert.equal(keys.color, AGENT_COLOURS[name], name);
+      assert.ok(COLOURS.includes(keys.color), name);
+      assert.ok(front.includes(`\neffort: ${keys.effort}\ncolor: ${keys.color}\n`), `${name}: color follows effort`);
+    }
+  });
+
+  test('no two builders share a colour', () => {
+    const builders = Object.keys(AGENT_COLOURS).filter((name) => name.endsWith('-builder'));
+    assert.equal(new Set(builders.map((name) => AGENT_COLOURS[name])).size, builders.length);
+  });
+});

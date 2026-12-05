@@ -3,6 +3,7 @@ name: adapters-builder
 description: Builder for the adapters area, the five agent CLIs as Marshell sees them (detect, launch, hooks, transcripts and history import, per-CLI instruction files, own agents, companies, modes) with core's agents, hooks, outside, stuck, wsl and bridge, the hook crate and the hook and catalog routes. Use for one adapters ticket at a time; give it the ticket, the integration branch and pointers.
 model: opus
 effort: high
+color: purple
 tools: Read, Edit, Write, Glob, Grep, Bash, PowerShell, LSP
 skills:
   - mattpocock-skills:tdd

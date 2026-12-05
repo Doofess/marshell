@@ -3,6 +3,7 @@ name: test-runner
 description: Runs CI's checks, or the checks a brief names, in a checkout the brief names and reports each command with its result line. It fixes nothing. Use before a spec's PR and whenever long check logs would fill the lead's context; give it the checkout's path and which checks.
 model: haiku
 effort: low
+color: green
 tools: Bash, Read
 omitClaudeMd: true
 maxTurns: 100

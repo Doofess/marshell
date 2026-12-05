@@ -3,6 +3,7 @@ name: marshell-reviewer
 description: Reviewer of one high-risk ticket's diff (pty and ConPTY, the local API's guard or token, config and instruction-file writes, parsers, anything concurrent) before the merger merges it. Read-only. Give it the ticket, the builder's branch and reported head, the builder's worktree path and the integration branch.
 model: opus
 effort: xhigh
+color: pink
 tools: Read, Grep, Glob, Bash, LSP
 omitClaudeMd: false
 maxTurns: 100

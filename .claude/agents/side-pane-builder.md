@@ -3,6 +3,7 @@ name: side-pane-builder
 description: Builder for the side pane area, the panels beside a terminal (Browser, PDF, editor, Files, Changes, GitHub, preview, tasks, ports, drop) with their core, API route and Tauri browser parts. Use for one side-pane ticket at a time; give it the ticket, the integration branch and pointers.
 model: sonnet
 effort: high
+color: cyan
 tools: Read, Edit, Write, Glob, Grep, Bash, PowerShell, LSP
 skills:
   - mattpocock-skills:tdd
