@@ -3,6 +3,7 @@ name: config-builder
 description: Builder for the config area, high risk (the config service, the Doctor, the instruction library and instruction checks, references, managed files, Settings' CLI-config editors with their fields, raw editor, scope badge and change bar, and the uninstall command) with core's config, doctor and instructions. Use for one config ticket at a time; give it the ticket, the integration branch and pointers.
 model: opus
 effort: high
+color: orange
 tools: Read, Edit, Write, Glob, Grep, Bash, PowerShell, LSP
 skills:
   - mattpocock-skills:tdd

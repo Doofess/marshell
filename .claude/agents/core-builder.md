@@ -3,6 +3,7 @@ name: core-builder
 description: Builder for the core runtime area, high risk (pty and ConPTY, the terminal and its lifecycle, the registry and supervisor, the local API server with its guard, token, frames and events, persistence in the store, settings, profiles, layout and projects, and the host and CLI crates). Use for one core ticket at a time; give it the ticket, the integration branch and pointers.
 model: opus
 effort: high
+color: red
 tools: Read, Edit, Write, Glob, Grep, Bash, PowerShell, LSP
 skills:
   - mattpocock-skills:tdd

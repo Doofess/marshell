@@ -3,6 +3,7 @@ name: shell-builder
 description: Builder for the shell area, the app's chrome and navigation (window, sidebar and rail, launcher, palette, keymap, menus, status bar, pages chrome, onboarding, Settings UI but its CLI-config editors, tray, notifications, attention, sessions, accounts, approval, capture, diagnostics, perf) with their Tauri shell and core parts. Use for one shell ticket at a time; give it the ticket, the integration branch and pointers.
 model: sonnet
 effort: high
+color: blue
 tools: Read, Edit, Write, Glob, Grep, Bash, PowerShell, LSP
 skills:
   - mattpocock-skills:tdd

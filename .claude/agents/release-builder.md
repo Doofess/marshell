@@ -3,6 +3,7 @@ name: release-builder
 description: Builder for the release area (the installer, the release scripts, the CI and release workflows, the ConPTY fetch script), and only for a ticket the owner approved, since CI, release and signing are on SCOPE.md's ask-first list. Use for one release ticket at a time; give it the ticket, the integration branch, pointers and the owner's approval.
 model: opus
 effort: high
+color: pink
 tools: Read, Edit, Write, Glob, Grep, Bash, PowerShell, LSP
 skills:
   - mattpocock-skills:tdd
