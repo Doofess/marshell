@@ -81,3 +81,28 @@ describe("Rail.css unread dot", () => {
     expect(r).toMatch(/background:\s*CanvasText/);
   });
 });
+
+// Owner ruling 2026-12-05 (#330 review): the collapsed rail is the sidebar collapsed, so its selected terminal keeps the coloured bar,
+// drawn the way SessionRow.css draws it (`.session-row__bar`).
+describe("Rail.css selected terminal bar", () => {
+  const css = read("./Rail.css");
+  const row = read("../sidebar/SessionRow.css");
+  const bar = rule(css, '.rail__item[aria-current="true"]::after');
+  it("is the accent pill on the inline end that the sidebar row draws, of the same size", () => {
+    expect(bar).toMatch(/background:\s*var\(--accent\)/);
+    expect(bar).toMatch(/inset-inline-end:\s*var\(--space-1\)/);
+    const pill = rule(row, ".session-row__bar");
+    for (const decl of ["inline-size: 3px", "block-size: 16px", "border-radius: 1.5px"]) {
+      expect(pill, decl).toContain(decl);
+      expect(bar, decl).toContain(decl);
+    }
+  });
+  it("keeps a system-colour bar in forced colors, beside the Highlight outline", () => {
+    const fc = css.slice(css.indexOf("@media (forced-colors: active)"));
+    const i = fc.indexOf('.rail__item[aria-current="true"]::after {');
+    expect(i).toBeGreaterThan(-1);
+    const r = fc.slice(i, fc.indexOf("}", i));
+    expect(r).toContain("forced-color-adjust: none");
+    expect(r).toMatch(/background:\s*Highlight/);
+  });
+});

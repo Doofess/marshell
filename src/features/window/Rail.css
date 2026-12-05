@@ -155,6 +155,20 @@
   --gap-selected: var(--selected);
   box-shadow: inset 0 0 0 100vmax var(--selected);
 }
+/* The collapsed rail is the sidebar collapsed: its selected terminal keeps the sidebar row's bar (SessionRow.css, .session-row__bar),
+   on the inline end because the inline start is the vendor stripe (owner ruling 2026-12-05, #313, #330 review). */
+.rail__item[aria-current="true"]::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: var(--space-1);
+  inline-size: 3px;
+  block-size: 16px;
+  margin-block: auto;
+  border-radius: 1.5px;
+  background: var(--accent);
+  pointer-events: none;
+}
 /* Every session on screen is filled; the focused one keeps aria-current's look, so the two read the same on the rail. */
 .rail__item[data-visible] {
   --gap-selected: var(--selected);
@@ -196,6 +210,11 @@
   .rail__item[aria-current="true"] {
     outline: 2px solid Highlight;
     outline-offset: -2px;
+  }
+  /* Fills are dropped here, so the bar is painted in a system colour beside the outline. */
+  .rail__item[aria-current="true"]::after {
+    forced-color-adjust: none;
+    background: Highlight;
   }
   /* The keyboard focus takes a third shape, so it never reads as one of the marks above. */
   .rail__item:focus-visible {

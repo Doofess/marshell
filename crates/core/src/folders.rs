@@ -71,9 +71,25 @@ fn remove_probe(probe: &Path) -> std::io::Result<()> {
 }
 
 fn probe_writable(dir: &Path, name: &str) -> std::io::Result<()> {
+    probe_writable_with(dir, name, remove_probe)
+}
+
+/// The write proves the folder takes files. A removal that fails (antivirus holding the new file open gives a sharing
+/// violation) is tried once more, then only logged: the folder is writable all the same, and a probe left behind
+/// harms nothing.
+fn probe_writable_with(
+    dir: &Path,
+    name: &str,
+    remove: impl Fn(&Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let probe = dir.join(name);
     std::fs::write(&probe, b"")?;
-    remove_probe(&probe)
+    if remove(&probe).is_err()
+        && let Err(e) = remove(&probe)
+    {
+        tracing::warn!("the write probe {} was not removed: {e}", probe.display());
+    }
+    Ok(())
 }
 
 /// Makes Marshell's own default folder when it is missing, and writes then removes a probe file in it, so a folder
@@ -337,6 +353,35 @@ mod tests {
         let names: std::collections::HashSet<String> = (0..50).map(|_| probe_name()).collect();
         assert_eq!(names.len(), 50);
         assert!(names.iter().all(|n| n.starts_with(".marshell-write-probe")));
+    }
+
+    /// A sharing violation (antivirus holding the new file) fails the removal, never the proof: the write worked.
+    #[test]
+    fn a_probe_that_was_written_but_cannot_be_removed_still_shows_the_folder_is_writable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let busy = |_: &Path| -> std::io::Result<()> { Err(std::io::ErrorKind::PermissionDenied.into()) };
+        assert!(probe_writable_with(tmp.path(), "held", busy).is_ok());
+        // The write still has to work.
+        std::fs::create_dir_all(tmp.path().join("taken")).unwrap();
+        assert!(probe_writable_with(tmp.path(), "taken", busy).is_err());
+    }
+
+    /// A removal that fails once and then works is tried again, so the probe file is not left behind.
+    #[test]
+    fn a_probe_removal_is_tried_a_second_time() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tries = std::cell::Cell::new(0);
+        let flaky = |p: &Path| -> std::io::Result<()> {
+            tries.set(tries.get() + 1);
+            if tries.get() == 1 {
+                Err(std::io::ErrorKind::PermissionDenied.into())
+            } else {
+                remove_probe(p)
+            }
+        };
+        probe_writable_with(tmp.path(), "flaky", flaky).unwrap();
+        assert_eq!(tries.get(), 2);
+        assert!(!tmp.path().join("flaky").exists());
     }
 
     #[test]

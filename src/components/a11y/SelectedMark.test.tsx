@@ -11,4 +11,8 @@ describe("selectedProps", () => {
     expect(renderToStaticMarkup(<button {...selectedProps(true, "current", "rail__item")} />)).toBe('<button class="rail__item is-selected-mark" aria-current="true"></button>');
     expect(renderToStaticMarkup(<button {...selectedProps(false, "current")} />)).toBe('<button class="is-selected-mark"></button>');
   });
+  it("an icon-only item also wears the neutral bar's class (#330 review, owner ruling 2026-12-05)", () => {
+    expect(renderToStaticMarkup(<button {...selectedProps(true, "current", "pdf-thumbs__button", true)} />)).toBe('<button class="pdf-thumbs__button is-selected-mark is-selected-mark--icon" aria-current="true"></button>');
+    expect(renderToStaticMarkup(<button {...selectedProps(false, "current", "", true)} />)).toBe('<button class="is-selected-mark is-selected-mark--icon"></button>');
+  });
 });
