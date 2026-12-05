@@ -2,13 +2,14 @@
 //! available. Reads only what is new in each transcript since the cursor, and never writes.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::Value;
 
 use crate::agents::common::rfc3339_ms;
+use crate::agents::usage_scan::{self, Listed};
 use crate::doctor::ext::{ExtRoots, sanitize_tool_part};
-use crate::doctor::usage::{AgentStore, Cursor, Event, EventKind, Scan, UseKey, new_lines};
+use crate::doctor::usage::{AgentStore, Cursor, Event, EventKind, Scan, UseKey};
 
 /// A line is worth parsing only when it holds one of these (or while the file's first time is still unknown).
 const MARKERS: [&str; 4] = [
@@ -18,34 +19,16 @@ const MARKERS: [&str; 4] = [
     "\"skill_listing\"",
 ];
 
-fn jsonl_files(dir: &Path) -> Vec<PathBuf> {
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut v: Vec<PathBuf> = rd
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "jsonl") && p.is_file())
-        .collect();
-    v.sort();
-    v
-}
-
-fn subdirs(dir: &Path) -> Vec<PathBuf> {
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut v: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
-    v.sort();
-    v
+fn jsonl_files(dir: &Path) -> Vec<Listed> {
+    usage_scan::files(dir, |n| Path::new(n).extension().is_some_and(|x| x == "jsonl"))
 }
 
 /// Every transcript: `projects/*/*.jsonl` and `projects/*/*/subagents/*.jsonl`.
-fn history_files(projects: &Path) -> Vec<PathBuf> {
+fn history_files(projects: &Path) -> Vec<Listed> {
     let mut out = Vec::new();
-    for project in subdirs(projects) {
+    for project in usage_scan::dirs(projects) {
         out.extend(jsonl_files(&project));
-        for session in subdirs(&project) {
+        for session in usage_scan::dirs(&project) {
             out.extend(jsonl_files(&session.join("subagents")));
         }
     }
@@ -139,14 +122,13 @@ fn record_events(rec: &Value, at: u64, cwd: &Option<String>, out: &mut Vec<Event
 
 /// Reads the new lines of one transcript. `None` when the file can't be read now.
 fn read_file(path: &Path, old: Option<&Cursor>) -> Option<(Vec<Event>, Cursor)> {
-    let (lines, mut cur) = new_lines(path, old).ok()?;
     let mut events = Vec::new();
-    for line in lines {
+    let cur = usage_scan::read_lines(path, old.cloned().unwrap_or_default(), |line, cur| {
         if cur.first_ms.is_some() && !MARKERS.iter().any(|m| line.contains(m)) {
-            continue;
+            return;
         }
-        let Ok(rec) = serde_json::from_str::<Value>(&line) else {
-            continue;
+        let Ok(rec) = serde_json::from_str::<Value>(line) else {
+            return;
         };
         let at = rec.get("timestamp").and_then(Value::as_str).and_then(rfc3339_ms);
         if let Some(t) = at {
@@ -158,7 +140,8 @@ fn read_file(path: &Path, old: Option<&Cursor>) -> Option<(Vec<Event>, Cursor)> 
         if let Some(at) = at {
             record_events(&rec, at, &cur.cwd, &mut events);
         }
-    }
+    })
+    .ok()?;
     Some((events, cur))
 }
 
@@ -201,9 +184,8 @@ pub fn scan(roots: &ExtRoots, store: &AgentStore) -> Scan {
     }
     let mut out = Scan::default();
     let mut cursors = BTreeMap::new();
-    for file in history_files(&projects) {
-        let key = file.display().to_string();
-        if let Some((events, cur)) = read_file(&file, store.cursors.get(&key)) {
+    for (key, got) in usage_scan::read_changed(&history_files(&projects), store, read_file) {
+        if let Some((events, cur)) = got {
             out.events.extend(events);
             cursors.insert(key, cur);
         }
@@ -397,6 +379,115 @@ mod tests {
             )]
         );
         assert_eq!(s3.cursors[&f.display().to_string()].first_ms, Some(ms(T1)));
+    }
+
+    /// What a store keeps once every scan given is merged in order, at one fixed time.
+    fn totals(r: &ExtRoots, scans: usize) -> AgentStore {
+        let now = ms(T3);
+        let mut store = AgentStore::default();
+        for _ in 0..scans {
+            let s = scan(r, &store);
+            crate::doctor::usage::merge(&mut store, s, now);
+        }
+        store
+    }
+
+    // #311: a Doctor run reopened every transcript, so an unchanged one that couldn't be opened lost its cursor and was
+    // read again from the start next time. One whose length hasn't changed since its cursor isn't opened at all.
+    #[cfg(windows)]
+    #[test]
+    fn claude_unchanged_transcript_is_not_reopened() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let f = home.join(".claude").join("projects").join("p1").join("s1.jsonl");
+        put(
+            &f,
+            &[
+                format!(
+                    r#"{{"type":"assistant",{},"message":{{"content":[{{"type":"tool_use","name":"mcp__a__b","input":{{}}}}]}}}}"#,
+                    at(T1)
+                ),
+                format!(
+                    r#"{{"type":"attachment",{},"attachment":{{"type":"skill_listing","names":["ship"]}}}}"#,
+                    at(T2)
+                ),
+            ],
+        );
+        let r = roots(home);
+        let once = totals(&r, 1);
+        // The file can't be opened while this handle shares nothing; it can still be listed.
+        let _held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&f).unwrap();
+        let again = scan(&r, &once);
+        assert!(again.events.is_empty());
+        assert_eq!(again.cursors, once.cursors, "the unchanged transcript keeps its cursor");
+        let mut twice = once.clone();
+        crate::doctor::usage::merge(&mut twice, again, ms(T3));
+        assert_eq!(twice, once, "the totals don't change");
+    }
+
+    // #321 review: a transcript that grew but couldn't be opened lost its cursor, so the next scan read it from byte 0
+    // and its first time dropped out of the coverage. It keeps its cursor until it can be read.
+    #[cfg(windows)]
+    #[test]
+    fn claude_grown_transcript_that_cant_be_opened_keeps_its_cursor() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let f = home.join(".claude").join("projects").join("p1").join("s1.jsonl");
+        let line = |t: &str, tool: &str| {
+            format!(
+                r#"{{"type":"assistant",{},"message":{{"content":[{{"type":"tool_use","name":"{tool}","input":{{}}}}]}}}}"#,
+                at(t)
+            )
+        };
+        put(&f, &[line(T1, "mcp__a__b")]);
+        let r = roots(home);
+        let once = totals(&r, 1);
+        assert!(once.oldest_ms.is_some());
+        let mut h = std::fs::OpenOptions::new().append(true).open(&f).unwrap();
+        writeln!(h, "{}", line(T3, "mcp__c__d")).unwrap();
+        drop(h);
+        // The file can't be opened while this handle shares nothing; it can still be listed, longer than its cursor.
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&f).unwrap();
+        let again = scan(&r, &once);
+        assert!(again.events.is_empty());
+        assert_eq!(again.cursors, once.cursors, "the grown transcript keeps its cursor");
+        let mut twice = once.clone();
+        crate::doctor::usage::merge(&mut twice, again, ms(T3));
+        assert_eq!(twice, once, "the totals don't change");
+        // Once it can be opened, only the new line is read.
+        drop(held);
+        let later = scan(&r, &twice);
+        assert_eq!(later.events.len(), 1, "only the line added since the cursor");
+    }
+
+    // #321 review: a transcript whose name isn't valid Unicode was never listed, as the name was checked as text. Its
+    // extension is checked on the name as the system gives it.
+    #[cfg(windows)]
+    #[test]
+    fn claude_transcript_named_outside_unicode_is_read() {
+        use std::os::windows::ffi::OsStringExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let mut name: Vec<u16> = vec![0xD800];
+        name.extend(".jsonl".encode_utf16());
+        let f = home
+            .join(".claude")
+            .join("projects")
+            .join("p1")
+            .join(std::ffi::OsString::from_wide(&name));
+        put(
+            &f,
+            &[format!(
+                r#"{{"type":"assistant",{},"message":{{"content":[{{"type":"tool_use","name":"mcp__a__b","input":{{}}}}]}}}}"#,
+                at(T1)
+            )],
+        );
+        assert!(f.is_file(), "the system takes the name");
+        let s = scan(&roots(home), &AgentStore::default());
+        assert_eq!(s.events.len(), 1);
+        assert_eq!(s.cursors.len(), 1);
     }
 
     // Found in the 7c2 final review: a server used only through its resources or a prompt command was called unused.

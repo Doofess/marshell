@@ -2399,10 +2399,10 @@ mod tests {
     /// A dev build's run, fenced round the fixture's user home as the real profile, with no scratch variable.
     fn run_dev(f: &Fixture, env: &dyn Fn(&str) -> Option<String>) -> (i32, String) {
         let fence = DevFence {
-            profile: f.user_home.clone(),
+            profile: Some(f.user_home.clone()),
+            roots: Vec::new(),
             scratch_profile: None,
             claude_settings: None,
-            real_named: Vec::new(),
         };
         let mut out = Vec::new();
         let code = run(
@@ -2428,7 +2428,7 @@ mod tests {
         let (code, out) = run_dev(&f, &no_env);
         assert_ne!(code, 0, "{out}");
         assert!(
-            out.contains("A dev build doesn't write your real CLI configs."),
+            out.contains("A dev build only writes configs inside its scratch folders."),
             "{out}"
         );
         assert!(out.contains("Nothing was changed."), "{out}");
@@ -2454,7 +2454,7 @@ mod tests {
         let (code, out) = run_dev(&f, &no_env);
         assert_ne!(code, 0, "{out}");
         assert!(
-            out.contains("A dev build doesn't write your real CLI configs."),
+            out.contains("A dev build only writes configs inside its scratch folders."),
             "{out}"
         );
         assert!(out.contains("Nothing was changed."), "{out}");
@@ -2462,26 +2462,84 @@ mod tests {
         assert!(bin_exists(&f), "{out}");
     }
 
-    /// A CLI whose scratch variable names a folder outside the real profile is no real config: a dev build (a live
-    /// check) takes Marshell out of it.
-    #[test]
-    fn a_dev_build_writes_a_cli_config_a_scratch_variable_moved() {
-        let f = installed(ORIGINAL);
-        let scratch = f
-            .user_home
-            .parent()
-            .unwrap()
-            .join("scratch")
-            .join("claude-settings.json");
-        std::fs::create_dir_all(scratch.parent().unwrap()).unwrap();
-        std::fs::copy(&f.settings, &scratch).unwrap();
+    /// A dev build's run whose fence is built as the dev `marshell` builds it (`DevFence::from_parts`), from these
+    /// variables, with the fixture's user home as the real profile. `scratch`: `MARSHELL_HOME` is the fixture's own
+    /// home, a scratch home, as a live check sets it.
+    fn run_fenced(f: &Fixture, pairs: &[(&str, &Path)], scratch: bool) -> (i32, String) {
+        let mut vars: Vec<(String, String)> = pairs
+            .iter()
+            .map(|(name, path)| (name.to_string(), path.to_string_lossy().into_owned()))
+            .collect();
+        if scratch {
+            vars.push(("MARSHELL_HOME".to_string(), f.home.to_string_lossy().into_owned()));
+        }
+        let env = move |k: &str| vars.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+        let fence = DevFence::from_parts(&env, Some(f.user_home.clone()), scratch);
+        let mut out = Vec::new();
+        let code = run(
+            &f.home,
+            &f.user_home,
+            &env,
+            &no_wsl(),
+            Some(fence),
+            &mut "".as_bytes(),
+            &mut out,
+            true,
+        );
+        (code, String::from_utf8(out).unwrap())
+    }
+
+    /// Hooks installed in a Claude Code settings file at `path`, the fixture's own settings left without them.
+    fn move_settings(f: &Fixture, path: &Path) -> Vec<u8> {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::copy(&f.settings, path).unwrap();
         std::fs::write(&f.settings, ORIGINAL).unwrap();
-        let named = scratch.to_string_lossy().into_owned();
-        let env = move |k: &str| (k == "MARSHELL_CLAUDE_SETTINGS").then(|| named.clone());
-        let (code, out) = run_dev(&f, &env);
+        std::fs::read(path).unwrap()
+    }
+
+    /// Asserts a dev build's run refused, said why, and changed nothing: `file` as it was, and bin still there.
+    fn assert_refused(f: &Fixture, (code, out): (i32, String), file: &Path, before: &[u8]) {
+        assert_ne!(code, 0, "{out}");
+        assert!(
+            out.contains("A dev build only writes configs inside its scratch folders."),
+            "{out}"
+        );
+        assert!(out.contains("Nothing was changed."), "{out}");
+        assert_eq!(std::fs::read(file).unwrap(), before, "{out}");
+        assert!(bin_exists(f), "{out}");
+    }
+
+    /// Beside a scratch home, `MARSHELL_CLAUDE_SETTINGS` in a scratch folder is a scratch root, and a dev build takes
+    /// Marshell out of it, as a live check needs.
+    #[test]
+    fn a_dev_build_with_a_scratch_home_writes_a_scratch_settings_file() {
+        let f = installed(ORIGINAL);
+        let scratch = f.user_home.parent().unwrap().join("lc").join("claude-settings.json");
+        move_settings(&f, &scratch);
+        let (code, out) = run_fenced(&f, &[("MARSHELL_CLAUDE_SETTINGS", &scratch)], true);
         assert_eq!(code, 0, "{out}");
         assert_eq!(std::fs::read_to_string(&scratch).unwrap(), ORIGINAL, "{out}");
-        assert_eq!(std::fs::read_to_string(&f.settings).unwrap(), ORIGINAL, "{out}");
         assert!(!bin_exists(&f), "{out}");
+    }
+
+    /// On a plain dev run there are no scratch roots: the same scratch settings file is refused, and nothing changes.
+    #[test]
+    fn a_plain_dev_run_refuses_a_scratch_settings_file() {
+        let f = installed(ORIGINAL);
+        let scratch = f.user_home.parent().unwrap().join("lc").join("claude-settings.json");
+        let before = move_settings(&f, &scratch);
+        let ran = run_fenced(&f, &[("MARSHELL_CLAUDE_SETTINGS", &scratch)], false);
+        assert_refused(&f, ran, &scratch, &before);
+    }
+
+    /// Beside a scratch home, a `MARSHELL_CLAUDE_SETTINGS` file directly in the real profile names the profile as its
+    /// folder: that root opens nothing, so the file is refused and nothing changes.
+    #[test]
+    fn a_dev_build_refuses_a_settings_file_whose_folder_is_the_real_profile() {
+        let f = installed(ORIGINAL);
+        let in_profile = f.user_home.join("claude-settings.json");
+        let before = move_settings(&f, &in_profile);
+        let ran = run_fenced(&f, &[("MARSHELL_CLAUDE_SETTINGS", &in_profile)], true);
+        assert_refused(&f, ran, &in_profile, &before);
     }
 }

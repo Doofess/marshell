@@ -19,7 +19,7 @@ pub const MAX_CONFIG_BYTES: u64 = 4 * 1024 * 1024;
 /// What a refused file's detail says when it is over `MAX_CONFIG_BYTES`.
 pub const TOO_LARGE_DETAIL: &str = "The file is larger than 4 MiB.";
 /// What a refused file's detail says when a dev build's fence refuses it (#307).
-pub const DEV_BUILD_DETAIL: &str = "A dev build doesn't write your real CLI configs.";
+pub const DEV_BUILD_DETAIL: &str = "A dev build only writes configs inside its scratch folders.";
 
 /// One file of a ChangeSet, with the bytes it has now and the bytes it would have.
 #[derive(Debug, Clone)]

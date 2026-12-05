@@ -63,10 +63,10 @@ async fn set_up_in_a_dev_build_names_why_it_wont_write_the_real_settings() {
     let (dev, settings) = state(&root.join("dev"));
     let before = std::fs::read(&settings).unwrap();
     let dev = dev.with_dev_fence(DevFence {
-        profile: root.join("dev").join("me"),
+        profile: Some(root.join("dev").join("me")),
+        roots: Vec::new(),
         scratch_profile: None,
         claude_settings: None,
-        real_named: Vec::new(),
     });
     let (status, preview) = post(&router(dev), "/v1/agents/claude/hooks/plan", want).await;
     assert_eq!(status, StatusCode::OK, "{preview}");
