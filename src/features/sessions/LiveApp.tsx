@@ -37,7 +37,7 @@ import { deliveryTo, type DropTarget } from "../drop/dropTarget";
 import { useFileDrop } from "../drop/useFileDrop";
 import { statFile } from "../preview/previewApi";
 import { inMenu } from "../../components/ContextMenu/menuKeys";
-import { focusAfterMenu, menuFacts, modeOfItem, runResumeItem } from "./sessionMenuRun";
+import { canPeek, focusAfterMenu, menuFacts, modeOfItem, runResumeItem } from "./sessionMenuRun";
 import { ContextMenu } from "../../components/ContextMenu/ContextMenu";
 import { opensApi } from "../../lib/api/opens";
 import { tasksApi } from "../../lib/api/tasks";
@@ -145,7 +145,7 @@ import { ReviewSheet } from "../tasks/ReviewSheet";
 import { reviewApi } from "../tasks/reviewRun";
 import { jumpWords } from "../terminal/promptMarks";
 import { terminalFocusProps } from "../terminal/terminalFocus";
-import { resolveTerminalFont } from "../terminal/terminalFont";
+import { fontStack, resolveTerminalFont } from "../terminal/terminalFont";
 import { TerminalView, type TerminalThemeProp } from "../terminal/TerminalView";
 import { arrivalAnnouncement, type Notice } from "../window/announce";
 import { sidebarMode } from "../window/layout";
@@ -1708,10 +1708,11 @@ export function LiveApp() {
   const menuItems = useCallback(
     (id: string) =>
       sessionMenuItems(
-        menuFacts(id, { infos, profiles, rows: taskRows, offered: modesOf }),
+        // Peek reads the screen through the endpoint, as the Sidebar's `readScreen` below is wired.
+        menuFacts(id, { infos, profiles, rows: taskRows, offered: modesOf, peekable: !!endpoint }),
         os ?? "windows",
       ),
-    [infos, profiles, taskRows, os, modesOf],
+    [infos, profiles, taskRows, os, modesOf, endpoint],
   );
   // Where focus goes when the mode menu ends without a bar: back to the row or the chip it came from.
   const returnFromModeMenu = (m: { id: string; from: "row" | "chip" }) => {
@@ -2869,6 +2870,8 @@ export function LiveApp() {
           renderCard={(r) => liveCard(r)}
           onJumpRequest={jumpToRequest}
           readScreen={endpoint ? (id) => peekScreen(endpoint, id) : undefined}
+          canPeek={(id) => canPeek(infos.find((i) => i.tab_id === id), !!endpoint)}
+          peekFont={fontStack(terminalFont.family, terminalFont.wtFamily)}
           onPeekClose={() => actions.focusTerminal()}
           drawer={drawerRequest !== undefined}
           drawerCard={drawerRequest && liveCard(drawerRequest, true)}

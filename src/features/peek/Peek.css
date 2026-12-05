@@ -33,7 +33,7 @@
   padding: var(--space-3);
   min-inline-size: 0;
   flex: 1;
-  font-family: var(--font-mono);
+  font-family: var(--peek-font, var(--font-mono));
   font-size: var(--text-12);
   line-height: 1.4;
   white-space: pre;

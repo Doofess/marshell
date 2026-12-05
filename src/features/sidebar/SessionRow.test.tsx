@@ -322,3 +322,30 @@ describe("SessionRow: the setup note", () => {
     expect(html).not.toContain("Open its output");
   });
 });
+
+describe("SessionRow and Peek", () => {
+  // SessionRow holds no hooks, so calling it gives the element it draws, handlers and all.
+  const drawn = (peek: unknown) => SessionRow({ row: FIXTURES[0]!, density: "comfortable", peek } as Parameters<typeof SessionRow>[0]) as { props: Record<string, any> };
+  it("hover_opens_nothing: a pointer over or off the row is not handled, whatever the row is given", () => {
+    const calls: string[] = [];
+    const el = drawn({ onOpen: () => calls.push("open"), onHover: () => calls.push("hover"), onLeave: () => calls.push("leave") });
+    expect(el.props.onPointerEnter).toBeUndefined();
+    expect(el.props.onPointerLeave).toBeUndefined();
+    expect(calls).toEqual([]);
+  });
+  it("Space on the focused row still opens it", () => {
+    let opened = 0;
+    const el = drawn({ onOpen: () => opened++ });
+    const target = {};
+    el.props.onKeyDown({ key: " ", target, currentTarget: target, preventDefault() {} });
+    expect(opened).toBe(1);
+  });
+  it("Space on a row with no Peek is still kept from scrolling the list, and opens nothing", () => {
+    // An ended row has no peek; the sidebar list scrolls on a bare Space unless its default is prevented.
+    const el = SessionRow({ row: FIXTURES[0]!, density: "comfortable", onSelect() {} } as Parameters<typeof SessionRow>[0]) as { props: Record<string, any> };
+    const target = {};
+    let prevented = 0;
+    el.props.onKeyDown({ key: " ", target, currentTarget: target, preventDefault: () => prevented++, stopPropagation() {} });
+    expect(prevented).toBe(1);
+  });
+});

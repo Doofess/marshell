@@ -78,6 +78,10 @@ export type MainWindowProps = {
   onJumpRequest?: (request: ApprovalRequest) => void;
   /** A session's last rows as text, for Peek on a row. Left out, rows have no Peek. */
   readScreen?: (id: string) => Promise<string[]>;
+  /** Whether a row's screen can be read (an ended tab has no pty). Left out, every row can. */
+  canPeek?: (id: string) => boolean;
+  /** The terminal's font stack, which Peek's text is drawn in. Left out, the app's mono font. */
+  peekFont?: string;
   /** Esc closed Peek: focus goes back to the terminal. */
   onPeekClose?: () => void;
   /** The card for the drawer's request. Left out the drawer shows the sample long command. */
@@ -234,6 +238,8 @@ export function MainWindow({
   renderCard,
   onJumpRequest,
   readScreen,
+  canPeek,
+  peekFont,
   onPeekClose,
   drawerCard,
   onDrawerClose,
@@ -527,7 +533,7 @@ export function MainWindow({
 
       <div ref={bodyRef} className="window__body">
         <div className="window__side" data-moving={sideMotion.moving || undefined}>
-        {shownMode === "expanded" && <Sidebar rows={rows} requests={requests} renderCard={renderCard} onJumpRequest={onJumpRequest} readScreen={readScreen} onPeekClose={onPeekClose} height={height - BAR} width={expandedW} selectedId={selected?.id} visibleIds={visibleIds} os={os} footer={footer ?? undefined} onOpenDoctor={onOpenDoctor} onOpenMenu={onOpenMenu} menuOpen={menuOpen} shell={shell ? { cwd: shellOptions.cwd ?? selected?.project, shellName: shellNameFor(os), collapsed: shellCollapsed || shellOptions.hidden === true, os, terminal: shellOptions.terminal, failed: shellOptions.failed, onRetry: shellOptions.onRetry, openDisabled: shellOptions.openDisabled, forceOpen: shellOptions.forceOpen, onToggle: shellOptions.onToggle, onOpenAsSession: shellOptions.onOpenAsSession } : undefined} renamingId={renamingId} onRename={onRename} onRenameCancel={onRenameCancel} onReorder={onReorder} onSelect={onSelect} onReview={onReview} onSetup={onSetup} menuItems={menuItems} onMenuRun={onMenuRun} grouped={grouped} />}
+        {shownMode === "expanded" && <Sidebar rows={rows} requests={requests} renderCard={renderCard} onJumpRequest={onJumpRequest} readScreen={readScreen} canPeek={canPeek} peekFont={peekFont} onPeekClose={onPeekClose} height={height - BAR} width={expandedW} selectedId={selected?.id} visibleIds={visibleIds} os={os} footer={footer ?? undefined} onOpenDoctor={onOpenDoctor} onOpenMenu={onOpenMenu} menuOpen={menuOpen} shell={shell ? { cwd: shellOptions.cwd ?? selected?.project, shellName: shellNameFor(os), collapsed: shellCollapsed || shellOptions.hidden === true, os, terminal: shellOptions.terminal, failed: shellOptions.failed, onRetry: shellOptions.onRetry, openDisabled: shellOptions.openDisabled, forceOpen: shellOptions.forceOpen, onToggle: shellOptions.onToggle, onOpenAsSession: shellOptions.onOpenAsSession } : undefined} renamingId={renamingId} onRename={onRename} onRenameCancel={onRenameCancel} onReorder={onReorder} onSelect={onSelect} onReview={onReview} onSetup={onSetup} menuItems={menuItems} onMenuRun={onMenuRun} grouped={grouped} />}
         {shownMode === "rail" && <Rail rows={rows} needsYou={waiting} selectedId={selected?.id} visibleIds={visibleIds} os={os} onSelect={onSelect} onOpenMenu={onOpenMenu} menuOpen={menuOpen} />}
         </div>
         {mode === "expanded" && (

@@ -3,7 +3,7 @@ import type { Endpoint } from "../../generated/Endpoint";
 import type { Profile } from "../../generated/Profile";
 import type { SessionInfo } from "../../generated/SessionInfo";
 import type { RowModel } from "../sidebar/types";
-import { focusAfterMenu, menuFacts, modeOfItem, runResumeItem } from "./sessionMenuRun";
+import { canPeek, focusAfterMenu, menuFacts, modeOfItem, runResumeItem } from "./sessionMenuRun";
 import { toastFor } from "./resumeActions";
 
 const info = (tab_id: string, running = true, profile_id = "pwsh"): SessionInfo =>
@@ -22,6 +22,21 @@ describe("menuFacts", () => {
   });
   it("an exited one is", () => {
     expect(menuFacts("x", ctx({ infos: [info("x", false)] })).resumable).toBe(true);
+  });
+  it("Peek is offered for a session with a live pty (running or exited) and not for an ended one, whose peek route answers 404", () => {
+    const ended = { ...info("x"), state: { kind: "ended" } } as SessionInfo;
+    expect(menuFacts("x", ctx({ peekable: true })).peekable).toBe(true);
+    expect(menuFacts("x", ctx({ infos: [info("x", false)], peekable: true })).peekable).toBe(true);
+    expect(menuFacts("x", ctx({ infos: [ended], peekable: true })).peekable).toBe(false);
+    expect(menuFacts("x", ctx({ infos: [], peekable: true })).peekable).toBe(false);
+    expect(menuFacts("x", ctx({ peekable: false })).peekable).toBe(false);
+  });
+  it("canPeek is the same rule, for Space on a row", () => {
+    const ended = { ...info("x"), state: { kind: "ended" } } as SessionInfo;
+    expect(canPeek(info("x"), true)).toBe(true);
+    expect(canPeek(ended, true)).toBe(false);
+    expect(canPeek(undefined, true)).toBe(false);
+    expect(canPeek(info("x"), false)).toBe(false);
   });
   it("task follows the row", () => {
     expect(menuFacts("x", ctx()).task).toBe(false);
