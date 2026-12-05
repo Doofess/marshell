@@ -279,7 +279,7 @@ export type FocusState = { picks: number; prompt: boolean; ready: boolean };
  * Whether a change of the choice is a pick that moves focus on: a shell or an agent, unless it was a letter typed in an open list
  * (`pick: false`), where moving focus would close the list under the typist.
  */
-export function countsAsPick(patch: { shell?: unknown; agent?: unknown }, how: { pick?: boolean } | undefined): boolean {
+export function countsAsPick(patch: { shell?: unknown; agent?: unknown; [other: string]: unknown }, how: { pick?: boolean } | undefined): boolean {
   return (patch.shell !== undefined || patch.agent !== undefined) && how?.pick !== false;
 }
 
