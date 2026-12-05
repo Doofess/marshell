@@ -1955,6 +1955,9 @@ mod tests {
         }
     }
 
+    /// An environment of variables, as `DevFence::from_parts` reads one.
+    type Env = dyn Fn(&str) -> Option<String>;
+
     impl Live {
         fn var(&self, name: &str) -> PathBuf {
             self.vars.iter().find(|(n, _)| *n == name).unwrap().1.clone()
@@ -1965,7 +1968,7 @@ mod tests {
             self.vars.push((name, path));
         }
 
-        fn env(&self) -> Box<dyn Fn(&str) -> Option<String>> {
+        fn env(&self) -> Box<Env> {
             let vars: Vec<(String, String)> = self
                 .vars
                 .iter()
