@@ -159,7 +159,7 @@ describe("route-cargo: pnpm scripts that build Rust go through the lock", () => 
     assert.deepEqual([...rust].sort(), ["filtered", "npm", "rs", "silent"]);
   });
 
-  test("every package.json script that builds Rust: cargo, a tauri dev or build, or a pnpm script that does", () => {
+  test("every package.json script that runs cargo, a tauri dev or build, or calls one through pnpm or npm", () => {
     const rust = rustScripts(JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")).scripts);
     assert.ok(rust.size > 0, "no script builds Rust: the check reads nothing");
     for (const name of rust) rewritten(`pnpm ${name}`, `${L}pnpm ${name}`);

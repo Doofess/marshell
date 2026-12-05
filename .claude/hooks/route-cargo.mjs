@@ -27,8 +27,8 @@ const MONITOR_TEST =
 const MONITOR_DEV =
   "The dev app runs only in a live check, through the live-check script, which takes the machine-wide cargo lock and sets every home to a scratch folder: from the checkout's root, pwsh -NoProfile -File .claude/skills/marshell-live-check/live-check.ps1 start -Scratch <new folder>, as the marshell-live-check skill says.";
 
-// The package.json scripts that build Rust (cargo, a tauri dev or build, or a script that does); route-cargo.test.mjs
-// fails when package.json gains one that isn't listed.
+// The package.json scripts that build Rust. route-cargo.test.mjs fails when an unlisted one runs cargo, a tauri dev or
+// build, or calls such a script through pnpm or npm; it reads no other form (cargo-tauri, a node script).
 const RUST_SCRIPTS = new Set(["build:hook", "build:hook:release", "build:installer"]);
 const TAURI_BUILDS = new Set(["dev", "build"]);
 // A redirection word (`2>&1`, `10>`, `>&`, `&>>`, `*>&1`, `<<<`, `<in`); a bare operator takes the next word as its target.
