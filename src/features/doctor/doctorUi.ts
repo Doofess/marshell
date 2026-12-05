@@ -32,15 +32,17 @@ export const watchFrom = (s: DoctorSummary | null): SummaryWatch => (s ? { seen:
 
 /**
  * What one summary does to the open page (`running`: its check is going): end its check as failed, load a newer report,
- * or nothing. Until the page knows what came before its check, a summary does nothing: an older failure or report would
+ * both (the report first, then the failure beside it), or nothing. Until the page knows what came before its check, a summary does nothing: an older failure or report would
  * end the check (pre-merge review of #327).
  */
 export function onSummary(w: SummaryWatch, s: DoctorSummary | null, running: boolean): { watch: SummaryWatch; failed: boolean; load: boolean } {
   if (!w.known || !s) return { watch: w, failed: false, load: false };
   const failedSince = runFailedSince(s, w.seenFailed);
   if (failedSince && running) {
-    // A report a run before it left is not loaded either: the page says its check failed.
-    return { watch: { ...w, seenFailed: s.failed_at_ms, seen: later(w.seen, s.checked_at_ms) }, failed: true, load: false };
+    // A newer report a run before it left is loaded too, and the failure shows beside it: a run the page joined can end
+    // well while another, queued by a Keep or an Apply, is going, then that one fails (round 4 of #327's review).
+    const newer = s.checked_at_ms !== undefined && (w.seen === undefined || s.checked_at_ms > w.seen);
+    return { watch: { ...w, seenFailed: s.failed_at_ms, seen: later(w.seen, s.checked_at_ms) }, failed: true, load: newer };
   }
   // No check of the page's is going: a newer good report the failure came after is still loaded (pre-merge review of #327).
   const watch = failedSince ? { ...w, seenFailed: s.failed_at_ms } : w;

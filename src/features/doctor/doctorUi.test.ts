@@ -39,6 +39,14 @@ describe("onSummary", () => {
     const r = onSummary(watchFrom({ ...s, checked_at_ms: 5 }), { ...s, checked_at_ms: 5, failed_at_ms: 9 }, true);
     expect(r).toMatchObject({ failed: true, load: false });
   });
+  // Round 4 of #327: the page joined run 1, a Keep queued run 2; run 1 ended well while a run was still going (7), then run 2 failed (9).
+  it("ends a running check on a newer failure and still loads the newer good report a run before it left", () => {
+    const joined = onSummary(watchFrom({ ...s, checked_at_ms: 5 }), { ...s, running: true, checked_at_ms: 7 }, true);
+    expect(joined).toMatchObject({ failed: false, load: false });
+    const r = onSummary(joined.watch, { ...s, checked_at_ms: 7, failed_at_ms: 9 }, true);
+    expect(r).toMatchObject({ failed: true, load: true, watch: { seen: 7, seenFailed: 9 } });
+    expect(onSummary(r.watch, { ...s, checked_at_ms: 7, failed_at_ms: 9 }, false)).toMatchObject({ failed: false, load: false });
+  });
   it("after a failure, loads a newer good report the page never loaded when its check isn't running", () => {
     const r = onSummary(watchFrom({ ...s, checked_at_ms: 5 }), { ...s, checked_at_ms: 7, failed_at_ms: 9 }, false);
     expect(r).toMatchObject({ failed: false, load: true, watch: { seen: 7, seenFailed: 9 } });

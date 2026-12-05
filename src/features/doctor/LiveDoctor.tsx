@@ -77,39 +77,49 @@ export function LiveDoctor({ endpoint, summary, infos, isWorking, actions, annou
   const say = useRef(announce);
   say.current = announce;
 
-  const load = useCallback(async () => {
-    if (!endpoint) return;
-    try {
-      const report = await doctorReport(endpoint);
-      if (!report) return;
-      const ended = phase.current === "running";
-      // The row that holds the focus as the check's report replaces the rows; the effect below moves the focus if it is gone.
-      if (ended) checkFocus.current = focusedRow(document.activeElement);
-      dispatch({ type: "reportLoaded", report });
-      // The rows a person may be reading change under them (#309).
-      if (ended) say.current(checkDoneAnnouncement(report));
-    } catch (e) {
-      dispatch({ type: "runFailed", message: message(e) });
-    }
-  }, [endpoint]);
+  const stopped = useCallback(() => {
+    dispatch({ type: "runFailed", message: RUN_STOPPED });
+    say.current(RUN_STOPPED_ANNOUNCEMENT);
+  }, []);
+
+  // `failedAfter`: the page's check failed after the run this report came from, so the failure is shown beside it, and the
+  // report is not announced as the check's (round 4 of #327's review).
+  const load = useCallback(
+    async (failedAfter = false) => {
+      if (!endpoint) return;
+      try {
+        const report = await doctorReport(endpoint);
+        if (report) {
+          const ended = phase.current === "running";
+          // The row that holds the focus as the check's report replaces the rows; the effect below moves the focus if it is gone.
+          if (ended) checkFocus.current = focusedRow(document.activeElement);
+          dispatch({ type: "reportLoaded", report });
+          // The rows a person may be reading change under them (#309).
+          if (ended && !failedAfter) say.current(checkDoneAnnouncement(report));
+        }
+        if (failedAfter) stopped();
+      } catch (e) {
+        dispatch({ type: "runFailed", message: failedAfter ? RUN_STOPPED : message(e) });
+        if (failedAfter) say.current(RUN_STOPPED_ANNOUNCEMENT);
+      }
+    },
+    [endpoint, stopped],
+  );
 
   // What the page has seen of the core's runs (`onSummary`), and the latest summary, read again once the page's run request
   // is answered: a summary that came before the answer, while the page didn't know what came before its check, did nothing.
   const watch = useRef(watchFrom(summary));
   const latest = useRef(summary);
   latest.current = summary;
-  const stopped = useCallback(() => {
-    dispatch({ type: "runFailed", message: RUN_STOPPED });
-    say.current(RUN_STOPPED_ANNOUNCEMENT);
-  }, []);
 
   // A run that finishes while the page is open (a newer `checked_at_ms`) loads its report. One that failed in the core
-  // ends the page's check as a failure, with the last report still on screen (#309).
+  // ends the page's check as a failure, with the last report still on screen (#309): the newest good one, loaded first
+  // when a run before the failed one ended well (round 4 of #327's review).
   const react = useCallback(() => {
     const r = onSummary(watch.current, latest.current, phase.current === "running");
     watch.current = r.watch;
-    if (r.failed) stopped();
-    else if (r.load) void load();
+    if (r.load) void load(r.failed);
+    else if (r.failed) stopped();
   }, [load, stopped]);
 
   const run = useCallback(async () => {
