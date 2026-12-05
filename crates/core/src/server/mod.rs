@@ -805,16 +805,37 @@ impl AppState {
     pub(crate) async fn default_folder_now(&self) -> Option<String> {
         folder_there(self.default_folder_path()?).await
     }
-    /// Whether Marshell's own folder is there but couldn't be written to, and the question to the person is open on
-    /// it: the dialog then says it can't be written to, rather than that it couldn't be made.
+    /// Whether Marshell's own folder is there but couldn't be written to, and is the one in use (Settings names no
+    /// other): the dialog and Settings then say it can't be written to, rather than that it couldn't be made or isn't
+    /// there. Whether the question to the person was answered makes no difference.
     pub(crate) async fn default_folder_unwritable(&self) -> bool {
         let own = self.0.default_folder.clone();
-        if !self.default_folder_needs_choice() {
+        let own_in_use = self.0.settings.lock().unwrap().default_folder.is_none();
+        if !own_in_use || !self.0.default_folder_unusable.load(Ordering::Relaxed) {
             return false;
         }
         match own {
             Some(dir) => folder_there(dir).await.is_some(),
             None => false,
+        }
+    }
+    /// Tries Marshell's own folder again when its last try failed, so a folder an administrator fixed is used again
+    /// without a restart. Only a try that works changes anything. Looked at off the async threads and for at most 2
+    /// seconds, as every look at the folder is.
+    pub(crate) async fn recheck_default_folder(&self) {
+        let own_in_use = self.0.settings.lock().unwrap().default_folder.is_none();
+        if !own_in_use || !self.0.default_folder_unusable.load(Ordering::Relaxed) {
+            return;
+        }
+        let Some(own) = self.0.default_folder.clone() else {
+            return;
+        };
+        let tried = tokio::task::spawn_blocking(move || {
+            before_default_folder_check(&own);
+            crate::folders::make_default_folder(&own)
+        });
+        if let Ok(Ok(Ok(()))) = tokio::time::timeout(DEFAULT_FOLDER_WAIT, tried).await {
+            self.set_default_folder_usable(true);
         }
     }
     /// Pins the Claude Code version that the live status gate and the setup route see, so a test never runs a
@@ -2118,26 +2139,78 @@ mod tests {
     #[tokio::test]
     async fn the_default_folder_answer_says_a_folder_that_is_there_cannot_be_written_to() {
         let home = tempfile::tempdir().unwrap();
-        let own = home.path().join("Marshell");
+        let blocker = home.path().join("blocker");
+        std::fs::write(&blocker, "a file").unwrap();
+        let own = blocker.join("Marshell");
         let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new())
             .with_default_folder(own.clone());
         st.set_default_folder_usable(false);
         st.0.settings.lock().unwrap().default_folder_asked = false;
 
-        // Not there: it couldn't be made.
+        // Not there, and it still can't be made: it couldn't be made.
         let a = settings::default_folder(axum::extract::State(st.clone())).await.0;
         assert!(a.needs_choice && !a.exists && !a.unwritable);
 
-        // There, but the probe failed: it can't be written to.
-        std::fs::create_dir_all(&own).unwrap();
+        // There, but the probe fails: it can't be written to.
+        let locked = home.path().join("Locked");
+        std::fs::create_dir_all(&locked).unwrap();
+        crate::folders::UNWRITABLE.lock().unwrap().push(locked.clone());
+        let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new())
+            .with_default_folder(locked.clone());
+        st.set_default_folder_usable(false);
+        st.0.settings.lock().unwrap().default_folder_asked = false;
         let a = settings::default_folder(axum::extract::State(st.clone())).await.0;
-        assert_eq!(a.path.as_deref(), Some(own.to_string_lossy().as_ref()));
+        assert_eq!(a.path.as_deref(), Some(locked.to_string_lossy().as_ref()));
         assert!(a.needs_choice && !a.exists && a.unwritable);
 
         // Usable again: neither.
-        st.set_default_folder_usable(true);
+        crate::folders::UNWRITABLE.lock().unwrap().retain(|p| p != &locked);
         let a = settings::default_folder(axum::extract::State(st)).await.0;
         assert!(!a.needs_choice && a.exists && !a.unwritable);
+    }
+
+    /// Settings shows the folder that is there but can't be written to as that, even when the question to the person was
+    /// answered (Esc, or skipped): `unwritable` doesn't wait for `needs_choice` (#330 review).
+    #[tokio::test]
+    async fn an_unwritable_own_folder_is_reported_after_the_question_was_answered() {
+        let home = tempfile::tempdir().unwrap();
+        let locked = home.path().join("LockedAnswered");
+        std::fs::create_dir_all(&locked).unwrap();
+        crate::folders::UNWRITABLE.lock().unwrap().push(locked.clone());
+        let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new())
+            .with_default_folder(locked.clone());
+        st.set_default_folder_usable(false);
+        st.0.settings.lock().unwrap().default_folder_asked = true;
+        let a = settings::default_folder(axum::extract::State(st.clone())).await.0;
+        assert!(!a.needs_choice && !a.exists && a.unwritable && !a.chosen);
+
+        // A folder Settings names says nothing of Marshell's own.
+        let chosen = home.path().join("chosen");
+        std::fs::create_dir_all(&chosen).unwrap();
+        st.0.settings.lock().unwrap().default_folder = Some(chosen.to_string_lossy().into_owned());
+        let a = settings::default_folder(axum::extract::State(st)).await.0;
+        assert!(a.exists && a.chosen && !a.unwritable);
+        crate::folders::UNWRITABLE.lock().unwrap().retain(|p| p != &locked);
+    }
+
+    /// A folder an administrator fixed is used again without a restart: the answer tries it again (#330 review).
+    #[tokio::test]
+    async fn a_fixed_own_folder_is_used_again_without_a_restart() {
+        let home = tempfile::tempdir().unwrap();
+        let own = home.path().join("FixedLater");
+        std::fs::create_dir_all(&own).unwrap();
+        crate::folders::UNWRITABLE.lock().unwrap().push(own.clone());
+        let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new())
+            .with_default_folder(own.clone());
+        st.set_default_folder_usable(false);
+        let a = settings::default_folder(axum::extract::State(st.clone())).await.0;
+        assert!(a.unwritable);
+        assert_eq!(st.default_folder_path(), None);
+
+        crate::folders::UNWRITABLE.lock().unwrap().retain(|p| p != &own);
+        let a = settings::default_folder(axum::extract::State(st.clone())).await.0;
+        assert!(a.exists && !a.unwritable && !a.needs_choice);
+        assert_eq!(st.default_folder_path(), Some(own));
     }
 
     #[test]

@@ -22,7 +22,7 @@ chosen: boolean,
  */
 needs_choice: boolean, 
 /**
- * With `needs_choice`: Marshell's own folder is there but can't be written to, so the question says that rather
- * than that the folder couldn't be made.
+ * Marshell's own folder, the one in use, is there but can't be written to, so the question and Settings say that
+ * rather than that the folder couldn't be made or isn't there. Set whether or not the question was answered.
  */
 unwritable: boolean, };

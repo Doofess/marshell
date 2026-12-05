@@ -77,11 +77,7 @@ fn probe_writable(dir: &Path, name: &str) -> std::io::Result<()> {
 /// The write proves the folder takes files. A removal that fails (antivirus holding the new file open gives a sharing
 /// violation) is tried once more, then only logged: the folder is writable all the same, and a probe left behind
 /// harms nothing.
-fn probe_writable_with(
-    dir: &Path,
-    name: &str,
-    remove: impl Fn(&Path) -> std::io::Result<()>,
-) -> std::io::Result<()> {
+fn probe_writable_with(dir: &Path, name: &str, remove: impl Fn(&Path) -> std::io::Result<()>) -> std::io::Result<()> {
     let probe = dir.join(name);
     std::fs::write(&probe, b"")?;
     if remove(&probe).is_err()
@@ -92,6 +88,11 @@ fn probe_writable_with(
     Ok(())
 }
 
+/// Test hook: the folders `make_default_folder` finds unwritable, as a folder an administrator locked is. A test lists a
+/// folder of its own, so tests that run together never see each other's.
+#[cfg(test)]
+pub(crate) static UNWRITABLE: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
 /// Makes Marshell's own default folder when it is missing, and writes then removes a probe file in it, so a folder
 /// that is there but can't be written to (or can't be made, as at the root of a drive a policy locks) is an error.
 /// The caller never calls this for a folder the person chose.
@@ -101,6 +102,10 @@ fn probe_writable_with(
 /// Users may add files); elsewhere the mode is 0700. A folder that is already there is left as it is.
 pub fn make_default_folder(dir: &Path) -> std::io::Result<()> {
     create_private_dir(dir)?;
+    #[cfg(test)]
+    if UNWRITABLE.lock().unwrap().iter().any(|p| p == dir) {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
     probe_writable(dir, &probe_name())
 }
 

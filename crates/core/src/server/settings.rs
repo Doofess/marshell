@@ -11,6 +11,8 @@ pub async fn get(State(st): State<AppState>) -> Json<Settings> {
 /// The folder new sessions start in when nothing names one: where it is, whether a folder is there now, and whether
 /// Settings chose it (else it is Marshell's own).
 pub async fn default_folder(State(st): State<AppState>) -> Json<DefaultFolder> {
+    // A folder that was unusable at start may be fixed by now: try it again, so it is used without a restart.
+    st.recheck_default_folder().await;
     let chosen = st.0.settings.lock().unwrap().default_folder.is_some();
     let path = st.default_folder_named().map(|p| p.to_string_lossy().into_owned());
     let exists = st.default_folder_now().await.is_some();
