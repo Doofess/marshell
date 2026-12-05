@@ -2249,7 +2249,7 @@ mod tests {
         let codex_text = codex.to_string_lossy().into_owned();
         let env = move |name: &str| (name == "CODEX_HOME").then(|| codex_text.clone());
         let mut allowed = agent_homes(&env, &home).open;
-        assert_eq!(allowed, [codex.clone()]);
+        assert_eq!(allowed, std::slice::from_ref(&codex));
         allowed.push(project.clone());
         let release = Guard::new(allowed, vec![], home);
         for scratch in [false, true] {
