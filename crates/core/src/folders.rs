@@ -79,9 +79,146 @@ fn probe_writable(dir: &Path, name: &str) -> std::io::Result<()> {
 /// Makes Marshell's own default folder when it is missing, and writes then removes a probe file in it, so a folder
 /// that is there but can't be written to (or can't be made, as at the root of a drive a policy locks) is an error.
 /// The caller never calls this for a folder the person chose.
+///
+/// A folder made here is private to the user (owner ruling of 2026-12-05): on Windows only the user, SYSTEM and
+/// Administrators have access, and nothing is inherited from the folder above (at the root of a drive, Authenticated
+/// Users may add files); elsewhere the mode is 0700. A folder that is already there is left as it is.
 pub fn make_default_folder(dir: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)?;
+    create_private_dir(dir)?;
     probe_writable(dir, &probe_name())
+}
+
+/// Makes `dir` (and the folders above it, as they come) when it is missing. Only `dir` itself is made private.
+fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    if dir.is_dir() {
+        return Ok(());
+    }
+    if let Some(parent) = dir.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    match private::create_dir(dir) {
+        // Another core made it between the look and now: it is there, which is all that is asked.
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && dir.is_dir() => Ok(()),
+        other => other,
+    }
+}
+
+#[cfg(windows)]
+mod private {
+    use std::ffi::OsStr;
+    use std::io;
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
+    use std::path::Path;
+    use windows_sys::Win32::Foundation::{HANDLE, LocalFree};
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+    };
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    };
+    use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
+        s.as_ref().encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    /// The current user's SID as text, from the process token.
+    fn current_user_sid() -> io::Result<String> {
+        // SAFETY: every out-pointer describes a local that outlives its call; the token handle is owned (and closed)
+        // by `OwnedHandle`; the buffer is 8-aligned and sized by the first call; the SID text is freed once.
+        unsafe {
+            let mut token: HANDLE = std::ptr::null_mut();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let token = OwnedHandle::from_raw_handle(token as RawHandle);
+            let mut needed = 0u32;
+            GetTokenInformation(
+                token.as_raw_handle() as HANDLE,
+                TokenUser,
+                std::ptr::null_mut(),
+                0,
+                &mut needed,
+            );
+            if needed == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let mut buf = vec![0u64; (needed as usize).div_ceil(8)];
+            if GetTokenInformation(
+                token.as_raw_handle() as HANDLE,
+                TokenUser,
+                buf.as_mut_ptr().cast(),
+                needed,
+                &mut needed,
+            ) == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            let user = &*(buf.as_ptr().cast::<TOKEN_USER>());
+            let mut text: *mut u16 = std::ptr::null_mut();
+            if ConvertSidToStringSidW(user.User.Sid, &mut text) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let mut len = 0;
+            while *text.add(len) != 0 {
+                len += 1;
+            }
+            let sid = String::from_utf16_lossy(std::slice::from_raw_parts(text, len));
+            LocalFree(text.cast());
+            Ok(sid)
+        }
+    }
+
+    /// Makes `dir` with a protected access list: full control for SYSTEM, Administrators and the current user, which
+    /// folders and files inside inherit. The parent must be there.
+    pub(super) fn create_dir(dir: &Path) -> io::Result<()> {
+        let sddl = wide(format!(
+            "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{})",
+            current_user_sid()?
+        ));
+        let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        // SAFETY: `sddl` is NUL-terminated; revision 1 is SDDL_REVISION_1; the out-pointer is a local.
+        let ok = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                1,
+                &mut descriptor,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let attributes = SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: descriptor,
+            bInheritHandle: 0,
+        };
+        let path = wide(dir);
+        // SAFETY: `path` is NUL-terminated; the attributes outlive the call; the descriptor was allocated by the
+        // Convert call with LocalAlloc and is freed once, after the call.
+        let made = unsafe { CreateDirectoryW(path.as_ptr(), &attributes) };
+        let result = if made == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        };
+        unsafe { LocalFree(descriptor) };
+        result
+    }
+}
+
+#[cfg(not(windows))]
+mod private {
+    use std::io;
+    use std::path::Path;
+
+    pub(super) fn create_dir(dir: &Path) -> io::Result<()> {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().mode(0o700).create(dir)
+    }
 }
 
 #[cfg(test)]
@@ -116,6 +253,83 @@ mod tests {
         std::fs::create_dir_all(tmp.path().join("taken")).unwrap();
         assert!(probe_writable(tmp.path(), "taken").is_err());
         assert!(probe_writable(tmp.path(), "free").is_ok());
+    }
+
+    /// The folder's access list as SDDL text, read back from the file system.
+    #[cfg(windows)]
+    fn dacl_text(path: &Path) -> String {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::Security::Authorization::{
+            ConvertSecurityDescriptorToStringSecurityDescriptorW, GetNamedSecurityInfoW, SE_FILE_OBJECT,
+        };
+        use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+        // SAFETY: `wide` is NUL-terminated; every out-pointer is a local; the descriptor and the text are freed once.
+        unsafe {
+            let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+            let code = GetNamedSecurityInfoW(
+                wide.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut descriptor,
+            );
+            assert_eq!(code, 0, "GetNamedSecurityInfoW");
+            let mut text: *mut u16 = std::ptr::null_mut();
+            let ok = ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                descriptor,
+                1,
+                DACL_SECURITY_INFORMATION,
+                &mut text,
+                std::ptr::null_mut(),
+            );
+            assert_ne!(ok, 0, "ConvertSecurityDescriptorToStringSecurityDescriptorW");
+            let mut len = 0;
+            while *text.add(len) != 0 {
+                len += 1;
+            }
+            let sddl = String::from_utf16_lossy(std::slice::from_raw_parts(text, len));
+            LocalFree(text.cast());
+            LocalFree(descriptor);
+            sddl
+        }
+    }
+
+    /// A folder Marshell makes itself is private to the user (owner ruling of 2026-12-05): the user, SYSTEM and
+    /// Administrators, and nothing inherited from the folder above, where Authenticated Users may add files.
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_marshell_makes_is_private_to_the_user() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("Marshell");
+        make_default_folder(&dir).unwrap();
+        let sddl = dacl_text(&dir);
+        assert!(sddl.starts_with("D:P"), "not protected from inheritance: {sddl}");
+        for group in ["AU", "BU", "WD", "IU"] {
+            assert!(!sddl.contains(&format!(";;;{group})")), "{group} in {sddl}");
+        }
+        assert!(sddl.contains(";;;SY)") && sddl.contains(";;;BA)"), "{sddl}");
+        assert_eq!(
+            sddl.matches('(').count(),
+            3,
+            "SYSTEM, Administrators and the user: {sddl}"
+        );
+    }
+
+    /// A folder that is already there keeps the access list it has: the person or an administrator set it.
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_that_is_already_there_keeps_its_access_list() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("Marshell");
+        std::fs::create_dir(&dir).unwrap();
+        let before = dacl_text(&dir);
+        make_default_folder(&dir).unwrap();
+        assert_eq!(dacl_text(&dir), before);
     }
 
     #[test]
