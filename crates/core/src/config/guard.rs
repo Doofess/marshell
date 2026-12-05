@@ -140,12 +140,15 @@ const PROFILE_GUARDED: [&str; 9] = [
 /// junctions, short names, the share behind a mapped drive), and the parts that don't exist yet are added as written.
 /// A part that exists and can't be resolved (a link whose target is gone), or that can't be looked at for any reason
 /// but being absent, gives None.
+///
+/// So does, by its text alone, a part Windows opens by another name (`odd_part`): the parts that don't exist are kept
+/// as written, and `C:\x\.codex.` would be compared as itself while Windows creates `C:\x\.codex` (#323's review).
 fn resolve_strictly(path: &Path) -> Option<PathBuf> {
     if !path.is_absolute() {
         return None;
     }
     let parts: Vec<Component> = path.components().filter(|c| *c != Component::CurDir).collect();
-    if parts.contains(&Component::ParentDir) {
+    if parts.contains(&Component::ParentDir) || parts.iter().any(odd_part) {
         return None;
     }
     for split in (1..=parts.len()).rev() {
@@ -165,6 +168,17 @@ fn resolve_strictly(path: &Path) -> Option<PathBuf> {
         return Some(out);
     }
     None
+}
+
+/// Whether a path part is one Windows opens by another name: it ends in a dot or a space, which Windows drops, or it
+/// holds a `:`, which names a stream of a file or folder (`x::$INDEX_ALLOCATION` is the folder `x`). A drive's own
+/// `C:` is a prefix, not a part. Refused on every system, since a dev build's fence fails closed.
+fn odd_part(part: &Component) -> bool {
+    let Component::Normal(name) = part else {
+        return false;
+    };
+    let name = name.to_string_lossy();
+    name.ends_with(['.', ' ']) || name.contains(':')
 }
 
 /// `path` as written, tidied, and where it really is (`resolve_strictly`) when that can be told.
@@ -2159,6 +2173,85 @@ mod tests {
             beside.join("AGENTS.md"),
             link_me.join("code").join("app").join("AGENTS.md"),
             dots.join("other.json"),
+        ] {
+            assert!(release.check(&file).is_ok(), "{}", file.display());
+            assert_eq!(dev.check(&file), Err(Refusal::DevBuild), "{}", file.display());
+        }
+    }
+
+    // ---- spellings Windows opens otherwise (#323's review of 2975195b) ----
+
+    /// The scratch roots a fenced guard counts.
+    fn counted(dev: &Guard) -> &[PathBuf] {
+        dev.dev_roots.as_deref().unwrap()
+    }
+
+    /// `CODEX_HOME=<profile>\.codex.` with no `~/.codex`: Windows drops the trailing dot when it makes the folder, so a
+    /// write under it would create the real `~/.codex/hooks.json`. The root opens nothing.
+    #[test]
+    fn a_dotted_root_naming_a_real_cli_folder_that_does_not_exist_yet_opens_nothing() {
+        let mut l = live();
+        let dotted = l.profile.join(".codex.");
+        l.set("CODEX_HOME", dotted.clone());
+        let (_release, dev) = l.guards(&[], true);
+        assert!(
+            counted(&dev)
+                .iter()
+                .all(|root| !root.to_string_lossy().contains(".codex")),
+            "{:?}",
+            counted(&dev)
+        );
+        assert_eq!(dev.check(&dotted.join("hooks.json")), Err(Refusal::DevBuild));
+    }
+
+    /// `MARSHELL_CLAUDE_SETTINGS=<profile>\.claude.\settings.json` with no `~/.claude`: its folder is no root, and the
+    /// file isn't opened.
+    #[test]
+    fn a_claude_settings_file_in_a_dotted_real_folder_opens_nothing() {
+        let mut l = live();
+        let settings = l.profile.join(".claude.").join("settings.json");
+        l.set("MARSHELL_CLAUDE_SETTINGS", settings.clone());
+        let (_release, dev) = l.guards(&[], true);
+        assert!(
+            counted(&dev)
+                .iter()
+                .all(|root| !root.to_string_lossy().contains(".claude")),
+            "{:?}",
+            counted(&dev)
+        );
+        assert_eq!(dev.check(&settings), Err(Refusal::DevBuild));
+    }
+
+    /// A root whose part ends in a space, or names a stream (`::$INDEX_ALLOCATION`, the folder itself), is another
+    /// spelling of a folder Windows opens: it opens nothing.
+    #[test]
+    fn a_root_spelt_with_a_trailing_space_or_a_stream_opens_nothing() {
+        for name in [".codex::$INDEX_ALLOCATION", ".codex "] {
+            let (_dir, profile, release, mut fence) = dev_setup();
+            let root = profile.join(name);
+            fence.roots = vec![root.clone()];
+            let dev = release.fenced(fence);
+            assert_eq!(counted(&dev), &[] as &[PathBuf], "{name:?}");
+            assert_eq!(dev.check(&root.join("hooks.json")), Err(Refusal::DevBuild), "{name:?}");
+        }
+    }
+
+    /// Inside a root that counts, a path with a part that ends in a dot or a space, or holds a `:`, is refused by its
+    /// text, whether that part exists or not.
+    #[test]
+    fn an_asked_path_with_a_dotted_part_inside_a_root_is_refused() {
+        let l = live();
+        let codex = l.var("CODEX_HOME");
+        fs::create_dir_all(codex.join("sub")).unwrap();
+        let (release, dev) = l.guards(&[], true);
+        assert!(dev.check(&codex.join("sub").join("hooks.json")).is_ok());
+        for file in [
+            codex.join("sub.").join("hooks.json"),
+            codex.join("new.").join("hooks.json"),
+            codex.join("sub ").join("hooks.json"),
+            codex.join("hooks.json."),
+            codex.join("hooks.json:x"),
+            codex.join("sub::$INDEX_ALLOCATION").join("hooks.json"),
         ] {
             assert!(release.check(&file).is_ok(), "{}", file.display());
             assert_eq!(dev.check(&file), Err(Refusal::DevBuild), "{}", file.display());
