@@ -134,6 +134,15 @@
   box-shadow: 0 6px 24px color-mix(in oklch, var(--text-1) 22%, transparent);
   transform-origin: bottom left;
 }
+/*
+ * Short of room above the chip, the launcher sets `data-side="down"` and `--menu-room` (the roomier side, `menuPlacement`): the menu
+ * then hangs from the chip's top edge and grows downward, so a long list stays inside the window and scrolls inside its own cap.
+ */
+.launcher__menu[data-side="down"] {
+  inset-block-start: 0;
+  inset-block-end: auto;
+  transform-origin: top left;
+}
 /* While it shrinks back into its chip a press goes through it to what is under it. */
 .launcher__menu[data-closing] {
   pointer-events: none;
@@ -141,6 +150,16 @@
 @keyframes launcher-drop-open {
   from {
     clip-path: inset(calc(100% - var(--chip-h)) 0 0 0 round var(--radius));
+    background-color: var(--fill);
+  }
+  to {
+    clip-path: inset(0 0 0 0 round var(--radius));
+    background-color: var(--bg-raised);
+  }
+}
+@keyframes launcher-drop-open-down {
+  from {
+    clip-path: inset(0 0 calc(100% - var(--chip-h)) 0 round var(--radius));
     background-color: var(--fill);
   }
   to {
@@ -163,6 +182,12 @@
   }
   :root:not([data-motion="reduce"]) .launcher__menu[data-closing] {
     animation: launcher-drop-open var(--dur-exit) var(--ease-out) reverse forwards;
+  }
+  :root:not([data-motion="reduce"]) .launcher__menu[data-side="down"] {
+    animation: launcher-drop-open-down var(--dur-enter) var(--ease-out);
+  }
+  :root:not([data-motion="reduce"]) .launcher__menu[data-side="down"][data-closing] {
+    animation: launcher-drop-open-down var(--dur-exit) var(--ease-out) reverse forwards;
   }
   :root:not([data-motion="reduce"]) .launcher__menu :is(.launcher__program, .launcher__opt) {
     animation: launcher-drop-items var(--dur-enter) var(--ease-out);

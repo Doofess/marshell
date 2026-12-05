@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { AgentMark } from "../../components/AgentMark/AgentMark";
 import { AuxGlyph } from "../../components/StatusGlyph/StatusGlyph";
 import { ADMIN_LABEL, ADMIN_MODE_REASON, BYPASS_ACK_TEXT, WAITING_FOR_ADMIN } from "../../lib/adminCopy";
@@ -34,6 +34,7 @@ import {
 import { effectiveAgent, missingLine, type ShellOffer } from "./shellAgents";
 import { effectiveMode, offeredMode } from "../modes/sessionModes";
 import { adminKeyClaimed, backdropPress, chipLetter, escapeStep, exitDelay, focusReturn, letterPick, listNavKeys, listToClose, menuPresence, nameKeyClaimed, opensDropdown, pressOutside, sheetHandoff, sheetRefocus, stepActive, type OpenList } from "./launcherKeys";
+import { menuPlacement, roomAround } from "./menuPlacement";
 import "./Launcher.css";
 import "../sessions/CloseBar.css";
 
@@ -246,6 +247,21 @@ export function Launcher({ view, onChange, onQuery, onPick, onUsePath, onBrowse,
     const timer = setTimeout(() => setLastOpen(null), exitDelay(prefersReducedMotion()));
     return () => clearTimeout(timer);
   }, [openNow]);
+  // Where the open dropdown goes and how tall it may be (`menuPlacement`): measured before paint each time one opens or its rows change, and kept while it shrinks back.
+  const [placement, setPlacement] = useState<{ kind: OpenList; side: "up" | "down"; room: number } | null>(null);
+  useLayoutEffect(() => {
+    const at = sheet.current;
+    if (openNow === null || at === null) return;
+    const drop = at.querySelector(".launcher__drop[data-open]");
+    const launcher = at.closest(".launcher");
+    if (drop === null || launcher === null) return;
+    const needed = drop.querySelector(".launcher__programs, .launcher__list")?.scrollHeight ?? 0;
+    const next = { kind: openNow, ...menuPlacement({ ...roomAround(drop.getBoundingClientRect(), launcher.getBoundingClientRect()), needed }) };
+    setPlacement((p) => (p !== null && p.kind === next.kind && p.side === next.side && p.room === next.room ? p : next));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `sheet` is a ref; the rows' count is what changes a list's height
+  }, [openNow, listSize]);
+  const placed = placement !== null && placement.kind === shown ? placement : null;
+  const placeProps = { "data-side": placed?.side === "down" ? "down" : undefined, style: placed === null ? undefined : ({ "--menu-room": `${placed.room}px` } as CSSProperties) };
   const shellIndex = shells.findIndex((x) => x.id === shell.id);
   const modeIndex = modes.indexOf(pickedMode);
   // A dropdown's rows, as the shell, agent and mode chips draw them (the folder's are its own).
@@ -442,7 +458,7 @@ export function Launcher({ view, onChange, onQuery, onPick, onUsePath, onBrowse,
 
   // A dropdown, grown from its chip: a press on a row never takes the focus off the chip, which keeps the keyboard.
   const menu = (kind: "shells" | "agents" | "modes", name: string, label: string, rowId: string, rows: DropOption[]) => (
-    <div className="launcher__menu" data-closing={(closing && shown === kind) || undefined} aria-hidden={(closing && shown === kind) || undefined} onMouseDown={(e) => e.preventDefault()}>
+    <div className="launcher__menu" {...placeProps} data-closing={(closing && shown === kind) || undefined} aria-hidden={(closing && shown === kind) || undefined} onMouseDown={(e) => e.preventDefault()}>
       <div className="launcher__programs" id={id(name)} role={closing ? undefined : "listbox"} aria-label={closing ? undefined : label}>
         <div className="launcher__choices">
           {rows.map((o, i) => (
@@ -471,7 +487,7 @@ export function Launcher({ view, onChange, onQuery, onPick, onUsePath, onBrowse,
 
   const folderClosing = closing && shown === "folder";
   const folderMenu = (
-    <div className="launcher__menu" data-closing={folderClosing || undefined} aria-hidden={folderClosing || undefined} onMouseDown={(e) => e.preventDefault()}>
+    <div className="launcher__menu" {...placeProps} data-closing={folderClosing || undefined} aria-hidden={folderClosing || undefined} onMouseDown={(e) => e.preventDefault()}>
       <ul className="launcher__list" id={id("list")} role={folderClosing ? undefined : "listbox"} aria-label={folderClosing ? undefined : "Folders"}>
         {shownRows.map((row, i) => (
           <li

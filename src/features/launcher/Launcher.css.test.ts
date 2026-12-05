@@ -198,6 +198,17 @@ describe("Launcher.css", () => {
       expect(rule(".launcher__programs")).toMatch(/overflow-y:\s*auto/);
       expect(rule(".launcher__list")).toMatch(/max-block-size:\s*min\(220px, var\(--menu-room\)\)/);
     });
+    it("opens_downward_from_the_chip's_top_edge_when_the_launcher_sets_data_side_down, with the same motion mirrored (#317)", () => {
+      const down = rule('.launcher__menu[data-side="down"]');
+      expect(down).toMatch(/inset-block-start:\s*0/);
+      expect(down).toMatch(/inset-block-end:\s*auto/);
+      expect(down).toMatch(/transform-origin:\s*top/);
+      expect(keyframes("launcher-drop-open-down")).toMatch(/from\s*\{[^}]*clip-path:\s*inset\(0 0 calc\(100% - var\(--chip-h\)\) 0/);
+      expect(keyframes("launcher-drop-open-down")).toMatch(/to\s*\{[^}]*clip-path:\s*inset\(0 0 0 0/);
+      const motion = bare.slice(bare.indexOf("@media (prefers-reduced-motion: no-preference)"));
+      expect(motion).toMatch(/\.launcher__menu\[data-side="down"\]\s*\{[^}]*animation:\s*launcher-drop-open-down var\(--dur-enter\)/);
+      expect(motion).toMatch(/\.launcher__menu\[data-side="down"\]\[data-closing\]\s*\{[^}]*animation:\s*launcher-drop-open-down var\(--dur-exit\)[^;]*reverse/);
+    });
     it("lists_the_choices_one_under_another", () => {
       expect(rule(".launcher__choices")).toMatch(/flex-direction:\s*column/);
       expect(rule(".launcher__choices")).not.toMatch(/flex-wrap/);
