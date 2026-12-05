@@ -337,6 +337,9 @@ impl Guard {
             .flat_map(|folder| both_names(&folder))
             .collect();
         closed.extend(fence.real_named.iter().flat_map(|path| both_names(path)));
+        // A closed folder named by a share (`CODEX_HOME=\\localhost\D$\codex`) is closed by its drive's spelling too.
+        let spelt: Vec<PathBuf> = closed.iter().filter_map(|folder| drive_spelling(folder)).collect();
+        closed.extend(spelt);
         self.fence = Some(Fence {
             profiles,
             closed,
@@ -361,26 +364,57 @@ impl Guard {
     }
 
     /// Whether the fence closes `path`, by its text: an agent folder of a distro's home (`in_a_distro_home_cli_folder`,
-    /// or a home it didn't open), one of the closed folders (`Fence::closed`), or another path in the real profile that
-    /// no folder narrower than the profile opens.
+    /// or a home it didn't open), a path off the PC's drives that names no drive's folder (`off_the_drives`), or, by
+    /// the path as written or as its drive spells it (`drive_spelling`), one of the closed folders (`Fence::closed`)
+    /// or another path in the real profile that no folder narrower than the profile opens.
     fn fence_closes(&self, fence: &Fence, path: &Path) -> bool {
         if in_a_distro_home_cli_folder(path) || fence.distros.iter().any(|(d, home)| in_agent_folder(d, home, path)) {
             return true;
         }
-        if fence.closed.iter().any(|folder| text_inside(path, folder)) {
+        if off_the_drives(path) {
             return true;
         }
-        if !fence.profiles.iter().any(|profile| text_inside(path, profile)) {
+        let names: Vec<PathBuf> = std::iter::once(path.to_path_buf())
+            .chain(drive_spelling(path))
+            .collect();
+        if names
+            .iter()
+            .any(|name| fence.closed.iter().any(|folder| text_inside(name, folder)))
+        {
+            return true;
+        }
+        let in_profile = |name: &PathBuf| fence.profiles.iter().any(|profile| text_inside(name, profile));
+        if !names.iter().any(in_profile) {
             return false;
         }
-        let narrower = |open: &&PathBuf| !fence.profiles.iter().any(|profile| text_inside(profile, open));
-        let opened = self
+        let narrower = |open: &PathBuf| !fence.profiles.iter().any(|profile| text_inside(profile, open));
+        let opens = self.open_folders();
+        // Each name in the profile must be opened, so the drive spelling of a share can't hide behind the share's.
+        names.iter().filter(|name| in_profile(name)).any(|name| {
+            !opens
+                .iter()
+                .filter(|open| narrower(open))
+                .any(|open| text_inside(name, open))
+        })
+    }
+
+    /// The folders the guard opens, by every name the fence reads them by: as given, resolved, and as their drive
+    /// spells them (`drive_spelling`), so a WSL project at `/mnt/c/Users/me/app` opens `C:\Users\me\app` as it opens
+    /// itself. A project in a distro that isn't running counts by its share's spelling.
+    fn open_folders(&self) -> Vec<PathBuf> {
+        let unread = self
+            .unread
+            .iter()
+            .filter_map(|(distro, linux)| crate::wsl::to_windows(distro, linux));
+        let opens: Vec<PathBuf> = self
             .allowed
             .iter()
             .chain(&self.allowed_given)
-            .filter(narrower)
-            .any(|open| text_inside(path, open));
-        !opened
+            .cloned()
+            .chain(unread)
+            .collect();
+        let spelt: Vec<PathBuf> = opens.iter().filter_map(|open| drive_spelling(open)).collect();
+        opens.into_iter().chain(spelt).collect()
     }
 
     /// Allowed: the user's home (`dirs::home_dir`), every folder in `projects.json`, `<home>/agents` and `<home>/instructions`.
@@ -746,6 +780,71 @@ fn on_a_drive(path: &Path) -> bool {
         let _ = path;
         true
     }
+}
+
+/// `path` spelt from its drive when its text names a drive's folder another way, so a dev build's fence knows the real
+/// profile however it is written (#323's review):
+/// - a WSL distro's `\mnt\<drive>\...`: `\\wsl.localhost\Ubuntu\mnt\c\x` is `C:\x`;
+/// - an admin share, `\\<host>\C$\x`, on any host: this PC's goes by many names (`localhost`, `127.0.0.1`, its own
+///   name, an address), and another PC's is only ever refused more for looking like this one's;
+/// - the verbatim and device forms of those and of a drive: `\\?\UNC\localhost\C$\x`, `\\.\UNC\...`, `\\?\C:\x`.
+///
+/// `mnt` and the drive letter are read without case, which can only refuse more. None for a path on a drive, for any
+/// other path, and on other systems, which spell no drive in a path.
+fn drive_spelling(path: &Path) -> Option<PathBuf> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let text = path.to_string_lossy().replace('/', r"\");
+    let drive_and_rest = |letter: &str, rest: &[&str]| {
+        let rest: Vec<&str> = rest.iter().copied().filter(|p| !p.is_empty() && *p != ".").collect();
+        Some(PathBuf::from(format!(
+            r"{}:\{}",
+            letter.to_ascii_uppercase(),
+            rest.join(r"\")
+        )))
+    };
+    let lower = text.to_ascii_lowercase();
+    let unc = if lower.starts_with(r"\\?\unc\") || lower.starts_with(r"\\.\unc\") {
+        &text[r"\\?\UNC\".len()..]
+    } else if let Some(device) = text.strip_prefix(r"\\?\").or_else(|| text.strip_prefix(r"\\.\")) {
+        // `\\?\C:\x`: a drive in the verbatim or device form.
+        let (drive, rest) = device.split_once(['\\']).unwrap_or((device, ""));
+        let letter = drive.strip_suffix(':').filter(|l| is_drive_letter(l))?;
+        return drive_and_rest(letter, &rest.split('\\').collect::<Vec<_>>());
+    } else {
+        text.strip_prefix(r"\\")?
+    };
+    let parts: Vec<&str> = unc.split('\\').collect();
+    let [host, share, rest @ ..] = parts.as_slice() else {
+        return None;
+    };
+    if let Some(letter) = share.strip_suffix('$').filter(|l| is_drive_letter(l)) {
+        return drive_and_rest(letter, rest);
+    }
+    let wsl = host.eq_ignore_ascii_case("wsl.localhost") || host.eq_ignore_ascii_case("wsl$");
+    match rest {
+        [mnt, letter, rest @ ..] if wsl && mnt.eq_ignore_ascii_case("mnt") && is_drive_letter(letter) => {
+            drive_and_rest(letter, rest)
+        }
+        _ => None,
+    }
+}
+
+/// One ASCII letter: a drive's name.
+fn is_drive_letter(text: &str) -> bool {
+    text.len() == 1 && text.as_bytes()[0].is_ascii_alphabetic()
+}
+
+/// Whether a dev build's fence refuses `path` for being off the PC's drives with no drive's name for it
+/// (`drive_spelling`) and outside every WSL distro's share: a share such as `\\localhost\Users\me\.claude` can be the
+/// real profile by a name no text tells apart, and so can a volume's device path (`\\?\Volume{...}\Users\me`). A
+/// distro's own folders keep their rule (`in_a_distro_home_cli_folder`). Never on other systems.
+fn off_the_drives(path: &Path) -> bool {
+    cfg!(windows)
+        && !on_a_drive(path)
+        && drive_spelling(path).is_none()
+        && crate::wsl::share_distro(&unverbatim(path).to_string_lossy()).is_none()
 }
 
 /// `\\?\UNC\server\share\x` as `\\server\share\x`: the verbatim spelling of a share, which `canonicalize` gives.
@@ -2059,6 +2158,84 @@ mod tests {
         );
         let none = DevFence::from_parts(&vars(&[("MARSHELL_CLAUDE_SETTINGS", r"D:\lc\claude.json")]), None, true);
         assert_eq!((none.profile, none.claude_settings), (None, None));
+    }
+
+    /// `path`, a folder on a drive, as a WSL distro's `/mnt/<drive>` spells it through the distro's share.
+    #[cfg(windows)]
+    fn through_mnt(distro: &str, path: &Path) -> PathBuf {
+        let linux = crate::wsl::to_linux(distro, path).unwrap();
+        assert!(linux.starts_with("/mnt/"), "{linux}");
+        PathBuf::from(format!(r"\\wsl.localhost\{distro}{}", linux.replace('/', r"\")))
+    }
+
+    /// `path`, a folder on a drive, through `prefix` and the drive's admin share: `\\localhost\` makes
+    /// `\\localhost\C$\...`.
+    #[cfg(windows)]
+    fn through_admin_share(prefix: &str, path: &Path) -> PathBuf {
+        let text = path.to_string_lossy();
+        let (drive, rest) = text.split_once(':').unwrap();
+        PathBuf::from(format!(r"{prefix}{drive}${rest}"))
+    }
+
+    /// Other spellings of the real profile: a WSL distro's `/mnt/c` and an admin share (`\\localhost\C$`) are the
+    /// profile's own folders, so a dev build refuses its real `.claude` by them even where a project covers them. Any
+    /// other share into the profile is refused too, and a `/mnt/d/work` project off the profile stays open.
+    #[cfg(windows)]
+    #[test]
+    fn a_dev_build_refuses_the_profile_by_its_other_spellings() {
+        let (dir, profile, _release, fence) = dev_setup();
+        let distro = "MarshellTestDistro";
+        let below_drive = profile.to_string_lossy().split_once(r":\").unwrap().1.to_string();
+        let mut prefixes = vec![
+            r"\\localhost\".to_string(),
+            r"\\127.0.0.1\".to_string(),
+            r"\\?\UNC\localhost\".to_string(),
+        ];
+        prefixes.extend(std::env::var("COMPUTERNAME").ok().map(|pc| format!(r"\\{pc}\")));
+        let mut shared: Vec<PathBuf> = prefixes.iter().map(|p| through_admin_share(p, &profile)).collect();
+        // A share named `Users` of `C:\Users`: no text tells a share into the profile from any other share.
+        shared.push(PathBuf::from(format!(r"\\localhost\{below_drive}")));
+        // Every spelling is opened as a project of its own; the WSL ones through a distro that isn't running.
+        let mnt_profile = through_mnt(distro, &profile);
+        let mnt_outside = through_mnt(distro, &canonical(dir.path()).join("work"));
+        let unread = [mnt_profile.clone(), mnt_outside.clone()];
+        let (release, dev) = dev_pair(&profile, &shared, fence);
+        let (release, dev) = (release.with_unread(&unread), dev.with_unread(&unread));
+        let mut refused: Vec<PathBuf> = shared.iter().map(|folder| folder.join(".claude")).collect();
+        refused.push(mnt_profile.join(".claude"));
+        for folder in &refused {
+            let file = folder.join("settings.json");
+            assert!(release.check(&file).is_ok(), "{}", file.display());
+            assert_eq!(dev.check(&file), Err(Refusal::DevBuild), "{}", file.display());
+        }
+        // With no project over them (a release build refuses them anyway), a dev build refuses these as the profile's
+        // too: `/MNT/C` in capitals, the device form of an admin share, and a volume's device path.
+        let upper = mnt_profile.to_string_lossy().replace(r"\mnt\", r"\MNT\").to_uppercase();
+        for folder in [
+            PathBuf::from(upper),
+            through_admin_share(r"\\.\UNC\localhost\", &profile),
+            PathBuf::from(format!(
+                r"\\?\Volume{{00000000-0000-0000-0000-000000000000}}\{below_drive}"
+            )),
+        ] {
+            let file = folder.join(".claude").join("settings.json");
+            assert_eq!(dev.check(&file), Err(Refusal::DevBuild), "{}", file.display());
+        }
+        let open = mnt_outside.join("AGENTS.md");
+        assert!(dev.check(&open).is_ok(), "{}", open.display());
+    }
+
+    /// A WSL project at `/mnt/c/Users/me/code/app`, in the profile, stays open in a dev build, as the same folder by
+    /// its drive spelling is: the fence reads it as `C:\Users\me\code\app`, a folder narrower than the profile.
+    #[cfg(windows)]
+    #[test]
+    fn a_dev_build_still_writes_a_wsl_project_in_the_profile() {
+        let (_dir, profile, _release, fence) = dev_setup();
+        let project = through_mnt("MarshellTestDistro", &profile.join("code").join("app"));
+        let (_release, dev) = dev_pair(&profile, &[], fence);
+        let dev = dev.with_unread(std::slice::from_ref(&project));
+        let file = project.join("AGENTS.md");
+        assert!(dev.check(&file).is_ok(), "{}", file.display());
     }
 
     /// A dev build that finds no profile (the OS reports none and `USERPROFILE` is unset) can't tell a real CLI config
