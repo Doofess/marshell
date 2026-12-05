@@ -2,7 +2,7 @@
 //! read-only and the new lines of its rollout files, and never writes.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use rusqlite::types::ValueRef;
@@ -10,10 +10,14 @@ use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
 
 use crate::agents::common::rfc3339_ms;
+use crate::agents::usage_scan::{self, Listed};
 use crate::doctor::ext::ExtRoots;
-use crate::doctor::usage::{AgentStore, Cursor, Event, EventKind, Scan, UseKey, new_lines, norm_path, skill_md_paths};
+use crate::doctor::usage::{AgentStore, Cursor, Event, EventKind, Scan, UseKey, norm_path, skill_md_paths};
 
 const BAD_DB: &str = "Its history database isn't in a form Marshell reads.";
+/// The databases the scan reads, in Codex's home: the thread items, and the threads' folders.
+const HISTORY_DB: &str = "thread_history_1.sqlite";
+const STATE_DB: &str = "state_5.sqlite";
 /// How far behind the cursor each scan of the history database reads again.
 const LATE_ROWS_MS: u64 = 24 * 60 * 60 * 1000;
 
@@ -208,21 +212,14 @@ fn read_db(db: &Path, state: &Path, old: Option<&Cursor>) -> rusqlite::Result<(V
 }
 
 /// Every `rollout-*.jsonl` under `dir`, in date folders; compressed ones are left out.
-fn rollout_files(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
-    let mut paths: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
-    paths.sort();
-    for p in paths {
-        if p.is_dir() {
-            if depth < 8 {
-                rollout_files(&p, depth + 1, out);
-            }
-        } else if p.is_file()
-            && p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("rollout-") && n.ends_with(".jsonl"))
-        {
-            out.push(p);
+fn rollout_files(dir: &Path, depth: u32, out: &mut Vec<Listed>) {
+    out.extend(usage_scan::files(dir, |n| {
+        let n = n.as_encoded_bytes();
+        n.starts_with(b"rollout-") && n.ends_with(b".jsonl")
+    }));
+    if depth < 8 {
+        for sub in usage_scan::dirs(dir) {
+            rollout_files(&sub, depth + 1, out);
         }
     }
 }
@@ -273,14 +270,13 @@ fn rollout_events(rec: &Value, at: u64, cwd: &Option<String>, out: &mut Vec<Even
 
 /// Reads the new lines of one rollout. `None` when the file can't be read now.
 fn read_rollout(path: &Path, old: Option<&Cursor>) -> Option<(Vec<Event>, Cursor)> {
-    let (lines, mut cur) = new_lines(path, old).ok()?;
     let mut events = Vec::new();
-    for line in lines {
+    let cur = usage_scan::read_lines(path, old.cloned().unwrap_or_default(), |line, cur| {
         if cur.first_ms.is_some() && !MARKERS.iter().any(|m| line.contains(m)) {
-            continue;
+            return;
         }
-        let Ok(rec) = serde_json::from_str::<Value>(&line) else {
-            continue;
+        let Ok(rec) = serde_json::from_str::<Value>(line) else {
+            return;
         };
         let at = rec.get("timestamp").and_then(Value::as_str).and_then(rfc3339_ms);
         if let Some(t) = at {
@@ -296,24 +292,39 @@ fn read_rollout(path: &Path, old: Option<&Cursor>) -> Option<(Vec<Event>, Cursor
         if let Some(at) = at {
             rollout_events(&rec, at, &cur.cwd, &mut events);
         }
-    }
+    })
+    .ok()?;
     Some((events, cur))
 }
 
 /// One scan of Codex's history: its thread database (when there is one) and its rollouts, each from where `store` left
 /// off. A database that exists but can't be read as described makes the whole scan unreadable, with no events.
 pub fn scan(roots: &ExtRoots, store: &AgentStore) -> Scan {
-    let home = &roots.codex_home;
+    scan_in(&roots.codex_home, &roots.codex_home, store)
+}
+
+/// The database files in `home` that the scan opens, with the `-wal` and `-shm` files beside each: those that exist.
+#[cfg(test)]
+pub(crate) fn db_files(home: &Path) -> Vec<std::path::PathBuf> {
+    [HISTORY_DB, STATE_DB]
+        .into_iter()
+        .flat_map(|db| ["", "-wal", "-shm"].map(|side| home.join(format!("{db}{side}"))))
+        .filter(|p| p.is_file())
+        .collect()
+}
+
+/// `scan`, with the databases read from `db_home` and the rollouts from `home`'s `sessions` folder.
+pub(crate) fn scan_in(db_home: &Path, home: &Path, store: &AgentStore) -> Scan {
     let unreadable = |why: &str| Scan {
         events: Vec::new(),
         cursors: store.cursors.clone(),
         unreadable: Some(why.to_string()),
     };
     let mut out = Scan::default();
-    let db = home.join("thread_history_1.sqlite");
+    let db = db_home.join(HISTORY_DB);
     if db.exists() {
         let key = format!("sqlite:{}", db.display());
-        match read_db(&db, &home.join("state_5.sqlite"), store.cursors.get(&key)) {
+        match read_db(&db, &db_home.join(STATE_DB), store.cursors.get(&key)) {
             Ok((events, cur)) => {
                 out.events.extend(events);
                 out.cursors.insert(key, cur);
@@ -329,9 +340,8 @@ pub fn scan(roots: &ExtRoots, store: &AgentStore) -> Scan {
     }
     let mut files = Vec::new();
     rollout_files(&sessions, 0, &mut files);
-    for file in files {
-        let key = file.display().to_string();
-        if let Some((events, cur)) = read_rollout(&file, store.cursors.get(&key)) {
+    for (key, got) in usage_scan::read_changed(&files, store, read_rollout) {
+        if let Some((events, cur)) = got {
             out.events.extend(events);
             out.cursors.insert(key, cur);
         }
@@ -675,6 +685,276 @@ mod tests {
 
     fn rollout_line(t: &str, kind: &str, payload: serde_json::Value) -> String {
         json!({"timestamp":t,"ordinal":1,"type":kind,"payload":payload}).to_string()
+    }
+
+    // #311: an unchanged rollout isn't opened again, so one that can't be opened now keeps its cursor and the totals.
+    #[cfg(windows)]
+    #[test]
+    fn codex_unchanged_rollout_is_not_reopened() {
+        use crate::doctor::usage::merge;
+        use std::os::windows::fs::OpenOptionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let f = tmp
+            .path()
+            .join(".codex/sessions/2026/11/01/rollout-2026-11-01T10-00-00-abc.jsonl");
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        let lines = [
+            rollout_line(T1, "session_meta", json!({"id":"abc","cwd":r"C:\dev\x"})),
+            rollout_line(
+                T1,
+                "event_msg",
+                json!({"type":"item_completed","item":{"type":"McpToolCall","server":"gh","tool":"t"}}),
+            ),
+        ];
+        std::fs::write(&f, lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+        let r = roots(tmp.path());
+        let mut once = AgentStore::default();
+        merge(&mut once, scan(&r, &AgentStore::default()), ms(T4));
+        assert_eq!(once.used.len(), 1);
+        let _held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&f).unwrap();
+        let again = scan(&r, &once);
+        assert_eq!(again.cursors, once.cursors, "the unchanged rollout keeps its cursor");
+        let mut twice = once.clone();
+        merge(&mut twice, again, ms(T4));
+        assert_eq!(twice, once, "the totals don't change");
+    }
+
+    // #321 review: a rollout that grew but couldn't be opened lost its cursor, so the next scan read it from byte 0
+    // and its first time dropped out of the coverage. It keeps its cursor until it can be read.
+    #[cfg(windows)]
+    #[test]
+    fn codex_grown_rollout_that_cant_be_opened_keeps_its_cursor() {
+        use crate::doctor::usage::merge;
+        use std::os::windows::fs::OpenOptionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let f = tmp
+            .path()
+            .join(".codex/sessions/2026/11/01/rollout-2026-11-01T10-00-00-abc.jsonl");
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        let call = |t: &str, server: &str| {
+            rollout_line(
+                t,
+                "event_msg",
+                json!({"type":"item_completed","item":{"type":"McpToolCall","server":server,"tool":"t"}}),
+            )
+        };
+        let lines = [
+            rollout_line(T1, "session_meta", json!({"id":"abc","cwd":r"C:\dev\x"})),
+            call(T1, "gh"),
+        ];
+        std::fs::write(&f, lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+        let r = roots(tmp.path());
+        let mut once = AgentStore::default();
+        merge(&mut once, scan(&r, &AgentStore::default()), ms(T4));
+        assert!(once.oldest_ms.is_some());
+        let mut h = std::fs::OpenOptions::new().append(true).open(&f).unwrap();
+        writeln!(h, "{}", call(T3, "docs")).unwrap();
+        drop(h);
+        // The file can't be opened while this handle shares nothing; it can still be listed, longer than its cursor.
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&f).unwrap();
+        let again = scan(&r, &once);
+        assert!(again.events.is_empty());
+        assert_eq!(again.cursors, once.cursors, "the grown rollout keeps its cursor");
+        let mut twice = once.clone();
+        merge(&mut twice, again, ms(T4));
+        assert_eq!(twice, once, "the totals don't change");
+        // Once it can be opened, only the new line is read.
+        drop(held);
+        let later = scan(&r, &twice);
+        assert_eq!(later.events.len(), 1, "only the line added since the cursor");
+    }
+
+    // #321 review: the timing harness scans a copy of these, so a read-only SQLite open never adds a file to a real
+    // Codex home. A copy scanned in their place reads what the home's own databases give.
+    #[test]
+    fn codex_db_files_are_the_databases_the_scan_opens_and_their_side_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let codex = home.join(".codex");
+        std::fs::create_dir_all(&codex).unwrap();
+        assert!(db_files(&codex).is_empty(), "no database: nothing to copy");
+
+        state_db(home);
+        let c = history_db(home, ITEMS);
+        put_item(
+            &c,
+            1,
+            "t1",
+            ms(T1),
+            "mcpToolCall",
+            json!({"type":"mcpToolCall","server":"gh","tool":"list"}),
+        );
+        drop(c);
+        std::fs::write(codex.join("thread_history_1.sqlite-wal"), b"").unwrap();
+        std::fs::write(codex.join("state_5.sqlite-shm"), b"").unwrap();
+        std::fs::write(codex.join("other.sqlite"), b"").unwrap();
+        let names: Vec<String> = db_files(&codex)
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "thread_history_1.sqlite",
+                "thread_history_1.sqlite-wal",
+                "state_5.sqlite",
+                "state_5.sqlite-shm"
+            ]
+        );
+        std::fs::remove_file(codex.join("thread_history_1.sqlite-wal")).unwrap();
+        std::fs::remove_file(codex.join("state_5.sqlite-shm")).unwrap();
+
+        let copy = tempfile::tempdir().unwrap();
+        for f in db_files(&codex) {
+            std::fs::copy(&f, copy.path().join(f.file_name().unwrap())).unwrap();
+        }
+        let from_home = scan(&roots(home), &AgentStore::default());
+        let from_copy = scan_in(copy.path(), &codex, &AgentStore::default());
+        assert_eq!(
+            from_home.events,
+            vec![ev(
+                EventKind::Used,
+                UseKey::Server("gh".into()),
+                ms(T1),
+                Some(r"C:\dev\x")
+            )]
+        );
+        assert_eq!(from_copy.events, from_home.events);
+        assert_eq!(from_copy.unreadable, None);
+    }
+
+    // #321 review: a rollout whose name isn't valid Unicode was never listed, as the name was checked as text.
+    #[cfg(windows)]
+    #[test]
+    fn codex_rollout_named_outside_unicode_is_read() {
+        use std::os::windows::ffi::OsStringExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join(".codex/sessions/2026/11/01");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut name: Vec<u16> = "rollout-".encode_utf16().collect();
+        name.push(0xD800);
+        name.extend(".jsonl".encode_utf16());
+        let f = dir.join(std::ffi::OsString::from_wide(&name));
+        let lines = [
+            rollout_line(T1, "session_meta", json!({"id":"abc","cwd":r"C:\dev\x"})),
+            rollout_line(
+                T1,
+                "event_msg",
+                json!({"type":"item_completed","item":{"type":"McpToolCall","server":"gh","tool":"t"}}),
+            ),
+        ];
+        std::fs::write(&f, lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+        let s = scan(&roots(tmp.path()), &AgentStore::default());
+        assert_eq!(s.events.len(), 1);
+        assert_eq!(s.cursors.len(), 1);
+    }
+
+    // #321 review: two rollouts whose names differ only where they aren't valid Unicode were keyed alike (both shown
+    // with U+FFFD), so each was read from the other's cursor. Each keeps its own.
+    #[cfg(windows)]
+    #[test]
+    fn codex_rollouts_named_outside_unicode_keep_their_own_cursors() {
+        use std::os::windows::ffi::OsStringExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join(".codex/sessions/2026/11/01");
+        std::fs::create_dir_all(&dir).unwrap();
+        let named = |unit: u16| {
+            let mut name: Vec<u16> = "rollout-".encode_utf16().collect();
+            name.push(unit);
+            name.extend(".jsonl".encode_utf16());
+            dir.join(std::ffi::OsString::from_wide(&name))
+        };
+        let (a, b) = (named(0xD800), named(0xD801));
+        let used = |server: &str| {
+            rollout_line(
+                T1,
+                "event_msg",
+                json!({"type":"item_completed","item":{"type":"McpToolCall","server":server,"tool":"t"}}),
+            )
+        };
+        let write = |f: &Path, cwd: &str, lines: &[String]| {
+            let meta = rollout_line(T1, "session_meta", json!({"id":"abc","cwd":cwd}));
+            let body: String = std::iter::once(&meta).chain(lines).map(|l| format!("{l}\n")).collect();
+            std::fs::write(f, body).unwrap();
+        };
+        write(&a, r"C:\dev\x", &[used("a")]);
+        write(&b, r"C:\dev\y", &[used("b"), used("bb")]);
+        let r = roots(tmp.path());
+        let first = scan(&r, &AgentStore::default());
+        assert_eq!(first.events.len(), 3);
+        assert_eq!(first.cursors.len(), 2, "one cursor per rollout");
+
+        let store = AgentStore {
+            cursors: first.cursors,
+            ..AgentStore::default()
+        };
+        let mut h = std::fs::OpenOptions::new().append(true).open(&a).unwrap();
+        writeln!(h, "{}", used("aa")).unwrap();
+        drop(h);
+        let again = scan(&r, &store);
+        assert_eq!(
+            again.events,
+            vec![ev(
+                EventKind::Used,
+                UseKey::Server("aa".into()),
+                ms(T1),
+                Some(r"C:\dev\x")
+            )],
+            "only the line added to the first rollout, in its own folder"
+        );
+        assert_eq!(again.cursors.len(), 2);
+        let store = AgentStore {
+            cursors: again.cursors,
+            ..AgentStore::default()
+        };
+        assert_eq!(scan(&r, &store).events, vec![], "nothing new in either");
+    }
+
+    // #311: Codex keeps its rollout open while it writes. A folder listing on Windows can still give the length from
+    // before the new lines, so the length that says "unchanged" comes from the file itself.
+    #[test]
+    fn codex_rollout_still_open_for_writing_is_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let f = tmp
+            .path()
+            .join(".codex/sessions/2026/11/01/rollout-2026-11-01T10-00-00-abc.jsonl");
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        let mut writer = std::fs::File::create(&f).unwrap();
+        writeln!(
+            writer,
+            "{}",
+            rollout_line(T1, "session_meta", json!({"id":"abc","cwd":r"C:\dev\x"}))
+        )
+        .unwrap();
+        writer.sync_all().unwrap();
+        let r = roots(tmp.path());
+        let first = scan(&r, &AgentStore::default());
+        let store = AgentStore {
+            cursors: first.cursors,
+            ..AgentStore::default()
+        };
+        writeln!(
+            writer,
+            "{}",
+            rollout_line(
+                T3,
+                "event_msg",
+                json!({"type":"item_completed","item":{"type":"McpToolCall","server":"gh","tool":"t"}}),
+            )
+        )
+        .unwrap();
+        writer.flush().unwrap();
+        let s = scan(&r, &store);
+        assert_eq!(
+            s.events,
+            vec![ev(
+                EventKind::Used,
+                UseKey::Server("gh".into()),
+                ms(T3),
+                Some(r"C:\dev\x")
+            )]
+        );
+        drop(writer);
     }
 
     #[test]
