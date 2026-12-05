@@ -634,7 +634,7 @@
     color: HighlightText;
     forced-color-adjust: none;
   }
-  /* The sidebar's chosen tab is filled as the toolbar's pressed buttons are; the section keeps SelectedMark's Highlight bar, and
+  /* The sidebar's chosen tab is filled as the toolbar's pressed buttons are; the section keeps SelectedMark's 2px Highlight outline, and
      the keyboard's row has its own ring in CanvasText, so the two read apart. */
   .pdf-sidebar__tab[aria-selected="true"] {
     background: Highlight;
@@ -653,7 +653,7 @@
     outline: 1px solid ButtonText;
     outline-offset: -1px;
   }
-  /* A note's swatch is its PDF colour, as paper is; the keyboard's row has its own ring in CanvasText next to the current note's Highlight bar. */
+  /* A note's swatch is its PDF colour, as paper is; the keyboard's row has its own ring in CanvasText next to the current note's Highlight outline. */
   .pdf-notes__swatch {
     outline: 1px solid ButtonText;
   }
