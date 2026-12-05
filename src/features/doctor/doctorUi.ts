@@ -53,10 +53,13 @@ export function onSummary(w: SummaryWatch, s: DoctorSummary | null, running: boo
 
 /**
  * What the answer to the page's own run request does. What it carries came before the page's check, so it is seen from
- * now on. `failed`: it says that run already ended, in a failure newer than the page had seen.
+ * now on. `failed`: it says that run already ended, in a failure newer than the page had seen. With no summary when the
+ * page opened, a failure newer than the last report, or with none, is the run the request joined: later summaries carry
+ * a failure marked seen here, so only this answer can end the page's check (round 5 of #327's review).
  */
 export function onRunAnswer(w: SummaryWatch, s: DoctorSummary): { watch: SummaryWatch; failed: boolean } {
-  const failed = w.known && !s.running && runFailedSince(s, w.seenFailed);
+  const lastFailed = s.failed_at_ms !== undefined && (s.checked_at_ms === undefined || s.failed_at_ms > s.checked_at_ms);
+  const failed = !s.running && (w.known ? runFailedSince(s, w.seenFailed) : lastFailed);
   return { watch: { known: true, seen: later(w.seen, s.checked_at_ms), seenFailed: later(w.seenFailed, s.failed_at_ms) }, failed };
 }
 

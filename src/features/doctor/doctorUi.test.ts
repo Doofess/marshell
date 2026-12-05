@@ -66,8 +66,17 @@ describe("onSummary", () => {
     const w = watchFrom({ ...s, checked_at_ms: 3, failed_at_ms: 4 });
     expect(onRunAnswer(w, { ...s, checked_at_ms: 3, failed_at_ms: 4 }).failed).toBe(false);
     expect(onRunAnswer(w, { ...s, checked_at_ms: 3, failed_at_ms: 6 }).failed).toBe(true);
-    // With no summary when the page opened, the answer can't tell: the report is loaded.
-    expect(onRunAnswer(watchFrom(null), { ...s, checked_at_ms: 3, failed_at_ms: 6 }).failed).toBe(false);
+    // With no summary when the page opened, a failure newer than the last report is the joined run's (round 5 of #327);
+    // the page's open still shows that report beside it. One older than the report is not.
+    expect(onRunAnswer(watchFrom(null), { ...s, checked_at_ms: 3, failed_at_ms: 6 }).failed).toBe(true);
+    expect(onRunAnswer(watchFrom(null), { ...s, checked_at_ms: 7, failed_at_ms: 6 }).failed).toBe(false);
+  });
+  // Round 5 of #327: the startup check fails while the page, opened before the first summary, joins it. No report exists,
+  // and later summaries carry the failure the answer marked seen, so only the answer can end the page's check.
+  it("with no summary when the page opened, an answer that says the joined run failed and left no report fails the check", () => {
+    const r = onRunAnswer(watchFrom(null), { ...s, failed_at_ms: 6 });
+    expect(r.failed).toBe(true);
+    expect(onSummary(r.watch, { ...s, failed_at_ms: 6 }, true)).toMatchObject({ failed: false, load: false });
   });
 });
 
