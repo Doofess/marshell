@@ -131,7 +131,7 @@ import { notify } from "../../lib/api/notify";
 import { jumpCloses, trayClosesOverlay, traySessions, useTray, useTrayActions, type TrayAction } from "../tray/useTray";
 import { CloseDialog } from "../window/CloseDialog";
 import { QuitDialog, quitStopFailed } from "../window/QuitDialog";
-import { LiveDefaultFolderPrompt } from "../settings/DefaultFolderPrompt";
+import { LiveDefaultFolderPrompt, type FolderPromptState } from "../settings/DefaultFolderPrompt";
 import { chooseClose as applyCloseChoice } from "../window/closeChoice";
 import type { PaneMode } from "../window/paneLayout";
 import { selectedOnScreen, type Layer, type OnScreenFacts } from "../notifications/onScreen";
@@ -418,6 +418,10 @@ export function LiveApp() {
   // First run: shown once, when the saved settings say the onboarding was not seen. Nothing shows until that read has answered;
   // a failed read shows none.
   const [onboardingShown, setOnboardingShown] = useState<OnboardingShown>("unknown");
+  // The folder question's state, told by the prompt once it is on screen: the auto-opened launcher waits for it (`launcherOpens`).
+  const [folderPromptState, setFolderPromptState] = useState<FolderPromptState>("unknown");
+  // Without an endpoint or the settings the question is never asked, so nothing is waited for.
+  const folderPrompt: FolderPromptState = endpoint && sync ? folderPromptState : "done";
   const onboarding = onboardingShown === "showing";
   // Onboarding lies over the whole window, the bar and its buttons included, so whatever is drawn above the page steps aside.
   useCoverPage(onboarding && endpoint !== null);
@@ -570,8 +574,8 @@ export function LiveApp() {
   // Empty windows open the launcher after onboarding, except while Reopen needs the checkbox and the keyboard.
   useEffect(() => {
     if (reopening) setLauncherOpen(false);
-    else if (launcherOpens(loaded, rows.length, onboardingShown, reopening !== null)) setLauncherOpen(true);
-  }, [loaded, rows.length, onboardingShown, reopening]);
+    else if (launcherOpens(loaded, rows.length, onboardingShown, reopening !== null, folderPrompt)) setLauncherOpen(true);
+  }, [loaded, rows.length, onboardingShown, reopening, folderPrompt]);
   // Asking for the terminal (a command) ends a link's hold.
   useEffect(() => setLinkHeld(false), [focusToken]);
   // The Ended or Exited row each tab had when Resume was pressed, and how many resumes of it had come back ok by then. The core says
@@ -3223,7 +3227,7 @@ export function LiveApp() {
       {quitAsk && <QuitDialog count={quitAsk.count} busy={quitAsk.busy} error={quitAsk.error} onQuit={() => void confirmQuit()} onCancel={cancelQuitAsk} />}
       {closeAsk && <CloseDialog busy={closeAsk.busy} error={closeAsk.error} onChoose={(keep) => void chooseClose(keep)} onCancel={cancelCloseAsk} />}
       {/* Asked once, after the first-run onboarding, when Marshell's own default folder couldn't be made. */}
-      {endpoint && sync && onboardingShown === "done" && <LiveDefaultFolderPrompt endpoint={endpoint} sync={sync} announce={announce} />}
+      {endpoint && sync && onboardingShown === "done" && <LiveDefaultFolderPrompt endpoint={endpoint} sync={sync} announce={announce} onState={setFolderPromptState} />}
       {saveAsk && <SaveDialog name={lastSegment(saveAsk.path)} onChoose={answerSaveAsk} />}
       {clearData !== null && <ClearDataDialog busy={clearData === "busy"} onClear={() => void clearBrowserData()} onCancel={() => setClearData(null)} />}
     </div>

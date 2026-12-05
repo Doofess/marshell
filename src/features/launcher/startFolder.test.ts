@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { DefaultFolder } from "../../generated/DefaultFolder";
 import { HOME_FOLDER, browseStart, startFolderName } from "./startFolder";
 
-const there: DefaultFolder = { path: "C:\\Marshell", exists: true, chosen: false, needs_choice: false };
-const gone: DefaultFolder = { path: "C:\\Marshell", exists: false, chosen: false, needs_choice: false };
+const there: DefaultFolder = { path: "C:\\Marshell", exists: true, chosen: false, needs_choice: false, unwritable: false };
+const gone: DefaultFolder = { path: "C:\\Marshell", exists: false, chosen: false, needs_choice: false, unwritable: false };
 
 describe("startFolderName", () => {
   it("a project names itself", () => {
@@ -21,7 +21,7 @@ describe("startFolderName", () => {
   });
   it("no default folder reads your home folder", () => {
     expect(startFolderName(undefined, null, null)).toBe("your home folder");
-    expect(startFolderName(undefined, undefined, { path: null, exists: false, chosen: false, needs_choice: false })).toBe(HOME_FOLDER);
+    expect(startFolderName(undefined, undefined, { path: null, exists: false, chosen: false, needs_choice: false, unwritable: false })).toBe(HOME_FOLDER);
   });
 });
 

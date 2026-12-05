@@ -1,10 +1,10 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { DefaultFolderPromptView, promptAnswer } from "./DefaultFolderPrompt";
+import { DefaultFolderPromptView, promptAnswer, promptState, refetchesChoice } from "./DefaultFolderPrompt";
 
 const none = () => {};
 const view = (props: Partial<Parameters<typeof DefaultFolderPromptView>[0]> = {}) =>
-  renderToStaticMarkup(<DefaultFolderPromptView path="C:\Marshell" busy={false} error={null} onChoose={none} onSkip={none} {...props} />);
+  renderToStaticMarkup(<DefaultFolderPromptView path="C:\Marshell" unwritable={false} busy={false} error={null} onChoose={none} onSkip={none} onDismiss={none} {...props} />);
 const buttons = (h: string) => [...h.matchAll(/<button[^>]*>([^<]*)<\/button>/g)].map((m) => m[1]);
 
 describe("DefaultFolderPromptView", () => {
@@ -15,6 +15,12 @@ describe("DefaultFolderPromptView", () => {
   });
   it("says so when the core has no folder to name", () => {
     expect(view({ path: null })).toContain("Marshell couldn&#x27;t make its own folder");
+  });
+  it("says a folder that is there can't be written to, rather than that it couldn't be made", () => {
+    const h = view({ unwritable: true });
+    expect(h).toContain("Marshell can&#x27;t write to C:\\Marshell.");
+    expect(h).not.toContain("couldn&#x27;t make");
+    expect(h).toContain("New terminals start in your home folder until you choose a folder.");
   });
   it("offers Choose folder first, as the default, then Not now", () => {
     const h = view();
@@ -59,5 +65,31 @@ describe("promptAnswer", () => {
     const out = await promptAnswer(async () => null, async (dir) => void saved.push(dir), null);
     expect(saved).toEqual([]);
     expect(out).toBeNull();
+  });
+});
+
+describe("promptState", () => {
+  const found = { path: "C:\\Marshell", unwritable: false };
+  it("is unknown until the core has answered", () => {
+    expect(promptState(undefined, false)).toBe("unknown");
+  });
+  it("shows only when the core asks for a choice, and stays done when it never asks or the question failed to load", () => {
+    expect(promptState(found, false)).toBe("showing");
+    expect(promptState(null, false)).toBe("done");
+  });
+  // Esc and a click outside close it for this run only: nothing is saved, so the next start asks again.
+  it("is done for this run once it is dismissed", () => {
+    expect(promptState(found, true)).toBe("done");
+  });
+});
+
+describe("refetchesChoice", () => {
+  it("asks the core again after a save that clears the chosen folder, whose own folder may not work", () => {
+    expect(refetchesChoice("D:\\Work", null)).toBe(true);
+  });
+  it("does not for a save that keeps or sets a folder", () => {
+    expect(refetchesChoice("D:\\Work", "D:\\Work")).toBe(false);
+    expect(refetchesChoice(null, "D:\\Work")).toBe(false);
+    expect(refetchesChoice(null, null)).toBe(false);
   });
 });
