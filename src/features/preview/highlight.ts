@@ -8,6 +8,30 @@ export type Token = { content: string; color?: string; bold?: boolean; italic?: 
 const PREFIX = "--code-";
 const THEME_NAME = "marshell";
 
+const colour = (name: string) => `var(${PREFIX}token-${name})`;
+
+/**
+ * Shiki's CSS-variables theme styles a Markdown heading, bold and italic with a font style alone and no colour, and gives the list
+ * bullet a scope the grammar never emits (`beginning.punctuation.definition.list.markdown`; it emits `punctuation.definition.list.begin.markdown`).
+ * So `#` and `*` came out in the text colour, a quote, a rule and a fence's marks with no colour at all. These rules come after the
+ * theme's, and name the same `--code-token-*` colours the rest of the code uses, so they have the same contrast and the same forced-colours
+ * fallback. A mark is dimmed (the punctuation colour) next to the words it marks; the words keep the theme's bold and italic.
+ * A deeper scope wins over the scope around it (a mark inside a heading), and a field a rule leaves out is inherited from the scope around.
+ */
+const MARKDOWN_RULES = [
+  // A heading's text takes its level's colour (the rendered view uses the same ones); its `#` is dimmed.
+  ...["function", "keyword", "string", "constant", "string-expression", "parameter"].map((name, i) => ({
+    scope: [`heading.${i + 1}.markdown`, `markup.heading.setext.${i + 1}.markdown`],
+    settings: { foreground: colour(name) },
+  })),
+  { scope: ["punctuation.definition.heading.markdown", "punctuation.definition.bold.markdown", "punctuation.definition.italic.markdown", "punctuation.definition.raw.markdown", "punctuation.definition.markdown"], settings: { foreground: colour("punctuation") } },
+  { scope: ["punctuation.definition.list.begin.markdown"], settings: { foreground: colour("constant") } },
+  { scope: ["markup.quote.markdown"], settings: { foreground: colour("string-expression") } },
+  { scope: ["meta.separator.markdown"], settings: { foreground: colour("keyword") } },
+  { scope: ["fenced_code.block.language"], settings: { foreground: colour("constant") } },
+  { scope: ["punctuation.definition.link.description.begin.markdown", "punctuation.definition.link.description.end.markdown"], settings: { foreground: colour("link") } },
+];
+
 // Shiki is loaded on first use, by dynamic import only, so none of it lands in the main chunk.
 type Highlighter = {
   loadLanguage: (lang: unknown) => Promise<void>;
@@ -20,7 +44,8 @@ let highlighter: Promise<Highlighter> | null = null;
 function load(): Promise<Highlighter> {
   highlighter ??= (async () => {
     const [{ createHighlighterCore, createCssVariablesTheme }, { createJavaScriptRegexEngine }] = await Promise.all([import("shiki/core"), import("shiki/engine/javascript")]);
-    const theme = createCssVariablesTheme({ name: THEME_NAME, variablePrefix: PREFIX, fontStyle: true });
+    const base = createCssVariablesTheme({ name: THEME_NAME, variablePrefix: PREFIX, fontStyle: true });
+    const theme = { ...base, tokenColors: [...(base.tokenColors ?? []), ...MARKDOWN_RULES] };
     return (await createHighlighterCore({ themes: [theme], langs: [], engine: createJavaScriptRegexEngine() })) as unknown as Highlighter;
   })().catch((e: unknown) => {
     highlighter = null;
