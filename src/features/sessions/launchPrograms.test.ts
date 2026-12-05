@@ -273,9 +273,15 @@ describe("countsAsPick", () => {
     expect(countsAsPick({ shell: "pwsh" }, { pick: false })).toBe(false);
     expect(countsAsPick({ agent: null }, { pick: false })).toBe(false);
   });
-  it("counts only a shell or an agent: a mode or a folder moves no focus", () => {
-    expect(countsAsPick({ mode: "plan" }, undefined)).toBe(false);
+  it("counts a settled mode pick too, so focus moves on and Enter doesn't reopen the mode list (#330 round 3)", () => {
+    expect(countsAsPick({ mode: "plan" }, undefined)).toBe(true);
+    expect(countsAsPick({ mode: "plan" }, { pick: true })).toBe(true);
+    expect(countsAsPick({ mode: "plan" }, { pick: false })).toBe(false);
+  });
+  it("counts only a shell, an agent or a mode: a folder or a toggle moves no focus", () => {
     expect(countsAsPick({ projectId: "p" }, undefined)).toBe(false);
+    expect(countsAsPick({ pace: "quick" }, undefined)).toBe(false);
+    expect(countsAsPick({ worktree: true }, undefined)).toBe(false);
   });
 });
 

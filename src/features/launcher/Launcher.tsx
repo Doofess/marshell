@@ -722,7 +722,7 @@ export function Launcher({ view, onChange, onQuery, onPick, onUsePath, onBrowse,
                         e.currentTarget.focus();
                         onModes?.(!modesOpen);
                       }}
-                      onKeyDown={modeLocked ? undefined : chipKeys(modes, modeIndex, (i) => onChange?.({ mode: modes[i]! }), { open: modesOpen, show: () => onModes?.(true) })}
+                      onKeyDown={modeLocked ? undefined : chipKeys(modes, modeIndex, (i, pick) => onChange?.({ mode: modes[i]! }, { pick }), { open: modesOpen, show: () => onModes?.(true) })}
                     >
                       {headerDanger(mode) && (
                         <span className="launcher__risk" aria-hidden="true">

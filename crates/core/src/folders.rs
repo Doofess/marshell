@@ -106,7 +106,24 @@ pub fn make_default_folder(dir: &Path) -> std::io::Result<()> {
     if UNWRITABLE.lock().unwrap().iter().any(|p| p == dir) {
         return Err(std::io::ErrorKind::PermissionDenied.into());
     }
+    remove_stale_probes(dir);
     probe_writable(dir, &probe_name())
+}
+
+/// Clears the probes an earlier start could not remove (each start's probe has a name of its own, so one left behind
+/// is never written over). Only files named `.marshell-write-probe-*`, only in `dir` itself, and only as well as it
+/// goes: a probe that is still held stays until the next start.
+fn remove_stale_probes(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let stale = format!("{PROBE_PREFIX}-");
+    for entry in entries.flatten() {
+        let is_probe = entry.file_name().to_string_lossy().starts_with(&stale);
+        if is_probe && entry.file_type().is_ok_and(|t| t.is_file()) {
+            let _ = remove_probe(&entry.path());
+        }
+    }
 }
 
 /// Makes `dir` (and the folders above it, as they come) when it is missing. Only `dir` itself is made private.
@@ -387,6 +404,38 @@ mod tests {
         probe_writable_with(tmp.path(), "flaky", flaky).unwrap();
         assert_eq!(tries.get(), 2);
         assert!(!tmp.path().join("flaky").exists());
+    }
+
+    /// A probe that could not be removed is left behind (a sharing violation); the next start clears it, and only files
+    /// with the probe's own name, only in that folder.
+    #[test]
+    fn a_start_clears_the_stale_probes_an_earlier_start_left_behind() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("Marshell");
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let stale = [".marshell-write-probe-1-abc-0", ".marshell-write-probe-2-def-7"];
+        for name in stale {
+            std::fs::write(dir.join(name), b"").unwrap();
+        }
+        // Not probes: another file, a name that only contains the prefix, the bare prefix, a folder with the prefix,
+        // and a stale-looking file one folder down.
+        let keep = ["notes.txt", "my.marshell-write-probe-1", ".marshell-write-probe"];
+        for name in keep {
+            std::fs::write(dir.join(name), b"keep").unwrap();
+        }
+        std::fs::create_dir_all(dir.join(".marshell-write-probe-dir")).unwrap();
+        std::fs::write(dir.join("sub").join(stale[0]), b"keep").unwrap();
+
+        make_default_folder(&dir).unwrap();
+
+        for name in stale {
+            assert!(!dir.join(name).exists(), "{name} was not cleared");
+        }
+        for name in keep {
+            assert!(dir.join(name).is_file(), "{name} was removed");
+        }
+        assert!(dir.join(".marshell-write-probe-dir").is_dir());
+        assert!(dir.join("sub").join(stale[0]).is_file());
     }
 
     #[test]
