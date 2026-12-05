@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { checkDoneAnnouncement, fixAnnouncement, rowFocusGone, runFailedSince, shownIssues, undoRefusedAnnouncement } from "./doctorUi";
+import { checkDoneAnnouncement, fixAnnouncement, onRunAnswer, onSummary, rowFocusGone, runFailedSince, shownIssues, undoRefusedAnnouncement, watchFrom } from "./doctorUi";
 
 // Review of #309: a check that ends replaces the rows, and the row that held the focus may not be in the new report.
 describe("rowFocusGone", () => {
@@ -27,6 +27,42 @@ describe("runFailedSince", () => {
     expect(runFailedSince(null, undefined)).toBe(false);
   });
 });
+// Pre-merge review of #327: what each `doctor` frame does to the open page.
+describe("onSummary", () => {
+  const s = { running: false, cli_running: false, measuring: false, issues: 0 };
+  it("loads a newer report, and none it has seen", () => {
+    const r = onSummary(watchFrom({ ...s, checked_at_ms: 5 }), { ...s, checked_at_ms: 9 }, true);
+    expect(r).toMatchObject({ failed: false, load: true, watch: { seen: 9 } });
+    expect(onSummary(r.watch, { ...s, checked_at_ms: 9 }, true).load).toBe(false);
+  });
+  it("ends a running check on a newer failure", () => {
+    const r = onSummary(watchFrom({ ...s, checked_at_ms: 5 }), { ...s, checked_at_ms: 5, failed_at_ms: 9 }, true);
+    expect(r).toMatchObject({ failed: true, load: false });
+  });
+  it("after a failure, loads a newer good report the page never loaded when its check isn't running", () => {
+    const r = onSummary(watchFrom({ ...s, checked_at_ms: 5 }), { ...s, checked_at_ms: 7, failed_at_ms: 9 }, false);
+    expect(r).toMatchObject({ failed: false, load: true, watch: { seen: 7, seenFailed: 9 } });
+  });
+  it("with no summary when the page opened, no failure ends the check until the run is answered", () => {
+    const w = watchFrom(null);
+    const old = { ...s, checked_at_ms: 3, failed_at_ms: 4 };
+    expect(onSummary(w, old, true)).toMatchObject({ failed: false, load: false });
+    // The answer says the run is going: what it carries is older than the page's check.
+    const answered = onRunAnswer(w, { ...old, running: true });
+    expect(answered.failed).toBe(false);
+    expect(onSummary(answered.watch, old, true)).toMatchObject({ failed: false, load: false });
+    expect(onSummary(answered.watch, { ...old, failed_at_ms: 8 }, true)).toMatchObject({ failed: true });
+    expect(onSummary(answered.watch, { ...old, checked_at_ms: 8 }, true)).toMatchObject({ load: true });
+  });
+  it("an answer that says the run already ended fails it only on a failure newer than the page saw", () => {
+    const w = watchFrom({ ...s, checked_at_ms: 3, failed_at_ms: 4 });
+    expect(onRunAnswer(w, { ...s, checked_at_ms: 3, failed_at_ms: 4 }).failed).toBe(false);
+    expect(onRunAnswer(w, { ...s, checked_at_ms: 3, failed_at_ms: 6 }).failed).toBe(true);
+    // With no summary when the page opened, the answer can't tell: the report is loaded.
+    expect(onRunAnswer(watchFrom(null), { ...s, checked_at_ms: 3, failed_at_ms: 6 }).failed).toBe(false);
+  });
+});
+
 import { DOCTOR_CLEAR, DOCTOR_PROBLEMS, DOCTOR_REPORT, UNDO_FIXED } from "./fixtures";
 
 // Issue #309: the rows a person reads change when the page's check ends, so the announcer says so.

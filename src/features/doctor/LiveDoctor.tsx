@@ -14,7 +14,7 @@ import { cliDoneAnnouncement } from "./cliDoctors";
 import { measureDoneAnnouncement } from "./measure";
 import { useClickRun } from "./useClickRun";
 import { planRestarts, skippedReceipt } from "./doctorRestart";
-import { checkDoneAnnouncement, fixAnnouncement, rowFocusGone, RUN_STOPPED, RUN_STOPPED_ANNOUNCEMENT, runFailedSince, undoRefusedAnnouncement } from "./doctorUi";
+import { checkDoneAnnouncement, fixAnnouncement, onRunAnswer, onSummary, rowFocusGone, RUN_STOPPED, RUN_STOPPED_ANNOUNCEMENT, undoRefusedAnnouncement, watchFrom } from "./doctorUi";
 import { keepDone, keepFocusKey, keepFocusLost, pressKeep } from "./keep";
 import { selectedFixable } from "./report";
 import type { DoctorItem, DoctorOpen } from "./types";
@@ -93,6 +93,25 @@ export function LiveDoctor({ endpoint, summary, infos, isWorking, actions, annou
     }
   }, [endpoint]);
 
+  // What the page has seen of the core's runs (`onSummary`), and the latest summary, read again once the page's run request
+  // is answered: a summary that came before the answer, while the page didn't know what came before its check, did nothing.
+  const watch = useRef(watchFrom(summary));
+  const latest = useRef(summary);
+  latest.current = summary;
+  const stopped = useCallback(() => {
+    dispatch({ type: "runFailed", message: RUN_STOPPED });
+    say.current(RUN_STOPPED_ANNOUNCEMENT);
+  }, []);
+
+  // A run that finishes while the page is open (a newer `checked_at_ms`) loads its report. One that failed in the core
+  // ends the page's check as a failure, with the last report still on screen (#309).
+  const react = useCallback(() => {
+    const r = onSummary(watch.current, latest.current, phase.current === "running");
+    watch.current = r.watch;
+    if (r.failed) stopped();
+    else if (r.load) void load();
+  }, [load, stopped]);
+
   const run = useCallback(async () => {
     if (!endpoint) return;
     startedAt.current = Date.now();
@@ -100,15 +119,21 @@ export function LiveDoctor({ endpoint, summary, infos, isWorking, actions, annou
     dispatch({ type: "runStarted" });
     try {
       const s = await runDoctor(endpoint);
-      if (!s.running) await load();
+      const r = onRunAnswer(watch.current, s);
+      watch.current = r.watch;
+      if (r.failed) stopped();
+      else if (!s.running) await load();
+      else react();
     } catch (e) {
+      // What came before is known as well as it can be: the latest summary.
+      if (latest.current) watch.current = onRunAnswer(watch.current, { ...latest.current, running: true }).watch;
+      else watch.current = { ...watch.current, known: true };
       dispatch({ type: "runFailed", message: message(e) });
     }
-  }, [endpoint, load]);
+  }, [endpoint, load, react, stopped]);
 
   // Opening the page runs the check, shows the last report while it runs (#309), and reads the last fix, so Undo last fix is
   // in the header after a restart. The core joins a check that is already going rather than queueing another.
-  const seen = useRef(summary?.checked_at_ms);
   useEffect(() => {
     void run();
     if (!endpoint) return;
@@ -116,24 +141,7 @@ export function LiveDoctor({ endpoint, summary, infos, isWorking, actions, annou
     lastFix(endpoint).then((fix) => dispatch({ type: "undoLoaded", fix }), () => {});
   }, [endpoint, run]);
 
-  // A run that finishes while the page is open (a newer `checked_at_ms`) loads its report. One that failed in the core
-  // ends the page's check as a failure, with the last report still on screen (#309).
-  const seenFailed = useRef(summary?.failed_at_ms);
-  useEffect(() => {
-    if (runFailedSince(summary, seenFailed.current)) {
-      seenFailed.current = summary?.failed_at_ms;
-      // A report a run before it left is not loaded either: the page says its check failed.
-      seen.current = summary?.checked_at_ms ?? seen.current;
-      if (phase.current !== "running") return;
-      dispatch({ type: "runFailed", message: RUN_STOPPED });
-      say.current(RUN_STOPPED_ANNOUNCEMENT);
-      return;
-    }
-    const at = summary?.checked_at_ms;
-    if (summary === null || summary.running || at === undefined || (seen.current !== undefined && at <= seen.current)) return;
-    seen.current = at;
-    void load();
-  }, [summary, load]);
+  useEffect(() => react(), [summary, react]);
 
   // The CLI doctors and Measure: each button stays busy from the click until the report carries a newer run.
   const cli = useClickRun({

@@ -62,8 +62,8 @@ export function DoctorPage({ report, phase, selected, undo, nowMs, elapsedMs = 0
   const rawOffer = (phase === "fixed" || phase === "ready") && undo ? undoOffer(undoState(undo), nowMs) : undefined;
   const offer = rawOffer && phase !== "fixed" && rawOffer.kind === "toast" ? { kind: "header" as const, text: "Undo last fix" } : rawOffer;
   // While a check runs, the last report stays on screen, read-only, until the check's own report replaces it, and after
-  // a check that failed it stays beside the reason (#309).
-  const clear = !!report && report.items.length === 0 && (phase === "ready" || phase === "running");
+  // a check that failed it stays beside the reason (#309), an all-clear one as All clear.
+  const clear = !!report && report.items.length === 0 && (phase === "ready" || phase === "running" || phase === "failed");
   const clearCopy = EMPTY_STATES.find((e) => e.id === "doctor-clear")!;
   const checked = report ? `${agoText(report.checked_at_ms, nowMs)} ago` : "–";
   const listed = !!report;

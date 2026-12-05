@@ -13,7 +13,13 @@ export type DoctorModel = {
   conflict: boolean;
   undo: DoctorLastFix | null;
   failure?: string;
+  /** The newest report time that arrived while a fix was written, before the fix's own time was known. */
+  heldAtMs?: number;
 };
+
+/** The shown report with the time of a run that started after the fix (`fixedAtMs`), when `atMs` is one and is newer. */
+const takeTime = (report: DoctorReport | null, atMs: number | undefined, fixedAtMs: number): DoctorReport | null =>
+  report && atMs !== undefined && atMs > fixedAtMs && atMs > report.checked_at_ms ? { ...report, checked_at_ms: atMs } : report;
 
 export const INITIAL_DOCTOR: DoctorModel = { phase: "running", report: null, selected: new Set(), plan: null, conflict: false, undo: null };
 
@@ -51,8 +57,12 @@ export function doctorReducer(s: DoctorModel, a: DoctorAction): DoctorModel {
       if (s.phase !== "running" || s.report) return s;
       return { ...s, report: a.report, selected: initialSelection(a.report) };
     case "reportLoaded":
-      // The rows the fix ticked off stay, but "Checked" says when the newest run (the one Apply started) ended (#309 live check).
-      if (s.phase === "fixing" || s.phase === "fixed") return s.report && a.report.checked_at_ms > s.report.checked_at_ms ? { ...s, report: { ...s.report, checked_at_ms: a.report.checked_at_ms } } : s;
+      // The rows the fix ticked off stay, but "Checked" says when the newest run (the one Apply started) ended (#309 live
+      // check). A report's time is when its run started, so only a run that started after the fix gives it: one that read
+      // the files before Apply wrote them doesn't (pre-merge review of #327). While the fix is written its time isn't
+      // known yet, so a report then is held until Apply answers.
+      if (s.phase === "fixing") return { ...s, heldAtMs: Math.max(s.heldAtMs ?? 0, a.report.checked_at_ms) };
+      if (s.phase === "fixed") return s.undo ? { ...s, report: takeTime(s.report, a.report.checked_at_ms, s.undo.fixed_at_ms) } : s;
       return { ...s, phase: "ready", report: a.report, selected: initialSelection(a.report, s.report ? s.selected : undefined, s.report ?? undefined), failure: undefined };
     case "toggle": {
       const selected = new Set(s.selected);
@@ -64,9 +74,9 @@ export function doctorReducer(s: DoctorModel, a: DoctorAction): DoctorModel {
     case "cancelPlan":
       return { ...s, plan: null, conflict: false };
     case "fixStarted":
-      return { ...s, phase: "fixing" };
+      return { ...s, phase: "fixing", heldAtMs: undefined };
     case "fixApplied":
-      return { ...s, phase: "fixed", plan: null, conflict: false, undo: a.fix };
+      return { ...s, phase: "fixed", plan: null, conflict: false, undo: a.fix, report: takeTime(s.report, s.heldAtMs, a.fix.fixed_at_ms), heldAtMs: undefined };
     case "fixConflict":
       return { ...s, phase: "ready", conflict: true };
     case "fixFailed":

@@ -118,6 +118,13 @@ describe("DoctorPage", () => {
   it("running with an all-clear last report says All clear", () => {
     expect(page(DOCTOR_CLEAR, "running", { elapsedMs: 400 })).toContain("All clear");
   });
+  // Pre-merge review of #327: a failed check after an all-clear report said "0 issues" instead.
+  it("failed with an all-clear last report says All clear beside the reason", () => {
+    const h = page(DOCTOR_CLEAR, "failed", { failure: RUN_STOPPED });
+    expect(h).toContain("The doctor could not run:");
+    expect(h).toMatch(/data-doctor-status=""><div class="empty-state"><p class="empty-state__title">All clear/);
+    expect(h).not.toContain("0 issues");
+  });
   it("shows nothing for the first 150 ms", () => {
     expect(showProgress(150)).toBe(false);
     expect(showProgress(151)).toBe(true);

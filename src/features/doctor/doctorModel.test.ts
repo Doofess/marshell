@@ -63,6 +63,23 @@ describe("doctorReducer", () => {
     expect(s.report?.checked_at_ms).toBe(DOCTOR_REPORT.checked_at_ms + 60_000);
     expect(s.report?.items).toBe(DOCTOR_REPORT.items);
   });
+  // Pre-merge review of #327: a run that read the files before Apply wrote them gave its time to the fixed page.
+  it("after a fix, takes no time from a run that started before the fix", () => {
+    const fixing = run(loaded(), { type: "planned", plan: DOCTOR_PLAN }, { type: "fixStarted" });
+    const before: DoctorReport = { ...DOCTOR_REPORT, items: [], checked_at_ms: UNDO_FIXED.fixed_at_ms - 1_000 };
+    expect(run(fixing, { type: "reportLoaded", report: before }).report?.checked_at_ms).toBe(DOCTOR_REPORT.checked_at_ms);
+    const fixed = run(fixing, { type: "fixApplied", fix: UNDO_FIXED });
+    expect(run(fixed, { type: "reportLoaded", report: before }).report?.checked_at_ms).toBe(DOCTOR_REPORT.checked_at_ms);
+  });
+  it("a run the fix started that ends before Apply answers gives its time once the fix is applied", () => {
+    const fixing = run(loaded(), { type: "planned", plan: DOCTOR_PLAN }, { type: "fixStarted" });
+    const after: DoctorReport = { ...DOCTOR_REPORT, items: [], checked_at_ms: UNDO_FIXED.fixed_at_ms + 5 };
+    const s = run(fixing, { type: "reportLoaded", report: after });
+    expect(s.report?.checked_at_ms).toBe(DOCTOR_REPORT.checked_at_ms);
+    const fixed = run(s, { type: "fixApplied", fix: UNDO_FIXED });
+    expect(fixed.report?.checked_at_ms).toBe(UNDO_FIXED.fixed_at_ms + 5);
+    expect(fixed.report?.items).toBe(DOCTOR_REPORT.items);
+  });
   it("after Undo, the run that follows it replaces the report, its time included", () => {
     const fixed = run(loaded(), { type: "planned", plan: DOCTOR_PLAN }, { type: "fixStarted" }, { type: "fixApplied", fix: UNDO_FIXED });
     const after: DoctorReport = { ...DOCTOR_REPORT, checked_at_ms: DOCTOR_REPORT.checked_at_ms + 60_000 };
