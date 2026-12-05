@@ -9,6 +9,15 @@ export async function readNotificationLink(): Promise<boolean | null> {
   }
 }
 
+/** Whether this is a dev build, which leaves the marshell:// link to the installed Marshell. False when it cannot be known. */
+export async function readLinkDevBuild(): Promise<boolean> {
+  try {
+    return (await invoke<boolean>("notification_link_dev_build")) === true;
+  } catch {
+    return false;
+  }
+}
+
 /** Registers or removes the link and returns the state it ended in. A failure is thrown for the dialog to show. */
 export function setNotificationLink(on: boolean): Promise<boolean> {
   return invoke<boolean>("set_notification_link", { on });

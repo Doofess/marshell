@@ -5,10 +5,13 @@ import type { NotifySettings } from "../../generated/NotifySettings";
 import { useAnnounceOnce } from "../../lib/useAnnounceOnce";
 import { SettingsReadError, type SettingsSync } from "../appearance/settingsSync";
 import { failureText } from "../agents/useInstallFlow";
-import { readNotificationLink, setNotificationLink } from "./notificationLink";
+import { readLinkDevBuild, readNotificationLink, setNotificationLink } from "./notificationLink";
 import "./NotificationsSection.css";
 
 export const SETTINGS_UNREADABLE = "Couldn't read your settings. Close this and try again.";
+
+/** Why the link switch is off and fixed in a dev build: the installed Marshell keeps the marshell:// link (#310). */
+const DEV_BUILD_LINK_REASON = "A dev build leaves links to the installed Marshell.";
 
 /** The three events that can show a banner, with the name each goes by in the section. */
 const EVENTS: { key: "needs_you" | "done" | "error"; label: string }[] = [
@@ -35,11 +38,12 @@ export function NotificationsView({
   settings,
   closeToTray = null,
   link = null,
+  devBuild = false,
   error,
   onChange,
   onCloseToTray,
   onLink,
-}: { settings: NotifySettings | null; closeToTray?: boolean | null; link?: boolean | null; error: string | null } & NotificationsHandlers) {
+}: { settings: NotifySettings | null; closeToTray?: boolean | null; link?: boolean | null; devBuild?: boolean; error: string | null } & NotificationsHandlers) {
   const channel = (key: "needs_you" | "done" | "error", part: Partial<NotifyChannel>) => {
     if (settings) onChange({ ...settings, [key]: { ...settings[key], ...part } });
   };
@@ -79,9 +83,10 @@ export function NotificationsView({
           <h3 className="notifications-dialog__name">Notification centre</h3>
           <Switch
             label="Open terminals from the notification centre"
-            checked={link}
+            checked={devBuild ? false : link}
+            disabled={devBuild}
             onChange={(on) => onLink?.(on)}
-            reason="Adds a marshell:// link for your Windows account. It can only bring Marshell forward and select a terminal."
+            reason={devBuild ? DEV_BUILD_LINK_REASON : "Adds a marshell:// link for your Windows account. It can only bring Marshell forward and select a terminal."}
           />
         </section>
       )}
@@ -131,11 +136,13 @@ export function NotificationsSection({ sync, announce }: { sync?: SettingsSync; 
   const [settings, setSettings] = useState<NotifySettings | null>(null);
   const [closeToTray, setCloseToTray] = useState<boolean | null>(null);
   const [link, setLink] = useState<boolean | null>(null);
+  const [devBuild, setDevBuild] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useAnnounceOnce(error, announce);
   useEffect(() => {
     let live = true;
     void readNotificationLink().then((on) => live && setLink(on));
+    void readLinkDevBuild().then((dev) => live && setDevBuild(dev));
     sync?.load().then(
       () => {
         if (!live) return;
@@ -181,6 +188,7 @@ export function NotificationsSection({ sync, announce }: { sync?: SettingsSync; 
       settings={settings}
       closeToTray={closeToTray}
       link={link}
+      devBuild={devBuild}
       error={error}
       onChange={(next) => void save(next)}
       onCloseToTray={(keep) => void saveCloseToTray(keep)}

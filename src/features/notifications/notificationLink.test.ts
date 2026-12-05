@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
-import { focusTarget, linkFocusSelector, readNotificationLink, setNotificationLink } from "./notificationLink";
+import { focusTarget, linkFocusSelector, readLinkDevBuild, readNotificationLink, setNotificationLink } from "./notificationLink";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 afterEach(() => vi.clearAllMocks());
@@ -48,6 +48,18 @@ describe("readNotificationLink", () => {
   it("resolves null when the invoke rejects", async () => {
     vi.mocked(invoke).mockRejectedValue(new Error("no tauri"));
     expect(await readNotificationLink()).toBeNull();
+  });
+});
+
+describe("readLinkDevBuild", () => {
+  it("resolves what the command returns", async () => {
+    vi.mocked(invoke).mockResolvedValue(true);
+    expect(await readLinkDevBuild()).toBe(true);
+    expect(invoke).toHaveBeenCalledWith("notification_link_dev_build");
+  });
+  it("resolves false when the invoke rejects", async () => {
+    vi.mocked(invoke).mockRejectedValue(new Error("no tauri"));
+    expect(await readLinkDevBuild()).toBe(false);
   });
 });
 
