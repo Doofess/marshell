@@ -10,7 +10,6 @@ const walk = (dir: string): string[] =>
 
 /** Files that draw a menu or dialog and don't cover the page, each with the reason. */
 const NOT_COVERING: Record<string, string> = {
-  "features/peek/Peek.tsx": "a non-modal popover beside a sidebar row, never over the pane; a hover must not freeze the page",
   "features/window/AllSessionsMenu.tsx": "drawn only in a story so far; no app screen mounts it",
 };
 

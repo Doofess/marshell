@@ -10,6 +10,12 @@ import { ENDED_FIRST, copyResumeCommand, openInSystemTerminal } from "./resumeAc
 import { offersModeChange, resumeBlockedReason } from "./resumeState";
 import { canMarkUnread, isUnread } from "./unread";
 
+/**
+ * Whether Peek can read a session's screen: the window has an endpoint and the session has a pty. An ended tab (restored from disk,
+ * never started) has none, so the core's peek route answers 404 for it. Both the row menu's Peek item and Space on a row follow this.
+ */
+export const canPeek = (info: SessionInfo | undefined, hasEndpoint: boolean): boolean => hasEndpoint && info !== undefined && info.state.kind !== "ended";
+
 /** What the window knows about a session, as the row menu's item list needs it. */
 export function menuFacts(
   id: string,
@@ -19,6 +25,8 @@ export function menuFacts(
     rows: RowModel[];
     /** The modes the session's agent can switch to; absent means the five. */
     offered?: (agent: string) => readonly Mode[];
+    /** The window can read a session's screen (it has an endpoint). Left out, Peek is not offered: it would open to nothing. */
+    peekable?: boolean;
   },
 ): SessionMenuFacts {
   const info = ctx.infos.find((i) => i.tab_id === id);
@@ -41,6 +49,7 @@ export function menuFacts(
     paused: info !== undefined && info.state.kind === "running" && info.paused,
     unread: isUnread(info),
     markableUnread: canMarkUnread(info, row),
+    peekable: canPeek(info, ctx.peekable === true),
   };
 }
 

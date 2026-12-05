@@ -17,7 +17,8 @@ describe("Peek.css", () => {
     expect(forced).toMatch(/1px solid CanvasText/);
   });
   it("uses the terminal font and tokens, logical properties, and keeps a focus outline", () => {
-    expect(css).toContain("var(--font-mono)");
+    // The terminal's own stack arrives as --peek-font; the bundled mono stays the fallback.
+    expect(css).toContain("var(--peek-font, var(--font-mono))");
     expect(css).not.toMatch(/#[0-9a-f]{3,8}\b|rgb\(/i);
     expect(css).not.toMatch(/\b(margin|padding|border)-(left|right|top|bottom)\b/);
     expect(css).toContain(".peek__screen:focus-visible");
