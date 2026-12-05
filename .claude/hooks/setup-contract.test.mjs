@@ -783,11 +783,26 @@ describe("the shell guard's reach (#270)", () => {
     const agents = [...line.matchAll(/`([A-Z][A-Z0-9_]+)`/g)].map((m) => m[1]).sort();
     const script = readFileSync(path.join(ROOT, '.claude', 'skills', 'marshell-live-check', 'live-check.ps1'), 'utf8');
     const start = /^function Start-DevApp[\s\S]*?^\}/m.exec(script)[0];
-    // Not homes: the build's own CARGO_HOME and RUSTUP_HOME stay the real ones, and the webview flag opens CDP.
-    const notHomes = ['CARGO_HOME', 'RUSTUP_HOME', 'WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'];
+    // Not homes: the build's own CARGO_HOME and RUSTUP_HOME stay the real ones, the webview flag opens CDP, and
+    // MARSHELL_LIVE_CHECK is the scratch-mode marker (the next test).
+    const notHomes = ['CARGO_HOME', 'RUSTUP_HOME', 'WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS', 'MARSHELL_LIVE_CHECK'];
     const sets = [...new Set([...start.matchAll(/\$env:([A-Z][A-Z0-9_]+)\s*=(?!=)/g)].map((m) => m[1]))].filter((n) => !notHomes.includes(n)).sort();
     assert.deepEqual(agents, s6, "AGENTS.md's list against S6's");
     assert.deepEqual(sets, s6, "live-check.ps1's Start-DevApp against S6's");
+  });
+
+  test('live-check.ps1 turns on scratch mode and makes its project inside a scratch root', () => {
+    // Why: a dev build reads the scratch homes and writes any config only with MARSHELL_LIVE_CHECK=1 (#307), and then
+    // writes instruction files only inside its scratch roots, so a project beside them can't be written (#322 item 6).
+    const script = readFileSync(path.join(ROOT, '.claude', 'skills', 'marshell-live-check', 'live-check.ps1'), 'utf8');
+    const start = /^function Start-DevApp[\s\S]*?^\}/m.exec(script)[0];
+    assert.match(start, /^\s*\$env:MARSHELL_LIVE_CHECK = '1'$/m);
+    assert.match(start, /^\s*\$env:MARSHELL_DEFAULT_FOLDER = Join-Path \$Homes\.agyHome 'Marshell'$/m);
+    const makes = script.split(/\r?\n/).filter((l) => /New-Item\b/.test(l) && /proj/.test(l));
+    assert.equal(makes.length, 1, makes.join('\n'));
+    assert.match(makes[0], /Join-Path \$agyHome 'Marshell\\proj\\\.claude'/);
+    const line = readFileSync(path.join(ROOT, 'AGENTS.md'), 'utf8').split(/\r?\n/).find((l) => l.startsWith('- A live check gives Marshell'));
+    assert.ok(line?.includes('`MARSHELL_LIVE_CHECK=1`'), "AGENTS.md's live-check line");
   });
 });
 
