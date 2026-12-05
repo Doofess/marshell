@@ -1,33 +1,14 @@
 import { useId, type CSSProperties } from "react";
-import { AGENT_NAMES, AMP_PIECES, CURSOR_CUBE, CURSOR_POINTER, GENERIC_PIECES, MARK_PATHS, isAgentId, type AgentId } from "./agents";
+import { AGENT_NAMES, AMP_PIECES, CRITTER_LEGS, CURSOR_CUBE, CURSOR_POINTER, GENERIC_PIECES, MARK_PATHS, critterSnapsToPixels, isAgentId, type AgentId } from "./agents";
 import { TOOL_NAMES, TOOL_PATHS, isToolId, type ToolId } from "./tools";
 import type { SessionKind } from "./kinds";
 import "./agent-colors.css";
 import "./AgentMark.css";
 
 /**
- * Claude's burst draws in more at the tips than at the centre. The mark is drawn once for each layer
- * below plus once whole, each copy clipped to a
- * disc and drawn in by its own amount: the whole mark by the most, the inner part by less, the centre by least. Radii
- * are in the 24-unit mark and the amounts are the scale each copy reaches at the deepest point of the breath. Each
- * copy's reach at that point (radius x scale) stays inside the copy beneath it, so no cut edge shows. The table is
- * per vendor so another rayed mark can breathe the same way.
- */
-export type Breath = { outer: number; layers: readonly { radius: number; scale: number }[] };
-export const BREATHING: Partial<Record<AgentId, Breath>> = {
-  claude: {
-    outer: 0.5,
-    layers: [
-      { radius: 8, scale: 0.72 },
-      { radius: 4.5, scale: 0.92 },
-    ],
-  },
-};
-
-/**
  * The vendor mark for a session's CLI, in the agent's brand colour. Unknown agents get the generic terminal mark.
- * `working` lets motion.css animate it with the vendor's own loop. A working Claude is drawn in layers (BREATHING)
- * so its tips draw in more than its centre; a working Antigravity is drawn as a bell and tentacles that move separately; a working custom agent keeps its frame and prompt still while only the underscore blinks; a working Copilot stays still while
+ * `working` lets motion.css animate it with the vendor's own loop. Claude's critter is always drawn as a torso and four
+ * legs in two pairs, and a working one walks (the legs step in alternate pairs while the body bobs); a working Antigravity is drawn as a bell and tentacles that move separately; a working custom agent keeps its frame and prompt still while only the underscore blinks; a working Copilot stays still while
  * parts of it flash dark, each on its own tempo, like a current.
  */
 /** Where Antigravity's arch splits into bell and tentacles, in the 24-unit mark. Its working loop is a jellyfish swimming up. */
@@ -64,7 +45,8 @@ function ToolMark({ tool, size }: { tool: ToolId; size: 12 | 16 | 20 }) {
 function VendorMark({ agent, size, working, label }: { agent: AgentId; size: 12 | 16 | 20; working: boolean; label?: string }) {
   const id: AgentId = isAgentId(agent) ? agent : "generic";
   const d = MARK_PATHS[id];
-  const breath = BREATHING[id];
+  const critter = id === "claude";
+  const snap = critter && critterSnapsToPixels(size);
   const pointer = id === "cursor" && working;
   const pieces = working ? (id === "amp" ? AMP_PIECES : id === "generic" ? GENERIC_PIECES : undefined) : undefined;
   const charge = id === "copilot" && working;
@@ -72,7 +54,11 @@ function VendorMark({ agent, size, working, label }: { agent: AgentId; size: 12 
   const uid = useId().replace(/[^a-zA-Z0-9]/g, "");
   return (
     <svg className="agent-mark" data-agent={id} data-working={working || undefined} role="img" aria-label={id === "generic" && label ? label : AGENT_NAMES[id]} width={size} height={size} viewBox="0 0 24 24">
-      <path className="agent-mark__body" style={breath ? ({ "--s": breath.outer } as CSSProperties) : undefined} d={d} fill="currentColor" fillRule="evenodd" />
+      <path className="agent-mark__body" d={d} fill="currentColor" fillRule="evenodd" shapeRendering={snap ? "crispEdges" : undefined} />
+      {critter &&
+        (["a", "b"] as const).flatMap((pair) =>
+          CRITTER_LEGS[pair].map((leg) => <path key={leg} className="agent-mark__leg" data-pair={pair} d={leg} fill="currentColor" shapeRendering={snap ? "crispEdges" : undefined} />),
+        )}
       {pieces && (
         <g className="agent-mark__pieces" aria-hidden="true">
           {pieces.map((piece, i) => (
@@ -117,16 +103,6 @@ function VendorMark({ agent, size, working, label }: { agent: AgentId; size: 12 
           </g>
         </g>
       )}
-      {breath &&
-        working &&
-        breath.layers.map((layer, i) => (
-          <g key={i} clipPath={`url(#${uid}-l${i})`} aria-hidden="true">
-            <clipPath id={`${uid}-l${i}`}>
-              <circle cx="12" cy="12" r={layer.radius} />
-            </clipPath>
-            <path className="agent-mark__layer" style={{ "--s": layer.scale } as CSSProperties} d={d} fill="currentColor" fillRule="evenodd" />
-          </g>
-        ))}
     </svg>
   );
 }
