@@ -32,10 +32,20 @@
 .agent-mark {
   transform-origin: center;
 }
-/* Claude breathes: the rays draw in towards the centre and back out, the tips by more than the centre (each layer sets its own --s, see AgentMark.tsx). */
-@keyframes mark-breathe {
-  0%, 100% { transform: scale(1); }
-  50% { transform: scale(var(--s, 0.55)); }
+/* Claude's critter walks: the legs step in alternate pairs (a, then b) and the body bobs down a cell between steps. A cell is 1.4 units
+   of the mark (see CRITTER_LEGS), so every move is one whole pixel of the critter and the steps jump rather than glide. */
+@keyframes mark-walk-body {
+  0%, 50% { transform: translateY(0); }
+  25%, 75% { transform: translateY(1.4px); }
+}
+@keyframes mark-walk-a {
+  0% { transform: translateY(-1.4px); }
+  25%, 100% { transform: translateY(0); }
+}
+@keyframes mark-walk-b {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-1.4px); }
+  75% { transform: translateY(0); }
 }
 @keyframes mark-spin {
   to { transform: rotate(360deg); }
@@ -128,9 +138,14 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  :root:not([data-motion="reduce"]) .agent-mark[data-working][data-agent="claude"] :is(.agent-mark__body, .agent-mark__layer) {
-    transform-origin: 12px 12px;
-    animation: mark-breathe var(--dur-loop) ease-in-out infinite;
+  :root:not([data-motion="reduce"]) .agent-mark[data-working][data-agent="claude"] .agent-mark__body {
+    animation: mark-walk-body var(--dur-loop) steps(1, jump-end) infinite;
+  }
+  :root:not([data-motion="reduce"]) .agent-mark[data-working][data-agent="claude"] .agent-mark__leg[data-pair="a"] {
+    animation: mark-walk-a var(--dur-loop) steps(1, jump-end) infinite;
+  }
+  :root:not([data-motion="reduce"]) .agent-mark[data-working][data-agent="claude"] .agent-mark__leg[data-pair="b"] {
+    animation: mark-walk-b var(--dur-loop) steps(1, jump-end) infinite;
   }
   :root:not([data-motion="reduce"]) .agent-mark[data-working][data-agent="codex"] {
     animation: mark-spin var(--dur-loop) linear infinite;

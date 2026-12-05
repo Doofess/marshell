@@ -9,8 +9,8 @@ const tokens = readFileSync(new URL("../../styles/tokens.css", import.meta.url),
 /** Vendors that deliberately share one loop: Qwen turns like Grok. */
 const SHARED = [["grok", "qwen"]];
 
-/** Claude breathes: its tips draw in more than its centre (AgentMark.tsx). */
-const BREATH = ["claude"];
+/** Claude's critter walks: the loop sits on its body, and its legs have their own (critterWalk.test.tsx). */
+const WALKS = ["claude"];
 
 /** The `animation:` value of the rule for one vendor's working mark. */
 function animationOf(id: string): string | null {
@@ -22,8 +22,8 @@ function animationOf(id: string): string | null {
   // Cursor's cube stays still; its loop is on the pointer cut out of it.
   if (id === "cursor") return motion.match(/\.agent-mark__pointer\s*\{[^}]*animation:\s*([^;]+);/)?.[1]?.trim() ?? null;
   if (id === "copilot") return motion.match(/\.agent-mark__zone\s*\{[^}]*animation:\s*([^;]+);/)?.[1]?.trim() ?? null;
-  // Claude draws its tips in and out around a centre that stays put, so the loop sits on the body of the mark and its layers.
-  const target = BREATH.includes(id) ? String.raw` :is\(\.agent-mark__body, \.agent-mark__layer\)` : "";
+  // Claude's torso bobs while its legs step, so its loop sits on the body of the mark.
+  const target = WALKS.includes(id) ? String.raw` \.agent-mark__body` : "";
   const re = new RegExp(String.raw`\.agent-mark\[data-working\]\[data-agent="${id}"\]${target}(?:,[^{]*)?\s*\{([^}]*)\}`);
   const body = motion.match(re)?.[1] ?? "";
   return body.match(/animation:\s*([^;]+);/)?.[1]?.trim() ?? null;
