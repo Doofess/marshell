@@ -1,7 +1,8 @@
 //! A timing harness for the Doctor's usage scan, run by hand against a real home folder (#311). It is `#[ignore]`d and
 //! reads the home from `MARSHELL_USAGE_TIMING_HOME`, so no path is written here. The harness keeps nothing: each scan's
-//! result is merged into a store held in memory. The scanners only read, but Codex's read-only SQLite open may still
-//! create `-wal`/`-shm` side files beside the databases in the `CODEX_HOME` it reads (#319). It prints numbers only.
+//! result is merged into a store held in memory. The scanners only read files, but a read-only SQLite open may still
+//! create `-wal`/`-shm` side files beside the database it opens (#319), so Codex's databases are copied into a
+//! temporary folder first and read there; its rollouts are read where they are. It prints numbers only.
 //!
 //! `cargo test -p marshell-core -j 4 usage_timing -- --ignored --nocapture`
 
@@ -11,17 +12,9 @@ use std::time::Instant;
 use crate::doctor::ext::ExtRoots;
 use crate::doctor::usage::{AgentStore, Scan, merge};
 
-type Scanner = fn(&ExtRoots, &AgentStore) -> Scan;
+type Scanner<'a> = Box<dyn Fn(&ExtRoots, &AgentStore) -> Scan + 'a>;
 
-const SCANNERS: [(&str, Scanner); 5] = [
-    ("claude", super::claude::usage::scan),
-    ("codex", super::codex::usage::scan),
-    ("antigravity", super::antigravity::usage::scan),
-    ("qwen", super::qwen::usage::scan),
-    ("copilot", super::copilot::usage::scan),
-];
-
-fn timed(scan: Scanner, roots: &ExtRoots, store: &AgentStore) -> (Scan, u128) {
+fn timed(scan: &Scanner, roots: &ExtRoots, store: &AgentStore) -> (Scan, u128) {
     let t = Instant::now();
     let out = scan(roots, store);
     (out, t.elapsed().as_millis())
@@ -35,10 +28,26 @@ fn usage_timing() {
         return;
     };
     let roots = ExtRoots::under(&home);
+    // Codex's databases, copied so that SQLite's side files land here and never in the real Codex home.
+    let codex_dbs = tempfile::tempdir().expect("a temporary folder");
+    for f in super::codex::usage::db_files(&roots.codex_home) {
+        let name = f.file_name().expect("a database file's name");
+        std::fs::copy(&f, codex_dbs.path().join(name)).expect("a copy of a Codex database");
+    }
+    let scanners: [(&str, Scanner); 5] = [
+        ("claude", Box::new(super::claude::usage::scan)),
+        (
+            "codex",
+            Box::new(|r: &ExtRoots, s: &AgentStore| super::codex::usage::scan_in(codex_dbs.path(), &r.codex_home, s)),
+        ),
+        ("antigravity", Box::new(super::antigravity::usage::scan)),
+        ("qwen", Box::new(super::qwen::usage::scan)),
+        ("copilot", Box::new(super::copilot::usage::scan)),
+    ];
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64);
-    for (name, scan) in SCANNERS {
+    for (name, scan) in &scanners {
         // 1. From nothing kept: every file read whole (the first Doctor run).
         let (first, full_ms) = timed(scan, &roots, &AgentStore::default());
         let files = first.cursors.len();

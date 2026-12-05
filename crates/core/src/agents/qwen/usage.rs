@@ -16,7 +16,8 @@ fn history_files(projects: &Path) -> Vec<Listed> {
     let mut out = Vec::new();
     for project in usage_scan::dirs(projects) {
         out.extend(usage_scan::files(&project.join("chats"), |name| {
-            name.ends_with(".jsonl") && !name.ends_with(".ledger.jsonl")
+            let name = name.as_encoded_bytes();
+            name.ends_with(b".jsonl") && !name.ends_with(b".ledger.jsonl")
         }));
     }
     out
@@ -227,6 +228,36 @@ mod tests {
         drop(held);
         let later = scan(&r, &twice);
         assert_eq!(later.events.len(), 1, "only the line added since the cursor");
+    }
+
+    // #321 review: a chat file whose name isn't valid Unicode was never listed, as the name was checked as text.
+    #[cfg(windows)]
+    #[test]
+    fn qwen_chat_named_outside_unicode_is_read() {
+        use std::os::windows::ffi::OsStringExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let chats = tmp.path().join(".qwen").join("projects").join("c--dev-x").join("chats");
+        std::fs::create_dir_all(&chats).unwrap();
+        let mut name: Vec<u16> = vec![0xD800];
+        name.extend(".jsonl".encode_utf16());
+        let f = chats.join(std::ffi::OsString::from_wide(&name));
+        std::fs::write(
+            &f,
+            format!(
+                "{}\n",
+                format_args!(
+                    r#"{{"timestamp":"{T1}","type":"assistant","cwd":"c:/dev/x","message":{{"parts":[{{"functionCall":{{"name":"mcp__gh__list","args":{{}}}}}}]}}}}"#
+                )
+            ),
+        )
+        .unwrap();
+        // A ledger is still left out, whatever its name.
+        let mut ledger: Vec<u16> = vec![0xD800];
+        ledger.extend(".ledger.jsonl".encode_utf16());
+        std::fs::copy(&f, chats.join(std::ffi::OsString::from_wide(&ledger))).unwrap();
+        let s = scan(&roots(tmp.path()), &AgentStore::default());
+        assert_eq!(s.events.len(), 1);
+        assert_eq!(s.cursors.len(), 1);
     }
 
     #[test]

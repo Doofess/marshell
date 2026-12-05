@@ -1,6 +1,7 @@
 //! What the usage readers under `agents/<cli>/usage.rs` share about their history files: listing them without opening
 //! them, telling an unchanged one by its length, and reading the changed ones on a few threads at once (#311).
 
+use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -33,7 +34,9 @@ fn entries(dir: &Path) -> Vec<(PathBuf, bool)> {
             let is_dir = match e.file_type() {
                 Ok(t) if t.is_symlink() => path.is_dir(),
                 Ok(t) => t.is_dir(),
-                Err(_) => false,
+                // The entry's own type couldn't be read: ask the path, as the readers did before #311, rather than
+                // skip a folder that may hold history.
+                Err(_) => path.is_dir(),
             };
             (path, is_dir)
         })
@@ -50,11 +53,12 @@ pub(crate) fn file(path: PathBuf) -> Option<Listed> {
     Some(Listed { path, len: md.len() })
 }
 
-/// The files directly in `dir` whose names `wanted` accepts, sorted by path.
-pub(crate) fn files(dir: &Path, wanted: impl Fn(&str) -> bool) -> Vec<Listed> {
+/// The files directly in `dir` whose names `wanted` accepts, sorted by path. `wanted` gets the name as the system gives
+/// it, so a name that isn't valid Unicode can still be matched by its ASCII parts (`OsStr::as_encoded_bytes`).
+pub(crate) fn files(dir: &Path, wanted: impl Fn(&OsStr) -> bool) -> Vec<Listed> {
     entries(dir)
         .into_iter()
-        .filter(|(p, is_dir)| !is_dir && p.file_name().and_then(|n| n.to_str()).is_some_and(&wanted))
+        .filter(|(p, is_dir)| !is_dir && p.file_name().is_some_and(&wanted))
         .filter_map(|(p, _)| file(p))
         .collect()
 }

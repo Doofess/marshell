@@ -462,6 +462,34 @@ mod tests {
         assert_eq!(later.events.len(), 1, "only the line added since the cursor");
     }
 
+    // #321 review: a transcript whose name isn't valid Unicode was never listed, as the name was checked as text. Its
+    // extension is checked on the name as the system gives it.
+    #[cfg(windows)]
+    #[test]
+    fn claude_transcript_named_outside_unicode_is_read() {
+        use std::os::windows::ffi::OsStringExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let mut name: Vec<u16> = vec![0xD800];
+        name.extend(".jsonl".encode_utf16());
+        let f = home
+            .join(".claude")
+            .join("projects")
+            .join("p1")
+            .join(std::ffi::OsString::from_wide(&name));
+        put(
+            &f,
+            &[format!(
+                r#"{{"type":"assistant",{},"message":{{"content":[{{"type":"tool_use","name":"mcp__a__b","input":{{}}}}]}}}}"#,
+                at(T1)
+            )],
+        );
+        assert!(f.is_file(), "the system takes the name");
+        let s = scan(&roots(home), &AgentStore::default());
+        assert_eq!(s.events.len(), 1);
+        assert_eq!(s.cursors.len(), 1);
+    }
+
     // Found in the 7c2 final review: a server used only through its resources or a prompt command was called unused.
     #[test]
     fn claude_mcp_resources_and_prompts_count_for_their_server() {
