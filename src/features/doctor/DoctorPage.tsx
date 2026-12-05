@@ -2,7 +2,7 @@ import { useId } from "react";
 import { EmptyState } from "../../components/EmptyState/EmptyState";
 import { Page } from "../../components/Page/Page";
 import { EMPTY_STATES } from "../onboarding/emptyStates";
-import { cliLine } from "./cliDoctors";
+import { agoText, cliLine } from "./cliDoctors";
 import { measureLine } from "./measure";
 import { DoctorRow } from "./DoctorRow";
 import { UndoToast } from "./UndoToast";
@@ -65,7 +65,7 @@ export function DoctorPage({ report, phase, selected, undo, nowMs, elapsedMs = 0
   // a check that failed it stays beside the reason (#309).
   const clear = !!report && report.items.length === 0 && (phase === "ready" || phase === "running");
   const clearCopy = EMPTY_STATES.find((e) => e.id === "doctor-clear")!;
-  const checked = report ? `${Math.max(0, Math.round((nowMs - report.checked_at_ms) / 1000))} s ago` : "–";
+  const checked = report ? `${agoText(report.checked_at_ms, nowMs)} ago` : "–";
   const listed = !!report;
   const readOnly = phase === "fixing" || phase === "running" || phase === "failed";
   // Busy only while nothing can be read yet (the first check) or a fix is written: rows on screen stay readable.
@@ -114,9 +114,14 @@ export function DoctorPage({ report, phase, selected, undo, nowMs, elapsedMs = 0
           {phase === "running" && showProgress(elapsedMs) && <p className="doctor__progress">Checking Claude Code, Codex, Antigravity, Qwen Code and Copilot CLI…</p>}
           {phase === "failed" && <p className="doctor__failed">The doctor could not run: {failure}</p>}
           {keepError && <p className="doctor__failed">{keepError}</p>}
-          {clear && <EmptyState title={clearCopy.title} body={clearCopy.body} />}
+          {/* The status line takes the focus when a check ends and the focused row is gone (`data-doctor-status`); Tab never stops on it. */}
+          {clear && (
+            <div className="doctor__status" tabIndex={-1} data-doctor-status="">
+              <EmptyState title={clearCopy.title} body={clearCopy.body} />
+            </div>
+          )}
           {listed && !clear && (
-            <p className="doctor__summary">
+            <p className="doctor__summary" tabIndex={-1} data-doctor-status="">
               {c.issues} {plural(c.issues, "issue", "issues")}
               {phase === "fixed" ? (fixedCount >= c.issues ? ` · all fixed` : ` · ${fixedCount} fixed · ${c.issues - fixedCount} ${c.issues - fixedCount === 1 ? "remains" : "remain"}`) : c.fixable > 0 ? ` · ${c.fixable} can be fixed` : ""}
               {phase !== "fixed" && c.offered === 0 && c.issues > 0 ? ` · Nothing to fix` : ""}

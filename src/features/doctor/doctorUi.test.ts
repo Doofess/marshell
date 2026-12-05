@@ -1,5 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { checkDoneAnnouncement, fixAnnouncement, runFailedSince, shownIssues, undoRefusedAnnouncement } from "./doctorUi";
+import { checkDoneAnnouncement, fixAnnouncement, rowFocusGone, runFailedSince, shownIssues, undoRefusedAnnouncement } from "./doctorUi";
+
+// Review of #309: a check that ends replaces the rows, and the row that held the focus may not be in the new report.
+describe("rowFocusGone", () => {
+  const report = { items: [{ id: "hooks.claude" }, { id: "retention.claude" }] };
+  it("is a focused row the new report no longer lists", () => {
+    expect(rowFocusGone("mcp.unused.codex", report)).toBe(true);
+  });
+  it("is not a row still listed, or no row holding the focus", () => {
+    expect(rowFocusGone("hooks.claude", report)).toBe(false);
+    expect(rowFocusGone(undefined, report)).toBe(false);
+  });
+});
 
 // Issue #309: the page ends its "Checking…" on a failed run, and only on one it hasn't seen yet.
 describe("runFailedSince", () => {

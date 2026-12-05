@@ -36,6 +36,7 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use futures_util::future::BoxFuture;
 use marshell_protocol::agents::{AgentSetup, HookPlanRequest, SettingsState};
 use marshell_protocol::api::SessionState;
 use marshell_protocol::config::{
@@ -201,7 +202,18 @@ enum WhileRunning {
     Join,
 }
 
+/// One run of the checks, as the loop in `start_runs` makes it. A test swaps it to panic in the run's async part.
+type RunOnce = Arc<dyn Fn(AppState) -> BoxFuture<'static, Result<(u32, u64), u64>> + Send + Sync>;
+
 fn request_run_with(st: &AppState, read: ReadFacts, while_running: WhileRunning) {
+    let run: RunOnce = Arc::new(move |st| {
+        let read = read.clone();
+        Box::pin(async move { run_once(&st, read).await })
+    });
+    start_runs(st, while_running, run);
+}
+
+fn start_runs(st: &AppState, while_running: WhileRunning, run: RunOnce) {
     let doctor = st.doctor();
     {
         // `running` and `again` change together under one lock (see `RunFlags`), and the summary is updated under it
@@ -221,7 +233,16 @@ fn request_run_with(st: &AppState, read: ReadFacts, while_running: WhileRunning)
     let st = st.clone();
     tokio::spawn(async move {
         loop {
-            let finished = run_once(&st, read.clone()).await;
+            // Each run in a task of its own: a panic anywhere in it (`checks::items` and the rest) ends it as a failure
+            // here, so `running` clears and a later request starts a run rather than joining one that is gone.
+            let started = now_ms();
+            let finished = match tokio::spawn(run(st.clone())).await {
+                Ok(finished) => finished,
+                Err(e) => {
+                    tracing::warn!("the doctor's run failed: {e}");
+                    Err(started)
+                }
+            };
             let doctor = st.doctor();
             let mut flags = doctor.run.lock().unwrap_or_else(|e| e.into_inner());
             let again = std::mem::take(&mut flags.again);
@@ -2140,6 +2161,45 @@ pub(in crate::server) mod tests {
             .clone();
         assert_eq!(s.failed_at_ms, None);
         assert!(s.checked_at_ms.is_some(), "{s:?}");
+    }
+
+    // Review of #309: a panic after the read (in `checks::items` and the rest) killed the task with `running` still set,
+    // so every later request joined a run that was gone and the page waited on "Checking…" for good.
+    #[tokio::test]
+    async fn a_run_that_panics_after_its_read_ends_as_a_failure_and_the_next_request_runs() {
+        use std::time::Duration;
+        let dir = tempfile::tempdir().unwrap();
+        let st = state(dir.path());
+        let mut summary = st.doctor().summary.subscribe();
+        let panics: RunOnce = Arc::new(|_| Box::pin(async { panic!("the checks panicked") }));
+        start_runs(&st, WhileRunning::Follow, panics);
+        let s = tokio::time::timeout(Duration::from_secs(10), summary.wait_for(|s| !s.running))
+            .await
+            .expect("the run ends")
+            .unwrap()
+            .clone();
+        assert!(s.failed_at_ms.is_some(), "{s:?}");
+
+        // Opening the Doctor again starts a run rather than joining the one that panicked.
+        let reads: ReadFacts = Arc::new(|_| Gathered {
+            facts: Vec::new(),
+            stopped: Vec::new(),
+            ext: Vec::new(),
+            ext_homes: Vec::new(),
+            distro_homes: Vec::new(),
+            usage: Default::default(),
+            projects: Vec::new(),
+        });
+        request_run_with(&st, reads, WhileRunning::Join);
+        let s = tokio::time::timeout(
+            Duration::from_secs(10),
+            summary.wait_for(|s| !s.running && s.checked_at_ms.is_some()),
+        )
+        .await
+        .expect("a new run ends")
+        .unwrap()
+        .clone();
+        assert_eq!(s.failed_at_ms, None);
     }
 
     #[tokio::test]

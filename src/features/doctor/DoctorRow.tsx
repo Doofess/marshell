@@ -31,7 +31,7 @@ export function DoctorRow({ item, fixed = false, checked = false, disabled = fal
     </>
   );
   return (
-    <li className="doctor__row" data-group={item.group} data-state={fixed ? "fixed" : undefined}>
+    <li className="doctor__row" data-doctor-item={item.id} data-group={item.group} data-state={fixed ? "fixed" : undefined}>
       <span className="doctor__mark" aria-hidden="true">
         <Mark group={item.group} done={fixed} />
       </span>

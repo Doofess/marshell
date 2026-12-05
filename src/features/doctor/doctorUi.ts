@@ -19,6 +19,10 @@ export const RUN_STOPPED_ANNOUNCEMENT = "The check couldn't finish.";
 export const runFailedSince = (s: DoctorSummary | null, seen: number | undefined): boolean =>
   !!s && !s.running && s.failed_at_ms !== undefined && (seen === undefined || s.failed_at_ms > seen);
 
+/** The row that held the focus (`focusedId`, its item's id) is not in the report that replaced the rows: the focus goes to the status line. */
+export const rowFocusGone = (focusedId: string | undefined, report: { items: readonly { id: string }[] }): boolean =>
+  focusedId !== undefined && !report.items.some((i) => i.id === focusedId);
+
 /** What the announcer says when the check the page started ends and its rows replace the last report's (#309). */
 export function checkDoneAnnouncement(report: DoctorReport): string {
   const n = counts(report).issues;

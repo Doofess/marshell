@@ -236,7 +236,9 @@
 .doctor__loads summary:focus-visible,
 .toast__btn:focus-visible,
 .fix-sheet__btn:focus-visible,
-.fix-sheet__title:focus-visible {
+.fix-sheet__title:focus-visible,
+.doctor__summary:focus-visible,
+.doctor__status:focus-visible {
   outline: 2px solid var(--focus, var(--accent));
   outline-offset: 2px;
 }
@@ -387,6 +389,10 @@
   .doctor__loads summary:focus-visible {
     outline: 2px solid Highlight;
   }
+  .doctor__summary:focus-visible,
+  .doctor__status:focus-visible {
+    outline: 2px solid Highlight;
+  }
   .doctor__btn,
   .doctor__link,
   .toast__btn,
@@ -394,5 +400,11 @@
   .toast,
   .fix-sheet {
     outline: 1px solid CanvasText;
+  }
+  /* A button that is off (read-only while a check runs or a fix is written) shows as unavailable: --text-2 is replaced here. */
+  .doctor__btn[aria-disabled="true"],
+  .doctor__btn:disabled {
+    color: GrayText;
+    outline-color: GrayText;
   }
 }

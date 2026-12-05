@@ -93,6 +93,28 @@ describe("DoctorPage", () => {
     expect(h).not.toContain("aria-busy");
     expect(h).not.toMatch(/aria-live|role="status"|role="alert"/);
   });
+  // Review of #309: the last report can be hours or days old, and "Checked 93784 s ago" read as noise.
+  it("counts an older report's time in minutes, hours and days", () => {
+    const checked = (ageMs: number) => page(DOCTOR_KEEP, "running", { nowMs: DOCTOR_KEEP.checked_at_ms + ageMs }).match(/Checked [^<]*/)![0];
+    expect(checked(59_000)).toBe("Checked 59 s ago");
+    expect(checked(60_000)).toBe("Checked 1 min ago");
+    expect(checked(59 * 60_000 + 59_000)).toBe("Checked 59 min ago");
+    expect(checked(2 * 3_600_000 + 5 * 60_000)).toBe("Checked 2 h ago");
+    expect(checked(23 * 3_600_000 + 59 * 60_000)).toBe("Checked 23 h ago");
+    expect(checked(26 * 3_600_000)).toBe("Checked 1 d ago");
+    expect(checked(3 * 86_400_000 + 1_000)).toBe("Checked 3 d ago");
+  });
+  // Review of #309: when a check ends and the focused row is gone, the focus goes to the report's status line.
+  it("marks each row with its item and gives the status line a focus target out of the Tab order", () => {
+    const h = page(DOCTOR_REPORT, "ready");
+    expect(h).toContain('<li class="doctor__row" data-doctor-item="hooks.claude"');
+    expect(h).toMatch(/<p class="doctor__summary" tabindex="-1" data-doctor-status="">\d+ issues/);
+    // An all-clear report's status is its empty state.
+    expect(page(DOCTOR_CLEAR, "ready")).toMatch(/<div class="doctor__status" tabindex="-1" data-doctor-status=""><div class="empty-state"><p class="empty-state__title">All clear/);
+    // Tab never stops on it: only the page moves the focus there.
+    expect(focusOrder(h)).not.toContain("doctor__summary");
+    expect(focusOrder(page(DOCTOR_CLEAR, "ready"))).not.toContain("doctor__status");
+  });
   it("running with an all-clear last report says All clear", () => {
     expect(page(DOCTOR_CLEAR, "running", { elapsedMs: 400 })).toContain("All clear");
   });

@@ -14,7 +14,7 @@ import { cliDoneAnnouncement } from "./cliDoctors";
 import { measureDoneAnnouncement } from "./measure";
 import { useClickRun } from "./useClickRun";
 import { planRestarts, skippedReceipt } from "./doctorRestart";
-import { checkDoneAnnouncement, fixAnnouncement, RUN_STOPPED, RUN_STOPPED_ANNOUNCEMENT, runFailedSince, undoRefusedAnnouncement } from "./doctorUi";
+import { checkDoneAnnouncement, fixAnnouncement, rowFocusGone, RUN_STOPPED, RUN_STOPPED_ANNOUNCEMENT, runFailedSince, undoRefusedAnnouncement } from "./doctorUi";
 import { keepDone, keepFocusKey, keepFocusLost, pressKeep } from "./keep";
 import { selectedFixable } from "./report";
 import type { DoctorItem, DoctorOpen } from "./types";
@@ -23,6 +23,8 @@ import "./LiveDoctor.css";
 
 const message = (e: unknown) => (e instanceof ApiError ? e.message : e instanceof Error ? e.message : String(e));
 const plural = (n: number) => (n === 1 ? "terminal" : "terminals");
+/** The item id of the Doctor row that holds `el` (`data-doctor-item`), if any. */
+const focusedRow = (el: Element | null) => el?.closest<HTMLElement>("[data-doctor-item]")?.dataset.doctorItem;
 
 export type LiveDoctorProps = {
   endpoint: Endpoint | null;
@@ -51,6 +53,8 @@ export function LiveDoctor({ endpoint, summary, infos, isWorking, actions, annou
   const [keepError, setKeepError] = useState<string>();
   // The mark of the button a press swapped away (`keepFocusKey`), until the report that holds its successor is shown.
   const keepFocus = useRef<{ key: string; id: string }>(undefined);
+  // The item of the row that held the focus when the page's check ended, until its report is shown.
+  const checkFocus = useRef<string>(undefined);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const startedAt = useRef(Date.now());
   const root = useRef<HTMLDivElement>(null);
@@ -79,6 +83,8 @@ export function LiveDoctor({ endpoint, summary, infos, isWorking, actions, annou
       const report = await doctorReport(endpoint);
       if (!report) return;
       const ended = phase.current === "running";
+      // The row that holds the focus as the check's report replaces the rows; the effect below moves the focus if it is gone.
+      if (ended) checkFocus.current = focusedRow(document.activeElement);
       dispatch({ type: "reportLoaded", report });
       // The rows a person may be reading change under them (#309).
       if (ended) say.current(checkDoneAnnouncement(report));
@@ -197,6 +203,16 @@ export function LiveDoctor({ endpoint, summary, infos, isWorking, actions, annou
     if (!keepFocusLost(document.activeElement, document.body, root.current)) return;
     const next = [...(root.current?.querySelectorAll<HTMLElement>("[data-doctor-keep]") ?? [])].find((b) => b.dataset.doctorKeep === want.key);
     (next ?? root.current)?.focus();
+  }, [m.report]);
+
+  // A check that ends replaces the rows. When the row that held the focus is not in the new report, the focus goes to the
+  // report's status line rather than to nothing, unless the person has moved it meanwhile (review of #309).
+  useEffect(() => {
+    const was = checkFocus.current;
+    checkFocus.current = undefined;
+    if (!m.report || !rowFocusGone(was, m.report)) return;
+    if (!keepFocusLost(document.activeElement, document.body, root.current)) return;
+    root.current?.querySelector<HTMLElement>("[data-doctor-status]")?.focus();
   }, [m.report]);
 
   const fix = async () => {
