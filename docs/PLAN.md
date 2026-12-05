@@ -648,6 +648,7 @@ The Rust core is the only source of truth.
   - Policy settings paths (an organisation's files) per OS are hard-rejected by `apply`.
   - Elevation commands are never run by this layer.
   - Codex hook installs end with a "trust these hooks in `/hooks`" step.
+  - A dev build (`pnpm tauri dev`) refuses every write to the real CLI configs: the real profile is closed, its CLI folders (`.claude`, `.claude.json`, `.codex`, `.gemini`, `.qwen`, `.copilot`, `.agents`) are refused whatever opens them, and so are a WSL distro's. Projects, Marshell's own `agents` and `instructions` and the folders a scratch variable names (a CLI's home variable, `USERPROFILE`, `MARSHELL_CLAUDE_SETTINGS`) stay open, so live checks work. The refusal says "A dev build doesn't write your real CLI configs." The app tells the core it is a dev build at start; release builds are unchanged (#307).
 - **Watching.** `notify` with a 200 ms debounce. If an open editor buffer is dirty, offer a 3-way merge (`diffy`) instead of overwriting.
 - **Undo.** Every apply is one snapshot; "Undo last fix" restores it if the file still matches the post-write hash, otherwise it shows a diff. Snapshot history is browsable per file.
 - **Uninstall** (`marshell uninstall` and Settings → Advanced): run every adapter's unhook plan, restore the status line, delete `~/.marshell/bin`, and ask whether to keep the archive.

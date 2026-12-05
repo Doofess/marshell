@@ -16,6 +16,80 @@ pub enum Refusal {
     Managed,
     OutsideAllowed,
     MarshellOwn,
+    /// A dev build's fence (`DevFence`): the path is one of the real CLI configs.
+    DevBuild,
+}
+
+/// What a dev build (`pnpm tauri dev`) may not write, so a dev run never points an installed Marshell's hooks at
+/// itself (#307). The app says it is a dev build when it starts the core (`CoreConfig::dev_build`); nothing in the
+/// core reads `cfg(debug_assertions)`, because tests are debug builds too.
+///
+/// Fenced, the real profile is closed: a path in it is refused (`Refusal::DevBuild`) unless a folder the guard opens
+/// that is narrower than the profile holds it (a project, Marshell's `agents` and `instructions`, a CLI's home
+/// variable) or a scratch variable names it (`scratch_profile`, `claude_settings`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DevFence {
+    /// The real user profile: the folder the OS reports (`dirs::home_dir`), which `USERPROFILE` doesn't move.
+    pub profile: PathBuf,
+    /// `USERPROFILE` (`HOME` elsewhere) when it names another folder than the real profile: a live check's scratch
+    /// profile, where the adapters find every CLI's `~` folders.
+    pub scratch_profile: Option<PathBuf>,
+    /// `MARSHELL_CLAUDE_SETTINGS`: a scratch Claude Code settings file.
+    pub claude_settings: Option<PathBuf>,
+}
+
+impl DevFence {
+    /// The fence of this process: the profile the OS reports, and the scratch variables as they are set.
+    pub fn from_env() -> Option<Self> {
+        Self::from_parts(&|k| std::env::var(k).ok(), dirs::home_dir())
+    }
+
+    /// `from_env` with the variables and the OS's profile passed in. A blank variable is unset, and a `USERPROFILE`
+    /// (`HOME` elsewhere) that is the real profile is no scratch one. With no profile from the OS, `USERPROFILE` is
+    /// the real profile; with neither there is no profile to fence (and no adapter finds a CLI's files either).
+    pub fn from_parts(env: &dyn Fn(&str) -> Option<String>, os_profile: Option<PathBuf>) -> Option<Self> {
+        let named = |name: &str| {
+            env(name)
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        };
+        let user = named(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
+        let claude_settings = named("MARSHELL_CLAUDE_SETTINGS");
+        let (profile, scratch_profile) = match os_profile {
+            Some(profile) => {
+                let scratch = user.filter(|u| !same_path(&u.to_string_lossy(), &profile.to_string_lossy()));
+                (profile, scratch)
+            }
+            None => (user?, None),
+        };
+        Some(Self {
+            profile,
+            scratch_profile,
+            claude_settings,
+        })
+    }
+}
+
+/// The CLIs' own folders and files in the real profile, which a dev build refuses even where a project or a variable
+/// opens them: a variable that names one (`CODEX_HOME=~/.codex`) names the real config, not a scratch one.
+const REAL_CLI_NAMES: [&str; 7] = [
+    ".claude",
+    ".claude.json",
+    ".codex",
+    ".gemini",
+    ".qwen",
+    ".copilot",
+    ".agents",
+];
+
+/// A fence as the guard keeps it: paths resolved.
+#[derive(Debug, Clone)]
+struct Fence {
+    profile: PathBuf,
+    /// The distro homes `with_distro_homes` was given and didn't open, as `Guard::distro_homes` holds them: their
+    /// agent folders are refused as the real CLI configs they are.
+    distros: Vec<(String, String)>,
 }
 
 /// The folders of a WSL distro's home that hold the agent CLIs' settings: nothing else in the distro is open.
@@ -44,6 +118,8 @@ pub struct Guard {
     /// The home variables refused for naming a folder that holds the profile or Marshell's home. They open nothing;
     /// they are kept so a refusal can name the variable (`wide_home_of`).
     wide: Vec<WideHome>,
+    /// Set in a dev build (`fenced`).
+    fence: Option<Fence>,
 }
 
 impl Guard {
@@ -55,7 +131,59 @@ impl Guard {
             denied: denied.iter().map(|p| canonical(p)).collect(),
             marshell_home: canonical(&marshell_home),
             wide: Vec::new(),
+            fence: None,
         }
+    }
+
+    /// The guard of a dev build: `fence`'s profile is closed but for what it says (`DevFence`). A scratch path opens
+    /// nothing when it is relative, has a `..` part, is off the PC's drives (as written or where it really is, as for
+    /// a home variable), is a drive's root, or is the real profile or holds it.
+    pub fn fenced(mut self, fence: DevFence) -> Self {
+        let profile = canonical(&fence.profile);
+        let profile_text = profile.to_string_lossy().into_owned();
+        let scratch: Vec<PathBuf> = [fence.scratch_profile, fence.claude_settings]
+            .into_iter()
+            .flatten()
+            .filter(|p| p.is_absolute() && !p.components().any(|c| c == Component::ParentDir) && on_a_drive(p))
+            .map(|p| canonical(&p))
+            .filter(|p| on_a_drive(p))
+            .filter(|p| !crate::projects::is_root(p) && !is_inside(&profile_text, &p.to_string_lossy()))
+            .collect();
+        self.allowed.extend(scratch);
+        self.fence = Some(Fence {
+            profile,
+            distros: Vec::new(),
+        });
+        self
+    }
+
+    /// Whether a dev build's fence refuses `resolved`: an agent folder of a distro home it didn't open, one of the real
+    /// CLI folders (`REAL_CLI_NAMES`), or another path in the real profile that no folder narrower than the profile
+    /// opens.
+    fn fence_refuses(&self, resolved: &Path) -> bool {
+        let Some(fence) = &self.fence else {
+            return false;
+        };
+        if fence.distros.iter().any(|(d, home)| in_agent_folder(d, home, resolved)) {
+            return true;
+        }
+        let (text, profile) = (resolved.to_string_lossy(), fence.profile.to_string_lossy());
+        if !is_inside(&text, &profile) {
+            return false;
+        }
+        let real_cli = REAL_CLI_NAMES
+            .iter()
+            .any(|name| is_inside(&text, &fence.profile.join(name).to_string_lossy()));
+        if real_cli {
+            return true;
+        }
+        let narrower = |open: &PathBuf| !is_inside(&profile, &open.to_string_lossy());
+        let opened = self
+            .allowed
+            .iter()
+            .filter(|open| narrower(open))
+            .any(|open| is_inside(&text, &open.to_string_lossy()));
+        !opened
     }
 
     /// Allowed: the user's home (`dirs::home_dir`), every folder in `projects.json`, `<home>/agents` and `<home>/instructions`.
@@ -152,13 +280,17 @@ impl Guard {
     /// Also opens `.claude`, `.codex`, `.gemini`, `.qwen` and `.copilot` in each of these distro homes, and nothing else in the distro.
     /// A home that is not under its own distro's share (`\\wsl.localhost\<distro>` or `\\wsl$\<distro>`) opens
     /// nothing, except a pinned one, which a test says is a plain folder.
+    /// Fenced (a dev build), a home in a distro opens nothing either, and its agent folders are refused (`DevFence`).
     pub fn with_distro_homes(mut self, homes: &[DistroHome]) -> Self {
         for home in homes {
             if home.pinned {
                 let folders = DISTRO_AGENT_FOLDERS.map(|folder| canonical(&home.home.join(folder)));
                 self.allowed.extend(folders);
             } else if let Some(linux) = linux_in_share(&home.distro, &home.home) {
-                self.distro_homes.push((home.distro.clone(), linux));
+                match &mut self.fence {
+                    Some(fence) => fence.distros.push((home.distro.clone(), linux)),
+                    None => self.distro_homes.push((home.distro.clone(), linux)),
+                }
             }
         }
         self
@@ -183,6 +315,9 @@ impl Guard {
         let in_denied = self.denied.iter().any(|d| is_inside(&text, &d.to_string_lossy()));
         if in_denied || resolved.file_name().is_some_and(is_managed_name) {
             return Err(Refusal::Managed);
+        }
+        if self.fence_refuses(&resolved) {
+            return Err(Refusal::DevBuild);
         }
         let in_allowed =
             self.in_unread(&resolved) || self.allowed.iter().any(|a| is_inside(&text, &a.to_string_lossy()));
@@ -1382,5 +1517,192 @@ mod tests {
         assert_eq!(guard.check(file), Err(Refusal::OutsideAllowed));
         assert_eq!(guard.wide_home_of(file).map(|w| w.variable), Some("CODEX_HOME"));
         assert_eq!(guard.wide_home_of(Path::new(r"D:\elsewhere\x.json")), None);
+    }
+
+    // ---- a dev build (#307) ----
+
+    /// A stand-in for the real profile, the guard a release build makes for it (the profile open, Marshell's home in
+    /// it), and the fence a dev build with no scratch variable puts round it.
+    fn dev_setup() -> (tempfile::TempDir, PathBuf, Guard, DevFence) {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = canonical(dir.path()).join("me");
+        fs::create_dir_all(&profile).unwrap();
+        let mh = profile.join(".marshell-dev");
+        let guard = Guard::new(
+            vec![profile.clone(), mh.join("agents"), mh.join("instructions")],
+            vec![],
+            mh,
+        );
+        let fence = DevFence {
+            profile: profile.clone(),
+            scratch_profile: None,
+            claude_settings: None,
+        };
+        (dir, profile, guard, fence)
+    }
+
+    #[test]
+    fn a_dev_build_refuses_the_real_cli_configs_and_a_release_build_does_not() {
+        let (_dir, profile, release, fence) = dev_setup();
+        let dev = release.clone().fenced(fence);
+        for file in [
+            profile.join(".claude").join("settings.json"),
+            profile.join(".claude.json"),
+            profile.join(".codex").join("config.toml"),
+            profile.join(".codex").join("hooks.json"),
+            profile.join(".gemini").join("config").join("hooks.json"),
+            profile.join(".qwen").join("settings.json"),
+            profile.join(".copilot").join("settings.json"),
+            profile.join(".agents").join("skills").join("marshell").join("SKILL.md"),
+        ] {
+            assert_eq!(dev.check(&file), Err(Refusal::DevBuild), "{}", file.display());
+            assert!(release.check(&file).is_ok(), "{}", file.display());
+        }
+    }
+
+    #[test]
+    fn a_dev_build_still_writes_projects_its_own_folders_and_the_scratch_homes() {
+        let (_dir, profile, release, mut fence) = dev_setup();
+        let project = profile.join("code").join("app");
+        let scratch = profile.join("AppData").join("Local").join("Temp").join("lc");
+        fence.scratch_profile = Some(scratch.join("home"));
+        fence.claude_settings = Some(scratch.join("claude-settings.json"));
+        let codex_home = scratch.join("cx");
+        let mut allowed = release.allowed.clone();
+        allowed.extend([project.clone(), codex_home.clone()]);
+        let dev = Guard::new(allowed, vec![], profile.join(".marshell-dev")).fenced(fence);
+        for open in [
+            project.join(".claude").join("settings.json"),
+            project.join("AGENTS.md"),
+            profile.join(".marshell-dev").join("agents").join("x.md"),
+            profile.join(".marshell-dev").join("instructions").join("x.md"),
+            scratch.join("home").join(".claude").join("settings.json"),
+            scratch.join("home").join(".gemini").join("config").join("hooks.json"),
+            scratch.join("claude-settings.json"),
+            codex_home.join("hooks.json"),
+        ] {
+            assert!(dev.check(&open).is_ok(), "{}", open.display());
+        }
+        for shut in [
+            profile.join("notes.txt"),
+            scratch.join("claude-settings.json.bak"),
+            scratch.join("other").join("x.json"),
+        ] {
+            assert_eq!(dev.check(&shut), Err(Refusal::DevBuild), "{}", shut.display());
+        }
+    }
+
+    /// `CODEX_HOME=~/.codex` names the real folder, not a scratch one; a project in a real CLI folder, or a scratch
+    /// variable that names one, opens it no more.
+    #[test]
+    fn a_dev_build_refuses_a_real_cli_folder_whatever_opens_it() {
+        let (_dir, profile, release, mut fence) = dev_setup();
+        fence.scratch_profile = Some(profile.join(".gemini"));
+        fence.claude_settings = Some(profile.join(".claude").join("settings.json"));
+        let mut allowed = release.allowed.clone();
+        allowed.extend([profile.join(".codex"), profile.join(".qwen").join("proj")]);
+        let dev = Guard::new(allowed, vec![], profile.join(".marshell-dev")).fenced(fence);
+        for file in [
+            profile.join(".codex").join("hooks.json"),
+            profile.join(".qwen").join("proj").join("QWEN.md"),
+            profile.join(".gemini").join("config").join("hooks.json"),
+            profile.join(".claude").join("settings.json"),
+        ] {
+            assert_eq!(dev.check(&file), Err(Refusal::DevBuild), "{}", file.display());
+        }
+    }
+
+    /// `USERPROFILE` above the real profile, or at a drive's root, is no scratch profile: it opens nothing beside the
+    /// profile either.
+    #[test]
+    fn a_scratch_profile_that_holds_the_real_one_or_a_drive_opens_nothing() {
+        let (dir, profile, release, mut fence) = dev_setup();
+        let above = canonical(dir.path());
+        fence.scratch_profile = Some(above.clone());
+        let dev = release.clone().fenced(fence.clone());
+        assert_eq!(
+            dev.check(&above.join("beside").join("x.json")),
+            Err(Refusal::OutsideAllowed)
+        );
+        assert_eq!(dev.check(&profile.join("x.json")), Err(Refusal::DevBuild));
+
+        let root: PathBuf = above.ancestors().last().unwrap().to_path_buf();
+        fence.scratch_profile = Some(root.clone());
+        let dev = release.clone().fenced(fence.clone());
+        assert_eq!(
+            dev.check(&above.join("beside").join("x.json")),
+            Err(Refusal::OutsideAllowed)
+        );
+
+        // A scratch path off the PC's drives (a share, a WSL distro's) opens nothing, as a home variable there doesn't.
+        #[cfg(windows)]
+        {
+            let share = PathBuf::from(r"\\wsl.localhost\MarshellTestDistro\home\u");
+            fence.scratch_profile = Some(share.clone());
+            fence.claude_settings = Some(share.join("claude.json"));
+            let dev = release.fenced(fence);
+            for file in [share.join(".claude").join("settings.json"), share.join("claude.json")] {
+                assert_eq!(dev.check(&file), Err(Refusal::OutsideAllowed), "{}", file.display());
+            }
+        }
+    }
+
+    /// A distro's agent folders are its real CLI configs, and no scratch variable moves them: a dev build opens none.
+    /// A home a test pinned is a plain folder and stays open.
+    #[cfg(windows)]
+    #[test]
+    fn a_dev_build_refuses_a_distros_cli_configs() {
+        let (_dir, profile, release, fence) = dev_setup();
+        let base = r"\\wsl.localhost\MarshellTestDistro\home\u";
+        let pinned = profile.join("AppData").join("Local").join("Temp").join("distro");
+        let homes = [
+            distro_home("MarshellTestDistro", base),
+            DistroHome {
+                distro: "MarshellPinnedDistro".to_string(),
+                home: pinned.clone(),
+                pinned: true,
+            },
+        ];
+        let dev = release.fenced(fence).with_distro_homes(&homes);
+        let real = PathBuf::from(format!(r"{base}\.claude\settings.json"));
+        assert_eq!(dev.check(&real), Err(Refusal::DevBuild));
+        assert!(dev.check(&pinned.join(".claude").join("settings.json")).is_ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_dev_fence_reads_the_scratch_variables() {
+        let os = Some(PathBuf::from(r"D:\u\me"));
+        let fence = DevFence::from_parts(
+            &vars(&[
+                ("USERPROFILE", r"D:\lc\home"),
+                ("MARSHELL_CLAUDE_SETTINGS", r"D:\lc\claude.json"),
+            ]),
+            os.clone(),
+        );
+        assert_eq!(
+            fence,
+            Some(DevFence {
+                profile: PathBuf::from(r"D:\u\me"),
+                scratch_profile: Some(PathBuf::from(r"D:\lc\home")),
+                claude_settings: Some(PathBuf::from(r"D:\lc\claude.json")),
+            })
+        );
+        // Unset, blank, or the real profile by another case: no scratch at all.
+        for env in [
+            vars(&[]),
+            vars(&[("USERPROFILE", "  "), ("MARSHELL_CLAUDE_SETTINGS", "")]),
+            vars(&[("USERPROFILE", r"d:\U\ME\")]),
+        ] {
+            let fence = DevFence::from_parts(&env, os.clone()).unwrap();
+            assert_eq!((fence.scratch_profile, fence.claude_settings), (None, None));
+        }
+        // With no profile from the system, `USERPROFILE` is taken as the real one; with neither, there is none.
+        let fence = DevFence::from_parts(&vars(&[("USERPROFILE", r"D:\u\me")]), None).unwrap();
+        assert_eq!(
+            (fence.profile, fence.scratch_profile),
+            (PathBuf::from(r"D:\u\me"), None)
+        );
+        assert_eq!(DevFence::from_parts(&vars(&[]), None), None);
     }
 }

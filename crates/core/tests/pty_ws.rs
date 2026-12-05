@@ -23,6 +23,7 @@ async fn core() -> (RunningCore, tempfile::TempDir) {
         import: None,
         doctor_on_start: false,
         default_folder: None,
+        dev_build: false,
     })
     .await
     .unwrap();
@@ -684,6 +685,7 @@ async fn websocket_from_foreign_origin_is_forbidden() {
         import: None,
         doctor_on_start: false,
         default_folder: None,
+        dev_build: false,
     })
     .await
     .unwrap();

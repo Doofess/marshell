@@ -362,6 +362,7 @@ async fn start_writes_endpoint_file_and_serves() {
         import: None,
         doctor_on_start: false,
         default_folder: None,
+        dev_build: false,
     })
     .await
     .unwrap();
@@ -396,6 +397,7 @@ async fn start_core(home: &std::path::Path) -> marshell_core::server::RunningCor
         import: None,
         doctor_on_start: false,
         default_folder: None,
+        dev_build: false,
     })
     .await
     .unwrap()

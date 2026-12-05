@@ -18,6 +18,8 @@ use std::path::PathBuf;
 pub const MAX_CONFIG_BYTES: u64 = 4 * 1024 * 1024;
 /// What a refused file's detail says when it is over `MAX_CONFIG_BYTES`.
 pub const TOO_LARGE_DETAIL: &str = "The file is larger than 4 MiB.";
+/// What a refused file's detail says when a dev build's fence refuses it (#307).
+pub const DEV_BUILD_DETAIL: &str = "A dev build doesn't write your real CLI configs.";
 
 /// One file of a ChangeSet, with the bytes it has now and the bytes it would have.
 #[derive(Debug, Clone)]
@@ -174,6 +176,7 @@ fn locate(guard: &Guard, path: &std::path::Path) -> Result<PathBuf, Refused> {
             RefuseReason::MarshellOwn,
             "This is Marshell's own data folder.".to_string(),
         ),
+        Refusal::DevBuild => (RefuseReason::OutsideAllowed, DEV_BUILD_DETAIL.to_string()),
     })?;
     match resolve_link(&resolved) {
         Ok(target) => Ok(target),

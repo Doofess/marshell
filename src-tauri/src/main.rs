@@ -348,6 +348,12 @@ fn on_close_requested(window: &tauri::Window, api: &tauri::CloseRequestApi) {
     }
 }
 
+/// Whether this is a dev build (`pnpm tauri dev`). The app decides it and tells the core (`CoreConfig::dev_build`):
+/// the core never asks, because its tests are debug builds too.
+fn dev_build() -> bool {
+    cfg!(debug_assertions)
+}
+
 /// The app's identifier: the configured one for a release build, which the installer, updates and uninstall are
 /// keyed to, and `<configured>.dev` for a dev build, so the single-instance plugin and WebView2's data folder keep a
 /// `pnpm tauri dev` run apart from an installed Marshell (#221).
@@ -363,7 +369,7 @@ fn identifier_for(configured: &str, dev: bool) -> String {
 /// time, so `tauri.conf.json` keeps the release one.
 fn context() -> tauri::Context<tauri::Wry> {
     let mut context = tauri::generate_context!();
-    let identifier = identifier_for(&context.config().identifier, cfg!(debug_assertions));
+    let identifier = identifier_for(&context.config().identifier, dev_build());
     context.config_mut().identifier = identifier;
     context
 }
@@ -372,7 +378,7 @@ fn context() -> tauri::Context<tauri::Wry> {
 /// program, the host and the agent CLIs it starts, which inherit the variable, never use an installed Marshell's
 /// `~/.marshell`. A set one, such as a live check's scratch home, wins. Release builds leave it alone.
 fn dev_home() {
-    if cfg!(debug_assertions)
+    if dev_build()
         && let Some(home) = marshell_core::paths::dev_home()
     {
         // SAFETY: runs first thing in main, before any other thread exists.
@@ -508,6 +514,8 @@ fn main() {
                 import: marshell_core::history::import::system_roots(),
                 doctor_on_start: true,
                 default_folder: marshell_core::paths::builtin_default_folder(),
+                // A dev build never writes the real CLI configs (#307).
+                dev_build: dev_build(),
             };
             let handle = app.handle().clone();
             let supervisor =
@@ -578,6 +586,13 @@ mod tests {
         assert_eq!(super::identifier_for("dev.marshell.app", false), "dev.marshell.app");
         // Tests build like `pnpm tauri dev`, in debug.
         assert_eq!(super::context().config().identifier, "dev.marshell.app.dev");
+    }
+
+    /// The app tells the core it is a dev build, so the core never writes the real CLI configs (#307). Tests build
+    /// like `pnpm tauri dev`, in debug; a release build says false.
+    #[test]
+    fn a_debug_app_starts_its_core_as_a_dev_build() {
+        assert!(super::dev_build());
     }
 
     /// Debug builds inject Tauri's own Ctrl+Shift+I listener (toggle-devtools.js), which opens DevTools
