@@ -7,6 +7,9 @@
 //! As it starts, a run stamps again the files the run before it read (`ReadFiles::again`): a file whose stamp is the
 //! same at the start and after the reads hasn't changed since the run started, however late its time. Apply, Undo and
 //! Keep my file write just before the run they start, and without this every request joined to that run ran again.
+//!
+//! A file in a WSL distro's share is never stamped, since touching the share starts a stopped distro: a request during
+//! a run joins it whatever happened to a distro's file.
 
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
@@ -60,14 +63,30 @@ impl ReadFiles {
     /// once. A file whose time is late is unsure unless its stamp is the same as at the start. Reads metadata, so
     /// callers are off the async threads.
     pub fn stamp(paths: impl IntoIterator<Item = PathBuf>, started: SystemTime, at_start: &AtStart) -> ReadFiles {
+        Self::stamp_with(paths, started, at_start, &seen)
+    }
+
+    fn stamp_with(
+        paths: impl IntoIterator<Item = PathBuf>,
+        started: SystemTime,
+        at_start: &AtStart,
+        look: &dyn Fn(&std::path::Path) -> Seen,
+    ) -> ReadFiles {
         let since = started.checked_sub(MARGIN).unwrap_or(started);
-        let mut paths: Vec<PathBuf> = paths.into_iter().filter(|p| !p.as_os_str().is_empty()).collect();
+        // A distro's file is never stamped, in any spelling of its share: touching `\\wsl.localhost` or `\\wsl$`
+        // starts the distro, and the next run re-stamps before it asks which distros run (PLAN.md, slice 7a decisions
+        // 7 and 47). `again` and `changed` look only at what is stamped here. So a request during a run joins it even
+        // when a distro's file was edited since the run read it; the next run reads the edit.
+        let mut paths: Vec<PathBuf> = paths
+            .into_iter()
+            .filter(|p| !p.as_os_str().is_empty() && crate::wsl::share_distro(&p.to_string_lossy()).is_none())
+            .collect();
         paths.sort();
         paths.dedup();
         let files: Vec<(PathBuf, Seen)> = paths
             .into_iter()
             .map(|p| {
-                let s = seen(&p);
+                let s = look(&p);
                 (p, s)
             })
             .collect();
@@ -80,7 +99,11 @@ impl ReadFiles {
     /// The files this run read, stamped again now: what the next run starts from. Reads metadata, so callers are off
     /// the async threads.
     pub fn again(&self) -> AtStart {
-        AtStart(self.files.iter().map(|(p, _)| (p.clone(), seen(p))).collect())
+        self.again_with(&seen)
+    }
+
+    fn again_with(&self, look: &dyn Fn(&std::path::Path) -> Seen) -> AtStart {
+        AtStart(self.files.iter().map(|(p, _)| (p.clone(), look(p))).collect())
     }
 
     /// What a run whose stamps couldn't be taken leaves: every request reads it as changed.
@@ -99,7 +122,11 @@ impl ReadFiles {
     /// Some file may have changed since the run read it: a stamp was unsure, or a file's size or time differs now, or
     /// it is gone, or it is there and wasn't. Reads metadata, so callers are off the async threads.
     pub fn changed(&self) -> bool {
-        self.unsure || self.files.iter().any(|(path, was)| seen(path) != *was)
+        self.changed_with(&seen)
+    }
+
+    fn changed_with(&self, look: &dyn Fn(&std::path::Path) -> Seen) -> bool {
+        self.unsure || self.files.iter().any(|(path, was)| look(path) != *was)
     }
 }
 
@@ -169,6 +196,34 @@ mod tests {
         let read = ReadFiles::stamp([gone.clone()], SystemTime::now(), &AtStart::default());
         std::fs::remove_file(&gone).unwrap();
         assert!(read.changed());
+    }
+
+    // Review of #309: a run stamped again the files the run before read, `\\wsl.localhost\..` paths among them, before
+    // the Doctor asked which distros run. Touching a distro's share starts it (PLAN.md, slice 7a decisions 7 and 47).
+    #[test]
+    fn a_distros_share_path_is_never_looked_at() {
+        let shares = [
+            r"\\wsl.localhost\Ubuntu\home\me\.claude\settings.json",
+            r"\\wsl$\Ubuntu\home\me\.codex\config.toml",
+            r"\\WSL$\ubuntu\home\me\.qwen\extensions",
+            "//wsl.localhost/Ubuntu/home/me/.copilot/mcp-config.json",
+            r"\\?\UNC\wsl.localhost\Ubuntu\home\me\.gemini\config\mcp_config.json",
+        ];
+        let local = PathBuf::from(r"C:\Users\me\.claude\settings.json");
+        let looked = std::cell::RefCell::new(Vec::<PathBuf>::new());
+        let look = |p: &std::path::Path| {
+            looked.borrow_mut().push(p.to_path_buf());
+            Seen::Missing
+        };
+        let paths = shares.iter().map(PathBuf::from).chain([local.clone()]);
+        let read = ReadFiles::stamp_with(paths, SystemTime::now(), &AtStart::default(), &look);
+        let _ = read.again_with(&look);
+        let _ = read.changed_with(&look);
+        let looked = looked.into_inner();
+        for share in shares {
+            assert!(!looked.contains(&PathBuf::from(share)), "{share} was looked at");
+        }
+        assert_eq!(looked, [local.clone(), local.clone(), local]);
     }
 
     #[test]
