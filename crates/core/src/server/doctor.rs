@@ -2369,6 +2369,97 @@ pub(in crate::server) mod tests {
         }
     }
 
+    /// Each CLI's inventory over `roots` and `projects`, as a run gathers them.
+    fn gathered_ext(roots: &crate::doctor::ext::ExtRoots, projects: &[PathBuf]) -> Gathered {
+        use crate::agents::{antigravity, claude, codex, copilot, qwen};
+        let judge = |_: &str| crate::doctor::ext::CommandState::NotChecked;
+        Gathered {
+            facts: Vec::new(),
+            stopped: Vec::new(),
+            ext: vec![
+                claude::extensions::inventory(roots, projects, &judge),
+                codex::extensions::inventory(roots, projects, &judge),
+                antigravity::extensions::inventory(roots, projects, &judge),
+                qwen::extensions::inventory(roots, projects, &judge),
+                copilot::extensions::inventory(roots, projects, &judge),
+            ],
+            ext_homes: Vec::new(),
+            distro_homes: Vec::new(),
+            usage: Default::default(),
+            projects: projects.to_vec(),
+        }
+    }
+
+    // Pre-merge review of #327: only skill files that were there were stamped, never the folders the readers list, so a
+    // skill added during a run left Run again joined to it.
+    #[test]
+    fn the_skill_folders_a_run_listed_are_stamped_there_or_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = state(dir.path());
+        let home = dir.path().join("user");
+        let project = dir.path().join("code");
+        std::fs::create_dir_all(&project).unwrap();
+        let roots = crate::doctor::ext::ExtRoots::under(&home);
+        // A skill folder made, its SKILL.md not written yet.
+        let half_made = roots.claude_dir.join("skills").join("half");
+        std::fs::create_dir_all(&half_made).unwrap();
+        let files = config_files_of(&st, &gathered_ext(&roots, std::slice::from_ref(&project)));
+        let gemini = home.join(".gemini");
+        for listed in [
+            roots.claude_dir.join("skills"),
+            half_made.join("SKILL.md"),
+            project.join(".claude").join("skills"),
+            roots.codex_home.join("skills"),
+            home.join(".agents").join("skills"),
+            project.join(".agents").join("skills"),
+            gemini.join("config").join("skills"),
+            gemini.join("antigravity-cli").join("skills"),
+            project.join(".agent").join("skills"),
+            roots.qwen_dir.join("skills"),
+            project.join(".qwen").join("skills"),
+            roots.copilot_dir.join("skills"),
+            project.join(".github").join("skills"),
+        ] {
+            assert!(files.contains(&listed), "{} isn't stamped: {files:?}", listed.display());
+        }
+    }
+
+    // Pre-merge review of #327: a skill added during a run brings one more run, the folder made first or with it.
+    #[test]
+    fn a_skill_added_during_a_run_brings_one_more_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = state(dir.path());
+        let home = dir.path().join("user");
+        let roots = crate::doctor::ext::ExtRoots::under(&home);
+        let skills = roots.claude_dir.join("skills");
+        let half_made = skills.join("half");
+        std::fs::create_dir_all(&half_made).unwrap();
+        let minute_ago = SystemTime::now() - std::time::Duration::from_secs(60);
+        folder_written_at(&half_made, minute_ago);
+        folder_written_at(&skills, minute_ago);
+        let files = config_files_of(&st, &gathered_ext(&roots, &[]));
+        let stamped = |st: &AppState| {
+            let before = ReadFiles::stamp(files.clone(), SystemTime::now(), &AtStart::default());
+            let read = ReadFiles::stamp(files.clone(), SystemTime::now(), &before.again());
+            let mut flags = st.doctor().run.lock().unwrap();
+            flags.running = true;
+            flags.read = Some(Arc::new(read));
+        };
+        stamped(&st);
+        assert_eq!(on_open(&st), Opened::Answered);
+        // Its SKILL.md written into the folder that was there.
+        std::fs::write(half_made.join("SKILL.md"), "---\nname: half\ndescription: d\n---\n").unwrap();
+        assert_eq!(on_open(&st), Opened::Follow);
+
+        // A new skill's folder, with its file.
+        stamped(&st);
+        assert_eq!(on_open(&st), Opened::Answered);
+        let added = skills.join("added");
+        std::fs::create_dir_all(&added).unwrap();
+        std::fs::write(added.join("SKILL.md"), "---\nname: added\ndescription: d\n---\n").unwrap();
+        assert_eq!(on_open(&st), Opened::Follow);
+    }
+
     /// Sets a folder's last-write time. Windows opens a folder only with `FILE_FLAG_BACKUP_SEMANTICS`, and setting its
     /// time needs `FILE_WRITE_ATTRIBUTES`.
     fn folder_written_at(dir: &Path, at: SystemTime) {

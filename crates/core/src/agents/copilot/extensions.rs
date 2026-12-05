@@ -689,7 +689,8 @@ fn read_plugin(
         _ => Some(folder.join("skills")),
     };
     if let Some(dir) = skills_dir {
-        skills_in(files, skill_files(&dir), &origin, &[], settings, skills);
+        let found = skill_files(&dir, &mut files.looked);
+        skills_in(files, found, &origin, &[], settings, skills);
     }
 }
 
@@ -769,14 +770,8 @@ pub fn inventory(roots: &ExtRoots, projects: &[PathBuf], command: &dyn Fn(&str) 
         user_skills.push(roots.home.join(".agents").join("skills"));
     }
     for dir in user_skills {
-        skills_in(
-            &mut files,
-            skill_files(&dir),
-            &Origin::User,
-            &[],
-            &settings,
-            &mut skills,
-        );
+        let found = skill_files(&dir, &mut files.looked);
+        skills_in(&mut files, found, &Origin::User, &[], &settings, &mut skills);
     }
 
     // Installed plugins.
@@ -787,7 +782,7 @@ pub fn inventory(roots: &ExtRoots, projects: &[PathBuf], command: &dyn Fn(&str) 
     for project in projects {
         let found: Vec<(String, PathBuf)> = [".github", ".agents", ".claude"]
             .iter()
-            .flat_map(|dir| skill_files(&project.join(dir).join("skills")))
+            .flat_map(|dir| skill_files(&project.join(dir).join("skills"), &mut files.looked))
             .collect();
         if !found.is_empty() {
             let off = project_off(&mut files, project, "disabledSkills");
@@ -840,6 +835,14 @@ pub fn inventory(roots: &ExtRoots, projects: &[PathBuf], command: &dyn Fn(&str) 
     report_only_when_name_is_shared(&mut servers);
     settle_skills(&mut skills);
 
+    // Every file the Doctor stamps but `config.json`: it is Copilot CLI's own state ("This file is managed
+    // automatically"), which the running CLI rewrites by itself, so stamping it made every Run again during a run one
+    // more run, as Claude Code's `.claude.json` would (#327 review). The plugins folder stands in for its
+    // `installedPlugins`: a plugin installed makes a folder there.
+    let config = roots.copilot_dir.join("config.json");
+    let mut read: Vec<PathBuf> = files.looked.into_iter().filter(|p| *p != config).collect();
+    read.push(roots.copilot_dir.join("installed-plugins"));
+
     Inventory {
         agent: "copilot",
         distro: None,
@@ -852,7 +855,7 @@ pub fn inventory(roots: &ExtRoots, projects: &[PathBuf], command: &dyn Fn(&str) 
         },
         servers,
         skills,
-        read: files.looked,
+        read,
         unreadable: files.unreadable,
         hints: Hints {
             move_server: |_, project| {
@@ -1198,6 +1201,30 @@ mod tests {
         // The parser names the line after the one it stops at, as it does for the other CLIs' files.
         assert_eq!(inv.unreadable, vec![(config, "It doesn't parse (line 3).".to_string())]);
         assert!(!format!("{inv:?}").contains("SECRET-6N3"));
+    }
+
+    // Pre-merge review of #327: Copilot CLI rewrites its own `config.json` as it runs, so stamping it made every Run again
+    // during a run one more run. The plugins folder stands in for its `installedPlugins`.
+    #[test]
+    fn copilots_own_config_json_is_not_among_the_files_read() {
+        let h = tempfile::tempdir().unwrap();
+        let r = roots(h.path());
+        put(
+            &r.copilot_dir.join("config.json"),
+            "// managed\n{\"installedPlugins\": []}",
+        );
+        let inv = inventory(&r, &[], &found);
+        assert!(!inv.read.contains(&r.copilot_dir.join("config.json")), "{:?}", inv.read);
+        assert!(
+            inv.read.contains(&r.copilot_dir.join("mcp-config.json")),
+            "{:?}",
+            inv.read
+        );
+        assert!(
+            inv.read.contains(&r.copilot_dir.join("installed-plugins")),
+            "{:?}",
+            inv.read
+        );
     }
 
     #[test]

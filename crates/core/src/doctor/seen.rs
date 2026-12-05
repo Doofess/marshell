@@ -8,8 +8,8 @@
 //! same at the start and after the reads hasn't changed since the run started, however late its time. Apply, Undo and
 //! Keep my file write just before the run they start, and without this every request joined to that run ran again.
 //!
-//! A file in a WSL distro's share is never stamped, since touching the share starts a stopped distro: a request during
-//! a run joins it whatever happened to a distro's file.
+//! A file on a network share is never stamped: touching a WSL distro's share starts a stopped distro, and another share
+//! can stall when it is offline. A request during a run joins it whatever happened to such a file.
 
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
@@ -73,13 +73,15 @@ impl ReadFiles {
         look: &dyn Fn(&std::path::Path) -> Seen,
     ) -> ReadFiles {
         let since = started.checked_sub(MARGIN).unwrap_or(started);
-        // A distro's file is never stamped, in any spelling of its share: touching `\\wsl.localhost` or `\\wsl$`
-        // starts the distro, and the next run re-stamps before it asks which distros run (PLAN.md, slice 7a decisions
-        // 7 and 47). `again` and `changed` look only at what is stamped here. So a request during a run joins it even
-        // when a distro's file was edited since the run read it; the next run reads the edit.
+        // No UNC or device path is stamped, by the guard the instruction files' reader uses (`server::refused`). A
+        // distro's file, in any spelling of its share: touching `\\wsl.localhost` or `\\wsl$` starts the distro, and the
+        // next run re-stamps before it asks which distros run (PLAN.md, slice 7a decisions 7 and 47). A project on
+        // another network share: `metadata` can stall on a share that is offline, at every request during a run
+        // (pre-merge review of #327). `again` and `changed` look only at what is stamped here. So a request during a run
+        // joins it even when such a file was edited since the run read it; the next run reads the edit.
         let mut paths: Vec<PathBuf> = paths
             .into_iter()
-            .filter(|p| !p.as_os_str().is_empty() && crate::wsl::share_distro(&p.to_string_lossy()).is_none())
+            .filter(|p| !p.as_os_str().is_empty() && !crate::server::refused(&p.to_string_lossy()))
             .collect();
         paths.sort();
         paths.dedup();
@@ -224,6 +226,28 @@ mod tests {
             assert!(!looked.contains(&PathBuf::from(share)), "{share} was looked at");
         }
         assert_eq!(looked, [local.clone(), local.clone(), local]);
+    }
+
+    // Pre-merge review of #327: a project on a network share was stamped with `metadata`, which can stall on a share that
+    // is offline, at every request during a run.
+    #[test]
+    fn a_network_share_path_is_never_looked_at() {
+        let shares = [
+            r"\\server\share\code\CLAUDE.md",
+            "//server/share/code/.mcp.json",
+            r"\\?\UNC\server\share\code\AGENTS.md",
+        ];
+        let local = PathBuf::from(r"C:\Users\me\code\CLAUDE.md");
+        let looked = std::cell::RefCell::new(Vec::<PathBuf>::new());
+        let look = |p: &std::path::Path| {
+            looked.borrow_mut().push(p.to_path_buf());
+            Seen::Missing
+        };
+        let paths = shares.iter().map(PathBuf::from).chain([local.clone()]);
+        let read = ReadFiles::stamp_with(paths, SystemTime::now(), &AtStart::default(), &look);
+        let _ = read.again_with(&look);
+        let _ = read.changed_with(&look);
+        assert_eq!(looked.into_inner(), [local.clone(), local.clone(), local]);
     }
 
     #[test]

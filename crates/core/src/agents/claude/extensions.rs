@@ -303,6 +303,7 @@ fn overrides<'a>(settings: &'a [Option<Value>], name: &str) -> Vec<&'a str> {
         .collect()
 }
 
+/// `listed` gets what `skill_files` looked at, for the Doctor to stamp.
 fn skills_in(
     dir: &Path,
     origin: &Origin,
@@ -310,8 +311,9 @@ fn skills_in(
     settings: &[Option<Value>],
     switch: &dyn Fn(&str) -> Result<Switch, NoSwitch>,
     out: &mut Vec<Skill>,
+    listed: &mut Vec<PathBuf>,
 ) {
-    for (folder, file) in skill_files(dir) {
+    for (folder, file) in skill_files(dir, listed) {
         let Some(p) = parse_skill(&folder, &file) else {
             continue;
         };
@@ -351,6 +353,8 @@ pub fn inventory(roots: &ExtRoots, projects: &[PathBuf], command: &dyn Fn(&str) 
     let mut files = Files::default();
     let mut servers = Vec::new();
     let mut skills = Vec::new();
+    // The skill folders listed and the SKILL.md files looked for, for the Doctor to stamp.
+    let mut listed = Vec::new();
     let claude_json = files.json(&roots.claude_json);
     let user_settings = files.json(&roots.claude_settings);
     let timeout_secs = timeout_of(user_settings.as_ref());
@@ -390,6 +394,7 @@ pub fn inventory(roots: &ExtRoots, projects: &[PathBuf], command: &dyn Fn(&str) 
         std::slice::from_ref(&user_settings),
         &|n| skill_switch(&roots.claude_settings, n),
         &mut skills,
+        &mut listed,
     );
 
     // Plugins that are turned on.
@@ -439,6 +444,7 @@ pub fn inventory(roots: &ExtRoots, projects: &[PathBuf], command: &dyn Fn(&str) 
                 std::slice::from_ref(&user_settings),
                 &|_| Err(NoSwitch::Plugin(key.clone())),
                 &mut skills,
+                &mut listed,
             );
         }
     }
@@ -543,6 +549,7 @@ pub fn inventory(roots: &ExtRoots, projects: &[PathBuf], command: &dyn Fn(&str) 
             &[local, shared, user_settings.clone()],
             &|n| skill_switch(&local_file, n),
             &mut skills,
+            &mut listed,
         );
     }
 
@@ -557,8 +564,8 @@ pub fn inventory(roots: &ExtRoots, projects: &[PathBuf], command: &dyn Fn(&str) 
         },
         servers,
         skills,
-        // Every JSON file asked for is in the cache, there or not.
-        read: files.cache.into_keys().collect(),
+        // Every JSON file asked for is in the cache, there or not, and every skill folder listed.
+        read: files.cache.into_keys().chain(listed).collect(),
         unreadable: files.unreadable,
         hints: Hints {
             move_server: |name, _| {

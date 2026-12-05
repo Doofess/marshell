@@ -95,8 +95,9 @@ pub fn inventory(roots: &ExtRoots, projects: &[PathBuf], command: &dyn Fn(&str) 
 
     let rules = user.as_ref().map(skill_rules).unwrap_or_default();
     let skills_dir = roots.codex_home.join("skills");
+    // Every skill folder listed goes in `read`, as each plugin's folder of versions does.
     let mut add = |dir: &Path, origin: Origin, prefix: Option<&str>| {
-        for (folder, file) in skill_files(dir) {
+        for (folder, file) in skill_files(dir, &mut inv.read) {
             inv.skills
                 .push(skill_of(&folder, file, origin.clone(), prefix, &config, &rules));
         }

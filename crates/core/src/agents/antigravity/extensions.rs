@@ -108,8 +108,9 @@ pub fn inventory(roots: &ExtRoots, projects: &[PathBuf], command: &dyn Fn(&str) 
         }
     }
 
+    // Every skill folder listed goes in `read`, as the plugins folder does.
     let mut add = |dir: &Path, origin: Origin| {
-        for (folder, file) in skill_files(dir) {
+        for (folder, file) in skill_files(dir, &mut inv.read) {
             inv.skills.push(skill_of(&folder, file, origin.clone()));
         }
     };
