@@ -38,12 +38,12 @@
   gap: 2px;
   padding-block: 6px;
   padding-inline: var(--space-3);
-  border-inline-start: 3px solid transparent;
   cursor: pointer;
 }
+/* The chosen file: a fill and strong text, no bar (#313); the Highlight outline in forced colours is below. */
 .review__file[data-selected] {
   background: var(--selected);
-  border-inline-start: 3px solid var(--accent);
+  color: var(--text-1);
 }
 .review__file:active {
   background: var(--selected);

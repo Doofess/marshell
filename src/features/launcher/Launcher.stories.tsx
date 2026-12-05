@@ -3,7 +3,7 @@ import { useState } from "react";
 import { ThemePair } from "../../design/ThemePair";
 import { DEFAULT_CHOICE, PROJECTS, REMEMBERED } from "./fixtures";
 import { Launcher, type LauncherView } from "./Launcher";
-import { LAUNCH_AGENTS, LAUNCH_SHELLS, applyRemembered, startingText, type LauncherChoice } from "./launchChoice";
+import { LAUNCH_AGENTS, LAUNCH_SHELLS, MODES, applyRemembered, startingText, type LauncherChoice } from "./launchChoice";
 import { missingLine, type ShellOffer } from "./shellAgents";
 
 const meta: Meta = { title: "Launcher", parameters: { layout: "fullscreen" } };
@@ -49,6 +49,9 @@ export const Shells: StoryObj = {
 export const AgentsInTheShell: StoryObj = {
   render: () => <ThemePair label="The second chip lists Just the shell, then the agents the shell can start" stack>{frame({ ...base, agentsOpen: true }, {}, 640)}</ThemePair>,
 };
+export const Modes: StoryObj = {
+  render: () => <ThemePair label="The mode chip opens the modes the agent offers; a caution sign marks the ones that run without asking" stack>{frame({ ...base, modesOpen: true }, {}, 640)}</ThemePair>,
+};
 const UBUNTU: LauncherView = { ...base, choice: { ...DEFAULT_CHOICE, shell: "wsl" }, agentsOpen: true };
 const UBUNTU_MISSING: { label: string; problem: "not_installed" | "not_driven_here" }[] = [
   { label: "Antigravity", problem: "not_installed" },
@@ -80,26 +83,37 @@ export const AfterEnter: StoryObj = {
   ),
 };
 
-/** Try it with the mouse or the keyboard: Tab between the chips, a letter picks a value, Enter opens or picks, arrows move, Esc closes. */
+/** Try it with the mouse or the keyboard: Tab between the chips, a letter picks a value, Enter, Space or Alt+Down opens a chip's dropdown, arrows move, Enter picks, Esc closes. */
 function Live() {
   const [choice, setChoice] = useState<LauncherChoice>(DEFAULT_CHOICE);
   const [query, setQuery] = useState<string | null>(null);
   const [shellsOpen, setShellsOpen] = useState(false);
   const [agentsOpen, setAgentsOpen] = useState(false);
+  const [modesOpen, setModesOpen] = useState(false);
   const [active, setActive] = useState(0);
-  const open = (next: { query?: string | null; shells?: boolean; agents?: boolean }) => {
+  const open = (next: { query?: string | null; shells?: boolean; agents?: boolean; modes?: boolean }) => {
     if (next.query !== undefined) setQuery(next.query);
     setShellsOpen(next.shells === true);
     setAgentsOpen(next.agents === true);
-    setActive(next.shells ? Math.max(0, LAUNCH_SHELLS.findIndex((s) => s.id === choice.shell)) : next.agents ? Math.max(0, LAUNCH_AGENTS.findIndex((p) => p.id === choice.agent) + 1) : 0);
+    setModesOpen(next.modes === true);
+    setActive(
+      next.shells
+        ? Math.max(0, LAUNCH_SHELLS.findIndex((s) => s.id === choice.shell))
+        : next.agents
+          ? Math.max(0, LAUNCH_AGENTS.findIndex((p) => p.id === choice.agent) + 1)
+          : next.modes
+            ? Math.max(0, MODES.indexOf(choice.mode))
+            : 0,
+    );
   };
   return frame(
-    { choice, projects: PROJECTS, query, activeIndex: active, shellsOpen, agentsOpen, remembered: choice.agent !== null ? REMEMBERED[choice.projectId] : undefined },
+    { choice, projects: PROJECTS, query, activeIndex: active, shellsOpen, agentsOpen, modesOpen, remembered: choice.agent !== null ? REMEMBERED[choice.projectId] : undefined },
     {
       onChange: (p) => setChoice((c) => ({ ...c, ...p })),
       onQuery: (q) => open({ query: q }),
       onShells: (o) => open({ shells: o, query: null }),
       onAgents: (o) => open({ agents: o, query: null }),
+      onModes: (o) => open({ modes: o, query: null }),
       onActive: setActive,
       onPick: (id) => {
         setChoice((c) => applyRemembered({ ...c, projectId: id }, REMEMBERED[id]));

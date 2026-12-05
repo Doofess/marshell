@@ -470,21 +470,41 @@
   font-weight: 650;
 }
 .markdown h1 {
+  color: var(--code-token-function);
   font-size: var(--text-20);
 }
 .markdown h2 {
   padding-block-end: var(--space-1);
   border-block-end: 1px solid var(--hairline);
+  color: var(--code-token-keyword);
   font-size: var(--text-15);
 }
 .markdown :is(h3, h4, h5, h6) {
   font-size: var(--text-13);
 }
-.markdown :is(h5, h6) {
-  color: color-mix(in srgb, var(--ink) 70%, var(--paper));
+/* A level has one colour, the same one the editor gives its `#` line (preview/highlight.ts). Bold and size tell levels apart without colour. */
+.markdown h3 {
+  color: var(--code-token-string);
+}
+.markdown h4 {
+  color: var(--code-token-constant);
+}
+.markdown h5 {
+  color: var(--code-token-string-expression);
+}
+.markdown h6 {
+  color: var(--code-token-parameter);
+}
+.markdown strong {
+  color: var(--code-token-constant);
+  font-weight: 650;
+}
+.markdown em {
+  color: var(--code-token-string-expression);
+  font-style: italic;
 }
 .markdown a {
-  color: color-mix(in srgb, var(--accent) 65%, var(--ink));
+  color: var(--code-token-link);
   text-decoration: underline;
   text-underline-offset: 0.18em;
 }
@@ -499,22 +519,28 @@
 .markdown li + li {
   margin-block-start: var(--space-1);
 }
+.markdown li::marker {
+  color: var(--code-token-constant);
+}
 .markdown blockquote {
   padding-inline-start: var(--space-3);
   border-inline-start: var(--stripe) solid var(--hairline);
+  border-inline-start-color: var(--code-token-string-expression);
   color: color-mix(in srgb, var(--ink) 75%, var(--paper));
 }
+/* Inline code is a green on a faint green; a block is plain ink on a faint blue, so the two read apart. */
 .markdown code {
   padding: 0.1em 0.35em;
   border-radius: 4px;
-  background: color-mix(in srgb, var(--ink) 9%, var(--paper));
+  background: color-mix(in srgb, var(--code-token-string) 8%, var(--paper));
+  color: var(--code-token-string);
   font-family: var(--font-mono);
   font-size: 0.92em;
 }
 .markdown pre {
   padding: var(--space-3);
   border-radius: var(--radius);
-  background: color-mix(in srgb, var(--ink) 6%, var(--paper));
+  background: color-mix(in srgb, var(--code-token-function) 7%, var(--paper));
   line-height: 1.5;
   tab-size: 4;
   white-space: pre-wrap;
@@ -522,6 +548,7 @@
 .markdown pre code {
   padding: 0;
   background: none;
+  color: inherit;
   font-size: var(--text-13);
 }
 .markdown hr {

@@ -55,17 +55,32 @@ describe("FilesBody.css", () => {
   });
   it("names only system colours in the forced-colors block", () => {
     const fc = forced();
-    expect(fc).toMatch(/Highlight/);
+    expect(fc).toMatch(/CanvasText/);
     expect(fc).not.toMatch(/var\(/);
   });
   it("draws no scrollbar and no outline: none", () => {
     expect(css).toContain("scrollbar-width: none");
     expect(css).not.toMatch(/outline:\s*none/);
   });
-  it("gives the divider a focus style and keeps hover in the fine-pointer query", () => {
+  it("gives the divider a focus style", () => {
     expect(css).toContain(".files-body__divider:focus-visible");
-    const outside = css.replace(/@media [^{]*\(hover: hover\) and \(pointer: fine\) \{[\s\S]*?\n\}\n/g, "");
-    expect(outside).not.toContain(":hover");
+    expect(rule(".files-body__divider:focus-visible")).toContain("outline:");
+  });
+  it("does not light the divider up on hover or drag, in any colour mode (#315: a line you can drag stays as it is under the mouse)", () => {
+    // The path bar's buttons keep their own hover; only the divider's selectors are looked at.
+    expect(css).not.toMatch(/\.files-body__divider:(hover|active)/);
+    // Its rules, whatever the media query: the divider's own block and the forced-colors one.
+    const dividerBlocks = [...css.matchAll(/\.files-body__divider[^{]*\{[^}]*\}/g)].map((m) => m[0]);
+    expect(dividerBlocks.length).toBeGreaterThan(1);
+    for (const block of dividerBlocks) {
+      expect(block).not.toContain("Highlight");
+      expect(block).not.toContain("--accent;");
+    }
+  });
+  it("keeps the divider's resting colour, hairline or CanvasText in forced colors, and its resize cursor", () => {
+    expect(rule(".files-body__divider")).toContain("background: var(--hairline)");
+    expect(rule(".files-body__divider")).toContain("cursor: col-resize");
+    expect(css).toMatch(/@media \(forced-colors: active\) \{[^@]*\.files-body__divider \{\s*background: CanvasText;/);
   });
   it("follows the writing direction as it is and uses no physical sides", () => {
     // The row already runs right to left there, and the DOM is in reading order: a reversed row would read backwards.

@@ -359,6 +359,9 @@ struct Inner {
     programs_dir: Option<PathBuf>,
     /// Marshell's own default folder, used when `settings.json` names none. None in tests that don't name one.
     default_folder: Option<PathBuf>,
+    /// Set when Marshell's own default folder couldn't be made or written (at start, or when Settings went back to it).
+    /// With Settings naming no folder and the question not yet answered, that is the window's cue to ask for one.
+    default_folder_unusable: AtomicBool,
     /// How many times the Doctor's instruction-file read ran, so a test can tell that only a run reads them.
     #[cfg(test)]
     instr_reads: std::sync::atomic::AtomicUsize,
@@ -543,6 +546,7 @@ impl AppState {
             claude_compact_paths: None,
             programs_dir: None,
             default_folder: None,
+            default_folder_unusable: AtomicBool::new(false),
             #[cfg(test)]
             instr_reads: std::sync::atomic::AtomicUsize::new(0),
             versions: Mutex::new(HashMap::new()),
@@ -753,6 +757,18 @@ impl AppState {
             .expect("with_default_folder runs before the state is shared")
             .default_folder = Some(dir);
         self
+    }
+    /// Records whether Marshell's own default folder could be made and written, the last time it was tried.
+    pub(crate) fn set_default_folder_usable(&self, usable: bool) {
+        self.0.default_folder_unusable.store(!usable, Ordering::Relaxed);
+    }
+    /// Whether the window should ask for a folder now: Marshell's own couldn't be made or written, Settings names no
+    /// folder, and the question wasn't answered before. Doesn't look at the disk.
+    pub(crate) fn default_folder_needs_choice(&self) -> bool {
+        let settings = self.0.settings.lock().unwrap();
+        self.0.default_folder_unusable.load(Ordering::Relaxed)
+            && settings.default_folder.is_none()
+            && !settings.default_folder_asked
     }
     /// The folder Settings names, else Marshell's own. Doesn't look at the disk.
     pub(crate) fn default_folder_path(&self) -> Option<PathBuf> {
@@ -1946,13 +1962,21 @@ pub async fn start(cfg: CoreConfig) -> anyhow::Result<RunningCore> {
         let makes = state.0.settings.lock().unwrap().default_folder.is_none();
         let made = if makes {
             let own = dir.clone();
-            Some(tokio::task::spawn_blocking(move || std::fs::create_dir_all(own)).await)
+            Some(tokio::task::spawn_blocking(move || crate::folders::make_default_folder(&own)).await)
         } else {
             None
         };
+        // A folder that can't be made or written is not made up for: new terminals start in the home folder, and the
+        // window asks the person once for a folder (`DefaultFolder::needs_choice`).
         match made {
-            Some(Ok(Err(e))) => tracing::warn!("could not make the default folder: {e}"),
-            Some(Err(e)) => tracing::warn!("could not make the default folder: {e}"),
+            Some(Ok(Err(e))) => {
+                tracing::warn!("could not make the default folder: {e}");
+                state.set_default_folder_usable(false);
+            }
+            Some(Err(e)) => {
+                tracing::warn!("could not make the default folder: {e}");
+                state.set_default_folder_usable(false);
+            }
             _ => {}
         }
         state = state.with_default_folder(dir);

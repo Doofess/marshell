@@ -43,9 +43,15 @@ describe("Launcher.css", () => {
     expect(rule(".launcher__opt mark")).toContain("font-weight");
     expect(rule(".launcher__opt mark")).toContain("text-decoration");
   });
-  it("marks the active option with a shape as well as a fill: a bar down the side of a row, a line under a program", () => {
-    expect(rule(".launcher__opt[data-active]")).toContain("border-inline-start");
-    expect(rule(".launcher__program[data-active]")).toContain("box-shadow: inset 0 -2px");
+  it("marks the active row and the active program with a fill and the strong foreground, and no coloured bar or line (#313)", () => {
+    for (const sel of [".launcher__opt[data-active]", ".launcher__program[data-active]"]) {
+      const active = rule(sel);
+      expect(active, sel).toMatch(/background:\s*var\(--selected\)/);
+      expect(active, sel).toMatch(/color:\s*var\(--text-1\)/);
+      expect(active, sel).not.toMatch(/border|box-shadow|var\(--accent\)/);
+    }
+    expect(rule(".launcher__opt")).not.toContain("border");
+    expect(rule(".launcher__program")).not.toMatch(/border(?!-radius)|box-shadow/);
   });
   it("uses tokens and logical properties only", () => {
     expect(bare).not.toMatch(/#[0-9a-f]{3,8}\b|rgb\(/i);
@@ -139,6 +145,83 @@ describe("Launcher.css", () => {
     for (const sel of [".launcher__sheet", ".launcher__chip", ".launcher__input", ".launcher__start", ".launcher__program"]) expect(forced, sel).toContain(sel);
     expect(forced).toMatch(/outline:\s*1px solid CanvasText/);
     expect(forced).toMatch(/\[data-active\][^}]*\{[^}]*outline:\s*2px solid Highlight/);
+  });
+  describe("the choice chips' dropdowns (#317)", () => {
+    const noPreference = bare.slice(bare.indexOf("@media (prefers-reduced-motion: no-preference)"), bare.indexOf(FORCED));
+    const keyframes = (name: string) => bare.match(new RegExp(`@keyframes ${name}\\s*\\{((?:[^{}]|\\{[^{}]*\\})*)\\}`))?.[1] ?? "";
+    it("anchors_the_menu_to_its_chip_and_grows_it_up_from_the_chip's_bottom_edge", () => {
+      expect(rule(".launcher__drop")).toMatch(/position:\s*relative/);
+      const menu = rule(".launcher__menu");
+      expect(menu).toMatch(/position:\s*absolute/);
+      expect(menu).toMatch(/inset-block-end:\s*0/);
+      expect(menu).toMatch(/inset-inline-start:\s*0/);
+      expect(menu).toMatch(/min-inline-size:\s*100%/);
+      expect(menu).toMatch(/transform-origin:\s*bottom/);
+      expect(menu).toMatch(/background:\s*var\(--bg-raised\)/);
+      // The menu starts as the chip: a strip as tall as the chip at the bottom edge, which then reveals upward.
+      const open = keyframes("launcher-drop-open");
+      expect(open).toMatch(/from\s*\{[^}]*clip-path:\s*inset\(calc\(100% - var\(--chip-h\)\) 0 0 0/);
+      expect(open).toMatch(/to\s*\{[^}]*clip-path:\s*inset\(0 0 0 0/);
+      expect(menu).toMatch(/--chip-h:\s*28px/);
+      expect(bare).toMatch(/\.launcher__chip,\s*\.launcher__input\s*\{[^}]*min-block-size:\s*28px/);
+    });
+    it("opens_in_the_enter_token_with_an_ease_out_and_closes_in_the_exit_token", () => {
+      expect(noPreference).toMatch(/\.launcher__menu\s*\{[^}]*animation:\s*launcher-drop-open var\(--dur-enter\) var\(--ease-out\)/);
+      expect(noPreference).toMatch(/\.launcher__menu\[data-closing\]\s*\{[^}]*animation:\s*launcher-drop-open var\(--dur-exit\) var\(--ease-out\) reverse forwards/);
+    });
+    it("fades_the_items_in_and_out_with_the_menu", () => {
+      expect(noPreference).toMatch(/\.launcher__menu :is\(\.launcher__program, \.launcher__opt\)\s*\{[^}]*animation:\s*launcher-drop-items var\(--dur-enter\)/);
+      expect(noPreference).toMatch(/\.launcher__menu\[data-closing\] :is\(\.launcher__program, \.launcher__opt\)\s*\{[^}]*animation:\s*launcher-drop-items var\(--dur-exit\)[^;]*reverse forwards/);
+      expect(keyframes("launcher-drop-items")).toMatch(/from\s*\{\s*opacity:\s*0/);
+      expect(keyframes("launcher-drop-items")).toMatch(/to\s*\{\s*opacity:\s*1/);
+    });
+    it("moves_only_when_motion_is_allowed_and_not_switched_off_so_reduced_motion_opens_and_closes_at_once", () => {
+      for (const m of bare.matchAll(/([^{}]+)\{([^{}]*animation:[^{}]*)\}/g)) {
+        if (!/\.launcher__menu/.test(m[1]!)) continue;
+        expect(m[1]!.trim(), "a menu animation outside the motion gate").toMatch(/^:root:not\(\[data-motion="reduce"\]\) /);
+        expect(bare.indexOf(m[0]), "a menu animation outside the no-preference block").toBeGreaterThan(bare.indexOf("@media (prefers-reduced-motion: no-preference)"));
+      }
+      expect(noPreference).toContain(':root:not([data-motion="reduce"]) .launcher__menu');
+      // The one thing under a reduced setting is the menu itself: no transition and no animation in its own rule.
+      expect(rule(".launcher__menu")).not.toMatch(/animation|transition/);
+      expect(shipped.slice(0, shipped.indexOf("@media (prefers-reduced-motion: no-preference)"))).not.toMatch(/\.launcher__(menu|drop)[^{]*\{[^}]*(animation|transition)/);
+    });
+    it("never_ends_hidden_so_the_motion_does_not_hide_content", () => {
+      expect(keyframes("launcher-drop-open")).not.toMatch(/to\s*\{[^}]*(opacity:\s*0|visibility|display)/);
+      expect(rule(".launcher__menu")).not.toMatch(/opacity|visibility/);
+    });
+    it("takes_no_press_while_it_shrinks", () => {
+      expect(bare).toMatch(/\.launcher__menu\[data-closing\]\s*\{[^}]*pointer-events:\s*none/);
+    });
+    it("fits_the_room_above_the_chip_and_scrolls_with_no_scrollbar_when_short_of_it", () => {
+      expect(rule(".launcher__menu")).toMatch(/--menu-room:[^;]*cqb/);
+      expect(rule(".launcher")).toMatch(/container-type:\s*size/);
+      expect(rule(".launcher__programs")).toMatch(/max-block-size:\s*var\(--menu-room\)/);
+      expect(rule(".launcher__programs")).toMatch(/overflow-y:\s*auto/);
+      expect(rule(".launcher__list")).toMatch(/max-block-size:\s*min\(220px, var\(--menu-room\)\)/);
+    });
+    it("opens_downward_from_the_chip's_top_edge_when_the_launcher_sets_data_side_down, with the same motion mirrored (#317)", () => {
+      const down = rule('.launcher__menu[data-side="down"]');
+      expect(down).toMatch(/inset-block-start:\s*0/);
+      expect(down).toMatch(/inset-block-end:\s*auto/);
+      expect(down).toMatch(/transform-origin:\s*top/);
+      expect(keyframes("launcher-drop-open-down")).toMatch(/from\s*\{[^}]*clip-path:\s*inset\(0 0 calc\(100% - var\(--chip-h\)\) 0/);
+      expect(keyframes("launcher-drop-open-down")).toMatch(/to\s*\{[^}]*clip-path:\s*inset\(0 0 0 0/);
+      const motion = bare.slice(bare.indexOf("@media (prefers-reduced-motion: no-preference)"));
+      expect(motion).toMatch(/\.launcher__menu\[data-side="down"\]\s*\{[^}]*animation:\s*launcher-drop-open-down var\(--dur-enter\)/);
+      expect(motion).toMatch(/\.launcher__menu\[data-side="down"\]\[data-closing\]\s*\{[^}]*animation:\s*launcher-drop-open-down var\(--dur-exit\)[^;]*reverse/);
+    });
+    it("lists_the_choices_one_under_another", () => {
+      expect(rule(".launcher__choices")).toMatch(/flex-direction:\s*column/);
+      expect(rule(".launcher__choices")).not.toMatch(/flex-wrap/);
+    });
+    it("draws_the_menu_with_a_border_and_the_active_option_with_highlight_in_forced_colors", () => {
+      const rules = pairs(forced);
+      expect(rules.some((r) => r.sels.includes(".launcher__menu") && /outline:\s*1px solid CanvasText/.test(r.body) && /outline-offset:\s*-1px/.test(r.body))).toBe(true);
+      expect(rules.some((r) => r.sels.includes(".launcher__opt[data-active]") && r.sels.includes(".launcher__program[data-active]") && /outline:\s*2px solid Highlight/.test(r.body) && /outline-offset:\s*-2px/.test(r.body))).toBe(true);
+      // Content stays in the forced palette: nothing in the forced block sets a literal colour or removes the menu.
+      expect(forced).not.toMatch(/\.launcher__menu[^{]*\{[^}]*(display:\s*none|opacity:\s*0|clip-path)/);
+    });
   });
   it("reads the vendor's accent from the sheet, so Start and the line follow the agent", () => {
     expect(rule(".launcher__start")).toContain("background: var(--accent)");

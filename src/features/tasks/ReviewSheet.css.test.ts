@@ -9,9 +9,14 @@ const rule = (s: string) => {
 };
 
 describe("ReviewSheet.css", () => {
-  it("marks the chosen file with a bar on its start edge as well as a fill", () => {
-    expect(rule(".review__file[data-selected]")).toContain("border-inline-start: 3px solid var(--accent)");
-    expect(rule(".review__file[data-selected]")).toContain("background: var(--selected)");
+  // #313 (2026-12-05): the coloured bar belongs to the sidebar's selected terminal alone.
+  it("marks the chosen file with a fill and strong text, and draws no bar on its start edge", () => {
+    const selected = rule(".review__file[data-selected]");
+    expect(selected).toContain("background: var(--selected)");
+    expect(selected).toMatch(/(^|[\s;{])color:\s*var\(--text-1\)/);
+    expect(selected).not.toContain("border-inline-start");
+    expect(selected).not.toContain("var(--accent)");
+    expect(rule(".review__file")).not.toContain("border-inline-start");
   });
   it("keeps the listbox's focus ring visible", () => {
     expect(bare).toContain(".review__files:focus-visible");

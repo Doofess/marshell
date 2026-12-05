@@ -41,6 +41,9 @@ struct FileDoc {
     /// None is Marshell's own folder. A value that is not text, is blank, relative or a share reads as none.
     #[serde(default, deserialize_with = "lenient_default_folder")]
     default_folder: Option<String>,
+    /// True once the one-time default-folder question was answered. Absent is not yet.
+    #[serde(default)]
+    default_folder_asked: bool,
     /// Each value that does not read falls back on its own default.
     #[serde(default, deserialize_with = "lenient_browser")]
     browser: BrowserSettings,
@@ -292,6 +295,7 @@ pub fn load(home: &Path) -> Settings {
         history_limit_days,
         history_backup_dir: doc.history_backup_dir.filter(|dir| !dir.trim().is_empty()),
         default_folder,
+        default_folder_asked: doc.default_folder_asked,
         browser: doc.browser,
         files,
         changes: doc.changes,
@@ -343,6 +347,7 @@ pub fn save(home: &Path, s: &Settings) -> anyhow::Result<()> {
             history_limit_days: s.history_limit_days,
             history_backup_dir: s.history_backup_dir.clone(),
             default_folder: s.default_folder.clone(),
+            default_folder_asked: s.default_folder_asked,
             browser: s.browser.clone(),
             files: s.files.clone(),
             wrap_default_on: true,
@@ -784,6 +789,24 @@ mod tests {
         assert_eq!(load(home.path()).default_folder.as_deref(), Some(path.as_str()));
         save(home.path(), &Settings::default()).unwrap();
         assert_eq!(load(home.path()).default_folder, None);
+    }
+
+    #[test]
+    fn the_default_folder_question_is_remembered_and_starts_unanswered() {
+        let home = tempfile::tempdir().unwrap();
+        assert!(!load(home.path()).default_folder_asked);
+        let s = Settings {
+            default_folder_asked: true,
+            ..Settings::default()
+        };
+        save(home.path(), &s).unwrap();
+        assert!(load(home.path()).default_folder_asked);
+        std::fs::write(
+            crate::paths::settings_file(home.path()),
+            r#"{"version":1,"onboarded":true}"#,
+        )
+        .unwrap();
+        assert!(!load(home.path()).default_folder_asked);
     }
 
     #[test]
