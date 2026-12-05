@@ -66,6 +66,22 @@ export function pressOutside(target: unknown, host: { contains(n: unknown): bool
 }
 
 /**
+ * Focus that moves to a control outside the open dropdown's host (Tab out of it) closes the dropdown, so it never stays open under
+ * another control. Focus with no target (the window lost it, or the control was swapped away) closes nothing.
+ */
+export function focusLeftDrop(related: unknown, host: { contains(n: unknown): boolean } | null): boolean {
+  return pressOutside(related, host);
+}
+
+/**
+ * The open dropdown a key belongs to: the one open, when the key came from inside its host. A key from another control (Enter on
+ * Start, with the dropdown left open) is that control's own, so no dropdown is claiming the arrows and Enter.
+ */
+export function openFor(open: OpenList | null, target: unknown, host: { contains(n: unknown): boolean } | null): OpenList | null {
+  return open !== null && pressOutside(target, host) ? null : open;
+}
+
+/**
  * The chip whose dropdown just closed takes the focus back when it fell to the page (or to the sheet), so Esc and Enter keep
  * working. Null when focus is on something real, when another dropdown opened in its place, or when none had been open.
  */
