@@ -243,11 +243,16 @@ describe("refocus", () => {
     expect(refocus(null, at(0, true, false))).toBeNull();
     expect(refocus(at(1, true, true), at(1, true, true))).toBeNull();
   });
-  it("leaves focus on the chip after a pick, with or without a prompt: a listbox gives focus back to its chip (#317)", () => {
-    expect(refocus(at(0, true, true), at(1, false, true))).toBeNull();
-    expect(refocus(at(1, false, true), at(2, false, true))).toBeNull();
-    expect(refocus(at(0, false, true), at(1, true, true))).toBeNull();
-    expect(refocus(at(1, true, true), at(2, true, true))).toBeNull();
+  it("moves to Start when a pick leaves no prompt, so Enter starts it (not the chip, where Enter reopens the list)", () => {
+    expect(refocus(at(0, true, true), at(1, false, true))).toBe("start");
+    expect(refocus(at(1, false, true), at(2, false, true))).toBe("start");
+  });
+  it("moves to the prompt when an agent with a prompt is picked, so Enter starts it (#317 review)", () => {
+    expect(refocus(at(0, false, true), at(1, true, true))).toBe("prompt");
+    expect(refocus(at(1, true, true), at(2, true, true))).toBe("prompt");
+  });
+  it("never leaves focus on the chip after a pick: Enter there reopens its list instead of launching", () => {
+    for (const prompt of [true, false]) expect(refocus(at(0, prompt, true), at(1, prompt, true))).not.toBeNull();
   });
   it("waits for Start to be enabled, then moves to it", () => {
     expect(refocus(at(0, false, false), at(0, false, false))).toBeNull();

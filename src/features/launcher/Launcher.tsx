@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { AgentMark } from "../../components/AgentMark/AgentMark";
 import { AuxGlyph } from "../../components/StatusGlyph/StatusGlyph";
 import { ADMIN_LABEL, ADMIN_MODE_REASON, BYPASS_ACK_TEXT, WAITING_FOR_ADMIN } from "../../lib/adminCopy";
@@ -33,7 +33,7 @@ import {
 } from "./launchChoice";
 import { effectiveAgent, missingLine, type ShellOffer } from "./shellAgents";
 import { effectiveMode, offeredMode } from "../modes/sessionModes";
-import { adminKeyClaimed, backdropPress, chipLetter, escapeStep, exitDelay, focusReturn, letterPick, listNavKeys, listToClose, menuPresence, nameKeyClaimed, opensDropdown, pressOutside, sheetHandoff, sheetRefocus, stepActive, type OpenList } from "./launcherKeys";
+import { adminKeyClaimed, backdropPress, chipLetter, escapeStep, exitDelay, focusLeftDrop, focusReturn, letterPick, listNavKeys, listToClose, menuPresence, nameKeyClaimed, openFor, opensDropdown, pressOutside, sheetHandoff, sheetRefocus, stepActive, type OpenList } from "./launcherKeys";
 import { menuPlacement, roomAround } from "./menuPlacement";
 import "./Launcher.css";
 import "../sessions/CloseBar.css";
@@ -256,7 +256,7 @@ export function Launcher({ view, onChange, onQuery, onPick, onUsePath, onBrowse,
     const launcher = at.closest(".launcher");
     if (drop === null || launcher === null) return;
     const needed = drop.querySelector(".launcher__programs, .launcher__list")?.scrollHeight ?? 0;
-    const next = { kind: openNow, ...menuPlacement({ ...roomAround(drop.getBoundingClientRect(), launcher.getBoundingClientRect()), needed }) };
+    const next = { kind: openNow, ...menuPlacement({ ...roomAround(drop.getBoundingClientRect(), launcher.getBoundingClientRect(), openNow === "folder" ? "beside" : "cover"), needed }) };
     setPlacement((p) => (p !== null && p.kind === next.kind && p.side === next.side && p.room === next.room ? p : next));
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `sheet` is a ref; the rows' count is what changes a list's height
   }, [openNow, listSize]);
@@ -376,6 +376,10 @@ export function Launcher({ view, onChange, onQuery, onPick, onUsePath, onBrowse,
   useEffect(() => {
     sheet.current?.querySelector('.launcher__menu [role="option"][data-active]')?.scrollIntoView({ block: "nearest" });
   }, [activeIndex, openNow]);
+  // Tab out of the open dropdown closes it (focus that lands on another control), so it is never left open under that control.
+  const dropBlur = (kind: OpenList) => (e: FocusEvent<HTMLDivElement>) => {
+    if (openNow === kind && focusLeftDrop(e.relatedTarget, e.currentTarget)) closeList(kind);
+  };
   const escape = () => {
     const step = escapeStep({ confirm: confirm !== undefined, open: listToClose({ folderOpen, shellsOpen, agentsOpen, modesOpen }) });
     if (step === "back") back();
@@ -396,7 +400,8 @@ export function Launcher({ view, onChange, onQuery, onPick, onUsePath, onBrowse,
       }
       return;
     }
-    const open = openNow;
+    // A key from another control (Tab left the dropdown open) is that control's own, not the list's.
+    const open = openFor(openNow, e.target, sheet.current?.querySelector(".launcher__drop[data-open]") ?? null);
     if (nameKeyClaimed(e, os)) {
       e.preventDefault();
       if (open !== null) closeList(open);
@@ -487,7 +492,7 @@ export function Launcher({ view, onChange, onQuery, onPick, onUsePath, onBrowse,
 
   const folderClosing = closing && shown === "folder";
   const folderMenu = (
-    <div className="launcher__menu" {...placeProps} data-closing={folderClosing || undefined} aria-hidden={folderClosing || undefined} onMouseDown={(e) => e.preventDefault()}>
+    <div className="launcher__menu" {...placeProps} data-beside="" data-closing={folderClosing || undefined} aria-hidden={folderClosing || undefined} onMouseDown={(e) => e.preventDefault()}>
       <ul className="launcher__list" id={id("list")} role={folderClosing ? undefined : "listbox"} aria-label={folderClosing ? undefined : "Folders"}>
         {shownRows.map((row, i) => (
           <li
@@ -605,7 +610,7 @@ export function Launcher({ view, onChange, onQuery, onPick, onUsePath, onBrowse,
         ) : (
           <>
             <div className="launcher__sentence">
-              <div className="launcher__drop" data-open={shellsOpen || undefined}>
+              <div className="launcher__drop" data-open={shellsOpen || undefined} onBlur={dropBlur("shells")}>
                 <button
                   ref={shellChip}
                   type="button"
@@ -636,7 +641,7 @@ export function Launcher({ view, onChange, onQuery, onPick, onUsePath, onBrowse,
                 {shown === "shells" && menu("shells", "shells", "Shells", "shell", shellOptions)}
               </div>
               <span>{agentRun ? " running " : " with "}</span>
-              <div className="launcher__drop" data-open={agentsOpen || undefined}>
+              <div className="launcher__drop" data-open={agentsOpen || undefined} onBlur={dropBlur("agents")}>
                 <button
                   ref={agentChip}
                   type="button"
@@ -662,7 +667,7 @@ export function Launcher({ view, onChange, onQuery, onPick, onUsePath, onBrowse,
                 {shown === "agents" && menu("agents", "agents", `Agents in ${shell.label}`, "agent", agentOptions)}
               </div>
               <span> in </span>
-              <div className="launcher__drop" data-open={folderOpen || undefined}>
+              <div className="launcher__drop" data-open={folderOpen || undefined} onBlur={dropBlur("folder")}>
               {folderOpen ? (
                 <input
                   className="launcher__input"
@@ -698,7 +703,7 @@ export function Launcher({ view, onChange, onQuery, onPick, onUsePath, onBrowse,
               {agentRun && modes.length > 0 && (
                 <>
                   <span> {"·"} </span>
-                  <div className="launcher__drop" data-open={modesOpen || undefined}>
+                  <div className="launcher__drop" data-open={modesOpen || undefined} onBlur={dropBlur("modes")}>
                     <button
                       ref={modeChip}
                       type="button"

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { adminKey, adminKeyClaimed, backdropPress, chipLetter, escapeStep, EXIT_MS, exitDelay, focusFellOut, focusReturn, letterPick, listNavKeys, listToClose, menuPresence, nameKey, nameKeyClaimed, opensDropdown, openFolder, openList, pressOutside, sheetHandoff, sheetRefocus, stepActive } from "./launcherKeys";
+import { adminKey, adminKeyClaimed, backdropPress, chipLetter, escapeStep, EXIT_MS, exitDelay, focusFellOut, focusLeftDrop, focusReturn, letterPick, listNavKeys, listToClose, menuPresence, nameKey, nameKeyClaimed, opensDropdown, openFolder, openFor, openList, pressOutside, sheetHandoff, sheetRefocus, stepActive } from "./launcherKeys";
 
 describe("launcherKeys: which keys move the highlighted option", () => {
   it("in the folder field only Up and Down do: Left and Right move the caret, so a typo can be fixed", () => {
@@ -180,6 +180,27 @@ describe("launcherKeys: a press outside the open dropdown", () => {
   it("nothing_open_or_no_target_means_nothing_to_close", () => {
     expect(pressOutside({}, null)).toBe(false);
     expect(pressOutside(null, host([]))).toBe(false);
+  });
+});
+
+describe("launcherKeys: Tab out of an open dropdown (#317 review)", () => {
+  const host = (inside: unknown[]) => ({ contains: (n: unknown) => inside.includes(n) });
+  const chip = {};
+  const start = {};
+  it("focus_that_moves_to_a_control_outside_the_open_dropdown_closes_it", () => {
+    expect(focusLeftDrop(start, host([chip]))).toBe(true);
+    expect(focusLeftDrop(chip, host([chip]))).toBe(false);
+  });
+  it("focus_that_goes_nowhere_known_closes_nothing", () => {
+    expect(focusLeftDrop(null, host([chip]))).toBe(false);
+    expect(focusLeftDrop(start, null)).toBe(false);
+  });
+  it("a_key_from_outside_the_open_dropdown_is_not_the_dropdown's: Enter on Start starts instead of picking a mode", () => {
+    const h = host([chip]);
+    expect(openFor("modes", chip, h)).toBe("modes");
+    expect(openFor("modes", start, h)).toBeNull();
+    expect(openFor(null, start, h)).toBeNull();
+    expect(openFor("modes", chip, null)).toBe("modes");
   });
 });
 

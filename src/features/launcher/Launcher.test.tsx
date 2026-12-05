@@ -805,6 +805,10 @@ describe("Launcher: the choice chips open dropdowns (#317)", () => {
     expect(wrapped(html(view({ modesOpen: true })), "Mode: Manual", "Modes")).toBe(true);
     expect(html(view({ query: "" }))).toMatch(/<div class="launcher__drop"[^>]*><input[^>]*aria-label="Folder"[^>]*\/><div class="launcher__menu"[^>]*><ul[^>]*role="listbox"[^>]*aria-label="Folders"/);
   });
+  it("only_the_folder_menu_is_anchored_beside_its_field_the_others_cover_their_chip (#317 review)", () => {
+    expect(html(view({ query: "" }))).toMatch(/<div class="launcher__menu"[^>]*data-beside/);
+    for (const open of [{ shellsOpen: true }, { agentsOpen: true }, { modesOpen: true }]) expect(html(view(open))).not.toContain("data-beside");
+  });
   it("the_dropdown_is_in_the_sentence_not_under_it", () => {
     const h = html(view({ shellsOpen: true }));
     // The menu is drawn in the sentence, between the chips, so it can grow from its own chip; the worktree chip comes after it.

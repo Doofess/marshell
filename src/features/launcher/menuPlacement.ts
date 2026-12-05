@@ -19,8 +19,12 @@ export function menuPlacement({ above, below, needed }: { above: number; below: 
 
 /**
  * The room a dropdown has around its chip, in the launcher's own box: above, up to the chip's bottom edge (the menu covers the chip
- * and grows from it); below, down from the chip's top edge. Both keep a margin from the launcher's edge.
+ * and grows from it); below, down from the chip's top edge. Both keep a margin from the launcher's edge. A menu `beside` its field
+ * (the folder's, over a text input that must stay visible) stops at the field's own edges instead: above, up to its top edge;
+ * below, down from its bottom edge.
  */
-export function roomAround(chip: { top: number; bottom: number }, launcher: { top: number; bottom: number }): { above: number; below: number } {
-  return { above: chip.bottom - launcher.top - MENU_MARGIN, below: launcher.bottom - chip.top - MENU_MARGIN };
+export function roomAround(chip: { top: number; bottom: number }, launcher: { top: number; bottom: number }, anchor: "cover" | "beside" = "cover"): { above: number; below: number } {
+  return anchor === "beside"
+    ? { above: chip.top - launcher.top - MENU_MARGIN, below: launcher.bottom - chip.bottom - MENU_MARGIN }
+    : { above: chip.bottom - launcher.top - MENU_MARGIN, below: launcher.bottom - chip.top - MENU_MARGIN };
 }
