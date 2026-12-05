@@ -37,7 +37,7 @@ import { effectiveAgent, firstAgent, offerFor } from "../launcher/shellAgents";
 import { offeredMode } from "../modes/sessionModes";
 import { taskNameFor } from "../tasks/taskName";
 import { appScheme } from "../terminal/terminalTheme";
-import { adminChip, defaultSessionName, programById, sessionNameFor, startingText, WAITING_FOR_ADMIN, type LauncherChoice } from "../launcher/launchChoice";
+import { adminChip, defaultSessionName, MODES, programById, sessionNameFor, startingText, WAITING_FOR_ADMIN, type LauncherChoice } from "../launcher/launchChoice";
 import type { Os } from "../../lib/keymap";
 import { browseFolder, checkState, chooseFolder, latestOnly, createRequest, createThenLaunch, focusStateOf, initialFocus, launchRequest, lostFocus, progressText, refocus, rememberTasks, replansAfter, type FocusState, liveAgents, liveShells, nameSource, preselect, preselectMode, startFailure, startProblem, taskRequest, toLauncherProject, wantsTask } from "./launchPrograms";
 
@@ -89,8 +89,8 @@ export function LiveLauncher({ detections, detectionFailed, endpoint, initialEle
   // How many shell and agent picks were made here: focus moves on after a pick, never after a shell's answer alone.
   const [picks, setPicks] = useState(0);
   // One state for the three lists, so opening one closes the others.
-  const [lists, setLists] = useState<OpenLists>({ query: null, shellsOpen: false, agentsOpen: false });
-  const { query, shellsOpen, agentsOpen } = lists;
+  const [lists, setLists] = useState<OpenLists>({ query: null, shellsOpen: false, agentsOpen: false, modesOpen: false });
+  const { query, shellsOpen, agentsOpen, modesOpen } = lists;
   // What each shell said it can start, asked once per shell per opening and kept under the profile id the answer names. "failed" is under the id asked.
   const [answers, setAnswers] = useState<Record<string, ShellAgents | "failed">>({});
   const asked = useRef(new Set<string>());
@@ -480,7 +480,7 @@ export function LiveLauncher({ detections, detectionFailed, endpoint, initialEle
   return (
     <div ref={root} className="live-app__launcher">
       <Launcher
-        view={{ choice: shown, elevated, bypassAcknowledged, projects, query, pathCheck: shownCheck, activeIndex, shellsOpen, agentsOpen, prompt, name: sessionName, namePlaceholder, taskName, ...(confirm === null ? {} : { confirm }) }}
+        view={{ choice: shown, elevated, bypassAcknowledged, projects, query, pathCheck: shownCheck, activeIndex, shellsOpen, agentsOpen, modesOpen, prompt, name: sessionName, namePlaceholder, taskName, ...(confirm === null ? {} : { confirm }) }}
         shells={shells}
         agents={programs}
         offer={offer}
@@ -511,6 +511,11 @@ export function LiveLauncher({ detections, detectionFailed, endpoint, initialEle
           setLists((l) => openList(l, "agents", open));
           // Row 0 is Just the shell, so an agent's row is one further on.
           if (open) setActiveIndex(Math.max(0, (offer.state === "ready" ? offer.offered : offer.state === "checking" ? programs : []).findIndex((p) => p.id === shown.agent) + 1));
+        }}
+        onModes={(open) => {
+          setLists((l) => openList(l, "modes", open));
+          // The highlight starts on the mode now chosen.
+          if (open) setActiveIndex(Math.max(0, (agentProgram?.modes ?? MODES).indexOf(mode)));
         }}
         onActive={setActiveIndex}
         onPrompt={(text) => {
