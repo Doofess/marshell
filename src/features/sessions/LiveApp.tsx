@@ -131,6 +131,7 @@ import { notify } from "../../lib/api/notify";
 import { jumpCloses, trayClosesOverlay, traySessions, useTray, useTrayActions, type TrayAction } from "../tray/useTray";
 import { CloseDialog } from "../window/CloseDialog";
 import { QuitDialog, quitStopFailed } from "../window/QuitDialog";
+import { LiveDefaultFolderPrompt } from "../settings/DefaultFolderPrompt";
 import { chooseClose as applyCloseChoice } from "../window/closeChoice";
 import type { PaneMode } from "../window/paneLayout";
 import { selectedOnScreen, type Layer, type OnScreenFacts } from "../notifications/onScreen";
@@ -3221,6 +3222,8 @@ export function LiveApp() {
       {runAsk && <ScriptsTrustDialog scripts={runAsk.scripts} busy={runAsk.busy} error={runAsk.error} allowLabel="Allow and run" cancelLabel="Cancel" onAllow={() => void allowRun()} onCancel={() => setRunAsk(null)} />}
       {quitAsk && <QuitDialog count={quitAsk.count} busy={quitAsk.busy} error={quitAsk.error} onQuit={() => void confirmQuit()} onCancel={cancelQuitAsk} />}
       {closeAsk && <CloseDialog busy={closeAsk.busy} error={closeAsk.error} onChoose={(keep) => void chooseClose(keep)} onCancel={cancelCloseAsk} />}
+      {/* Asked once, after the first-run onboarding, when Marshell's own default folder couldn't be made. */}
+      {endpoint && sync && onboardingShown === "done" && <LiveDefaultFolderPrompt endpoint={endpoint} sync={sync} announce={announce} />}
       {saveAsk && <SaveDialog name={lastSegment(saveAsk.path)} onChoose={answerSaveAsk} />}
       {clearData !== null && <ClearDataDialog busy={clearData === "busy"} onClear={() => void clearBrowserData()} onCancel={() => setClearData(null)} />}
     </div>

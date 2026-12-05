@@ -201,12 +201,12 @@ async fn default_folder_answers_path_exists_and_chosen() {
     let app = router(state_in(&tmp.path().join("home"), Some(own.clone())));
     assert_eq!(
         json_get(&app, "/v1/default-folder").await,
-        serde_json::json!({ "path": text(&own), "exists": false, "chosen": false })
+        serde_json::json!({ "path": text(&own), "exists": false, "chosen": false, "needs_choice": false })
     );
     std::fs::create_dir_all(&own).unwrap();
     assert_eq!(
         json_get(&app, "/v1/default-folder").await,
-        serde_json::json!({ "path": text(&own), "exists": true, "chosen": false })
+        serde_json::json!({ "path": text(&own), "exists": true, "chosen": false, "needs_choice": false })
     );
     let settings = Settings {
         default_folder: Some(text(&other)),
@@ -215,7 +215,7 @@ async fn default_folder_answers_path_exists_and_chosen() {
     assert_eq!(put_settings(&app, &settings).await.0, StatusCode::OK);
     assert_eq!(
         json_get(&app, "/v1/default-folder").await,
-        serde_json::json!({ "path": text(&other), "exists": true, "chosen": true })
+        serde_json::json!({ "path": text(&other), "exists": true, "chosen": true, "needs_choice": false })
     );
 }
 
@@ -225,7 +225,7 @@ async fn a_core_with_no_default_folder_answers_none() {
     let app = router(state_in(&tmp.path().join("home"), None));
     assert_eq!(
         json_get(&app, "/v1/default-folder").await,
-        serde_json::json!({ "path": null, "exists": false, "chosen": false })
+        serde_json::json!({ "path": null, "exists": false, "chosen": false, "needs_choice": false })
     );
 }
 
@@ -237,7 +237,7 @@ async fn a_file_where_the_default_folder_should_be_is_reported_missing() {
     let app = router(state_in(&tmp.path().join("home"), Some(own.clone())));
     assert_eq!(
         json_get(&app, "/v1/default-folder").await,
-        serde_json::json!({ "path": text(&own), "exists": false, "chosen": false })
+        serde_json::json!({ "path": text(&own), "exists": false, "chosen": false, "needs_choice": false })
     );
     let tab = create(&app, serde_json::json!({})).await;
     assert_eq!(cwd_of(&app, &tab).await, home_text());
@@ -265,7 +265,7 @@ async fn put_takes_a_default_folder_that_is_there() {
     assert_eq!(put_settings(&app, &settings).await.0, StatusCode::OK);
     assert_eq!(
         json_get(&app, "/v1/default-folder").await,
-        serde_json::json!({ "path": text(&chosen), "exists": true, "chosen": true })
+        serde_json::json!({ "path": text(&chosen), "exists": true, "chosen": true, "needs_choice": false })
     );
 }
 
@@ -314,7 +314,7 @@ async fn going_back_to_marshells_folder_makes_it() {
     assert!(own.is_dir(), "going back to Marshell's folder did not make it");
     assert_eq!(
         json_get(&app, "/v1/default-folder").await,
-        serde_json::json!({ "path": text(&own), "exists": true, "chosen": false })
+        serde_json::json!({ "path": text(&own), "exists": true, "chosen": false, "needs_choice": false })
     );
 }
 
@@ -388,5 +388,112 @@ async fn start_does_not_make_a_chosen_folder() {
         !own.exists(),
         "start made Marshell's folder though Settings names another"
     );
+    core.shutdown();
+}
+
+/// What a running core answers at `/v1/default-folder`.
+async fn answer_of(core: &marshell_core::server::RunningCore) -> serde_json::Value {
+    let (port, token) = (core.endpoint.port, core.endpoint.token.clone());
+    let req = Request::builder()
+        .uri("/v1/default-folder")
+        .header(header::HOST, format!("127.0.0.1:{port}"))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(&router(core.state.clone()), req).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    serde_json::from_str(&body).unwrap()
+}
+
+/// A path that can't be made: a folder under a file.
+fn unmakeable(tmp: &Path) -> PathBuf {
+    let blocker = tmp.join("blocker");
+    std::fs::write(&blocker, "a file").unwrap();
+    blocker.join("Marshell")
+}
+
+#[tokio::test]
+async fn a_folder_that_cannot_be_made_asks_the_person_to_choose_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let own = unmakeable(tmp.path());
+    let core = start(config(&home, Some(own.clone()))).await.unwrap();
+    assert_eq!(
+        answer_of(&core).await,
+        serde_json::json!({ "path": text(&own), "exists": false, "chosen": false, "needs_choice": true })
+    );
+    // Nothing else is made in its place.
+    assert!(!own.exists());
+
+    // Answered, whichever way: it is not asked again.
+    let app = router(core.state.clone());
+    let answered = Settings {
+        default_folder_asked: true,
+        ..Settings::default()
+    };
+    let (port, token) = (core.endpoint.port, core.endpoint.token.clone());
+    let put = Request::builder()
+        .method("PUT")
+        .uri("/v1/settings")
+        .header(header::HOST, format!("127.0.0.1:{port}"))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(serde_json::to_string(&answered).unwrap()))
+        .unwrap();
+    assert_eq!(send(&app, put).await.0, StatusCode::OK);
+    assert_eq!(answer_of(&core).await["needs_choice"], false);
+    core.shutdown();
+}
+
+#[tokio::test]
+async fn an_answer_given_in_an_earlier_run_is_not_asked_again() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let saved = Settings {
+        default_folder_asked: true,
+        ..Settings::default()
+    };
+    std::fs::write(
+        marshell_core::paths::settings_file(&home),
+        serde_json::to_string(&saved).unwrap(),
+    )
+    .unwrap();
+    let core = start(config(&home, Some(unmakeable(tmp.path())))).await.unwrap();
+    assert_eq!(answer_of(&core).await["needs_choice"], false);
+    core.shutdown();
+}
+
+#[tokio::test]
+async fn a_chosen_folder_wins_and_nothing_is_asked() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let chosen = tmp.path().join("chosen");
+    std::fs::create_dir_all(&chosen).unwrap();
+    let saved = Settings {
+        default_folder: Some(text(&chosen)),
+        ..Settings::default()
+    };
+    std::fs::write(
+        marshell_core::paths::settings_file(&home),
+        serde_json::to_string(&saved).unwrap(),
+    )
+    .unwrap();
+    let core = start(config(&home, Some(unmakeable(tmp.path())))).await.unwrap();
+    assert_eq!(
+        answer_of(&core).await,
+        serde_json::json!({ "path": text(&chosen), "exists": true, "chosen": true, "needs_choice": false })
+    );
+    core.shutdown();
+}
+
+#[tokio::test]
+async fn a_folder_that_can_be_made_asks_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let own = tmp.path().join("Marshell");
+    let core = start(config(&home, Some(own.clone()))).await.unwrap();
+    assert_eq!(answer_of(&core).await["needs_choice"], false);
     core.shutdown();
 }

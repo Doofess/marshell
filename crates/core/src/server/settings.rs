@@ -14,7 +14,13 @@ pub async fn default_folder(State(st): State<AppState>) -> Json<DefaultFolder> {
     let chosen = st.0.settings.lock().unwrap().default_folder.is_some();
     let path = st.default_folder_path().map(|p| p.to_string_lossy().into_owned());
     let exists = st.default_folder_now().await.is_some();
-    Json(DefaultFolder { path, exists, chosen })
+    let needs_choice = st.default_folder_needs_choice();
+    Json(DefaultFolder {
+        path,
+        exists,
+        chosen,
+        needs_choice,
+    })
 }
 
 /// Test hook: a test can park the folder check of one folder, to look at what else can run meanwhile.
@@ -98,11 +104,12 @@ pub async fn put(
         drop(current);
         // Back to Marshell's own folder: make it, if the core has one. The path comes from the core's config, never
         // from the request, and a failure is only logged: the save stands and a start falls back to the home folder.
-        if back_to_builtin
-            && let Some(own) = &state.0.default_folder
-            && let Err(e) = std::fs::create_dir_all(own)
-        {
-            tracing::warn!("could not make the default folder: {e}");
+        if back_to_builtin && let Some(own) = &state.0.default_folder {
+            let made = crate::folders::make_default_folder(own);
+            if let Err(e) = &made {
+                tracing::warn!("could not make the default folder: {e}");
+            }
+            state.set_default_folder_usable(made.is_ok());
         }
         anyhow::Ok(None)
     })

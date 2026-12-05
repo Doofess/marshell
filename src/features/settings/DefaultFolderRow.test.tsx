@@ -3,15 +3,15 @@ import { describe, expect, it } from "vitest";
 import type { DefaultFolder } from "../../generated/DefaultFolder";
 import { DefaultFolderRowView } from "./DefaultFolderRow";
 
-const own: DefaultFolder = { path: "C:\\Users\\u\\Marshell", exists: true, chosen: false };
-const mine: DefaultFolder = { path: "D:\\Work\\Start", exists: true, chosen: true };
+const own: DefaultFolder = { path: "C:\\Marshell", exists: true, chosen: false, needs_choice: false };
+const mine: DefaultFolder = { path: "D:\\Work\\Start", exists: true, chosen: true, needs_choice: false };
 const noop = () => {};
 const html = (p: Partial<Parameters<typeof DefaultFolderRowView>[0]> = {}) => renderToStaticMarkup(<DefaultFolderRowView folder={own} error={null} busy={false} onChoose={noop} onReset={noop} {...p} />);
 
 describe("DefaultFolderRowView", () => {
   it("shows the full path, the label and the help line", () => {
     const h = html();
-    expect(h).toContain("C:\\Users\\u\\Marshell");
+    expect(h).toContain("C:\\Marshell");
     expect(h).toContain("Default folder");
     expect(h).toContain("Where the shell panel and new terminals start when no folder is chosen and the shell profile sets none. Marshell makes it when it&#x27;s missing.");
     expect(h).toContain("Choose folder…");
@@ -19,7 +19,7 @@ describe("DefaultFolderRowView", () => {
   it("says Marshell makes the folder only for its own", () => {
     const makes = "Marshell makes it when it&#x27;s missing.";
     const where = "Where the shell panel and new terminals start when no folder is chosen and the shell profile sets none.";
-    for (const folder of [mine, { ...mine, exists: false }, { path: null, exists: false, chosen: false }, null]) {
+    for (const folder of [mine, { ...mine, exists: false }, { path: null, exists: false, chosen: false, needs_choice: false }, null]) {
       const h = html({ folder });
       expect(h).toContain(where);
       expect(h).not.toContain(makes);
@@ -44,7 +44,7 @@ describe("DefaultFolderRowView", () => {
     expect(h).toContain("Couldn&#x27;t read the default folder. Try again in a moment.");
   });
   it("reads Your home folder when the core has none", () => {
-    expect(html({ folder: { path: null, exists: false, chosen: false } })).toContain("Your home folder");
+    expect(html({ folder: { path: null, exists: false, chosen: false, needs_choice: false } })).toContain("Your home folder");
   });
   it("disables both buttons while busy", () => {
     const h = html({ folder: mine, busy: true });
