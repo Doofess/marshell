@@ -1213,8 +1213,8 @@ describe('the resume cap and the lead\'s MCP line (#277)', () => {
 describe("each agent's colour (owner's request, 2026-12-05)", () => {
   // Why: the colour tells agents apart in the transcript, so builders that run in parallel differ, and so do the
   // agents of one ticket's chain (builder or writer, then marshell-reviewer, then merger) and the two writers (owner's
-  // ruling on PR #335, 2026-12-05). The scout, live checker and test runner run in no chain and share freely. Claude
-  // Code accepts only these eight (code.claude.com/docs/en/sub-agents, "color").
+  // ruling on PR #335, 2026-12-05). Claude Code accepts only these eight (code.claude.com/docs/en/sub-agents, "color"),
+  // so with 13 agents one may share a colour with an agent running beside it; only those pairs are guarded.
   const COLOURS = ['red', 'blue', 'green', 'yellow', 'purple', 'orange', 'pink', 'cyan'];
   const AGENT_COLOURS = {
     'shell-builder': 'blue',
