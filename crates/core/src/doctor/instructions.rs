@@ -319,6 +319,15 @@ impl Reader {
         result
     }
 
+    /// Every file this reader was asked to read that the guard let it look at, there or not: what a request during the
+    /// run compares (#309). A refused path (a network share among them) and a file that holds a sign-in are left out.
+    pub fn read_paths(&self) -> impl Iterator<Item = &Path> {
+        self.by_request
+            .iter()
+            .filter(|(path, text)| !matches!(text, Text::Refused) && !holds_secrets(path))
+            .map(|(path, _)| path.as_path())
+    }
+
     /// Whether a folder is there, guarded.
     pub fn is_dir(&mut self, path: &Path) -> bool {
         self.allowed(path) && path.is_dir()

@@ -2,8 +2,9 @@
 //! fix waiting to be applied. A run is the only writer of the report.
 
 use super::measure::Measurements;
+use super::seen::ReadFiles;
 use marshell_protocol::doctor::{DoctorItem, DoctorLastFix, DoctorReport, DoctorSummary};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
 
 /// The fix whose preview was shown and not yet applied.
@@ -15,16 +16,21 @@ pub struct PendingFix {
     pub restart: Vec<String>,
 }
 
-/// The two facts about runs that must change together, so they share one mutex: a request and the end of a run each
+/// The facts about runs that must change together, so they share one mutex: a request and the end of a run each
 /// read and write both under the lock, and neither can slip between the other's read and write. Two atomics would
 /// let a request arrive after a run's last look at `again` and before it cleared `running`, and be lost. The lock is
 /// never held across an `.await`.
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone)]
 pub struct RunFlags {
     /// A run is going.
     pub running: bool,
     /// A request came in during the run: one more run follows it, however many requests there were.
     pub again: bool,
+    /// The files the run that is going read, once it has stamped them; `None` while it is still reading (#309).
+    pub read: Option<Arc<ReadFiles>>,
+    /// Opening the Doctor or Run again joined the run before it stamped its files: when it does, a file written since
+    /// it started means one more run.
+    pub joined: bool,
 }
 
 /// The CLI doctors' run: whether one is going, and what the last one found. Every report carries `items`, so a

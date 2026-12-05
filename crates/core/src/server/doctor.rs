@@ -26,9 +26,10 @@ use crate::doctor::ext::{self, Inventory, Switch};
 use crate::doctor::instr_text::remove_imports;
 use crate::doctor::instructions;
 use crate::doctor::library as doctor_library;
+use crate::doctor::seen::ReadFiles;
 use crate::doctor::{AgentFacts, FileState, PendingFix, checks};
 use crate::doctor::{instr_checks, refnotes};
-use crate::instructions::library::{LevelState, Pick, Place, level_state, plan_edits, take_copy_plan};
+use crate::instructions::library::{Level, LevelState, Pick, Place, level_state, plan_edits, take_copy_plan};
 use crate::paths;
 use crate::profiles::detect::{agent_command, run_wsl_capture};
 use crate::store::{self, Versioned};
@@ -57,11 +58,58 @@ type Fail = (StatusCode, String);
 /// The CLIs the Doctor checks, in the report's order.
 const AGENTS: [&str; 5] = ["claude", "codex", "antigravity", "qwen", "copilot"];
 
-/// `POST /v1/doctor/run`: opening the Doctor and Run again. It joins a run that is going rather than queueing another
-/// (#309); what changes a file (a fix, an undo, Keep my file) asks for its own run with `request_run`.
+/// `POST /v1/doctor/run`: opening the Doctor and Run again. It joins a run that is going rather than queueing another,
+/// unless a file that run read has changed since (#309): the side pane's save, an apply, an Instructions write and an
+/// outside editor ask for no run themselves. What Marshell's Doctor changes (a fix, an undo, Keep my file) asks for its
+/// own run with `request_run`.
 pub async fn run(State(st): State<AppState>) -> (StatusCode, Json<DoctorSummary>) {
-    request_run_with(&st, Arc::new(facts_of), WhileRunning::Join);
+    let asked = st.clone();
+    // Comparing the stamps reads metadata. A check that panicked can't say nothing changed, so one more run follows.
+    let while_running = tokio::task::spawn_blocking(move || on_open(&asked))
+        .await
+        .unwrap_or(Some(WhileRunning::Follow));
+    if let Some(while_running) = while_running {
+        request_run_with(&st, Arc::new(facts_of), while_running);
+    }
     (StatusCode::ACCEPTED, Json(st.doctor().summary.borrow().clone()))
+}
+
+/// What opening the Doctor or Run again does (#309). With no run going it starts one. During a run it joins it unless
+/// a file the run read changed since, when one more run follows. A run that hasn't stamped its files yet is marked as
+/// joined, and decides when it stamps them (`publish_read`); `None` says so. Reads metadata, so callers are off the
+/// async threads. The lock is released before the files are looked at.
+fn on_open(st: &AppState) -> Option<WhileRunning> {
+    let read = {
+        let mut flags = st.doctor().run.lock().unwrap_or_else(|e| e.into_inner());
+        if !flags.running {
+            return Some(WhileRunning::Join);
+        }
+        let Some(read) = flags.read.clone() else {
+            flags.joined = true;
+            return None;
+        };
+        read
+    };
+    Some(if read.changed() {
+        WhileRunning::Follow
+    } else {
+        WhileRunning::Join
+    })
+}
+
+/// The run that is going has stamped the files it read. A request that joined it before this, while a file was
+/// written after the run started, means one more run: that file may have changed after the run read it.
+fn publish_read(st: &AppState, read: ReadFiles) {
+    let doctor = st.doctor();
+    let mut flags = doctor.run.lock().unwrap_or_else(|e| e.into_inner());
+    // `run_once` called outside `start_runs` (a test) has no run to speak for.
+    if !flags.running {
+        return;
+    }
+    if flags.joined && read.unsure() {
+        flags.again = true;
+    }
+    flags.read = Some(Arc::new(read));
 }
 
 /// `POST /v1/doctor/cli`: runs the CLI doctors, or joins the run that is going, and answers 202 with the summary.
@@ -246,6 +294,9 @@ fn start_runs(st: &AppState, while_running: WhileRunning, run: RunOnce) {
             let doctor = st.doctor();
             let mut flags = doctor.run.lock().unwrap_or_else(|e| e.into_inner());
             let again = std::mem::take(&mut flags.again);
+            // The next run, if one follows, has read nothing yet and has no request joined to it.
+            flags.read = None;
+            flags.joined = false;
             // `running` stays true in the summary while another run follows.
             doctor.summary.send_modify(|s| {
                 s.running = again;
@@ -281,19 +332,27 @@ async fn run_once(st: &AppState, read: ReadFacts) -> Result<(u32, u64), u64> {
         Ok(facts) => {
             // The instruction files are read here and nowhere else, in a second blocking read after the facts, with the
             // reference notes' counters beside them. If it fails the report still comes, without them.
+            // Then every file this run read is stamped, so a request during the run can tell whether one changed (#309).
             let facts = Arc::new(facts);
             let read_by = (st.clone(), facts.clone());
-            let (instr, notes, library) = tokio::task::spawn_blocking(move || {
+            let read_started = UNIX_EPOCH + std::time::Duration::from_millis(now);
+            let (instr, notes, library, stamps) = tokio::task::spawn_blocking(move || {
                 let (st, facts) = read_by;
                 let read = doctor_instr::loads(&st, &facts.facts, &facts.distro_homes, &facts.projects);
-                let library = library_items(&st, &facts.distro_homes, &facts.projects);
-                (read, note_totals_of(&st, &facts.projects, now), library)
+                let (library, library_files) = library_items(&st, &facts.distro_homes, &facts.projects);
+                let mut files = config_files_of(&st, &facts);
+                files.extend(read.files.iter().cloned());
+                files.extend(library_files);
+                let stamps = ReadFiles::stamp(files, read_started);
+                (read, note_totals_of(&st, &facts.projects, now), library, stamps)
             })
             .await
             .unwrap_or_else(|e| {
                 tracing::warn!("the doctor could not read the instruction files: {e}");
-                (doctor_instr::InstrRead::default(), Vec::new(), Vec::new())
+                let none = doctor_instr::InstrRead::default();
+                (none, Vec::new(), Vec::new(), ReadFiles::unknown())
             });
+            publish_read(st, stamps);
             let mut items = checks::items(&facts.facts, &facts.stopped, banners_on(st));
             // The last measurement is cloned under the lock, which is released at once.
             let measured = doctor.measure.lock().unwrap_or_else(|e| e.into_inner()).results.clone();
@@ -331,6 +390,47 @@ async fn run_once(st: &AppState, read: ReadFacts) -> Result<(u32, u64), u64> {
             Err(now)
         }
     }
+}
+
+/// The config files a run's facts and inventories came from, there or not: managed.json, each CLI's hooks and settings
+/// files, Codex's `config.toml`, the organisation's file, Copilot CLI's hooks folder, and the MCP servers' and skills'
+/// files. Claude Code's `.claude.json` is left out: Claude Code rewrites it as it runs, many times a minute, so counting
+/// it would make nearly every Run again during a run one more run, which #309 is about.
+fn config_files_of(st: &AppState, gathered: &Gathered) -> Vec<PathBuf> {
+    use crate::agents::antigravity::hooks as agy;
+    use crate::agents::copilot::hooks as copilot_hooks;
+    let mut out = vec![paths::managed_file(&st.0.home)];
+    for f in gathered.facts.iter().filter(|f| f.error.is_none()) {
+        out.push(f.path.clone());
+        out.extend(f.problem_path.clone());
+        out.extend(f.managed_settings.clone());
+        out.push(f.notify.file.clone());
+        out.push(f.notify.settings.clone());
+        match f.agent {
+            "codex" => out.push(f.path.with_file_name("config.toml")),
+            "antigravity" => out.extend(agy_home_of(&f.path).map(|home| agy::settings_path(&home))),
+            // `<copilot home>/hooks/marshell.json`: every file in its folder counts, and `settings.json` beside it.
+            "copilot" => {
+                if let Some(folder) = f.path.parent() {
+                    out.push(folder.to_path_buf());
+                    out.extend(folder.parent().map(copilot_hooks::settings_path));
+                }
+            }
+            _ => {}
+        }
+    }
+    for inventory in &gathered.ext {
+        out.extend(inventory.servers.iter().map(|s| s.file.clone()));
+        out.extend(inventory.skills.iter().map(|s| s.file.clone()));
+        out.extend(inventory.unreadable.iter().map(|(file, _)| file.clone()));
+    }
+    out.retain(|p| p.file_name().is_none_or(|name| name != ".claude.json"));
+    out
+}
+
+/// The user home an Antigravity hooks file is under: `hooks_path` is `<home>/.gemini/config/hooks.json`.
+fn agy_home_of(hooks: &Path) -> Option<PathBuf> {
+    hooks.ancestors().nth(3).map(Path::to_path_buf)
 }
 
 /// What each project's reference-notes counter holds for the last 30 days: the projects that have a note, in the run's
@@ -1296,11 +1396,25 @@ fn library_levels(st: &AppState, distro_homes: &[(String, PathBuf)], projects: &
         .collect()
 }
 
-/// The Doctor's items for the library's copies.
-fn library_items(st: &AppState, distro_homes: &[(String, PathBuf)], projects: &[PathBuf]) -> Vec<DoctorItem> {
+/// The Doctor's items for the library's copies, and the files they came from: each level's docs folder, its docs and
+/// their copies.
+fn library_items(
+    st: &AppState,
+    distro_homes: &[(String, PathBuf)],
+    projects: &[PathBuf],
+) -> (Vec<DoctorItem>, Vec<PathBuf>) {
     let levels = library_levels(st, distro_homes, projects);
     let refs: Vec<(&Place, &LevelState)> = levels.iter().map(|(p, s)| (p, s)).collect();
-    doctor_library::items(&refs)
+    // The folders the docs are listed from (`read_user_docs`, `read_project`): a new doc changes them.
+    let mut files = vec![st.0.home.join("instructions")];
+    for (place, state) in &levels {
+        if let Level::Project { root, .. } = &place.level {
+            files.push(root.join(".marshell").join("instructions"));
+        }
+        files.extend(place.docs.iter().map(|d| d.path.clone()));
+        files.extend(state.copies.iter().map(|c| c.path.clone()));
+    }
+    (doctor_library::items(&refs), files)
 }
 
 /// The edits for the ticked library items, from a fresh read of the docs and copies. Every id is found again in a
@@ -2124,6 +2238,58 @@ pub(in crate::server) mod tests {
         release_tx.send(()).unwrap();
         ends(&summary).await;
         assert_eq!(calls.load(Ordering::SeqCst), 3);
+    }
+
+    // Review of #309: once a run has stamped its files, opening the Doctor again joins it only while none changed.
+    #[test]
+    fn opening_the_doctor_after_the_run_stamped_its_files_joins_it_unless_one_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = state(dir.path());
+        let file = dir.path().join("settings.json");
+        std::fs::write(&file, "{}").unwrap();
+        let old = SystemTime::now() - std::time::Duration::from_secs(60);
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+
+        // No run going: one starts.
+        assert_eq!(on_open(&st), Some(WhileRunning::Join));
+        // A run still reading: the request is joined, and the run decides when it stamps.
+        st.doctor().run.lock().unwrap().running = true;
+        assert_eq!(on_open(&st), None);
+        assert!(st.doctor().run.lock().unwrap().joined);
+
+        st.doctor().run.lock().unwrap().read = Some(Arc::new(ReadFiles::stamp([file.clone()], SystemTime::now())));
+        assert_eq!(on_open(&st), Some(WhileRunning::Join));
+        std::fs::write(&file, "{\"model\": \"x\"}").unwrap();
+        assert_eq!(on_open(&st), Some(WhileRunning::Follow));
+    }
+
+    // Review of #309: a request joined before the run stamped its files, and a file was written after the run started.
+    #[test]
+    fn a_joined_run_that_finds_a_file_written_since_it_started_runs_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = state(dir.path());
+        let started = SystemTime::now();
+        let file = dir.path().join("settings.json");
+        std::fs::write(&file, "{}").unwrap();
+        {
+            let mut flags = st.doctor().run.lock().unwrap();
+            flags.running = true;
+            flags.joined = true;
+        }
+        publish_read(&st, ReadFiles::stamp([file.clone()], started));
+        assert!(st.doctor().run.lock().unwrap().again);
+
+        // Nobody joined: the stamps wait for a request to compare them.
+        let st = state(dir.path());
+        st.doctor().run.lock().unwrap().running = true;
+        publish_read(&st, ReadFiles::stamp([file], started));
+        let flags = st.doctor().run.lock().unwrap().clone();
+        assert!(!flags.again && flags.read.is_some());
     }
 
     // Issue #309: a run that failed left the summary as it was, so the page waited on "Checking…" for good.
