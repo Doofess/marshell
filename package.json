@@ -13,6 +13,7 @@
     "tauri": "tauri",
     "build:hook": "cargo build -p marshell-hook -p marshell-cli -p marshell-host",
     "build:hook:release": "cargo build --release -p marshell-hook -p marshell-cli -p marshell-host",
+    "build:installer": "tauri build --bundles nsis --config src-tauri/tauri.release.conf.json --config scripts/release/local-installer.conf.json",
     "check:generated": "node scripts/check-generated.mjs",
     "fetch:conpty": "node scripts/fetch-conpty.mjs",
     "storybook": "storybook dev -p 6006",
