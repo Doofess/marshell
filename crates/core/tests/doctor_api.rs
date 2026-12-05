@@ -508,15 +508,17 @@ async fn a_second_request_joins_the_run_that_is_going() {
     assert!(r["items"].is_array());
 }
 
-static JOIN_HOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-static JOIN_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// One hold for each test that holds a run, since the tests run at once: `HOLD[n]` and `CALLS[n]` are
+/// `ubuntu_running_held::<n>`'s.
+static HOLD: [std::sync::atomic::AtomicBool; 3] = [const { std::sync::atomic::AtomicBool::new(false) }; 3];
+static CALLS: [std::sync::atomic::AtomicUsize; 3] = [const { std::sync::atomic::AtomicUsize::new(0) }; 3];
 
-/// Ubuntu runs, and a run's read waits here while `JOIN_HOLD` is set: the test holds a run without a real `wsl.exe`.
-fn ubuntu_running_held() -> Vec<String> {
+/// Ubuntu runs, and a run's read waits here while `HOLD[N]` is set: the test holds a run without a real `wsl.exe`.
+fn ubuntu_running_held<const N: usize>() -> Vec<String> {
     use std::sync::atomic::Ordering;
-    JOIN_CALLS.fetch_add(1, Ordering::SeqCst);
+    CALLS[N].fetch_add(1, Ordering::SeqCst);
     let held = std::time::Instant::now();
-    while JOIN_HOLD.load(Ordering::SeqCst) && held.elapsed() < Duration::from_secs(20) {
+    while HOLD[N].load(Ordering::SeqCst) && held.elapsed() < Duration::from_secs(20) {
         std::thread::sleep(Duration::from_millis(5));
     }
     vec!["Ubuntu".into()]
@@ -529,40 +531,67 @@ fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
-// Review of #309: `POST /v1/doctor/run` during a run, with no file changed since it began, is answered by that run. A
-// second full run (about 50 s on a real machine) is what kept the page on "Checking…".
-#[tokio::test]
-async fn a_post_during_a_run_with_no_file_changed_joins_it() {
-    use std::sync::atomic::Ordering;
-    let e = build_with(found, false, Some(ubuntu_running_held));
-    // A managed distro, so every run asks which distros run.
-    install_in_ubuntu(&e, "claude").await;
+/// Longer than the Doctor's margin on a file's time (two seconds): a file last written before this wait reads as
+/// unchanged to a run that starts after it.
+const SETTLED: Duration = Duration::from_millis(2100);
 
-    JOIN_HOLD.store(true, Ordering::SeqCst);
-    let calls = JOIN_CALLS.load(Ordering::SeqCst);
+/// Starts a run held in its read by `ubuntu_running_held::<N>`, and returns once the read has begun. The env must have
+/// a managed distro, so every run asks which distros run.
+async fn hold_a_run<const N: usize>(e: &Env) {
+    use std::sync::atomic::Ordering;
+    HOLD[N].store(true, Ordering::SeqCst);
+    let calls = CALLS[N].load(Ordering::SeqCst);
     let (status, _) = post(&e.app, "/v1/doctor/run", json!({})).await;
     assert_eq!(status, StatusCode::ACCEPTED);
     for _ in 0..400 {
-        if JOIN_CALLS.load(Ordering::SeqCst) > calls {
+        if CALLS[N].load(Ordering::SeqCst) > calls {
             break;
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     assert!(
-        JOIN_CALLS.load(Ordering::SeqCst) > calls,
+        CALLS[N].load(Ordering::SeqCst) > calls,
         "the run never started its read"
     );
+}
 
-    // The run is in its read. Opening the Doctor again, or Run again:
+/// Opening the Doctor again, or Run again, during the held run: answers when the request was made. The held run
+/// reported before it.
+async fn post_during_the_run<const N: usize>(e: &Env) -> u64 {
+    use std::sync::atomic::Ordering;
     tokio::time::sleep(Duration::from_millis(5)).await;
     let asked = now_ms();
     let (status, summary) = post(&e.app, "/v1/doctor/run", json!({})).await;
     assert_eq!(status, StatusCode::ACCEPTED);
     assert_eq!(summary["running"], true, "{summary}");
-    JOIN_HOLD.store(false, Ordering::SeqCst);
-
-    let first = wait_report(&e).await;
+    HOLD[N].store(false, Ordering::SeqCst);
+    let first = wait_report(e).await;
     assert!(first["checked_at_ms"].as_u64().unwrap() < asked, "{first}");
+    asked
+}
+
+/// The report of a run that read its files after `asked`: the run that followed the held one.
+async fn report_read_after(e: &Env, asked: u64) -> Value {
+    for _ in 0..200 {
+        let (_, body) = get(&e.app, "/v1/doctor/report").await;
+        if body["checked_at_ms"].as_u64().is_some_and(|at| at >= asked) {
+            return body;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("no run followed the held one within 10 s");
+}
+
+// Review of #309: `POST /v1/doctor/run` during a run, with no file changed since it began, is answered by that run. A
+// second full run (about 50 s on a real machine) is what kept the page on "Checking…".
+#[tokio::test]
+async fn a_post_during_a_run_with_no_file_changed_joins_it() {
+    let e = build_with(found, false, Some(ubuntu_running_held::<0>));
+    install_in_ubuntu(&e, "claude").await;
+    tokio::time::sleep(SETTLED).await;
+
+    hold_a_run::<0>(&e).await;
+    let asked = post_during_the_run::<0>(&e).await;
     // No run follows it: a run read after `asked` would report within the window, as these runs take about a second.
     for _ in 0..100 {
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -573,6 +602,40 @@ async fn a_post_during_a_run_with_no_file_changed_joins_it() {
             "a second run followed the joined one: report read at {at}, asked at {asked}"
         );
     }
+}
+
+// Review of #309: the person used "Open settings.json", fixed the file and saved it during a run, then opened the
+// Doctor again. The POST joined the run that had read the file before the save, so the fixed row still showed.
+#[tokio::test]
+async fn a_post_during_a_run_after_a_file_it_read_changed_runs_again() {
+    let e = build_with(found, false, Some(ubuntu_running_held::<1>));
+    install_in_ubuntu(&e, "claude").await;
+    std::fs::write(&e.claude, "{not json").unwrap();
+    tokio::time::sleep(SETTLED).await;
+
+    hold_a_run::<1>(&e).await;
+    std::fs::write(&e.claude, "{}").unwrap();
+    let asked = post_during_the_run::<1>(&e).await;
+
+    let r = report_read_after(&e, asked).await;
+    assert!(item(&r, "parse.claude").is_none(), "{:?}", ids(&r));
+}
+
+// Review of #309: a file the run looked for and didn't find, made during the run, is a change too.
+#[tokio::test]
+async fn a_post_during_a_run_after_a_missing_file_it_read_appeared_runs_again() {
+    let e = build_with(found, false, Some(ubuntu_running_held::<2>));
+    install_in_ubuntu(&e, "claude").await;
+    assert!(!e.qwen.exists());
+    tokio::time::sleep(SETTLED).await;
+
+    hold_a_run::<2>(&e).await;
+    std::fs::create_dir_all(e.qwen.parent().unwrap()).unwrap();
+    std::fs::write(&e.qwen, "{not json").unwrap();
+    let asked = post_during_the_run::<2>(&e).await;
+
+    let r = report_read_after(&e, asked).await;
+    assert!(item(&r, "parse.qwen").is_some(), "{:?}", ids(&r));
 }
 
 // ---- the hooks inside WSL distros ----
