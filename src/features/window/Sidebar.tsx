@@ -10,7 +10,7 @@ import { inRenameBox, menuStillValid, sameMenuItems } from "../sidebar/rowMenu";
 import type { RowModel } from "../sidebar/types";
 import { groupBounds, groupedOrder, groupRows } from "../sidebar/grouping";
 import { Peek } from "../peek/Peek";
-import { usePeek } from "../peek/usePeek";
+import { peekFromMenu, usePeek } from "../peek/usePeek";
 import { Fragment, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { commandById, shortcutLabel, type Os } from "../../lib/keymap";
 import type { ShellName } from "../terminal/scriptedShell";
@@ -295,10 +295,10 @@ export function Sidebar({
           anchor={menu.anchor}
           onRun={(itemId) => {
             setMenu(null);
-            // Peek is the sidebar's own: it opens beside the row, and focus goes into it as for Space.
+            // Peek is the sidebar's own: it opens beside the row, and focus goes into it as for Space. The row holds focus meanwhile.
             if (itemId === "peek") {
-              const rowEl = root.current?.querySelector<HTMLElement>(`[data-nav-row="${menu.id}"]`);
-              if (rowEl) peek.open(menu.id, rowEl);
+              const id = menu.id;
+              peekFromMenu(root.current?.querySelector<HTMLElement>(`[data-nav-row="${id}"]`), readScreen !== undefined, (el) => peek.open(id, el));
               return;
             }
             onMenuRun(menu.id, itemId, menu.anchor);

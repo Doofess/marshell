@@ -190,7 +190,10 @@ describe("Peek", () => {
     expect(ids(all)).not.toContain("peek");
     expect(ids(none)).not.toContain("peek");
     const row = FIXTURES[0]!;
-    expect(menuFacts(row.id, { infos: [], rows: [row], profiles: [] }).peekable).toBe(true);
+    expect(menuFacts(row.id, { infos: [], rows: [row], profiles: [], peekable: true }).peekable).toBe(true);
+    // No way to read the screen (no endpoint): the item is hidden, as PLAN says of an item that does not apply.
+    expect(menuFacts(row.id, { infos: [], rows: [row], profiles: [], peekable: false }).peekable).toBe(false);
+    expect(menuFacts(row.id, { infos: [], rows: [row], profiles: [] }).peekable).toBe(false);
   });
 });
 

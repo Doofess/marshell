@@ -10,6 +10,16 @@ export const peekName = (row: { project: string; name: string; twin?: { index: n
 /** The top edge for a popover `height` tall that wants to start at `top`, kept inside a window `viewH` tall. */
 export const clampTop = (top: number, viewH: number, height: number) => Math.max(EDGE, Math.min(top, viewH - height - EDGE));
 
+/**
+ * The row menu's Peek item: the row takes focus first, so focus is never left on the page while the screen is read (a read that
+ * hangs, or no reader, leaves the user on the row, where Esc still works); Peek takes focus from the row when it shows.
+ */
+export function peekFromMenu(rowEl: HTMLElement | null | undefined, canRead: boolean, open: (el: HTMLElement) => void) {
+  if (!rowEl) return;
+  rowEl.focus();
+  if (canRead) open(rowEl);
+}
+
 export type PeekState = {
   id: string;
   rows: string[] | null;

@@ -1708,10 +1708,11 @@ export function LiveApp() {
   const menuItems = useCallback(
     (id: string) =>
       sessionMenuItems(
-        menuFacts(id, { infos, profiles, rows: taskRows, offered: modesOf }),
+        // Peek reads the screen through the endpoint, as the Sidebar's `readScreen` below is wired.
+        menuFacts(id, { infos, profiles, rows: taskRows, offered: modesOf, peekable: !!endpoint }),
         os ?? "windows",
       ),
-    [infos, profiles, taskRows, os, modesOf],
+    [infos, profiles, taskRows, os, modesOf, endpoint],
   );
   // Where focus goes when the mode menu ends without a bar: back to the row or the chip it came from.
   const returnFromModeMenu = (m: { id: string; from: "row" | "chip" }) => {

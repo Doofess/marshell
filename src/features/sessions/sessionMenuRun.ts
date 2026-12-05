@@ -19,6 +19,8 @@ export function menuFacts(
     rows: RowModel[];
     /** The modes the session's agent can switch to; absent means the five. */
     offered?: (agent: string) => readonly Mode[];
+    /** The window can read a session's screen (it has an endpoint). Left out, Peek is not offered: it would open to nothing. */
+    peekable?: boolean;
   },
 ): SessionMenuFacts {
   const info = ctx.infos.find((i) => i.tab_id === id);
@@ -41,7 +43,7 @@ export function menuFacts(
     paused: info !== undefined && info.state.kind === "running" && info.paused,
     unread: isUnread(info),
     markableUnread: canMarkUnread(info, row),
-    peekable: true,
+    peekable: ctx.peekable === true,
   };
 }
 

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { clampTop, peekName, usePeek } from "./usePeek";
+import { clampTop, peekFromMenu, peekName, usePeek } from "./usePeek";
 import { mountHook } from "../../test/hooks";
 
 vi.mock("react", async () => ({ ...await vi.importActual("react"), ...(await import("../../test/hooks")).hooks }));
@@ -31,6 +31,20 @@ describe("usePeek helpers", () => {
     expect(read).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
     h.unmount();
+  });
+  it("peekFromMenu focuses the row before it opens, so focus is never left on the page while the read runs", () => {
+    const calls: string[] = [];
+    const rowEl = { focus: () => calls.push("focus") } as unknown as HTMLElement;
+    peekFromMenu(rowEl, true, () => calls.push("open"));
+    expect(calls).toEqual(["focus", "open"]);
+  });
+  it("peekFromMenu leaves focus on the row when there is no reader, and does nothing without a row", () => {
+    const calls: string[] = [];
+    const rowEl = { focus: () => calls.push("focus") } as unknown as HTMLElement;
+    peekFromMenu(rowEl, false, () => calls.push("open"));
+    expect(calls).toEqual(["focus"]);
+    expect(() => peekFromMenu(null, true, () => calls.push("open"))).not.toThrow();
+    expect(calls).toEqual(["focus"]);
   });
   it("names the dialog by project and name", () => {
     expect(peekName({ project: "billing", name: "api" })).toBe("Peek: billing · api");
