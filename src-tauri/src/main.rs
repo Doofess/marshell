@@ -348,7 +348,77 @@ fn on_close_requested(window: &tauri::Window, api: &tauri::CloseRequestApi) {
     }
 }
 
+/// Whether this is a dev build (`pnpm tauri dev`). The app decides it and tells the core (`CoreConfig::dev_build`):
+/// the core never asks, because its tests are debug builds too.
+fn dev_build() -> bool {
+    cfg!(debug_assertions)
+}
+
+/// The app's identifier: the configured one for a release build, which the installer, updates and uninstall are
+/// keyed to, and `<configured>.dev` for a dev build, so the single-instance plugin and WebView2's data folder keep a
+/// `pnpm tauri dev` run apart from an installed Marshell (#221).
+fn identifier_for(configured: &str, dev: bool) -> String {
+    if dev {
+        format!("{configured}.dev")
+    } else {
+        configured.to_string()
+    }
+}
+
+/// Tauri's context, with a dev build's own identifier. Tauri and its plugins read the identifier from here at run
+/// time, so `tauri.conf.json` keeps the release one.
+fn context() -> tauri::Context<tauri::Wry> {
+    let mut context = tauri::generate_context!();
+    let identifier = identifier_for(&context.config().identifier, dev_build());
+    context.config_mut().identifier = identifier;
+    context
+}
+
+/// A dev build sets `MARSHELL_HOME` to `~/.marshell-dev`, so the core, and the bridge, the command line program, the
+/// host and the agent CLIs it starts, which inherit the variable, never use an installed Marshell's home, even one a
+/// permanently set `MARSHELL_HOME` names. Only in a live check (`MARSHELL_LIVE_CHECK=1`, the owner's ruling of
+/// 2026-12-05) does a set one, its scratch home, win (`paths::dev_home`). Release builds leave it alone.
+fn dev_home() {
+    if dev_build()
+        && let Some(home) = marshell_core::paths::dev_home()
+    {
+        // SAFETY: runs first thing in main, before any other thread exists.
+        unsafe { std::env::set_var(brand::env_var("HOME"), home) };
+    }
+}
+
+/// The core the app starts. A dev build says so (`CoreConfig::dev_build`), so the core never writes the real CLI
+/// configs (#307); `scratch_home` (`paths::scratch_home`) says whether this is a live check (`MARSHELL_LIVE_CHECK=1`)
+/// whose `MARSHELL_HOME` names a scratch home, the only case where the dev fence opens the folders the CLI home
+/// variables name.
+fn core_config(
+    home: std::path::PathBuf,
+    programs_dir: Option<std::path::PathBuf>,
+    in_front: Option<marshell_core::server::InFront>,
+    scratch_home: bool,
+) -> CoreConfig {
+    CoreConfig {
+        home,
+        allowed_origins: allowed_origins(),
+        programs_dir,
+        notify: None,
+        focus: None,
+        notify_paused: Default::default(),
+        window_hidden: Default::default(),
+        in_front,
+        import: marshell_core::history::import::system_roots(),
+        doctor_on_start: true,
+        default_folder: marshell_core::paths::builtin_default_folder(),
+        dev_build: dev_build(),
+        dev_scratch_home: scratch_home,
+    }
+}
+
 fn main() {
+    // First of all: everything below reads the home folder.
+    dev_home();
+    // After `dev_home`: the `~/.marshell-dev` it sets is no scratch home, and outside a live check none is.
+    let scratch_home = marshell_core::paths::scratch_home();
     // A second launch with a link lets the running Marshell take the foreground when the plugin forwards it.
     #[cfg(windows)]
     if link::from_argv(&std::env::args().collect::<Vec<_>>()).is_some() {
@@ -409,7 +479,7 @@ fn main() {
                 tray::theme_changed(window.app_handle());
             }
         })
-        .setup(|app| {
+        .setup(move |app| {
             if let Err(e) = notify::init(app.handle()) {
                 eprintln!("Marshell: banners will not answer clicks: {e}");
             }
@@ -462,19 +532,7 @@ fn main() {
                 }
                 Err(e) => eprintln!("Marshell: could not find the app's own path for the hook bridge: {e}"),
             });
-            let cfg = CoreConfig {
-                home,
-                allowed_origins: allowed_origins(),
-                programs_dir,
-                notify: None,
-                focus: None,
-                notify_paused: Default::default(),
-                window_hidden: Default::default(),
-                in_front: in_front_probe(app.handle()),
-                import: marshell_core::history::import::system_roots(),
-                doctor_on_start: true,
-                default_folder: marshell_core::paths::builtin_default_folder(),
-            };
+            let cfg = core_config(home, programs_dir, in_front_probe(app.handle()), scratch_home);
             let handle = app.handle().clone();
             let supervisor =
                 tauri::async_runtime::block_on(Supervisor::start(cfg, move |event| emit_core_event(&handle, event)))?;
@@ -520,7 +578,7 @@ fn main() {
             browser::browser_screenshot,
             browser::browser_cookies
         ])
-        .build(tauri::generate_context!())
+        .build(context())
         .expect("failed to build the app");
 
     app.run(|handle, event| {
@@ -536,6 +594,29 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    /// A dev build is its own app to the single-instance plugin and WebView2's data folder, so it runs beside an
+    /// installed Marshell. A release build keeps the installer's identifier.
+    #[test]
+    fn a_dev_build_has_an_identifier_of_its_own() {
+        assert_eq!(super::identifier_for("dev.marshell.app", true), "dev.marshell.app.dev");
+        assert_eq!(super::identifier_for("dev.marshell.app", false), "dev.marshell.app");
+        // Tests build like `pnpm tauri dev`, in debug.
+        assert_eq!(super::context().config().identifier, "dev.marshell.app.dev");
+    }
+
+    /// The core the app starts is told it is a dev build, so it never writes the real CLI configs (#307), and whether
+    /// its home is a live check's scratch one. Tests build like `pnpm tauri dev`, in debug.
+    #[test]
+    fn a_debug_app_starts_its_core_as_a_dev_build() {
+        let home = std::path::PathBuf::from("home");
+        let plain = super::core_config(home.clone(), None, None, false);
+        assert!(plain.dev_build);
+        assert!(!plain.dev_scratch_home);
+        let live_check = super::core_config(home, None, None, true);
+        assert!(live_check.dev_build);
+        assert!(live_check.dev_scratch_home);
+    }
+
     /// Debug builds inject Tauri's own Ctrl+Shift+I listener (toggle-devtools.js), which opens DevTools
     /// through a command, past the WebView2 shortcut switch. Denying the command leaves the key to focus mode.
     #[test]

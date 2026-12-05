@@ -203,6 +203,8 @@ mod tests {
             import: None,
             doctor_on_start: false,
             default_folder: None,
+            dev_build: false,
+            dev_scratch_home: false,
         };
         let events: Events = Arc::default();
         let sink = events.clone();
