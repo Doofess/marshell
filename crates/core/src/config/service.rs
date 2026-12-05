@@ -1638,4 +1638,34 @@ mod tests {
         assert!(!preview.can_apply);
         assert!(!settings.exists());
     }
+
+    /// A file a release build refuses for its own reason keeps that reason in a dev build: a managed policy file and
+    /// Marshell's own data are not "outside the scratch folders", they are never written at all.
+    #[test]
+    fn a_dev_build_preview_keeps_the_release_reason_first() {
+        use crate::config::guard::DevFence;
+        use crate::config::preview::DEV_BUILD_DETAIL;
+        use marshell_protocol::config::{FileStatus, RefuseReason};
+        let e = env();
+        let managed = e.root.join("me").join(".claude").join("managed-settings.json");
+        let own = crate::paths::endpoint_file(&e.home);
+        let guard = Guard::new(vec![e.root.clone()], vec![], e.home.clone());
+        let mut dev = ConfigService::with_guard(e.home.clone(), guard);
+        dev.fence_dev_build(DevFence {
+            profile: Some(e.root.join("me")),
+            roots: Vec::new(),
+            scratch_profile: None,
+            claude_settings: None,
+        });
+        for (file, reason) in [(&managed, RefuseReason::Managed), (&own, RefuseReason::MarshellOwn)] {
+            let release = e.svc.preview(changeset(vec![edit(file, set("/a", "1"))]));
+            let dev = dev.preview(changeset(vec![edit(file, set("/a", "1"))]));
+            assert_eq!(dev.files[0].status, release.files[0].status, "{}", file.display());
+            let FileStatus::Refused { reason: got, detail } = &dev.files[0].status else {
+                panic!("{}: {:?}", file.display(), dev.files[0].status);
+            };
+            assert_eq!(*got, reason, "{}", file.display());
+            assert_ne!(detail, DEV_BUILD_DETAIL, "{}", file.display());
+        }
+    }
 }

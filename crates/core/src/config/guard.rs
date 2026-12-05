@@ -28,8 +28,9 @@ pub enum Refusal {
 ///
 /// An allow-list, by the owner's ruling of 2026-12-05: a dev build writes only inside a scratch root, and refuses
 /// everything else (`Refusal::DevBuild`), a project, a share and a WSL distro's folder included. A deny-list of the real
-/// profile's spellings kept opening holes (#323's reviews). The scratch roots exist only when `MARSHELL_HOME` names a
-/// scratch home (`paths::scratch_home_from`), as a live check sets it: then they are `MARSHELL_HOME`,
+/// profile's spellings kept opening holes (#323's reviews). The scratch roots exist only in a live check
+/// (`MARSHELL_LIVE_CHECK=1`, the owner's second ruling of that day) whose `MARSHELL_HOME` names a scratch home
+/// (`paths::scratch_home_from`): then they are `MARSHELL_HOME`,
 /// `MARSHELL_DEFAULT_FOLDER`, the folder `MARSHELL_CLAUDE_SETTINGS` is in, the folders `CLAUDE_CONFIG_DIR`,
 /// `CODEX_HOME`, `COPILOT_HOME` and `QWEN_HOME` name (as each CLI's adapter reads them), and `USERPROFILE` (`HOME`
 /// elsewhere) when it isn't the real profile. On a plain dev run there are none, so it previews but never writes.
@@ -62,8 +63,9 @@ impl DevFence {
     /// `from_env` with the variables and the OS's profile passed in. A blank variable is unset, and a `USERPROFILE`
     /// (`HOME` elsewhere) that is the real profile is no scratch one. With no profile from the OS, `USERPROFILE` is
     /// the real profile; with neither there is no profile, and the fence refuses every write (`profile` None).
-    /// Roots are read only when `scratch` says so and `MARSHELL_HOME` in `env` is a scratch home too, so no caller
-    /// opens them beside `~/.marshell` or `~/.marshell-dev`.
+    /// Roots are read only when `scratch` says so, `env` marks a live check (`paths::live_check_var`) and
+    /// `MARSHELL_HOME` in `env` is a scratch home too, so no caller opens them outside a live check or beside
+    /// `~/.marshell` or `~/.marshell-dev`.
     pub fn from_parts(env: &dyn Fn(&str) -> Option<String>, os_profile: Option<PathBuf>, scratch: bool) -> Self {
         let named = |name: &str| {
             env(name)
@@ -91,8 +93,11 @@ impl DevFence {
             },
         };
         let home = named(&brand::env_var("HOME"));
-        let scratch =
-            scratch && crate::paths::scratch_home_from(home.clone().map(PathBuf::into_os_string), Some(&profile));
+        // Only in a live check (`MARSHELL_LIVE_CHECK=1`): without it, a permanently set `MARSHELL_HOME` and CLI home
+        // variables open nothing (the owner's ruling of 2026-12-05).
+        let live_check = crate::paths::live_check_from(env(&crate::paths::live_check_var()).as_deref());
+        let scratch = scratch
+            && crate::paths::scratch_home_from(home.clone().map(PathBuf::into_os_string), live_check, Some(&profile));
         if !scratch {
             return Self {
                 profile: Some(profile),
@@ -172,8 +177,12 @@ fn resolve_strictly(path: &Path) -> Option<PathBuf> {
 
 /// Whether a path part is one Windows opens by another name: it ends in a dot or a space, which Windows drops, or it
 /// holds a `:`, which names a stream of a file or folder (`x::$INDEX_ALLOCATION` is the folder `x`). A drive's own
-/// `C:` is a prefix, not a part. Refused on every system, since a dev build's fence fails closed.
+/// `C:` is a prefix, not a part. Only Windows does so, as with `os_spelling` and `is_managed_name`: elsewhere such a
+/// name is opened as written (#323's review).
 fn odd_part(part: &Component) -> bool {
+    if !cfg!(windows) {
+        return false;
+    }
     let Component::Normal(name) = part else {
         return false;
     };
@@ -498,6 +507,21 @@ impl Guard {
         if self.fence_refuses(path) {
             return Err(Refusal::DevBuild);
         }
+        self.release_rules(path)
+    }
+
+    /// `check` as a release build runs it: every rule but a dev build's fence. What a dev build may read (#323's
+    /// review: the fence opens nothing to read), and the reason a dev build's refusal names first when a release build
+    /// refuses the path too. It resolves the path, a share's or a distro's included, as a release build does.
+    pub fn check_unfenced(&self, path: &Path) -> Result<PathBuf, Refusal> {
+        if !path.is_absolute() || path.components().any(|c| c == Component::ParentDir) {
+            return Err(Refusal::NotAbsolute);
+        }
+        self.release_rules(path)
+    }
+
+    /// The rules after the `..` check and the fence, which a release build and a dev build share.
+    fn release_rules(&self, path: &Path) -> Result<PathBuf, Refusal> {
         let resolved = resolve(path)?;
         let text = resolved.to_string_lossy();
         let opened = ["agents", "instructions"]
@@ -846,6 +870,20 @@ pub fn denied_for_os() -> Vec<PathBuf> {
 mod tests {
     use super::*;
     use std::fs;
+
+    /// A part ending in a dot or a space, or holding a `:`, is opened by another name only on Windows, so only there is
+    /// it odd. Runs on every OS.
+    #[test]
+    fn only_windows_opens_an_odd_part_by_another_name() {
+        for name in ["x.", "x ", "x::$INDEX_ALLOCATION", ".codex."] {
+            let part = Component::Normal(std::ffi::OsStr::new(name));
+            assert_eq!(odd_part(&part), cfg!(windows), "{name}");
+        }
+        for name in ["x", ".codex", "x.y"] {
+            assert!(!odd_part(&Component::Normal(std::ffi::OsStr::new(name))), "{name}");
+        }
+        assert!(!odd_part(&Component::RootDir));
+    }
 
     /// `root`, plus a guard that allows `root`, denies `root/org` and keeps Marshell's home at `root/home`.
     fn setup() -> (tempfile::TempDir, PathBuf, Guard) {
@@ -1863,8 +1901,9 @@ mod tests {
         assert!(dev.check(&pinned.join(".claude").join("settings.json")).is_ok());
     }
 
-    /// Beside a scratch home, each variable a live check sets names a scratch root; on a plain dev run, or beside a
-    /// default home, none does. A blank variable, or a `USERPROFILE` that is the real profile, names none.
+    /// Beside a scratch home in a live check (`MARSHELL_LIVE_CHECK=1`), each variable a live check sets names a scratch
+    /// root; on a plain dev run, beside a default home, or without the marker, none does. A blank variable, or a
+    /// `USERPROFILE` that is the real profile, names none.
     #[cfg(windows)]
     #[test]
     fn a_dev_fence_reads_the_scratch_roots_only_beside_a_scratch_home() {
@@ -1878,6 +1917,7 @@ mod tests {
             ("COPILOT_HOME", r"D:\lc\copilot"),
             ("QWEN_HOME", r"D:\lc\qwen"),
             ("USERPROFILE", r"D:\lc\user"),
+            ("MARSHELL_LIVE_CHECK", "1"),
         ];
         let fence = DevFence::from_parts(&vars(&pairs), os.clone(), true);
         let mut roots: Vec<String> = fence.roots.iter().map(|r| r.display().to_string()).collect();
@@ -1901,18 +1941,29 @@ mod tests {
             Some(PathBuf::from(r"D:\lc\claude\settings.json"))
         );
 
-        // A plain dev run, or one whose `MARSHELL_HOME` is a default home, has no roots.
+        // A plain dev run, one whose `MARSHELL_HOME` is a default home, and one without the live-check marker (a
+        // permanently set `MARSHELL_HOME` and `CODEX_HOME`) have no roots.
         let mut defaulted = pairs.to_vec();
         defaulted[0] = ("MARSHELL_HOME", r"D:\u\me\.marshell-dev");
-        for (env, scratch) in [(vars(&pairs), false), (vars(&defaulted), true)] {
+        let mut unmarked = pairs.to_vec();
+        unmarked.retain(|(name, _)| *name != "MARSHELL_LIVE_CHECK");
+        let mut not_one = pairs.to_vec();
+        not_one[8] = ("MARSHELL_LIVE_CHECK", "true");
+        for (env, scratch) in [
+            (vars(&pairs), false),
+            (vars(&defaulted), true),
+            (vars(&unmarked), true),
+            (vars(&not_one), true),
+        ] {
             let fence = DevFence::from_parts(&env, os.clone(), scratch);
             assert!(fence.roots.is_empty(), "{:?}", fence.roots);
             assert_eq!((fence.scratch_profile, fence.claude_settings), (None, None));
         }
         // Blank, or the real profile by another case: no scratch profile and no root for it.
+        let marker = ("MARSHELL_LIVE_CHECK", "1");
         for env in [
-            vars(&[("MARSHELL_HOME", r"D:\lc\home"), ("USERPROFILE", "  ")]),
-            vars(&[("MARSHELL_HOME", r"D:\lc\home"), ("USERPROFILE", r"d:\U\ME\")]),
+            vars(&[("MARSHELL_HOME", r"D:\lc\home"), ("USERPROFILE", "  "), marker]),
+            vars(&[("MARSHELL_HOME", r"D:\lc\home"), ("USERPROFILE", r"d:\U\ME\"), marker]),
         ] {
             let fence = DevFence::from_parts(&env, os.clone(), true);
             assert_eq!(fence.scratch_profile, None);
@@ -1996,6 +2047,9 @@ mod tests {
             };
             fs::create_dir_all(folder).unwrap();
         }
+        // A live check sets its marker beside the scratch variables; `guards`' `scratch` still says whether they count.
+        let mut vars = vars;
+        vars.push(("MARSHELL_LIVE_CHECK", PathBuf::from("1")));
         Live {
             _dir: dir,
             out,

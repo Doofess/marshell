@@ -155,8 +155,18 @@ fn refuse<T>(reason: RefuseReason, detail: impl Into<String>) -> Result<T, Refus
 }
 
 /// Where a write to `path` lands (links followed), or why the guard refuses it. The first check of every file.
+/// A dev build's fence refusal gives way to the release rules' own (`Guard::check_unfenced`): a policy settings file,
+/// Marshell's own data or a path outside the allowed folders keeps its reason, and the dev-build sentence is shown only
+/// for a file a release build would write (#323's review).
 fn locate(guard: &Guard, path: &std::path::Path) -> Result<PathBuf, Refused> {
-    let resolved = guard.check(path).map_err(|r| match r {
+    let checked = match guard.check(path) {
+        Err(Refusal::DevBuild) => match guard.check_unfenced(path) {
+            Err(release) => Err(release),
+            Ok(_) => Err(Refusal::DevBuild),
+        },
+        other => other,
+    };
+    let resolved = checked.map_err(|r| match r {
         Refusal::NotAbsolute => (
             RefuseReason::NotAbsolute,
             "The path must be absolute, with no .. parts.".to_string(),

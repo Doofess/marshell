@@ -47,18 +47,31 @@ fn refused_file(path: String, reason: RefuseReason) -> ConfigFile {
 }
 
 /// Reads the file at `path` for the editor. Nothing is read for a path the guard refuses, except a
-/// managed file and a real CLI config a dev build won't write, which are readable but marked so the UI knows they
-/// can't be written.
+/// managed file, which is readable but marked so the UI knows it can't be written. What is read is decided by the
+/// release rules alone (`Guard::check_unfenced`): a dev build's fence opens nothing to read (#323's review), and a file
+/// the release rules allow but the fence refuses is readable and marked unwritable.
 fn read_file(guard: &Guard, given: String) -> ConfigFile {
     let path = Path::new(&given);
+    let fenced = guard.check(path);
+    let dev_refused = fenced == Err(Refusal::DevBuild);
+    let checked = if dev_refused {
+        guard.check_unfenced(path)
+    } else {
+        fenced
+    };
     let mut refused = None;
-    match guard.check(path) {
+    match checked {
         Ok(_) => {}
         Err(Refusal::NotAbsolute) => return refused_file(given, RefuseReason::NotAbsolute),
         Err(Refusal::OutsideAllowed) => return refused_file(given, RefuseReason::OutsideAllowed),
         Err(Refusal::MarshellOwn) => return refused_file(given, RefuseReason::MarshellOwn),
         Err(Refusal::Managed) => refused = Some(RefuseReason::Managed),
-        Err(Refusal::DevBuild) => refused = Some(RefuseReason::OutsideAllowed),
+        // `check_unfenced` never gives it.
+        Err(Refusal::DevBuild) => return refused_file(given, RefuseReason::OutsideAllowed),
+    }
+    if dev_refused {
+        // A managed file keeps its own reason.
+        refused = refused.or(Some(RefuseReason::OutsideAllowed));
     }
     let mut file = ConfigFile {
         path: given.clone(),
@@ -190,5 +203,64 @@ pub async fn restore(State(st): State<AppState>, UrlPath(id): UrlPath<String>) -
         Ok(Some(preview)) => Json(preview).into_response(),
         Ok(None) => not_found("snapshot"),
         Err(e) => failed(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::guard::DevFence;
+
+    /// A stand-in profile with a CLI config in it, a credentials-like file outside every allowed folder and Marshell's
+    /// own endpoint file, and the release guard for them: the profile open, Marshell's home beside it.
+    fn files() -> (tempfile::TempDir, Guard, DevFence, [PathBuf; 3]) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = canonical(dir.path());
+        let profile = root.join("me");
+        let config = profile.join(".claude").join("settings.json");
+        let secret = root.join("elsewhere").join(".credentials.json");
+        let home = root.join("home");
+        let endpoint = crate::paths::endpoint_file(&home);
+        for (file, text) in [
+            (&config, "{\"model\":\"opus\"}"),
+            (&secret, "not a real secret"),
+            (&endpoint, "{}"),
+        ] {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        }
+        let guard = Guard::new(vec![profile.clone()], vec![], home);
+        let fence = DevFence {
+            profile: Some(profile),
+            roots: Vec::new(),
+            scratch_profile: None,
+            claude_settings: None,
+        };
+        (dir, guard, fence, [config, secret, endpoint])
+    }
+
+    fn read(guard: &Guard, path: &Path) -> ConfigFile {
+        read_file(guard, path.to_string_lossy().into_owned())
+    }
+
+    /// A dev build reads by the release rules alone: what a release build won't read (a file outside the allowed
+    /// folders, Marshell's own data) comes back the same, with no content, and what it reads is marked unwritable.
+    #[test]
+    fn a_dev_build_reads_only_what_a_release_build_reads() {
+        let (_dir, release, fence, [config, secret, endpoint]) = files();
+        let dev = release.clone().fenced(fence);
+        for file in [&secret, &endpoint] {
+            let (r, d) = (read(&release, file), read(&dev, file));
+            assert_eq!(r.content, None, "{}", file.display());
+            assert_eq!(d.content, None, "{}", file.display());
+            assert_eq!(d.refused, r.refused, "{}", file.display());
+            assert_eq!(d.exists, r.exists, "{}", file.display());
+        }
+        assert_eq!(read(&dev, &secret).refused, Some(RefuseReason::OutsideAllowed));
+        assert_eq!(read(&dev, &endpoint).refused, Some(RefuseReason::MarshellOwn));
+        let shown = read(&dev, &config);
+        assert_eq!(shown.content.as_deref(), Some("{\"model\":\"opus\"}"));
+        assert_eq!(shown.refused, Some(RefuseReason::OutsideAllowed));
+        assert_eq!(read(&release, &config).refused, None);
     }
 }
