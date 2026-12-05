@@ -79,6 +79,23 @@ describe("DoctorPage", () => {
     expect(h).toContain('aria-busy="true"');
     expect(h).not.toMatch(/aria-live|role="status"|role="alert"/);
   });
+  // Issue #309: opening the page showed only "Checked –" until the check it started had ended, about 50 s.
+  it("running with a last report: shows its time and rows, read-only, under Checking…", () => {
+    const h = page(DOCTOR_KEEP, "running", { elapsedMs: 400, onKeep: noop });
+    expect(h).toContain("Checked 12 s ago");
+    expect(h).toContain("Checking Claude Code, Codex, Antigravity, Qwen Code and Copilot CLI…");
+    expect(h).toContain("Broken");
+    expect(h).toMatch(/<input type="checkbox"[^>]*disabled=""/);
+    expect(h).not.toMatch(/<input type="checkbox"(?![^>]*disabled="")/);
+    expect(h).toMatch(/<button type="button"[^>]*aria-disabled="true"[^>]*>Keep my file<\/button>/);
+    expect(h).not.toContain("Fix ");
+    // The rows stay readable: only the first check, with nothing to show, marks the page busy.
+    expect(h).not.toContain("aria-busy");
+    expect(h).not.toMatch(/aria-live|role="status"|role="alert"/);
+  });
+  it("running with an all-clear last report says All clear", () => {
+    expect(page(DOCTOR_CLEAR, "running", { elapsedMs: 400 })).toContain("All clear");
+  });
   it("shows nothing for the first 150 ms", () => {
     expect(showProgress(150)).toBe(false);
     expect(showProgress(151)).toBe(true);

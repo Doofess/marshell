@@ -1,6 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { fixAnnouncement, shownIssues, undoRefusedAnnouncement } from "./doctorUi";
-import { UNDO_FIXED } from "./fixtures";
+import { checkDoneAnnouncement, fixAnnouncement, shownIssues, undoRefusedAnnouncement } from "./doctorUi";
+import { DOCTOR_CLEAR, DOCTOR_PROBLEMS, DOCTOR_REPORT, UNDO_FIXED } from "./fixtures";
+
+// Issue #309: the rows a person reads change when the page's check ends, so the announcer says so.
+describe("checkDoneAnnouncement", () => {
+  it("counts the Broken and Waste items, as the page's summary does", () => {
+    expect(checkDoneAnnouncement(DOCTOR_REPORT)).toBe("The check found 3 issues.");
+    expect(checkDoneAnnouncement(DOCTOR_CLEAR)).toBe("The check found nothing.");
+    const one = { ...DOCTOR_PROBLEMS, items: DOCTOR_REPORT.items.filter((i) => i.group !== "info").slice(0, 1) };
+    expect(checkDoneAnnouncement(one)).toBe("The check found 1 issue.");
+  });
+});
 
 describe("fixAnnouncement", () => {
   it("says the result the user caused, as an action result", () => {

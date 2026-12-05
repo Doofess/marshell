@@ -20,6 +20,9 @@ export const INITIAL_DOCTOR: DoctorModel = { phase: "running", report: null, sel
 export type DoctorAction =
   | { type: "runStarted" }
   | { type: "runFailed"; message: string }
+  /** The last report, read when the page opens: shown while the check the page started runs. */
+  | { type: "lastLoaded"; report: DoctorReport }
+  /** A check's report: it ends the check. */
   | { type: "reportLoaded"; report: DoctorReport }
   | { type: "toggle"; id: string }
   | { type: "planned"; plan: DoctorFixPlan }
@@ -39,9 +42,14 @@ export type DoctorAction =
 export function doctorReducer(s: DoctorModel, a: DoctorAction): DoctorModel {
   switch (a.type) {
     case "runStarted":
-      return { ...s, phase: "running", plan: null, conflict: false, failure: undefined };
+      // The report stays on screen while the check runs (#309), but not one a fix marked: its fixed rows would read as broken.
+      return { ...s, phase: "running", report: s.phase === "fixed" ? null : s.report, plan: null, conflict: false, failure: undefined };
     case "runFailed":
       return { ...s, phase: "failed", failure: a.message };
+    case "lastLoaded":
+      // Only into an empty running page: a report the check already brought is newer.
+      if (s.phase !== "running" || s.report) return s;
+      return { ...s, report: a.report, selected: initialSelection(a.report) };
     case "reportLoaded":
       if (s.phase === "fixing" || s.phase === "fixed") return s;
       return { ...s, phase: "ready", report: a.report, selected: initialSelection(a.report, s.report ? s.selected : undefined, s.report ?? undefined), failure: undefined };

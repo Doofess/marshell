@@ -1,6 +1,6 @@
 import type { AnnounceKind } from "../../components/a11y/announce-policy";
-import { afterFixMessage } from "./report";
-import type { DoctorLastFix } from "./types";
+import { afterFixMessage, counts } from "./report";
+import type { DoctorLastFix, DoctorReport } from "./types";
 import type { DoctorSummary } from "../../generated/DoctorSummary";
 
 /** The count the sidebar and the tray show: the last check's, and none before a check has ended (no guessed 0). */
@@ -8,6 +8,12 @@ export const shownIssues = (s: DoctorSummary | null): number | undefined => (s &
 
 /** Nothing is drawn for the first 150 ms of a check: a quick one never flashes a progress line. */
 export const showProgress = (elapsedMs: number) => elapsedMs > 150;
+
+/** What the announcer says when the check the page started ends and its rows replace the last report's (#309). */
+export function checkDoneAnnouncement(report: DoctorReport): string {
+  const n = counts(report).issues;
+  return n === 0 ? "The check found nothing." : `The check found ${n} ${n === 1 ? "issue" : "issues"}.`;
+}
 
 /** What the window's announcer says when a fix finishes: the receipt text, as the result of something the user did. */
 export function fixAnnouncement(last: DoctorLastFix): { text: string; kind: AnnounceKind } {

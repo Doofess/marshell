@@ -14,7 +14,7 @@ import { cliDoneAnnouncement } from "./cliDoctors";
 import { measureDoneAnnouncement } from "./measure";
 import { useClickRun } from "./useClickRun";
 import { planRestarts, skippedReceipt } from "./doctorRestart";
-import { fixAnnouncement, undoRefusedAnnouncement } from "./doctorUi";
+import { checkDoneAnnouncement, fixAnnouncement, undoRefusedAnnouncement } from "./doctorUi";
 import { keepDone, keepFocusKey, keepFocusLost, pressKeep } from "./keep";
 import { selectedFixable } from "./report";
 import type { DoctorItem, DoctorOpen } from "./types";
@@ -41,7 +41,7 @@ export type LiveDoctorProps = {
 };
 
 /**
- * The Doctor over the live window: opening it runs a check, and everything it changes goes through the core's preview and apply.
+ * The Doctor over the live window: opening it shows the last report and runs a check, and everything it changes goes through the core's preview and apply.
  * The page, the fix sheet and the toast are Task 7's components; this keeps their state (`doctorReducer`) and makes the calls.
  */
 export function LiveDoctor({ endpoint, summary, infos, isWorking, actions, announce, onOpenAgents, onOpenFile, onClose }: LiveDoctorProps) {
@@ -66,11 +66,22 @@ export function LiveDoctor({ endpoint, summary, infos, isWorking, actions, annou
     return () => clearInterval(id);
   }, []);
 
+  // The phase as last drawn, so a report that ends the page's own check is announced and no other is.
+  const phase = useRef(m.phase);
+  phase.current = m.phase;
+  // Through a ref: the open effect hangs on `load`, and a new `announce` must not start another check.
+  const say = useRef(announce);
+  say.current = announce;
+
   const load = useCallback(async () => {
     if (!endpoint) return;
     try {
       const report = await doctorReport(endpoint);
-      if (report) dispatch({ type: "reportLoaded", report });
+      if (!report) return;
+      const ended = phase.current === "running";
+      dispatch({ type: "reportLoaded", report });
+      // The rows a person may be reading change under them (#309).
+      if (ended) say.current(checkDoneAnnouncement(report));
     } catch (e) {
       dispatch({ type: "runFailed", message: message(e) });
     }
@@ -89,11 +100,14 @@ export function LiveDoctor({ endpoint, summary, infos, isWorking, actions, annou
     }
   }, [endpoint, load]);
 
-  // Opening the page runs the check and reads the last fix, so Undo last fix is in the header after a restart.
+  // Opening the page runs the check, shows the last report while it runs (#309), and reads the last fix, so Undo last fix is
+  // in the header after a restart. The core joins a check that is already going rather than queueing another.
   const seen = useRef(summary?.checked_at_ms);
   useEffect(() => {
     void run();
-    if (endpoint) lastFix(endpoint).then((fix) => dispatch({ type: "undoLoaded", fix }), () => {});
+    if (!endpoint) return;
+    doctorReport(endpoint).then((report) => report && dispatch({ type: "lastLoaded", report }), () => {});
+    lastFix(endpoint).then((fix) => dispatch({ type: "undoLoaded", fix }), () => {});
   }, [endpoint, run]);
 
   // A run that finishes while the page is open (a newer `checked_at_ms`) loads its report.

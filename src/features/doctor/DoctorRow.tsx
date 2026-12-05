@@ -96,7 +96,7 @@ export function DoctorRow({ item, fixed = false, checked = false, disabled = fal
         )}
         {item.action && (
           <div>
-            {/* aria-disabled, not disabled: the pressed button keeps the focus while its request runs. Off too while a fix is applied. */}
+            {/* aria-disabled, not disabled: the pressed button keeps the focus while its request runs. Off too while a fix is applied or a check runs (`fixing`). */}
             <button type="button" className="doctor__btn" data-doctor-keep={keepFocusKey(item)} aria-label={keepName(item.action, item.title, keeping)} aria-disabled={keeping || fixing ? "true" : undefined} onClick={keeping || fixing ? undefined : () => onKeep?.(item)}>
               {keepLabel(item.action, keeping)}
             </button>

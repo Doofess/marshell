@@ -56,8 +56,10 @@ type Fail = (StatusCode, String);
 /// The CLIs the Doctor checks, in the report's order.
 const AGENTS: [&str; 5] = ["claude", "codex", "antigravity", "qwen", "copilot"];
 
+/// `POST /v1/doctor/run`: opening the Doctor and Run again. It joins a run that is going rather than queueing another
+/// (#309); what changes a file (a fix, an undo, Keep my file) asks for its own run with `request_run`.
 pub async fn run(State(st): State<AppState>) -> (StatusCode, Json<DoctorSummary>) {
-    request_run(&st);
+    request_run_with(&st, Arc::new(facts_of), WhileRunning::Join);
     (StatusCode::ACCEPTED, Json(st.doctor().summary.borrow().clone()))
 }
 
@@ -180,16 +182,26 @@ pub async fn report(State(st): State<AppState>) -> Response {
     }
 }
 
-/// Starts a run of the checks unless one is going, in which case the request joins that run. The summary reads
+/// Starts a run of the checks unless one is going, in which case one more run follows that one. The summary reads
 /// `running` as soon as this returns. Needs a Tokio runtime.
 pub(crate) fn request_run(st: &AppState) {
-    request_run_with(st, Arc::new(facts_of));
+    request_run_with(st, Arc::new(facts_of), WhileRunning::Follow);
 }
 
 /// Reads what the checks need, off the async threads. A test swaps it to hold a run.
 type ReadFacts = Arc<dyn Fn(&AppState) -> Gathered + Send + Sync>;
 
-fn request_run_with(st: &AppState, read: ReadFacts) {
+/// What a request does when a run is going.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WhileRunning {
+    /// One more run follows it: something changed after the run may have read it (a fix, an undo, Keep my file, the CLI
+    /// doctors' or a measurement's results).
+    Follow,
+    /// The request is answered by the run that is going: opening the Doctor and Run again changed nothing (#309).
+    Join,
+}
+
+fn request_run_with(st: &AppState, read: ReadFacts, while_running: WhileRunning) {
     let doctor = st.doctor();
     {
         // `running` and `again` change together under one lock (see `RunFlags`), and the summary is updated under it
@@ -197,8 +209,10 @@ fn request_run_with(st: &AppState, read: ReadFacts) {
         let mut flags = doctor.run.lock().unwrap_or_else(|e| e.into_inner());
         if flags.running {
             // A fix may have been applied after this run read its files: one more run follows it, however many
-            // requests arrive meanwhile.
-            flags.again = true;
+            // requests arrive meanwhile. A request that changed nothing is answered by the run that is going.
+            if while_running == WhileRunning::Follow {
+                flags.again = true;
+            }
             return;
         }
         flags.running = true;
@@ -2006,11 +2020,11 @@ pub(in crate::server) mod tests {
         });
 
         let mut summary = st.doctor().summary.subscribe();
-        request_run_with(&st, read.clone());
+        request_run_with(&st, read.clone(), WhileRunning::Follow);
         started_rx.await.unwrap();
         // Two requests during one run still cause one more run.
-        request_run_with(&st, read.clone());
-        request_run_with(&st, read.clone());
+        request_run_with(&st, read.clone(), WhileRunning::Follow);
+        request_run_with(&st, read.clone(), WhileRunning::Follow);
         release_tx.send(()).unwrap();
         tokio::time::timeout(Duration::from_secs(10), summary.wait_for(|s| !s.running))
             .await
@@ -2022,6 +2036,68 @@ pub(in crate::server) mod tests {
         let failed = report.items.iter().find(|i| i.id == "error.claude").unwrap();
         assert_eq!(failed.detail, "read 2");
         assert!(!st.doctor().summary.borrow().running);
+    }
+
+    // Issue #309: opening the Doctor, or Run again, during a run queued a second full run of about 50 s.
+    #[tokio::test]
+    async fn run_again_during_a_run_joins_it_and_a_fix_still_runs_after_it() {
+        use std::sync::Mutex;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let st = state(dir.path());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (started_tx, mut started_rx) = tokio::sync::mpsc::unbounded_channel::<usize>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let release_rx = Mutex::new(release_rx);
+        let counter = calls.clone();
+        // Every read says it started, then waits for the test to let it go.
+        let read: ReadFacts = Arc::new(move |st| {
+            let n = counter.fetch_add(1, Ordering::SeqCst) + 1;
+            let _ = started_tx.send(n);
+            release_rx.lock().unwrap().recv().unwrap();
+            Gathered {
+                facts: facts_with(st, |_, _| Err((StatusCode::INTERNAL_SERVER_ERROR, "held".to_string()))),
+                stopped: Vec::new(),
+                ext: Vec::new(),
+                ext_homes: Vec::new(),
+                distro_homes: Vec::new(),
+                usage: Default::default(),
+                projects: Vec::new(),
+            }
+        });
+        let ends = |summary: &tokio::sync::watch::Receiver<DoctorSummary>| {
+            let mut summary = summary.clone();
+            async move {
+                tokio::time::timeout(Duration::from_secs(10), summary.wait_for(|s| !s.running))
+                    .await
+                    .expect("the runs end")
+                    .unwrap();
+            }
+        };
+        let summary = st.doctor().summary.subscribe();
+
+        // Run again twice during a run: no second run.
+        request_run_with(&st, read.clone(), WhileRunning::Join);
+        assert_eq!(started_rx.recv().await, Some(1));
+        request_run_with(&st, read.clone(), WhileRunning::Join);
+        request_run_with(&st, read.clone(), WhileRunning::Join);
+        assert!(st.doctor().summary.borrow().running);
+        release_tx.send(()).unwrap();
+        ends(&summary).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // A fix during a run is still followed by one more run, which a Run again after it joins.
+        request_run_with(&st, read.clone(), WhileRunning::Join);
+        assert_eq!(started_rx.recv().await, Some(2));
+        request_run_with(&st, read.clone(), WhileRunning::Follow);
+        request_run_with(&st, read.clone(), WhileRunning::Join);
+        release_tx.send(()).unwrap();
+        assert_eq!(started_rx.recv().await, Some(3));
+        release_tx.send(()).unwrap();
+        ends(&summary).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
     }
 
     #[tokio::test]

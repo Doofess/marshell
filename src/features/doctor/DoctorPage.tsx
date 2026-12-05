@@ -48,8 +48,8 @@ export type DoctorPageProps = {
 };
 
 /**
- * The Doctor page: one report in three groups, one combined fix for the rows that are checked. Nothing is drawn for the first
- * 150 ms of a check; a failure says why and offers Run again; after a fix each fixed row says Fixed in words, the receipt toast
+ * The Doctor page: one report in three groups, one combined fix for the rows that are checked. While a check runs the last
+ * report stays listed, read-only, and "Checking…" shows after the first 150 ms; a failure says why and offers Run again; after a fix each fixed row says Fixed in words, the receipt toast
  * floats for 10 seconds and then Undo last fix stays in the header. Info (managed settings) is listed and never has a control.
  */
 export function DoctorPage({ report, phase, selected, undo, nowMs, elapsedMs = 0, failure, onToggle, onFix, onRunAgain, cliRunning, onRunCliDoctors, measuring, onMeasure, onUndo, onShowDifferences, onOpenAgents, onOpenFile, onRestart, onKeep, keeping, keepError }: DoctorPageProps) {
@@ -61,10 +61,13 @@ export function DoctorPage({ report, phase, selected, undo, nowMs, elapsedMs = 0
   // A record read back when the page opens (after a restart) shows in the header too; its toast is long gone or never shown.
   const rawOffer = (phase === "fixed" || phase === "ready") && undo ? undoOffer(undoState(undo), nowMs) : undefined;
   const offer = rawOffer && phase !== "fixed" && rawOffer.kind === "toast" ? { kind: "header" as const, text: "Undo last fix" } : rawOffer;
-  const clear = !!report && report.items.length === 0 && phase === "ready";
+  // While a check runs, the last report stays on screen, read-only, until the check's own report replaces it (#309).
+  const clear = !!report && report.items.length === 0 && (phase === "ready" || phase === "running");
   const clearCopy = EMPTY_STATES.find((e) => e.id === "doctor-clear")!;
   const checked = report ? `${Math.max(0, Math.round((nowMs - report.checked_at_ms) / 1000))} s ago` : "–";
-  const listed = !!report && phase !== "running" && phase !== "failed";
+  const listed = !!report && phase !== "failed";
+  // Busy only while nothing can be read yet (the first check) or a fix is written: rows on screen stay readable.
+  const busy = (phase === "running" && !report) || phase === "fixing";
 
   const actions =
     phase === "running" ? null : (
@@ -105,7 +108,7 @@ export function DoctorPage({ report, phase, selected, undo, nowMs, elapsedMs = 0
   return (
     <div className="doctor">
       <Page title="Doctor" subtitle={`Checked ${checked}`} actions={actions}>
-        <div className="doctor__body" aria-busy={phase === "running" || phase === "fixing" ? "true" : undefined}>
+        <div className="doctor__body" aria-busy={busy ? "true" : undefined}>
           {phase === "running" && showProgress(elapsedMs) && <p className="doctor__progress">Checking Claude Code, Codex, Antigravity, Qwen Code and Copilot CLI…</p>}
           {phase === "failed" && <p className="doctor__failed">The doctor could not run: {failure}</p>}
           {keepError && <p className="doctor__failed">{keepError}</p>}
@@ -135,7 +138,7 @@ export function DoctorPage({ report, phase, selected, undo, nowMs, elapsedMs = 0
                 </h2>
                 <ul className="doctor__list">
                   {g.items.map((i) => (
-                    <DoctorRow key={i.id} item={i} fixed={fixedIds.has(i.id)} checked={selected.has(i.id)} disabled={phase !== "ready"} fixing={phase === "fixing"} keeping={keeping === i.id} onToggle={onToggle} onOpenAgents={onOpenAgents} onOpenFile={onOpenFile} onKeep={onKeep} />
+                    <DoctorRow key={i.id} item={i} fixed={fixedIds.has(i.id)} checked={selected.has(i.id)} disabled={phase !== "ready"} fixing={phase === "fixing" || phase === "running"} keeping={keeping === i.id} onToggle={onToggle} onOpenAgents={onOpenAgents} onOpenFile={onOpenFile} onKeep={onKeep} />
                   ))}
                 </ul>
               </section>
