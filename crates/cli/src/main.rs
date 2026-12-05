@@ -151,8 +151,9 @@ struct Launch {
     os_profile: Option<PathBuf>,
     /// A dev build's (#307), `None` in a release build: a debug `marshell uninstall` (one a `pnpm tauri dev` run copied
     /// into its home, run from a dev tab) never takes an installed Marshell's hooks out of the real CLI configs. It
-    /// opens the folders the CLI home variables name only when `MARSHELL_HOME` names a scratch home (a live check):
-    /// on a plain run they are the person's real configs. With no profile it refuses every write.
+    /// writes only under the scratch roots the variables name, the same allow-list as the app's (`DevFence`), and
+    /// there are roots only when `MARSHELL_HOME` names a scratch home (a live check): a plain run writes nothing.
+    /// With no profile it refuses every write.
     fence: Option<DevFence>,
 }
 
@@ -271,23 +272,43 @@ mod tests {
         }
     }
 
-    /// The owner's ruling (2026-12-05): a dev CLI's fence opens the folder `MARSHELL_CLAUDE_SETTINGS` (or another CLI
-    /// home variable) names only when `MARSHELL_HOME` names a scratch home, as a live check sets it. On a plain run,
-    /// and on the dev home a dev app hands its tabs, the variable names the person's real config.
+    /// The owner's ruling (2026-12-05): a dev CLI writes only under the scratch roots the variables name, the app's
+    /// allow-list, and there are roots only when `MARSHELL_HOME` names a scratch home, as a live check sets it. On a
+    /// plain run, and on the dev home a dev app hands its tabs, it writes nothing: not what `CODEX_HOME` names, and
+    /// not a project.
     #[test]
-    fn a_dev_cli_honours_the_cli_home_variables_only_beside_a_scratch_home() {
+    fn a_dev_cli_writes_only_under_scratch_roots_beside_a_scratch_home() {
+        use marshell_core::config::guard::{Guard, Refusal};
         let root = tempfile::tempdir().unwrap();
-        let profile = root.path().join("me");
-        let settings = root.path().join("lc").join("claude.json");
-        let named = settings.to_string_lossy().into_owned();
-        let dev_home = profile.join(".marshell-dev").to_string_lossy().into_owned();
-        let scratch = root.path().join("lc").join("home").to_string_lossy().into_owned();
+        let root = marshell_core::projects::canonical(root.path());
+        let profile = root.join("me");
+        let (codex, project) = (root.join("lc").join("codex"), root.join("proj"));
+        let settings = root.join("lc").join("claude").join("claude.json");
+        let text = |path: &PathBuf| path.to_string_lossy().into_owned();
+        let dev_home = text(&profile.join(".marshell-dev"));
+        let scratch = text(&root.join("lc").join("home"));
         for (home, opens) in [(None, false), (Some(dev_home), false), (Some(scratch), true)] {
-            let mut pairs = vec![("MARSHELL_CLAUDE_SETTINGS", named.clone())];
+            let mut pairs = vec![
+                ("MARSHELL_CLAUDE_SETTINGS", text(&settings)),
+                ("CODEX_HOME", text(&codex)),
+            ];
             pairs.extend(home.clone().map(|home| ("MARSHELL_HOME", home)));
             let fence = Launch::of(true, &vars(&pairs), Some(profile.clone())).fence.unwrap();
             assert_eq!(fence.claude_settings.is_some(), opens, "{home:?}");
-            assert_eq!(fence.real_named.contains(&settings), !opens, "{home:?}");
+            assert_eq!(!fence.roots.is_empty(), opens, "{home:?}");
+            let release = Guard::new(
+                vec![profile.clone(), codex.clone(), project.clone()],
+                vec![],
+                root.join("lc").join("home"),
+            );
+            let dev = release.clone().fenced(fence);
+            for file in [codex.join("hooks.json"), settings.clone()] {
+                let expected = if opens { Ok(()) } else { Err(Refusal::DevBuild) };
+                assert_eq!(dev.check(&file).map(|_| ()), expected, "{home:?} {}", file.display());
+            }
+            let file = project.join("AGENTS.md");
+            assert!(release.check(&file).is_ok(), "{}", file.display());
+            assert_eq!(dev.check(&file), Err(Refusal::DevBuild), "{home:?}");
         }
     }
 }
