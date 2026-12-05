@@ -27,6 +27,16 @@ Measured from the path in `agents.ts` (1.4-unit cells on the 24-unit view box), 
 - Arms 2 cells tall, 5 cells below the top (ref y 22 to 29, 17 px below the top): match.
 - Eye holes: 1 cell wide, starting 2 cells below the top (ref 3 px wide, 8 px tall: about 2.3 cells, starting 8 px, about 2.3 cells, below the top). As checked, they were 3 cells tall, one cell taller than the reference's, and read as long slits at 20 px. Commit abebb85d cut them to 2 cells, which matches; the screenshots predate that fix.
 
+## Render check on 19634146
+
+The critter as shipped (the `crispEdges` rule from the round-1 review) was rendered over CDP at 12, 16 and 20 px, at device scale 1 and 1.25.
+
+- Both eye holes and all four legs were visible in every crop.
+- 12 and 16 px at scale 1 were soft but complete; 20 px was crisp.
+- A walking frame at 12 px, scale 1.25, showed the body, both eyes, and two legs on the ground with the other pair lifted.
+
+The contact sheet was not kept in the repo.
+
 ## Findings
 
 1. **Forced colors is not provable by emulation.** The mark has no `forced-colors` rule and the emulation does not recolour it. Confirm with a real high-contrast theme, with the owner.

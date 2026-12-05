@@ -171,7 +171,7 @@ Stories are fed by `fake-agent` scenario scripts, so the same 5-agent run drives
 
 **Comfortable row, 56 px** (there is no compact density; the two modes are comfortable and expanded):
 - 3 px brand stripe flush left
-- 14 px padding, then the **agent mark** in a 16 px box: the vendor logo (Claude, OpenAI, Antigravity, Copilot, Cursor and others, a generic terminal mark for own agents) in the agent's brand colour
+- 14 px padding, then the **agent mark** in a 16 px box: the vendor logo (OpenAI, Antigravity, Copilot, Cursor and others, a generic terminal mark for own agents; Claude Code's mark is its pixel critter, which walks while Working) in the agent's brand colour
 - 8 px gap, then the **name** (13/500)
 - 6 px gap, then project · branch (12, secondary)
 - flexible space, then the right cluster: caution 12, mute 12, the **status glyph** 16, wait time or age (11, tabular), context ring 16
