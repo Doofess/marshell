@@ -172,8 +172,12 @@ fn resolve_strictly(path: &Path) -> Option<PathBuf> {
 
 /// Whether a path part is one Windows opens by another name: it ends in a dot or a space, which Windows drops, or it
 /// holds a `:`, which names a stream of a file or folder (`x::$INDEX_ALLOCATION` is the folder `x`). A drive's own
-/// `C:` is a prefix, not a part. Refused on every system, since a dev build's fence fails closed.
+/// `C:` is a prefix, not a part. Only Windows does so, as with `os_spelling` and `is_managed_name`: elsewhere such a
+/// name is opened as written (#323's review).
 fn odd_part(part: &Component) -> bool {
+    if !cfg!(windows) {
+        return false;
+    }
     let Component::Normal(name) = part else {
         return false;
     };
@@ -861,6 +865,20 @@ pub fn denied_for_os() -> Vec<PathBuf> {
 mod tests {
     use super::*;
     use std::fs;
+
+    /// A part ending in a dot or a space, or holding a `:`, is opened by another name only on Windows, so only there is
+    /// it odd. Runs on every OS.
+    #[test]
+    fn only_windows_opens_an_odd_part_by_another_name() {
+        for name in ["x.", "x ", "x::$INDEX_ALLOCATION", ".codex."] {
+            let part = Component::Normal(std::ffi::OsStr::new(name));
+            assert_eq!(odd_part(&part), cfg!(windows), "{name}");
+        }
+        for name in ["x", ".codex", "x.y"] {
+            assert!(!odd_part(&Component::Normal(std::ffi::OsStr::new(name))), "{name}");
+        }
+        assert!(!odd_part(&Component::RootDir));
+    }
 
     /// `root`, plus a guard that allows `root`, denies `root/org` and keeps Marshell's home at `root/home`.
     fn setup() -> (tempfile::TempDir, PathBuf, Guard) {
