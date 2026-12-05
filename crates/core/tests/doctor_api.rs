@@ -508,6 +508,73 @@ async fn a_second_request_joins_the_run_that_is_going() {
     assert!(r["items"].is_array());
 }
 
+static JOIN_HOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static JOIN_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Ubuntu runs, and a run's read waits here while `JOIN_HOLD` is set: the test holds a run without a real `wsl.exe`.
+fn ubuntu_running_held() -> Vec<String> {
+    use std::sync::atomic::Ordering;
+    JOIN_CALLS.fetch_add(1, Ordering::SeqCst);
+    let held = std::time::Instant::now();
+    while JOIN_HOLD.load(Ordering::SeqCst) && held.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    vec!["Ubuntu".into()]
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+}
+
+// Review of #309: `POST /v1/doctor/run` during a run, with no file changed since it began, is answered by that run. A
+// second full run (about 50 s on a real machine) is what kept the page on "Checking…".
+#[tokio::test]
+async fn a_post_during_a_run_with_no_file_changed_joins_it() {
+    use std::sync::atomic::Ordering;
+    let e = build_with(found, false, Some(ubuntu_running_held));
+    // A managed distro, so every run asks which distros run.
+    install_in_ubuntu(&e, "claude").await;
+
+    JOIN_HOLD.store(true, Ordering::SeqCst);
+    let calls = JOIN_CALLS.load(Ordering::SeqCst);
+    let (status, _) = post(&e.app, "/v1/doctor/run", json!({})).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    for _ in 0..400 {
+        if JOIN_CALLS.load(Ordering::SeqCst) > calls {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(
+        JOIN_CALLS.load(Ordering::SeqCst) > calls,
+        "the run never started its read"
+    );
+
+    // The run is in its read. Opening the Doctor again, or Run again:
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let asked = now_ms();
+    let (status, summary) = post(&e.app, "/v1/doctor/run", json!({})).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(summary["running"], true, "{summary}");
+    JOIN_HOLD.store(false, Ordering::SeqCst);
+
+    let first = wait_report(&e).await;
+    assert!(first["checked_at_ms"].as_u64().unwrap() < asked, "{first}");
+    // No run follows it: a run read after `asked` would report within the window, as these runs take about a second.
+    for _ in 0..100 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let (_, body) = get(&e.app, "/v1/doctor/report").await;
+        let at = body["checked_at_ms"].as_u64().unwrap();
+        assert!(
+            at < asked,
+            "a second run followed the joined one: report read at {at}, asked at {asked}"
+        );
+    }
+}
+
 // ---- the hooks inside WSL distros ----
 
 fn none_running() -> Vec<String> {
@@ -653,8 +720,7 @@ async fn no_wsl_call_without_a_managed_distro() {
 
 // ---- fix and undo ----
 
-/// A new report: asks for a run and waits for one that ended after the request. Call it only when no run is going
-/// from before the files last changed.
+/// A new report: from a run that started after this call, so it read the files as they are now.
 async fn rerun(e: &Env) -> Value {
     rerun_on(&e.app).await
 }
@@ -664,13 +730,15 @@ async fn rerun_on(app: &axum::Router) -> Value {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_millis() as u64;
-    let (status, summary) = post(app, "/v1/doctor/run", json!({})).await;
-    assert_eq!(status, StatusCode::ACCEPTED, "{summary}");
     for _ in 0..200 {
         let (status, body) = get(app, "/v1/doctor/report").await;
         if status == StatusCode::OK && body["checked_at_ms"].as_u64().unwrap() >= asked {
             return body;
         }
+        // A request during a run joins it (#309), and that run read its files before `asked`: asking again until a
+        // run starts after it.
+        let (status, summary) = post(app, "/v1/doctor/run", json!({})).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{summary}");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     panic!("no new report within 10 s");

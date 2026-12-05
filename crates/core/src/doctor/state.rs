@@ -78,6 +78,7 @@ impl Default for DoctorState {
                 measuring: false,
                 issues: 0,
                 checked_at_ms: None,
+                failed_at_ms: None,
             })
             .0,
             pending: Mutex::new(None),

@@ -33,6 +33,22 @@ describe("Doctor.css", () => {
     expect(forced).toMatch(/\.doctor__loads summary\s*\{[^}]*color:\s*CanvasText/);
     expect(forced).toMatch(/\.doctor__loads summary:focus-visible\s*\{[^}]*outline:\s*2px solid Highlight/);
   });
+  // Review of #309: the read-only buttons during a check looked enabled in High Contrast, where --text-2 is replaced.
+  it("greys a button that is off in forced colours, with the system's GrayText", () => {
+    const forced = css.slice(css.indexOf("@media (forced-colors: active)"));
+    for (const selector of ['.doctor__btn[aria-disabled="true"]', ".doctor__btn:disabled"]) {
+      const rule = [...forced.matchAll(/([^{}]+)\{([^{}]*)\}/g)].find((r) => r[1]!.split(",").some((s) => s.trim() === selector));
+      expect(rule?.[2], selector).toMatch(/color:\s*GrayText\s*;/);
+      expect(rule?.[2], selector).toMatch(/outline-color:\s*GrayText\s*;/);
+    }
+  });
+  it("rings the status line the focus moves to after a check, in forced colours with Highlight", () => {
+    for (const target of [".doctor__summary:focus-visible", ".doctor__status:focus-visible"]) {
+      const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter((r) => r[1]!.split(",").some((s) => s.trim() === target));
+      expect(rules.some((r) => /outline:\s*2px solid var\(--focus/.test(r[2]!)), target).toBe(true);
+      expect(rules.some((r) => /outline:\s*2px solid Highlight/.test(r[2]!)), target).toBe(true);
+    }
+  });
   it("mutes a file that loads later or not at all, and indents an import by its depth", () => {
     expect(css).toMatch(/\.doctor__load-files li\[data-when="whenUsed"\],\s*\.doctor__load-files li\[data-when="notLoaded"\]\s*\{[^}]*color:\s*var\(--text-2\)/);
     expect(css).toMatch(/\.doctor__load-files li\s*\{[^}]*padding-inline-start:\s*calc\(var\(--depth\) \* 1\.25em\)/);

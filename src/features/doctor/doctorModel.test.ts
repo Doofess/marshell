@@ -66,6 +66,30 @@ describe("doctorReducer", () => {
     expect(run(s, { type: "undone" }).undo).toBeNull();
     expect(run(s, { type: "undone" }).phase).toBe("running");
   });
+  // Issue #309: the page shows the last report at once, and the check it started still replaces it when it ends.
+  it("shows the last report while the check runs, and the check's report ends it", () => {
+    let s = run(INITIAL_DOCTOR, { type: "runStarted" }, { type: "lastLoaded", report: DOCTOR_REPORT });
+    expect(s.phase).toBe("running");
+    expect(s.report).toBe(DOCTOR_REPORT);
+    expect([...s.selected]).toEqual(DOCTOR_REPORT.items.filter((i) => i.fixable && i.group === "broken").map((i) => i.id));
+    const next: DoctorReport = { ...DOCTOR_REPORT, checked_at_ms: DOCTOR_REPORT.checked_at_ms + 1 };
+    s = run(s, { type: "reportLoaded", report: next });
+    expect(s.phase).toBe("ready");
+    expect(s.report).toBe(next);
+  });
+  it("leaves a newer report alone when the last one comes in after it", () => {
+    const next: DoctorReport = { ...DOCTOR_REPORT, checked_at_ms: DOCTOR_REPORT.checked_at_ms + 1 };
+    const s = run(INITIAL_DOCTOR, { type: "runStarted" }, { type: "reportLoaded", report: next }, { type: "lastLoaded", report: DOCTOR_REPORT });
+    expect(s.phase).toBe("ready");
+    expect(s.report).toBe(next);
+  });
+  it("after a fix, Run again drops the report the fix marked, so no fixed row reads as broken until the check ends", () => {
+    const fixed = run(loaded(), { type: "planned", plan: DOCTOR_PLAN }, { type: "fixStarted" }, { type: "fixApplied", fix: UNDO_FIXED });
+    const s = run(fixed, { type: "runStarted" });
+    expect(s.phase).toBe("running");
+    expect(s.report).toBeNull();
+    expect(run(loaded(), { type: "runStarted" }).report).toBe(DOCTOR_REPORT);
+  });
   it("fails a run with its reason, and Run again starts over", () => {
     const s = run(INITIAL_DOCTOR, { type: "runFailed", message: "no core" });
     expect(s.phase).toBe("failed");

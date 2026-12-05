@@ -36,6 +36,7 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use futures_util::future::BoxFuture;
 use marshell_protocol::agents::{AgentSetup, HookPlanRequest, SettingsState};
 use marshell_protocol::api::SessionState;
 use marshell_protocol::config::{
@@ -56,8 +57,10 @@ type Fail = (StatusCode, String);
 /// The CLIs the Doctor checks, in the report's order.
 const AGENTS: [&str; 5] = ["claude", "codex", "antigravity", "qwen", "copilot"];
 
+/// `POST /v1/doctor/run`: opening the Doctor and Run again. It joins a run that is going rather than queueing another
+/// (#309); what changes a file (a fix, an undo, Keep my file) asks for its own run with `request_run`.
 pub async fn run(State(st): State<AppState>) -> (StatusCode, Json<DoctorSummary>) {
-    request_run(&st);
+    request_run_with(&st, Arc::new(facts_of), WhileRunning::Join);
     (StatusCode::ACCEPTED, Json(st.doctor().summary.borrow().clone()))
 }
 
@@ -180,16 +183,37 @@ pub async fn report(State(st): State<AppState>) -> Response {
     }
 }
 
-/// Starts a run of the checks unless one is going, in which case the request joins that run. The summary reads
+/// Starts a run of the checks unless one is going, in which case one more run follows that one. The summary reads
 /// `running` as soon as this returns. Needs a Tokio runtime.
 pub(crate) fn request_run(st: &AppState) {
-    request_run_with(st, Arc::new(facts_of));
+    request_run_with(st, Arc::new(facts_of), WhileRunning::Follow);
 }
 
 /// Reads what the checks need, off the async threads. A test swaps it to hold a run.
 type ReadFacts = Arc<dyn Fn(&AppState) -> Gathered + Send + Sync>;
 
-fn request_run_with(st: &AppState, read: ReadFacts) {
+/// What a request does when a run is going.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WhileRunning {
+    /// One more run follows it: something changed after the run may have read it (a fix, an undo, Keep my file, the CLI
+    /// doctors' or a measurement's results).
+    Follow,
+    /// The request is answered by the run that is going: opening the Doctor and Run again changed nothing (#309).
+    Join,
+}
+
+/// One run of the checks, as the loop in `start_runs` makes it. A test swaps it to panic in the run's async part.
+type RunOnce = Arc<dyn Fn(AppState) -> BoxFuture<'static, Result<(u32, u64), u64>> + Send + Sync>;
+
+fn request_run_with(st: &AppState, read: ReadFacts, while_running: WhileRunning) {
+    let run: RunOnce = Arc::new(move |st| {
+        let read = read.clone();
+        Box::pin(async move { run_once(&st, read).await })
+    });
+    start_runs(st, while_running, run);
+}
+
+fn start_runs(st: &AppState, while_running: WhileRunning, run: RunOnce) {
     let doctor = st.doctor();
     {
         // `running` and `again` change together under one lock (see `RunFlags`), and the summary is updated under it
@@ -197,8 +221,10 @@ fn request_run_with(st: &AppState, read: ReadFacts) {
         let mut flags = doctor.run.lock().unwrap_or_else(|e| e.into_inner());
         if flags.running {
             // A fix may have been applied after this run read its files: one more run follows it, however many
-            // requests arrive meanwhile.
-            flags.again = true;
+            // requests arrive meanwhile. A request that changed nothing is answered by the run that is going.
+            if while_running == WhileRunning::Follow {
+                flags.again = true;
+            }
             return;
         }
         flags.running = true;
@@ -207,16 +233,30 @@ fn request_run_with(st: &AppState, read: ReadFacts) {
     let st = st.clone();
     tokio::spawn(async move {
         loop {
-            let finished = run_once(&st, read.clone()).await;
+            // Each run in a task of its own: a panic anywhere in it (`checks::items` and the rest) ends it as a failure
+            // here, so `running` clears and a later request starts a run rather than joining one that is gone.
+            let started = now_ms();
+            let finished = match tokio::spawn(run(st.clone())).await {
+                Ok(finished) => finished,
+                Err(e) => {
+                    tracing::warn!("the doctor's run failed: {e}");
+                    Err(started)
+                }
+            };
             let doctor = st.doctor();
             let mut flags = doctor.run.lock().unwrap_or_else(|e| e.into_inner());
             let again = std::mem::take(&mut flags.again);
             // `running` stays true in the summary while another run follows.
             doctor.summary.send_modify(|s| {
                 s.running = again;
-                if let Some((issues, now)) = finished {
-                    s.issues = issues;
-                    s.checked_at_ms = Some(now);
+                match finished {
+                    Ok((issues, now)) => {
+                        s.issues = issues;
+                        s.checked_at_ms = Some(now);
+                        s.failed_at_ms = None;
+                    }
+                    // The last report and its count stay; the page ends its "Checking…" on this (#309).
+                    Err(started) => s.failed_at_ms = Some(started),
                 }
             });
             if !again {
@@ -227,9 +267,9 @@ fn request_run_with(st: &AppState, read: ReadFacts) {
     });
 }
 
-/// One run, answering the issue count and the time of its report, or `None` when it failed. It is the only writer of
-/// the report.
-async fn run_once(st: &AppState, read: ReadFacts) -> Option<(u32, u64)> {
+/// One run, answering the issue count and the time of its report, or the time it started when it failed. It is the only
+/// writer of the report.
+async fn run_once(st: &AppState, read: ReadFacts) -> Result<(u32, u64), u64> {
     let started = Instant::now();
     // The report's time is when its read starts, not when the run ends: a run that read its files before a fix landed
     // must not look newer than a request made after the fix.
@@ -284,11 +324,11 @@ async fn run_once(st: &AppState, read: ReadFacts) -> Option<(u32, u64)> {
                 cli_checked_at_ms,
                 measured_at_ms,
             });
-            Some((issues, now))
+            Ok((issues, now))
         }
         Err(e) => {
             tracing::warn!("the doctor's run failed: {e}");
-            None
+            Err(now)
         }
     }
 }
@@ -2006,11 +2046,11 @@ pub(in crate::server) mod tests {
         });
 
         let mut summary = st.doctor().summary.subscribe();
-        request_run_with(&st, read.clone());
+        request_run_with(&st, read.clone(), WhileRunning::Follow);
         started_rx.await.unwrap();
         // Two requests during one run still cause one more run.
-        request_run_with(&st, read.clone());
-        request_run_with(&st, read.clone());
+        request_run_with(&st, read.clone(), WhileRunning::Follow);
+        request_run_with(&st, read.clone(), WhileRunning::Follow);
         release_tx.send(()).unwrap();
         tokio::time::timeout(Duration::from_secs(10), summary.wait_for(|s| !s.running))
             .await
@@ -2022,6 +2062,144 @@ pub(in crate::server) mod tests {
         let failed = report.items.iter().find(|i| i.id == "error.claude").unwrap();
         assert_eq!(failed.detail, "read 2");
         assert!(!st.doctor().summary.borrow().running);
+    }
+
+    // Issue #309: opening the Doctor, or Run again, during a run queued a second full run of about 50 s.
+    #[tokio::test]
+    async fn run_again_during_a_run_joins_it_and_a_fix_still_runs_after_it() {
+        use std::sync::Mutex;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let st = state(dir.path());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (started_tx, mut started_rx) = tokio::sync::mpsc::unbounded_channel::<usize>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let release_rx = Mutex::new(release_rx);
+        let counter = calls.clone();
+        // Every read says it started, then waits for the test to let it go.
+        let read: ReadFacts = Arc::new(move |st| {
+            let n = counter.fetch_add(1, Ordering::SeqCst) + 1;
+            let _ = started_tx.send(n);
+            release_rx.lock().unwrap().recv().unwrap();
+            Gathered {
+                facts: facts_with(st, |_, _| Err((StatusCode::INTERNAL_SERVER_ERROR, "held".to_string()))),
+                stopped: Vec::new(),
+                ext: Vec::new(),
+                ext_homes: Vec::new(),
+                distro_homes: Vec::new(),
+                usage: Default::default(),
+                projects: Vec::new(),
+            }
+        });
+        let ends = |summary: &tokio::sync::watch::Receiver<DoctorSummary>| {
+            let mut summary = summary.clone();
+            async move {
+                tokio::time::timeout(Duration::from_secs(10), summary.wait_for(|s| !s.running))
+                    .await
+                    .expect("the runs end")
+                    .unwrap();
+            }
+        };
+        let summary = st.doctor().summary.subscribe();
+
+        // Run again twice during a run: no second run.
+        request_run_with(&st, read.clone(), WhileRunning::Join);
+        assert_eq!(started_rx.recv().await, Some(1));
+        request_run_with(&st, read.clone(), WhileRunning::Join);
+        request_run_with(&st, read.clone(), WhileRunning::Join);
+        assert!(st.doctor().summary.borrow().running);
+        release_tx.send(()).unwrap();
+        ends(&summary).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // A fix during a run is still followed by one more run, which a Run again after it joins.
+        request_run_with(&st, read.clone(), WhileRunning::Join);
+        assert_eq!(started_rx.recv().await, Some(2));
+        request_run_with(&st, read.clone(), WhileRunning::Follow);
+        request_run_with(&st, read.clone(), WhileRunning::Join);
+        release_tx.send(()).unwrap();
+        assert_eq!(started_rx.recv().await, Some(3));
+        release_tx.send(()).unwrap();
+        ends(&summary).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+    }
+
+    // Issue #309: a run that failed left the summary as it was, so the page waited on "Checking…" for good.
+    #[tokio::test]
+    async fn a_failed_run_says_so_in_the_summary_until_a_run_succeeds() {
+        use std::time::Duration;
+        let dir = tempfile::tempdir().unwrap();
+        let st = state(dir.path());
+        let mut summary = st.doctor().summary.subscribe();
+        let fails: ReadFacts = Arc::new(|_| panic!("the read failed"));
+        request_run_with(&st, fails, WhileRunning::Follow);
+        let s = tokio::time::timeout(Duration::from_secs(10), summary.wait_for(|s| !s.running))
+            .await
+            .expect("the run ends")
+            .unwrap()
+            .clone();
+        assert!(s.failed_at_ms.is_some(), "{s:?}");
+        assert_eq!(s.checked_at_ms, None);
+
+        // A read that gathers nothing, so the run ends at once however busy the machine is.
+        let reads: ReadFacts = Arc::new(|_| Gathered {
+            facts: Vec::new(),
+            stopped: Vec::new(),
+            ext: Vec::new(),
+            ext_homes: Vec::new(),
+            distro_homes: Vec::new(),
+            usage: Default::default(),
+            projects: Vec::new(),
+        });
+        request_run_with(&st, reads, WhileRunning::Follow);
+        let s = tokio::time::timeout(Duration::from_secs(10), summary.wait_for(|s| !s.running))
+            .await
+            .expect("the run ends")
+            .unwrap()
+            .clone();
+        assert_eq!(s.failed_at_ms, None);
+        assert!(s.checked_at_ms.is_some(), "{s:?}");
+    }
+
+    // Review of #309: a panic after the read (in `checks::items` and the rest) killed the task with `running` still set,
+    // so every later request joined a run that was gone and the page waited on "Checking…" for good.
+    #[tokio::test]
+    async fn a_run_that_panics_after_its_read_ends_as_a_failure_and_the_next_request_runs() {
+        use std::time::Duration;
+        let dir = tempfile::tempdir().unwrap();
+        let st = state(dir.path());
+        let mut summary = st.doctor().summary.subscribe();
+        let panics: RunOnce = Arc::new(|_| Box::pin(async { panic!("the checks panicked") }));
+        start_runs(&st, WhileRunning::Follow, panics);
+        let s = tokio::time::timeout(Duration::from_secs(10), summary.wait_for(|s| !s.running))
+            .await
+            .expect("the run ends")
+            .unwrap()
+            .clone();
+        assert!(s.failed_at_ms.is_some(), "{s:?}");
+
+        // Opening the Doctor again starts a run rather than joining the one that panicked.
+        let reads: ReadFacts = Arc::new(|_| Gathered {
+            facts: Vec::new(),
+            stopped: Vec::new(),
+            ext: Vec::new(),
+            ext_homes: Vec::new(),
+            distro_homes: Vec::new(),
+            usage: Default::default(),
+            projects: Vec::new(),
+        });
+        request_run_with(&st, reads, WhileRunning::Join);
+        let s = tokio::time::timeout(
+            Duration::from_secs(10),
+            summary.wait_for(|s| !s.running && s.checked_at_ms.is_some()),
+        )
+        .await
+        .expect("a new run ends")
+        .unwrap()
+        .clone();
+        assert_eq!(s.failed_at_ms, None);
     }
 
     #[tokio::test]

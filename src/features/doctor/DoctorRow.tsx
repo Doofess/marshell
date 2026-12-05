@@ -31,7 +31,7 @@ export function DoctorRow({ item, fixed = false, checked = false, disabled = fal
     </>
   );
   return (
-    <li className="doctor__row" data-group={item.group} data-state={fixed ? "fixed" : undefined}>
+    <li className="doctor__row" data-doctor-item={item.id} data-group={item.group} data-state={fixed ? "fixed" : undefined}>
       <span className="doctor__mark" aria-hidden="true">
         <Mark group={item.group} done={fixed} />
       </span>
@@ -96,7 +96,7 @@ export function DoctorRow({ item, fixed = false, checked = false, disabled = fal
         )}
         {item.action && (
           <div>
-            {/* aria-disabled, not disabled: the pressed button keeps the focus while its request runs. Off too while a fix is applied. */}
+            {/* aria-disabled, not disabled: the pressed button keeps the focus while its request runs. Off too while a fix is applied or a check runs (`fixing`). */}
             <button type="button" className="doctor__btn" data-doctor-keep={keepFocusKey(item)} aria-label={keepName(item.action, item.title, keeping)} aria-disabled={keeping || fixing ? "true" : undefined} onClick={keeping || fixing ? undefined : () => onKeep?.(item)}>
               {keepLabel(item.action, keeping)}
             </button>
