@@ -2402,6 +2402,7 @@ mod tests {
             profile: f.user_home.clone(),
             scratch_profile: None,
             claude_settings: None,
+            real_named: Vec::new(),
         };
         let mut out = Vec::new();
         let code = run(
