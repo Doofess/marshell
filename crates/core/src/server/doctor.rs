@@ -117,21 +117,28 @@ fn on_open(st: &AppState) -> Opened {
     }
 }
 
-/// The run that is going has stamped the files it read. A request that joined it before this, while a file was
-/// written after the run started, means one more run: that file may have changed after the run read it.
+/// The run that is going has stamped the files it read. A request that joined it before this means one more run when a
+/// file may have changed since the run read it: one written after the run started, or one changed after its stamp was
+/// taken and before the stamps were published (pre-merge review of #327, round 3). Requests after this compare the
+/// stamps themselves (`on_open`). Reads metadata, so callers are off the async threads; the lock is released before
+/// the files are looked at.
 fn publish_read(st: &AppState, read: ReadFiles) {
     let doctor = st.doctor();
-    let mut flags = doctor.run.lock().unwrap_or_else(|e| e.into_inner());
-    // `run_once` called outside `start_runs` (a test) has no run to speak for.
-    if !flags.running {
-        return;
-    }
-    if flags.joined && read.unsure() {
-        flags.again = true;
-    }
     let read = Arc::new(read);
-    flags.last = Some(read.clone());
-    flags.read = Some(read);
+    let joined = {
+        let mut flags = doctor.run.lock().unwrap_or_else(|e| e.into_inner());
+        // `run_once` called outside `start_runs` (a test) has no run to speak for.
+        if !flags.running {
+            return;
+        }
+        flags.last = Some(read.clone());
+        flags.read = Some(read.clone());
+        flags.joined
+    };
+    // The run is still going: this is called from inside it, so the `again` set here is taken when it ends.
+    if joined && read.changed() {
+        doctor.run.lock().unwrap_or_else(|e| e.into_inner()).again = true;
+    }
 }
 
 /// `POST /v1/doctor/cli`: runs the CLI doctors, or joins the run that is going, and answers 202 with the summary.
@@ -381,7 +388,11 @@ async fn run_once(st: &AppState, read: ReadFacts) -> Result<(u32, u64), u64> {
                 let none = doctor_instr::InstrRead::default();
                 (none, Vec::new(), Vec::new(), ReadFiles::unknown())
             });
-            publish_read(st, stamps);
+            // Comparing the stamps for a joined request reads metadata.
+            let publisher = st.clone();
+            if let Err(e) = tokio::task::spawn_blocking(move || publish_read(&publisher, stamps)).await {
+                tracing::warn!("the doctor could not publish what its run read: {e}");
+            }
             let mut items = checks::items(&facts.facts, &facts.stopped, banners_on(st));
             // The last measurement is cloned under the lock, which is released at once.
             let measured = doctor.measure.lock().unwrap_or_else(|e| e.into_inner()).results.clone();
@@ -470,7 +481,22 @@ fn config_files_of(st: &AppState, gathered: &Gathered) -> Vec<PathBuf> {
         out.extend(inventory.read.iter().cloned());
         out.extend(inventory.servers.iter().map(|s| s.file.clone()));
         out.extend(inventory.skills.iter().map(|s| s.file.clone()));
-        out.extend(inventory.unreadable.iter().map(|(file, _)| file.clone()));
+        // Copilot CLI's own `config.json` is left out of `read` (`copilot::extensions::inventory` says why), and stays
+        // out when it can't be read (pre-merge review of #327, round 3). A `config.json` the reader kept in `read` is
+        // stamped either way.
+        let own_state = |file: &Path| {
+            inventory.agent == "copilot"
+                && file.file_name().is_some_and(|n| n == "config.json")
+                && !inventory.read.iter().any(|p| p == file)
+        };
+        out.extend(
+            inventory
+                .unreadable
+                .iter()
+                .map(|(file, _)| file)
+                .filter(|file| !own_state(file))
+                .cloned(),
+        );
     }
     out.retain(|p| p.file_name().is_none_or(|name| name != ".claude.json"));
     out
@@ -2386,6 +2412,29 @@ pub(in crate::server) mod tests {
         }
     }
 
+    // Pre-merge review of #327, round 3: Copilot CLI's own `config.json` was left out of the files read, but came back
+    // through the unreadable files when it didn't parse, so Copilot CLI's own rewrites brought one more run.
+    #[test]
+    fn copilots_own_config_json_is_not_stamped_when_it_is_unreadable() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = state(dir.path());
+        let roots = crate::doctor::ext::ExtRoots::under(&dir.path().join("user"));
+        let config = roots.copilot_dir.join("config.json");
+        std::fs::create_dir_all(&roots.copilot_dir).unwrap();
+        std::fs::write(&config, "{ oops").unwrap();
+        let gathered = gathered_ext(&roots, &[]);
+        let copilot = gathered.ext.iter().find(|i| i.agent == "copilot").unwrap();
+        assert!(
+            copilot.unreadable.iter().any(|(f, _)| *f == config),
+            "{:?}",
+            copilot.unreadable
+        );
+        let files = config_files_of(&st, &gathered);
+        assert!(!files.contains(&config), "{files:?}");
+        // Its other files still are.
+        assert!(files.contains(&roots.copilot_dir.join("mcp-config.json")), "{files:?}");
+    }
+
     /// Each CLI's inventory over `roots` and `projects`, as a run gathers them.
     fn gathered_ext(roots: &crate::doctor::ext::ExtRoots, projects: &[PathBuf]) -> Gathered {
         use crate::agents::{antigravity, claude, codex, copilot, qwen};
@@ -2681,6 +2730,32 @@ pub(in crate::server) mod tests {
         publish_read(&st, ReadFiles::stamp([file], started, &AtStart::default()));
         let flags = st.doctor().run.lock().unwrap().clone();
         assert!(!flags.again && flags.read.is_some());
+    }
+
+    // Pre-merge review of #327, round 3: a request joined after the run stamped an old file but before it published the
+    // stamps, and the file changed in between. The stamp was sure, so the joined request got a stale report.
+    #[test]
+    fn a_joined_run_whose_file_changed_after_its_stamp_runs_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = state(dir.path());
+        let file = dir.path().join("settings.json");
+        std::fs::write(&file, "{}").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(SystemTime::now() - std::time::Duration::from_secs(60))
+            .unwrap();
+        let stamps = ReadFiles::stamp([file.clone()], SystemTime::now(), &AtStart::default());
+        assert!(!stamps.unsure());
+        std::fs::write(&file, "{\"changed\": true}").unwrap();
+        {
+            let mut flags = st.doctor().run.lock().unwrap();
+            flags.running = true;
+            flags.joined = true;
+        }
+        publish_read(&st, stamps);
+        assert!(st.doctor().run.lock().unwrap().again);
     }
 
     // Issue #309: a run that failed left the summary as it was, so the page waited on "Checking…" for good.
