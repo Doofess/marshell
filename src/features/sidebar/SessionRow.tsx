@@ -119,9 +119,10 @@ export function SessionRow({
       onKeyDown={
         (onMenu || onSelect || peek) &&
         ((e) => {
-          if (peek && !rename && e.key === " " && e.target === e.currentTarget && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+          if (!rename && e.key === " " && e.target === e.currentTarget && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+            // A bare Space never scrolls the list, a row that can't be peeked (an ended one) included.
             e.preventDefault();
-            peek.onOpen(e.currentTarget);
+            peek?.onOpen(e.currentTarget);
           } else if (onMenu && opensRowMenu(e)) {
             e.preventDefault();
             e.stopPropagation();

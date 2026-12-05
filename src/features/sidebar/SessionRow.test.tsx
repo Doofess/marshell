@@ -340,4 +340,12 @@ describe("SessionRow and Peek", () => {
     el.props.onKeyDown({ key: " ", target, currentTarget: target, preventDefault() {} });
     expect(opened).toBe(1);
   });
+  it("Space on a row with no Peek is still kept from scrolling the list, and opens nothing", () => {
+    // An ended row has no peek; the sidebar list scrolls on a bare Space unless its default is prevented.
+    const el = SessionRow({ row: FIXTURES[0]!, density: "comfortable", onSelect() {} } as Parameters<typeof SessionRow>[0]) as { props: Record<string, any> };
+    const target = {};
+    let prevented = 0;
+    el.props.onKeyDown({ key: " ", target, currentTarget: target, preventDefault: () => prevented++, stopPropagation() {} });
+    expect(prevented).toBe(1);
+  });
 });
