@@ -26,7 +26,7 @@ fn main() -> ExitCode {
         &|name| std::env::var(name).ok(),
         marshell_core::paths::os_profile(),
     );
-    // Every command reads Marshell's home through this: a dev build's own home when `MARSHELL_HOME` is unset.
+    // Every command reads Marshell's home through this: a dev build's own home unless a live check sets one.
     let env = |name: &str| launch.var(name, &|name| std::env::var(name).ok());
     let argv: Vec<String> = std::env::args().skip(1).collect();
     match args::parse(&argv) {
@@ -143,29 +143,36 @@ fn exit(code: i32) -> ExitCode {
 
 /// How this run of `marshell` reads its Marshell home, and the fence a dev build puts round the real CLI configs.
 struct Launch {
-    /// `MARSHELL_HOME` as every command reads it: the set one, or a dev build's own `~/.marshell-dev` when it is unset
-    /// or empty, as the app does (#221), so a dev `marshell uninstall` never takes out an installed Marshell's
-    /// `~/.marshell/bin`.
+    /// `MARSHELL_HOME` as every command reads it: in a release build the set one; in a dev build its own
+    /// `~/.marshell-dev`, as the app does (#221), unless a live check (`MARSHELL_LIVE_CHECK=1`) sets one. So a dev
+    /// `marshell uninstall` never takes out an installed Marshell's `bin`, even one a permanent `MARSHELL_HOME` names.
     home_var: Option<String>,
     /// The profile the OS reports, for `~/.marshell` when no home is set.
     os_profile: Option<PathBuf>,
     /// A dev build's (#307), `None` in a release build: a debug `marshell uninstall` (one a `pnpm tauri dev` run copied
     /// into its home, run from a dev tab) never takes an installed Marshell's hooks out of the real CLI configs. It
     /// writes only under the scratch roots the variables name, the same allow-list as the app's (`DevFence`), and
-    /// there are roots only when `MARSHELL_HOME` names a scratch home (a live check): a plain run writes nothing.
+    /// there are roots only in a live check whose `MARSHELL_HOME` names a scratch home: a plain run writes nothing.
     /// With no profile it refuses every write.
     fence: Option<DevFence>,
 }
 
 impl Launch {
     fn of(dev: bool, env: &dyn Fn(&str) -> Option<String>, os_profile: Option<PathBuf>) -> Self {
+        use marshell_core::paths;
         let set = env(&brand::env_var("HOME")).filter(|home| !home.is_empty());
-        let home_var = match &set {
-            None if dev => marshell_core::paths::dev_home_from(None, os_profile.clone())
-                .map(|home| home.to_string_lossy().into_owned()),
-            _ => set.clone(),
+        // A dev build is in scratch mode only in a live check (`MARSHELL_LIVE_CHECK=1`, the owner's ruling of
+        // 2026-12-05): without it, a set `MARSHELL_HOME` is ignored and the home is `~/.marshell-dev`, as the app's.
+        let live_check = paths::live_check_from(env(&paths::live_check_var()).as_deref());
+        let dev_home =
+            || paths::dev_home_from(None, false, os_profile.clone()).map(|home| home.to_string_lossy().into_owned());
+        let home_var = match (dev, live_check) {
+            (false, _) => set.clone(),
+            (true, true) => set.clone().or_else(dev_home),
+            // With no profile there is no dev home: no home at all, rather than the one `MARSHELL_HOME` names.
+            (true, false) => dev_home(),
         };
-        let scratch = marshell_core::paths::scratch_home_from(set.map(Into::into), os_profile.as_deref());
+        let scratch = paths::scratch_home_from(set.map(Into::into), live_check, os_profile.as_deref());
         // Every dev build is fenced; with no profile the fence refuses every write (`DevFence::profile`).
         let fence = dev.then(|| DevFence::from_parts(env, os_profile.clone(), scratch));
         Self {
@@ -260,16 +267,57 @@ mod tests {
         }
     }
 
-    /// A set `MARSHELL_HOME` wins in both builds.
+    /// A set `MARSHELL_HOME` wins in a release build, and in a dev build only in a live check (`MARSHELL_LIVE_CHECK=1`,
+    /// the owner's ruling of 2026-12-05). A release build ignores the marker.
     #[test]
-    fn a_set_home_wins() {
+    fn a_set_home_wins_in_a_release_build_and_a_live_check() {
         let profile = PathBuf::from("profile");
-        let env = vars(&[("MARSHELL_HOME", "scratch-home".into())]);
-        for dev in [true, false] {
-            let launch = Launch::of(dev, &env, Some(profile.clone()));
-            assert_eq!(launch.home(), Some(PathBuf::from("scratch-home")));
-            assert_eq!(launch.var("MARSHELL_HOME", &env), Some("scratch-home".to_string()));
+        let plain = vars(&[("MARSHELL_HOME", "scratch-home".into())]);
+        let live = vars(&[
+            ("MARSHELL_HOME", "scratch-home".into()),
+            ("MARSHELL_LIVE_CHECK", "1".into()),
+        ]);
+        for (dev, env) in [(false, &plain), (false, &live), (true, &live)] {
+            let launch = Launch::of(dev, env, Some(profile.clone()));
+            assert_eq!(launch.home(), Some(PathBuf::from("scratch-home")), "{dev}");
+            assert_eq!(launch.var("MARSHELL_HOME", env), Some("scratch-home".to_string()));
         }
+        let release = Launch::of(false, &live, Some(profile.clone()));
+        assert!(release.fence.is_none());
+    }
+
+    /// Without the live-check marker, a dev `marshell` ignores a permanently set `MARSHELL_HOME` and every CLI home
+    /// variable: its home is `~/.marshell-dev`, it has no scratch roots, and what `CODEX_HOME` names is refused, so it
+    /// never shares an installed Marshell's home or writes the real Codex config (#323's review). With the marker, the
+    /// same variables are a live check's: its home and roots as before.
+    #[test]
+    fn a_dev_cli_is_in_scratch_mode_only_with_the_live_check_marker() {
+        use marshell_core::config::guard::{Guard, Refusal};
+        let root = tempfile::tempdir().unwrap();
+        let root = marshell_core::projects::canonical(root.path());
+        let profile = root.join("me");
+        let (home, codex) = (root.join("data").join("home"), root.join("data").join("codex"));
+        let text = |path: &PathBuf| path.to_string_lossy().into_owned();
+        let mut pairs = vec![("MARSHELL_HOME", text(&home)), ("CODEX_HOME", text(&codex))];
+        let file = codex.join("hooks.json");
+        let release = Guard::new(vec![profile.clone(), codex.clone()], vec![], home.clone());
+
+        let plain = Launch::of(true, &vars(&pairs), Some(profile.clone()));
+        assert_eq!(plain.home(), Some(profile.join(".marshell-dev")));
+        assert_eq!(
+            plain.var("MARSHELL_HOME", &vars(&pairs)),
+            Some(text(&profile.join(".marshell-dev")))
+        );
+        let fence = plain.fence.unwrap();
+        assert!(fence.roots.is_empty(), "{fence:?}");
+        assert_eq!(release.clone().fenced(fence).check(&file), Err(Refusal::DevBuild));
+
+        pairs.push(("MARSHELL_LIVE_CHECK", "1".into()));
+        let live = Launch::of(true, &vars(&pairs), Some(profile.clone()));
+        assert_eq!(live.home(), Some(home.clone()));
+        let fence = live.fence.unwrap();
+        assert!(!fence.roots.is_empty(), "{fence:?}");
+        assert!(release.fenced(fence).check(&file).is_ok());
     }
 
     /// The owner's ruling (2026-12-05): a dev CLI writes only under the scratch roots the variables name, the app's
@@ -291,6 +339,7 @@ mod tests {
             let mut pairs = vec![
                 ("MARSHELL_CLAUDE_SETTINGS", text(&settings)),
                 ("CODEX_HOME", text(&codex)),
+                ("MARSHELL_LIVE_CHECK", "1".to_string()),
             ];
             pairs.extend(home.clone().map(|home| ("MARSHELL_HOME", home)));
             let fence = Launch::of(true, &vars(&pairs), Some(profile.clone())).fence.unwrap();

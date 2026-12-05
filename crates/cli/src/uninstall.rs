@@ -2470,7 +2470,7 @@ mod tests {
 
     /// A dev build's run whose fence is built as the dev `marshell` builds it (`DevFence::from_parts`), from these
     /// variables, with the fixture's user home as the real profile. `scratch`: `MARSHELL_HOME` is the fixture's own
-    /// home, a scratch home, as a live check sets it.
+    /// home, a scratch home, with the live-check marker, as a live check sets them.
     fn run_fenced(f: &Fixture, pairs: &[(&str, &Path)], scratch: bool) -> (i32, String) {
         let mut vars: Vec<(String, String)> = pairs
             .iter()
@@ -2478,6 +2478,7 @@ mod tests {
             .collect();
         if scratch {
             vars.push(("MARSHELL_HOME".to_string(), f.home.to_string_lossy().into_owned()));
+            vars.push(("MARSHELL_LIVE_CHECK".to_string(), "1".to_string()));
         }
         let env = move |k: &str| vars.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
         let fence = DevFence::from_parts(&env, Some(f.user_home.clone()), scratch);

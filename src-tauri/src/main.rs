@@ -374,9 +374,10 @@ fn context() -> tauri::Context<tauri::Wry> {
     context
 }
 
-/// A dev build with no `MARSHELL_HOME` sets it to `~/.marshell-dev`, so the core, and the bridge, the command line
-/// program, the host and the agent CLIs it starts, which inherit the variable, never use an installed Marshell's
-/// `~/.marshell`. A set one, such as a live check's scratch home, wins. Release builds leave it alone.
+/// A dev build sets `MARSHELL_HOME` to `~/.marshell-dev`, so the core, and the bridge, the command line program, the
+/// host and the agent CLIs it starts, which inherit the variable, never use an installed Marshell's home, even one a
+/// permanently set `MARSHELL_HOME` names. Only in a live check (`MARSHELL_LIVE_CHECK=1`, the owner's ruling of
+/// 2026-12-05) does a set one, its scratch home, win (`paths::dev_home`). Release builds leave it alone.
 fn dev_home() {
     if dev_build()
         && let Some(home) = marshell_core::paths::dev_home()
@@ -387,8 +388,9 @@ fn dev_home() {
 }
 
 /// The core the app starts. A dev build says so (`CoreConfig::dev_build`), so the core never writes the real CLI
-/// configs (#307); `scratch_home` (`paths::scratch_home`) says whether `MARSHELL_HOME` names a live check's scratch
-/// home, the only case where the dev fence opens the folders the CLI home variables name.
+/// configs (#307); `scratch_home` (`paths::scratch_home`) says whether this is a live check (`MARSHELL_LIVE_CHECK=1`)
+/// whose `MARSHELL_HOME` names a scratch home, the only case where the dev fence opens the folders the CLI home
+/// variables name.
 fn core_config(
     home: std::path::PathBuf,
     programs_dir: Option<std::path::PathBuf>,
@@ -415,7 +417,7 @@ fn core_config(
 fn main() {
     // First of all: everything below reads the home folder.
     dev_home();
-    // After `dev_home`: the `~/.marshell-dev` it sets is no scratch home.
+    // After `dev_home`: the `~/.marshell-dev` it sets is no scratch home, and outside a live check none is.
     let scratch_home = marshell_core::paths::scratch_home();
     // A second launch with a link lets the running Marshell take the foreground when the plugin forwards it.
     #[cfg(windows)]

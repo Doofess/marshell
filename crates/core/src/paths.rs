@@ -11,17 +11,38 @@ pub fn home_dir() -> anyhow::Result<PathBuf> {
     Ok(home.join(brand::HOME_DIR_NAME))
 }
 
-/// The home a dev build (`pnpm tauri dev`) sets for itself and everything it starts, or `None` to leave it be:
-/// `~/.marshell-dev` when `$MARSHELL_HOME` is unset or empty, so a dev run never shares an installed Marshell's
-/// `~/.marshell`. A set home, such as a live check's scratch one, wins.
-pub fn dev_home() -> Option<PathBuf> {
-    dev_home_from(std::env::var_os(brand::env_var("HOME")), dirs::home_dir())
+/// The variable that marks a live check, `MARSHELL_LIVE_CHECK`: a dev build is in scratch mode only when it is `1`
+/// (the owner's ruling of 2026-12-05). `live-check.ps1` sets it. Release builds never read it.
+pub fn live_check_var() -> String {
+    brand::env_var("LIVE_CHECK")
 }
 
-/// `dev_home` with `$MARSHELL_HOME` and the OS's profile passed in.
-pub fn dev_home_from(over: Option<std::ffi::OsString>, user_home: Option<PathBuf>) -> Option<PathBuf> {
+/// Whether this process runs in a live check (`live_check_var` is `1`).
+pub fn live_check() -> bool {
+    live_check_from(std::env::var(live_check_var()).ok().as_deref())
+}
+
+/// `live_check` with the marker's value passed in.
+pub fn live_check_from(marker: Option<&str>) -> bool {
+    marker.is_some_and(|value| value.trim() == "1")
+}
+
+/// The home a dev build (`pnpm tauri dev`) sets for itself and everything it starts, or `None` to leave it be:
+/// `~/.marshell-dev`, so a dev run never shares an installed Marshell's home, even when `$MARSHELL_HOME` is set. Only
+/// in a live check (`live_check`) does a set home, its scratch one, win. Without the marker a permanently set
+/// `MARSHELL_HOME=D:\MarshellData` would make a plain dev run share an installed Marshell's home (#323's review).
+pub fn dev_home() -> Option<PathBuf> {
+    dev_home_from(std::env::var_os(brand::env_var("HOME")), live_check(), dirs::home_dir())
+}
+
+/// `dev_home` with `$MARSHELL_HOME`, the live-check marker and the OS's profile passed in.
+pub fn dev_home_from(
+    over: Option<std::ffi::OsString>,
+    live_check: bool,
+    user_home: Option<PathBuf>,
+) -> Option<PathBuf> {
     match over {
-        Some(dir) if !dir.is_empty() => None,
+        Some(dir) if live_check && !dir.is_empty() => None,
         _ => user_home.map(|home| home.join(brand::DEV_HOME_DIR_NAME)),
     }
 }
@@ -31,16 +52,24 @@ pub fn os_profile() -> Option<PathBuf> {
     dirs::home_dir()
 }
 
-/// Whether `$MARSHELL_HOME` names a scratch home, as a live check sets it along with every CLI's home variable: set,
-/// not empty, and neither `~/.marshell` nor the `~/.marshell-dev` a dev build defaults to and hands everything it
-/// starts. Only then does a dev build's fence open the folders the CLI home variables name (`DevFence`, the owner's
-/// ruling of 2026-12-05).
+/// Whether `$MARSHELL_HOME` names a scratch home, as a live check sets it along with every CLI's home variable: in a
+/// live check (`live_check`), set, not empty, and neither `~/.marshell` nor the `~/.marshell-dev` a dev build defaults
+/// to and hands everything it starts. Only then does a dev build's fence open the folders the CLI home variables name
+/// (`DevFence`, the owner's rulings of 2026-12-05).
 pub fn scratch_home() -> bool {
-    scratch_home_from(std::env::var_os(brand::env_var("HOME")), dirs::home_dir().as_deref())
+    scratch_home_from(
+        std::env::var_os(brand::env_var("HOME")),
+        live_check(),
+        dirs::home_dir().as_deref(),
+    )
 }
 
-/// `scratch_home` with `$MARSHELL_HOME` and the OS's profile passed in.
-pub fn scratch_home_from(over: Option<std::ffi::OsString>, os_profile: Option<&Path>) -> bool {
+/// `scratch_home` with `$MARSHELL_HOME`, the live-check marker and the OS's profile passed in.
+pub fn scratch_home_from(over: Option<std::ffi::OsString>, live_check: bool, os_profile: Option<&Path>) -> bool {
+    // Outside a live check no home is scratch, whatever `MARSHELL_HOME` says.
+    if !live_check {
+        return false;
+    }
     let Some(home) = over.filter(|home| !home.is_empty()) else {
         return false;
     };
@@ -251,35 +280,58 @@ mod tests {
         assert_eq!(builtin_default_folder_from(None, None), None);
     }
 
+    /// Only `MARSHELL_LIVE_CHECK=1` marks a live check (the owner's ruling of 2026-12-05).
     #[test]
-    fn a_dev_build_takes_marshell_dev_unless_a_home_is_set() {
-        let user = PathBuf::from("user-home");
-        let dev = user.join(".marshell-dev");
-        assert_eq!(dev_home_from(None, Some(user.clone())), Some(dev.clone()));
-        assert_eq!(dev_home_from(Some("".into()), Some(user.clone())), Some(dev));
-        // A set home (a live check's scratch one) wins: nothing to set.
-        assert_eq!(dev_home_from(Some("D:/scratch".into()), Some(user)), None);
-        assert_eq!(dev_home_from(None, None), None);
+    fn only_a_marker_of_1_is_a_live_check() {
+        assert!(live_check_from(Some("1")));
+        assert!(live_check_from(Some(" 1 ")));
+        for other in [None, Some(""), Some("0"), Some("true"), Some("yes")] {
+            assert!(!live_check_from(other), "{other:?}");
+        }
     }
 
-    /// Only a `MARSHELL_HOME` set to a home of its own is a scratch home: not an unset or empty one, and not the
-    /// `~/.marshell-dev` a dev app hands the programs it starts, nor the real `~/.marshell`, by any spelling.
+    /// In a live check (the marker set), a set home wins; outside one, a dev build takes `~/.marshell-dev` whatever
+    /// `MARSHELL_HOME` says, so a permanently set `MARSHELL_HOME` never makes a plain dev run share an installed
+    /// Marshell's home (#323's review).
+    #[test]
+    fn a_dev_build_takes_marshell_dev_unless_a_live_check_sets_a_home() {
+        let user = PathBuf::from("user-home");
+        let dev = user.join(".marshell-dev");
+        for live in [false, true] {
+            assert_eq!(dev_home_from(None, live, Some(user.clone())), Some(dev.clone()));
+            assert_eq!(
+                dev_home_from(Some("".into()), live, Some(user.clone())),
+                Some(dev.clone())
+            );
+            assert_eq!(dev_home_from(None, live, None), None);
+        }
+        // A live check's scratch home wins: nothing to set.
+        assert_eq!(dev_home_from(Some("D:/scratch".into()), true, Some(user.clone())), None);
+        // Without the marker, a set home is ignored.
+        assert_eq!(dev_home_from(Some(r"D:\x".into()), false, Some(user)), Some(dev));
+    }
+
+    /// Only a `MARSHELL_HOME` set to a home of its own, in a live check, is a scratch home: not an unset or empty one,
+    /// not the `~/.marshell-dev` a dev app hands the programs it starts, nor the real `~/.marshell`, by any spelling,
+    /// and none at all without the marker.
     #[test]
     fn only_a_home_of_its_own_is_a_scratch_home() {
         let profile = PathBuf::from("profile");
         let own = |name: &str| Some(profile.join(name).into_os_string());
-        assert!(scratch_home_from(Some("scratch-home".into()), Some(&profile)));
-        assert!(!scratch_home_from(Some("scratch-home".into()), None));
-        assert!(!scratch_home_from(None, Some(&profile)));
-        assert!(!scratch_home_from(Some("".into()), Some(&profile)));
-        assert!(!scratch_home_from(own(".marshell-dev"), Some(&profile)));
-        assert!(!scratch_home_from(own(".marshell"), Some(&profile)));
+        assert!(scratch_home_from(Some("scratch-home".into()), true, Some(&profile)));
+        assert!(!scratch_home_from(Some("scratch-home".into()), false, Some(&profile)));
+        assert!(!scratch_home_from(Some(r"D:\x".into()), false, Some(&profile)));
+        assert!(!scratch_home_from(Some("scratch-home".into()), true, None));
+        assert!(!scratch_home_from(None, true, Some(&profile)));
+        assert!(!scratch_home_from(Some("".into()), true, Some(&profile)));
+        assert!(!scratch_home_from(own(".marshell-dev"), true, Some(&profile)));
+        assert!(!scratch_home_from(own(".marshell"), true, Some(&profile)));
         let trailing = format!(
             "{}{}",
             profile.join(".marshell-dev").display(),
             std::path::MAIN_SEPARATOR
         );
-        assert!(!scratch_home_from(Some(trailing.into()), Some(&profile)));
+        assert!(!scratch_home_from(Some(trailing.into()), true, Some(&profile)));
     }
 
     /// Every spelling Windows opens as `~/.marshell` or `~/.marshell-dev` is no scratch home: forward slashes (Git
@@ -302,7 +354,7 @@ mod tests {
                 format!("{own}."),
             ] {
                 assert!(
-                    !scratch_home_from(Some(spelt.clone().into()), Some(&profile)),
+                    !scratch_home_from(Some(spelt.clone().into()), true, Some(&profile)),
                     "{spelt}"
                 );
             }
@@ -316,7 +368,7 @@ mod tests {
                 .is_ok_and(|out| out.status.success());
             if made {
                 assert!(
-                    !scratch_home_from(Some(link.clone().into()), Some(&profile)),
+                    !scratch_home_from(Some(link.clone().into()), true, Some(&profile)),
                     "{}",
                     link.display()
                 );
@@ -326,14 +378,14 @@ mod tests {
         }
         // A home of its own still is scratch, whether it exists yet or not, and however it is spelt.
         let scratch = tmp.join("scratch-home");
-        assert!(scratch_home_from(Some(scratch.clone().into()), Some(&profile)));
+        assert!(scratch_home_from(Some(scratch.clone().into()), true, Some(&profile)));
         std::fs::create_dir_all(&scratch).unwrap();
-        assert!(scratch_home_from(Some(scratch.clone().into()), Some(&profile)));
+        assert!(scratch_home_from(Some(scratch.clone().into()), true, Some(&profile)));
         let slashes = scratch.to_string_lossy().replace('\\', "/");
-        assert!(scratch_home_from(Some(slashes.into()), Some(&profile)));
+        assert!(scratch_home_from(Some(slashes.into()), true, Some(&profile)));
         // `.marshell-dev2` beside the default is a home of its own.
         let beside = profile.join(".marshell-dev2");
-        assert!(scratch_home_from(Some(beside.into()), Some(&profile)));
+        assert!(scratch_home_from(Some(beside.into()), true, Some(&profile)));
     }
 
     #[test]
