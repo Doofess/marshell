@@ -41,8 +41,9 @@ fn entries(dir: &Path) -> Vec<(PathBuf, bool)> {
     v
 }
 
-/// `path` when it is a file, with its length. Its metadata is read through a handle that can't read what it holds,
-/// and never from the folder listing: on Windows that length can lag while another program keeps the file open.
+/// `path` when it is a file, with its length. The length comes from the file's own metadata rather than the folder
+/// listing, whose length on Windows can lag while another program keeps the file open. Windows may still take it from
+/// the folder entry when it can't open the file even for its attributes (access denied, or a sharing violation).
 pub(crate) fn file(path: PathBuf) -> Option<Listed> {
     let md = std::fs::metadata(&path).ok().filter(std::fs::Metadata::is_file)?;
     Some(Listed { path, len: md.len() })
@@ -101,7 +102,8 @@ pub(crate) fn read_lines(
 }
 
 /// The cursor as it stands when the file's length is still the one it had when last read: reading it again would find
-/// no new whole line, so it isn't opened.
+/// no new whole line, so it isn't opened. A file rewritten or recreated at exactly its cursor's length is deliberately
+/// not caught: a read before #311 missed it too, resuming at `read_to` and finding nothing new.
 pub(crate) fn unchanged(len: u64, old: Option<&Cursor>) -> Option<Cursor> {
     old.filter(|c| c.len == len).cloned()
 }
@@ -109,8 +111,16 @@ pub(crate) fn unchanged(len: u64, old: Option<&Cursor>) -> Option<Cursor> {
 /// What one file's read gave: its new events and cursor, or `None` when it can't be read now.
 pub(crate) type Read = Option<(Vec<Event>, Cursor)>;
 
+/// What a read `got`, or when the file can't be opened now (another program holds it without sharing, say), no events
+/// and the cursor `old`: the next scan resumes where this one would have, rather than from the file's start, and the
+/// file's first time still counts towards what the history covers. `None` only for a file that never had a cursor.
+pub(crate) fn or_kept(got: Read, old: Option<&Cursor>) -> Read {
+    got.or_else(|| old.map(|c| (Vec::new(), c.clone())))
+}
+
 /// Each file keyed as its cursor is, with what `read` gives from the cursor `store` kept, in the files' order. A file
-/// whose length hasn't changed since that cursor isn't opened: it gives no events and keeps its cursor.
+/// whose length hasn't changed since that cursor isn't opened: it gives no events and keeps its cursor, as does one that
+/// can't be opened now (`or_kept`).
 pub(crate) fn read_changed(
     files: &[Listed],
     store: &AgentStore,
@@ -121,7 +131,7 @@ pub(crate) fn read_changed(
         let old = store.cursors.get(&key);
         let got = match unchanged(file.len, old) {
             Some(cur) => Some((Vec::new(), cur)),
-            None => read(&file.path, old),
+            None => or_kept(read(&file.path, old), old),
         };
         (key, got)
     })

@@ -426,6 +426,42 @@ mod tests {
         assert_eq!(twice, once, "the totals don't change");
     }
 
+    // #321 review: a transcript that grew but couldn't be opened lost its cursor, so the next scan read it from byte 0
+    // and its first time dropped out of the coverage. It keeps its cursor until it can be read.
+    #[cfg(windows)]
+    #[test]
+    fn claude_grown_transcript_that_cant_be_opened_keeps_its_cursor() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let f = home.join(".claude").join("projects").join("p1").join("s1.jsonl");
+        let line = |t: &str, tool: &str| {
+            format!(
+                r#"{{"type":"assistant",{},"message":{{"content":[{{"type":"tool_use","name":"{tool}","input":{{}}}}]}}}}"#,
+                at(t)
+            )
+        };
+        put(&f, &[line(T1, "mcp__a__b")]);
+        let r = roots(home);
+        let once = totals(&r, 1);
+        assert!(once.oldest_ms.is_some());
+        let mut h = std::fs::OpenOptions::new().append(true).open(&f).unwrap();
+        writeln!(h, "{}", line(T3, "mcp__c__d")).unwrap();
+        drop(h);
+        // The file can't be opened while this handle shares nothing; it can still be listed, longer than its cursor.
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&f).unwrap();
+        let again = scan(&r, &once);
+        assert!(again.events.is_empty());
+        assert_eq!(again.cursors, once.cursors, "the grown transcript keeps its cursor");
+        let mut twice = once.clone();
+        crate::doctor::usage::merge(&mut twice, again, ms(T3));
+        assert_eq!(twice, once, "the totals don't change");
+        // Once it can be opened, only the new line is read.
+        drop(held);
+        let later = scan(&r, &twice);
+        assert_eq!(later.events.len(), 1, "only the line added since the cursor");
+    }
+
     // Found in the 7c2 final review: a server used only through its resources or a prompt command was called unused.
     #[test]
     fn claude_mcp_resources_and_prompts_count_for_their_server() {

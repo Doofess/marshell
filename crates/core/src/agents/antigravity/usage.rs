@@ -131,7 +131,7 @@ pub fn scan(roots: &ExtRoots, store: &AgentStore) -> Scan {
                 }
                 Some((Vec::new(), cur))
             }
-            None => read_file(&file.path, old, *place),
+            None => usage_scan::or_kept(read_file(&file.path, old, *place), old),
         };
         (key, got)
     });
@@ -231,6 +231,47 @@ mod tests {
         let mut twice = once.clone();
         merge(&mut twice, again, rfc3339_ms(T3).unwrap());
         assert_eq!(twice, once, "the totals don't change");
+    }
+
+    // #321 review: a transcript that grew but couldn't be opened lost its cursor, so the next scan read it from byte 0
+    // and its first time dropped out of the coverage. It keeps its cursor until it can be read.
+    #[cfg(windows)]
+    #[test]
+    fn antigravity_grown_transcript_that_cant_be_opened_keeps_its_cursor() {
+        use crate::doctor::usage::merge;
+        use std::io::Write;
+        use std::os::windows::fs::OpenOptionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let f = logs(home, "c1").join("transcript_full.jsonl");
+        put(
+            &f,
+            &[view(T1, "view_file", json!({"AbsolutePath":"C:/dev/s/foo/SKILL.md"}))],
+        );
+        let r = roots(home);
+        let mut once = AgentStore::default();
+        merge(&mut once, scan(&r, &AgentStore::default()), ms(T3));
+        assert!(once.oldest_ms.is_some());
+        let mut h = std::fs::OpenOptions::new().append(true).open(&f).unwrap();
+        writeln!(
+            h,
+            "{}",
+            view(T3, "view_file", json!({"AbsolutePath":"C:/dev/s/bar/SKILL.md"}))
+        )
+        .unwrap();
+        drop(h);
+        // The file can't be opened while this handle shares nothing; it can still be listed, longer than its cursor.
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&f).unwrap();
+        let again = scan(&r, &once);
+        assert!(again.events.is_empty());
+        assert_eq!(again.cursors, once.cursors, "the grown transcript keeps its cursor");
+        let mut twice = once.clone();
+        merge(&mut twice, again, ms(T3));
+        assert_eq!(twice, once, "the totals don't change");
+        // Once it can be opened, only the new line is read.
+        drop(held);
+        let later = scan(&r, &twice);
+        assert_eq!(later.events.len(), 1, "only the line added since the cursor");
     }
 
     #[test]

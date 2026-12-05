@@ -156,18 +156,11 @@ pub fn scan(roots: &ExtRoots, store: &AgentStore) -> Scan {
     }
     let mut out = Scan::default();
     let mut cursors = BTreeMap::new();
+    // A file that can't be opened now comes back with the cursor it had (`usage_scan::or_kept`).
     for (key, got) in usage_scan::read_changed(&history_files(&state), store, read_file) {
-        match got {
-            Some((events, cur)) => {
-                out.events.extend(events);
-                cursors.insert(key, cur);
-            }
-            // A file that can't be opened now keeps the cursor it had.
-            None => {
-                if let Some(old) = store.cursors.get(&key) {
-                    cursors.insert(key, old.clone());
-                }
-            }
+        if let Some((events, cur)) = got {
+            out.events.extend(events);
+            cursors.insert(key, cur);
         }
     }
     out.cursors = cursors;

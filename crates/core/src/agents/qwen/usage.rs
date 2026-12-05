@@ -190,6 +190,45 @@ mod tests {
         assert_eq!(twice, once, "the totals don't change");
     }
 
+    // #321 review: a chat file that grew but couldn't be opened lost its cursor, so the next scan read it from byte 0
+    // and its first time dropped out of the coverage. It keeps its cursor until it can be read.
+    #[cfg(windows)]
+    #[test]
+    fn qwen_grown_chat_that_cant_be_opened_keeps_its_cursor() {
+        use crate::doctor::usage::merge;
+        use std::io::Write;
+        use std::os::windows::fs::OpenOptionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let chats = tmp.path().join(".qwen").join("projects").join("c--dev-x").join("chats");
+        std::fs::create_dir_all(&chats).unwrap();
+        let f = chats.join("s1.jsonl");
+        let call = |t: &str, name: &str| {
+            format!(
+                r#"{{"timestamp":"{t}","type":"assistant","cwd":"c:/dev/x","message":{{"parts":[{{"functionCall":{{"name":"{name}","args":{{}}}}}}]}}}}"#
+            )
+        };
+        std::fs::write(&f, format!("{}\n", call(T1, "mcp__gh__list"))).unwrap();
+        let r = roots(tmp.path());
+        let mut once = AgentStore::default();
+        merge(&mut once, scan(&r, &AgentStore::default()), ms(T5));
+        assert!(once.oldest_ms.is_some());
+        let mut h = std::fs::OpenOptions::new().append(true).open(&f).unwrap();
+        writeln!(h, "{}", call(T2, "mcp__docs__get")).unwrap();
+        drop(h);
+        // The file can't be opened while this handle shares nothing; it can still be listed, longer than its cursor.
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&f).unwrap();
+        let again = scan(&r, &once);
+        assert!(again.events.is_empty());
+        assert_eq!(again.cursors, once.cursors, "the grown chat keeps its cursor");
+        let mut twice = once.clone();
+        merge(&mut twice, again, ms(T5));
+        assert_eq!(twice, once, "the totals don't change");
+        // Once it can be opened, only the new line is read.
+        drop(held);
+        let later = scan(&r, &twice);
+        assert_eq!(later.events.len(), 1, "only the line added since the cursor");
+    }
+
     #[test]
     fn qwen_events() {
         let tmp = tempfile::tempdir().unwrap();

@@ -1,6 +1,7 @@
 //! A timing harness for the Doctor's usage scan, run by hand against a real home folder (#311). It is `#[ignore]`d and
-//! reads the home from `MARSHELL_USAGE_TIMING_HOME`, so no path is written here. The scanners only read, and the
-//! harness writes nothing: each scan's result is merged into a store held in memory. It prints numbers only.
+//! reads the home from `MARSHELL_USAGE_TIMING_HOME`, so no path is written here. The harness keeps nothing: each scan's
+//! result is merged into a store held in memory. The scanners only read, but Codex's read-only SQLite open may still
+//! create `-wal`/`-shm` side files beside the databases in the `CODEX_HOME` it reads (#319). It prints numbers only.
 //!
 //! `cargo test -p marshell-core -j 4 usage_timing -- --ignored --nocapture`
 
