@@ -405,6 +405,7 @@ mod tests {
             servers,
             skills: vec![],
             unreadable: vec![],
+            read: vec![],
             hints: Hints::default(),
             cost_note: None,
         }

@@ -14,7 +14,7 @@ import { cliDoneAnnouncement } from "./cliDoctors";
 import { measureDoneAnnouncement } from "./measure";
 import { useClickRun } from "./useClickRun";
 import { planRestarts, skippedReceipt } from "./doctorRestart";
-import { fixAnnouncement, undoRefusedAnnouncement } from "./doctorUi";
+import { checkDoneAnnouncement, fixAnnouncement, onRunAnswer, onSummary, rowFocusGone, RUN_STOPPED, RUN_STOPPED_ANNOUNCEMENT, undoRefusedAnnouncement, watchFrom } from "./doctorUi";
 import { keepDone, keepFocusKey, keepFocusLost, pressKeep } from "./keep";
 import { selectedFixable } from "./report";
 import type { DoctorItem, DoctorOpen } from "./types";
@@ -23,6 +23,8 @@ import "./LiveDoctor.css";
 
 const message = (e: unknown) => (e instanceof ApiError ? e.message : e instanceof Error ? e.message : String(e));
 const plural = (n: number) => (n === 1 ? "terminal" : "terminals");
+/** The item id of the Doctor row that holds `el` (`data-doctor-item`), if any. */
+const focusedRow = (el: Element | null) => el?.closest<HTMLElement>("[data-doctor-item]")?.dataset.doctorItem;
 
 export type LiveDoctorProps = {
   endpoint: Endpoint | null;
@@ -41,7 +43,7 @@ export type LiveDoctorProps = {
 };
 
 /**
- * The Doctor over the live window: opening it runs a check, and everything it changes goes through the core's preview and apply.
+ * The Doctor over the live window: opening it shows the last report and runs a check, and everything it changes goes through the core's preview and apply.
  * The page, the fix sheet and the toast are Task 7's components; this keeps their state (`doctorReducer`) and makes the calls.
  */
 export function LiveDoctor({ endpoint, summary, infos, isWorking, actions, announce, onOpenAgents, onOpenFile, onClose }: LiveDoctorProps) {
@@ -51,6 +53,8 @@ export function LiveDoctor({ endpoint, summary, infos, isWorking, actions, annou
   const [keepError, setKeepError] = useState<string>();
   // The mark of the button a press swapped away (`keepFocusKey`), until the report that holds its successor is shown.
   const keepFocus = useRef<{ key: string; id: string }>(undefined);
+  // The item of the row that held the focus when the page's check ended, until its report is shown.
+  const checkFocus = useRef<string>(undefined);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const startedAt = useRef(Date.now());
   const root = useRef<HTMLDivElement>(null);
@@ -66,15 +70,57 @@ export function LiveDoctor({ endpoint, summary, infos, isWorking, actions, annou
     return () => clearInterval(id);
   }, []);
 
-  const load = useCallback(async () => {
-    if (!endpoint) return;
-    try {
-      const report = await doctorReport(endpoint);
-      if (report) dispatch({ type: "reportLoaded", report });
-    } catch (e) {
-      dispatch({ type: "runFailed", message: message(e) });
-    }
-  }, [endpoint]);
+  // The phase as last drawn, so a report that ends the page's own check is announced and no other is.
+  const phase = useRef(m.phase);
+  phase.current = m.phase;
+  // Through a ref: the open effect hangs on `load`, and a new `announce` must not start another check.
+  const say = useRef(announce);
+  say.current = announce;
+
+  const stopped = useCallback(() => {
+    dispatch({ type: "runFailed", message: RUN_STOPPED });
+    say.current(RUN_STOPPED_ANNOUNCEMENT);
+  }, []);
+
+  // `failedAfter`: the page's check failed after the run this report came from, so the failure is shown beside it, and the
+  // report is not announced as the check's (round 4 of #327's review).
+  const load = useCallback(
+    async (failedAfter = false) => {
+      if (!endpoint) return;
+      try {
+        const report = await doctorReport(endpoint);
+        if (report) {
+          const ended = phase.current === "running";
+          // The row that holds the focus as the check's report replaces the rows; the effect below moves the focus if it is gone.
+          if (ended) checkFocus.current = focusedRow(document.activeElement);
+          dispatch({ type: "reportLoaded", report });
+          // The rows a person may be reading change under them (#309).
+          if (ended && !failedAfter) say.current(checkDoneAnnouncement(report));
+        }
+        if (failedAfter) stopped();
+      } catch (e) {
+        dispatch({ type: "runFailed", message: failedAfter ? RUN_STOPPED : message(e) });
+        if (failedAfter) say.current(RUN_STOPPED_ANNOUNCEMENT);
+      }
+    },
+    [endpoint, stopped],
+  );
+
+  // What the page has seen of the core's runs (`onSummary`), and the latest summary, read again once the page's run request
+  // is answered: a summary that came before the answer, while the page didn't know what came before its check, did nothing.
+  const watch = useRef(watchFrom(summary));
+  const latest = useRef(summary);
+  latest.current = summary;
+
+  // A run that finishes while the page is open (a newer `checked_at_ms`) loads its report. One that failed in the core
+  // ends the page's check as a failure, with the last report still on screen (#309): the newest good one, loaded first
+  // when a run before the failed one ended well (round 4 of #327's review).
+  const react = useCallback(() => {
+    const r = onSummary(watch.current, latest.current, phase.current === "running");
+    watch.current = r.watch;
+    if (r.load) void load(r.failed);
+    else if (r.failed) stopped();
+  }, [load, stopped]);
 
   const run = useCallback(async () => {
     if (!endpoint) return;
@@ -83,26 +129,29 @@ export function LiveDoctor({ endpoint, summary, infos, isWorking, actions, annou
     dispatch({ type: "runStarted" });
     try {
       const s = await runDoctor(endpoint);
-      if (!s.running) await load();
+      const r = onRunAnswer(watch.current, s);
+      watch.current = r.watch;
+      if (r.failed) stopped();
+      else if (!s.running) await load();
+      else react();
     } catch (e) {
+      // What came before is known as well as it can be: the latest summary.
+      if (latest.current) watch.current = onRunAnswer(watch.current, { ...latest.current, running: true }).watch;
+      else watch.current = { ...watch.current, known: true };
       dispatch({ type: "runFailed", message: message(e) });
     }
-  }, [endpoint, load]);
+  }, [endpoint, load, react, stopped]);
 
-  // Opening the page runs the check and reads the last fix, so Undo last fix is in the header after a restart.
-  const seen = useRef(summary?.checked_at_ms);
+  // Opening the page runs the check, shows the last report while it runs (#309), and reads the last fix, so Undo last fix is
+  // in the header after a restart. The core joins a check that is already going rather than queueing another.
   useEffect(() => {
     void run();
-    if (endpoint) lastFix(endpoint).then((fix) => dispatch({ type: "undoLoaded", fix }), () => {});
+    if (!endpoint) return;
+    doctorReport(endpoint).then((report) => report && dispatch({ type: "lastLoaded", report }), () => {});
+    lastFix(endpoint).then((fix) => dispatch({ type: "undoLoaded", fix }), () => {});
   }, [endpoint, run]);
 
-  // A run that finishes while the page is open (a newer `checked_at_ms`) loads its report.
-  useEffect(() => {
-    const at = summary?.checked_at_ms;
-    if (summary === null || summary.running || at === undefined || (seen.current !== undefined && at <= seen.current)) return;
-    seen.current = at;
-    void load();
-  }, [summary, load]);
+  useEffect(() => react(), [summary, react]);
 
   // The CLI doctors and Measure: each button stays busy from the click until the report carries a newer run.
   const cli = useClickRun({
@@ -172,6 +221,16 @@ export function LiveDoctor({ endpoint, summary, infos, isWorking, actions, annou
     if (!keepFocusLost(document.activeElement, document.body, root.current)) return;
     const next = [...(root.current?.querySelectorAll<HTMLElement>("[data-doctor-keep]") ?? [])].find((b) => b.dataset.doctorKeep === want.key);
     (next ?? root.current)?.focus();
+  }, [m.report]);
+
+  // A check that ends replaces the rows. When the row that held the focus is not in the new report, the focus goes to the
+  // report's status line rather than to nothing, unless the person has moved it meanwhile (review of #309).
+  useEffect(() => {
+    const was = checkFocus.current;
+    checkFocus.current = undefined;
+    if (!m.report || !rowFocusGone(was, m.report)) return;
+    if (!keepFocusLost(document.activeElement, document.body, root.current)) return;
+    root.current?.querySelector<HTMLElement>("[data-doctor-status]")?.focus();
   }, [m.report]);
 
   const fix = async () => {

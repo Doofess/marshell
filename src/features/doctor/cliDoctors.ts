@@ -2,10 +2,14 @@ import type { DoctorReport } from "./types";
 
 const CONTACTS = "Codex's doctor contacts OpenAI.";
 
-/** How long ago `atMs` was, in whole seconds, or minutes from 60 s: `10 s`, `2 min`. */
+/** How long ago `atMs` was, in whole seconds, then minutes from 60 s, hours from 60 min and days from 24 h: `10 s`, `2 min`, `3 h`, `4 d`. */
 export function agoText(atMs: number, nowMs: number): string {
   const s = Math.max(0, Math.round((nowMs - atMs) / 1000));
-  return s >= 60 ? `${Math.floor(s / 60)} min` : `${s} s`;
+  if (s < 60) return `${s} s`;
+  const min = Math.floor(s / 60);
+  if (min < 60) return `${min} min`;
+  const h = Math.floor(min / 60);
+  return h < 24 ? `${h} h` : `${Math.floor(h / 24)} d`;
 }
 
 /** The status line under the summary: when the CLI doctors last ran, counted the way the header counts `Checked`. */

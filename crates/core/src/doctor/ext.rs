@@ -328,6 +328,9 @@ pub struct Inventory {
     pub skills: Vec<Skill>,
     /// Config files that exist and don't parse: (file, message).
     pub unreadable: Vec<(PathBuf, String)>,
+    /// Every config file the reader looked for, there or not, empty or not: the Doctor stamps them, so one made or
+    /// changed during a run means one more run (#309).
+    pub read: Vec<PathBuf>,
     pub hints: Hints,
     /// One sentence about how this CLI's cost is counted, if it needs one.
     pub cost_note: Option<&'static str>,
@@ -416,8 +419,11 @@ pub fn switch_of(inv: &[Inventory], sig: &Signals, id: &str) -> Option<Switch> {
 }
 
 /// Every `<dir>/<folder>/SKILL.md`, sorted by folder name. A missing dir is empty. Folders starting with `.` are
-/// left to the readers.
-pub fn skill_files(dir: &Path) -> Vec<(String, PathBuf)> {
+/// left to the readers. `listed` gets `dir` and each folder's `SKILL.md`, there or not, for the Doctor to stamp: a skill
+/// folder added changes `dir`'s time, and a `SKILL.md` written into a folder that was there is a file that appeared
+/// (#327 review).
+pub fn skill_files(dir: &Path, listed: &mut Vec<PathBuf>) -> Vec<(String, PathBuf)> {
+    listed.push(dir.to_path_buf());
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -425,8 +431,12 @@ pub fn skill_files(dir: &Path) -> Vec<(String, PathBuf)> {
         .flatten()
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') || !e.path().is_dir() {
+                return None;
+            }
             let file = e.path().join("SKILL.md");
-            (!name.starts_with('.') && e.path().is_dir() && file.is_file()).then_some((name, file))
+            listed.push(file.clone());
+            file.is_file().then_some((name, file))
         })
         .collect();
     out.sort();
@@ -769,6 +779,7 @@ mod tests {
             servers: vec![],
             skills: vec![],
             unreadable: vec![],
+            read: vec![],
             hints: Hints::default(),
             cost_note: None,
         }
@@ -1476,9 +1487,21 @@ mod tests {
                 std::fs::write(dir.join(folder).join("SKILL.md"), "x").unwrap();
             }
         }
-        let got: Vec<String> = skill_files(&dir).into_iter().map(|(n, _)| n).collect();
+        let mut listed = Vec::new();
+        let got: Vec<String> = skill_files(&dir, &mut listed).into_iter().map(|(n, _)| n).collect();
         assert_eq!(got, ["a", "b"]);
-        assert!(skill_files(&dir.join("missing")).is_empty());
+        assert!(skill_files(&dir.join("missing"), &mut listed).is_empty());
+        // The folders it looked in and every SKILL.md it looked for, there or not.
+        listed.sort();
+        let mut want = vec![
+            dir.clone(),
+            dir.join("a").join("SKILL.md"),
+            dir.join("b").join("SKILL.md"),
+            dir.join("empty").join("SKILL.md"),
+            dir.join("missing"),
+        ];
+        want.sort();
+        assert_eq!(listed, want);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

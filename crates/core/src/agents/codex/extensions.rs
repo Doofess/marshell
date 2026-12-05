@@ -39,6 +39,7 @@ pub fn inventory(roots: &ExtRoots, projects: &[PathBuf], command: &dyn Fn(&str) 
         servers: Vec::new(),
         skills: Vec::new(),
         unreadable: Vec::new(),
+        read: Vec::new(),
         hints: Hints {
             move_server: |name, project| {
                 format!(
@@ -56,6 +57,7 @@ pub fn inventory(roots: &ExtRoots, projects: &[PathBuf], command: &dyn Fn(&str) 
         cost_note: None,
     };
     let config = roots.codex_home.join("config.toml");
+    inv.read.push(config.clone());
     let user = read_doc(&config, &mut inv.unreadable);
 
     if let Some(doc) = &user {
@@ -71,6 +73,7 @@ pub fn inventory(roots: &ExtRoots, projects: &[PathBuf], command: &dyn Fn(&str) 
     }
     for project in projects {
         let file = project.join(".codex").join("config.toml");
+        inv.read.push(file.clone());
         if let Some(doc) = read_doc(&file, &mut inv.unreadable) {
             servers_of(
                 &doc,
@@ -84,15 +87,17 @@ pub fn inventory(roots: &ExtRoots, projects: &[PathBuf], command: &dyn Fn(&str) 
         }
     }
 
-    let plugins = enabled_plugins(user.as_ref(), &roots.codex_home);
+    let plugins = enabled_plugins(user.as_ref(), &roots.codex_home, &mut inv.read);
     for (id, folder) in &plugins {
+        inv.read.push(plugin_mcp_file(folder));
         plugin_servers(id, folder, &roots.home, command, &mut inv.servers, &mut inv.unreadable);
     }
 
     let rules = user.as_ref().map(skill_rules).unwrap_or_default();
     let skills_dir = roots.codex_home.join("skills");
+    // Every skill folder listed goes in `read`, as each plugin's folder of versions does.
     let mut add = |dir: &Path, origin: Origin, prefix: Option<&str>| {
-        for (folder, file) in skill_files(dir) {
+        for (folder, file) in skill_files(dir, &mut inv.read) {
             inv.skills
                 .push(skill_of(&folder, file, origin.clone(), prefix, &config, &rules));
         }
@@ -337,8 +342,9 @@ fn trusted(user: Option<&DocumentMut>, project: &Path) -> bool {
 }
 
 /// The plugins `[plugins."<plugin>@<market>"]` marks `enabled = true`, each with its folder in Codex's cache:
-/// `latest` when it exists, else the version folder that sorts last. A plugin with no folder is left out.
-fn enabled_plugins(user: Option<&DocumentMut>, codex_home: &Path) -> Vec<(String, PathBuf)> {
+/// `latest` when it exists, else the version folder that sorts last. A plugin with no folder is left out. Each plugin's
+/// folder of versions goes in `listed`, there or not: a version installed or removed changes it.
+fn enabled_plugins(user: Option<&DocumentMut>, codex_home: &Path, listed: &mut Vec<PathBuf>) -> Vec<(String, PathBuf)> {
     let Some(table) = user.and_then(|d| d.get("plugins")).and_then(Item::as_table_like) else {
         return Vec::new();
     };
@@ -356,6 +362,7 @@ fn enabled_plugins(user: Option<&DocumentMut>, codex_home: &Path) -> Vec<(String
             continue;
         }
         let base = codex_home.join("plugins").join("cache").join(market).join(plugin);
+        listed.push(base.clone());
         let latest = base.join("latest");
         let folder = if latest.is_dir() {
             Some(latest)
@@ -381,6 +388,11 @@ fn last_subfolder(dir: &Path) -> Option<PathBuf> {
     folders.pop()
 }
 
+/// The file a plugin's servers are in.
+fn plugin_mcp_file(folder: &Path) -> PathBuf {
+    folder.join(".mcp.json")
+}
+
 /// A plugin's servers, from `.mcp.json` `mcpServers`. They have no switch of their own.
 fn plugin_servers(
     id: &str,
@@ -390,7 +402,7 @@ fn plugin_servers(
     out: &mut Vec<Server>,
     unreadable: &mut Vec<(PathBuf, String)>,
 ) {
-    let file = folder.join(".mcp.json");
+    let file = plugin_mcp_file(folder);
     let text = match std::fs::read_to_string(&file) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
