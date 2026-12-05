@@ -14,7 +14,7 @@ import { cliDoneAnnouncement } from "./cliDoctors";
 import { measureDoneAnnouncement } from "./measure";
 import { useClickRun } from "./useClickRun";
 import { planRestarts, skippedReceipt } from "./doctorRestart";
-import { checkDoneAnnouncement, fixAnnouncement, undoRefusedAnnouncement } from "./doctorUi";
+import { checkDoneAnnouncement, fixAnnouncement, RUN_STOPPED, RUN_STOPPED_ANNOUNCEMENT, runFailedSince, undoRefusedAnnouncement } from "./doctorUi";
 import { keepDone, keepFocusKey, keepFocusLost, pressKeep } from "./keep";
 import { selectedFixable } from "./report";
 import type { DoctorItem, DoctorOpen } from "./types";
@@ -110,8 +110,19 @@ export function LiveDoctor({ endpoint, summary, infos, isWorking, actions, annou
     lastFix(endpoint).then((fix) => dispatch({ type: "undoLoaded", fix }), () => {});
   }, [endpoint, run]);
 
-  // A run that finishes while the page is open (a newer `checked_at_ms`) loads its report.
+  // A run that finishes while the page is open (a newer `checked_at_ms`) loads its report. One that failed in the core
+  // ends the page's check as a failure, with the last report still on screen (#309).
+  const seenFailed = useRef(summary?.failed_at_ms);
   useEffect(() => {
+    if (runFailedSince(summary, seenFailed.current)) {
+      seenFailed.current = summary?.failed_at_ms;
+      // A report a run before it left is not loaded either: the page says its check failed.
+      seen.current = summary?.checked_at_ms ?? seen.current;
+      if (phase.current !== "running") return;
+      dispatch({ type: "runFailed", message: RUN_STOPPED });
+      say.current(RUN_STOPPED_ANNOUNCEMENT);
+      return;
+    }
     const at = summary?.checked_at_ms;
     if (summary === null || summary.running || at === undefined || (seen.current !== undefined && at <= seen.current)) return;
     seen.current = at;

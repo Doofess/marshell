@@ -1,5 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { checkDoneAnnouncement, fixAnnouncement, shownIssues, undoRefusedAnnouncement } from "./doctorUi";
+import { checkDoneAnnouncement, fixAnnouncement, runFailedSince, shownIssues, undoRefusedAnnouncement } from "./doctorUi";
+
+// Issue #309: the page ends its "Checking…" on a failed run, and only on one it hasn't seen yet.
+describe("runFailedSince", () => {
+  const s = { running: false, cli_running: false, measuring: false, issues: 0 };
+  it("is a failure newer than the one the page saw, once the run is over", () => {
+    expect(runFailedSince({ ...s, failed_at_ms: 9 }, undefined)).toBe(true);
+    expect(runFailedSince({ ...s, failed_at_ms: 9 }, 5)).toBe(true);
+  });
+  it("is not an old failure, a run still going, or a summary with no failure", () => {
+    expect(runFailedSince({ ...s, failed_at_ms: 5 }, 5)).toBe(false);
+    expect(runFailedSince({ ...s, running: true, failed_at_ms: 9 }, 5)).toBe(false);
+    expect(runFailedSince({ ...s, checked_at_ms: 9 }, undefined)).toBe(false);
+    expect(runFailedSince(null, undefined)).toBe(false);
+  });
+});
 import { DOCTOR_CLEAR, DOCTOR_PROBLEMS, DOCTOR_REPORT, UNDO_FIXED } from "./fixtures";
 
 // Issue #309: the rows a person reads change when the page's check ends, so the announcer says so.

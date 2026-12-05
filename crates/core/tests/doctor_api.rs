@@ -653,8 +653,7 @@ async fn no_wsl_call_without_a_managed_distro() {
 
 // ---- fix and undo ----
 
-/// A new report: asks for a run and waits for one that ended after the request. Call it only when no run is going
-/// from before the files last changed.
+/// A new report: from a run that started after this call, so it read the files as they are now.
 async fn rerun(e: &Env) -> Value {
     rerun_on(&e.app).await
 }
@@ -664,13 +663,15 @@ async fn rerun_on(app: &axum::Router) -> Value {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_millis() as u64;
-    let (status, summary) = post(app, "/v1/doctor/run", json!({})).await;
-    assert_eq!(status, StatusCode::ACCEPTED, "{summary}");
     for _ in 0..200 {
         let (status, body) = get(app, "/v1/doctor/report").await;
         if status == StatusCode::OK && body["checked_at_ms"].as_u64().unwrap() >= asked {
             return body;
         }
+        // A request during a run joins it (#309), and that run read its files before `asked`: asking again until a
+        // run starts after it.
+        let (status, summary) = post(app, "/v1/doctor/run", json!({})).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{summary}");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     panic!("no new report within 10 s");

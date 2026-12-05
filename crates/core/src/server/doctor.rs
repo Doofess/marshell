@@ -228,9 +228,14 @@ fn request_run_with(st: &AppState, read: ReadFacts, while_running: WhileRunning)
             // `running` stays true in the summary while another run follows.
             doctor.summary.send_modify(|s| {
                 s.running = again;
-                if let Some((issues, now)) = finished {
-                    s.issues = issues;
-                    s.checked_at_ms = Some(now);
+                match finished {
+                    Ok((issues, now)) => {
+                        s.issues = issues;
+                        s.checked_at_ms = Some(now);
+                        s.failed_at_ms = None;
+                    }
+                    // The last report and its count stay; the page ends its "Checking…" on this (#309).
+                    Err(started) => s.failed_at_ms = Some(started),
                 }
             });
             if !again {
@@ -241,9 +246,9 @@ fn request_run_with(st: &AppState, read: ReadFacts, while_running: WhileRunning)
     });
 }
 
-/// One run, answering the issue count and the time of its report, or `None` when it failed. It is the only writer of
-/// the report.
-async fn run_once(st: &AppState, read: ReadFacts) -> Option<(u32, u64)> {
+/// One run, answering the issue count and the time of its report, or the time it started when it failed. It is the only
+/// writer of the report.
+async fn run_once(st: &AppState, read: ReadFacts) -> Result<(u32, u64), u64> {
     let started = Instant::now();
     // The report's time is when its read starts, not when the run ends: a run that read its files before a fix landed
     // must not look newer than a request made after the fix.
@@ -298,11 +303,11 @@ async fn run_once(st: &AppState, read: ReadFacts) -> Option<(u32, u64)> {
                 cli_checked_at_ms,
                 measured_at_ms,
             });
-            Some((issues, now))
+            Ok((issues, now))
         }
         Err(e) => {
             tracing::warn!("the doctor's run failed: {e}");
-            None
+            Err(now)
         }
     }
 }
@@ -2098,6 +2103,43 @@ pub(in crate::server) mod tests {
         release_tx.send(()).unwrap();
         ends(&summary).await;
         assert_eq!(calls.load(Ordering::SeqCst), 3);
+    }
+
+    // Issue #309: a run that failed left the summary as it was, so the page waited on "Checking…" for good.
+    #[tokio::test]
+    async fn a_failed_run_says_so_in_the_summary_until_a_run_succeeds() {
+        use std::time::Duration;
+        let dir = tempfile::tempdir().unwrap();
+        let st = state(dir.path());
+        let mut summary = st.doctor().summary.subscribe();
+        let fails: ReadFacts = Arc::new(|_| panic!("the read failed"));
+        request_run_with(&st, fails, WhileRunning::Follow);
+        let s = tokio::time::timeout(Duration::from_secs(10), summary.wait_for(|s| !s.running))
+            .await
+            .expect("the run ends")
+            .unwrap()
+            .clone();
+        assert!(s.failed_at_ms.is_some(), "{s:?}");
+        assert_eq!(s.checked_at_ms, None);
+
+        // A read that gathers nothing, so the run ends at once however busy the machine is.
+        let reads: ReadFacts = Arc::new(|_| Gathered {
+            facts: Vec::new(),
+            stopped: Vec::new(),
+            ext: Vec::new(),
+            ext_homes: Vec::new(),
+            distro_homes: Vec::new(),
+            usage: Default::default(),
+            projects: Vec::new(),
+        });
+        request_run_with(&st, reads, WhileRunning::Follow);
+        let s = tokio::time::timeout(Duration::from_secs(10), summary.wait_for(|s| !s.running))
+            .await
+            .expect("the run ends")
+            .unwrap()
+            .clone();
+        assert_eq!(s.failed_at_ms, None);
+        assert!(s.checked_at_ms.is_some(), "{s:?}");
     }
 
     #[tokio::test]

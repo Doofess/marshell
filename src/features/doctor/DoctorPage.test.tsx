@@ -4,7 +4,7 @@ import { FOCUSABLE } from "../../lib/dialogFocus";
 import { focusOrder } from "../../lib/focusOrder";
 import { nameContainsLabel } from "../../lib/labelInName";
 import { DoctorPage } from "./DoctorPage";
-import { showProgress } from "./doctorUi";
+import { RUN_STOPPED, showProgress } from "./doctorUi";
 import { DOCTOR_CLEAR, DOCTOR_CLI, DOCTOR_FINDINGS, DOCTOR_KEEP, DOCTOR_LOADS, DOCTOR_PROBLEMS, DOCTOR_REPORT, UNDO_FIXED } from "./fixtures";
 import { initialSelection } from "./report";
 import type { DoctorReport } from "./types";
@@ -110,6 +110,18 @@ describe("DoctorPage", () => {
     const h = page(null, "failed", { failure: "The core is not running." });
     expect(h).toContain("The doctor could not run: The core is not running.");
     expect(h).toContain("Run again");
+  });
+  // Issue #309: a check that failed in the core left the page on "Checking…" for good.
+  it("failed with a last report: says why beside its rows, read-only, and offers Run again", () => {
+    const h = page(DOCTOR_KEEP, "failed", { failure: RUN_STOPPED, onKeep: noop });
+    expect(h).toContain("Checked 12 s ago");
+    expect(h).toContain("The doctor could not run: the check couldn&#x27;t finish. Marshell&#x27;s log says why.");
+    expect(h).toContain(">Run again<");
+    expect(h).toContain("Broken");
+    expect(h).not.toMatch(/<input type="checkbox"(?![^>]*disabled="")/);
+    expect(h).toMatch(/<button type="button"[^>]*aria-disabled="true"[^>]*>Keep my file<\/button>/);
+    expect(h).not.toContain("Fix ");
+    expect(h).not.toContain("aria-busy");
   });
   it("fixed: marks the fixed rows, shows the receipt, then keeps Undo last fix in the header", () => {
     const toast = page(DOCTOR_REPORT, "fixed", { undo: UNDO_FIXED, nowMs: at(2_000) });

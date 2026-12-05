@@ -61,11 +61,13 @@ export function DoctorPage({ report, phase, selected, undo, nowMs, elapsedMs = 0
   // A record read back when the page opens (after a restart) shows in the header too; its toast is long gone or never shown.
   const rawOffer = (phase === "fixed" || phase === "ready") && undo ? undoOffer(undoState(undo), nowMs) : undefined;
   const offer = rawOffer && phase !== "fixed" && rawOffer.kind === "toast" ? { kind: "header" as const, text: "Undo last fix" } : rawOffer;
-  // While a check runs, the last report stays on screen, read-only, until the check's own report replaces it (#309).
+  // While a check runs, the last report stays on screen, read-only, until the check's own report replaces it, and after
+  // a check that failed it stays beside the reason (#309).
   const clear = !!report && report.items.length === 0 && (phase === "ready" || phase === "running");
   const clearCopy = EMPTY_STATES.find((e) => e.id === "doctor-clear")!;
   const checked = report ? `${Math.max(0, Math.round((nowMs - report.checked_at_ms) / 1000))} s ago` : "–";
-  const listed = !!report && phase !== "failed";
+  const listed = !!report;
+  const readOnly = phase === "fixing" || phase === "running" || phase === "failed";
   // Busy only while nothing can be read yet (the first check) or a fix is written: rows on screen stay readable.
   const busy = (phase === "running" && !report) || phase === "fixing";
 
@@ -138,7 +140,7 @@ export function DoctorPage({ report, phase, selected, undo, nowMs, elapsedMs = 0
                 </h2>
                 <ul className="doctor__list">
                   {g.items.map((i) => (
-                    <DoctorRow key={i.id} item={i} fixed={fixedIds.has(i.id)} checked={selected.has(i.id)} disabled={phase !== "ready"} fixing={phase === "fixing" || phase === "running"} keeping={keeping === i.id} onToggle={onToggle} onOpenAgents={onOpenAgents} onOpenFile={onOpenFile} onKeep={onKeep} />
+                    <DoctorRow key={i.id} item={i} fixed={fixedIds.has(i.id)} checked={selected.has(i.id)} disabled={phase !== "ready"} fixing={readOnly} keeping={keeping === i.id} onToggle={onToggle} onOpenAgents={onOpenAgents} onOpenFile={onOpenFile} onKeep={onKeep} />
                   ))}
                 </ul>
               </section>

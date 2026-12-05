@@ -171,6 +171,12 @@ pub struct DoctorSummary {
     #[ts(optional)]
     #[ts(type = "number")]
     pub checked_at_ms: Option<u64>,
+    /// When the last run started, if it failed and left no report; absent once a run succeeds. The Doctor page ends its
+    /// "Checking…" on it (#309).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    #[ts(type = "number")]
+    pub failed_at_ms: Option<u64>,
 }
 
 /// The items to fix, by id.
@@ -328,11 +334,13 @@ mod tests {
             measuring: true,
             issues: 3,
             checked_at_ms: Some(1_762_300_000_000),
+            failed_at_ms: Some(1_762_300_060_000),
         };
         let back: DoctorSummary = serde_json::from_str(&serde_json::to_string(&summary).unwrap()).unwrap();
         assert_eq!(back, summary);
         let first: DoctorSummary = serde_json::from_str(r#"{"running":false,"issues":0}"#).unwrap();
         assert_eq!(first.checked_at_ms, None);
+        assert_eq!(first.failed_at_ms, None);
         assert!(!first.cli_running);
         assert!(!first.measuring);
     }
