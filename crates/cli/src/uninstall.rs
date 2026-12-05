@@ -239,6 +239,10 @@ fn defer_self_removal(bin: &Path) -> bool {
         .is_ok()
 }
 
+/// `dev_fence` is a dev build's (#307), decided at the entry point and `None` in a release build: a file it refuses is
+/// named and the run changes nothing.
+// Each argument is a separate outside input the tests replace; a struct for them would only rename them.
+#[allow(clippy::too_many_arguments)]
 pub fn run(
     home: &Path,
     user_home: &Path,
