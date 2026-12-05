@@ -15,6 +15,9 @@ pub mod presets;
 pub mod qwen;
 pub mod settings_view;
 pub mod skill;
+mod usage_scan;
+#[cfg(test)]
+mod usage_timing;
 
 use std::path::Path;
 use std::process::{Command, Stdio};

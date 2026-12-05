@@ -1,0 +1,210 @@
+//! What the usage readers under `agents/<cli>/usage.rs` share about their history files: listing them without opening
+//! them, telling an unchanged one by its length, and reading the changed ones on a few threads at once (#311).
+
+use std::io::{BufRead, BufReader, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use crate::doctor::usage::{AgentStore, Cursor, Event};
+
+/// The files read at once. Each reader holds one line of its file at a time.
+const READERS: usize = 4;
+
+/// The read buffer under each reader; a longer line grows only that line's own buffer.
+const LINE_BUF: usize = 64 * 1024;
+
+/// A history file and its length now, read from its metadata without opening it for reading.
+#[derive(Debug, Clone)]
+pub(crate) struct Listed {
+    pub path: PathBuf,
+    pub len: u64,
+}
+
+/// The entries of `dir`, sorted, each with whether it is a folder. A link is followed, as `Path::is_dir` would.
+fn entries(dir: &Path) -> Vec<(PathBuf, bool)> {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut v: Vec<(PathBuf, bool)> = rd
+        .flatten()
+        .map(|e| {
+            let path = e.path();
+            let is_dir = match e.file_type() {
+                Ok(t) if t.is_symlink() => path.is_dir(),
+                Ok(t) => t.is_dir(),
+                Err(_) => false,
+            };
+            (path, is_dir)
+        })
+        .collect();
+    v.sort();
+    v
+}
+
+/// `path` when it is a file, with its length. Its metadata is read through a handle that can't read what it holds,
+/// and never from the folder listing: on Windows that length can lag while another program keeps the file open.
+pub(crate) fn file(path: PathBuf) -> Option<Listed> {
+    let md = std::fs::metadata(&path).ok().filter(std::fs::Metadata::is_file)?;
+    Some(Listed { path, len: md.len() })
+}
+
+/// The files directly in `dir` whose names `wanted` accepts, sorted by path.
+pub(crate) fn files(dir: &Path, wanted: impl Fn(&str) -> bool) -> Vec<Listed> {
+    entries(dir)
+        .into_iter()
+        .filter(|(p, is_dir)| !is_dir && p.file_name().and_then(|n| n.to_str()).is_some_and(&wanted))
+        .filter_map(|(p, _)| file(p))
+        .collect()
+}
+
+/// The folders directly in `dir`, sorted.
+pub(crate) fn dirs(dir: &Path) -> Vec<PathBuf> {
+    entries(dir)
+        .into_iter()
+        .filter(|(_, is_dir)| *is_dir)
+        .map(|(p, _)| p)
+        .collect()
+}
+
+/// Hands each new complete line of `path` to `each`, from `from.read_to` on (from the start when the file is now
+/// shorter), and answers the cursor after them: `len` at what was read, `read_to` after the last whole line, `first_ms`
+/// and `cwd` as `from` and `each` left them. A half line at the end waits for the next read. The same lines and cursor as
+/// `doctor::usage::new_lines`, but one line is held at a time rather than the whole new part (#311).
+pub(crate) fn read_lines(
+    path: &Path,
+    from: Cursor,
+    mut each: impl FnMut(&str, &mut Cursor),
+) -> std::io::Result<Cursor> {
+    let mut f = std::fs::File::open(path)?;
+    let now_len = f.metadata()?.len();
+    let start = if now_len < from.read_to { 0 } else { from.read_to };
+    f.seek(SeekFrom::Start(start))?;
+    let mut reader = BufReader::with_capacity(LINE_BUF, f);
+    let mut cur = from;
+    let (mut at, mut read_to) = (start, start);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let n = reader.read_until(b'\n', &mut line)?;
+        if n == 0 {
+            break;
+        }
+        at += n as u64;
+        let Some(body) = line.strip_suffix(b"\n") else { break };
+        read_to = at;
+        let body = body.strip_suffix(b"\r").unwrap_or(body);
+        each(&String::from_utf8_lossy(body), &mut cur);
+    }
+    cur.len = at;
+    cur.read_to = read_to;
+    Ok(cur)
+}
+
+/// The cursor as it stands when the file's length is still the one it had when last read: reading it again would find
+/// no new whole line, so it isn't opened.
+pub(crate) fn unchanged(len: u64, old: Option<&Cursor>) -> Option<Cursor> {
+    old.filter(|c| c.len == len).cloned()
+}
+
+/// What one file's read gave: its new events and cursor, or `None` when it can't be read now.
+pub(crate) type Read = Option<(Vec<Event>, Cursor)>;
+
+/// Each file keyed as its cursor is, with what `read` gives from the cursor `store` kept, in the files' order. A file
+/// whose length hasn't changed since that cursor isn't opened: it gives no events and keeps its cursor.
+pub(crate) fn read_changed(
+    files: &[Listed],
+    store: &AgentStore,
+    read: impl Fn(&Path, Option<&Cursor>) -> Read + Sync,
+) -> Vec<(String, Read)> {
+    read_each(files, |file| {
+        let key = file.path.display().to_string();
+        let old = store.cursors.get(&key);
+        let got = match unchanged(file.len, old) {
+            Some(cur) => Some((Vec::new(), cur)),
+            None => read(&file.path, old),
+        };
+        (key, got)
+    })
+}
+
+/// `read` over every item, on up to `READERS` threads, with the answers in the items' order.
+pub(crate) fn read_each<I: Sync, R: Send>(items: &[I], read: impl Fn(&I) -> R + Sync) -> Vec<R> {
+    let workers = READERS.min(items.len());
+    if workers <= 1 {
+        return items.iter().map(read).collect();
+    }
+    let next = AtomicUsize::new(0);
+    let mut out: Vec<Option<R>> = std::iter::repeat_with(|| None).take(items.len()).collect();
+    std::thread::scope(|s| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                s.spawn(|| {
+                    let mut got = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(item) = items.get(i) else { break };
+                        got.push((i, read(item)));
+                    }
+                    got
+                })
+            })
+            .collect();
+        for h in handles {
+            // A reader that panicked panics the scan, as it would have on one thread.
+            let got = h.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
+            for (i, r) in got {
+                out[i] = Some(r);
+            }
+        }
+    });
+    out.into_iter().flatten().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::doctor::usage::new_lines;
+
+    fn lines_of(path: &Path, from: &Cursor) -> (Vec<String>, Cursor) {
+        let mut got = Vec::new();
+        let cur = read_lines(path, from.clone(), |l, _| got.push(l.to_string())).unwrap();
+        (got, cur)
+    }
+
+    // #311: the scanners read a line at a time; what they find is what reading the whole new part found.
+    #[test]
+    fn reading_line_by_line_gives_the_lines_and_cursor_a_whole_read_gives() {
+        let tmp = tempfile::tempdir().unwrap();
+        let f = tmp.path().join("h.jsonl");
+        let long = "x".repeat(LINE_BUF * 3 + 17);
+        let mut bytes = format!("first\r\n{long}\n\nlast whole\n").into_bytes();
+        bytes.extend_from_slice(b"bad \xff utf8\nhalf a li");
+        std::fs::write(&f, &bytes).unwrap();
+        let from = Cursor {
+            cwd: Some("c:/dev/x".into()),
+            first_ms: Some(7),
+            ..Cursor::default()
+        };
+
+        let (got, cur) = lines_of(&f, &from);
+        let (want, want_cur) = new_lines(&f, Some(&from)).unwrap();
+        assert_eq!(got, want);
+        assert_eq!(got.len(), 5);
+        assert_eq!(got[1].len(), long.len(), "a line longer than the buffer comes whole");
+        assert_eq!(cur, want_cur);
+        assert_eq!(cur.len, bytes.len() as u64);
+        assert_eq!(cur.read_to, bytes.len() as u64 - "half a li".len() as u64);
+
+        // Resumed from the cursor: the half line, once whole, and what follows.
+        let mut more = std::fs::OpenOptions::new().append(true).open(&f).unwrap();
+        std::io::Write::write_all(&mut more, b"ne\nnext\n").unwrap();
+        drop(more);
+        assert_eq!(lines_of(&f, &cur), new_lines(&f, Some(&cur)).unwrap());
+        assert_eq!(lines_of(&f, &cur).0, vec!["half a line", "next"]);
+
+        // A file now shorter than the cursor is read from its start.
+        std::fs::write(&f, "one\ntwo\n").unwrap();
+        assert_eq!(lines_of(&f, &cur), new_lines(&f, Some(&cur)).unwrap());
+        assert_eq!(lines_of(&f, &cur).0, vec!["one", "two"]);
+    }
+}

@@ -2,36 +2,22 @@
 //! each chat file since the cursor, and never writes.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::Value;
 
 use crate::agents::common::rfc3339_ms;
+use crate::agents::usage_scan::{self, Listed};
 use crate::doctor::ext::ExtRoots;
-use crate::doctor::usage::{AgentStore, Cursor, Event, EventKind, Scan, UseKey, new_lines};
+use crate::doctor::usage::{AgentStore, Cursor, Event, EventKind, Scan, UseKey};
 
 /// `projects/*/chats/*.jsonl`, without the `*.ledger.jsonl` files.
-fn history_files(projects: &Path) -> Vec<PathBuf> {
-    let Ok(rd) = std::fs::read_dir(projects) else {
-        return Vec::new();
-    };
-    let mut dirs: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
-    dirs.sort();
+fn history_files(projects: &Path) -> Vec<Listed> {
     let mut out = Vec::new();
-    for project in dirs {
-        let Ok(rd) = std::fs::read_dir(project.join("chats")) else {
-            continue;
-        };
-        let mut files: Vec<PathBuf> = rd
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| {
-                let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                name.ends_with(".jsonl") && !name.ends_with(".ledger.jsonl") && p.is_file()
-            })
-            .collect();
-        files.sort();
-        out.extend(files);
+    for project in usage_scan::dirs(projects) {
+        out.extend(usage_scan::files(&project.join("chats"), |name| {
+            name.ends_with(".jsonl") && !name.ends_with(".ledger.jsonl")
+        }));
     }
     out
 }
@@ -86,11 +72,10 @@ fn record_events(rec: &Value, at: u64, cwd: &Option<String>, out: &mut Vec<Event
 
 /// Reads the new lines of one chat file. `None` when the file can't be read now.
 fn read_file(path: &Path, old: Option<&Cursor>) -> Option<(Vec<Event>, Cursor)> {
-    let (lines, mut cur) = new_lines(path, old).ok()?;
     let mut events = Vec::new();
-    for line in lines {
-        let Ok(rec) = serde_json::from_str::<Value>(&line) else {
-            continue;
+    let cur = usage_scan::read_lines(path, old.cloned().unwrap_or_default(), |line, cur| {
+        let Ok(rec) = serde_json::from_str::<Value>(line) else {
+            return;
         };
         let at = rec.get("timestamp").and_then(Value::as_str).and_then(rfc3339_ms);
         if let Some(t) = at {
@@ -102,7 +87,8 @@ fn read_file(path: &Path, old: Option<&Cursor>) -> Option<(Vec<Event>, Cursor)> 
         if let Some(at) = at {
             record_events(&rec, at, &cur.cwd, &mut events);
         }
-    }
+    })
+    .ok()?;
     Some((events, cur))
 }
 
@@ -122,9 +108,8 @@ pub fn scan(roots: &ExtRoots, store: &AgentStore) -> Scan {
     }
     let mut out = Scan::default();
     let mut cursors = BTreeMap::new();
-    for file in history_files(&projects) {
-        let key = file.display().to_string();
-        if let Some((events, cur)) = read_file(&file, store.cursors.get(&key)) {
+    for (key, got) in usage_scan::read_changed(&history_files(&projects), store, read_file) {
+        if let Some((events, cur)) = got {
             out.events.extend(events);
             cursors.insert(key, cur);
         }
@@ -172,6 +157,38 @@ mod tests {
     const T3: &str = "2026-11-01T12:00:00.000Z";
     const T4: &str = "2026-11-01T13:00:00.000Z";
     const T5: &str = "2026-11-01T14:00:00.000Z";
+
+    // #311: an unchanged chat file isn't opened again, so one that can't be opened now keeps its cursor and the totals.
+    #[cfg(windows)]
+    #[test]
+    fn qwen_unchanged_chat_is_not_reopened() {
+        use crate::doctor::usage::merge;
+        use std::os::windows::fs::OpenOptionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let chats = tmp.path().join(".qwen").join("projects").join("c--dev-x").join("chats");
+        std::fs::create_dir_all(&chats).unwrap();
+        let f = chats.join("s1.jsonl");
+        std::fs::write(
+            &f,
+            format!(
+                "{}\n",
+                format_args!(
+                    r#"{{"timestamp":"{T1}","type":"assistant","cwd":"c:/dev/x","message":{{"parts":[{{"functionCall":{{"name":"mcp__gh__list","args":{{}}}}}}]}}}}"#
+                )
+            ),
+        )
+        .unwrap();
+        let r = roots(tmp.path());
+        let mut once = AgentStore::default();
+        merge(&mut once, scan(&r, &AgentStore::default()), ms(T5));
+        assert_eq!(once.used.len(), 1);
+        let _held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&f).unwrap();
+        let again = scan(&r, &once);
+        assert_eq!(again.cursors, once.cursors, "the unchanged chat keeps its cursor");
+        let mut twice = once.clone();
+        merge(&mut twice, again, ms(T5));
+        assert_eq!(twice, once, "the totals don't change");
+    }
 
     #[test]
     fn qwen_events() {

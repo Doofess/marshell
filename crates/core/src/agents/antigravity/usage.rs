@@ -2,22 +2,14 @@
 //! only what is new in each transcript since the cursor, and never writes.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::Value;
 
 use crate::agents::common::rfc3339_ms;
+use crate::agents::usage_scan::{self, Listed};
 use crate::doctor::ext::ExtRoots;
-use crate::doctor::usage::{AgentStore, Cursor, Event, EventKind, Scan, UseKey, new_lines, norm_path};
-
-fn subdirs(dir: &Path) -> Vec<PathBuf> {
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut v: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
-    v.sort();
-    v
-}
+use crate::doctor::usage::{AgentStore, Cursor, Event, EventKind, Scan, UseKey, norm_path};
 
 /// Conversation id to workspace, from `history.jsonl`. A missing or broken file, or line, gives nothing.
 fn workspaces(history: &Path) -> BTreeMap<String, String> {
@@ -40,12 +32,11 @@ fn workspaces(history: &Path) -> BTreeMap<String, String> {
 }
 
 /// A conversation's transcript: the untruncated one when there is one.
-fn transcript(brain_dir: &Path) -> Option<PathBuf> {
+fn transcript(brain_dir: &Path) -> Option<Listed> {
     let logs = brain_dir.join(".system_generated").join("logs");
     ["transcript_full.jsonl", "transcript.jsonl"]
         .iter()
-        .map(|n| logs.join(n))
-        .find(|p| p.is_file())
+        .find_map(|n| usage_scan::file(logs.join(n)))
 }
 
 fn record_events(rec: &Value, at: u64, cwd: &Option<String>, out: &mut Vec<Event>) {
@@ -82,24 +73,25 @@ fn record_events(rec: &Value, at: u64, cwd: &Option<String>, out: &mut Vec<Event
 
 /// Reads the new lines of one transcript. `None` when the file can't be read now.
 fn read_file(path: &Path, old: Option<&Cursor>, place: Option<&String>) -> Option<(Vec<Event>, Cursor)> {
-    let (lines, mut cur) = new_lines(path, old).ok()?;
+    let mut from = old.cloned().unwrap_or_default();
     if let Some(p) = place {
-        cur.cwd = Some(p.clone());
+        from.cwd = Some(p.clone());
     }
     let mut events = Vec::new();
-    for line in lines {
+    let cur = usage_scan::read_lines(path, from, |line, cur| {
         if cur.first_ms.is_some() && !line.contains("view_file") {
-            continue;
+            return;
         }
-        let Ok(rec) = serde_json::from_str::<Value>(&line) else {
-            continue;
+        let Ok(rec) = serde_json::from_str::<Value>(line) else {
+            return;
         };
         let Some(at) = rec.get("created_at").and_then(Value::as_str).and_then(rfc3339_ms) else {
-            continue;
+            return;
         };
         cur.first_ms.get_or_insert(at);
         record_events(&rec, at, &cur.cwd, &mut events);
-    }
+    })
+    .ok()?;
     Some((events, cur))
 }
 
@@ -120,11 +112,31 @@ pub fn scan(roots: &ExtRoots, store: &AgentStore) -> Scan {
     }
     let places = workspaces(&base.join("history.jsonl"));
     let mut out = Scan::default();
-    for dir in subdirs(&brain) {
-        let Some(file) = transcript(&dir) else { continue };
-        let id = dir.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-        let key = file.display().to_string();
-        if let Some((events, cur)) = read_file(&file, store.cursors.get(&key), places.get(id)) {
+    let found: Vec<(Listed, Option<&String>)> = usage_scan::dirs(&brain)
+        .into_iter()
+        .filter_map(|dir| {
+            let file = transcript(&dir)?;
+            let id = dir.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+            Some((file, places.get(id)))
+        })
+        .collect();
+    let read = usage_scan::read_each(&found, |(file, place)| {
+        let key = file.path.display().to_string();
+        let old = store.cursors.get(&key);
+        let got = match usage_scan::unchanged(file.len, old) {
+            // Not opened; the place is still the one `history.jsonl` gives now, as a read would set it.
+            Some(mut cur) => {
+                if let Some(p) = place {
+                    cur.cwd = Some((*p).clone());
+                }
+                Some((Vec::new(), cur))
+            }
+            None => read_file(&file.path, old, *place),
+        };
+        (key, got)
+    });
+    for (key, got) in read {
+        if let Some((events, cur)) = got {
             out.events.extend(events);
             out.cursors.insert(key, cur);
         }
@@ -194,6 +206,31 @@ mod tests {
 
     fn put(path: &Path, lines: &[String]) {
         std::fs::write(path, lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+    }
+
+    // #311: an unchanged transcript isn't opened again, so one that can't be opened now keeps its cursor and the totals.
+    #[cfg(windows)]
+    #[test]
+    fn antigravity_unchanged_transcript_is_not_reopened() {
+        use crate::doctor::usage::merge;
+        use std::os::windows::fs::OpenOptionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let f = logs(home, "c1").join("transcript_full.jsonl");
+        put(
+            &f,
+            &[view(T1, "view_file", json!({"AbsolutePath":"C:/dev/s/foo/SKILL.md"}))],
+        );
+        let r = roots(home);
+        let mut once = AgentStore::default();
+        merge(&mut once, scan(&r, &AgentStore::default()), rfc3339_ms(T3).unwrap());
+        assert_eq!(once.used.len(), 1);
+        let _held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&f).unwrap();
+        let again = scan(&r, &once);
+        assert_eq!(again.cursors, once.cursors, "the unchanged transcript keeps its cursor");
+        let mut twice = once.clone();
+        merge(&mut twice, again, rfc3339_ms(T3).unwrap());
+        assert_eq!(twice, once, "the totals don't change");
     }
 
     #[test]
