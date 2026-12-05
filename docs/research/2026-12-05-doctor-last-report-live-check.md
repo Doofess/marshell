@@ -34,7 +34,9 @@ The newest entries of `~/.claude/projects/` and `~/.claude/sessions/` did not ch
 
 1. **"Fix N issues" gives no sign while the plan is made, and the plan waits for the usage scan.** With a fresh batch of unread transcripts, `POST /v1/doctor/fix` answered after 68 s (it reads the same facts a run does, so it pays the scan), and my first three clicks on "Fix 1 issue" did nothing visible meanwhile; each queued its own plan request. With nothing new to scan it is quick. Not fixed; not one of #309's criteria. The scan's speed is tracked in the Adapters ticket.
 2. **After Apply the page keeps the old report's time.** The page showed "Checked 2 min ago" and "1 issue · all fixed" 45 s after the run that followed Apply ended, while `GET /v1/doctor/report` was 52 s old and no longer listed the issue. It reads as the fixed rows staying on screen until the next open; after Undo the page did load the new report ("Checked 46 s ago"). Not fixed; the lead may want to ask the owner whether that is wanted.
+   - 2026-12-05: fixed since in af3bf5b6: after a fix the page takes the time of the run that follows it.
 3. **Run again can't be pressed while a check runs**, so "Run again doesn't queue a second run" is held by the hidden button on the page and by the core's join for any other caller (criterion 2's API repeat).
+   - 2026-12-05: changed since in 33538984: Run again now stays in place while a check runs, marked unavailable (`aria-disabled`), so its focus isn't lost; the core's join still holds the repeat.
 
 Left to the owner: nothing in these criteria needed real input.
 
