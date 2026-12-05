@@ -224,7 +224,8 @@ fn scratch_roots(profile: &Path, named: &[PathBuf]) -> Vec<PathBuf> {
 /// The names a guarded folder of the real profile goes by: its text, and where it really is when that can be told
 /// (`names_of`). A folder that exists but can't be resolved, such as a junction to a folder that is gone, is named by
 /// its link's target too, as far as that resolves, since the CLI reads that target once a write creates it (#323's
-/// review). None when the folder can't be looked at, or is such a link and its target can't be told.
+/// review). None when the folder can't be looked at, or is such a link and its target can't be told, which includes a
+/// target not spelt with a drive letter.
 fn guarded_names(folder: &Path) -> Option<Vec<PathBuf>> {
     match std::fs::symlink_metadata(folder) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(names_of(folder)),
@@ -239,11 +240,13 @@ fn guarded_names(folder: &Path) -> Option<Vec<PathBuf>> {
     let target = plain(&std::fs::read_link(folder).ok()?);
     // A relative link's target is beside the link.
     let target = PathBuf::from(tidy_text(&folder.parent()?.join(target)));
-    names.push(target.clone());
-    // A share or a distro's folder is no root's place (roots are on a drive), and is never opened to find out.
-    if on_a_drive(&target) {
-        names.push(resolve_strictly(&target)?);
+    // Fails closed: a target with no drive letter can still be a local folder (`\\?\Volume{…}\x`, `\\localhost\C$\x`)
+    // that a root names by its drive letter, and it isn't opened to find out (that could start a WSL distro).
+    if !on_a_drive(&target) {
+        return None;
     }
+    names.push(resolve_strictly(&target)?);
+    names.push(target);
     Some(names)
 }
 
@@ -2291,6 +2294,38 @@ mod tests {
         assert_eq!(dev.check(&target.join("hooks.json")), Err(Refusal::DevBuild));
         // The other roots still count.
         assert!(dev.check(&l.var("QWEN_HOME").join("settings.json")).is_ok());
+    }
+
+    /// `~/.codex` is a junction to a folder that is gone, spelt by its volume (`\\?\Volume{…}\…\dotfiles\codex`), which
+    /// is a local folder though no drive letter names it: no root counts, since its place can't be told by the text.
+    #[cfg(windows)]
+    #[test]
+    fn a_real_cli_folders_link_to_a_missing_folder_spelt_without_a_drive_letter_drops_every_root() {
+        let mut l = live();
+        let dotfiles = l.out.join("dotfiles");
+        fs::create_dir_all(&dotfiles).unwrap();
+        let text = dotfiles.to_string_lossy().into_owned();
+        let (drive, below) = text.split_once(r":\").unwrap();
+        let out = std::process::Command::new("mountvol")
+            .arg(format!(r"{drive}:\"))
+            .arg("/L")
+            .output()
+            .unwrap();
+        let volume = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        assert!(volume.starts_with(r"\\?\Volume{"), "{volume:?}");
+        let target = PathBuf::from(format!(r"{volume}{below}\codex"));
+        if let Err(e) = link_dir(&l.profile.join(".codex"), &target) {
+            eprintln!("skipped: cannot create a junction here: {e}");
+            return;
+        }
+        assert!(!dotfiles.join("codex").exists());
+        l.set("CODEX_HOME", dotfiles.join("codex"));
+        let (_release, dev) = l.guards(&[], true);
+        assert_eq!(counted(&dev), &[] as &[PathBuf]);
+        assert_eq!(
+            dev.check(&dotfiles.join("codex").join("hooks.json")),
+            Err(Refusal::DevBuild)
+        );
     }
 
     /// Inside a root that counts, a path with a part that ends in a dot or a space, or holds a `:`, is refused by its
