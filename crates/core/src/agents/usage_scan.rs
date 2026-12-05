@@ -106,6 +106,30 @@ pub(crate) fn read_lines(
     Ok(cur)
 }
 
+/// The key a history file's cursor is kept under in the usage store. A path that is valid Unicode is keyed as it
+/// displays, as every cursor already kept is. Shown that way, a name that isn't valid Unicode turns its unpaired
+/// surrogates into U+FFFD, so two such names in one folder would share a cursor. Such a path is keyed instead by its
+/// encoded bytes (`OsStr::as_encoded_bytes`), its valid runs as they are and every other byte, and every `%`, as `%XX`,
+/// after a NUL: no path holds a NUL, so this key can't be a valid path's, and the escaping keeps two such paths apart.
+pub(crate) fn cursor_key(path: &Path) -> String {
+    if path.to_str().is_some() {
+        return path.display().to_string();
+    }
+    let mut key = String::from('\0');
+    for chunk in path.as_os_str().as_encoded_bytes().utf8_chunks() {
+        for c in chunk.valid().chars() {
+            match c {
+                '%' => key.push_str("%25"),
+                c => key.push(c),
+            }
+        }
+        for b in chunk.invalid() {
+            key.push_str(&format!("%{b:02X}"));
+        }
+    }
+    key
+}
+
 /// The cursor as it stands when the file's length is still the one it had when last read: reading it again would find
 /// no new whole line, so it isn't opened. A file rewritten or recreated at exactly its cursor's length is deliberately
 /// not caught: a read before #311 missed it too, resuming at `read_to` and finding nothing new.
@@ -132,7 +156,7 @@ pub(crate) fn read_changed(
     read: impl Fn(&Path, Option<&Cursor>) -> Read + Sync,
 ) -> Vec<(String, Read)> {
     read_each(files, |file| {
-        let key = file.path.display().to_string();
+        let key = cursor_key(&file.path);
         let old = store.cursors.get(&key);
         let got = match unchanged(file.len, old) {
             Some(cur) => Some((Vec::new(), cur)),
@@ -259,6 +283,41 @@ mod tests {
             let got = read_each_on(&threads, &items, |i| format!("file {i}"));
             assert_eq!(got, want, "with {ok} of {READERS} threads started");
         }
+    }
+
+    // #321 review: the cursors already in a user's store are keyed by how a valid Unicode path displays, so that key
+    // doesn't change and nothing is read again.
+    #[test]
+    fn a_valid_unicode_path_keeps_the_key_its_cursor_has() {
+        let path = Path::new(r"C:\Users\A Name\.codex\sessions\2026\11\01\rollout-100%-é.jsonl");
+        assert_eq!(
+            cursor_key(path),
+            r"C:\Users\A Name\.codex\sessions\2026\11\01\rollout-100%-é.jsonl"
+        );
+    }
+
+    // #321 review: names that aren't valid Unicode get keys of their own, none of them a valid path's.
+    #[cfg(windows)]
+    #[test]
+    fn names_outside_unicode_get_keys_of_their_own() {
+        use std::os::windows::ffi::OsStringExt;
+        let named = |units: &[u16]| {
+            let mut name: Vec<u16> = r"C:\h\r-".encode_utf16().collect();
+            name.extend_from_slice(units);
+            name.extend(".jsonl".encode_utf16());
+            PathBuf::from(std::ffi::OsString::from_wide(&name))
+        };
+        let keys = [
+            cursor_key(&named(&[0xD800])),
+            cursor_key(&named(&[0xD801])),
+            cursor_key(&named(&[0xDC00])),
+            cursor_key(&named(&[0xD800, 0x25])),
+            cursor_key(&named(&[0xD800, 0x25, 0x32, 0x35])),
+            cursor_key(Path::new(r"C:\h\r-�.jsonl")),
+        ];
+        let distinct: std::collections::BTreeSet<&String> = keys.iter().collect();
+        assert_eq!(distinct.len(), keys.len(), "{keys:?}");
+        assert_eq!(keys[0], "\0C:\\h\\r-%ED%A0%80.jsonl");
     }
 
     // #311: the scanners read a line at a time; what they find is what reading the whole new part found.

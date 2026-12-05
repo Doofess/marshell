@@ -849,6 +849,67 @@ mod tests {
         assert_eq!(s.cursors.len(), 1);
     }
 
+    // #321 review: two rollouts whose names differ only where they aren't valid Unicode were keyed alike (both shown
+    // with U+FFFD), so each was read from the other's cursor. Each keeps its own.
+    #[cfg(windows)]
+    #[test]
+    fn codex_rollouts_named_outside_unicode_keep_their_own_cursors() {
+        use std::os::windows::ffi::OsStringExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join(".codex/sessions/2026/11/01");
+        std::fs::create_dir_all(&dir).unwrap();
+        let named = |unit: u16| {
+            let mut name: Vec<u16> = "rollout-".encode_utf16().collect();
+            name.push(unit);
+            name.extend(".jsonl".encode_utf16());
+            dir.join(std::ffi::OsString::from_wide(&name))
+        };
+        let (a, b) = (named(0xD800), named(0xD801));
+        let used = |server: &str| {
+            rollout_line(
+                T1,
+                "event_msg",
+                json!({"type":"item_completed","item":{"type":"McpToolCall","server":server,"tool":"t"}}),
+            )
+        };
+        let write = |f: &Path, cwd: &str, lines: &[String]| {
+            let meta = rollout_line(T1, "session_meta", json!({"id":"abc","cwd":cwd}));
+            let body: String = std::iter::once(&meta).chain(lines).map(|l| format!("{l}\n")).collect();
+            std::fs::write(f, body).unwrap();
+        };
+        write(&a, r"C:\dev\x", &[used("a")]);
+        write(&b, r"C:\dev\y", &[used("b"), used("bb")]);
+        let r = roots(tmp.path());
+        let first = scan(&r, &AgentStore::default());
+        assert_eq!(first.events.len(), 3);
+        assert_eq!(first.cursors.len(), 2, "one cursor per rollout");
+
+        let store = AgentStore {
+            cursors: first.cursors,
+            ..AgentStore::default()
+        };
+        let mut h = std::fs::OpenOptions::new().append(true).open(&a).unwrap();
+        writeln!(h, "{}", used("aa")).unwrap();
+        drop(h);
+        let again = scan(&r, &store);
+        assert_eq!(
+            again.events,
+            vec![ev(
+                EventKind::Used,
+                UseKey::Server("aa".into()),
+                ms(T1),
+                Some(r"C:\dev\x")
+            )],
+            "only the line added to the first rollout, in its own folder"
+        );
+        assert_eq!(again.cursors.len(), 2);
+        let store = AgentStore {
+            cursors: again.cursors,
+            ..AgentStore::default()
+        };
+        assert_eq!(scan(&r, &store).events, vec![], "nothing new in either");
+    }
+
     // #311: Codex keeps its rollout open while it writes. A folder listing on Windows can still give the length from
     // before the new lines, so the length that says "unchanged" comes from the file itself.
     #[test]

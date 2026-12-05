@@ -52,6 +52,7 @@ fn usage_timing() {
         let (first, full_ms) = timed(scan, &roots, &AgentStore::default());
         let files = first.cursors.len();
         let events = first.events.len();
+        let unreadable = first.unreadable.clone();
         let mut store = AgentStore::default();
         merge(&mut store, first, now);
         // 2. From what step 1 kept: only what is new (every later Doctor run).
@@ -64,7 +65,14 @@ fn usage_timing() {
         let (_, full_warm_ms) = timed(scan, &roots, &AgentStore::default());
         println!(
             "{name}: files {files}, events {events}; full {full_ms} ms; incremental {next_ms} ms ({new_events} new \
-             events); incremental again {warm_ms} ms; full again {full_warm_ms} ms"
+             events); incremental again {warm_ms} ms; full again {full_warm_ms} ms; unreadable {unreadable:?}"
         );
+        // The databases are copied one file at a time while Codex may be writing them, so a torn copy can't be read
+        // and its fast time measures nothing.
+        if *name == "codex" && unreadable.is_some() {
+            println!(
+                "codex: the copy of its databases couldn't be read, so these numbers aren't a measurement; run again"
+            );
+        }
     }
 }

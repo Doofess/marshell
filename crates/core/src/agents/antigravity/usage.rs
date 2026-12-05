@@ -121,7 +121,7 @@ pub fn scan(roots: &ExtRoots, store: &AgentStore) -> Scan {
         })
         .collect();
     let read = usage_scan::read_each(&found, |(file, place)| {
-        let key = file.path.display().to_string();
+        let key = usage_scan::cursor_key(&file.path);
         let old = store.cursors.get(&key);
         let got = match usage_scan::unchanged(file.len, old) {
             Some(cur) => Some((Vec::new(), cur)),
@@ -315,6 +315,51 @@ mod tests {
         let again = scan(&r, &store);
         assert_eq!(again.cursors[&key].cwd.as_deref(), Some("C:/b"));
         assert_eq!(again.cursors[&key].read_to, store.cursors[&key].read_to);
+    }
+
+    // #321 review: two conversation folders whose names differ only where they aren't valid Unicode keyed their
+    // transcripts alike, so each was read from the other's cursor. Each keeps its own.
+    #[cfg(windows)]
+    #[test]
+    fn antigravity_conversations_named_outside_unicode_keep_their_own_cursors() {
+        use std::io::Write;
+        use std::os::windows::ffi::OsStringExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let brain = home.join(".gemini").join("antigravity-cli").join("brain");
+        let named = |unit: u16| {
+            let d = brain
+                .join(std::ffi::OsString::from_wide(&[0x63, unit]))
+                .join(".system_generated")
+                .join("logs");
+            std::fs::create_dir_all(&d).unwrap();
+            d.join("transcript_full.jsonl")
+        };
+        let (a, b) = (named(0xD800), named(0xD801));
+        let skill = |t: &str, name: &str| {
+            view(
+                t,
+                "view_file",
+                json!({"AbsolutePath": format!("C:/dev/s/{name}/SKILL.md")}),
+            )
+        };
+        put(&a, &[skill(T1, "a")]);
+        put(&b, &[skill(T1, "b"), skill(T1, "bb")]);
+        let r = roots(home);
+        let first = scan(&r, &AgentStore::default());
+        assert_eq!(first.events.len(), 3);
+        assert_eq!(first.cursors.len(), 2, "one cursor per transcript");
+
+        let store = AgentStore {
+            cursors: first.cursors,
+            ..AgentStore::default()
+        };
+        let mut h = std::fs::OpenOptions::new().append(true).open(&a).unwrap();
+        writeln!(h, "{}", skill(T3, "aa")).unwrap();
+        drop(h);
+        let again = scan(&r, &store);
+        assert_eq!(again.events, vec![ev("c:/dev/s/aa/skill.md", T3, None)]);
+        assert_eq!(again.cursors.len(), 2);
     }
 
     #[test]
