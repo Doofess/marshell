@@ -286,7 +286,7 @@ export function Sidebar({
       {panel && shell && <ShellPanel height={panel.height} collapsed={panel.collapsed} auto={panel.auto} cwd={shell.cwd} shellName={shell.shellName} os={shell.os} terminal={shell.terminal} failed={shell.failed} onRetry={shell.onRetry} openDisabled={shell.openDisabled} onToggle={shell.onToggle} onOpenAsSession={shell.onOpenAsSession} />}
       {peek.state && (() => {
         const r = rows.find((x) => x.id === peek.state!.id);
-        return r ? <Peek row={r} rows={peek.state.rows} failed={peek.state.failed} font={peekFont} at={peek.state.at} onClose={closePeek} /> : null;
+        return r ? <Peek row={r} rows={peek.state.rows} failed={peek.state.failed} font={peekFont} at={peek.state.at} onClose={closePeek} onPressOutside={peek.close} /> : null;
       })()}
       {menu && menuValid && onMenuRun !== undefined && (
         <ContextMenu

@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, type CSSProperties } from "react";
 import { usePopupFocus } from "../../lib/usePopupFocus";
+import { useCoverPage } from "../browser/pageCover";
 import type { RowModel } from "../sidebar/types";
 import { peekName } from "./usePeek";
 import "./Peek.css";
@@ -21,6 +22,7 @@ export function Peek({
   font,
   at,
   onClose,
+  onPressOutside,
 }: {
   row: Pick<RowModel, "project" | "name">;
   rows: string[] | null;
@@ -29,7 +31,10 @@ export function Peek({
   font?: string;
   /** Where to draw it: the window coordinates of its top-left corner. */
   at?: { x: number; y: number };
+  /** Esc closed it. */
   onClose: () => void;
+  /** A press outside closed it. Left out, `onClose` runs, so the caller can leave focus where the press put it. */
+  onPressOutside?: () => void;
 }) {
   const screen = useRef<HTMLPreElement & HTMLParagraphElement>(null);
   const peek = useRef<HTMLDivElement>(null);
@@ -41,7 +46,10 @@ export function Peek({
     if (shown) screen.current?.focus();
   }, [shown]);
   // No backdrop: a click elsewhere closes it, as one outside the layout popover closes that.
-  usePopupFocus(peek, () => screen.current, { enabled: shown, onPressOutside: onClose });
+  // A click outside is the person choosing somewhere else, so it closes without Esc's return of focus to the terminal.
+  usePopupFocus(peek, () => screen.current, { enabled: shown, onPressOutside: onPressOutside ?? onClose });
+  // Wider than the terminal area, Peek can slide under a side-pane browser page, which is a webview above the app's.
+  useCoverPage(shown);
   if (!shown) return null;
   const empty = !failed && (rows ?? []).every((r) => r.trim() === "");
   const vars: Record<string, string> = {};
