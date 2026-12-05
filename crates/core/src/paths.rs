@@ -1,13 +1,28 @@
 use marshell_protocol::brand;
 use std::path::{Path, PathBuf};
 
-/// Root of everything Marshell stores: `$MARSHELL_HOME` if set (tests), else `~/.marshell`.
+/// Root of everything Marshell stores: `$MARSHELL_HOME` if set (tests, and a dev build: `dev_home`), else
+/// `~/.marshell`.
 pub fn home_dir() -> anyhow::Result<PathBuf> {
     if let Some(dir) = std::env::var_os(brand::env_var("HOME")) {
         return Ok(PathBuf::from(dir));
     }
     let home = dirs::home_dir().ok_or_else(|| anyhow::anyhow!("could not find the user's home directory"))?;
     Ok(home.join(brand::HOME_DIR_NAME))
+}
+
+/// The home a dev build (`pnpm tauri dev`) sets for itself and everything it starts, or `None` to leave it be:
+/// `~/.marshell-dev` when `$MARSHELL_HOME` is unset or empty, so a dev run never shares an installed Marshell's
+/// `~/.marshell`. A set home, such as a live check's scratch one, wins.
+pub fn dev_home() -> Option<PathBuf> {
+    dev_home_from(std::env::var_os(brand::env_var("HOME")), dirs::home_dir())
+}
+
+fn dev_home_from(over: Option<std::ffi::OsString>, user_home: Option<PathBuf>) -> Option<PathBuf> {
+    match over {
+        Some(dir) if !dir.is_empty() => None,
+        _ => user_home.map(|home| home.join(brand::DEV_HOME_DIR_NAME)),
+    }
 }
 
 /// Where a picture of a page is saved: `$MARSHELL_DOWNLOADS` when set and not empty (tests and live checks),
@@ -204,6 +219,17 @@ mod tests {
         );
         assert_eq!(builtin_default_folder_from(None, Some(home)), Some(marshell));
         assert_eq!(builtin_default_folder_from(None, None), None);
+    }
+
+    #[test]
+    fn a_dev_build_takes_marshell_dev_unless_a_home_is_set() {
+        let user = PathBuf::from("user-home");
+        let dev = user.join(".marshell-dev");
+        assert_eq!(dev_home_from(None, Some(user.clone())), Some(dev.clone()));
+        assert_eq!(dev_home_from(Some("".into()), Some(user.clone())), Some(dev));
+        // A set home (a live check's scratch one) wins: nothing to set.
+        assert_eq!(dev_home_from(Some("D:/scratch".into()), Some(user)), None);
+        assert_eq!(dev_home_from(None, None), None);
     }
 
     #[test]

@@ -348,7 +348,41 @@ fn on_close_requested(window: &tauri::Window, api: &tauri::CloseRequestApi) {
     }
 }
 
+/// The app's identifier: the configured one for a release build, which the installer, updates and uninstall are
+/// keyed to, and `<configured>.dev` for a dev build, so the single-instance plugin and WebView2's data folder keep a
+/// `pnpm tauri dev` run apart from an installed Marshell (#221).
+fn identifier_for(configured: &str, dev: bool) -> String {
+    if dev {
+        format!("{configured}.dev")
+    } else {
+        configured.to_string()
+    }
+}
+
+/// Tauri's context, with a dev build's own identifier. Tauri and its plugins read the identifier from here at run
+/// time, so `tauri.conf.json` keeps the release one.
+fn context() -> tauri::Context<tauri::Wry> {
+    let mut context = tauri::generate_context!();
+    let identifier = identifier_for(&context.config().identifier, cfg!(debug_assertions));
+    context.config_mut().identifier = identifier;
+    context
+}
+
+/// A dev build with no `MARSHELL_HOME` sets it to `~/.marshell-dev`, so the core, and the bridge, the command line
+/// program, the host and the agent CLIs it starts, which inherit the variable, never use an installed Marshell's
+/// `~/.marshell`. A set one, such as a live check's scratch home, wins. Release builds leave it alone.
+fn dev_home() {
+    if cfg!(debug_assertions)
+        && let Some(home) = marshell_core::paths::dev_home()
+    {
+        // SAFETY: runs first thing in main, before any other thread exists.
+        unsafe { std::env::set_var(brand::env_var("HOME"), home) };
+    }
+}
+
 fn main() {
+    // First of all: everything below reads the home folder.
+    dev_home();
     // A second launch with a link lets the running Marshell take the foreground when the plugin forwards it.
     #[cfg(windows)]
     if link::from_argv(&std::env::args().collect::<Vec<_>>()).is_some() {
@@ -520,7 +554,7 @@ fn main() {
             browser::browser_screenshot,
             browser::browser_cookies
         ])
-        .build(tauri::generate_context!())
+        .build(context())
         .expect("failed to build the app");
 
     app.run(|handle, event| {
@@ -536,6 +570,16 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    /// A dev build is its own app to the single-instance plugin and WebView2's data folder, so it runs beside an
+    /// installed Marshell. A release build keeps the installer's identifier.
+    #[test]
+    fn a_dev_build_has_an_identifier_of_its_own() {
+        assert_eq!(super::identifier_for("dev.marshell.app", true), "dev.marshell.app.dev");
+        assert_eq!(super::identifier_for("dev.marshell.app", false), "dev.marshell.app");
+        // Tests build like `pnpm tauri dev`, in debug.
+        assert_eq!(super::context().config().identifier, "dev.marshell.app.dev");
+    }
+
     /// Debug builds inject Tauri's own Ctrl+Shift+I listener (toggle-devtools.js), which opens DevTools
     /// through a command, past the WebView2 shortcut switch. Denying the command leaves the key to focus mode.
     #[test]
