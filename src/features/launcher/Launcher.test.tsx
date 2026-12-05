@@ -805,9 +805,8 @@ describe("Launcher: the choice chips open dropdowns (#317)", () => {
     expect(wrapped(html(view({ modesOpen: true })), "Mode: Manual", "Modes")).toBe(true);
     expect(html(view({ query: "" }))).toMatch(/<div class="launcher__drop"[^>]*><input[^>]*aria-label="Folder"[^>]*\/><div class="launcher__menu"[^>]*><ul[^>]*role="listbox"[^>]*aria-label="Folders"/);
   });
-  it("only_the_folder_menu_is_anchored_beside_its_field_the_others_cover_their_chip (#317 review)", () => {
-    expect(html(view({ query: "" }))).toMatch(/<div class="launcher__menu"[^>]*data-beside/);
-    for (const open of [{ shellsOpen: true }, { agentsOpen: true }, { modesOpen: true }]) expect(html(view(open))).not.toContain("data-beside");
+  it("no_menu_covers_its_anchor_so_a_second_press_on_the_chip_reaches_the_chip (#330 round 4)", () => {
+    for (const open of [{ query: "" }, { shellsOpen: true }, { agentsOpen: true }, { modesOpen: true }]) expect(html(view(open))).not.toContain("data-beside");
   });
   it("the_dropdown_is_in_the_sentence_not_under_it", () => {
     const h = html(view({ shellsOpen: true }));

@@ -22,13 +22,10 @@ describe("menuPlacement: where a chip's dropdown opens, and how tall it may be (
 describe("roomAround: the room a dropdown has above and below its chip, inside the launcher", () => {
   const launcher = { top: 0, bottom: 780 };
   const chip = { top: 180, bottom: 208 };
-  it("above_runs_from_the_launcher_top_to_the_chip_bottom_and_below_from_the_chip_top_to_the_launcher_bottom_less_a_margin", () => {
-    expect(roomAround(chip, launcher)).toEqual({ above: 208 - MENU_MARGIN, below: 780 - 180 - MENU_MARGIN });
-  });
-  it("a_menu_beside_its_field_stops_at_the_field's_own_edge_so_it_never_covers_it", () => {
-    expect(roomAround(chip, launcher, "beside")).toEqual({ above: 180 - MENU_MARGIN, below: 780 - 208 - MENU_MARGIN });
+  it("a_menu_stops_at_its_chip's_own_edge_so_it_never_covers_the_chip: above ends at the chip's top, below starts at its bottom, less a margin", () => {
+    expect(roomAround(chip, launcher)).toEqual({ above: 180 - MENU_MARGIN, below: 780 - 208 - MENU_MARGIN });
   });
   it("is_measured_from_the_launcher_not_the_screen", () => {
-    expect(roomAround({ top: 230, bottom: 258 }, { top: 50, bottom: 830 })).toEqual({ above: 208 - MENU_MARGIN, below: 780 - 180 - MENU_MARGIN });
+    expect(roomAround({ top: 230, bottom: 258 }, { top: 50, bottom: 830 })).toEqual({ above: 180 - MENU_MARGIN, below: 780 - 208 - MENU_MARGIN });
   });
 });

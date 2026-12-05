@@ -257,7 +257,7 @@ export function Launcher({ view, onChange, onQuery, onPick, onUsePath, onBrowse,
     const launcher = at.closest(".launcher");
     if (drop === null || launcher === null) return;
     const needed = drop.querySelector(".launcher__programs, .launcher__list")?.scrollHeight ?? 0;
-    const next = { kind: openNow, ...menuPlacement({ ...roomAround(drop.getBoundingClientRect(), launcher.getBoundingClientRect(), openNow === "folder" ? "beside" : "cover"), needed }) };
+    const next = { kind: openNow, ...menuPlacement({ ...roomAround(drop.getBoundingClientRect(), launcher.getBoundingClientRect()), needed }) };
     setPlacement((p) => (p !== null && p.kind === next.kind && p.side === next.side && p.room === next.room ? p : next));
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `sheet` is a ref; the rows' count is what changes a list's height
   }, [openNow, listSize]);
@@ -493,7 +493,7 @@ export function Launcher({ view, onChange, onQuery, onPick, onUsePath, onBrowse,
 
   const folderClosing = closing && shown === "folder";
   const folderMenu = (
-    <div className="launcher__menu" {...placeProps} data-beside="" data-closing={folderClosing || undefined} aria-hidden={folderClosing || undefined} onMouseDown={(e) => e.preventDefault()}>
+    <div className="launcher__menu" {...placeProps} data-closing={folderClosing || undefined} aria-hidden={folderClosing || undefined} onMouseDown={(e) => e.preventDefault()}>
       <ul className="launcher__list" id={id("list")} role={folderClosing ? undefined : "listbox"} aria-label={folderClosing ? undefined : "Folders"}>
         {shownRows.map((row, i) => (
           <li

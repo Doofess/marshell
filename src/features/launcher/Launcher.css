@@ -110,20 +110,22 @@
 }
 
 /*
- * The choice chips' dropdowns (#317). A chip and its menu share a `.launcher__drop`; the menu is anchored with its bottom edge on
- * the chip's, so it covers the chip and grows up from it: it starts as a strip the height of the chip (`--chip-h`) and reveals
- * upward (the keyframes below). The surface is the menu's; the lists inside it are bare, and keep their own scrolling.
+ * The choice chips' dropdowns (#317). A chip and its menu share a `.launcher__drop`; the menu sits beside the chip, its bottom edge on
+ * the chip's top edge (`inset-block-end: 100%`), and grows up from that edge: it starts as nothing there (`--chip-h: 0px`) and
+ * reveals upward (the keyframes below). It never covers its chip, so a second press on the open chip reaches the chip and closes the
+ * list (#330, round 4); the folder field's menu is placed the same way, so the typed filter and the caret stay visible. The surface
+ * is the menu's; the lists inside it are bare, and keep their own scrolling.
  */
 .launcher__drop {
   position: relative;
   display: inline-flex;
 }
 .launcher__menu {
-  --chip-h: 28px;
+  --chip-h: 0px;
   /* The room the sentence has above it in the launcher, so a long list scrolls instead of leaving the window. */
   --menu-room: max(96px, calc(20cqb + var(--space-4) - var(--space-2)));
   position: absolute;
-  inset-block-end: 0;
+  inset-block-end: 100%;
   inset-inline-start: 0;
   z-index: 2;
   min-inline-size: 100%;
@@ -136,25 +138,12 @@
 }
 /*
  * Short of room above the chip, the launcher sets `data-side="down"` and `--menu-room` (the roomier side, `menuPlacement`): the menu
- * then hangs from the chip's top edge and grows downward, so a long list stays inside the window and scrolls inside its own cap.
+ * then hangs from the chip's bottom edge and grows downward, so a long list stays inside the window and scrolls inside its own cap.
  */
 .launcher__menu[data-side="down"] {
-  inset-block-start: 0;
-  inset-block-end: auto;
-  transform-origin: top left;
-}
-/*
- * The folder's menu sits beside its field, not over it: the field is a text input holding the typed filter and the caret, which a menu
- * covering it would hide. It hangs from the field's top edge when it opens up, from its bottom edge when it opens down; with no chip
- * to grow out of (`--chip-h: 0px`) it reveals from that edge.
- */
-.launcher__menu[data-beside] {
-  --chip-h: 0px;
-  inset-block-end: 100%;
-}
-.launcher__menu[data-beside][data-side="down"] {
   inset-block-start: 100%;
   inset-block-end: auto;
+  transform-origin: top left;
 }
 /* While it shrinks back into its chip a press goes through it to what is under it. */
 .launcher__menu[data-closing] {

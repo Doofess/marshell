@@ -149,21 +149,22 @@ describe("Launcher.css", () => {
   describe("the choice chips' dropdowns (#317)", () => {
     const noPreference = bare.slice(bare.indexOf("@media (prefers-reduced-motion: no-preference)"), bare.indexOf(FORCED));
     const keyframes = (name: string) => bare.match(new RegExp(`@keyframes ${name}\\s*\\{((?:[^{}]|\\{[^{}]*\\})*)\\}`))?.[1] ?? "";
-    it("anchors_the_menu_to_its_chip_and_grows_it_up_from_the_chip's_bottom_edge", () => {
+    it("anchors_the_menu_to_its_chip_and_grows_it_up_from_the_chip's_top_edge_without_covering_it", () => {
       expect(rule(".launcher__drop")).toMatch(/position:\s*relative/);
       const menu = rule(".launcher__menu");
       expect(menu).toMatch(/position:\s*absolute/);
-      expect(menu).toMatch(/inset-block-end:\s*0/);
+      expect(menu).toMatch(/inset-block-end:\s*100%/);
+      expect(menu).not.toMatch(/inset-block-end:\s*0\b/);
       expect(menu).toMatch(/inset-inline-start:\s*0/);
       expect(menu).toMatch(/min-inline-size:\s*100%/);
       expect(menu).toMatch(/transform-origin:\s*bottom/);
       expect(menu).toMatch(/background:\s*var\(--bg-raised\)/);
-      // The menu starts as the chip: a strip as tall as the chip at the bottom edge, which then reveals upward.
+      // It sits on the chip's edge, never over the chip: a second press on the open chip must reach the chip, not the last row (#330, round 4).
+      // It starts as nothing on that edge (`--chip-h: 0`) and reveals away from the chip.
       const open = keyframes("launcher-drop-open");
       expect(open).toMatch(/from\s*\{[^}]*clip-path:\s*inset\(calc\(100% - var\(--chip-h\)\) 0 0 0/);
       expect(open).toMatch(/to\s*\{[^}]*clip-path:\s*inset\(0 0 0 0/);
-      expect(menu).toMatch(/--chip-h:\s*28px/);
-      expect(bare).toMatch(/\.launcher__chip,\s*\.launcher__input\s*\{[^}]*min-block-size:\s*28px/);
+      expect(menu).toMatch(/--chip-h:\s*0(px)?\b/);
     });
     it("opens_in_the_enter_token_with_an_ease_out_and_closes_in_the_exit_token", () => {
       expect(noPreference).toMatch(/\.launcher__menu\s*\{[^}]*animation:\s*launcher-drop-open var\(--dur-enter\) var\(--ease-out\)/);
@@ -202,7 +203,7 @@ describe("Launcher.css", () => {
     });
     it("opens_downward_from_the_chip's_top_edge_when_the_launcher_sets_data_side_down, with the same motion mirrored (#317)", () => {
       const down = rule('.launcher__menu[data-side="down"]');
-      expect(down).toMatch(/inset-block-start:\s*0/);
+      expect(down).toMatch(/inset-block-start:\s*100%/);
       expect(down).toMatch(/inset-block-end:\s*auto/);
       expect(down).toMatch(/transform-origin:\s*top/);
       expect(keyframes("launcher-drop-open-down")).toMatch(/from\s*\{[^}]*clip-path:\s*inset\(0 0 calc\(100% - var\(--chip-h\)\) 0/);
@@ -211,14 +212,10 @@ describe("Launcher.css", () => {
       expect(motion).toMatch(/\.launcher__menu\[data-side="down"\]\s*\{[^}]*animation:\s*launcher-drop-open-down var\(--dur-enter\)/);
       expect(motion).toMatch(/\.launcher__menu\[data-side="down"\]\[data-closing\]\s*\{[^}]*animation:\s*launcher-drop-open-down var\(--dur-exit\)[^;]*reverse/);
     });
-    it("anchors_the_folder_menu_outside_its_input_so_the_typed_filter_and_the_caret_stay_visible (#317 review)", () => {
-      const up = rule(".launcher__menu[data-beside]");
-      expect(up).toMatch(/inset-block-end:\s*100%/);
-      expect(up).toMatch(/--chip-h:\s*0(px)?\b/);
-      expect(up).not.toMatch(/inset-block-end:\s*0\b/);
-      const down = rule('.launcher__menu[data-beside][data-side="down"]');
-      expect(down).toMatch(/inset-block-start:\s*100%/);
-      expect(down).toMatch(/inset-block-end:\s*auto/);
+    it("anchors_every_menu_outside_its_chip_or_field_so_the_chip_stays_pressable_and_the_typed_filter_and_the_caret_stay_visible (#317 review, #330 round 4)", () => {
+      // One placement for the choice chips and the folder field: there is no `data-beside` special case any more.
+      expect(bare).not.toContain("data-beside");
+      for (const text of [rule(".launcher__menu"), rule('.launcher__menu[data-side="down"]')]) expect(text).not.toMatch(/inset-block-(?:start|end):\s*0\b/);
     });
     it("lists_the_choices_one_under_another", () => {
       expect(rule(".launcher__choices")).toMatch(/flex-direction:\s*column/);
