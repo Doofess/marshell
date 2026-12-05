@@ -1,5 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+// @ts-expect-error plain .mjs script without types
+import { DRY_RUN_VERSION } from "./version.mjs";
 
 // How the release workflow is wired to the winget hold (PLAN §9, slice 9c). The file is read as text: a job
 // runs from its "  <name>:" line to the next line indented by two spaces, and a step from its "      - " line
@@ -115,9 +117,23 @@ describe("the release workflow and the winget hold", () => {
 
 // A bare `pnpm tauri build` bundles no helper programs: only the release config stages them (issue #305).
 describe("the local installer script", () => {
+  const readJson = (path: string) => JSON.parse(readFileSync(new URL(`../../${path}`, import.meta.url), "utf8"));
+  const script: string = readJson("package.json").scripts["build:installer"];
+
   it("runs the release workflow's build command", () => {
-    const scripts = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")).scripts;
     const run = trimmed(step("build", "Build the installer")).filter((line) => line.startsWith("run: "));
-    expect(run).toEqual([`run: pnpm ${scripts["build:installer"]}`]);
+    expect(run).toHaveLength(1);
+    expect(`pnpm ${script} `.startsWith(`${run[0].slice("run: ".length)} `)).toBe(true);
+  });
+
+  // An unstamped 0.1.0 ranks above every 0.1.0-alpha.N, so no published alpha would upgrade it.
+  it("carries the dry run's version, which every alpha upgrades", () => {
+    const configs = [...script.matchAll(/--config (\S+)/g)].map((match) => match[1]);
+    const merged = [readJson("src-tauri/tauri.conf.json"), ...configs.map(readJson)].reduce(
+      (all, config) => ({ ...all, ...config }),
+      {},
+    );
+    expect(merged.version).toBe(DRY_RUN_VERSION);
+    expect(DRY_RUN_VERSION).toBe("0.1.0-alpha.0");
   });
 });
