@@ -137,6 +137,10 @@ pub struct CoreConfig {
     /// (`AppState::with_dev_build`, #307). The app says so; the core never asks `cfg(debug_assertions)`, since every
     /// test is a debug build. false in tests unless a test is about it.
     pub dev_build: bool,
+    /// With `dev_build`: `MARSHELL_HOME` names a scratch home (`paths::scratch_home`), as a live check sets it along
+    /// with every CLI's home variable, so the fence opens the folders those variables name. false on a plain dev run:
+    /// there they name the person's real configs, and the fence refuses them (the owner's ruling, 2026-12-05).
+    pub dev_scratch_home: bool,
 }
 
 /// The view with a hidden window counted as unfocused: the shell's visibility wins over the webview's last report.
@@ -600,11 +604,15 @@ impl AppState {
             .doctor_on_start = on;
         self
     }
-    /// A dev build (`CoreConfig::dev_build`) fences the config service with this process's profile and scratch
-    /// variables, so it never writes the real CLI configs (#307). A release build changes nothing. Call it before the
-    /// state is cloned.
-    pub fn with_dev_build(self, dev: bool) -> Self {
-        match dev.then(crate::config::guard::DevFence::from_env).flatten() {
+    /// A dev build (`CoreConfig::dev_build`) fences the config service with this process's profile and variables, so
+    /// it never writes the real CLI configs (#307); `scratch_home` (`CoreConfig::dev_scratch_home`) says whether the
+    /// CLI home variables are a live check's scratch homes. A release build changes nothing. Call it before the state
+    /// is cloned.
+    pub fn with_dev_build(self, dev: bool, scratch_home: bool) -> Self {
+        match dev
+            .then(|| crate::config::guard::DevFence::from_env(scratch_home))
+            .flatten()
+        {
             Some(fence) => self.with_dev_fence(fence),
             None => self,
         }
@@ -1919,7 +1927,7 @@ pub async fn start(cfg: CoreConfig) -> anyhow::Result<RunningCore> {
     let endpoint_file = paths::endpoint_file(&cfg.home);
     let mut state = AppState::new(endpoint.token.clone(), port, cfg.allowed_origins, cfg.home, detected)
         .with_notification_flags(cfg.notify_paused, cfg.window_hidden)
-        .with_dev_build(cfg.dev_build)
+        .with_dev_build(cfg.dev_build, cfg.dev_scratch_home)
         .with_doctor_on_start(cfg.doctor_on_start)
         .with_permission_hold(permission_hold_from_env(
             std::env::var("MARSHELL_PERMISSION_HOLD_SECS").ok().as_deref(),

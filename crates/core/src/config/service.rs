@@ -1625,6 +1625,7 @@ mod tests {
             profile,
             scratch_profile: None,
             claude_settings: None,
+            real_named: Vec::new(),
         });
         let preview = dev.preview(changeset(vec![edit(&settings, set("/a", "1"))]));
         assert_eq!(

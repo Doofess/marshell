@@ -660,6 +660,7 @@ async fn ws_input_to_an_elevated_row_is_dropped() {
         doctor_on_start: false,
         default_folder: None,
         dev_build: false,
+        dev_scratch_home: false,
     })
     .await
     .unwrap();

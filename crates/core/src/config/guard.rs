@@ -26,7 +26,14 @@ pub enum Refusal {
 ///
 /// Fenced, the real profile is closed: a path in it is refused (`Refusal::DevBuild`) unless a folder the guard opens
 /// that is narrower than the profile holds it (a project, Marshell's `agents` and `instructions`, a CLI's home
-/// variable) or a scratch variable names it (`scratch_profile`, `claude_settings`).
+/// variable) or a scratch variable names it (`scratch_profile`, `claude_settings`). A path is refused when any name it
+/// goes by is: as asked, after each link along it, and where it lands, so a link neither hides a real CLI folder nor
+/// leads into one.
+///
+/// The CLI home variables are scratch homes only beside a scratch `MARSHELL_HOME` (`paths::scratch_home`), as a live
+/// check sets them all. On a plain dev run they name the person's real configs (a permanently set
+/// `CODEX_HOME=D:\codex`), so they open nothing and what they name is refused (`real_named`): the owner's ruling,
+/// 2026-12-05.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DevFence {
     /// The real user profile: the folder the OS reports (`dirs::home_dir`), which `USERPROFILE` doesn't move.
@@ -36,18 +43,28 @@ pub struct DevFence {
     pub scratch_profile: Option<PathBuf>,
     /// `MARSHELL_CLAUDE_SETTINGS`: a scratch Claude Code settings file.
     pub claude_settings: Option<PathBuf>,
+    /// On a plain dev run: what the CLI home variables name, refused wherever it is. Each CLI's folder under a
+    /// `USERPROFILE` (`HOME`) that isn't the real profile, the `MARSHELL_CLAUDE_SETTINGS` file, and the folder each of
+    /// `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME` and `QWEN_HOME` names. Empty beside a scratch home.
+    pub real_named: Vec<PathBuf>,
 }
 
 impl DevFence {
-    /// The fence of this process: the profile the OS reports, and the scratch variables as they are set.
-    pub fn from_env() -> Option<Self> {
-        Self::from_parts(&|k| std::env::var(k).ok(), dirs::home_dir())
+    /// The fence of this process: the profile the OS reports, and the variables as they are set. `scratch`
+    /// (`paths::scratch_home`) says whether they are a live check's scratch homes.
+    pub fn from_env(scratch: bool) -> Option<Self> {
+        Self::from_parts(&|k| std::env::var(k).ok(), dirs::home_dir(), scratch)
     }
 
     /// `from_env` with the variables and the OS's profile passed in. A blank variable is unset, and a `USERPROFILE`
     /// (`HOME` elsewhere) that is the real profile is no scratch one. With no profile from the OS, `USERPROFILE` is
     /// the real profile; with neither there is no profile to fence (and no adapter finds a CLI's files either).
-    pub fn from_parts(env: &dyn Fn(&str) -> Option<String>, os_profile: Option<PathBuf>) -> Option<Self> {
+    /// Without `scratch`, the variables open nothing and what they name goes to `real_named`.
+    pub fn from_parts(
+        env: &dyn Fn(&str) -> Option<String>,
+        os_profile: Option<PathBuf>,
+        scratch: bool,
+    ) -> Option<Self> {
         let named = |name: &str| {
             env(name)
                 .map(|v| v.trim().to_string())
@@ -63,10 +80,25 @@ impl DevFence {
             }
             None => (user?, None),
         };
+        if scratch {
+            return Some(Self {
+                profile,
+                scratch_profile,
+                claude_settings,
+                real_named: Vec::new(),
+            });
+        }
+        let mut real_named: Vec<PathBuf> = claude_settings.into_iter().collect();
+        if let Some(user) = &scratch_profile {
+            real_named.extend(REAL_CLI_NAMES.map(|name| user.join(name)));
+        }
+        real_named.extend(named_homes(env, &profile).into_iter().filter_map(|(_, folder)| folder));
+        real_named.retain(|path| path.is_absolute());
         Some(Self {
             profile,
-            scratch_profile,
-            claude_settings,
+            scratch_profile: None,
+            claude_settings: None,
+            real_named,
         })
     }
 }
@@ -83,13 +115,133 @@ const REAL_CLI_NAMES: [&str; 7] = [
     ".agents",
 ];
 
-/// A fence as the guard keeps it: paths resolved.
+/// A fence as the guard keeps it: each path both as given and resolved (`both_names`), so a link at either end is seen.
 #[derive(Debug, Clone)]
 struct Fence {
-    profile: PathBuf,
+    /// The real profile.
+    profiles: Vec<PathBuf>,
+    /// Refused wherever a write reaches them: the real CLI folders in the profile (`REAL_CLI_NAMES`), and on a plain
+    /// dev run what the CLI home variables name (`DevFence::real_named`).
+    closed: Vec<PathBuf>,
     /// The distro homes `with_distro_homes` was given and didn't open, as `Guard::distro_homes` holds them: their
-    /// agent folders are refused as the real CLI configs they are.
+    /// agent folders are refused as the real CLI configs they are, wherever the home is.
     distros: Vec<(String, String)>,
+}
+
+/// How many links `spellings` follows, one after another, before it stops: Windows itself gives up after 63.
+const MAX_LINKS: usize = 63;
+
+/// `path` by its text, tidied, and where it really is (`canonical`), each once.
+fn both_names(path: &Path) -> Vec<PathBuf> {
+    let given = PathBuf::from(tidy_text(path));
+    let real = canonical(path);
+    if same_path(&given.to_string_lossy(), &real.to_string_lossy()) {
+        vec![given]
+    } else {
+        vec![given, real]
+    }
+}
+
+/// Whether `a` and `b` are one folder by any spelling Windows opens alike (`os_spelling`), compared as `same_path` does
+/// (case, a trailing separator), as written or where each really is (`canonical`), so a link to a folder is that folder.
+pub(crate) fn same_folder(a: &Path, b: &Path) -> bool {
+    let names = |path: &Path| {
+        let spelt = os_spelling(path);
+        let real = canonical(&spelt);
+        [spelt, real]
+    };
+    let (a, b) = (names(a), names(b));
+    a.iter()
+        .any(|x| b.iter().any(|y| same_path(&x.to_string_lossy(), &y.to_string_lossy())))
+}
+
+/// `path` as the OS reads its text when it opens it: the `\\?\`, `\\?\UNC\` and `\\.\` forms as plain ones, every
+/// separator `\` on Windows, `.` parts dropped, and on Windows each part's trailing dots and spaces dropped.
+fn os_spelling(path: &Path) -> PathBuf {
+    let path = plain(path);
+    let text = path.to_string_lossy();
+    let path = match text.strip_prefix(r"\\.\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => path.clone(),
+    };
+    let tidy = PathBuf::from(tidy_text(&path));
+    if !cfg!(windows) {
+        return tidy;
+    }
+    tidy.components()
+        .filter_map(|part| match part {
+            Component::Normal(name) => {
+                let name = name.to_string_lossy();
+                let name = name.trim_end_matches(['.', ' ']);
+                (!name.is_empty()).then(|| std::ffi::OsString::from(name))
+            }
+            other => Some(other.as_os_str().to_os_string()),
+        })
+        .collect()
+}
+
+/// `\\?\C:\x` as `C:\x`, and `\\?\UNC\server\share\x` as `\\server\share\x`: what `read_link` gives for a junction.
+fn plain(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => unverbatim(path),
+    }
+}
+
+/// Every name a write to `path` goes by: `path` as asked, then the path once the first link along it is followed, and
+/// so on, one link at a time. A link that can't be read ends the walk; `check` still tests where the path lands.
+fn spellings(path: &Path) -> Vec<PathBuf> {
+    let mut names = vec![PathBuf::from(tidy_text(path))];
+    for _ in 0..MAX_LINKS {
+        let Some(next) = names.last().and_then(|last| follow_first_link(last)) else {
+            break;
+        };
+        names.push(next);
+    }
+    names
+}
+
+/// `path` with its first link (a symbolic link or a junction) replaced by where it points, or None when no folder or
+/// file along it is a link.
+fn follow_first_link(path: &Path) -> Option<PathBuf> {
+    let mut prefix = PathBuf::new();
+    let mut parts = path.components();
+    while let Some(part) = parts.next() {
+        prefix.push(part);
+        // A drive or a share is no link, and `C:` alone would name the drive's current folder.
+        if !matches!(part, Component::Normal(_)) {
+            continue;
+        }
+        let is_link = std::fs::symlink_metadata(&prefix).is_ok_and(|meta| meta.file_type().is_symlink());
+        if is_link {
+            let target = std::fs::read_link(&prefix).ok()?;
+            let target = if target.is_absolute() {
+                plain(&target)
+            } else {
+                prefix.parent()?.join(target)
+            };
+            return Some(PathBuf::from(tidy_text(&target.join(parts.as_path()))));
+        }
+    }
+    None
+}
+
+/// Whether `path` is in an agent folder of a WSL distro's usual home (`/home/<name>`, `/root`, or the distro's root),
+/// by the path's text alone, in any distro: a dev build refuses them whether or not the distro's home was looked up.
+/// The folder names are the profile's (`REAL_CLI_NAMES`), which hold every one of `DISTRO_AGENT_FOLDERS`.
+fn in_a_distro_home_cli_folder(path: &Path) -> bool {
+    let path = unverbatim(path);
+    let Some(linux) = crate::wsl::share_to_linux(&path) else {
+        return false;
+    };
+    let parts: Vec<&str> = linux.split('/').filter(|part| !part.is_empty()).collect();
+    let folder = match parts.as_slice() {
+        ["home", _, folder, ..] | ["root", folder, ..] => *folder,
+        [folder, ..] => *folder,
+        [] => return false,
+    };
+    REAL_CLI_NAMES.contains(&folder)
 }
 
 /// The folders of a WSL distro's home that hold the agent CLIs' settings: nothing else in the distro is open.
@@ -108,6 +260,9 @@ pub struct DistroHome {
 #[derive(Clone)]
 pub struct Guard {
     allowed: Vec<PathBuf>,
+    /// `allowed` as given, tidied but not resolved: a dev build's fence opens a project that is a link by the name it
+    /// was added under (`fence_closes`).
+    allowed_given: Vec<PathBuf>,
     /// Each opened distro with its home as the distro's own Linux path: its agent folders are open, by that spelling.
     distro_homes: Vec<(String, String)>,
     /// Each project folder in a distro that was not running when the guard was built: the distro and the folder's Linux
@@ -126,6 +281,7 @@ impl Guard {
     pub fn new(allowed: Vec<PathBuf>, denied: Vec<PathBuf>, marshell_home: PathBuf) -> Self {
         Self {
             allowed: allowed.iter().map(|p| canonical(p)).collect(),
+            allowed_given: allowed.iter().map(|p| PathBuf::from(tidy_text(p))).collect(),
             distro_homes: Vec::new(),
             unread: Vec::new(),
             denied: denied.iter().map(|p| canonical(p)).collect(),
@@ -149,40 +305,54 @@ impl Guard {
             .filter(|p| on_a_drive(p))
             .filter(|p| !crate::projects::is_root(p) && !is_inside(&profile_text, &p.to_string_lossy()))
             .collect();
+        self.allowed_given.extend(scratch.iter().cloned());
         self.allowed.extend(scratch);
+        let profiles = both_names(&fence.profile);
+        let mut closed: Vec<PathBuf> = profiles
+            .iter()
+            .flat_map(|profile| REAL_CLI_NAMES.map(|name| profile.join(name)))
+            .flat_map(|folder| both_names(&folder))
+            .collect();
+        closed.extend(fence.real_named.iter().flat_map(|path| both_names(path)));
         self.fence = Some(Fence {
-            profile,
+            profiles,
+            closed,
             distros: Vec::new(),
         });
         self
     }
 
-    /// Whether a dev build's fence refuses `resolved`: an agent folder of a distro home it didn't open, one of the real
-    /// CLI folders (`REAL_CLI_NAMES`), or another path in the real profile that no folder narrower than the profile
-    /// opens.
-    fn fence_refuses(&self, resolved: &Path) -> bool {
+    /// Whether a dev build's fence refuses a write to `asked`, which lands at `resolved`: whether it closes any name
+    /// the write goes by (`spellings`), so a link neither hides a real CLI folder nor leads into one.
+    fn fence_refuses(&self, asked: &Path, resolved: &Path) -> bool {
         let Some(fence) = &self.fence else {
             return false;
         };
-        if fence.distros.iter().any(|(d, home)| in_agent_folder(d, home, resolved)) {
+        let mut names = spellings(asked);
+        names.push(resolved.to_path_buf());
+        names.iter().any(|name| self.fence_closes(fence, name))
+    }
+
+    /// Whether the fence closes `path`, by its text: an agent folder of a distro's home (`in_a_distro_home_cli_folder`,
+    /// or a home it didn't open), one of the closed folders (`Fence::closed`), or another path in the real profile that
+    /// no folder narrower than the profile opens.
+    fn fence_closes(&self, fence: &Fence, path: &Path) -> bool {
+        if in_a_distro_home_cli_folder(path) || fence.distros.iter().any(|(d, home)| in_agent_folder(d, home, path)) {
             return true;
         }
-        let (text, profile) = (resolved.to_string_lossy(), fence.profile.to_string_lossy());
-        if !is_inside(&text, &profile) {
+        if fence.closed.iter().any(|folder| text_inside(path, folder)) {
+            return true;
+        }
+        if !fence.profiles.iter().any(|profile| text_inside(path, profile)) {
             return false;
         }
-        let real_cli = REAL_CLI_NAMES
-            .iter()
-            .any(|name| is_inside(&text, &fence.profile.join(name).to_string_lossy()));
-        if real_cli {
-            return true;
-        }
-        let narrower = |open: &PathBuf| !is_inside(&profile, &open.to_string_lossy());
+        let narrower = |open: &&PathBuf| !fence.profiles.iter().any(|profile| text_inside(profile, open));
         let opened = self
             .allowed
             .iter()
-            .filter(|open| narrower(open))
-            .any(|open| is_inside(&text, &open.to_string_lossy()));
+            .chain(&self.allowed_given)
+            .filter(narrower)
+            .any(|open| text_inside(path, open));
         !opened
     }
 
@@ -285,6 +455,7 @@ impl Guard {
         for home in homes {
             if home.pinned {
                 let folders = DISTRO_AGENT_FOLDERS.map(|folder| canonical(&home.home.join(folder)));
+                self.allowed_given.extend(folders.iter().cloned());
                 self.allowed.extend(folders);
             } else if let Some(linux) = linux_in_share(&home.distro, &home.home) {
                 match &mut self.fence {
@@ -316,7 +487,7 @@ impl Guard {
         if in_denied || resolved.file_name().is_some_and(is_managed_name) {
             return Err(Refusal::Managed);
         }
-        if self.fence_refuses(&resolved) {
+        if self.fence_refuses(path, &resolved) {
             return Err(Refusal::DevBuild);
         }
         let in_allowed =
@@ -410,36 +581,9 @@ fn agent_homes_as(
     profiles: &[PathBuf],
     marshell_home: Option<&Path>,
 ) -> AgentHomes {
-    use crate::agents::{codex, copilot, qwen, skill};
     let user_home = dirs::home_dir().unwrap_or_default();
-    let set = |name: &str| env(name).is_some_and(|v| !v.trim().is_empty());
-    let candidates = [
-        (
-            "COPILOT_HOME",
-            set("COPILOT_HOME").then(|| copilot::home(env, &user_home)),
-        ),
-        (
-            "CLAUDE_CONFIG_DIR",
-            set("CLAUDE_CONFIG_DIR")
-                .then(|| skill::skill_path("claude", env, &user_home))
-                .flatten()
-                // `<dir>/skills/marshell/SKILL.md`: three levels up is the folder itself.
-                .and_then(|file| file.ancestors().nth(3).map(Path::to_path_buf)),
-        ),
-        (
-            "CODEX_HOME",
-            set("CODEX_HOME")
-                .then(|| {
-                    codex::hooks::hooks_path(env, &user_home)
-                        .parent()
-                        .map(Path::to_path_buf)
-                })
-                .flatten(),
-        ),
-        ("QWEN_HOME", set("QWEN_HOME").then(|| qwen::home(env, &user_home))),
-    ];
     let mut homes = AgentHomes::default();
-    for (variable, folder) in candidates {
+    for (variable, folder) in named_homes(env, &user_home) {
         let Some(folder) = folder else { continue };
         let real = resolve(&folder);
         let usable = folder.is_absolute()
@@ -475,6 +619,39 @@ fn agent_homes_as(
         }
     }
     homes
+}
+
+/// The folder each of `COPILOT_HOME`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `QWEN_HOME` names when it is set and not
+/// blank, read by the CLI's own adapter code, with `user_home` for Qwen Code's `~`: the folder that CLI writes to.
+fn named_homes(env: &dyn Fn(&str) -> Option<String>, user_home: &Path) -> [(&'static str, Option<PathBuf>); 4] {
+    use crate::agents::{codex, copilot, qwen, skill};
+    let user_home = user_home.to_path_buf();
+    let set = |name: &str| env(name).is_some_and(|v| !v.trim().is_empty());
+    [
+        (
+            "COPILOT_HOME",
+            set("COPILOT_HOME").then(|| copilot::home(env, &user_home)),
+        ),
+        (
+            "CLAUDE_CONFIG_DIR",
+            set("CLAUDE_CONFIG_DIR")
+                .then(|| skill::skill_path("claude", env, &user_home))
+                .flatten()
+                // `<dir>/skills/marshell/SKILL.md`: three levels up is the folder itself.
+                .and_then(|file| file.ancestors().nth(3).map(Path::to_path_buf)),
+        ),
+        (
+            "CODEX_HOME",
+            set("CODEX_HOME")
+                .then(|| {
+                    codex::hooks::hooks_path(env, &user_home)
+                        .parent()
+                        .map(Path::to_path_buf)
+                })
+                .flatten(),
+        ),
+        ("QWEN_HOME", set("QWEN_HOME").then(|| qwen::home(env, &user_home))),
+    ]
 }
 
 /// The path text with `.` and `..` folded and every separator spelt `\` on Windows, without touching the disk.
@@ -1537,6 +1714,7 @@ mod tests {
             profile: profile.clone(),
             scratch_profile: None,
             claude_settings: None,
+            real_named: Vec::new(),
         };
         (dir, profile, guard, fence)
     }
@@ -1612,6 +1790,149 @@ mod tests {
         }
     }
 
+    /// The guard a release build makes for `profile` with these projects open, and the same guard a dev build fences.
+    fn dev_pair(profile: &Path, projects: &[PathBuf], fence: DevFence) -> (Guard, Guard) {
+        let mh = profile.join(".marshell-dev");
+        let mut allowed = vec![profile.to_path_buf(), mh.join("agents"), mh.join("instructions")];
+        allowed.extend(projects.iter().cloned());
+        let release = Guard::new(allowed, vec![], mh);
+        let dev = release.clone().fenced(fence);
+        (release, dev)
+    }
+
+    /// `~\.claude` a junction to a dotfiles project outside the profile: the write lands in the project, but it is
+    /// still the real Claude Code settings, by the path as asked.
+    #[test]
+    fn a_dev_build_refuses_a_real_cli_folder_that_links_out_of_the_profile() {
+        let (dir, profile, _release, fence) = dev_setup();
+        let dotfiles = canonical(dir.path()).join("dotfiles");
+        fs::create_dir_all(dotfiles.join("claude")).unwrap();
+        if let Err(e) = link_dir(&profile.join(".claude"), &dotfiles.join("claude")) {
+            eprintln!("skipped: cannot create a junction here: {e}");
+            return;
+        }
+        let (release, dev) = dev_pair(&profile, std::slice::from_ref(&dotfiles), fence);
+        let file = profile.join(".claude").join("settings.json");
+        assert!(release.check(&file).is_ok());
+        assert_eq!(dev.check(&file), Err(Refusal::DevBuild));
+    }
+
+    /// `~\.claude\skills` a junction into a dotfiles project inside the profile: the project opens the place the write
+    /// lands, but the path as asked is in the real `.claude`.
+    #[test]
+    fn a_dev_build_refuses_a_link_inside_a_real_cli_folder() {
+        let (_dir, profile, _release, fence) = dev_setup();
+        let dotfiles = profile.join("dotfiles");
+        fs::create_dir_all(dotfiles.join("skills")).unwrap();
+        fs::create_dir_all(profile.join(".claude")).unwrap();
+        if let Err(e) = link_dir(&profile.join(".claude").join("skills"), &dotfiles.join("skills")) {
+            eprintln!("skipped: cannot create a junction here: {e}");
+            return;
+        }
+        let (release, dev) = dev_pair(&profile, std::slice::from_ref(&dotfiles), fence);
+        let file = profile.join(".claude").join("skills").join("marshell").join("SKILL.md");
+        assert!(release.check(&file).is_ok());
+        assert_eq!(dev.check(&file), Err(Refusal::DevBuild));
+    }
+
+    /// `~\.claude\settings.json` a file link into a project: refused by the path as asked. A file link needs developer
+    /// mode or an administrator on Windows, so the test is skipped where it can't make one.
+    #[test]
+    fn a_dev_build_refuses_a_real_cli_file_that_links_into_a_project() {
+        let (dir, profile, _release, fence) = dev_setup();
+        let dotfiles = canonical(dir.path()).join("dotfiles");
+        fs::create_dir_all(&dotfiles).unwrap();
+        fs::create_dir_all(profile.join(".claude")).unwrap();
+        fs::write(dotfiles.join("settings.json"), "{}").unwrap();
+        let link = profile.join(".claude").join("settings.json");
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_file(dotfiles.join("settings.json"), &link);
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink(dotfiles.join("settings.json"), &link);
+        if let Err(e) = made {
+            eprintln!("skipped: cannot create a file link here: {e}");
+            return;
+        }
+        let (release, dev) = dev_pair(&profile, std::slice::from_ref(&dotfiles), fence);
+        assert!(release.check(&link).is_ok());
+        assert_eq!(dev.check(&link), Err(Refusal::DevBuild));
+    }
+
+    /// Every link along the way counts, not only the first and the last name: a project's link into a closed folder of
+    /// the profile, itself a link back out to another project, is refused.
+    #[test]
+    fn a_dev_build_checks_every_link_along_the_way() {
+        let (dir, profile, _release, fence) = dev_setup();
+        let outside = canonical(dir.path());
+        let (project, other) = (outside.join("proj"), outside.join("other"));
+        fs::create_dir_all(&project).unwrap();
+        fs::create_dir_all(other.join("x")).unwrap();
+        let made = link_dir(&profile.join("notes"), &other.join("x"))
+            .and_then(|()| link_dir(&project.join("a"), &profile.join("notes")));
+        if let Err(e) = made {
+            eprintln!("skipped: cannot create a junction here: {e}");
+            return;
+        }
+        let (release, dev) = dev_pair(&profile, &[project.clone(), other], fence);
+        let file = project.join("a").join("x.md");
+        assert!(release.check(&file).is_ok());
+        assert_eq!(dev.check(&file), Err(Refusal::DevBuild));
+    }
+
+    /// A project that is a link stays open by the path as asked: the fence closes the real CLI folders, not a project
+    /// because of how it is reached.
+    #[test]
+    fn a_dev_build_still_writes_a_project_that_is_a_link() {
+        let (dir, profile, _release, fence) = dev_setup();
+        let real = canonical(dir.path()).join("real");
+        fs::create_dir_all(&real).unwrap();
+        if let Err(e) = link_dir(&profile.join("proj"), &real) {
+            eprintln!("skipped: cannot create a junction here: {e}");
+            return;
+        }
+        let (_release, dev) = dev_pair(&profile, &[profile.join("proj")], fence);
+        for file in [
+            profile.join("proj").join("AGENTS.md"),
+            profile.join("proj").join(".claude").join("settings.json"),
+        ] {
+            assert!(dev.check(&file).is_ok(), "{}", file.display());
+        }
+    }
+
+    /// A dev build refuses a distro's agent folders in its usual homes by the path's shape alone, with no lookup: a
+    /// project at the home itself, in a fresh `~/.marshell-dev`, opens none of them. The project's own files stay
+    /// open.
+    #[cfg(windows)]
+    #[test]
+    fn a_dev_build_refuses_any_distros_agent_folders_by_shape() {
+        let (_dir, _profile, release, fence) = dev_setup();
+        let home = r"\\wsl.localhost\MarshellTestDistro\home\me";
+        let root = r"\\wsl$\MarshellTestDistro\root";
+        let release = release.with_unread(&[PathBuf::from(home), PathBuf::from(root)]);
+        let dev = release.clone().fenced(fence);
+        for file in [
+            format!(r"{home}\.claude\settings.json"),
+            format!(r"{home}\.codex\hooks.json"),
+            format!(r"{home}\.gemini\config\hooks.json"),
+            format!(r"{home}\.qwen\settings.json"),
+            format!(r"{home}\.copilot\settings.json"),
+            format!(r"{home}\.claude.json"),
+            r"\\wsl.localhost\MarshellTestDistro\home\me\.codex\config.toml".to_string(),
+            r"\\?\UNC\wsl.localhost\MarshellTestDistro\home\me\.claude\settings.json".to_string(),
+            format!(r"{root}\.codex\config.toml"),
+        ] {
+            let file = PathBuf::from(&file);
+            assert!(release.check(&file).is_ok(), "{file:?}");
+            assert_eq!(dev.check(&file), Err(Refusal::DevBuild), "{file:?}");
+        }
+        for file in [
+            format!(r"{home}\proj\AGENTS.md"),
+            format!(r"{home}\proj\.claude\settings.json"),
+        ] {
+            assert!(dev.check(Path::new(&file)).is_ok(), "{file}");
+        }
+    }
+
     /// `USERPROFILE` above the real profile, or at a drive's root, is no scratch profile: it opens nothing beside the
     /// profile either.
     #[test]
@@ -1641,9 +1962,12 @@ mod tests {
             fence.scratch_profile = Some(share.clone());
             fence.claude_settings = Some(share.join("claude.json"));
             let dev = release.fenced(fence);
-            for file in [share.join(".claude").join("settings.json"), share.join("claude.json")] {
-                assert_eq!(dev.check(&file), Err(Refusal::OutsideAllowed), "{}", file.display());
-            }
+            // The distro's `.claude` is refused as the real CLI folder it is, whatever names it.
+            assert_eq!(
+                dev.check(&share.join(".claude").join("settings.json")),
+                Err(Refusal::DevBuild)
+            );
+            assert_eq!(dev.check(&share.join("claude.json")), Err(Refusal::OutsideAllowed));
         }
     }
 
@@ -1679,6 +2003,7 @@ mod tests {
                 ("MARSHELL_CLAUDE_SETTINGS", r"D:\lc\claude.json"),
             ]),
             os.clone(),
+            true,
         );
         assert_eq!(
             fence,
@@ -1686,6 +2011,7 @@ mod tests {
                 profile: PathBuf::from(r"D:\u\me"),
                 scratch_profile: Some(PathBuf::from(r"D:\lc\home")),
                 claude_settings: Some(PathBuf::from(r"D:\lc\claude.json")),
+                real_named: Vec::new(),
             })
         );
         // Unset, blank, or the real profile by another case: no scratch at all.
@@ -1694,15 +2020,111 @@ mod tests {
             vars(&[("USERPROFILE", "  "), ("MARSHELL_CLAUDE_SETTINGS", "")]),
             vars(&[("USERPROFILE", r"d:\U\ME\")]),
         ] {
-            let fence = DevFence::from_parts(&env, os.clone()).unwrap();
+            let fence = DevFence::from_parts(&env, os.clone(), true).unwrap();
             assert_eq!((fence.scratch_profile, fence.claude_settings), (None, None));
         }
         // With no profile from the system, `USERPROFILE` is taken as the real one; with neither, there is none.
-        let fence = DevFence::from_parts(&vars(&[("USERPROFILE", r"D:\u\me")]), None).unwrap();
+        let fence = DevFence::from_parts(&vars(&[("USERPROFILE", r"D:\u\me")]), None, true).unwrap();
         assert_eq!(
             (fence.profile, fence.scratch_profile),
             (PathBuf::from(r"D:\u\me"), None)
         );
-        assert_eq!(DevFence::from_parts(&vars(&[]), None), None);
+        assert_eq!(DevFence::from_parts(&vars(&[]), None, true), None);
+    }
+
+    /// The owner's ruling (2026-12-05): on a plain dev run (`MARSHELL_HOME` defaulted) the CLI home variables are the
+    /// person's real configs, so they open nothing and what they name is refused. Beside a scratch home (a live check)
+    /// they are scratch homes and open.
+    #[cfg(windows)]
+    #[test]
+    fn a_plain_dev_run_reads_the_cli_home_variables_as_real_configs() {
+        let os = Some(PathBuf::from(r"D:\u\me"));
+        let env = vars(&[
+            ("USERPROFILE", r"D:\other"),
+            ("MARSHELL_CLAUDE_SETTINGS", r"D:\lc\claude.json"),
+            ("CODEX_HOME", r"D:\codex"),
+        ]);
+        let plain = DevFence::from_parts(&env, os.clone(), false).unwrap();
+        assert_eq!((plain.scratch_profile, plain.claude_settings), (None, None));
+        for named in [
+            r"D:\lc\claude.json",
+            r"D:\other\.claude",
+            r"D:\other\.gemini",
+            r"D:\codex",
+        ] {
+            assert!(plain.real_named.contains(&PathBuf::from(named)), "{named}");
+        }
+        let live = DevFence::from_parts(&env, os, true).unwrap();
+        assert!(live.real_named.is_empty());
+        assert_eq!(live.claude_settings, Some(PathBuf::from(r"D:\lc\claude.json")));
+    }
+
+    /// A plain dev run refuses what `CODEX_HOME` and `MARSHELL_CLAUDE_SETTINGS` name outside the profile (a permanently
+    /// set `CODEX_HOME=D:\codex` is the person's real config); a live check's dev run writes them.
+    #[test]
+    fn a_plain_dev_run_refuses_a_cli_home_variable_a_live_check_opens() {
+        let (dir, profile, _release, _fence) = dev_setup();
+        let outside = canonical(dir.path());
+        let (codex, settings) = (outside.join("codex"), outside.join("lc").join("claude.json"));
+        let (codex_text, settings_text) = (
+            codex.to_string_lossy().into_owned(),
+            settings.to_string_lossy().into_owned(),
+        );
+        let env = move |name: &str| match name {
+            "CODEX_HOME" => Some(codex_text.clone()),
+            "MARSHELL_CLAUDE_SETTINGS" => Some(settings_text.clone()),
+            _ => None,
+        };
+        for scratch in [true, false] {
+            let fence = DevFence::from_parts(&env, Some(profile.clone()), scratch).unwrap();
+            // The guard opens the `CODEX_HOME` folder, as `for_home` does through `agent_homes`.
+            let (_release, dev) = dev_pair(&profile, std::slice::from_ref(&codex), fence);
+            for file in [codex.join("hooks.json"), settings.clone()] {
+                if scratch {
+                    assert!(dev.check(&file).is_ok(), "{}", file.display());
+                } else {
+                    assert_eq!(dev.check(&file), Err(Refusal::DevBuild), "{}", file.display());
+                }
+            }
+        }
+    }
+
+    /// `~\.claude` a junction to `.claude` in a dotfiles project: a write asked by the project's own path, with no link
+    /// along it, is still the real Claude Code settings. Only the closed folder's resolved name (`both_names`) sees it.
+    #[test]
+    fn a_dev_build_refuses_a_real_cli_folder_asked_by_its_link_target() {
+        let (dir, profile, _release, fence) = dev_setup();
+        let dotfiles = canonical(dir.path()).join("dotfiles");
+        fs::create_dir_all(dotfiles.join(".claude")).unwrap();
+        if let Err(e) = link_dir(&profile.join(".claude"), &dotfiles.join(".claude")) {
+            eprintln!("skipped: cannot create a junction here: {e}");
+            return;
+        }
+        let (release, dev) = dev_pair(&profile, std::slice::from_ref(&dotfiles), fence);
+        let file = dotfiles.join(".claude").join("settings.json");
+        assert!(release.check(&file).is_ok());
+        assert_eq!(dev.check(&file), Err(Refusal::DevBuild));
+    }
+
+    /// On a plain dev run `CODEX_HOME` names the real Codex config. When it names a link, a write asked by where the
+    /// link leads is refused too: `real_named` is matched by its resolved name (`both_names`).
+    #[test]
+    fn a_plain_dev_run_refuses_a_cli_home_variable_link_asked_by_its_target() {
+        let (dir, profile, _release, _fence) = dev_setup();
+        let outside = canonical(dir.path());
+        let (link, target) = (outside.join("codex-link"), outside.join("codex"));
+        fs::create_dir_all(&target).unwrap();
+        if let Err(e) = link_dir(&link, &target) {
+            eprintln!("skipped: cannot create a junction here: {e}");
+            return;
+        }
+        let link_text = link.to_string_lossy().into_owned();
+        let env = move |name: &str| (name == "CODEX_HOME").then(|| link_text.clone());
+        let fence = DevFence::from_parts(&env, Some(profile.clone()), false).unwrap();
+        // The guard opens the `CODEX_HOME` folder, as `for_home` does through `agent_homes`: where the link leads.
+        let (release, dev) = dev_pair(&profile, std::slice::from_ref(&link), fence);
+        let file = target.join("hooks.json");
+        assert!(release.check(&file).is_ok());
+        assert_eq!(dev.check(&file), Err(Refusal::DevBuild));
     }
 }

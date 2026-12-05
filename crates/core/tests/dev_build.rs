@@ -66,6 +66,7 @@ async fn set_up_in_a_dev_build_names_why_it_wont_write_the_real_settings() {
         profile: root.join("dev").join("me"),
         scratch_profile: None,
         claude_settings: None,
+        real_named: Vec::new(),
     });
     let (status, preview) = post(&router(dev), "/v1/agents/claude/hooks/plan", want).await;
     assert_eq!(status, StatusCode::OK, "{preview}");
@@ -90,6 +91,7 @@ async fn start_core(home: &Path, dev_build: bool) -> marshell_core::server::Runn
         doctor_on_start: false,
         default_folder: None,
         dev_build,
+        dev_scratch_home: false,
     })
     .await
     .unwrap()
@@ -111,8 +113,8 @@ async fn call(core: &marshell_core::server::RunningCore, path: &str, body: Optio
     .unwrap()
 }
 
-/// The real profile, as the core of each build sees it. Nothing under it is read or written: the file asked about
-/// doesn't exist, and a dev build refuses Claude Code's settings before it reads them.
+/// The real profile, as the core of each build sees it. Nothing under it is read or written: every file asked about
+/// doesn't exist.
 #[tokio::test]
 async fn the_core_is_fenced_only_when_the_app_starts_it_as_a_dev_build() {
     let Some(profile) = dirs::home_dir() else {
@@ -139,7 +141,12 @@ async fn the_core_is_fenced_only_when_the_app_starts_it_as_a_dev_build() {
     let dev = start_core(home.path(), true).await;
     let file = call(&dev, &query, None).await;
     assert_eq!(file["refused"], "outsideAllowed", "{file}");
-    let settings = profile.join(".claude").join("settings.json");
+    // A file in the real `.claude` that doesn't exist, so a regression never reads or prints the real settings.
+    let settings = profile
+        .join(".claude")
+        .join(format!("marshell-307-absent-{}", std::process::id()))
+        .join("settings.json");
+    assert!(!settings.exists());
     let change = json!({
         "title": "t",
         "reason": "r",

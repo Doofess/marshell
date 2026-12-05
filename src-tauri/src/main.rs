@@ -386,9 +386,37 @@ fn dev_home() {
     }
 }
 
+/// The core the app starts. A dev build says so (`CoreConfig::dev_build`), so the core never writes the real CLI
+/// configs (#307); `scratch_home` (`paths::scratch_home`) says whether `MARSHELL_HOME` names a live check's scratch
+/// home, the only case where the dev fence opens the folders the CLI home variables name.
+fn core_config(
+    home: std::path::PathBuf,
+    programs_dir: Option<std::path::PathBuf>,
+    in_front: Option<marshell_core::server::InFront>,
+    scratch_home: bool,
+) -> CoreConfig {
+    CoreConfig {
+        home,
+        allowed_origins: allowed_origins(),
+        programs_dir,
+        notify: None,
+        focus: None,
+        notify_paused: Default::default(),
+        window_hidden: Default::default(),
+        in_front,
+        import: marshell_core::history::import::system_roots(),
+        doctor_on_start: true,
+        default_folder: marshell_core::paths::builtin_default_folder(),
+        dev_build: dev_build(),
+        dev_scratch_home: scratch_home,
+    }
+}
+
 fn main() {
     // First of all: everything below reads the home folder.
     dev_home();
+    // After `dev_home`: the `~/.marshell-dev` it sets is no scratch home.
+    let scratch_home = marshell_core::paths::scratch_home();
     // A second launch with a link lets the running Marshell take the foreground when the plugin forwards it.
     #[cfg(windows)]
     if link::from_argv(&std::env::args().collect::<Vec<_>>()).is_some() {
@@ -449,7 +477,7 @@ fn main() {
                 tray::theme_changed(window.app_handle());
             }
         })
-        .setup(|app| {
+        .setup(move |app| {
             if let Err(e) = notify::init(app.handle()) {
                 eprintln!("Marshell: banners will not answer clicks: {e}");
             }
@@ -502,21 +530,7 @@ fn main() {
                 }
                 Err(e) => eprintln!("Marshell: could not find the app's own path for the hook bridge: {e}"),
             });
-            let cfg = CoreConfig {
-                home,
-                allowed_origins: allowed_origins(),
-                programs_dir,
-                notify: None,
-                focus: None,
-                notify_paused: Default::default(),
-                window_hidden: Default::default(),
-                in_front: in_front_probe(app.handle()),
-                import: marshell_core::history::import::system_roots(),
-                doctor_on_start: true,
-                default_folder: marshell_core::paths::builtin_default_folder(),
-                // A dev build never writes the real CLI configs (#307).
-                dev_build: dev_build(),
-            };
+            let cfg = core_config(home, programs_dir, in_front_probe(app.handle()), scratch_home);
             let handle = app.handle().clone();
             let supervisor =
                 tauri::async_runtime::block_on(Supervisor::start(cfg, move |event| emit_core_event(&handle, event)))?;
@@ -588,11 +602,17 @@ mod tests {
         assert_eq!(super::context().config().identifier, "dev.marshell.app.dev");
     }
 
-    /// The app tells the core it is a dev build, so the core never writes the real CLI configs (#307). Tests build
-    /// like `pnpm tauri dev`, in debug; a release build says false.
+    /// The core the app starts is told it is a dev build, so it never writes the real CLI configs (#307), and whether
+    /// its home is a live check's scratch one. Tests build like `pnpm tauri dev`, in debug.
     #[test]
     fn a_debug_app_starts_its_core_as_a_dev_build() {
-        assert!(super::dev_build());
+        let home = std::path::PathBuf::from("home");
+        let plain = super::core_config(home.clone(), None, None, false);
+        assert!(plain.dev_build);
+        assert!(!plain.dev_scratch_home);
+        let live_check = super::core_config(home, None, None, true);
+        assert!(live_check.dev_build);
+        assert!(live_check.dev_scratch_home);
     }
 
     /// Debug builds inject Tauri's own Ctrl+Shift+I listener (toggle-devtools.js), which opens DevTools
