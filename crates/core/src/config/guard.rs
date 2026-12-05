@@ -193,13 +193,19 @@ fn names_of(path: &Path) -> Vec<PathBuf> {
 /// and is not, does not hold and is not inside any of the profile's guarded folders (`PROFILE_GUARDED`), each by its
 /// text and where it really is. So a "scratch" root that is really the profile, or a link to it, opens nothing, while
 /// a root inside the profile, such as a live check's folder in `%TEMP%`, counts.
+/// A guarded folder that is a link whose target is gone is guarded where that target would be too (`guarded_names`);
+/// when that can't be told, no root counts.
 fn scratch_roots(profile: &Path, named: &[PathBuf]) -> Vec<PathBuf> {
     let profiles = names_of(profile);
-    let guarded: Vec<PathBuf> = profiles
+    let guarded: Option<Vec<Vec<PathBuf>>> = profiles
         .iter()
         .flat_map(|profile| PROFILE_GUARDED.map(|name| profile.join(name)))
-        .flat_map(|folder| names_of(&folder))
+        .map(|folder| guarded_names(&folder))
         .collect();
+    // Fails closed: a guarded folder whose place can't be told could be any root.
+    let Some(guarded) = guarded.map(|names| names.concat()) else {
+        return Vec::new();
+    };
     named
         .iter()
         // By the text first, so a share or a distro's folder is never opened to find out (that could start a distro).
@@ -213,6 +219,32 @@ fn scratch_roots(profile: &Path, named: &[PathBuf]) -> Vec<PathBuf> {
                 .any(|folder| text_inside(folder, root) || text_inside(root, folder))
         })
         .collect()
+}
+
+/// The names a guarded folder of the real profile goes by: its text, and where it really is when that can be told
+/// (`names_of`). A folder that exists but can't be resolved, such as a junction to a folder that is gone, is named by
+/// its link's target too, as far as that resolves, since the CLI reads that target once a write creates it (#323's
+/// review). None when the folder can't be looked at, or is such a link and its target can't be told.
+fn guarded_names(folder: &Path) -> Option<Vec<PathBuf>> {
+    match std::fs::symlink_metadata(folder) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(names_of(folder)),
+        Err(_) => return None,
+        Ok(_) => {}
+    }
+    let mut names = vec![PathBuf::from(tidy_text(folder))];
+    if let Some(real) = resolve_strictly(folder) {
+        names.push(real);
+        return Some(names);
+    }
+    let target = plain(&std::fs::read_link(folder).ok()?);
+    // A relative link's target is beside the link.
+    let target = PathBuf::from(tidy_text(&folder.parent()?.join(target)));
+    names.push(target.clone());
+    // A share or a distro's folder is no root's place (roots are on a drive), and is never opened to find out.
+    if on_a_drive(&target) {
+        names.push(resolve_strictly(&target)?);
+    }
+    Some(names)
 }
 
 /// Whether `a` and `b` are one folder by any spelling Windows opens alike (`os_spelling`), compared as `same_path` does
@@ -2234,6 +2266,31 @@ mod tests {
             assert_eq!(counted(&dev), &[] as &[PathBuf], "{name:?}");
             assert_eq!(dev.check(&root.join("hooks.json")), Err(Refusal::DevBuild), "{name:?}");
         }
+    }
+
+    /// `~/.codex` is a junction to a folder that is gone (`D:\dotfiles\codex`): the real Codex reads that folder once a
+    /// write creates it, so a root naming it opens nothing.
+    #[test]
+    fn a_root_naming_the_missing_target_of_a_real_cli_folders_link_opens_nothing() {
+        let mut l = live();
+        let target = l.out.join("dotfiles").join("codex");
+        fs::create_dir_all(&target).unwrap();
+        if let Err(e) = link_dir(&l.profile.join(".codex"), &target) {
+            eprintln!("skipped: cannot create a junction here: {e}");
+            return;
+        }
+        fs::remove_dir(&target).unwrap();
+        assert!(fs::symlink_metadata(l.profile.join(".codex")).is_ok() && !target.exists());
+        l.set("CODEX_HOME", target.clone());
+        let (_release, dev) = l.guards(&[], true);
+        assert!(
+            counted(&dev).iter().all(|root| !text_inside(root, &target)),
+            "{:?}",
+            counted(&dev)
+        );
+        assert_eq!(dev.check(&target.join("hooks.json")), Err(Refusal::DevBuild));
+        // The other roots still count.
+        assert!(dev.check(&l.var("QWEN_HOME").join("settings.json")).is_ok());
     }
 
     /// Inside a root that counts, a path with a part that ends in a dot or a space, or holds a `:`, is refused by its
