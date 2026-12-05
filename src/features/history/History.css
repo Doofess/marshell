@@ -120,13 +120,13 @@
 .history__row {
   display: grid;
   gap: var(--space-1);
-  padding: var(--space-2) var(--space-4) var(--space-2) var(--space-3);
-  border-inline-start: 3px solid transparent;
+  padding: var(--space-2) var(--space-4);
   cursor: default;
 }
+/* The selected row: SelectedMark's fill and strong text, which move nothing; no coloured bar, that is the sidebar terminal's alone (#313). */
 .history__row[aria-selected="true"] {
   background: var(--selected);
-  border-inline-start: 3px solid var(--accent);
+  color: var(--text-1);
 }
 .history__row:active {
   background: var(--selected);
@@ -332,7 +332,7 @@
   text-wrap: pretty;
 }
 
-/* The tabs under the header: quiet buttons on the fill; the chosen one carries SelectedMark's fill, end bar and forced-colors outline. */
+/* The tabs under the header: quiet buttons on the fill; the chosen one carries SelectedMark's fill, strong text and forced-colors outline, and no bar (#313). */
 .conversation__tabs {
   display: flex;
   flex-wrap: wrap;
