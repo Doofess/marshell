@@ -65,36 +65,56 @@ const AGENTS: [&str; 5] = ["claude", "codex", "antigravity", "qwen", "copilot"];
 pub async fn run(State(st): State<AppState>) -> (StatusCode, Json<DoctorSummary>) {
     let asked = st.clone();
     // Comparing the stamps reads metadata. A check that panicked can't say nothing changed, so one more run follows.
-    let while_running = tokio::task::spawn_blocking(move || on_open(&asked))
+    let opened = tokio::task::spawn_blocking(move || on_open(&asked))
         .await
-        .unwrap_or(Some(WhileRunning::Follow));
-    if let Some(while_running) = while_running {
-        request_run_with(&st, Arc::new(facts_of), while_running);
-    }
+        .unwrap_or(Opened::Follow);
+    answer_open(&st, opened, Arc::new(facts_of));
     (StatusCode::ACCEPTED, Json(st.doctor().summary.borrow().clone()))
 }
 
-/// What opening the Doctor or Run again does (#309). With no run going it starts one. During a run it joins it unless
-/// a file the run read changed since, when one more run follows. A run that hasn't stamped its files yet is marked as
-/// joined, and decides when it stamps them (`publish_read`); `None` says so. Reads metadata, so callers are off the
+/// What opening the Doctor or Run again does, as `on_open` decides it (#309).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Opened {
+    /// No run was going: one starts, or the request joins one that started since.
+    Start,
+    /// The run that was going answers the request, and nothing more is asked, even if that run has ended since: it
+    /// hadn't stamped its files yet and decides when it does, or none of the files it read had changed.
+    Answered,
+    /// A file the run that was going read has changed since: one more run follows it, or starts if it has ended.
+    Follow,
+}
+
+/// Does what `on_open` decided. An `Answered` request asks for nothing, so a run that ended between the decision and
+/// this call doesn't make the request start a full run of its own.
+fn answer_open(st: &AppState, opened: Opened, read: ReadFacts) {
+    match opened {
+        Opened::Start => request_run_with(st, read, WhileRunning::Join),
+        Opened::Follow => request_run_with(st, read, WhileRunning::Follow),
+        Opened::Answered => {}
+    }
+}
+
+/// What opening the Doctor or Run again does (#309). With no run going it starts one. During a run it is answered by
+/// that run unless a file the run read changed since, when one more run follows. A run that hasn't stamped its files
+/// yet is marked as joined, and decides when it stamps them (`publish_read`). Reads metadata, so callers are off the
 /// async threads. The lock is released before the files are looked at.
-fn on_open(st: &AppState) -> Option<WhileRunning> {
+fn on_open(st: &AppState) -> Opened {
     let read = {
         let mut flags = st.doctor().run.lock().unwrap_or_else(|e| e.into_inner());
         if !flags.running {
-            return Some(WhileRunning::Join);
+            return Opened::Start;
         }
         let Some(read) = flags.read.clone() else {
             flags.joined = true;
-            return None;
+            return Opened::Answered;
         };
         read
     };
-    Some(if read.changed() {
-        WhileRunning::Follow
+    if read.changed() {
+        Opened::Follow
     } else {
-        WhileRunning::Join
-    })
+        Opened::Answered
+    }
 }
 
 /// The run that is going has stamped the files it read. A request that joined it before this, while a file was
@@ -2266,10 +2286,10 @@ pub(in crate::server) mod tests {
             .unwrap();
 
         // No run going: one starts.
-        assert_eq!(on_open(&st), Some(WhileRunning::Join));
+        assert_eq!(on_open(&st), Opened::Start);
         // A run still reading: the request is joined, and the run decides when it stamps.
         st.doctor().run.lock().unwrap().running = true;
-        assert_eq!(on_open(&st), None);
+        assert_eq!(on_open(&st), Opened::Answered);
         assert!(st.doctor().run.lock().unwrap().joined);
 
         st.doctor().run.lock().unwrap().read = Some(Arc::new(ReadFiles::stamp(
@@ -2277,9 +2297,45 @@ pub(in crate::server) mod tests {
             SystemTime::now(),
             &AtStart::default(),
         )));
-        assert_eq!(on_open(&st), Some(WhileRunning::Join));
+        assert_eq!(on_open(&st), Opened::Answered);
         std::fs::write(&file, "{\"model\": \"x\"}").unwrap();
-        assert_eq!(on_open(&st), Some(WhileRunning::Follow));
+        assert_eq!(on_open(&st), Opened::Follow);
+    }
+
+    // Review of #309: opening the Doctor compared a going run's stamps and found nothing changed, but that run ended
+    // before the request was answered, so the join found no run and started a full one of its own.
+    #[tokio::test]
+    async fn opening_the_doctor_as_the_run_it_compared_ends_starts_no_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = state(dir.path());
+        let file = dir.path().join("settings.json");
+        std::fs::write(&file, "{}").unwrap();
+        let old = SystemTime::now() - std::time::Duration::from_secs(60);
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        {
+            let mut flags = st.doctor().run.lock().unwrap();
+            flags.running = true;
+            flags.read = Some(Arc::new(ReadFiles::stamp(
+                [file],
+                SystemTime::now(),
+                &AtStart::default(),
+            )));
+        }
+        let opened = on_open(&st);
+        // The run ends, as `start_runs` ends it, before the request is answered.
+        {
+            let mut flags = st.doctor().run.lock().unwrap();
+            flags.running = false;
+            flags.read = None;
+        }
+        let read: ReadFacts = Arc::new(|_| panic!("the run that answered the request already read the files"));
+        answer_open(&st, opened, read);
+        assert!(!st.doctor().run.lock().unwrap().running, "a second run started");
     }
 
     // Review of #309: a request joined before the run stamped its files, and a file was written after the run started.
