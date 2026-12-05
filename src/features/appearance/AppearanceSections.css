@@ -47,7 +47,8 @@
   border-radius: var(--radius);
   background: var(--fill);
   font-size: var(--text-13);
-  color: var(--text-1);
+  /* Dim until picked: the chosen chip's strong text (SelectedMark.css) is a second cue beside its fill (owner's ruling, 2026-12-06). */
+  color: var(--text-2);
   cursor: pointer;
 }
 /* The native radio stays in the tab order and the accessibility tree; the chip is what is seen. */
