@@ -29,9 +29,15 @@ describe("History.css", () => {
     expect(rule(".history__snippet mark")).toMatch(/text-decoration:\s*underline/);
   });
 
-  it("marks the selected row with a start-edge bar as well as a fill", () => {
-    expect(rule('.history__row[aria-selected="true"]')).toMatch(/background:\s*var\(--selected\)/);
-    expect(rule('.history__row[aria-selected="true"]')).toMatch(/border-inline-start:\s*3px solid/);
+  it("marks the selected row with the fill and strong text, and no coloured bar (#313: the bar is the sidebar terminal's alone)", () => {
+    const selected = rule('.history__row[aria-selected="true"]');
+    expect(selected).toMatch(/background:\s*var\(--selected\)/);
+    expect(selected).toMatch(/color:\s*var\(--text-1\)/);
+    expect(selected).not.toMatch(/border/);
+    expect(selected).not.toMatch(/var\(--accent\)/);
+    // Picking a row moves nothing: no weight change, and no edge the selected row alone draws.
+    expect(selected).not.toMatch(/font-weight/);
+    expect(rule(".history__row")).not.toMatch(/border/);
   });
 
   it("marks a failed tool card with a start-edge bar in the error colour", () => {
