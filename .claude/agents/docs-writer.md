@@ -3,7 +3,7 @@ name: docs-writer
 description: Writer for docs-led tickets (the docs folder, PLAN.md edits, the GLOSSARY.md words in prose, and the memory move's draft wiki entries). Use when the docs are the ticket; a code ticket's own doc lines belong to its builder.
 model: sonnet
 effort: medium
-color: yellow
+color: purple
 tools: Read, Edit, Write, Glob, Grep, Bash, PowerShell, LSP
 skills:
   - mattpocock-skills:writing-for-agents

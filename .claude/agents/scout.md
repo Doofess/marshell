@@ -3,7 +3,7 @@ name: scout
 description: Researcher that answers one question from primary sources (official docs, source code, specs, a read-only probe on this PC) and writes a dated note in docs/research on a research-<topic> branch. Use before a slice's grilling, or when a ticket needs a platform or library fact checked; give it the question, the topic and the branch to start from.
 model: sonnet
 effort: medium
-color: green
+color: cyan
 tools: Read, Grep, Glob, Bash, Write, Edit, WebFetch, WebSearch
 mcpServers:
   - context7:

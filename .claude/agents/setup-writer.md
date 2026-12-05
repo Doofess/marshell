@@ -3,7 +3,7 @@ name: setup-writer
 description: Writer for the Claude Code setup (the agent files, hooks and guards, rules, settings and project skills under .claude, the tracker docs in docs/agents) and the instruction files AGENTS.md and CLAUDE.md. Use for one setup ticket at a time; give it the ticket, the integration branch and pointers.
 model: opus
 effort: high
-color: yellow
+color: pink
 tools: Read, Edit, Write, Glob, Grep, Bash, PowerShell, LSP
 skills:
   - mattpocock-skills:writing-for-agents

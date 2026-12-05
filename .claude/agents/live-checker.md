@@ -3,7 +3,7 @@ name: live-checker
 description: Runs a spec's live check once on its integration branch, in the real Marshell app (pnpm tauri dev against scratch homes, driven over CDP), proves each criterion the builders marked "needs a live check", and commits the research note. Use after every ticket of a spec merged and before the end review; give it the spec, the integration branch, the criteria to prove and a scratch folder.
 model: sonnet
 effort: medium
-color: green
+color: blue
 tools: Read, Write, Edit, Grep, Glob, Bash, PowerShell
 disallowedTools: mcp__webview__select_page, mcp__webview__new_page, mcp__webview__close_page
 skills:

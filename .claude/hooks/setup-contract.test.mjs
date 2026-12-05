@@ -1211,8 +1211,10 @@ describe('the resume cap and the lead\'s MCP line (#277)', () => {
 });
 
 describe("each agent's colour (owner's request, 2026-12-05)", () => {
-  // Why: builders run in parallel, so each has its own colour to tell them apart in the transcript; support agents
-  // share one by role. Claude Code accepts only these eight (code.claude.com/docs/en/sub-agents, "color").
+  // Why: the colour tells agents apart in the transcript, so builders that run in parallel differ, and so do the
+  // agents of one ticket's chain (builder or writer, then marshell-reviewer, then merger) and the two writers (owner's
+  // ruling on PR #335, 2026-12-05). The scout, live checker and test runner run in no chain and share freely. Claude
+  // Code accepts only these eight (code.claude.com/docs/en/sub-agents, "color").
   const COLOURS = ['red', 'blue', 'green', 'yellow', 'purple', 'orange', 'pink', 'cyan'];
   const AGENT_COLOURS = {
     'shell-builder': 'blue',
@@ -1221,14 +1223,16 @@ describe("each agent's colour (owner's request, 2026-12-05)", () => {
     'config-builder': 'orange',
     'core-builder': 'red',
     'release-builder': 'pink',
-    'setup-writer': 'yellow',
-    'docs-writer': 'yellow',
-    scout: 'green',
-    'live-checker': 'green',
-    'test-runner': 'green',
-    'marshell-reviewer': 'pink',
-    merger: 'pink',
+    'setup-writer': 'pink',
+    'docs-writer': 'purple',
+    scout: 'cyan',
+    'live-checker': 'blue',
+    'test-runner': 'orange',
+    'marshell-reviewer': 'yellow',
+    merger: 'green',
   };
+  const BUILDERS_OF_COLOUR = Object.keys(AGENT_COLOURS).filter((name) => name.endsWith('-builder'));
+  const WRITERS_OF_COLOUR = ['setup-writer', 'docs-writer'];
 
   test('every agent file has its colour, one Claude Code accepts, right after its effort line', () => {
     const agents = allAgents();
@@ -1241,7 +1245,18 @@ describe("each agent's colour (owner's request, 2026-12-05)", () => {
   });
 
   test('no two builders share a colour', () => {
-    const builders = Object.keys(AGENT_COLOURS).filter((name) => name.endsWith('-builder'));
-    assert.equal(new Set(builders.map((name) => AGENT_COLOURS[name])).size, builders.length);
+    const colours = BUILDERS_OF_COLOUR.map((name) => readAgent(name).keys.color);
+    assert.equal(new Set(colours).size, BUILDERS_OF_COLOUR.length);
+  });
+
+  test("no two agents in one ticket's chain share a colour, and the two writers differ", () => {
+    const colourOf = (name) => readAgent(name).keys.color;
+    const [reviewer, merger] = [colourOf('marshell-reviewer'), colourOf('merger')];
+    assert.notEqual(reviewer, merger, 'marshell-reviewer and merger');
+    for (const name of [...BUILDERS_OF_COLOUR, ...WRITERS_OF_COLOUR]) {
+      assert.notEqual(colourOf(name), reviewer, `${name} and marshell-reviewer`);
+      assert.notEqual(colourOf(name), merger, `${name} and merger`);
+    }
+    assert.notEqual(colourOf('setup-writer'), colourOf('docs-writer'), 'the two writers');
   });
 });
