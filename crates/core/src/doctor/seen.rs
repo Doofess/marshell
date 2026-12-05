@@ -40,10 +40,19 @@ fn seen(path: &std::path::Path) -> Seen {
     }
 }
 
-/// The upper-case drive letter a path starts with (`C:` or `\\?\C:`), if it starts with one.
+/// A local verbatim path (`\\?\C:\dir`) as its plain path (`C:\dir`), as `projects::canonical` gives it; any other path
+/// as it is, so a verbatim share (`\\?\UNC\..`) stays refused.
+fn plain(path: PathBuf) -> PathBuf {
+    let text = path.to_string_lossy();
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if drive_letter(std::path::Path::new(rest)).is_some() => PathBuf::from(rest),
+        _ => path,
+    }
+}
+
+/// The upper-case drive letter a path starts with (`C:`), if it starts with one.
 fn drive_letter(path: &std::path::Path) -> Option<char> {
     let text = path.to_string_lossy();
-    let text = text.strip_prefix(r"\\?\").unwrap_or(&text);
     let mut chars = text.chars();
     match (chars.next(), chars.next()) {
         (Some(letter), Some(':')) if letter.is_ascii_alphabetic() => Some(letter.to_ascii_uppercase()),
@@ -103,7 +112,8 @@ impl ReadFiles {
         Self::stamp_on(paths, started, at_start, look, &drive_is_remote)
     }
 
-    /// `drive_is_remote` answers for an upper-case drive letter; each letter is asked once per stamp.
+    /// `drive_is_remote` answers for an upper-case drive letter; each letter is asked once per stamp. Paths are kept by
+    /// their plain spelling (`plain`).
     fn stamp_on(
         paths: impl IntoIterator<Item = PathBuf>,
         started: SystemTime,
@@ -118,7 +128,8 @@ impl ReadFiles {
         // another network share: `metadata` can stall on a share that is offline, at every request during a run
         // (pre-merge review of #327). A file on a mapped network drive (`Z:\` on a share) likewise, round 2.
         // `again` and `changed` look only at what is stamped here. So a request during a run joins it even when such a
-        // file was edited since the run read it; the next run reads the edit.
+        // file was edited since the run read it; the next run reads the edit. A local verbatim path is stamped by its
+        // plain path first, since the guard refuses every `\\?\` path (round 3).
         let mut remote: Vec<(char, bool)> = Vec::new();
         let mut on_remote_drive = |p: &std::path::Path| {
             let Some(letter) = drive_letter(p) else {
@@ -133,6 +144,7 @@ impl ReadFiles {
         };
         let mut paths: Vec<PathBuf> = paths
             .into_iter()
+            .map(plain)
             .filter(|p| {
                 !p.as_os_str().is_empty() && !crate::server::refused(&p.to_string_lossy()) && !on_remote_drive(p)
             })
@@ -329,6 +341,24 @@ mod tests {
         let mut asked = asked.into_inner();
         asked.sort();
         assert_eq!(asked, ['C', 'Z']);
+    }
+
+    // Pre-merge review of #327, round 3: the share guard refuses every `\\?\` path, so a local file a reader read by its
+    // verbatim path (a home set as `\\?\C:\..`) was never stamped. It is stamped by its plain path; a verbatim share
+    // stays refused.
+    #[test]
+    fn a_local_verbatim_path_is_stamped_by_its_plain_path() {
+        let looked = std::cell::RefCell::new(Vec::<PathBuf>::new());
+        let look = |p: &std::path::Path| {
+            looked.borrow_mut().push(p.to_path_buf());
+            Seen::Missing
+        };
+        let paths = [r"\\?\C:\Users\me\.codex\config.toml", r"\\?\UNC\server\share\AGENTS.md"].map(PathBuf::from);
+        let read = ReadFiles::stamp_on(paths, SystemTime::now(), &AtStart::default(), &look, &|_| false);
+        let _ = read.again_with(&look);
+        let _ = read.changed_with(&look);
+        let plain = PathBuf::from(r"C:\Users\me\.codex\config.toml");
+        assert_eq!(looked.into_inner(), [plain.clone(), plain.clone(), plain]);
     }
 
     #[test]
