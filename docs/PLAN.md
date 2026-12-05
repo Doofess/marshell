@@ -171,7 +171,7 @@ Stories are fed by `fake-agent` scenario scripts, so the same 5-agent run drives
 
 **Comfortable row, 56 px** (there is no compact density; the two modes are comfortable and expanded):
 - 3 px brand stripe flush left
-- 14 px padding, then the **agent mark** in a 16 px box: the vendor logo (Claude, OpenAI, Antigravity, Copilot, Cursor and others, a generic terminal mark for own agents) in the agent's brand colour
+- 14 px padding, then the **agent mark** in a 16 px box: the vendor logo (OpenAI, Antigravity, Copilot, Cursor and others, a generic terminal mark for own agents; Claude Code's mark is its pixel critter, which walks while Working) in the agent's brand colour
 - 8 px gap, then the **name** (13/500)
 - 6 px gap, then project · branch (12, secondary)
 - flexible space, then the right cluster: caution 12, mute 12, the **status glyph** 16, wait time or age (11, tabular), context ring 16
@@ -194,7 +194,7 @@ The full text is in the tooltip and the screen-reader label.
 | State | Glyph | Motion (reduced-motion) | Text (line 2 / screen reader) | Row treatment |
 |---|---|---|---|---|
 | Idle | Hollow circle | — | "Idle" | — |
-| Working | The vendor mark itself moves, one loop per vendor, signed off in phase 0 (Claude breathes: the tips draw in more than the centre; Codex turns steadily; Antigravity swims up like a jellyfish, the bell squeezing and the tentacles trailing; Copilot stays still while parts of its face flash dark, each on its own tempo; Cursor's cube stays still while the pointer cut out of it slides in, clicks and slides back; opencode steps; Amp's main arrow stays while the two secondary arrows are fired away one after another and slide back; Grok and Qwen turn back slowly; DeepSeek swims; own agents blink only the underscore, hard on and off); no glyph in the cluster | Mark stays still; the phrase and screen-reader label carry the state | "Running npm test" | — |
+| Working | The vendor mark itself moves, one loop per vendor, signed off in phase 0 (Claude's pixel critter walks: its legs step in alternate pairs while the body bobs a pixel; Codex turns steadily; Antigravity swims up like a jellyfish, the bell squeezing and the tentacles trailing; Copilot stays still while parts of its face flash dark, each on its own tempo; Cursor's cube stays still while the pointer cut out of it slides in, clicks and slides back; opencode steps; Amp's main arrow stays while the two secondary arrows are fired away one after another and slide back; Grok and Qwen turn back slowly; DeepSeek swims; own agents blink only the underscore, hard on and off); no glyph in the cluster | Mark stays still; the phrase and screen-reader label carry the state | "Running npm test" | — |
 | Needs you: permission | Filled rounded-square badge in the vendor's colour with a padlock (locked until you decide); "?" for a question | One bounce | "Wants to run `npm test`" | 12% tint in the vendor's colour, reason line in full-contrast text, wait timer |
 | Needs you: question | Badge in the vendor's colour with "?" | One bounce | "Has a question" | Same |
 | Done, unseen | Check in the vendor's colour, drawn in 200 ms | Draw once | "Done · edited 4 files" | Name at 600 weight, plus a 6 px unread dot |
