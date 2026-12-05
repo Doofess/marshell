@@ -498,6 +498,21 @@ impl Guard {
         if self.fence_refuses(path) {
             return Err(Refusal::DevBuild);
         }
+        self.release_rules(path)
+    }
+
+    /// `check` as a release build runs it: every rule but a dev build's fence. What a dev build may read (#323's
+    /// review: the fence opens nothing to read), and the reason a dev build's refusal names first when a release build
+    /// refuses the path too. It resolves the path, a share's or a distro's included, as a release build does.
+    pub fn check_unfenced(&self, path: &Path) -> Result<PathBuf, Refusal> {
+        if !path.is_absolute() || path.components().any(|c| c == Component::ParentDir) {
+            return Err(Refusal::NotAbsolute);
+        }
+        self.release_rules(path)
+    }
+
+    /// The rules after the `..` check and the fence, which a release build and a dev build share.
+    fn release_rules(&self, path: &Path) -> Result<PathBuf, Refusal> {
         let resolved = resolve(path)?;
         let text = resolved.to_string_lossy();
         let opened = ["agents", "instructions"]
