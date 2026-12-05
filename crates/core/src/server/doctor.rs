@@ -109,7 +109,9 @@ fn publish_read(st: &AppState, read: ReadFiles) {
     if flags.joined && read.unsure() {
         flags.again = true;
     }
-    flags.read = Some(Arc::new(read));
+    let read = Arc::new(read);
+    flags.last = Some(read.clone());
+    flags.read = Some(read);
 }
 
 /// `POST /v1/doctor/cli`: runs the CLI doctors, or joins the run that is going, and answers 202 with the summary.
@@ -326,10 +328,17 @@ async fn run_once(st: &AppState, read: ReadFacts) -> Result<(u32, u64), u64> {
     // must not look newer than a request made after the fix.
     let now = now_ms();
     let reader = st.clone();
-    let facts = tokio::task::spawn_blocking(move || read(&reader)).await;
     let doctor = st.doctor();
+    // The files the run before read are stamped again before this run reads anything (#309): one that Marshell wrote
+    // just before this run (Apply, Undo) and that stays as it is now hasn't changed since this run read it.
+    let last = doctor.run.lock().unwrap_or_else(|e| e.into_inner()).last.clone();
+    let facts = tokio::task::spawn_blocking(move || {
+        let at_start = last.map(|last| last.again()).unwrap_or_default();
+        (at_start, read(&reader))
+    })
+    .await;
     match facts {
-        Ok(facts) => {
+        Ok((at_start, facts)) => {
             // The instruction files are read here and nowhere else, in a second blocking read after the facts, with the
             // reference notes' counters beside them. If it fails the report still comes, without them.
             // Then every file this run read is stamped, so a request during the run can tell whether one changed (#309).
@@ -343,7 +352,7 @@ async fn run_once(st: &AppState, read: ReadFacts) -> Result<(u32, u64), u64> {
                 let mut files = config_files_of(&st, &facts);
                 files.extend(read.files.iter().cloned());
                 files.extend(library_files);
-                let stamps = ReadFiles::stamp(files, read_started);
+                let stamps = ReadFiles::stamp(files, read_started, &at_start);
                 (read, note_totals_of(&st, &facts.projects, now), library, stamps)
             })
             .await
@@ -1994,6 +2003,7 @@ fn undo_of(st: &AppState) -> Result<Option<ApplyResult>, Refusal> {
 #[cfg(test)]
 pub(in crate::server) mod tests {
     use super::*;
+    use crate::doctor::seen::AtStart;
     use marshell_protocol::config::ExpectedHash;
     use marshell_protocol::doctor::DoctorGroup;
 
@@ -2262,7 +2272,11 @@ pub(in crate::server) mod tests {
         assert_eq!(on_open(&st), None);
         assert!(st.doctor().run.lock().unwrap().joined);
 
-        st.doctor().run.lock().unwrap().read = Some(Arc::new(ReadFiles::stamp([file.clone()], SystemTime::now())));
+        st.doctor().run.lock().unwrap().read = Some(Arc::new(ReadFiles::stamp(
+            [file.clone()],
+            SystemTime::now(),
+            &AtStart::default(),
+        )));
         assert_eq!(on_open(&st), Some(WhileRunning::Join));
         std::fs::write(&file, "{\"model\": \"x\"}").unwrap();
         assert_eq!(on_open(&st), Some(WhileRunning::Follow));
@@ -2281,13 +2295,13 @@ pub(in crate::server) mod tests {
             flags.running = true;
             flags.joined = true;
         }
-        publish_read(&st, ReadFiles::stamp([file.clone()], started));
+        publish_read(&st, ReadFiles::stamp([file.clone()], started, &AtStart::default()));
         assert!(st.doctor().run.lock().unwrap().again);
 
         // Nobody joined: the stamps wait for a request to compare them.
         let st = state(dir.path());
         st.doctor().run.lock().unwrap().running = true;
-        publish_read(&st, ReadFiles::stamp([file], started));
+        publish_read(&st, ReadFiles::stamp([file], started, &AtStart::default()));
         let flags = st.doctor().run.lock().unwrap().clone();
         assert!(!flags.again && flags.read.is_some());
     }

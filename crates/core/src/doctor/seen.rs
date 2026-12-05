@@ -4,6 +4,9 @@
 //!
 //! The run takes the stamps after its reads, when it knows every path. A file written after the run started may have
 //! changed after the run read it, so a stamp whose time is that late is unsure, and an unsure set reads as changed.
+//! As it starts, a run stamps again the files the run before it read (`ReadFiles::again`): a file whose stamp is the
+//! same at the start and after the reads hasn't changed since the run started, however late its time. Apply, Undo and
+//! Keep my file write just before the run they start, and without this every request joined to that run ran again.
 
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
@@ -42,10 +45,21 @@ pub struct ReadFiles {
     unsure: bool,
 }
 
+/// The files the run before read, stamped again as a run starts, before it reads anything.
+#[derive(Debug, Clone, Default)]
+pub struct AtStart(Vec<(PathBuf, Seen)>);
+
+impl AtStart {
+    fn was(&self, path: &std::path::Path) -> Option<&Seen> {
+        self.0.iter().find(|(p, _)| p == path).map(|(_, s)| s)
+    }
+}
+
 impl ReadFiles {
-    /// Stamps `paths` now, for a run that started reading at `started`. Each path is stamped once. Reads metadata, so
+    /// Stamps `paths` now, for a run that started reading at `started` after stamping `at_start`. Each path is stamped
+    /// once. A file whose time is late is unsure unless its stamp is the same as at the start. Reads metadata, so
     /// callers are off the async threads.
-    pub fn stamp(paths: impl IntoIterator<Item = PathBuf>, started: SystemTime) -> ReadFiles {
+    pub fn stamp(paths: impl IntoIterator<Item = PathBuf>, started: SystemTime, at_start: &AtStart) -> ReadFiles {
         let since = started.checked_sub(MARGIN).unwrap_or(started);
         let mut paths: Vec<PathBuf> = paths.into_iter().filter(|p| !p.as_os_str().is_empty()).collect();
         paths.sort();
@@ -57,10 +71,16 @@ impl ReadFiles {
                 (p, s)
             })
             .collect();
-        let unsure = files
-            .iter()
-            .any(|(_, s)| matches!(s, Seen::There { modified: Some(t), .. } if *t >= since));
+        let unsure = files.iter().any(|(path, s)| {
+            matches!(s, Seen::There { modified: Some(t), .. } if *t >= since) && at_start.was(path) != Some(s)
+        });
         ReadFiles { files, unsure }
+    }
+
+    /// The files this run read, stamped again now: what the next run starts from. Reads metadata, so callers are off
+    /// the async threads.
+    pub fn again(&self) -> AtStart {
+        AtStart(self.files.iter().map(|(p, _)| (p.clone(), seen(p))).collect())
     }
 
     /// What a run whose stamps couldn't be taken leaves: every request reads it as changed.
@@ -99,9 +119,33 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("settings.json");
         old_file(&file, "{}");
-        let read = ReadFiles::stamp([file, dir.path().join("gone.json")], SystemTime::now());
+        let read = ReadFiles::stamp(
+            [file, dir.path().join("gone.json")],
+            SystemTime::now(),
+            &AtStart::default(),
+        );
         assert!(!read.unsure());
         assert!(!read.changed());
+    }
+
+    // Review of #309: Undo wrote the file just before the run started, and the run read it as maybe changed after.
+    #[test]
+    fn a_late_file_the_same_as_when_the_run_started_is_sure() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        old_file(&file, "{}");
+        let before = ReadFiles::stamp([file.clone()], SystemTime::now(), &AtStart::default());
+        std::fs::write(&file, "{\"undone\": true}").unwrap();
+        let started = SystemTime::now();
+        let at_start = before.again();
+        let read = ReadFiles::stamp([file.clone()], started, &at_start);
+        assert!(!read.unsure());
+        assert!(!read.changed());
+
+        // Written again after the run started: unsure.
+        std::fs::write(&file, "{\"undone\": false}").unwrap();
+        let read = ReadFiles::stamp([file], started, &at_start);
+        assert!(read.unsure());
     }
 
     #[test]
@@ -109,7 +153,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("settings.json");
         old_file(&file, "{}");
-        let read = ReadFiles::stamp([file.clone()], SystemTime::now());
+        let read = ReadFiles::stamp([file.clone()], SystemTime::now(), &AtStart::default());
         old_file(&file, "{\"a\": 1}");
         assert!(read.changed());
     }
@@ -119,10 +163,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (new, gone) = (dir.path().join("new.json"), dir.path().join("gone.json"));
         old_file(&gone, "{}");
-        let read = ReadFiles::stamp([new.clone()], SystemTime::now());
+        let read = ReadFiles::stamp([new.clone()], SystemTime::now(), &AtStart::default());
         old_file(&new, "{}");
         assert!(read.changed());
-        let read = ReadFiles::stamp([gone.clone()], SystemTime::now());
+        let read = ReadFiles::stamp([gone.clone()], SystemTime::now(), &AtStart::default());
         std::fs::remove_file(&gone).unwrap();
         assert!(read.changed());
     }
@@ -133,7 +177,7 @@ mod tests {
         let file = dir.path().join("settings.json");
         let started = SystemTime::now();
         std::fs::write(&file, "{}").unwrap();
-        let read = ReadFiles::stamp([file], started);
+        let read = ReadFiles::stamp([file], started, &AtStart::default());
         assert!(read.unsure());
         assert!(read.changed());
         assert!(ReadFiles::unknown().changed());

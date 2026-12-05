@@ -31,6 +31,8 @@ pub struct RunFlags {
     /// Opening the Doctor or Run again joined the run before it stamped its files: when it does, a file written since
     /// it started means one more run.
     pub joined: bool,
+    /// The files the last run that stamped read, kept after it ends: the next run stamps them again as it starts.
+    pub last: Option<Arc<ReadFiles>>,
 }
 
 /// The CLI doctors' run: whether one is going, and what the last one found. Every report carries `items`, so a
