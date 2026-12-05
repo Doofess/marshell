@@ -2428,7 +2428,7 @@ mod tests {
         let (code, out) = run_dev(&f, &no_env);
         assert_ne!(code, 0, "{out}");
         assert!(
-            out.contains("A dev build doesn't write your real CLI configs."),
+            out.contains("A dev build only writes configs inside its scratch folders."),
             "{out}"
         );
         assert!(out.contains("Nothing was changed."), "{out}");
@@ -2454,7 +2454,7 @@ mod tests {
         let (code, out) = run_dev(&f, &no_env);
         assert_ne!(code, 0, "{out}");
         assert!(
-            out.contains("A dev build doesn't write your real CLI configs."),
+            out.contains("A dev build only writes configs inside its scratch folders."),
             "{out}"
         );
         assert!(out.contains("Nothing was changed."), "{out}");
@@ -2501,7 +2501,7 @@ mod tests {
     fn assert_refused(f: &Fixture, (code, out): (i32, String), file: &Path, before: &[u8]) {
         assert_ne!(code, 0, "{out}");
         assert!(
-            out.contains("A dev build doesn't write your real CLI configs."),
+            out.contains("A dev build only writes configs inside its scratch folders."),
             "{out}"
         );
         assert!(out.contains("Nothing was changed."), "{out}");
