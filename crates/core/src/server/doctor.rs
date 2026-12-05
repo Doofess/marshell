@@ -2369,6 +2369,31 @@ pub(in crate::server) mod tests {
         }
     }
 
+    /// Sets a folder's last-write time. Windows opens a folder only with `FILE_FLAG_BACKUP_SEMANTICS`, and setting its
+    /// time needs `FILE_WRITE_ATTRIBUTES`.
+    fn folder_written_at(dir: &Path, at: SystemTime) {
+        #[cfg(windows)]
+        let folder = {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_WRITE_ATTRIBUTES: u32 = 0x0100;
+            const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+            std::fs::OpenOptions::new()
+                .access_mode(FILE_WRITE_ATTRIBUTES)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(dir)
+                .unwrap()
+        };
+        #[cfg(not(windows))]
+        let folder = std::fs::File::open(dir).unwrap();
+        folder.set_modified(at).unwrap();
+        let now = std::fs::metadata(dir).unwrap().modified().unwrap();
+        let off = now.duration_since(at).unwrap_or_else(|e| e.duration());
+        assert!(
+            off < std::time::Duration::from_secs(2),
+            "the folder's time is {now:?}, not {at:?}"
+        );
+    }
+
     // Review of #309: the folders a CLI lists for its extensions weren't stamped, so an extension installed after the run
     // listed them left Run again joined to that run, and the extension's servers never got a row.
     #[test]
@@ -2379,6 +2404,9 @@ pub(in crate::server) mod tests {
         let roots = crate::doctor::ext::ExtRoots::under(&home);
         let extensions = roots.qwen_dir.join("extensions");
         std::fs::create_dir_all(&extensions).unwrap();
+        // A folder's size never changes, only its time: made a minute ago, so the install below changes it whatever
+        // the clock's tick (15.6 ms by default on Windows).
+        folder_written_at(&extensions, SystemTime::now() - std::time::Duration::from_secs(60));
         let judge = |_: &str| crate::doctor::ext::CommandState::NotChecked;
         let gathered = Gathered {
             facts: Vec::new(),
