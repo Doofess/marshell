@@ -250,6 +250,33 @@ mod tests {
         assert_eq!(looked.into_inner(), [local.clone(), local.clone(), local]);
     }
 
+    // Pre-merge review of #327, round 2: a project on a mapped network drive (`Z:\` on SMB) passes the UNC guard, and
+    // `metadata` on it can stall for the share's timeouts when it is offline, at every request during a run.
+    #[test]
+    fn a_path_on_a_remote_drive_is_never_looked_at() {
+        let remote = [r"Z:\code\CLAUDE.md", r"z:\code\.mcp.json", r"\\?\Z:\code\AGENTS.md"];
+        let local = PathBuf::from(r"C:\Users\me\code\CLAUDE.md");
+        let looked = std::cell::RefCell::new(Vec::<PathBuf>::new());
+        let look = |p: &std::path::Path| {
+            looked.borrow_mut().push(p.to_path_buf());
+            Seen::Missing
+        };
+        let asked = std::cell::RefCell::new(Vec::<char>::new());
+        let drive_is_remote = |letter: char| {
+            asked.borrow_mut().push(letter);
+            letter == 'Z'
+        };
+        let paths = remote.iter().map(PathBuf::from).chain([local.clone()]);
+        let read = ReadFiles::stamp_on(paths, SystemTime::now(), &AtStart::default(), &look, &drive_is_remote);
+        let _ = read.again_with(&look);
+        let _ = read.changed_with(&look);
+        assert_eq!(looked.into_inner(), [local.clone(), local.clone(), local]);
+        // Each drive is asked about once per stamp, by its upper-case letter.
+        let mut asked = asked.into_inner();
+        asked.sort();
+        assert_eq!(asked, ['C', 'Z']);
+    }
+
     #[test]
     fn a_file_written_after_the_run_started_is_unsure() {
         let dir = tempfile::tempdir().unwrap();

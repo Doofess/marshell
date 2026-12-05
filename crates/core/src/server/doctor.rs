@@ -423,8 +423,25 @@ async fn run_once(st: &AppState, read: ReadFacts) -> Result<(u32, u64), u64> {
 
 /// The config files a run's facts and inventories came from, there or not: managed.json, each CLI's hooks and settings
 /// files, Codex's `config.toml`, the organisation's file, Copilot CLI's hooks folder, every MCP config file each CLI's
-/// reader looked for and every plugin or extension folder it listed (`Inventory::read`), and the skills' files. Claude Code's `.claude.json` is left out: Claude Code rewrites it as it runs, many times a minute, so counting
-/// it would make nearly every Run again during a run one more run, which #309 is about.
+/// reader looked for and every plugin or extension folder it listed (`Inventory::read`), and the skills' files. Claude
+/// Code's `.claude.json` is left out: Claude Code rewrites it as it runs, many times a minute, so counting it would make
+/// nearly every Run again during a run one more run, which #309 is about.
+///
+/// What is stamped, by the owner's ruling of 2026-12-05 (#327): the stamps are narrow. Opening the Doctor during a run
+/// joins it unless one of these changed since the run read it:
+/// - the config, MCP and instruction files the checks read (`run_once` adds the instruction files from
+///   `Reader::read_paths`, nested `CLAUDE.md` and `AGENTS.md` files that already exist among them);
+/// - the skills folders and the rules and instruction folders themselves (their own listing time), and the files in
+///   them the checks read.
+///
+/// The folders the nested walk visits are never stamped: an agent edits files in a project all the time, and each edit
+/// would bring one more run of about 50 s. So these are deliberate limits, which the report's "Checked" time covers and
+/// Run again picks up:
+/// - a project opened during the run (the run's project list is fixed when it starts);
+/// - a CLI installed on PATH;
+/// - a plugin installed or turned on or off (Copilot CLI's into a marketplace folder already there among them);
+/// - a nested `CLAUDE.md` or `AGENTS.md` created during the run, in a new folder or one that was there;
+/// - a change on a network share or a remote drive, which is never stamped (`doctor::seen`).
 fn config_files_of(st: &AppState, gathered: &Gathered) -> Vec<PathBuf> {
     use crate::agents::antigravity::hooks as agy;
     use crate::agents::copilot::hooks as copilot_hooks;
@@ -2457,6 +2474,83 @@ pub(in crate::server) mod tests {
         let added = skills.join("added");
         std::fs::create_dir_all(&added).unwrap();
         std::fs::write(added.join("SKILL.md"), "---\nname: added\ndescription: d\n---\n").unwrap();
+        assert_eq!(on_open(&st), Opened::Follow);
+    }
+
+    // Pre-merge review of #327, round 2: every folder the nested walk visited was stamped, so any file an agent wrote in
+    // a project during a run brought one more run of about 50 s. Only the instruction files and the folders that hold
+    // them by rule are stamped.
+    #[test]
+    fn a_new_file_in_a_project_folder_brings_no_second_run_but_a_changed_rules_file_does() {
+        use crate::doctor::instructions::{Place, Reader};
+        let dir = tempfile::tempdir().unwrap();
+        let st = state(dir.path());
+        let roots = crate::doctor::ext::ExtRoots::under(&dir.path().join("user"));
+        let project = dir.path().join("code");
+        let rules = project.join(".claude").join("rules");
+        let src = project.join("src");
+        let api = project.join("docs").join("api");
+        for folder in [&rules, &src, &api] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let rule = rules.join("style.md");
+        let nested = api.join("CLAUDE.md");
+        let minute_ago = SystemTime::now() - std::time::Duration::from_secs(60);
+        for file in [&rule, &nested] {
+            std::fs::write(file, "Keep it short.\n").unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(file)
+                .unwrap()
+                .set_modified(minute_ago)
+                .unwrap();
+        }
+        // Old folders, so a file added to one changes its time whatever the clock's tick.
+        for folder in [
+            src.clone(),
+            api.clone(),
+            project.join("docs"),
+            rules.clone(),
+            project.join(".claude"),
+            project.clone(),
+        ] {
+            folder_written_at(&folder, minute_ago);
+        }
+        let place = Place {
+            roots: &roots,
+            project: Some(&project),
+            ceiling: Some(&project),
+            claude_managed: None,
+            qwen_system_settings: None,
+            distro: None,
+        };
+        let mut cx = Reader::windows();
+        crate::agents::claude::instructions::load(&place, &mut cx);
+        let files: Vec<PathBuf> = cx.read_paths().map(Path::to_path_buf).collect();
+        assert!(files.contains(&rule), "{files:?}");
+        assert!(files.contains(&nested), "{files:?}");
+        let stamped = |st: &AppState| {
+            let before = ReadFiles::stamp(files.clone(), SystemTime::now(), &AtStart::default());
+            let read = ReadFiles::stamp(files.clone(), SystemTime::now(), &before.again());
+            let mut flags = st.doctor().run.lock().unwrap();
+            flags.running = true;
+            flags.read = Some(Arc::new(read));
+        };
+        stamped(&st);
+        assert_eq!(on_open(&st), Opened::Answered);
+        // An agent at work: a source file and a note added, neither an instruction file.
+        std::fs::write(src.join("main.rs"), "fn main() {}\n").unwrap();
+        std::fs::write(api.join("notes.txt"), "x").unwrap();
+        std::fs::write(project.join("README.md"), "x").unwrap();
+        assert_eq!(on_open(&st), Opened::Answered);
+        // A rules file changed.
+        std::fs::write(&rule, "Keep it shorter.\n").unwrap();
+        assert_eq!(on_open(&st), Opened::Follow);
+
+        // A nested instruction file that was there changed.
+        stamped(&st);
+        assert_eq!(on_open(&st), Opened::Answered);
+        std::fs::write(&nested, "Keep it shorter.\n").unwrap();
         assert_eq!(on_open(&st), Opened::Follow);
     }
 

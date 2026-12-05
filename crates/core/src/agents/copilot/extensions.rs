@@ -838,7 +838,9 @@ pub fn inventory(roots: &ExtRoots, projects: &[PathBuf], command: &dyn Fn(&str) 
     // Every file the Doctor stamps but `config.json`: it is Copilot CLI's own state ("This file is managed
     // automatically"), which the running CLI rewrites by itself, so stamping it made every Run again during a run one
     // more run, as Claude Code's `.claude.json` would (#327 review). The plugins folder stands in for its
-    // `installedPlugins`: a plugin installed makes a folder there.
+    // `installedPlugins`: a plugin from a new marketplace makes a folder there. One installed into a marketplace folder
+    // that was already there, or a plugin turned on or off, changes neither: a known limit, which Run again picks up
+    // (`server::doctor::config_files_of` says why).
     let config = roots.copilot_dir.join("config.json");
     let mut read: Vec<PathBuf> = files.looked.into_iter().filter(|p| *p != config).collect();
     read.push(roots.copilot_dir.join("installed-plugins"));
