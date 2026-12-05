@@ -656,7 +656,7 @@ describe("S6: the whole scratch set, each variable set and not a real home", () 
     const set = {
       MARSHELL_HOME: t("mh"),
       MARSHELL_DEFAULT_FOLDER: t("home/Marshell"),
-      MARSHELL_CLAUDE_SETTINGS: t("proj/.claude/settings.local.json"),
+      MARSHELL_CLAUDE_SETTINGS: t("home/Marshell/proj/.claude/settings.local.json"),
       CLAUDE_CONFIG_DIR: t("cc"),
       CODEX_HOME: t("cx"),
       COPILOT_HOME: t("home/.copilot"),
@@ -675,7 +675,7 @@ describe("S6: the live-check script's own dev start passes", () => {
     `$env:MARSHELL_HOME = '${t}\\mh'`,
     `$env:CLAUDE_CONFIG_DIR = '${t}\\cc'`,
     `$env:CODEX_HOME = '${t}\\cx'`,
-    `$env:MARSHELL_CLAUDE_SETTINGS = '${t}\\proj\\.claude\\settings.local.json'`,
+    `$env:MARSHELL_CLAUDE_SETTINGS = '${t}\\home\\Marshell\\proj\\.claude\\settings.local.json'`,
     `$env:COPILOT_HOME = '${t}\\home\\.copilot'`,
     "if (-not $env:CARGO_HOME) { $env:CARGO_HOME = Join-Path $HOME '.cargo' }",
     "if (-not $env:RUSTUP_HOME) { $env:RUSTUP_HOME = Join-Path $HOME '.rustup' }",
@@ -683,6 +683,7 @@ describe("S6: the live-check script's own dev start passes", () => {
     `$env:QWEN_HOME = '${t}\\home\\.qwen'`,
     `$env:MARSHELL_DOWNLOADS = '${t}\\home\\Downloads'`,
     `$env:MARSHELL_DEFAULT_FOLDER = '${t}\\home\\Marshell'`,
+    "$env:MARSHELL_LIVE_CHECK = '1'",
     '$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=9333"',
     `${LOCK} pnpm tauri dev`,
   ];

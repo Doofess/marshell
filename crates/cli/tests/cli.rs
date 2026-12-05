@@ -1,5 +1,6 @@
 //! The `marshell` program against a real in-process core on a temp home. The program is run as a child with
-//! `MARSHELL_HOME` set on that child only, so nothing reads the real `~/.marshell` or this test's own environment.
+//! `MARSHELL_HOME` and `MARSHELL_LIVE_CHECK=1` set on that child only, so nothing reads the real `~/.marshell` or
+//! `~/.marshell-dev`, or this test's own environment.
 
 use marshell_core::server::{CoreConfig, RunningCore, start};
 use std::path::Path;
@@ -14,11 +15,14 @@ struct Output {
     err: String,
 }
 
-/// Runs `marshell <args>` with `MARSHELL_HOME` set to `home`.
+/// Runs `marshell <args>` with `MARSHELL_HOME` set to `home`, a scratch home, and the live-check marker.
 fn marshell(home: &Path, args: &[&str]) -> Output {
     let output = Command::new(env!("CARGO_BIN_EXE_marshell"))
         .args(args)
         .env("MARSHELL_HOME", home)
+        // Required: the test binary is a dev build, which ignores `MARSHELL_HOME` without the marker and would use the
+        // real `~/.marshell-dev`, talking to (or `--start`ing) a real dev app there (#323's review).
+        .env("MARSHELL_LIVE_CHECK", "1")
         .output()
         .unwrap();
     Output {
@@ -48,6 +52,8 @@ async fn core_with_focus(home: &Path, focus: Option<marshell_core::server::Focus
         import: None,
         doctor_on_start: false,
         default_folder: None,
+        dev_build: false,
+        dev_scratch_home: false,
     })
     .await
     .unwrap()

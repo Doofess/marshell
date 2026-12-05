@@ -12,9 +12,9 @@ use marshell_core::agents::copilot::hooks as copilot_hooks;
 use marshell_core::agents::distro as distro_hooks;
 use marshell_core::agents::qwen::hooks as qwen_hooks;
 use marshell_core::agents::skill;
-use marshell_core::config::guard::unverbatim;
+use marshell_core::config::guard::{DevFence, unverbatim};
 use marshell_core::config::managed;
-use marshell_core::config::preview::{MAX_CONFIG_BYTES, TOO_LARGE_DETAIL};
+use marshell_core::config::preview::{DEV_BUILD_DETAIL, MAX_CONFIG_BYTES, TOO_LARGE_DETAIL};
 use marshell_core::config::service::{ApplyError, ConfigService};
 use marshell_core::gitbox::sweep;
 use marshell_core::instructions::library::uninstall_plan;
@@ -60,10 +60,20 @@ fn managed_distros(home: &Path) -> Vec<String> {
 }
 
 /// The config service for this run. A distro's home that was looked up is opened to it only while the distro is in
-/// `distros`; without this wiring every distro file comes back refused.
-fn uninstall_service(home: &Path, distros: &[String], homes: &[(String, PathBuf)], pinned: bool) -> ConfigService {
+/// `distros`; without this wiring every distro file comes back refused. A dev build's `fence` refuses the real CLI
+/// configs (#307).
+fn uninstall_service(
+    home: &Path,
+    distros: &[String],
+    homes: &[(String, PathBuf)],
+    pinned: bool,
+    fence: Option<DevFence>,
+) -> ConfigService {
     let detected = distros.to_vec();
-    let service = ConfigService::with_distros(home.to_path_buf(), Arc::new(move || detected.clone()));
+    let mut service = ConfigService::with_distros(home.to_path_buf(), Arc::new(move || detected.clone()));
+    if let Some(fence) = fence {
+        service.fence_dev_build(fence);
+    }
     for (distro, distro_home) in homes {
         service.record_distro_home(distro, distro_home, pinned);
     }
@@ -91,6 +101,11 @@ fn refusals(preview: &ConfigPreview) -> Vec<(&str, &str)> {
             _ => None,
         })
         .collect()
+}
+
+/// Whether a dev build's fence refused one of `refused`: then the run changes nothing at all (#307).
+fn fenced_out(refused: &[(&str, &str)]) -> bool {
+    refused.iter().any(|(_, detail)| *detail == DEV_BUILD_DETAIL)
 }
 
 fn confirmed(input: &mut dyn BufRead, out: &mut dyn Write, question: &str) -> bool {
@@ -224,11 +239,16 @@ fn defer_self_removal(bin: &Path) -> bool {
         .is_ok()
 }
 
+/// `dev_fence` is a dev build's (#307), decided at the entry point and `None` in a release build: a file it refuses is
+/// named and the run changes nothing.
+// Each argument is a separate outside input the tests replace; a struct for them would only rename them.
+#[allow(clippy::too_many_arguments)]
 pub fn run(
     home: &Path,
     user_home: &Path,
     env: &dyn Fn(&str) -> Option<String>,
     wsl: &Wsl,
+    dev_fence: Option<DevFence>,
     input: &mut dyn BufRead,
     out: &mut dyn Write,
     yes: bool,
@@ -399,8 +419,14 @@ pub fn run(
     }
     // The WSL distros: the installed ones, and any `managed.json` names that the list missed. Every home is asked for at
     // once, each with its own time limit, because a stopped distro is started by the question.
-    let managed_names = managed_distros(home);
-    let listed = (wsl.distros)();
+    // A dev build's fence refuses every distro path, so it asks WSL nothing: the question would start a stopped distro
+    // for nothing (#323's review).
+    let (managed_names, listed) = if dev_fence.is_some() {
+        let _ = writeln!(out, "A dev build doesn't look in WSL distros.");
+        (Vec::new(), Vec::new())
+    } else {
+        (managed_distros(home), (wsl.distros)())
+    };
     let mut names: Vec<String> = Vec::new();
     for name in listed.iter().cloned().chain(managed_names.iter().cloned()) {
         if !names.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
@@ -424,16 +450,20 @@ pub fn run(
         .filter_map(|(name, answer)| answer.clone().map(|answer| (name.clone(), answer)))
         .collect();
     // Built once, with the looked-up homes, so the guard admits the distro files and the skills below share it.
-    let service = uninstall_service(home, &names, &homes, wsl.pinned);
+    let service = uninstall_service(home, &names, &homes, wsl.pinned, dev_fence);
     // A distro that didn't answer, or whose files can't all be removed, may still have hooks pointing at bin.
     let mut distro_kept: Vec<String> = Vec::new();
     let mut distro_unanswered = false;
     // A library copy Marshell can't remove points at nothing, so it only counts in the exit code.
     let mut copies_refused = false;
+    // A dev build's fence refused a file previewed on its own: the run changes nothing at all, rather than take half of
+    // an installed Marshell out (#307).
+    let mut dev_refused = false;
     // Previewed on its own, as a skill is: a copy the config service refuses keeps the library's copies, not the hooks.
     if !library.changes.edits.is_empty() {
         let preview = service.preview(library.changes.clone());
         let refused = refusals(&preview);
+        dev_refused |= fenced_out(&refused);
         if refused.is_empty() && preview.can_apply {
             let _ = writeln!(out, "Instruction library copies found.");
             extras.push(library.changes);
@@ -475,6 +505,7 @@ pub fn run(
                 Ok(Some(changes)) => {
                     let preview = service.preview(changes.clone());
                     let refused = refusals(&preview);
+                    dev_refused |= fenced_out(&refused);
                     if refused.is_empty() && preview.can_apply {
                         extras.push(changes);
                         found = true;
@@ -497,6 +528,7 @@ pub fn run(
         if !library.changes.edits.is_empty() {
             let preview = service.preview(library.changes.clone());
             let refused = refusals(&preview);
+            dev_refused |= fenced_out(&refused);
             if refused.is_empty() && preview.can_apply {
                 extras.push(library.changes);
                 library_found = true;
@@ -551,6 +583,7 @@ pub fn run(
                 let changes = skill::remove_plan(name, &path, bytes.as_deref());
                 let preview = service.preview(changes.clone());
                 let refused = refusals(&preview);
+                dev_refused |= fenced_out(&refused);
                 if refused.is_empty() && preview.can_apply {
                     extras.push(changes);
                 } else {
@@ -628,6 +661,10 @@ pub fn run(
     let left_note = "Your status line was changed since the setup and was left as it is.";
 
     if plan.changes.edits.is_empty() {
+        if dev_refused {
+            let _ = writeln!(out, "Nothing was changed.");
+            return 1;
+        }
         if claude_empty && !claude_failed {
             let _ = writeln!(out, "Marshell has no hooks in {}.", settings.display());
         }
@@ -671,7 +708,7 @@ pub fn run(
 
     let preview = service.preview(plan.changes);
     let refused = refusals(&preview);
-    if !refused.is_empty() || !preview.can_apply {
+    if !refused.is_empty() || !preview.can_apply || dev_refused {
         for (path, detail) in &refused {
             let _ = writeln!(out, "Marshell can't change {path}: {detail}");
         }
@@ -919,6 +956,7 @@ mod tests {
             &f.user_home,
             env,
             &no_wsl(),
+            None,
             &mut input.as_bytes(),
             &mut out,
             yes,
@@ -1394,6 +1432,7 @@ mod tests {
             &user_home,
             &no_env,
             &no_wsl(),
+            None,
             &mut "".as_bytes(),
             &mut out,
             false,
@@ -1416,6 +1455,7 @@ mod tests {
             &dir.path().join("user"),
             &no_env,
             &no_wsl(),
+            None,
             &mut "".as_bytes(),
             &mut out,
             false,
@@ -1437,6 +1477,7 @@ mod tests {
             &user_home,
             &no_env,
             &no_wsl(),
+            None,
             &mut "n\n".as_bytes(),
             &mut out,
             false,
@@ -1450,6 +1491,7 @@ mod tests {
             &user_home,
             &no_env,
             &no_wsl(),
+            None,
             &mut "".as_bytes(),
             &mut out,
             true,
@@ -1491,6 +1533,7 @@ mod tests {
             user_home,
             &no_env,
             &no_wsl(),
+            None,
             &mut input.as_bytes(),
             &mut out,
             yes,
@@ -1639,6 +1682,7 @@ mod tests {
             &f.user_home,
             &env,
             &no_wsl(),
+            None,
             &mut "y\n".as_bytes(),
             &mut out,
             true,
@@ -1792,6 +1836,7 @@ mod tests {
             &f.user_home,
             &env,
             &no_wsl(),
+            None,
             &mut "".as_bytes(),
             &mut out,
             true,
@@ -1995,7 +2040,16 @@ mod tests {
             pinned: true,
         };
         let mut out = Vec::new();
-        let code = run(&f.home, &f.user_home, &no_env, &wsl, &mut "".as_bytes(), &mut out, true);
+        let code = run(
+            &f.home,
+            &f.user_home,
+            &no_env,
+            &wsl,
+            None,
+            &mut "".as_bytes(),
+            &mut out,
+            true,
+        );
         (code, String::from_utf8(out).unwrap(), asked.into_inner().unwrap())
     }
 
@@ -2150,9 +2204,9 @@ mod tests {
         let home = PathBuf::from(r"\\wsl.localhost\MarshellTestDistro\home\u");
         let file = home.join(".claude").join("settings.json");
         let homes = [("MarshellTestDistro".to_string(), home.clone())];
-        let service = uninstall_service(dir.path(), &["MarshellTestDistro".to_string()], &homes, false);
+        let service = uninstall_service(dir.path(), &["MarshellTestDistro".to_string()], &homes, false, None);
         assert_eq!(service.path_refusal(&file), None);
-        let service = uninstall_service(dir.path(), &[], &homes, false);
+        let service = uninstall_service(dir.path(), &[], &homes, false, None);
         assert!(service.path_refusal(&file).is_some());
     }
 
@@ -2344,5 +2398,198 @@ mod tests {
         let (_, out) = run_with(&f, "", true);
         assert!(out.contains("Your library docs stay in"), "{out}");
         assert!(!out.contains("Instruction library copies found."), "{out}");
+    }
+
+    // ---- a dev build (#307) ----
+
+    /// A dev build's run, fenced round the fixture's user home as the real profile, with no scratch variable.
+    fn run_dev(f: &Fixture, env: &dyn Fn(&str) -> Option<String>) -> (i32, String) {
+        let fence = DevFence {
+            profile: Some(f.user_home.clone()),
+            roots: Vec::new(),
+            scratch_profile: None,
+            claude_settings: None,
+        };
+        let mut out = Vec::new();
+        let code = run(
+            &f.home,
+            &f.user_home,
+            env,
+            &no_wsl(),
+            Some(fence),
+            &mut "".as_bytes(),
+            &mut out,
+            true,
+        );
+        (code, String::from_utf8(out).unwrap())
+    }
+
+    /// A dev build's `marshell uninstall` would otherwise take the installed Marshell's hooks (any `--tag mshl1`) out
+    /// of the real CLI configs: it refuses, says why, exits non-zero and changes nothing, bin included.
+    #[test]
+    fn a_dev_build_refuses_the_real_cli_configs_and_changes_nothing() {
+        let f = installed(ORIGINAL);
+        let codex = install_codex(&f, None);
+        let (settings_before, codex_before) = (std::fs::read(&f.settings).unwrap(), std::fs::read(&codex).unwrap());
+        let (code, out) = run_dev(&f, &no_env);
+        assert_ne!(code, 0, "{out}");
+        assert!(
+            out.contains("A dev build only writes configs inside its scratch folders."),
+            "{out}"
+        );
+        assert!(out.contains("Nothing was changed."), "{out}");
+        assert_eq!(std::fs::read(&f.settings).unwrap(), settings_before, "{out}");
+        assert_eq!(std::fs::read(&codex).unwrap(), codex_before, "{out}");
+        assert!(bin_exists(&f), "{out}");
+
+        // A release build, on the same files, is unchanged: it takes Marshell out.
+        let (code, out) = run_with(&f, "", true);
+        assert_eq!(code, 0, "{out}");
+        assert_eq!(std::fs::read_to_string(&f.settings).unwrap(), ORIGINAL, "{out}");
+        assert!(!std::fs::read_to_string(&codex).unwrap().contains("mshl1"), "{out}");
+        assert!(!bin_exists(&f), "{out}");
+    }
+
+    /// A skill is previewed on its own: a dev build's refusal of one stops the whole run, so bin and the sandboxes
+    /// stay too.
+    #[test]
+    fn a_dev_build_that_refuses_only_a_skill_changes_nothing() {
+        let f = installed(ORIGINAL);
+        std::fs::write(&f.settings, ORIGINAL).unwrap();
+        let skill = put_skill(&f, "claude", marshell_core::agents::skill::SKILL_TEXT.as_bytes());
+        let (code, out) = run_dev(&f, &no_env);
+        assert_ne!(code, 0, "{out}");
+        assert!(
+            out.contains("A dev build only writes configs inside its scratch folders."),
+            "{out}"
+        );
+        assert!(out.contains("Nothing was changed."), "{out}");
+        assert!(skill.exists(), "{out}");
+        assert!(bin_exists(&f), "{out}");
+    }
+
+    /// A dev build's run whose fence is built as the dev `marshell` builds it (`DevFence::from_parts`), from these
+    /// variables, with the fixture's user home as the real profile. `scratch`: `MARSHELL_HOME` is the fixture's own
+    /// home, a scratch home, with the live-check marker, as a live check sets them.
+    fn run_fenced(f: &Fixture, pairs: &[(&str, &Path)], scratch: bool) -> (i32, String) {
+        let mut vars: Vec<(String, String)> = pairs
+            .iter()
+            .map(|(name, path)| (name.to_string(), path.to_string_lossy().into_owned()))
+            .collect();
+        if scratch {
+            vars.push(("MARSHELL_HOME".to_string(), f.home.to_string_lossy().into_owned()));
+            vars.push(("MARSHELL_LIVE_CHECK".to_string(), "1".to_string()));
+        }
+        let env = move |k: &str| vars.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+        let fence = DevFence::from_parts(&env, Some(f.user_home.clone()), scratch);
+        let mut out = Vec::new();
+        let code = run(
+            &f.home,
+            &f.user_home,
+            &env,
+            &no_wsl(),
+            Some(fence),
+            &mut "".as_bytes(),
+            &mut out,
+            true,
+        );
+        (code, String::from_utf8(out).unwrap())
+    }
+
+    /// A dev build's fence refuses every distro path, so a dev run never asks WSL for its distros or their homes: the
+    /// question starts a stopped distro for nothing. It says so.
+    #[test]
+    fn a_dev_build_never_asks_wsl() {
+        let f = installed(ORIGINAL);
+        let asked = Mutex::new(Vec::new());
+        let list = || {
+            asked.lock().unwrap().push("list".to_string());
+            vec!["Ubuntu".to_string()]
+        };
+        let lookup = |distro: &str| {
+            asked.lock().unwrap().push(distro.to_string());
+            None
+        };
+        let wsl = Wsl {
+            distros: &list,
+            home: &lookup,
+            pinned: true,
+        };
+        manage_in_distro(&f, "Debian");
+        let fence = DevFence {
+            profile: Some(f.user_home.clone()),
+            roots: Vec::new(),
+            scratch_profile: None,
+            claude_settings: None,
+        };
+        let mut out = Vec::new();
+        run(
+            &f.home,
+            &f.user_home,
+            &no_env,
+            &wsl,
+            Some(fence),
+            &mut "".as_bytes(),
+            &mut out,
+            true,
+        );
+        let out = String::from_utf8(out).unwrap();
+        assert_eq!(asked.into_inner().unwrap(), Vec::<String>::new(), "{out}");
+        assert!(out.contains("A dev build doesn't look in WSL distros."), "{out}");
+        assert!(!out.contains("Looking in WSL distros"), "{out}");
+    }
+
+    /// Hooks installed in a Claude Code settings file at `path`, the fixture's own settings left without them.
+    fn move_settings(f: &Fixture, path: &Path) -> Vec<u8> {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::copy(&f.settings, path).unwrap();
+        std::fs::write(&f.settings, ORIGINAL).unwrap();
+        std::fs::read(path).unwrap()
+    }
+
+    /// Asserts a dev build's run refused, said why, and changed nothing: `file` as it was, and bin still there.
+    fn assert_refused(f: &Fixture, (code, out): (i32, String), file: &Path, before: &[u8]) {
+        assert_ne!(code, 0, "{out}");
+        assert!(
+            out.contains("A dev build only writes configs inside its scratch folders."),
+            "{out}"
+        );
+        assert!(out.contains("Nothing was changed."), "{out}");
+        assert_eq!(std::fs::read(file).unwrap(), before, "{out}");
+        assert!(bin_exists(f), "{out}");
+    }
+
+    /// Beside a scratch home, `MARSHELL_CLAUDE_SETTINGS` in a scratch folder is a scratch root, and a dev build takes
+    /// Marshell out of it, as a live check needs.
+    #[test]
+    fn a_dev_build_with_a_scratch_home_writes_a_scratch_settings_file() {
+        let f = installed(ORIGINAL);
+        let scratch = f.user_home.parent().unwrap().join("lc").join("claude-settings.json");
+        move_settings(&f, &scratch);
+        let (code, out) = run_fenced(&f, &[("MARSHELL_CLAUDE_SETTINGS", &scratch)], true);
+        assert_eq!(code, 0, "{out}");
+        assert_eq!(std::fs::read_to_string(&scratch).unwrap(), ORIGINAL, "{out}");
+        assert!(!bin_exists(&f), "{out}");
+    }
+
+    /// On a plain dev run there are no scratch roots: the same scratch settings file is refused, and nothing changes.
+    #[test]
+    fn a_plain_dev_run_refuses_a_scratch_settings_file() {
+        let f = installed(ORIGINAL);
+        let scratch = f.user_home.parent().unwrap().join("lc").join("claude-settings.json");
+        let before = move_settings(&f, &scratch);
+        let ran = run_fenced(&f, &[("MARSHELL_CLAUDE_SETTINGS", &scratch)], false);
+        assert_refused(&f, ran, &scratch, &before);
+    }
+
+    /// Beside a scratch home, a `MARSHELL_CLAUDE_SETTINGS` file directly in the real profile names the profile as its
+    /// folder: that root opens nothing, so the file is refused and nothing changes.
+    #[test]
+    fn a_dev_build_refuses_a_settings_file_whose_folder_is_the_real_profile() {
+        let f = installed(ORIGINAL);
+        let in_profile = f.user_home.join("claude-settings.json");
+        let before = move_settings(&f, &in_profile);
+        let ran = run_fenced(&f, &[("MARSHELL_CLAUDE_SETTINGS", &in_profile)], true);
+        assert_refused(&f, ran, &in_profile, &before);
     }
 }

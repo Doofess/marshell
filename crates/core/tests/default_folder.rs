@@ -346,6 +346,8 @@ fn config(home: &Path, default_folder: Option<PathBuf>) -> CoreConfig {
         import: None,
         doctor_on_start: false,
         default_folder,
+        dev_build: false,
+        dev_scratch_home: false,
     }
 }
 

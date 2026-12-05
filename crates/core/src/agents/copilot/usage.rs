@@ -3,13 +3,14 @@
 //! bodies, so each line is parsed into a struct that names only the fields used here, and nothing else is kept.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::{Deserialize, Deserializer};
 
 use crate::agents::common::rfc3339_ms;
+use crate::agents::usage_scan::{self, Listed};
 use crate::doctor::ext::ExtRoots;
-use crate::doctor::usage::{AgentStore, Cursor, Event, EventKind, Scan, UseKey, new_lines, norm_path};
+use crate::doctor::usage::{AgentStore, Cursor, Event, EventKind, Scan, UseKey, norm_path};
 
 /// A value of the wanted type, or `None` when the field holds something else.
 #[derive(Deserialize)]
@@ -65,19 +66,11 @@ struct Line {
 }
 
 /// `session-state/<uuid>/events.jsonl`, for every folder named like a session id.
-fn history_files(state: &Path) -> Vec<PathBuf> {
-    let Ok(rd) = std::fs::read_dir(state) else {
-        return Vec::new();
-    };
-    let mut dirs: Vec<PathBuf> = rd
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(is_uuid) && p.is_dir())
-        .collect();
-    dirs.sort();
-    dirs.into_iter()
-        .map(|d| d.join("events.jsonl"))
-        .filter(|f| f.is_file())
+fn history_files(state: &Path) -> Vec<Listed> {
+    usage_scan::dirs(state)
+        .into_iter()
+        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(is_uuid))
+        .filter_map(|d| usage_scan::file(d.join("events.jsonl")))
         .collect()
 }
 
@@ -105,11 +98,10 @@ fn used(key: UseKey, at_ms: u64, cwd: &Option<String>) -> Event {
 
 /// Reads the new lines of one log. `None` when the file can't be read now.
 fn read_file(path: &Path, old: Option<&Cursor>) -> Option<(Vec<Event>, Cursor)> {
-    let (lines, mut cur) = new_lines(path, old).ok()?;
     let mut events = Vec::new();
-    for text in lines {
-        let Ok(line) = serde_json::from_str::<Line>(&text) else {
-            continue;
+    let cur = usage_scan::read_lines(path, old.cloned().unwrap_or_default(), |text, cur| {
+        let Ok(line) = serde_json::from_str::<Line>(text) else {
+            return;
         };
         let at = line.timestamp.as_deref().and_then(rfc3339_ms);
         if let Some(t) = at {
@@ -143,7 +135,8 @@ fn read_file(path: &Path, old: Option<&Cursor>) -> Option<(Vec<Event>, Cursor)> 
             }
             _ => {}
         }
-    }
+    })
+    .ok()?;
     Some((events, cur))
 }
 
@@ -163,19 +156,11 @@ pub fn scan(roots: &ExtRoots, store: &AgentStore) -> Scan {
     }
     let mut out = Scan::default();
     let mut cursors = BTreeMap::new();
-    for file in history_files(&state) {
-        let key = file.display().to_string();
-        match read_file(&file, store.cursors.get(&key)) {
-            Some((events, cur)) => {
-                out.events.extend(events);
-                cursors.insert(key, cur);
-            }
-            // A file that can't be opened now keeps the cursor it had.
-            None => {
-                if let Some(old) = store.cursors.get(&key) {
-                    cursors.insert(key, old.clone());
-                }
-            }
+    // A file that can't be opened now comes back with the cursor it had (`usage_scan::or_kept`).
+    for (key, got) in usage_scan::read_changed(&history_files(&state), store, read_file) {
+        if let Some((events, cur)) = got {
+            out.events.extend(events);
+            cursors.insert(key, cur);
         }
     }
     out.cursors = cursors;
@@ -185,6 +170,7 @@ pub fn scan(roots: &ExtRoots, store: &AgentStore) -> Scan {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     const MCP: &str = "00000000-0000-4000-8000-000000000274";
     const SKILL: &str = "00000000-0000-4000-8000-000000000251";

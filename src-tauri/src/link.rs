@@ -257,12 +257,6 @@ mod registry {
     }
 }
 
-/// Whether the link is registered for this exe. A link another build or install registered reads false.
-#[cfg(windows)]
-pub fn registered_here() -> bool {
-    registry::registered_here()
-}
-
 /// A second launch hands its foreground right to the running Marshell before it forwards, so the window may
 /// come to the front.
 #[cfg(windows)]
@@ -283,12 +277,91 @@ fn clear_banners(app: &tauri::AppHandle) {
     }
 }
 
+/// What the link switch needs from the registry. The real one is HKCU; tests inject a fake, so none of them
+/// writes the real key.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub trait LinkRegistry {
+    fn registered_here(&self) -> bool;
+    fn register(&self) -> Result<(), String>;
+    fn unregister(&self) -> Result<bool, String>;
+}
+
+/// The state a switch change ended in.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LinkChange {
+    /// The link is registered to this exe.
+    pub registered: bool,
+    /// This change deleted the key.
+    pub removed: bool,
+}
+
+/// Turns the link on or off. A dev build leaves `marshell:` to the installed Marshell: it reads, writes and removes
+/// no key, so it never takes over or deletes the installed app's registration (#310). `dev` is the app's own flag
+/// (`dev_build` in main.rs), passed in so tests can set it either way.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn apply(registry: &dyn LinkRegistry, dev: bool, on: bool) -> Result<LinkChange, String> {
+    if dev {
+        return Ok(LinkChange {
+            registered: false,
+            removed: false,
+        });
+    }
+    let mut removed = false;
+    if on {
+        registry.register()?;
+    } else {
+        removed = registry.unregister()?;
+    }
+    Ok(LinkChange {
+        registered: registry.registered_here(),
+        removed,
+    })
+}
+
+/// HKCU, through the `registry` module.
+#[cfg(windows)]
+pub struct SystemRegistry;
+
+#[cfg(windows)]
+impl LinkRegistry for SystemRegistry {
+    fn registered_here(&self) -> bool {
+        registry::registered_here()
+    }
+    fn register(&self) -> Result<(), String> {
+        registry::register()
+    }
+    fn unregister(&self) -> Result<bool, String> {
+        registry::unregister()
+    }
+}
+
+/// What the switch shows.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkState {
+    /// The link is registered to this exe.
+    pub on: bool,
+    /// A dev build: the switch is fixed off, and the installed Marshell keeps the link.
+    pub dev_build: bool,
+}
+
+/// The switch's state. A dev build reads no key: it registers nothing, so it shows off.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn state(registry: &dyn LinkRegistry, dev: bool) -> LinkState {
+    LinkState {
+        on: !dev && registry.registered_here(),
+        dev_build: dev,
+    }
+}
+
 /// The switch's state, read from the registry (never stored). `None` where the link doesn't exist.
 #[tauri::command]
-pub fn notification_link() -> Option<bool> {
+pub fn notification_link() -> Option<LinkState> {
     #[cfg(windows)]
     {
-        Some(registered_here())
+        Some(state(&SystemRegistry, crate::dev_build()))
     }
     #[cfg(not(windows))]
     {
@@ -301,12 +374,11 @@ pub fn notification_link() -> Option<bool> {
 pub fn set_notification_link(app: tauri::AppHandle, on: bool) -> Result<bool, String> {
     #[cfg(windows)]
     {
-        if on {
-            registry::register()?;
-        } else if registry::unregister()? {
+        let change = apply(&SystemRegistry, crate::dev_build(), on)?;
+        if change.removed {
             clear_banners(&app);
         }
-        Ok(registered_here())
+        Ok(change.registered)
     }
     #[cfg(not(windows))]
     {
@@ -413,6 +485,107 @@ mod tests {
         assert_eq!(from_argv(&argv(&["m.exe", "--flag", "marshell://focus/t1"])), None);
         assert_eq!(from_argv(&argv(&["m.exe", "marshell://focus/t1", "x"])), None);
         assert_eq!(from_argv(&argv(&["m.exe", "--flag"])), None);
+    }
+
+    /// A registry that records what is asked of it and never touches the real HKCU.
+    #[derive(Default)]
+    struct FakeRegistry {
+        here: std::cell::Cell<bool>,
+        calls: std::cell::RefCell<Vec<&'static str>>,
+    }
+
+    impl LinkRegistry for FakeRegistry {
+        fn registered_here(&self) -> bool {
+            self.here.get()
+        }
+        fn register(&self) -> Result<(), String> {
+            self.calls.borrow_mut().push("register");
+            self.here.set(true);
+            Ok(())
+        }
+        fn unregister(&self) -> Result<bool, String> {
+            self.calls.borrow_mut().push("unregister");
+            Ok(self.here.replace(false))
+        }
+    }
+
+    /// A dev build leaves `marshell:` to the installed Marshell: it neither writes the key nor removes it (#310).
+    #[test]
+    fn a_dev_build_touches_no_registry_key() {
+        for on in [true, false] {
+            let registry = FakeRegistry::default();
+            let change = apply(&registry, true, on).unwrap();
+            assert_eq!(
+                change,
+                LinkChange {
+                    registered: false,
+                    removed: false
+                }
+            );
+            assert!(registry.calls.borrow().is_empty(), "on = {on}");
+        }
+    }
+
+    /// The switch reads off and fixed in a dev build, even when the installed Marshell's key points at the same exe
+    /// path (it never does, but the dev build must not read the registry to find out); a release build reads the key.
+    #[test]
+    fn the_switch_state_is_fixed_off_in_a_dev_build() {
+        let registry = FakeRegistry::default();
+        registry.here.set(true);
+        assert_eq!(
+            state(&registry, true),
+            LinkState {
+                on: false,
+                dev_build: true
+            }
+        );
+        assert_eq!(
+            state(&registry, false),
+            LinkState {
+                on: true,
+                dev_build: false
+            }
+        );
+        registry.here.set(false);
+        assert_eq!(
+            state(&registry, false),
+            LinkState {
+                on: false,
+                dev_build: false
+            }
+        );
+    }
+
+    /// Release builds are unchanged: on registers, off unregisters and says the key went.
+    #[test]
+    fn a_release_build_registers_and_unregisters_as_before() {
+        let registry = FakeRegistry::default();
+        let on = apply(&registry, false, true).unwrap();
+        assert_eq!(
+            on,
+            LinkChange {
+                registered: true,
+                removed: false
+            }
+        );
+        let off = apply(&registry, false, false).unwrap();
+        assert_eq!(
+            off,
+            LinkChange {
+                registered: false,
+                removed: true
+            }
+        );
+        assert_eq!(*registry.calls.borrow(), ["register", "unregister"]);
+        // Off with nothing registered here removes nothing.
+        let again = apply(&registry, false, false).unwrap();
+        assert_eq!(
+            again,
+            LinkChange {
+                registered: false,
+                removed: false
+            }
+        );
     }
 
     #[test]
