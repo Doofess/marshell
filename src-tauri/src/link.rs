@@ -257,12 +257,6 @@ mod registry {
     }
 }
 
-/// Whether the link is registered for this exe. A link another build or install registered reads false.
-#[cfg(windows)]
-pub fn registered_here() -> bool {
-    registry::registered_here()
-}
-
 /// A second launch hands its foreground right to the running Marshell before it forwards, so the window may
 /// come to the front.
 #[cfg(windows)]
@@ -327,7 +321,7 @@ pub fn apply(registry: &dyn LinkRegistry, dev: bool, on: bool) -> Result<LinkCha
 
 /// HKCU, through the `registry` module.
 #[cfg(windows)]
-struct SystemRegistry;
+pub struct SystemRegistry;
 
 #[cfg(windows)]
 impl LinkRegistry for SystemRegistry {
