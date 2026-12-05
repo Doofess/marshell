@@ -199,32 +199,16 @@
   outline: 2px solid var(--focus, var(--accent));
   outline-offset: 0;
 }
-.files-body__divider:active {
-  background: var(--accent);
-}
-@media (hover: hover) and (pointer: fine) {
-  .files-body__divider:hover {
-    background: var(--accent);
-  }
-}
 /* A gutter between the code and a tree that follows it, so a long line stops short of the divider. */
 .files-body[data-edge="end"][data-tree]:not([data-narrow]) .files-body__content .cm-scroller {
   margin-inline-end: var(--space-2);
 }
-/* Forced colours replace the accent with Canvas, which would hide the divider while it is hovered or dragged: use system colours. */
+/* Forced colours replace the hairline with Canvas, which would hide the divider: use a system colour. */
 @media (forced-colors: active) {
   .files-body__divider {
     background: CanvasText;
   }
-  .files-body__divider:active {
-    background: Highlight;
-  }
   .files-body[data-narrow] .files-body__tree {
     background: Canvas;
-  }
-}
-@media (forced-colors: active) and (hover: hover) and (pointer: fine) {
-  .files-body__divider:hover {
-    background: Highlight;
   }
 }

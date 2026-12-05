@@ -37,14 +37,6 @@
   outline: 2px solid var(--focus, var(--accent));
   outline-offset: 0;
 }
-.panel-stack__divider:active {
-  background: var(--accent);
-}
-@media (hover: hover) and (pointer: fine) {
-  .panel-stack__divider:hover {
-    background: var(--accent);
-  }
-}
 /* While a row moves, or with one panel's height going to nothing, the divider only holds its track: nothing to hover, press or reach. */
 .panel-stack__divider[aria-hidden="true"] {
   pointer-events: none;
@@ -52,17 +44,9 @@
 .panel-stack__divider[aria-hidden="true"]::before {
   content: none;
 }
-/* Forced colours replace the accent with Canvas, which would hide the divider while it is hovered or dragged: use system colours. */
+/* Forced colours replace the hairline with Canvas, which would hide the divider: use a system colour. */
 @media (forced-colors: active) {
   .panel-stack__divider {
     background: CanvasText;
-  }
-  .panel-stack__divider:active {
-    background: Highlight;
-  }
-}
-@media (forced-colors: active) and (hover: hover) and (pointer: fine) {
-  .panel-stack__divider:hover {
-    background: Highlight;
   }
 }
