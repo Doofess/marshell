@@ -88,11 +88,22 @@ pub fn toast_xml(banner: &Banner, link: &str, protocol: bool) -> windows::core::
     Ok(doc)
 }
 
+/// The toast for a banner. Its link is protocol-activated when the switch reads on (`link::state`): a dev build
+/// reads off and registers nothing, so its banners carry no `marshell:` link, whatever `registry` holds (#310).
+pub fn banner_xml(
+    banner: &Banner,
+    link: &str,
+    registry: &dyn link::LinkRegistry,
+    dev: bool,
+) -> windows::core::Result<XmlDocument> {
+    toast_xml(banner, link, link::state(registry, dev).on)
+}
+
 /// Shows a banner. A click that Windows delivers to this process (foreground activation) is read by
 /// `link::parse` and opened by `link::open`, like a second launch's link.
 pub fn show(app: &tauri::AppHandle, banner: &Banner) -> windows::core::Result<()> {
     let link = link::link_for(banner.tab_id.as_deref());
-    let doc = toast_xml(banner, &link, link::registered_here())?;
+    let doc = banner_xml(banner, &link, &link::SystemRegistry, crate::dev_build())?;
     let toast = ToastNotification::CreateToastNotification(&doc)?;
 
     let handle = app.clone();
@@ -163,6 +174,41 @@ mod tests {
             "{xml}"
         );
         assert!(xml.contains(r#"<audio silent="true"/>"#), "{xml}");
+    }
+
+    /// A registry that says the link is registered to this exe, and is never the real HKCU.
+    struct RegisteredHere;
+
+    impl link::LinkRegistry for RegisteredHere {
+        fn registered_here(&self) -> bool {
+            true
+        }
+        fn register(&self) -> Result<(), String> {
+            unreachable!("a banner never writes the registry")
+        }
+        fn unregister(&self) -> Result<bool, String> {
+            unreachable!("a banner never writes the registry")
+        }
+    }
+
+    /// A dev build's banners carry no `marshell:` link, even when the key is registered to this exe (a key an
+    /// earlier build wrote): its switch reads off, so the banners agree (#310). A release build still uses it.
+    #[test]
+    fn a_dev_build_banner_has_no_protocol_link_even_when_registered_here() {
+        let b = banner("api needs you", BannerAction::Open);
+        let dev = banner_xml(&b, "marshell://focus/t3", &RegisteredHere, true)
+            .unwrap()
+            .GetXml()
+            .unwrap()
+            .to_string();
+        assert!(!dev.contains("protocol"), "{dev}");
+        assert_eq!(dev.matches(r#"activationType="foreground""#).count(), 2, "{dev}");
+        let release = banner_xml(&b, "marshell://focus/t3", &RegisteredHere, false)
+            .unwrap()
+            .GetXml()
+            .unwrap()
+            .to_string();
+        assert_eq!(release.matches(r#"activationType="protocol""#).count(), 2, "{release}");
     }
 
     #[test]
