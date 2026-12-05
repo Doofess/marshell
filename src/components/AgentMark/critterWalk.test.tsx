@@ -38,6 +38,33 @@ describe("Claude Code's mark is a pixel critter", () => {
       expect((h.match(/data-pair="b"/g) ?? []).length).toBe(2);
     }
   });
+  it("cuts the eye holes at the reference's cells: two cells tall, two below the top, one wide, in cells 2 and 10", () => {
+    // Issue #306's reference: cells about 3.5 px, body top y 5, eye holes 3 px wide and 8 px tall starting at y 13 (x 18 and 46 against body x 12).
+    const refCell = 3.5;
+    const eyeTopCell = Math.round((13 - 5) / refCell); // 2
+    const eyeRows = Math.round(8 / refCell); // 2
+    const eyeWidth = Math.round(3 / refCell); // 1
+    const eyeLeftCell = Math.round((18 - 12) / refCell); // 2
+    const eyeRightCell = Math.round((46 - 12) / refCell); // 10
+    const CELL = 1.4;
+    const TOP = 3.6;
+    const LEFT = 2.9;
+    for (const h of [still, working]) {
+      const body = h.match(/<path class="agent-mark__body"[^>]* d="([^"]+)"/)?.[1] ?? "";
+      const eyes = body.split("Z").slice(1).filter(Boolean);
+      expect(eyes.length, "two eye holes").toBe(2);
+      const boxes = eyes.map((e) => {
+        const [, x0, y0, x1, y1] = e.match(/^M([\d.]+) ([\d.]+)H([\d.]+)V([\d.]+)H/)!.map(Number) as [number, number, number, number, number];
+        return { x0, y0, x1, y1 };
+      });
+      for (const [box, cell] of [[boxes[0]!, eyeLeftCell], [boxes[1]!, eyeRightCell]] as const) {
+        expect(box.x0).toBeCloseTo(LEFT + cell * CELL, 5);
+        expect(box.x1 - box.x0).toBeCloseTo(eyeWidth * CELL, 5);
+        expect(box.y0).toBeCloseTo(TOP + eyeTopCell * CELL, 5);
+        expect(box.y1 - box.y0).toBeCloseTo(eyeRows * CELL, 5);
+      }
+    }
+  });
   it("keeps crisp, whole-cell edges and the colour of the agent", () => {
     expect(still).toContain('shape-rendering="crispEdges"');
     expect(still).toContain('fill="currentColor"');
