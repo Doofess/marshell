@@ -35,6 +35,12 @@ The smoke test is `scripts/release/smoke.ps1`. It installs silently, checks the 
 
 To try a change to the installer without releasing, open a pull request (the dry run starts by itself) or run the workflow by hand with `action: dry-run`.
 
+## An installer for your own PC
+
+Build it with `pnpm build:installer`, after `pnpm fetch:conpty`. Only the `build` job's build step matches: `src-tauri/tauri.release.conf.json` stages `marshell-hook.exe`, `marshell.exe` and `marshell-host.exe` in `src-tauri/staged/` and bundles them. The version stamp, the hooks check and the smoke test don't run. The installer carries the dry run's version, `0.1.0-alpha.0` (`scripts/release/local-installer.conf.json`), so every published alpha upgrades it, and no file in the tree changes. Only the installer and `marshell-app.exe` carry that version: the app's core and the helper programs report `0.1.0` from `Cargo.toml`, in the diagnostics export's `app_version`, `/health`, the hook's `x-marshell-version` header and `marshell --version`. Over a published alpha or an unstamped `0.1.0` it is a downgrade, which the installer allows: run by hand, it asks first, with "Uninstall before installing" chosen, so keep that choice.
+
+Never build an installer with `pnpm tauri build` without the release config: that installer carries only `marshell-app.exe` and ConPTY, and onboarding's Set up then refuses, because the hook program is missing (issue #305).
+
 ## The winget token
 
 `winget-submit` needs a GitHub token of the repo owner's, because the pull request on `microsoft/winget-pkgs` comes from the owner's fork.

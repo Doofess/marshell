@@ -118,13 +118,50 @@ describe("route-cargo: rewrites cargo to run through the lock (#259)", () => {
 });
 
 describe("route-cargo: pnpm scripts that build Rust go through the lock", () => {
-  const forms = ["pnpm tauri dev", "pnpm tauri build --no-bundle", "pnpm build:hook", "pnpm run build:hook:release"];
+  const forms = [
+    "pnpm tauri dev",
+    "pnpm tauri build --no-bundle",
+    "pnpm build:hook",
+    "pnpm run build:hook:release",
+    "pnpm build:installer",
+  ];
   for (const c of forms) test(c, () => rewritten(c, `${L}${c}`));
 
-  test("every package.json script that runs cargo", () => {
-    const scripts = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")).scripts;
-    const rust = Object.keys(scripts).filter((name) => /(^|[\s;&|])cargo\s+(?!fmt\b)/.test(scripts[name]));
-    assert.ok(rust.length > 0, "no script runs cargo: the check reads nothing");
+  // Why it reads tauri and other scripts too (#305): `build:installer` runs `tauri build`, which builds Rust with no
+  // cargo in its own text, and slipped past a check that looked for cargo alone. A call to another script is any word
+  // after `pnpm` or `npm` up to the next ;, & or |: an option or its value (`-s`, `--filter x`, `run`) names no script,
+  // so it needs no list of their options, and an odd match only turns the check red.
+  function rustScripts(scripts) {
+    const direct = /(^|[\s;&|])(?:cargo\s+(?!fmt\b)|tauri\s(?:[^;&|]*\s)?(?:dev|build)(?=$|[\s;&|]))/;
+    const rust = new Set(Object.keys(scripts).filter((name) => direct.test(scripts[name])));
+    for (let grew = true; grew; ) {
+      grew = false;
+      for (const [name, body] of Object.entries(scripts)) {
+        if (rust.has(name)) continue;
+        const called = [...body.matchAll(/(?:^|[\s;&|])p?npm\s+([^;&|]*)/g)].flatMap((m) => m[1].split(/\s+/));
+        if (called.some((c) => rust.has(c))) {
+          rust.add(name);
+          grew = true;
+        }
+      }
+    }
+    return rust;
+  }
+
+  test("a script that calls a Rust script through pnpm's options or npm run builds Rust too", () => {
+    const rust = rustScripts({
+      rs: "cargo build",
+      silent: "pnpm -s rs",
+      filtered: "pnpm --filter x rs",
+      npm: "npm run rs",
+      none: "pnpm -s build",
+    });
+    assert.deepEqual([...rust].sort(), ["filtered", "npm", "rs", "silent"]);
+  });
+
+  test("every package.json script that runs cargo, a tauri dev or build, or calls one through pnpm or npm", () => {
+    const rust = rustScripts(JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")).scripts);
+    assert.ok(rust.size > 0, "no script builds Rust: the check reads nothing");
     for (const name of rust) rewritten(`pnpm ${name}`, `${L}pnpm ${name}`);
   });
 
