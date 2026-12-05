@@ -27,8 +27,9 @@ const MONITOR_TEST =
 const MONITOR_DEV =
   "The dev app runs only in a live check, through the live-check script, which takes the machine-wide cargo lock and sets every home to a scratch folder: from the checkout's root, pwsh -NoProfile -File .claude/skills/marshell-live-check/live-check.ps1 start -Scratch <new folder>, as the marshell-live-check skill says.";
 
-// The package.json scripts that run cargo; route-cargo.test.mjs fails when package.json gains one that isn't listed.
-const RUST_SCRIPTS = new Set(["build:hook", "build:hook:release"]);
+// The package.json scripts that build Rust. route-cargo.test.mjs fails when an unlisted one runs cargo, a tauri dev or
+// build, or calls such a script through pnpm or npm; it reads no other form (cargo-tauri, a node script).
+const RUST_SCRIPTS = new Set(["build:hook", "build:hook:release", "build:installer"]);
 const TAURI_BUILDS = new Set(["dev", "build"]);
 // A redirection word (`2>&1`, `10>`, `>&`, `&>>`, `*>&1`, `<<<`, `<in`); a bare operator takes the next word as its target.
 const REDIRECT = /^(?:\d+|[*&])?(?:>>?|<<<|<)&?(.*)$/;
@@ -70,8 +71,8 @@ const MARKER = /^\u0001(\d+)\u0001/;
 const MARKERS = /\u0001\d+\u0001/g;
 
 /**
- * Why a command takes the lock: "rust" for cargo other than fmt, `pnpm tauri dev|build` or a pnpm script that runs
- * cargo; "test" for a `pnpm test` that names no test file; null when it runs at once.
+ * Why a command takes the lock: "rust" for cargo other than fmt, `pnpm tauri dev|build` or a pnpm script that builds
+ * Rust; "test" for a `pnpm test` that names no test file; null when it runs at once.
  */
 function lockKind(name, args) {
   if (name === "cargo") {
