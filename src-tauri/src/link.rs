@@ -342,24 +342,37 @@ impl LinkRegistry for SystemRegistry {
     }
 }
 
-/// The switch's state, read from the registry (never stored). `None` where the link doesn't exist. A dev build
-/// registers nothing, so it reads off.
+/// What the switch shows.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkState {
+    /// The link is registered to this exe.
+    pub on: bool,
+    /// A dev build: the switch is fixed off, and the installed Marshell keeps the link.
+    pub dev_build: bool,
+}
+
+/// The switch's state. A dev build reads no key: it registers nothing, so it shows off.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn state(registry: &dyn LinkRegistry, dev: bool) -> LinkState {
+    LinkState {
+        on: !dev && registry.registered_here(),
+        dev_build: dev,
+    }
+}
+
+/// The switch's state, read from the registry (never stored). `None` where the link doesn't exist.
 #[tauri::command]
-pub fn notification_link() -> Option<bool> {
+pub fn notification_link() -> Option<LinkState> {
     #[cfg(windows)]
     {
-        Some(!crate::dev_build() && registered_here())
+        Some(state(&SystemRegistry, crate::dev_build()))
     }
     #[cfg(not(windows))]
     {
         None
     }
-}
-
-/// Whether the switch is fixed off because this is a dev build, which leaves links to the installed Marshell.
-#[tauri::command]
-pub fn notification_link_dev_build() -> bool {
-    crate::dev_build()
 }
 
 /// Turns the link on (pointing it at this exe) or off (only when it points here). Returns the state after.
@@ -517,6 +530,36 @@ mod tests {
             );
             assert!(registry.calls.borrow().is_empty(), "on = {on}");
         }
+    }
+
+    /// The switch reads off and fixed in a dev build, even when the installed Marshell's key points at the same exe
+    /// path (it never does, but the dev build must not read the registry to find out); a release build reads the key.
+    #[test]
+    fn the_switch_state_is_fixed_off_in_a_dev_build() {
+        let registry = FakeRegistry::default();
+        registry.here.set(true);
+        assert_eq!(
+            state(&registry, true),
+            LinkState {
+                on: false,
+                dev_build: true
+            }
+        );
+        assert_eq!(
+            state(&registry, false),
+            LinkState {
+                on: true,
+                dev_build: false
+            }
+        );
+        registry.here.set(false);
+        assert_eq!(
+            state(&registry, false),
+            LinkState {
+                on: false,
+                dev_build: false
+            }
+        );
     }
 
     /// Release builds are unchanged: on registers, off unregisters and says the key went.

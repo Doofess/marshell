@@ -545,7 +545,6 @@ fn main() {
             attention::set_badge,
             tray::set_tray,
             link::notification_link,
-            link::notification_link_dev_build,
             link::set_notification_link,
             window_bg::set_window_background,
             window_theme::set_window_theme,

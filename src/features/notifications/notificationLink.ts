@@ -1,20 +1,14 @@
 import { invoke } from "@tauri-apps/api/core";
 
-/** Whether the marshell:// link is registered to this Marshell. Null when it cannot be known: outside Tauri, a failed call, or a platform without the link. */
-export async function readNotificationLink(): Promise<boolean | null> {
+/** The link switch: whether the marshell:// link is registered to this Marshell, and whether this is a dev build, which leaves the link to the installed Marshell (the switch is then off and fixed). */
+export type LinkState = { on: boolean; devBuild: boolean };
+
+/** The link switch's state. Null when it cannot be known: outside Tauri, a failed call, or a platform without the link. */
+export async function readNotificationLink(): Promise<LinkState | null> {
   try {
-    return (await invoke<boolean | null>("notification_link")) ?? null;
+    return (await invoke<LinkState | null>("notification_link")) ?? null;
   } catch {
     return null;
-  }
-}
-
-/** Whether this is a dev build, which leaves the marshell:// link to the installed Marshell. False when it cannot be known. */
-export async function readLinkDevBuild(): Promise<boolean> {
-  try {
-    return (await invoke<boolean>("notification_link_dev_build")) === true;
-  } catch {
-    return false;
   }
 }
 

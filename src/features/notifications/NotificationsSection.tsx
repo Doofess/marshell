@@ -5,7 +5,7 @@ import type { NotifySettings } from "../../generated/NotifySettings";
 import { useAnnounceOnce } from "../../lib/useAnnounceOnce";
 import { SettingsReadError, type SettingsSync } from "../appearance/settingsSync";
 import { failureText } from "../agents/useInstallFlow";
-import { readLinkDevBuild, readNotificationLink, setNotificationLink } from "./notificationLink";
+import { readNotificationLink, setNotificationLink } from "./notificationLink";
 import "./NotificationsSection.css";
 
 export const SETTINGS_UNREADABLE = "Couldn't read your settings. Close this and try again.";
@@ -141,8 +141,11 @@ export function NotificationsSection({ sync, announce }: { sync?: SettingsSync; 
   useAnnounceOnce(error, announce);
   useEffect(() => {
     let live = true;
-    void readNotificationLink().then((on) => live && setLink(on));
-    void readLinkDevBuild().then((dev) => live && setDevBuild(dev));
+    void readNotificationLink().then((state) => {
+      if (!live) return;
+      setLink(state?.on ?? null);
+      setDevBuild(state?.devBuild ?? false);
+    });
     sync?.load().then(
       () => {
         if (!live) return;
