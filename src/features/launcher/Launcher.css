@@ -237,11 +237,11 @@
   gap: var(--space-3);
   padding-block: 6px;
   padding-inline: var(--space-3);
-  border-inline-start: 3px solid transparent;
 }
+/* The active row is a fill and the strong foreground: no coloured bar (#313; the bar is the sidebar's selected terminal's alone). */
 .launcher__opt[data-active] {
   background: var(--selected);
-  border-inline-start: 3px solid var(--accent);
+  color: var(--text-1);
 }
 .launcher__opt:active {
   background: var(--selected);

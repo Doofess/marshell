@@ -43,8 +43,12 @@ describe("Launcher.css", () => {
     expect(rule(".launcher__opt mark")).toContain("font-weight");
     expect(rule(".launcher__opt mark")).toContain("text-decoration");
   });
-  it("marks the active option with a shape as well as a fill: a bar down the side of a row, a line under a program", () => {
-    expect(rule(".launcher__opt[data-active]")).toContain("border-inline-start");
+  it("marks the active row with a fill and the strong foreground, and no coloured bar (#313); a program keeps its line", () => {
+    const active = rule(".launcher__opt[data-active]");
+    expect(active).toMatch(/background:\s*var\(--selected\)/);
+    expect(active).toMatch(/color:\s*var\(--text-1\)/);
+    expect(active).not.toContain("border");
+    expect(rule(".launcher__opt")).not.toContain("border");
     expect(rule(".launcher__program[data-active]")).toContain("box-shadow: inset 0 -2px");
   });
   it("uses tokens and logical properties only", () => {

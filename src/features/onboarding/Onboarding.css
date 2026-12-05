@@ -179,8 +179,9 @@
   background: var(--fill-strong);
   color: var(--text-1);
 }
+/* The current step: a fill laid over its own and the strong foreground, with no coloured bar (#313). */
 .onboarding__segment[aria-current="step"] {
-  border-inline-start: 3px solid var(--accent);
+  box-shadow: inset 0 0 0 100vmax var(--selected);
   color: var(--text-1);
 }
 .onboarding__step {
@@ -315,7 +316,9 @@
   overflow: clip;
 }
 @media (forced-colors: active) {
-  .onboarding__segment[aria-current="step"],
+  .onboarding__segment[aria-current="step"] {
+    outline: 2px solid Highlight;
+  }
   .notify-step__state[data-problem] {
     outline: 2px solid CanvasText;
   }
