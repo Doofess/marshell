@@ -419,8 +419,14 @@ pub fn run(
     }
     // The WSL distros: the installed ones, and any `managed.json` names that the list missed. Every home is asked for at
     // once, each with its own time limit, because a stopped distro is started by the question.
-    let managed_names = managed_distros(home);
-    let listed = (wsl.distros)();
+    // A dev build's fence refuses every distro path, so it asks WSL nothing: the question would start a stopped distro
+    // for nothing (#323's review).
+    let (managed_names, listed) = if dev_fence.is_some() {
+        let _ = writeln!(out, "A dev build doesn't look in WSL distros.");
+        (Vec::new(), Vec::new())
+    } else {
+        (managed_distros(home), (wsl.distros)())
+    };
     let mut names: Vec<String> = Vec::new();
     for name in listed.iter().cloned().chain(managed_names.iter().cloned()) {
         if !names.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
@@ -2487,6 +2493,49 @@ mod tests {
             true,
         );
         (code, String::from_utf8(out).unwrap())
+    }
+
+    /// A dev build's fence refuses every distro path, so a dev run never asks WSL for its distros or their homes: the
+    /// question starts a stopped distro for nothing. It says so.
+    #[test]
+    fn a_dev_build_never_asks_wsl() {
+        let f = installed(ORIGINAL);
+        let asked = Mutex::new(Vec::new());
+        let list = || {
+            asked.lock().unwrap().push("list".to_string());
+            vec!["Ubuntu".to_string()]
+        };
+        let lookup = |distro: &str| {
+            asked.lock().unwrap().push(distro.to_string());
+            None
+        };
+        let wsl = Wsl {
+            distros: &list,
+            home: &lookup,
+            pinned: true,
+        };
+        manage_in_distro(&f, "Debian");
+        let fence = DevFence {
+            profile: Some(f.user_home.clone()),
+            roots: Vec::new(),
+            scratch_profile: None,
+            claude_settings: None,
+        };
+        let mut out = Vec::new();
+        run(
+            &f.home,
+            &f.user_home,
+            &no_env,
+            &wsl,
+            Some(fence),
+            &mut "".as_bytes(),
+            &mut out,
+            true,
+        );
+        let out = String::from_utf8(out).unwrap();
+        assert_eq!(asked.into_inner().unwrap(), Vec::<String>::new(), "{out}");
+        assert!(out.contains("A dev build doesn't look in WSL distros."), "{out}");
+        assert!(!out.contains("Looking in WSL distros"), "{out}");
     }
 
     /// Hooks installed in a Claude Code settings file at `path`, the fixture's own settings left without them.
