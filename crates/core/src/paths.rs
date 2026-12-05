@@ -29,8 +29,9 @@ pub fn live_check_from(marker: Option<&str>) -> bool {
 
 /// The home a dev build (`pnpm tauri dev`) sets for itself and everything it starts, or `None` to leave it be:
 /// `~/.marshell-dev`, so a dev run never shares an installed Marshell's home, even when `$MARSHELL_HOME` is set. Only
-/// in a live check (`live_check`) does a set home, its scratch one, win. Without the marker a permanently set
-/// `MARSHELL_HOME=D:\MarshellData` would make a plain dev run share an installed Marshell's home (#323's review).
+/// in a live check (`live_check`) does a set home win, and only a scratch one (`scratch_home_from`). Without the marker
+/// a permanently set `MARSHELL_HOME=D:\MarshellData` would make a plain dev run share an installed Marshell's home; and
+/// with it, `MARSHELL_HOME=~/.marshell` would (#323's review).
 pub fn dev_home() -> Option<PathBuf> {
     dev_home_from(std::env::var_os(brand::env_var("HOME")), live_check(), dirs::home_dir())
 }
@@ -41,10 +42,10 @@ pub fn dev_home_from(
     live_check: bool,
     user_home: Option<PathBuf>,
 ) -> Option<PathBuf> {
-    match over {
-        Some(dir) if live_check && !dir.is_empty() => None,
-        _ => user_home.map(|home| home.join(brand::DEV_HOME_DIR_NAME)),
+    if scratch_home_from(over, live_check, user_home.as_deref()) {
+        return None;
     }
+    user_home.map(|home| home.join(brand::DEV_HOME_DIR_NAME))
 }
 
 /// The user profile as the OS reports it (`dirs::home_dir`), which `USERPROFILE` doesn't move.
@@ -309,6 +310,37 @@ mod tests {
         assert_eq!(dev_home_from(Some("D:/scratch".into()), true, Some(user.clone())), None);
         // Without the marker, a set home is ignored.
         assert_eq!(dev_home_from(Some(r"D:\x".into()), false, Some(user)), Some(dev));
+    }
+
+    /// In a live check a set home wins only when it is a scratch home (`scratch_home_from`): the installed
+    /// `~/.marshell`, or the dev `~/.marshell-dev`, by any case or a trailing separator, gives `~/.marshell-dev`, so a
+    /// dev app never shares an installed Marshell's home or overwrites its `run/endpoint.json` (#323's review, round 3).
+    #[test]
+    fn a_live_check_keeps_only_a_scratch_home() {
+        let user = PathBuf::from("user-home");
+        let dev = user.join(".marshell-dev");
+        for name in [".marshell", ".marshell-dev"] {
+            let own = user.join(name).to_string_lossy().into_owned();
+            let mut spellings = vec![own.clone(), format!("{own}{}", std::path::MAIN_SEPARATOR)];
+            if cfg!(windows) {
+                spellings.push(own.to_uppercase());
+                spellings.push(format!("{}{}", own.to_uppercase(), std::path::MAIN_SEPARATOR));
+            }
+            for spelt in spellings {
+                assert_eq!(
+                    dev_home_from(Some(spelt.clone().into()), true, Some(user.clone())),
+                    Some(dev.clone()),
+                    "{spelt}"
+                );
+            }
+        }
+        // A scratch home of its own is still kept.
+        assert_eq!(
+            dev_home_from(Some("scratch-home".into()), true, Some(user.clone())),
+            None
+        );
+        // With no profile to tell the defaults by, nothing is scratch, and there is no dev home either.
+        assert_eq!(dev_home_from(Some("scratch-home".into()), true, None), None);
     }
 
     /// Only a `MARSHELL_HOME` set to a home of its own, in a live check, is a scratch home: not an unset or empty one,
