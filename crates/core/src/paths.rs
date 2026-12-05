@@ -44,14 +44,15 @@ pub fn scratch_home_from(over: Option<std::ffi::OsString>, os_profile: Option<&P
     let Some(home) = over.filter(|home| !home.is_empty()) else {
         return false;
     };
-    let home = home.to_string_lossy();
     // With no profile to tell the defaults by, no home counts as scratch: the fence stays closed.
     let Some(profile) = os_profile else {
         return false;
     };
+    // By every spelling Windows opens alike, and where a link leads: `C:/Users/me/.marshell-dev` (Git Bash) is the
+    // default home, and taking it for scratch would open the real configs the CLI home variables name.
     ![brand::HOME_DIR_NAME, brand::DEV_HOME_DIR_NAME]
         .iter()
-        .any(|name| crate::projects::same_path(&home, &profile.join(name).to_string_lossy()))
+        .any(|name| crate::config::guard::same_folder(Path::new(&home), &profile.join(name)))
 }
 
 /// Where a picture of a page is saved: `$MARSHELL_DOWNLOADS` when set and not empty (tests and live checks),
@@ -279,6 +280,60 @@ mod tests {
             std::path::MAIN_SEPARATOR
         );
         assert!(!scratch_home_from(Some(trailing.into()), Some(&profile)));
+    }
+
+    /// Every spelling Windows opens as `~/.marshell` or `~/.marshell-dev` is no scratch home: forward slashes (Git
+    /// Bash), the `\\?\` form, a trailing `\.` or space, and a link to one. Were it scratch, a plain dev run would open
+    /// what a permanently set `CODEX_HOME` names, the person's real config.
+    #[cfg(windows)]
+    #[test]
+    fn no_spelling_of_the_default_homes_is_a_scratch_home() {
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = crate::projects::canonical(dir.path());
+        let profile = tmp.join("me");
+        for name in [".marshell", ".marshell-dev"] {
+            std::fs::create_dir_all(profile.join(name)).unwrap();
+            let own = profile.join(name).to_string_lossy().into_owned();
+            for spelt in [
+                own.replace('\\', "/"),
+                format!(r"\\?\{own}"),
+                format!(r"{own}\."),
+                format!("{own} "),
+                format!("{own}."),
+            ] {
+                assert!(
+                    !scratch_home_from(Some(spelt.clone().into()), Some(&profile)),
+                    "{spelt}"
+                );
+            }
+            // A junction to the default home is that home.
+            let link = tmp.join(format!("link{name}"));
+            let made = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&link)
+                .arg(profile.join(name))
+                .output()
+                .is_ok_and(|out| out.status.success());
+            if made {
+                assert!(
+                    !scratch_home_from(Some(link.clone().into()), Some(&profile)),
+                    "{}",
+                    link.display()
+                );
+            } else {
+                eprintln!("skipped the link case: cannot create a junction here");
+            }
+        }
+        // A home of its own still is scratch, whether it exists yet or not, and however it is spelt.
+        let scratch = tmp.join("scratch-home");
+        assert!(scratch_home_from(Some(scratch.clone().into()), Some(&profile)));
+        std::fs::create_dir_all(&scratch).unwrap();
+        assert!(scratch_home_from(Some(scratch.clone().into()), Some(&profile)));
+        let slashes = scratch.to_string_lossy().replace('\\', "/");
+        assert!(scratch_home_from(Some(slashes.into()), Some(&profile)));
+        // `.marshell-dev2` beside the default is a home of its own.
+        let beside = profile.join(".marshell-dev2");
+        assert!(scratch_home_from(Some(beside.into()), Some(&profile)));
     }
 
     #[test]

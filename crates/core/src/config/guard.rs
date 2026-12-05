@@ -142,6 +142,44 @@ fn both_names(path: &Path) -> Vec<PathBuf> {
     }
 }
 
+/// Whether `a` and `b` are one folder by any spelling Windows opens alike (`os_spelling`), compared as `same_path` does
+/// (case, a trailing separator), as written or where each really is (`canonical`), so a link to a folder is that folder.
+pub(crate) fn same_folder(a: &Path, b: &Path) -> bool {
+    let names = |path: &Path| {
+        let spelt = os_spelling(path);
+        let real = canonical(&spelt);
+        [spelt, real]
+    };
+    let (a, b) = (names(a), names(b));
+    a.iter()
+        .any(|x| b.iter().any(|y| same_path(&x.to_string_lossy(), &y.to_string_lossy())))
+}
+
+/// `path` as the OS reads its text when it opens it: the `\\?\`, `\\?\UNC\` and `\\.\` forms as plain ones, every
+/// separator `\` on Windows, `.` parts dropped, and on Windows each part's trailing dots and spaces dropped.
+fn os_spelling(path: &Path) -> PathBuf {
+    let path = plain(path);
+    let text = path.to_string_lossy();
+    let path = match text.strip_prefix(r"\\.\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => path.clone(),
+    };
+    let tidy = PathBuf::from(tidy_text(&path));
+    if !cfg!(windows) {
+        return tidy;
+    }
+    tidy.components()
+        .filter_map(|part| match part {
+            Component::Normal(name) => {
+                let name = name.to_string_lossy();
+                let name = name.trim_end_matches(['.', ' ']);
+                (!name.is_empty()).then(|| std::ffi::OsString::from(name))
+            }
+            other => Some(other.as_os_str().to_os_string()),
+        })
+        .collect()
+}
+
 /// `\\?\C:\x` as `C:\x`, and `\\?\UNC\server\share\x` as `\\server\share\x`: what `read_link` gives for a junction.
 fn plain(path: &Path) -> PathBuf {
     let text = path.to_string_lossy();
