@@ -770,10 +770,22 @@ impl AppState {
             && settings.default_folder.is_none()
             && !settings.default_folder_asked
     }
-    /// The folder Settings names, else Marshell's own. Doesn't look at the disk.
-    pub(crate) fn default_folder_path(&self) -> Option<PathBuf> {
+    /// The folder Settings names, else Marshell's own: the folder the window shows and the question names, whether or
+    /// not terminals can start in it. Doesn't look at the disk.
+    pub(crate) fn default_folder_named(&self) -> Option<PathBuf> {
         let chosen = self.0.settings.lock().unwrap().default_folder.clone();
         chosen.map(PathBuf::from).or_else(|| self.0.default_folder.clone())
+    }
+    /// The folder new terminals start in: the folder Settings names, else Marshell's own, unless its last try failed
+    /// (it isn't there, or can't be written to). Then none: terminals start in the home folder, as the question says.
+    /// Doesn't look at the disk.
+    pub(crate) fn default_folder_path(&self) -> Option<PathBuf> {
+        let chosen = self.0.settings.lock().unwrap().default_folder.clone();
+        match chosen {
+            Some(dir) => Some(PathBuf::from(dir)),
+            None if self.0.default_folder_unusable.load(Ordering::Relaxed) => None,
+            None => self.0.default_folder.clone(),
+        }
     }
     /// The default folder when a folder is there now. Looked at off the async threads and for at most 2 seconds: a
     /// folder on a dead mapped drive reads as not there.
@@ -2055,6 +2067,34 @@ mod tests {
         assert_eq!(found, None);
         let took = began.elapsed();
         assert!(took >= Duration::from_secs(2), "{took:?}");
+    }
+
+    /// Marshell's own folder that is there but can't be written to is not a place terminals start in: the home folder
+    /// is, as the question to the person says, until Settings names a folder.
+    #[tokio::test]
+    async fn an_unusable_own_folder_is_not_started_in_unless_settings_names_a_folder() {
+        let home = tempfile::tempdir().unwrap();
+        let own = home.path().join("Marshell");
+        std::fs::create_dir_all(&own).unwrap();
+        let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new())
+            .with_default_folder(own.clone());
+        assert_eq!(st.default_folder_path(), Some(own.clone()));
+        assert!(st.default_folder_now().await.is_some());
+
+        st.set_default_folder_usable(false);
+        assert_eq!(st.default_folder_path(), None);
+        assert_eq!(st.default_folder_now().await, None);
+        // The folder is still named, for the question that says which one it is.
+        assert_eq!(st.default_folder_named(), Some(own.clone()));
+
+        let chosen = home.path().join("chosen");
+        std::fs::create_dir_all(&chosen).unwrap();
+        st.0.settings.lock().unwrap().default_folder = Some(chosen.to_string_lossy().into_owned());
+        assert_eq!(st.default_folder_path(), Some(chosen.clone()));
+        assert_eq!(
+            st.default_folder_now().await,
+            Some(chosen.to_string_lossy().into_owned())
+        );
     }
 
     #[test]

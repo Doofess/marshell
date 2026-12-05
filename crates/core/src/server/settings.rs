@@ -12,7 +12,7 @@ pub async fn get(State(st): State<AppState>) -> Json<Settings> {
 /// Settings chose it (else it is Marshell's own).
 pub async fn default_folder(State(st): State<AppState>) -> Json<DefaultFolder> {
     let chosen = st.0.settings.lock().unwrap().default_folder.is_some();
-    let path = st.default_folder_path().map(|p| p.to_string_lossy().into_owned());
+    let path = st.default_folder_named().map(|p| p.to_string_lossy().into_owned());
     let exists = st.default_folder_now().await.is_some();
     let needs_choice = st.default_folder_needs_choice();
     Json(DefaultFolder {

@@ -46,17 +46,42 @@ pub fn check(raw: &str) -> Result<FolderInfo, FolderRefusal> {
     })
 }
 
-/// The file `make_default_folder` writes, and removes again, to know the folder can be written to.
-const PROBE_NAME: &str = ".marshell-write-probe";
+/// The start of the name of the file `make_default_folder` writes, and removes again, to know the folder can be
+/// written to.
+const PROBE_PREFIX: &str = ".marshell-write-probe";
+
+/// A probe file name no other probe shares: two cores starting together would otherwise write and remove the same
+/// file, and the one that lost the race would read a folder it can write to as unusable.
+fn probe_name() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!("{PROBE_PREFIX}-{}-{nanos:x}-{n}", std::process::id())
+}
+
+/// Removes the probe. A probe that is already gone is fine: it was removed, whoever did it.
+fn remove_probe(probe: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(probe) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
+fn probe_writable(dir: &Path, name: &str) -> std::io::Result<()> {
+    let probe = dir.join(name);
+    std::fs::write(&probe, b"")?;
+    remove_probe(&probe)
+}
 
 /// Makes Marshell's own default folder when it is missing, and writes then removes a probe file in it, so a folder
 /// that is there but can't be written to (or can't be made, as at the root of a drive a policy locks) is an error.
 /// The caller never calls this for a folder the person chose.
 pub fn make_default_folder(dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
-    let probe = dir.join(PROBE_NAME);
-    std::fs::write(&probe, b"")?;
-    std::fs::remove_file(&probe)
+    probe_writable(dir, &probe_name())
 }
 
 #[cfg(test)]
@@ -88,8 +113,22 @@ mod tests {
     fn a_default_folder_that_cannot_be_written_is_an_error() {
         let tmp = tempfile::tempdir().unwrap();
         // A folder where the probe file would go stands in for a folder that takes no new files.
-        std::fs::create_dir_all(tmp.path().join(PROBE_NAME)).unwrap();
-        assert!(make_default_folder(tmp.path()).is_err());
+        std::fs::create_dir_all(tmp.path().join("taken")).unwrap();
+        assert!(probe_writable(tmp.path(), "taken").is_err());
+        assert!(probe_writable(tmp.path(), "free").is_ok());
+    }
+
+    #[test]
+    fn two_probes_never_share_a_name() {
+        let names: std::collections::HashSet<String> = (0..50).map(|_| probe_name()).collect();
+        assert_eq!(names.len(), 50);
+        assert!(names.iter().all(|n| n.starts_with(".marshell-write-probe")));
+    }
+
+    #[test]
+    fn a_probe_another_core_already_removed_is_not_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(remove_probe(&tmp.path().join("gone")).is_ok());
     }
 
     fn text(dir: &tempfile::TempDir) -> String {
