@@ -26,16 +26,19 @@ describe("PanelStack.css", () => {
   it("names only system colours in the forced-colors block", () => {
     const fc = media("(forced-colors: active)");
     expect(fc).not.toBe("");
-    expect(fc).toMatch(/Highlight/);
+    expect(fc).toMatch(/CanvasText/);
     expect(fc).not.toMatch(/var\(/);
     const colours = [...fc.matchAll(/(?:color|background):\s*([^;]+);/g)].map((m) => m[1]!.trim());
     for (const c of colours) expect(["Highlight", "HighlightText", "CanvasText", "ButtonText"]).toContain(c);
   });
-  it("puts :hover only inside (hover: hover) and (pointer: fine)", () => {
-    const hover = media("(hover: hover) and (pointer: fine)");
-    const forcedHover = media("(forced-colors: active) and (hover: hover) and (pointer: fine)");
-    expect(hover).toContain(":hover");
-    expect(css.replace(hover, "").replace(forcedHover, "")).not.toContain(":hover");
+  it("does not light the divider up on hover or drag, in any colour mode (#315: a line you can drag stays as it is under the mouse)", () => {
+    expect(css).not.toContain(":hover");
+    expect(css).not.toContain(":active");
+    expect(css).not.toContain("Highlight");
+  });
+  it("keeps the divider's resting colour, hairline or CanvasText in forced colours", () => {
+    expect(rule(".panel-stack__divider")).toContain("background: var(--hairline)");
+    expect(media("(forced-colors: active)")).toMatch(/\.panel-stack__divider \{\s*background: CanvasText;/);
   });
   it("makes the divider a row-resize handle a drag cannot scroll", () => {
     expect(rule(".panel-stack__divider")).toContain("cursor: row-resize");
