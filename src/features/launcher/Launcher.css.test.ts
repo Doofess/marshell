@@ -211,6 +211,15 @@ describe("Launcher.css", () => {
       expect(motion).toMatch(/\.launcher__menu\[data-side="down"\]\s*\{[^}]*animation:\s*launcher-drop-open-down var\(--dur-enter\)/);
       expect(motion).toMatch(/\.launcher__menu\[data-side="down"\]\[data-closing\]\s*\{[^}]*animation:\s*launcher-drop-open-down var\(--dur-exit\)[^;]*reverse/);
     });
+    it("anchors_the_folder_menu_outside_its_input_so_the_typed_filter_and_the_caret_stay_visible (#317 review)", () => {
+      const up = rule(".launcher__menu[data-beside]");
+      expect(up).toMatch(/inset-block-end:\s*100%/);
+      expect(up).toMatch(/--chip-h:\s*0(px)?\b/);
+      expect(up).not.toMatch(/inset-block-end:\s*0\b/);
+      const down = rule('.launcher__menu[data-beside][data-side="down"]');
+      expect(down).toMatch(/inset-block-start:\s*100%/);
+      expect(down).toMatch(/inset-block-end:\s*auto/);
+    });
     it("lists_the_choices_one_under_another", () => {
       expect(rule(".launcher__choices")).toMatch(/flex-direction:\s*column/);
       expect(rule(".launcher__choices")).not.toMatch(/flex-wrap/);

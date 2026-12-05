@@ -25,6 +25,9 @@ describe("roomAround: the room a dropdown has above and below its chip, inside t
   it("above_runs_from_the_launcher_top_to_the_chip_bottom_and_below_from_the_chip_top_to_the_launcher_bottom_less_a_margin", () => {
     expect(roomAround(chip, launcher)).toEqual({ above: 208 - MENU_MARGIN, below: 780 - 180 - MENU_MARGIN });
   });
+  it("a_menu_beside_its_field_stops_at_the_field's_own_edge_so_it_never_covers_it", () => {
+    expect(roomAround(chip, launcher, "beside")).toEqual({ above: 180 - MENU_MARGIN, below: 780 - 208 - MENU_MARGIN });
+  });
   it("is_measured_from_the_launcher_not_the_screen", () => {
     expect(roomAround({ top: 230, bottom: 258 }, { top: 50, bottom: 830 })).toEqual({ above: 208 - MENU_MARGIN, below: 780 - 180 - MENU_MARGIN });
   });

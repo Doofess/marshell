@@ -143,6 +143,19 @@
   inset-block-end: auto;
   transform-origin: top left;
 }
+/*
+ * The folder's menu sits beside its field, not over it: the field is a text input holding the typed filter and the caret, which a menu
+ * covering it would hide. It hangs from the field's top edge when it opens up, from its bottom edge when it opens down; with no chip
+ * to grow out of (`--chip-h: 0px`) it reveals from that edge.
+ */
+.launcher__menu[data-beside] {
+  --chip-h: 0px;
+  inset-block-end: 100%;
+}
+.launcher__menu[data-beside][data-side="down"] {
+  inset-block-start: 100%;
+  inset-block-end: auto;
+}
 /* While it shrinks back into its chip a press goes through it to what is under it. */
 .launcher__menu[data-closing] {
   pointer-events: none;
