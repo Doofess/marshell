@@ -9,7 +9,7 @@ import type { LayoutDoc } from "../../generated/LayoutDoc";
 import type { FolderInfo } from "../../generated/FolderInfo";
 import type { AgentCatalog } from "../../generated/AgentCatalog";
 import type { CatalogAgent } from "../../generated/CatalogAgent";
-import { browseFolder, checkState, chooseFolder, latestOnly, samePath, createRequest, createThenLaunch, focusStateOf, initialFocus, launchRequest, lostFocus, nameSource, preselect, preselectMode, progressText, refocus, rememberTasks, liveAgents, liveShells, replansAfter, startFailure, startProblem, taskRequest, toLauncherProject, wantsTask } from "./launchPrograms";
+import { browseFolder, checkState, chooseFolder, latestOnly, samePath, createRequest, countsAsPick, createThenLaunch, focusStateOf, initialFocus, launchRequest, lostFocus, nameSource, preselect, preselectMode, progressText, refocus, rememberTasks, liveAgents, liveShells, replansAfter, startFailure, startProblem, taskRequest, toLauncherProject, wantsTask } from "./launchPrograms";
 
 const profile = (id: string, family: Profile["family"], name = id): Profile => ({ id, name, command: [id], family, cwd: null, env: [], shell_integration: true, detected: true });
 const PROFILES: Profile[] = [profile("pwsh", "power_shell", "PowerShell 7"), profile("cmd", "cmd", "Command Prompt"), profile("git-bash", "posix", "Git Bash"), profile("wsl-ubuntu", "wsl", "Ubuntu")];
@@ -260,6 +260,22 @@ describe("refocus", () => {
   });
   it("leaves the prompt alone when only readiness changed", () => {
     expect(refocus(at(0, true, false), at(0, true, true))).toBeNull();
+  });
+});
+
+describe("countsAsPick", () => {
+  it("counts a shell or agent choice that leaves its list, so focus moves on", () => {
+    expect(countsAsPick({ shell: "pwsh" }, undefined)).toBe(true);
+    expect(countsAsPick({ agent: null }, undefined)).toBe(true);
+    expect(countsAsPick({ agent: "claude" }, { pick: true })).toBe(true);
+  });
+  it("does not count a letter typed in an open list: focus stays in it, or the list closes under the typist (#330 review)", () => {
+    expect(countsAsPick({ shell: "pwsh" }, { pick: false })).toBe(false);
+    expect(countsAsPick({ agent: null }, { pick: false })).toBe(false);
+  });
+  it("counts only a shell or an agent: a mode or a folder moves no focus", () => {
+    expect(countsAsPick({ mode: "plan" }, undefined)).toBe(false);
+    expect(countsAsPick({ projectId: "p" }, undefined)).toBe(false);
   });
 });
 

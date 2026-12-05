@@ -79,7 +79,8 @@ export type LauncherView = {
 
 type Props = {
   view: LauncherView;
-  onChange?: (patch: Partial<LauncherChoice>) => void;
+  /** `pick: false` marks a letter typed in an open list: the choice moves, but nothing is settled yet, so focus must not move on. */
+  onChange?: (patch: Partial<LauncherChoice>, how?: { pick: boolean }) => void;
   onQuery?: (q: string | null) => void;
   onPick?: (projectId: string) => void;
   /** The typed path exists: use that folder. */
@@ -206,7 +207,7 @@ export function Launcher({ view, onChange, onQuery, onPick, onUsePath, onBrowse,
   const listSize = shellsOpen ? shells.length : agentsOpen ? listed.length + 1 : modesOpen ? modes.length : rows.length;
   const agentLabels = ["Just the shell", ...listed.map((p) => p.label)];
   const agentIndex = agentId === null ? 0 : listed.findIndex((p) => p.id === agentId) + 1;
-  const pickAgent = (i: number) => onChange?.({ agent: i <= 0 ? null : (listed[i - 1]?.id ?? null) });
+  const pickAgent = (i: number, pick = true) => onChange?.({ agent: i <= 0 ? null : (listed[i - 1]?.id ?? null) }, { pick });
   const missing = offer.state === "ready" ? missingLine(shell.label, offer.missing) : null;
   // A row's click and Enter do the same; a row that can't be taken does nothing.
   const takeRow = (row: FolderRow | undefined) => {
@@ -297,10 +298,10 @@ export function Launcher({ view, onChange, onQuery, onPick, onUsePath, onBrowse,
   }));
 
   // A letter picks the choice; on an open dropdown the active row follows it (`letterPick`).
-  const letter = (labels: string[], current: number, key: string, set: (i: number) => void, open: boolean) => {
+  const letter = (labels: string[], current: number, key: string, set: (i: number, pick: boolean) => void, open: boolean) => {
     const hit = letterPick(labels, current, key, open);
     if (hit === null) return;
-    set(hit.choose);
+    set(hit.choose, hit.pick);
     if (hit.active !== null) onActive?.(hit.active);
   };
 
@@ -451,7 +452,7 @@ export function Launcher({ view, onChange, onQuery, onPick, onUsePath, onBrowse,
   };
 
   // A chip's keys: Alt+Down opens its dropdown (Enter and Space do, through the click), a letter picks a value.
-  const chipKeys = (labels: string[], current: number, set: (i: number) => void, drop?: { open: boolean; show: () => void }) => (e: KeyboardEvent<HTMLButtonElement>) => {
+  const chipKeys = (labels: string[], current: number, set: (i: number, pick: boolean) => void, drop?: { open: boolean; show: () => void }) => (e: KeyboardEvent<HTMLButtonElement>) => {
     if (drop && opensDropdown(e, drop.open)) {
       e.preventDefault();
       drop.show();
@@ -629,7 +630,7 @@ export function Launcher({ view, onChange, onQuery, onPick, onUsePath, onBrowse,
                   onKeyDown={chipKeys(
                     shells.map((x) => x.label),
                     shellIndex,
-                    (i) => onChange?.({ shell: shells[i]!.id }),
+                    (i, pick) => onChange?.({ shell: shells[i]!.id }, { pick }),
                     { open: shellsOpen, show: () => onShells?.(true) },
                   )}
                 >

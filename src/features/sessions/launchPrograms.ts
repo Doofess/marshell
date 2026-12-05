@@ -275,6 +275,14 @@ export function initialFocus(root: { querySelector(selector: string): HTMLElemen
  */
 export type FocusState = { picks: number; prompt: boolean; ready: boolean };
 
+/**
+ * Whether a change of the choice is a pick that moves focus on: a shell or an agent, unless it was a letter typed in an open list
+ * (`pick: false`), where moving focus would close the list under the typist.
+ */
+export function countsAsPick(patch: { shell?: unknown; agent?: unknown }, how: { pick?: boolean } | undefined): boolean {
+  return (patch.shell !== undefined || patch.agent !== undefined) && how?.pick !== false;
+}
+
 /** The focus state for the agent shown in a shell: Command Prompt has no prompt line, nor has an agent that takes no first prompt. */
 export function focusStateOf(o: { picks: number; program: LaunchProgram | undefined; shellFamily: string | undefined; loaded: boolean }): FocusState {
   return { picks: o.picks, prompt: o.program !== undefined && o.program.noFirst !== true && o.shellFamily !== "cmd", ready: o.loaded };

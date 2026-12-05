@@ -266,17 +266,21 @@ describe("launcherKeys: the sheet holding the focus", () => {
 describe("launcherKeys: a letter typed on a chip", () => {
   const modes = ["Manual", "Plan", "Auto-edit", "Full auto", "Bypass"];
   it("a_letter_on_an_open_dropdown_moves_the_active_row_to_the_choice (#317)", () => {
-    expect(letterPick(modes, 0, "p", true)).toEqual({ choose: 1, active: 1 });
-    expect(letterPick(modes, 1, "b", true)).toEqual({ choose: 4, active: 4 });
+    expect(letterPick(modes, 0, "p", true)).toMatchObject({ choose: 1, active: 1 });
+    expect(letterPick(modes, 1, "b", true)).toMatchObject({ choose: 4, active: 4 });
   });
   it("a_letter_on_a_closed_chip_changes_the_choice_and_has_no_active_row_to_move", () => {
-    expect(letterPick(modes, 0, "p", false)).toEqual({ choose: 1, active: null });
+    expect(letterPick(modes, 0, "p", false)).toMatchObject({ choose: 1, active: null });
+  });
+  it("a_letter_on_an_open_dropdown_is_not_a_pick_so_focus_stays_in_the_list, one_on_a_closed_chip_is (#330 review)", () => {
+    expect(letterPick(modes, 0, "p", true)?.pick).toBe(false);
+    expect(letterPick(modes, 0, "p", false)?.pick).toBe(true);
   });
   it("a_key_that_matches_nothing_picks_nothing", () => {
     expect(letterPick(modes, 0, "z", true)).toBeNull();
     expect(letterPick(modes, 0, "Tab", true)).toBeNull();
   });
   it("a_repeated_letter_steps_to_the_next_match_from_the_current_choice", () => {
-    expect(letterPick(["Auto-edit", "Full auto", "Auto"], 0, "a", true)).toEqual({ choose: 2, active: 2 });
+    expect(letterPick(["Auto-edit", "Full auto", "Auto"], 0, "a", true)).toMatchObject({ choose: 2, active: 2 });
   });
 });

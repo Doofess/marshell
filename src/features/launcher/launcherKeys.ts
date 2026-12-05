@@ -147,10 +147,11 @@ export function chipLetter(e: { key: string; altKey: boolean; ctrlKey: boolean; 
 /**
  * What a letter does on a chip: the choice it picks, and, while the chip's dropdown is open, the row to highlight, which follows the
  * choice so the active row and `aria-activedescendant` never name another option than the one chosen. Null when no label matches.
+ * `pick` is false in an open list: the letter is still browsing it, and only Enter or a click settles the choice, so focus stays put.
  */
-export function letterPick(labels: string[], current: number, key: string, open: boolean): { choose: number; active: number | null } | null {
+export function letterPick(labels: string[], current: number, key: string, open: boolean): { choose: number; active: number | null; pick: boolean } | null {
   const choose = pickByLetter(labels, key, current);
-  return choose < 0 ? null : { choose, active: open ? choose : null };
+  return choose < 0 ? null : { choose, active: open ? choose : null, pick: !open };
 }
 
 /** Alt+A, by its physical key so it sits in the same place on every layout: toggles the Administrator chip from anywhere in the sheet. */

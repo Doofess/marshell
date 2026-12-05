@@ -39,7 +39,7 @@ import { taskNameFor } from "../tasks/taskName";
 import { appScheme } from "../terminal/terminalTheme";
 import { adminChip, defaultSessionName, MODES, programById, sessionNameFor, startingText, WAITING_FOR_ADMIN, type LauncherChoice } from "../launcher/launchChoice";
 import type { Os } from "../../lib/keymap";
-import { browseFolder, checkState, chooseFolder, latestOnly, createRequest, createThenLaunch, focusStateOf, initialFocus, launchRequest, lostFocus, progressText, refocus, rememberTasks, replansAfter, type FocusState, liveAgents, liveShells, nameSource, preselect, preselectMode, startFailure, startProblem, taskRequest, toLauncherProject, wantsTask } from "./launchPrograms";
+import { browseFolder, checkState, chooseFolder, countsAsPick, latestOnly, createRequest, createThenLaunch, focusStateOf, initialFocus, launchRequest, lostFocus, progressText, refocus, rememberTasks, replansAfter, type FocusState, liveAgents, liveShells, nameSource, preselect, preselectMode, startFailure, startProblem, taskRequest, toLauncherProject, wantsTask } from "./launchPrograms";
 
 // The worktree flag is part of this state and nothing else: it is never read from or written to the remembered choices, so the chip starts off every time.
 // The shell is empty until the profiles load: then the default one (or the remembered one) is shown. The agent is the remembered one, else the
@@ -246,10 +246,10 @@ export function LiveLauncher({ detections, detectionFailed, endpoint, initialEle
   // Never show a check for other text than what is in the field now (the effect above catches up a render later).
   const shownCheck = query !== null && pathCheck !== null && pathCheck.path === typedPath(query) ? pathCheck : null;
 
-  const patch = (p: Partial<LauncherChoice>) => {
+  const patch = (p: Partial<LauncherChoice>, how?: { pick?: boolean }) => {
     if (p.shell !== undefined) setShellPicked(true);
     if (p.agent !== undefined) setAgentPicked(true);
-    if (p.shell !== undefined || p.agent !== undefined) setPicks((n) => n + 1);
+    if (countsAsPick(p, how)) setPicks((n) => n + 1);
     if (p.mode !== undefined) setModePicked(true);
     setChoice((c) => ({ ...c, ...p }));
     setError(undefined);
