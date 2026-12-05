@@ -672,8 +672,13 @@ async fn opening_the_doctor_right_after_a_fix_or_an_undo_joins_its_run() {
     let r = report(&e).await;
     assert!(fixable(&r).contains(&"hooks.claude@Ubuntu"), "{:?}", ids(&r));
 
+    // The plan reads the facts too, which asks which distros run: the hold goes on after it, so the read that begins
+    // is the run the apply starts.
+    let (status, plan) = fix_plan(&e.app, &["hooks.claude@Ubuntu"]).await;
+    assert_eq!(status, StatusCode::OK, "{plan}");
     let calls = hold_the_next_run::<3>();
-    fix(&e, &["hooks.claude@Ubuntu"]).await;
+    let (status, record) = post(&e.app, "/v1/doctor/fix/apply", shown(&plan["preview"])).await;
+    assert_eq!(status, StatusCode::OK, "{record}");
     a_read_began::<3>(calls).await;
     let asked = post_during_the_run::<3>(&e).await;
     let r = no_run_read_after(&e, asked).await;
