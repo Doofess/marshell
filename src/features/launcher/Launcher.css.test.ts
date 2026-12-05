@@ -43,13 +43,15 @@ describe("Launcher.css", () => {
     expect(rule(".launcher__opt mark")).toContain("font-weight");
     expect(rule(".launcher__opt mark")).toContain("text-decoration");
   });
-  it("marks the active row with a fill and the strong foreground, and no coloured bar (#313); a program keeps its line", () => {
-    const active = rule(".launcher__opt[data-active]");
-    expect(active).toMatch(/background:\s*var\(--selected\)/);
-    expect(active).toMatch(/color:\s*var\(--text-1\)/);
-    expect(active).not.toContain("border");
+  it("marks the active row and the active program with a fill and the strong foreground, and no coloured bar or line (#313)", () => {
+    for (const sel of [".launcher__opt[data-active]", ".launcher__program[data-active]"]) {
+      const active = rule(sel);
+      expect(active, sel).toMatch(/background:\s*var\(--selected\)/);
+      expect(active, sel).toMatch(/color:\s*var\(--text-1\)/);
+      expect(active, sel).not.toMatch(/border|box-shadow|var\(--accent\)/);
+    }
     expect(rule(".launcher__opt")).not.toContain("border");
-    expect(rule(".launcher__program[data-active]")).toContain("box-shadow: inset 0 -2px");
+    expect(rule(".launcher__program")).not.toMatch(/border(?!-radius)|box-shadow/);
   });
   it("uses tokens and logical properties only", () => {
     expect(bare).not.toMatch(/#[0-9a-f]{3,8}\b|rgb\(/i);

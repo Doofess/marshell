@@ -197,7 +197,7 @@
   }
 }
 
-/* The shell, agent and mode lists: one choice under another. The line under the active one is the shape that does not rely on colour. */
+/* The shell, agent and mode lists: one choice under another. The active one is a fill and the strong foreground, as in every list (#313); forced colours add a Highlight outline. */
 .launcher__programs {
   padding: var(--space-1);
   max-block-size: var(--menu-room);
@@ -228,7 +228,7 @@
 }
 .launcher__program[data-active] {
   background: var(--selected);
-  box-shadow: inset 0 -2px var(--accent);
+  color: var(--text-1);
 }
 .launcher__program:active {
   background: var(--fill-strong);
