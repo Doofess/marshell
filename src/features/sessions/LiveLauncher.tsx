@@ -208,7 +208,7 @@ export function LiveLauncher({ detections, detectionFailed, endpoint, initialEle
       .catch(() => setAnswers((m) => ({ ...m, [shell]: "failed" })));
   }, [endpoint, shell]);
 
-  // A pick leaves focus on its chip, where Enter reopens the list; and Start is disabled until the lists load. Command Prompt has no prompt line.
+  // After a pick the focus is on its chip, where Enter reopens the list, so it moves on to the prompt or Start; and Start is disabled until the lists load. Command Prompt has no prompt line.
   const focusState: FocusState = focusStateOf({ picks, program: agentProgram, shellFamily, loaded: loaded !== null });
   const lastFocus = useRef<FocusState | null>(null);
   useEffect(() => {
@@ -217,7 +217,7 @@ export function LiveLauncher({ detections, detectionFailed, endpoint, initialEle
     lastFocus.current = focusState;
     const at = root.current;
     if (!at) return;
-    if (target) at.querySelector<HTMLElement>(".launcher__start")?.focus();
+    if (target) at.querySelector<HTMLElement>(target === "prompt" ? ".launcher__prompt" : ".launcher__start")?.focus();
     // No pick, but the focused control went (a shell's answer took the prompt, or Start was still disabled at the opening).
     else if (looked && (document.activeElement === null || document.activeElement === document.body)) lostFocus(at)?.focus();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- focusState is rebuilt every render; its three fields are the dependencies.
