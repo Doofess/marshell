@@ -49,6 +49,7 @@ async fn core_with_focus(home: &Path, focus: Option<marshell_core::server::Focus
         doctor_on_start: false,
         default_folder: None,
         dev_build: false,
+        dev_scratch_home: false,
     })
     .await
     .unwrap()

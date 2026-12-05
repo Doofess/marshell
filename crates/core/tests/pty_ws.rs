@@ -24,6 +24,7 @@ async fn core() -> (RunningCore, tempfile::TempDir) {
         doctor_on_start: false,
         default_folder: None,
         dev_build: false,
+        dev_scratch_home: false,
     })
     .await
     .unwrap();
@@ -686,6 +687,7 @@ async fn websocket_from_foreign_origin_is_forbidden() {
         doctor_on_start: false,
         default_folder: None,
         dev_build: false,
+        dev_scratch_home: false,
     })
     .await
     .unwrap();

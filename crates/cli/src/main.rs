@@ -12,11 +12,22 @@ mod start;
 mod uninstall;
 
 use args::Command;
+use marshell_core::config::guard::DevFence;
+use marshell_protocol::brand;
 use std::io::{IsTerminal, stderr, stdin, stdout};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
+    // Decided here, at the entry point, and passed down: the tests are debug builds too, and say themselves whether a
+    // run is a dev build's (#221, #307).
+    let launch = Launch::of(
+        cfg!(debug_assertions),
+        &|name| std::env::var(name).ok(),
+        marshell_core::paths::os_profile(),
+    );
+    // Every command reads Marshell's home through this: a dev build's own home when `MARSHELL_HOME` is unset.
+    let env = |name: &str| launch.var(name, &|name| std::env::var(name).ok());
     let argv: Vec<String> = std::env::args().skip(1).collect();
     match args::parse(&argv) {
         Ok(Command::Help) => {
@@ -28,11 +39,9 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Ok(Command::List { json }) => {
-            let env = |name: &str| std::env::var(name).ok();
             exit(list::run(&env, json, &mut stdout(), &mut stderr()))
         }
         Ok(Command::Send { terminal, text }) => {
-            let env = |name: &str| std::env::var(name).ok();
             exit(send::run(&env, &terminal, &text, &mut stdout(), &mut stderr()))
         }
         Ok(Command::New {
@@ -58,7 +67,6 @@ fn main() -> ExitCode {
                 name,
                 start,
             };
-            let env = |name: &str| std::env::var(name).ok();
             let tty = stdin().is_terminal();
             let code = new::run(
                 &env,
@@ -72,7 +80,6 @@ fn main() -> ExitCode {
             exit(code)
         }
         Ok(Command::Focus { terminal, start }) => {
-            let env = |name: &str| std::env::var(name).ok();
             let tty = stdin().is_terminal();
             let code = focus::run(
                 &env,
@@ -86,7 +93,6 @@ fn main() -> ExitCode {
             exit(code)
         }
         Ok(Command::Open { targets, terminal }) => {
-            let env = |name: &str| std::env::var(name).ok();
             let client = client::Client::connect(&env).ok();
             let code = open::run(
                 &env,
@@ -99,18 +105,14 @@ fn main() -> ExitCode {
             exit(code)
         }
         Ok(Command::Uninstall { yes }) => {
-            let home = match marshell_core::paths::home_dir() {
-                Ok(home) => home,
-                Err(e) => {
-                    eprintln!("{e}");
-                    return ExitCode::from(1);
-                }
+            let Some(home) = launch.home() else {
+                eprintln!("could not find the user's home directory");
+                return ExitCode::from(1);
             };
             let Some(user_home) = user_home() else {
                 eprintln!("Could not find your home folder.");
                 return ExitCode::from(1);
             };
-            let env = |name: &str| std::env::var(name).ok();
             // Each WSL call may start a stopped distro, so it gets a longer limit than the app's own lookups.
             let limit = std::time::Duration::from_secs(20);
             let distros = || marshell_core::wsl::list_distros(limit);
@@ -125,7 +127,7 @@ fn main() -> ExitCode {
                 &user_home,
                 &env,
                 &wsl,
-                dev_fence(),
+                launch.fence.clone(),
                 &mut stdin().lock(),
                 &mut stdout(),
                 yes,
@@ -143,15 +145,60 @@ fn exit(code: i32) -> ExitCode {
     ExitCode::from(u8::try_from(code).unwrap_or(1))
 }
 
-/// The fence a dev build puts round the real CLI configs, so a debug `marshell uninstall` (one a `pnpm tauri dev` run
-/// copied into its home, run from a dev tab) never takes an installed Marshell's hooks out of them (#307). A release
-/// build has none. Decided here, at the entry point, and passed down: the tests are debug builds too, and say
-/// themselves whether a run is fenced.
-fn dev_fence() -> Option<marshell_core::config::guard::DevFence> {
-    if cfg!(debug_assertions) {
-        marshell_core::config::guard::DevFence::from_env()
-    } else {
-        None
+/// How this run of `marshell` reads its Marshell home, and the fence a dev build puts round the real CLI configs.
+struct Launch {
+    /// `MARSHELL_HOME` as every command reads it: the set one, or a dev build's own `~/.marshell-dev` when it is unset
+    /// or empty, as the app does (#221), so a dev `marshell uninstall` never takes out an installed Marshell's
+    /// `~/.marshell/bin`.
+    home_var: Option<String>,
+    /// The profile the OS reports, for `~/.marshell` when no home is set.
+    os_profile: Option<PathBuf>,
+    /// A dev build's (#307), `None` in a release build: a debug `marshell uninstall` (one a `pnpm tauri dev` run copied
+    /// into its home, run from a dev tab) never takes an installed Marshell's hooks out of the real CLI configs. It
+    /// opens the folders the CLI home variables name only when `MARSHELL_HOME` names a scratch home (a live check):
+    /// on a plain run they are the person's real configs.
+    fence: Option<DevFence>,
+}
+
+impl Launch {
+    fn of(dev: bool, env: &dyn Fn(&str) -> Option<String>, os_profile: Option<PathBuf>) -> Self {
+        let set = env(&brand::env_var("HOME")).filter(|home| !home.is_empty());
+        let home_var = match &set {
+            None if dev => marshell_core::paths::dev_home_from(None, os_profile.clone())
+                .map(|home| home.to_string_lossy().into_owned()),
+            _ => set.clone(),
+        };
+        let scratch = marshell_core::paths::scratch_home_from(set.map(Into::into), os_profile.as_deref());
+        let fence = if dev {
+            DevFence::from_parts(env, os_profile.clone(), scratch)
+        } else {
+            None
+        };
+        Self {
+            home_var,
+            os_profile,
+            fence,
+        }
+    }
+
+    /// The variable `name` as a command reads it: `MARSHELL_HOME` is this run's, the rest as `env` has them.
+    fn var(&self, name: &str, env: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+        if name == brand::env_var("HOME") {
+            self.home_var.clone()
+        } else {
+            env(name)
+        }
+    }
+
+    /// This run's Marshell home: the one `MARSHELL_HOME` names as `var` reads it, else `~/.marshell`.
+    fn home(&self) -> Option<PathBuf> {
+        match &self.home_var {
+            Some(home) => Some(PathBuf::from(home)),
+            None => self
+                .os_profile
+                .as_ref()
+                .map(|profile| profile.join(brand::HOME_DIR_NAME)),
+        }
     }
 }
 
@@ -159,4 +206,69 @@ fn dev_fence() -> Option<marshell_core::config::guard::DevFence> {
 fn user_home() -> Option<PathBuf> {
     let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     std::env::var_os(var).filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn vars(pairs: &[(&str, String)]) -> impl Fn(&str) -> Option<String> + use<> {
+        let pairs: Vec<(String, String)> = pairs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
+        move |name: &str| pairs.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone())
+    }
+
+    /// A dev `marshell` with no `MARSHELL_HOME` takes `~/.marshell-dev`, as the app does, for every command and for
+    /// `uninstall`'s home, so it never touches an installed Marshell's `~/.marshell/bin`; and it is fenced. A release one
+    /// keeps `~/.marshell` and has no fence.
+    #[test]
+    fn a_dev_cli_with_no_home_set_takes_the_dev_home_and_is_fenced() {
+        let profile = PathBuf::from("profile");
+        let none = vars(&[("CODEX_HOME", "codex".into())]);
+        let dev = Launch::of(true, &none, Some(profile.clone()));
+        let dev_home = profile.join(".marshell-dev");
+        assert_eq!(dev.home(), Some(dev_home.clone()));
+        assert_eq!(
+            dev.var("MARSHELL_HOME", &none),
+            Some(dev_home.to_string_lossy().into_owned())
+        );
+        assert_eq!(dev.var("CODEX_HOME", &none), Some("codex".to_string()));
+        assert!(dev.fence.is_some());
+
+        let release = Launch::of(false, &none, Some(profile.clone()));
+        assert_eq!(release.home(), Some(profile.join(".marshell")));
+        assert_eq!(release.var("MARSHELL_HOME", &none), None);
+        assert!(release.fence.is_none());
+    }
+
+    /// A set `MARSHELL_HOME` wins in both builds.
+    #[test]
+    fn a_set_home_wins() {
+        let profile = PathBuf::from("profile");
+        let env = vars(&[("MARSHELL_HOME", "scratch-home".into())]);
+        for dev in [true, false] {
+            let launch = Launch::of(dev, &env, Some(profile.clone()));
+            assert_eq!(launch.home(), Some(PathBuf::from("scratch-home")));
+            assert_eq!(launch.var("MARSHELL_HOME", &env), Some("scratch-home".to_string()));
+        }
+    }
+
+    /// The owner's ruling (2026-12-05): a dev CLI's fence opens the folder `MARSHELL_CLAUDE_SETTINGS` (or another CLI
+    /// home variable) names only when `MARSHELL_HOME` names a scratch home, as a live check sets it. On a plain run,
+    /// and on the dev home a dev app hands its tabs, the variable names the person's real config.
+    #[test]
+    fn a_dev_cli_honours_the_cli_home_variables_only_beside_a_scratch_home() {
+        let root = tempfile::tempdir().unwrap();
+        let profile = root.path().join("me");
+        let settings = root.path().join("lc").join("claude.json");
+        let named = settings.to_string_lossy().into_owned();
+        let dev_home = profile.join(".marshell-dev").to_string_lossy().into_owned();
+        let scratch = root.path().join("lc").join("home").to_string_lossy().into_owned();
+        for (home, opens) in [(None, false), (Some(dev_home), false), (Some(scratch), true)] {
+            let mut pairs = vec![("MARSHELL_CLAUDE_SETTINGS", named.clone())];
+            pairs.extend(home.clone().map(|home| ("MARSHELL_HOME", home)));
+            let fence = Launch::of(true, &vars(&pairs), Some(profile.clone())).fence.unwrap();
+            assert_eq!(fence.claude_settings.is_some(), opens, "{home:?}");
+            assert_eq!(fence.real_named.contains(&settings), !opens, "{home:?}");
+        }
+    }
 }

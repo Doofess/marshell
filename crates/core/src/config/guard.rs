@@ -1612,6 +1612,153 @@ mod tests {
         }
     }
 
+    /// The guard a release build makes for `profile` with these projects open, and the same guard a dev build fences.
+    fn dev_pair(profile: &Path, projects: &[PathBuf], fence: DevFence) -> (Guard, Guard) {
+        let mh = profile.join(".marshell-dev");
+        let mut allowed = vec![profile.to_path_buf(), mh.join("agents"), mh.join("instructions")];
+        allowed.extend(projects.iter().cloned());
+        let release = Guard::new(allowed, vec![], mh);
+        let dev = release.clone().fenced(fence);
+        (release, dev)
+    }
+
+    /// `~\.claude` a junction to a dotfiles project outside the profile: the write lands in the project, but it is
+    /// still the real Claude Code settings, by the path as asked.
+    #[test]
+    fn a_dev_build_refuses_a_real_cli_folder_that_links_out_of_the_profile() {
+        let (dir, profile, _release, fence) = dev_setup();
+        let dotfiles = canonical(dir.path()).join("dotfiles");
+        fs::create_dir_all(dotfiles.join("claude")).unwrap();
+        if let Err(e) = link_dir(&profile.join(".claude"), &dotfiles.join("claude")) {
+            eprintln!("skipped: cannot create a junction here: {e}");
+            return;
+        }
+        let (release, dev) = dev_pair(&profile, std::slice::from_ref(&dotfiles), fence);
+        let file = profile.join(".claude").join("settings.json");
+        assert!(release.check(&file).is_ok());
+        assert_eq!(dev.check(&file), Err(Refusal::DevBuild));
+    }
+
+    /// `~\.claude\skills` a junction into a dotfiles project inside the profile: the project opens the place the write
+    /// lands, but the path as asked is in the real `.claude`.
+    #[test]
+    fn a_dev_build_refuses_a_link_inside_a_real_cli_folder() {
+        let (_dir, profile, _release, fence) = dev_setup();
+        let dotfiles = profile.join("dotfiles");
+        fs::create_dir_all(dotfiles.join("skills")).unwrap();
+        fs::create_dir_all(profile.join(".claude")).unwrap();
+        if let Err(e) = link_dir(&profile.join(".claude").join("skills"), &dotfiles.join("skills")) {
+            eprintln!("skipped: cannot create a junction here: {e}");
+            return;
+        }
+        let (release, dev) = dev_pair(&profile, std::slice::from_ref(&dotfiles), fence);
+        let file = profile
+            .join(".claude")
+            .join("skills")
+            .join("marshell")
+            .join("SKILL.md");
+        assert!(release.check(&file).is_ok());
+        assert_eq!(dev.check(&file), Err(Refusal::DevBuild));
+    }
+
+    /// `~\.claude\settings.json` a file link into a project: refused by the path as asked. A file link needs developer
+    /// mode or an administrator on Windows, so the test is skipped where it can't make one.
+    #[test]
+    fn a_dev_build_refuses_a_real_cli_file_that_links_into_a_project() {
+        let (dir, profile, _release, fence) = dev_setup();
+        let dotfiles = canonical(dir.path()).join("dotfiles");
+        fs::create_dir_all(&dotfiles).unwrap();
+        fs::create_dir_all(profile.join(".claude")).unwrap();
+        fs::write(dotfiles.join("settings.json"), "{}").unwrap();
+        let link = profile.join(".claude").join("settings.json");
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_file(dotfiles.join("settings.json"), &link);
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink(dotfiles.join("settings.json"), &link);
+        if let Err(e) = made {
+            eprintln!("skipped: cannot create a file link here: {e}");
+            return;
+        }
+        let (release, dev) = dev_pair(&profile, std::slice::from_ref(&dotfiles), fence);
+        assert!(release.check(&link).is_ok());
+        assert_eq!(dev.check(&link), Err(Refusal::DevBuild));
+    }
+
+    /// Every link along the way counts, not only the first and the last name: a project's link into a closed folder of
+    /// the profile, itself a link back out to another project, is refused.
+    #[test]
+    fn a_dev_build_checks_every_link_along_the_way() {
+        let (dir, profile, _release, fence) = dev_setup();
+        let outside = canonical(dir.path());
+        let (project, other) = (outside.join("proj"), outside.join("other"));
+        fs::create_dir_all(&project).unwrap();
+        fs::create_dir_all(other.join("x")).unwrap();
+        let made = link_dir(&profile.join("notes"), &other.join("x"))
+            .and_then(|()| link_dir(&project.join("a"), &profile.join("notes")));
+        if let Err(e) = made {
+            eprintln!("skipped: cannot create a junction here: {e}");
+            return;
+        }
+        let (release, dev) = dev_pair(&profile, &[project.clone(), other], fence);
+        let file = project.join("a").join("x.md");
+        assert!(release.check(&file).is_ok());
+        assert_eq!(dev.check(&file), Err(Refusal::DevBuild));
+    }
+
+    /// A project that is a link stays open by the path as asked: the fence closes the real CLI folders, not a project
+    /// because of how it is reached.
+    #[test]
+    fn a_dev_build_still_writes_a_project_that_is_a_link() {
+        let (dir, profile, _release, fence) = dev_setup();
+        let real = canonical(dir.path()).join("real");
+        fs::create_dir_all(&real).unwrap();
+        if let Err(e) = link_dir(&profile.join("proj"), &real) {
+            eprintln!("skipped: cannot create a junction here: {e}");
+            return;
+        }
+        let (_release, dev) = dev_pair(&profile, &[profile.join("proj")], fence);
+        for file in [
+            profile.join("proj").join("AGENTS.md"),
+            profile.join("proj").join(".claude").join("settings.json"),
+        ] {
+            assert!(dev.check(&file).is_ok(), "{}", file.display());
+        }
+    }
+
+    /// A dev build refuses a distro's agent folders in its usual homes by the path's shape alone, with no lookup: a
+    /// project at the home itself, in a fresh `~/.marshell-dev`, opens none of them. The project's own files stay
+    /// open.
+    #[cfg(windows)]
+    #[test]
+    fn a_dev_build_refuses_any_distros_agent_folders_by_shape() {
+        let (_dir, _profile, release, fence) = dev_setup();
+        let home = r"\\wsl.localhost\MarshellTestDistro\home\me";
+        let root = r"\\wsl$\MarshellTestDistro\root";
+        let release = release.with_unread(&[PathBuf::from(home), PathBuf::from(root)]);
+        let dev = release.clone().fenced(fence);
+        for file in [
+            format!(r"{home}\.claude\settings.json"),
+            format!(r"{home}\.codex\hooks.json"),
+            format!(r"{home}\.gemini\config\hooks.json"),
+            format!(r"{home}\.qwen\settings.json"),
+            format!(r"{home}\.copilot\settings.json"),
+            format!(r"{home}\.claude.json"),
+            r"\\wsl.localhost\MarshellTestDistro\home\me\.codex\config.toml".to_string(),
+            r"\\?\UNC\wsl.localhost\MarshellTestDistro\home\me\.claude\settings.json".to_string(),
+            format!(r"{root}\.codex\config.toml"),
+        ] {
+            let file = PathBuf::from(&file);
+            assert!(release.check(&file).is_ok(), "{file:?}");
+            assert_eq!(dev.check(&file), Err(Refusal::DevBuild), "{file:?}");
+        }
+        for file in [
+            format!(r"{home}\proj\AGENTS.md"),
+            format!(r"{home}\proj\.claude\settings.json"),
+        ] {
+            assert!(dev.check(Path::new(&file)).is_ok(), "{file}");
+        }
+    }
+
     /// `USERPROFILE` above the real profile, or at a drive's root, is no scratch profile: it opens nothing beside the
     /// profile either.
     #[test]
