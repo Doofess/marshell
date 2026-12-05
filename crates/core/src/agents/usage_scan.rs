@@ -4,6 +4,7 @@
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread::{Scope, ScopedJoinHandle};
 
 use crate::doctor::usage::{AgentStore, Cursor, Event};
 
@@ -137,34 +138,73 @@ pub(crate) fn read_changed(
     })
 }
 
+/// How the readers' threads are started: the seam where a test makes starting one fail.
+trait Spawn {
+    fn spawn<'s, 'e, T: Send + 's>(
+        &self,
+        scope: &'s Scope<'s, 'e>,
+        f: impl FnOnce() -> T + Send + 's,
+    ) -> std::io::Result<ScopedJoinHandle<'s, T>>;
+}
+
+/// The operating system's threads.
+struct Threads;
+
+impl Spawn for Threads {
+    fn spawn<'s, 'e, T: Send + 's>(
+        &self,
+        scope: &'s Scope<'s, 'e>,
+        f: impl FnOnce() -> T + Send + 's,
+    ) -> std::io::Result<ScopedJoinHandle<'s, T>> {
+        std::thread::Builder::new().spawn_scoped(scope, f)
+    }
+}
+
 /// `read` over every item, on up to `READERS` threads, with the answers in the items' order.
 pub(crate) fn read_each<I: Sync, R: Send>(items: &[I], read: impl Fn(&I) -> R + Sync) -> Vec<R> {
+    read_each_on(&Threads, items, read)
+}
+
+/// `read_each`, with its threads started by `threads`.
+fn read_each_on<I: Sync, R: Send>(threads: &impl Spawn, items: &[I], read: impl Fn(&I) -> R + Sync) -> Vec<R> {
     let workers = READERS.min(items.len());
     if workers <= 1 {
         return items.iter().map(read).collect();
     }
     let next = AtomicUsize::new(0);
     let mut out: Vec<Option<R>> = std::iter::repeat_with(|| None).take(items.len()).collect();
+    // Takes the next item not yet taken until none is left, so however many run it, each item is read once.
+    let work = || {
+        let mut got = Vec::new();
+        loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            let Some(item) = items.get(i) else { break };
+            got.push((i, read(item)));
+        }
+        got
+    };
     std::thread::scope(|s| {
-        let handles: Vec<_> = (0..workers)
-            .map(|_| {
-                s.spawn(|| {
-                    let mut got = Vec::new();
-                    loop {
-                        let i = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(item) = items.get(i) else { break };
-                        got.push((i, read(item)));
-                    }
-                    got
-                })
-            })
-            .collect();
+        let mut handles = Vec::with_capacity(workers);
+        let mut here = Vec::new();
+        for _ in 0..workers {
+            match threads.spawn(s, work) {
+                Ok(h) => handles.push(h),
+                // The system can't create another thread now: what the started ones don't take is read here, in order.
+                Err(_) => {
+                    here = work();
+                    break;
+                }
+            }
+        }
         for h in handles {
             // A reader that panicked panics the scan, as it would have on one thread.
             let got = h.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
             for (i, r) in got {
                 out[i] = Some(r);
             }
+        }
+        for (i, r) in here {
+            out[i] = Some(r);
         }
     });
     out.into_iter().flatten().collect()
@@ -179,6 +219,42 @@ mod tests {
         let mut got = Vec::new();
         let cur = read_lines(path, from.clone(), |l, _| got.push(l.to_string())).unwrap();
         (got, cur)
+    }
+
+    /// Starts `ok` threads, then fails as the system does when it can't create one.
+    struct FailAfter {
+        ok: usize,
+        started: AtomicUsize,
+    }
+
+    impl Spawn for FailAfter {
+        fn spawn<'s, 'e, T: Send + 's>(
+            &self,
+            scope: &'s Scope<'s, 'e>,
+            f: impl FnOnce() -> T + Send + 's,
+        ) -> std::io::Result<ScopedJoinHandle<'s, T>> {
+            if self.started.fetch_add(1, Ordering::Relaxed) < self.ok {
+                Threads.spawn(scope, f)
+            } else {
+                Err(std::io::Error::other("no thread"))
+            }
+        }
+    }
+
+    // #321 review: a thread the system couldn't create panicked the scan. The files it would have read are read on the
+    // scan's own thread instead, with the same answers in the same order.
+    #[test]
+    fn a_reader_thread_that_cant_start_leaves_its_files_to_the_scan_itself() {
+        let items: Vec<usize> = (0..40).collect();
+        let want: Vec<String> = items.iter().map(|i| format!("file {i}")).collect();
+        for ok in 0..READERS {
+            let threads = FailAfter {
+                ok,
+                started: AtomicUsize::new(0),
+            };
+            let got = read_each_on(&threads, &items, |i| format!("file {i}"));
+            assert_eq!(got, want, "with {ok} of {READERS} threads started");
+        }
     }
 
     // #311: the scanners read a line at a time; what they find is what reading the whole new part found.
