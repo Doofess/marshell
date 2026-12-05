@@ -2050,4 +2050,43 @@ mod tests {
             }
         }
     }
+
+    /// `~\.claude` a junction to `.claude` in a dotfiles project: a write asked by the project's own path, with no link
+    /// along it, is still the real Claude Code settings. Only the closed folder's resolved name (`both_names`) sees it.
+    #[test]
+    fn a_dev_build_refuses_a_real_cli_folder_asked_by_its_link_target() {
+        let (dir, profile, _release, fence) = dev_setup();
+        let dotfiles = canonical(dir.path()).join("dotfiles");
+        fs::create_dir_all(dotfiles.join(".claude")).unwrap();
+        if let Err(e) = link_dir(&profile.join(".claude"), &dotfiles.join(".claude")) {
+            eprintln!("skipped: cannot create a junction here: {e}");
+            return;
+        }
+        let (release, dev) = dev_pair(&profile, std::slice::from_ref(&dotfiles), fence);
+        let file = dotfiles.join(".claude").join("settings.json");
+        assert!(release.check(&file).is_ok());
+        assert_eq!(dev.check(&file), Err(Refusal::DevBuild));
+    }
+
+    /// On a plain dev run `CODEX_HOME` names the real Codex config. When it names a link, a write asked by where the
+    /// link leads is refused too: `real_named` is matched by its resolved name (`both_names`).
+    #[test]
+    fn a_plain_dev_run_refuses_a_cli_home_variable_link_asked_by_its_target() {
+        let (dir, profile, _release, _fence) = dev_setup();
+        let outside = canonical(dir.path());
+        let (link, target) = (outside.join("codex-link"), outside.join("codex"));
+        fs::create_dir_all(&target).unwrap();
+        if let Err(e) = link_dir(&link, &target) {
+            eprintln!("skipped: cannot create a junction here: {e}");
+            return;
+        }
+        let link_text = link.to_string_lossy().into_owned();
+        let env = move |name: &str| (name == "CODEX_HOME").then(|| link_text.clone());
+        let fence = DevFence::from_parts(&env, Some(profile.clone()), false).unwrap();
+        // The guard opens the `CODEX_HOME` folder, as `for_home` does through `agent_homes`: where the link leads.
+        let (release, dev) = dev_pair(&profile, std::slice::from_ref(&link), fence);
+        let file = target.join("hooks.json");
+        assert!(release.check(&file).is_ok());
+        assert_eq!(dev.check(&file), Err(Refusal::DevBuild));
+    }
 }
