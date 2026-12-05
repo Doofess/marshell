@@ -18,6 +18,8 @@ use std::path::PathBuf;
 pub const MAX_CONFIG_BYTES: u64 = 4 * 1024 * 1024;
 /// What a refused file's detail says when it is over `MAX_CONFIG_BYTES`.
 pub const TOO_LARGE_DETAIL: &str = "The file is larger than 4 MiB.";
+/// What a refused file's detail says when a dev build's fence refuses it (#307).
+pub const DEV_BUILD_DETAIL: &str = "A dev build only writes configs inside its scratch folders.";
 
 /// One file of a ChangeSet, with the bytes it has now and the bytes it would have.
 #[derive(Debug, Clone)]
@@ -153,8 +155,21 @@ fn refuse<T>(reason: RefuseReason, detail: impl Into<String>) -> Result<T, Refus
 }
 
 /// Where a write to `path` lands (links followed), or why the guard refuses it. The first check of every file.
+/// A dev build's fence refusal gives way to the release rules' own (`Guard::check_unfenced`): a policy settings file,
+/// Marshell's own data or a path outside the allowed folders keeps its reason, and the dev-build sentence is shown only
+/// for a file a release build would write (#323's review). A path the fence refuses by its text alone
+/// (`Guard::fenced_by_text`: a share, a WSL distro's folder) keeps the dev-build sentence and is never resolved, since
+/// that could start a stopped distro (#323's review, round 3).
 fn locate(guard: &Guard, path: &std::path::Path) -> Result<PathBuf, Refused> {
-    let resolved = guard.check(path).map_err(|r| match r {
+    let checked = match guard.check(path) {
+        Err(Refusal::DevBuild) if guard.fenced_by_text(path) => Err(Refusal::DevBuild),
+        Err(Refusal::DevBuild) => match guard.check_unfenced(path) {
+            Err(release) => Err(release),
+            Ok(_) => Err(Refusal::DevBuild),
+        },
+        other => other,
+    };
+    let resolved = checked.map_err(|r| match r {
         Refusal::NotAbsolute => (
             RefuseReason::NotAbsolute,
             "The path must be absolute, with no .. parts.".to_string(),
@@ -174,6 +189,7 @@ fn locate(guard: &Guard, path: &std::path::Path) -> Result<PathBuf, Refused> {
             RefuseReason::MarshellOwn,
             "This is Marshell's own data folder.".to_string(),
         ),
+        Refusal::DevBuild => (RefuseReason::OutsideAllowed, DEV_BUILD_DETAIL.to_string()),
     })?;
     match resolve_link(&resolved) {
         Ok(target) => Ok(target),
@@ -796,5 +812,40 @@ mod tests {
         let got = refusal_of(&guard, &root, &root.join("elsewhere").join("x.json"));
         let want = "The path is outside the home folder and the project folders.".to_string();
         assert_eq!(got, (RefuseReason::OutsideAllowed, want));
+    }
+
+    /// A dev build's preview of a path the fence refuses by its text alone (not on a plain drive letter: a WSL
+    /// distro's share, a network share, a verbatim `\\?\` spelling) says the dev-build sentence and never resolves the
+    /// path for the release rules' reason, which could start a stopped distro (#323's review, round 3). The verbatim
+    /// spelling of a policy settings file shows it: resolved, it would be refused as managed.
+    #[cfg(windows)]
+    #[test]
+    fn a_dev_preview_of_a_path_fenced_by_its_text_says_dev_build_unresolved() {
+        use crate::config::guard::DevFence;
+        let (_dir, root, guard, _) = setup();
+        let managed = root.join("me").join(".claude").join("managed-settings.json");
+        let verbatim = PathBuf::from(format!(r"\\?\{}", managed.display()));
+        assert_eq!(
+            path_refusal(&guard, &verbatim),
+            Some("This is a managed or organization file.".to_string())
+        );
+        let dev = guard.fenced(DevFence {
+            profile: Some(root.join("me")),
+            roots: Vec::new(),
+            scratch_profile: None,
+            claude_settings: None,
+        });
+        for path in [
+            verbatim,
+            PathBuf::from(r"\\wsl.localhost\MarshellTestDistro\home\me\.codex\config.toml"),
+            PathBuf::from(r"\\marshell-test-server\share\.claude\settings.json"),
+        ] {
+            assert_eq!(
+                path_refusal(&dev, &path),
+                Some(DEV_BUILD_DETAIL.to_string()),
+                "{}",
+                path.display()
+            );
+        }
     }
 }
