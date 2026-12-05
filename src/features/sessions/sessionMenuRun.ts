@@ -41,6 +41,7 @@ export function menuFacts(
     paused: info !== undefined && info.state.kind === "running" && info.paused,
     unread: isUnread(info),
     markableUnread: canMarkUnread(info, row),
+    peekable: true,
   };
 }
 

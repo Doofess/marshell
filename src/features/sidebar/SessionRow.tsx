@@ -24,8 +24,8 @@ export type RowDrag = {
   dragging: boolean;
   onPointerDown: PointerEventHandler<HTMLDivElement>;
 };
-/** What a row does for Peek: Space on the focused row, and the mouse over or off the row. */
-export type RowPeek = { onOpen: (el: HTMLElement) => void; onHover: (el: HTMLElement) => void; onLeave: () => void };
+/** What a row does for Peek: Space on the focused row. (The row's menu has a Peek item too; a hover opens nothing.) */
+export type RowPeek = { onOpen: (el: HTMLElement) => void };
 /** F2: the name is a text box. */
 export type RowRename = { onCommit: (name: string) => void; onCancel: (opts: { refocus: boolean }) => void };
 
@@ -64,7 +64,7 @@ export function SessionRow({
   onSetup?: () => void;
   /** Right-click, Shift+F10 or the Menu key: where to open the row's menu. Left out, the row has no menu. */
   onMenu?: (anchor: { x: number; y: number }) => void;
-  /** Space opens Peek (focus goes into it); a mouse resting on the row opens it after a delay. Left out, the row has no Peek. */
+  /** Space opens Peek (focus goes into it). Left out, the row has no Peek. */
   peek?: RowPeek;
 }) {
   const caution = modeCaution(row.mode);
@@ -116,8 +116,6 @@ export function SessionRow({
           onMenu({ x: e.clientX, y: e.clientY });
         })
       }
-      onPointerEnter={peek && !rename ? (e) => e.pointerType === "mouse" && peek.onHover(e.currentTarget) : undefined}
-      onPointerLeave={peek ? () => peek.onLeave() : undefined}
       onKeyDown={
         (onMenu || onSelect || peek) &&
         ((e) => {

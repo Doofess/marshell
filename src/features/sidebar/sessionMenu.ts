@@ -29,6 +29,8 @@ export type SessionMenuFacts = {
   unread?: boolean;
   /** The terminal is read and has a finished turn, and its status isn't limited: Mark unread is offered. */
   markableUnread?: boolean;
+  /** The window can read the terminal's screen: Peek is offered. */
+  peekable?: boolean;
 };
 
 /** The label an Ended elevated row's Resume takes (the button, the row menu and the palette); undefined keeps "Resume". */
@@ -38,6 +40,8 @@ export const resumeLabel = (elevated: boolean | undefined): string | undefined =
 export function sessionMenuItems(facts: SessionMenuFacts, os: Os): MenuItem[] {
   const shortcut = (id: string) => shortcutLabel(commandById(id).binding!, os);
   const items: MenuItem[] = [{ id: "rename", label: "Rename", shortcut: shortcut("rename") }];
+  // Space on the focused row opens it too; it is not a keymap command, so its hint is written out.
+  if (facts.peekable) items.push({ id: "peek", label: "Peek", shortcut: "Space" });
   // As mail has it: the one that applies, never both.
   if (facts.unread) items.push({ id: "mark-read", label: "Mark read" });
   else if (facts.markableUnread) items.push({ id: "mark-unread", label: "Mark unread" });

@@ -2,6 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { nameContainsLabel } from "../../lib/labelInName";
 import type { RowModel } from "../sidebar/types";
+import { fontStack } from "../terminal/terminalFont";
 import { Peek, showNewest } from "./Peek";
 
 const row = { id: "t6", project: "my-app", name: "api-server" } as RowModel;
@@ -26,6 +27,14 @@ describe("Peek", () => {
   it("keeps the dialog's name containing what its controls show (the pre has no label of its own)", () => {
     const pre = /<pre[\s\S]*<\/pre>/.exec(html(["x"]))![0];
     expect(nameContainsLabel(pre)).toBe(true);
+  });
+  it("draws in the terminal's font stack when it is given one, and keeps its own size", () => {
+    const font = fontStack("Cascadia Code", "JetBrainsMono Nerd Font");
+    const h = renderToStaticMarkup(<Peek row={row} rows={["x"]} font={font} at={{ x: 10, y: 20 }} onClose={() => {}} />);
+    expect(h).toContain(`--peek-font:${font.replaceAll('"', "&quot;")}`);
+    expect(h).toContain("--peek-x:10px");
+    expect(h).not.toContain("font-size");
+    expect(html(["x"])).not.toContain("--peek-font");
   });
   it("opens scrolled to the newest row, since 30 rows overflow the popover (live check, 3d)", () => {
     const screen = { scrollTop: 0, scrollHeight: 588 };

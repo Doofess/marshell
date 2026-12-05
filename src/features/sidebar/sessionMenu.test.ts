@@ -180,6 +180,20 @@ describe("Bookmark", () => {
   });
 });
 
+describe("Peek", () => {
+  it("is an item right after Rename with the hint Space, as Rename has F2", () => {
+    const facts = { ...all, peekable: true };
+    expect(ids(facts).slice(0, 2)).toEqual(["rename", "peek"]);
+    expect(sessionMenuItems(facts, "windows")[1]).toEqual({ id: "peek", label: "Peek", shortcut: "Space" });
+  });
+  it("is left out of a menu whose facts do not offer it, and offered by the window's facts", () => {
+    expect(ids(all)).not.toContain("peek");
+    expect(ids(none)).not.toContain("peek");
+    const row = FIXTURES[0]!;
+    expect(menuFacts(row.id, { infos: [], rows: [row], profiles: [] }).peekable).toBe(true);
+  });
+});
+
 describe("modeMenuItems for an agent that maps only some modes", () => {
   it("lists only the offered ones, in MODES order", () => {
     const items = modeMenuItems("manual", ["manual", "plan", "bypass"]);

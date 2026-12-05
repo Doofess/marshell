@@ -58,6 +58,7 @@ export function Sidebar({
   renderCard,
   onJumpRequest,
   readScreen,
+  peekFont,
   onPeekClose,
 }: {
   rows: RowModel[];
@@ -68,6 +69,8 @@ export function Sidebar({
   onJumpRequest?: (request: ApprovalRequest) => void;
   /** A session's last rows as text, for Peek. Left out, rows have no Peek. */
   readScreen?: (id: string) => Promise<string[]>;
+  /** The terminal's font stack, which Peek's text is drawn in. Left out, the app's mono font. */
+  peekFont?: string;
   /** Esc closed Peek: put focus back in the terminal. */
   onPeekClose?: () => void;
   height: number;
@@ -238,7 +241,7 @@ export function Sidebar({
       onSelect={onSelect && (() => onSelect(r.id))}
       onReview={onReview && (() => onReview(r.id))}
       onSetup={onSetup && (() => onSetup(r.id))}
-      peek={readScreen ? { onOpen: (el) => peek.openFromKey(r.id, el), onHover: (el) => peek.hoverRow(r.id, el), onLeave: peek.leaveRow } : undefined}
+      peek={readScreen ? { onOpen: (el) => peek.open(r.id, el) } : undefined}
       onMenu={
         menuItems &&
         ((anchor) => {
@@ -261,7 +264,7 @@ export function Sidebar({
         role="listbox"
         aria-label="Terminals"
         onKeyDown={(e) => {
-          // Esc on a row while Peek is open (a hover opened it): close it and go back to the terminal.
+          // Esc on a row while Peek is open: close it and go back to the terminal.
           if (e.key === "Escape" && peek.state && !e.defaultPrevented) {
             e.preventDefault();
             closePeek();
@@ -283,7 +286,7 @@ export function Sidebar({
       {panel && shell && <ShellPanel height={panel.height} collapsed={panel.collapsed} auto={panel.auto} cwd={shell.cwd} shellName={shell.shellName} os={shell.os} terminal={shell.terminal} failed={shell.failed} onRetry={shell.onRetry} openDisabled={shell.openDisabled} onToggle={shell.onToggle} onOpenAsSession={shell.onOpenAsSession} />}
       {peek.state && (() => {
         const r = rows.find((x) => x.id === peek.state!.id);
-        return r ? <Peek row={r} rows={peek.state.rows} failed={peek.state.failed} focusOnOpen={peek.state.via === "key"} at={peek.state.at} onClose={closePeek} onPointerEnter={peek.hoverPeek} onPointerLeave={peek.leavePeek} /> : null;
+        return r ? <Peek row={r} rows={peek.state.rows} failed={peek.state.failed} font={peekFont} at={peek.state.at} onClose={closePeek} /> : null;
       })()}
       {menu && menuValid && onMenuRun !== undefined && (
         <ContextMenu
@@ -292,6 +295,12 @@ export function Sidebar({
           anchor={menu.anchor}
           onRun={(itemId) => {
             setMenu(null);
+            // Peek is the sidebar's own: it opens beside the row, and focus goes into it as for Space.
+            if (itemId === "peek") {
+              const rowEl = root.current?.querySelector<HTMLElement>(`[data-nav-row="${menu.id}"]`);
+              if (rowEl) peek.open(menu.id, rowEl);
+              return;
+            }
             onMenuRun(menu.id, itemId, menu.anchor);
           }}
           onClose={({ refocus }) => {

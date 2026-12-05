@@ -145,7 +145,7 @@ import { ReviewSheet } from "../tasks/ReviewSheet";
 import { reviewApi } from "../tasks/reviewRun";
 import { jumpWords } from "../terminal/promptMarks";
 import { terminalFocusProps } from "../terminal/terminalFocus";
-import { resolveTerminalFont } from "../terminal/terminalFont";
+import { fontStack, resolveTerminalFont } from "../terminal/terminalFont";
 import { TerminalView, type TerminalThemeProp } from "../terminal/TerminalView";
 import { arrivalAnnouncement, type Notice } from "../window/announce";
 import { sidebarMode } from "../window/layout";
@@ -2869,6 +2869,7 @@ export function LiveApp() {
           renderCard={(r) => liveCard(r)}
           onJumpRequest={jumpToRequest}
           readScreen={endpoint ? (id) => peekScreen(endpoint, id) : undefined}
+          peekFont={fontStack(terminalFont.family, terminalFont.wtFamily)}
           onPeekClose={() => actions.focusTerminal()}
           drawer={drawerRequest !== undefined}
           drawerCard={drawerRequest && liveCard(drawerRequest, true)}

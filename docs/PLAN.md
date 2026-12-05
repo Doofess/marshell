@@ -186,7 +186,7 @@ Stories are fed by `fake-agent` scenario scripts, so the same 5-agent run drives
 
 The full text is in the tooltip and the screen-reader label.
 
-**Hover never changes row height.** Hover shows the ring tooltip, and Peek after 350 ms. **Expanded** (opened with → or the disclosure control, remembered per row) adds:
+**Hover never changes row height.** Hover shows the ring tooltip and nothing else: Peek opens from Space on a focused row or from the **Peek** item of the row's right-click menu (hint "Space"), never from a hover. **Expanded** (opened with → or the disclosure control, remembered per row) adds:
 - a meta line: model · effort · `Plan` pill · mode caution · subagents
 - the recap with its age
 - `84k / 200k · 312k in · 48k out · $1.20`
@@ -285,7 +285,7 @@ Decided 2026-10-15: **Marshell sets the mode**, the same five for every agent CL
 - **Glance:** the taskbar badge reads "2", and the lane reads "Needs you · 2".
 - **Jump:** Ctrl+Shift+N focuses the oldest card.
 - **Act:** Y. The next card auto-targets but does **not** take focus, so pressing Ctrl+Shift+N again is a conscious choice.
-- Space opens Peek on any row, and Esc returns you to your terminal.
+- Space opens Peek on any row, as does the **Peek** item of the row's right-click menu (shown with the hint Space, after Rename), reached by keyboard through the Menu key or Shift+F10. Esc closes it and returns you to your terminal; a click outside closes it too. A hover opens nothing. Its text is plain, without colours, at Peek's own size, in the terminal's font family (Appearance's font, else Windows Terminal's, else the bundled one).
 
 **Doctor fix and undo:**
 1. "Fix 4 issues" opens a sheet with the combined diff, grouped by file.
@@ -880,7 +880,7 @@ Decisions from the 2026-10-10 coverage audit (`docs/superpowers/plan-coverage-au
      7. The live check and its fixes are in docs/research/drop-paste-capture.md.
    - **Window frame (2026-10-17).** Windows runs frameless with the system shadow and rounded corners, and the 40 px bar is the title bar: its empty space drags the window, double-click maximizes or restores, and Maximize becomes Restore while maximized. Snap Layouts' hover flyout on Maximize is a follow-up, because the buttons are HTML and Windows does not see a maximize button; Win+Z and edge snapping work. macOS and Linux keep their native frames.
    - **Session row menu (2026-10-17).**
-     1. Right-clicking a session row, or Shift+F10 or the Menu key on a focused row, opens its menu: Rename (F2), Split into a pane, Resume, Review changes (Ctrl+Shift+R), then Close (Ctrl+Shift+W) after a separator. On macOS the shortcuts show as Cmd+key. (Split into a pane: replaced by slice 6q decision 2.)
+     1. Right-clicking a session row, or Shift+F10 or the Menu key on a focused row, opens its menu: Rename (F2), Peek (Space; the item replaced Peek's 350 ms hover), Split into a pane, Resume, Review changes (Ctrl+Shift+R), then Close (Ctrl+Shift+W) after a separator. On macOS the shortcuts show as Cmd+key. (Split into a pane: replaced by slice 6q decision 2.)
      2. An item that doesn't apply is hidden, never disabled: Split only for a session not already in a pane on screen while a pane is free, Resume only on an exited or ended row, Review changes only on a task row. (The Split rule: replaced by slice 6q decision 2.)
      3. Opening the menu does not select the row, so Split can bring a session that isn't shown into a pane. Every item acts on the row the menu was opened from. Close on an unselected agent that needs the confirm bar selects it first. (The Split part: replaced by slice 6q decision 2.)
      4. Arrows move with wrap-around, Home and End jump, Enter or Space runs, typing a letter jumps to the item that starts with it. Esc closes and returns focus to the row; Tab or a click outside closes without moving focus. The menu closes by itself if its row goes away. It stays fully on screen near the window's edges.
@@ -990,7 +990,7 @@ Decisions from the 2026-10-10 coverage audit (`docs/superpowers/plan-coverage-au
      4. The needs-you sound uses rodio (approved as a new dependency) with one bundled sound. It plays when a session starts needing you while Marshell isn't the focused window, and a Settings switch mutes it. (Superseded by 9.)
      5. The consent card's "Approve from anywhere" toggle, which installs the PermissionRequest hook, is on by default. An install without it shows "Approve from anywhere: off · Set up" in Settings → Agents, which opens the same card with its diff. Nothing is added silently.
      6. The security review gate is a dedicated Opus security review of the branch against ADR 0001, separate from the whole-branch review. Its findings are fixed with a test that fails first, and ADR 0001 gains a "Reviewed for 3d" section.
-     7. Peek shows the session's last 30 rows from the core's screen parser as plain monospace text, without colours, through a new token-guarded route.
+     7. Peek shows the session's last 30 rows from the core's screen parser as plain text in the terminal's font family, without colours, through a new token-guarded route.
      8. The taskbar overlay shows the needs-you count whenever it is above 0. The window flashes and the sound plays only when a session starts needing you while Marshell isn't focused. Muted sessions don't flash or sound.
      9. The needs-you sound is Windows' own notification sound (`PlaySound` with the `Notification.Default` alias and no fallback beep), not a tone of Marshell's own: the synthesised chime sounded harsh in the live check. It follows the user's sound scheme and volume, stays on by default, and the Settings switch still mutes it. rodio is dropped from 3d; macOS and Linux get their system sound when those platforms are built (2026-10-19, after the live check).
    - **Slice 3e decisions (2026-10-20).**
@@ -2629,7 +2629,7 @@ Decisions from the 2026-10-10 coverage audit (`docs/superpowers/plan-coverage-au
           - The notifier and the attention that bells raise go by the same report. With the window focused, the notifier still sends no banner or sound, whatever is on screen (`crates/core/src/notify/engine.rs`). The report changes two things once the window loses focus. Time a terminal spent covered or scrolled up counts as out of sight for the 30 s before a Done banner. A reminder about a request for a covered terminal isn't dropped. A bell's attention on a covered or scrolled-up terminal stays until it is seen.
           - The sidebar's and the rail's selected marks keep their own list, which doesn't change.
         - **Seen takes no minimum time.** A terminal is seen as soon as the core hears the report, which the app sends at most every 200 ms.
-        - **Peek doesn't count as seen.** Peek also opens after a 350 ms hover, so a pointer passing over the list would clear terminals by accident. Mark read covers a terminal the person peeked at and already knows about.
+        - **Peek doesn't count as seen.** Peek is an explicit act (Space or the row menu's Peek item), and a rule that counted it as seen would clear terminals the person only glanced at. Mark read covers a terminal the person peeked at and already knows about.
         - **Text sent with `marshell send` doesn't count as seen.** It clears a bell's attention, as it does today.
         - **Next unread skips the terminal on screen,** so a quick second press doesn't come back to it before the core hears it was seen.
           - On arrival it scrolls the terminal to its last line, so the result is in view and the turn is seen.
