@@ -432,6 +432,19 @@ const DEFAULT_FOLDER_WAIT: Duration = Duration::from_secs(2);
 #[cfg(test)]
 static DEFAULT_FOLDER_LAG: std::sync::Mutex<Option<(PathBuf, Duration)>> = std::sync::Mutex::new(None);
 
+/// `dir` as text when a folder is there now. Looked at off the async threads and for at most 2 seconds: a folder on a
+/// dead mapped drive reads as not there.
+async fn folder_there(dir: PathBuf) -> Option<String> {
+    let looked = tokio::task::spawn_blocking(move || {
+        before_default_folder_check(&dir);
+        dir.is_dir().then(|| dir.to_string_lossy().into_owned())
+    });
+    match tokio::time::timeout(DEFAULT_FOLDER_WAIT, looked).await {
+        Ok(Ok(found)) => found,
+        _ => None,
+    }
+}
+
 fn before_default_folder_check(_dir: &Path) {
     #[cfg(test)]
     {
@@ -790,14 +803,18 @@ impl AppState {
     /// The default folder when a folder is there now. Looked at off the async threads and for at most 2 seconds: a
     /// folder on a dead mapped drive reads as not there.
     pub(crate) async fn default_folder_now(&self) -> Option<String> {
-        let dir = self.default_folder_path()?;
-        let looked = tokio::task::spawn_blocking(move || {
-            before_default_folder_check(&dir);
-            dir.is_dir().then(|| dir.to_string_lossy().into_owned())
-        });
-        match tokio::time::timeout(DEFAULT_FOLDER_WAIT, looked).await {
-            Ok(Ok(found)) => found,
-            _ => None,
+        folder_there(self.default_folder_path()?).await
+    }
+    /// Whether Marshell's own folder is there but couldn't be written to, and the question to the person is open on
+    /// it: the dialog then says it can't be written to, rather than that it couldn't be made.
+    pub(crate) async fn default_folder_unwritable(&self) -> bool {
+        let own = self.0.default_folder.clone();
+        if !self.default_folder_needs_choice() {
+            return false;
+        }
+        match own {
+            Some(dir) => folder_there(dir).await.is_some(),
+            None => false,
         }
     }
     /// Pins the Claude Code version that the live status gate and the setup route see, so a test never runs a
@@ -2095,6 +2112,32 @@ mod tests {
             st.default_folder_now().await,
             Some(chosen.to_string_lossy().into_owned())
         );
+    }
+
+    /// The question to the person says whether the folder is missing or there and can't be written to.
+    #[tokio::test]
+    async fn the_default_folder_answer_says_a_folder_that_is_there_cannot_be_written_to() {
+        let home = tempfile::tempdir().unwrap();
+        let own = home.path().join("Marshell");
+        let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new())
+            .with_default_folder(own.clone());
+        st.set_default_folder_usable(false);
+        st.0.settings.lock().unwrap().default_folder_asked = false;
+
+        // Not there: it couldn't be made.
+        let a = settings::default_folder(axum::extract::State(st.clone())).await.0;
+        assert!(a.needs_choice && !a.exists && !a.unwritable);
+
+        // There, but the probe failed: it can't be written to.
+        std::fs::create_dir_all(&own).unwrap();
+        let a = settings::default_folder(axum::extract::State(st.clone())).await.0;
+        assert_eq!(a.path.as_deref(), Some(own.to_string_lossy().as_ref()));
+        assert!(a.needs_choice && !a.exists && a.unwritable);
+
+        // Usable again: neither.
+        st.set_default_folder_usable(true);
+        let a = settings::default_folder(axum::extract::State(st)).await.0;
+        assert!(!a.needs_choice && a.exists && !a.unwritable);
     }
 
     #[test]

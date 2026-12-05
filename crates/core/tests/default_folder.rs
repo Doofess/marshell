@@ -201,12 +201,12 @@ async fn default_folder_answers_path_exists_and_chosen() {
     let app = router(state_in(&tmp.path().join("home"), Some(own.clone())));
     assert_eq!(
         json_get(&app, "/v1/default-folder").await,
-        serde_json::json!({ "path": text(&own), "exists": false, "chosen": false, "needs_choice": false })
+        serde_json::json!({ "path": text(&own), "exists": false, "chosen": false, "needs_choice": false, "unwritable": false })
     );
     std::fs::create_dir_all(&own).unwrap();
     assert_eq!(
         json_get(&app, "/v1/default-folder").await,
-        serde_json::json!({ "path": text(&own), "exists": true, "chosen": false, "needs_choice": false })
+        serde_json::json!({ "path": text(&own), "exists": true, "chosen": false, "needs_choice": false, "unwritable": false })
     );
     let settings = Settings {
         default_folder: Some(text(&other)),
@@ -215,7 +215,7 @@ async fn default_folder_answers_path_exists_and_chosen() {
     assert_eq!(put_settings(&app, &settings).await.0, StatusCode::OK);
     assert_eq!(
         json_get(&app, "/v1/default-folder").await,
-        serde_json::json!({ "path": text(&other), "exists": true, "chosen": true, "needs_choice": false })
+        serde_json::json!({ "path": text(&other), "exists": true, "chosen": true, "needs_choice": false, "unwritable": false })
     );
 }
 
@@ -225,7 +225,7 @@ async fn a_core_with_no_default_folder_answers_none() {
     let app = router(state_in(&tmp.path().join("home"), None));
     assert_eq!(
         json_get(&app, "/v1/default-folder").await,
-        serde_json::json!({ "path": null, "exists": false, "chosen": false, "needs_choice": false })
+        serde_json::json!({ "path": null, "exists": false, "chosen": false, "needs_choice": false, "unwritable": false })
     );
 }
 
@@ -237,7 +237,7 @@ async fn a_file_where_the_default_folder_should_be_is_reported_missing() {
     let app = router(state_in(&tmp.path().join("home"), Some(own.clone())));
     assert_eq!(
         json_get(&app, "/v1/default-folder").await,
-        serde_json::json!({ "path": text(&own), "exists": false, "chosen": false, "needs_choice": false })
+        serde_json::json!({ "path": text(&own), "exists": false, "chosen": false, "needs_choice": false, "unwritable": false })
     );
     let tab = create(&app, serde_json::json!({})).await;
     assert_eq!(cwd_of(&app, &tab).await, home_text());
@@ -265,7 +265,7 @@ async fn put_takes_a_default_folder_that_is_there() {
     assert_eq!(put_settings(&app, &settings).await.0, StatusCode::OK);
     assert_eq!(
         json_get(&app, "/v1/default-folder").await,
-        serde_json::json!({ "path": text(&chosen), "exists": true, "chosen": true, "needs_choice": false })
+        serde_json::json!({ "path": text(&chosen), "exists": true, "chosen": true, "needs_choice": false, "unwritable": false })
     );
 }
 
@@ -314,7 +314,7 @@ async fn going_back_to_marshells_folder_makes_it() {
     assert!(own.is_dir(), "going back to Marshell's folder did not make it");
     assert_eq!(
         json_get(&app, "/v1/default-folder").await,
-        serde_json::json!({ "path": text(&own), "exists": true, "chosen": false, "needs_choice": false })
+        serde_json::json!({ "path": text(&own), "exists": true, "chosen": false, "needs_choice": false, "unwritable": false })
     );
 }
 
@@ -422,7 +422,7 @@ async fn a_folder_that_cannot_be_made_asks_the_person_to_choose_once() {
     let core = start(config(&home, Some(own.clone()))).await.unwrap();
     assert_eq!(
         answer_of(&core).await,
-        serde_json::json!({ "path": text(&own), "exists": false, "chosen": false, "needs_choice": true })
+        serde_json::json!({ "path": text(&own), "exists": false, "chosen": false, "needs_choice": true, "unwritable": false })
     );
     // Nothing else is made in its place.
     assert!(!own.exists());
@@ -485,7 +485,7 @@ async fn a_chosen_folder_wins_and_nothing_is_asked() {
     let core = start(config(&home, Some(unmakeable(tmp.path())))).await.unwrap();
     assert_eq!(
         answer_of(&core).await,
-        serde_json::json!({ "path": text(&chosen), "exists": true, "chosen": true, "needs_choice": false })
+        serde_json::json!({ "path": text(&chosen), "exists": true, "chosen": true, "needs_choice": false, "unwritable": false })
     );
     core.shutdown();
 }

@@ -15,11 +15,13 @@ pub async fn default_folder(State(st): State<AppState>) -> Json<DefaultFolder> {
     let path = st.default_folder_named().map(|p| p.to_string_lossy().into_owned());
     let exists = st.default_folder_now().await.is_some();
     let needs_choice = st.default_folder_needs_choice();
+    let unwritable = st.default_folder_unwritable().await;
     Json(DefaultFolder {
         path,
         exists,
         chosen,
         needs_choice,
+        unwritable,
     })
 }
 
