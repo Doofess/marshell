@@ -54,6 +54,22 @@ describe("doctorReducer", () => {
     expect(s.phase).toBe("fixed");
     expect(s.report).toBe(DOCTOR_REPORT);
   });
+  // The #309 live check: after Apply the page kept the old report's "Checked" time while the core held the Apply run's report.
+  it("after a fix, takes the time of the run that follows it and keeps the rows the fix ticked off", () => {
+    const fixed = run(loaded(), { type: "planned", plan: DOCTOR_PLAN }, { type: "fixStarted" }, { type: "fixApplied", fix: UNDO_FIXED });
+    const after: DoctorReport = { ...DOCTOR_REPORT, items: [], checked_at_ms: DOCTOR_REPORT.checked_at_ms + 60_000 };
+    const s = run(fixed, { type: "reportLoaded", report: after });
+    expect(s.phase).toBe("fixed");
+    expect(s.report?.checked_at_ms).toBe(DOCTOR_REPORT.checked_at_ms + 60_000);
+    expect(s.report?.items).toBe(DOCTOR_REPORT.items);
+  });
+  it("after Undo, the run that follows it replaces the report, its time included", () => {
+    const fixed = run(loaded(), { type: "planned", plan: DOCTOR_PLAN }, { type: "fixStarted" }, { type: "fixApplied", fix: UNDO_FIXED });
+    const after: DoctorReport = { ...DOCTOR_REPORT, checked_at_ms: DOCTOR_REPORT.checked_at_ms + 60_000 };
+    const s = run(fixed, { type: "undone" }, { type: "runStarted" }, { type: "reportLoaded", report: after });
+    expect(s.phase).toBe("ready");
+    expect(s.report).toBe(after);
+  });
   it("reads the undo record when the page opens, after a restart, without leaving ready", () => {
     const s = run(loaded(), { type: "undoLoaded", fix: { ...UNDO_FIXED, restart: [] } });
     expect(s.phase).toBe("ready");

@@ -36,7 +36,7 @@ export type DoctorAction =
   | { type: "undone" };
 
 /**
- * A report that arrives during a fix, or after it, is not shown: the rows the fix ticked off stay on screen until Run again.
+ * A report that arrives during a fix, or after it, gives only its time: the rows the fix ticked off stay on screen until Run again.
  * The selection is the person's own across reports (`initialSelection` keeps the state of a row that was already listed).
  */
 export function doctorReducer(s: DoctorModel, a: DoctorAction): DoctorModel {
@@ -51,7 +51,8 @@ export function doctorReducer(s: DoctorModel, a: DoctorAction): DoctorModel {
       if (s.phase !== "running" || s.report) return s;
       return { ...s, report: a.report, selected: initialSelection(a.report) };
     case "reportLoaded":
-      if (s.phase === "fixing" || s.phase === "fixed") return s;
+      // The rows the fix ticked off stay, but "Checked" says when the newest run (the one Apply started) ended (#309 live check).
+      if (s.phase === "fixing" || s.phase === "fixed") return s.report && a.report.checked_at_ms > s.report.checked_at_ms ? { ...s, report: { ...s.report, checked_at_ms: a.report.checked_at_ms } } : s;
       return { ...s, phase: "ready", report: a.report, selected: initialSelection(a.report, s.report ? s.selected : undefined, s.report ?? undefined), failure: undefined };
     case "toggle": {
       const selected = new Set(s.selected);
