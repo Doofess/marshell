@@ -47,7 +47,8 @@ fn refused_file(path: String, reason: RefuseReason) -> ConfigFile {
 }
 
 /// Reads the file at `path` for the editor. Nothing is read for a path the guard refuses, except a
-/// managed file, which is readable but marked so the UI knows it can't be written.
+/// managed file and a real CLI config a dev build won't write, which are readable but marked so the UI knows they
+/// can't be written.
 fn read_file(guard: &Guard, given: String) -> ConfigFile {
     let path = Path::new(&given);
     let mut refused = None;
@@ -57,6 +58,7 @@ fn read_file(guard: &Guard, given: String) -> ConfigFile {
         Err(Refusal::OutsideAllowed) => return refused_file(given, RefuseReason::OutsideAllowed),
         Err(Refusal::MarshellOwn) => return refused_file(given, RefuseReason::MarshellOwn),
         Err(Refusal::Managed) => refused = Some(RefuseReason::Managed),
+        Err(Refusal::DevBuild) => refused = Some(RefuseReason::OutsideAllowed),
     }
     let mut file = ConfigFile {
         path: given.clone(),

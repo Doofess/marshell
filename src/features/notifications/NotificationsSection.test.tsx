@@ -101,4 +101,15 @@ describe("NotificationsView", () => {
     expect(group(withLink(true), "Notification centre")).toMatch(/<input[^>]*role="switch"[^>]*checked=""/);
     for (const none of [null, undefined]) expect(withLink(none)).not.toContain("Notification centre");
   });
+  it("fixes the switch off in a dev build and says it leaves links to the installed Marshell", () => {
+    const dev = group(renderToStaticMarkup(<NotificationsView settings={DEFAULTS} error={null} link={false} devBuild onChange={none} />), "Notification centre");
+    expect(dev).toMatch(/<input[^>]*role="switch"[^>]*disabled=""/);
+    expect(dev).not.toMatch(/<input[^>]*checked=""/);
+    expect(dev).toContain("A dev build leaves links to the installed Marshell.");
+    expect(dev).not.toContain("Adds a marshell:// link");
+    // A release build keeps its switch and its own reason.
+    const release = group(renderToStaticMarkup(<NotificationsView settings={DEFAULTS} error={null} link={false} onChange={none} />), "Notification centre");
+    expect(release).not.toMatch(/disabled=""/);
+    expect(release).not.toContain("A dev build leaves links");
+  });
 });

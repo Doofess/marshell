@@ -17,7 +17,7 @@
 //! dropping the last `ConfigService` drops the watcher, which ends its threads.
 
 use crate::auth::new_id;
-use crate::config::guard::{DistroHome, Guard};
+use crate::config::guard::{DevFence, DistroHome, Guard};
 use crate::config::hash::{hash_bytes, hash_file};
 use crate::config::managed::{self, Change};
 use crate::config::preview::{PlannedFile, path_refusal, plan, to_preview};
@@ -123,6 +123,8 @@ struct Shared {
     home: PathBuf,
     /// `None`: build `Guard::for_home` on every call, so a new project folder is seen.
     guard: Option<Guard>,
+    /// Set in a dev build (`fence_dev_build`): every guard this service makes is fenced with it.
+    dev_fence: Option<DevFence>,
     /// The distros whose home was looked up, kept for the life of the process. A preview does not outlive a restart,
     /// but the same lookup is made again when an undo names a file in a distro.
     distro_homes: Mutex<Vec<DistroHome>>,
@@ -185,9 +187,13 @@ impl Shared {
     }
 
     /// The guard of this moment: the open folders, plus the agent folders of each looked-up distro that is still
-    /// detected.
+    /// detected. In a dev build, fenced before the distros are added, so the fence sees them.
     fn guard(&self) -> Guard {
         let guard = self.guard.clone().unwrap_or_else(|| Guard::for_home(&self.home));
+        let guard = match &self.dev_fence {
+            Some(fence) => guard.fenced(fence.clone()),
+            None => guard,
+        };
         // The lock is let go before the profiles are read or any path is touched.
         let homes: Vec<DistroHome> = lock(&self.distro_homes).clone();
         if homes.is_empty() {
@@ -257,6 +263,7 @@ impl ConfigService {
                 snapshots: Snapshots::new(&home),
                 home,
                 guard,
+                dev_fence: None,
                 distro_homes: Mutex::new(Vec::new()),
                 detected_distros,
                 previews: Mutex::new(Previews::default()),
@@ -266,6 +273,14 @@ impl ConfigService {
                 managed: Mutex::new(()),
             }),
         }
+    }
+
+    /// Makes this a dev build's service: every write `fence` refuses is refused (`DevFence`). Called once, at start,
+    /// before the service is shared.
+    pub fn fence_dev_build(&mut self, fence: DevFence) {
+        Arc::get_mut(&mut self.shared)
+            .expect("fence_dev_build runs before the service is shared")
+            .dev_fence = Some(fence);
     }
 
     /// Records that `home` is `distro`'s home, so the agent folders in it can be written while the distro is detected.
@@ -1589,5 +1604,38 @@ mod tests {
         assert!(restore.can_apply);
         apply_shown(&e.svc, &restore).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), original);
+    }
+
+    /// A dev build's preview refuses a real CLI config and says why, in the words Set up and Settings show; the same
+    /// service without the fence (a release build) plans it.
+    #[test]
+    fn a_dev_build_preview_refuses_a_real_cli_config_and_says_why() {
+        use crate::config::guard::DevFence;
+        use crate::config::preview::DEV_BUILD_DETAIL;
+        use marshell_protocol::config::{FileStatus, RefuseReason};
+        let e = env();
+        let profile = e.root.join("me");
+        let settings = profile.join(".claude").join("settings.json");
+        let release = e.svc.preview(changeset(vec![edit(&settings, set("/a", "1"))]));
+        assert_eq!(release.files[0].status, FileStatus::Changes);
+
+        let guard = Guard::new(vec![e.root.clone()], vec![], e.home.clone());
+        let mut dev = ConfigService::with_guard(e.home.clone(), guard);
+        dev.fence_dev_build(DevFence {
+            profile: Some(profile),
+            scratch_profile: None,
+            claude_settings: None,
+            real_named: Vec::new(),
+        });
+        let preview = dev.preview(changeset(vec![edit(&settings, set("/a", "1"))]));
+        assert_eq!(
+            preview.files[0].status,
+            FileStatus::Refused {
+                reason: RefuseReason::OutsideAllowed,
+                detail: DEV_BUILD_DETAIL.to_string(),
+            }
+        );
+        assert!(!preview.can_apply);
+        assert!(!settings.exists());
     }
 }

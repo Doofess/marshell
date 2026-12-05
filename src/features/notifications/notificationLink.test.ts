@@ -36,10 +36,12 @@ describe("linkFocusSelector", () => {
 });
 
 describe("readNotificationLink", () => {
-  it("resolves what the command returns", async () => {
-    vi.mocked(invoke).mockResolvedValue(true);
-    expect(await readNotificationLink()).toBe(true);
+  it("resolves what the command returns: whether the link is on, and whether this is a dev build", async () => {
+    vi.mocked(invoke).mockResolvedValue({ on: true, devBuild: false });
+    expect(await readNotificationLink()).toEqual({ on: true, devBuild: false });
     expect(invoke).toHaveBeenCalledWith("notification_link");
+    vi.mocked(invoke).mockResolvedValue({ on: false, devBuild: true });
+    expect(await readNotificationLink()).toEqual({ on: false, devBuild: true });
   });
   it("resolves null when the command returns null", async () => {
     vi.mocked(invoke).mockResolvedValue(null);

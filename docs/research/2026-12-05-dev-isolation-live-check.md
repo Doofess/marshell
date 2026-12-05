@@ -1,0 +1,28 @@
+# Dev isolation live check (#221, #307, #310)
+
+- Date: 2026-12-05, 13:40 to 13:50 local time.
+- Build: `fix-dev-isolation` at 044c5ffa under `pnpm tauri dev` on Windows 11 Pro (10.0.26300), while the installed Marshell (`dev.marshell.app`, pid 33112, started 01:47) ran and the lead session ran inside it.
+- Home: three runs, each with CDP on port 9333 and its own scratch folder under the session scratchpad (`lc-deviso\a`, `a2`, `b`). A and A2 had a scratch `MARSHELL_HOME`, `CODEX_HOME`, `COPILOT_HOME` and `QWEN_HOME`, and `MARSHELL_CLAUDE_SETTINGS` and `CLAUDE_CONFIG_DIR` unset. B had `MARSHELL_HOME` and every CLI variable unset.
+- Data: nothing seeded. Onboarding was walked with Continue and Skip only; "Allow these changes" was never pressed.
+- How it was driven: `evaluate_script`, `take_snapshot` and `click` over the `webview` MCP server. No real mouse or keyboard input, no screenshots, no window focus change. The skill's `live-check.ps1 start` always sets `MARSHELL_CLAUDE_SETTINGS` and `CLAUDE_CONFIG_DIR`, so the runs used small launchers kept in the scratchpad (a copy of its `Start-DevApp` without those two, and for B without the scratch homes). They write the skill's `pids.json`, so its `tree` and `stop` ran unchanged.
+- Real files, before and after (SHA-256, read only): `~/.claude/settings.json` 8C25D8EE...FE9B5C, `~/.codex/config.toml` 2276B322...8A60AA and `~/.codex/hooks.json` 9C9EC61F...2631A, all unchanged. `~/.claude.json` 785ACB87... became D45C09CC... (expected: Claude Code rewrites it). `HKCU\Software\Classes\marshell` was absent before and after. `~/.claude/settings.json` modified time is unchanged (2026-12-05 08:38:05Z).
+
+## Results
+
+| Check | Result |
+| --- | --- |
+| #221: the dev app starts beside the installed one and doesn't hand off | Pass. In run A a new `marshell-app.exe` (pid 107808, its own cargo tree under root pid 109764) opened a CDP page `Marshell (http://localhost:1420/)`. The installed `marshell-app.exe` (pid 33112, created 01:47:19) was the same process before, during and after, with no new child of it. The same held for A2 and B. The single-instance key itself (`dev.marshell.app.dev`) was not read; the evidence is that three dev runs each got a window of their own. |
+| #221, run B: a plain dev run uses `~/.marshell-dev` | Pass. With `MARSHELL_HOME` unset, `~/.marshell-dev` did not exist before and was created at 13:46:09, with `bin`, `history`, `logs`, `run` and `shell`, and `run/endpoint.json` written at 13:46:09. `~/.marshell/run/endpoint.json` kept its mtime of 01:47:20 and `~/.marshell` its mtime of 08:23:11Z. The content of neither file was read. |
+| #307: Claude Code's Set up is refused in the real profile | Pass, in run A2 only. See finding 1. With `USERPROFILE` real and no `MARSHELL_CLAUDE_SETTINGS`, the Consent step reads "Marshell will not edit ~\.claude\settings.json: A dev build doesn't write your real CLI configs." and the same for `.claude\skills\marshell\SKILL.md`. "Allow these changes" was disabled (`disabled: true`); the other buttons were Skip and Back. Never pressed. |
+| #307: Antigravity's Set up is refused too | Pass (A2). "Marshell will not edit ~\.gemini\config\hooks.json: A dev build doesn't write your real CLI configs." and the same for `.gemini\config\skills\marshell\SKILL.md`. |
+| #307: Codex previews in its scratch `CODEX_HOME` | Pass. Run A: "Add 8 hook entries in ...\a\cx\hooks.json. Add the marshell skill in ...\a\home\.agents\skills\marshell\SKILL.md", with no refusal (the scratch `USERPROFILE` is allowed). Run A2: the same 8 hook entries in `...\a2\cx\hooks.json` are offered, while the skill at the real `~\.agents\skills\marshell\SKILL.md` is refused with the same sentence. Not applied. |
+| #307: Doctor's hooks fix | Not run. Doctor showed "no issues" in both runs, so it offered no hooks fix to preview. Onboarding's Consent step is the same preview path. |
+| #310: the `marshell:` link switch is off and disabled with the reason | Pass. Settings, Notifications: "Open terminals from the notification centre" is `checked: false`, `disabled: true`, and its `aria-describedby` text is "A dev build leaves links to the installed Marshell." `HKCU\Software\Classes\marshell` was absent before and after (`reg export` fails with "unable to find the specified registry key"). |
+| Console | Pass: the only message in each run is the issue "A form field element should have an id or name attribute" (count 1 to 2). No CSP violation, no uncaught error. |
+| Real files and processes | Pass. Hashes unchanged (see above). The installed app's pid 33112 is the only `marshell-app.exe` left. |
+
+## Findings
+
+1. **The brief's Run A can't reach a refusal for Claude Code as written.** With a scratch `USERPROFILE`, Claude Code's target is `<scratch>\home\.claude\settings.json`, not the real `~/.claude` (run A's Detected step showed it), so Set up is allowed there, as `DevFence` intends (`scratch_profile`). The refusal shows only when `USERPROFILE` is the real profile, which I ran as A2. A2 relies on the fence alone to keep Set up away from the real `~/.claude` and `~/.gemini`: it held, and the hashes agree. Not a bug; a note for whoever writes the next live check of the fence.
+2. **`live-check.ps1 start` can't leave `MARSHELL_CLAUDE_SETTINGS`, `CLAUDE_CONFIG_DIR` or the scratch homes unset.** It always sets them, so a plain-run check (the #221 default home, and the #307 case of variables unset) needs a launcher of its own. Not fixed; the setup writer may want a `-Plain` switch.
+3. **A plain dev run leaves a real `~/.marshell-dev` behind** (`bin`, `history`, `logs`, `run`, `shell`), as the owner's ruling intends. It is the lead's to keep or delete.
