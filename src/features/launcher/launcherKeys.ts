@@ -34,6 +34,14 @@ export function openList(lists: OpenLists, which: "shells" | "agents" | "modes",
   };
 }
 
+/**
+ * The mode list can be left open when its chip goes (a shell's answer drops the agent); it would reopen by itself with the next
+ * agent. Closes it while there is no mode chip to open; the same object when nothing changes.
+ */
+export function settleLists(lists: OpenLists, modeChip: boolean): OpenLists {
+  return lists.modesOpen && !modeChip ? { ...lists, modesOpen: false } : lists;
+}
+
 /** Sets the folder field's text, null to close it. Opening it closes the other lists, which would otherwise come back after a pick. */
 export function openFolder(lists: OpenLists, query: string | null): OpenLists {
   return query === null ? { ...lists, query } : { query, shellsOpen: false, agentsOpen: false, modesOpen: false };

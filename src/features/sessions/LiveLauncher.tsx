@@ -31,7 +31,7 @@ import { withColorScheme } from "../appearance/terminalSettings";
 import type { Project } from "../launcher/filter";
 import { Launcher, type TaskConfirm } from "../launcher/Launcher";
 import { typedPath, type PathCheck } from "../launcher/folderRows";
-import { openFolder, openList, type OpenLists } from "../launcher/launcherKeys";
+import { openFolder, openList, settleLists, type OpenLists } from "../launcher/launcherKeys";
 import { browseStart, startFolderName } from "../launcher/startFolder";
 import { effectiveAgent, firstAgent, offerFor } from "../launcher/shellAgents";
 import { offeredMode } from "../modes/sessionModes";
@@ -209,7 +209,12 @@ export function LiveLauncher({ detections, detectionFailed, endpoint, initialEle
   }, [endpoint, shell]);
 
   // After a pick the focus is on its chip, where Enter reopens the list, so it moves on to the prompt or Start; and Start is disabled until the lists load. Command Prompt has no prompt line.
-  const focusState: FocusState = focusStateOf({ picks, program: agentProgram, shellFamily, loaded: loaded !== null });
+  // The mode list stays open in state when its chip goes (a shell's answer drops the agent); close it then, so it can't reopen by itself.
+  const modeChip = agentProgram !== undefined && (agentProgram.modes ?? MODES).length > 0;
+  useEffect(() => {
+    setLists((l) => settleLists(l, modeChip));
+  }, [modeChip]);
+  const focusState: FocusState =focusStateOf({ picks, program: agentProgram, shellFamily, loaded: loaded !== null });
   const lastFocus = useRef<FocusState | null>(null);
   useEffect(() => {
     const target = refocus(lastFocus.current, focusState);

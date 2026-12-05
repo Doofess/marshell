@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { adminKey, adminKeyClaimed, backdropPress, chipLetter, escapeStep, EXIT_MS, exitDelay, focusFellOut, focusLeftDrop, focusReturn, letterPick, listNavKeys, listToClose, menuPresence, nameKey, nameKeyClaimed, opensDropdown, openFolder, openFor, openList, pressOutside, sheetHandoff, sheetRefocus, stepActive } from "./launcherKeys";
+import { adminKey, adminKeyClaimed, backdropPress, chipLetter, escapeStep, EXIT_MS, exitDelay, focusFellOut, focusLeftDrop, focusReturn, letterPick, listNavKeys, listToClose, menuPresence, nameKey, nameKeyClaimed, opensDropdown, openFolder, openFor, openList, pressOutside, settleLists, sheetHandoff, sheetRefocus, stepActive, type OpenLists } from "./launcherKeys";
 
 describe("launcherKeys: which keys move the highlighted option", () => {
   it("in the folder field only Up and Down do: Left and Right move the caret, so a typo can be fixed", () => {
@@ -260,6 +260,18 @@ describe("launcherKeys: the sheet holding the focus", () => {
     expect(sheetRefocus(sheet, sheet, null)).toBeNull();
     // Focus that landed on a control is no business of this.
     expect(sheetRefocus(prompt, sheet, null)).toBeNull();
+  });
+});
+
+describe("launcherKeys: settleLists", () => {
+  const open: OpenLists = { query: null, shellsOpen: false, agentsOpen: false, modesOpen: true };
+  it("clears the mode list once the mode chip is gone, so it cannot reopen by itself with the next agent (#330 review)", () => {
+    expect(settleLists(open, false).modesOpen).toBe(false);
+  });
+  it("keeps the mode list while the chip is there, and returns the same object when nothing changes", () => {
+    expect(settleLists(open, true)).toBe(open);
+    const closed = { ...open, modesOpen: false };
+    expect(settleLists(closed, false)).toBe(closed);
   });
 });
 
