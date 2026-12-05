@@ -2340,6 +2340,11 @@ pub(in crate::server) mod tests {
             roots.claude_settings.clone(),
             roots.codex_home.join("config.toml"),
             project.join(".codex").join("config.toml"),
+            // Only Qwen Code looks for these two.
+            roots.qwen_dir.join("settings.json"),
+            project.join(".qwen").join("settings.json"),
+            // Only Copilot CLI looks for this one.
+            roots.copilot_dir.join("mcp-config.json"),
         ] {
             assert!(
                 files.contains(&missing),
