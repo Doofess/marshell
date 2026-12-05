@@ -15,6 +15,14 @@ describe("Onboarding.css", () => {
     const forced = css.slice(css.indexOf("@media (forced-colors: active)"));
     expect(forced).toMatch(/\.consent\[data-blocked\]/);
   });
+  it("marks the current step with a fill over its own and the strong foreground, no bar, and a Highlight outline in forced colours (#313)", () => {
+    const m = css.match(/\.onboarding__segment\[aria-current="step"\]\s*\{([^}]*)\}/);
+    expect(m?.[1]).toMatch(/box-shadow:\s*inset 0 0 0 100vmax var\(--selected\)/);
+    expect(m?.[1]).toMatch(/color:\s*var\(--text-1\)/);
+    expect(m?.[1]).not.toContain("border");
+    const forced = css.slice(css.lastIndexOf("@media (forced-colors: active)"));
+    expect(forced).toMatch(/\.onboarding__segment\[aria-current="step"\][^{]*\{[^}]*outline:\s*2px solid Highlight/);
+  });
   it("shows paths whole, in mono, wrapping at any point", () => {
     expect(css).toMatch(/font-family:\s*var\(--font-mono\)/);
     expect(css).toMatch(/overflow-wrap:\s*anywhere/);

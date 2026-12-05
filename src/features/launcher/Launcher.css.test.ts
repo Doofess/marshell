@@ -43,8 +43,12 @@ describe("Launcher.css", () => {
     expect(rule(".launcher__opt mark")).toContain("font-weight");
     expect(rule(".launcher__opt mark")).toContain("text-decoration");
   });
-  it("marks the active option with a shape as well as a fill: a bar down the side of a row, a line under a program", () => {
-    expect(rule(".launcher__opt[data-active]")).toContain("border-inline-start");
+  it("marks the active row with a fill and the strong foreground, and no coloured bar (#313); a program keeps its line", () => {
+    const active = rule(".launcher__opt[data-active]");
+    expect(active).toMatch(/background:\s*var\(--selected\)/);
+    expect(active).toMatch(/color:\s*var\(--text-1\)/);
+    expect(active).not.toContain("border");
+    expect(rule(".launcher__opt")).not.toContain("border");
     expect(rule(".launcher__program[data-active]")).toContain("box-shadow: inset 0 -2px");
   });
   it("uses tokens and logical properties only", () => {
@@ -193,6 +197,17 @@ describe("Launcher.css", () => {
       expect(rule(".launcher__programs")).toMatch(/max-block-size:\s*var\(--menu-room\)/);
       expect(rule(".launcher__programs")).toMatch(/overflow-y:\s*auto/);
       expect(rule(".launcher__list")).toMatch(/max-block-size:\s*min\(220px, var\(--menu-room\)\)/);
+    });
+    it("opens_downward_from_the_chip's_top_edge_when_the_launcher_sets_data_side_down, with the same motion mirrored (#317)", () => {
+      const down = rule('.launcher__menu[data-side="down"]');
+      expect(down).toMatch(/inset-block-start:\s*0/);
+      expect(down).toMatch(/inset-block-end:\s*auto/);
+      expect(down).toMatch(/transform-origin:\s*top/);
+      expect(keyframes("launcher-drop-open-down")).toMatch(/from\s*\{[^}]*clip-path:\s*inset\(0 0 calc\(100% - var\(--chip-h\)\) 0/);
+      expect(keyframes("launcher-drop-open-down")).toMatch(/to\s*\{[^}]*clip-path:\s*inset\(0 0 0 0/);
+      const motion = bare.slice(bare.indexOf("@media (prefers-reduced-motion: no-preference)"));
+      expect(motion).toMatch(/\.launcher__menu\[data-side="down"\]\s*\{[^}]*animation:\s*launcher-drop-open-down var\(--dur-enter\)/);
+      expect(motion).toMatch(/\.launcher__menu\[data-side="down"\]\[data-closing\]\s*\{[^}]*animation:\s*launcher-drop-open-down var\(--dur-exit\)[^;]*reverse/);
     });
     it("lists_the_choices_one_under_another", () => {
       expect(rule(".launcher__choices")).toMatch(/flex-direction:\s*column/);

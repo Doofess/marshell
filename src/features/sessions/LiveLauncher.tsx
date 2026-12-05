@@ -217,7 +217,7 @@ export function LiveLauncher({ detections, detectionFailed, endpoint, initialEle
     lastFocus.current = focusState;
     const at = root.current;
     if (!at) return;
-    if (target) at.querySelector<HTMLElement>(target === "prompt" ? ".launcher__prompt" : ".launcher__start")?.focus();
+    if (target) at.querySelector<HTMLElement>(".launcher__start")?.focus();
     // No pick, but the focused control went (a shell's answer took the prompt, or Start was still disabled at the opening).
     else if (looked && (document.activeElement === null || document.activeElement === document.body)) lostFocus(at)?.focus();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- focusState is rebuilt every render; its three fields are the dependencies.

@@ -30,8 +30,12 @@ describe("Palette.css", () => {
     expect(rule(".palette__input:focus-visible")).toMatch(/outline:\s*2px solid transparent/);
     expect(rule(".palette__input:focus-visible")).not.toContain("--accent");
   });
-  it("marks the active option with a bar as well as a fill", () => {
-    expect(rule(".palette__opt[data-active]")).toContain("border-inline-start");
+  it("marks the active option with a fill and the strong foreground, and no coloured bar (#313)", () => {
+    const active = rule(".palette__opt[data-active]");
+    expect(active).toMatch(/background:\s*var\(--selected\)/);
+    expect(active).toMatch(/color:\s*var\(--text-1\)/);
+    expect(active).not.toContain("border");
+    expect(rule(".palette__opt")).not.toContain("border");
   });
   it("makes matched letters bold and underlined", () => {
     expect(rule(".palette__opt mark")).toContain("font-weight");

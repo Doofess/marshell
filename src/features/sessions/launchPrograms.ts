@@ -281,13 +281,12 @@ export function focusStateOf(o: { picks: number; program: LaunchProgram | undefi
 }
 
 /**
- * Where focus goes after the choice changed, so Enter starts. After a pick the focus is on the program chip, where Enter reopens
- * the list. A program without a prompt takes focus to Start once it is enabled; one with a prompt, to the prompt.
+ * Where focus goes after the choice changed. After a pick it stays on its chip, as a listbox gives it back (#317); Tab then moves
+ * on. Only the lists finishing loading moves it: a program without a prompt takes focus to Start once it is enabled.
  */
-export function refocus(prev: FocusState | null, next: FocusState): "prompt" | "start" | null {
-  if (prev === null || (prev.picks === next.picks && prev.ready === next.ready)) return null;
-  if (next.prompt) return prev.picks === next.picks ? null : "prompt";
-  return next.ready ? "start" : null;
+export function refocus(prev: FocusState | null, next: FocusState): "start" | null {
+  if (prev === null || prev.picks !== next.picks || prev.ready === next.ready) return null;
+  return !next.prompt && next.ready ? "start" : null;
 }
 
 /** The agent chip, which says why the agent it showed went. */
