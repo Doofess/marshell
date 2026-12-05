@@ -12,7 +12,7 @@ import { CommandList } from "../tasks/CommandList";
 import { branchHint } from "../tasks/taskName";
 import { headerDanger, modeLabel } from "../window/SessionHeader";
 import type { FolderInfo } from "../../generated/FolderInfo";
-import { filterProjects, highlight, pickByLetter, projectLabel, type Project, type Range } from "./filter";
+import { filterProjects, highlight, projectLabel, type Project, type Range } from "./filter";
 import { browseKey, folderEnter, folderRows, rowEnabled, type FolderRow, type PathCheck } from "./folderRows";
 import {
   LAUNCH_AGENTS,
@@ -33,7 +33,7 @@ import {
 } from "./launchChoice";
 import { effectiveAgent, missingLine, type ShellOffer } from "./shellAgents";
 import { effectiveMode, offeredMode } from "../modes/sessionModes";
-import { adminKeyClaimed, backdropPress, chipLetter, escapeStep, exitDelay, focusReturn, listNavKeys, listToClose, menuPresence, nameKeyClaimed, opensDropdown, pressOutside, sheetHandoff, sheetRefocus, stepActive, type OpenList } from "./launcherKeys";
+import { adminKeyClaimed, backdropPress, chipLetter, escapeStep, exitDelay, focusReturn, letterPick, listNavKeys, listToClose, menuPresence, nameKeyClaimed, opensDropdown, pressOutside, sheetHandoff, sheetRefocus, stepActive, type OpenList } from "./launcherKeys";
 import "./Launcher.css";
 import "../sessions/CloseBar.css";
 
@@ -280,9 +280,12 @@ export function Launcher({ view, onChange, onQuery, onPick, onUsePath, onBrowse,
     },
   }));
 
-  const letter = (labels: string[], current: number, key: string, set: (i: number) => void) => {
-    const i = pickByLetter(labels, key, current);
-    if (i >= 0) set(i);
+  // A letter picks the choice; on an open dropdown the active row follows it (`letterPick`).
+  const letter = (labels: string[], current: number, key: string, set: (i: number) => void, open: boolean) => {
+    const hit = letterPick(labels, current, key, open);
+    if (hit === null) return;
+    set(hit.choose);
+    if (hit.active !== null) onActive?.(hit.active);
   };
 
   // The confirm view: Enter on the default creates. Focus stays on Create (it is aria-disabled, never `disabled`, while the plan
@@ -434,7 +437,7 @@ export function Launcher({ view, onChange, onQuery, onPick, onUsePath, onBrowse,
       return;
     }
     const key = chipLetter(e);
-    if (key !== null) letter(labels, current, key, set);
+    if (key !== null) letter(labels, current, key, set, drop?.open === true);
   };
 
   // A dropdown, grown from its chip: a press on a row never takes the focus off the chip, which keeps the keyboard.

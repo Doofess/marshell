@@ -1,4 +1,5 @@
 import type { Os } from "../../lib/keymap";
+import { pickByLetter } from "./filter";
 /** Where the launcher's highlighted option is being moved: the folder field (a text input), or the shell, agent or mode dropdown. */
 export type OpenList = "shells" | "agents" | "modes" | "folder";
 
@@ -125,6 +126,15 @@ export function sheetRefocus<T>(target: unknown, sheet: { contains(n: unknown): 
 /** The letter a focused chip picks by. A held Alt, Ctrl or Meta makes the key a shortcut (Alt+N, Alt+A), never a pick; Shift is a capital. */
 export function chipLetter(e: { key: string; altKey: boolean; ctrlKey: boolean; metaKey: boolean }): string | null {
   return e.altKey || e.ctrlKey || e.metaKey ? null : e.key;
+}
+
+/**
+ * What a letter does on a chip: the choice it picks, and, while the chip's dropdown is open, the row to highlight, which follows the
+ * choice so the active row and `aria-activedescendant` never name another option than the one chosen. Null when no label matches.
+ */
+export function letterPick(labels: string[], current: number, key: string, open: boolean): { choose: number; active: number | null } | null {
+  const choose = pickByLetter(labels, key, current);
+  return choose < 0 ? null : { choose, active: open ? choose : null };
 }
 
 /** Alt+A, by its physical key so it sits in the same place on every layout: toggles the Administrator chip from anywhere in the sheet. */

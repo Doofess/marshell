@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { adminKey, adminKeyClaimed, backdropPress, chipLetter, escapeStep, EXIT_MS, exitDelay, focusFellOut, focusReturn, listNavKeys, listToClose, menuPresence, nameKey, nameKeyClaimed, opensDropdown, openFolder, openList, pressOutside, sheetHandoff, sheetRefocus, stepActive } from "./launcherKeys";
+import { adminKey, adminKeyClaimed, backdropPress, chipLetter, escapeStep, EXIT_MS, exitDelay, focusFellOut, focusReturn, letterPick, listNavKeys, listToClose, menuPresence, nameKey, nameKeyClaimed, opensDropdown, openFolder, openList, pressOutside, sheetHandoff, sheetRefocus, stepActive } from "./launcherKeys";
 
 describe("launcherKeys: which keys move the highlighted option", () => {
   it("in the folder field only Up and Down do: Left and Right move the caret, so a typo can be fixed", () => {
@@ -239,5 +239,23 @@ describe("launcherKeys: the sheet holding the focus", () => {
     expect(sheetRefocus(sheet, sheet, null)).toBeNull();
     // Focus that landed on a control is no business of this.
     expect(sheetRefocus(prompt, sheet, null)).toBeNull();
+  });
+});
+
+describe("launcherKeys: a letter typed on a chip", () => {
+  const modes = ["Manual", "Plan", "Auto-edit", "Full auto", "Bypass"];
+  it("a_letter_on_an_open_dropdown_moves_the_active_row_to_the_choice (#317)", () => {
+    expect(letterPick(modes, 0, "p", true)).toEqual({ choose: 1, active: 1 });
+    expect(letterPick(modes, 1, "b", true)).toEqual({ choose: 4, active: 4 });
+  });
+  it("a_letter_on_a_closed_chip_changes_the_choice_and_has_no_active_row_to_move", () => {
+    expect(letterPick(modes, 0, "p", false)).toEqual({ choose: 1, active: null });
+  });
+  it("a_key_that_matches_nothing_picks_nothing", () => {
+    expect(letterPick(modes, 0, "z", true)).toBeNull();
+    expect(letterPick(modes, 0, "Tab", true)).toBeNull();
+  });
+  it("a_repeated_letter_steps_to_the_next_match_from_the_current_choice", () => {
+    expect(letterPick(["Auto-edit", "Full auto", "Auto"], 0, "a", true)).toEqual({ choose: 2, active: 2 });
   });
 });
