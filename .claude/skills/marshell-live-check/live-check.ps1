@@ -5,8 +5,9 @@ Starts and stops the dev Marshell app for a live check, with every home redirect
 .DESCRIPTION
 start: creates <Scratch>\mh (MARSHELL_HOME), <Scratch>\cc (CLAUDE_CONFIG_DIR, for the Claude sessions the
        check starts and the transcripts History copies), <Scratch>\cx (CODEX_HOME, so History never reads the
-       real ~/.codex) and <Scratch>\proj\.claude\settings.local.json seeded with {} (MARSHELL_CLAUDE_SETTINGS, where
-       Marshell installs Claude's hooks, so onboarding's "Set up" never writes the real ~/.claude), starts
+       real ~/.codex) and <Scratch>\home\Marshell\proj\.claude\settings.local.json seeded with {}
+       (MARSHELL_CLAUDE_SETTINGS, where Marshell installs Claude's hooks, so onboarding's "Set up" never writes the
+       real ~/.claude; proj sits in the scratch default folder, where a dev build may write its instruction files), starts
        `pnpm tauri dev` in this checkout through the machine-wide cargo lock (.claude/hooks/cargo-lock.mjs) with CDP
        on 127.0.0.1:9333, and records the root PID (the lock's node.exe) in <Scratch>\pids.json.
        -Seed <folder> first copies <folder>\cc and <folder>\cx into them, so the app finds them on its first run.
@@ -24,7 +25,8 @@ Nothing here deletes a folder. With -CodexAuth, start copies ~/.codex/auth.json 
        "Save screenshot" then writes (the core's Downloads folder doesn't follow USERPROFILE), and
        MARSHELL_DEFAULT_FOLDER to <Scratch>\home\Marshell, the default folder the app then makes and starts
        shells in (the home folder Windows reports doesn't follow USERPROFILE either), and QWEN_HOME to
-       <Scratch>\home\.qwen (Qwen reads it before the profile). With -AgyAuth, it also copies ~/.gemini/oauth_creds.json and google_accounts.json into
+       <Scratch>\home\.qwen (Qwen reads it before the profile), and MARSHELL_LIVE_CHECK=1 (without it a dev build
+       ignores every scratch home and writes no config). With -AgyAuth, it also copies ~/.gemini/oauth_creds.json and google_accounts.json into
        <Scratch>\home\.gemini (nothing else), and stop deletes those two copies.
        With -QwenFake, start also runs fake-openai.mjs (a scripted OpenAI-compatible model on 127.0.0.1:-QwenPort,
        logging every request to <Scratch>\qwen-fake.jsonl), points OPENAI_BASE_URL, OPENAI_API_KEY and OPENAI_MODEL
@@ -225,6 +227,9 @@ function Start-DevApp([string]$RepoPath, $Homes, [string]$LogName) {
     # USERPROFILE: the app would make Marshell in the person's real profile. The app makes this folder itself.
     $env:MARSHELL_DEFAULT_FOLDER = Join-Path $Homes.agyHome 'Marshell'
     Write-Host "MARSHELL_DEFAULT_FOLDER=$($env:MARSHELL_DEFAULT_FOLDER)"
+    # Why: without it a dev build ignores every home above and writes no config (#307).
+    $env:MARSHELL_LIVE_CHECK = '1'
+    Write-Host 'MARSHELL_LIVE_CHECK=1'
     $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$Port"
     # NO_COLOR here is the calling tool's own environment, not the person's: tabs would inherit it and CLIs would
     # drop colour (Qwen's /theme refuses to change). The app never sets it, so a real user's NO_COLOR still
@@ -328,7 +333,9 @@ switch ($Mode) {
             $env:COPILOT_OFFLINE = 'true'
             $env:COPILOT_CACHE_HOME = Join-Path $Scratch 'copilot-cache'
         }
-        $settings = Join-Path (New-Item -ItemType Directory -Path (Join-Path $Scratch 'proj\.claude')).FullName 'settings.local.json'
+        # Under the default folder Start-DevApp sets: a dev build writes instruction files only inside its scratch
+        # roots (#322 item 6). The app makes that folder at start anyway, so making it first changes nothing.
+        $settings = Join-Path (New-Item -ItemType Directory -Path (Join-Path $agyHome 'Marshell\proj\.claude')).FullName 'settings.local.json'
         Set-Content -LiteralPath $settings -Value '{}' -Encoding utf8NoBOM
         $repo = (Resolve-Path -LiteralPath $Repo).Path
         if (-not (Test-Path -LiteralPath (Join-Path $repo 'src-tauri\tauri.conf.json'))) { throw "Not a Marshell checkout: $repo" }
