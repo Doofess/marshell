@@ -186,7 +186,8 @@ pub struct Reader {
     by_request: HashMap<PathBuf, Text>,
     by_canon: HashMap<PathBuf, Text>,
     nested: HashMap<PathBuf, Nested>,
-    /// Every folder `list` and `nested` looked in, there or not: a file added to one changes its time (#327 review).
+    /// Every rules or instruction folder `list` looked in, there or not: a file added to one changes its time (#327
+    /// review). The folders `nested` walks are not kept (owner's ruling 2026-12-05).
     folders: Vec<PathBuf>,
     walk_cap: usize,
     deadline: Instant,
@@ -322,10 +323,12 @@ impl Reader {
         result
     }
 
-    /// Every file this reader was asked to read that the guard let it look at, there or not, and every folder `list`
-    /// and `nested` looked in: what a request during the run compares (#309). A folder's time changes when a file is
-    /// added to it or taken out, so a rules file or a nested instruction file added during the run counts (#327
-    /// review). A refused path (a network share among them) and a file that holds a sign-in are left out.
+    /// Every file this reader was asked to read that the guard let it look at, there or not (the nested instruction
+    /// files that exist among them), and every folder `list` looked in: what a request during the run compares (#309).
+    /// A folder's time changes when a file is added to it or taken out, so a rules file added during the run counts
+    /// (#327 review). The folders the nested walk visits are not stamped (owner's ruling 2026-12-05), so a nested
+    /// instruction file created during a run is a known limit. A refused path (a network share among them) and a file
+    /// that holds a sign-in are left out.
     pub fn read_paths(&self) -> impl Iterator<Item = &Path> {
         self.by_request
             .iter()
@@ -424,8 +427,9 @@ impl Reader {
         if !self.allowed(root) {
             return found;
         }
-        // The root and every folder walked, there or not: a nested file added to one changes its time.
-        self.folders.push(root.to_path_buf());
+        // No folder the walk visits is stamped, the root included: an agent writes files in a project all the time, and
+        // each would bring one more run (owner's ruling 2026-12-05, #327). The nested instruction files the loaders read
+        // are stamped as files; one created during a run is a known limit, which Run again picks up.
         if !root.is_dir() {
             return found;
         }
@@ -455,9 +459,6 @@ impl Reader {
             if count > self.walk_cap {
                 found.stopped = true;
                 break;
-            }
-            if entry.file_type().is_some_and(|t| t.is_dir()) {
-                self.folders.push(entry.path().to_path_buf());
             }
             let is_file = entry.file_type().is_some_and(|t| t.is_file());
             if is_file && entry.depth() >= 2 && ends_with(&entry.file_name().to_string_lossy(), ".md", ignore_case) {
@@ -2008,10 +2009,11 @@ mod tests {
 
     // The nested walk
 
-    // Pre-merge review of #327: only the files asked for by name were stamped, so a rules file or a nested CLAUDE.md or
-    // AGENTS.md added during a run left Run again joined to it. Every folder listed or walked is stamped, there or not.
+    // Pre-merge review of #327: only the files asked for by name were stamped, so a rules file added during a run left
+    // Run again joined to it. Every folder listed is stamped, there or not. Round 2, by the owner's ruling of
+    // 2026-12-05: the folders the nested walk visits are not, since an agent writes in a project all the time.
     #[test]
-    fn the_folders_listed_and_walked_are_read_paths() {
+    fn the_folders_listed_are_read_paths_and_the_folders_walked_are_not() {
         let tmp = tempfile::tempdir().unwrap();
         let rules_dir = tmp.path().join("rules");
         write(&rules_dir.join("x").join("b.md"), "b");
@@ -2027,20 +2029,18 @@ mod tests {
         cx.nested(&root);
         cx.nested(&tmp.path().join("no-project"));
         let paths: Vec<PathBuf> = cx.read_paths().map(Path::to_path_buf).collect();
-        for folder in [
-            rules_dir.clone(),
-            rules_dir.join("x"),
-            none,
+        for folder in [rules_dir.clone(), rules_dir.join("x"), none] {
+            assert!(paths.contains(&folder), "{} isn't read: {paths:?}", folder.display());
+        }
+        for walked in [
             root.clone(),
             root.join("docs"),
             root.join("docs").join("api"),
+            root.join("node_modules"),
+            root.join(".git"),
             tmp.path().join("no-project"),
         ] {
-            assert!(paths.contains(&folder), "{} isn't read: {paths:?}", folder.display());
-        }
-        // What the walk skips is never looked at again.
-        for skipped in [root.join("node_modules"), root.join(".git")] {
-            assert!(!paths.contains(&skipped), "{} is read", skipped.display());
+            assert!(!paths.contains(&walked), "{} is read", walked.display());
         }
     }
 
