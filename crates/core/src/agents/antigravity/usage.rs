@@ -124,15 +124,17 @@ pub fn scan(roots: &ExtRoots, store: &AgentStore) -> Scan {
         let key = file.path.display().to_string();
         let old = store.cursors.get(&key);
         let got = match usage_scan::unchanged(file.len, old) {
-            // Not opened; the place is still the one `history.jsonl` gives now, as a read would set it.
-            Some(mut cur) => {
-                if let Some(p) = place {
-                    cur.cwd = Some((*p).clone());
-                }
-                Some((Vec::new(), cur))
-            }
+            Some(cur) => Some((Vec::new(), cur)),
             None => usage_scan::or_kept(read_file(&file.path, old, *place), old),
         };
+        // A cursor kept without a read (unchanged, or not openable now) takes the place `history.jsonl` gives now, as
+        // a read sets it.
+        let got = got.map(|(events, mut cur)| {
+            if let Some(p) = place {
+                cur.cwd = Some((*p).clone());
+            }
+            (events, cur)
+        });
         (key, got)
     });
     for (key, got) in read {
@@ -272,6 +274,47 @@ mod tests {
         drop(held);
         let later = scan(&r, &twice);
         assert_eq!(later.events.len(), 1, "only the line added since the cursor");
+    }
+
+    // #321 review: a kept cursor takes the workspace `history.jsonl` gives now, whether the transcript is unchanged or
+    // grew but can't be opened.
+    #[cfg(windows)]
+    #[test]
+    fn antigravity_kept_cursor_takes_the_workspace_history_gives_now() {
+        use std::io::Write;
+        use std::os::windows::fs::OpenOptionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let history = home.join(".gemini").join("antigravity-cli").join("history.jsonl");
+        let place =
+            |ws: &str| json!({"display":"a","timestamp":1,"workspace":ws,"conversationId":"c1"}).to_string() + "\n";
+        let f = logs(home, "c1").join("transcript_full.jsonl");
+        std::fs::write(&history, place("C:/a")).unwrap();
+        put(
+            &f,
+            &[view(T1, "view_file", json!({"AbsolutePath":"C:/dev/s/foo/SKILL.md"}))],
+        );
+        let r = roots(home);
+        let first = scan(&r, &AgentStore::default());
+        let key = f.display().to_string();
+        assert_eq!(first.cursors[&key].cwd.as_deref(), Some("C:/a"));
+        let store = AgentStore {
+            cursors: first.cursors,
+            ..AgentStore::default()
+        };
+        std::fs::write(&history, place("C:/b")).unwrap();
+        let mut h = std::fs::OpenOptions::new().append(true).open(&f).unwrap();
+        writeln!(
+            h,
+            "{}",
+            view(T3, "view_file", json!({"AbsolutePath":"C:/dev/s/bar/SKILL.md"}))
+        )
+        .unwrap();
+        drop(h);
+        let _held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&f).unwrap();
+        let again = scan(&r, &store);
+        assert_eq!(again.cursors[&key].cwd.as_deref(), Some("C:/b"));
+        assert_eq!(again.cursors[&key].read_to, store.cursors[&key].read_to);
     }
 
     #[test]
