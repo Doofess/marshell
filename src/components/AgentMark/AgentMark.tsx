@@ -1,5 +1,5 @@
 import { useId, type CSSProperties } from "react";
-import { AGENT_NAMES, AMP_PIECES, CRITTER_LEGS, CURSOR_CUBE, CURSOR_POINTER, GENERIC_PIECES, MARK_PATHS, isAgentId, type AgentId } from "./agents";
+import { AGENT_NAMES, AMP_PIECES, CRITTER_LEGS, CURSOR_CUBE, CURSOR_POINTER, GENERIC_PIECES, MARK_PATHS, critterSnapsToPixels, isAgentId, type AgentId } from "./agents";
 import { TOOL_NAMES, TOOL_PATHS, isToolId, type ToolId } from "./tools";
 import type { SessionKind } from "./kinds";
 import "./agent-colors.css";
@@ -46,6 +46,7 @@ function VendorMark({ agent, size, working, label }: { agent: AgentId; size: 12 
   const id: AgentId = isAgentId(agent) ? agent : "generic";
   const d = MARK_PATHS[id];
   const critter = id === "claude";
+  const snap = critter && critterSnapsToPixels(size);
   const pointer = id === "cursor" && working;
   const pieces = working ? (id === "amp" ? AMP_PIECES : id === "generic" ? GENERIC_PIECES : undefined) : undefined;
   const charge = id === "copilot" && working;
@@ -53,10 +54,10 @@ function VendorMark({ agent, size, working, label }: { agent: AgentId; size: 12 
   const uid = useId().replace(/[^a-zA-Z0-9]/g, "");
   return (
     <svg className="agent-mark" data-agent={id} data-working={working || undefined} role="img" aria-label={id === "generic" && label ? label : AGENT_NAMES[id]} width={size} height={size} viewBox="0 0 24 24">
-      <path className="agent-mark__body" d={d} fill="currentColor" fillRule="evenodd" shapeRendering={critter ? "crispEdges" : undefined} />
+      <path className="agent-mark__body" d={d} fill="currentColor" fillRule="evenodd" shapeRendering={snap ? "crispEdges" : undefined} />
       {critter &&
         (["a", "b"] as const).flatMap((pair) =>
-          CRITTER_LEGS[pair].map((leg) => <path key={leg} className="agent-mark__leg" data-pair={pair} d={leg} fill="currentColor" shapeRendering="crispEdges" />),
+          CRITTER_LEGS[pair].map((leg) => <path key={leg} className="agent-mark__leg" data-pair={pair} d={leg} fill="currentColor" shapeRendering={snap ? "crispEdges" : undefined} />),
         )}
       {pieces && (
         <g className="agent-mark__pieces" aria-hidden="true">

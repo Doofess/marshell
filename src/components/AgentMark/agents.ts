@@ -66,6 +66,17 @@ export const CRITTER_LEGS = {
 } as const;
 
 /**
+ * Whether the critter's edges may snap to whole pixels (`shape-rendering: crispEdges`). Snapping turns off antialiasing,
+ * so a cell narrower than one device pixel can round away: an eye hole or a leg vanishes. A cell is 1.4 of the 24 units, so
+ * at 12 px it is 0.7 CSS px and at 16 px 0.93 (under one device pixel at 100% scaling, and at 12 px up to 125%); at 20 px it
+ * is 1.17, which holds at every scale from 100% up. Only 20 px snaps. The smaller sizes stay antialiased, which keeps each
+ * cell as a lighter smudge rather than losing it. The page's scale is unknown to the markup, so it is the size at 100% that decides.
+ */
+export function critterSnapsToPixels(size: number): boolean {
+  return (size * 1.4) / 24 >= 1;
+}
+
+/**
  * Cursor's logo is a solid cube with a pointer cut out of it (the two subpaths of its outline). Drawn apart, the cube
  * can stay still while the pointer moves: the pointer is cut out of the cube with a mask.
  */

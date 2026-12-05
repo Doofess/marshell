@@ -65,10 +65,24 @@ describe("Claude Code's mark is a pixel critter", () => {
       }
     }
   });
-  it("keeps crisp, whole-cell edges and the colour of the agent", () => {
-    expect(still).toContain('shape-rendering="crispEdges"');
+  it("keeps the colour of the agent", () => {
     expect(still).toContain('fill="currentColor"');
     expect(still).not.toMatch(/#[0-9a-f]{3,8}\b|rgb\(|oklch\(/i);
+  });
+  it("snaps edges to whole pixels only where a cell is at least one device pixel, so no eye hole or leg can vanish", () => {
+    const CELL = 1.4 / 24; // a cell as a fraction of the mark's side
+    const scales = [1, 1.25, 1.5];
+    const marked = (size: 12 | 16 | 20) => renderToStaticMarkup(<AgentMark agent="claude" size={size} />);
+    for (const size of [12, 16, 20] as const) {
+      const crisp = marked(size).includes('shape-rendering="crispEdges"');
+      // Worked by hand: a cell is 0.7 / 0.93 / 1.17 CSS px at 12 / 16 / 20 px, so only 20 px stays whole at scale 1.
+      expect(crisp, `${size} px`).toBe(size === 20);
+      if (crisp) for (const scale of scales) expect(size * CELL * scale, `${size} px at ${scale}`).toBeGreaterThanOrEqual(1);
+      // Every part is drawn alike: the torso (eye holes) and the four legs.
+      const parts = marked(size).match(/<path[^>]*>/g)!;
+      expect(parts.length).toBe(5);
+      for (const p of parts) expect(p.includes("crispEdges"), `${size} px ${p}`).toBe(crisp);
+    }
   });
   it("no longer breathes: the burst's layers and clips are gone", () => {
     expect(working).not.toContain("agent-mark__layer");
