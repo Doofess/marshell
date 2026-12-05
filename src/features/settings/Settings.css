@@ -24,7 +24,8 @@
   border-radius: var(--radius);
   text-align: start;
   font-size: var(--text-13);
-  color: var(--text-1);
+  /* Dim until current: the current item's strong text (SelectedMark.css) is a second cue beside its fill (owner's ruling, 2026-12-06). */
+  color: var(--text-2);
 }
 .settings__nav-item:focus-visible,
 .settings__btn:focus-visible,

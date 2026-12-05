@@ -330,14 +330,6 @@
   outline: 2px solid var(--focus, var(--accent));
   outline-offset: 0;
 }
-.pane__divider:active {
-  background: var(--accent);
-}
-@media (hover: hover) and (pointer: fine) {
-  .pane__divider:hover {
-    background: var(--accent);
-  }
-}
 /* While the pane moves the divider only holds its track: nothing to hover, press or reach. */
 .pane__divider[data-still] {
   pointer-events: none;
@@ -345,18 +337,10 @@
 .pane__divider[data-still]::before {
   content: none;
 }
-/* Forced colours replace the accent with Canvas, which would hide the divider while it is hovered or dragged: use system colours. */
+/* Forced colours replace the hairline token with Canvas, which would hide the divider: use a system colour. It never changes on hover or drag. */
 @media (forced-colors: active) {
   .pane__divider {
     background: CanvasText;
-  }
-  .pane__divider:active {
-    background: Highlight;
-  }
-}
-@media (forced-colors: active) and (hover: hover) and (pointer: fine) {
-  .pane__divider:hover {
-    background: Highlight;
   }
 }
 /* One kept terminal. The `hidden` attribute (no display set here) takes the ones behind the selected session off screen. */
@@ -530,20 +514,6 @@
 .window__side-handle:focus-visible {
   outline: 2px solid var(--focus, var(--accent));
   outline-offset: -2px;
-}
-.window__side-handle:active::before {
-  background: var(--accent);
-}
-@media (hover: hover) and (pointer: fine) {
-  .window__side-handle:hover::before {
-    background: var(--accent);
-  }
-}
-@media (forced-colors: active) {
-  .window__side-handle:hover::before,
-  .window__side-handle:active::before {
-    background: Highlight;
-  }
 }
 
 .drawer__close {

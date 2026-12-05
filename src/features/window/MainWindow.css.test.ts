@@ -28,23 +28,25 @@ describe("MainWindow.css", () => {
     expect(css).toMatch(/\.window__control\[data-look="hover"\],\s+\.window__control:hover \{/);
     expect(css).toMatch(/\.window__control--close\[data-look="hover"\],\s+\.window__control--close:hover \{/);
   });
-  it("draws the preview divider as a hairline with an 8 px hit area, a focus ring and a press colour", () => {
+  it("draws the preview divider as a hairline with an 8 px hit area, a resize cursor and a focus ring", () => {
     expect(rule(".pane__divider")).toContain("--hit: 8px");
+    expect(rule(".pane__divider")).toContain("cursor: col-resize");
     expect(css).toContain(".pane__divider::before");
     expect(css).toContain(".pane__divider:focus-visible");
-    expect(css).toContain(".pane__divider:active");
     expect(css).not.toContain("split__handle");
   });
-  it("keeps the divider visible in forced colours while it is hovered or dragged, in a system colour", () => {
-    const block = (media: string) => {
-      const start = css.indexOf(`${media} {`, css.indexOf(".pane__divider {"));
-      return start < 0 ? "" : css.slice(start, css.indexOf("\n}", start));
-    };
-    const forced = block("@media (forced-colors: active)");
+  it("keeps the divider visible in forced colours, in a system colour", () => {
+    const start = css.indexOf("@media (forced-colors: active) {", css.indexOf(".pane__divider {"));
+    const forced = css.slice(start, css.indexOf("\n}", start));
     expect(forced).toMatch(/\.pane__divider \{\s*background: CanvasText;/);
-    expect(forced).toMatch(/\.pane__divider:active \{\s*background: Highlight;/);
-    // The hover stays where hover exists, like every :hover rule.
-    expect(block("@media (forced-colors: active) and (hover: hover) and (pointer: fine)")).toMatch(/\.pane__divider:hover \{\s*background: Highlight;/);
+  });
+  // A line you can drag must not light up under the mouse, while hovering or dragging it (#314).
+  it("never colours the resize dividers on hover or while dragged, in forced colours or out", () => {
+    expect(css).not.toMatch(/\.pane__divider[^{]*:(hover|active)/);
+    expect(css).not.toMatch(/\.window__side-handle[^{]*:(hover|active)/);
+  });
+  it("the sidebar handle keeps its resize cursor, so the edge still shows it can be dragged", () => {
+    expect(rule(".window__side-handle")).toContain("cursor: col-resize");
   });
   it("stacks the terminals above the prompt bar in one centre column", () => {
     const r = rule(".window__center");

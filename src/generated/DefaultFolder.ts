@@ -15,4 +15,14 @@ exists: boolean,
 /**
  * Whether the person chose it in Settings. False for Marshell's own folder.
  */
-chosen: boolean, };
+chosen: boolean, 
+/**
+ * Whether the window should ask for a folder now: Marshell's own folder couldn't be made or written at start,
+ * Settings names none and the question wasn't answered before. Until it is, starts use the home folder.
+ */
+needs_choice: boolean, 
+/**
+ * Marshell's own folder, the one in use, is there but can't be written to, so the question and Settings say that
+ * rather than that the folder couldn't be made or isn't there. Set whether or not the question was answered.
+ */
+unwritable: boolean, };

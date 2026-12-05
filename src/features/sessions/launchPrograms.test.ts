@@ -9,7 +9,7 @@ import type { LayoutDoc } from "../../generated/LayoutDoc";
 import type { FolderInfo } from "../../generated/FolderInfo";
 import type { AgentCatalog } from "../../generated/AgentCatalog";
 import type { CatalogAgent } from "../../generated/CatalogAgent";
-import { browseFolder, checkState, chooseFolder, latestOnly, samePath, createRequest, createThenLaunch, focusStateOf, initialFocus, launchRequest, lostFocus, nameSource, preselect, preselectMode, progressText, refocus, rememberTasks, liveAgents, liveShells, replansAfter, startFailure, startProblem, taskRequest, toLauncherProject, wantsTask } from "./launchPrograms";
+import { browseFolder, checkState, chooseFolder, latestOnly, samePath, createRequest, countsAsPick, createThenLaunch, focusStateOf, initialFocus, launchRequest, lostFocus, nameSource, preselect, preselectMode, progressText, refocus, rememberTasks, liveAgents, liveShells, replansAfter, startFailure, startProblem, taskRequest, toLauncherProject, wantsTask } from "./launchPrograms";
 
 const profile = (id: string, family: Profile["family"], name = id): Profile => ({ id, name, command: [id], family, cwd: null, env: [], shell_integration: true, detected: true });
 const PROFILES: Profile[] = [profile("pwsh", "power_shell", "PowerShell 7"), profile("cmd", "cmd", "Command Prompt"), profile("git-bash", "posix", "Git Bash"), profile("wsl-ubuntu", "wsl", "Ubuntu")];
@@ -247,16 +247,41 @@ describe("refocus", () => {
     expect(refocus(at(0, true, true), at(1, false, true))).toBe("start");
     expect(refocus(at(1, false, true), at(2, false, true))).toBe("start");
   });
+  it("moves to the prompt when an agent with a prompt is picked, so Enter starts it (#317 review)", () => {
+    expect(refocus(at(0, false, true), at(1, true, true))).toBe("prompt");
+    expect(refocus(at(1, true, true), at(2, true, true))).toBe("prompt");
+  });
+  it("never leaves focus on the chip after a pick: Enter there reopens its list instead of launching", () => {
+    for (const prompt of [true, false]) expect(refocus(at(0, prompt, true), at(1, prompt, true))).not.toBeNull();
+  });
   it("waits for Start to be enabled, then moves to it", () => {
     expect(refocus(at(0, false, false), at(0, false, false))).toBeNull();
     expect(refocus(at(0, false, false), at(0, false, true))).toBe("start");
   });
-  it("moves to the prompt when an agent is picked", () => {
-    expect(refocus(at(0, false, true), at(1, true, true))).toBe("prompt");
-    expect(refocus(at(1, true, true), at(2, true, true))).toBe("prompt");
-  });
   it("leaves the prompt alone when only readiness changed", () => {
     expect(refocus(at(0, true, false), at(0, true, true))).toBeNull();
+  });
+});
+
+describe("countsAsPick", () => {
+  it("counts a shell or agent choice that leaves its list, so focus moves on", () => {
+    expect(countsAsPick({ shell: "pwsh" }, undefined)).toBe(true);
+    expect(countsAsPick({ agent: null }, undefined)).toBe(true);
+    expect(countsAsPick({ agent: "claude" }, { pick: true })).toBe(true);
+  });
+  it("does not count a letter typed in an open list: focus stays in it, or the list closes under the typist (#330 review)", () => {
+    expect(countsAsPick({ shell: "pwsh" }, { pick: false })).toBe(false);
+    expect(countsAsPick({ agent: null }, { pick: false })).toBe(false);
+  });
+  it("counts a settled mode pick too, so focus moves on and Enter doesn't reopen the mode list (#330 round 3)", () => {
+    expect(countsAsPick({ mode: "plan" }, undefined)).toBe(true);
+    expect(countsAsPick({ mode: "plan" }, { pick: true })).toBe(true);
+    expect(countsAsPick({ mode: "plan" }, { pick: false })).toBe(false);
+  });
+  it("counts only a shell, an agent or a mode: a folder or a toggle moves no focus", () => {
+    expect(countsAsPick({ projectId: "p" }, undefined)).toBe(false);
+    expect(countsAsPick({ pace: "quick" }, undefined)).toBe(false);
+    expect(countsAsPick({ worktree: true }, undefined)).toBe(false);
   });
 });
 

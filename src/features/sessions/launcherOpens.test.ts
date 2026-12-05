@@ -43,6 +43,13 @@ describe("launcherOpens", () => {
     expect(launcherOpens(true, 0, "showing")).toBe(false);
     expect(launcherOpens(true, 0, "unknown")).toBe(false);
   });
+
+  // The folder question is an aria-modal dialog, and the launcher's refocus would pull the focus out of it.
+  it("waits for the folder question, and opens once it is answered or was never asked", () => {
+    expect(launcherOpens(true, 0, "done", false, "unknown")).toBe(false);
+    expect(launcherOpens(true, 0, "done", false, "showing")).toBe(false);
+    expect(launcherOpens(true, 0, "done", false, "done")).toBe(true);
+  });
 });
 
 describe("launcherFromPalette", () => {

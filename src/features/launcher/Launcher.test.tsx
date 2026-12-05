@@ -42,7 +42,7 @@ describe("Launcher: empty", () => {
   });
   it("the_sentence_starts_with_the_shell_then_the_agent", () => {
     const boxes = [...h.matchAll(/<button[^>]*role="combobox"[^>]*aria-label="([^"]*)"/g)].map((m) => m[1]);
-    expect(boxes).toEqual(["Shell: PowerShell", "Agent: Claude"]);
+    expect(boxes).toEqual(["Shell: PowerShell", "Agent: Claude", "Mode: Manual"]);
     expect(h.indexOf("Shell: PowerShell")).toBeLessThan(h.indexOf("Agent: Claude"));
     expect(h).toContain("Start PowerShell running Claude in my-app on main");
     expect(h).toContain("<span> running </span>");
@@ -742,4 +742,99 @@ it("lets an administrator start with unreadable Antigravity settings proceed onl
   expect(h).toMatch(/class="launcher__start"[^>]*disabled=""/);
   expect(renderToStaticMarkup(<Launcher view={{ ...v, bypassAcknowledged: true }} agents={programs} />)).not.toMatch(/class="launcher__start"[^>]*disabled=""/);
   expect(renderToStaticMarkup(<Launcher view={{ ...v, elevated: false }} agents={programs} />)).not.toContain('type="checkbox"');
+});
+
+describe("Launcher: the choice chips open dropdowns (#317)", () => {
+  const tags = (h: string, re: RegExp) => [...h.matchAll(re)].map((m) => m[0]);
+  const optionTags = (h: string) => tags(h, /<(?:div|li)[^>]*role="option"[^>]*>/g);
+  const selected = (h: string) => optionTags(h).map((o) => o.includes('aria-selected="true"'));
+  const chipTag = (h: string, label: string) => new RegExp(`<button[^>]*aria-label="${label}"[^>]*>`).exec(h)?.[0] ?? "";
+
+  it("the_mode_chip_is_a_dropdown_like_the_shell_and_agent_chips", () => {
+    const closed = chipTag(html(), "Mode: Manual");
+    expect(closed).toContain('role="combobox"');
+    expect(closed).toContain('aria-haspopup="listbox"');
+    expect(closed).toContain('aria-expanded="false"');
+    expect(closed).not.toContain("aria-controls");
+    expect(html()).not.toContain('aria-label="Modes"');
+  });
+  it("an_open_mode_dropdown_lists_every_mode_the_agent_offers_and_marks_the_current_one_selected", () => {
+    const h = html(view({ modesOpen: true, choice: { ...DEFAULT_CHOICE, mode: "plan" } }));
+    const chip = chipTag(h, "Mode: Plan");
+    expect(chip).toContain('aria-expanded="true"');
+    const listbox = /<div[^>]*id="([^"]+)"[^>]*role="listbox"[^>]*aria-label="Modes"/.exec(h);
+    expect(listbox).not.toBeNull();
+    expect(chip).toContain(`aria-controls="${listbox![1]}"`);
+    expect(chip).toMatch(/aria-activedescendant="[^"]*-mode-0"/);
+    expect(optionTags(h).length).toBe(MODES.length);
+    expect(selected(h)).toEqual(MODES.map((m) => m === "plan"));
+    for (const l of ["Manual", "Plan", "Auto-edit", "Full auto", "Bypass"]) expect(h, l).toContain(l);
+  });
+  it("a_mode_that_runs_without_asking_keeps_its_caution_sign_in_the_dropdown", () => {
+    const h = html(view({ modesOpen: true }));
+    expect(count(h.slice(h.indexOf('aria-label="Modes"')), /⚠/g)).toBe(2);
+  });
+  it("a_locked_mode_chip_opens_nothing", () => {
+    const h = html(view({ modesOpen: true, elevated: true }));
+    expect(h).not.toContain('aria-label="Modes"');
+    expect(chipTag(h, "Mode: Manual")).toContain('aria-expanded="false"');
+  });
+  it("the_shell_and_agent_dropdowns_mark_the_current_choice_selected_not_the_highlighted_one", () => {
+    const shells = html(view({ shellsOpen: true, activeIndex: 2 }));
+    expect(selected(shells).filter(Boolean).length).toBe(1);
+    expect(selected(shells)[LAUNCH_SHELLS.findIndex((s) => s.id === DEFAULT_CHOICE.shell)]).toBe(true);
+    expect(shells).toMatch(/aria-activedescendant="[^"]*-shell-2"/);
+    const agents = html(view({ agentsOpen: true, activeIndex: 3 }));
+    expect(selected(agents).filter(Boolean).length).toBe(1);
+    expect(selected(agents)[LAUNCH_AGENTS.findIndex((p) => p.id === DEFAULT_CHOICE.agent) + 1]).toBe(true);
+    expect(selected(html(view({ agentsOpen: true, choice: { ...DEFAULT_CHOICE, agent: null } })))[0]).toBe(true);
+  });
+  it("the_folder_dropdown_marks_the_current_folder_selected", () => {
+    const h = html(view({ query: "", activeIndex: 1 }));
+    expect(selected(h)[PROJECTS.findIndex((p) => p.id === DEFAULT_CHOICE.projectId)]).toBe(true);
+    expect(selected(h).filter(Boolean).length).toBe(1);
+  });
+  it("the_folder_chip_says_it_opens_a_list_and_that_it_is_closed", () => {
+    expect(/<button[^>]*aria-haspopup="listbox"[^>]*>my-app · main/.exec(html())?.[0]).toContain('aria-expanded="false"');
+  });
+  it("each_dropdown_sits_in_the_same_wrapper_as_its_chip_so_it_grows_from_that_chip", () => {
+    const wrapped = (h: string, label: string, listbox: string) =>
+      new RegExp(`<div class="launcher__drop"[^>]*><button[^>]*aria-label="${label}"[^>]*>(?:(?!</button>)[\\s\\S])*</button><div class="launcher__menu"[^>]*><div[^>]*role="listbox"[^>]*aria-label="${listbox}"`).test(h);
+    expect(wrapped(html(view({ shellsOpen: true })), "Shell: PowerShell", "Shells")).toBe(true);
+    expect(wrapped(html(view({ agentsOpen: true })), "Agent: Claude", "Agents in PowerShell")).toBe(true);
+    expect(wrapped(html(view({ modesOpen: true })), "Mode: Manual", "Modes")).toBe(true);
+    expect(html(view({ query: "" }))).toMatch(/<div class="launcher__drop"[^>]*><input[^>]*aria-label="Folder"[^>]*\/><div class="launcher__menu"[^>]*><ul[^>]*role="listbox"[^>]*aria-label="Folders"/);
+  });
+  it("no_menu_covers_its_anchor_so_a_second_press_on_the_chip_reaches_the_chip (#330 round 4)", () => {
+    for (const open of [{ query: "" }, { shellsOpen: true }, { agentsOpen: true }, { modesOpen: true }]) expect(html(view(open))).not.toContain("data-beside");
+  });
+  it("the_dropdown_is_in_the_sentence_not_under_it", () => {
+    const h = html(view({ shellsOpen: true }));
+    // The menu is drawn in the sentence, between the chips, so it can grow from its own chip; the worktree chip comes after it.
+    expect(h.indexOf('class="launcher__sentence"')).toBeGreaterThan(-1);
+    expect(h.indexOf('aria-label="Shells"')).toBeGreaterThan(h.indexOf('class="launcher__sentence"'));
+    expect(h.indexOf('aria-label="Shells"')).toBeLessThan(h.indexOf("worktree</button>"));
+  });
+  it("one_dropdown_at_a_time_even_if_several_are_asked_for", () => {
+    const h = html(view({ shellsOpen: true, agentsOpen: true, modesOpen: true }));
+    expect(count(h, /role="listbox"/g)).toBe(1);
+    expect(h).toContain('aria-label="Shells"');
+    const second = html(view({ agentsOpen: true, modesOpen: true }));
+    expect(second).toContain('aria-label="Agents in PowerShell"');
+    expect(second).not.toContain('aria-label="Modes"');
+  });
+  it("the_worktree_and_administrator_chips_stay_toggles_outside_any_dropdown_wrapper", () => {
+    const h = html();
+    for (const name of ["worktree", "Administrator"]) {
+      const tag = new RegExp(`<button[^>]*role="checkbox"[^>]*>(?:(?!</button>)[\\s\\S])*${name}`).exec(h)?.[0] ?? "";
+      expect(tag, name).not.toBe("");
+      expect(tag).not.toContain("aria-haspopup");
+      expect(tag).not.toContain("aria-expanded");
+    }
+    expect(h).not.toMatch(/launcher__drop"[^>]*><button[^>]*role="checkbox"/);
+    expect(count(h, /class="launcher__drop"/g)).toBe(4);
+  });
+  it("the_pace_chip_still_cycles_and_has_no_dropdown", () => {
+    expect(chipTag(html(), "Pace: Balanced")).not.toContain("aria-haspopup");
+  });
 });

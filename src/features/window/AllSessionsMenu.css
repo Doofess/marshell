@@ -47,7 +47,8 @@
   padding-inline: 14px var(--space-3);
   border: 0;
   background: transparent;
-  color: var(--text-1);
+  /* The other rows are dim; the current row's strong text (SelectedMark.css) is a second cue beside its fill (owner's ruling, 2026-12-06). */
+  color: var(--text-2);
   font: inherit;
   text-align: start;
 }
@@ -86,7 +87,7 @@
   color: var(--text-2);
   font-size: var(--text-11);
 }
-/* The selected row's fill, end bar and High Contrast outline come from the shared .is-selected-mark (components/a11y/SelectedMark.css). */
+/* The selected row's fill, strong text and High Contrast outline come from the shared .is-selected-mark (components/a11y/SelectedMark.css). */
 .all-sessions__row:focus-visible {
   outline: 2px solid var(--focus, var(--accent));
   outline-offset: -2px;

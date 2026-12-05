@@ -17,6 +17,8 @@ export const DEFAULT_FOLDER_HELP = "Where the shell panel and new terminals star
 /** Said only for Marshell's own folder: a folder the person chose is never made. */
 export const MAKES_IT = "Marshell makes it when it's missing.";
 export const MISSING_LINE = "This folder isn't there now, so shells and terminals start in your home folder.";
+/** Marshell's own folder is there, but a test file couldn't be written in it. */
+export const UNWRITABLE_LINE = "This folder can't be written to, so shells and terminals start in your home folder.";
 export const UNREADABLE = "Couldn't read the default folder. Try again in a moment.";
 
 export type DefaultFolderRowViewProps = {
@@ -51,7 +53,7 @@ export function DefaultFolderRowView({ folder, error, busy, chooseRef, onChoose,
         </div>
       </div>
       <p className="field__help">{folder && !folder.chosen && folder.path ? `${DEFAULT_FOLDER_HELP} ${MAKES_IT}` : DEFAULT_FOLDER_HELP}</p>
-      {folder?.path && !folder.exists && <p className="notifications-dialog__line">{MISSING_LINE}</p>}
+      {folder?.path && !folder.exists && <p className="notifications-dialog__line">{folder.unwritable ? UNWRITABLE_LINE : MISSING_LINE}</p>}
       {error && <p className="notifications-dialog__error">{error}</p>}
     </div>
   );

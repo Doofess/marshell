@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { AgentMark } from "../../components/AgentMark/AgentMark";
 import { AuxGlyph } from "../../components/StatusGlyph/StatusGlyph";
 import { ADMIN_LABEL, ADMIN_MODE_REASON, BYPASS_ACK_TEXT, WAITING_FOR_ADMIN } from "../../lib/adminCopy";
@@ -12,7 +12,7 @@ import { CommandList } from "../tasks/CommandList";
 import { branchHint } from "../tasks/taskName";
 import { headerDanger, modeLabel } from "../window/SessionHeader";
 import type { FolderInfo } from "../../generated/FolderInfo";
-import { filterProjects, highlight, pickByLetter, projectLabel, type Project, type Range } from "./filter";
+import { filterProjects, highlight, projectLabel, type Project, type Range } from "./filter";
 import { browseKey, folderEnter, folderRows, rowEnabled, type FolderRow, type PathCheck } from "./folderRows";
 import {
   LAUNCH_AGENTS,
@@ -32,8 +32,9 @@ import {
   type Remembered,
 } from "./launchChoice";
 import { effectiveAgent, missingLine, type ShellOffer } from "./shellAgents";
-import { effectiveMode, nextOffered, offeredMode } from "../modes/sessionModes";
-import { adminKeyClaimed, backdropPress, chipLetter, escapeStep, nameKeyClaimed, focusFellOut, listNavKeys, listToClose, sheetHandoff, sheetRefocus, stepActive, type OpenList } from "./launcherKeys";
+import { effectiveMode, offeredMode } from "../modes/sessionModes";
+import { adminKeyClaimed, backdropPress, chipLetter, escapeStep, exitDelay, focusLeftDrop, focusReturn, letterPick, listNavKeys, listToClose, menuPresence, nameKeyClaimed, openFor, opensDropdown, pressOutside, sheetHandoff, sheetRefocus, stepActive, type OpenList } from "./launcherKeys";
+import { menuPlacement, roomAround } from "./menuPlacement";
 import "./Launcher.css";
 import "../sessions/CloseBar.css";
 
@@ -58,6 +59,8 @@ export type LauncherView = {
   shellsOpen?: boolean;
   /** True while the agent chip's list is open. */
   agentsOpen?: boolean;
+  /** True while the mode chip's list is open. A locked mode chip (Administrator on) never opens. */
+  modesOpen?: boolean;
   remembered?: Remembered;
   prompt?: string;
   /** The Administrator chip is on. Launcher state only: it is not part of `choice` and is never remembered. */
@@ -76,7 +79,8 @@ export type LauncherView = {
 
 type Props = {
   view: LauncherView;
-  onChange?: (patch: Partial<LauncherChoice>) => void;
+  /** `pick: false` marks a letter typed in an open list: the choice moves, but nothing is settled yet, so focus must not move on. */
+  onChange?: (patch: Partial<LauncherChoice>, how?: { pick: boolean }) => void;
   onQuery?: (q: string | null) => void;
   onPick?: (projectId: string) => void;
   /** The typed path exists: use that folder. */
@@ -85,6 +89,7 @@ type Props = {
   onBrowse?: () => void;
   onShells?: (open: boolean) => void;
   onAgents?: (open: boolean) => void;
+  onModes?: (open: boolean) => void;
   onActive?: (index: number) => void;
   onPrompt?: (text: string) => void;
   onStart?: () => void;
@@ -143,6 +148,15 @@ const Marked = ({ text, ranges }: { text: string; ranges: Range[] }) => (
 
 const cycle = <T,>(all: T[], now: T) => all[(all.indexOf(now) + 1) % all.length]!;
 
+/** The system's setting or the app's own switch (the same two reads as `window/motion.ts`); read when a dropdown closes. Without a window nothing animates. */
+function prefersReducedMotion(): boolean {
+  if (typeof window === "undefined" || typeof document === "undefined") return true;
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches || document.documentElement.dataset.motion === "reduce";
+}
+
+/** One row of a chip's dropdown: what it shows, whether it is the chip's current choice, and what taking it does. */
+type DropOption = { key: string; label: ReactNode; mark: ReactNode; current: boolean; pick: () => void };
+
 /**
  * The launcher sheet (docs/PLAN.md "Launch a session"): one sentence of chips and a prompt line. Tab moves between the
  * chips, typing in the folder chip filters folders, letters pick values, Enter starts. The first chip picks the shell and the
@@ -150,7 +164,7 @@ const cycle = <T,>(all: T[], now: T) => all[(all.indexOf(now) + 1) % all.length]
  * (it can still run in a worktree). The prompt line is set like the one in every pane (a flat command line), in the vendor's colour for an
  * agent. Presentational: the parent owns the state.
  */
-export function Launcher({ view, onChange, onQuery, onPick, onUsePath, onBrowse, onShells, onAgents, onActive, onPrompt, onStart, onElevated, onBypassAck, onTaskName, onName, onConfirm, onBack, onAllow, onSkipScripts, onClose, paceChip = true, os = "windows", pending = false, shells = LAUNCH_SHELLS, agents = LAUNCH_AGENTS, offer: offerProp, error, busy = false, busyText = "Creating the worktree…" }: Props) {
+export function Launcher({ view, onChange, onQuery, onPick, onUsePath, onBrowse, onShells, onAgents, onModes, onActive, onPrompt, onStart, onElevated, onBypassAck, onTaskName, onName, onConfirm, onBack, onAllow, onSkipScripts, onClose, paceChip = true, os = "windows", pending = false, shells = LAUNCH_SHELLS, agents = LAUNCH_AGENTS, offer: offerProp, error, busy = false, busyText = "Creating the worktree…" }: Props) {
   const { choice, projects, query, activeIndex, remembered, taskName, confirm } = view;
   const project = projects.find((p) => p.id === choice.projectId);
   const offer: ShellOffer = offerProp ?? { state: "ready", offered: agents, missing: [] };
@@ -186,12 +200,14 @@ export function Launcher({ view, onChange, onQuery, onPick, onUsePath, onBrowse,
   const folderOpen = query !== null;
   const shellsOpen = !folderOpen && view.shellsOpen === true;
   const agentsOpen = !folderOpen && !shellsOpen && view.agentsOpen === true;
+  // A locked mode chip (Administrator on) has nothing to choose, so it never opens.
+  const modesOpen = !folderOpen && !shellsOpen && !agentsOpen && view.modesOpen === true && agentRun && modes.length > 0 && !modeLocked;
   const options = folderOpen ? filterProjects(query, projects) : [];
   const rows = folderOpen ? folderRows(view.pathCheck ?? null, options) : [];
-  const listSize = shellsOpen ? shells.length : agentsOpen ? listed.length + 1 : rows.length;
+  const listSize = shellsOpen ? shells.length : agentsOpen ? listed.length + 1 : modesOpen ? modes.length : rows.length;
   const agentLabels = ["Just the shell", ...listed.map((p) => p.label)];
   const agentIndex = agentId === null ? 0 : listed.findIndex((p) => p.id === agentId) + 1;
-  const pickAgent = (i: number) => onChange?.({ agent: i <= 0 ? null : (listed[i - 1]?.id ?? null) });
+  const pickAgent = (i: number, pick = true) => onChange?.({ agent: i <= 0 ? null : (listed[i - 1]?.id ?? null) }, { pick });
   const missing = offer.state === "ready" ? missingLine(shell.label, offer.missing) : null;
   // A row's click and Enter do the same; a row that can't be taken does nothing.
   const takeRow = (row: FolderRow | undefined) => {
@@ -211,18 +227,82 @@ export function Launcher({ view, onChange, onQuery, onPick, onUsePath, onBrowse,
     if (admin.enabled) onElevated?.(!admin.on);
   };
 
-  // Esc or a pick closes the folder field, which swaps an input for a button; focus must not fall to the page, or Esc and Enter go dead.
+  // The chips, so a dropdown that closes can hand the focus back to its own chip (the effect after `closeList`).
   const folderChip = useRef<HTMLButtonElement>(null);
-  const wasOpen = useRef(folderOpen);
+  const shellChip = useRef<HTMLButtonElement>(null);
+  const agentChip = useRef<HTMLButtonElement>(null);
+  const modeChip = useRef<HTMLButtonElement>(null);
+  const chipOf: Record<OpenList, RefObject<HTMLButtonElement | null>> = { folder: folderChip, shells: shellChip, agents: agentChip, modes: modeChip };
+  // The open dropdown, and the one still drawn while it shrinks back into its chip. The folder's rows are kept for that shrink: closing the field empties `rows`.
+  const openNow = listToClose({ folderOpen, shellsOpen, agentsOpen, modesOpen });
+  const [lastOpen, setLastOpen] = useState<OpenList | null>(openNow);
+  const { shown, closing } = menuPresence(openNow, lastOpen, prefersReducedMotion());
+  const heldRows = useRef<FolderRow[]>([]);
+  if (folderOpen) heldRows.current = rows;
+  const shownRows = folderOpen ? rows : heldRows.current;
   useEffect(() => {
-    const body = typeof document !== "undefined" && (document.activeElement === null || document.activeElement === document.body);
-    if (focusFellOut({ wasOpen: wasOpen.current, isOpen: folderOpen, activeIsBody: body })) folderChip.current?.focus();
-    wasOpen.current = folderOpen;
-  }, [folderOpen]);
+    if (openNow !== null) {
+      setLastOpen(openNow);
+      return;
+    }
+    const timer = setTimeout(() => setLastOpen(null), exitDelay(prefersReducedMotion()));
+    return () => clearTimeout(timer);
+  }, [openNow]);
+  // Where the open dropdown goes and how tall it may be (`menuPlacement`): measured before paint each time one opens or its rows change, and kept while it shrinks back.
+  const [placement, setPlacement] = useState<{ kind: OpenList; side: "up" | "down"; room: number } | null>(null);
+  useLayoutEffect(() => {
+    const at = sheet.current;
+    if (openNow === null || at === null) return;
+    const drop = at.querySelector(".launcher__drop[data-open]");
+    const launcher = at.closest(".launcher");
+    if (drop === null || launcher === null) return;
+    const needed = drop.querySelector(".launcher__programs, .launcher__list")?.scrollHeight ?? 0;
+    const next = { kind: openNow, ...menuPlacement({ ...roomAround(drop.getBoundingClientRect(), launcher.getBoundingClientRect()), needed }) };
+    setPlacement((p) => (p !== null && p.kind === next.kind && p.side === next.side && p.room === next.room ? p : next));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `sheet` is a ref; the rows' count is what changes a list's height
+  }, [openNow, listSize]);
+  const placed = placement !== null && placement.kind === shown ? placement : null;
+  const placeProps = { "data-side": placed?.side === "down" ? "down" : undefined, style: placed === null ? undefined : ({ "--menu-room": `${placed.room}px` } as CSSProperties) };
+  const shellIndex = shells.findIndex((x) => x.id === shell.id);
+  const modeIndex = modes.indexOf(pickedMode);
+  // A dropdown's rows, as the shell, agent and mode chips draw them (the folder's are its own).
+  const shellOptions: DropOption[] = shells.map((x) => ({
+    key: x.id,
+    label: x.label,
+    mark: <AgentMark agent={x.kind} size={16} />,
+    current: x.id === shell.id,
+    pick: () => {
+      onChange?.({ shell: x.id });
+      onShells?.(false);
+    },
+  }));
+  const agentOptions: DropOption[] = [null, ...listed].map((p, i) => ({
+    key: p === null ? "none" : p.id,
+    label: p === null ? "Just the shell" : p.label,
+    mark: <AgentMark agent={p === null ? shell.kind : p.kind} size={16} />,
+    current: i === agentIndex,
+    pick: () => {
+      pickAgent(i);
+      onAgents?.(false);
+    },
+  }));
+  const modeOptions: DropOption[] = modes.map((m, i) => ({
+    key: m,
+    label: modeLabel(m),
+    mark: headerDanger(m) ? <span className="launcher__risk">{"⚠"}</span> : null,
+    current: i === modeIndex,
+    pick: () => {
+      onChange?.({ mode: m });
+      onModes?.(false);
+    },
+  }));
 
-  const letter = (labels: string[], current: number, key: string, set: (i: number) => void) => {
-    const i = pickByLetter(labels, key, current);
-    if (i >= 0) set(i);
+  // A letter picks the choice; on an open dropdown the active row follows it (`letterPick`).
+  const letter = (labels: string[], current: number, key: string, set: (i: number, pick: boolean) => void, open: boolean) => {
+    const hit = letterPick(labels, current, key, open);
+    if (hit === null) return;
+    set(hit.choose, hit.pick);
+    if (hit.active !== null) onActive?.(hit.active);
   };
 
   // The confirm view: Enter on the default creates. Focus stays on Create (it is aria-disabled, never `disabled`, while the plan
@@ -265,10 +345,44 @@ export function Launcher({ view, onChange, onQuery, onPick, onUsePath, onBrowse,
   const closeList = (open: OpenList) => {
     if (open === "folder") onQuery?.(null);
     else if (open === "shells") onShells?.(false);
-    else onAgents?.(false);
+    else if (open === "agents") onAgents?.(false);
+    else onModes?.(false);
+  };
+
+  // Esc, a pick or a press outside closes a dropdown: focus must not fall to the page (the folder field is swapped for its button), or Esc and Enter go dead.
+  const wasOpen = useRef(openNow);
+  useEffect(() => {
+    const active = document.activeElement;
+    const nowhere = active === null || active === document.body || active === sheet.current;
+    const back = focusReturn(wasOpen.current, openNow, nowhere);
+    wasOpen.current = openNow;
+    if (back !== null) chipOf[back].current?.focus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the chips are refs
+  }, [openNow]);
+
+  // A press outside the open dropdown (its chip and its menu) closes it without picking. The dimmed window's own press is Esc already (`backdropPress`).
+  const closeOpen = useRef(closeList);
+  closeOpen.current = closeList;
+  useEffect(() => {
+    if (openNow === null) return;
+    const press = (e: MouseEvent) => {
+      if (e.button !== 0 || (e.target instanceof Element && e.target.closest(".launcher__backdrop") !== null)) return;
+      if (pressOutside(e.target, sheet.current?.querySelector(".launcher__drop[data-open]") ?? null)) closeOpen.current(openNow);
+    };
+    document.addEventListener("mousedown", press);
+    return () => document.removeEventListener("mousedown", press);
+  }, [openNow]);
+
+  // The highlighted option stays in view when a dropdown is short of room and scrolls.
+  useEffect(() => {
+    sheet.current?.querySelector('.launcher__menu [role="option"][data-active]')?.scrollIntoView({ block: "nearest" });
+  }, [activeIndex, openNow]);
+  // Tab out of the open dropdown closes it (focus that lands on another control), so it is never left open under that control.
+  const dropBlur = (kind: OpenList) => (e: FocusEvent<HTMLDivElement>) => {
+    if (openNow === kind && focusLeftDrop(e.relatedTarget, e.currentTarget)) closeList(kind);
   };
   const escape = () => {
-    const step = escapeStep({ confirm: confirm !== undefined, open: listToClose({ folderOpen, shellsOpen, agentsOpen }) });
+    const step = escapeStep({ confirm: confirm !== undefined, open: listToClose({ folderOpen, shellsOpen, agentsOpen, modesOpen }) });
     if (step === "back") back();
     else if (step === "close") onClose?.();
     else closeList(step);
@@ -287,7 +401,8 @@ export function Launcher({ view, onChange, onQuery, onPick, onUsePath, onBrowse,
       }
       return;
     }
-    const open = listToClose({ folderOpen, shellsOpen, agentsOpen });
+    // A key from another control (Tab left the dropdown open) is that control's own, not the list's.
+    const open = openFor(openNow, e.target, sheet.current?.querySelector(".launcher__drop[data-open]") ?? null);
     if (nameKeyClaimed(e, os)) {
       e.preventDefault();
       if (open !== null) closeList(open);
@@ -296,16 +411,18 @@ export function Launcher({ view, onChange, onQuery, onPick, onUsePath, onBrowse,
     }
     if (adminKeyClaimed(e, admin.enabled)) {
       e.preventDefault();
+      // A dropdown left open would come back as it was once Administrator is off again (the mode chip's, locked while it is on).
+      if (open !== null) closeList(open);
       toggleAdmin();
       return;
     }
-    const listOpen = folderOpen || shellsOpen || agentsOpen;
+    const listOpen = open !== null;
     if (folderOpen && browseKey(e)) {
       e.preventDefault();
       onBrowse?.();
       return;
     }
-    if (listOpen && listSize > 0 && listNavKeys(shellsOpen ? "shells" : agentsOpen ? "agents" : "folder").includes(e.key)) {
+    if (listOpen && listSize > 0 && listNavKeys(open).includes(e.key)) {
       e.preventDefault();
       onActive?.(stepActive(activeIndex, e.key, listSize));
       return;
@@ -321,6 +438,10 @@ export function Launcher({ view, onChange, onQuery, onPick, onUsePath, onBrowse,
       } else if (agentsOpen) {
         pickAgent(activeIndex);
         onAgents?.(false);
+      } else if (modesOpen) {
+        const m = modes[activeIndex];
+        if (m) onChange?.({ mode: m });
+        onModes?.(false);
       } else {
         takeRow(rows[activeIndex]);
       }
@@ -330,13 +451,96 @@ export function Launcher({ view, onChange, onQuery, onPick, onUsePath, onBrowse,
     }
   };
 
-  const chipKeys = (labels: string[], current: number, set: (i: number) => void) => (e: KeyboardEvent<HTMLButtonElement>) => {
+  // A chip's keys: Alt+Down opens its dropdown (Enter and Space do, through the click), a letter picks a value.
+  const chipKeys = (labels: string[], current: number, set: (i: number, pick: boolean) => void, drop?: { open: boolean; show: () => void }) => (e: KeyboardEvent<HTMLButtonElement>) => {
+    if (drop && opensDropdown(e, drop.open)) {
+      e.preventDefault();
+      drop.show();
+      return;
+    }
     const key = chipLetter(e);
-    if (key !== null) letter(labels, current, key, set);
+    if (key !== null) letter(labels, current, key, set, drop?.open === true);
   };
 
+  // A dropdown, grown from its chip: a press on a row never takes the focus off the chip, which keeps the keyboard.
+  const menu = (kind: "shells" | "agents" | "modes", name: string, label: string, rowId: string, rows: DropOption[]) => (
+    <div className="launcher__menu" {...placeProps} data-closing={(closing && shown === kind) || undefined} aria-hidden={(closing && shown === kind) || undefined} onMouseDown={(e) => e.preventDefault()}>
+      <div className="launcher__programs" id={id(name)} role={closing ? undefined : "listbox"} aria-label={closing ? undefined : label}>
+        <div className="launcher__choices">
+          {rows.map((o, i) => (
+            <div
+              key={o.key}
+              id={id(`${rowId}-${i}`)}
+              role="option"
+              aria-selected={o.current}
+              className="launcher__program"
+              data-active={i === activeIndex || undefined}
+              data-current={o.current || undefined}
+              onClick={o.pick}
+            >
+              {o.mark !== null && (
+                <span aria-hidden="true" className="launcher__mark">
+                  {o.mark}
+                </span>
+              )}
+              {o.label}
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+
+  const folderClosing = closing && shown === "folder";
+  const folderMenu = (
+    <div className="launcher__menu" {...placeProps} data-closing={folderClosing || undefined} aria-hidden={folderClosing || undefined} onMouseDown={(e) => e.preventDefault()}>
+      <ul className="launcher__list" id={id("list")} role={folderClosing ? undefined : "listbox"} aria-label={folderClosing ? undefined : "Folders"}>
+        {shownRows.map((row, i) => (
+          <li
+            key={row.kind === "project" ? row.hit.item.id : row.kind}
+            id={id(`opt-${i}`)}
+            role="option"
+            aria-selected={row.kind === "project" && row.hit.item.id === choice.projectId}
+            aria-disabled={rowEnabled(row) ? undefined : true}
+            className="launcher__opt"
+            data-active={i === activeIndex || undefined}
+            onClick={() => takeRow(row)}
+          >
+            {row.kind === "project" && (
+              <>
+                <span className="launcher__opt-name" dir="auto">
+                  <Marked text={projectLabel(row.hit.item)} ranges={row.hit.ranges} />
+                </span>
+                <span className="launcher__opt-path" dir="auto">
+                  {row.hit.item.path}
+                </span>
+              </>
+            )}
+            {row.kind === "path" && (
+              <>
+                <span className="launcher__opt-name" dir="auto">
+                  {PATH_VERB[row.check.state]}
+                </span>{" "}
+                <span className="launcher__opt-path" dir="auto">
+                  {row.check.path}
+                  {row.check.state === "checking" ? "…" : ""}
+                </span>
+              </>
+            )}
+            {row.kind === "browse" && (
+              <>
+                <span className="launcher__opt-name">Browse…</span>
+                <kbd>Ctrl+O</kbd>
+              </>
+            )}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+
   return (
-    <div className="launcher" data-open={folderOpen || shellsOpen || agentsOpen || undefined}>
+    <div className="launcher" data-open={folderOpen || shellsOpen || agentsOpen || modesOpen || undefined}>
       {/* A press on the dimmed window is Esc, as in the palette. */}
       <div
         className="launcher__backdrop"
@@ -406,49 +610,65 @@ export function Launcher({ view, onChange, onQuery, onPick, onUsePath, onBrowse,
           </>
         ) : (
           <>
-            <p className="launcher__sentence">
-              <button
-                type="button"
-                className="launcher__chip"
-                role="combobox"
-                aria-label={`Shell: ${shell.label}`}
-                aria-haspopup="listbox"
-                aria-expanded={shellsOpen}
-                aria-controls={shellsOpen ? id("shells") : undefined}
-                aria-activedescendant={shellsOpen ? id(`shell-${activeIndex}`) : undefined}
-                aria-describedby={notes([cmdNote, "cmd-note"])}
-                onClick={() => onShells?.(!shellsOpen)}
-                onKeyDown={chipKeys(
-                  shells.map((x) => x.label),
-                  shells.findIndex((x) => x.id === shell.id),
-                  (i) => onChange?.({ shell: shells[i]!.id }),
-                )}
-              >
-                <span aria-hidden="true" className="launcher__mark">
-                  <AgentMark agent={shell.kind} size={12} />
-                </span>
-                {shell.label}
-              </button>
+            <div className="launcher__sentence">
+              <div className="launcher__drop" data-open={shellsOpen || undefined} onBlur={dropBlur("shells")}>
+                <button
+                  ref={shellChip}
+                  type="button"
+                  className="launcher__chip"
+                  role="combobox"
+                  aria-label={`Shell: ${shell.label}`}
+                  aria-haspopup="listbox"
+                  aria-expanded={shellsOpen}
+                  aria-controls={shellsOpen ? id("shells") : undefined}
+                  aria-activedescendant={shellsOpen ? id(`shell-${activeIndex}`) : undefined}
+                  aria-describedby={notes([cmdNote, "cmd-note"])}
+                  onClick={(e) => {
+                    e.currentTarget.focus();
+                    onShells?.(!shellsOpen);
+                  }}
+                  onKeyDown={chipKeys(
+                    shells.map((x) => x.label),
+                    shellIndex,
+                    (i, pick) => onChange?.({ shell: shells[i]!.id }, { pick }),
+                    { open: shellsOpen, show: () => onShells?.(true) },
+                  )}
+                >
+                  <span aria-hidden="true" className="launcher__mark">
+                    <AgentMark agent={shell.kind} size={12} />
+                  </span>
+                  {shell.label}
+                </button>
+                {shown === "shells" && menu("shells", "shells", "Shells", "shell", shellOptions)}
+              </div>
               <span>{agentRun ? " running " : " with "}</span>
-              <button
-                type="button"
-                className="launcher__chip"
-                role="combobox"
-                aria-label={`Agent: ${program?.label ?? "none"}`}
-                aria-haspopup="listbox"
-                aria-expanded={agentsOpen}
-                aria-controls={agentsOpen ? id("agents") : undefined}
-                aria-activedescendant={agentsOpen ? id(`agent-${activeIndex}`) : undefined}
-                aria-describedby={agentNotes}
-                onClick={() => onAgents?.(!agentsOpen)}
-                onKeyDown={chipKeys(agentLabels, agentIndex, pickAgent)}
-              >
-                <span aria-hidden="true" className="launcher__mark">
-                  <AgentMark agent={program?.kind ?? shell.kind} size={12} />
-                </span>
-                {program?.label ?? "no agent"}
-              </button>
+              <div className="launcher__drop" data-open={agentsOpen || undefined} onBlur={dropBlur("agents")}>
+                <button
+                  ref={agentChip}
+                  type="button"
+                  className="launcher__chip"
+                  role="combobox"
+                  aria-label={`Agent: ${program?.label ?? "none"}`}
+                  aria-haspopup="listbox"
+                  aria-expanded={agentsOpen}
+                  aria-controls={agentsOpen ? id("agents") : undefined}
+                  aria-activedescendant={agentsOpen ? id(`agent-${activeIndex}`) : undefined}
+                  aria-describedby={agentNotes}
+                  onClick={(e) => {
+                    e.currentTarget.focus();
+                    onAgents?.(!agentsOpen);
+                  }}
+                  onKeyDown={chipKeys(agentLabels, agentIndex, pickAgent, { open: agentsOpen, show: () => onAgents?.(true) })}
+                >
+                  <span aria-hidden="true" className="launcher__mark">
+                    <AgentMark agent={program?.kind ?? shell.kind} size={12} />
+                  </span>
+                  {program?.label ?? "no agent"}
+                </button>
+                {shown === "agents" && menu("agents", "agents", `Agents in ${shell.label}`, "agent", agentOptions)}
+              </div>
               <span> in </span>
+              <div className="launcher__drop" data-open={folderOpen || undefined} onBlur={dropBlur("folder")}>
               {folderOpen ? (
                 <input
                   className="launcher__input"
@@ -462,29 +682,57 @@ export function Launcher({ view, onChange, onQuery, onPick, onUsePath, onBrowse,
                   autoFocus
                 />
               ) : (
-                <button ref={folderChip} type="button" className="launcher__chip" aria-haspopup="listbox" onClick={() => onQuery?.("")}>
+                <button
+                  ref={folderChip}
+                  type="button"
+                  className="launcher__chip"
+                  aria-haspopup="listbox"
+                  aria-expanded="false"
+                  onClick={() => onQuery?.("")}
+                  onKeyDown={(e) => {
+                    if (opensDropdown(e, false)) {
+                      e.preventDefault();
+                      onQuery?.("");
+                    }
+                  }}
+                >
                   {project ? projectLabel(project) : "Choose a folder"}
                 </button>
               )}
+              {shown === "folder" && shownRows.length > 0 && folderMenu}
+              </div>
               {agentRun && modes.length > 0 && (
                 <>
                   <span> {"·"} </span>
-                  <button
-                    type="button"
-                    className="launcher__chip"
-                    aria-label={`Mode: ${modeLabel(mode)}`}
-                    aria-disabled={modeLocked || undefined}
-                    aria-describedby={modeLocked ? id("admin-mode") : undefined}
-                    onClick={() => !modeLocked && onChange?.({ mode: nextOffered(program?.modes, pickedMode) })}
-                    onKeyDown={modeLocked ? undefined : chipKeys(modes, modes.indexOf(pickedMode), (i) => onChange?.({ mode: modes[i]! }))}
-                  >
-                    {headerDanger(mode) && (
-                      <span className="launcher__risk" aria-hidden="true">
-                        {"⚠ "}
-                      </span>
-                    )}
-                    {modeLabel(mode)}
-                  </button>
+                  <div className="launcher__drop" data-open={modesOpen || undefined} onBlur={dropBlur("modes")}>
+                    <button
+                      ref={modeChip}
+                      type="button"
+                      className="launcher__chip"
+                      role="combobox"
+                      aria-label={`Mode: ${modeLabel(mode)}`}
+                      aria-haspopup="listbox"
+                      aria-expanded={modesOpen}
+                      aria-controls={modesOpen ? id("modes") : undefined}
+                      aria-activedescendant={modesOpen ? id(`mode-${activeIndex}`) : undefined}
+                      aria-disabled={modeLocked || undefined}
+                      aria-describedby={modeLocked ? id("admin-mode") : undefined}
+                      onClick={(e) => {
+                        if (modeLocked) return;
+                        e.currentTarget.focus();
+                        onModes?.(!modesOpen);
+                      }}
+                      onKeyDown={modeLocked ? undefined : chipKeys(modes, modeIndex, (i, pick) => onChange?.({ mode: modes[i]! }, { pick }), { open: modesOpen, show: () => onModes?.(true) })}
+                    >
+                      {headerDanger(mode) && (
+                        <span className="launcher__risk" aria-hidden="true">
+                          {"⚠ "}
+                        </span>
+                      )}
+                      {modeLabel(mode)}
+                    </button>
+                    {shown === "modes" && menu("modes", "modes", "Modes", "mode", modeOptions)}
+                  </div>
                 </>
               )}
               {agentRun && paceChip && (
@@ -529,7 +777,7 @@ export function Launcher({ view, onChange, onQuery, onPick, onUsePath, onBrowse,
                 )}
                 {ADMIN_LABEL}
               </button>
-            </p>
+            </div>
 
             {!admin.enabled && (
               <p className="launcher__reason" id={id("admin-off")}>
@@ -545,66 +793,11 @@ export function Launcher({ view, onChange, onQuery, onPick, onUsePath, onBrowse,
             {settingBypass && !modeLocked && <p className="launcher__reason">{program?.label} runs as Bypass because its own {settingBypass.setting} setting skips every prompt.</p>}
             {admin.on && program?.adminSetupPending && <p className="launcher__reason">Checking Antigravity's settings…</p>}
 
-            {shellsOpen && (
-              <div className="launcher__programs" id={id("shells")} role="listbox" aria-label="Shells">
-                <div className="launcher__choices">
-                  {shells.map((x, i) => (
-                    <div
-                      key={x.id}
-                      id={id(`shell-${i}`)}
-                      role="option"
-                      aria-selected={i === activeIndex}
-                      className="launcher__program"
-                      data-active={i === activeIndex || undefined}
-                      data-current={x.id === shell.id || undefined}
-                      onClick={() => {
-                        onChange?.({ shell: x.id });
-                        onShells?.(false);
-                      }}
-                    >
-                      <span aria-hidden="true" className="launcher__mark">
-                        <AgentMark agent={x.kind} size={16} />
-                      </span>
-                      {x.label}
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {agentsOpen && (
-              <>
-                <div className="launcher__programs" id={id("agents")} role="listbox" aria-label={`Agents in ${shell.label}`}>
-                  <div className="launcher__choices">
-                    {[null, ...listed].map((p, i) => (
-                      <div
-                        key={p === null ? "none" : p.id}
-                        id={id(`agent-${i}`)}
-                        role="option"
-                        aria-selected={i === activeIndex}
-                        className="launcher__program"
-                        data-active={i === activeIndex || undefined}
-                        data-current={i === agentIndex || undefined}
-                        onClick={() => {
-                          pickAgent(i);
-                          onAgents?.(false);
-                        }}
-                      >
-                        <span aria-hidden="true" className="launcher__mark">
-                          <AgentMark agent={p === null ? shell.kind : p.kind} size={16} />
-                        </span>
-                        {p === null ? "Just the shell" : p.label}
-                      </div>
-                    ))}
-                  </div>
-                </div>
-                {/* Outside the listbox: only options may live inside one. */}
-                {missing !== null && (
-                  <p className="launcher__reason" id={id("missing")}>
-                    {missing}
-                  </p>
-                )}
-              </>
+            {/* Outside the listbox: only options may live inside one. */}
+            {agentsOpen && missing !== null && (
+              <p className="launcher__reason" id={id("missing")}>
+                {missing}
+              </p>
             )}
 
             {checking && (
@@ -626,52 +819,7 @@ export function Launcher({ view, onChange, onQuery, onPick, onUsePath, onBrowse,
                 {"”"}
               </p>
             )}
-            {folderOpen && rows.length > 0 && (
-              <ul className="launcher__list" id={id("list")} role="listbox" aria-label="Folders">
-                {rows.map((row, i) => (
-                  <li
-                    key={row.kind === "project" ? row.hit.item.id : row.kind}
-                    id={id(`opt-${i}`)}
-                    role="option"
-                    aria-selected={i === activeIndex}
-                    aria-disabled={rowEnabled(row) ? undefined : true}
-                    className="launcher__opt"
-                    data-active={i === activeIndex || undefined}
-                    onClick={() => takeRow(row)}
-                  >
-                    {row.kind === "project" && (
-                      <>
-                        <span className="launcher__opt-name" dir="auto">
-                          <Marked text={projectLabel(row.hit.item)} ranges={row.hit.ranges} />
-                        </span>
-                        <span className="launcher__opt-path" dir="auto">
-                          {row.hit.item.path}
-                        </span>
-                      </>
-                    )}
-                    {row.kind === "path" && (
-                      <>
-                        <span className="launcher__opt-name" dir="auto">
-                          {PATH_VERB[row.check.state]}
-                        </span>{" "}
-                        <span className="launcher__opt-path" dir="auto">
-                          {row.check.path}
-                          {row.check.state === "checking" ? "…" : ""}
-                        </span>
-                      </>
-                    )}
-                    {row.kind === "browse" && (
-                      <>
-                        <span className="launcher__opt-name">Browse…</span>
-                        <kbd>Ctrl+O</kbd>
-                      </>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            )}
-
-            {note && !folderOpen && !shellsOpen && !agentsOpen && <p className="launcher__note">{note}</p>}
+            {note && !folderOpen && !shellsOpen && !agentsOpen && !modesOpen && <p className="launcher__note">{note}</p>}
 
             {cmdNote && (
               <p className="launcher__reason" id={id("cmd-note")}>

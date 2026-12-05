@@ -71,6 +71,8 @@
 .board__row {
   block-size: 44px;
   position: relative;
+  /* The other rows are dim; the active row's strong text (SelectedMark.css) is a second cue beside its fill (owner's ruling, 2026-12-06). */
+  color: var(--text-2);
 }
 /* A session that needs you has a start-edge bar and a tint, never a box. */
 .board__row[data-gate="true"] {

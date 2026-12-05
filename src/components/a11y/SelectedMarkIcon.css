@@ -1,0 +1,29 @@
+/*
+ * An icon-only selected item (a picture, a page thumbnail) has no text for the strong foreground to colour, so beside the fill
+ * (SelectedMark.css) it carries a short bar on the inline end, in the text colour: neutral, never the accent, which is the sidebar
+ * terminal's and the collapsed rail's (owner ruling 2026-12-05, #330 review). selectedProps(..., iconOnly) switches it on.
+ */
+.is-selected-mark--icon[aria-selected="true"]::after,
+.is-selected-mark--icon[aria-current="true"]::after,
+.is-selected-mark--icon[data-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: var(--space-1);
+  inline-size: 3px;
+  block-size: 16px;
+  margin-block: auto;
+  border-radius: 1.5px;
+  background: var(--text-1);
+  pointer-events: none;
+}
+
+/* Fills are dropped here, so the bar is painted in a system colour; the Highlight outline from SelectedMark.css stays. */
+@media (forced-colors: active) {
+  .is-selected-mark--icon[aria-selected="true"]::after,
+  .is-selected-mark--icon[aria-current="true"]::after,
+  .is-selected-mark--icon[data-selected="true"]::after {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+}

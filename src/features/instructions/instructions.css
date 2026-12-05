@@ -194,7 +194,8 @@ textarea.instructions__input {
   border-radius: var(--radius);
   text-align: start;
   font-size: var(--text-13);
-  color: var(--text-1);
+  /* Dim until open: the open document's strong text (SelectedMark.css) is a second cue beside its fill (owner's ruling, 2026-12-06). */
+  color: var(--text-2);
   overflow-wrap: anywhere;
 }
 .doclist__empty,

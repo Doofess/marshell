@@ -50,6 +50,11 @@ history_backup_dir: string | null,
  */
 default_folder: string | null, 
 /**
+ * Whether the one-time question about the default folder was answered (a folder chosen, or Not now). Asked only
+ * when Marshell's own folder can't be made or written, and never again once this is true.
+ */
+default_folder_asked: boolean, 
+/**
  * The Browser panel's settings.
  */
 browser: BrowserSettings, 

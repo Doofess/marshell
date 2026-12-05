@@ -31,6 +31,9 @@ describe("Thumbnails markup", () => {
     expect((html.match(/tabindex="0"/g) ?? []).length).toBe(1);
     expect((html.match(/tabindex="-1"/g) ?? []).length).toBe(2);
   });
+  it("gives_each_thumbnail_the_icon_only_selection_bar, since_a_picture_has_no_text_for_the_strong_foreground (#330 review)", () => {
+    expect((render().match(/is-selected-mark--icon/g) ?? []).length).toBe(3);
+  });
   it("shapes_each_plate_by_its_pages_ratio_at_160_px_wide", () => {
     const html = render();
     expect(html).toContain("inline-size:160px;block-size:213.33");

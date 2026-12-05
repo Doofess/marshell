@@ -275,6 +275,14 @@ export function initialFocus(root: { querySelector(selector: string): HTMLElemen
  */
 export type FocusState = { picks: number; prompt: boolean; ready: boolean };
 
+/**
+ * Whether a change of the choice is a pick that moves focus on: a shell, an agent or a mode, unless it was a letter typed in an open list
+ * (`pick: false`), where moving focus would close the list under the typist.
+ */
+export function countsAsPick(patch: { shell?: unknown; agent?: unknown; mode?: unknown; [other: string]: unknown }, how: { pick?: boolean } | undefined): boolean {
+  return (patch.shell !== undefined || patch.agent !== undefined || patch.mode !== undefined) && how?.pick !== false;
+}
+
 /** The focus state for the agent shown in a shell: Command Prompt has no prompt line, nor has an agent that takes no first prompt. */
 export function focusStateOf(o: { picks: number; program: LaunchProgram | undefined; shellFamily: string | undefined; loaded: boolean }): FocusState {
   return { picks: o.picks, prompt: o.program !== undefined && o.program.noFirst !== true && o.shellFamily !== "cmd", ready: o.loaded };
@@ -282,7 +290,8 @@ export function focusStateOf(o: { picks: number; program: LaunchProgram | undefi
 
 /**
  * Where focus goes after the choice changed, so Enter starts. After a pick the focus is on the program chip, where Enter reopens
- * the list. A program without a prompt takes focus to Start once it is enabled; one with a prompt, to the prompt.
+ * the list. A program without a prompt takes focus to Start once it is enabled; one with a prompt, to the prompt. Esc, with no
+ * pick, is not a change here: it returns focus to the chip (#317).
  */
 export function refocus(prev: FocusState | null, next: FocusState): "prompt" | "start" | null {
   if (prev === null || (prev.picks === next.picks && prev.ready === next.ready)) return null;

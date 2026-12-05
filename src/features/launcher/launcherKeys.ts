@@ -1,13 +1,14 @@
 import type { Os } from "../../lib/keymap";
-/** Where the launcher's highlighted option is being moved: the folder field (a text input), or the shell or agent list. */
-export type OpenList = "shells" | "agents" | "folder";
+import { pickByLetter } from "./filter";
+/** Where the launcher's highlighted option is being moved: the folder field (a text input), or the shell, agent or mode dropdown. */
+export type OpenList = "shells" | "agents" | "modes" | "folder";
 
 /**
  * The keys that move the highlighted option. In the folder field Left and Right belong to the caret, so a typo in the
- * query can be fixed; only the shell and agent lists, which have no caret, use all four arrows.
+ * query can be fixed; only the shell, agent and mode dropdowns, which have no caret, use all four arrows.
  */
 export function listNavKeys(open: OpenList | null): readonly string[] {
-  if (open === "shells" || open === "agents") return ["ArrowDown", "ArrowUp", "ArrowRight", "ArrowLeft"];
+  if (open === "shells" || open === "agents" || open === "modes") return ["ArrowDown", "ArrowUp", "ArrowRight", "ArrowLeft"];
   if (open === "folder") return ["ArrowDown", "ArrowUp"];
   return [];
 }
@@ -20,21 +21,30 @@ export function stepActive(index: number, key: string, size: number): number {
   return (from + step + size) % size;
 }
 
-/** Which of the launcher's three lists is open: the folder field when `query` is not null, the shell list, the agent list. At most one is. */
-export type OpenLists = { query: string | null; shellsOpen: boolean; agentsOpen: boolean };
+/** Which of the launcher's four dropdowns is open: the folder field when `query` is not null, the shell, agent or mode list. At most one is. */
+export type OpenLists = { query: string | null; shellsOpen: boolean; agentsOpen: boolean; modesOpen: boolean };
 
-/** Opens or closes the shell or agent list. The launcher shows one list at a time, so opening one closes the others. */
-export function openList(lists: OpenLists, which: "shells" | "agents", open: boolean): OpenLists {
+/** Opens or closes the shell, agent or mode list. The launcher shows one list at a time, so opening one closes the others. */
+export function openList(lists: OpenLists, which: "shells" | "agents" | "modes", open: boolean): OpenLists {
   return {
     query: open ? null : lists.query,
     shellsOpen: which === "shells" ? open : open ? false : lists.shellsOpen,
     agentsOpen: which === "agents" ? open : open ? false : lists.agentsOpen,
+    modesOpen: which === "modes" ? open : open ? false : lists.modesOpen,
   };
+}
+
+/**
+ * The mode list can be left open when its chip goes (a shell's answer drops the agent); it would reopen by itself with the next
+ * agent. Closes it while there is no mode chip to open; the same object when nothing changes.
+ */
+export function settleLists(lists: OpenLists, modeChip: boolean): OpenLists {
+  return lists.modesOpen && !modeChip ? { ...lists, modesOpen: false } : lists;
 }
 
 /** Sets the folder field's text, null to close it. Opening it closes the other lists, which would otherwise come back after a pick. */
 export function openFolder(lists: OpenLists, query: string | null): OpenLists {
-  return query === null ? { ...lists, query } : { query, shellsOpen: false, agentsOpen: false };
+  return query === null ? { ...lists, query } : { query, shellsOpen: false, agentsOpen: false, modesOpen: false };
 }
 
 /**
@@ -46,8 +56,63 @@ export function focusFellOut({ wasOpen, isOpen, activeIsBody }: { wasOpen: boole
 }
 
 /** The open list, if any: the one Esc closes, and the one Alt+N closes before it moves to Name (its Enter and arrows would act on a list left behind). */
-export function listToClose({ folderOpen, shellsOpen, agentsOpen }: { folderOpen: boolean; shellsOpen: boolean; agentsOpen: boolean }): OpenList | null {
-  return folderOpen ? "folder" : shellsOpen ? "shells" : agentsOpen ? "agents" : null;
+export function listToClose({ folderOpen, shellsOpen, agentsOpen, modesOpen }: { folderOpen: boolean; shellsOpen: boolean; agentsOpen: boolean; modesOpen: boolean }): OpenList | null {
+  return folderOpen ? "folder" : shellsOpen ? "shells" : agentsOpen ? "agents" : modesOpen ? "modes" : null;
+}
+
+/**
+ * Alt+Down opens a chip's dropdown. Enter and Space open it through the button's own click, so they are not handled here; Alt+Down
+ * is the key a button leaves alone. Not while the dropdown is already open, where Down moves inside it.
+ */
+export function opensDropdown(e: { key: string; altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }, open: boolean): boolean {
+  return !open && e.key === "ArrowDown" && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey;
+}
+
+/** A press outside the open dropdown's host (the chip and its menu) closes it without picking; a press inside it is the chip's or an option's own. */
+export function pressOutside(target: unknown, host: { contains(n: unknown): boolean } | null): boolean {
+  return host !== null && target !== null && !host.contains(target);
+}
+
+/**
+ * Focus that moves to a control outside the open dropdown's host (Tab out of it) closes the dropdown, so it never stays open under
+ * another control. Focus with no target (the window lost it, or the control was swapped away) closes nothing.
+ */
+export function focusLeftDrop(related: unknown, host: { contains(n: unknown): boolean } | null): boolean {
+  return pressOutside(related, host);
+}
+
+/**
+ * The open dropdown a key belongs to: the one open, when the key came from inside its host. A key from another control (Enter on
+ * Start, with the dropdown left open) is that control's own, so no dropdown is claiming the arrows and Enter.
+ */
+export function openFor(open: OpenList | null, target: unknown, host: { contains(n: unknown): boolean } | null): OpenList | null {
+  return open !== null && pressOutside(target, host) ? null : open;
+}
+
+/**
+ * The chip whose dropdown just closed takes the focus back when it fell to the page (or to the sheet), so Esc and Enter keep
+ * working. Null when focus is on something real, when another dropdown opened in its place, or when none had been open.
+ */
+export function focusReturn(was: OpenList | null, now: OpenList | null, activeIsBody: boolean): OpenList | null {
+  return was !== null && now === null && focusFellOut({ wasOpen: true, isOpen: false, activeIsBody }) ? was : null;
+}
+
+/** How long a closing dropdown stays drawn while it shrinks back into its chip: the `--dur-exit` token (tokens.css). */
+export const EXIT_MS = 140;
+
+/** Reduced motion closes the dropdown at once: nothing shrinks, so nothing is waited for. */
+export function exitDelay(reduced: boolean): number {
+  return reduced ? 0 : EXIT_MS;
+}
+
+/**
+ * Which dropdown is drawn: the open one, or, while it shrinks back into its chip, the one `last` remembers. `last` is the dropdown
+ * drawn before, cleared `exitDelay` after the close; with reduced motion nothing shrinks, so a closed dropdown is not drawn at all.
+ */
+export function menuPresence(open: OpenList | null, last: OpenList | null, reduced: boolean): { shown: OpenList | null; closing: boolean } {
+  if (open !== null) return { shown: open, closing: false };
+  if (reduced || last === null) return { shown: null, closing: false };
+  return { shown: last, closing: true };
 }
 
 /** What Esc does, and a press on the dimmed window around the sheet: the confirm view goes back, an open list closes, else the launcher closes. */
@@ -85,6 +150,16 @@ export function sheetRefocus<T>(target: unknown, sheet: { contains(n: unknown): 
 /** The letter a focused chip picks by. A held Alt, Ctrl or Meta makes the key a shortcut (Alt+N, Alt+A), never a pick; Shift is a capital. */
 export function chipLetter(e: { key: string; altKey: boolean; ctrlKey: boolean; metaKey: boolean }): string | null {
   return e.altKey || e.ctrlKey || e.metaKey ? null : e.key;
+}
+
+/**
+ * What a letter does on a chip: the choice it picks, and, while the chip's dropdown is open, the row to highlight, which follows the
+ * choice so the active row and `aria-activedescendant` never name another option than the one chosen. Null when no label matches.
+ * `pick` is false in an open list: the letter is still browsing it, and only Enter or a click settles the choice, so focus stays put.
+ */
+export function letterPick(labels: string[], current: number, key: string, open: boolean): { choose: number; active: number | null; pick: boolean } | null {
+  const choose = pickByLetter(labels, key, current);
+  return choose < 0 ? null : { choose, active: open ? choose : null, pick: !open };
 }
 
 /** Alt+A, by its physical key so it sits in the same place on every layout: toggles the Administrator chip from anywhere in the sheet. */

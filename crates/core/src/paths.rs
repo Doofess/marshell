@@ -98,16 +98,36 @@ fn downloads_dir_from(over: Option<std::ffi::OsString>) -> Option<PathBuf> {
     }
 }
 
-/// Marshell's own default folder: `$MARSHELL_DEFAULT_FOLDER` when set and not empty (live checks), else
-/// `<home>/Marshell` in the person's home folder. None when the system names no home folder.
+/// Marshell's own default folder: `$MARSHELL_DEFAULT_FOLDER` when set and not empty (live checks), else on Windows
+/// `Marshell` at the root of the system drive (`C:\Marshell`: a standard user can make a folder there), else
+/// `<home>/Marshell` in the person's home folder. None when there is neither a drive nor a home folder.
 pub fn builtin_default_folder() -> Option<PathBuf> {
-    builtin_default_folder_from(std::env::var_os(brand::env_var("DEFAULT_FOLDER")), dirs::home_dir())
+    builtin_default_folder_from(
+        std::env::var_os(brand::env_var("DEFAULT_FOLDER")),
+        dirs::home_dir(),
+        cfg!(windows).then(|| system_drive_root(std::env::var_os("SystemDrive"))),
+    )
 }
 
-fn builtin_default_folder_from(over: Option<std::ffi::OsString>, home: Option<PathBuf>) -> Option<PathBuf> {
+/// `system_drive` is the root of the system drive, given only where Marshell's folder lies there (Windows).
+fn builtin_default_folder_from(
+    over: Option<std::ffi::OsString>,
+    home: Option<PathBuf>,
+    system_drive: Option<PathBuf>,
+) -> Option<PathBuf> {
     match over {
         Some(dir) if !dir.is_empty() => Some(PathBuf::from(dir)),
-        _ => home.map(|home| home.join(brand::APP_NAME)),
+        _ => system_drive.or(home).map(|base| base.join(brand::APP_NAME)),
+    }
+}
+
+/// The root of the system drive from `%SystemDrive%` (`C:`), with its backslash: `C:` alone is the current folder
+/// on C, not its root. `C:\` when the variable is missing or empty.
+fn system_drive_root(var: Option<std::ffi::OsString>) -> PathBuf {
+    let drive = var.map(|v| v.to_string_lossy().trim_end_matches(['\\', '/']).to_owned());
+    match drive {
+        Some(d) if !d.is_empty() => PathBuf::from(format!("{d}\\")),
+        _ => PathBuf::from("C:\\"),
     }
 }
 
@@ -266,19 +286,50 @@ mod tests {
     }
 
     #[test]
-    fn the_builtin_default_folder_is_the_override_else_home_marshell() {
+    fn the_builtin_default_folder_is_the_override_else_the_system_drive_else_home_marshell() {
         let home = PathBuf::from("home-dir");
+        let drive = Some(PathBuf::from("S:\\"));
+        // The override wins over everything.
         assert_eq!(
-            builtin_default_folder_from(Some("D:/x".into()), Some(home.clone())),
+            builtin_default_folder_from(Some("D:/x".into()), Some(home.clone()), drive.clone()),
             Some(PathBuf::from("D:/x"))
         );
+        // Where there is a system drive, Marshell's folder is at its root, never the home folder's `Marshell`.
+        let at_root = PathBuf::from("S:\\").join("Marshell");
+        assert_eq!(
+            builtin_default_folder_from(Some("".into()), Some(home.clone()), drive.clone()),
+            Some(at_root.clone())
+        );
+        assert_eq!(
+            builtin_default_folder_from(None, Some(home.clone()), drive.clone()),
+            Some(at_root.clone())
+        );
+        assert_eq!(builtin_default_folder_from(None, None, drive.clone()), Some(at_root));
+        // Nothing points at the home folder's `Marshell`: that folder and its files stay as they are.
+        assert_ne!(
+            builtin_default_folder_from(None, Some(home.clone()), drive),
+            Some(home.join("Marshell"))
+        );
+        // Elsewhere it is the home folder's `Marshell`.
         let marshell = home.join("Marshell");
         assert_eq!(
-            builtin_default_folder_from(Some("".into()), Some(home.clone())),
+            builtin_default_folder_from(None, Some(home.clone()), None),
             Some(marshell.clone())
         );
-        assert_eq!(builtin_default_folder_from(None, Some(home)), Some(marshell));
-        assert_eq!(builtin_default_folder_from(None, None), None);
+        assert_eq!(
+            builtin_default_folder_from(Some("".into()), Some(home), None),
+            Some(marshell)
+        );
+        assert_eq!(builtin_default_folder_from(None, None, None), None);
+    }
+
+    #[test]
+    fn the_system_drive_root_has_its_backslash_and_falls_back_on_c() {
+        // `C:` alone means "the current folder on C", so the root needs its backslash.
+        assert_eq!(system_drive_root(Some("D:".into())), PathBuf::from("D:\\"));
+        assert_eq!(system_drive_root(Some("D:\\".into())), PathBuf::from("D:\\"));
+        assert_eq!(system_drive_root(Some("".into())), PathBuf::from("C:\\"));
+        assert_eq!(system_drive_root(None), PathBuf::from("C:\\"));
     }
 
     /// Only `MARSHELL_LIVE_CHECK=1` marks a live check (the owner's ruling of 2026-12-05).

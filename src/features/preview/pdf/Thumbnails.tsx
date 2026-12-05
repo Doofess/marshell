@@ -173,7 +173,7 @@ export function Thumbnails({ doc, sizes, current, name, onPick }: Props) {
         const h = s.w > 0 ? (THUMB_W * s.h) / s.w : THUMB_W;
         return (
           <div key={n} role="listitem" className="pdf-thumbs__item">
-            <button type="button" data-thumb={n} aria-label={`Page ${n}`} tabIndex={n === rove ? 0 : -1} {...selectedProps(n === current, "current", "pdf-thumbs__button")} onFocus={() => setAt(n)} onClick={() => onPick(n)}>
+            <button type="button" data-thumb={n} aria-label={`Page ${n}`} tabIndex={n === rove ? 0 : -1} {...selectedProps(n === current, "current", "pdf-thumbs__button", true)} onFocus={() => setAt(n)} onClick={() => onPick(n)}>
               <span className="pdf-thumbs__plate" aria-hidden="true" style={{ inlineSize: THUMB_W, blockSize: h } as CSSProperties} />
               <span className="pdf-thumbs__num">{n}</span>
             </button>

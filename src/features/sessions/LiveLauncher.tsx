@@ -31,15 +31,15 @@ import { withColorScheme } from "../appearance/terminalSettings";
 import type { Project } from "../launcher/filter";
 import { Launcher, type TaskConfirm } from "../launcher/Launcher";
 import { typedPath, type PathCheck } from "../launcher/folderRows";
-import { openFolder, openList, type OpenLists } from "../launcher/launcherKeys";
+import { openFolder, openList, settleLists, type OpenLists } from "../launcher/launcherKeys";
 import { browseStart, startFolderName } from "../launcher/startFolder";
 import { effectiveAgent, firstAgent, offerFor } from "../launcher/shellAgents";
 import { offeredMode } from "../modes/sessionModes";
 import { taskNameFor } from "../tasks/taskName";
 import { appScheme } from "../terminal/terminalTheme";
-import { adminChip, defaultSessionName, programById, sessionNameFor, startingText, WAITING_FOR_ADMIN, type LauncherChoice } from "../launcher/launchChoice";
+import { adminChip, defaultSessionName, MODES, programById, sessionNameFor, startingText, WAITING_FOR_ADMIN, type LauncherChoice } from "../launcher/launchChoice";
 import type { Os } from "../../lib/keymap";
-import { browseFolder, checkState, chooseFolder, latestOnly, createRequest, createThenLaunch, focusStateOf, initialFocus, launchRequest, lostFocus, progressText, refocus, rememberTasks, replansAfter, type FocusState, liveAgents, liveShells, nameSource, preselect, preselectMode, startFailure, startProblem, taskRequest, toLauncherProject, wantsTask } from "./launchPrograms";
+import { browseFolder, checkState, chooseFolder, countsAsPick, latestOnly, createRequest, createThenLaunch, focusStateOf, initialFocus, launchRequest, lostFocus, progressText, refocus, rememberTasks, replansAfter, type FocusState, liveAgents, liveShells, nameSource, preselect, preselectMode, startFailure, startProblem, taskRequest, toLauncherProject, wantsTask } from "./launchPrograms";
 
 // The worktree flag is part of this state and nothing else: it is never read from or written to the remembered choices, so the chip starts off every time.
 // The shell is empty until the profiles load: then the default one (or the remembered one) is shown. The agent is the remembered one, else the
@@ -89,8 +89,8 @@ export function LiveLauncher({ detections, detectionFailed, endpoint, initialEle
   // How many shell and agent picks were made here: focus moves on after a pick, never after a shell's answer alone.
   const [picks, setPicks] = useState(0);
   // One state for the three lists, so opening one closes the others.
-  const [lists, setLists] = useState<OpenLists>({ query: null, shellsOpen: false, agentsOpen: false });
-  const { query, shellsOpen, agentsOpen } = lists;
+  const [lists, setLists] = useState<OpenLists>({ query: null, shellsOpen: false, agentsOpen: false, modesOpen: false });
+  const { query, shellsOpen, agentsOpen, modesOpen } = lists;
   // What each shell said it can start, asked once per shell per opening and kept under the profile id the answer names. "failed" is under the id asked.
   const [answers, setAnswers] = useState<Record<string, ShellAgents | "failed">>({});
   const asked = useRef(new Set<string>());
@@ -208,8 +208,13 @@ export function LiveLauncher({ detections, detectionFailed, endpoint, initialEle
       .catch(() => setAnswers((m) => ({ ...m, [shell]: "failed" })));
   }, [endpoint, shell]);
 
-  // A pick leaves focus on its chip, where Enter reopens the list; and Start is disabled until the lists load. Command Prompt has no prompt line.
-  const focusState: FocusState = focusStateOf({ picks, program: agentProgram, shellFamily, loaded: loaded !== null });
+  // After a pick the focus is on its chip, where Enter reopens the list, so it moves on to the prompt or Start; and Start is disabled until the lists load. Command Prompt has no prompt line.
+  // The mode list stays open in state when its chip goes (a shell's answer drops the agent); close it then, so it can't reopen by itself.
+  const modeChip = agentProgram !== undefined && (agentProgram.modes ?? MODES).length > 0;
+  useEffect(() => {
+    setLists((l) => settleLists(l, modeChip));
+  }, [modeChip]);
+  const focusState: FocusState =focusStateOf({ picks, program: agentProgram, shellFamily, loaded: loaded !== null });
   const lastFocus = useRef<FocusState | null>(null);
   useEffect(() => {
     const target = refocus(lastFocus.current, focusState);
@@ -246,10 +251,10 @@ export function LiveLauncher({ detections, detectionFailed, endpoint, initialEle
   // Never show a check for other text than what is in the field now (the effect above catches up a render later).
   const shownCheck = query !== null && pathCheck !== null && pathCheck.path === typedPath(query) ? pathCheck : null;
 
-  const patch = (p: Partial<LauncherChoice>) => {
+  const patch = (p: Partial<LauncherChoice>, how?: { pick?: boolean }) => {
     if (p.shell !== undefined) setShellPicked(true);
     if (p.agent !== undefined) setAgentPicked(true);
-    if (p.shell !== undefined || p.agent !== undefined) setPicks((n) => n + 1);
+    if (countsAsPick(p, how)) setPicks((n) => n + 1);
     if (p.mode !== undefined) setModePicked(true);
     setChoice((c) => ({ ...c, ...p }));
     setError(undefined);
@@ -480,7 +485,7 @@ export function LiveLauncher({ detections, detectionFailed, endpoint, initialEle
   return (
     <div ref={root} className="live-app__launcher">
       <Launcher
-        view={{ choice: shown, elevated, bypassAcknowledged, projects, query, pathCheck: shownCheck, activeIndex, shellsOpen, agentsOpen, prompt, name: sessionName, namePlaceholder, taskName, ...(confirm === null ? {} : { confirm }) }}
+        view={{ choice: shown, elevated, bypassAcknowledged, projects, query, pathCheck: shownCheck, activeIndex, shellsOpen, agentsOpen, modesOpen, prompt, name: sessionName, namePlaceholder, taskName, ...(confirm === null ? {} : { confirm }) }}
         shells={shells}
         agents={programs}
         offer={offer}
@@ -511,6 +516,11 @@ export function LiveLauncher({ detections, detectionFailed, endpoint, initialEle
           setLists((l) => openList(l, "agents", open));
           // Row 0 is Just the shell, so an agent's row is one further on.
           if (open) setActiveIndex(Math.max(0, (offer.state === "ready" ? offer.offered : offer.state === "checking" ? programs : []).findIndex((p) => p.id === shown.agent) + 1));
+        }}
+        onModes={(open) => {
+          setLists((l) => openList(l, "modes", open));
+          // The highlight starts on the mode now chosen.
+          if (open) setActiveIndex(Math.max(0, (agentProgram?.modes ?? MODES).indexOf(mode)));
         }}
         onActive={setActiveIndex}
         onPrompt={(text) => {

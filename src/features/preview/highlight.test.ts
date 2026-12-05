@@ -70,6 +70,56 @@ describe("tokenizer", () => {
   });
 });
 
+describe("tokenizer, markdown", () => {
+  // Shiki's CSS-variables theme gives a heading, bold and italic a font style but no colour, so `#` and `*` came out as one
+  // bold or italic run in the text colour. These name the classes each part of a line must carry.
+  const classesOf = async (line: string, state?: unknown) => {
+    const tok = (await tokenizer("markdown"))!;
+    const { tokens } = tok([line], state);
+    return (text: string): string[] => {
+      const t = tokens[0]!.find((x) => line.slice(x.from, x.to) === text);
+      expect(t, `a token for ${JSON.stringify(text)} in ${JSON.stringify(tokens[0])}`).toBeDefined();
+      return t!.cls.split(" ");
+    };
+  };
+
+  it("markdown_heading_marker_is_dimmed_and_its_text_is_coloured_and_bold", async () => {
+    const of = await classesOf("# Title here");
+    expect(of("#")).toEqual(expect.arrayContaining(["tok-punctuation", "tok-b"]));
+    expect(of(" Title here")).toEqual(expect.arrayContaining(["tok-function", "tok-b"]));
+  });
+  it("markdown_heading_levels_have_their_own_colours", async () => {
+    const one = (await classesOf("# One"))(" One");
+    const two = (await classesOf("## Two"))(" Two");
+    expect(one).toContain("tok-function");
+    expect(two).toContain("tok-keyword");
+  });
+  it("markdown_emphasis_marks_are_dimmed_and_the_words_between_them_keep_their_style", async () => {
+    const bold = await classesOf("**bold**");
+    expect(bold("**")).toEqual(expect.arrayContaining(["tok-punctuation", "tok-b"]));
+    expect(bold("bold")).toEqual(expect.arrayContaining(["tok-b"]));
+    expect(bold("bold")).not.toContain("tok-punctuation");
+    const italic = await classesOf("*it* and _u_");
+    expect(italic("*")).toEqual(expect.arrayContaining(["tok-punctuation", "tok-i"]));
+    expect(italic("it")).toContain("tok-i");
+    expect(italic("_")).toEqual(expect.arrayContaining(["tok-punctuation", "tok-i"]));
+  });
+  it("markdown_list_bullets_numbers_and_rules_are_coloured", async () => {
+    expect((await classesOf("- item"))("-")).toContain("tok-constant");
+    expect((await classesOf("* item"))("*")).toContain("tok-constant");
+    expect((await classesOf("12. item"))("12.")).toContain("tok-constant");
+    expect((await classesOf("---"))("---")).toContain("tok-keyword");
+  });
+  it("markdown_quotes_and_code_fences_are_coloured", async () => {
+    const quote = await classesOf("> quoted words");
+    // The mark and the words have one colour, so they are one token.
+    expect(quote("> quoted words")).toContain("tok-string-expression");
+    const fence = await classesOf("```ts");
+    expect(fence("```")).toContain("tok-punctuation");
+    expect(fence("ts")).toContain("tok-constant");
+  });
+});
+
 describe("how Shiki is loaded", () => {
   const walk = (dir: string): string[] =>
     readdirSync(dir).flatMap((f) => {
