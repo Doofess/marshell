@@ -1622,7 +1622,7 @@ mod tests {
         let guard = Guard::new(vec![e.root.clone()], vec![], e.home.clone());
         let mut dev = ConfigService::with_guard(e.home.clone(), guard);
         dev.fence_dev_build(DevFence {
-            profile,
+            profile: Some(profile),
             scratch_profile: None,
             claude_settings: None,
             real_named: Vec::new(),

@@ -34,10 +34,14 @@ pub enum Refusal {
 /// check sets them all. On a plain dev run they name the person's real configs (a permanently set
 /// `CODEX_HOME=D:\codex`), so they open nothing and what they name is refused (`real_named`): the owner's ruling,
 /// 2026-12-05.
+///
+/// With no profile at all (the OS reports none and `USERPROFILE` is unset) nothing tells a real CLI config from another
+/// folder, so the fence fails closed and refuses every write (#323's review).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DevFence {
-    /// The real user profile: the folder the OS reports (`dirs::home_dir`), which `USERPROFILE` doesn't move.
-    pub profile: PathBuf,
+    /// The real user profile: the folder the OS reports (`dirs::home_dir`), which `USERPROFILE` doesn't move. None when
+    /// there is none: then every write is refused.
+    pub profile: Option<PathBuf>,
     /// `USERPROFILE` (`HOME` elsewhere) when it names another folder than the real profile: a live check's scratch
     /// profile, where the adapters find every CLI's `~` folders.
     pub scratch_profile: Option<PathBuf>,
@@ -52,19 +56,15 @@ pub struct DevFence {
 impl DevFence {
     /// The fence of this process: the profile the OS reports, and the variables as they are set. `scratch`
     /// (`paths::scratch_home`) says whether they are a live check's scratch homes.
-    pub fn from_env(scratch: bool) -> Option<Self> {
+    pub fn from_env(scratch: bool) -> Self {
         Self::from_parts(&|k| std::env::var(k).ok(), dirs::home_dir(), scratch)
     }
 
     /// `from_env` with the variables and the OS's profile passed in. A blank variable is unset, and a `USERPROFILE`
     /// (`HOME` elsewhere) that is the real profile is no scratch one. With no profile from the OS, `USERPROFILE` is
-    /// the real profile; with neither there is no profile to fence (and no adapter finds a CLI's files either).
+    /// the real profile; with neither there is no profile, and the fence refuses every write (`profile` None).
     /// Without `scratch`, the variables open nothing and what they name goes to `real_named`.
-    pub fn from_parts(
-        env: &dyn Fn(&str) -> Option<String>,
-        os_profile: Option<PathBuf>,
-        scratch: bool,
-    ) -> Option<Self> {
+    pub fn from_parts(env: &dyn Fn(&str) -> Option<String>, os_profile: Option<PathBuf>, scratch: bool) -> Self {
         let named = |name: &str| {
             env(name)
                 .map(|v| v.trim().to_string())
@@ -78,15 +78,26 @@ impl DevFence {
                 let scratch = user.filter(|u| !same_path(&u.to_string_lossy(), &profile.to_string_lossy()));
                 (profile, scratch)
             }
-            None => (user?, None),
+            None => match user {
+                Some(user) => (user, None),
+                // Fails closed: with no profile, the fence refuses every write.
+                None => {
+                    return Self {
+                        profile: None,
+                        scratch_profile: None,
+                        claude_settings: None,
+                        real_named: Vec::new(),
+                    };
+                }
+            },
         };
         if scratch {
-            return Some(Self {
-                profile,
+            return Self {
+                profile: Some(profile),
                 scratch_profile,
                 claude_settings,
                 real_named: Vec::new(),
-            });
+            };
         }
         let mut real_named: Vec<PathBuf> = claude_settings.into_iter().collect();
         if let Some(user) = &scratch_profile {
@@ -94,12 +105,12 @@ impl DevFence {
         }
         real_named.extend(named_homes(env, &profile).into_iter().filter_map(|(_, folder)| folder));
         real_named.retain(|path| path.is_absolute());
-        Some(Self {
-            profile,
+        Self {
+            profile: Some(profile),
             scratch_profile: None,
             claude_settings: None,
             real_named,
-        })
+        }
     }
 }
 
@@ -126,6 +137,8 @@ struct Fence {
     /// The distro homes `with_distro_homes` was given and didn't open, as `Guard::distro_homes` holds them: their
     /// agent folders are refused as the real CLI configs they are, wherever the home is.
     distros: Vec<(String, String)>,
+    /// There was no profile (`DevFence::profile` None): every write is refused.
+    shut: bool,
 }
 
 /// How many links `spellings` follows, one after another, before it stops: Windows itself gives up after 63.
@@ -295,7 +308,17 @@ impl Guard {
     /// nothing when it is relative, has a `..` part, is off the PC's drives (as written or where it really is, as for
     /// a home variable), is a drive's root, or is the real profile or holds it.
     pub fn fenced(mut self, fence: DevFence) -> Self {
-        let profile = canonical(&fence.profile);
+        // No profile: the fence fails closed.
+        let Some(real_profile) = fence.profile else {
+            self.fence = Some(Fence {
+                profiles: Vec::new(),
+                closed: Vec::new(),
+                distros: Vec::new(),
+                shut: true,
+            });
+            return self;
+        };
+        let profile = canonical(&real_profile);
         let profile_text = profile.to_string_lossy().into_owned();
         let scratch: Vec<PathBuf> = [fence.scratch_profile, fence.claude_settings]
             .into_iter()
@@ -307,7 +330,7 @@ impl Guard {
             .collect();
         self.allowed_given.extend(scratch.iter().cloned());
         self.allowed.extend(scratch);
-        let profiles = both_names(&fence.profile);
+        let profiles = both_names(&real_profile);
         let mut closed: Vec<PathBuf> = profiles
             .iter()
             .flat_map(|profile| REAL_CLI_NAMES.map(|name| profile.join(name)))
@@ -318,6 +341,7 @@ impl Guard {
             profiles,
             closed,
             distros: Vec::new(),
+            shut: false,
         });
         self
     }
@@ -328,6 +352,9 @@ impl Guard {
         let Some(fence) = &self.fence else {
             return false;
         };
+        if fence.shut {
+            return true;
+        }
         let mut names = spellings(asked);
         names.push(resolved.to_path_buf());
         names.iter().any(|name| self.fence_closes(fence, name))
@@ -1711,7 +1738,7 @@ mod tests {
             mh,
         );
         let fence = DevFence {
-            profile: profile.clone(),
+            profile: Some(profile.clone()),
             scratch_profile: None,
             claude_settings: None,
             real_named: Vec::new(),
@@ -2007,12 +2034,12 @@ mod tests {
         );
         assert_eq!(
             fence,
-            Some(DevFence {
-                profile: PathBuf::from(r"D:\u\me"),
+            DevFence {
+                profile: Some(PathBuf::from(r"D:\u\me")),
                 scratch_profile: Some(PathBuf::from(r"D:\lc\home")),
                 claude_settings: Some(PathBuf::from(r"D:\lc\claude.json")),
                 real_named: Vec::new(),
-            })
+            }
         );
         // Unset, blank, or the real profile by another case: no scratch at all.
         for env in [
@@ -2020,16 +2047,41 @@ mod tests {
             vars(&[("USERPROFILE", "  "), ("MARSHELL_CLAUDE_SETTINGS", "")]),
             vars(&[("USERPROFILE", r"d:\U\ME\")]),
         ] {
-            let fence = DevFence::from_parts(&env, os.clone(), true).unwrap();
+            let fence = DevFence::from_parts(&env, os.clone(), true);
             assert_eq!((fence.scratch_profile, fence.claude_settings), (None, None));
         }
-        // With no profile from the system, `USERPROFILE` is taken as the real one; with neither, there is none.
-        let fence = DevFence::from_parts(&vars(&[("USERPROFILE", r"D:\u\me")]), None, true).unwrap();
+        // With no profile from the system, `USERPROFILE` is taken as the real one; with neither, there is none and
+        // nothing opens.
+        let fence = DevFence::from_parts(&vars(&[("USERPROFILE", r"D:\u\me")]), None, true);
         assert_eq!(
             (fence.profile, fence.scratch_profile),
-            (PathBuf::from(r"D:\u\me"), None)
+            (Some(PathBuf::from(r"D:\u\me")), None)
         );
-        assert_eq!(DevFence::from_parts(&vars(&[]), None, true), None);
+        let none = DevFence::from_parts(&vars(&[("MARSHELL_CLAUDE_SETTINGS", r"D:\lc\claude.json")]), None, true);
+        assert_eq!((none.profile, none.claude_settings), (None, None));
+    }
+
+    /// A dev build that finds no profile (the OS reports none and `USERPROFILE` is unset) can't tell a real CLI config
+    /// from any other folder, so it fails closed: a permanent `CODEX_HOME=D:\codex`, which `agent_homes` opens as
+    /// `for_home` does, is refused, and so is a project's file, live check or not.
+    #[test]
+    fn a_dev_build_with_no_profile_refuses_every_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = canonical(dir.path());
+        let (codex, project, home) = (root.join("codex"), root.join("proj"), root.join("home"));
+        let codex_text = codex.to_string_lossy().into_owned();
+        let env = move |name: &str| (name == "CODEX_HOME").then(|| codex_text.clone());
+        let mut allowed = agent_homes(&env, &home).open;
+        assert_eq!(allowed, [codex.clone()]);
+        allowed.push(project.clone());
+        let release = Guard::new(allowed, vec![], home);
+        for scratch in [false, true] {
+            let dev = release.clone().fenced(DevFence::from_parts(&env, None, scratch));
+            for file in [codex.join("hooks.json"), project.join("AGENTS.md")] {
+                assert!(release.check(&file).is_ok(), "{}", file.display());
+                assert_eq!(dev.check(&file), Err(Refusal::DevBuild), "{}", file.display());
+            }
+        }
     }
 
     /// The owner's ruling (2026-12-05): on a plain dev run (`MARSHELL_HOME` defaulted) the CLI home variables are the
@@ -2044,7 +2096,7 @@ mod tests {
             ("MARSHELL_CLAUDE_SETTINGS", r"D:\lc\claude.json"),
             ("CODEX_HOME", r"D:\codex"),
         ]);
-        let plain = DevFence::from_parts(&env, os.clone(), false).unwrap();
+        let plain = DevFence::from_parts(&env, os.clone(), false);
         assert_eq!((plain.scratch_profile, plain.claude_settings), (None, None));
         for named in [
             r"D:\lc\claude.json",
@@ -2054,7 +2106,7 @@ mod tests {
         ] {
             assert!(plain.real_named.contains(&PathBuf::from(named)), "{named}");
         }
-        let live = DevFence::from_parts(&env, os, true).unwrap();
+        let live = DevFence::from_parts(&env, os, true);
         assert!(live.real_named.is_empty());
         assert_eq!(live.claude_settings, Some(PathBuf::from(r"D:\lc\claude.json")));
     }
@@ -2076,7 +2128,7 @@ mod tests {
             _ => None,
         };
         for scratch in [true, false] {
-            let fence = DevFence::from_parts(&env, Some(profile.clone()), scratch).unwrap();
+            let fence = DevFence::from_parts(&env, Some(profile.clone()), scratch);
             // The guard opens the `CODEX_HOME` folder, as `for_home` does through `agent_homes`.
             let (_release, dev) = dev_pair(&profile, std::slice::from_ref(&codex), fence);
             for file in [codex.join("hooks.json"), settings.clone()] {
@@ -2120,7 +2172,7 @@ mod tests {
         }
         let link_text = link.to_string_lossy().into_owned();
         let env = move |name: &str| (name == "CODEX_HOME").then(|| link_text.clone());
-        let fence = DevFence::from_parts(&env, Some(profile.clone()), false).unwrap();
+        let fence = DevFence::from_parts(&env, Some(profile.clone()), false);
         // The guard opens the `CODEX_HOME` folder, as `for_home` does through `agent_homes`: where the link leads.
         let (release, dev) = dev_pair(&profile, std::slice::from_ref(&link), fence);
         let file = target.join("hooks.json");

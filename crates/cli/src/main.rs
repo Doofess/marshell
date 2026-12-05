@@ -152,7 +152,7 @@ struct Launch {
     /// A dev build's (#307), `None` in a release build: a debug `marshell uninstall` (one a `pnpm tauri dev` run copied
     /// into its home, run from a dev tab) never takes an installed Marshell's hooks out of the real CLI configs. It
     /// opens the folders the CLI home variables name only when `MARSHELL_HOME` names a scratch home (a live check):
-    /// on a plain run they are the person's real configs.
+    /// on a plain run they are the person's real configs. With no profile it refuses every write.
     fence: Option<DevFence>,
 }
 
@@ -165,11 +165,8 @@ impl Launch {
             _ => set.clone(),
         };
         let scratch = marshell_core::paths::scratch_home_from(set.map(Into::into), os_profile.as_deref());
-        let fence = if dev {
-            DevFence::from_parts(env, os_profile.clone(), scratch)
-        } else {
-            None
-        };
+        // Every dev build is fenced; with no profile the fence refuses every write (`DevFence::profile`).
+        let fence = dev.then(|| DevFence::from_parts(env, os_profile.clone(), scratch));
         Self {
             home_var,
             os_profile,
@@ -234,6 +231,32 @@ mod tests {
         assert_eq!(release.home(), Some(profile.join(".marshell")));
         assert_eq!(release.var("MARSHELL_HOME", &none), None);
         assert!(release.fence.is_none());
+    }
+
+    /// A dev `marshell` that finds no profile (the OS reports none and `USERPROFILE` is unset) is still fenced, and
+    /// the fence fails closed: a permanent `CODEX_HOME`, which the config guard opens, is refused, scratch
+    /// `MARSHELL_HOME` or not.
+    #[test]
+    fn a_dev_cli_with_no_profile_is_fenced_shut() {
+        use marshell_core::config::guard::{Guard, Refusal, agent_homes};
+        let root = tempfile::tempdir().unwrap();
+        let root = marshell_core::projects::canonical(root.path());
+        let (codex, home) = (root.join("codex"), root.join("home"));
+        let codex_text = codex.to_string_lossy().into_owned();
+        let home_text = home.to_string_lossy().into_owned();
+        for pairs in [
+            vec![("CODEX_HOME", codex_text.clone())],
+            vec![("CODEX_HOME", codex_text.clone()), ("MARSHELL_HOME", home_text.clone())],
+        ] {
+            let env = vars(&pairs);
+            let fence = Launch::of(true, &env, None)
+                .fence
+                .expect("a dev CLI with no profile is fenced");
+            let guard = Guard::new(agent_homes(&env, &home).open, vec![], home.clone());
+            let file = codex.join("hooks.json");
+            assert!(guard.check(&file).is_ok(), "{pairs:?}");
+            assert_eq!(guard.fenced(fence).check(&file), Err(Refusal::DevBuild), "{pairs:?}");
+        }
     }
 
     /// A set `MARSHELL_HOME` wins in both builds.

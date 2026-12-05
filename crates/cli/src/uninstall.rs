@@ -2399,7 +2399,7 @@ mod tests {
     /// A dev build's run, fenced round the fixture's user home as the real profile, with no scratch variable.
     fn run_dev(f: &Fixture, env: &dyn Fn(&str) -> Option<String>) -> (i32, String) {
         let fence = DevFence {
-            profile: f.user_home.clone(),
+            profile: Some(f.user_home.clone()),
             scratch_profile: None,
             claude_settings: None,
             real_named: Vec::new(),

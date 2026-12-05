@@ -607,14 +607,12 @@ impl AppState {
     /// A dev build (`CoreConfig::dev_build`) fences the config service with this process's profile and variables, so
     /// it never writes the real CLI configs (#307); `scratch_home` (`CoreConfig::dev_scratch_home`) says whether the
     /// CLI home variables are a live check's scratch homes. A release build changes nothing. Call it before the state
-    /// is cloned.
+    /// is cloned. With no profile to fence, a dev build refuses every write (`DevFence::profile`).
     pub fn with_dev_build(self, dev: bool, scratch_home: bool) -> Self {
-        match dev
-            .then(|| crate::config::guard::DevFence::from_env(scratch_home))
-            .flatten()
-        {
-            Some(fence) => self.with_dev_fence(fence),
-            None => self,
+        if dev {
+            self.with_dev_fence(crate::config::guard::DevFence::from_env(scratch_home))
+        } else {
+            self
         }
     }
     /// `with_dev_build` with the fence passed in, so a test names the profile. Call it before the state is cloned.
