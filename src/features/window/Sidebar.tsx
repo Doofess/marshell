@@ -10,7 +10,7 @@ import { inRenameBox, menuStillValid, sameMenuItems } from "../sidebar/rowMenu";
 import type { RowModel } from "../sidebar/types";
 import { groupBounds, groupedOrder, groupRows } from "../sidebar/grouping";
 import { Peek } from "../peek/Peek";
-import { peekFromMenu, usePeek } from "../peek/usePeek";
+import { peekFromMenu, rowPeek, usePeek } from "../peek/usePeek";
 import { Fragment, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { commandById, shortcutLabel, type Os } from "../../lib/keymap";
 import type { ShellName } from "../terminal/scriptedShell";
@@ -58,6 +58,7 @@ export function Sidebar({
   renderCard,
   onJumpRequest,
   readScreen,
+  canPeek,
   peekFont,
   onPeekClose,
 }: {
@@ -69,6 +70,8 @@ export function Sidebar({
   onJumpRequest?: (request: ApprovalRequest) => void;
   /** A session's last rows as text, for Peek. Left out, rows have no Peek. */
   readScreen?: (id: string) => Promise<string[]>;
+  /** Whether a row's screen can be read (an ended tab has no pty): Space on a row that can't does nothing. Left out, every row can. */
+  canPeek?: (id: string) => boolean;
   /** The terminal's font stack, which Peek's text is drawn in. Left out, the app's mono font. */
   peekFont?: string;
   /** Esc closed Peek: put focus back in the terminal. */
@@ -241,7 +244,7 @@ export function Sidebar({
       onSelect={onSelect && (() => onSelect(r.id))}
       onReview={onReview && (() => onReview(r.id))}
       onSetup={onSetup && (() => onSetup(r.id))}
-      peek={readScreen ? { onOpen: (el) => peek.open(r.id, el) } : undefined}
+      peek={rowPeek(readScreen, canPeek, r.id, peek.open)}
       onMenu={
         menuItems &&
         ((anchor) => {

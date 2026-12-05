@@ -37,7 +37,7 @@ import { deliveryTo, type DropTarget } from "../drop/dropTarget";
 import { useFileDrop } from "../drop/useFileDrop";
 import { statFile } from "../preview/previewApi";
 import { inMenu } from "../../components/ContextMenu/menuKeys";
-import { focusAfterMenu, menuFacts, modeOfItem, runResumeItem } from "./sessionMenuRun";
+import { canPeek, focusAfterMenu, menuFacts, modeOfItem, runResumeItem } from "./sessionMenuRun";
 import { ContextMenu } from "../../components/ContextMenu/ContextMenu";
 import { opensApi } from "../../lib/api/opens";
 import { tasksApi } from "../../lib/api/tasks";
@@ -2870,6 +2870,7 @@ export function LiveApp() {
           renderCard={(r) => liveCard(r)}
           onJumpRequest={jumpToRequest}
           readScreen={endpoint ? (id) => peekScreen(endpoint, id) : undefined}
+          canPeek={(id) => canPeek(infos.find((i) => i.tab_id === id), !!endpoint)}
           peekFont={fontStack(terminalFont.family, terminalFont.wtFamily)}
           onPeekClose={() => actions.focusTerminal()}
           drawer={drawerRequest !== undefined}

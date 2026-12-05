@@ -20,6 +20,20 @@ export function peekFromMenu(rowEl: HTMLElement | null | undefined, canRead: boo
   if (canRead) open(rowEl);
 }
 
+/**
+ * What a row is given for Peek (its Space key): nothing when the window has no reader, or when `canPeek` says this row's screen
+ * can't be read (an ended tab), so Space does nothing there, as the row menu has no Peek item. Without `canPeek`, every row can.
+ */
+export function rowPeek(
+  readScreen: ((id: string) => Promise<string[]>) | undefined,
+  canPeek: ((id: string) => boolean) | undefined,
+  id: string,
+  open: (id: string, el: HTMLElement) => void,
+): { onOpen: (el: HTMLElement) => void } | undefined {
+  if (!readScreen || canPeek?.(id) === false) return undefined;
+  return { onOpen: (el) => open(id, el) };
+}
+
 export type PeekState = {
   id: string;
   rows: string[] | null;

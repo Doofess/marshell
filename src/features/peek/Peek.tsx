@@ -11,7 +11,7 @@ export function showNewest(el: { scrollTop: number; scrollHeight: number }) {
 }
 
 /**
- * A session's last rows, as plain monospace text in a non-modal popover beside its row. `rows` is null while loading (nothing
+ * A session's last rows, as plain text in the terminal's font (`font`), else the app's mono font, in a non-modal popover beside its row. `rows` is null while loading (nothing
  * is drawn, so a fast read never flashes a spinner) and `failed` says the read did not work. Focus moves to the text once it
  * shows. Esc, or a click outside, closes. `font` is the terminal's own CSS font stack (`fontStack`); the size stays Peek's.
  */

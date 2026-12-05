@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { clampTop, peekFromMenu, peekName, usePeek } from "./usePeek";
+import { clampTop, peekFromMenu, peekName, rowPeek, usePeek } from "./usePeek";
 import { mountHook } from "../../test/hooks";
 
 vi.mock("react", async () => ({ ...await vi.importActual("react"), ...(await import("../../test/hooks")).hooks }));
@@ -45,6 +45,17 @@ describe("usePeek helpers", () => {
     expect(calls).toEqual(["focus"]);
     expect(() => peekFromMenu(null, true, () => calls.push("open"))).not.toThrow();
     expect(calls).toEqual(["focus"]);
+  });
+  it("rowPeek gives a row its Space handler only where Peek can read it: Space on any other row does nothing, as the menu has no item", () => {
+    const open = vi.fn();
+    const el = {} as HTMLElement;
+    const read = vi.fn();
+    expect(rowPeek(read, () => true, "a", open)).toBeDefined();
+    rowPeek(read, () => true, "a", open)!.onOpen(el);
+    expect(open).toHaveBeenCalledExactlyOnceWith("a", el);
+    expect(rowPeek(read, (id) => id !== "ended", "ended", open)).toBeUndefined();
+    expect(rowPeek(undefined, () => true, "a", open)).toBeUndefined();
+    expect(rowPeek(read, undefined, "a", open)).toBeDefined();
   });
   it("names the dialog by project and name", () => {
     expect(peekName({ project: "billing", name: "api" })).toBe("Peek: billing · api");
