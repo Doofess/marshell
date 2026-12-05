@@ -15,4 +15,9 @@ exists: boolean,
 /**
  * Whether the person chose it in Settings. False for Marshell's own folder.
  */
-chosen: boolean, };
+chosen: boolean, 
+/**
+ * Whether the window should ask for a folder now: Marshell's own folder couldn't be made or written at start,
+ * Settings names none and the question wasn't answered before. Until it is, starts use the home folder.
+ */
+needs_choice: boolean, };

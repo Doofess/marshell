@@ -2,7 +2,7 @@
 
 use crate::projects;
 use marshell_protocol::api::FolderInfo;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Why typed text is not a folder to use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,10 +46,51 @@ pub fn check(raw: &str) -> Result<FolderInfo, FolderRefusal> {
     })
 }
 
+/// The file `make_default_folder` writes, and removes again, to know the folder can be written to.
+const PROBE_NAME: &str = ".marshell-write-probe";
+
+/// Makes Marshell's own default folder when it is missing, and writes then removes a probe file in it, so a folder
+/// that is there but can't be written to (or can't be made, as at the root of a drive a policy locks) is an error.
+/// The caller never calls this for a folder the person chose.
+pub fn make_default_folder(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let probe = dir.join(PROBE_NAME);
+    std::fs::write(&probe, b"")?;
+    std::fs::remove_file(&probe)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn making_the_default_folder_makes_it_and_leaves_no_probe() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("a").join("Marshell");
+        make_default_folder(&dir).unwrap();
+        assert!(dir.is_dir());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        // Again, with the folder there: still fine.
+        make_default_folder(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_default_folder_that_cannot_be_made_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let blocker = tmp.path().join("blocker");
+        std::fs::write(&blocker, "a file").unwrap();
+        assert!(make_default_folder(&blocker.join("Marshell")).is_err());
+        assert!(make_default_folder(&blocker).is_err());
+    }
+
+    #[test]
+    fn a_default_folder_that_cannot_be_written_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        // A folder where the probe file would go stands in for a folder that takes no new files.
+        std::fs::create_dir_all(tmp.path().join(PROBE_NAME)).unwrap();
+        assert!(make_default_folder(tmp.path()).is_err());
+    }
 
     fn text(dir: &tempfile::TempDir) -> String {
         dir.path().to_string_lossy().into_owned()

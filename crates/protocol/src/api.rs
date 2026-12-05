@@ -2119,6 +2119,9 @@ pub struct Settings {
     pub history_backup_dir: Option<String>,
     /// Where the shell panel and new sessions start when nothing else names a folder. None is Marshell's own folder.
     pub default_folder: Option<String>,
+    /// Whether the one-time question about the default folder was answered (a folder chosen, or Not now). Asked only
+    /// when Marshell's own folder can't be made or written, and never again once this is true.
+    pub default_folder_asked: bool,
     /// The Browser panel's settings.
     pub browser: BrowserSettings,
     /// The Files panel's settings.
@@ -2201,6 +2204,7 @@ impl Default for Settings {
             history_limit_days: None,
             history_backup_dir: None,
             default_folder: None,
+            default_folder_asked: false,
             browser: BrowserSettings::default(),
             files: FilesSettings::default(),
             changes: ChangesSettings::default(),
@@ -2218,6 +2222,9 @@ pub struct DefaultFolder {
     pub exists: bool,
     /// Whether the person chose it in Settings. False for Marshell's own folder.
     pub chosen: bool,
+    /// Whether the window should ask for a folder now: Marshell's own folder couldn't be made or written at start,
+    /// Settings names none and the question wasn't answered before. Until it is, starts use the home folder.
+    pub needs_choice: bool,
 }
 
 /// POST /v1/shell-panel body.

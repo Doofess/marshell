@@ -30,7 +30,7 @@ const DEFAULT_NOTIFY: NotifySettings = {
   terminal_alerts: true,
 };
 
-type FlagChange = Partial<Pick<Settings, "pause_warned" | "onboarded" | "close_to_tray" | "status_off" | "notifications" | "history_import" | "history_limit_gb" | "history_limit_days" | "history_backup_dir" | "default_folder" | "browser" | "files" | "changes">>;
+type FlagChange = Partial<Pick<Settings, "pause_warned" | "onboarded" | "close_to_tray" | "status_off" | "notifications" | "history_import" | "history_limit_gb" | "history_limit_days" | "history_backup_dir" | "default_folder" | "default_folder_asked" | "browser" | "files" | "changes">>;
 
 type SettingsApi = {
   get(ep: Endpoint): Promise<Settings>;
@@ -70,6 +70,8 @@ export class SettingsSync {
   private backupDir: string | null = null;
   /** The default folder the person chose, or null for Marshell's own. Kept from the last read, so every save sends it back unchanged. */
   private defaultFolderValue: string | null = null;
+  /** Whether the one-time default-folder question was answered. Kept from the last read, so every save sends it back unchanged. */
+  private defaultFolderAsked = false;
   /** The Browser panel settings. Kept from the last read, so every save sends them back unchanged. */
   private browserValue: BrowserSettings = DEFAULT_BROWSER;
   /** The Files settings. Kept from the last read, so every save sends them back unchanged. */
@@ -125,6 +127,7 @@ export class SettingsSync {
     this.limitDays = s.history_limit_days;
     this.backupDir = s.history_backup_dir;
     this.defaultFolderValue = s.default_folder;
+    this.defaultFolderAsked = s.default_folder_asked;
     this.setBrowserValue(s.browser);
     this.setFilesValue(s.files);
     this.setChangesValue(s.changes);
@@ -266,7 +269,7 @@ export class SettingsSync {
         throw new SettingsReadError();
       }
     }
-    const s = await this.api.put(await this.getEndpoint(), { appearance: next, pause_warned: this.warned, onboarded: this.seen, close_to_tray: this.tray, status_off: this.off, notifications: this.notify, history_import: this.importOn, history_limit_gb: this.limitGb, history_limit_days: this.limitDays, history_backup_dir: this.backupDir, default_folder: this.defaultFolderValue, browser: this.browserValue, files: this.filesValue, changes: this.changesValue });
+    const s = await this.api.put(await this.getEndpoint(), { appearance: next, pause_warned: this.warned, onboarded: this.seen, close_to_tray: this.tray, status_off: this.off, notifications: this.notify, history_import: this.importOn, history_limit_gb: this.limitGb, history_limit_days: this.limitDays, history_backup_dir: this.backupDir, default_folder: this.defaultFolderValue, default_folder_asked: this.defaultFolderAsked, browser: this.browserValue, files: this.filesValue, changes: this.changesValue });
     this.warned = s.pause_warned;
     this.seen = s.onboarded;
     this.tray = s.close_to_tray;
@@ -277,6 +280,7 @@ export class SettingsSync {
     this.limitDays = s.history_limit_days;
     this.backupDir = s.history_backup_dir;
     this.defaultFolderValue = s.default_folder;
+    this.defaultFolderAsked = s.default_folder_asked;
     this.setBrowserValue(s.browser);
     this.setFilesValue(s.files);
     this.setChangesValue(s.changes);
@@ -328,6 +332,15 @@ export class SettingsSync {
     await this.writeFlags({ default_folder: dir });
   }
 
+  /**
+   * Answers the one-time question that comes when Marshell's own folder can't be made: a folder saves it as the default folder, null only
+   * records that the question was asked. Reads first, like `save`, and sends every other field back unchanged. A refusal (400) rejects
+   * with the core's body as the message, and the question stays open.
+   */
+  async answerDefaultFolderPrompt(dir: string | null): Promise<void> {
+    await this.writeFlags(dir === null ? { default_folder_asked: true } : { default_folder: dir, default_folder_asked: true });
+  }
+
   /** Records that the onboarding was seen. Reads first, like `save`, and sends the appearance and the pause warning back unchanged. */
   async markOnboarded(): Promise<void> {
     await this.writeFlags({ onboarded: true });
@@ -371,6 +384,7 @@ export class SettingsSync {
       history_limit_days: this.limitDays,
       history_backup_dir: this.backupDir,
       default_folder: this.defaultFolderValue,
+      default_folder_asked: this.defaultFolderAsked,
       browser: this.browserValue, files: this.filesValue, changes: this.changesValue,
       ...change,
     });
@@ -384,6 +398,7 @@ export class SettingsSync {
     this.limitDays = s.history_limit_days;
     this.backupDir = s.history_backup_dir;
     this.defaultFolderValue = s.default_folder;
+    this.defaultFolderAsked = s.default_folder_asked;
     this.setBrowserValue(s.browser);
     this.setFilesValue(s.files);
     this.setChangesValue(s.changes);
