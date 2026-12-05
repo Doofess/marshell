@@ -71,41 +71,43 @@ export function DoctorPage({ report, phase, selected, undo, nowMs, elapsedMs = 0
   // Busy only while nothing can be read yet (the first check) or a fix is written: rows on screen stay readable.
   const busy = (phase === "running" && !report) || phase === "fixing";
 
-  const actions =
-    phase === "running" ? null : (
-      <>
-        {phase === "ready" && c.offered > 0 && (
-          <button type="button" className="doctor__btn" data-primary disabled={chosen === 0} onClick={onFix}>
-            {fixHeadline(chosen)}
-          </button>
-        )}
-        {phase === "fixing" && (
-          <button type="button" className="doctor__btn" data-primary aria-disabled="true">
-            Fixing…
-          </button>
-        )}
-        {offer?.kind === "header" && (
-          <button type="button" className="doctor__btn" onClick={onUndo}>
-            {offer.text}
-          </button>
-        )}
-        {phase !== "fixing" && (
-          <button type="button" className="doctor__btn" aria-disabled={cliRunning ? "true" : undefined} onClick={cliRunning ? undefined : onRunCliDoctors}>
-            {cliRunning ? "Running CLI doctors…" : "Run CLI doctors"}
-          </button>
-        )}
-        {phase !== "fixing" && (
-          <button type="button" className="doctor__btn" aria-disabled={measuring ? "true" : undefined} onClick={measuring ? undefined : onMeasure}>
-            {measuring ? "Measuring MCP servers…" : "Measure MCP servers"}
-          </button>
-        )}
-        {phase !== "fixing" && (
-          <button type="button" className="doctor__btn" onClick={onRunAgain}>
-            Run again
-          </button>
-        )}
-      </>
-    );
+  const running = phase === "running";
+  // While a check runs only Run again stays, unavailable, in its own place: the button a person pressed keeps the focus
+  // rather than leaving it on the body (pre-merge review of #327).
+  const actions = (
+    <>
+      {phase === "ready" && c.offered > 0 && (
+        <button type="button" className="doctor__btn" data-primary disabled={chosen === 0} onClick={onFix}>
+          {fixHeadline(chosen)}
+        </button>
+      )}
+      {phase === "fixing" && (
+        <button type="button" className="doctor__btn" data-primary aria-disabled="true">
+          Fixing…
+        </button>
+      )}
+      {offer?.kind === "header" && (
+        <button type="button" className="doctor__btn" onClick={onUndo}>
+          {offer.text}
+        </button>
+      )}
+      {phase !== "fixing" && !running && (
+        <button type="button" className="doctor__btn" aria-disabled={cliRunning ? "true" : undefined} onClick={cliRunning ? undefined : onRunCliDoctors}>
+          {cliRunning ? "Running CLI doctors…" : "Run CLI doctors"}
+        </button>
+      )}
+      {phase !== "fixing" && !running && (
+        <button type="button" className="doctor__btn" aria-disabled={measuring ? "true" : undefined} onClick={measuring ? undefined : onMeasure}>
+          {measuring ? "Measuring MCP servers…" : "Measure MCP servers"}
+        </button>
+      )}
+      {phase !== "fixing" && (
+        <button type="button" className="doctor__btn" aria-disabled={running ? "true" : undefined} onClick={running ? undefined : onRunAgain}>
+          Run again
+        </button>
+      )}
+    </>
+  );
 
   return (
     <div className="doctor">

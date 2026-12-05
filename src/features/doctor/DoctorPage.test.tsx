@@ -115,6 +115,18 @@ describe("DoctorPage", () => {
     expect(focusOrder(h)).not.toContain("doctor__summary");
     expect(focusOrder(page(DOCTOR_CLEAR, "ready"))).not.toContain("doctor__status");
   });
+  // Pre-merge review of #327, round 2: pressing Run again took the button away while the check ran, and the focus fell to
+  // the body. It stays, in the same place, unavailable until the check ends.
+  it("running: keeps Run again focusable and unavailable, as the only header button", () => {
+    for (const report of [null, DOCTOR_KEEP]) {
+      const h = page(report, "running", { elapsedMs: 400 });
+      expect(h).toContain('<button type="button" class="doctor__btn" aria-disabled="true">Run again</button>');
+      expect(h).not.toMatch(/<button[^>]*disabled=""[^>]*>Run again/);
+      expect(h).not.toContain("Run CLI doctors");
+      expect(h).not.toContain("Measure MCP servers");
+    }
+    expect(page(DOCTOR_KEEP, "ready")).toContain('<button type="button" class="doctor__btn">Run again</button>');
+  });
   it("running with an all-clear last report says All clear", () => {
     expect(page(DOCTOR_CLEAR, "running", { elapsedMs: 400 })).toContain("All clear");
   });

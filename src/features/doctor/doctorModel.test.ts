@@ -110,6 +110,17 @@ describe("doctorReducer", () => {
     expect(s.phase).toBe("ready");
     expect(s.report).toBe(next);
   });
+  // Pre-merge review of #327, round 2: a failure that landed before the last report arrived left the page with no rows.
+  it("shows the last report beside a failure that came before it, but never over one already shown", () => {
+    const s = run(INITIAL_DOCTOR, { type: "runStarted" }, { type: "runFailed", message: "no core" }, { type: "lastLoaded", report: DOCTOR_REPORT });
+    expect(s.phase).toBe("failed");
+    expect(s.failure).toBe("no core");
+    expect(s.report).toBe(DOCTOR_REPORT);
+    expect([...s.selected]).toEqual(DOCTOR_REPORT.items.filter((i) => i.fixable && i.group === "broken").map((i) => i.id));
+    const shown: DoctorReport = { ...DOCTOR_REPORT, checked_at_ms: DOCTOR_REPORT.checked_at_ms + 1 };
+    const kept = run(INITIAL_DOCTOR, { type: "reportLoaded", report: shown }, { type: "runFailed", message: "no core" }, { type: "lastLoaded", report: DOCTOR_REPORT });
+    expect(kept.report).toBe(shown);
+  });
   it("leaves a newer report alone when the last one comes in after it", () => {
     const next: DoctorReport = { ...DOCTOR_REPORT, checked_at_ms: DOCTOR_REPORT.checked_at_ms + 1 };
     const s = run(INITIAL_DOCTOR, { type: "runStarted" }, { type: "reportLoaded", report: next }, { type: "lastLoaded", report: DOCTOR_REPORT });

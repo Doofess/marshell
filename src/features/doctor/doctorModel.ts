@@ -53,8 +53,9 @@ export function doctorReducer(s: DoctorModel, a: DoctorAction): DoctorModel {
     case "runFailed":
       return { ...s, phase: "failed", failure: a.message };
     case "lastLoaded":
-      // Only into an empty running page: a report the check already brought is newer.
-      if (s.phase !== "running" || s.report) return s;
+      // Only into an empty running or failed page: a report the check already brought is newer. A failure can land
+      // before the last report does, and the page then shows it beside the reason (pre-merge review of #327).
+      if ((s.phase !== "running" && s.phase !== "failed") || s.report) return s;
       return { ...s, report: a.report, selected: initialSelection(a.report) };
     case "reportLoaded":
       // The rows the fix ticked off stay, but "Checked" says when the newest run (the one Apply started) ended (#309 live
