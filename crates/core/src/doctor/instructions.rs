@@ -186,6 +186,8 @@ pub struct Reader {
     by_request: HashMap<PathBuf, Text>,
     by_canon: HashMap<PathBuf, Text>,
     nested: HashMap<PathBuf, Nested>,
+    /// Every folder `list` and `nested` looked in, there or not: a file added to one changes its time (#327 review).
+    folders: Vec<PathBuf>,
     walk_cap: usize,
     deadline: Instant,
     /// In a test, how many more times `out_of_time` answers no before the budget counts as spent.
@@ -200,6 +202,7 @@ impl Reader {
             by_request: HashMap::new(),
             by_canon: HashMap::new(),
             nested: HashMap::new(),
+            folders: Vec::new(),
             walk_cap: WALK_CAP,
             deadline: Instant::now() + READ_BUDGET,
             #[cfg(test)]
@@ -319,6 +322,18 @@ impl Reader {
         result
     }
 
+    /// Every file this reader was asked to read that the guard let it look at, there or not, and every folder `list`
+    /// and `nested` looked in: what a request during the run compares (#309). A folder's time changes when a file is
+    /// added to it or taken out, so a rules file or a nested instruction file added during the run counts (#327
+    /// review). A refused path (a network share among them) and a file that holds a sign-in are left out.
+    pub fn read_paths(&self) -> impl Iterator<Item = &Path> {
+        self.by_request
+            .iter()
+            .filter(|(path, text)| !matches!(text, Text::Refused) && !holds_secrets(path))
+            .map(|(path, _)| path.as_path())
+            .chain(self.folders.iter().map(PathBuf::as_path))
+    }
+
     /// Whether a folder is there, guarded.
     pub fn is_dir(&mut self, path: &Path) -> bool {
         self.allowed(path) && path.is_dir()
@@ -339,16 +354,32 @@ impl Reader {
 
     /// The files under `dir` whose names end in `suffix`, sorted by path; at most 1,000 files and 8 folders deep.
     pub fn list(&mut self, dir: &Path, suffix: &str, recursive: bool) -> Vec<PathBuf> {
-        if !self.is_dir(dir) {
+        if !self.allowed(dir) {
+            return Vec::new();
+        }
+        // There or not: one made during the run is a change too.
+        self.folders.push(dir.to_path_buf());
+        if !dir.is_dir() {
             return Vec::new();
         }
         let mut out = Vec::new();
-        self.list_into(dir, suffix, recursive, 0, &mut out);
+        let mut folders = Vec::new();
+        self.list_into(dir, suffix, recursive, 0, &mut out, &mut folders);
+        self.folders.extend(folders);
         out.sort();
         out
     }
 
-    fn list_into(&self, dir: &Path, suffix: &str, recursive: bool, depth: usize, out: &mut Vec<PathBuf>) {
+    /// `folders` gets each subfolder listed.
+    fn list_into(
+        &self,
+        dir: &Path,
+        suffix: &str,
+        recursive: bool,
+        depth: usize,
+        out: &mut Vec<PathBuf>,
+        folders: &mut Vec<PathBuf>,
+    ) {
         if out.len() >= LIST_FILES || self.out_of_time() {
             return;
         }
@@ -367,7 +398,8 @@ impl Reader {
             let path = entry.path();
             if kind.is_dir() {
                 if recursive && depth < LIST_DEPTH {
-                    self.list_into(&path, suffix, recursive, depth + 1, out);
+                    folders.push(path.clone());
+                    self.list_into(&path, suffix, recursive, depth + 1, out, folders);
                 }
             } else if ends_with(&entry.file_name().to_string_lossy(), suffix, self.ignore_case()) {
                 out.push(path);
@@ -389,7 +421,12 @@ impl Reader {
             files: Vec::new(),
             stopped: false,
         };
-        if !self.is_dir(root) {
+        if !self.allowed(root) {
+            return found;
+        }
+        // The root and every folder walked, there or not: a nested file added to one changes its time.
+        self.folders.push(root.to_path_buf());
+        if !root.is_dir() {
             return found;
         }
         let ignore_case = self.ignore_case();
@@ -418,6 +455,9 @@ impl Reader {
             if count > self.walk_cap {
                 found.stopped = true;
                 break;
+            }
+            if entry.file_type().is_some_and(|t| t.is_dir()) {
+                self.folders.push(entry.path().to_path_buf());
             }
             let is_file = entry.file_type().is_some_and(|t| t.is_file());
             if is_file && entry.depth() >= 2 && ends_with(&entry.file_name().to_string_lossy(), ".md", ignore_case) {
@@ -1967,6 +2007,42 @@ mod tests {
     }
 
     // The nested walk
+
+    // Pre-merge review of #327: only the files asked for by name were stamped, so a rules file or a nested CLAUDE.md or
+    // AGENTS.md added during a run left Run again joined to it. Every folder listed or walked is stamped, there or not.
+    #[test]
+    fn the_folders_listed_and_walked_are_read_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rules_dir = tmp.path().join("rules");
+        write(&rules_dir.join("x").join("b.md"), "b");
+        let none = tmp.path().join("none");
+        let root = tmp.path().join("repo");
+        write(&root.join(".gitignore"), "node_modules/\n");
+        write(&root.join("node_modules").join("pkg").join("AGENTS.md"), "x");
+        write(&root.join(".git").join("HEAD"), "x");
+        write(&root.join("docs").join("api").join("AGENTS.md"), "x");
+        let mut cx = Reader::windows();
+        cx.list(&rules_dir, ".md", true);
+        cx.list(&none, ".md", true);
+        cx.nested(&root);
+        cx.nested(&tmp.path().join("no-project"));
+        let paths: Vec<PathBuf> = cx.read_paths().map(Path::to_path_buf).collect();
+        for folder in [
+            rules_dir.clone(),
+            rules_dir.join("x"),
+            none,
+            root.clone(),
+            root.join("docs"),
+            root.join("docs").join("api"),
+            tmp.path().join("no-project"),
+        ] {
+            assert!(paths.contains(&folder), "{} isn't read: {paths:?}", folder.display());
+        }
+        // What the walk skips is never looked at again.
+        for skipped in [root.join("node_modules"), root.join(".git")] {
+            assert!(!paths.contains(&skipped), "{} is read", skipped.display());
+        }
+    }
 
     #[test]
     fn the_walk_honours_gitignore_and_skips_dot_git() {

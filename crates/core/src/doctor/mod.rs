@@ -11,6 +11,7 @@ pub mod library;
 pub mod measure;
 pub mod probe;
 pub mod refnotes;
+pub mod seen;
 pub mod state;
 pub mod usage;
 

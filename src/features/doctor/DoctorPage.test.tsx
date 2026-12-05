@@ -4,7 +4,7 @@ import { FOCUSABLE } from "../../lib/dialogFocus";
 import { focusOrder } from "../../lib/focusOrder";
 import { nameContainsLabel } from "../../lib/labelInName";
 import { DoctorPage } from "./DoctorPage";
-import { showProgress } from "./doctorUi";
+import { RUN_STOPPED, showProgress } from "./doctorUi";
 import { DOCTOR_CLEAR, DOCTOR_CLI, DOCTOR_FINDINGS, DOCTOR_KEEP, DOCTOR_LOADS, DOCTOR_PROBLEMS, DOCTOR_REPORT, UNDO_FIXED } from "./fixtures";
 import { initialSelection } from "./report";
 import type { DoctorReport } from "./types";
@@ -79,6 +79,52 @@ describe("DoctorPage", () => {
     expect(h).toContain('aria-busy="true"');
     expect(h).not.toMatch(/aria-live|role="status"|role="alert"/);
   });
+  // Issue #309: opening the page showed only "Checked –" until the check it started had ended, about 50 s.
+  it("running with a last report: shows its time and rows, read-only, under Checking…", () => {
+    const h = page(DOCTOR_KEEP, "running", { elapsedMs: 400, onKeep: noop });
+    expect(h).toContain("Checked 12 s ago");
+    expect(h).toContain("Checking Claude Code, Codex, Antigravity, Qwen Code and Copilot CLI…");
+    expect(h).toContain("Broken");
+    expect(h).toMatch(/<input type="checkbox"[^>]*disabled=""/);
+    expect(h).not.toMatch(/<input type="checkbox"(?![^>]*disabled="")/);
+    expect(h).toMatch(/<button type="button"[^>]*aria-disabled="true"[^>]*>Keep my file<\/button>/);
+    expect(h).not.toContain("Fix ");
+    // The rows stay readable: only the first check, with nothing to show, marks the page busy.
+    expect(h).not.toContain("aria-busy");
+    expect(h).not.toMatch(/aria-live|role="status"|role="alert"/);
+  });
+  // Review of #309: the last report can be hours or days old, and "Checked 93784 s ago" read as noise.
+  it("counts an older report's time in minutes, hours and days", () => {
+    const checked = (ageMs: number) => page(DOCTOR_KEEP, "running", { nowMs: DOCTOR_KEEP.checked_at_ms + ageMs }).match(/Checked [^<]*/)![0];
+    expect(checked(59_000)).toBe("Checked 59 s ago");
+    expect(checked(60_000)).toBe("Checked 1 min ago");
+    expect(checked(59 * 60_000 + 59_000)).toBe("Checked 59 min ago");
+    expect(checked(2 * 3_600_000 + 5 * 60_000)).toBe("Checked 2 h ago");
+    expect(checked(23 * 3_600_000 + 59 * 60_000)).toBe("Checked 23 h ago");
+    expect(checked(26 * 3_600_000)).toBe("Checked 1 d ago");
+    expect(checked(3 * 86_400_000 + 1_000)).toBe("Checked 3 d ago");
+  });
+  // Review of #309: when a check ends and the focused row is gone, the focus goes to the report's status line.
+  it("marks each row with its item and gives the status line a focus target out of the Tab order", () => {
+    const h = page(DOCTOR_REPORT, "ready");
+    expect(h).toContain('<li class="doctor__row" data-doctor-item="hooks.claude"');
+    expect(h).toMatch(/<p class="doctor__summary" tabindex="-1" data-doctor-status="">\d+ issues/);
+    // An all-clear report's status is its empty state.
+    expect(page(DOCTOR_CLEAR, "ready")).toMatch(/<div class="doctor__status" tabindex="-1" data-doctor-status=""><div class="empty-state"><p class="empty-state__title">All clear/);
+    // Tab never stops on it: only the page moves the focus there.
+    expect(focusOrder(h)).not.toContain("doctor__summary");
+    expect(focusOrder(page(DOCTOR_CLEAR, "ready"))).not.toContain("doctor__status");
+  });
+  it("running with an all-clear last report says All clear", () => {
+    expect(page(DOCTOR_CLEAR, "running", { elapsedMs: 400 })).toContain("All clear");
+  });
+  // Pre-merge review of #327: a failed check after an all-clear report said "0 issues" instead.
+  it("failed with an all-clear last report says All clear beside the reason", () => {
+    const h = page(DOCTOR_CLEAR, "failed", { failure: RUN_STOPPED });
+    expect(h).toContain("The doctor could not run:");
+    expect(h).toMatch(/data-doctor-status=""><div class="empty-state"><p class="empty-state__title">All clear/);
+    expect(h).not.toContain("0 issues");
+  });
   it("shows nothing for the first 150 ms", () => {
     expect(showProgress(150)).toBe(false);
     expect(showProgress(151)).toBe(true);
@@ -93,6 +139,18 @@ describe("DoctorPage", () => {
     const h = page(null, "failed", { failure: "The core is not running." });
     expect(h).toContain("The doctor could not run: The core is not running.");
     expect(h).toContain("Run again");
+  });
+  // Issue #309: a check that failed in the core left the page on "Checking…" for good.
+  it("failed with a last report: says why beside its rows, read-only, and offers Run again", () => {
+    const h = page(DOCTOR_KEEP, "failed", { failure: RUN_STOPPED, onKeep: noop });
+    expect(h).toContain("Checked 12 s ago");
+    expect(h).toContain("The doctor could not run: the check couldn&#x27;t finish. Marshell&#x27;s log says why.");
+    expect(h).toContain(">Run again<");
+    expect(h).toContain("Broken");
+    expect(h).not.toMatch(/<input type="checkbox"(?![^>]*disabled="")/);
+    expect(h).toMatch(/<button type="button"[^>]*aria-disabled="true"[^>]*>Keep my file<\/button>/);
+    expect(h).not.toContain("Fix ");
+    expect(h).not.toContain("aria-busy");
   });
   it("fixed: marks the fixed rows, shows the receipt, then keeps Undo last fix in the header", () => {
     const toast = page(DOCTOR_REPORT, "fixed", { undo: UNDO_FIXED, nowMs: at(2_000) });

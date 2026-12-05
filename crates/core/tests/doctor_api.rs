@@ -508,6 +508,191 @@ async fn a_second_request_joins_the_run_that_is_going() {
     assert!(r["items"].is_array());
 }
 
+/// One hold for each test that holds a run, since the tests run at once: `HOLD[n]` and `CALLS[n]` are
+/// `ubuntu_running_held::<n>`'s.
+static HOLD: [std::sync::atomic::AtomicBool; 4] = [const { std::sync::atomic::AtomicBool::new(false) }; 4];
+static CALLS: [std::sync::atomic::AtomicUsize; 4] = [const { std::sync::atomic::AtomicUsize::new(0) }; 4];
+
+/// Ubuntu runs, and a run's read waits here while `HOLD[N]` is set: the test holds a run without a real `wsl.exe`.
+fn ubuntu_running_held<const N: usize>() -> Vec<String> {
+    use std::sync::atomic::Ordering;
+    CALLS[N].fetch_add(1, Ordering::SeqCst);
+    let held = std::time::Instant::now();
+    while HOLD[N].load(Ordering::SeqCst) && held.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    vec!["Ubuntu".into()]
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+}
+
+/// Starts a run held in its read by `ubuntu_running_held::<N>`, and returns once the read has begun. The env must have
+/// a managed distro, so every run asks which distros run. A POST in the last moments of the run before is answered by
+/// that run, so it asks again until a read begins.
+async fn hold_a_run<const N: usize>(e: &Env) {
+    use std::sync::atomic::Ordering;
+    let calls = hold_the_next_run::<N>();
+    for _ in 0..40 {
+        let (status, _) = post(&e.app, "/v1/doctor/run", json!({})).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        for _ in 0..20 {
+            if CALLS[N].load(Ordering::SeqCst) > calls {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+    panic!("the run never started its read");
+}
+
+/// Opening the Doctor again, or Run again, during the held run: answers when the request was made. The held run
+/// reported before it.
+async fn post_during_the_run<const N: usize>(e: &Env) -> u64 {
+    use std::sync::atomic::Ordering;
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let asked = now_ms();
+    let (status, summary) = post(&e.app, "/v1/doctor/run", json!({})).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(summary["running"], true, "{summary}");
+    HOLD[N].store(false, Ordering::SeqCst);
+    let first = wait_report(e).await;
+    assert!(first["checked_at_ms"].as_u64().unwrap() < asked, "{first}");
+    asked
+}
+
+/// The report of a run that read its files after `asked`: the run that followed the held one.
+async fn report_read_after(e: &Env, asked: u64) -> Value {
+    for _ in 0..200 {
+        let (_, body) = get(&e.app, "/v1/doctor/report").await;
+        if body["checked_at_ms"].as_u64().is_some_and(|at| at >= asked) {
+            return body;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("no run followed the held one within 10 s");
+}
+
+// Review of #309: `POST /v1/doctor/run` during a run, with no file changed since it began, is answered by that run. A
+// second full run (about 50 s on a real machine) is what kept the page on "Checking…".
+#[tokio::test]
+async fn a_post_during_a_run_with_no_file_changed_joins_it() {
+    let e = build_with(found, false, Some(ubuntu_running_held::<0>));
+    install_in_ubuntu(&e, "claude").await;
+    // The page was open before: a run read the files the setup had just written, so the held run stamps them as it
+    // starts. No wait past the two seconds' margin.
+    report(&e).await;
+
+    hold_a_run::<0>(&e).await;
+    let asked = post_during_the_run::<0>(&e).await;
+    no_run_read_after(&e, asked).await;
+}
+
+// Review of #309: the person used "Open settings.json", fixed the file and saved it during a run, then opened the
+// Doctor again. The POST joined the run that had read the file before the save, so the fixed row still showed.
+#[tokio::test]
+async fn a_post_during_a_run_after_a_file_it_read_changed_runs_again() {
+    let e = build_with(found, false, Some(ubuntu_running_held::<1>));
+    install_in_ubuntu(&e, "claude").await;
+    std::fs::write(&e.claude, "{not json").unwrap();
+    // A run read the files as they were, so the held run starts from their stamps: the save below is what it sees.
+    report(&e).await;
+
+    hold_a_run::<1>(&e).await;
+    std::fs::write(&e.claude, "{}").unwrap();
+    let asked = post_during_the_run::<1>(&e).await;
+
+    let r = report_read_after(&e, asked).await;
+    assert!(item(&r, "parse.claude").is_none(), "{:?}", ids(&r));
+}
+
+// Review of #309: a file the run looked for and didn't find, made during the run, is a change too.
+#[tokio::test]
+async fn a_post_during_a_run_after_a_missing_file_it_read_appeared_runs_again() {
+    let e = build_with(found, false, Some(ubuntu_running_held::<2>));
+    install_in_ubuntu(&e, "claude").await;
+    assert!(!e.qwen.exists());
+    report(&e).await;
+
+    hold_a_run::<2>(&e).await;
+    std::fs::create_dir_all(e.qwen.parent().unwrap()).unwrap();
+    std::fs::write(&e.qwen, "{not json").unwrap();
+    let asked = post_during_the_run::<2>(&e).await;
+
+    let r = report_read_after(&e, asked).await;
+    assert!(item(&r, "parse.qwen").is_some(), "{:?}", ids(&r));
+}
+
+/// Holds the next run's read in `ubuntu_running_held::<N>`: answers how many reads began before it.
+fn hold_the_next_run<const N: usize>() -> usize {
+    use std::sync::atomic::Ordering;
+    HOLD[N].store(true, Ordering::SeqCst);
+    CALLS[N].load(Ordering::SeqCst)
+}
+
+/// Waits until a read began after the `calls` before it.
+async fn a_read_began<const N: usize>(calls: usize) {
+    use std::sync::atomic::Ordering;
+    for _ in 0..400 {
+        if CALLS[N].load(Ordering::SeqCst) > calls {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    panic!("the run never started its read");
+}
+
+/// No run reads its files after `asked`: one would report within the window, as these runs take about a second.
+async fn no_run_read_after(e: &Env, asked: u64) -> Value {
+    let mut body = Value::Null;
+    for _ in 0..100 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        body = get(&e.app, "/v1/doctor/report").await.1;
+        let at = body["checked_at_ms"].as_u64().unwrap();
+        assert!(
+            at < asked,
+            "a second run followed the joined one: report read at {at}, asked at {asked}"
+        );
+    }
+    body
+}
+
+// Review of #309: Apply and Undo write the CLI's file and managed.json, then start a run, and the page opens the Doctor
+// at once. The files Marshell had just written read as maybe changed after the run read them, so the POST that joined
+// the run brought a second full run, and "Checking…" for about 100 s.
+#[tokio::test]
+async fn opening_the_doctor_right_after_a_fix_or_an_undo_joins_its_run() {
+    let e = build_with(found, false, Some(ubuntu_running_held::<3>));
+    install_in_ubuntu(&e, "claude").await;
+    write(&e.wsl_home.join(".claude").join("settings.json"), &json!({}));
+    let r = report(&e).await;
+    assert!(fixable(&r).contains(&"hooks.claude@Ubuntu"), "{:?}", ids(&r));
+
+    // The plan reads the facts too, which asks which distros run: the hold goes on after it, so the read that begins
+    // is the run the apply starts.
+    let (status, plan) = fix_plan(&e.app, &["hooks.claude@Ubuntu"]).await;
+    assert_eq!(status, StatusCode::OK, "{plan}");
+    let calls = hold_the_next_run::<3>();
+    let (status, record) = post(&e.app, "/v1/doctor/fix/apply", shown(&plan["preview"])).await;
+    assert_eq!(status, StatusCode::OK, "{record}");
+    a_read_began::<3>(calls).await;
+    let asked = post_during_the_run::<3>(&e).await;
+    let r = no_run_read_after(&e, asked).await;
+    assert!(!fixable(&r).contains(&"hooks.claude@Ubuntu"), "{:?}", ids(&r));
+
+    let calls = hold_the_next_run::<3>();
+    let (status, result) = post(&e.app, "/v1/doctor/undo", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    a_read_began::<3>(calls).await;
+    let asked = post_during_the_run::<3>(&e).await;
+    let r = no_run_read_after(&e, asked).await;
+    assert!(fixable(&r).contains(&"hooks.claude@Ubuntu"), "{:?}", ids(&r));
+}
+
 // ---- the hooks inside WSL distros ----
 
 fn none_running() -> Vec<String> {
@@ -653,8 +838,7 @@ async fn no_wsl_call_without_a_managed_distro() {
 
 // ---- fix and undo ----
 
-/// A new report: asks for a run and waits for one that ended after the request. Call it only when no run is going
-/// from before the files last changed.
+/// A new report: from a run that started after this call, so it read the files as they are now.
 async fn rerun(e: &Env) -> Value {
     rerun_on(&e.app).await
 }
@@ -664,13 +848,15 @@ async fn rerun_on(app: &axum::Router) -> Value {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_millis() as u64;
-    let (status, summary) = post(app, "/v1/doctor/run", json!({})).await;
-    assert_eq!(status, StatusCode::ACCEPTED, "{summary}");
     for _ in 0..200 {
         let (status, body) = get(app, "/v1/doctor/report").await;
         if status == StatusCode::OK && body["checked_at_ms"].as_u64().unwrap() >= asked {
             return body;
         }
+        // A request during a run joins it (#309), and that run read its files before `asked`: asking again until a
+        // run starts after it.
+        let (status, summary) = post(app, "/v1/doctor/run", json!({})).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{summary}");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     panic!("no new report within 10 s");

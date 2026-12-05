@@ -335,6 +335,7 @@ fn name_ok(name: &str) -> bool {
             .all(|c| c.is_alphanumeric() || matches!(c, '_' | ':' | '.' | '-'))
 }
 
+/// `listed` gets what `skill_files` looked at, for the Doctor to stamp.
 fn skills_in(
     dir: &Path,
     origin: &Origin,
@@ -342,8 +343,9 @@ fn skills_in(
     disabled: &[String],
     user_settings: &Path,
     out: &mut Vec<Skill>,
+    listed: &mut Vec<PathBuf>,
 ) {
-    for (folder, file) in skill_files(dir) {
+    for (folder, file) in skill_files(dir, listed) {
         let Ok(text) = std::fs::read_to_string(&file) else {
             continue;
         };
@@ -437,6 +439,8 @@ pub fn inventory(roots: &ExtRoots, projects: &[PathBuf], command: &dyn Fn(&str) 
     let mut files = Files::default();
     let mut servers = Vec::new();
     let mut skills = Vec::new();
+    // The skill folders listed and the SKILL.md files looked for, for the Doctor to stamp.
+    let mut listed = Vec::new();
     let user_file = roots.qwen_dir.join("settings.json");
     let user = files.json(&user_file);
     let user_excluded = strings(user.as_ref().and_then(|u| u.get("mcp")).and_then(|m| m.get("excluded")));
@@ -476,7 +480,15 @@ pub fn inventory(roots: &ExtRoots, projects: &[PathBuf], command: &dyn Fn(&str) 
         &mut servers,
     );
     for dir in [roots.qwen_dir.join("skills"), roots.home.join(".agents").join("skills")] {
-        skills_in(&dir, &Origin::User, None, &user_disabled, &user_file, &mut skills);
+        skills_in(
+            &dir,
+            &Origin::User,
+            None,
+            &user_disabled,
+            &user_file,
+            &mut skills,
+            &mut listed,
+        );
     }
 
     // Extensions that aren't turned off.
@@ -519,6 +531,7 @@ pub fn inventory(roots: &ExtRoots, projects: &[PathBuf], command: &dyn Fn(&str) 
             &user_disabled,
             &user_file,
             &mut skills,
+            &mut listed,
         );
     }
 
@@ -581,6 +594,7 @@ pub fn inventory(roots: &ExtRoots, projects: &[PathBuf], command: &dyn Fn(&str) 
                 &disabled,
                 &user_file,
                 &mut skills,
+                &mut listed,
             );
         }
     }
@@ -598,6 +612,9 @@ pub fn inventory(roots: &ExtRoots, projects: &[PathBuf], command: &dyn Fn(&str) 
         },
         servers,
         skills,
+        // Every JSON file asked for is in the cache, there or not, and the extensions folder as a folder: an extension
+        // installed or removed changes it, and every skill folder listed.
+        read: files.cache.into_keys().chain([extensions_dir]).chain(listed).collect(),
         unreadable: files.unreadable,
         hints: Hints {
             move_server: |_, project| {

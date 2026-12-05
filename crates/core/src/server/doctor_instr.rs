@@ -38,6 +38,8 @@ fn load_of(agent: &str, place: &Place, cx: &mut Reader) -> Option<CliLoad> {
 pub(crate) struct InstrRead {
     pub loads: Vec<CliLoad>,
     pub findings: Vec<Finding>,
+    /// Every file the readers were asked for, there or not (`Reader::read_paths`).
+    pub files: Vec<PathBuf>,
 }
 
 /// Every installed CLI's instruction files, on Windows once per project (once with no project when there are none) and
@@ -54,6 +56,7 @@ pub(crate) fn loads(
 
     let mut out = Vec::new();
     let mut findings = Vec::new();
+    let mut files = Vec::new();
     let installed = |f: &&AgentFacts| f.found && f.error.is_none();
     if let Some(roots) = windows_roots(st) {
         let agents: Vec<&'static str> = facts
@@ -67,6 +70,7 @@ pub(crate) fn loads(
             let mut cx = Reader::windows();
             windows_loads(st, &roots, &agents, projects, &mut cx, &mut out);
             findings.extend(instr_checks::findings(&out, &mut cx));
+            files.extend(cx.read_paths().map(Path::to_path_buf));
         }
     }
     for (distro, home) in distro_homes {
@@ -97,8 +101,13 @@ pub(crate) fn loads(
             out.extend(load_of(agent, &place, &mut cx));
         }
         findings.extend(instr_checks::findings(&out[from..], &mut cx));
+        files.extend(cx.read_paths().map(Path::to_path_buf));
     }
-    InstrRead { loads: out, findings }
+    InstrRead {
+        loads: out,
+        findings,
+        files,
+    }
 }
 
 pub(super) fn windows_loads(

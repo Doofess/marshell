@@ -19,4 +19,9 @@ issues: number,
 /**
  * When the last run ended; absent before the first run ends.
  */
-checked_at_ms?: number, };
+checked_at_ms?: number, 
+/**
+ * When the last run started, if it failed and left no report; absent once a run succeeds. The Doctor page ends its
+ * "Checking…" on it (#309).
+ */
+failed_at_ms?: number, };
