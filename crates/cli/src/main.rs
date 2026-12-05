@@ -120,7 +120,16 @@ fn main() -> ExitCode {
                 home: &distro_home,
                 pinned: false,
             };
-            let code = uninstall::run(&home, &user_home, &env, &wsl, &mut stdin().lock(), &mut stdout(), yes);
+            let code = uninstall::run(
+                &home,
+                &user_home,
+                &env,
+                &wsl,
+                dev_fence(),
+                &mut stdin().lock(),
+                &mut stdout(),
+                yes,
+            );
             exit(code)
         }
         Err(message) => {
@@ -132,6 +141,18 @@ fn main() -> ExitCode {
 
 fn exit(code: i32) -> ExitCode {
     ExitCode::from(u8::try_from(code).unwrap_or(1))
+}
+
+/// The fence a dev build puts round the real CLI configs, so a debug `marshell uninstall` (one a `pnpm tauri dev` run
+/// copied into its home, run from a dev tab) never takes an installed Marshell's hooks out of them (#307). A release
+/// build has none. Decided here, at the entry point, and passed down: the tests are debug builds too, and say
+/// themselves whether a run is fenced.
+fn dev_fence() -> Option<marshell_core::config::guard::DevFence> {
+    if cfg!(debug_assertions) {
+        marshell_core::config::guard::DevFence::from_env()
+    } else {
+        None
+    }
 }
 
 /// The person's home folder: where `.claude` lives.
