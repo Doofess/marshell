@@ -49,11 +49,16 @@ fn refused_file(path: String, reason: RefuseReason) -> ConfigFile {
 /// Reads the file at `path` for the editor. Nothing is read for a path the guard refuses, except a
 /// managed file, which is readable but marked so the UI knows it can't be written. What is read is decided by the
 /// release rules alone (`Guard::check_unfenced`): a dev build's fence opens nothing to read (#323's review), and a file
-/// the release rules allow but the fence refuses is readable and marked unwritable.
+/// the release rules allow but the fence refuses is readable and marked unwritable. A path the fence refuses by its
+/// text alone (`Guard::fenced_by_text`: a share, a WSL distro's folder) is refused unopened, with no content.
 fn read_file(guard: &Guard, given: String) -> ConfigFile {
     let path = Path::new(&given);
     let fenced = guard.check(path);
     let dev_refused = fenced == Err(Refusal::DevBuild);
+    // Not resolved by the release rules: that could start a stopped WSL distro (#323's review, round 3).
+    if dev_refused && guard.fenced_by_text(path) {
+        return refused_file(given, RefuseReason::OutsideAllowed);
+    }
     let checked = if dev_refused {
         guard.check_unfenced(path)
     } else {
@@ -262,5 +267,32 @@ mod tests {
         assert_eq!(shown.content.as_deref(), Some("{\"model\":\"opus\"}"));
         assert_eq!(shown.refused, Some(RefuseReason::OutsideAllowed));
         assert_eq!(read(&release, &config).refused, None);
+    }
+
+    /// A path the fence refuses by its text alone (not on a plain drive letter: a WSL distro's share, a network share,
+    /// a verbatim `\\?\` spelling) is refused with no content and never opened, so a dev build's read can't start a
+    /// stopped distro (#323's review, round 3). The verbatim spelling of a real file shows it: a release build reads
+    /// it, so a dev build that resolved it would have read it too.
+    #[cfg(windows)]
+    #[test]
+    fn a_dev_build_reads_nothing_the_fence_refuses_by_its_text() {
+        let (_dir, release, fence, [config, ..]) = files();
+        let dev = release.clone().fenced(fence);
+        let verbatim = PathBuf::from(format!(r"\\?\{}", config.display()));
+        assert_eq!(
+            read(&release, &verbatim).content.as_deref(),
+            Some("{\"model\":\"opus\"}")
+        );
+        for path in [
+            verbatim,
+            PathBuf::from(r"\\wsl.localhost\MarshellTestDistro\home\me\.codex\config.toml"),
+            PathBuf::from(r"\\marshell-test-server\share\.claude\settings.json"),
+        ] {
+            let file = read(&dev, &path);
+            assert_eq!(file.content, None, "{}", path.display());
+            assert!(!file.exists, "{}", path.display());
+            assert_eq!(file.hash, None, "{}", path.display());
+            assert_eq!(file.refused, Some(RefuseReason::OutsideAllowed), "{}", path.display());
+        }
     }
 }

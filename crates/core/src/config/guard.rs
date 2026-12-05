@@ -387,6 +387,14 @@ impl Guard {
         !(on_a_drive(&real) && roots.iter().any(|root| text_inside(&real, root)))
     }
 
+    /// Whether a dev build's fence refuses `path` by its text alone, before anything opens it: it is not written on a
+    /// plain drive letter (a share, a WSL distro's folder, a verbatim or device spelling). A caller that got
+    /// `Refusal::DevBuild` for such a path doesn't resolve it either (`check_unfenced`), since that could start a
+    /// stopped distro (#323's review, round 3). Always false in a release build.
+    pub fn fenced_by_text(&self, path: &Path) -> bool {
+        self.dev_roots.is_some() && !on_a_drive(path)
+    }
+
     /// Allowed: the user's home (`dirs::home_dir`), every folder in `projects.json`, `<home>/agents` and `<home>/instructions`.
     /// A drive root in `projects.json` is skipped, also when it is spelt `C:\x\..` or reached through
     /// a link: it would open the whole drive.
@@ -512,7 +520,8 @@ impl Guard {
 
     /// `check` as a release build runs it: every rule but a dev build's fence. What a dev build may read (#323's
     /// review: the fence opens nothing to read), and the reason a dev build's refusal names first when a release build
-    /// refuses the path too. It resolves the path, a share's or a distro's included, as a release build does.
+    /// refuses the path too. It resolves the path, a share's or a distro's included, as a release build does, so a dev
+    /// build never calls it for a path the fence refused by its text (`fenced_by_text`).
     pub fn check_unfenced(&self, path: &Path) -> Result<PathBuf, Refusal> {
         if !path.is_absolute() || path.components().any(|c| c == Component::ParentDir) {
             return Err(Refusal::NotAbsolute);
