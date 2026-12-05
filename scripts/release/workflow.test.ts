@@ -123,7 +123,8 @@ describe("the local installer script", () => {
   it("runs the release workflow's build command", () => {
     const run = trimmed(step("build", "Build the installer")).filter((line) => line.startsWith("run: "));
     expect(run).toHaveLength(1);
-    expect(`pnpm ${script} `.startsWith(`${run[0].slice("run: ".length)} `)).toBe(true);
+    // Exact, so no later --config can undo the release config's bundle.resources.
+    expect(`pnpm ${script}`).toBe(`${run[0].slice("run: ".length)} --config scripts/release/local-installer.conf.json`);
   });
 
   // An unstamped 0.1.0 ranks above every 0.1.0-alpha.N, so no published alpha would upgrade it.
