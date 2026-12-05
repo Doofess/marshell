@@ -4,8 +4,9 @@
  *   1. a fill (an inset shadow over any background, so a tint or a hover underneath still shows),
  *   2. its own text in the strong foreground, which moves nothing: a weight or size change would resize the item as it is picked,
  *   3. in Windows High Contrast, where fills and shadows are dropped, a Highlight outline.
- * There is no coloured end bar here (#313, 2026-12-05): the bar belongs to the sidebar's selected terminal alone, drawn by
- * SessionRow.css, and it stays there beside the vendor stripe.
+ * There is no coloured end bar here (#313, 2026-12-05): the accent bar belongs to the sidebar's selected terminal (SessionRow.css,
+ * beside the vendor stripe) and the collapsed rail's (Rail.css); an item with no text to colour gets the neutral bar of
+ * SelectedMarkIcon.css. The list's other rows draw in --text-2, so cue 2 is a real one (owner's ruling, 2026-12-05).
  * Put the class on the element and let aria-selected, aria-current or data-selected switch it on (see SelectedMark.tsx).
  */
 .is-selected-mark {

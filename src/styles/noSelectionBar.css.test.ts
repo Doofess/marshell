@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 /**
@@ -59,5 +59,45 @@ describe("no coloured selection bar outside the sidebar's selected terminal", ()
     const fine = ".row[data-selected] { background: var(--selected); box-shadow: inset 0 0 0 100vmax var(--selected); } .turn__prompt { border-inline-start: 3px solid var(--accent); }";
     expect(found(fine, [".turn__prompt"])).toEqual({ marked: 1, border: [], line: [], startBar: [] });
     expect(found(fine).startBar).toEqual([".turn__prompt"]);
+  });
+});
+
+/**
+ * The bars that are allowed on purpose (#330 round 4). A selection's end bar is a 3 px pill set in from the end edge
+ * (`inset-inline-end: var(--space-1)`); the only ones in the app are the sidebar's selected terminal (SessionRow.css) and the collapsed
+ * rail's (Rail.css), both in the accent, and the neutral one on an icon-only selected item (SelectedMarkIcon.css: a picture, a PDF page
+ * thumbnail), in the text colour. A new one fails here until the owner's ruling and PLAN.md's amendments name it.
+ */
+describe("the end bars that are allowed on purpose", () => {
+  const walk = (dir: URL): URL[] =>
+    readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(new URL(`${e.name}/`, dir)) : e.name.endsWith(".css") ? [new URL(e.name, dir)] : []));
+  const bars = walk(new URL("../", import.meta.url)).flatMap((url) =>
+    pairs(strip(readFileSync(url, "utf8")))
+      .filter((r) => /inset-inline-end:\s*var\(--space-1\)/.test(r.body) && /inline-size:\s*3px/.test(r.body))
+      .map((r) => ({ file: url.pathname.split("/").slice(-2).join("/"), sels: r.sels, background: r.body.match(/background:\s*([^;]+)/)?.[1]?.trim() })),
+  );
+  it("lists the sidebar's terminal bar, the rail's accent bar and the icon-only neutral bar, and no other", () => {
+    expect(bars.map((b) => `${b.file} ${b.sels.join(", ")}`).sort()).toEqual([
+      "a11y/SelectedMarkIcon.css .is-selected-mark--icon[aria-selected=\"true\"]::after, .is-selected-mark--icon[aria-current=\"true\"]::after, .is-selected-mark--icon[data-selected=\"true\"]::after",
+      "sidebar/SessionRow.css .session-row__bar",
+      "window/Rail.css .rail__item[aria-current=\"true\"]::after",
+    ]);
+  });
+  it("draws the terminals' bars in the accent and the icon-only bar in the text colour, never the accent", () => {
+    const colour = (file: string) => bars.find((b) => b.file.endsWith(file))?.background;
+    expect(colour("SessionRow.css")).toBe("var(--accent)");
+    expect(colour("Rail.css")).toBe("var(--accent)");
+    expect(colour("SelectedMarkIcon.css")).toBe("var(--text-1)");
+  });
+  it("is named by PLAN.md's #313 amendment and its Accessibility safety net", () => {
+    const plan = readFileSync(new URL("../../docs/PLAN.md", import.meta.url), "utf8");
+    for (const heading of ["**Amended 2026-12-05 (#313): the selected tab has no end bar.**", "**Shared building blocks** (`src/components/a11y/`)."]) {
+      const para = plan.split("\n").find((l) => l.includes(heading));
+      expect(para, heading).toBeDefined();
+      expect(para, heading).toMatch(/collapsed rail/);
+      expect(para, heading).toMatch(/neutral bar/);
+      expect(para, heading).toMatch(/PDF page thumbnail/);
+      expect(para, heading).not.toMatch(/terminal's alone|terminal alone/);
+    }
   });
 });
