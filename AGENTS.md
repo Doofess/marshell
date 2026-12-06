@@ -1,8 +1,8 @@
 # Marshell: instructions for coding agents
 
-These instructions are shared by every coding agent working in this repo. Codex CLI and other agents read this file directly; Claude Code reads it through `CLAUDE.md`, which adds only Claude Code specifics. What an agent may and may not touch is in `SCOPE.md`, which is binding: read it before your first change.
+These instructions are shared by every coding agent working in this repo. Codex CLI and other harnesses read this file directly; Claude Code reads it through `CLAUDE.md`, which adds only Claude Code specifics. What an agent may and may not touch is in `SCOPE.md`, which is binding: read it before your first change.
 
-Marshell is a Windows-first desktop terminal session manager for AI coding-agent CLIs, built with Tauri 2, Rust, React, TypeScript, and xterm.js. The product is deliberately multi-CLI: Claude Code, Codex CLI, other agents, and ordinary terminal programs are all in scope.
+Marshell is a Windows-first desktop terminal session manager for AI harnesses, built with Tauri 2, Rust, React, TypeScript, and xterm.js. The product is deliberately multi-harness: the supported harnesses (Claude Code, Codex CLI, Antigravity), the recognised ones, and ordinary terminal programs are all in scope.
 
 ## Read before changing code
 
@@ -37,7 +37,7 @@ Use pnpm for the frontend and Cargo for Rust; both versions are pinned (`package
 - `pnpm test`: frontend tests (Vitest in a node environment with no DOM; components are tested through `renderToStaticMarkup`). One file: `pnpm test <path>`.
 - `pnpm build`: TypeScript check and Vite production build.
 - `cargo test --workspace -j 4`: Rust tests. One crate: `cargo test -p marshell-core -j 4`.
-- Every cargo command but `cargo fmt`, every pnpm script that builds Rust, and a `pnpm test` that names no test file wait on one machine-wide lock, and cargo runs at `-j 4`: rustc ran out of memory above `-j 4`, a shared target folder breaks tests, and two full suites at once hit Vitest timeouts. A project hook in `.claude/settings.json` routes each one through the lock. A CLI that doesn't apply that hook's rewrite runs the wrapper itself: `node .claude/hooks/cargo-lock.mjs cargo <args>`, or `node .claude/hooks/cargo-lock.mjs pnpm <script>`.
+- Every cargo command but `cargo fmt`, every pnpm script that builds Rust, and a `pnpm test` that names no test file wait on one machine-wide lock, and cargo runs at `-j 4`: rustc ran out of memory above `-j 4`, a shared target folder breaks tests, and two full suites at once hit Vitest timeouts. A project hook in `.claude/settings.json` routes each one through the lock. A harness that doesn't apply that hook's rewrite runs the wrapper itself: `node .claude/hooks/cargo-lock.mjs cargo <args>`, or `node .claude/hooks/cargo-lock.mjs pnpm <script>`.
 - `pnpm check:generated`: fails when `src/generated/` is stale or uses `bigint`.
 - `cargo fmt --all` and `cargo clippy --workspace --all-targets -- -D warnings`.
 
@@ -50,20 +50,20 @@ A tag `v0.1.0-alpha.N` starts the release workflow (`.github/workflows/release.y
 - Before calling a change done, run the checks that cover it and report the command and what it printed: the crate's `cargo test` for Rust, `pnpm test <file>` for the frontend, `pnpm check:generated` after a protocol change.
 - Before a pull request, run what CI runs. Run `cargo fmt --all` before every Rust commit.
 - Don't start `pnpm tauri dev`, a release build, or the accessibility matrix unless the task calls for it (a live check or a release).
-- A live check gives Marshell and every CLI it starts a scratch home, so it never touches the real ones: `MARSHELL_HOME`, `MARSHELL_DEFAULT_FOLDER`, `MARSHELL_DOWNLOADS`, `MARSHELL_CLAUDE_SETTINGS`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`, `QWEN_HOME`, and `USERPROFILE` for Antigravity's `~/.gemini`, plus `MARSHELL_LIVE_CHECK=1`, without which a dev build ignores them and writes no config. Stop only what it started, by PID.
+- A live check gives Marshell and every harness it starts a scratch home, so it never touches the real ones: `MARSHELL_HOME`, `MARSHELL_DEFAULT_FOLDER`, `MARSHELL_DOWNLOADS`, `MARSHELL_CLAUDE_SETTINGS`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`, `QWEN_HOME`, and `USERPROFILE` for Antigravity's `~/.gemini`, plus `MARSHELL_LIVE_CHECK=1`, without which a dev build ignores them and writes no config. Stop only what it started, by PID.
 
 ## Working rules
 
-- Preserve the multi-CLI architecture. Keep vendor-specific behavior inside adapters or clearly scoped vendor modules; generic terminal sessions must remain useful without an agent.
-- Support every agent CLI equally; Claude Code gets no special treatment. A feature built for one CLI is built for the others too, as far as each CLI allows. Where a CLI can't support something (it has no command, file or setting for it), the UI says so rather than leaving it out silently, and the slice's decisions record why.
-- Keep one CLI's conventions out of the others: Codex hook trust and `AGENTS.md` generation stay in Codex code, Claude Code's settings hooks stay in Claude Code code.
+- Preserve the multi-harness architecture. Keep vendor-specific behavior inside adapters or clearly scoped vendor modules; generic terminal sessions must remain useful without a harness.
+- Support every supported harness equally; Claude Code gets no special treatment. Recognised harnesses get only detection, mark, colour, name, basic info, the launcher and the stopped notification, all equally. A feature built for one supported harness is built for the others too, as far as each allows. Where one can't support something (it has no command, file or setting for it), the UI says so rather than leaving it out silently, and the slice's decisions record why.
+- Keep one harness's conventions out of the others: Codex hook trust and `AGENTS.md` generation stay in Codex code, Claude Code's settings hooks stay in Claude Code code.
 - Keep UI decisions consistent with `docs/PLAN.md`: keyboard-first, accessible, no guessed status values, and respect the documented layout and visual rules. Every UI change works with the keyboard alone and in forced colors; screen-reader hand checks happen at release sign-off (`docs/a11y/`).
-- Treat configuration and instruction-file writes as safety-critical. Follow the planned config service, preview, backup, atomic-write, managed-file, and undo rules. Never silently edit a user's CLI configuration.
+- Treat configuration and instruction-file writes as safety-critical. Follow the planned config service, preview, backup, atomic-write, managed-file, and undo rules. Never silently edit a user's harness configuration.
 - Instruction files: a rule every agent needs goes in this file; `CLAUDE.md` holds only what is specific to Claude Code. Do not rename, move, or delete either one.
 - Avoid unrelated cleanup. Inspect `git status` before editing and do not overwrite or revert pre-existing user changes.
 - Follow nearby code style and make focused changes. New dependencies follow the policy in `SCOPE.md`.
 - Commit messages read `type(scope): what changed, as a sentence`, as in `git log`.
-- Every branch is worked in its own git worktree, and the main checkout stays on `main`. Another agent's or another slice's worktree is never yours to touch. (Where each CLI keeps its worktrees is in that CLI's own file; Claude Code's is in `CLAUDE.md`.)
+- Every branch is worked in its own git worktree, and the main checkout stays on `main`. Another agent's or another slice's worktree is never yours to touch. (Where each harness keeps its worktrees is in that harness's own file; Claude Code's is in `CLAUDE.md`.)
 - A review grades by what a person using Marshell gets if the branch ships:
   - first: data loss, a security hole, a crash, and a write to a real user config;
   - next: a broken keyboard or forced-colors path, and an unmet plan decision;
