@@ -28,7 +28,7 @@ type Props = {
   /** False where the shell has no browser tabs. */
   pages: boolean;
   platform: Platform;
-  /** The ids of the agent CLIs found on this machine. */
+  /** The ids of the harnesses found on this machine. */
   found: readonly string[];
   hooks: Partial<Record<HookAgent, HookInstall>>;
 };
@@ -69,7 +69,7 @@ export function BrowserSection({ announce, pages, platform, found, hooks }: Prop
         <Switch label={AUTO} checked={settings?.open_agent_html === true} disabled={loading} reason={unread} onChange={(on) => toggle("open_agent_html", AUTO, on)} />
         <p className="field__help">{`An HTML file an agent creates or edits opens as a background tab in its terminal's Browser panel. A file written by a shell command isn't seen.${wsl}`}</p>
         {list.length === 0 ? (
-          <p className="field__help">No agent CLI was found.</p>
+          <p className="field__help">No harness was found.</p>
         ) : (
           <ul className="appearance__lines">
             {list.map((row) => (
