@@ -891,6 +891,26 @@ pub(crate) fn line_argv(profile: &Profile, mut line: String) -> Vec<String> {
     argv
 }
 
+/// `line_argv` for a harness Marshell hosts: once the line's program returns, the shell writes the end mark with
+/// `secret` (`Mark::HarnessEnd`) before it takes over. PowerShell writes it in a `finally`, so a Ctrl+C that stops the
+/// line writes it too; cmd after `&`, whatever the exit code; a POSIX shell (WSL too) before its `exec`. The mark is an
+/// OSC the terminal ignores, so nothing shows. `secret` is hex, so no shell needs it quoted.
+pub(crate) fn line_argv_with_end(profile: &Profile, line: String, secret: &str) -> Vec<String> {
+    debug_assert!(secret.chars().all(|c| c.is_ascii_hexdigit()), "the secret is hex");
+    let mark = format!("{}{secret}", crate::pty::osc133::HARNESS_END_PREFIX);
+    let line = match profile.family {
+        // `[char]27`: Windows PowerShell 5 has no `e escape. Single quotes only, so nothing needs escaping in the argv.
+        ShellFamily::PowerShell => {
+            format!("try {{ {line} }} finally {{ [Console]::Write([char]27 + ']{mark}' + [char]7) }}")
+        }
+        // `set /p` with no input prints its prompt with no line break. The escape and the bell go in as they are: cmd
+        // has no way to write them.
+        ShellFamily::Cmd => format!("{line} & <nul set /p =\u{1b}]{mark}\u{7}"),
+        ShellFamily::Posix | ShellFamily::Wsl => format!(r"{line}; printf '\033]{mark}\007'"),
+    };
+    line_argv(profile, line)
+}
+
 /// One argument of a launch preset, as it goes into the command line.
 #[derive(Clone, PartialEq, Eq)]
 pub enum PresetArg {
@@ -2258,6 +2278,59 @@ mod tests {
         assert_eq!(
             line(&wsl),
             ["wsl.exe", "--exec", "bash", "-lc", "tool go; exec bash -l"]
+        );
+    }
+
+    #[test]
+    fn a_launch_line_writes_its_end_mark_once_the_harness_returns() {
+        let line = |p: &Profile| line_argv_with_end(p, "tool go".into(), "0f3a");
+        // PowerShell (7 and Windows PowerShell 5 alike): in a `finally`, so a Ctrl+C that stops the line writes it too.
+        // `[char]27`, since Windows PowerShell 5 has no `e escape.
+        let ps_line = "try { tool go } finally { [Console]::Write([char]27 + ']633;P;MarshellEnd=0f3a' + [char]7) }";
+        let pwsh = profile("pwsh", &["pwsh.exe", "-NoLogo"], ShellFamily::PowerShell);
+        assert_eq!(line(&pwsh), ["pwsh.exe", "-NoLogo", "-NoExit", "-Command", ps_line]);
+        let ps5 = profile("powershell", &["powershell.exe"], ShellFamily::PowerShell);
+        assert_eq!(line(&ps5), ["powershell.exe", "-NoExit", "-Command", ps_line]);
+        // cmd: after `&`, which runs whatever the harness's exit code; `set /p` prints it with no line break.
+        let cmd = profile("cmd", &["cmd.exe", "/d"], ShellFamily::Cmd);
+        assert_eq!(
+            line(&cmd),
+            [
+                "cmd.exe",
+                "/d",
+                "/k",
+                "tool go & <nul set /p =\u{1b}]633;P;MarshellEnd=0f3a\u{7}"
+            ]
+        );
+        // POSIX shells and WSL: before the shell replaces itself.
+        let printf = r"printf '\033]633;P;MarshellEnd=0f3a\007'";
+        let sh = profile("bash", &["bash", "-l"], ShellFamily::Posix);
+        assert_eq!(
+            line(&sh),
+            ["bash", "-l", "-c", &format!("tool go; {printf}; exec \"$SHELL\" -l")]
+        );
+        let git_bash = profile("git-bash", &["C:/Git/bin/bash.exe", "-l"], ShellFamily::Posix);
+        assert_eq!(
+            line(&git_bash),
+            [
+                "C:/Git/bin/bash.exe",
+                "-l",
+                "-c",
+                &format!("tool go; {printf}; exec 'C:/Git/bin/bash.exe' -l")
+            ]
+        );
+        let wsl = profile("wsl", &["wsl.exe", "-d", "Ubuntu"], ShellFamily::Wsl);
+        assert_eq!(
+            line(&wsl),
+            [
+                "wsl.exe",
+                "-d",
+                "Ubuntu",
+                "--exec",
+                "bash",
+                "-lc",
+                &format!("tool go; {printf}; exec bash -l")
+            ]
         );
     }
 

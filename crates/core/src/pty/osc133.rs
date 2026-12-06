@@ -21,7 +21,15 @@ pub enum Mark {
     /// An OSC 9;4 progress state, 0 to 4: 0 clear, 1 normal, 2 error, 3 indeterminate, 4 paused.
     Progress(u8),
     Bell,
+    /// The end mark a launch line writes once the harness it started returns to the shell
+    /// (`ESC ] 633 ; P ; MarshellEnd=<secret> BEL|ST`), with the secret it was given. Only the session that launched
+    /// it knows the secret, so only it can tell a real one from program output.
+    HarnessEnd(String),
 }
+
+/// What comes before the secret in a launch line's end mark: a VS Code style property (OSC 633;P), which the terminal
+/// ignores and the recording drops with every other 633.
+pub(crate) const HARNESS_END_PREFIX: &str = "633;P;MarshellEnd=";
 
 const START: &[u8] = b"133;";
 const START_LINE: &[u8] = b"633;E;";
@@ -30,6 +38,7 @@ const START_CWD7: &[u8] = b"7;";
 const START_NOTIFY: &[u8] = b"777;notify;";
 const START_PROGRESS: &[u8] = b"9;4;";
 const START_KITTY: &[u8] = b"99;";
+const START_END: &[u8] = HARNESS_END_PREFIX.as_bytes();
 /// A mark is a few bytes; anything unterminated past this is not one of ours.
 const MAX_CARRY: usize = 128;
 /// A command line or folder can be long, but a body past this is dropped.
@@ -145,6 +154,7 @@ impl OscBody {
                     START_NOTIFY,
                     START_PROGRESS,
                     START_KITTY,
+                    START_END,
                 ];
                 if let Some(start) = starts.into_iter().find(|start| *start == prefix) {
                     *self = if start == START_NOTIFY {
@@ -160,7 +170,7 @@ impl OscBody {
                 }
             }
             Self::Legacy { start, carry } => {
-                let limit = if *start == START || *start == START_PROGRESS {
+                let limit = if *start == START || *start == START_PROGRESS || *start == START_END {
                     MAX_CARRY
                 } else {
                     MAX_LINE_BODY
@@ -196,6 +206,8 @@ impl OscBody {
                     cwd_from_osc9(&carry)
                 } else if start == START_PROGRESS {
                     progress(&carry)
+                } else if start == START_END {
+                    (!carry.is_empty()).then(|| Mark::HarnessEnd(String::from_utf8_lossy(&carry).into_owned()))
                 } else if start == START_KITTY {
                     // Kitty chunks need the scanner's pending notification: `finish_body` takes them.
                     None
@@ -878,6 +890,17 @@ mod tests {
             scan(b"\x1b]633;E;a\\xffb\x07"),
             [Mark::CommandLine("a\u{fffd}b".into())]
         );
+    }
+
+    #[test]
+    fn a_launch_lines_end_mark_carries_its_secret() {
+        assert_split(b"a\x1b]633;P;MarshellEnd=0f3a\x07b", &[Mark::HarnessEnd("0f3a".into())]);
+        assert_split(b"\x1b]633;P;MarshellEnd=0f3a\x1b\\", &[Mark::HarnessEnd("0f3a".into())]);
+        // No secret, another property, and an oversized body are no end mark.
+        assert!(scan(b"\x1b]633;P;MarshellEnd=\x07").is_empty());
+        assert!(scan(b"\x1b]633;P;Cwd=C:\\x\x07").is_empty());
+        let long = format!("\x1b]633;P;MarshellEnd={}\x07", "f".repeat(MAX_CARRY + 1));
+        assert!(scan(long.as_bytes()).is_empty());
     }
 
     #[test]
