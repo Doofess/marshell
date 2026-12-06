@@ -57,6 +57,17 @@ pub struct OwnAgentProblem {
     pub reason: String,
 }
 
+/// Which kind of harness a catalog agent is (`GLOSSARY.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "kebab-case")]
+#[ts(export)]
+pub enum HarnessKind {
+    /// Marshell has an adapter for it: it starts with every option the launcher has.
+    Supported,
+    /// Marshell detects, labels and starts it, with no mode, first prompt or continue.
+    Recognised,
+}
+
 /// One agent the launcher can offer, as the core sees it on this machine.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
@@ -65,7 +76,11 @@ pub struct CatalogAgent {
     pub name: String,
     pub cli: String,
     pub mark: String,
-    /// Claude Code, Codex and Antigravity have a Rust adapter; every other agent is a manifest.
+    /// Supported or recognised; absent for an own agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub harness: Option<HarnessKind>,
+    /// Claude Code, Codex and Antigravity have a Rust adapter; a recognised harness or an own agent has none.
     pub adapter: bool,
     /// Defined by the person in `agents.json`.
     pub own: bool,

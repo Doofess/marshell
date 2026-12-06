@@ -161,8 +161,10 @@ async fn catalog_lists_adapters_shipped_and_own_with_found_flags() {
         }])
     );
 
-    // Adapters: nothing on the injected PATH, so not found; the five modes the launcher offers, Codex's Plan included.
+    // The supported harnesses: nothing on the injected PATH, so not found; the five modes the launcher offers, Codex's
+    // Plan included, a first prompt and a way to continue.
     let claude = entry(&catalog, "claude");
+    assert_eq!(claude["harness"], "supported");
     assert_eq!(claude["adapter"], true);
     assert_eq!(claude["own"], false);
     assert_eq!(claude["found"], false);
@@ -173,48 +175,56 @@ async fn catalog_lists_adapters_shipped_and_own_with_found_flags() {
         claude["modes"],
         json!(["manual", "plan", "auto-edit", "full-auto", "bypass"])
     );
-    assert_eq!(entry(&catalog, "codex")["modes"], claude["modes"]);
+    for supported in ["codex", "antigravity"] {
+        let e = entry(&catalog, supported);
+        assert_eq!(
+            (e["harness"].clone(), e["adapter"].clone(), e["can_continue"].clone()),
+            (json!("supported"), json!(true), json!(true)),
+            "{supported}"
+        );
+        assert_eq!(e["modes"], claude["modes"], "{supported}");
+    }
     assert_eq!(
         entry(&catalog, "antigravity")["prompt"],
         json!({"style": "flag", "flag": "-i"})
     );
 
-    // Qwen Code is an adapter now: the same five modes, `-i` for its first prompt, and it continues.
-    let qwen = entry(&catalog, "qwen");
-    assert_eq!(
-        (
-            qwen["adapter"].clone(),
-            qwen["own"].clone(),
-            qwen["can_continue"].clone()
-        ),
-        (json!(true), json!(false), json!(true))
-    );
-    assert_eq!(qwen["name"], "Qwen");
-    assert_eq!(qwen["cli"], "Qwen Code");
-    assert_eq!(qwen["mark"], "qwen");
-    assert_eq!(qwen["prompt"], json!({"style": "flag", "flag": "-i"}));
-    assert_eq!(qwen["modes"], claude["modes"]);
-
-    // A shipped manifest agent: found through its injected command and version.
-    let grok = entry(&catalog, "grok");
-    assert_eq!(grok["adapter"], false);
-    assert_eq!(grok["own"], false);
-    assert_eq!(grok["found"], true);
-    assert_eq!(grok["version"], "1.2.3");
-    assert_eq!(grok["name"], "Grok");
-    assert_eq!(grok["cli"], "Grok Build");
-    assert_eq!(grok["mark"], "grok");
-    assert_eq!(grok["can_continue"], true);
-    assert_eq!(
-        grok["modes"],
-        json!(["manual", "plan", "auto-edit", "full-auto", "bypass"])
-    );
-    for other in ["copilot", "cursor", "opencode", "amp", "kimi", "aider", "crush"] {
-        assert_eq!(entry(&catalog, other)["found"], false, "{other}");
+    // The recognised harnesses: launch only, so no mode, no first prompt and no way to continue.
+    for (id, name, cli, mark) in [
+        ("qwen", "Qwen", "Qwen Code", "qwen"),
+        ("copilot", "GitHub Copilot", "Copilot CLI", "copilot"),
+        ("cursor", "Cursor", "Cursor CLI", "cursor"),
+        ("opencode", "opencode", "opencode", "opencode"),
+        ("amp", "Amp", "Amp", "amp"),
+        ("grok", "Grok", "Grok Build", "grok"),
+        ("kimi", "Kimi", "Kimi Code CLI", "kimi"),
+        ("aider", "Aider", "Aider", "generic"),
+        ("crush", "Crush", "Crush", "generic"),
+    ] {
+        let e = entry(&catalog, id);
+        assert_eq!(e["harness"], "recognised", "{id}");
+        assert_eq!(
+            (e["adapter"].clone(), e["own"].clone()),
+            (json!(false), json!(false)),
+            "{id}"
+        );
+        assert_eq!(
+            (e["name"].as_str(), e["cli"].as_str(), e["mark"].as_str()),
+            (Some(name), Some(cli), Some(mark)),
+            "{id}"
+        );
+        assert_eq!(e["modes"], json!([]), "{id}");
+        assert_eq!(e["prompt"], json!({"style": "none"}), "{id}");
+        assert_eq!(e["can_continue"], false, "{id}");
+        // Only Grok is on the injected PATH.
+        assert_eq!(e["found"], id == "grok", "{id}");
     }
+    // Grok is found through its injected command and its version shape.
+    assert_eq!(entry(&catalog, "grok")["version"], "1.2.3");
 
-    // An own agent: not found, marked generic, its modes as saved, no continue.
+    // An own agent: not found, marked generic, its modes as saved, no continue, and neither kind of harness.
     let mine = entry(&catalog, "mine");
+    assert!(mine.get("harness").is_none(), "{mine}");
     assert_eq!(mine["adapter"], false);
     assert_eq!(mine["own"], true);
     assert_eq!(mine["found"], false);
@@ -261,21 +271,13 @@ async fn copilot_is_found_past_the_shim() {
     let copilot = entry(&catalog, "copilot");
     assert_eq!(
         (
-            copilot["adapter"].clone(),
+            copilot["harness"].clone(),
             copilot["own"].clone(),
             copilot["found"].clone()
         ),
-        (json!(true), json!(false), json!(true))
+        (json!("recognised"), json!(false), json!(true))
     );
     assert_eq!(copilot["version"], "1.0.106");
-    assert_eq!(
-        (copilot["name"].clone(), copilot["cli"].clone()),
-        ("GitHub Copilot".into(), "Copilot CLI".into())
-    );
-    assert_eq!(copilot["mark"], "copilot");
-    assert_eq!(copilot["prompt"], json!({"style": "flag", "flag": "-i"}));
-    assert_eq!(copilot["modes"], json!(["manual", "plan", "bypass"]));
-    assert_eq!(copilot["can_continue"], true);
 
     // With only the shim, Copilot is not found: it is never launched.
     let (_keep, app) = copilot_app(vec![shim]);
@@ -285,6 +287,65 @@ async fn copilot_is_found_past_the_shim() {
         (copilot["found"].clone(), copilot["version"].clone()),
         (json!(false), Value::Null)
     );
+}
+
+/// The pinned `which` of a WSL distro that has only Grok and Qwen Code on its PATH. Every recognised harness is asked for.
+fn grok_and_qwen_in_ubuntu(distro: &str, words: &[String]) -> Option<Vec<String>> {
+    assert_eq!(distro, "Ubuntu");
+    for word in [
+        "qwen",
+        "copilot",
+        "cursor-agent",
+        "opencode",
+        "amp",
+        "grok",
+        "kimi",
+        "aider",
+        "crush",
+    ] {
+        assert!(words.iter().any(|w| w == word), "{word} was not asked for: {words:?}");
+    }
+    Some(vec!["grok".into(), "qwen".into()])
+}
+
+#[tokio::test]
+async fn a_recognised_harness_is_offered_in_a_wsl_distro_only_where_it_is_found() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let ubuntu = serde_json::from_value(json!({
+        "id": "wsl-ubuntu", "name": "Ubuntu", "command": ["wsl.exe", "-d", "Ubuntu"], "family": "wsl",
+        "cwd": null, "env": [], "shell_integration": false, "terminal_theme": null, "detected": true,
+    }))
+    .unwrap();
+    let st = AppState::new(
+        TOKEN.into(),
+        PORT,
+        vec!["http://tauri.localhost".into()],
+        home,
+        vec![ubuntu],
+    )
+    .with_distro_which(grok_and_qwen_in_ubuntu);
+    let app = router(st);
+
+    let (status, offered) = get(&app, "/v1/profiles/wsl-ubuntu/agents").await;
+    assert_eq!(status, StatusCode::OK, "{offered}");
+    assert_eq!(offered["reached"], true);
+    let problem = |id: &str| {
+        offered["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["id"] == id)
+            .unwrap_or_else(|| panic!("no {id} in {offered}"))["problem"]
+            .clone()
+    };
+    for id in ["grok", "qwen"] {
+        assert_eq!(problem(id), Value::Null, "{id}");
+    }
+    for id in ["copilot", "cursor", "opencode", "amp", "kimi", "aider", "crush"] {
+        assert_eq!(problem(id), "not_installed", "{id}");
+    }
 }
 
 #[tokio::test]
@@ -334,6 +395,24 @@ async fn own_save_round_trips_and_reloads_on_change() {
     assert_eq!(own["version"], sha(edited.as_bytes()));
     let (_, catalog) = get(&e.app, "/v1/agents/catalog").await;
     assert_eq!(entry(&catalog, "mine")["name"], "Hand edited");
+}
+
+#[tokio::test]
+async fn an_own_agent_may_not_take_a_recognised_harness_id() {
+    let e = build();
+    let ids = [
+        "qwen", "copilot", "cursor", "opencode", "amp", "grok", "kimi", "aider", "crush",
+    ];
+    let agents: Vec<Value> = ids.iter().map(|id| own_agent(id, "Impostor")).collect();
+    let (status, body) = put(&e.app, "/v1/agents/own", json!({"agents": agents, "version": ""})).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let refused: Vec<Value> = ids
+        .iter()
+        .enumerate()
+        .map(|(index, id)| json!({"index": index, "id": id, "reason": format!("The id \"{id}\" is taken by a built-in agent.")}))
+        .collect();
+    assert_eq!(body, json!(refused));
+    assert!(!e.agents_file.exists());
 }
 
 #[tokio::test]
