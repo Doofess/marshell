@@ -158,6 +158,55 @@ async fn stop_failure_raises_the_error_banner() {
     notifier.abort();
 }
 
+/// A row that runs a recognised harness, as a launch of one makes it, and the generation of its process.
+fn reserve_recognised(st: &AppState, tab: &str) -> u64 {
+    st.registry().reserve(
+        tab,
+        marshell_core::registry::Relaunch {
+            elevated: false,
+            profile_id: "none".into(),
+            agent: Some("grok".into()),
+            cwd: String::new(),
+            mode: None,
+            name: tab.into(),
+            preset: None,
+        },
+    );
+    st.registry().generation(tab).expect("the row has a process")
+}
+
+#[tokio::test]
+async fn a_recognised_harness_that_exits_raises_one_stopped_notice() {
+    let (app, st, got, notifier) = core();
+    put_view(&app, false).await;
+    let generation = reserve_recognised(&st, "g1");
+    // Let the notifier take its first look, which only records.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    st.registry().mark_exited("g1", generation, 1);
+    let seen = wait_for(&got, 1, Duration::from_secs(1)).await;
+    assert_eq!(seen.len(), 1, "got {seen:?}");
+    assert_eq!(seen[0].sound, Some(SoundKind::Done));
+    let banner = seen[0].banner.as_ref().expect("a banner");
+    assert_eq!(banner.title, "g1 stopped");
+    assert_eq!(banner.tab_id.as_deref(), Some("g1"));
+    // Nothing more comes of it.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(got.lock().unwrap().len(), 1);
+    notifier.abort();
+}
+
+#[tokio::test]
+async fn a_recognised_harness_that_exits_in_a_focused_window_raises_none() {
+    let (app, st, got, notifier) = core();
+    put_view(&app, true).await;
+    let generation = reserve_recognised(&st, "g1");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    st.registry().mark_exited("g1", generation, 0);
+    let seen = wait_for(&got, 1, Duration::from_millis(800)).await;
+    assert!(seen.is_empty(), "got {seen:?}");
+    notifier.abort();
+}
+
 #[tokio::test]
 async fn a_focus_reported_after_the_first_look_silences_the_next_request() {
     let (app, _st, got, notifier) = core();
