@@ -13,6 +13,7 @@ pub mod manifest;
 pub mod own;
 pub mod presets;
 pub mod qwen;
+pub mod recognised;
 pub mod settings_view;
 pub mod skill;
 mod usage_scan;

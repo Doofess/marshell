@@ -987,15 +987,15 @@ pub fn preset_line(family: ShellFamily, program: &str, args: &[PresetArg]) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agents::manifest::{AgentManifest, PromptStyle, shipped};
+    use crate::agents::manifest::{AgentManifest, PromptStyle};
 
-    /// The program a test launches for `agent`: an adapter's command, else the manifest's first command.
+    /// The program a test launches for `agent`: an adapter's command, else the recognised harness's first command.
     fn program_of_agent(agent: &str) -> Program<'static> {
         if let Some(command) = agent_command(agent) {
             return Program::Name(command);
         }
-        match shipped().iter().find(|m| m.id == agent) {
-            Some(m) => Program::Name(&m.commands[0]),
+        match crate::agents::recognised::get(agent) {
+            Some(r) => Program::Name(r.commands[0]),
             None => Program::Name("nope"),
         }
     }
@@ -1517,7 +1517,8 @@ mod tests {
         assert_eq!(resume_args("codex", ResumeTarget::Last), ["resume", "--last"]);
         assert_eq!(resume_args("antigravity", ResumeTarget::Last), ["--continue"]);
         assert_eq!(resume_args("antigravity", ResumeTarget::Fork("abc-1")), ["--continue"]);
-        assert_eq!(resume_args("aider", ResumeTarget::Last), ["--restore-chat-history"]);
+        // A recognised harness has no continue.
+        assert!(resume_args("aider", ResumeTarget::Last).is_empty());
         assert!(resume_args("nope", ResumeTarget::Last).is_empty());
     }
 
@@ -1683,7 +1684,6 @@ mod tests {
         assert_eq!(mode_args("antigravity", AutoEdit), ["--mode", "accept-edits"]);
         assert_eq!(mode_args("antigravity", FullAuto), ["--mode", "auto"]);
         assert_eq!(mode_args("antigravity", Bypass), ["--dangerously-skip-permissions"]);
-        assert_eq!(mode_args("aider", Bypass), ["--yes-always"]);
     }
 
     #[test]
@@ -1827,9 +1827,9 @@ mod tests {
     }
 
     #[test]
-    fn grok_launches_with_a_positional_prompt_and_its_mode() {
-        let argv = launch_argv(&pwsh(), Some("grok"), Some("fix it"), Some(SessionMode::Manual)).unwrap();
-        assert_eq!(argv.last().unwrap(), "& grok --permission-mode default 'fix it'");
+    fn a_recognised_harness_launches_as_its_plain_command() {
+        let argv = launch_argv(&pwsh(), Some("grok"), None, Some(SessionMode::Manual)).unwrap();
+        assert_eq!(argv.last().unwrap(), "& grok");
     }
 
     #[test]
@@ -2002,17 +2002,12 @@ mod tests {
     }
 
     #[test]
-    fn opencode_takes_its_prompt_after_dash_dash_prompt() {
-        let argv = launch_argv(&pwsh(), Some("opencode"), Some("x"), None).unwrap();
-        assert_eq!(argv.last().unwrap(), "& opencode --prompt 'x'");
-        let sh = profile("login-shell", &["/bin/zsh", "-l"], ShellFamily::Posix);
-        let argv = launch_argv(&sh, Some("opencode"), Some("it's"), None).unwrap();
-        assert!(argv.last().unwrap().starts_with("opencode --prompt 'it'\\''s';"));
-    }
-
-    #[test]
     fn a_prompt_for_a_cli_without_one_is_refused() {
+        // No recognised harness takes a first prompt.
         for (agent, cli) in [
+            ("cursor", "Cursor CLI"),
+            ("opencode", "opencode"),
+            ("grok", "Grok Build"),
             ("kimi", "Kimi Code CLI"),
             ("crush", "Crush"),
             ("amp", "Amp"),
@@ -2027,7 +2022,7 @@ mod tests {
     }
 
     #[test]
-    fn manifest_resume_uses_continue_for_every_target() {
+    fn a_recognised_harness_resumes_as_its_plain_command_for_every_target() {
         for target in [
             ResumeTarget::Last,
             ResumeTarget::Session("abc-1"),
@@ -2039,18 +2034,20 @@ mod tests {
                     .pop()
                     .unwrap()
             };
-            assert_eq!(line("grok"), "& grok --continue");
-            assert_eq!(line("amp"), "& amp threads continue");
-            assert_eq!(line("aider"), "& aider --restore-chat-history");
+            assert_eq!(line("grok"), "& grok");
+            assert_eq!(line("amp"), "& amp");
+            assert_eq!(line("aider"), "& aider");
         }
     }
 
     #[test]
     fn an_unmapped_mode_adds_no_flags_and_is_refused_by_the_server() {
-        assert_eq!(mode_args("cursor", SessionMode::AutoEdit), None);
-        assert_eq!(mode_args("opencode", SessionMode::Manual), None);
-        assert_eq!(mode_args("cursor", SessionMode::Manual), Some(vec![]));
-        assert_eq!(mode_args("cursor", SessionMode::Plan), Some(vec!["--plan".to_string()]));
+        // A recognised harness maps no mode at all.
+        for agent in ["cursor", "opencode", "grok", "aider"] {
+            for mode in [SessionMode::Manual, SessionMode::Plan, SessionMode::Bypass] {
+                assert_eq!(mode_args(agent, mode), None, "{agent} {mode:?}");
+            }
+        }
         // The adapters keep `Some(&[])` where they had no flags.
         assert_eq!(mode_args("antigravity", SessionMode::Manual), Some(vec![]));
         assert_eq!(mode_args("codex", SessionMode::DontAsk), Some(vec![]));

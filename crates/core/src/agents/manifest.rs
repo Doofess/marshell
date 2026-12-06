@@ -1,17 +1,11 @@
-//! Agent manifests: the data that lets Marshell find, launch and recognise an agent CLI without a Rust adapter.
+//! Agent manifests: the data that lets Marshell find, launch and recognise a harness without a Rust adapter, for the
+//! recognised harnesses (`recognised.rs`) and the person's own agents.
 
+use crate::agents::recognised::RECOGNISED;
 use marshell_protocol::api::SessionMode;
 pub use marshell_protocol::manifest::{AgentManifest, OwnAgentProblem, PromptStyle};
 use std::collections::HashSet;
-use std::sync::{Arc, LazyLock};
-
-static SHIPPED: LazyLock<Vec<AgentManifest>> =
-    LazyLock::new(|| serde_json::from_str(include_str!("manifests.json")).expect("agents/manifests.json parses"));
-
-/// The manifests Marshell ships, in launcher order.
-pub fn shipped() -> &'static [AgentManifest] {
-    &SHIPPED
-}
+use std::sync::Arc;
 
 /// Frontend tool ids, copied from `TOOL_IDS` in `src/components/AgentMark/tools.ts`. Keep the two in step.
 const TOOL_IDS: &[&str] = &[
@@ -46,7 +40,7 @@ const ADAPTER_EXES: &[&str] = &["claude", "codex", "agy", "qwen", "copilot"];
 
 /// Ids and program names an own agent may not take.
 pub struct Reserved {
-    /// Ids of agents (adapters, shipped manifests, DeepSeek).
+    /// Ids of agents (adapters, recognised harnesses, DeepSeek).
     agent_ids: HashSet<String>,
     /// Ids of tools the frontend already has a mark for.
     tool_ids: HashSet<String>,
@@ -56,14 +50,14 @@ pub struct Reserved {
 impl Reserved {
     pub fn builtin() -> Self {
         let mut agent_ids: HashSet<String> = ADAPTER_IDS.iter().map(|s| s.to_string()).collect();
-        agent_ids.extend(shipped().iter().map(|m| m.id.clone()));
+        agent_ids.extend(RECOGNISED.iter().map(|r| r.id.to_string()));
         agent_ids.insert("deepseek".into());
         let tool_ids = TOOL_IDS.iter().map(|s| s.to_string()).collect();
         let mut exe_names: HashSet<String> = ADAPTER_EXES.iter().map(|s| s.to_string()).collect();
         exe_names.extend(
-            shipped()
+            RECOGNISED
                 .iter()
-                .flat_map(|m| m.exe_names.iter().map(|e| e.to_lowercase())),
+                .flat_map(|r| r.exe_names.iter().map(|e| e.to_lowercase())),
         );
         Self {
             agent_ids,
@@ -73,19 +67,24 @@ impl Reserved {
     }
 }
 
-/// The four adapters' launch data plus the shipped and valid own manifests. Cheap to clone.
+/// The recognised harnesses' launch data plus the valid own manifests. Cheap to clone.
 #[derive(Clone)]
 pub struct Agents(Arc<Vec<AgentManifest>>);
 
 impl Agents {
-    /// The shipped manifests and no own agents.
+    /// The recognised harnesses and no own agents.
     pub fn shipped() -> Self {
         Self::with_own(Vec::new())
     }
 
-    /// The shipped manifests, then `own` (already through `validate_own`).
+    /// The recognised harnesses, then `own` (already through `validate_own`). Qwen Code and Copilot CLI still start
+    /// through their adapters until #359 and #360 delete them, so they have no manifest here yet.
     pub fn with_own(own: Vec<AgentManifest>) -> Self {
-        let mut all = shipped().to_vec();
+        let mut all: Vec<AgentManifest> = RECOGNISED
+            .iter()
+            .filter(|r| !ADAPTER_IDS.contains(&r.id))
+            .map(|r| r.manifest())
+            .collect();
         all.extend(own);
         Self(Arc::new(all))
     }
@@ -122,7 +121,7 @@ impl Agents {
             .map(|m| m.id.clone())
     }
 
-    /// The shipped manifests, then the own ones.
+    /// The recognised harnesses' manifests, then the own ones.
     pub fn manifests(&self) -> impl Iterator<Item = &AgentManifest> {
         self.0.iter()
     }
@@ -219,32 +218,6 @@ mod tests {
     use super::*;
     use marshell_protocol::api::SessionMode;
     use marshell_protocol::manifest::PromptStyle;
-
-    #[test]
-    fn shipped_manifests_parse_and_have_unique_ids() {
-        let ids: Vec<&str> = shipped().iter().map(|m| m.id.as_str()).collect();
-        assert_eq!(ids, ["cursor", "opencode", "amp", "grok", "kimi", "aider", "crush"]);
-    }
-
-    #[test]
-    fn shipped_modes_obey_the_explicit_flag_rule() {
-        for m in shipped() {
-            assert!(!m.modes.contains_key(&SessionMode::DontAsk), "{} maps dont-ask", m.id);
-            for (mode, flags) in &m.modes {
-                // Amp runs tools without asking by default, so its Bypass mode has no flag. The one exception.
-                let amp_bypass = m.id == "amp" && *mode == SessionMode::Bypass;
-                if *mode != SessionMode::Manual && !amp_bypass {
-                    assert!(!flags.is_empty(), "{} {:?} has no flag", m.id, mode);
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn grok_manual_is_an_explicit_default() {
-        let grok = shipped().iter().find(|m| m.id == "grok").unwrap();
-        assert_eq!(grok.modes[&SessionMode::Manual], ["--permission-mode", "default"]);
-    }
 
     fn own(id: &str) -> AgentManifest {
         AgentManifest {

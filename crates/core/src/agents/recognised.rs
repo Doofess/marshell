@@ -1,0 +1,162 @@
+//! The recognised harnesses (`GLOSSARY.md`): the data that lets Marshell find, start and label a harness it has no
+//! adapter for. A recognised harness starts with its plain command: no mode, first prompt or continue.
+
+use crate::agents::manifest::{AgentManifest, PromptStyle};
+
+/// One recognised harness.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Recognised {
+    pub id: &'static str,
+    /// The name the launcher and the rows show.
+    pub name: &'static str,
+    /// The product's own name for its program.
+    pub cli: &'static str,
+    /// The frontend's mark for it (`generic` when it has none of its own).
+    pub mark: &'static str,
+    /// Program names to look up on PATH, in order. A WSL distro is asked for the first.
+    pub commands: &'static [&'static str],
+    /// Resolved paths containing one of these (case-insensitive, `/` read as `\`) are not this harness.
+    pub reject_paths: &'static [&'static str],
+    /// A regex the `--version` output must match.
+    pub version_shape: Option<&'static str>,
+    /// Executable names (without extension) that identify a running process as this harness.
+    pub exe_names: &'static [&'static str],
+    /// npm package names that install it.
+    pub packages: &'static [&'static str],
+    /// It runs on Windows itself.
+    pub windows: bool,
+    /// It runs inside a WSL distro.
+    pub wsl: bool,
+}
+
+impl Recognised {
+    /// The launch data `Agents` holds for it: its plain command, with no mode, first prompt or continue.
+    pub fn manifest(&self) -> AgentManifest {
+        let strings = |list: &[&str]| list.iter().map(|s| s.to_string()).collect();
+        AgentManifest {
+            id: self.id.into(),
+            name: self.name.into(),
+            cli: self.cli.into(),
+            mark: self.mark.into(),
+            commands: strings(self.commands),
+            reject_paths: strings(self.reject_paths),
+            version_shape: self.version_shape.map(String::from),
+            exe_names: strings(self.exe_names),
+            packages: strings(self.packages),
+            prompt: PromptStyle::None,
+            continue_args: None,
+            modes: Default::default(),
+        }
+    }
+}
+
+const fn harness(id: &'static str, name: &'static str, cli: &'static str, mark: &'static str) -> Recognised {
+    Recognised {
+        id,
+        name,
+        cli,
+        mark,
+        commands: &[],
+        reject_paths: &[],
+        version_shape: None,
+        exe_names: &[],
+        packages: &[],
+        windows: true,
+        wsl: true,
+    }
+}
+
+/// Every recognised harness, in launcher order. Each has a Windows program (`docs/research/2026-10-25-agent-and-tool-cli-manifests.md`;
+/// Amp's is unofficial), and each is offered in a WSL distro only where its first command is found there.
+pub const RECOGNISED: [Recognised; 9] = [
+    Recognised {
+        commands: &["qwen"],
+        exe_names: &["qwen"],
+        packages: &["@qwen-code/qwen-code"],
+        ..harness("qwen", "Qwen", "Qwen Code", "qwen")
+    },
+    Recognised {
+        commands: &["copilot"],
+        exe_names: &["copilot"],
+        packages: &["@github/copilot"],
+        ..harness("copilot", "GitHub Copilot", "Copilot CLI", "copilot")
+    },
+    Recognised {
+        // Grok Build installs its own `agent.exe`, which is not Cursor's.
+        commands: &["cursor-agent", "agent"],
+        reject_paths: &["\\.grok\\bin\\"],
+        exe_names: &["cursor-agent"],
+        ..harness("cursor", "Cursor", "Cursor CLI", "cursor")
+    },
+    Recognised {
+        commands: &["opencode"],
+        exe_names: &["opencode"],
+        packages: &["opencode-ai"],
+        ..harness("opencode", "opencode", "opencode", "opencode")
+    },
+    Recognised {
+        commands: &["amp"],
+        exe_names: &["amp"],
+        packages: &["@sourcegraph/amp"],
+        ..harness("amp", "Amp", "Amp", "amp")
+    },
+    Recognised {
+        commands: &["grok"],
+        version_shape: Some("^grok \\d+\\.\\d+\\.\\d+ \\("),
+        exe_names: &["grok"],
+        ..harness("grok", "Grok", "Grok Build", "grok")
+    },
+    Recognised {
+        commands: &["kimi"],
+        exe_names: &["kimi"],
+        ..harness("kimi", "Kimi", "Kimi Code CLI", "kimi")
+    },
+    Recognised {
+        commands: &["aider"],
+        exe_names: &["aider"],
+        ..harness("aider", "Aider", "Aider", "generic")
+    },
+    Recognised {
+        commands: &["crush"],
+        exe_names: &["crush"],
+        ..harness("crush", "Crush", "Crush", "generic")
+    },
+];
+
+/// The recognised harness with this id.
+pub fn get(id: &str) -> Option<&'static Recognised> {
+    RECOGNISED.iter().find(|r| r.id == id)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::agents::manifest::Agents;
+    use crate::profiles::detect::agent_in;
+
+    /// Each recognised harness, the program a terminal runs it as, and how a person types it.
+    const BY_HAND: [(&str, &str, &str); 9] = [
+        ("qwen", "qwen", "qwen"),
+        ("copilot", "copilot", "copilot --banner"),
+        ("cursor", "cursor-agent", "cursor-agent"),
+        ("opencode", "opencode", "npx opencode-ai"),
+        ("amp", "amp", "amp"),
+        ("grok", "grok", "grok"),
+        ("kimi", "kimi", "kimi"),
+        ("aider", "aider", "aider --model sonnet"),
+        ("crush", "crush", "crush"),
+    ];
+
+    #[test]
+    fn a_recognised_harness_typed_by_hand_is_detected_with_its_id() {
+        let agents = Agents::shipped();
+        for (id, exe, typed) in BY_HAND {
+            let chain = ["pwsh".to_string(), exe.to_string()];
+            assert_eq!(agent_in(&agents, &chain, None).as_deref(), Some(id), "{exe} running");
+            assert_eq!(
+                agent_in(&agents, &[], Some(typed)).as_deref(),
+                Some(id),
+                "{typed} typed"
+            );
+        }
+    }
+}

@@ -126,14 +126,15 @@ impl VersionCache {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agents::manifest::shipped;
     use std::cell::Cell;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    fn manifest(id: &str) -> &'static AgentManifest {
-        shipped().iter().find(|m| m.id == id).expect("shipped manifest")
+    fn manifest(id: &str) -> AgentManifest {
+        crate::agents::recognised::get(id)
+            .expect("a recognised harness")
+            .manifest()
     }
 
     fn no_version(_: &Path) -> Option<String> {
@@ -144,14 +145,14 @@ mod tests {
     fn cursor_is_not_found_through_groks_agent_exe() {
         let cursor = manifest("cursor");
         let grok_agent = |c: &str| (c == "agent").then(|| PathBuf::from(r"C:\Users\Home Office\.grok\bin\agent.exe"));
-        match find(cursor, &grok_agent, &no_version) {
+        match find(&cursor, &grok_agent, &no_version) {
             Err(Missing::Rejected { path }) => assert!(path.ends_with("agent.exe")),
             other => panic!("expected Rejected, got {other:?}"),
         }
         let real = |c: &str| {
             (c == "cursor-agent").then(|| PathBuf::from(r"C:\Users\x\AppData\Local\cursor-agent\cursor-agent.exe"))
         };
-        let found = find(cursor, &real, &no_version).expect("cursor-agent is found");
+        let found = find(&cursor, &real, &no_version).expect("cursor-agent is found");
         assert_eq!(found.command, "cursor-agent");
         assert_eq!(found.version, None);
     }
@@ -159,7 +160,7 @@ mod tests {
     #[test]
     fn a_rejected_folder_matches_in_any_case_and_slash() {
         // Copilot CLI's own shim search is `copilot::exe`; this is the manifests' generic rule, shown on a stand-in.
-        let mut other = manifest("cursor").clone();
+        let mut other = manifest("cursor");
         other.commands = vec!["tool".into()];
         other.reject_paths = vec![r"\other-shim\".into()];
         for shim in [
@@ -186,19 +187,19 @@ mod tests {
             calls.set(calls.get() + 1);
             Some("grok 1.0.50 (c58f321264ba) [stable]\n".to_string())
         };
-        let found = find(grok, &path_of, &real).expect("grok is found");
+        let found = find(&grok, &path_of, &real).expect("grok is found");
         assert_eq!(found.command, "grok");
         assert_eq!(found.version.as_deref(), Some("1.0.50"));
         assert_eq!(calls.get(), 1);
 
         let other = |_: &Path| Some("grok-dev 1.1.7\n".to_string());
-        match find(grok, &path_of, &other) {
+        match find(&grok, &path_of, &other) {
             Err(Missing::WrongVersion { seen, .. }) => assert_eq!(seen.as_deref(), Some("grok-dev 1.1.7")),
             other => panic!("expected WrongVersion, got {other:?}"),
         }
         let silent = |_: &Path| None;
         assert!(matches!(
-            find(grok, &path_of, &silent),
+            find(&grok, &path_of, &silent),
             Err(Missing::WrongVersion { seen: None, .. })
         ));
     }
