@@ -447,7 +447,7 @@ async fn ctrl_c_in_the_harness_still_reads_as_exited() {
                 .foreground_chain()
                 .is_some_and(|c| !c.iter().any(|p| p == "stand-in-marshell-test"))
         };
-        for _ in 0..3 {
+        for sent in 1..=3 {
             tokio::time::sleep(Duration::from_millis(500)).await;
             session.write_input(b"\x03".to_vec());
             let start = Instant::now();
@@ -455,6 +455,7 @@ async fn ctrl_c_in_the_harness_still_reads_as_exited() {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
             if gone() {
+                eprintln!("{}: Ctrl+C sent {sent} time(s)", profile.id);
                 break;
             }
         }
