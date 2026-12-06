@@ -32,11 +32,11 @@ const TOOL_IDS: &[&str] = &[
     "program",
 ];
 
-/// Ids of agents that have a Rust adapter.
-const ADAPTER_IDS: &[&str] = &["claude", "codex", "antigravity", "qwen", "copilot"];
+/// Ids of the supported harnesses, the agents that have a Rust adapter.
+const ADAPTER_IDS: &[&str] = &["claude", "codex", "antigravity"];
 
-/// Program names of the adapter agents.
-const ADAPTER_EXES: &[&str] = &["claude", "codex", "agy", "qwen", "copilot"];
+/// Program names of the supported harnesses.
+const ADAPTER_EXES: &[&str] = &["claude", "codex", "agy"];
 
 /// Ids and program names an own agent may not take.
 pub struct Reserved {
@@ -77,19 +77,14 @@ impl Agents {
         Self::with_own(Vec::new())
     }
 
-    /// The recognised harnesses, then `own` (already through `validate_own`). Qwen Code and Copilot CLI still start
-    /// through their adapters until #359 and #360 delete them, so they have no manifest here yet.
+    /// The recognised harnesses, then `own` (already through `validate_own`).
     pub fn with_own(own: Vec<AgentManifest>) -> Self {
-        let mut all: Vec<AgentManifest> = RECOGNISED
-            .iter()
-            .filter(|r| !ADAPTER_IDS.contains(&r.id))
-            .map(|r| r.manifest())
-            .collect();
+        let mut all: Vec<AgentManifest> = RECOGNISED.iter().map(|r| r.manifest()).collect();
         all.extend(own);
         Self(Arc::new(all))
     }
 
-    /// The manifest of a manifest agent. None for the adapters (claude, codex, antigravity, qwen, copilot) and unknown ids.
+    /// The manifest of a manifest agent. None for the supported harnesses (claude, codex, antigravity) and unknown ids.
     pub fn manifest(&self, id: &str) -> Option<&AgentManifest> {
         self.0.iter().find(|m| m.id == id)
     }
@@ -243,37 +238,29 @@ mod tests {
         problems[0].reason.clone()
     }
 
+    /// Qwen Code and Copilot CLI are recognised harnesses: they start from their launch data, and an own agent still
+    /// can't take their ids or programs, so an old tab never resolves to the wrong program.
     #[test]
-    fn an_own_agent_may_not_take_qwen() {
-        // Qwen Code has a Rust adapter now: its id and its program are taken as Claude's are.
-        assert_eq!(reason_of(own("qwen")), "The id \"qwen\" is taken by a built-in agent.");
-        let mut by_exe = own("my-qwen");
-        by_exe.exe_names = vec!["qwen".into()];
-        assert!(!reason_of(by_exe).is_empty());
-        assert!(Agents::shipped().manifest("qwen").is_none());
-        assert_eq!(Agents::shipped().agent_of_exe("qwen").as_deref(), Some("qwen"));
-        assert_eq!(
-            Agents::shipped().agent_of_package("@qwen-code/qwen-code").as_deref(),
-            Some("qwen")
-        );
-    }
-
-    #[test]
-    fn an_own_agent_may_not_take_copilot() {
-        // Copilot CLI has a Rust adapter now: its id and its program are taken as Claude's are.
-        assert_eq!(
-            reason_of(own("copilot")),
-            "The id \"copilot\" is taken by a built-in agent."
-        );
-        let mut by_exe = own("my-copilot");
-        by_exe.exe_names = vec!["copilot".into()];
-        assert!(!reason_of(by_exe).is_empty());
-        assert!(Agents::shipped().manifest("copilot").is_none());
-        assert_eq!(Agents::shipped().agent_of_exe("copilot").as_deref(), Some("copilot"));
-        assert_eq!(
-            Agents::shipped().agent_of_package("@github/copilot").as_deref(),
-            Some("copilot")
-        );
+    fn an_own_agent_may_not_take_qwen_or_copilot() {
+        for (id, exe, package) in [
+            ("qwen", "qwen", "@qwen-code/qwen-code"),
+            ("copilot", "copilot", "@github/copilot"),
+        ] {
+            assert_eq!(
+                reason_of(own(id)),
+                format!("The id \"{id}\" is taken by a built-in agent.")
+            );
+            let mut by_exe = own(&format!("my-{id}"));
+            by_exe.exe_names = vec![exe.into()];
+            assert!(!reason_of(by_exe).is_empty());
+            let agents = Agents::shipped();
+            let manifest = agents.manifest(id).expect("a recognised harness has launch data");
+            assert_eq!(manifest.prompt, PromptStyle::None);
+            assert!(manifest.modes.is_empty() && manifest.continue_args.is_none());
+            assert!(agents.is_known(id));
+            assert_eq!(agents.agent_of_exe(exe).as_deref(), Some(id));
+            assert_eq!(agents.agent_of_package(package).as_deref(), Some(id));
+        }
     }
 
     #[test]

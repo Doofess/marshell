@@ -1566,8 +1566,6 @@ async fn import_status_route_reports_progress() {
         ImportRoots {
             claude: Some(claude.path().to_path_buf()),
             codex: Some(codex.path().to_path_buf()),
-            qwen: None,
-            copilot: None,
         },
         Timing {
             settle: Duration::from_millis(100),
@@ -1648,7 +1646,6 @@ async fn a_codex_conversation_opens_from_the_archive() {
 
 const QWEN_ID: &str = "00000000-0000-4000-8000-000000000002";
 const QWEN_CHAT: &str = include_str!("fixtures/qwen/transcripts/0.26.5/00000000-0000-4000-8000-000000000002.jsonl");
-const QWEN_START: &str = include_str!("fixtures/qwen/hooks/0.26.5/SessionStart.json");
 
 /// Where Qwen Code keeps the chat `id` under `dir`: `<dir>/.qwen/projects/<slug>/chats/<id>.jsonl`.
 fn qwen_chat_path(dir: &Path, id: &str) -> PathBuf {
@@ -1680,67 +1677,6 @@ fn seed_qwen(env: &Env, dir: &Path) -> PathBuf {
     };
     assert!(env.state.history().import(&meta, &source).unwrap());
     source
-}
-
-#[tokio::test]
-async fn get_conversation_reads_a_qwen_chat() {
-    let env = env();
-    let dir = tempfile::tempdir().unwrap();
-    seed_qwen(&env, dir.path());
-    let (status, body) = get_json(&env.app, &format!("/v1/history/qwen/{QWEN_ID}")).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["agent"], "qwen");
-    assert_eq!(body["session_id"], QWEN_ID);
-    assert_eq!(body["turns"][0]["prompt"], "hello", "{body}");
-    let (_, list) = get_json(&env.app, "/v1/history").await;
-    assert_eq!(list.as_array().unwrap().len(), 1, "{list}");
-    assert_eq!(
-        (list[0]["agent"].as_str(), list[0]["session_id"].as_str()),
-        (Some("qwen"), Some(QWEN_ID))
-    );
-    let (_, qwen) = get_json(&env.app, "/v1/history?agent=qwen").await;
-    assert_eq!(qwen.as_array().unwrap().len(), 1, "{qwen}");
-}
-
-#[tokio::test]
-async fn a_qwen_row_from_6l1_with_no_copy_shows_as_history_shows_any_uncopied_row() {
-    let env = env();
-    let dir = tempfile::tempdir().unwrap();
-    // 6l1's hooks indexed the session, and Qwen has since deleted the chat (`cleanupPeriodDays`): no file, no copy.
-    let source = qwen_chat_path(dir.path(), QWEN_ID);
-    let mut body: Value = serde_json::from_str(QWEN_START).unwrap();
-    body["session_id"] = json!(QWEN_ID);
-    body["transcript_path"] = json!(source.to_string_lossy());
-    body["cwd"] = json!(env.work.path().to_string_lossy());
-    env.state.history().note_event("qwen", "t1", None, &body, 1000, None);
-    assert!(!source.exists());
-    // It is listed, as an uncopied Codex row is, with no turns to show.
-    let (_, list) = get_json(&env.app, "/v1/history").await;
-    assert_eq!(list.as_array().unwrap().len(), 1, "{list}");
-    assert_eq!(
-        (list[0]["agent"].as_str(), list[0]["turns"].as_u64()),
-        (Some("qwen"), Some(0))
-    );
-    // Opening it answers that Marshell has no copy yet, not a crash or a blank page.
-    let (status, text) = call(&env.app, req("GET", &format!("/v1/history/qwen/{QWEN_ID}"), None)).await;
-    assert_eq!((status, text.as_str()), (StatusCode::NOT_FOUND, NO_COPY));
-    // Resuming it says Qwen Code no longer has it.
-    let (status, text) = call(
-        &env.app,
-        req(
-            "POST",
-            &format!("/v1/history/qwen/{QWEN_ID}/resume"),
-            Some(resume_body()),
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CONFLICT, "{text}");
-    let reason = serde_json::from_str::<Value>(&text).unwrap()["reason"].clone();
-    assert_eq!(
-        reason,
-        "Qwen Code no longer has this conversation, so it can't be resumed."
-    );
-    assert_eq!(env.state.live_session_count(), 0);
 }
 
 const COPILOT_ID: &str = "00000000-0000-4000-8000-000000000001";
@@ -1775,70 +1711,34 @@ fn seed_copilot(env: &Env, dir: &Path) -> PathBuf {
     source
 }
 
+/// Conversations of recognised harnesses that an older Marshell indexed and copied (Qwen Code's, Copilot CLI's) are
+/// not listed, searched or opened. Their rows, their copies and the CLIs' own files all stay where they are.
 #[tokio::test]
-async fn get_conversation_reads_a_copilot_session() {
+async fn history_shows_no_conversation_of_a_recognised_harness_and_deletes_none() {
     let env = env();
     let dir = tempfile::tempdir().unwrap();
-    seed_copilot(&env, dir.path());
-    let (status, body) = get_json(&env.app, &format!("/v1/history/copilot/{COPILOT_ID}")).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["agent"], "copilot");
-    assert_eq!(body["session_id"], COPILOT_ID);
-    assert_eq!(body["turns"][0]["prompt"], "hello", "{body}");
-    let (_, list) = get_json(&env.app, "/v1/history").await;
-    assert_eq!(list.as_array().unwrap().len(), 1, "{list}");
-    assert_eq!(
-        (list[0]["agent"].as_str(), list[0]["session_id"].as_str()),
-        (Some("copilot"), Some(COPILOT_ID))
-    );
-    let (_, copilot) = get_json(&env.app, "/v1/history?agent=copilot").await;
-    assert_eq!(copilot.as_array().unwrap().len(), 1, "{copilot}");
-}
-
-#[tokio::test]
-async fn a_copilot_row_from_6n1_with_no_copy_shows_as_history_shows_any_uncopied_row() {
-    let env = env();
-    let dir = tempfile::tempdir().unwrap();
-    // 6n1's hooks indexed the session, and the log is gone: no file, no copy.
-    let source = copilot_log_path(dir.path(), COPILOT_ID);
-    let body = marshell_core::agents::copilot::link_body(
-        &json!({
-            "sessionId": COPILOT_ID, "hook_event_name": "sessionStart",
-            "cwd": env.work.path().to_string_lossy(),
-        }),
-        &dir.path().join(".copilot"),
-    )
-    .unwrap();
-    assert_eq!(body["transcript_path"], source.to_string_lossy().as_ref());
-    env.state.history().note_event("copilot", "t1", None, &body, 1000, None);
-    assert!(!source.exists());
-    // It is listed, as an uncopied Codex row is, with no turns to show.
-    let (_, list) = get_json(&env.app, "/v1/history").await;
-    assert_eq!(list.as_array().unwrap().len(), 1, "{list}");
-    assert_eq!(
-        (list[0]["agent"].as_str(), list[0]["turns"].as_u64()),
-        (Some("copilot"), Some(0))
-    );
-    // Opening it answers that Marshell has no copy yet, not a crash or a blank page.
-    let (status, text) = call(&env.app, req("GET", &format!("/v1/history/copilot/{COPILOT_ID}"), None)).await;
-    assert_eq!((status, text.as_str()), (StatusCode::NOT_FOUND, NO_COPY));
-    // Resuming it says Copilot CLI no longer has it.
-    let (status, text) = call(
-        &env.app,
-        req(
-            "POST",
-            &format!("/v1/history/copilot/{COPILOT_ID}/resume"),
-            Some(resume_body()),
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CONFLICT, "{text}");
-    let reason = serde_json::from_str::<Value>(&text).unwrap()["reason"].clone();
-    assert_eq!(
-        reason,
-        "Copilot CLI no longer has this conversation, so it can't be resumed."
-    );
-    assert_eq!(env.state.live_session_count(), 0);
+    let sources = [seed_qwen(&env, dir.path()), seed_copilot(&env, dir.path())];
+    for query in ["/v1/history", "/v1/history?agent=qwen", "/v1/history?agent=copilot"] {
+        let (status, list) = get_json(&env.app, query).await;
+        assert_eq!(status, StatusCode::OK, "{query}");
+        assert_eq!(list, json!([]), "{query}");
+    }
+    let (status, hits) = get_json(&env.app, "/v1/history/search?q=hello").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(hits, json!([]), "{hits}");
+    for (agent, id) in [("qwen", QWEN_ID), ("copilot", COPILOT_ID)] {
+        let (status, _) = call(&env.app, req("GET", &format!("/v1/history/{agent}/{id}"), None)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{agent}");
+        assert!(
+            env.state.history().get(agent, id).unwrap().is_some(),
+            "{agent}: the row stays"
+        );
+        let (archive, _) = marshell_core::history::archive::archive_paths(env.home.path(), agent, id);
+        assert!(archive.exists(), "{agent}: the copy stays");
+    }
+    for source in sources {
+        assert!(source.exists(), "{}", source.display());
+    }
 }
 
 #[tokio::test]

@@ -341,8 +341,9 @@ impl Index {
                     turns_fts.at_ms, snippet(turns_fts, -1, char(2), char(3), '…', 12)
              FROM turns_fts JOIN sessions
                ON sessions.agent = turns_fts.agent AND sessions.session_id = turns_fts.session_id
-             WHERE turns_fts MATCH ?1 AND (?3 OR sessions.archived = 0) AND {}
+             WHERE turns_fts MATCH ?1 AND (?3 OR sessions.archived = 0) AND {} AND {}
              ORDER BY rank LIMIT ?2",
+            shown_agents(),
             client_filter("NULL", "?4")
         ))?;
         let rows = stmt.query_map(params![fts, SEARCH_LIMIT, include_archived, headless], |row| {
@@ -643,7 +644,7 @@ fn insert(conn: &Connection, meta: &SessionMeta) -> anyhow::Result<()> {
 /// Parameters ?1 to ?8 are the query's fields, ?9 the place and ?10 whether headless runs show.
 fn filters() -> String {
     format!(
-        "(?1 IS NULL OR sessions.agent = ?1) AND sessions.agent NOT IN ('antigravity') AND (?2 IS NULL OR cwd = ?2)
+        "(?1 IS NULL OR sessions.agent = ?1) AND {} AND (?2 IS NULL OR cwd = ?2)
     AND (?3 IS NULL OR branch = ?3) AND (?4 IS NULL OR model = ?4)
     AND (?5 IS NULL OR updated_ms >= ?5)
     AND (?6 IS NULL OR EXISTS (SELECT 1 FROM tags WHERE tags.agent = sessions.agent
@@ -652,8 +653,20 @@ fn filters() -> String {
         AND bookmarks.session_id = sessions.session_id))
     AND (?8 OR sessions.archived = 0)
     AND {}",
+        shown_agents(),
         client_filter("?9", "?10")
     )
+}
+
+/// The condition that leaves out the conversations History shows none of: Antigravity's, and a recognised harness's
+/// (an older Marshell indexed Qwen Code's and Copilot CLI's). Their rows and files stay. The ids are the code's own,
+/// lowercase letters and dashes, never a person's text.
+fn shown_agents() -> String {
+    let hidden: Vec<String> = std::iter::once("antigravity")
+        .chain(crate::agents::recognised::RECOGNISED.iter().map(|r| r.id))
+        .map(|id| format!("'{id}'"))
+        .collect();
+    format!("sessions.agent NOT IN ({})", hidden.join(", "))
 }
 
 /// The condition on where a conversation ran, for list, bookmarks and search. `place` is a parameter holding
@@ -1308,63 +1321,53 @@ mod tests {
         assert_eq!(index.latest_for_tab_of("t1", "antigravity").unwrap(), None);
     }
 
+    /// History lists, bookmarks and searches no conversation of a recognised harness (rows an older Marshell indexed
+    /// for Qwen Code and Copilot CLI), nor Antigravity's. The rows stay in the index; nothing is deleted.
     #[test]
-    fn qwen_conversations_are_listed_and_antigravity_ones_are_not() {
+    fn recognised_and_antigravity_conversations_are_not_listed_or_searched() {
         let (_home, index) = fresh();
-        for (agent, id) in [("claude", "A"), ("qwen", "B"), ("antigravity", "C")] {
+        let agents = ["claude", "qwen", "copilot", "cursor", "antigravity"];
+        for agent in agents {
+            let meta = SessionMeta {
+                agent: agent.into(),
+                ..meta(agent, "t1", 10, None)
+            };
             index
-                .upsert(&SessionMeta {
-                    agent: agent.into(),
-                    ..meta(id, "t1", 10, None)
-                })
+                .index_conversation(&meta, &conversation("Title", None, None, &["needle"]), 1)
                 .unwrap();
+            let marks = Marks {
+                bookmarks: vec![1],
+                ..Marks::default()
+            };
+            index.set_marks(agent, agent, &marks).unwrap();
         }
         let listed = |agent: Option<&str>| -> Vec<String> {
-            index
-                .list(&HistoryQuery {
-                    agent: agent.map(Into::into),
-                    ..HistoryQuery::default()
-                })
-                .unwrap()
-                .into_iter()
-                .map(|e| format!("{}:{}", e.agent, e.session_id))
-                .collect()
+            let q = HistoryQuery {
+                agent: agent.map(Into::into),
+                ..HistoryQuery::default()
+            };
+            let mut rows: Vec<String> = index.list(&q).unwrap().into_iter().map(|e| e.agent).collect();
+            rows.extend(
+                index
+                    .bookmarks(&q)
+                    .unwrap()
+                    .into_iter()
+                    .map(|h| format!("bookmark:{}", h.agent)),
+            );
+            rows
         };
-        assert_eq!(listed(None), ["claude:A", "qwen:B"]);
-        assert_eq!(listed(Some("qwen")), ["qwen:B"]);
-        assert!(listed(Some("antigravity")).is_empty());
-    }
-
-    /// Copilot CLI's sessions are linked for Resume and listed in History, as Qwen Code's are.
-    #[test]
-    fn copilot_sessions_are_linked_and_listed() {
-        let (_home, index) = fresh();
-        for (agent, id) in [("claude", "A"), ("copilot", "B"), ("antigravity", "C")] {
-            index
-                .upsert(&SessionMeta {
-                    agent: agent.into(),
-                    ..meta(id, "t1", 10, None)
-                })
-                .unwrap();
+        assert_eq!(listed(None), ["claude", "bookmark:claude"]);
+        for agent in &agents[1..] {
+            assert!(listed(Some(agent)).is_empty(), "{agent}");
         }
-        let listed = |agent: Option<&str>| -> Vec<String> {
-            index
-                .list(&HistoryQuery {
-                    agent: agent.map(Into::into),
-                    ..HistoryQuery::default()
-                })
-                .unwrap()
-                .into_iter()
-                .map(|e| format!("{}:{}", e.agent, e.session_id))
-                .collect()
-        };
-        assert_eq!(listed(None), ["claude:A", "copilot:B"]);
-        assert_eq!(listed(Some("copilot")), ["copilot:B"]);
-        assert!(listed(Some("antigravity")).is_empty());
-        assert_eq!(
-            index.latest_for_tab_of("t1", "copilot").unwrap().unwrap().session_id,
-            "B"
-        );
+        let found: Vec<String> = index
+            .search("needle", true, true)
+            .unwrap()
+            .into_iter()
+            .map(|h| h.agent)
+            .collect();
+        assert_eq!(found, ["claude"]);
+        assert!(index.entry("qwen", "qwen").unwrap().is_some());
     }
 
     #[test]

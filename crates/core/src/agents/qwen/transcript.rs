@@ -385,7 +385,6 @@ mod tests {
                 markdown: "done".into()
             }]
         );
-        assert_eq!(crate::history::parse_for("qwen", BASIC, SID), Some(conv));
     }
 
     #[test]

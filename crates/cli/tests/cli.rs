@@ -420,6 +420,56 @@ b",
     core.shutdown();
 }
 
+/// `marshell new --agent qwen` starts Qwen Code, a recognised harness, as its plain command, and `list` names it with
+/// no mode and no turns. The default shell is a stand-in on the WSL path, which looks nothing up on PATH: `cmd /k echo`
+/// prints the line it was given and stays open, so no real Qwen Code runs.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn new_starts_a_recognised_harness_and_list_shows_it_without_status() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let profiles = serde_json::json!({
+        "version": 1,
+        "default_id": "stand-in",
+        "profiles": [{
+            "id": "stand-in", "name": "Stand-in", "command": ["cmd.exe", "/d", "/k", "echo"], "family": "wsl",
+            "cwd": null, "env": [], "shell_integration": false, "detected": false,
+        }],
+    });
+    std::fs::write(home.path().join("profiles.json"), profiles.to_string()).unwrap();
+    let core = core(home.path()).await;
+    let folder = work.path().to_string_lossy().into_owned();
+
+    let o = run(home.path(), &["new", "--agent", "qwen", "--cwd", &folder]).await;
+    assert_eq!((o.code, o.err.as_str()), (0, ""), "{}", o.out);
+    let list = run(home.path(), &["list", "--json"]).await;
+    let json: serde_json::Value = serde_json::from_str(&list.out).unwrap();
+    let tab = json[0]["tab_id"].as_str().unwrap().to_string();
+    assert_eq!(o.out.trim_end(), format!("Started terminal {tab}."));
+    wait_for("the plain command", || {
+        rows_of(&core, &tab)
+            .iter()
+            .any(|r| r.contains("bash -lc qwen; exec bash -l"))
+    })
+    .await;
+    let row = &json[0];
+    assert_eq!(
+        (row["agent"].as_str(), row["state"].as_str()),
+        (Some("qwen"), Some("running"))
+    );
+    assert!(row["mode"].is_null(), "{row}");
+    assert_eq!(row["turns"]["finished"], 0, "{row}");
+
+    let o = run(home.path(), &["list"]).await;
+    // AGENT, STATE and MODE: the harness id, running, and "-" for no mode.
+    let line = o.out.lines().find(|l| l.starts_with(&tab)).unwrap();
+    assert!(line.contains("  qwen   running  -"), "{line}");
+    if let Some(session) = core.state.remove_session(&tab) {
+        session.force_kill();
+    }
+    core.shutdown();
+}
+
 #[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn new_creates_then_fills() {

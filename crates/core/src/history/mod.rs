@@ -102,11 +102,9 @@ pub fn sidecar_allowed_in(agent: &str, path: &str, session_id: &str, distro: Opt
     if agent == "antigravity" {
         return antigravity_transcript_allowed(path, session_id, distro);
     }
-    if agent == "qwen" {
-        return qwen_transcript_allowed(path, session_id, distro);
-    }
-    if agent == "copilot" {
-        return copilot_transcript_allowed(path, session_id, distro);
+    // Marshell reads no recognised harness's transcript.
+    if crate::agents::recognised::get(agent).is_some() {
+        return false;
     }
     if agent != "codex" {
         return transcript_allowed(path, session_id, distro);
@@ -169,52 +167,22 @@ fn antigravity_transcript_allowed(path: &str, session_id: &str, distro: Option<&
         ])
 }
 
-/// True when `path` is absolute, local (or under the `distro`'s share), free of `..`, and ends in Qwen Code's transcript for
-/// this conversation: `projects/<one folder>/chats/<id>.jsonl`, with `/` or `\` between the parts. The id is a UUID.
-/// Makes no filesystem call.
-fn qwen_transcript_allowed(path: &str, session_id: &str, distro: Option<&str>) -> bool {
-    if !is_uuid(session_id) || !readable_place(path, distro) {
-        return false;
-    }
-    let parts: Vec<&str> = path.split(['/', '\\']).collect();
-    let file = format!("{session_id}.jsonl");
-    parts.iter().all(|part| *part != "..")
-        && matches!(
-            parts.as_slice(),
-            [.., "projects", folder, "chats", name] if !folder.is_empty() && *name == file
-        )
-}
-
-/// True when `path` is absolute, local, free of `..`, and ends in Copilot CLI's event log for this session:
-/// `session-state/<id>/events.jsonl`, with `/` or `\` between the parts. The id is a UUID. A path under the `distro`'s
-/// share counts as local. Makes no filesystem call.
-fn copilot_transcript_allowed(path: &str, session_id: &str, distro: Option<&str>) -> bool {
-    if !is_uuid(session_id) || !readable_place(path, distro) {
-        return false;
-    }
-    let parts: Vec<&str> = path.split(['/', '\\']).collect();
-    parts.iter().all(|part| *part != "..") && parts.ends_with(&["session-state", session_id, "events.jsonl"])
-}
-
 /// True when `event` is one after which `agent`'s conversation is copied: a turn's end or the session's. This is the
-/// one table of each CLI's event names for that; a Copilot status line, Antigravity and any other agent never ask.
+/// one table of each CLI's event names for that; Antigravity, a recognised harness and any other agent never ask.
 pub fn copy_event(agent: &str, event: &str) -> bool {
     match agent {
-        "claude" | "qwen" => matches!(event, "Stop" | "StopFailure" | "SessionEnd"),
+        "claude" => matches!(event, "Stop" | "StopFailure" | "SessionEnd"),
         "codex" => matches!(event, "Stop" | "Interrupt" | "SessionEnd"),
-        "copilot" => matches!(event, "agentStop" | "errorOccurred" | "sessionEnd"),
         _ => false,
     }
 }
 
 /// Reads the conversation in `text`, the decoded transcript of `agent`'s session. None for an agent whose
-/// transcripts Marshell doesn't read.
+/// transcripts Marshell doesn't read (a recognised harness among them).
 pub fn parse_for(agent: &str, text: &str, session_id: &str) -> Option<marshell_protocol::history::Conversation> {
     match agent {
         "claude" => Some(crate::agents::claude::transcript::parse(text, session_id)),
         "codex" => Some(crate::agents::codex::rollout::parse(text, session_id)),
-        "qwen" => Some(crate::agents::qwen::transcript::parse(text, session_id)),
-        "copilot" => Some(crate::agents::copilot::transcript::parse(text, session_id)),
         _ => None,
     }
 }
@@ -426,134 +394,27 @@ mod tests {
         assert!(sidecar_allowed("antigravity", &agy_path('/', &upper), &upper));
     }
 
-    fn qwen_path(sep: char, id: &str) -> String {
-        [
-            "C:",
-            "Users",
-            "u",
-            ".qwen",
-            "projects",
-            "c--users-u-proj",
-            "chats",
-            &format!("{id}.jsonl"),
-        ]
-        .join(&sep.to_string())
-    }
-
+    /// A recognised harness's conversations are not Marshell's to read: no transcript path of one is allowed, no event
+    /// copies one and no reader parses one, Qwen Code's and Copilot CLI's included (an older Marshell read theirs).
     #[test]
-    fn a_qwen_transcript_path_is_allowed() {
-        for sep in ['/', '\\'] {
-            assert!(sidecar_allowed("qwen", &qwen_path(sep, ID), ID), "{sep}");
+    fn a_recognised_harness_has_no_transcript_marshell_reads() {
+        let qwen = format!("C:/Users/u/.qwen/projects/c--users-u-proj/chats/{ID}.jsonl");
+        let copilot = format!("C:/Users/u/.copilot/session-state/{ID}/events.jsonl");
+        let plain = format!("C:/Users/u/.cursor/{ID}.jsonl");
+        for (agent, path) in [("qwen", &qwen), ("copilot", &copilot), ("cursor", &plain)] {
+            assert!(!sidecar_allowed(agent, path, ID), "{agent}");
+            assert!(!sidecar_allowed_in(agent, path, ID, Some("Ubuntu")), "{agent}");
+            assert_eq!(parse_for(agent, "{}\n", ID), None, "{agent}");
         }
-        let upper = ID.replace('0', "A");
-        assert!(sidecar_allowed("qwen", &qwen_path('/', &upper), &upper));
-        let share = format!(r"\\wsl.localhost\Ubuntu\home\u\.qwen\projects\p\chats\{ID}.jsonl");
-        assert!(sidecar_allowed_in("qwen", &share, ID, Some("Ubuntu")));
-        assert!(!sidecar_allowed_in("qwen", &share, ID, None));
-    }
-
-    #[test]
-    fn a_qwen_path_outside_chats_or_with_dotdot_is_refused() {
-        let good = qwen_path('/', ID);
-        let bad = [
-            good.replace("/chats/", "/other/"),
-            good.replace("/projects/", "/project/"),
-            good.replace(".jsonl", ".json"),
-            // The id in the path is another conversation's.
-            qwen_path('/', "00000000-0000-4000-8000-000000000002"),
-            // Two parts where the project folder goes, none, and traversal.
-            good.replace("/c--users-u-proj/", "/a/b/"),
-            good.replace("/projects/c--users-u-proj/", "/projects/"),
-            good.replace("/projects/", "/projects/../projects/"),
-            good.replace("/chats/", "/chats/../chats/"),
-            // A remote path, a relative path and a trailing part.
-            format!("//host/share{}", &good[good.find("/.qwen").unwrap()..]),
-            format!(r"\\?\{}", good.replace('/', r"\")),
-            good[good.find("projects").unwrap()..].to_string(),
-            format!("{good}/more"),
-            String::new(),
-        ];
-        for path in &bad {
-            assert!(!sidecar_allowed("qwen", path, ID), "{path}");
-        }
-        // The id is a UUID.
-        for id in ["", "abc-1", "../x", "x; calc"] {
-            assert!(!sidecar_allowed("qwen", &qwen_path('/', id), id), "{id:?}");
-        }
-    }
-
-    fn copilot_path(sep: char, id: &str) -> String {
-        ["C:", "Users", "u", ".copilot", "session-state", id, "events.jsonl"].join(&sep.to_string())
-    }
-
-    #[test]
-    fn a_copilot_transcript_path_is_allowed() {
-        for sep in ['/', '\\'] {
-            assert!(sidecar_allowed("copilot", &copilot_path(sep, ID), ID), "{sep}");
-        }
-        let upper = ID.replace('0', "A");
-        assert!(sidecar_allowed("copilot", &copilot_path('/', &upper), &upper));
-        // A COPILOT_HOME can be anywhere local.
-        assert!(sidecar_allowed(
-            "copilot",
-            &format!(r"D:\cp\session-state\{ID}\events.jsonl"),
-            ID
-        ));
-        // A distro's path is refused when no distro is named.
-        let share = format!(r"\\wsl.localhost\Ubuntu\home\u\.copilot\session-state\{ID}\events.jsonl");
-        assert!(!sidecar_allowed_in("copilot", &share, ID, None));
-    }
-
-    #[test]
-    fn a_copilot_transcript_under_the_tabs_distro_share_is_allowed() {
-        for share in [
-            format!(r"\\wsl.localhost\Ubuntu\home\u\.copilot\session-state\{ID}\events.jsonl"),
-            format!(r"\\wsl$\ubuntu\home\u\.copilot\session-state\{ID}\events.jsonl"),
-            format!("//wsl.localhost/Ubuntu/home/u/.copilot/session-state/{ID}/events.jsonl"),
+        for event in [
+            "Stop",
+            "StopFailure",
+            "SessionEnd",
+            "agentStop",
+            "errorOccurred",
+            "sessionEnd",
         ] {
-            assert!(sidecar_allowed_in("copilot", &share, ID, Some("Ubuntu")), "{share}");
-        }
-        // Another distro's share, a network share, and a path that is not the session's log stay refused.
-        for share in [
-            format!(r"\\wsl.localhost\Debian\home\u\.copilot\session-state\{ID}\events.jsonl"),
-            format!(r"\server\share\home\u\.copilot\session-state\{ID}\events.jsonl"),
-            format!(r"\\wsl.localhost\Ubuntu\home\u\.copilot\session-state\{ID}\other.jsonl"),
-            format!(r"\\wsl.localhost\Ubuntu\home\u\.copilot\session-state\{ID}\..\..\events.jsonl"),
-            format!(r"\\wsl.localhost\Ubuntu\home\u\.copilot\state\{ID}\events.jsonl"),
-        ] {
-            assert!(!sidecar_allowed_in("copilot", &share, ID, Some("Ubuntu")), "{share}");
-        }
-        // The id must still be a UUID.
-        let odd = r"\\wsl.localhost\Ubuntu\home\u\.copilot\session-state\abc\events.jsonl";
-        assert!(!sidecar_allowed_in("copilot", odd, "abc", Some("Ubuntu")));
-    }
-
-    #[test]
-    fn a_copilot_path_outside_session_state_or_with_dotdot_is_refused() {
-        let good = copilot_path('/', ID);
-        let bad = [
-            good.replace("/session-state/", "/session/"),
-            good.replace("events.jsonl", "events.json"),
-            good.replace("events.jsonl", "other.jsonl"),
-            // The id in the path is another session's.
-            copilot_path('/', "00000000-0000-4000-8000-000000000002"),
-            good.replace("/session-state/", "/session-state/../session-state/"),
-            good.replace("/.copilot/", "/../.copilot/"),
-            // The session's folder, which is what a status line reports, is not the file.
-            good.replace("/events.jsonl", ""),
-            // A remote path, a relative path and a trailing part.
-            format!("//host/share{}", &good[good.find("/.copilot").unwrap()..]),
-            format!(r"\\?\{}", good.replace('/', r"\")),
-            good[good.find("session-state").unwrap()..].to_string(),
-            format!("{good}/more"),
-            String::new(),
-        ];
-        for path in &bad {
-            assert!(!sidecar_allowed("copilot", path, ID), "{path}");
-        }
-        // The id is a UUID.
-        for id in ["", "abc-1", "../x", "x; calc"] {
-            assert!(!sidecar_allowed("copilot", &copilot_path('/', id), id), "{id:?}");
+            assert!(!copy_event("qwen", event) && !copy_event("copilot", event), "{event}");
         }
     }
 }
