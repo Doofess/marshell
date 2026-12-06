@@ -36,16 +36,183 @@ fn state_in(home: &Path, agent_on_path: fn(&str) -> bool) -> AppState {
         family: ShellFamily::PowerShell,
         ..profile.clone()
     };
+    // Prints the line it was given (`print -c <line>`) and exits, so the screen shows what a start ran.
+    let printer = Profile {
+        id: "printer".into(),
+        name: "printer".into(),
+        command: vec![env!("CARGO_BIN_EXE_fake-agent").into(), "print".into()],
+        ..profile.clone()
+    };
     AppState::new(
         TOKEN.into(),
         PORT,
         vec![ORIGIN.into()],
         home.to_path_buf(),
-        vec![profile, pwsh],
+        vec![profile, pwsh, printer],
     )
     .with_agent_check(agent_on_path)
+    .with_agent_path(|command| Some(std::path::PathBuf::from(command)))
     .with_qwen_home(home.to_path_buf())
     .with_codex_version(Some("9.9.9".into()))
+}
+
+/// Posts a create request and answers its status and body text.
+async fn try_create(app: &axum::Router, body: serde_json::Value) -> (StatusCode, String) {
+    let res = app
+        .clone()
+        .oneshot(api("POST", "/v1/sessions", Some(body)))
+        .await
+        .unwrap();
+    let status = res.status();
+    let bytes = axum::body::to_bytes(res.into_body(), 64 * 1024).await.unwrap();
+    (status, String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Waits until `tab`'s screen holds `needle`.
+async fn wait_for_screen(state: &AppState, tab: &str, needle: &str) {
+    let start = Instant::now();
+    loop {
+        let screen = state.session(tab).map(|s| s.peek(24).join("\n")).unwrap_or_default();
+        if screen.contains(needle) {
+            return;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "{needle:?} never showed; screen: {screen:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+/// Waits until `tab`'s row is no longer running.
+async fn wait_until_stopped(app: &axum::Router, tab: &str) {
+    let start = Instant::now();
+    loop {
+        let rows = sessions(app).await;
+        let row = rows["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["tab_id"] == tab)
+            .cloned()
+            .unwrap();
+        if row["state"]["kind"] != "running" {
+            return;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "{tab} never stopped");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+fn row_of(rows: &serde_json::Value, tab: &str) -> serde_json::Value {
+    rows["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["tab_id"] == tab)
+        .cloned()
+        .unwrap()
+}
+
+/// A recognised harness starts as its plain command in the chosen folder: no mode, first prompt or continue. Asking
+/// for a mode or a prompt is refused with a plain sentence naming it; "Unknown agent" stays for ids that are neither
+/// kind.
+#[tokio::test]
+async fn a_recognised_harness_starts_as_its_plain_command() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let state = state_in(home.path(), |_| true);
+    let app = router(state.clone());
+    let cwd = work.path().to_string_lossy().into_owned();
+    for (agent, program, cli) in [
+        ("qwen", "qwen", "Qwen Code"),
+        ("copilot", "copilot", "Copilot CLI"),
+        ("cursor", "cursor-agent", "Cursor CLI"),
+    ] {
+        let body = serde_json::json!({ "cols": 80, "rows": 24, "profile_id": "printer", "cwd": cwd, "agent": agent });
+        let (status, text) = try_create(&app, body.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{agent}: {text}");
+        let tab = serde_json::from_str::<serde_json::Value>(&text).unwrap()["tab_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        wait_for_screen(&state, &tab, &format!("-c {program}; exec")).await;
+        let row = row_of(&sessions(&app).await, &tab);
+        assert_eq!(row["agent"], agent);
+        assert!(row["mode"].is_null(), "{agent}: {row}");
+        assert_eq!(row["cwd"], cwd.as_str());
+
+        let mut with_mode = body.clone();
+        with_mode["mode"] = "plan".into();
+        assert_eq!(
+            try_create(&app, with_mode).await,
+            (
+                StatusCode::BAD_REQUEST,
+                format!("{cli} starts with its plain command, so it takes no mode.")
+            ),
+        );
+        let mut with_prompt = body.clone();
+        with_prompt["prompt"] = "hi".into();
+        assert_eq!(
+            try_create(&app, with_prompt).await,
+            (
+                StatusCode::BAD_REQUEST,
+                format!("{cli} can't take a first prompt. Start it, then type it.")
+            ),
+        );
+        stop(&state, &tab);
+    }
+    let unknown = serde_json::json!({ "cols": 80, "rows": 24, "profile_id": "printer", "agent": "nope" });
+    assert_eq!(
+        try_create(&app, unknown).await,
+        (StatusCode::BAD_REQUEST, "Unknown agent: nope.".to_string())
+    );
+}
+
+/// Restart and Resume of a recognised harness's tab run its plain command again in the same row: the bar's mode and a
+/// mode saved by the old launcher are dropped, never refused.
+#[tokio::test]
+async fn a_recognised_harness_restarts_and_resumes_as_its_plain_command() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let state = state_in(home.path(), |_| true);
+    let app = router(state.clone());
+    for (agent, program) in [("qwen", "qwen"), ("copilot", "copilot"), ("amp", "amp")] {
+        let tab = create_on(&app, "printer", work.path(), Some(agent), None).await;
+        wait_until_stopped(&app, &tab).await;
+        stop(&state, &tab);
+
+        // The restart bar names the same plain command, as a new start.
+        let bar = command(&app, &tab, "?for=restart&mode=plan").await;
+        assert_eq!(
+            (bar["command"].as_str(), bar["form"].as_str()),
+            (Some(program), Some("fresh"))
+        );
+        let res = restart(&app, &tab, "plan").await;
+        assert_eq!(res.status(), StatusCode::OK, "{agent}: {}", json_of(res).await);
+        wait_for_screen(&state, &tab, &format!("-c {program}; exec")).await;
+        assert!(row_of(&sessions(&app).await, &tab)["mode"].is_null(), "{agent}");
+        wait_until_stopped(&app, &tab).await;
+        stop(&state, &tab);
+
+        // A tab the old launcher saved with a mode, ended: Resume drops the mode.
+        state
+            .registry()
+            .set_mode(&tab, Some(marshell_protocol::api::SessionMode::Manual));
+        let res = app
+            .clone()
+            .oneshot(api(
+                "POST",
+                &format!("/v1/sessions/{tab}/resume"),
+                Some(serde_json::json!({ "cols": 80, "rows": 24 })),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK, "{agent}: {}", json_of(res).await);
+        wait_for_screen(&state, &tab, &format!("-c {program}; exec")).await;
+        assert!(row_of(&sessions(&app).await, &tab)["mode"].is_null(), "{agent}");
+        stop(&state, &tab);
+    }
 }
 
 fn api(method: &str, path: &str, body: Option<serde_json::Value>) -> Request<Body> {
@@ -83,13 +250,12 @@ async fn create_on(app: &axum::Router, profile: &str, cwd: &Path, agent: Option<
         "cols": 80, "rows": 24, "profile_id": profile, "cwd": cwd.to_string_lossy(),
         "agent": agent, "mode": mode,
     });
-    let res = app
-        .clone()
-        .oneshot(api("POST", "/v1/sessions", Some(body)))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    json_of(res).await["tab_id"].as_str().unwrap().to_string()
+    let (status, text) = try_create(app, body).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    serde_json::from_str::<serde_json::Value>(&text).unwrap()["tab_id"]
+        .as_str()
+        .unwrap()
+        .to_string()
 }
 
 async fn restart(app: &axum::Router, tab: &str, mode: &str) -> axum::response::Response {
@@ -106,12 +272,9 @@ fn stop(state: &AppState, tab: &str) {
     }
 }
 
+/// Links a Codex conversation, whose rollout exists, to `tab`, as Codex's SessionStart hook does.
 fn note_chat(state: &AppState, tab: &str, agent: &str, work: &Path) {
-    let transcript = if agent == "qwen" {
-        work.join("projects/test/chats/12345678-1234-1234-1234-123456789abc.jsonl")
-    } else {
-        work.join("rollout-2026-11-03T00-00-00-12345678-1234-1234-1234-123456789abc.jsonl")
-    };
+    let transcript = work.join("rollout-2026-11-03T00-00-00-12345678-1234-1234-1234-123456789abc.jsonl");
     std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
     std::fs::write(&transcript, "{}\n").unwrap();
     let event = serde_json::json!({
@@ -133,23 +296,23 @@ async fn command(app: &axum::Router, tab: &str, query: &str) -> serde_json::Valu
 }
 
 #[tokio::test]
-async fn restart_command_names_resume_by_id_for_a_qwen_tab_with_a_chat() {
+async fn restart_command_names_resume_by_id_in_the_bars_mode() {
     let home = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
     let state = state_in(home.path(), |_| true);
     let app = router(state.clone());
-    let tab = create(&app, work.path(), Some("qwen"), Some("manual")).await;
-    note_chat(&state, &tab, "qwen", work.path());
-    let body = command(&app, &tab, "?for=restart&mode=plan").await;
+    let tab = create(&app, work.path(), Some("codex"), Some("manual")).await;
+    note_chat(&state, &tab, "codex", work.path());
+    let body = command(&app, &tab, "?for=restart&mode=auto-edit").await;
     assert_eq!(
         body["command"],
-        "qwen --resume 12345678-1234-1234-1234-123456789abc --approval-mode plan"
+        "codex resume 12345678-1234-1234-1234-123456789abc --no-daemon --sandbox workspace-write --ask-for-approval on-request"
     );
     assert_eq!(body["form"], "by_id");
     // Resume retains the original mode rather than the restart bar's requested mode.
     assert_eq!(
         command(&app, &tab, "?for=resume").await["command"],
-        "qwen --resume 12345678-1234-1234-1234-123456789abc --approval-mode default"
+        "codex resume 12345678-1234-1234-1234-123456789abc --no-daemon --sandbox read-only --ask-for-approval on-request"
     );
     stop(&state, &tab);
 }
@@ -160,9 +323,12 @@ async fn restart_command_continues_when_no_id_is_known() {
     let work = tempfile::tempdir().unwrap();
     let state = state_in(home.path(), |_| true);
     let app = router(state.clone());
-    let tab = create(&app, work.path(), Some("qwen"), Some("manual")).await;
+    let tab = create(&app, work.path(), Some("codex"), Some("manual")).await;
     let body = command(&app, &tab, "?for=restart&mode=auto-edit").await;
-    assert_eq!(body["command"], "qwen --continue --approval-mode auto-edit");
+    assert_eq!(
+        body["command"],
+        "codex resume --last --no-daemon --sandbox workspace-write --ask-for-approval on-request"
+    );
     assert_eq!(body["form"], "continue_last");
     stop(&state, &tab);
 }
@@ -190,15 +356,15 @@ async fn the_bars_name_the_bare_command_on_a_powershell_profile() {
     let work = tempfile::tempdir().unwrap();
     let state = state_in(home.path(), |_| true);
     let app = router(state.clone());
-    let tab = create_on(&app, "pwsh", work.path(), Some("qwen"), Some("manual")).await;
-    note_chat(&state, &tab, "qwen", work.path());
+    let tab = create_on(&app, "pwsh", work.path(), Some("codex"), Some("manual")).await;
+    note_chat(&state, &tab, "codex", work.path());
     assert_eq!(
-        command(&app, &tab, "?for=restart&mode=plan").await["command"],
-        "qwen --resume 12345678-1234-1234-1234-123456789abc --approval-mode plan"
+        command(&app, &tab, "?for=restart&mode=auto-edit").await["command"],
+        "codex resume 12345678-1234-1234-1234-123456789abc --no-daemon --sandbox workspace-write --ask-for-approval on-request"
     );
     assert_eq!(
         command(&app, &tab, "?for=resume").await["command"],
-        "qwen --resume 12345678-1234-1234-1234-123456789abc --approval-mode default"
+        "codex resume 12345678-1234-1234-1234-123456789abc --no-daemon --sandbox read-only --ask-for-approval on-request"
     );
     stop(&state, &tab);
 }
@@ -218,13 +384,13 @@ async fn resume_command_without_for_is_unchanged() {
     let work = tempfile::tempdir().unwrap();
     let state = state_in(home.path(), |_| true);
     let app = router(state.clone());
-    let tab = create(&app, work.path(), Some("qwen"), Some("manual")).await;
-    note_chat(&state, &tab, "qwen", work.path());
+    let tab = create(&app, work.path(), Some("codex"), Some("manual")).await;
+    note_chat(&state, &tab, "codex", work.path());
     let body = command(&app, &tab, "").await;
     assert_eq!(
         body["command"],
         format!(
-            "cd '{}' && qwen --resume 12345678-1234-1234-1234-123456789abc --approval-mode default",
+            "cd '{}' && codex resume 12345678-1234-1234-1234-123456789abc --sandbox read-only --ask-for-approval on-request",
             work.path().display()
         )
     );

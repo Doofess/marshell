@@ -360,10 +360,6 @@ mod tests {
                 markdown: "done".into()
             }]
         );
-        assert_eq!(
-            crate::history::parse_for("copilot", HELLO, SID),
-            Some(parse(HELLO, SID))
-        );
     }
 
     #[test]

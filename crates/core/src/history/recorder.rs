@@ -187,14 +187,14 @@ impl History {
     /// Validates the body, updates the index and sidecar when it is a session start, stop or end or a session not
     /// yet seen in this tab, and says whether a copy should follow. `recording` is the file name of the tab's
     /// recording; the sidecar lists it once, also when the event would not otherwise write the sidecar (a restart
-    /// in the same tab starts a new file). A Codex, Qwen Code or Copilot CLI session is linked by the first event
+    /// in the same tab starts a new file). A Codex session is linked by the first event
     /// that names it, whatever the event (a quit with no prompt sends only `SessionEnd`). The events that ask for a
     /// copy, a turn's end or the session's, are those `copy_event` lists for the agent; the answer is Some(meta) for
     /// them and None for every other event. An Antigravity conversation is linked the same way, for Resume only
     /// (`copy_event` says no for it): its folder is the tab's and its `lastUserInput` is never read. `distro` is the WSL distro the tab's shell runs in: the Linux paths its
     /// agent reports (`transcript_path`, `cwd`) are read as Windows paths under that distro's share before anything
-    /// checks, stores or copies them, and a path that won't translate records nothing. Blocking: call inside
-    /// spawn_blocking.
+    /// checks, stores or copies them, and a path that won't translate records nothing. Any other agent, a recognised
+    /// harness among them, records nothing. Blocking: call inside spawn_blocking.
     pub fn note_event(
         &self,
         agent: &str,
@@ -204,11 +204,10 @@ impl History {
         at_ms: u64,
         distro: Option<&str>,
     ) -> Option<SessionMeta> {
-        // Codex's, Antigravity's, Qwen Code's and Copilot CLI's sessions are linked by the first event that names them,
-        // whatever it is. A Qwen body is Claude-shaped, so it reads like Codex's; so does Copilot's `copilot::link_body`.
+        // Codex's and Antigravity's sessions are linked by the first event that names them, whatever it is.
         let (by_first_event, antigravity) = match agent {
             "claude" => (false, false),
-            "codex" | "qwen" | "copilot" => (true, false),
+            "codex" => (true, false),
             "antigravity" => (true, true),
             _ => return None,
         };
@@ -313,9 +312,9 @@ impl History {
             distro: distro.map(str::to_string),
         };
         let ends_turn = super::copy_event(agent, event);
-        // An event of an agy conversation or a Qwen chat the tab went back to makes it the tab's latest again (the
-        // latest is the row with the newest `updated_ms`); events of the tab's current one write nothing.
-        let returned = (antigravity || matches!(agent, "qwen" | "copilot"))
+        // An event of an agy conversation the tab went back to makes it the tab's latest again (the latest is the row
+        // with the newest `updated_ms`); events of the tab's current one write nothing.
+        let returned = antigravity
             && !is_new
             && index
                 .latest_for_tab_of(tab_id, agent)
@@ -1563,149 +1562,36 @@ mod tests {
         assert_eq!(history.latest_for_tab_of("t1", "antigravity").unwrap().session_id, ID);
     }
 
-    const QWEN_STOP: &str = include_str!("../../tests/fixtures/qwen/hooks/0.26.5/Stop.json");
-    const QWEN_START: &str = include_str!("../../tests/fixtures/qwen/hooks/0.26.5/SessionStart.json");
-
-    /// A Qwen fixture pointed at a transcript where Qwen keeps it, under `dir`.
-    fn qwen_body(fixture: &str, dir: &Path, id: &str) -> Value {
-        let mut v: Value = serde_json::from_str(fixture).unwrap();
-        v["session_id"] = json!(id);
-        v["transcript_path"] = json!(
-            dir.join(".qwen")
-                .join("projects")
-                .join("c--work-app")
-                .join("chats")
-                .join(format!("{id}.jsonl"))
-                .to_string_lossy()
-        );
-        v["cwd"] = json!(dir.to_string_lossy());
-        v
-    }
-
+    /// A recognised harness's hook events link no session and ask for no copy, Qwen Code's and Copilot CLI's included
+    /// (an older Marshell linked theirs): History keeps no row of one.
     #[test]
-    fn qwen_is_linked_by_its_first_event() {
+    fn a_recognised_harness_event_links_nothing() {
         let home = tempfile::tempdir().unwrap();
         let history = History::open(home.path());
-        // `Stop` is not a start: the first event that names the session links it, and a turn end asks for a copy.
-        let body = qwen_body(QWEN_STOP, home.path(), ID);
-        assert!(
-            history
-                .note_event("qwen", "t1", Some("t1-1000.cast"), &body, 1000, None)
-                .is_some()
-        );
-        let row = history.get("qwen", ID).unwrap().unwrap();
-        assert_eq!((row.tab_id.as_str(), row.client), ("t1", Client::Marshell));
-        assert_eq!(row.transcript_path, body["transcript_path"].as_str().unwrap());
-        assert_eq!((row.started_ms, row.updated_ms), (1000, 1000));
-        assert_eq!(history.latest_for_tab_of("t1", "qwen").unwrap().session_id, ID);
-        assert_eq!(history.latest_for_tab_of("t1", "claude"), None);
-        let meta = crate::history::archive::read_meta(home.path(), "qwen", ID)
-            .unwrap()
-            .unwrap();
-        assert_eq!((meta.agent.as_str(), meta.tab_id.as_str()), ("qwen", "t1"));
-        assert_eq!(meta.recordings.len(), 1);
-        // Later events of the same session in the tab that are not copy events change nothing and ask for no copy.
-        let later = qwen_body(QWEN_START, home.path(), ID);
-        assert_eq!(history.note_event("qwen", "t1", None, &later, 2000, None), None);
-        assert_eq!(history.get("qwen", ID).unwrap().unwrap().updated_ms, 1000);
-        // A transcript outside `chats`, or with the wrong id, links nothing.
-        let mut hostile = qwen_body(QWEN_START, home.path(), "00000000-0000-4000-8000-000000000002");
-        hostile["transcript_path"] = json!(home.path().join("x.jsonl").to_string_lossy());
-        assert_eq!(history.note_event("qwen", "t1", None, &hostile, 3000, None), None);
-        assert!(
-            history
-                .get("qwen", "00000000-0000-4000-8000-000000000002")
-                .unwrap()
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn a_qwen_session_the_tab_went_back_to_is_its_latest_again() {
-        const B: &str = "00000000-0000-4000-8000-000000000002";
-        let home = tempfile::tempdir().unwrap();
-        let history = History::open(home.path());
-        history.note_event(
-            "qwen",
-            "t1",
-            Some("t1-1000.cast"),
-            &qwen_body(QWEN_STOP, home.path(), ID),
-            1000,
-            None,
-        );
-        history.note_event("qwen", "t1", None, &qwen_body(QWEN_STOP, home.path(), B), 2000, None);
-        assert_eq!(history.latest_for_tab_of("t1", "qwen").unwrap().session_id, B);
-        // The tab goes back to the first chat: its event makes it the latest again.
-        history.note_event("qwen", "t1", None, &qwen_body(QWEN_START, home.path(), ID), 3000, None);
-        assert_eq!(history.latest_for_tab_of("t1", "qwen").unwrap().session_id, ID);
-    }
-
-    /// What the core hands the recorder for Copilot's session `id`: `copilot::link_body` of a hook body, with
-    /// Copilot's transcript under `dir`.
-    fn copilot_body(dir: &Path, id: &str, event: &str) -> Value {
-        crate::agents::copilot::link_body(
-            &json!({"sessionId": id, "cwd": dir.to_string_lossy(), "hook_event_name": event}),
-            &dir.join(".copilot"),
-        )
-        .unwrap()
-    }
-
-    #[test]
-    fn copilot_is_linked_by_its_first_event() {
-        const B: &str = "00000000-0000-4000-8000-000000000002";
-        let home = tempfile::tempdir().unwrap();
-        let history = History::open(home.path());
-        // Whatever the first event is, it links the session; an `agentStop` is a turn end, so it asks for a copy.
-        let body = copilot_body(home.path(), ID, "agentStop");
-        assert!(
-            history
-                .note_event("copilot", "t1", Some("t1-1000.cast"), &body, 1000, None)
-                .is_some()
-        );
-        let row = history.get("copilot", ID).unwrap().unwrap();
-        assert_eq!((row.tab_id.as_str(), row.client), ("t1", Client::Marshell));
-        assert_eq!(row.transcript_path, body["transcript_path"].as_str().unwrap());
-        assert!(row.transcript_path.ends_with("events.jsonl"));
-        assert_eq!((row.started_ms, row.updated_ms), (1000, 1000));
-        assert_eq!(history.latest_for_tab_of("t1", "copilot").unwrap().session_id, ID);
-        assert_eq!(history.latest_for_tab_of("t1", "claude"), None);
-        let meta = crate::history::archive::read_meta(home.path(), "copilot", ID)
-            .unwrap()
-            .unwrap();
-        assert_eq!((meta.agent.as_str(), meta.tab_id.as_str()), ("copilot", "t1"));
-        // The session's end asks for a copy too, and moves the row.
-        let later = copilot_body(home.path(), ID, "sessionEnd");
-        assert!(history.note_event("copilot", "t1", None, &later, 2000, None).is_some());
-        assert_eq!(history.get("copilot", ID).unwrap().unwrap().updated_ms, 2000);
-        // A session the tab goes on under (`/clear`) is its latest, and the tab going back makes the first one so again.
-        history.note_event(
-            "copilot",
-            "t1",
-            None,
-            &copilot_body(home.path(), B, "agentStop"),
-            3000,
-            None,
-        );
-        assert_eq!(history.latest_for_tab_of("t1", "copilot").unwrap().session_id, B);
-        history.note_event(
-            "copilot",
-            "t1",
-            None,
-            &copilot_body(home.path(), ID, "agentStop"),
-            4000,
-            None,
-        );
-        assert_eq!(history.latest_for_tab_of("t1", "copilot").unwrap().session_id, ID);
-        // A transcript outside `session-state`, or a distro, links nothing.
-        let mut hostile = copilot_body(home.path(), "00000000-0000-4000-8000-000000000003", "agentStop");
-        hostile["transcript_path"] = json!(home.path().join("x.jsonl").to_string_lossy());
-        assert_eq!(history.note_event("copilot", "t1", None, &hostile, 5000, None), None);
-        assert!(
-            history
-                .get("copilot", "00000000-0000-4000-8000-000000000003")
-                .unwrap()
-                .is_none()
-        );
+        let chat = home
+            .path()
+            .join(".qwen/projects/c--work-app/chats")
+            .join(format!("{ID}.jsonl"));
+        let log = home.path().join(".copilot/session-state").join(ID).join("events.jsonl");
+        for (agent, event, path) in [
+            ("qwen", "Stop", &chat),
+            ("qwen", "SessionStart", &chat),
+            ("copilot", "agentStop", &log),
+            ("copilot", "sessionStart", &log),
+            ("cursor", "Stop", &chat),
+        ] {
+            let body = json!({
+                "hook_event_name": event, "session_id": ID, "sessionId": ID,
+                "transcript_path": path.to_string_lossy(), "cwd": home.path().to_string_lossy(),
+            });
+            assert_eq!(
+                history.note_event(agent, "t1", Some("t1-1000.cast"), &body, 1000, None),
+                None,
+                "{agent} {event}"
+            );
+            assert!(history.get(agent, ID).unwrap().is_none(), "{agent}");
+            assert_eq!(history.latest_for_tab_of("t1", agent), None, "{agent}");
+        }
     }
 
     /// The hook body `agent`'s CLI posts for `event` in tab `t1`, for a session whose transcript is under `dir`.
@@ -1713,8 +1599,6 @@ mod tests {
         let mut body = match agent {
             "claude" => body(STOP, dir, id),
             "codex" => codex_body(CODEX_END, dir, id),
-            "qwen" => qwen_body(QWEN_STOP, dir, id),
-            "copilot" => copilot_body(dir, id, event),
             "antigravity" => agy_body(AGY_PRE, event, dir, id),
             other => panic!("no body for {other}"),
         };
@@ -1737,25 +1621,11 @@ mod tests {
             ("codex", "UserPromptSubmit", false),
             ("codex", "PostToolUse", false),
             ("codex", "StopFailure", false),
-            ("qwen", "Stop", true),
-            ("qwen", "StopFailure", true),
-            ("qwen", "SessionEnd", true),
-            ("qwen", "SessionStart", false),
-            ("qwen", "Notification", false),
-            ("copilot", "agentStop", true),
-            ("copilot", "errorOccurred", true),
-            ("copilot", "sessionEnd", true),
-            ("copilot", "sessionStart", false),
-            ("copilot", "postToolUse", false),
-            ("copilot", "statusLine", false),
-            ("copilot", "Stop", false),
             ("antigravity", "Stop", false),
             ("antigravity", "PostInvocation", false),
             ("other", "Stop", false),
             // The table itself, without a body.
             ("claude", "SessionStart", false),
-            ("qwen", "agentStop", false),
-            ("copilot", "StopFailure", false),
             ("codex", "agentStop", false),
         ];
         for &(agent, event, expected) in table {
@@ -1775,24 +1645,13 @@ mod tests {
         }
     }
 
-    // Each CLI's own transcript, as its fixture has it: Codex's rollout, Qwen Code's chat, Copilot CLI's event log.
+    // Codex's own transcript, as its fixture has it.
     const CODEX_TUI: &str = include_str!("../../tests/fixtures/codex/tui.jsonl");
-    const QWEN_CHAT: &str =
-        include_str!("../../tests/fixtures/qwen/transcripts/0.26.5/00000000-0000-4000-8000-000000000002.jsonl");
-    const COPILOT_LOG: &str =
-        include_str!("../../tests/fixtures/copilot/transcripts/1.0.106/00000000-0000-4000-8000-000000000001.jsonl");
 
-    /// `(agent, session id, fixture text, turn-end event)` for each CLI whose tab conversations are copied.
-    const TAB_CLIS: [(&str, &str, &str, &str); 3] = [
-        ("codex", "00000000-0000-4000-8000-0000000000c1", CODEX_TUI, "Stop"),
-        ("qwen", "00000000-0000-4000-8000-000000000002", QWEN_CHAT, "Stop"),
-        (
-            "copilot",
-            "00000000-0000-4000-8000-000000000001",
-            COPILOT_LOG,
-            "agentStop",
-        ),
-    ];
+    /// `(agent, session id, fixture text, turn-end event)` for each CLI, beside Claude Code, whose tab conversations
+    /// are copied when a turn ends.
+    const TAB_CLIS: [(&str, &str, &str, &str); 1] =
+        [("codex", "00000000-0000-4000-8000-0000000000c1", CODEX_TUI, "Stop")];
 
     /// The turn-end body of `agent`'s session `id`, with `text` written where the body names its transcript.
     fn written_turn_end(agent: &str, event: &str, src: &Path, id: &str, text: &str) -> (Value, PathBuf) {
@@ -1804,7 +1663,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_tab_copy_fills_the_row_for_codex_qwen_and_copilot() {
+    async fn a_tab_copy_fills_the_row_for_codex() {
         for (agent, id, text, event) in TAB_CLIS {
             let (home, src) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
             let history = Arc::new(History::open(home.path()));
@@ -1866,15 +1725,15 @@ mod tests {
     fn a_wsl_tab_copy_keeps_its_distro() {
         // The share can't exist in a test, and `copy_transcript` reads the path as it is: a local file stands in.
         let (home, src) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let (_, id, text, event) = TAB_CLIS[2];
-        let (body, _) = written_turn_end("copilot", event, src.path(), id, text);
+        let (_, id, text, event) = TAB_CLIS[0];
+        let (body, _) = written_turn_end("codex", event, src.path(), id, text);
         // The row the hook left (linked by its first event), whatever that event asks for.
         let history = History::open(home.path());
-        history.note_event("copilot", "t1", None, &body, 1000, None);
-        let mut meta = history.get("copilot", id).unwrap().unwrap();
+        history.note_event("codex", "t1", None, &body, 1000, None);
+        let mut meta = history.get("codex", id).unwrap().unwrap();
         meta.distro = Some("Ubuntu".into());
         crate::history::archive::copy_transcript(home.path(), &meta).unwrap();
-        let stored = crate::history::archive::read_meta(home.path(), "copilot", id)
+        let stored = crate::history::archive::read_meta(home.path(), "codex", id)
             .unwrap()
             .unwrap();
         assert_eq!(stored.distro.as_deref(), Some("Ubuntu"));
@@ -2089,13 +1948,8 @@ mod tests {
 
     const CLAUDE_CHAT: &str = include_str!("../../tests/fixtures/claude/transcripts/2.1.309/basic.jsonl");
 
-    /// `(agent, session id, fixture text)` of the four CLIs whose tab conversations are copied.
-    const PASS_CLIS: [(&str, &str, &str); 4] = [
-        ("claude", ID, CLAUDE_CHAT),
-        ("codex", TAB_CLIS[0].1, CODEX_TUI),
-        ("qwen", TAB_CLIS[1].1, QWEN_CHAT),
-        ("copilot", TAB_CLIS[2].1, COPILOT_LOG),
-    ];
+    /// `(agent, session id, fixture text)` of the CLIs whose tab conversations are copied.
+    const PASS_CLIS: [(&str, &str, &str); 2] = [("claude", ID, CLAUDE_CHAT), ("codex", TAB_CLIS[0].1, CODEX_TUI)];
 
     /// Notes `agent`'s session start in tab `t1` (so a row and a sidecar exist and no copy does) and writes the
     /// transcript it names, from `text`, under `dir`.
@@ -2103,8 +1957,6 @@ mod tests {
         let start = match agent {
             "claude" => body(START, dir, id),
             "codex" => codex_body(CODEX_START, dir, id),
-            "qwen" => qwen_body(QWEN_START, dir, id),
-            "copilot" => copilot_body(dir, id, "sessionStart"),
             other => panic!("no start for {other}"),
         };
         assert_eq!(history.note_event(agent, "t1", None, &start, 1000, None), None);
@@ -2206,12 +2058,12 @@ mod tests {
     fn it_skips_a_transcript_that_is_gone() {
         let (home, src) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let history = History::open(home.path());
-        let id = PASS_CLIS[2].1;
-        let path = linked(&history, "qwen", src.path(), id, QWEN_CHAT);
+        let id = PASS_CLIS[1].1;
+        let path = linked(&history, "codex", src.path(), id, CODEX_TUI);
         std::fs::remove_file(&path).unwrap();
         assert_eq!(history.copy_uncopied(&no_distro_waits), 0);
-        assert_eq!(history.entry("qwen", id).unwrap().unwrap().turns, 0);
-        assert!(!archive_file(home.path(), "qwen", id).exists());
+        assert_eq!(history.entry("codex", id).unwrap().unwrap().turns, 0);
+        assert!(!archive_file(home.path(), "codex", id).exists());
     }
 
     #[test]

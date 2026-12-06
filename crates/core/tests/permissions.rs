@@ -1373,59 +1373,6 @@ fn qwen_deny(message: &str) -> serde_json::Value {
 }
 
 #[tokio::test]
-async fn a_qwen_permission_request_is_held_for_a_card() {
-    use marshell_protocol::api::LiveState;
-    let (app, st) = qwen_app(Duration::from_secs(30), "0.26.5");
-    let hook = spawn_agent_hook("qwen", &app, Some("q1"), qwen_request());
-    let entry = wait_one(&app).await;
-    assert_eq!(
-        (entry["agent"].as_str(), entry["tab"].as_str()),
-        (Some("qwen"), Some("q1"))
-    );
-    assert!(!hook.is_finished());
-    let views = st.permission_views();
-    assert_eq!(views.len(), 1);
-    assert_eq!(views[0].always_rule, None);
-    assert!(matches!(
-        &views[0].detail,
-        marshell_protocol::hook::PermissionDetail::Write { path, .. } if path.ends_with("proj6/b.txt")
-    ));
-    let live = live_of(&st, "q1");
-    assert_eq!(live.state, LiveState::NeedsPermission);
-    assert!(live.phrase.starts_with("Wants to edit"), "{}", live.phrase);
-    decide(&app, &rid_of(&entry), r#"{"behavior":"deny"}"#).await;
-    assert_eq!(hook.await.unwrap().0, StatusCode::OK);
-}
-
-#[tokio::test]
-async fn allow_from_the_card_answers_qwen() {
-    let (app, st) = qwen_app(Duration::from_secs(30), "0.26.5");
-    let hook = spawn_agent_hook("qwen", &app, Some("q1"), qwen_request());
-    let rid = rid_of(&wait_one(&app).await);
-    decide(&app, &rid, r#"{"behavior":"allow"}"#).await;
-    let answer = hook.await.unwrap();
-    assert_eq!(answer.0, StatusCode::OK);
-    assert_eq!(answer.1.as_deref(), Some("application/json"));
-    assert_eq!(answer_json(&answer), qwen_allow());
-    assert_eq!(
-        live_of(&st, "q1").state,
-        marshell_protocol::api::LiveState::Working,
-        "the row stops asking at once"
-    );
-
-    // A deny carries the person's words, or Marshell's own text.
-    for (body, message) in [
-        (r#"{"behavior":"deny","message":"Not now"}"#, "Not now"),
-        (r#"{"behavior":"deny"}"#, "Denied in Marshell."),
-    ] {
-        let hook = spawn_agent_hook("qwen", &app, Some("q1"), qwen_request());
-        let rid = rid_of(&wait_one(&app).await);
-        decide(&app, &rid, body).await;
-        assert_eq!(answer_json(&hook.await.unwrap()), qwen_deny(message));
-    }
-}
-
-#[tokio::test]
 async fn always_allow_on_a_qwen_card_is_refused_and_the_card_stays() {
     let (app, _) = qwen_app(Duration::from_secs(30), "0.26.5");
     let hook = spawn_agent_hook("qwen", &app, Some("q1"), qwen_request());
@@ -1552,12 +1499,9 @@ async fn a_qwen_card_still_works_on_an_unrecorded_version() {
 // An approve card is held only in a tab that runs the requesting agent, for every CLI.
 
 /// The agent each holding CLI is, with the request it posts.
-fn holding_requests() -> [(&'static str, serde_json::Value); 3] {
-    [
-        ("claude", bash_request()),
-        ("codex", codex_request("npm test")),
-        ("qwen", qwen_request()),
-    ]
+fn holding_requests() -> [(&'static str, serde_json::Value); 2] {
+    // The supported harnesses with an approval hook. A recognised harness's hooks mark no tab (#356).
+    [("claude", bash_request()), ("codex", codex_request("npm test"))]
 }
 
 #[tokio::test]
