@@ -18,9 +18,14 @@ describe("sidebar toggle button", () => {
     expect(css).toMatch(/@media \(hover: hover\) and \(pointer: fine\)\s*\{[^@]*\.window__sidebar-toggle:hover/);
     expect(css.replace(/@media \(hover: hover\) and \(pointer: fine\)\s*\{[^@]*?\n\}/g, "")).not.toMatch(/\.window__sidebar-toggle:hover/);
   });
-  it("lets the palette button shrink and clip its text at the 200 px sidebar", () => {
-    expect(rule(".window__palette")).toMatch(/min-inline-size:\s*0/);
-    expect(rule(".window__palette span")).toMatch(/text-overflow:\s*ellipsis/);
+  it("makes the palette button a fixed 32 by 28 icon target, in the expanded bar as in the rail", () => {
+    const palette = rule(".window__palette");
+    expect(palette).toMatch(/flex:\s*none/);
+    expect(palette).toMatch(/block-size:\s*28px/);
+    expect(palette).toMatch(/inline-size:\s*32px/);
+    expect(palette).toMatch(/margin-inline-start:\s*var\(--space-1\)/);
+    expect(css).not.toMatch(/\.window__palette span/);
+    expect(css).not.toMatch(/\.window\[data-mode="rail"\]\s+\.window__palette/);
   });
   it("sizes the rail's bar column to its content, the expanded one to the sidebar", () => {
     expect(css).toMatch(/\.window\[data-mode="rail"\]\s+\.window__bar\s*\{[^}]*grid-template-columns:\s*max-content minmax\(0, 1fr\) auto/);

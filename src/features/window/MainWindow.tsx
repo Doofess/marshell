@@ -19,7 +19,7 @@ import { ScriptedTerminal } from "../terminal/ScriptedTerminal";
 import { SHELL_SIZE, shellSession } from "../terminal/scriptedShell";
 import type { TerminalThemeSetting } from "../terminal/terminalTheme";
 import { COMPOSER, DRAWER, STATUS_BAR_HEIGHT, SIDEBAR, drawerPlacement, sidebarWidth as widthFor, type SidebarMode, type SidebarPref } from "./layout";
-import { SearchIcon } from "./SearchIcon";
+import { CommandIcon } from "./CommandIcon";
 import { SidebarIcon } from "./SidebarIcon";
 import { PanelIcon } from "./PanelIcon";
 import { isTool } from "../../components/AgentMark/kinds";
@@ -479,10 +479,9 @@ export function MainWindow({
           )}
           {mode !== "focus" && (
             <>
-              {/* The words go in the expanded bar; the rail's column has room for the icon only. */}
+              {/* Icon only, in the expanded bar and in the rail: the Command key symbol, with the name in aria-label and the tooltip. */}
               <button type="button" className="window__palette" data-nav-top="palette" aria-label="Command palette" title={`Search terminals, projects and commands (${shortcutLabel(commandById("palette").binding!, os)})`} onClick={onPalette}>
-                <SearchIcon />
-                {mode === "expanded" && <span>Command palette</span>}
+                <CommandIcon />
               </button>
               {/* aria-disabled, not disabled: the button keeps its place in the tab order and says why it does nothing. */}
               <button type="button" className="window__sidebar-toggle" data-nav-top="sidebar" aria-label="Sidebar" aria-expanded={mode === "expanded"} aria-disabled={blocked || undefined} title={blocked ? "Widen the window to open the sidebar" : mode === "expanded" ? "Collapse sidebar" : "Expand sidebar"} onClick={blocked ? undefined : onToggleSidebar}>
