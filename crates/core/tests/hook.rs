@@ -2142,21 +2142,6 @@ fn copilot_state(version: Option<&str>) -> AppState {
         .with_copilot_end_hold(std::time::Duration::from_millis(200))
 }
 
-/// Polls until the tab's row reads `want`, for at most 5 s, and answers whether it did. The hold a Copilot end waits is
-/// short in tests, but a slow machine must not fail them.
-async fn wait_for_live(st: &AppState, tab: &str, want: LiveState) -> bool {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    loop {
-        if row(st, tab).live.is_some_and(|live| live.state == want) {
-            return true;
-        }
-        if std::time::Instant::now() >= deadline {
-            return false;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
-}
-
 /// A row that runs Copilot in `cwd`, with no process: enough for a hook to name an open tab.
 fn reserve_copilot(st: &AppState, cwd: &std::path::Path) -> String {
     st.registry().reserve(
@@ -2232,14 +2217,6 @@ async fn submit_copilot(app: &axum::Router, tab: &str, prompt: &str) -> (StatusC
 }
 
 const COPILOT_A: &str = "00000000-0000-4000-8000-000000000001";
-const COPILOT_B: &str = "00000000-0000-4000-8000-000000000009";
-
-/// The recorded status line `name` as session `id` reports it.
-fn copilot_statusline_of(name: &str, id: &str) -> serde_json::Value {
-    let mut body = copilot_statusline_body(name);
-    body["session_id"] = id.into();
-    body
-}
 
 /// The session id the core has linked the tab to, if any.
 fn copilot_linked(st: &AppState, tab: &str) -> Option<String> {
@@ -2492,67 +2469,6 @@ fn wsl_copilot_state() -> AppState {
     state_with(Some(KNOWN), vec![sleeper_profile(), wsl_profile()])
         .with_wsl_version(Some(COPILOT.into()))
         .with_copilot_home(tempfile::tempdir().unwrap().keep())
-}
-
-// `/clear` in a Copilot tab inside WSL (issue #154): it sends the same requested `sessionEnd` as `/exit`, and the status
-// line naming the new session follows. The end waits out the hold, as a Windows tab's does.
-
-/// How long a requested end waits in these tests: long enough that the samples taken inside the window can't race its end
-/// on a loaded machine.
-const WSL_HOLD: std::time::Duration = std::time::Duration::from_millis(1500);
-
-/// A WSL state whose requested Copilot end waits `hold`.
-fn wsl_copilot_hold_state(hold: std::time::Duration) -> AppState {
-    wsl_copilot_state().with_copilot_end_hold(hold)
-}
-
-/// A WSL tab where `copilot` was typed into the shell: a hook of session A marked the row (it has no agent of its own).
-async fn typed_copilot_tab(app: &axum::Router, st: &AppState) -> String {
-    let tab = start_shell(app, "wsl-ubuntu").await;
-    post_copilot(app, &tab, "userPromptSubmitted", "userPromptSubmitted").await;
-    let live = row(st, &tab).live.map(|l| l.state);
-    assert_eq!(
-        (foreground_agent(st, &tab).as_deref(), live),
-        (Some("copilot"), Some(LiveState::Working))
-    );
-    tab
-}
-
-/// A WSL tab launched as Copilot: the row has an agent, so no hook marks it.
-async fn launched_copilot_tab(app: &axum::Router, st: &AppState) -> String {
-    let p = project();
-    st.registry().reserve(
-        "wsl-copilot-tab",
-        marshell_core::registry::Relaunch {
-            elevated: false,
-            profile_id: "wsl-ubuntu".into(),
-            agent: Some("copilot".into()),
-            cwd: p.repo.to_string_lossy().into_owned(),
-            mode: None,
-            name: "Copilot".into(),
-            preset: None,
-        },
-    );
-    let tab = "wsl-copilot-tab".to_string();
-    assert_eq!(st.wsl_distro_of_tab(&tab).as_deref(), Some(DISTRO));
-    post_copilot(app, &tab, "sessionStart", "sessionStart").await;
-    let info = row(st, &tab);
-    assert_eq!(
-        (info.agent.as_deref(), info.live.map(|l| l.state)),
-        (Some("copilot"), Some(LiveState::Idle))
-    );
-    tab
-}
-
-/// What the row shows: the agent its foreground names and its live state.
-fn shown(st: &AppState, tab: &str) -> (Option<String>, Option<LiveState>) {
-    let info = row(st, tab);
-    (info.foreground.and_then(|f| f.agent), info.live.map(|l| l.state))
-}
-
-/// `/clear`'s end of session A, with the reason Copilot gives for it.
-fn clear_end() -> serde_json::Value {
-    copilot_end_of(COPILOT_A, "sessionEnd")
 }
 
 /// The recorded Copilot end `name` as an end of session `id`, with `event` as its event name and no transcript path.

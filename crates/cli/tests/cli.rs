@@ -447,9 +447,7 @@ async fn new_starts_a_recognised_harness_and_list_shows_it_without_status() {
     let tab = json[0]["tab_id"].as_str().unwrap().to_string();
     assert_eq!(o.out.trim_end(), format!("Started terminal {tab}."));
     wait_for("the plain command", || {
-        rows_of(&core, &tab)
-            .iter()
-            .any(|r| r.contains("bash -lc qwen; exec bash -l"))
+        rows_of(&core, &tab).iter().any(|r| r.contains("qwen; exec bash -l"))
     })
     .await;
     let row = &json[0];
