@@ -136,7 +136,7 @@ async fn a_recognised_harness_starts_as_its_plain_command() {
             .as_str()
             .unwrap()
             .to_string();
-        wait_for_screen(&state, &tab, &format!("-c {program}; exec")).await;
+        wait_for_screen(&state, &tab, &format!("-c {program}; printf")).await;
         let row = row_of(&sessions(&app).await, &tab);
         assert_eq!(row["agent"], agent);
         assert!(row["mode"].is_null(), "{agent}: {row}");
@@ -190,7 +190,7 @@ async fn a_recognised_harness_restarts_and_resumes_as_its_plain_command() {
         );
         let res = restart(&app, &tab, "plan").await;
         assert_eq!(res.status(), StatusCode::OK, "{agent}: {}", json_of(res).await);
-        wait_for_screen(&state, &tab, &format!("-c {program}; exec")).await;
+        wait_for_screen(&state, &tab, &format!("-c {program}; printf")).await;
         assert!(row_of(&sessions(&app).await, &tab)["mode"].is_null(), "{agent}");
         wait_until_stopped(&app, &tab).await;
         stop(&state, &tab);
@@ -209,7 +209,7 @@ async fn a_recognised_harness_restarts_and_resumes_as_its_plain_command() {
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK, "{agent}: {}", json_of(res).await);
-        wait_for_screen(&state, &tab, &format!("-c {program}; exec")).await;
+        wait_for_screen(&state, &tab, &format!("-c {program}; printf")).await;
         assert!(row_of(&sessions(&app).await, &tab)["mode"].is_null(), "{agent}");
         stop(&state, &tab);
     }

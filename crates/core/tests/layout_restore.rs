@@ -318,7 +318,7 @@ async fn an_ended_recognised_harness_tab_starts_again_as_its_plain_command() {
             .unwrap();
         let status = res.status();
         assert_eq!(status, StatusCode::OK, "{id}: {}", json_of(res).await);
-        wait_for_screen(&state, id, &format!("-c {program}; exec")).await;
+        wait_for_screen(&state, id, &format!("-c {program}; printf")).await;
         let rows = sessions(&app).await;
         let row = rows["sessions"]
             .as_array()
@@ -353,7 +353,7 @@ async fn an_ended_recognised_harness_tab_starts_again_as_its_plain_command() {
     let reopened = json_of(res).await;
     assert_eq!(status, StatusCode::OK, "{reopened}");
     let new_tab = reopened["tab_id"].as_str().unwrap();
-    wait_for_screen(&state, new_tab, "-c cursor-agent; exec").await;
+    wait_for_screen(&state, new_tab, "-c cursor-agent; printf").await;
     let rows = sessions(&app).await;
     let row = rows["sessions"]
         .as_array()
