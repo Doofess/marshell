@@ -67,6 +67,7 @@ The lead's section.
 
 Each ticket stays inside one area of the roster table (Roster), so one spawn builds it, and its title starts with that area ("Shell:", "Side pane:", "Setup:").
 - A slice that crosses areas becomes one ticket per area, joined by "Blocked by" edges. The slice's end-to-end check is an acceptance criterion of its last ticket, the one the others block.
+- From 2026-12-06 a ticket changes one language, since builders run by language (Running agents). Work in one area that changes Rust and TypeScript becomes a Rust ticket and a TypeScript ticket, the TypeScript one "Blocked by" the Rust one, whose types reach it through `src/generated/`. Tickets cut before then stay as they are.
 - Tickets in one spec that change the same shared file block each other.
 - A code ticket's own doc lines stay in that ticket, with its builder.
 - A criterion that needs the real app reads "needs a live check".
@@ -91,7 +92,8 @@ The lead's section. A spec runs as "How work closes" in `docs/agents/issue-track
 The lead's section.
 
 - **You build nothing but a one-line doc fix,** and do lookups yourself: every other change to the repo, a one-commit fix included, goes to the agent whose area it is (Roster). Brief it with the ticket, the integration branch and pointers; its file holds its area's commands, pitfalls and guards. Beside the roster you keep `Explore`, `Plan`, `general-purpose`, `agy-ask`, `marshell-ship` and the pre-merge gate.
-- **Three to four agents run at once,** in the background, wherever they can't collide. Each writer works in a worktree of its own (`isolation: worktree`), which `worktree.baseRef: "head"` starts at your HEAD, so a spec's session sits on its integration branch. The merger works in your checkout, so one merger runs at a time and the tree stays clean while it does.
+- **Agents run three to four at once,** in the background, wherever they can't collide. Each writer works in a worktree of its own (`isolation: worktree`), which `worktree.baseRef: "head"` starts at your HEAD, so a spec's session sits on its integration branch. The merger works in your checkout, so one merger runs at a time and the tree stays clean while it does.
+- **At most two builders run at once, both on Rust tickets or both on TypeScript tickets: never a Rust builder beside a TypeScript one.** This narrows the global rules' parallel count for builders alone. Why: each builder's worktree starts its own language servers (rust-analyzer, tsc), and the mix ran the PC out of memory on 2026-12-06 (#334). A ticket that changes both languages counts as both, so its builder runs alone; a small fix that can't sensibly split counts by the language it mostly changes.
 - **The cargo lock:** one machine-wide lock with one slot at `-j 4`, which a project hook (`route-cargo.mjs`) applies to every agent and to you; what waits on it, and why, is `AGENTS.md` (Commands). A shared target folder breaks tests because they compile in another worktree's manifest path. The slot count rises only after a measured run.
 - A subagent sees nothing of this conversation and can't ask the owner. A question in its report is yours to answer from the spec, or to take to the owner.
 - A report arrives as a notification in a later turn. Until then its ticket isn't done, nothing that depends on it starts, and the owner isn't told it is.
