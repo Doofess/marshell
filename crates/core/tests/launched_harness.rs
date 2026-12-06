@@ -33,8 +33,8 @@ fn stand_in_dir() -> tempfile::TempDir {
 }
 
 /// An own agent whose command is the stand-in by its full path. Its modes are fake-agent's commands: Manual exits at
-/// once, Plan runs for `LIFE` seconds, Auto edit prints `forged` end marks before it runs for `LIFE` seconds, and Full
-/// auto runs for a minute.
+/// once, Plan runs for `LIFE` seconds, Auto edit prints `forged` end marks before it runs for `LIFE` seconds, Full
+/// auto runs for a minute, and Bypass catches Ctrl+C, as a harness does, and exits on its own after four seconds.
 fn own_agent(home: &Path, program: &Path) {
     let own = serde_json::json!({
         "id": "stand-in", "name": "Stand in", "cli": "Stand in", "mark": "copilot",
@@ -45,6 +45,7 @@ fn own_agent(home: &Path, program: &Path) {
             "plan": ["sleep-then-exit", LIFE],
             "auto-edit": ["forge-end", LIFE],
             "full-auto": ["sleep"],
+            "bypass": ["catch-ctrl-c", "4"],
         },
     });
     std::fs::write(
@@ -476,6 +477,53 @@ async fn ctrl_c_in_the_harness_still_reads_as_exited() {
         assert!(
             exited,
             "{id}: the value never said exited after Ctrl+C; screen {text:?}; {results:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_harness_that_catches_ctrl_c_still_runs_until_it_exits() {
+    // A harness takes Ctrl+C itself (to stop a turn) and runs on. The shell sees the Ctrl+C too, and must neither write
+    // the end mark then nor drop it once the harness does exit.
+    allow_ctrl_c_in_children();
+    let mut results = Vec::new();
+    for profile in shells() {
+        let f = fixture(vec![profile.clone()]);
+        let tab = create(&f, &profile.id, "bypass", serde_json::json!({})).await;
+        let start = Instant::now();
+        while !screen(&f.state, &tab).contains("catching") && start.elapsed() < Duration::from_secs(20) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let session = f.state.session(&tab).unwrap();
+        session.write_input(b"\x03".to_vec());
+        let start = Instant::now();
+        while !screen(&f.state, &tab).contains("caught") && start.elapsed() < Duration::from_secs(5) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let caught = screen(&f.state, &tab).contains("caught");
+        let still = session
+            .foreground_chain()
+            .is_some_and(|c| c.iter().any(|p| p == "stand-in-marshell-test"));
+        let during = f.state.registry().harness_running(&tab);
+        let (_, exited) = follow(&f.state, &tab, Duration::from_secs(10)).await;
+        let text = screen(&f.state, &tab);
+        stop(&f.state, &tab);
+        results.push((profile.id, caught, still, during, exited, text));
+    }
+    for (id, caught, still, during, exited, _) in &results {
+        assert!(
+            *caught && *still,
+            "{id}: the stand-in didn't catch Ctrl+C and run on; {results:?}"
+        );
+        assert_eq!(
+            during,
+            &Some(true),
+            "{id}: Ctrl+C read as the harness's end; {results:?}"
+        );
+        assert!(
+            exited,
+            "{id}: the end after a caught Ctrl+C was never seen; {results:?}"
         );
     }
 }
