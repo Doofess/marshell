@@ -262,7 +262,7 @@ SOFTWARE.
 
 ## Lucide's command icon
 
-- Icon: the `command` icon of [Lucide](https://lucide.dev) (ISC), at commit `08b04f84` of <https://github.com/lucide-icons/lucide> (`icons/command.svg`). Lucide lists it as derived from the Feather icon set (MIT), so both notices follow.
+- Icon: the `command` icon of [Lucide](https://lucide.dev) (ISC), at commit `2f44fd7c` of <https://github.com/lucide-icons/lucide> (`icons/command.svg` and `LICENSE`). Lucide lists it as derived from the Feather icon set (MIT), so both notices follow.
 - Drawn inline in the frontend bundle as `src/features/window/CommandIcon.tsx`, the Command key symbol on the palette button in the top bar. Only this one icon is used; the path is unchanged and the stroke width is Marshell's own.
 
 Licence of Lucide:
