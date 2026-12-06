@@ -2,8 +2,9 @@
 //! puts it in the registry as `SessionInfo.foreground`. It also hands the shell panel's shell to
 //! the session list when that shell runs a known agent.
 //!
-//! A session launched as an agent is read too, for one thing: whether another agent has taken the launched one's place in
-//! front (see `displacing_agent`). That is not shown in the row; it decides whose hooks the tab takes.
+//! A session launched as an agent is read too, for two things, neither shown in the row: whether another agent has taken
+//! the launched one's place in front (see `displacing_agent`), which decides whose hooks the tab takes, and whether the
+//! launched harness has exited while its shell stays (see `follow_harness`, read through `Registry::harness_running`).
 //!
 //! A shell session is looked at only if it was not launched as an agent, is running and not paused, and
 //! either has a command running, has never sent a C mark (cmd, and shells without integration), or
@@ -14,6 +15,7 @@ use super::shell_panel::{PANEL_GENERATION, take_and_adopt};
 use crate::agents::manifest::Agents;
 use crate::profiles::detect::{agent_in, agent_of_node_argv, program_of};
 use crate::pty::Session;
+use crate::registry::HarnessTrack;
 use crate::watch::{Watch, watch_for, watch_for_argv};
 use marshell_protocol::api::Foreground;
 use std::sync::Arc;
@@ -32,6 +34,28 @@ enum Target {
     Row { tab: String, generation: u64 },
     /// The shell panel's shell, which has no row.
     Panel { tab: String },
+}
+
+/// A row launched as a harness, as one pass reads it.
+struct Launched {
+    tab: String,
+    generation: u64,
+    /// The harness it was launched as.
+    agent: String,
+    session: Arc<Session>,
+    /// Where its harness was followed to, read for `generation`.
+    track: Option<HarnessTrack>,
+}
+
+fn names_of(chain: &[(u32, String)]) -> Vec<String> {
+    chain.iter().map(|(_, name)| name.clone()).collect()
+}
+
+/// The words of the chain's deepest process. Blocking.
+fn deepest_argv(chain: &[(u32, String)]) -> Option<Vec<String>> {
+    let (pid, _) = chain.last()?;
+    let argv = crate::pty::split_args(&crate::pty::command_line(*pid)?);
+    (!argv.is_empty()).then_some(argv)
 }
 
 /// Starts the watcher on the current runtime. Does nothing outside one.
@@ -85,12 +109,20 @@ async fn tick(st: &AppState, pending: &mut Option<(String, u64, Instant)>) {
         let epoch = session.command_epoch();
         work.push((Target::Panel { tab }, session, epoch));
     }
-    let mut launched: Vec<(String, u64, String, Arc<Session>)> = Vec::new();
+    let mut launched: Vec<Launched> = Vec::new();
     for (tab, generation, agent) in st.0.registry.launched_candidates() {
         if let Some(session) = st.session(&tab)
             && polled(&session, false)
         {
-            launched.push((tab, generation, agent, session));
+            // None when the row moved on to another generation since: its harness is not followed in this pass.
+            let track = st.0.registry.harness_track(&tab, generation);
+            launched.push(Launched {
+                tab,
+                generation,
+                agent,
+                session,
+                track,
+            });
         }
     }
     if work.is_empty() && launched.is_empty() {
@@ -114,12 +146,25 @@ async fn tick(st: &AppState, pending: &mut Option<(String, u64, Instant)>) {
                 (target, session, epoch, reading, watch)
             })
             .collect::<Vec<_>>();
-        // `None` when the chain cannot be read: the row keeps what it had.
+        // One read of the chain for both. `None` when it cannot be read: the row keeps what it had.
         let displacing = launched
             .into_iter()
-            .map(|(tab, generation, agent, session)| {
-                let chain = session.foreground_chain();
-                (tab, generation, chain.map(|c| displacing_agent(&agents, &c, &agent)))
+            .map(|l| {
+                let chain = l.session.foreground_chain_pids();
+                let names = chain.as_deref().map(names_of);
+                let displacing = names.map(|c| displacing_agent(&agents, &c, &l.agent));
+                let harness = match (l.track, l.session.pid(), chain.as_deref()) {
+                    (Some(track), Some(shell), Some(chain)) => {
+                        // The deepest process's words name a harness running as node; needed only until it is seen.
+                        let argv = matches!(track, HarnessTrack::Unseen)
+                            .then(|| deepest_argv(chain))
+                            .flatten();
+                        let next = follow_harness(&agents, &l.agent, track, shell, chain, argv.as_deref());
+                        (next != track).then_some(next)
+                    }
+                    _ => None,
+                };
+                (l.tab, l.generation, l.session, displacing, harness)
             })
             .collect::<Vec<_>>();
         (shells, displacing)
@@ -129,9 +174,16 @@ async fn tick(st: &AppState, pending: &mut Option<(String, u64, Instant)>) {
         *pending = None;
         return;
     };
-    for (tab, generation, displacing) in displacing {
+    for (tab, generation, session, displacing, harness) in displacing {
         if let Some(displacing) = displacing {
             st.0.registry.set_displacing_agent(&tab, generation, displacing);
+        }
+        // Only while the tab still has the shell that was read: a restart moves the row to its new generation before it
+        // takes the old shell out of the map and kills it, so a reading of the old shell dying must not count.
+        if let Some(harness) = harness
+            && st.session(&tab).is_some_and(|now| Arc::ptr_eq(&now, &session))
+        {
+            st.0.registry.set_harness(&tab, generation, harness);
         }
     }
     // The panel's agent in this pass, if any: the tab, the epoch it was read at and what it runs.
@@ -187,6 +239,45 @@ fn displacing_agent(agents: &Agents, chain: &[String], launched: &str) -> Option
     // Only the program the shell itself runs can take its place. An npm Claude runs as `node`, which names no agent, and
     // an agent deeper down is that program's child (its Bash tool's `qwen`), never what the person typed.
     agents.agent_of_exe(chain.first()?)
+}
+
+/// The next step of following the harness a row was launched as (`launched`), from one readable chain of the shell
+/// `shell` (`(pid, name)`, outermost first) and its deepest process's words. The harness is first named, by an
+/// executable in the chain or a node script in the deepest words, and is then the program the shell itself runs
+/// (`chain[0]`): a profile's helper that ran before it is never taken for it. From then on its pid is followed, so a
+/// harness running as `node`, or running a tool below itself, stays there; once the chain no longer holds that pid it
+/// is gone for good. A reading of another shell starts over: the old shell of a restart says nothing about the new.
+fn follow_harness(
+    agents: &Agents,
+    launched: &str,
+    track: HarnessTrack,
+    shell: u32,
+    chain: &[(u32, String)],
+    argv: Option<&[String]>,
+) -> HarnessTrack {
+    let track = match track {
+        HarnessTrack::Seen { shell: s, .. } | HarnessTrack::Gone { shell: s } if s != shell => HarnessTrack::Unseen,
+        track => track,
+    };
+    match track {
+        HarnessTrack::Unseen => {
+            let named = chain
+                .iter()
+                .any(|(_, name)| agents.agent_of_exe(name).as_deref() == Some(launched))
+                || argv.and_then(agent_of_node_argv) == Some(launched);
+            match chain.first() {
+                Some((harness, _)) if named => HarnessTrack::Seen {
+                    shell,
+                    harness: *harness,
+                },
+                _ => HarnessTrack::Unseen,
+            }
+        }
+        HarnessTrack::Seen { harness, .. } if !chain.iter().any(|(pid, _)| *pid == harness) => {
+            HarnessTrack::Gone { shell }
+        }
+        track => track,
+    }
 }
 
 /// What a pass learned about one session: `Some(None)` nothing runs, `Some(Some(_))` a program,
@@ -425,6 +516,66 @@ mod tests {
         }
         // The same holds for another launched agent.
         assert_eq!(displacing_agent(&agents, &names(&["grok", "claude"]), "grok"), None);
+    }
+
+    fn chain(items: &[(u32, &str)]) -> Vec<(u32, String)> {
+        items.iter().map(|(pid, name)| (*pid, name.to_string())).collect()
+    }
+
+    #[test]
+    fn a_launched_harness_is_followed_from_its_first_sighting_to_its_exit() {
+        let agents = Agents::shipped();
+        let follow = |track, shell, c: &[(u32, &str)]| follow_harness(&agents, "claude", track, shell, &chain(c), None);
+        // Before the harness is seen, nothing reads as gone: a shell that has not started it yet runs nothing either.
+        assert_eq!(follow(HarnessTrack::Unseen, 10, &[]), HarnessTrack::Unseen);
+        // A profile's helper that runs before the harness is not the harness.
+        assert_eq!(
+            follow(HarnessTrack::Unseen, 10, &[(20, "oh-my-posh")]),
+            HarnessTrack::Unseen
+        );
+        // The harness is the program the shell itself runs, wherever its name shows in the chain.
+        let seen = HarnessTrack::Seen { shell: 10, harness: 30 };
+        assert_eq!(follow(HarnessTrack::Unseen, 10, &[(30, "claude")]), seen);
+        assert_eq!(follow(HarnessTrack::Unseen, 10, &[(30, "cmd"), (31, "claude")]), seen);
+        // While it runs, whatever runs below it, it is there.
+        assert_eq!(follow(seen, 10, &[(30, "claude"), (40, "git")]), seen);
+        // Gone from the chain, the shell's prompt back or another program typed in its place.
+        let gone = HarnessTrack::Gone { shell: 10 };
+        assert_eq!(follow(seen, 10, &[]), gone);
+        assert_eq!(follow(seen, 10, &[(50, "claude")]), gone);
+        assert_eq!(follow(seen, 10, &[(50, "git")]), gone);
+        // Once gone, it stays gone for this process: typing `claude` again is not the launched harness.
+        assert_eq!(follow(gone, 10, &[(60, "claude")]), gone);
+    }
+
+    #[test]
+    fn an_npm_harness_running_as_node_is_named_by_its_script() {
+        let agents = Agents::shipped();
+        let script = names(&["node", "C:/npm/node_modules/@anthropic-ai/claude-code/cli.js"]);
+        let read = |c: &[(u32, &str)], argv: Option<&[String]>| {
+            follow_harness(&agents, "claude", HarnessTrack::Unseen, 10, &chain(c), argv)
+        };
+        assert_eq!(
+            read(&[(30, "cmd"), (31, "node")], Some(&script)),
+            HarnessTrack::Seen { shell: 10, harness: 30 }
+        );
+        // A node that runs something else is not the harness.
+        let other = names(&["node", "C:/work/server.js"]);
+        assert_eq!(read(&[(30, "node")], Some(&other)), HarnessTrack::Unseen);
+    }
+
+    #[test]
+    fn a_reading_of_another_shell_starts_the_following_over() {
+        // A restart moves the row on before the old shell leaves the map: a reading of the old shell, or one of the new
+        // shell after a reading of the old, must not leave the new process gone.
+        let agents = Agents::shipped();
+        let follow = |track, shell, c: &[(u32, &str)]| follow_harness(&agents, "claude", track, shell, &chain(c), None);
+        let old_seen = HarnessTrack::Seen { shell: 10, harness: 30 };
+        assert_eq!(follow(old_seen, 11, &[]), HarnessTrack::Unseen);
+        assert_eq!(
+            follow(HarnessTrack::Gone { shell: 10 }, 11, &[(70, "claude")]),
+            HarnessTrack::Seen { shell: 11, harness: 70 }
+        );
     }
 
     #[test]

@@ -83,6 +83,20 @@ pub enum MarkRefusal {
     NoTurn,
 }
 
+/// Where the harness a tab was launched as is, as the foreground watcher follows it through one process (generation)
+/// of the tab. Each sighting is tied to the shell's pid, so a reading of another shell (the old one, during a restart)
+/// starts the following over instead of ending it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum HarnessTrack {
+    /// Not seen yet: the shell has not started it, or the watcher could not name it. Counts as running.
+    #[default]
+    Unseen,
+    /// Seen as `harness`, the program the shell `shell` runs.
+    Seen { shell: u32, harness: u32 },
+    /// Seen, then gone from the shell `shell`'s process chain while the shell stays. Final for this process.
+    Gone { shell: u32 },
+}
+
 /// Why `begin_resume` said no.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResumeRefusal {
@@ -121,6 +135,9 @@ pub struct Entry {
     /// Another agent runs in front of a row that was launched as an agent, and the launched one is gone from the
     /// foreground: the agent the watcher saw. The row still says what it was launched as. Not serialized.
     displaced_by: Option<String>,
+    /// Where the harness the row was launched as is, for this process: the foreground watcher follows it
+    /// (`set_harness`), and a restart or resume starts it over. Not part of the row, so not serialized.
+    harness: HarnessTrack,
     /// The row's attention is an agent's own prompt that its status line reported (`agent_prompt`). Looking at the
     /// tab does not clear it. Not serialized.
     agent_prompt: bool,
@@ -197,6 +214,7 @@ impl Entry {
             last_input_ms: None,
             progress_hold: false,
             displaced_by: None,
+            harness: HarnessTrack::Unseen,
             agent_prompt: false,
             listen_pending: Vec::new(),
             foreground_from_hooks: false,
@@ -567,6 +585,7 @@ impl Registry {
                 last_input_ms: None,
                 progress_hold: false,
                 displaced_by: None,
+                harness: HarnessTrack::Unseen,
                 agent_prompt: false,
                 listen_pending: Vec::new(),
                 foreground_from_hooks: false,
@@ -629,6 +648,8 @@ impl Registry {
         entry.info.subfolder = crate::projects::subfolder_of(&entry.spec.cwd, &entry.info.project);
         entry.generation = generation;
         entry.session_started = false;
+        // The new process starts its harness again.
+        entry.harness = HarnessTrack::Unseen;
         // A new process has no turns, and no Mark unread hold.
         entry.info.turns = Default::default();
         entry.turn_state = Default::default();
@@ -671,6 +692,8 @@ impl Registry {
         entry.info.subfolder = crate::projects::subfolder_of(&entry.spec.cwd, &entry.info.project);
         entry.generation = generation;
         entry.session_started = false;
+        // The new process starts its harness again.
+        entry.harness = HarnessTrack::Unseen;
         // A new process has no turns, and no Mark unread hold.
         entry.info.turns = Default::default();
         entry.turn_state = Default::default();
@@ -1686,6 +1709,45 @@ impl Registry {
             && entry.info.agent.is_some()
         {
             entry.displaced_by = agent.filter(|a| entry.info.agent.as_deref() != Some(a.as_str()));
+        }
+    }
+
+    /// Whether the harness the open tab was launched as (a supported or recognised harness, or an own agent) still runs:
+    /// false once it has left its shell's process chain while the shell stays, until a restart or resume starts it
+    /// again, and false while the tab isn't Running. A harness the watcher has not named yet counts as running. None
+    /// for a tab that isn't open or wasn't launched as a harness. Internal: the row (`SessionInfo`) doesn't carry it, and
+    /// a change to it is not broadcast, so a reader polls it (as the notifier's tick does).
+    pub fn harness_running(&self, tab_id: &str) -> Option<bool> {
+        let state = self.state.lock().unwrap();
+        let entry = state.open.iter().find(|e| e.info.tab_id == tab_id)?;
+        entry.info.agent.as_ref()?;
+        Some(entry.info.state == SessionState::Running && !matches!(entry.harness, HarnessTrack::Gone { .. }))
+    }
+
+    /// Where the watcher has followed the open tab's launched harness to, for the process of `generation`. None for an
+    /// old generation, or a tab that isn't open or wasn't launched as a harness.
+    pub(crate) fn harness_track(&self, tab_id: &str, generation: u64) -> Option<HarnessTrack> {
+        let state = self.state.lock().unwrap();
+        state
+            .open
+            .iter()
+            .find(|e| e.info.tab_id == tab_id && e.generation == generation)
+            .filter(|e| e.info.agent.is_some())
+            .map(|e| e.harness)
+    }
+
+    /// Records where the watcher has followed the launched harness to. Ignored for an old `generation`, a row that is
+    /// not Running or one that was not launched as a harness. Not part of the row, so nothing is broadcast.
+    pub(crate) fn set_harness(&self, tab_id: &str, generation: u64, track: HarnessTrack) {
+        let mut state = self.state.lock().unwrap();
+        if let Some(entry) = state
+            .open
+            .iter_mut()
+            .find(|e| e.info.tab_id == tab_id && e.generation == generation)
+            && entry.info.state == SessionState::Running
+            && entry.info.agent.is_some()
+        {
+            entry.harness = track;
         }
     }
 
@@ -2883,6 +2945,51 @@ mod tests {
         reg.set_displacing_agent("agent", generation, Some("grok".into()));
         reg.mark_exited("agent", generation, 0);
         assert_eq!(reg.effective_agent("agent").as_deref(), Some("claude"));
+    }
+
+    #[test]
+    fn a_launched_harness_that_left_its_shell_reads_as_exited_until_a_new_process() {
+        let reg = Registry::new();
+        reg.reserve(
+            "agent",
+            Relaunch {
+                agent: Some("claude".into()),
+                ..relaunch("A")
+            },
+        );
+        reg.reserve("shell", relaunch("B"));
+        let generation = generation_of(&reg, "agent");
+        assert_eq!(reg.harness_running("agent"), Some(true), "just launched");
+        assert_eq!(reg.harness_running("shell"), None, "a plain shell has no harness");
+        assert_eq!(reg.harness_running("nope"), None);
+        let seen = HarnessTrack::Seen { shell: 1, harness: 2 };
+        let gone = HarnessTrack::Gone { shell: 1 };
+        reg.set_harness("agent", generation, seen);
+        assert_eq!(reg.harness_track("agent", generation), Some(seen));
+        assert_eq!(reg.harness_running("agent"), Some(true));
+        let before = reg.snapshot();
+        reg.set_harness("agent", generation, gone);
+        assert_eq!(reg.harness_running("agent"), Some(false));
+        // Nothing visible changes: the row is the same, still launched as the harness.
+        assert_eq!(reg.snapshot(), before);
+        // An old process's reading, and a plain shell row, change nothing.
+        reg.set_harness("agent", generation - 1, HarnessTrack::Unseen);
+        assert_eq!(reg.harness_running("agent"), Some(false));
+        assert_eq!(reg.harness_track("agent", generation - 1), None);
+        reg.set_harness("shell", generation_of(&reg, "shell"), gone);
+        assert_eq!(reg.harness_running("shell"), None);
+
+        // A restart (the mode bar's change too) starts the harness again.
+        let (_, restarted) = reg.begin_restart("agent", SessionMode::Plan).unwrap();
+        assert_eq!(reg.harness_running("agent"), Some(true));
+        assert_eq!(reg.harness_track("agent", restarted), Some(HarnessTrack::Unseen));
+        // So does a Resume of the exited tab, and an exited tab's harness runs no more.
+        reg.set_harness("agent", restarted, gone);
+        reg.mark_exited("agent", restarted, 0);
+        assert_eq!(reg.harness_running("agent"), Some(false));
+        let (_, _, resumed) = reg.begin_resume("agent").unwrap();
+        assert_eq!(reg.harness_running("agent"), Some(true));
+        assert_eq!(reg.harness_track("agent", resumed), Some(HarnessTrack::Unseen));
     }
 
     fn live(state: LiveState) -> LiveStatus {
