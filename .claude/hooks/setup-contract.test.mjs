@@ -1052,18 +1052,29 @@ describe('the instruction files agree with each other and with what the setup do
     assert.ok(loopSkill().includes('OWNER, MEMBER or COLLABORATOR'), 'the loop holds the rule');
   });
 
-  test('at most two builders run at once, of one language, and a new ticket changes one language', () => {
-    // Why: the owner's ruling of 2026-12-06: each builder's worktree starts its own language servers, and a Rust
-    // builder beside a TypeScript builder ran the PC out of memory (#334).
-    const section = (name) => claudeSections().find((s) => s.heading === name).lines.join('\n');
+  test('at most two agents with the LSP tool run at once, of one language, and a new ticket changes one language', () => {
+    // Why: the owner's rulings of 2026-12-06: each such agent's worktree starts its own language servers, and a Rust
+    // job beside a TypeScript job ran the PC out of memory (#334).
+    const section = (name) => {
+      const found = claudeSections().find((s) => s.heading === name);
+      assert.ok(found, `CLAUDE.md has no "${name}" section`);
+      return found.lines.join('\n');
+    };
     const running = section('Running agents');
-    assert.match(running, /At most two builders run at once/);
-    assert.match(running, /never a Rust builder beside a TypeScript one/);
+    assert.match(running, /At most two agents with the LSP tool run at once/);
+    assert.match(running, /never one on Rust beside one on TypeScript/);
+    assert.match(running, /narrows the global rules' three-to-four count/);
+    assert.match(running, /`\.rs` is Rust; `\.ts`, `\.tsx`, `\.js`, `\.mjs`, `\.mts` and `\.cjs` anywhere are TypeScript/);
+    assert.match(running, /touches both runs alone/);
     assert.match(running, /#334/);
-    assert.doesNotMatch(claudeMd(), /Three to four agents run at once/);
+    // The rulings dropped these: a mixed small fix runs alone, and no agent is a special case.
+    assert.doesNotMatch(running, /mostly changes|setup writer counts|docs writer/);
     const routing = section('Ticket routing');
     assert.match(routing, /a ticket changes one language/);
     assert.match(routing, /"Blocked by" the Rust one/);
+    assert.match(routing, /`src\/generated\/`[^.]*count toward neither/);
+    assert.match(routing, /only adds stays a Rust ticket/);
+    assert.match(routing, /breaks TypeScript callers fixes them in the same ticket/);
   });
 
   test("CLAUDE.md's shared line lists every lockfile at the root, and its MCP line names the agents that hold the servers", () => {
@@ -1193,8 +1204,8 @@ describe('the resume cap and the lead\'s MCP line (#277)', () => {
     for (const part of ['An agent is resumed','at most two fix rounds', 'third', 'context', 'a fresh agent of the same kind', 'old branch', 'findings so far', 'scratch files']) {
       assert.ok(rule.includes(part), `the rule lacks "${part}"`);
     }
-    // "two (fix) rounds", not "at most two": Running agents' "At most two builders" is another cap (2026-12-06).
-    assert.equal(claudeMd().match(/two (fix )?rounds/gi)?.length, 1, 'CLAUDE.md states the cap more than once');
+    // Running agents' "At most two agents" is another cap (2026-12-06), so it alone is left out.
+    assert.equal(claudeMd().match(/two (fix )?rounds|at most two(?! (builders|agents))/gi)?.length, 1, 'CLAUDE.md states the cap more than once');
     const loopBody = loopSkill().slice(loopSkill().indexOf('\n---\n', 4) + 5);
     const pointers = { 'ticket-loop': loopBody, 'marshell-reviewer': readAgent('marshell-reviewer').body };
     for (const [name, body] of Object.entries(pointers)) {
