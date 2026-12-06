@@ -3,6 +3,8 @@
 pub mod extensions;
 pub mod hooks;
 pub mod instructions;
+// The instruction library no longer copies into Qwen Code (#358); #360 deletes this module with the adapter.
+#[allow(dead_code)]
 pub(crate) mod library;
 pub mod request;
 pub mod status;

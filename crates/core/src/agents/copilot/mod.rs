@@ -5,6 +5,8 @@ pub mod extensions;
 pub mod hooks;
 pub mod instructions;
 pub mod kept;
+// The instruction library no longer copies into Copilot CLI (#358); #359 deletes this module with the adapter.
+#[allow(dead_code)]
 pub(crate) mod library;
 pub mod notify;
 pub mod status;
