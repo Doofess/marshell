@@ -32,7 +32,7 @@ pub enum Refusal {
 /// (`MARSHELL_LIVE_CHECK=1`, the owner's second ruling of that day) whose `MARSHELL_HOME` names a scratch home
 /// (`paths::scratch_home_from`): then they are `MARSHELL_HOME`,
 /// `MARSHELL_DEFAULT_FOLDER`, the folder `MARSHELL_CLAUDE_SETTINGS` is in, the folders `CLAUDE_CONFIG_DIR`,
-/// `CODEX_HOME`, `COPILOT_HOME` and `QWEN_HOME` name (as each CLI's adapter reads them), and `USERPROFILE` (`HOME`
+/// `CODEX_HOME`, `COPILOT_HOME` and `QWEN_HOME` name (as each CLI reads them), and `USERPROFILE` (`HOME`
 /// elsewhere) when it isn't the real profile. On a plain dev run there are none, so it previews but never writes.
 /// Which roots count, and how a path is matched, is `Guard::fenced`.
 ///
@@ -675,16 +675,24 @@ fn agent_homes_as(
 }
 
 /// The folder each of `COPILOT_HOME`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `QWEN_HOME` names when it is set and not
-/// blank, read by the CLI's own adapter code, with `user_home` for Qwen Code's `~`: the folder that CLI writes to.
+/// blank, with `user_home` for Qwen Code's `~`: the folder that CLI writes to. A supported harness's is read by its
+/// own adapter code. Copilot CLI's and Qwen Code's are read here, as those CLIs read them: they are recognised
+/// harnesses now (#353), and the guard still keeps a dev build out of their real folders.
 fn named_homes(env: &dyn Fn(&str) -> Option<String>, user_home: &Path) -> [(&'static str, Option<PathBuf>); 4] {
-    use crate::agents::{codex, copilot, qwen, skill};
+    use crate::agents::{codex, skill};
     let user_home = user_home.to_path_buf();
-    let set = |name: &str| env(name).is_some_and(|v| !v.trim().is_empty());
+    let named = |name: &str| env(name).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+    let set = |name: &str| named(name).is_some();
+    // Qwen Code's `Storage.resolvePath`: `~`, `~/x` and `~\x` are under the home; anything else is taken as written.
+    let qwen_home = |value: String| match value.as_str() {
+        "~" => user_home.clone(),
+        v => match v.strip_prefix("~/").or_else(|| v.strip_prefix(r"~\")) {
+            Some(tail) => user_home.join(tail),
+            None => PathBuf::from(v),
+        },
+    };
     [
-        (
-            "COPILOT_HOME",
-            set("COPILOT_HOME").then(|| copilot::home(env, &user_home)),
-        ),
+        ("COPILOT_HOME", named("COPILOT_HOME").map(PathBuf::from)),
         (
             "CLAUDE_CONFIG_DIR",
             set("CLAUDE_CONFIG_DIR")
@@ -703,7 +711,7 @@ fn named_homes(env: &dyn Fn(&str) -> Option<String>, user_home: &Path) -> [(&'st
                 })
                 .flatten(),
         ),
-        ("QWEN_HOME", set("QWEN_HOME").then(|| qwen::home(env, &user_home))),
+        ("QWEN_HOME", named("QWEN_HOME").map(qwen_home)),
     ]
 }
 
@@ -1526,6 +1534,40 @@ mod tests {
         assert_eq!(
             moved_agent_homes_as(&vars(&[("COPILOT_HOME", r"D:\w\cp")]), &really),
             vec![PathBuf::from(r"D:\w\cp")]
+        );
+    }
+
+    // #358: Copilot CLI's and Qwen Code's homes are read here, no longer by their adapters, the same way those read them.
+    #[test]
+    fn a_recognised_harnesss_home_is_read_as_that_cli_reads_it() {
+        let home = Path::new(r"C:\Users\me");
+        let homes = |given: &[(&str, &str)]| {
+            let given: Vec<(String, String)> = given.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            let env = move |k: &str| given.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+            named_homes(&env, home)
+                .into_iter()
+                .filter(|(name, _)| matches!(*name, "COPILOT_HOME" | "QWEN_HOME"))
+                .collect::<Vec<_>>()
+        };
+        for (qwen, want) in [
+            ("~", home.to_path_buf()),
+            ("~/q", home.join("q")),
+            (r"~\q", home.join("q")),
+            (r" D:\q ", PathBuf::from(r"D:\q")),
+        ] {
+            let got = homes(&[("COPILOT_HOME", r" D:\c "), ("QWEN_HOME", qwen)]);
+            assert_eq!(
+                got,
+                [
+                    ("COPILOT_HOME", Some(PathBuf::from(r"D:\c"))),
+                    ("QWEN_HOME", Some(want))
+                ],
+                "{qwen}"
+            );
+        }
+        assert_eq!(
+            homes(&[("COPILOT_HOME", "  "), ("QWEN_HOME", "")]),
+            [("COPILOT_HOME", None), ("QWEN_HOME", None)]
         );
     }
 

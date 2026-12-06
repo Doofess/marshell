@@ -23,19 +23,20 @@ pub struct ExtRoots {
     pub claude_settings: PathBuf,
     /// CODEX_HOME or `<home>/.codex`.
     pub codex_home: PathBuf,
-    /// QWEN_HOME or `<home>/.qwen`.
+    /// `<home>/.qwen`. This field, `qwen_runtime` and the `copilot_` ones stay at their defaults, since the Doctor
+    /// reads no recognised harness (#353); they stay only for those adapters' own code until #359 and #360 delete it.
     pub qwen_dir: PathBuf,
     /// Marshell's own `ENABLE_TOOL_SEARCH`, which Claude Code reads when the user settings don't set it.
     pub claude_tool_search: Option<String>,
-    /// `QWEN_RUNTIME_DIR`, else `qwen_dir`: where Qwen Code keeps its chats.
+    /// `qwen_dir`: where Qwen Code keeps its chats.
     pub qwen_runtime: PathBuf,
     /// `<home>/.gemini`.
     pub gemini_dir: PathBuf,
-    /// COPILOT_HOME or `<home>/.copilot`.
+    /// `<home>/.copilot`.
     pub copilot_dir: PathBuf,
-    /// COPILOT_HOME is set and not blank (Copilot CLI then skips `~/.agents/skills`).
+    /// Always false: COPILOT_HOME isn't read.
     pub copilot_home_set: bool,
-    /// COPILOT_OFFLINE is `true`: Copilot CLI loads no built-in server.
+    /// Always false: COPILOT_OFFLINE isn't read.
     pub copilot_offline: bool,
 }
 

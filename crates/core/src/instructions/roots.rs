@@ -8,6 +8,8 @@ pub struct Roots {
     pub claude: PathBuf,
     pub codex: PathBuf,
     pub gemini: PathBuf,
+    /// Qwen Code's and Copilot CLI's folders, at their defaults: the library copies into neither (#353), and they stay
+    /// only for those adapters' own `library.rs` until #359 and #360 delete them.
     pub qwen: PathBuf,
     pub copilot: PathBuf,
     /// The level's user home, which its paths are shown under as `~/…`.
@@ -36,8 +38,6 @@ impl Roots {
         if let Some(p) = set("CODEX_HOME") {
             roots.codex = p;
         }
-        roots.qwen = crate::agents::qwen::home(env, user_home);
-        roots.copilot = crate::agents::copilot::home(env, user_home);
         roots
     }
 
@@ -75,5 +75,8 @@ mod tests {
         );
         let blank = Roots::from_env(&|_| Some("  ".into()), home);
         assert_eq!(blank, Roots::under(home));
+        // A recognised harness's variable moves nothing: the library copies into no folder of its.
+        let named = |k: &str| matches!(k, "QWEN_HOME" | "COPILOT_HOME").then(|| "/elsewhere".to_string());
+        assert_eq!(Roots::from_env(&named, home), Roots::under(home));
     }
 }

@@ -496,12 +496,6 @@ impl AppState {
         self.distro_install_with(adapter, distro, want, false)
     }
 
-    /// `distro_install` for Copilot CLI, except that a hooks file that parses and isn't Marshell's is replaced with
-    /// Marshell's hooks. Only the Doctor's fix, which a person picks, asks for it.
-    pub(crate) fn distro_copilot_install_over(&self, distro: &str, want: &HookPlanRequest) -> Result<ChangeSet, Fail> {
-        self.distro_install_with(Adapter::Copilot, distro, want, true)
-    }
-
     /// `replace_foreign` matters only to Copilot CLI, whose hooks file is wholly Marshell's.
     fn distro_install_with(
         &self,
@@ -1990,12 +1984,6 @@ pub(super) fn undo_snapshot(st: &AppState, info: &SnapshotInfo) -> Result<ApplyR
 /// bridge back first when `want` asks for status hooks and it is missing.
 pub(crate) fn hook_install_changes(st: &AppState, adapter: Adapter, want: &HookPlanRequest) -> Result<ChangeSet, Fail> {
     hook_install_changes_with(st, adapter, want, false)
-}
-
-/// `hook_install_changes` for Copilot CLI, except that a hooks file that parses and isn't Marshell's is replaced with
-/// Marshell's hooks. Only the Doctor's fix, which a person picks, asks for it.
-pub(crate) fn copilot_install_over_changes(st: &AppState, want: &HookPlanRequest) -> Result<ChangeSet, Fail> {
-    hook_install_changes_with(st, Adapter::Copilot, want, true)
 }
 
 /// `replace_foreign` matters only to Copilot CLI, whose hooks file is wholly Marshell's.
