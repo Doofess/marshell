@@ -39,7 +39,8 @@ describe("BrowserSection", () => {
     const html = render();
     expect(html).toContain("Claude Code: Opens its HTML files");
     expect(html).toContain("Codex: Its hooks aren&#x27;t set up");
-    expect(render({ found: [] })).toContain("No agent CLI was found.");
+    expect(render({ found: [] })).toContain("No harness was found.");
+    expect(render({ found: [] })).not.toContain("agent CLI");
   });
   it("offers the three cookie rules with the saved one chosen", () => {
     const html = render();
