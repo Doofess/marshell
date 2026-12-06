@@ -247,6 +247,41 @@ async fn wait_for_screen(state: &AppState, tab: &str, needle: &str) {
     }
 }
 
+/// An "Ended last time" tab of a recognised harness, saved by the old launcher with a mode, lists with no mode before
+/// anything starts it; a supported harness's tab keeps its own.
+#[tokio::test]
+async fn an_ended_recognised_harness_tab_lists_with_no_mode() {
+    let home = tempfile::tempdir().unwrap();
+    let tab = |id: &str, agent: &str| {
+        serde_json::json!({
+            "tab_id": id, "name": id, "agent": agent, "mode": "manual", "profile_id": "printer", "cwd": "",
+        })
+    };
+    let saved = serde_json::json!({
+        "version": 1,
+        "tabs": [tab("tq", "qwen"), tab("tc", "copilot"), tab("tu", "cursor"), tab("tk", "claude")],
+        "view": { "panes": [null], "active": 0, "sidebar": "expanded", "sidebar_width": 288, "shell_hidden": false, "grouped": false },
+        "launcher": {}
+    });
+    std::fs::write(home.path().join("layout.json"), saved.to_string()).unwrap();
+    let state = state_in(home.path());
+    let app = router(state);
+    let rows = sessions(&app).await;
+    let mode_of = |id: &str| {
+        rows["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["tab_id"] == id)
+            .unwrap_or_else(|| panic!("{id} is not listed: {rows}"))["mode"]
+            .clone()
+    };
+    for id in ["tq", "tc", "tu"] {
+        assert!(mode_of(id).is_null(), "{id}: {rows}");
+    }
+    assert_eq!(mode_of("tk"), "manual");
+}
+
 /// Tabs of recognised harnesses saved by the old launcher with a mode ("Ended last time" after a restart of Marshell)
 /// start again as their plain command, in their folder, with the mode dropped: Resume, and Reopen once closed.
 #[tokio::test]

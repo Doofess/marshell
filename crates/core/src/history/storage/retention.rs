@@ -490,6 +490,68 @@ mod tests {
         assert!(items[chosen[0]].path.ends_with("tm-2000.cast"));
     }
 
+    /// A pinned or bookmarked conversation of a recognised harness (an older Marshell recorded Qwen Code's and
+    /// Copilot CLI's) keeps its recordings and images, though Marshell no longer reads its transcript.
+    #[test]
+    fn collect_protects_a_recognised_harness_conversation() {
+        let home = tempfile::tempdir().unwrap();
+        let rec = paths::recordings_dir(home.path());
+        let att = paths::attachments_dir(home.path());
+        let qwen = "00000000-0000-4000-8000-000000000001";
+        let copilot = "00000000-0000-4000-8000-000000000002";
+        let chats = home.path().join(".qwen/projects/p/chats").join(format!("{qwen}.jsonl"));
+        let events = home
+            .path()
+            .join(".copilot/session-state")
+            .join(copilot)
+            .join("events.jsonl");
+        for (agent, id, tab, transcript) in [("qwen", qwen, "tq", chats), ("copilot", copilot, "tc", events)] {
+            write_aged(&rec.join(format!("{tab}-1000.cast")), b"rec", HOUR);
+            write_aged(&att.join(tab).join("a.png"), b"png", HOUR);
+            let meta = SessionMeta {
+                agent: agent.into(),
+                session_id: id.into(),
+                tab_id: tab.into(),
+                cwd: String::new(),
+                transcript_path: transcript.to_string_lossy().into_owned(),
+                started_ms: 1,
+                updated_ms: 2,
+                previous_in_tab: None,
+                recordings: vec![RecordingLink {
+                    file: format!("{tab}-1000.cast"),
+                    first_ms: 1,
+                    last_ms: 2,
+                }],
+                client: Client::default(),
+                preset: None,
+                distro: None,
+            };
+            archive::write_meta(home.path(), &meta).unwrap();
+        }
+        let pinned = marks::Marks {
+            pinned: true,
+            ..marks::Marks::default()
+        };
+        marks::write(home.path(), "qwen", qwen, &pinned).unwrap();
+        let bookmarked = marks::Marks {
+            bookmarks: vec![5],
+            ..marks::Marks::default()
+        };
+        marks::write(home.path(), "copilot", copilot, &bookmarked).unwrap();
+
+        let items = collect(
+            home.path(),
+            &HashSet::new(),
+            &HashSet::new(),
+            SystemTime::now(),
+            Duration::ZERO,
+        );
+        assert_eq!(items.len(), 4);
+        assert!(items.iter().all(|i| i.protected), "{items:?}");
+        let now = unix_ms(SystemTime::now()) + 400 * DAY_MS;
+        assert!(plan(&items, &limits(Some(0), Some(1)), now).is_empty());
+    }
+
     #[test]
     fn collect_leaves_out_open_and_recent_files() {
         let home = tempfile::tempdir().unwrap();

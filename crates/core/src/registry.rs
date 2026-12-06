@@ -514,12 +514,20 @@ impl Registry {
 
     /// Adds the saved tabs as Ended rows, in the given order, with their tab ids.
     /// Nothing is started.
-    /// `relaunch_of` says how each tab would be started again.
+    /// `relaunch_of` says how each tab would be started again. A recognised harness's tab keeps no mode (an older
+    /// launcher saved one): Marshell starts one as its plain command.
     pub fn seed_ended(&self, tabs: &[SavedTab], relaunch_of: impl Fn(&SavedTab) -> Relaunch) {
         let mut state = self.state.lock().unwrap();
         for tab in tabs {
             let generation = state.next_generation();
             let project = crate::projects::project_of(&tab.cwd);
+            let recognised = tab
+                .agent
+                .as_deref()
+                .is_some_and(|agent| crate::agents::recognised::get(agent).is_some());
+            let mode = tab.mode.filter(|_| !recognised);
+            let mut spec = relaunch_of(tab);
+            spec.mode = spec.mode.filter(|_| !recognised);
             state.open.push(Entry {
                 info: SessionInfo {
                     tab_id: tab.tab_id.clone(),
@@ -529,7 +537,7 @@ impl Registry {
                     cwd: tab.cwd.clone(),
                     subfolder: crate::projects::subfolder_of(&tab.cwd, &project),
                     project,
-                    mode: tab.mode,
+                    mode,
                     preset: tab.preset.clone(),
                     state: SessionState::Ended,
                     command: CommandState::Unknown,
@@ -548,7 +556,7 @@ impl Registry {
                     references: None,
                     turns: Default::default(),
                 },
-                spec: relaunch_of(tab),
+                spec,
                 generation,
                 running: Default::default(),
                 waiting: false,
