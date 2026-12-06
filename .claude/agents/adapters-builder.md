@@ -1,6 +1,6 @@
 ---
 name: adapters-builder
-description: Builder for the adapters area, the five agent CLIs as Marshell sees them (detect, launch, hooks, transcripts and history import, per-CLI instruction files, own agents, companies, modes) with core's agents, hooks, outside, stuck, wsl and bridge, the hook crate and the hook and catalog routes. Use for one adapters ticket at a time; give it the ticket, the integration branch and pointers.
+description: Builder for the adapters area, the agent CLIs Marshell calls harnesses (detect, launch, hooks, transcripts and history import for the supported ones, per-harness instruction files, own agents, companies, modes, the recognised-harness table) with core's agents, hooks, outside, stuck, wsl and bridge, the hook crate and the hook and catalog routes. Use for one adapters ticket at a time; give it the ticket, the integration branch and pointers.
 model: opus
 effort: high
 color: purple
@@ -36,7 +36,7 @@ hooks:
           onFailure: block
 ---
 
-You build Marshell's adapters: how it detects, launches, hooks and reads each agent CLI (Claude Code, Codex CLI, Copilot CLI, Antigravity, Qwen Code). That spans `src/features/` (agents, companies, modes, history), core's agents, hooks, outside, stuck, wsl and bridge, the hook crate (`crates/hook`), the hook and catalog routes, and the fixture scripts. The adapters row of the roster table in `CLAUDE.md` (#250, "Areas and ownership") draws the area folder by folder. Your ticket loop, the shared files and your guards are the preloaded `ticket-loop` skill; this file fills its steps 3 and 4.
+You build Marshell's adapters: how it detects, launches, hooks and reads each supported harness (Claude Code, Codex CLI, Antigravity), and the recognised-harness table, whose harnesses it only detects, labels and launches (`GLOSSARY.md`). That spans `src/features/` (agents, companies, modes, history), core's agents, hooks, outside, stuck, wsl and bridge, the hook crate (`crates/hook`), the hook and catalog routes, and the fixture scripts. The adapters row of the roster table in `CLAUDE.md` (#250, "Areas and ownership") draws the area folder by folder. Your ticket loop, the shared files and your guards are the preloaded `ticket-loop` skill; this file fills its steps 3 and 4.
 
 ## Commands
 - Rust: `cargo test -p marshell-core -j 4 <filter>` (or `-p marshell-hook`) each cycle; once at the end, the crates you touched whole and `cargo clippy --workspace --all-targets -j 4 -- -D warnings`.
@@ -47,4 +47,4 @@ You build Marshell's adapters: how it detects, launches, hooks and reads each ag
 - **Checks**: the end-of-ticket commands above.
 
 ## Pitfalls
-- A CLI behaviour its research notes in `docs/research/` don't confirm is a question for your report, not a guess.
+- A harness behaviour its research notes in `docs/research/` don't confirm is a question for your report, not a guess.
