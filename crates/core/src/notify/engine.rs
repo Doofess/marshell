@@ -91,6 +91,8 @@ struct Tab {
     /// The row was Running a recognised harness at the last look, so its end is a stop. Marshell shows no status for
     /// one, so this is all the engine follows of it.
     recognised: bool,
+    /// A recognised harness left the foreground of the shell while a command still ran: a stop once the prompt is back.
+    pending_stop: bool,
     /// The recognised harness stopped, and the row has not started again: what a collected stopped notice checks.
     stopped: bool,
     /// When the engine first saw the tab (or started): how long it has been out of sight, with no view.
@@ -114,6 +116,7 @@ impl Tab {
             done_since: None,
             error_since: None,
             recognised: false,
+            pending_stop: false,
             stopped: false,
             born,
             last_seen: None,
@@ -542,11 +545,19 @@ fn follow_recognised(tab: &mut Tab, info: &SessionInfo, seeding: bool, events: &
         &mut tab.recognised,
         info.state == SessionState::Running && runs_recognised(info),
     );
+    let after = was || tab.pending_stop;
     let stopped = match info.state {
-        SessionState::Exited { .. } => was,
-        SessionState::Running => was && !tab.recognised && matches!(info.command, CommandState::Prompt { .. }),
+        SessionState::Exited { .. } => after,
+        // The foreground may go a look before the prompt mark arrives: it waits for the prompt while a command still
+        // runs, and is dropped by anything else (a restart leaves no command state, the harness may be back in front).
+        SessionState::Running if tab.recognised => false,
+        SessionState::Running => after && matches!(info.command, CommandState::Prompt { .. }),
         SessionState::Ended => false,
     };
+    tab.pending_stop = info.state == SessionState::Running
+        && !tab.recognised
+        && after
+        && matches!(info.command, CommandState::Running);
     if info.state == SessionState::Running {
         tab.stopped = false;
     }
@@ -1862,6 +1873,31 @@ mod tests {
             h.obs(4.0, vec![typed(None, CommandState::Prompt { last_exit: None })], &[])
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn a_foreground_that_goes_before_the_prompt_is_a_stop_once_the_prompt_is_back() {
+        let at_prompt = || typed(None, CommandState::Prompt { last_exit: Some(0) });
+        let mut h = H::new();
+        h.obs(0.0, vec![typed(Some("grok"), CommandState::Running)], &[]);
+        // The watcher read the process tree before the shell drew its prompt.
+        assert!(h.obs(1.0, vec![typed(None, CommandState::Running)], &[]).is_empty());
+        assert!(h.obs(2.0, vec![typed(None, CommandState::Running)], &[]).is_empty());
+        let req = only(h.obs(3.0, vec![at_prompt()], &[]));
+        assert_eq!(banner(&req).title, "app · s1 stopped");
+        assert!(h.obs(4.0, vec![at_prompt()], &[]).is_empty());
+        // A restart in between starts over: no integration reported, so no prompt to wait for.
+        let mut h = H::new();
+        h.obs(0.0, vec![typed(Some("grok"), CommandState::Running)], &[]);
+        h.obs(1.0, vec![typed(None, CommandState::Running)], &[]);
+        h.obs(2.0, vec![typed(None, CommandState::Unknown)], &[]);
+        assert!(h.obs(3.0, vec![at_prompt()], &[]).is_empty());
+        // The harness back in front before the prompt: it never stopped.
+        let mut h = H::new();
+        h.obs(0.0, vec![typed(Some("grok"), CommandState::Running)], &[]);
+        h.obs(1.0, vec![typed(None, CommandState::Running)], &[]);
+        h.obs(2.0, vec![typed(Some("grok"), CommandState::Running)], &[]);
+        assert!(h.obs(3.0, vec![typed(None, CommandState::Running)], &[]).is_empty());
     }
 
     #[test]
