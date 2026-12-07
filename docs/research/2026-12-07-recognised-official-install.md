@@ -126,3 +126,28 @@ All nine have a first-party CLI with an official install. Eight pass cleanly on 
 - Copilot and Crush: the docs I read do not say "TUI" in words; the claim rests on the interactive launch description and on the code.
 - Qwen: the docs name no parent company; the Alibaba link rests on the GitHub org description.
 - Searched: the vendors' docs and READMEs above, the npm registry for six packages, PyPI for two, the Cursor, Grok, Amp, Kimi and Aider install scripts (read as text), `gh api orgs/...` for seven orgs, this PC's `.grok`, `.cursor` and `%LOCALAPPDATA%\cursor-agent` folder names.
+
+## Addendum 2026-12-07: what this PC's installs put down (#383)
+
+Read-only check by the adapters builder for #383. Nothing installed or updated. The only program run was Grok's own binary, by its full path, with `--version`; `version.json` and the `bin` folder's file times were the same afterwards. Labels as above: **this PC** = read or run here.
+
+**Grok (this PC).** `where.exe grok agent cursor-agent agent-host` finds `C:\Users\<user>\.grok\bin\grok.exe` and `C:\Users\<user>\.grok\bin\agent.exe`, and no `cursor-agent` or `agent-host`. `.grok\bin` holds:
+
+| File | Size | Modified | SHA-256 |
+|---|---|---|---|
+| `grok.exe` | 176011920 | 2026-10-25 10:16:58 | `1E03C16C...296BA326` |
+| `agent.exe` | 176011920 | 2026-10-25 10:16:58 | `1E03C16C...296BA326` (the same file) |
+| `grok.exe.old` | 165241672 | 2026-10-10 23:26:22 | `591675B9...F7925A` (the previous update) |
+| `grove.exe`, `grove-credential.exe`, `grove-fsmonitor.exe` | | 2026-10-25 | not hashed |
+
+- The files carry no version resource (FileVersion, ProductName and CompanyName are empty). `grok.exe` is Authenticode-signed by `CN=X Corp., O=X Corp., L=Bastrop, S=Texas, C=US`.
+- `.grok\version.json` reads `"version": "1.0.70"`, checked 2026-10-25; `.grok\CHANGELOG.md` tops at "1.0.70 — 2026-10-23"; `.grok\README.md` installs with `curl -fsSL https://x.ai/cli/install.sh | bash` (the native installer, not `unified/`).
+- `"...\.grok\bin\grok.exe" --version` prints `grok 1.0.70 (f50904eaee6c) [stable]`, exit 0. `"...\.grok\bin\agent.exe" --version` prints the same line, exit 0.
+
+**What that changes.** Grok's native installer already put `agent.exe` beside `grok.exe` as a copy of it on 2026-10-25, five weeks before the 2026-11-30 merger, and that `agent` is Grok (it answers as Grok). So "the unified Grok installer makes `grok.exe` and `agent.exe` copies of one binary" (finding 3) is not new with the unified installer: the native one does it too. On this PC, `recognised.rs`'s rule that `agent` under `.grok\bin\` is not Cursor holds, and Grok's `version_shape` (`^grok \d+\.\d+\.\d+ \(`) matches what this build prints.
+
+**Cursor (this PC).** Cursor's CLI is not installed: no `%LOCALAPPDATA%\cursor-agent`, no `cursor-agent` on PATH, no `%USERPROFILE%\.cursor\grok-switch.json`, `CURSOR_CONFIG_DIR` and `XDG_CONFIG_HOME` unset. The Cursor IDE is: `%LOCALAPPDATA%\Programs\cursor\Cursor.exe`, ProductName Cursor, ProductVersion 3.32.10, CompanyName Anysphere. Its `resources\app\bin` holds `cursor`, `cursor.cmd`, `cursor-tunnel.exe` and `code-tunnel.exe`, and no `agent` or `cursor-agent` anywhere under the IDE folder.
+
+**Others (this PC).** No `opencode` or `amp` on PATH, no `%USERPROFILE%\.amp\bin`, and none of their npm packages in `%APPDATA%\npm\node_modules`. No winget package folder for xAI, Cursor, opencode or Amp.
+
+**Still unverified** (neither installed here): Cursor's own CLI (`cursor-agent.exe` and its `agent.exe` copy in `%LOCALAPPDATA%\cursor-agent`, and what its `--version` prints); the unified Grok build (`agent-host.exe`, its `grok.exe` and `agent.exe` copies, and what its `--version` prints, which may not match `version_shape`); and what `agent` runs once Cursor's Grok switch is on. Whether Cursor's own CLI and Grok are one binary rests on the unified installer's text alone; Cursor's own installer still downloads its own `cursor-agent` from `downloads.cursor.com` (finding 3).
