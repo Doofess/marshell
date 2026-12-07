@@ -44,7 +44,7 @@ _Avoid_: agent CLI, runtime, company
 A harness Marshell has an adapter for, so it hooks it, configures it through the config service, reads its history and checks it in the Doctor.
 
 **Recognised harness**:
-A harness Marshell detects and labels with its mark, colour and name, and whose basic information it reads without ever writing its configuration.
+A harness Marshell detects and labels with its mark, colour and name, and whose basic information it reads without ever writing its configuration. Marshell recognises a harness only if its vendor offers an official install of a CLI that starts a terminal UI. A terminal UI from a third party, or one you have to set up yourself, doesn't count (`docs/adr/0005-recognised-harnesses-need-an-official-install.md`).
 _Avoid_: other agent, manifest agent
 
 **LLM**:
