@@ -1863,6 +1863,11 @@ impl RunningCore {
     /// then stops the server. Works on a poisoned lock too. Done here and not in a task, because the
     /// process exits right after this returns.
     pub fn shutdown(self) {
+        // First: the sessions' exits that follow are not their programs stopping, and the notifier would tell each
+        // recognised harness's as a stop.
+        if let Some(notifier) = &self.notifier {
+            notifier.abort();
+        }
         // Before the sessions end: no exit leaves a push running unseen.
         self.state.github().stop_pushes(Duration::from_secs(2));
         let sessions: Vec<_> = self
@@ -1889,9 +1894,6 @@ impl RunningCore {
         // given just before closing is kept. It returns at once when nothing is pending.
         self.state.history().flush(Duration::from_secs(3));
         auth::remove_endpoint_file_if_ours(&self.endpoint_file, &self.endpoint.token);
-        if let Some(notifier) = &self.notifier {
-            notifier.abort();
-        }
         self.stuck_tick.abort();
         let _ = self.shutdown.send(());
     }

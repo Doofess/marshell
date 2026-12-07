@@ -660,3 +660,110 @@ async fn a_harness_that_exits_at_once_is_seen_every_time() {
         assert_eq!(seen, 20, "{}: exits seen out of 20", profile.id);
     }
 }
+
+/// Where the recognised harness's plain command leads: a batch file that runs the stand-in for a few seconds, the way a
+/// recognised harness (which starts with no mode) is installed. Read by `find_recognised`, a plain function.
+static RECOGNISED_PROGRAM: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+fn find_recognised(command: &str) -> Option<PathBuf> {
+    match command {
+        "aider" => RECOGNISED_PROGRAM.get().cloned(),
+        other => Some(PathBuf::from(other)),
+    }
+}
+
+/// #357: a recognised harness started from the launcher runs inside its shell, which stays when the harness exits. The
+/// notifier follows the end mark's value (`harness_running`) and tells that stop once, naming the harness's terminal.
+#[tokio::test]
+async fn a_recognised_harness_started_from_the_launcher_raises_a_stop_when_it_exits() {
+    use marshell_core::notify::{NotifyRequest, NotifySink};
+    use marshell_protocol::api::UiView;
+
+    let dir = stand_in_dir();
+    let wrapper = dir.path().join("aider.cmd");
+    let exe = dir.path().join(STAND_IN);
+    std::fs::write(
+        &wrapper,
+        format!("@echo off\r\n\"{}\" sleep-then-exit 3 %*\r\n", exe.display()),
+    )
+    .unwrap();
+    RECOGNISED_PROGRAM.set(wrapper).unwrap();
+    // The launch line runs the harness by its command word, `aider`, which the shell looks up on its PATH: the folder of
+    // the batch file goes first on the tab's, and on no other.
+    let path = format!("{};{}", dir.path().display(), std::env::var("PATH").unwrap_or_default());
+    for mut profile in shells() {
+        profile.env = vec![("PATH".into(), path.clone())];
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let state = state_in(home.path(), vec![profile.clone()]).with_agent_path(find_recognised);
+        let app = router(state.clone());
+        state.report_view(UiView {
+            window_focused: false,
+            visible_tabs: vec![],
+            main_tab: None,
+        });
+        let got: std::sync::Arc<std::sync::Mutex<Vec<NotifyRequest>>> = Default::default();
+        let sink: NotifySink = {
+            let got = got.clone();
+            std::sync::Arc::new(move |req| got.lock().unwrap().push(req))
+        };
+        let notifier = marshell_core::notify::spawn(state.clone(), sink);
+        // The notifier's first look only records: let it have it before the harness starts.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let body = serde_json::json!({
+            "cols": 80, "rows": 24, "profile_id": profile.id, "cwd": work.path().to_string_lossy(),
+            "agent": "aider", "name": "g1",
+        });
+        let res = app
+            .clone()
+            .oneshot(api("POST", "/v1/sessions", Some(body)))
+            .await
+            .unwrap();
+        let status = res.status();
+        let bytes = axum::body::to_bytes(res.into_body(), 64 * 1024).await.unwrap();
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "{}: {}",
+            profile.id,
+            String::from_utf8_lossy(&bytes)
+        );
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let tab = json["tab_id"].as_str().unwrap().to_string();
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        let silent_while_running = got.lock().unwrap().is_empty();
+        let (running_seen, exited) = follow(&state, &tab, Duration::from_secs(20)).await;
+        // The notifier looks every 250 ms.
+        let start = Instant::now();
+        while got.lock().unwrap().is_empty() && start.elapsed() < Duration::from_secs(5) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+        let seen = got.lock().unwrap().clone();
+        let shown = row(&app, &tab).await;
+        stop(&state, &tab);
+        notifier.abort();
+        assert!(
+            silent_while_running,
+            "{}: a notice came while it ran: {seen:?}",
+            profile.id
+        );
+        assert!(
+            running_seen,
+            "{}: the stand-in never ran in front of the shell",
+            profile.id
+        );
+        assert!(exited, "{}: the harness never read as exited", profile.id);
+        assert_eq!(
+            shown["state"]["kind"], "running",
+            "{}: the shell stays: {shown}",
+            profile.id
+        );
+        assert_eq!(seen.len(), 1, "{}: got {seen:?}", profile.id);
+        let banner = seen[0].banner.as_ref().expect("a banner");
+        assert!(banner.title.ends_with("g1 stopped"), "{}: {banner:?}", profile.id);
+        assert_eq!(banner.body, "Stopped running.", "{}", profile.id);
+        assert_eq!(banner.tab_id.as_deref(), Some(tab.as_str()), "{}", profile.id);
+    }
+    drop(dir);
+}
