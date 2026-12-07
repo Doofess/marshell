@@ -413,4 +413,40 @@ mod tests {
             assert_eq!(own.and_then(|r| r.sound), Some(SoundKind::NeedsYou), "{tab}: {told:?}");
         }
     }
+
+    /// A bell's attention from before a recognised harness came to the front goes with it: the row and the tray show
+    /// none, so no reminder sound is left to come for it.
+    #[test]
+    fn attention_from_before_a_recognised_harness_came_to_the_front_leaves_no_reminder() {
+        let home = tempfile::tempdir().unwrap();
+        let state = AppState::new("t".into(), 1, vec![], home.path().into(), vec![]);
+        let reg = state.registry();
+        reg.reserve("shell", launched("shell", None));
+        let generation = reg.generation("shell").unwrap();
+        reg.mark("shell", crate::pty::Mark::Executed, &state.effective_view());
+        let start = Instant::now();
+        let at = |secs| start + Duration::from_secs(secs);
+        let mut engine = engine::Engine::starting_at(start);
+        // The first look only records.
+        assert!(poll(&state, &mut engine, &reg.snapshot(), 720, at(0)).is_empty());
+        reg.mark("shell", crate::pty::Mark::Bell, &state.effective_view());
+        let told = poll(&state, &mut engine, &reg.snapshot(), 720, at(1));
+        assert_eq!(told.len(), 1);
+        assert_eq!(told[0].sound, Some(SoundKind::NeedsYou));
+        // A script starts Grok: nobody typed, so nothing else took the attention.
+        reg.set_foreground(
+            "shell",
+            generation,
+            Some(marshell_protocol::api::Foreground {
+                program: "grok".into(),
+                command_line: None,
+                agent: Some("grok".into()),
+            }),
+        );
+        for secs in [5, 70, 130, 400] {
+            let told = poll(&state, &mut engine, &reg.snapshot(), 720, at(secs));
+            assert!(told.is_empty(), "{secs}: {told:?}");
+        }
+        assert_eq!(reg.snapshot().sessions[0].attention, None);
+    }
 }

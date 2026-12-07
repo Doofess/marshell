@@ -851,6 +851,11 @@ impl Registry {
         {
             entry.info.foreground = foreground;
             entry.drop_activity_without_agent();
+            // A recognised harness in front gets no "needs you" (`note_attention`): attention from before it came takes
+            // its reminder with it, since the row and the tray no longer show it.
+            if entry.runs_recognised() {
+                entry.drop_attention();
+            }
             self.tx.send_replace(state.snapshot());
         }
     }
@@ -3141,6 +3146,32 @@ mod tests {
         assert_eq!(row(&reg, "g").attention, None);
         assert!(!reg.agent_prompt_showing("g"));
         assert!(!rx.has_changed().unwrap());
+    }
+
+    /// A bell's attention stays when a plain program or a supported harness comes to the front, and goes when a
+    /// recognised harness does.
+    #[test]
+    fn attention_goes_only_when_a_recognised_harness_comes_to_the_front() {
+        let reg = Registry::new();
+        let in_front = |program: &str, agent: Option<&str>| {
+            Some(Foreground {
+                program: program.into(),
+                command_line: None,
+                agent: agent.map(String::from),
+            })
+        };
+        for (tab, program, agent, kept) in [
+            ("p", "python", None, true),
+            ("c", "codex", Some("codex"), true),
+            ("g", "grok", Some("grok"), false),
+        ] {
+            reg.reserve(tab, relaunch(tab));
+            reg.mark(tab, Mark::Executed, &away());
+            reg.mark(tab, Mark::Bell, &away());
+            assert!(row(&reg, tab).attention.is_some(), "{tab}");
+            reg.set_foreground(tab, generation_of(&reg, tab), in_front(program, agent));
+            assert_eq!(row(&reg, tab).attention.is_some(), kept, "{tab}");
+        }
     }
 
     #[test]
