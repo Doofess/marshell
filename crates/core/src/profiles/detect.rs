@@ -894,7 +894,9 @@ pub(crate) fn line_argv(profile: &Profile, mut line: String) -> Vec<String> {
 /// `line_argv` for a harness Marshell hosts: once the line's program returns, the shell writes the end mark with
 /// `secret` (`Mark::HarnessEnd`) before it takes over. PowerShell writes it in a `finally`, so a Ctrl+C that stops the
 /// line writes it too; cmd after `&`, whatever the exit code; a POSIX shell (WSL too) before its `exec`. The mark is an
-/// OSC the terminal ignores, so nothing shows. `secret` is hex, so no shell needs it quoted.
+/// OSC the terminal ignores, so nothing shows. `secret` is hex, so no shell needs it quoted. Each shell makes the escape
+/// itself at run time, so the argv holds no control byte: a program that prints its shell's command line (a process
+/// listing) prints no working mark.
 pub(crate) fn line_argv_with_end(profile: &Profile, line: String, secret: &str) -> Vec<String> {
     debug_assert!(secret.chars().all(|c| c.is_ascii_hexdigit()), "the secret is hex");
     let mark = format!("{}{secret}", crate::pty::osc133::HARNESS_END_PREFIX);
@@ -903,9 +905,13 @@ pub(crate) fn line_argv_with_end(profile: &Profile, line: String, secret: &str) 
         ShellFamily::PowerShell => {
             format!("try {{ {line} }} finally {{ [Console]::Write([char]27 + ']{mark}' + [char]7) }}")
         }
-        // `set /p` with no input prints its prompt with no line break. The escape and the bell go in as they are: cmd
-        // has no way to write them.
-        ShellFamily::Cmd => format!("{line} & <nul set /p =\u{1b}]{mark}\u{7}"),
+        // The harness runs in a cmd of its own: Ctrl+C under a batch file (a `.cmd` shim) asks "Terminate batch job
+        // (Y/N)?", and Y ends the rest of that cmd's line, here only the inner one's. Only `prompt` makes an escape
+        // (`$E`), so a second cmd, reading nothing, draws the mark as its prompt once and ends. The mark ends in ST
+        // (`$E\`), since `prompt` has no bell; `$E[A` takes back the line break cmd draws before a prompt, so the screen
+        // is as it was. Not `\` last: the argv's quoting would double a trailing backslash. Known limit: `%ERRORLEVEL%`
+        // then reads the second cmd's 0, not the harness's code; keeping it needs `/v:on` in the person's shell.
+        ShellFamily::Cmd => format!("%ComSpec% /d /c {line} & %ComSpec% /d /k prompt $E]{mark}$E\\$E[A<nul"),
         ShellFamily::Posix | ShellFamily::Wsl => format!(r"{line}; printf '\033]{mark}\007'"),
     };
     line_argv(profile, line)
@@ -2282,6 +2288,29 @@ mod tests {
     }
 
     #[test]
+    fn no_launch_line_holds_a_control_byte() {
+        // A program that prints its shell's command line (a process listing) must not print a working end mark: each
+        // shell builds the escape at run time.
+        for (id, command, family) in [
+            ("pwsh", "pwsh.exe", ShellFamily::PowerShell),
+            ("powershell", "powershell.exe", ShellFamily::PowerShell),
+            ("cmd", "cmd.exe", ShellFamily::Cmd),
+            ("bash", "bash", ShellFamily::Posix),
+            ("git-bash", "C:/Git/bin/bash.exe", ShellFamily::Posix),
+            ("wsl", "wsl.exe", ShellFamily::Wsl),
+        ] {
+            let argv = line_argv_with_end(&profile(id, &[command], family), "tool go".into(), "0f3a");
+            for word in &argv {
+                assert!(!word.chars().any(|c| c < ' '), "{id}: {word:?}");
+            }
+            assert!(
+                argv.last().unwrap().contains("633;P;MarshellEnd=0f3a"),
+                "{id}: {argv:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_launch_line_writes_its_end_mark_once_the_harness_returns() {
         let line = |p: &Profile| line_argv_with_end(p, "tool go".into(), "0f3a");
         // PowerShell (7 and Windows PowerShell 5 alike): in a `finally`, so a Ctrl+C that stops the line writes it too.
@@ -2291,7 +2320,8 @@ mod tests {
         assert_eq!(line(&pwsh), ["pwsh.exe", "-NoLogo", "-NoExit", "-Command", ps_line]);
         let ps5 = profile("powershell", &["powershell.exe"], ShellFamily::PowerShell);
         assert_eq!(line(&ps5), ["powershell.exe", "-NoExit", "-Command", ps_line]);
-        // cmd: after `&`, which runs whatever the harness's exit code; `set /p` prints it with no line break.
+        // cmd: the harness in a cmd of its own, then, after `&`, which runs whatever the harness's exit code, a second
+        // cmd that draws the mark as its prompt and ends.
         let cmd = profile("cmd", &["cmd.exe", "/d"], ShellFamily::Cmd);
         assert_eq!(
             line(&cmd),
@@ -2299,7 +2329,7 @@ mod tests {
                 "cmd.exe",
                 "/d",
                 "/k",
-                "tool go & <nul set /p =\u{1b}]633;P;MarshellEnd=0f3a\u{7}"
+                r"%ComSpec% /d /c tool go & %ComSpec% /d /k prompt $E]633;P;MarshellEnd=0f3a$E\$E[A<nul"
             ]
         );
         // POSIX shells and WSL: before the shell replaces itself.

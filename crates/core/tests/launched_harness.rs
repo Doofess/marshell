@@ -528,6 +528,86 @@ async fn a_harness_that_catches_ctrl_c_still_runs_until_it_exits() {
     }
 }
 
+/// A fixture whose own agent is a batch file that runs the stand-in, the way many harnesses are installed (a `.cmd`
+/// shim). cmd asks "Terminate batch job (Y/N)?" when Ctrl+C stops a program a batch file runs.
+fn fixture_through_a_batch_file(profiles: Vec<Profile>) -> Fixture {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let dir = stand_in_dir();
+    let wrapper = dir.path().join("stand-in-marshell-test.cmd");
+    let exe = dir.path().join(STAND_IN);
+    std::fs::write(&wrapper, format!("@echo off\r\n\"{}\" %*\r\n", exe.display())).unwrap();
+    own_agent(home.path(), &wrapper);
+    let state = state_in(home.path(), profiles);
+    let app = router(state.clone());
+    Fixture {
+        _home: home,
+        work,
+        _dir: dir,
+        state,
+        app,
+    }
+}
+
+#[tokio::test]
+async fn ctrl_c_at_cmds_terminate_batch_job_prompt_still_reads_as_exited() {
+    // The stand-in dies of Ctrl+C under a batch file, and cmd asks whether to end the batch job. Whatever the person
+    // answers, the harness has ended, and the value says so.
+    allow_ctrl_c_in_children();
+    let mut results = Vec::new();
+    for answer in ["Y", "N"] {
+        let f = fixture_through_a_batch_file(vec![cmd()]);
+        let tab = create(&f, "cmd", "full-auto", serde_json::json!({})).await;
+        let session = f.state.session(&tab).unwrap();
+        let start = Instant::now();
+        while !session
+            .foreground_chain()
+            .is_some_and(|c| c.iter().any(|p| p == "stand-in-marshell-test"))
+            && start.elapsed() < Duration::from_secs(20)
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let asked = || screen(&f.state, &tab).contains("Terminate batch job");
+        for _ in 0..3 {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            session.write_input(b"\x03".to_vec());
+            let start = Instant::now();
+            while !asked() && start.elapsed() < Duration::from_secs(3) {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            if asked() {
+                break;
+            }
+        }
+        let was_asked = asked();
+        // As a person does: the letter, then Enter.
+        session.write_input(format!("{answer}\r").into_bytes());
+        let (_, exited) = follow(&f.state, &tab, Duration::from_secs(10)).await;
+        let chain = session.foreground_chain();
+        let alive = !session.has_exited();
+        let text = screen(&f.state, &tab);
+        stop(&f.state, &tab);
+        results.push((answer, was_asked, alive, chain, exited, text));
+    }
+    for (answer, was_asked, alive, chain, exited, text) in &results {
+        assert!(
+            was_asked,
+            "{answer}: cmd never asked to end the batch job; screen {text:?}"
+        );
+        assert!(alive, "{answer}: the shell ended with the harness; {results:?}");
+        assert_eq!(
+            chain,
+            &Some(Vec::new()),
+            "{answer}: the stand-in outlived Ctrl+C; {results:?}"
+        );
+        assert!(
+            exited,
+            "{answer}: the value never said exited after the answer; {results:?}"
+        );
+        assert!(!shows_a_mark(text), "{answer}: the end mark shows on screen: {text:?}");
+    }
+}
+
 /// A process started in a new process group ignores Ctrl+C, and so do its children: a test run under such a parent
 /// (a wrapper that starts cargo) would see no Ctrl+C in its shells. The app is started without one.
 fn allow_ctrl_c_in_children() {
