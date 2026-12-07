@@ -364,7 +364,8 @@ async fn cursor_and_grok_each_start_by_their_own_command() {
     GROK_THEN_CURSOR
         .set(std::env::join_paths([&grok, &cursor]).unwrap())
         .unwrap();
-    let cases: [(fn() -> Option<std::ffi::OsString>, bool, bool); 3] = [
+    type TabPath = fn() -> Option<std::ffi::OsString>;
+    let cases: [(TabPath, bool, bool); 3] = [
         (|| CURSOR_ALONE.get().cloned(), true, false),
         (|| GROK_ALONE.get().cloned(), false, true),
         (|| GROK_THEN_CURSOR.get().cloned(), true, true),
