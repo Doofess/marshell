@@ -10,6 +10,12 @@ export type Density = "comfortable" | "expanded";
 export type Mode = "manual" | "plan" | "auto-edit" | "full-auto" | "bypass" | "dont-ask";
 export type Usage = { inContext?: number; window?: number; tokensIn?: number; tokensOut?: number; costUsd?: number };
 
+/**
+ * A row's status: one of the glyphs, or `none` for a recognised harness's terminal, which Marshell never reads a status of
+ * (docs/PLAN.md: no guessed status values). `none` draws no glyph and says nothing in the row's accessible name.
+ */
+export type RowStatus = GlyphKind | "none";
+
 /** Phase 0 view model for one sidebar row; phase 3 maps the core's generated session types onto it. */
 export type RowModel = {
   id: string;
@@ -29,7 +35,7 @@ export type RowModel = {
   agent: SessionKind;
   /** The agent's own name, when its mark is the generic one (a manifest agent such as Crush): the mark and the row say it instead of "Own agent". */
   agentName?: string;
-  status: GlyphKind;
+  status: RowStatus;
   /** A turn finished while the terminal wasn't seen and it hasn't been seen since: the name is bold and a dot shows, whatever the glyph. */
   unread?: boolean;
   /** The core's count of the terminal's finished turns (`turns.finished`). A rise is a cycle that finished, whatever the stream showed of it; Mark unread leaves it alone. Absent while none has. */

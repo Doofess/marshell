@@ -349,3 +349,15 @@ describe("SessionRow and Peek", () => {
     expect(prevented).toBe(1);
   });
 });
+
+describe("SessionRow: a recognised harness has no status", () => {
+  const recognised: RowModel = { id: "r1", name: "api", project: "my-app", projectKey: "C:\\dev\\my-app", agent: "grok", status: "none", phrase: "" };
+  it("draws its mark and name and no glyph, and its accessible name says no status", () => {
+    for (const density of ["comfortable", "expanded"] as const) {
+      const html = renderToStaticMarkup(<SessionRow row={recognised} density={density} />);
+      expect(html, density).toContain('data-agent="grok"');
+      expect(html, density).not.toContain("status-glyph");
+      expect(html, density).toContain('aria-label="api, my-app. Grok."');
+    }
+  });
+});

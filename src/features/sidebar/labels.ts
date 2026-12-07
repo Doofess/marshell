@@ -1,7 +1,7 @@
 import { kindName } from "../../components/AgentMark/kinds";
 import { GLYPHS } from "../../components/StatusGlyph/glyphs";
 import { formatAge, formatUsage, modeCaution, subagentsText } from "./format";
-import type { Density, RowModel } from "./types";
+import type { Density, RowModel, RowStatus } from "./types";
 
 /**
  * A terminal named away from its row: "billing · claude" (the project's last folder, then the name), or the name alone
@@ -59,6 +59,12 @@ export function withTwins<T extends { name: string; projectKey: string; twin?: T
 /** A terminal named away from its row for a screen reader: `terminalLabel` and, for a repeated name, its place: "billing · pwsh, 2 of 3". Never drawn. */
 export const spokenLabel = (r: { project?: string; name: string; twin?: Twin }): string => terminalLabel(r) + (r.twin ? `, ${r.twin.index} of ${r.twin.of}` : "");
 
+/** The words for a row's status, or "" for a row with none (a recognised harness's): nothing is announced then. */
+export const statusLabel = (status: RowStatus): string => (status === "none" ? "" : GLYPHS[status].label);
+
+/** The name of a row's mark with its status after a comma ("Claude, Idle"), or the name alone when the row has none. */
+export const nameAndStatus = (name: string, status: RowStatus): string => (status === "none" ? name : `${name}, ${statusLabel(status)}`);
+
 /** What the unread dot says when the pointer rests on it. */
 export const UNREAD_TOOLTIP = "Unread: finished since you last looked";
 
@@ -100,7 +106,7 @@ export function rowLabel(r: RowModel, density: Density = "comfortable"): string 
   const place = r.twin ? `, ${r.twin.index} of ${r.twin.of}` : "";
   // "unread" is said where the dot is drawn, right after the name, whatever the glyph says. The glyph's own label stays "Done".
   const unread = r.unread ? ", unread" : "";
-  const parts = [`${r.name}${place}${unread}, ${seen.filter(Boolean).join(" ").replace(/\.$/, "")}.`, `${agentAndModel(r)}, ${GLYPHS[r.status].label}.`];
+  const parts = [`${r.name}${place}${unread}, ${seen.filter(Boolean).join(" ").replace(/\.$/, "")}.`, `${nameAndStatus(agentAndModel(r), r.status)}.`];
   if (r.elevated) parts.push("Administrator.");
   if (caution) parts.push(`${caution}.`);
   if (r.muted) parts.push("Muted.");

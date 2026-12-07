@@ -60,7 +60,7 @@ export function Composer({ row, value = "", os = "windows" }: ComposerProps) {
     state === "working"
       ? null // the button already says Queue; no extra words
       : state === "waiting"
-        ? { glyph: <StatusGlyph kind={row.status} />, text: `${row.name} ${row.status === "needs-question" ? "has a question" : "is waiting for your approval"}` }
+        ? { glyph: <StatusGlyph kind={row.status === "needs-question" ? "needs-question" : "needs-permission"} />, text: `${row.name} ${row.status === "needs-question" ? "has a question" : "is waiting for your approval"}` }
         : state === "ended"
           ? { glyph: <StatusGlyph kind="ended" />, text: `${row.name} has ended` }
           : null;

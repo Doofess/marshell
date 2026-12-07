@@ -1,8 +1,7 @@
 import { useMemo, useState } from "react";
-import type { GlyphKind } from "../../components/StatusGlyph/glyphs";
-import type { RowModel } from "../sidebar/types";
+import type { RowModel, RowStatus } from "../sidebar/types";
 
-type Marks = { status: ReadonlyMap<string, GlyphKind>; finished: ReadonlyMap<string, number>; marked: ReadonlySet<string> };
+type Marks = { status: ReadonlyMap<string, RowStatus>; finished: ReadonlyMap<string, number>; marked: ReadonlySet<string> };
 
 /**
  * Which rows' unread check is a mark, not news: a read Done that turned unread with no cycle finishing (Mark unread). Told by the

@@ -1,7 +1,6 @@
 import { isTool, kindName, type SessionKind } from "../../components/AgentMark/kinds";
-import type { GlyphKind } from "../../components/StatusGlyph/glyphs";
 import type { Twin } from "../sidebar/labels";
-import type { RowModel } from "../sidebar/types";
+import type { RowModel, RowStatus } from "../sidebar/types";
 
 /** The board's columns, in order. Status and waiting are the two that flip. */
 export const COLUMNS = ["STATUS", "TERMINAL", "PROJECT / BRANCH", "AGENT", "WAITING", "CTX", "RECAP"] as const;
@@ -12,7 +11,7 @@ export type BoardRow = {
   where: string;
   agent: SessionKind;
   agentName: string;
-  status: GlyphKind;
+  status: RowStatus;
   statusText: string;
   waitingText: string;
   ctxText: string;
@@ -29,8 +28,11 @@ export const HEAD_PX = 36;
 export const GROUP_PX = 28;
 
 /** Status in capitals; a plain terminal says what a terminal does (at the prompt, running, exited). */
-export function statusText(status: GlyphKind, manual: boolean): string {
+export function statusText(status: RowStatus, manual: boolean): string {
   switch (status) {
+    // A recognised harness has no status: the cell shows a dash, as a value Marshell doesn't know does elsewhere on the board.
+    case "none":
+      return "–";
     case "needs-permission":
     case "needs-question":
       return "NEEDS YOU";
@@ -137,4 +139,4 @@ export function boardHeight(f: { gate: BoardRow[]; others: BoardRow[]; hidden: n
  * comes right after the name ("pwsh, 2 of 3, …"), as in the sidebar row's.
  */
 export const boardRowLabel = (r: BoardRow): string =>
-  `${r.name}${r.twin ? `, ${r.twin.index} of ${r.twin.of}` : ""}, ${r.statusText.toLowerCase()}, ${r.where}, ${r.agentName}, waiting ${r.waitingText.toLowerCase()}, context ${r.ctxText}, ${r.recap}`;
+  `${r.name}${r.twin ? `, ${r.twin.index} of ${r.twin.of}` : ""}${r.status === "none" ? "" : `, ${r.statusText.toLowerCase()}`}, ${r.where}, ${r.agentName}, waiting ${r.waitingText.toLowerCase()}, context ${r.ctxText}, ${r.recap}`;
