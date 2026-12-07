@@ -320,7 +320,6 @@ pub fn agent_command(agent: &str) -> Option<&'static str> {
         "claude" => Some("claude"),
         "codex" => Some("codex"),
         "antigravity" => Some("agy"),
-        "qwen" => Some("qwen"),
         _ => None,
     }
 }
@@ -401,7 +400,6 @@ pub(crate) fn adapter_of_exe(name: &str) -> Option<&'static str> {
         "claude" => Some("claude"),
         "codex" => Some("codex"),
         "agy" => Some("antigravity"),
-        "qwen" => Some("qwen"),
         _ if name.starts_with("codex-") => Some("codex"),
         _ => None,
     }
@@ -420,13 +418,13 @@ pub(crate) fn adapter_of_package(name: &str) -> Option<&'static str> {
     match name {
         "@anthropic-ai/claude-code" => Some("claude"),
         "@openai/codex" => Some("codex"),
-        "@qwen-code/qwen-code" => Some("qwen"),
         _ => None,
     }
 }
 
-/// The adapter agent a node-run command line (its words, quotes removed) starts: the program is `node` and one of its
-/// words is a script of Qwen Code or of Claude Code's npm package.
+/// The agent a node-run command line (its words, quotes removed) starts: the program is `node` and one of its words is a
+/// script of Qwen Code or of Claude Code's npm package. Detection only: Qwen Code is a recognised harness (#360), and
+/// its node processes name no program the recognised table could match.
 /// - Qwen Code: the npm package (`...\@qwen-code\qwen-code\...`) or the standalone install (`...\qwen-code\lib\cli-entry.js`
 ///   or `...\qwen-code\lib\cli.js`, where the launcher's path may hold `bin\..\`).
 /// - Claude Code: the npm package's `...\@anthropic-ai\claude-code\cli.js`, which the `claude` shim runs in Git Bash or cmd.
@@ -544,7 +542,7 @@ pub fn attachment_ref(agent: Option<&str>, path: &Path) -> String {
 pub fn review_command(agent: Option<&str>) -> Option<&'static str> {
     match agent {
         Some("claude") => Some("/code-review"),
-        Some("codex" | "qwen") => Some("/review"),
+        Some("codex") => Some("/review"),
         _ => None,
     }
 }
@@ -576,7 +574,6 @@ pub fn comments_delivery(agent: Option<&str>) -> CommentsDelivery {
     match agent {
         Some("claude") => CommentsDelivery::Paste,
         Some("codex") => CommentsDelivery::Paste,
-        Some("qwen") => CommentsDelivery::Paste,
         Some("antigravity") => CommentsDelivery::Paste,
         _ => CommentsDelivery::File,
     }
@@ -1908,6 +1905,21 @@ mod tests {
         }
     }
 
+    /// No recognised harness has an adapter's command, program or package (#359, #360): the recognised table alone
+    /// names them, and detection goes through its rows.
+    #[test]
+    fn no_recognised_harness_is_an_adapter() {
+        for r in crate::agents::recognised::RECOGNISED {
+            assert_eq!(agent_command(r.id), None, "{}", r.id);
+            for name in r.commands.iter().chain(r.exe_names) {
+                assert_eq!(adapter_of_exe(name), None, "{} {name}", r.id);
+            }
+            for package in r.packages {
+                assert_eq!(adapter_of_package(package), None, "{} {package}", r.id);
+            }
+        }
+    }
+
     #[test]
     fn a_standalone_qwen_node_is_recognised() {
         let lines = [
@@ -2415,11 +2427,10 @@ mod tests {
     #[test]
     fn review_commands_per_cli() {
         assert_eq!(review_command(Some("claude")), Some("/code-review"));
-        for agent in ["codex", "qwen"] {
-            assert_eq!(review_command(Some(agent)), Some("/review"), "{agent}");
-        }
-        // Copilot CLI is a recognised harness since #359: no review command of its own.
+        assert_eq!(review_command(Some("codex")), Some("/review"));
+        // Copilot CLI (#359) and Qwen Code (#360) are recognised harnesses: no review command of their own.
         assert_eq!(review_command(Some("copilot")), None);
+        assert_eq!(review_command(Some("qwen")), None);
         assert_eq!(review_command(Some("antigravity")), None);
         assert_eq!(review_command(Some("crush")), None);
         assert_eq!(review_command(None), None);
@@ -2439,11 +2450,12 @@ mod tests {
 
     #[test]
     fn comments_delivery_per_cli() {
-        for agent in ["claude", "codex", "qwen", "antigravity"] {
+        for agent in ["claude", "codex", "antigravity"] {
             assert_eq!(comments_delivery(Some(agent)), CommentsDelivery::Paste, "{agent}");
         }
-        // Copilot CLI is a recognised harness since #359: it gets a file, as any other program does.
+        // Copilot CLI (#359) and Qwen Code (#360) are recognised harnesses: they get a file, as any other program does.
         assert_eq!(comments_delivery(Some("copilot")), CommentsDelivery::File);
+        assert_eq!(comments_delivery(Some("qwen")), CommentsDelivery::File);
         assert_eq!(comments_delivery(Some("crush")), CommentsDelivery::File);
         assert_eq!(comments_delivery(None), CommentsDelivery::File);
         assert_eq!(PASTE_MAX, 16_000);
@@ -2465,7 +2477,7 @@ mod tests {
                 Some((agent.trim().to_string(), command.trim().trim_matches('"').to_string()))
             })
             .collect();
-        assert_eq!(pairs.len(), 3, "{pairs:?}");
+        assert_eq!(pairs.len(), 2, "{pairs:?}");
         for (agent, command) in &pairs {
             assert_eq!(review_command(Some(agent)), Some(command.as_str()), "{agent}");
         }

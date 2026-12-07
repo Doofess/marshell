@@ -8,7 +8,7 @@ use marshell_protocol::doctor::{DoctorGroup, DoctorItem};
 use super::checks::display_name;
 use crate::config::hash::hash_bytes;
 
-const ORDER: [&str; 4] = ["claude", "codex", "antigravity", "qwen"];
+const ORDER: [&str; 3] = ["claude", "codex", "antigravity"];
 const FIX_NOTE: &str = " The fix turns it off and doesn't delete it.";
 
 /// Where the CLI's files are, as the server resolved them. A reader never reads the environment.
@@ -23,13 +23,8 @@ pub struct ExtRoots {
     pub claude_settings: PathBuf,
     /// CODEX_HOME or `<home>/.codex`.
     pub codex_home: PathBuf,
-    /// `<home>/.qwen`. This field and `qwen_runtime` stay at their defaults, since the Doctor reads no recognised
-    /// harness (#353); they stay only for that adapter's own code until #360 deletes it.
-    pub qwen_dir: PathBuf,
     /// Marshell's own `ENABLE_TOOL_SEARCH`, which Claude Code reads when the user settings don't set it.
     pub claude_tool_search: Option<String>,
-    /// `qwen_dir`: where Qwen Code keeps its chats.
-    pub qwen_runtime: PathBuf,
     /// `<home>/.gemini`.
     pub gemini_dir: PathBuf,
 }
@@ -43,9 +38,7 @@ impl ExtRoots {
             claude_json: home.join(".claude.json"),
             claude_settings: home.join(".claude").join("settings.json"),
             codex_home: home.join(".codex"),
-            qwen_dir: home.join(".qwen"),
             claude_tool_search: None,
-            qwen_runtime: home.join(".qwen"),
             gemini_dir: home.join(".gemini"),
         }
     }
@@ -175,7 +168,7 @@ pub enum Listing {
     },
     /// One line: `namespace`, and the first line of the instructions cut at `cap` (Codex).
     Namespace { namespace: String, cap: usize },
-    /// `heading`, then each tool's name and the first line of its description, cut at `cap` (Qwen Code).
+    /// `heading`, then each tool's name and the first line of its description, cut at `cap`.
     FirstLines { heading: String, cap: usize },
     /// Each tool's name only (Antigravity).
     NamesOnly,
@@ -236,7 +229,7 @@ impl Default for Hints {
     }
 }
 
-/// Claude Code and Qwen Code both name a tool's server with every character outside `[A-Za-z0-9_-]` turned into `_`.
+/// Claude Code names a tool's server with every character outside `[A-Za-z0-9_-]` turned into `_`.
 pub fn sanitize_tool_part(name: &str) -> String {
     name.chars()
         .map(|c| {
@@ -281,7 +274,7 @@ pub struct Skill {
     pub state: SkillState,
     /// What the CLI lists besides the name: `description` (+ `when_to_use` for Claude Code), in characters.
     pub listed_chars: usize,
-    /// The description's first line, in characters (Qwen Code's cut).
+    /// The description's first line, in characters (a listing cut to first lines).
     pub first_line_chars: usize,
     /// Listed by name only (Claude Code's `"name-only"`).
     pub name_only: bool,
@@ -879,10 +872,10 @@ mod tests {
 
     #[test]
     fn a_same_name_item_says_who_else_uses_the_name() {
-        let mut i = inv("qwen");
+        let mut i = inv("antigravity");
         i.servers.push(server(
             "github",
-            "C:/h/.qwen/settings.json",
+            "C:/h/.gemini/antigravity/mcp_config.json",
             missing("C:/x/gone.exe"),
             Err(NoSwitch::SameName),
         ));
@@ -894,11 +887,11 @@ mod tests {
         let said = |prefix: &str| with_prefix(&items, prefix)[0].cannot_fix.clone();
         assert_eq!(
             said("mcp.").as_deref(),
-            Some("Qwen Code turns servers off by name, and another server named github is in use.")
+            Some("Antigravity turns servers off by name, and another server named github is in use.")
         );
         assert_eq!(
             said("skill.").as_deref(),
-            Some("Qwen Code turns skills off by name, and another skill named dup is in use.")
+            Some("Antigravity turns skills off by name, and another skill named dup is in use.")
         );
     }
 
@@ -976,12 +969,12 @@ mod tests {
 
     #[test]
     fn an_entry_with_nothing_to_run_is_broken() {
-        let mut i = inv("qwen");
+        let mut i = inv("claude");
         i.servers.push(server(
             "empty",
-            "C:/h/.qwen/settings.json",
+            "C:/h/.claude.json",
             Transport::Nothing,
-            Err(NoSwitch::Shared(PathBuf::from("C:/p/.qwen/settings.json"))),
+            Err(NoSwitch::Shared(PathBuf::from("C:/p/.mcp.json"))),
         ));
         let items = items(&[i], &Signals::default());
         assert_eq!(items[0].detail, "Its entry has no command and no URL.");
@@ -1125,8 +1118,9 @@ mod tests {
     }
 
     #[test]
-    fn qwen_listing_cut() {
-        let mut i = inv("qwen");
+    fn a_listing_cut_to_first_lines() {
+        // No CLI Marshell reads cuts its listing this way since #360; Antigravity stands in for one that does.
+        let mut i = inv("antigravity");
         i.caps.listing_first_line_over = Some(8000);
         i.skills.push(skill("a", 8000));
         let mut bundled = skill("bb", 100);
@@ -1135,11 +1129,11 @@ mod tests {
         let items = items(&[i], &Signals::default());
         let l = with_prefix(&items, "skilllisting.");
         assert_eq!(l.len(), 1);
-        assert_eq!(l[0].id, "skilllisting.qwen");
+        assert_eq!(l[0].id, "skilllisting.antigravity");
         assert_eq!(l[0].group, DoctorGroup::Waste);
         assert_eq!(
             l[0].title,
-            "Qwen Code cuts its skills' descriptions to their first line"
+            "Antigravity cuts its skills' descriptions to their first line"
         );
         assert_eq!(
             l[0].detail,
@@ -1152,10 +1146,13 @@ mod tests {
         assert_eq!(l[0].path, None);
         // a: 1 + 10 (first line), bb: 2 + 100 (bundled, kept whole) = 113 characters.
         let cost = with_prefix(&items, "skillcost.");
-        assert_eq!(cost[0].title, "Qwen Code's skills add about 29 tokens to each session");
+        assert_eq!(
+            cost[0].title,
+            "Antigravity's skills add about 29 tokens to each session"
+        );
 
         // Exactly at the cap: no cut.
-        let mut j = inv("qwen");
+        let mut j = inv("antigravity");
         j.caps.listing_first_line_over = Some(8000);
         j.skills.push(skill("a", 7999));
         assert!(with_prefix(&super::items(&[j], &Signals::default()), "skilllisting.").is_empty());
@@ -1368,8 +1365,8 @@ mod tests {
 
     #[test]
     fn order_is_distro_then_cli_then_kind() {
-        let mut qwen = inv("qwen");
-        qwen.unreadable.push((PathBuf::from("q"), "Bad.".into()));
+        let mut agy = inv("antigravity");
+        agy.unreadable.push((PathBuf::from("q"), "Bad.".into()));
         let mut claude = inv("claude");
         claude.skills.push(skill("s", 4));
         claude
@@ -1381,7 +1378,7 @@ mod tests {
         let mut wsl = inv("claude");
         wsl.distro = Some("Debian".into());
         wsl.unreadable.push((PathBuf::from("w"), "Bad.".into()));
-        let ids: Vec<String> = items(&[wsl, qwen, claude], &Signals::default())
+        let ids: Vec<String> = items(&[wsl, agy, claude], &Signals::default())
             .into_iter()
             .map(|i| i.title)
             .collect();
@@ -1391,7 +1388,7 @@ mod tests {
                 "Claude Code's MCP server a can't start",
                 "Claude Code's MCP server z can't start",
                 "Claude Code's skills add about 2 tokens to each session",
-                "Qwen Code's q can't be read",
+                "Antigravity's q can't be read",
                 "Claude Code's w in Debian can't be read",
             ]
         );
@@ -1403,9 +1400,9 @@ mod tests {
         let mut gh = server("github-mcp-server", "f", missing("zz"), Err(NoSwitch::SameName));
         gh.origin = Origin::BuiltIn;
         claude.servers.push(gh);
-        let mut qwen = inv("qwen");
-        qwen.unreadable.push((PathBuf::from("q"), "Bad.".into()));
-        let titles: Vec<String> = items(&[qwen, claude], &Signals::default())
+        let mut agy = inv("antigravity");
+        agy.unreadable.push((PathBuf::from("q"), "Bad.".into()));
+        let titles: Vec<String> = items(&[agy, claude], &Signals::default())
             .into_iter()
             .map(|i| i.title)
             .collect();
@@ -1413,14 +1410,16 @@ mod tests {
             titles,
             [
                 "Claude Code's MCP server github-mcp-server can't start",
-                "Qwen Code's q can't be read"
+                "Antigravity's q can't be read"
             ]
         );
     }
 
     #[test]
-    fn copilot_cli_is_not_in_the_extension_order_now_it_is_only_recognised() {
-        assert!(!ORDER.contains(&"copilot"));
+    fn a_recognised_harness_is_not_in_the_extension_order() {
+        for agent in ["copilot", "qwen"] {
+            assert!(!ORDER.contains(&agent), "{agent}");
+        }
     }
 
     #[test]

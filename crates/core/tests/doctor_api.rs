@@ -148,16 +148,13 @@ fn state_on(
     .with_claude_settings(claude)
     .with_codex_hooks(codex)
     .with_agy_home(agy_home)
-    .with_qwen_home(qwen_home)
     // The MCP servers and skills are read under a scratch home, never the developer's.
     .with_ext_home(root.join("ext-home"))
-    .with_qwen_system_settings(root.join("qwen-system.json"))
     .with_skill_home(root.join("skill-home"))
     .with_claude_compact_paths(root.join("claude-home"), vec![root.join("claude-managed.json")])
     .with_claude_version(Some("2.1.302".into()))
     .with_codex_version(Some("0.163.0".into()))
     .with_agy_version(Some("1.0.0".into()))
-    .with_qwen_version(Some("0.26.5".into()))
     .with_agent_path(find)
     .with_doctor_on_start(on_start);
     let bridge = paths::bridge_exe(&home);

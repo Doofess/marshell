@@ -6,12 +6,11 @@ use marshell_protocol::agents::{HookInstall, HookTrust};
 use marshell_protocol::doctor::{DoctorGroup, DoctorItem};
 
 /// What the retention item says about the other CLIs.
-pub const RETENTION_OTHERS: &str =
-    "Codex and Qwen Code have no setting that deletes chats by age, and Antigravity documents none.";
+pub const RETENTION_OTHERS: &str = "Codex has no setting that deletes chats by age, and Antigravity documents none.";
 
 pub(crate) const READ_ONLY: &str = "The file is read-only.";
 const CANNOT_TRUST: &str = "Marshell can't trust hooks for you. Open /hooks in Codex and trust them.";
-pub(crate) const ORDER: [&str; 4] = ["claude", "codex", "antigravity", "qwen"];
+pub(crate) const ORDER: [&str; 3] = ["claude", "codex", "antigravity"];
 
 /// The state of the file a CLI's hooks live in.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,19 +26,19 @@ pub enum FileState {
 /// which agy 1.4.12 sends as a bell and an OSC 9 (7b decision 4).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NotifyFacts {
-    /// Codex: its config.toml. Claude Code and Qwen Code: the hooks file (`path`).
+    /// Codex: its config.toml. Claude Code: the hooks file (`path`).
     pub file: PathBuf,
     /// Codex's top-level `notify` array, its strings joined with spaces.
     pub command: Option<String>,
     /// The `command` of every hook under `hooks.Notification` that `agents::common::is_ours` doesn't claim
-    /// (Claude Code, Codex and Qwen Code), in file order.
+    /// (Claude Code and Codex), in file order.
     pub hook_commands: Vec<String>,
 }
 
 /// Everything the checks need to know about one CLI, on Windows or in one WSL distro.
 #[derive(Debug, Clone)]
 pub struct AgentFacts {
-    /// "claude" | "codex" | "antigravity" | "qwen"
+    /// "claude" | "codex" | "antigravity"
     pub agent: &'static str,
     pub distro: Option<String>,
     /// The CLI is on this machine (always true for a distro's facts).
@@ -64,7 +63,7 @@ pub struct AgentFacts {
     pub version_note: Option<String>,
     /// Some(true): the key is unset; Some(false): the person set it; None: no such setting or not read.
     pub retention_unset: Option<bool>,
-    /// An organisation file applies on top (Claude, Qwen).
+    /// An organisation file applies on top (Claude Code).
     pub managed_settings: Option<PathBuf>,
     /// What the CLI notifies by itself.
     pub notify: NotifyFacts,
@@ -78,7 +77,6 @@ pub fn display_name(agent: &str) -> &'static str {
         "claude" => "Claude Code",
         "codex" => "Codex",
         "antigravity" => "Antigravity",
-        "qwen" => "Qwen Code",
         _ => "This CLI",
     }
 }
@@ -454,16 +452,16 @@ mod tests {
 
     #[test]
     fn hooks_orphaned_row() {
-        let mut f = facts("qwen");
+        let mut f = facts("claude");
         f.hooks = HookInstall::Orphaned;
         f.bridge_exists = false;
         let i = one(f);
         check(
             &i,
-            "hooks.qwen",
+            "hooks.claude",
             DoctorGroup::Broken,
             true,
-            "Qwen Code's hooks run a program that's missing",
+            "Claude Code's hooks run a program that's missing",
             "The hooks in C:/h/settings.json run C:/m/bridge.exe, which isn't there. The fix puts it back and sets the hooks up again.",
             None,
         );
@@ -543,12 +541,12 @@ mod tests {
 
     #[test]
     fn managed_row() {
-        let mut f = facts("qwen");
+        let mut f = facts("claude");
         f.managed_settings = Some(PathBuf::from("C:/org/settings.json"));
         let i = one(f);
         check(
             &i,
-            "managed.qwen",
+            "managed.claude",
             DoctorGroup::Info,
             false,
             "Policy settings apply on top of yours",
@@ -568,7 +566,7 @@ mod tests {
             DoctorGroup::Info,
             true,
             "Claude Code deletes transcripts after 30 days",
-            "History and resume lose sessions older than that. The fix sets cleanupPeriodDays to 365. Codex and Qwen Code have no setting that deletes chats by age, and Antigravity documents none.",
+            "History and resume lose sessions older than that. The fix sets cleanupPeriodDays to 365. Codex has no setting that deletes chats by age, and Antigravity documents none.",
             None,
         );
         f.retention_unset = Some(false);
@@ -577,7 +575,7 @@ mod tests {
 
     #[test]
     fn retention_is_claude_codes_only() {
-        for agent in ["codex", "antigravity", "qwen"] {
+        for agent in ["codex", "antigravity"] {
             let mut f = facts(agent);
             f.retention_unset = Some(true);
             assert!(items(&[f], &[], true).is_empty(), "{agent}");
@@ -663,7 +661,7 @@ mod tests {
     }
 
     #[test]
-    fn order_is_claude_codex_antigravity_qwen_then_distros_then_stopped() {
+    fn order_is_claude_codex_antigravity_then_distros_then_stopped() {
         let mk = |agent, distro: Option<&str>| {
             let mut f = facts(agent);
             f.hooks = HookInstall::Partial;
@@ -671,7 +669,6 @@ mod tests {
             f
         };
         let all = [
-            mk("qwen", None),
             mk("claude", Some("Ubuntu")),
             mk("antigravity", None),
             mk("codex", Some("Debian")),
@@ -688,7 +685,6 @@ mod tests {
                 "hooks.claude",
                 "hooks.codex",
                 "hooks.antigravity",
-                "hooks.qwen",
                 "hooks.codex@Debian",
                 "hooks.claude@Ubuntu",
                 "wsl.Zed"
@@ -697,9 +693,11 @@ mod tests {
     }
 
     #[test]
-    fn copilot_cli_has_no_doctor_items_now_it_is_only_recognised() {
-        assert_eq!(display_name("copilot"), "This CLI");
-        assert!(!ORDER.contains(&"copilot"));
+    fn a_recognised_harness_has_no_doctor_items() {
+        for agent in ["copilot", "qwen"] {
+            assert_eq!(display_name(agent), "This CLI");
+            assert!(!ORDER.contains(&agent));
+        }
     }
 
     #[test]

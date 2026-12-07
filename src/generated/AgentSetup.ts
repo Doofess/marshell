@@ -16,11 +16,7 @@ agent: string,
 /**
  * A detected profile runs this agent.
  */
-found: boolean, 
-/**
- * Why the CLI wasn't found, when Marshell knows more than that it isn't on PATH.
- */
-not_found_note?: string, version?: string, exe_path?: string, settings_path: string, 
+found: boolean, version?: string, exe_path?: string, settings_path: string, 
 /**
  * The agent's own setting that skips every prompt unless Marshell's explicit mode flags override it.
  */
@@ -45,11 +41,6 @@ has_own_statusline: boolean,
  * Ours is in place and the chain holds the user's.
  */
 chained: boolean, 
-/**
- * The status line is one of the agent's own presets (or its default), so Marshell leaves it as it is and the
- * rows show the context use once per turn (Qwen Code). False for every other agent.
- */
-statusline_preset: boolean, 
 /**
  * The person has to trust the hooks inside the agent before it runs them (Codex).
  */

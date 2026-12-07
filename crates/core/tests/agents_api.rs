@@ -154,7 +154,8 @@ async fn setup_finds_claude_on_path_without_a_profile() {
     assert!(setup.get("version").is_none(), "{setup}");
 }
 
-/// The list names every agent in order; Codex is absent, Antigravity is found by its program `agy`.
+/// The list names every supported harness in order; Codex is absent, Antigravity is found by its program `agy`. A found
+/// Qwen Code, a recognised harness since #360, is not on it: the catalog lists it.
 #[tokio::test]
 async fn found_lists_each_agent_by_its_program() {
     let e = env_with(|name| match name {
@@ -169,7 +170,6 @@ async fn found_lists_each_agent_by_its_program() {
             {"agent": "claude", "found": true, "exe_path": "Z:/nowhere/claude.exe"},
             {"agent": "codex", "found": false},
             {"agent": "antigravity", "found": true, "exe_path": "Z:/nowhere/agy.exe"},
-            {"agent": "qwen", "found": true, "exe_path": "Z:/nowhere/qwen.exe"},
         ])
     );
 }
@@ -773,442 +773,32 @@ async fn antigravity_entries_from_another_home_are_orphaned() {
     assert!(!e.hooks.exists());
 }
 
-// ---- Qwen Code ----
+// ---- Copilot CLI and Qwen Code ----
 
-struct QwenEnv {
-    _dir: tempfile::TempDir,
-    app: axum::Router,
-    home: PathBuf,
-    settings: PathBuf,
-}
-
-/// A state whose Qwen user home is a folder inside the recorded project, so the config service may write it. The
-/// bridge file exists, so installs read as installed.
-fn qwen_env() -> QwenEnv {
-    let dir = tempfile::tempdir().unwrap();
-    let root = canonical(dir.path());
-    let home = root.join("home");
-    let project = root.join("project");
-    let user_home = project.join("user");
-    std::fs::create_dir_all(&home).unwrap();
-    std::fs::create_dir_all(&user_home).unwrap();
-    record(&home, &project, 1).unwrap();
-    let st = AppState::new(
-        TOKEN.into(),
-        PORT,
-        vec!["http://tauri.localhost".into()],
-        home.clone(),
-        Vec::new(),
-    )
-    .with_claude_settings(project.join("settings.json"))
-    .with_qwen_home(user_home.clone())
-    .with_qwen_system_settings(root.join("system-settings.json"))
-    .with_qwen_version(Some("0.26.5".into()))
-    .with_agent_path(|_| None);
-    let bridge = paths::bridge_exe(&home);
-    std::fs::create_dir_all(bridge.parent().unwrap()).unwrap();
-    std::fs::write(&bridge, "").unwrap();
-    QwenEnv {
-        _dir: dir,
-        app: router(st),
-        home,
-        settings: user_home.join(".qwen").join("settings.json"),
-    }
-}
-
-async fn install_qwen(e: &QwenEnv) -> Value {
-    let (status, preview) = post(&e.app, "/v1/agents/qwen/hooks/plan", WANT()).await;
-    assert_eq!(status, StatusCode::OK, "{preview}");
-    assert_eq!(preview["can_apply"], true, "{preview}");
-    let (status, applied) = post(&e.app, "/v1/config/apply", shown(&preview)).await;
-    assert_eq!(status, StatusCode::OK, "{applied}");
-    preview
-}
-
+/// Copilot CLI (#359) and Qwen Code (#360) are recognised harnesses: their adapters' routes are gone, so each is
+/// refused like any agent without an adapter, and nothing is written.
 #[tokio::test]
-async fn qwen_skill_plan_creates_the_file_under_the_qwen_home() {
-    let e = qwen_env();
-    let path = e
-        .settings
-        .parent()
-        .unwrap()
-        .join("skills")
-        .join("marshell")
-        .join("SKILL.md");
-    let (status, preview) = post(&e.app, "/v1/agents/qwen/skill/plan", json!({})).await;
-    assert_eq!(status, StatusCode::OK, "{preview}");
-    assert_eq!(preview["can_apply"], true, "{preview}");
-    assert!(!path.exists(), "planning must not write the skill");
-    let (status, applied) = post(&e.app, "/v1/config/apply", shown(&preview)).await;
-    assert_eq!(status, StatusCode::OK, "{applied}");
-    assert_eq!(
-        std::fs::read_to_string(&path).unwrap(),
-        marshell_core::agents::skill::SKILL_TEXT
-    );
-    let (_, setup) = get(&e.app, "/v1/agents/qwen/setup").await;
-    assert_eq!(setup["skill"], "installed");
-    assert_eq!(setup["skill_path"], path.to_string_lossy().as_ref());
-}
-
-#[tokio::test]
-async fn qwen_hooks_plan_with_skill_includes_it() {
-    let e = qwen_env();
-    let path = e
-        .settings
-        .parent()
-        .unwrap()
-        .join("skills")
-        .join("marshell")
-        .join("SKILL.md");
-    let mut want = WANT();
-    want["skill"] = json!(true);
-    let (status, preview) = post(&e.app, "/v1/agents/qwen/hooks/plan", want).await;
-    assert_eq!(status, StatusCode::OK, "{preview}");
-    assert_eq!(preview["can_apply"], true, "{preview}");
-    assert!(!path.exists(), "planning must not write the skill");
-    let (status, applied) = post(&e.app, "/v1/config/apply", shown(&preview)).await;
-    assert_eq!(status, StatusCode::OK, "{applied}");
-    assert_eq!(
-        std::fs::read_to_string(&path).unwrap(),
-        marshell_core::agents::skill::SKILL_TEXT
-    );
-    assert!(e.settings.exists());
-}
-
-const QWEN_OWN_LINE: &str = "\u{feff}{\r\n  \"theme\": \"dark\",\r\n  \"ui\": {\"statusLine\": {\"type\": \"command\", \"command\": \"my-line\"}}\r\n}\r\n";
-
-impl QwenEnv {
-    fn write_settings(&self, text: &str) {
-        std::fs::create_dir_all(self.settings.parent().unwrap()).unwrap();
-        std::fs::write(&self.settings, text).unwrap();
-    }
-
-    async fn settings_plan(&self, change: Value) -> (StatusCode, Vec<u8>) {
-        post_raw(
-            &self.app,
-            "/v1/agents/qwen/settings/plan",
-            json!({
-                "expected_hash": hash_at(&self.settings), "change": change
-            }),
-        )
-        .await
-    }
-
-    async fn settings_change(&self, change: Value) -> String {
-        let before = std::fs::read(&self.settings).ok();
-        let (status, bytes) = self.settings_plan(change).await;
-        assert_eq!(status, StatusCode::OK, "{}", text(&bytes));
-        let plan = json_of(&bytes);
-        assert_eq!(plan["preview"]["title"], "Change Qwen Code settings");
-        assert_eq!(plan["preview"]["can_apply"], true, "{plan}");
-        assert_eq!(std::fs::read(&self.settings).ok(), before, "preview does not write");
-        let (status, applied) = post(&self.app, "/v1/config/apply", shown(&plan["preview"])).await;
-        assert_eq!(status, StatusCode::OK, "{applied}");
-        applied["snapshot_id"].as_str().unwrap().to_string()
-    }
-}
-
-#[tokio::test]
-async fn qwen_settings_form_edit_keeps_comments_bom_and_crlf() {
-    let e = qwen_env();
-    let original = "\u{feff}{\r\n  // my formatting\r\n  \"model\": {\"name\": \"old\",},\r\n  \"security\": {\"auth\": {\"apiKey\": \"private-value\"}},\r\n  \"env\": {\"X\": \"private-value\"},\r\n  \"modelProviders\": {\"openai\": [{\"model\": \"private-value\"}]},\r\n  \"mcpServers\": {\"s\": {\"headers\": {\"X-Custom\": \"private-value\"}}},\r\n}\r\n";
-    e.write_settings(original);
-    let change = json!({"kind":"form", "edits":edit("model.name", "\"new\"")});
-    let (status, bytes) = e.settings_plan(change.clone()).await;
-    assert_eq!(status, StatusCode::OK, "{}", text(&bytes));
-    assert!(!text(&bytes).contains("private-value"));
-    assert_eq!(json_of(&bytes)["normalized"], true);
-    let (status, v) = get(&e.app, "/v1/agents/qwen/settings-view").await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(v["editable"], true);
-    assert_eq!(v["curated"].as_array().unwrap().len(), 6);
-    assert!(!v.to_string().contains("private-value"));
-    e.settings_change(change).await;
-    assert_eq!(
-        std::fs::read(&e.settings).unwrap(),
-        original.replace("\"old\"", "\"new\"").as_bytes()
-    );
-}
-
-#[tokio::test]
-async fn qwen_raw_edit_saves_the_typed_jsonc() {
-    let e = qwen_env();
-    for bom in [false, true] {
-        e.write_settings(if bom {
-            "\u{feff}{ // original\n}"
-        } else {
-            "{ // original\n}"
-        });
-        let typed = "{\r\n  // keep this exactly\r\n  \"model\" : { \"name\": \"typed\" /* and this */ }\r\n}\r\n";
-        e.settings_change(json!({"kind":"raw", "text":format!("\u{feff}\u{feff}{typed}")}))
-            .await;
-        let expected = if bom { format!("\u{feff}{typed}") } else { typed.into() };
-        assert_eq!(std::fs::read(&e.settings).unwrap(), expected.as_bytes());
-    }
-}
-
-#[tokio::test]
-async fn qwen_raw_edit_that_does_not_parse_is_refused() {
-    let e = qwen_env();
-    let original = "{ // unchanged\n}";
-    e.write_settings(original);
-    for (typed, line) in [
-        ("{\n\"model\": ,\n}", 2),
-        ("[]", 1),
-        ("null", 1),
-        ("1", 1),
-        ("\"text\"", 1),
-    ] {
-        let (status, bytes) = e.settings_plan(json!({"kind":"raw", "text":typed})).await;
-        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-        assert_eq!(text(&bytes), format!("The text doesn't parse at line {line}."));
-        assert_eq!(std::fs::read_to_string(&e.settings).unwrap(), original);
-    }
-}
-
-#[tokio::test]
-async fn qwen_raw_edit_refuses_text_qwen_code_cannot_load() {
-    let e = qwen_env();
-    let original = "{ // unchanged\n}";
-    e.write_settings(original);
-    for (typed, line) in [
-        ("{\n  \"model\": {\"name\": \"x\",},\n}", 2),
-        ("", 1),
-        ("{\n  model: 1\n}", 2),
-    ] {
-        let (status, bytes) = e.settings_plan(json!({"kind":"raw", "text":typed})).await;
-        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{typed:?}");
-        assert_eq!(text(&bytes), format!("The text doesn't parse at line {line}."));
-        assert_eq!(std::fs::read_to_string(&e.settings).unwrap(), original);
-    }
-}
-
-#[tokio::test]
-async fn qwen_raw_edit_is_refused_while_a_value_is_hidden() {
-    let e = qwen_env();
-    let original = r#"{"mcpServers":{"s":{"headers":{"X-Custom":"private-value"}}}}"#;
-    e.write_settings(original);
-    let (status, bytes) = e.settings_plan(json!({"kind":"raw", "text":"{}"})).await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(
-        text(&bytes),
-        "This file holds secret values, so Marshell doesn't edit it as text."
-    );
-    assert_eq!(std::fs::read_to_string(&e.settings).unwrap(), original);
-}
-
-#[tokio::test]
-async fn qwen_settings_undo_puts_the_file_back() {
-    let e = qwen_env();
-    let original = "\u{feff}{\r\n // mine\r\n \"general\": {\"vimMode\": false},\r\n}\r\n";
-    e.write_settings(original);
-    let snapshot = e
-        .settings_change(json!({"kind":"form", "edits":edit("general.vimMode", "true")}))
-        .await;
-    assert_ne!(std::fs::read(&e.settings).unwrap(), original.as_bytes());
-    let (status, bytes) = post_raw(&e.app, "/v1/agents/qwen/settings/undo", json!({"snapshot_id":snapshot})).await;
-    assert_eq!(status, StatusCode::OK, "{}", text(&bytes));
-    assert_eq!(std::fs::read(&e.settings).unwrap(), original.as_bytes());
-}
-
-#[tokio::test]
-async fn qwen_settings_not_set_removes_the_key() {
-    let e = qwen_env();
-    e.write_settings("{ // mine\n \"general\": {\"vimMode\": true, \"enableAutoUpdate\": false},\n}");
-    e.settings_change(json!({"kind":"form", "edits":[{"key":"general.vimMode", "value":null}]}))
-        .await;
-    let written = std::fs::read_to_string(&e.settings).unwrap();
-    let value = marshell_core::config::jsonc::read_value(&written).unwrap();
-    assert!(value.pointer("/general/vimMode").is_none());
-    assert_eq!(value.pointer("/general/enableAutoUpdate"), Some(&json!(false)));
-    assert!(written.contains("// mine"));
-}
-
-#[tokio::test]
-async fn qwen_raw_edit_with_a_repeated_key_is_refused() {
-    let e = qwen_env();
-    for (original, typed) in [
-        ("{}", r#"{"model":{"name":"first","name":"second"}}"#),
-        (r#"{"model":{"name":"first","name":"second"}}"#, "{}"),
-    ] {
-        e.write_settings(original);
-        let (status, bytes) = e.settings_plan(json!({"kind":"raw", "text":typed})).await;
-        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-        assert_eq!(text(&bytes), "Raw editing is off: a key appears twice in this file.");
-        assert_eq!(std::fs::read_to_string(&e.settings).unwrap(), original);
-    }
-}
-
-#[tokio::test]
-async fn qwen_settings_system_row_is_read_only() {
-    let e = qwen_env();
-    e.write_settings(r#"{"model":{"name":"user"},"general":{"vimMode":false}}"#);
-    let system = canonical(e._dir.path()).join("system-settings.json");
-    let system_text = "{ // organization\n \"model\": {\"name\": \"system\"},\n}";
-    std::fs::write(&system, system_text).unwrap();
-    let (status, v) = get(&e.app, "/v1/agents/qwen/settings-view").await;
-    assert_eq!(status, StatusCode::OK);
-    let row = v["curated"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["key"] == "model.name")
-        .unwrap();
-    assert_eq!(row["value"], "system");
-    assert_eq!(row["scope"], "managed");
-    assert_eq!(row["lock"]["path"], system.to_string_lossy().as_ref());
-    let (status, bytes) = e
-        .settings_plan(json!({"kind":"form", "edits":edit("model.name", "\"new\"")}))
-        .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(text(&bytes).contains("is set by"));
-    e.settings_change(json!({"kind":"form", "edits":edit("general.vimMode", "true")}))
-        .await;
-    assert_eq!(std::fs::read_to_string(&system).unwrap(), system_text);
-}
-
-#[tokio::test]
-async fn qwen_setup_reports_none_then_installed_after_apply() {
-    let e = qwen_env();
-    let (status, setup) = get(&e.app, "/v1/agents/qwen/setup").await;
-    assert_eq!(status, StatusCode::OK, "{setup}");
-    assert_eq!(setup["agent"], "qwen");
-    assert_eq!(setup["found"], false);
-    assert_eq!(setup["version"], "0.26.5");
-    assert_eq!(setup["settings_state"], "missing");
-    assert_eq!(setup["hooks"], "none");
-    assert_eq!(setup["needs_trust"], false);
-    assert!(
-        setup.get("trust").is_none() && setup.get("hooks_path").is_none(),
-        "{setup}"
-    );
-    assert_eq!(setup["settings_path"], e.settings.to_string_lossy().as_ref());
-    // The other agents never report a preset.
-    let (_, claude) = get(&e.app, "/v1/agents/claude/setup").await;
-    assert_eq!(claude["statusline_preset"], false, "{claude}");
-
-    install_qwen(&e).await;
-    let (_, setup) = get(&e.app, "/v1/agents/qwen/setup").await;
-    assert_eq!(setup["settings_state"], "ok", "{setup}");
-    assert_eq!(setup["hooks"], "installed", "{setup}");
-}
-
-#[tokio::test]
-async fn qwen_plan_shows_the_settings_diff_and_the_chain_file() {
-    let e = qwen_env();
-    std::fs::create_dir_all(e.settings.parent().unwrap()).unwrap();
-    std::fs::write(&e.settings, QWEN_OWN_LINE).unwrap();
-    let (status, preview) = post(&e.app, "/v1/agents/qwen/hooks/plan", WANT()).await;
-    assert_eq!(status, StatusCode::OK, "{preview}");
-    assert_eq!(preview["title"], "Set up Qwen Code hooks", "{preview}");
-    let files = preview["files"].as_array().unwrap();
-    let settings = e.settings.to_string_lossy().replace('\\', "/");
-    let chain = paths::statusline_chain(&e.home, "qwen")
-        .to_string_lossy()
-        .replace('\\', "/");
-    let path_of = |f: &Value| f["path"].as_str().unwrap().replace('\\', "/");
-    let settings_file = files
-        .iter()
-        .find(|f| path_of(f) == settings)
-        .expect("the settings file is in the plan");
-    assert!(files.iter().any(|f| path_of(f) == chain), "{preview}");
-    let diff = settings_file["diff"].as_str().unwrap();
-    assert!(diff.contains("mshl1") && !diff.contains("PermissionRequest"), "{diff}");
-    // Planning writes nothing.
-    assert_eq!(std::fs::read_to_string(&e.settings).unwrap(), QWEN_OWN_LINE);
-    assert!(!paths::statusline_chain(&e.home, "qwen").exists());
-}
-
-#[tokio::test]
-async fn qwen_remove_restores_the_status_line() {
-    let e = qwen_env();
-    std::fs::create_dir_all(e.settings.parent().unwrap()).unwrap();
-    std::fs::write(&e.settings, QWEN_OWN_LINE).unwrap();
-    install_qwen(&e).await;
-    let during = std::fs::read_to_string(&e.settings).unwrap();
-    assert!(during.contains("mshl1") && !during.contains("\"my-line\""), "{during}");
-    let (_, setup) = get(&e.app, "/v1/agents/qwen/setup").await;
-    assert_eq!(setup["chained"], true, "{setup}");
-    assert_eq!(setup["has_own_statusline"], true, "{setup}");
-
-    let (status, removal) = post(&e.app, "/v1/agents/qwen/hooks/remove-plan", json!({})).await;
-    assert_eq!(status, StatusCode::OK, "{removal}");
-    assert_eq!(removal["preview"]["title"], "Turn Qwen Code hooks off", "{removal}");
-    let (status, applied) = post(&e.app, "/v1/config/apply", shown(&removal["preview"])).await;
-    assert_eq!(status, StatusCode::OK, "{applied}");
-    assert_eq!(std::fs::read_to_string(&e.settings).unwrap(), QWEN_OWN_LINE);
-    let (_, setup) = get(&e.app, "/v1/agents/qwen/setup").await;
-    assert_eq!(setup["hooks"], "none", "{setup}");
-}
-
-#[tokio::test]
-async fn qwen_orphaned_entries_are_reported() {
-    let e = qwen_env();
-    install_qwen(&e).await;
-    // The hooks stay while the bridge they run is gone.
-    std::fs::remove_file(paths::bridge_exe(&e.home)).unwrap();
-    let (_, setup) = get(&e.app, "/v1/agents/qwen/setup").await;
-    assert_eq!(setup["hooks"], "orphaned", "{setup}");
-    // The removal is still offered and takes them out.
-    let (status, removal) = post(&e.app, "/v1/agents/qwen/hooks/remove-plan", json!({})).await;
-    assert_eq!(status, StatusCode::OK, "{removal}");
-    let (status, applied) = post(&e.app, "/v1/config/apply", shown(&removal["preview"])).await;
-    assert_eq!(status, StatusCode::OK, "{applied}");
-    let left = std::fs::read_to_string(&e.settings).unwrap_or_default();
-    assert!(!left.contains("mshl1"), "{left}");
-}
-
-#[tokio::test]
-async fn qwen_setup_reports_a_preset_status_line() {
-    let e = qwen_env();
-    std::fs::create_dir_all(e.settings.parent().unwrap()).unwrap();
-    std::fs::write(
-        &e.settings,
-        r#"{"ui":{"statusLine":{"type":"preset","name":"minimal"}}}"#,
-    )
-    .unwrap();
-    let (_, setup) = get(&e.app, "/v1/agents/qwen/setup").await;
-    assert_eq!(setup["statusline_preset"], true, "{setup}");
-    assert_eq!(setup["has_own_statusline"], false, "{setup}");
-    // A command line of the person's own is not a preset.
-    std::fs::write(&e.settings, QWEN_OWN_LINE).unwrap();
-    let (_, setup) = get(&e.app, "/v1/agents/qwen/setup").await;
-    assert_eq!(setup["statusline_preset"], false, "{setup}");
-    assert_eq!(setup["has_own_statusline"], true, "{setup}");
-    // Installing leaves the preset as it is.
-    std::fs::write(
-        &e.settings,
-        r#"{"ui":{"statusLine":{"type":"preset","name":"minimal"}}}"#,
-    )
-    .unwrap();
-    install_qwen(&e).await;
-    let after = std::fs::read_to_string(&e.settings).unwrap();
-    assert!(after.contains(r#""preset""#) && after.contains("mshl1"), "{after}");
-    assert!(!paths::statusline_chain(&e.home, "qwen").exists());
-}
-
-// ---- Copilot CLI ----
-
-/// Copilot CLI is a recognised harness (#359): its adapter's routes are gone, so it is refused like any agent
-/// without an adapter, and nothing is written.
-#[tokio::test]
-async fn copilot_cli_has_no_adapter_routes() {
+async fn a_recognised_harness_has_no_adapter_routes() {
     let e = env();
-    let (status, body) = get(&e.app, "/v1/agents/copilot/setup").await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
-    let (status, body) = get(&e.app, "/v1/agents/copilot/settings-view").await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
-    for (uri, body) in [
-        ("/v1/agents/copilot/hooks/plan", WANT()),
-        ("/v1/agents/copilot/hooks/remove-plan", json!({})),
-        ("/v1/agents/copilot/skill/plan", json!({})),
-        (
-            "/v1/agents/copilot/settings/plan",
-            json!({"expected_hash": null, "change": {"kind": "raw", "text": "{}"}}),
-        ),
-    ] {
-        let (status, bytes) = post_raw(&e.app, uri, body).await;
-        assert_eq!(status, StatusCode::NOT_FOUND, "{uri}: {}", text(&bytes));
+    for agent in ["copilot", "qwen"] {
+        for uri in ["setup", "install", "settings-view", "account"] {
+            let (status, body) = get(&e.app, &format!("/v1/agents/{agent}/{uri}")).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{agent} {uri}: {body}");
+        }
+        for (uri, body) in [
+            ("hooks/plan", WANT()),
+            ("hooks/remove-plan", json!({})),
+            ("skill/plan", json!({})),
+            ("skill/remove-plan", json!({})),
+            (
+                "settings/plan",
+                json!({"expected_hash": null, "change": {"kind": "raw", "text": "{}"}}),
+            ),
+            ("settings/undo", json!({"snapshot_id": "x"})),
+        ] {
+            let (status, bytes) = post_raw(&e.app, &format!("/v1/agents/{agent}/{uri}"), body).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{agent} {uri}: {}", text(&bytes));
+        }
     }
 }
 
@@ -1926,66 +1516,6 @@ async fn account_for_antigravity_is_no_command() {
     assert_eq!(body["agent"], "antigravity");
     assert_eq!(body["sign_in"], "no_command");
     assert_eq!(ANTIGRAVITY_RUNS.load(Ordering::SeqCst), 0, "nothing ran");
-}
-
-#[tokio::test]
-async fn qwen_account_names_the_configured_auth_type() {
-    for (user, system, want) in [
-        (
-            r#"{"security":{"auth":{"selectedType":"openai"}}}"#,
-            "{}",
-            "an OpenAI-compatible API",
-        ),
-        (
-            r#"{"security":{"auth":{"selectedType":"openai"}}}"#,
-            "{ // system wins\n \"security\": {\"auth\": {\"selectedType\": \"gemini\",},},}",
-            "a Gemini API",
-        ),
-        ("{}", r#"{"security":{"auth":{"selectedType":"future"}}}"#, "`future`"),
-    ] {
-        let dir = tempfile::tempdir().unwrap();
-        let user_home = dir.path().join("user");
-        std::fs::create_dir_all(user_home.join(".qwen")).unwrap();
-        std::fs::write(user_home.join(".qwen/settings.json"), user).unwrap();
-        let system_path = dir.path().join("system.json");
-        std::fs::write(&system_path, system).unwrap();
-        let st = AppState::new(TOKEN.into(), PORT, vec![], dir.path().join("marshell"), Vec::new())
-            .with_qwen_home(user_home)
-            .with_qwen_system_settings(system_path)
-            .with_agent_path(|_| None)
-            .with_status_runner(|_, _| panic!("Qwen Accounts must run no command"));
-        let (status, body) = get(&router(st), "/v1/agents/qwen/account").await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(body["sign_in"], "no_command");
-        assert_eq!(body["method"], want);
-        assert!(body["email"].is_null() && body["plan"].is_null());
-    }
-}
-
-#[tokio::test]
-async fn qwen_account_without_a_selected_type_has_no_method() {
-    for text in [
-        None,
-        Some("{}"),
-        Some(r#"{"security":{"auth":{"selectedType":false}}}"#),
-        Some("not json"),
-    ] {
-        let dir = tempfile::tempdir().unwrap();
-        let user_home = dir.path().join("user");
-        std::fs::create_dir_all(user_home.join(".qwen")).unwrap();
-        if let Some(text) = text {
-            std::fs::write(user_home.join(".qwen/settings.json"), text).unwrap();
-        }
-        let st = AppState::new(TOKEN.into(), PORT, vec![], dir.path().join("marshell"), Vec::new())
-            .with_qwen_home(user_home)
-            .with_qwen_system_settings(dir.path().join("missing-system.json"))
-            .with_agent_path(|_| None)
-            .with_status_runner(|_, _| panic!("Qwen Accounts must run no command"));
-        let (status, body) = get(&router(st), "/v1/agents/qwen/account").await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(body["sign_in"], "no_command");
-        assert!(body["method"].is_null());
-    }
 }
 
 /// Copilot CLI is a recognised harness (#359): Accounts reads nothing of it, and its last account and token variable
@@ -3200,7 +2730,6 @@ fn distro_app(root: &std::path::Path, reachable: bool) -> (axum::Router, PathBuf
     .with_claude_settings(settings.clone())
     .with_codex_hooks(project.join("codex-hooks.json"))
     .with_agy_home(project.join("agy-home"))
-    .with_qwen_home(project.join("qwen-windows-home"))
     .with_agent_path(|_| None)
     .with_distro_target(target);
     (router(st), wsl_home, settings)
@@ -3399,51 +2928,6 @@ async fn remove_plan_for_a_distro_targets_its_home() {
 }
 
 #[tokio::test]
-async fn qwen_distro_setup_writes_the_linux_bridge_path() {
-    let e = distro_env(true);
-    let (status, preview) = post(&e.app, "/v1/agents/qwen/hooks/plan", distro_want("Ubuntu")).await;
-    assert_eq!(status, StatusCode::OK, "{preview}");
-    assert_eq!(preview["can_apply"], true, "{preview}");
-    let file = e.wsl_home.join(".qwen").join("settings.json");
-    // Only the distro's settings file: no chain file, no skill, none of the Windows ones.
-    assert_eq!(preview_paths(&preview), std::slice::from_ref(&file), "{preview}");
-    let (status, applied) = post(&e.app, "/v1/config/apply", shown(&preview)).await;
-    assert_eq!(status, StatusCode::OK, "{applied}");
-    let text = std::fs::read_to_string(&file).unwrap();
-    assert!(text.contains(LINUX_BRIDGE), "{text}");
-    assert!(text.contains("--agent qwen"), "{text}");
-    assert!(!e.wsl_home.join(".qwen").join("skills").exists());
-    // The Windows Qwen home (pinned elsewhere) is not the distro's, and is left alone.
-    assert!(!e.settings.parent().unwrap().join("qwen-windows-home").exists());
-    assert!(!e.settings.exists(), "the Windows settings file is not the distro's");
-}
-
-#[tokio::test]
-async fn qwen_distro_remove_restores_the_file() {
-    let e = distro_env(true);
-    let theirs = "\u{feff}{\r\n  // mine\r\n  \"ui\": {\"theme\": \"Qwen Dark\"},\r\n}\r\n";
-    let file = e.wsl_home.join(".qwen").join("settings.json");
-    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    std::fs::write(&file, theirs).unwrap();
-
-    let (_, preview) = post(&e.app, "/v1/agents/qwen/hooks/plan", distro_want("Ubuntu")).await;
-    let (status, applied) = post(&e.app, "/v1/config/apply", shown(&preview)).await;
-    assert_eq!(status, StatusCode::OK, "{applied}");
-    let written = std::fs::read_to_string(&file).unwrap();
-    assert!(
-        written.contains(LINUX_BRIDGE) && written.contains("// mine"),
-        "{written}"
-    );
-
-    let (status, removal) = post(&e.app, "/v1/agents/qwen/hooks/remove-plan?distro=Ubuntu", json!({})).await;
-    assert_eq!(status, StatusCode::OK, "{removal}");
-    assert_eq!(preview_paths(&removal["preview"]), std::slice::from_ref(&file));
-    let (status, applied) = post(&e.app, "/v1/config/apply", shown(&removal["preview"])).await;
-    assert_eq!(status, StatusCode::OK, "{applied}");
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), theirs);
-}
-
-#[tokio::test]
 async fn a_codex_plan_in_a_distro_sends_the_person_to_trust_the_hooks_there() {
     let e = distro_env(true);
     let (_, preview) = post(&e.app, "/v1/agents/codex/hooks/plan", distro_want("Ubuntu")).await;
@@ -3459,7 +2943,7 @@ async fn a_codex_plan_in_a_distro_sends_the_person_to_trust_the_hooks_there() {
 #[tokio::test]
 async fn an_unreachable_distro_gets_the_422_copy() {
     let e = distro_env(false);
-    for agent in ["claude", "codex", "antigravity", "qwen"] {
+    for agent in ["claude", "codex", "antigravity"] {
         let (status, bytes) = post_raw(&e.app, &format!("/v1/agents/{agent}/hooks/plan"), distro_want("Ubuntu")).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{agent}");
         assert_eq!(

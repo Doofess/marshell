@@ -1772,7 +1772,6 @@ pub(in crate::server) mod tests {
             agent: agent.into(),
             admin_unavailable: None,
             found: true,
-            not_found_note: None,
             version: None,
             exe_path: None,
             settings_path: "Z:/none/settings.json".into(),
@@ -1784,7 +1783,6 @@ pub(in crate::server) mod tests {
             approve_installed: false,
             has_own_statusline: false,
             chained: false,
-            statusline_preset: false,
             needs_trust: false,
             trust: None,
             bridge_path: "Z:/none/bridge.exe".into(),
@@ -2074,7 +2072,7 @@ pub(in crate::server) mod tests {
             assert!(files.contains(&listed), "{} isn't stamped: {files:?}", listed.display());
         }
         // A recognised harness's folders aren't read, so they aren't stamped.
-        for unread in [roots.qwen_dir.join("skills"), home.join(".copilot").join("skills")] {
+        for unread in [home.join(".qwen").join("skills"), home.join(".copilot").join("skills")] {
             assert!(!files.contains(&unread), "{} is stamped: {files:?}", unread.display());
         }
     }
@@ -2159,7 +2157,6 @@ pub(in crate::server) mod tests {
             project: Some(&project),
             ceiling: Some(&project),
             claude_managed: None,
-            qwen_system_settings: None,
             distro: None,
         };
         let mut cx = Reader::windows();
@@ -2546,7 +2543,7 @@ pub(in crate::server) mod tests {
         let root = canonical(root);
         let home = root.join("home");
         let project = root.join("project");
-        for d in ["home", "project/codex-home", "project/agy-home", "project/qwen-home"] {
+        for d in ["home", "project/codex-home", "project/agy-home"] {
             std::fs::create_dir_all(root.join(d)).unwrap();
         }
         record(&home, &project, 1).unwrap();
@@ -2554,14 +2551,11 @@ pub(in crate::server) mod tests {
             .with_claude_settings(project.join("settings.json"))
             .with_codex_hooks(project.join("codex-home").join("hooks.json"))
             .with_agy_home(project.join("agy-home"))
-            .with_qwen_home(project.join("qwen-home"))
-            .with_qwen_system_settings(root.join("qwen-system.json"))
             .with_skill_home(root.join("skill-home"))
             .with_claude_compact_paths(root.join("claude-home"), vec![root.join("claude-managed.json")])
             .with_claude_version(Some("2.1.302".into()))
             .with_codex_version(Some("0.163.0".into()))
             .with_agy_version(Some("1.0.0".into()))
-            .with_qwen_version(Some("0.26.5".into()))
             .with_agent_path(|name| Some(PathBuf::from(format!(r"Z:\nowhere\{name}.exe"))));
         let bridge = paths::bridge_exe(&home);
         std::fs::create_dir_all(bridge.parent().unwrap()).unwrap();

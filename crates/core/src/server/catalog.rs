@@ -10,7 +10,7 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use marshell_protocol::api::{Profile, SessionMode};
+use marshell_protocol::api::SessionMode;
 use marshell_protocol::manifest::{AgentCatalog, CatalogAgent, CatalogPreset, HarnessKind, OwnAgents, OwnAgentsSave};
 
 /// The supported harnesses, in launcher order: id, name, CLI, first-prompt style.
@@ -26,9 +26,6 @@ fn adapters() -> [(&'static str, &'static str, &'static str, PromptStyle); 3] {
         ),
     ]
 }
-
-/// Recognised harnesses whose program is still found by their adapter's own search, until #360 deletes that adapter.
-const FOUND_BY_ADAPTER: [&str; 1] = ["qwen"];
 
 /// The five modes the launcher offers an adapter (`MODES` in `sessionModes.ts`). Don't ask is only reported, never offered.
 const OFFERED: [SessionMode; 5] = [
@@ -59,22 +56,9 @@ fn own_entry(st: &AppState, finder: &AgentFinder, m: &AgentManifest) -> CatalogA
 }
 
 /// A recognised harness: launch only, so no mode, first prompt or continue.
-fn recognised_entry(
-    st: &AppState,
-    finder: &AgentFinder,
-    profiles: &[Profile],
-    r: &Recognised,
-    versions: bool,
-) -> CatalogAgent {
+fn recognised_entry(st: &AppState, finder: &AgentFinder, r: &Recognised) -> CatalogAgent {
     let (found, version) = if !r.windows {
         (false, None)
-    } else if FOUND_BY_ADAPTER.contains(&r.id) {
-        let exe = st.adapter_exe(profiles, r.id, finder);
-        let version = exe
-            .as_deref()
-            .filter(|_| versions)
-            .and_then(|exe| st.agent_version(r.id, Some(exe)));
-        (exe.is_some(), version)
     } else {
         let found = finder.find(&r.manifest(), &|p| st.0.agent_versions.get(p)).ok();
         (found.is_some(), found.and_then(|f| f.version))
@@ -134,11 +118,7 @@ pub(super) fn build_for(st: &AppState, profile_env: &[(String, String)], version
             }
         })
         .collect();
-    list.extend(
-        RECOGNISED
-            .iter()
-            .map(|r| recognised_entry(st, &finder, &profiles, r, versions)),
-    );
+    list.extend(RECOGNISED.iter().map(|r| recognised_entry(st, &finder, r)));
     list.extend(
         agents
             .manifests()

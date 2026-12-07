@@ -6,13 +6,13 @@ describe("resumeCommand", () => {
     expect(resumeCommand("claude", "PowerShell")).toBe("claude --continue");
     expect(resumeCommand("codex", "PowerShell")).toBe("codex resume --last");
   });
-  it("qwen --continue", () => {
-    expect(resumeCommand("qwen", "pwsh")).toBe("qwen --continue");
+  it("Copilot CLI (#359) and Qwen Code (#360), recognised harnesses, reopen as their plain commands", () => {
+    for (const cli of ["copilot", "qwen"]) {
+      expect(resumeCommand(cli, "pwsh")).toBe(cli);
+      expect(resumeCommand(cli, "pwsh", "plan")).toBe(cli);
+    }
   });
-  it("Copilot CLI, a recognised harness since #359, reopens as its plain command", () => {
-    expect(resumeCommand("copilot", "pwsh")).toBe("copilot");
-    expect(resumeCommand("copilot", "pwsh", "plan")).toBe("copilot");
-  });
+
   it("is agy --continue for Antigravity", () => {
     expect(resumeCommand("antigravity", "pwsh")).toBe("agy --continue");
   });

@@ -9,7 +9,6 @@ pub fn npm_package(agent: &str) -> Option<&'static str> {
     match agent {
         "claude" => Some("@anthropic-ai/claude-code"),
         "codex" => Some("@openai/codex"),
-        "qwen" => Some("@qwen-code/qwen-code"),
         _ => None,
     }
 }
@@ -98,8 +97,6 @@ pub fn install_kind(agent: &str, exe: &Path, exists: &dyn Fn(&Path) -> bool) -> 
                     && folder.last().is_some_and(|d| d == "bin"))
         }
         "antigravity" => file == "agy.exe" && folder.ends_with(&["agy".into(), "bin".into()]),
-        // The standalone install: `%LOCALAPPDATA%\qwen-code\bin\qwen.cmd` calls `qwen-code\qwen-code\bin\qwen.cmd`.
-        "qwen" => file == "qwen.cmd" && folder.ends_with(&["qwen-code".into(), "bin".into()]),
         _ => false,
     };
     if native {
@@ -264,15 +261,16 @@ mod tests {
         assert_eq!(kind("codex", r"C:\Users\u\.local\bin\claude.exe"), InstallKind::Unknown);
     }
 
+    /// Qwen Code is a recognised harness (#360): Marshell tells no install type for it, so it offers no update.
     #[test]
-    fn qwen_is_native_when_standalone_and_npm_beside_its_package() {
+    fn qwen_code_has_no_install_type_now_it_is_only_recognised() {
         for exe in [
             r"C:\Users\u\AppData\Local\qwen-code\bin\qwen.cmd",
             r"C:\Users\u\AppData\Local\qwen-code\qwen-code\bin\qwen.cmd",
         ] {
-            assert_eq!(kind("qwen", exe), InstallKind::Native, "{exe}");
+            assert_eq!(kind("qwen", exe), InstallKind::Unknown, "{exe}");
         }
-        assert_eq!(kind("qwen", r"C:\tools\qwen.cmd"), InstallKind::Unknown);
+        assert_eq!(npm_package("qwen"), None);
         let package: PathBuf = [
             r"C:\Users\u\AppData\Roaming\npm",
             "node_modules",
@@ -282,13 +280,10 @@ mod tests {
         ]
         .iter()
         .collect();
-        assert_eq!(
-            install_kind("qwen", Path::new(r"C:\Users\u\AppData\Roaming\npm\qwen.cmd"), &|p| p
-                == package),
-            InstallKind::Npm {
-                package: "@qwen-code/qwen-code".into()
-            }
-        );
+        let found = install_kind("qwen", Path::new(r"C:\Users\u\AppData\Roaming\npm\qwen.cmd"), &|p| {
+            p == package
+        });
+        assert_eq!(found, InstallKind::Unknown);
     }
 
     /// Copilot CLI is a recognised harness (#359): Marshell tells no install type for it, so it offers no update.
@@ -312,19 +307,6 @@ mod tests {
             &|p| p == package,
         );
         assert_eq!(found, InstallKind::Unknown);
-    }
-
-    #[test]
-    fn qwen_standalone_updates_with_qwen_update() {
-        let exe = Path::new(r"C:\Users\u\AppData\Local\qwen-code\bin\qwen.cmd");
-        assert_eq!(
-            update_argv("qwen", &InstallKind::Native, exe),
-            Some(vec![exe.to_string_lossy().into_owned(), "update".into()])
-        );
-        assert_eq!(
-            update_text("qwen", &InstallKind::Native).as_deref(),
-            Some("qwen update")
-        );
     }
 
     #[test]

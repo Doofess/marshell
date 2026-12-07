@@ -450,7 +450,6 @@ mod tests {
                 project,
                 ceiling: Some(self.tmp.path()),
                 claude_managed: None,
-                qwen_system_settings: None,
                 distro: None,
             };
             load(&place, &mut Reader::windows())
@@ -660,7 +659,6 @@ mod tests {
             project: Some(&project),
             ceiling: Some(&ceiling),
             claude_managed: None,
-            qwen_system_settings: None,
             distro: None,
         };
         let got = load(&place, &mut Reader::windows());
@@ -817,7 +815,6 @@ mod tests {
                     project: None,
                     ceiling: None,
                     claude_managed: None,
-                    qwen_system_settings: None,
                     distro: None,
                 }
             ),

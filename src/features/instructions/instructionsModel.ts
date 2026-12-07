@@ -7,7 +7,7 @@ import { CLI_NAME } from "../onboarding/consent";
 import type { CliId } from "../onboarding/types";
 
 /** The CLIs in Marshell's order. */
-const CLIS: CliId[] = ["claude", "codex", "antigravity", "qwen"];
+const CLIS: CliId[] = ["claude", "codex", "antigravity"];
 const inOrder = (clis: string[]) => [...CLIS.filter((c) => clis.includes(c)), ...clis.filter((c) => !(CLIS as string[]).includes(c))];
 
 /** What the editor holds for one doc. */

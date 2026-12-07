@@ -314,7 +314,7 @@ pub(super) async fn resolve_with(
 /// The program word an agent starts with. A manifest agent's (a recognised harness or an own agent) is the first of its
 /// commands that resolves on PATH as that agent (off the async workers: a version check may run its `--version`), or
 /// the path the search found when the bare command would not run that file (Copilot CLI past VS Code's launcher, or
-/// in its winget folder); a WSL distro has its own PATH, so there it is the first command. A supported harness's is
+/// in its winget folder; Qwen Code in its standalone folder); a WSL distro has its own PATH, so there it is the first command. A supported harness's is
 /// fixed. An unknown id gets itself, and `launch_argv` refuses it.
 pub(super) async fn program_command(
     st: &AppState,

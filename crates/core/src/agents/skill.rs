@@ -18,11 +18,10 @@ pub const PREVIOUS: &[&str] = &[
 ];
 
 /// Every agent with a skill: its id and the CLI's name, as a plan's title says it.
-pub const AGENTS: [(&str, &str); 4] = [
+pub const AGENTS: [(&str, &str); 3] = [
     ("claude", "Claude Code"),
     ("codex", "Codex"),
     ("antigravity", "Antigravity CLI"),
-    ("qwen", "Qwen Code"),
 ];
 
 /// The CLI's name for `agent`'s id.
@@ -40,7 +39,6 @@ pub fn skill_path(agent: &str, env: &dyn Fn(&str) -> Option<String>, user_home: 
         },
         "codex" => user_home.join(".agents"),
         "antigravity" => user_home.join(".gemini").join("config"),
-        "qwen" => crate::agents::qwen::home(env, user_home),
         _ => return None,
     };
     Some(root.join("skills").join("marshell").join("SKILL.md"))
@@ -137,20 +135,16 @@ mod tests {
         assert_eq!(p("claude", &set(" ")), Some(tail("/h/.claude")));
         assert_eq!(p("codex", &no_env), Some(tail("/h/.agents")));
         assert_eq!(p("antigravity", &no_env), Some(tail("/h/.gemini/config")));
-        assert_eq!(p("qwen", &no_env), Some(tail("/h/.qwen")));
-        assert_eq!(
-            p("qwen", &|k| (k == "QWEN_HOME").then(|| "~/q".to_string())),
-            Some(tail("/h/q"))
-        );
-        // Copilot CLI is a recognised harness (#359): Marshell puts no skill there.
+        // Copilot CLI (#359) and Qwen Code (#360) are recognised harnesses: Marshell puts no skill there.
         assert_eq!(p("copilot", &no_env), None);
+        assert_eq!(p("qwen", &no_env), None);
         assert_eq!(p("grok", &no_env), None);
     }
 
     #[test]
     fn every_agent_in_the_table_has_a_skill_path_and_a_name() {
-        assert!(AGENTS.contains(&("qwen", "Qwen Code")));
         assert_eq!(cli_name("copilot"), None);
+        assert_eq!(cli_name("qwen"), None);
         for (id, name) in AGENTS {
             assert!(skill_path(id, &no_env, Path::new("/h")).is_some(), "{id}");
             assert_eq!(cli_name(id), Some(name));

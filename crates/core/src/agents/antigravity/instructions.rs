@@ -423,7 +423,6 @@ mod tests {
                 project,
                 ceiling: Some(self.tmp.path()),
                 claude_managed: None,
-                qwen_system_settings: None,
                 distro: None,
             };
             load(&place, &mut Reader::windows())

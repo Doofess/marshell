@@ -80,6 +80,9 @@ const fn harness(id: &'static str, name: &'static str, cli: &'static str, mark: 
 pub const RECOGNISED: [Recognised; 9] = [
     Recognised {
         commands: &["qwen"],
+        // The standalone install script puts its launcher here, which may not be on the PATH a tab gets
+        // (`docs/research/2026-10-25-agent-and-tool-cli-manifests.md`, `docs/research/2026-11-03-qwen-code-hooks.md`).
+        local_installs: &["qwen-code\\bin\\qwen.cmd"],
         exe_names: &["qwen"],
         packages: &["@qwen-code/qwen-code"],
         ..harness("qwen", "Qwen", "Qwen Code", "qwen")
@@ -162,10 +165,10 @@ mod tests {
         ("crush", "crush", "crush"),
     ];
 
-    /// Only Copilot CLI is looked for past a rejected folder and in install files of its own (#359); Cursor keeps its
-    /// first-hit search.
+    /// Only Copilot CLI is looked for past a rejected folder (#359); Cursor keeps its first-hit search. Qwen Code's
+    /// standalone install (#360) and Copilot CLI's winget one are the only install files.
     #[test]
-    fn only_copilot_looks_past_a_rejected_folder() {
+    fn only_copilot_looks_past_a_rejected_folder_and_only_qwen_and_copilot_have_install_files() {
         let past: Vec<_> = RECOGNISED
             .iter()
             .filter(|r| r.looks_past_rejects)
@@ -177,7 +180,7 @@ mod tests {
             .filter(|r| !r.local_installs.is_empty())
             .map(|r| r.id)
             .collect();
-        assert_eq!(installs, ["copilot"]);
+        assert_eq!(installs, ["qwen", "copilot"]);
     }
 
     #[test]

@@ -477,7 +477,7 @@ mod tests {
             "Not measured: 2 remote servers. Codex counts it its own way."
         );
         // Singular, and the order of the parts.
-        let i = inv("qwen", vec![remote("r"), sized("n")]);
+        let i = inv("antigravity", vec![remote("r"), sized("n")]);
         let out = run(&i, Some(&measurements(vec![])));
         assert_eq!(
             out[0].0.detail,

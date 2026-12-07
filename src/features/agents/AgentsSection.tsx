@@ -80,9 +80,6 @@ export function AgentsSectionView({
   antigravity,
   antigravityLiveStatus = null,
   antigravityLiveStatusError,
-  qwen,
-  qwenLiveStatus = null,
-  qwenLiveStatusError,
   own,
   rootRef,
   skills,
@@ -104,10 +101,6 @@ export function AgentsSectionView({
   antigravity?: AgentSetup | null;
   antigravityLiveStatus?: boolean | null;
   antigravityLiveStatusError?: string | null;
-  /** Qwen Code's setup; its section shows only when it was read and qwen is found. */
-  qwen?: AgentSetup | null;
-  qwenLiveStatus?: boolean | null;
-  qwenLiveStatusError?: string | null;
   /** The section for the person's own agents, after the hook sections. */
   own?: ReactNode;
   setup: AgentSetup | "loading" | "failed";
@@ -120,7 +113,7 @@ export function AgentsSectionView({
   codexLiveStatusError?: string | null;
 } & AgentsHandlers) {
   // The card and the turn-off panel belong to the agent the person chose.
-  const chosen = panel.kind === "list" ? undefined : panel.agent === "codex" ? codex : panel.agent === "antigravity" ? antigravity : panel.agent === "qwen" ? qwen : undefined;
+  const chosen = panel.kind === "list" ? undefined : panel.agent === "codex" ? codex : panel.agent === "antigravity" ? antigravity : undefined;
   const target = chosen ?? (typeof setup === "object" ? setup : null);
   return (
     <div ref={rootRef} className="agents" onKeyDown={(e) => escapeLeavesPanel(e, panel, on.onBack)}>
@@ -137,7 +130,7 @@ export function AgentsSectionView({
               Marshell's hooks are still in its files (#62), so they can be turned off. */}
           {codex && (codex.found || (distros?.length ?? 0) > 0 || leftover(codex) || windowsOffer(hooksUndo, "codex") !== undefined) && <AgentList setup={codex} agent="codex" liveStatus={codexLiveStatus} error={codexLiveStatusError} on={on} skill={skills?.codex} distros={distros} offer={hooksUndo} undoBusy={undoBusy} />}
           {antigravity && (antigravity.found || (distros?.length ?? 0) > 0 || leftover(antigravity) || windowsOffer(hooksUndo, "antigravity") !== undefined) && <AgentList setup={antigravity} agent="antigravity" liveStatus={antigravityLiveStatus} error={antigravityLiveStatusError} on={on} skill={skills?.antigravity} distros={distros} offer={hooksUndo} undoBusy={undoBusy} />}
-          {qwen && (qwen.found || (distros?.length ?? 0) > 0 || leftover(qwen) || windowsOffer(hooksUndo, "qwen") !== undefined) && <AgentList setup={qwen} agent="qwen" liveStatus={qwenLiveStatus} error={qwenLiveStatusError} on={on} skill={skills?.qwen} distros={distros} offer={hooksUndo} undoBusy={undoBusy} />}          {own}
+          {own}
         </>
       )}
       {target && panel.kind === "setup" && <SetupPanel setup={target} flow={panel.flow} on={on} />}
@@ -181,12 +174,6 @@ function AgentList({ setup, agent, liveStatus, error, on, skill, distros, offer,
       <p className={orphaned ? "agents-dialog__warning" : "agents-dialog__line"} dir="auto">
         {setupLine(setup)}
       </p>
-      {/* Why the CLI wasn't found, when the core knows more than that it isn't on PATH. Its own sentence, shown as sent. */}
-      {!setup.found && setup.not_found_note !== undefined && (
-        <p className="agents-dialog__line" dir="auto">
-          {setup.not_found_note}
-        </p>
-      )}
       {agent === "codex" && setup.found && setup.trust && <TrustLine trust={setup.trust} />}
       {skill && setup.found && <SkillRow agent={agent} setup={setup} flow={skill.flow} on={skill.on} />}
       {/* Antigravity's hooks and its status line live in two files; both are named. */}
@@ -375,21 +362,20 @@ export function AgentsSection({
   const [setup, setSetup] = useState<AgentSetup | "loading" | "failed">("loading");
   const [codex, setCodex] = useState<AgentSetup | null>(null);
   const [antigravity, setAntigravity] = useState<AgentSetup | null>(null);
-  const [qwen, setQwen] = useState<AgentSetup | null>(null);
   const [mode, setMode] = useState<"list" | "setup" | "off">("list");
   // The agent whose card or turn-off panel is open.
   const [active, setActive] = useState<HookAgent>("claude");
   const [off, setOff] = useState<Extract<Panel, { kind: "off" }>>({ kind: "off", removal: null, busy: false });
 
   // null until the settings have been read.
-  const [liveStatus, setLiveStatus] = useState<Record<HookAgent, boolean | null>>({ claude: null, codex: null, antigravity: null, qwen: null });
+  const [liveStatus, setLiveStatus] = useState<Record<HookAgent, boolean | null>>({ claude: null, codex: null, antigravity: null });
   const [saveError, setSaveError] = useState<{ agent: HookAgent; text: string } | null>(null);
   useEffect(() => {
     let live = true;
     sync?.load().then(
       () => {
         if (!live) return;
-        setLiveStatus({ claude: liveStatusOn(sync.statusOff, "claude"), codex: liveStatusOn(sync.statusOff, "codex"), antigravity: liveStatusOn(sync.statusOff, "antigravity"), qwen: liveStatusOn(sync.statusOff, "qwen") });
+        setLiveStatus({ claude: liveStatusOn(sync.statusOff, "claude"), codex: liveStatusOn(sync.statusOff, "codex"), antigravity: liveStatusOn(sync.statusOff, "antigravity") });
       },
       () => {},
     );
@@ -412,7 +398,6 @@ export function AgentsSection({
     // Codex's section is a bonus: a setup that cannot be read leaves it out and never fails Claude's.
     void getSetup(endpoint, "codex").then(setCodex, () => {});
     void getSetup(endpoint, "antigravity").then(setAntigravity, () => {});
-    void getSetup(endpoint, "qwen").then(setQwen, () => {});
     try {
       const found = await getSetup(endpoint, "claude");
       setSetup(found);
@@ -440,9 +425,8 @@ export function AgentsSection({
   const claudeInstall = useInstallFlow(endpoint, "claude", applied);
   const codexInstall = useInstallFlow(endpoint, "codex", applied);
   const antigravityInstall = useInstallFlow(endpoint, "antigravity", applied);
-  const qwenInstall = useInstallFlow(endpoint, "qwen", applied);
   // The skill rows: after an apply the section reads the setup again, and the announcer says what was done.
-  const setups = { claude: setup, codex, antigravity, qwen };
+  const setups = { claude: setup, codex, antigravity };
   const skillApplied = (agent: HookAgent) => (kind: SkillFlow["kind"]) => {
     const current = setups[agent];
     const updating = typeof current === "object" && current !== null && (current.skill === "outdated" || current.skill === "edited");
@@ -456,8 +440,7 @@ export function AgentsSection({
   const claudeSkill = useSkillFlow(endpoint, "claude", skillApplied("claude"), skillOf(setup), reloadSetups);
   const codexSkill = useSkillFlow(endpoint, "codex", skillApplied("codex"), skillOf(codex), reloadSetups);
   const antigravitySkill = useSkillFlow(endpoint, "antigravity", skillApplied("antigravity"), skillOf(antigravity), reloadSetups);
-  const qwenSkill = useSkillFlow(endpoint, "qwen", skillApplied("qwen"), skillOf(qwen), reloadSetups);
-  const skillFlows = { claude: claudeSkill, codex: codexSkill, antigravity: antigravitySkill, qwen: qwenSkill };
+  const skillFlows = { claude: claudeSkill, codex: codexSkill, antigravity: antigravitySkill };
   const skills = Object.fromEntries(
     (Object.keys(skillFlows) as HookAgent[]).map((a) => {
       const f = skillFlows[a];
@@ -468,20 +451,20 @@ export function AgentsSection({
   useAnnounceOnce(claudeSkill.flow?.conflict ? SKILL_CONFLICT : null, announce);
   useAnnounceOnce(codexSkill.flow?.conflict ? SKILL_CONFLICT : null, announce);
   useAnnounceOnce(antigravitySkill.flow?.conflict ? SKILL_CONFLICT : null, announce);
-  const installs = { claude: claudeInstall, codex: codexInstall, antigravity: antigravityInstall, qwen: qwenInstall };
+  const installs = { claude: claudeInstall, codex: codexInstall, antigravity: antigravityInstall };
   const install = installs[active];
 
   const startSetup = useCallback(
     (agent: HookAgent = "claude", current?: AgentSetup) => {
-      const found = current ?? (agent === "codex" ? codex : agent === "antigravity" ? antigravity : agent === "qwen" ? qwen : setup);
+      const found = current ?? (agent === "codex" ? codex : agent === "antigravity" ? antigravity : setup);
       if (typeof found !== "object" || found === null) return;
       setActive(agent);
       setupFor.current = { agent };
       focusBlock.current = false;
       setMode("setup");
-      void (agent === "codex" ? codexInstall : agent === "antigravity" ? antigravityInstall : agent === "qwen" ? qwenInstall : claudeInstall).plan(setupWant(found), found.skill);
+      void (agent === "codex" ? codexInstall : agent === "antigravity" ? antigravityInstall : claudeInstall).plan(setupWant(found), found.skill);
     },
-    [claudeInstall.plan, codexInstall.plan, antigravityInstall.plan, qwenInstall.plan, setup, codex, antigravity, qwen],
+    [claudeInstall.plan, codexInstall.plan, antigravityInstall.plan, setup, codex, antigravity],
   );
   const startOff = useCallback(
     async (agent: HookAgent = "claude", distro?: string) => {
@@ -518,9 +501,9 @@ export function AgentsSection({
       setupFor.current = { agent, distro };
       focusBlock.current = false;
       setMode("setup");
-      void (agent === "codex" ? codexInstall : agent === "antigravity" ? antigravityInstall : agent === "qwen" ? qwenInstall : claudeInstall).plan(DEFAULT_WANT, undefined, distro);
+      void (agent === "codex" ? codexInstall : agent === "antigravity" ? antigravityInstall : claudeInstall).plan(DEFAULT_WANT, undefined, distro);
     },
-    [claudeInstall.plan, codexInstall.plan, antigravityInstall.plan, qwenInstall.plan],
+    [claudeInstall.plan, codexInstall.plan, antigravityInstall.plan],
   );
 
   const first = useRef(true);
@@ -534,7 +517,7 @@ export function AgentsSection({
         if (found) startSetup("claude", found);
         return;
       }
-      // Codex's, Antigravity's or Qwen Code's own setup is read here, so its card does not wait on the section's load.
+      // Codex's or Antigravity's own setup is read here, so its card does not wait on the section's load.
       const agent = startWith.setup;
       const own = await getSetup(endpoint, agent).catch(() => null);
       if (own) startSetup(agent, own);
@@ -630,9 +613,6 @@ export function AgentsSection({
       antigravity={antigravity}
       antigravityLiveStatus={liveStatus.antigravity}
       antigravityLiveStatusError={saveError?.agent === "antigravity" ? saveError.text : null}
-      qwen={qwen}
-      qwenLiveStatus={liveStatus.qwen}
-      qwenLiveStatusError={saveError?.agent === "qwen" ? saveError.text : null}
       onLiveStatus={(on, agent) => void switchLiveStatus(on, agent)}
       onNotifications={onNotifications}
       wslDistros={distros}

@@ -5,6 +5,7 @@ import { ContextMenu, type MenuItem } from "../../components/ContextMenu/Context
 import type { Conversation } from "../../generated/Conversation";
 import type { HistoryPatch } from "../../generated/HistoryPatch";
 import type { TurnItem } from "../../generated/TurnItem";
+import { agentLabel } from "../sessions/sessionActions";
 import { filesChanged } from "./changedFiles";
 import { FilesChanged } from "./FilesChanged";
 import { MarkdownText, type MarkdownTextProps } from "./MarkdownText";
@@ -14,10 +15,10 @@ import "./History.css";
 /** For a conversation Marshell never archived. The view that fetches it shows this when the core answers 404. */
 export const NO_ARCHIVE_COPY = "Marshell has no copy of this conversation yet.";
 
-/** The agent's name in the view's sentences; an agent not named here reads as Claude Code, the one History had before Codex. */
-const agentName = (agent: string) => (agent === "codex" ? "Codex" : agent === "qwen" ? "Qwen Code" : "Claude Code");
-/** Codex and Qwen Code have no fork, and their conversations are titled by the first prompt. */
-const titledByPrompt = (agent: string) => agent === "codex" || agent === "qwen";
+/** The agent's name in the view's sentences, the app's own (`agentLabel`): an older Marshell's Qwen Code or Copilot CLI conversation is named as itself, never as Claude Code. */
+const agentName = agentLabel;
+/** Only Claude Code has a fork and a title of its own; any other agent's conversations are titled by the first prompt. */
+const titledByPrompt = (agent: string) => agent !== "claude";
 
 const limitedNotice = (agent: string, version: string | undefined) =>
   version

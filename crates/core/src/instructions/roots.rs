@@ -8,9 +8,6 @@ pub struct Roots {
     pub claude: PathBuf,
     pub codex: PathBuf,
     pub gemini: PathBuf,
-    /// Qwen Code's folder, at its default: the library copies into it no more (#353), and it stays only for that
-    /// adapter's own `library.rs` until #360 deletes it.
-    pub qwen: PathBuf,
     /// The level's user home, which its paths are shown under as `~/…`.
     pub home: PathBuf,
 }
@@ -22,7 +19,6 @@ impl Roots {
             claude: home.join(".claude"),
             codex: home.join(".codex"),
             gemini: home.join(".gemini"),
-            qwen: home.join(".qwen"),
             home: home.to_path_buf(),
         }
     }
@@ -44,7 +40,7 @@ impl Roots {
             claude: r.claude_dir.clone(),
             codex: r.codex_home.clone(),
             gemini: r.gemini_dir.clone(),
-            qwen: r.qwen_dir.clone(),
+
             home: r.home.clone(),
         }
     }

@@ -45,7 +45,8 @@ const CATALOG = catalogWith([
   adapter("claude", "Claude Code"),
   adapter("codex", "Codex"),
   adapter("antigravity", "Antigravity"),
-  adapter("qwen", "Qwen Code"),
+  // A recognised harness since #360: no adapter, no modes, and named by its catalog entry.
+  catalogAgent({ id: "qwen", name: "Qwen Code", cli: "Qwen Code", mark: "qwen", prompt: { style: "none" } }),
   catalogAgent({ id: "grok", name: "Grok", cli: "Grok Build", modes: ALL_MODES }),
   catalogAgent({ id: "cursor", name: "Cursor", modes: ["plan", "bypass", "manual"] }),
   catalogAgent({ id: "opencode", name: "opencode", modes: [], prompt: { style: "flag", flag: "--prompt" } }),
@@ -65,7 +66,9 @@ describe("liveAgents from the catalog", () => {
     expect(byId("grok")).toMatchObject({ label: "Grok", cli: "Grok Build", group: "Agents", kind: "grok" });
     expect(byId("claude")).toMatchObject({ label: "Claude", cli: "Claude Code" });
     expect(byId("antigravity")).toMatchObject({ label: "Antigravity", cli: "Antigravity CLI" });
+    expect(byId("qwen")).toMatchObject({ label: "Qwen Code", cli: "Qwen Code", kind: "qwen", modes: [], noFirst: true });
   });
+
   it("hides the first-prompt box for a CLI that takes no first prompt, and only for those", () => {
     for (const id of ["kimi", "crush", "amp"]) expect(byId(id).noFirst, id).toBe(true);
     for (const id of ["claude", "grok", "cursor", "opencode"]) expect(byId(id).noFirst, id).toBeUndefined();

@@ -9,7 +9,7 @@ pub fn accepted(agent: &str, answer: &[u8]) -> bool {
         return false;
     };
     match agent {
-        "claude" | "codex" | "qwen" => hook_specific_output(&answer),
+        "claude" | "codex" => hook_specific_output(&answer),
         "antigravity" => inject_steps(&answer),
         _ => false,
     }
@@ -85,17 +85,14 @@ mod tests {
         }
     }
 
+    /// Copilot CLI (#359) and Qwen Code (#360) are recognised harnesses: Marshell writes no hooks for them, so no
+    /// answer is theirs.
     #[test]
-    fn qwen_takes_the_additional_context_shape() {
-        assert!(accepted("qwen", NOTE));
-        assert!(!accepted("qwen", AGY));
-    }
-
-    /// Copilot CLI is a recognised harness since #359: Marshell writes no hooks for it, so no answer is its.
-    #[test]
-    fn copilot_takes_no_answer() {
-        for answer in [NOTE, AGY, &br#"{"additionalContext":"x"}"#[..]] {
-            assert!(!accepted("copilot", answer), "{}", String::from_utf8_lossy(answer));
+    fn a_recognised_harness_takes_no_answer() {
+        for agent in ["copilot", "qwen"] {
+            for answer in [NOTE, AGY, &br#"{"additionalContext":"x"}"#[..]] {
+                assert!(!accepted(agent, answer), "{agent}: {}", String::from_utf8_lossy(answer));
+            }
         }
         assert!(!accepted("claude", br#"{"additionalContext":"x"}"#));
     }

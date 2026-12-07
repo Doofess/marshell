@@ -1157,8 +1157,9 @@ mod tests {
 
     fn style(agent: &str) -> Option<ImportStyle> {
         let (syntax, in_comments) = match agent {
-            "claude" | "qwen" => (ImportSyntax::At, false),
-            // No CLI Marshell reads has this style since #359; it stands for one that reads `@` inside comments.
+            "claude" => (ImportSyntax::At, false),
+            // No CLI Marshell reads has this style since #359; it stands for one that reads `@` inside comments, and
+            // since #360 for any other CLI that reads `@` and leaves a dead one in as text.
             "at-in-comments" => (ImportSyntax::At, true),
             "antigravity" => (ImportSyntax::AgyLink, true),
             _ => return None,
@@ -1231,7 +1232,7 @@ mod tests {
         write(&file, "# A\n\n\n@gone.md\n");
         let loads = vec![
             dead_import_load("claude", &p, &file, "gone.md"),
-            dead_import_load("qwen", &p, &file, "gone.md"),
+            dead_import_load("at-in-comments", &p, &file, "gone.md"),
         ];
         let mut cx = Reader::windows();
         let found = findings(&loads, &mut cx);
@@ -1244,7 +1245,7 @@ mod tests {
         };
         assert_eq!(*line, 4);
         assert_eq!(written, "@gone.md");
-        assert_eq!(agents, &vec!["claude", "qwen"]);
+        assert_eq!(agents, &vec!["claude", "at-in-comments"]);
         let shown = items(&found, std::slice::from_ref(&p), &yes);
         assert_eq!(shown.len(), 1);
         let item = &shown[0];
@@ -1252,7 +1253,7 @@ mod tests {
         assert_eq!(item.title, "CLAUDE.md in proj imports a file that doesn't exist");
         assert_eq!(
             item.detail,
-            "Line 4: @gone.md. Claude Code loads nothing for it. Qwen Code leaves it in as text."
+            "Line 4: @gone.md. Claude Code loads nothing for it. This CLI leaves it in as text."
         );
         assert!(item.fixable);
         assert!(item.unchecked);
@@ -1437,7 +1438,7 @@ mod tests {
         let docs = p.join("docs").join("AGENTS.md");
         let loads = vec![
             load("codex", &p, vec![file_row(&file), file_row(&docs)]),
-            load("qwen", &p, vec![file_row(&file)]),
+            load("claude", &p, vec![file_row(&file)]),
         ];
         let mut cx = Reader::windows();
         let found = findings(&loads, &mut cx);
@@ -1642,7 +1643,7 @@ mod tests {
         write(&claude, "@AGENTS.md\n");
         write(&agents, &para(1000, "alpha"));
         let loads = vec![load(
-            "qwen",
+            "claude",
             &p,
             vec![
                 file_row(&claude),
@@ -1657,7 +1658,7 @@ mod tests {
         let twice = of_kind(&shown, "instrtwice.");
         assert_eq!(twice.len(), 1, "{shown:?}");
         let item = twice[0];
-        assert_eq!(item.title, "Qwen Code loads AGENTS.md twice in proj");
+        assert_eq!(item.title, "Claude Code loads AGENTS.md twice in proj");
         assert_eq!(
             item.detail,
             "Once by its own name and once as an import of CLAUDE.md. About 250 tokens are sent twice."
@@ -1665,10 +1666,10 @@ mod tests {
         assert_eq!(item.group, DoctorGroup::Info);
         assert!(!item.fixable);
         assert_eq!(item.cannot_fix, None);
-        assert_eq!(item.agent.as_deref(), Some("qwen"));
+        assert_eq!(item.agent.as_deref(), Some("claude"));
         assert_eq!(item.opens.len(), 1);
         assert_eq!(item.opens[0].label, "Open AGENTS.md");
-        assert!(item.id.starts_with("instrtwice.qwen."), "{}", item.id);
+        assert!(item.id.starts_with("instrtwice.claude."), "{}", item.id);
         assert!(!item.id.contains('@'));
     }
 
@@ -1682,7 +1683,7 @@ mod tests {
         write(&agents, &format!("a\n\nb\n\nc\n\n{text}\n"));
         let loads = vec![
             load("claude", &p, vec![file_row(&claude), file_row(&agents)]),
-            load("qwen", &p, vec![file_row(&agents), file_row(&claude)]),
+            load("codex", &p, vec![file_row(&agents), file_row(&claude)]),
         ];
         let mut cx = Reader::windows();
         let found = findings(&loads, &mut cx);
@@ -1694,14 +1695,14 @@ mod tests {
         assert_eq!(
             item.detail,
             format!(
-                "Claude Code and Qwen Code load both. The first is at CLAUDE.md:3 and AGENTS.md:7: “{}”. About 55 \
+                "Claude Code and Codex load both. The first is at CLAUDE.md:3 and AGENTS.md:7: “{}”. About 55 \
                  tokens are sent twice.",
                 quote(&text)
             )
         );
         assert!(
             item.detail
-                .starts_with("Claude Code and Qwen Code load both. The first is at CLAUDE.md:3 and AGENTS.md:7: “")
+                .starts_with("Claude Code and Codex load both. The first is at CLAUDE.md:3 and AGENTS.md:7: “")
         );
         assert!(item.detail.ends_with("About 55 tokens are sent twice."));
         assert_eq!(item.group, DoctorGroup::Info);
@@ -2118,7 +2119,7 @@ mod tests {
         write(&a, &format!("@AGENTS.md\n\n{text}\n"));
         write(&b, &format!("{text}\n"));
         let loads = vec![load(
-            "qwen",
+            "claude",
             &p,
             vec![
                 file_row(&a),

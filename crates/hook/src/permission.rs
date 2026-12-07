@@ -13,8 +13,7 @@ pub fn neutral(_agent: &str) -> &'static [u8] {
 
 /// True when `answer` is one the core gives `agent` for `request` (both as the bridge read them). A bridge
 /// that runs as administrator (`elevated`) passes on no saved rules, so no admin command becomes a standing
-/// rule, whatever answers on the port (slice 6j2 decisions 6 and 12). Marshell keeps no always-allow rule for
-/// Qwen Code (slice 6l1 decision 5), so its allow never carries rules either.
+/// rule, whatever answers on the port (slice 6j2 decisions 6 and 12).
 pub fn accepted(agent: &str, answer: &[u8], request: &[u8], elevated: bool) -> bool {
     let (Ok(answer), Ok(request)) = (
         serde_json::from_slice::<Value>(answer),
@@ -25,8 +24,9 @@ pub fn accepted(agent: &str, answer: &[u8], request: &[u8], elevated: bool) -> b
     if agent == "antigravity" {
         return antigravity(&answer);
     }
-    // Copilot CLI has no approve cards (slice 6n1 decision 12): it asks in its own terminal, so no answer passes.
-    if agent == "copilot" {
+    // Guard: only Claude Code and Codex take this shape. The core answers no other agent (a recognised harness asks
+    // in its own terminal), so whatever answers for one on the port is not the core, and nothing passes.
+    if !matches!(agent, "claude" | "codex") {
         return false;
     }
     let Some(top) = answer.as_object().filter(|top| top.len() == 1) else {
@@ -43,7 +43,7 @@ pub fn accepted(agent: &str, answer: &[u8], request: &[u8], elevated: bool) -> b
     };
     match decision.get("behavior").and_then(Value::as_str) {
         Some("deny") => only(decision, "message") && decision.get("message").is_none_or(Value::is_string),
-        Some("allow") if elevated || agent == "qwen" => only(decision, "behavior"),
+        Some("allow") if elevated => only(decision, "behavior"),
         Some("allow") => {
             only(decision, "updatedPermissions")
                 && decision
@@ -124,25 +124,30 @@ mod tests {
         assert!(!accepted("codex", scoped.as_bytes(), REQUEST, false));
     }
 
-    /// Marshell keeps no always-allow rule for Qwen Code (slice 6l1 decision 5), so an allow with rules is never
-    /// the core's, even if a later Qwen sends suggestions to match.
+    /// Only Claude Code, Codex and Antigravity have approve cards. Any other agent, Copilot CLI (#359) and Qwen Code
+    /// (#360) among them, gets no answer from the core, so none passes, whatever its shape.
     #[test]
-    fn a_qwen_allow_never_carries_rules() {
+    fn an_agent_without_approve_cards_takes_no_answer() {
         let suggested =
             r#"{"type":"addRules","rules":[{"toolName":"write_file"}],"behavior":"allow","destination":"session"}"#;
         let request = format!(r#"{{"tool_name":"write_file","permission_suggestions":[{suggested}]}}"#);
         let with_rule = format!(
             r#"{{"hookSpecificOutput":{{"hookEventName":"PermissionRequest","decision":{{"behavior":"allow","updatedPermissions":[{suggested}]}}}}}}"#
         );
-        assert!(!accepted("qwen", with_rule.as_bytes(), request.as_bytes(), false));
-        for answer in [
-            r#"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}"#,
-            r#"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"Denied in Marshell."}}}"#,
-        ] {
-            assert!(
-                accepted("qwen", answer.as_bytes(), request.as_bytes(), false),
-                "{answer}"
-            );
+        for agent in ["qwen", "copilot", "grok", ""] {
+            for elevated in [false, true] {
+                for answer in [
+                    with_rule.as_str(),
+                    r#"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}"#,
+                    r#"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"Denied in Marshell."}}}"#,
+                    r#"{"decision":"allow"}"#,
+                ] {
+                    assert!(
+                        !accepted(agent, answer.as_bytes(), request.as_bytes(), elevated),
+                        "{agent} {elevated}: {answer}"
+                    );
+                }
+            }
         }
     }
 

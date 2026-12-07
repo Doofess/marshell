@@ -106,13 +106,14 @@ describe("InstructionsPage", () => {
     expect(page()).not.toContain("Copies with no doc");
   });
   it("shows a row's note", () => {
-    const h = opened(draft(), [row({ cli: "qwen", notes: ["Qwen Code documents no limit."] })]);
-    expect(h).toContain("Qwen Code documents no limit.");
+    const h = opened(draft(), [row({ cli: "antigravity", notes: ["Antigravity documents no limit."] })]);
+    expect(h).toContain("Antigravity documents no limit.");
   });
-  it("offers the four supported CLIs' boxes and no Copilot CLI box, a recognised harness since #359", () => {
+  it("offers the three supported CLIs' boxes and none for Copilot CLI (#359) or Qwen Code (#360), recognised harnesses", () => {
     const h = opened(draft({ clis: ["claude"] }), []);
-    for (const name of ["Claude Code", "Codex", "Antigravity CLI", "Qwen Code"]) expect(h).toMatch(new RegExp(`<input[^>]*type="checkbox"[^>]*><span[^>]*>${name}<`));
+    for (const name of ["Claude Code", "Codex", "Antigravity CLI"]) expect(h).toMatch(new RegExp(`<input[^>]*type="checkbox"[^>]*><span[^>]*>${name}<`));
     expect(h).not.toContain("Copilot CLI");
+    expect(h).not.toContain("Qwen Code");
     expect(h).not.toMatch(/<input(?=[^>]*type="checkbox")[^>]*disabled/);
   });
   it("renders no On in this project for a user draft", () => {
@@ -150,9 +151,10 @@ describe("CopiesReview", () => {
     expect(h).not.toContain(">Apply<");
   });
   it("says why a refused file can't change, and offers no working Apply", () => {
-    const refusedFile = { ...DOCTOR_PREVIEW.files[0]!, path: "C:/p/.qwen/rules/marshell-a.md", diff: "", status: { kind: "refused" as const, reason: "readOnly" as const, detail: "it is read-only" } };
+    const refusedFile = { ...DOCTOR_PREVIEW.files[0]!, path: "C:/p/.claude/rules/marshell-a.md", diff: "", status: { kind: "refused" as const, reason: "readOnly" as const, detail: "it is read-only" } };
     const h = sheet({ preview: { ...DOCTOR_PREVIEW, can_apply: false, files: [...DOCTOR_PREVIEW.files, refusedFile] } });
-    expect(h).toContain('Marshell will not edit <code dir="auto">C:/p/.qwen/rules/marshell-a.md</code>: it is read-only');
+    expect(h).toContain('Marshell will not edit <code dir="auto">C:/p/.claude/rules/marshell-a.md</code>: it is read-only');
+
     expect(h).toMatch(/aria-disabled="true">Apply</);
   });
   it("says there is nothing to update and offers only Close", () => {

@@ -34,14 +34,13 @@ fn usage_timing() {
         let name = f.file_name().expect("a database file's name");
         std::fs::copy(&f, codex_dbs.path().join(name)).expect("a copy of a Codex database");
     }
-    let scanners: [(&str, Scanner); 4] = [
+    let scanners: [(&str, Scanner); 3] = [
         ("claude", Box::new(super::claude::usage::scan)),
         (
             "codex",
             Box::new(|r: &ExtRoots, s: &AgentStore| super::codex::usage::scan_in(codex_dbs.path(), &r.codex_home, s)),
         ),
         ("antigravity", Box::new(super::antigravity::usage::scan)),
-        ("qwen", Box::new(super::qwen::usage::scan)),
     ];
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
