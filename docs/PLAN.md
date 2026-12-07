@@ -1460,14 +1460,14 @@ Decisions from the 2026-10-10 coverage audit (`docs/superpowers/plan-coverage-au
      18. **Formats seen and not seen** (7c decision 16). The plan's first task records an MCP call and a skill use with a real Copilot against the fake model. What can't be recorded there (a signed-in `config.json`, a plugin's items) is judged from Copilot's schema and source, and the research note says which.
      19. **The skill listing's budget is reported** (7c decision 9's listing line, in Copilot's form). Copilot describes skills up to 15,000 characters of listing and only names the rest. When a person's skills pass that, a Waste item says how many are listed by name only, with no fix, and the cost counts those by name.
      20. **A hooks file that isn't Marshell's any more is kept or replaced, as the person says** (the user's choices, 2026-11-24, in three rounds). `hooks/marshell.json` is Marshell's whole file. When Marshell set the hooks up and the file now holds anything Marshell didn't write, the Doctor says so in a Broken item with two ways out:
-         - **Keep my file** (a button on the item). Marshell remembers the person's part of the file (everything but Marshell's own entries) as accepted. From then on Marshell changes only its own entries in that file: a hooks fix, "Set up" and "Turn off" put back or take out Marshell's entries and leave the rest. If the person's part changes again, the item comes back.
+         - (Superseded on 2026-12-07 by #362: "Keep my file" and "Stop keeping" were removed with the Copilot CLI adapter (#359), since nothing produced them any more.) **Keep my file** (a button on the item). Marshell remembers the person's part of the file (everything but Marshell's own entries) as accepted. From then on Marshell changes only its own entries in that file: a hooks fix, "Set up" and "Turn off" put back or take out Marshell's entries and leave the rest. If the person's part changes again, the item comes back.
          - **The fix** replaces the file with Marshell's hooks, after the usual preview, diff and backup, and Undo brings the old file back. It is not pre-checked, because it overwrites what a person wrote.
          - A kept file shows an Info row, "Copilot CLI's hooks file has your changes", with **Stop keeping**, which brings the item back.
          - A kept file that lacks some of Marshell's hooks still gets the Broken hooks item, not pre-checked, whose fix repairs only Marshell's entries.
          - A file that doesn't parse or isn't text is reported with neither; a read-only one can be kept and not replaced. Until a file is kept, "Set up" on the Agents page refuses it, as before. Other picked fixes go through either way.
          - The record is in Marshell's own folder (`agents/copilot/kept-hooks.json`), so keeping writes nothing of Copilot's. The same goes for a distro's file.
      21. **The first task's check confirmed decisions 2, 3 and 10:** Copilot's toast shows from a Marshell tab whenever the tab's terminal doesn't have the focus, `disabledMcpServers` turns the built-in server off, and both lists match a name exactly, case included.
-     22. **Asked again after the first task** (2026-11-24): the user kept decision 3 knowing the built-in server is there for everyone, and chose decision 16's full definitions, decision 19's listing item and decision 20's fix. Asked twice more the same day, the user added "Keep my file", "Stop keeping" and the hooks-only fix of a kept file to decision 20.
+     22. **Asked again after the first task** (2026-11-24): the user kept decision 3 knowing the built-in server is there for everyone, and chose decision 16's full definitions, decision 19's listing item and decision 20's fix. Asked twice more the same day, the user added "Keep my file", "Stop keeping" and the hooks-only fix of a kept file to decision 20. (Superseded on 2026-12-07 by #362: "Keep my file" and "Stop keeping" were removed with the Copilot CLI adapter (#359).)
    - **Slice 6o decisions (2026-11-07).** The shell-first launcher: the shell is picked first, Tools are removed, a session is named before it starts, and the launcher gets a new focus look. Asked of the user on 2026-11-07, after 6n1 merged.
      1. One slice, with its own plan, live check and pull request. It runs now, before 6n2, 6n3 and 7d.
      2. **Tool profiles (slice 6c) are removed.** Gone:
@@ -2726,7 +2726,7 @@ Decisions from the 2026-10-10 coverage audit (`docs/superpowers/plan-coverage-au
      - Inside Marshell, a CLI's bell or OSC 9 never doubles a banner, because terminal alerts on a hooked row are already ignored.
 
      The decisions:
-     1. A "Run CLI doctors" button on the Doctor page runs them, and only on that click (7a decision 3). The button says that Codex's doctor contacts OpenAI.
+     1. (Superseded on 2026-12-07 by #362: the button reads "Run harness doctors".) A "Run CLI doctors" button on the Doctor page runs them, and only on that click (7a decision 3). The button says that Codex's doctor contacts OpenAI.
      2. Each problem a CLI doctor reports becomes an item in the groups, tagged with its CLI. An error goes in Broken and a warning in Info. The item shows the CLI's own summary and remediation. Codex's `details` are never shown, because they hold personal paths. Claude Code's text gives one item for each warning it lists, from its `- <issue>` line and the `Fix:` line after it. This was amended at plan writing, when the binary showed that the result line is followed by each warning. Antigravity and Qwen Code each get the Info line "<CLI> has no doctor command."
      3. These items are report-only: they are never counted in "Fix X issues", and Marshell acts on no other tool's diagnosis.
      4. Duplicate notifications cover only those sent outside the terminal:
@@ -2745,7 +2745,7 @@ Decisions from the 2026-10-10 coverage audit (`docs/superpowers/plan-coverage-au
      1. 7c is two slices:
         - **7c1:** each CLI's servers and skills are listed. It covers the Broken checks (decision 3), long descriptions (decision 9), the skills' token cost (decision 10) and the turn-off fixes.
         - **7c2:** the usage scan (unused in 30 days, broad scope), and "Measure MCP servers" with the servers' token cost.
-     2. **Measuring MCP servers (7c2)** is click-only and local, like "Run CLI doctors".
+     2. **Measuring MCP servers (7c2)** is click-only and local, like "Run CLI doctors" (now "Run harness doctors", #362).
         - A "Measure MCP servers" button starts each enabled local (stdio) server with a timeout, reads its tool list and ends its whole process tree.
         - A remote server gets "Not measured: remote server." Measuring uses no network and no tokens.
         - The cost is the definition characters divided by 4, cut down to what the CLI loads up front: a deferred server costs its tool names and its instructions.
