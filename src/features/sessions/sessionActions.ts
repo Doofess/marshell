@@ -15,6 +15,7 @@ import { moveBy } from "../sidebar/reorder";
 import type { RowModel } from "../sidebar/types";
 import { modeLabel } from "../window/SessionHeader";
 import type { Mode } from "../sidebar/types";
+import { recognisedEntry } from "./recognised";
 import { fetchSessionCommand, resumeCommand } from "./resumeCommand";
 import { terminalLabel } from "../sidebar/labels";
 import { lastSegment } from "./toRow";
@@ -35,12 +36,12 @@ export const TOAST_MS = 10_000;
 /** A running agent session may be mid-task, so closing it asks first. A shell, or any session that has exited, closes at once. */
 export const needsCloseConfirm = (info: SessionInfo): boolean => info.agent !== null && info.state.kind === "running";
 
-/** The names the close bar uses; the sidebar's own mark names ("OpenAI Codex") are longer than the CLIs are known by. */
-const CLOSE_BAR_NAMES: Record<string, string> = { claude: "Claude Code", codex: "Codex", antigravity: "Antigravity", qwen: "Qwen Code", copilot: "Copilot CLI" };
+/** The names the close bar uses for the supported harnesses; the sidebar's own mark names ("OpenAI Codex") are longer than they are known by. */
+const CLOSE_BAR_NAMES: Record<string, string> = { claude: "Claude Code", codex: "Codex", antigravity: "Antigravity" };
 
-/** An agent's name in a sentence ("Claude Code"): the only thing about the agent the sheets use. An unknown agent is named by its id. */
+/** An agent's name in a sentence ("Claude Code"): the only thing about the agent the sheets use. A recognised harness is named as the core's table names it ("Grok Build"); an unknown agent by its id. */
 export function agentLabel(agent: string): string {
-  return CLOSE_BAR_NAMES[agent] ?? (isAgentId(agent) ? AGENT_NAMES[agent] : agent);
+  return CLOSE_BAR_NAMES[agent] ?? recognisedEntry(agent)?.cli ?? (isAgentId(agent) ? AGENT_NAMES[agent] : agent);
 }
 
 /** "Claude Code may be mid-task in my-app." The project is the last folder of the session's cwd. */

@@ -46,8 +46,8 @@ describe("offerFor", () => {
     expect(missingLine("Command Prompt", [{ label: "Amp", problem: "path_has_space" }])).toBe("Not in Command Prompt: Amp (its path has a space, which Command Prompt can't start)");
     expect(missingLine("Ubuntu", [])).toBeNull();
   });
-  it("the_note_is_shown_for_the_agent_that_carries_one", () => {
-    const note = "Only VS Code's Copilot launcher is on PATH. Install Copilot CLI itself to use it here.";
+  it("a_note_the_core_still_sends_is_left_out: the line is the list and nothing else", () => {
+    // The core's `ShellAgent.note` field is still in the type, but Copilot CLI no longer has an adapter to write one, and the line never shows it.
     const asked: ShellAgents = {
       profile_id: "pwsh",
       reached: true,
@@ -55,7 +55,7 @@ describe("offerFor", () => {
         { id: "claude", problem: null },
         { id: "codex", problem: "not_installed" },
         { id: "antigravity", problem: null },
-        { id: "copilot", problem: "not_installed", note },
+        { id: "copilot", problem: "not_installed", note: "A sentence the line must not show." },
       ],
     };
     const offer = offerFor(programs, asked, "pwsh");
@@ -63,12 +63,9 @@ describe("offerFor", () => {
     if (offer.state !== "ready") return;
     expect(offer.missing).toEqual([
       { label: "Codex", problem: "not_installed" },
-      { label: "GitHub Copilot", problem: "not_installed", note },
+      { label: "GitHub Copilot", problem: "not_installed" },
     ]);
-    // The agent keeps its place in the list and its reason; its sentence follows the list, once.
-    expect(missingLine("PowerShell", offer.missing)).toBe(`Not in PowerShell: Codex (not installed), GitHub Copilot (not installed). ${note}`);
-    // Without a note the line reads as it always did.
-    expect(missingLine("PowerShell", [{ label: "Codex", problem: "not_installed" }])).toBe("Not in PowerShell: Codex (not installed)");
+    expect(missingLine("PowerShell", offer.missing)).toBe("Not in PowerShell: Codex (not installed), GitHub Copilot (not installed)");
   });
   it("an_answer_for_another_shell_never_fills_this_one", () => {
     expect(offerFor(programs, answer("pwsh", { claude: null }), "ubuntu")).toEqual({ state: "checking" });

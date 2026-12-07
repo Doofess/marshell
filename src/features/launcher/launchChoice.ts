@@ -2,6 +2,7 @@ import type { SessionKind } from "../../components/AgentMark/kinds";
 import { TOOL_NAMES, type ToolId } from "../../components/AgentMark/tools";
 import type { ShellFamily } from "../../generated/ShellFamily";
 import { MODES, effectiveMode, offeredMode } from "../modes/sessionModes";
+import { recognisedEntry } from "../sessions/recognised";
 import type { Mode } from "../sidebar/types";
 import { modeLabel } from "../window/SessionHeader";
 import { ADMIN_OFF_WINDOWS, WAITING_FOR_ADMIN } from "../../lib/adminCopy";
@@ -12,7 +13,7 @@ export { WAITING_FOR_ADMIN };
 
 export type { Mode };
 export type Pace = "Quick" | "Balanced" | "Deep";
-/** The five modes every agent CLI shares, in the order the chip cycles. */
+/** The five modes every supported harness shares, in the order the chip cycles. */
 export { MODES };
 export const PACES: Pace[] = ["Quick", "Balanced", "Deep"];
 
@@ -37,7 +38,7 @@ export type LaunchProgram = {
   group: LaunchGroup;
   /** The hint in the box under the sentence: what to say first. */
   first: string;
-  /** True when there is nothing to type first: an agent CLI with no way to take a first prompt. */
+  /** True when there is nothing to type first: a harness with no way to take a first prompt. */
   noFirst?: boolean;
   /** The modes the agent offers, in `MODES` order. Absent means the five; empty means none, so there is no mode chip. */
   modes?: Mode[];
@@ -58,6 +59,8 @@ export type LaunchProgram = {
 };
 
 const agent = (id: SessionKind, label: string, cli: string): LaunchProgram => ({ id, kind: id, label, cli, group: "Agents", first: `What should ${label} do first? (optional)` });
+/** A recognised harness is started with its plain command: no mode chip, no first-prompt box, nothing to resume. Its names are the core's table's. */
+const recognisedAgent = (id: SessionKind, label: string): LaunchProgram => ({ ...agent(id, label, recognisedEntry(id)!.cli), modes: [], noFirst: true });
 const shell = (id: ToolId, family: ShellFamily): LaunchShell => ({ id, label: TOOL_NAMES[id], kind: id, family });
 
 /** The agents the launcher design lists. The live launcher builds its own list from the core's catalog (`liveAgents`). DeepSeek has no command line of its own; it is a preset that starts Claude Code. Google's agent is Antigravity (`agy`), Gemini CLI is dropped. */
@@ -65,12 +68,12 @@ export const LAUNCH_AGENTS: LaunchProgram[] = [
   agent("claude", "Claude", "Claude Code"),
   agent("codex", "Codex", "Codex CLI"),
   agent("antigravity", "Antigravity", "Antigravity CLI"),
-  agent("copilot", "GitHub Copilot", "Copilot CLI"),
-  agent("cursor", "Cursor", "Cursor Agent"),
-  agent("opencode", "opencode", "opencode"),
-  agent("amp", "Amp", "Amp"),
-  agent("qwen", "Qwen", "Qwen Code"),
-  agent("grok", "Grok", "Grok CLI"),
+  recognisedAgent("copilot", "GitHub Copilot"),
+  recognisedAgent("cursor", "Cursor"),
+  recognisedAgent("opencode", "opencode"),
+  recognisedAgent("amp", "Amp"),
+  recognisedAgent("qwen", "Qwen"),
+  recognisedAgent("grok", "Grok"),
 ];
 
 /** The shells the launcher design lists. The live launcher lists the core's shell profiles (`liveShells`). */
@@ -118,9 +121,10 @@ export function applyRemembered(c: LauncherChoice, r: Remembered | undefined, pr
   return { ...c, ...(mode === undefined ? {} : { mode }), ...(r?.pace === undefined ? {} : { pace: r.pace }) };
 }
 
-export function rememberedNote(projectName: string, r: Remembered | undefined): string | null {
+/** `modes` are the ones the program offers: with none (a recognised harness) the note leaves the remembered mode out, since nothing shows or sends it. */
+export function rememberedNote(projectName: string, r: Remembered | undefined, modes?: readonly Mode[]): string | null {
   if (!r) return null;
-  const parts: string[] = [r.mode === undefined ? undefined : modeLabel(r.mode), r.pace].filter((x) => x !== undefined);
+  const parts: string[] = [r.mode === undefined || modes?.length === 0 ? undefined : modeLabel(r.mode), r.pace].filter((x) => x !== undefined);
   return parts.length === 0 ? null : `Remembered for ${projectName}: ${parts.join(" · ")}. Change a choice to update it.`;
 }
 
@@ -145,14 +149,14 @@ export function cleanName(text: string): string {
   return Array.from(text.replace(NAME_DROPPED, "")).slice(0, MAX_SESSION_NAME).join("");
 }
 
-/** The core's name for an agent session that is given none (`agent_display_name`, server/sessions.rs). */
-const AGENT_NAMES: Record<string, string> = { claude: "Claude Code", codex: "Codex", antigravity: "Antigravity", qwen: "Qwen Code", copilot: "Copilot CLI" };
+/** The core's name for a supported harness's session that is given none (`agent_display_name`, server/sessions.rs); a recognised harness's is its table's CLI name. */
+const AGENT_NAMES: Record<string, string> = { claude: "Claude Code", codex: "Codex", antigravity: "Antigravity" };
 
 /** The name a session gets when none is typed: the agent's (a preset takes the agent it starts), else the shell's own name. Null is Just the shell. */
 export function defaultSessionName(agent: ProgramId | null, agents: LaunchProgram[], shell: LaunchShell): string {
   const program = agent === null ? undefined : programById(agent, agents);
   const id = program?.agent ?? program?.id ?? agent;
-  return (id === null ? undefined : AGENT_NAMES[id]) ?? shell.label;
+  return (id === null ? undefined : (AGENT_NAMES[id] ?? recognisedEntry(id)?.cli)) ?? shell.label;
 }
 
 /** The name to send: what was typed (cleaned, trimmed), else the task's name while a task is made for this launch, else nothing so the core names it. */

@@ -196,7 +196,7 @@ export function Launcher({ view, onChange, onQuery, onPick, onUsePath, onBrowse,
   const start = () => {
     if (canStart) onStart?.();
   };
-  const note = agentRun && !modeLocked ? rememberedNote(project?.name ?? "this folder", remembered) : null;
+  const note = agentRun && !modeLocked ? rememberedNote(project?.name ?? "this folder", remembered, program?.modes) : null;
   const folderOpen = query !== null;
   const shellsOpen = !folderOpen && view.shellsOpen === true;
   const agentsOpen = !folderOpen && !shellsOpen && view.agentsOpen === true;

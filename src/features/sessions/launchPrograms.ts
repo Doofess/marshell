@@ -29,6 +29,8 @@ const askFirst = (name: string) => `What should ${name} do first? (optional)`;
 function agentProgram(a: CatalogAgent): LaunchProgram {
   const own = ADAPTER_AGENTS.includes(a.id) ? LAUNCH_AGENTS.find((p) => p.id === a.id) : undefined;
   const base: LaunchProgram = own ?? { id: a.id, kind: isAgentId(a.mark) ? a.mark : "generic", label: a.name, cli: a.cli, group: "Agents", first: askFirst(a.name) };
+  // A recognised harness is only started: no mode, no first prompt (the core sends none for it, and this holds even for a stale entry).
+  if (a.harness === "recognised") return { ...base, modes: [], noFirst: true };
   // A CLI with no way to take a first prompt gets no box for one: the core refuses a prompt it can't pass.
   return { ...base, modes: catalogModes(a.modes), ...(a.prompt.style === "none" ? { noFirst: true } : {}) };
 }

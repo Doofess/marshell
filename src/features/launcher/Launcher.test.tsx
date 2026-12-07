@@ -603,6 +603,35 @@ describe("Launcher: live programs", () => {
   });
 });
 
+describe("Launcher: a recognised harness is only started", () => {
+  const choice = (agent: string): LauncherChoice => ({ ...DEFAULT_CHOICE, agent, mode: "plan" });
+  const on = (agent: string, extra: Partial<LauncherView> = {}) => renderToStaticMarkup(<Launcher view={view({ choice: choice(agent), remembered: { mode: "plan", pace: "Quick" }, ...extra })} />);
+  it("shows its name in the agent chip and no mode chip, no first-prompt box and no remembered mode", () => {
+    const h = on("grok");
+    expect(h).toContain('aria-label="Agent: Grok"');
+    expect(h).toContain("Start PowerShell running Grok in my-app on main");
+    expect(h).not.toContain("Mode:");
+    expect(h).not.toContain("<textarea");
+    expect(h).not.toContain("Plan");
+    expect(h).toContain("Remembered for my-app: Quick.");
+  });
+  it("shows no version for it, and a supported harness keeps its mode chip and prompt box", () => {
+    const shown = on("cursor").replace(/<[^>]*>/g, " ");
+    expect(shown).not.toMatch(/\d+\.\d+|version/i);
+    expect(on("cursor")).not.toMatch(/aria-label="[^"]*(\d+\.\d+|version)/i);
+    const claude = on("claude");
+    expect(claude).toContain("Mode: Plan");
+    expect(claude).toContain("<textarea");
+  });
+  it("is reached with the keyboard alone: every chip is a button in the tab order and its list opens with Alt+Down", () => {
+    const h = on("amp");
+    expect(h).not.toContain('tabindex="-1" class="launcher__chip"');
+    for (const name of ["Shell: PowerShell", "Agent: Amp"]) expect(h).toMatch(new RegExp(`<button[^>]*role="combobox"[^>]*aria-label="${name}"`));
+    expect(h).toContain('aria-haspopup="listbox"');
+    expect(on("amp", { agentsOpen: true })).toContain('role="option"');
+  });
+});
+
 describe("Launcher: hygiene", () => {
   it("never puts a literal colour in markup", () => {
     expect(html()).not.toMatch(/#[0-9a-f]{3,8}\b|rgb\(|oklch\(/i);
