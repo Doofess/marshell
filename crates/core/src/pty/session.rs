@@ -586,7 +586,7 @@ impl Session {
                     track.line_watch_epoch = None;
                 }
                 Mark::CommandStart => {}
-                Mark::Notify(_) | Mark::Progress(_) | Mark::Bell => {}
+                Mark::Notify(_) | Mark::Progress(_) | Mark::Bell | Mark::HarnessEnd(_) => {}
                 Mark::Cwd(path) => *self.cwd.lock().unwrap() = Some(PathBuf::from(path)),
             }
         }

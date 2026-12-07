@@ -634,7 +634,7 @@ async fn an_elevated_recognised_harness_starts_and_comes_back_as_its_plain_comma
     let tab = trusted_create(&st, body).await.unwrap().tab_id;
     let session = st.session(&tab).unwrap();
     assert!(session.is_elevated());
-    wait_for_screen(&session, "-c cursor-agent; exec").await;
+    wait_for_screen(&session, "-c cursor-agent; printf").await;
     assert!(mode_of(&rows(&app).await, &tab).is_null());
     st.remove_session(&tab).unwrap().force_kill();
 
@@ -660,7 +660,7 @@ async fn an_elevated_recognised_harness_starts_and_comes_back_as_its_plain_comma
     st.registry()
         .mark_exited("tk", st.registry().generation("tk").unwrap(), 0);
     trusted.resume("tk", 80, 24).await.unwrap();
-    wait_for_screen(&st.session("tk").unwrap(), "-c kimi; exec").await;
+    wait_for_screen(&st.session("tk").unwrap(), "-c kimi; printf").await;
     assert!(mode_of(&rows(&app).await, "tk").is_null());
     st.remove_session("tk").unwrap().force_kill();
 
@@ -668,7 +668,7 @@ async fn an_elevated_recognised_harness_starts_and_comes_back_as_its_plain_comma
     saved("tc", "crush");
     st.registry().close("tc");
     let reopened = trusted.reopen(Some("tc".into())).await.unwrap().tab_id;
-    wait_for_screen(&st.session(&reopened).unwrap(), "-c crush; exec").await;
+    wait_for_screen(&st.session(&reopened).unwrap(), "-c crush; printf").await;
     assert!(mode_of(&rows(&app).await, &reopened).is_null());
     st.remove_session(&reopened).unwrap().force_kill();
     assert_eq!(calls.load(Ordering::SeqCst), 3);

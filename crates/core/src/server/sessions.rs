@@ -7,7 +7,8 @@ use crate::agents::manifest::mode_label;
 use crate::agents::presets::{self, PresetLaunch};
 use crate::auth;
 use crate::profiles::detect::{
-    Program, ResumeTarget, agent_command, build_line, default_shell, line_argv, mode_args, resume_args,
+    Program, ResumeTarget, agent_command, build_line, default_shell, line_argv, line_argv_with_end, mode_args,
+    resume_args,
 };
 use crate::pty::{FreezeError, Session, SpawnSpec};
 use crate::registry::{MarkRefusal, Relaunch, ResumeRefusal};
@@ -143,6 +144,15 @@ pub(super) struct Resolved {
     pub(super) cwd: Option<String>,
     /// Shell integration is on, so the output carries prompt marks.
     marks: bool,
+    /// For an agent: the argv that also writes the end mark once the agent returns to its shell, and that mark's secret.
+    /// Only a session Marshell hosts runs it (`spawn_into_map`); a console outside Marshell runs the plain `argv`.
+    pub(super) end: Option<EndMarked>,
+}
+
+/// A launch argv that writes the end mark (`line_argv_with_end`), and the per-launch secret the mark carries.
+pub(super) struct EndMarked {
+    argv: Vec<String>,
+    secret: String,
 }
 
 impl Resolved {
@@ -249,6 +259,14 @@ pub(super) async fn resolve_with(
             let mut argv = command
                 .as_ref()
                 .map_or_else(|| p.command.clone(), |line| line_argv(&p, line.clone()));
+            // A new secret for each start, so a mark a program prints, or one from an earlier process, can't pass.
+            let end = command.as_ref().map(|line| {
+                let secret = auth::random_hex(16);
+                EndMarked {
+                    argv: line_argv_with_end(&p, line.clone(), &secret),
+                    secret,
+                }
+            });
             let mut env = p.env.clone();
             let mut env_remove = Vec::new();
             let mut env_strip = None;
@@ -281,6 +299,7 @@ pub(super) async fn resolve_with(
                 env_strip,
                 cwd: p.cwd,
                 marks,
+                end,
             })
         }
         // A reopened session that started from an explicit argv has no argv to restore.
@@ -351,6 +370,7 @@ fn custom(argv: Vec<String>) -> Resolved {
         env_strip: None,
         cwd: None,
         marks: false,
+        end: None,
     }
 }
 
@@ -526,6 +546,7 @@ pub(super) async fn start_script(
         Ok(mut run) => {
             run.argv = argv;
             run.marks = false;
+            run.end = None;
             run
         }
         Err(_) => custom(argv),
@@ -674,6 +695,11 @@ pub(super) async fn spawn_into_map(
     ]);
     let registry = st.0.registry.clone();
     let exited_tab = tab_id.to_string();
+    // An agent runs the argv that writes the end mark, and only this process's secret ends its harness.
+    let (argv, end_secret) = match run.end {
+        Some(EndMarked { argv, secret }) => (argv, Some(secret)),
+        None => (run.argv, None),
+    };
     // Every session passes on terminal notifications and bells; only one with shell integration has prompt marks.
     let on_mark: Option<crate::pty::MarkCallback> = {
         let registry = st.0.registry.clone();
@@ -683,6 +709,13 @@ pub(super) async fn spawn_into_map(
         let tab = tab_id.to_string();
         let marks = run.marks;
         Some(Box::new(move |mark| {
+            if let crate::pty::Mark::HarnessEnd(secret) = &mark {
+                // Program output can print an end mark too, but not with this launch's secret.
+                if end_secret.as_deref() == Some(secret.as_str()) {
+                    registry.set_harness_exited(&tab, generation);
+                }
+                return;
+            }
             if !marks && !matches!(mark, crate::pty::Mark::Notify(_) | crate::pty::Mark::Bell) {
                 return;
             }
@@ -705,11 +738,11 @@ pub(super) async fn spawn_into_map(
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());
     let recording = crate::paths::recordings_dir(&st.0.home).join(format!("{tab_id}-{unix_ms}.cast"));
-    let shell = run.argv.first().cloned();
+    let shell = argv.first().cloned();
     // The exit callback runs on the PTY wait thread; preserve the caller's subscriber there.
     let exit_dispatch = tracing::dispatcher::get_default(Clone::clone);
     let spec = SpawnSpec {
-        argv: run.argv,
+        argv,
         cwd: (!cwd.is_empty()).then(|| PathBuf::from(cwd)),
         env,
         // Every session, shell or agent: the markers would reach a shell's children too. The profile's
@@ -1632,6 +1665,22 @@ mod tests {
             .unwrap()
             .block_on(resolve(&st, Some("pwsh"), Some("codex"), None, resume, None, None))
             .unwrap()
+    }
+
+    #[test]
+    fn each_agent_start_gets_its_own_end_secret_and_only_the_hosted_argv_carries_it() {
+        let first = resolved_codex(Some("0.170.2"), None);
+        let second = resolved_codex(Some("0.170.2"), None);
+        let (Some(a), Some(b)) = (&first.end, &second.end) else {
+            panic!("an agent start writes the end mark");
+        };
+        assert_eq!(a.secret.len(), 32);
+        assert_ne!(a.secret, b.secret, "a new secret for each start");
+        assert!(a.argv.last().unwrap().contains(&format!("MarshellEnd={}", a.secret)));
+        // The plain argv (a console outside Marshell runs it), the bar's command and the bare command never hold it.
+        assert_eq!(first.argv.last().unwrap(), "& codex --no-daemon");
+        assert!(!first.command.as_deref().unwrap().contains(&a.secret));
+        assert!(!first.bare_command().unwrap().contains(&a.secret));
     }
 
     #[test]

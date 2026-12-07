@@ -1,0 +1,662 @@
+//! #376: the core knows when the harness a terminal was launched as has exited while its shell stays
+//! (`Registry::harness_running`). The launch line writes a private end mark with a per-launch secret once the harness
+//! returns, and the session's output scanner picks it up. Nothing visible changes: the row keeps its agent and stays
+//! Running, and the mark never shows on screen.
+//!
+//! Windows only: the shells here are cmd and Windows PowerShell, which every Windows has, and PowerShell 7 where it is
+//! installed. The POSIX and WSL lines are covered by `line_argv`'s unit tests.
+#![cfg(windows)]
+
+mod common;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use marshell_core::server::{AppState, router};
+use marshell_protocol::api::{Profile, ShellFamily};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+use tower::ServiceExt;
+
+const TOKEN: &str = "test-token";
+const PORT: u16 = 5555;
+const ORIGIN: &str = "http://tauri.localhost";
+/// The stand-in harness: a copy of fake-agent under a name no real program uses, run by its full path.
+const STAND_IN: &str = "stand-in-marshell-test.exe";
+/// How long the stand-in runs in Plan mode. Longer than a poll here, so a running value is seen first.
+const LIFE: &str = "2";
+
+/// A folder holding the stand-in. Under the target folder, whose path has no space for cmd to split.
+fn stand_in_dir() -> tempfile::TempDir {
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_fake-agent"), dir.path().join(STAND_IN)).unwrap();
+    dir
+}
+
+/// An own agent whose command is the stand-in by its full path. Its modes are fake-agent's commands: Manual exits at
+/// once, Plan runs for `LIFE` seconds, Auto edit prints `forged` end marks before it runs for `LIFE` seconds, Full
+/// auto runs for a minute, and Bypass catches Ctrl+C, as a harness does, and exits on its own after four seconds.
+fn own_agent(home: &Path, program: &Path) {
+    let own = serde_json::json!({
+        "id": "stand-in", "name": "Stand in", "cli": "Stand in", "mark": "copilot",
+        "commands": [program.to_string_lossy()], "exe_names": ["stand-in-marshell-test"],
+        "prompt": {"style": "flag", "flag": "--prompt"}, "continue": null,
+        "modes": {
+            "manual": ["exit", "0"],
+            "plan": ["sleep-then-exit", LIFE],
+            "auto-edit": ["forge-end", LIFE],
+            "full-auto": ["sleep"],
+            "bypass": ["catch-ctrl-c", "4"],
+        },
+    });
+    std::fs::write(
+        home.join("agents.json"),
+        serde_json::json!({"version": 1, "agents": [own]}).to_string(),
+    )
+    .unwrap();
+}
+
+fn cmd() -> Profile {
+    common::family_profile("cmd", vec!["cmd.exe".into(), "/d".into()], ShellFamily::Cmd)
+}
+
+fn windows_powershell() -> Profile {
+    common::family_profile(
+        "powershell",
+        vec!["powershell.exe".into(), "-NoLogo".into(), "-NoProfile".into()],
+        ShellFamily::PowerShell,
+    )
+}
+
+fn pwsh() -> Profile {
+    common::family_profile(
+        "pwsh",
+        vec!["pwsh.exe".into(), "-NoLogo".into(), "-NoProfile".into()],
+        ShellFamily::PowerShell,
+    )
+}
+
+/// The shells every test runs in: cmd and Windows PowerShell always, PowerShell 7 where it is on PATH.
+fn shells() -> Vec<Profile> {
+    let mut list = vec![cmd(), windows_powershell()];
+    if which("pwsh.exe") {
+        list.push(pwsh());
+    }
+    list
+}
+
+fn which(program: &str) -> bool {
+    std::process::Command::new("where.exe")
+        .arg(program)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+fn state_in(home: &Path, profiles: Vec<Profile>) -> AppState {
+    common::tie_children_to_test();
+    AppState::new(TOKEN.into(), PORT, vec![ORIGIN.into()], home.to_path_buf(), profiles)
+        .with_agent_check(|_| true)
+        .with_agent_path(|command| Some(PathBuf::from(command)))
+        .with_codex_version(None)
+        .with_tab_path(|| None)
+}
+
+/// A state with the stand-in as an own agent, and the router on it.
+struct Fixture {
+    _home: tempfile::TempDir,
+    work: tempfile::TempDir,
+    _dir: tempfile::TempDir,
+    state: AppState,
+    app: axum::Router,
+}
+
+fn fixture(profiles: Vec<Profile>) -> Fixture {
+    fixture_with(profiles, |state| state)
+}
+
+fn fixture_with(profiles: Vec<Profile>, adapt: impl FnOnce(AppState) -> AppState) -> Fixture {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let dir = stand_in_dir();
+    own_agent(home.path(), &dir.path().join(STAND_IN));
+    let state = adapt(state_in(home.path(), profiles));
+    let app = router(state.clone());
+    Fixture {
+        _home: home,
+        work,
+        _dir: dir,
+        state,
+        app,
+    }
+}
+
+fn api(method: &str, path: &str, body: Option<serde_json::Value>) -> Request<Body> {
+    let builder = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::HOST, format!("127.0.0.1:{PORT}"))
+        .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"));
+    match body {
+        Some(json) => builder
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json.to_string()))
+            .unwrap(),
+        None => builder.body(Body::empty()).unwrap(),
+    }
+}
+
+async fn json_of(res: axum::response::Response) -> serde_json::Value {
+    let bytes = axum::body::to_bytes(res.into_body(), 64 * 1024).await.unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+async fn row(app: &axum::Router, tab: &str) -> serde_json::Value {
+    let res = app.clone().oneshot(api("GET", "/v1/sessions", None)).await.unwrap();
+    json_of(res).await["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["tab_id"] == tab)
+        .cloned()
+        .unwrap()
+}
+
+async fn create(f: &Fixture, profile: &str, mode: &str, extra: serde_json::Value) -> String {
+    let mut body = serde_json::json!({
+        "cols": 80, "rows": 24, "profile_id": profile, "cwd": f.work.path().to_string_lossy(), "agent": "stand-in",
+        "mode": mode,
+    });
+    if let (Some(body), Some(extra)) = (body.as_object_mut(), extra.as_object()) {
+        body.extend(extra.clone());
+    }
+    let res = f
+        .app
+        .clone()
+        .oneshot(api("POST", "/v1/sessions", Some(body)))
+        .await
+        .unwrap();
+    let status = res.status();
+    let json = json_of(res).await;
+    assert_eq!(status, StatusCode::OK, "{profile}: {json}");
+    json["tab_id"].as_str().unwrap().to_string()
+}
+
+/// Follows the tab until its harness reads as exited: whether the value said running while the stand-in ran in front
+/// of the shell, and whether it then said exited. Gives up after `limit`.
+async fn follow(state: &AppState, tab: &str, limit: Duration) -> (bool, bool) {
+    let start = Instant::now();
+    let mut running_seen = false;
+    while start.elapsed() < limit {
+        let chain = state
+            .session(tab)
+            .and_then(|s| s.foreground_chain())
+            .unwrap_or_default();
+        let value = state.registry().harness_running(tab);
+        if value == Some(true) && chain.iter().any(|p| p == "stand-in-marshell-test") {
+            running_seen = true;
+        }
+        if value == Some(false) {
+            return (running_seen, true);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    (running_seen, false)
+}
+
+/// The screen's rows, joined.
+fn screen(state: &AppState, tab: &str) -> String {
+    state.session(tab).map(|s| s.peek(24).join("\n")).unwrap_or_default()
+}
+
+/// Whether anything of an end mark shows: its name, its OSC number, or a control character drawn as text.
+fn shows_a_mark(text: &str) -> bool {
+    text.contains("633") || text.to_lowercase().contains("marshell") || text.contains('\u{1b}') || text.contains('←')
+}
+
+fn stop(state: &AppState, tab: &str) {
+    if let Some(session) = state.remove_session(tab) {
+        session.force_kill();
+    }
+}
+
+#[tokio::test]
+async fn a_launched_harness_that_exits_while_its_shell_stays_reads_as_exited() {
+    for profile in shells() {
+        let f = fixture(vec![profile.clone()]);
+        let tab = create(&f, &profile.id, "plan", serde_json::json!({})).await;
+        assert_eq!(
+            f.state.registry().harness_running(&tab),
+            Some(true),
+            "{}: a harness just launched runs",
+            profile.id
+        );
+        let (running_seen, exited) = follow(&f.state, &tab, Duration::from_secs(20)).await;
+        // The shell outlived the harness: give it a moment to draw its prompt, then read what shows.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let shown = row(&f.app, &tab).await;
+        let chain = f.state.session(&tab).and_then(|s| s.foreground_chain());
+        let text = screen(&f.state, &tab);
+        let recording = f.state.session(&tab).and_then(|s| s.recording_path());
+        stop(&f.state, &tab);
+        // The recording drops the mark with every other 633. (cmd's window title names the `set /p` that writes it, so
+        // a cmd recording can hold the secret in a title; by then the mark has come, and a second one changes nothing.)
+        // The shell's prompt, which comes after the mark, names the work folder. The recording is written out once the
+        // session's reader ends.
+        let folder = f.work.path().file_name().unwrap().to_string_lossy().into_owned();
+        let read = || {
+            recording
+                .as_ref()
+                .map(|p| std::fs::read_to_string(p).unwrap_or_default())
+        };
+        let start = Instant::now();
+        while !read().is_some_and(|c| c.contains(&folder)) && start.elapsed() < Duration::from_secs(10) {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let cast = read();
+        assert!(
+            cast.as_deref().is_some_and(|c| c.contains(&folder)),
+            "{}: the recording has no prompt after the mark: {cast:?}",
+            profile.id
+        );
+        let cast = cast.unwrap_or_default();
+        assert!(
+            !cast.contains(r"\u001b]633"),
+            "{}: the recording keeps the mark: {cast:?}",
+            profile.id
+        );
+        assert!(
+            running_seen,
+            "{}: the value never said running while the harness ran",
+            profile.id
+        );
+        assert!(
+            exited,
+            "{}: the value never said the harness exited; screen {text:?}",
+            profile.id
+        );
+        assert_eq!(
+            chain,
+            Some(Vec::new()),
+            "{}: something still runs below the shell",
+            profile.id
+        );
+        assert_eq!(shown["state"]["kind"], "running", "{}: {shown}", profile.id);
+        assert_eq!(shown["agent"], "stand-in", "{}: {shown}", profile.id);
+        assert!(
+            !shows_a_mark(&text),
+            "{}: the end mark shows on screen: {text:?}",
+            profile.id
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_end_mark_without_the_launchs_secret_is_ignored() {
+    // The stand-in prints end marks with made-up secrets (an empty one too), then `forged`, and runs on: a program's
+    // output can't end its harness.
+    for profile in shells() {
+        let f = fixture(vec![profile.clone()]);
+        let tab = create(&f, &profile.id, "auto-edit", serde_json::json!({})).await;
+        let start = Instant::now();
+        while !screen(&f.state, &tab).contains("forged") && start.elapsed() < Duration::from_secs(20) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let printed = screen(&f.state, &tab);
+        let after_forgery = f.state.registry().harness_running(&tab);
+        let (_, exited) = follow(&f.state, &tab, Duration::from_secs(20)).await;
+        stop(&f.state, &tab);
+        assert!(
+            printed.contains("forged"),
+            "{}: the stand-in never printed; {printed:?}",
+            profile.id
+        );
+        assert!(
+            !shows_a_mark(&printed),
+            "{}: a mark shows on screen: {printed:?}",
+            profile.id
+        );
+        assert_eq!(
+            after_forgery,
+            Some(true),
+            "{}: a forged end mark ended the harness",
+            profile.id
+        );
+        assert!(
+            exited,
+            "{}: the real end mark was not seen after the forged ones",
+            profile.id
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_restart_in_another_mode_starts_the_harness_again() {
+    for profile in shells() {
+        let f = fixture(vec![profile.clone()]);
+        let tab = create(&f, &profile.id, "manual", serde_json::json!({})).await;
+        let (_, exited) = follow(&f.state, &tab, Duration::from_secs(20)).await;
+        assert!(exited, "{}: the first harness never read as exited", profile.id);
+
+        // The mode bar's change is a Restart in the new mode: the new harness runs, then exits in its turn.
+        let body = serde_json::json!({ "mode": "plan", "cols": 80, "rows": 24 });
+        let res = f
+            .app
+            .clone()
+            .oneshot(api("POST", &format!("/v1/sessions/{tab}/restart"), Some(body)))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let restarted = f.state.registry().harness_running(&tab);
+        let (running_seen, exited) = follow(&f.state, &tab, Duration::from_secs(20)).await;
+        let shown = row(&f.app, &tab).await;
+        stop(&f.state, &tab);
+        assert_eq!(
+            restarted,
+            Some(true),
+            "{}: a restart starts the harness again",
+            profile.id
+        );
+        assert!(
+            running_seen,
+            "{}: the value never said running while the new harness ran",
+            profile.id
+        );
+        assert!(exited, "{}: the new harness never read as exited", profile.id);
+        assert_eq!(shown["mode"], "plan", "{}: {shown}", profile.id);
+        assert_eq!(shown["agent"], "stand-in", "{}: {shown}", profile.id);
+    }
+}
+
+#[tokio::test]
+async fn a_plain_shell_has_no_harness_to_follow() {
+    let f = fixture(vec![cmd()]);
+    let body =
+        serde_json::json!({ "cols": 80, "rows": 24, "profile_id": "cmd", "cwd": f.work.path().to_string_lossy() });
+    let res = f
+        .app
+        .clone()
+        .oneshot(api("POST", "/v1/sessions", Some(body)))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let tab = json_of(res).await["tab_id"].as_str().unwrap().to_string();
+    let value = f.state.registry().harness_running(&tab);
+    stop(&f.state, &tab);
+    assert_eq!(value, None);
+}
+
+#[tokio::test]
+async fn an_elevated_launch_reports_its_end_the_same_way() {
+    // The elevated helper's pipes feed the same reader as a local pty: a session marked elevated stands in for it.
+    for profile in shells() {
+        let f = fixture_with(vec![profile.clone()], |state| {
+            state.with_elevated_spawner(std::sync::Arc::new(|id, spec| {
+                marshell_core::pty::Session::spawn_marked_elevated_for_tests(id, spec)
+            }))
+        });
+        // Only the window's own door starts a terminal as administrator. It starts the agent in its own mode (Manual
+        // here), so the stand-in exits at once.
+        let body = serde_json::json!({
+            "cols": 80, "rows": 24, "profile_id": profile.id, "cwd": f.work.path().to_string_lossy(),
+            "agent": "stand-in", "elevated": true,
+        });
+        let created = f
+            .state
+            .trusted_for_tests()
+            .create(serde_json::from_value(body).unwrap())
+            .await;
+        let tab = created.unwrap_or_else(|e| panic!("{}: {e}", profile.id)).tab_id;
+        let (_, exited) = follow(&f.state, &tab, Duration::from_secs(20)).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let shown = row(&f.app, &tab).await;
+        let text = screen(&f.state, &tab);
+        stop(&f.state, &tab);
+        assert_eq!(shown["elevated"], true, "{}: {shown}", profile.id);
+        assert_eq!(shown["mode"], "manual", "{}: {shown}", profile.id);
+        // The shell stays: the value is the harness's end, not the tab's.
+        assert_eq!(shown["state"]["kind"], "running", "{}: {shown}", profile.id);
+        assert!(exited, "{}: the value never said the harness exited", profile.id);
+        assert!(
+            !shows_a_mark(&text),
+            "{}: the end mark shows on screen: {text:?}",
+            profile.id
+        );
+    }
+}
+
+#[tokio::test]
+async fn ctrl_c_in_the_harness_still_reads_as_exited() {
+    // Ctrl+C reaches every program on the console, the shell too. The stand-in dies of it; the shell stays.
+    allow_ctrl_c_in_children();
+    let mut results = Vec::new();
+    for profile in shells() {
+        let f = fixture(vec![profile.clone()]);
+        let tab = create(&f, &profile.id, "full-auto", serde_json::json!({})).await;
+        let session = f.state.session(&tab).unwrap();
+        let start = Instant::now();
+        while !session
+            .foreground_chain()
+            .is_some_and(|c| c.iter().any(|p| p == "stand-in-marshell-test"))
+            && start.elapsed() < Duration::from_secs(20)
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        // As a person would: once it has started, and again if the first one came too soon to reach it.
+        let gone = || {
+            session
+                .foreground_chain()
+                .is_some_and(|c| !c.iter().any(|p| p == "stand-in-marshell-test"))
+        };
+        for sent in 1..=3 {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            session.write_input(b"\x03".to_vec());
+            let start = Instant::now();
+            while !gone() && start.elapsed() < Duration::from_secs(3) {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            if gone() {
+                eprintln!("{}: Ctrl+C sent {sent} time(s)", profile.id);
+                break;
+            }
+        }
+        let (_, exited) = follow(&f.state, &tab, Duration::from_secs(10)).await;
+        let chain = session.foreground_chain();
+        let alive = !session.has_exited();
+        let text = screen(&f.state, &tab);
+        stop(&f.state, &tab);
+        results.push((profile.id, alive, chain, exited, text));
+    }
+    for (id, alive, chain, exited, text) in &results {
+        assert!(alive, "{id}: the shell ended with the harness; {results:?}");
+        assert_eq!(
+            chain,
+            &Some(Vec::new()),
+            "{id}: the stand-in outlived Ctrl+C; {results:?}"
+        );
+        assert!(
+            exited,
+            "{id}: the value never said exited after Ctrl+C; screen {text:?}; {results:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_harness_that_catches_ctrl_c_still_runs_until_it_exits() {
+    // A harness takes Ctrl+C itself (to stop a turn) and runs on. The shell sees the Ctrl+C too, and must neither write
+    // the end mark then nor drop it once the harness does exit.
+    allow_ctrl_c_in_children();
+    let mut results = Vec::new();
+    for profile in shells() {
+        let f = fixture(vec![profile.clone()]);
+        let tab = create(&f, &profile.id, "bypass", serde_json::json!({})).await;
+        let start = Instant::now();
+        while !screen(&f.state, &tab).contains("catching") && start.elapsed() < Duration::from_secs(20) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let session = f.state.session(&tab).unwrap();
+        session.write_input(b"\x03".to_vec());
+        let start = Instant::now();
+        while !screen(&f.state, &tab).contains("caught") && start.elapsed() < Duration::from_secs(5) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let caught = screen(&f.state, &tab).contains("caught");
+        let still = session
+            .foreground_chain()
+            .is_some_and(|c| c.iter().any(|p| p == "stand-in-marshell-test"));
+        let during = f.state.registry().harness_running(&tab);
+        let (_, exited) = follow(&f.state, &tab, Duration::from_secs(10)).await;
+        let text = screen(&f.state, &tab);
+        stop(&f.state, &tab);
+        results.push((profile.id, caught, still, during, exited, text));
+    }
+    for (id, caught, still, during, exited, _) in &results {
+        assert!(
+            *caught && *still,
+            "{id}: the stand-in didn't catch Ctrl+C and run on; {results:?}"
+        );
+        assert_eq!(
+            during,
+            &Some(true),
+            "{id}: Ctrl+C read as the harness's end; {results:?}"
+        );
+        assert!(
+            exited,
+            "{id}: the end after a caught Ctrl+C was never seen; {results:?}"
+        );
+    }
+}
+
+/// A fixture whose own agent is a batch file that runs the stand-in, the way many harnesses are installed (a `.cmd`
+/// shim). cmd asks "Terminate batch job (Y/N)?" when Ctrl+C stops a program a batch file runs.
+fn fixture_through_a_batch_file(profiles: Vec<Profile>) -> Fixture {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let dir = stand_in_dir();
+    let wrapper = dir.path().join("stand-in-marshell-test.cmd");
+    let exe = dir.path().join(STAND_IN);
+    std::fs::write(&wrapper, format!("@echo off\r\n\"{}\" %*\r\n", exe.display())).unwrap();
+    own_agent(home.path(), &wrapper);
+    let state = state_in(home.path(), profiles);
+    let app = router(state.clone());
+    Fixture {
+        _home: home,
+        work,
+        _dir: dir,
+        state,
+        app,
+    }
+}
+
+#[tokio::test]
+async fn ctrl_c_at_cmds_terminate_batch_job_prompt_still_reads_as_exited() {
+    // The stand-in dies of Ctrl+C under a batch file, and cmd asks whether to end the batch job. Whatever the person
+    // answers, the harness has ended, and the value says so.
+    allow_ctrl_c_in_children();
+    let mut results = Vec::new();
+    for answer in ["Y", "N"] {
+        let f = fixture_through_a_batch_file(vec![cmd()]);
+        let tab = create(&f, "cmd", "full-auto", serde_json::json!({})).await;
+        let session = f.state.session(&tab).unwrap();
+        let start = Instant::now();
+        while !session
+            .foreground_chain()
+            .is_some_and(|c| c.iter().any(|p| p == "stand-in-marshell-test"))
+            && start.elapsed() < Duration::from_secs(20)
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let asked = || screen(&f.state, &tab).contains("Terminate batch job");
+        for _ in 0..3 {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            session.write_input(b"\x03".to_vec());
+            let start = Instant::now();
+            while !asked() && start.elapsed() < Duration::from_secs(3) {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            if asked() {
+                break;
+            }
+        }
+        let was_asked = asked();
+        // As a person does: the letter, then Enter.
+        session.write_input(format!("{answer}\r").into_bytes());
+        let (_, exited) = follow(&f.state, &tab, Duration::from_secs(10)).await;
+        let chain = session.foreground_chain();
+        let alive = !session.has_exited();
+        let text = screen(&f.state, &tab);
+        stop(&f.state, &tab);
+        results.push((answer, was_asked, alive, chain, exited, text));
+    }
+    for (answer, was_asked, alive, chain, exited, text) in &results {
+        assert!(
+            was_asked,
+            "{answer}: cmd never asked to end the batch job; screen {text:?}"
+        );
+        assert!(alive, "{answer}: the shell ended with the harness; {results:?}");
+        assert_eq!(
+            chain,
+            &Some(Vec::new()),
+            "{answer}: the stand-in outlived Ctrl+C; {results:?}"
+        );
+        assert!(
+            exited,
+            "{answer}: the value never said exited after the answer; {results:?}"
+        );
+        assert!(!shows_a_mark(text), "{answer}: the end mark shows on screen: {text:?}");
+    }
+}
+
+#[tokio::test]
+async fn cmd_launches_whatever_comspec_says() {
+    // COMSPEC can name another command processor, under a folder with a space (Take Command in Program Files). The
+    // launch must not run through it: the stand-in still runs, and its end is still seen.
+    let mut profile = cmd();
+    profile.env = vec![("COMSPEC".into(), r"C:\Program Files\JPSoft\TCMD35\tcc.exe".into())];
+    let f = fixture(vec![profile]);
+    let tab = create(&f, "cmd", "plan", serde_json::json!({})).await;
+    let (running_seen, exited) = follow(&f.state, &tab, Duration::from_secs(20)).await;
+    let text = screen(&f.state, &tab);
+    stop(&f.state, &tab);
+    assert!(running_seen, "the stand-in never ran; screen {text:?}");
+    assert!(exited, "the value never said exited; screen {text:?}");
+    assert!(!text.contains("not recognized"), "{text:?}");
+}
+
+/// A process started in a new process group ignores Ctrl+C, and so do its children: a test run under such a parent
+/// (a wrapper that starts cargo) would see no Ctrl+C in its shells. The app is started without one.
+fn allow_ctrl_c_in_children() {
+    unsafe extern "system" {
+        fn SetConsoleCtrlHandler(handler: *const std::ffi::c_void, add: i32) -> i32;
+    }
+    // SAFETY: a null handler with FALSE only clears this process's ignore-Ctrl+C flag, which children inherit.
+    unsafe { SetConsoleCtrlHandler(std::ptr::null(), 0) };
+}
+
+#[tokio::test]
+async fn a_harness_that_exits_at_once_is_seen_every_time() {
+    // A startup crash: the stand-in exits as soon as it starts. Twenty launches per shell, five at a time.
+    for profile in shells() {
+        let f = fixture(vec![profile.clone()]);
+        let mut seen = 0;
+        for _ in 0..4 {
+            let mut tabs = Vec::new();
+            for _ in 0..5 {
+                tabs.push(create(&f, &profile.id, "manual", serde_json::json!({})).await);
+            }
+            for tab in tabs {
+                let (_, exited) = follow(&f.state, &tab, Duration::from_secs(20)).await;
+                let text = screen(&f.state, &tab);
+                stop(&f.state, &tab);
+                assert!(
+                    !shows_a_mark(&text),
+                    "{}: the end mark shows on screen: {text:?}",
+                    profile.id
+                );
+                seen += usize::from(exited);
+            }
+        }
+        assert_eq!(seen, 20, "{}: exits seen out of 20", profile.id);
+    }
+}
