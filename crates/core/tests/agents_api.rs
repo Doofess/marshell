@@ -781,7 +781,7 @@ async fn antigravity_entries_from_another_home_are_orphaned() {
 async fn a_recognised_harness_has_no_adapter_routes() {
     let e = env();
     for agent in ["copilot", "qwen"] {
-        for uri in ["setup", "settings-view", "account"] {
+        for uri in ["setup", "install", "settings-view", "account"] {
             let (status, body) = get(&e.app, &format!("/v1/agents/{agent}/{uri}")).await;
             assert_eq!(status, StatusCode::NOT_FOUND, "{agent} {uri}: {body}");
         }
@@ -794,6 +794,7 @@ async fn a_recognised_harness_has_no_adapter_routes() {
                 "settings/plan",
                 json!({"expected_hash": null, "change": {"kind": "raw", "text": "{}"}}),
             ),
+            ("settings/undo", json!({"snapshot_id": "x"})),
         ] {
             let (status, bytes) = post_raw(&e.app, &format!("/v1/agents/{agent}/{uri}"), body).await;
             assert_eq!(status, StatusCode::NOT_FOUND, "{agent} {uri}: {}", text(&bytes));
