@@ -339,7 +339,16 @@ pub(super) async fn program_command(
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     match found {
         Ok(word) => Ok(word),
-        Err(Missing::NotOnPath | Missing::Rejected { .. } | Missing::WrongVersion { .. }) => Err((
+        // A command by that name exists, but in a folder the table gives to another program, so "isn't on PATH" would
+        // be wrong.
+        Err(Missing::Rejected { path }) => Err((
+            StatusCode::BAD_REQUEST,
+            format!(
+                "Only {} was found, and it isn't {name}. Install {name}, then try again.",
+                path.display()
+            ),
+        )),
+        Err(Missing::NotOnPath | Missing::WrongVersion { .. }) => Err((
             StatusCode::BAD_REQUEST,
             format!("{name} isn't installed, or isn't on PATH."),
         )),

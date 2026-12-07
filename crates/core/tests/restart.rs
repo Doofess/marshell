@@ -349,8 +349,9 @@ static GROK_ALONE: std::sync::OnceLock<std::ffi::OsString> = std::sync::OnceLock
 static GROK_THEN_CURSOR: std::sync::OnceLock<std::ffi::OsString> = std::sync::OnceLock::new();
 
 /// #383: Cursor starts as `cursor-agent` from its own install and Grok as `grok` from its own, alone or side by side.
-/// With only Grok Build's `.grok\bin`, whose `agent.exe` is a copy of `grok.exe`, Cursor is refused as not installed
-/// rather than started as Grok (`docs/research/2026-12-07-recognised-official-install.md`, the 2026-12-07 addendum).
+/// With only Grok Build's `.grok\bin`, whose `agent.exe` is a copy of `grok.exe`, Cursor is refused, naming the file that
+/// isn't Cursor, rather than started as Grok (`docs/research/2026-12-07-recognised-official-install.md`, the 2026-12-07
+/// addendum).
 #[tokio::test]
 async fn cursor_and_grok_each_start_by_their_own_command() {
     let (work, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -384,13 +385,23 @@ async fn cursor_and_grok_each_start_by_their_own_command() {
                 let body = serde_json::json!({
                     "cols": 400, "rows": 24, "profile_id": "printer", "cwd": work.path().to_string_lossy(), "agent": agent,
                 });
-                assert_eq!(
-                    try_create(&app, body).await,
-                    (
-                        StatusCode::BAD_REQUEST,
-                        format!("{name} isn't installed, or isn't on PATH.")
-                    ),
-                );
+                let (status, text) = try_create(&app, body).await;
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
+                if agent == "cursor" {
+                    // Only Grok Build's `agent.exe` answers Cursor's second command. The search names the file with
+                    // PATHEXT's case (`agent.EXE`), so the path is compared without case and the rest exactly.
+                    let expected = format!(
+                        "Only {} was found, and it isn't {name}. Install {name}, then try again.",
+                        grok.join("agent.exe").display()
+                    );
+                    assert_eq!(text.to_lowercase(), expected.to_lowercase());
+                    assert!(
+                        text.ends_with(&format!(", and it isn't {name}. Install {name}, then try again.")),
+                        "{text}"
+                    );
+                } else {
+                    assert_eq!(text, format!("{name} isn't installed, or isn't on PATH."));
+                }
             }
         }
     }
