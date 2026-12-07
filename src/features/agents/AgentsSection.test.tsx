@@ -411,6 +411,12 @@ describe("AgentsSectionView with a CLI missing on Windows", () => {
 });
 
 describe("AgentsSectionView: Copilot CLI and Qwen Code", () => {
+  it("lists exactly the three supported harnesses, in order, each with its Set up (#361)", () => {
+    const h = renderToStaticMarkup(<AgentsSectionView setup={SETUP} codex={CODEX_SETUP} antigravity={AGY_SETUP} panel={{ kind: "list" }} liveStatus={true} wslDistros={["Ubuntu"]} {...handlers} />);
+    expect([...h.matchAll(/data-agent-card="([^"]+)"/g)].map((m) => m[1])).toEqual(["claude", "codex", "antigravity"]);
+    for (const name of ["Claude Code", "Codex", "Antigravity"]) expect(h).toContain(`aria-label="${name}"`);
+    expect(h.match(/>Set up<\/button>/g)?.length).toBe(3);
+  });
   it("has no section for either now each is only a recognised harness (#359, #360)", () => {
     const h = renderToStaticMarkup(<AgentsSectionView setup={SETUP} codex={CODEX_SETUP} antigravity={AGY_SETUP} panel={{ kind: "list" }} liveStatus={true} wslDistros={["Ubuntu"]} {...handlers} />);
     for (const name of ["Copilot CLI", "Qwen Code"]) expect(h).not.toContain(name);
