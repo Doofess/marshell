@@ -1,6 +1,6 @@
 //! Compressed copies of agent transcripts, each with a small `.meta.json` sidecar.
 
-use super::{SessionMeta, sidecar_allowed_in};
+use super::{SessionMeta, sidecar_allowed_in, valid_session_id};
 use crate::{paths, store};
 use anyhow::Context;
 use std::path::{Path, PathBuf};
@@ -244,7 +244,9 @@ fn read_archive_capped(home: &Path, agent: &str, session_id: &str, cap: u64) -> 
 }
 
 /// Every readable sidecar in the archive. One that can't be read, or whose id or transcript path fails
-/// `sidecar_allowed`, is skipped with a warning, so a rebuild never indexes it.
+/// `sidecar_allowed`, is skipped with a warning, so a rebuild never indexes it. A recognised harness's sidecar (an
+/// older Marshell recorded Qwen Code's and Copilot CLI's) needs only a valid id: Marshell reads none of its
+/// transcripts, but its pins and bookmarks still keep its files from retention, and History lists none of its rows.
 pub fn read_all_meta(home: &Path) -> Vec<SessionMeta> {
     let mut found = Vec::new();
     let Ok(agents) = std::fs::read_dir(paths::history_dir(home).join("archive")) else {
@@ -266,7 +268,8 @@ pub fn read_all_meta(home: &Path) -> Vec<SessionMeta> {
                         &meta.transcript_path,
                         &meta.session_id,
                         meta.distro.as_deref(),
-                    ) =>
+                    ) || (crate::agents::recognised::get(&meta.agent).is_some()
+                        && valid_session_id(&meta.session_id)) =>
                 {
                     found.push(meta)
                 }
@@ -600,5 +603,24 @@ mod tests {
         write_meta(home.path(), &meta("other-1", &dir.join("elsewhere.jsonl"))).unwrap();
         let ids: Vec<String> = read_all_meta(home.path()).into_iter().map(|m| m.session_id).collect();
         assert_eq!(ids, vec!["good-1".to_string()]);
+    }
+
+    /// A recognised harness's sidecar stays on its id alone, whatever its transcript path, so its pins and
+    /// bookmarks still protect its files; one whose id is not one is still skipped.
+    #[test]
+    fn a_recognised_harness_sidecar_is_kept_on_a_valid_id() {
+        let home = tempfile::tempdir().unwrap();
+        let id = "00000000-0000-4000-8000-000000000001";
+        for (agent, id) in [("qwen", id), ("copilot", id), ("copilot", "x; calc")] {
+            let mut m = meta(id, std::path::Path::new(r"\\host\share\events.jsonl"));
+            m.agent = agent.into();
+            write_meta(home.path(), &m).unwrap();
+        }
+        let mut kept: Vec<(String, String)> = read_all_meta(home.path())
+            .into_iter()
+            .map(|m| (m.agent, m.session_id))
+            .collect();
+        kept.sort();
+        assert_eq!(kept, [("copilot".into(), id.into()), ("qwen".into(), id.into())]);
     }
 }

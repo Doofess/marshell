@@ -8,8 +8,6 @@ pub struct Roots {
     pub claude: PathBuf,
     pub codex: PathBuf,
     pub gemini: PathBuf,
-    pub qwen: PathBuf,
-    pub copilot: PathBuf,
     /// The level's user home, which its paths are shown under as `~/…`.
     pub home: PathBuf,
 }
@@ -21,8 +19,6 @@ impl Roots {
             claude: home.join(".claude"),
             codex: home.join(".codex"),
             gemini: home.join(".gemini"),
-            qwen: home.join(".qwen"),
-            copilot: home.join(".copilot"),
             home: home.to_path_buf(),
         }
     }
@@ -36,8 +32,6 @@ impl Roots {
         if let Some(p) = set("CODEX_HOME") {
             roots.codex = p;
         }
-        roots.qwen = crate::agents::qwen::home(env, user_home);
-        roots.copilot = crate::agents::copilot::home(env, user_home);
         roots
     }
 
@@ -46,8 +40,7 @@ impl Roots {
             claude: r.claude_dir.clone(),
             codex: r.codex_home.clone(),
             gemini: r.gemini_dir.clone(),
-            qwen: r.qwen_dir.clone(),
-            copilot: r.copilot_dir.clone(),
+
             home: r.home.clone(),
         }
     }
@@ -75,5 +68,8 @@ mod tests {
         );
         let blank = Roots::from_env(&|_| Some("  ".into()), home);
         assert_eq!(blank, Roots::under(home));
+        // A recognised harness's variable moves nothing: the library copies into no folder of its.
+        let named = |k: &str| matches!(k, "QWEN_HOME" | "COPILOT_HOME").then(|| "/elsewhere".to_string());
+        assert_eq!(Roots::from_env(&named, home), Roots::under(home));
     }
 }

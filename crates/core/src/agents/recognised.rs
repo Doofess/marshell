@@ -1,0 +1,221 @@
+//! The recognised harnesses (`GLOSSARY.md`): the data that lets Marshell find, start and label a harness it has no
+//! adapter for. A recognised harness starts with its plain command: no mode, first prompt or continue.
+
+use crate::agents::manifest::{AgentManifest, PromptStyle};
+
+/// One recognised harness.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Recognised {
+    pub id: &'static str,
+    /// The name the launcher and the rows show.
+    pub name: &'static str,
+    /// The product's own name for its program.
+    pub cli: &'static str,
+    /// The frontend's mark for it (`generic` when it has none of its own).
+    pub mark: &'static str,
+    /// Program names to look up on PATH, in order. A WSL distro is asked for the first.
+    pub commands: &'static [&'static str],
+    /// Resolved paths containing one of these (case-insensitive, `/` read as `\`) are not this harness.
+    pub reject_paths: &'static [&'static str],
+    /// Whether the search goes on past a rejected PATH folder to a later one holding the same command. Only where a
+    /// later file of that name is known to be this harness (Copilot CLI past VS Code's launcher): elsewhere a later
+    /// file could be any program of that name (Cursor's `agent`).
+    pub looks_past_rejects: bool,
+    /// Its own install files under `%LOCALAPPDATA%`, tried after the PATH. A harness found here, or past a rejected
+    /// PATH folder, starts by the path the search found, since its bare command would run something else or nothing.
+    pub local_installs: &'static [&'static str],
+    /// A regex the `--version` output must match.
+    pub version_shape: Option<&'static str>,
+    /// Executable names (without extension) that identify a running process as this harness.
+    pub exe_names: &'static [&'static str],
+    /// npm package names that install it.
+    pub packages: &'static [&'static str],
+    /// It runs on Windows itself.
+    pub windows: bool,
+    /// It runs inside a WSL distro.
+    pub wsl: bool,
+}
+
+impl Recognised {
+    /// The launch data `Agents` holds for it: its plain command, with no mode, first prompt or continue.
+    pub fn manifest(&self) -> AgentManifest {
+        let strings = |list: &[&str]| list.iter().map(|s| s.to_string()).collect();
+        AgentManifest {
+            id: self.id.into(),
+            name: self.name.into(),
+            cli: self.cli.into(),
+            mark: self.mark.into(),
+            commands: strings(self.commands),
+            reject_paths: strings(self.reject_paths),
+            version_shape: self.version_shape.map(String::from),
+            exe_names: strings(self.exe_names),
+            packages: strings(self.packages),
+            prompt: PromptStyle::None,
+            continue_args: None,
+            modes: Default::default(),
+        }
+    }
+}
+
+const fn harness(id: &'static str, name: &'static str, cli: &'static str, mark: &'static str) -> Recognised {
+    Recognised {
+        id,
+        name,
+        cli,
+        mark,
+        commands: &[],
+        reject_paths: &[],
+        looks_past_rejects: false,
+        local_installs: &[],
+        version_shape: None,
+        exe_names: &[],
+        packages: &[],
+        windows: true,
+        wsl: true,
+    }
+}
+
+/// Every recognised harness, in launcher order. Each has a Windows program (`docs/research/2026-10-25-agent-and-tool-cli-manifests.md`,
+/// `docs/research/2026-12-07-recognised-official-install.md`), and each is offered in a WSL distro only where its first
+/// command is found there.
+pub const RECOGNISED: [Recognised; 9] = [
+    Recognised {
+        commands: &["qwen"],
+        // The standalone install script puts its launcher here, which may not be on the PATH a tab gets
+        // (`docs/research/2026-10-25-agent-and-tool-cli-manifests.md`, `docs/research/2026-11-03-qwen-code-hooks.md`).
+        local_installs: &["qwen-code\\bin\\qwen.cmd"],
+        exe_names: &["qwen"],
+        packages: &["@qwen-code/qwen-code"],
+        ..harness("qwen", "Qwen", "Qwen Code", "qwen")
+    },
+    Recognised {
+        commands: &["copilot"],
+        // VS Code's `copilot-shim` folder holds a `copilot` that starts the real one as its child, and may offer to
+        // install it; Marshell never runs it (6n1 decision 11). Winget puts the real one in its own folder, which may
+        // not be on the PATH a tab gets (`docs/research/2026-11-06-copilot-cli.md`).
+        reject_paths: &["\\copilot-shim\\"],
+        looks_past_rejects: true,
+        local_installs: &["GitHubCopilotCLI\\copilot.exe"],
+        exe_names: &["copilot"],
+        packages: &["@github/copilot"],
+        ..harness("copilot", "GitHub Copilot", "Copilot CLI", "copilot")
+    },
+    Recognised {
+        // Grok Build's installer puts an `agent.exe` in `.grok\bin` that is a copy of its `grok.exe` and answers
+        // `--version` as Grok, so it is not Cursor's (`docs/research/2026-12-07-recognised-official-install.md`,
+        // the 2026-12-07 addendum).
+        commands: &["cursor-agent", "agent"],
+        reject_paths: &["\\.grok\\bin\\"],
+        exe_names: &["cursor-agent"],
+        ..harness("cursor", "Cursor", "Cursor CLI", "cursor")
+    },
+    Recognised {
+        commands: &["opencode"],
+        exe_names: &["opencode"],
+        // V1, then V2 (`docs/research/2026-12-07-recognised-official-install.md`, finding 4).
+        packages: &["opencode-ai", "@opencode/cli"],
+        ..harness("opencode", "opencode", "opencode", "opencode")
+    },
+    Recognised {
+        commands: &["amp"],
+        exe_names: &["amp"],
+        // `@sourcegraph/amp` is the old name, an alias npm still resolves to the same CLI on 2026-12-07, past its
+        // announced removal (`docs/research/2026-12-07-recognised-official-install.md`, finding 5).
+        packages: &["@ampcode/cli", "@sourcegraph/amp"],
+        ..harness("amp", "Amp", "Amp", "amp")
+    },
+    Recognised {
+        commands: &["grok"],
+        version_shape: Some("^grok \\d+\\.\\d+\\.\\d+ \\("),
+        exe_names: &["grok"],
+        ..harness("grok", "Grok", "Grok Build", "grok")
+    },
+    Recognised {
+        commands: &["kimi"],
+        exe_names: &["kimi"],
+        ..harness("kimi", "Kimi", "Kimi Code CLI", "kimi")
+    },
+    Recognised {
+        commands: &["aider"],
+        exe_names: &["aider"],
+        ..harness("aider", "Aider", "Aider", "generic")
+    },
+    Recognised {
+        commands: &["crush"],
+        exe_names: &["crush"],
+        ..harness("crush", "Crush", "Crush", "generic")
+    },
+];
+
+/// The recognised harness with this id.
+pub fn get(id: &str) -> Option<&'static Recognised> {
+    RECOGNISED.iter().find(|r| r.id == id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RECOGNISED;
+    use crate::agents::manifest::Agents;
+    use crate::profiles::detect::agent_in;
+
+    /// Each recognised harness, the program a terminal runs it as, and how a person types it.
+    const BY_HAND: [(&str, &str, &str); 9] = [
+        ("qwen", "qwen", "qwen"),
+        ("copilot", "copilot", "copilot --banner"),
+        ("cursor", "cursor-agent", "cursor-agent"),
+        ("opencode", "opencode", "npx opencode-ai"),
+        ("amp", "amp", "amp"),
+        ("grok", "grok", "grok"),
+        ("kimi", "kimi", "kimi"),
+        ("aider", "aider", "aider --model sonnet"),
+        ("crush", "crush", "crush"),
+    ];
+
+    /// Only Copilot CLI is looked for past a rejected folder (#359); Cursor keeps its first-hit search. Qwen Code's
+    /// standalone install (#360) and Copilot CLI's winget one are the only install files.
+    #[test]
+    fn only_copilot_looks_past_a_rejected_folder_and_only_qwen_and_copilot_have_install_files() {
+        let past: Vec<_> = RECOGNISED
+            .iter()
+            .filter(|r| r.looks_past_rejects)
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(past, ["copilot"]);
+        let installs: Vec<_> = RECOGNISED
+            .iter()
+            .filter(|r| !r.local_installs.is_empty())
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(installs, ["qwen", "copilot"]);
+    }
+
+    /// opencode's V1 (`opencode-ai`) and V2 (`@opencode/cli`) packages, and Amp's package (`@ampcode/cli`) and the old
+    /// name npm still resolves to it (`@sourcegraph/amp`), started through npx
+    /// (`docs/research/2026-12-07-recognised-official-install.md`, findings 4 and 5).
+    #[test]
+    fn opencode_and_amp_are_detected_through_each_of_their_packages() {
+        let agents = Agents::shipped();
+        for (typed, id) in [
+            ("npx opencode-ai", "opencode"),
+            ("npx @opencode/cli@latest", "opencode"),
+            ("npx @ampcode/cli", "amp"),
+            ("npx @sourcegraph/amp", "amp"),
+        ] {
+            assert_eq!(agent_in(&agents, &[], Some(typed)).as_deref(), Some(id), "{typed}");
+        }
+    }
+
+    #[test]
+    fn a_recognised_harness_typed_by_hand_is_detected_with_its_id() {
+        let agents = Agents::shipped();
+        for (id, exe, typed) in BY_HAND {
+            let chain = ["pwsh".to_string(), exe.to_string()];
+            assert_eq!(agent_in(&agents, &chain, None).as_deref(), Some(id), "{exe} running");
+            assert_eq!(
+                agent_in(&agents, &[], Some(typed)).as_deref(),
+                Some(id),
+                "{typed} typed"
+            );
+        }
+    }
+}

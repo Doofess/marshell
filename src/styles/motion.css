@@ -50,9 +50,6 @@
 @keyframes mark-spin {
   to { transform: rotate(360deg); }
 }
-@keyframes mark-spin-back {
-  to { transform: rotate(-360deg); }
-}
 /* Antigravity: a jellyfish swimming up. The bell squeezes and the whole body darts up, the tentacles trail a beat behind and
    fold in hard, then everything relaxes and sinks slowly before the next stroke. */
 @keyframes mark-jelly {
@@ -73,41 +70,12 @@
 .agent-mark__parts {
   display: none;
 }
-/* Copilot stays still while electricity runs through it: parts of the face flash dark in bursts of flicker, each on its own tempo
-   (--k stretches the loop, --d offsets it), so the rhythm keeps changing instead of repeating. */
-@keyframes mark-zap {
-  0% { opacity: 0; }
-  3% { opacity: 1; }
-  7% { opacity: 0.15; }
-  11% { opacity: 1; }
-  14% { opacity: 0.4; }
-  17% { opacity: 0.9; }
-  22%, 100% { opacity: 0; }
-}
-.agent-mark__charge {
-  display: none;
-}
-.agent-mark__zone {
-  fill: color-mix(in oklch, currentColor 45%, black);
-  opacity: 0;
-}
-/* Cursor: the cube stays put, only the pointer cut out of it moves. It slides in, presses, and slides back, staying close to where the logo draws it so it never runs far past the cube's edges. */
-.agent-mark__cursor {
-  display: none;
-}
-@keyframes mark-ptr-click {
-  0%, 12% { transform: translate(0.8px, 0.8px) scale(1); }
-  38% { transform: translate(-0.8px, -0.8px) scale(1); animation-timing-function: ease-out; }
-  46% { transform: translate(-0.8px, -0.8px) scale(0.8); }
-  56% { transform: translate(-0.8px, -0.8px) scale(1); }
-  100% { transform: translate(0.8px, 0.8px) scale(1); }
-}
+/* Only Claude Code, Codex, Antigravity, DeepSeek and a person's own agent have a working loop. A recognised harness has no status, so its mark has none (#364). */
 @keyframes mark-flip {
   0%, 100% { transform: scaleX(1); }
   50% { transform: scaleX(-1); }
 }
-/* Amp fires its two secondary arrows away from the main one, one after another, and they slide back in from it to be fired again.
-   The custom agent keeps its frame and prompt still while only the underscore blinks, hard on and off like an old terminal cursor. */
+/* The custom agent keeps its frame and prompt still while only the underscore blinks, hard on and off like an old terminal cursor. */
 .agent-mark__pieces {
   display: none;
 }
@@ -115,22 +83,11 @@
   transform-box: fill-box;
   transform-origin: center;
 }
-@keyframes mark-amp-shoot {
-  0%, 8% { transform: translate(0, 0); opacity: 1; animation-timing-function: cubic-bezier(0.1, 0.8, 0.3, 1); }
-  30% { transform: translate(7px, -7px); opacity: 0; }
-  31%, 58% { transform: translate(-4.4px, 4.4px); opacity: 0; animation-timing-function: cubic-bezier(0.2, 0.7, 0.3, 1); }
-  80%, 100% { transform: translate(0, 0); opacity: 1; }
-}
 @keyframes mark-gen-blink {
   0%, 24% { opacity: 1; }
   25%, 49% { opacity: 0; }
   50%, 74% { opacity: 1; }
   75%, 100% { opacity: 0; }
-}
-/* Kimi: the mark rises and settles, a slow bob. */
-@keyframes mark-bob {
-  0%, 100% { transform: translateY(1px); }
-  50% { transform: translateY(-1.5px); }
 }
 @keyframes mark-swim {
   0%, 100% { transform: translateY(1px) rotate(-6deg); }
@@ -167,43 +124,6 @@
     transform-origin: 12px 13.5px;
     animation: mark-jelly-tentacles var(--dur-loop) linear infinite;
   }
-  :root:not([data-motion="reduce"]) .agent-mark[data-working][data-agent="copilot"] .agent-mark__charge {
-    display: inline;
-  }
-  :root:not([data-motion="reduce"]) .agent-mark__zone {
-    animation: mark-zap var(--dur-loop) linear infinite;
-    animation-duration: calc(var(--dur-loop) * var(--k));
-    animation-delay: calc(var(--dur-loop) * var(--k) * var(--d) * -1);
-  }
-  :root:not([data-motion="reduce"]) .agent-mark[data-working][data-agent="cursor"] {
-    animation: none;
-  }
-  :root:not([data-motion="reduce"]) .agent-mark[data-working][data-agent="cursor"] .agent-mark__body {
-    display: none;
-  }
-  :root:not([data-motion="reduce"]) .agent-mark[data-working][data-agent="cursor"] .agent-mark__cursor {
-    display: inline;
-  }
-  :root:not([data-motion="reduce"]) .agent-mark__pointer {
-    transform-origin: 12px 12px;
-    animation: mark-ptr-click var(--dur-loop) ease-in-out infinite;
-  }
-  :root:not([data-motion="reduce"]) .agent-mark[data-working][data-agent="opencode"] {
-    animation: mark-spin var(--dur-loop-slow) steps(4) infinite;
-  }
-  :root:not([data-motion="reduce"]) .agent-mark[data-working][data-agent="amp"] {
-    animation: none;
-  }
-  :root:not([data-motion="reduce"]) .agent-mark[data-working][data-agent="amp"] .agent-mark__body {
-    display: none;
-  }
-  :root:not([data-motion="reduce"]) .agent-mark[data-working][data-agent="amp"] .agent-mark__pieces {
-    display: inline;
-  }
-  :root:not([data-motion="reduce"]) .agent-mark[data-agent="amp"] .agent-mark__piece:nth-child(n + 2) {
-    animation: mark-amp-shoot var(--dur-loop) linear infinite;
-    animation-delay: calc((2 - var(--i)) * var(--dur-loop) * -0.14);
-  }
   :root:not([data-motion="reduce"]) .agent-mark[data-working][data-agent="generic"] {
     animation: none;
   }
@@ -215,15 +135,6 @@
   }
   :root:not([data-motion="reduce"]) .agent-mark[data-agent="generic"] .agent-mark__piece:nth-child(3) {
     animation: mark-gen-blink var(--dur-loop) steps(1, end) infinite;
-  }
-  :root:not([data-motion="reduce"]) .agent-mark[data-working][data-agent="qwen"] {
-    animation: mark-spin-back var(--dur-loop-slow) linear infinite;
-  }
-  :root:not([data-motion="reduce"]) .agent-mark[data-working][data-agent="grok"] {
-    animation: mark-spin-back var(--dur-loop-slow) linear infinite;
-  }
-  :root:not([data-motion="reduce"]) .agent-mark[data-working][data-agent="kimi"] {
-    animation: mark-bob var(--dur-loop) ease-in-out infinite;
   }
   :root:not([data-motion="reduce"]) .agent-mark[data-working][data-agent="deepseek"] {
     animation: mark-swim var(--dur-loop) ease-in-out infinite;

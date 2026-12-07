@@ -88,7 +88,7 @@ function SessionOption({ hit, id, active, os, onRun }: OptionProps & { hit: Sess
       id={id}
       role="option"
       {...selectedProps(active, "selected", "palette__opt")}
-      aria-label={`Go to ${spokenLabel(s)}, ${detail}, ${GLYPHS[s.status].label}`}
+      aria-label={`Go to ${spokenLabel(s)}, ${detail}${s.status === "none" ? "" : `, ${GLYPHS[s.status].label}`}`}
       data-kind="session"
       data-active={active || undefined}
       onClick={() => onRun?.(`session:${s.id}`)}
@@ -105,7 +105,7 @@ function SessionOption({ hit, id, active, os, onRun }: OptionProps & { hit: Sess
         </span>
       </span>
       <span className="palette__status" aria-hidden="true">
-        <StatusGlyph kind={s.status} muted={s.muted} marked={s.marked} />
+        {s.status !== "none" && <StatusGlyph kind={s.status} muted={s.muted} marked={s.marked} />}
       </span>
     </li>
   );

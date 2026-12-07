@@ -83,8 +83,6 @@ pub struct CopyRow {
     pub state: CopyState,
     /// Sentences the row shows under its state.
     pub notes: Vec<String>,
-    /// Copilot CLI's row that reads Claude Code's `.claude/rules` copy.
-    pub shared: bool,
     /// The row offers "Put the doc's text back" and "Use this copy's text": a copy the doc wants, changed outside
     /// Marshell. A copy no doc wants, edited by hand, is left as it is and offers neither.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -212,22 +210,17 @@ mod tests {
             serde_json::to_string(&crate::doctor::DoctorAction::UseCopy).unwrap(),
             "\"useCopy\""
         );
-        assert_eq!(
-            serde_json::to_string(&crate::doctor::DoctorAction::StopKeeping).unwrap(),
-            "\"stopKeeping\""
-        );
         let row = CopyRow {
             cli: None,
             distro: Some("MarshellTestDistro".into()),
             path: None,
             state: CopyState::Waiting,
             notes: vec![],
-            shared: false,
             fixes: false,
         };
         assert_eq!(
             serde_json::to_string(&row).unwrap(),
-            r#"{"distro":"MarshellTestDistro","state":"waiting","notes":[],"shared":false}"#
+            r#"{"distro":"MarshellTestDistro","state":"waiting","notes":[]}"#
         );
     }
 }

@@ -17,27 +17,19 @@ const html = (section: SettingsSection = "terminal") =>
 
 describe("SettingsShell", () => {
   it("lists the fifteen sections in order", () => {
-    expect(SETTINGS_SECTIONS.map((s) => s.label)).toEqual(["Appearance", "Terminal", "Browser", "Files", "Changes", "Notifications", "Shell profiles", "History", "Projects", "Agents", "Accounts", "Claude Code", "Codex", "Antigravity", "Qwen Code", "Copilot CLI", "Advanced"]);
-    expect(SETTINGS_SECTIONS.map((s) => s.id)).toEqual(["appearance", "terminal", "browser", "files", "changes", "notifications", "profiles", "history", "projects", "agents", "accounts", "claude", "codex", "antigravity", "qwen", "copilot", "advanced"]);
+    expect(SETTINGS_SECTIONS.map((s) => s.label)).toEqual(["Appearance", "Terminal", "Browser", "Files", "Changes", "Notifications", "Shell profiles", "History", "Projects", "Agents", "Accounts", "Claude Code", "Codex", "Antigravity", "Advanced"]);
+    expect(SETTINGS_SECTIONS.map((s) => s.id)).toEqual(["appearance", "terminal", "browser", "files", "changes", "notifications", "profiles", "history", "projects", "agents", "accounts", "claude", "codex", "antigravity", "advanced"]);
   });
   it("lists a company section only when its CLI is found, and Accounts always", () => {
     const ids = (f: Parameters<typeof shownSections>[0]) => shownSections(f).map((s) => s.id);
     expect(ids(new Set())).toEqual(["appearance", "terminal", "browser", "files", "changes", "notifications", "profiles", "history", "projects", "agents", "accounts", "advanced"]);
     expect(ids(new Set(["codex"]))).toEqual(["appearance", "terminal", "browser", "files", "changes", "notifications", "profiles", "history", "projects", "agents", "accounts", "codex", "advanced"]);
-    expect(shownSections(new Set(["claude", "codex", "antigravity", "qwen", "copilot"]))).toEqual(SETTINGS_SECTIONS);
+    expect(shownSections(new Set(["claude", "codex", "antigravity"]))).toEqual(SETTINGS_SECTIONS);
   });
-  it("the Qwen Code tab shows once Qwen is detected", () => {
-    const ids = (f: Parameters<typeof shownSections>[0]) => shownSections(f).map((s) => s.id);
-    expect(ids(new Set())).not.toContain("qwen");
-    expect(ids(new Set(["qwen"]))).toEqual(["appearance", "terminal", "browser", "files", "changes", "notifications", "profiles", "history", "projects", "agents", "accounts", "qwen", "advanced"]);
-    expect(shownSections(new Set(["qwen"])).find((s) => s.id === "qwen")?.label).toBe("Qwen Code");
+  it("has no Copilot CLI (#359) or Qwen Code (#360) tab: each is a recognised harness", () => {
+    for (const label of ["Copilot CLI", "Qwen Code"]) expect(SETTINGS_SECTIONS.map((s) => s.label)).not.toContain(label);
   });
-  it("the Copilot CLI tab shows once Copilot is detected", () => {
-    const ids = (f: Parameters<typeof shownSections>[0]) => shownSections(f).map((s) => s.id);
-    expect(ids(new Set())).not.toContain("copilot");
-    expect(ids(new Set(["copilot"]))).toEqual(["appearance", "terminal", "browser", "files", "changes", "notifications", "profiles", "history", "projects", "agents", "accounts", "copilot", "advanced"]);
-    expect(shownSections(new Set(["copilot"])).find((s) => s.id === "copilot")?.label).toBe("Copilot CLI");
-  });
+
   it("renders only the sections it is given", () => {
     const h = renderToStaticMarkup(
       <SettingsShell section="codex" sections={[{ id: "codex", label: "Codex" }, { id: "advanced", label: "Advanced" }]} onSection={() => {}} onClose={() => {}}>

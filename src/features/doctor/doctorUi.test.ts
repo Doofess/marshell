@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { checkDoneAnnouncement, fixAnnouncement, onRunAnswer, onSummary, rowFocusGone, runFailedSince, shownIssues, undoRefusedAnnouncement, watchFrom } from "./doctorUi";
+import { checkDoneAnnouncement, fixAnnouncement, focusLost, onRunAnswer, onSummary, rowFocusGone, runFailedSince, shownIssues, undoRefusedAnnouncement, watchFrom } from "./doctorUi";
 
 // Review of #309: a check that ends replaces the rows, and the row that held the focus may not be in the new report.
 describe("rowFocusGone", () => {
@@ -10,6 +10,18 @@ describe("rowFocusGone", () => {
   it("is not a row still listed, or no row holding the focus", () => {
     expect(rowFocusGone("hooks.claude", report)).toBe(false);
     expect(rowFocusGone(undefined, report)).toBe(false);
+  });
+});
+
+describe("focusLost", () => {
+  it("the focus counts as lost on nothing, the body or the page itself, and not on another control", () => {
+    // A check takes the rows away for a moment, and the focus falls back to the page (live check).
+    const [body, page, other] = [{}, {}, {}];
+    expect(focusLost(null, body, page)).toBe(true);
+    expect(focusLost(body, body, page)).toBe(true);
+    expect(focusLost(page, body, page)).toBe(true);
+    expect(focusLost(other, body, page)).toBe(false);
+    expect(focusLost(other, body, null)).toBe(false);
   });
 });
 

@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { AGY_SETUP, CODEX_SETUP, COPILOT_SETUP, PREVIEW, QWEN_SETUP, SETUP } from "../agents/fixtures";
+import { AGY_SETUP, CODEX_SETUP, PREVIEW, SETUP } from "../agents/fixtures";
 import { onboardingQueue, OnboardingView, type OnboardingState } from "./LiveOnboarding";
 
 const none = () => {};
@@ -98,21 +98,13 @@ describe("OnboardingView: Codex", () => {
     expect(h).not.toContain("Keep my status line working");
     expect(h).not.toContain("Claude Code");
   });
-  it("Qwen's consent comes after Antigravity's", () => {
-    const order = onboardingQueue(SETUP, CODEX_SETUP, AGY_SETUP, QWEN_SETUP).map((s) => s.agent);
-    expect(order).toEqual(["claude", "codex", "antigravity", "qwen"]);
+  it("Antigravity's consent comes last", () => {
+    const order = onboardingQueue(SETUP, CODEX_SETUP, AGY_SETUP).map((s) => s.agent);
+    expect(order).toEqual(["claude", "codex", "antigravity"]);
   });
-  it("Copilot's consent comes after Qwen's", () => {
-    const order = onboardingQueue(SETUP, CODEX_SETUP, AGY_SETUP, QWEN_SETUP, COPILOT_SETUP).map((s) => s.agent);
-    expect(order).toEqual(["claude", "codex", "antigravity", "qwen", "copilot"]);
+  it("lists no row for Qwen Code, a recognised harness since #360, even when the list names it", () => {
+    const list = view({ kind: "detected", setup: SETUP, found: [{ agent: "qwen", found: true, exe_path: "C:/bin/qwen.cmd" }] });
+    expect(list).not.toContain("Qwen Code");
   });
-  it("lists Qwen Code from its own setup, then its card names its settings file and has no bulk allow", () => {
-    const list = view({ kind: "detected", setup: SETUP, found: [{ agent: "qwen", found: true, exe_path: "C:/bin/qwen.cmd" }], qwen: QWEN_SETUP });
-    expect(list).toContain("Qwen Code");
-    expect(list).toContain("version 0.19.0");
-    expect(list).not.toContain("Live status and setup come in a later version.");
-    const h = view({ kind: "consent", setup: QWEN_SETUP, flow: { preview: PREVIEW, open: false, busy: false } });
-    expect(h).toContain('data-agent="qwen"');
-    expect(h).toContain("C:/h/.qwen/settings.json");
-  });
+
 });

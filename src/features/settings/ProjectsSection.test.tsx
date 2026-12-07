@@ -36,11 +36,9 @@ describe("ProjectsView", () => {
   it("has no live region of its own", () => {
     expect(html(state({ error: "x" }))).not.toMatch(/aria-live|role="status"|role="alert"/);
   });
-  it("the references help names Copilot CLI", () => {
-    expect(html(state())).toContain("Copilot CLI get references");
-  });
-  it("says which CLIs get references", () => {
-    expect(html(state())).toContain("Claude Code, Codex, Antigravity, Qwen Code and Copilot CLI get references. Other agents don&#x27;t.");
+  it("says which CLIs get references: Copilot CLI (#359) and Qwen Code (#360), recognised harnesses, have no hook to bring them", () => {
+    expect(html(state())).toContain("Claude Code, Codex and Antigravity get references. Other agents don&#x27;t.");
+    expect(html(state())).not.toContain("Copilot CLI");
   });
   it("shows Discard only while there are unsaved edits, and locks the picker", () => {
     const clean = html(state());

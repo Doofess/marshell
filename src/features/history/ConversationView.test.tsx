@@ -351,9 +351,8 @@ describe("ConversationView resume confirm and Fork", () => {
     const h = html(conv([]), { editor: null, resumeWarning: WARN });
     expect(h).not.toContain("Resume here");
   });
-  it("hides Fork for a Codex or Qwen Code conversation and keeps it for Claude Code", () => {
+  it("hides Fork for a Codex conversation and keeps it for Claude Code", () => {
     expect(html(conv([], { agent: "codex" }))).not.toContain(">Fork<");
-    expect(html(conv([], { agent: "qwen" }))).not.toContain(">Fork<");
     expect(html(conv([]))).toContain(">Fork<");
   });
   it("names Codex, not Claude Code, in a Codex conversation's notices and editors", () => {
@@ -366,27 +365,20 @@ describe("ConversationView resume confirm and Fork", () => {
     expect(html(codex, { editor: "delete" })).toContain("Delete Marshell&#x27;s copy of “Fix the invoice rounding”? Codex&#x27;s own file is not touched.");
     for (const editor of [undefined, "rename", "delete"] as const) expect(html(codex, editor ? { editor } : {})).not.toContain("Claude Code");
   });
-  it("hides Fork for a Copilot CLI conversation", () => {
-    expect(html(conv([], { agent: "copilot" }))).not.toContain(">Fork<");
-    expect(html(conv([], { agent: "copilot" }))).toContain(">Resume<");
-  });
-  it("names Copilot CLI, not Claude Code, in a Copilot CLI conversation's notices and editors", () => {
-    const copilot = conv([], { agent: "copilot", limited: true, version: "1.0.200" });
-    expect(html(copilot)).toContain(
-      "Status limited: Copilot CLI 1.0.200 saved this conversation, and Marshell hasn&#x27;t been tested with that version. Some parts may be missing.",
-    );
-    expect(html({ ...copilot, version: undefined })).toContain("Status limited: this conversation has no Copilot CLI version, so some parts may be missing.");
-    expect(html(copilot, { editor: "rename" })).toContain("Leave empty to use the first prompt.");
-    expect(html(copilot, { editor: "delete" })).toContain("Copilot CLI&#x27;s own file is not touched.");
-    for (const editor of [undefined, "rename", "delete"] as const) expect(html(copilot, editor ? { editor } : {})).not.toContain("Claude Code");
-  });
-  it("names Qwen Code, not Claude Code, in a Qwen Code conversation's notices and editors", () => {
-    const qwen = conv([], { agent: "qwen", limited: true, version: "0.26.5" });
-    expect(html(qwen)).toContain(
-      "Status limited: Qwen Code 0.26.5 saved this conversation, and Marshell hasn&#x27;t been tested with that version. Some parts may be missing.",
-    );
-    expect(html(qwen, { editor: "rename" })).toContain("Leave empty to use the first prompt.");
-    expect(html(qwen, { editor: "delete" })).toContain("Qwen Code&#x27;s own file is not touched.");
-    for (const editor of [undefined, "rename", "delete"] as const) expect(html(qwen, editor ? { editor } : {})).not.toContain("Claude Code");
-  });
+  // An older Marshell kept Qwen Code's and Copilot CLI's conversations; recognised harnesses since #359 and #360, they are
+  // still never named as Claude Code, and get no Fork, which works only for Claude Code.
+  for (const [agent, name] of [
+    ["qwen", "Qwen Code"],
+    ["copilot", "Copilot CLI"],
+  ] as const) {
+    it(`names ${name}, not Claude Code, in an older ${name} conversation's notices and editors`, () => {
+      const c = conv([], { agent, limited: true, version: "1.0.0" });
+      expect(html(c)).toContain(`Status limited: ${name} 1.0.0 saved this conversation, and Marshell hasn&#x27;t been tested with that version. Some parts may be missing.`);
+      expect(html({ ...c, version: undefined })).toContain(`Status limited: this conversation has no ${name} version, so some parts may be missing.`);
+      expect(html(c, { editor: "rename" })).toContain("Leave empty to use the first prompt.");
+      expect(html(c, { editor: "delete" })).toContain(`${name}&#x27;s own file is not touched.`);
+      expect(html(c)).not.toContain(">Fork<");
+      for (const editor of [undefined, "rename", "delete"] as const) expect(html(c, editor ? { editor } : {})).not.toContain("Claude Code");
+    });
+  }
 });

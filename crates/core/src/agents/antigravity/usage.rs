@@ -161,13 +161,8 @@ mod tests {
             claude_json: h.join(".claude.json"),
             claude_settings: h.join(".claude").join("settings.json"),
             codex_home: h.join(".codex"),
-            qwen_dir: h.join(".qwen"),
             claude_tool_search: None,
-            qwen_runtime: h.join(".qwen"),
             gemini_dir: h.join(".gemini"),
-            copilot_dir: h.join(".copilot"),
-            copilot_home_set: false,
-            copilot_offline: false,
         }
     }
 

@@ -5,8 +5,14 @@ use crate::config::hash::hash_bytes;
 use marshell_protocol::instructions::{DocScope, LibraryDoc};
 use std::path::{Path, PathBuf};
 
-/// CLI ids, in the order every list uses.
-pub const CLIS: [&str; 5] = ["claude", "codex", "antigravity", "qwen", "copilot"];
+/// The supported harnesses' ids, in the order every list uses: the only ones a doc is copied into (#353).
+pub const CLIS: [&str; 3] = ["claude", "codex", "antigravity"];
+
+/// An id `clis:` may name without the doc breaking: a recognised harness (Copilot CLI and Qwen Code among them, which
+/// were supported once), which gets no copy. A save drops it, since `render` writes only `CLIS`.
+fn ignored_in_clis(id: &str) -> bool {
+    crate::agents::recognised::get(id).is_some()
+}
 
 const NAME_ERROR: &str = "This file's name can't name a doc: use letters, digits, - and _.";
 const MARKER_TAIL: &str = " marks Marshell's copies, so a doc can't hold it.";
@@ -220,9 +226,10 @@ fn parse_frontmatter(lines: &[&str]) -> Result<Fm, String> {
                     fm.globs = items;
                 } else {
                     for item in &items {
-                        if !CLIS.contains(&item.as_str()) {
+                        if !CLIS.contains(&item.as_str()) && !ignored_in_clis(item) {
                             return Err(format!(
-                                "Line {n}: clis names {item}, which isn't one of claude, codex, antigravity, qwen, copilot."
+                                "Line {n}: clis names {item}, which isn't one of {}.",
+                                CLIS.join(", ")
                             ));
                         }
                     }
@@ -530,9 +537,22 @@ mod tests {
     }
 
     #[test]
+    fn a_recognised_harness_in_clis_is_ignored() {
+        // Copilot CLI and Qwen Code were supported once; a doc that still names them keeps its other copies updating.
+        let d = p("---\nclis: [claude, copilot, codex, qwen, cursor]\n---\nBody\n");
+        assert_eq!(d.error, None);
+        assert_eq!(d.clis, vec!["claude", "codex"]);
+        let block = p("---\nclis:\n  - qwen\n  - antigravity\n---\nBody\n");
+        assert_eq!(block.error, None);
+        assert_eq!(block.clis, vec!["antigravity"]);
+        // A save writes only the supported ids.
+        assert!(render(&d).contains("clis: [claude, codex]\n"), "{}", render(&d));
+    }
+
+    #[test]
     fn no_frontmatter_takes_defaults() {
         let d = p("Just text\n");
-        assert_eq!(d.clis, CLIS.to_vec());
+        assert_eq!(d.clis, vec!["claude", "codex", "antigravity"]);
         assert!(d.globs.is_empty());
         assert!(d.enabled);
         assert_eq!(d.description, "");
@@ -650,7 +670,7 @@ mod tests {
         );
         assert_eq!(
             err("---\nclis: [claude, gemini]\n---\n").as_deref(),
-            Some("Line 2: clis names gemini, which isn't one of claude, codex, antigravity, qwen, copilot.")
+            Some("Line 2: clis names gemini, which isn't one of claude, codex, antigravity.")
         );
         assert_eq!(
             err("---\ndescription: x\n").as_deref(),

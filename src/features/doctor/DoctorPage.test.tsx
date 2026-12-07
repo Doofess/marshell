@@ -5,7 +5,8 @@ import { focusOrder } from "../../lib/focusOrder";
 import { nameContainsLabel } from "../../lib/labelInName";
 import { DoctorPage } from "./DoctorPage";
 import { RUN_STOPPED, showProgress } from "./doctorUi";
-import { DOCTOR_CLEAR, DOCTOR_CLI, DOCTOR_FINDINGS, DOCTOR_KEEP, DOCTOR_LOADS, DOCTOR_PROBLEMS, DOCTOR_REPORT, UNDO_FIXED } from "./fixtures";
+import * as fixtures from "./fixtures";
+import { DOCTOR_CLEAR, DOCTOR_CLI, DOCTOR_DRIFT, DOCTOR_FINDINGS, DOCTOR_LOADS, DOCTOR_PROBLEMS, DOCTOR_REPORT, UNDO_FIXED } from "./fixtures";
 import { initialSelection } from "./report";
 import type { DoctorReport } from "./types";
 
@@ -75,19 +76,19 @@ describe("DoctorPage", () => {
   });
   it("running: says what is being checked and is busy, with no live region", () => {
     const h = page(null, "running", { elapsedMs: 400 });
-    expect(h).toContain("Checking Claude Code, Codex, Antigravity, Qwen Code and Copilot CLI…");
+    expect(h).toContain("Checking Claude Code, Codex and Antigravity…");
     expect(h).toContain('aria-busy="true"');
     expect(h).not.toMatch(/aria-live|role="status"|role="alert"/);
   });
   // Issue #309: opening the page showed only "Checked –" until the check it started had ended, about 50 s.
   it("running with a last report: shows its time and rows, read-only, under Checking…", () => {
-    const h = page(DOCTOR_KEEP, "running", { elapsedMs: 400, onKeep: noop });
+    const h = page(DOCTOR_DRIFT, "running", { elapsedMs: 400, onAction: noop });
     expect(h).toContain("Checked 12 s ago");
-    expect(h).toContain("Checking Claude Code, Codex, Antigravity, Qwen Code and Copilot CLI…");
+    expect(h).toContain("Checking Claude Code, Codex and Antigravity…");
     expect(h).toContain("Broken");
     expect(h).toMatch(/<input type="checkbox"[^>]*disabled=""/);
     expect(h).not.toMatch(/<input type="checkbox"(?![^>]*disabled="")/);
-    expect(h).toMatch(/<button type="button"[^>]*aria-disabled="true"[^>]*>Keep my file<\/button>/);
+    expect(h).toMatch(/<button type="button"[^>]*aria-disabled="true"[^>]*>Use this copy&#x27;s text<\/button>/);
     expect(h).not.toContain("Fix ");
     // The rows stay readable: only the first check, with nothing to show, marks the page busy.
     expect(h).not.toContain("aria-busy");
@@ -95,7 +96,7 @@ describe("DoctorPage", () => {
   });
   // Review of #309: the last report can be hours or days old, and "Checked 93784 s ago" read as noise.
   it("counts an older report's time in minutes, hours and days", () => {
-    const checked = (ageMs: number) => page(DOCTOR_KEEP, "running", { nowMs: DOCTOR_KEEP.checked_at_ms + ageMs }).match(/Checked [^<]*/)![0];
+    const checked = (ageMs: number) => page(DOCTOR_DRIFT, "running", { nowMs: DOCTOR_DRIFT.checked_at_ms + ageMs }).match(/Checked [^<]*/)![0];
     expect(checked(59_000)).toBe("Checked 59 s ago");
     expect(checked(60_000)).toBe("Checked 1 min ago");
     expect(checked(59 * 60_000 + 59_000)).toBe("Checked 59 min ago");
@@ -118,14 +119,14 @@ describe("DoctorPage", () => {
   // Pre-merge review of #327, round 2: pressing Run again took the button away while the check ran, and the focus fell to
   // the body. It stays, in the same place, unavailable until the check ends.
   it("running: keeps Run again focusable and unavailable, as the only header button", () => {
-    for (const report of [null, DOCTOR_KEEP]) {
+    for (const report of [null, DOCTOR_DRIFT]) {
       const h = page(report, "running", { elapsedMs: 400 });
       expect(h).toContain('<button type="button" class="doctor__btn" aria-disabled="true">Run again</button>');
       expect(h).not.toMatch(/<button[^>]*disabled=""[^>]*>Run again/);
-      expect(h).not.toContain("Run CLI doctors");
+      expect(h).not.toContain("Run harness doctors");
       expect(h).not.toContain("Measure MCP servers");
     }
-    expect(page(DOCTOR_KEEP, "ready")).toContain('<button type="button" class="doctor__btn">Run again</button>');
+    expect(page(DOCTOR_DRIFT, "ready")).toContain('<button type="button" class="doctor__btn">Run again</button>');
   });
   it("running with an all-clear last report says All clear", () => {
     expect(page(DOCTOR_CLEAR, "running", { elapsedMs: 400 })).toContain("All clear");
@@ -136,6 +137,23 @@ describe("DoctorPage", () => {
     expect(h).toContain("The doctor could not run:");
     expect(h).toMatch(/data-doctor-status=""><div class="empty-state"><p class="empty-state__title">All clear/);
     expect(h).not.toContain("0 issues");
+  });
+  // #353: the Doctor checks only the supported harnesses; a recognised one (Copilot CLI, Qwen Code) has no row.
+  it("names only the three supported harnesses, in every report it shows", () => {
+    const reports = Object.values(fixtures).filter((f): f is DoctorReport => typeof f === "object" && f !== null && "items" in f);
+    expect(reports.length).toBeGreaterThan(5);
+    for (const report of reports) {
+      const h = page(report, "running", { elapsedMs: 400 });
+      expect(h).toContain("Checking Claude Code, Codex and Antigravity…");
+      expect(h).not.toMatch(/Copilot|Qwen/);
+      for (const item of report.items) if (item.agent) expect(["claude", "codex", "antigravity"]).toContain(item.agent);
+      // The page says harness; a product name ("Codex CLI") keeps its own word.
+      for (const phase of ["ready", "running", "failed"] as const) {
+        const text = page(report, phase, { elapsedMs: 400, failure: RUN_STOPPED, cliRunning: phase === "ready" }).replace(/(Codex|Antigravity) CLI/g, "");
+        expect(text).not.toMatch(/\bCLIs?\b/);
+      }
+    }
+    expect(page(DOCTOR_REPORT, "ready")).toContain(">Run harness doctors<");
   });
   it("shows nothing for the first 150 ms", () => {
     expect(showProgress(150)).toBe(false);
@@ -154,13 +172,13 @@ describe("DoctorPage", () => {
   });
   // Issue #309: a check that failed in the core left the page on "Checking…" for good.
   it("failed with a last report: says why beside its rows, read-only, and offers Run again", () => {
-    const h = page(DOCTOR_KEEP, "failed", { failure: RUN_STOPPED, onKeep: noop });
+    const h = page(DOCTOR_DRIFT, "failed", { failure: RUN_STOPPED, onAction: noop });
     expect(h).toContain("Checked 12 s ago");
     expect(h).toContain("The doctor could not run: the check couldn&#x27;t finish. Marshell&#x27;s log says why.");
     expect(h).toContain(">Run again<");
     expect(h).toContain("Broken");
     expect(h).not.toMatch(/<input type="checkbox"(?![^>]*disabled="")/);
-    expect(h).toMatch(/<button type="button"[^>]*aria-disabled="true"[^>]*>Keep my file<\/button>/);
+    expect(h).toMatch(/<button type="button"[^>]*aria-disabled="true"[^>]*>Use this copy&#x27;s text<\/button>/);
     expect(h).not.toContain("Fix ");
     expect(h).not.toContain("aria-busy");
   });
@@ -184,32 +202,32 @@ describe("DoctorPage", () => {
     for (const b of page(DOCTOR_REPORT, "ready").match(/<button[\s\S]*?<\/button>/g) ?? []) expect(nameContainsLabel(b)).toBe(true);
   });
 
-  describe("CLI doctors", () => {
+  describe("Harness doctors", () => {
     it("shows the button before Run again and the status line under the summary, in ready", () => {
       const h = page(DOCTOR_REPORT, "ready");
-      expect(h).toMatch(/>Run CLI doctors<\/button>[\s\S]*>Run again</);
-      expect(h).toContain(`<p class="doctor__cli">CLI doctors haven&#x27;t run. Codex&#x27;s doctor contacts OpenAI.</p>`);
+      expect(h).toMatch(/>Run harness doctors<\/button>[\s\S]*>Run again</);
+      expect(h).toContain(`<p class="doctor__cli">Harness doctors haven&#x27;t run. Codex&#x27;s doctor contacts OpenAI.</p>`);
       expect(h.indexOf("doctor__summary")).toBeLessThan(h.indexOf("doctor__cli"));
     });
     it("says when they ran, from the report", () => {
       const h = page({ ...DOCTOR_REPORT, cli_checked_at_ms: DOCTOR_REPORT.checked_at_ms + 2_000 }, "ready");
-      expect(h).toContain("CLI doctors ran 10 s ago.");
+      expect(h).toContain("Harness doctors ran 10 s ago.");
     });
-    it("while running, reads Running CLI doctors… with aria-disabled and stays focusable", () => {
+    it("while running, reads Running harness doctors… with aria-disabled and stays focusable", () => {
       const h = page(DOCTOR_REPORT, "ready", { cliRunning: true });
-      expect(h).toMatch(/<button[^>]*aria-disabled="true"[^>]*>Running CLI doctors…<\/button>/);
-      expect(h).not.toMatch(/<button[^>]*disabled=""[^>]*>Running CLI doctors/);
+      expect(h).toMatch(/<button[^>]*aria-disabled="true"[^>]*>Running harness doctors…<\/button>/);
+      expect(h).not.toMatch(/<button[^>]*disabled=""[^>]*>Running harness doctors/);
     });
     it("is absent while fixing", () => {
       const h = page(DOCTOR_REPORT, "fixing");
-      expect(h).not.toContain("CLI doctors…");
-      expect(h).not.toContain(">Run CLI doctors<");
+      expect(h).not.toContain("harness doctors…");
+      expect(h).not.toContain(">Run harness doctors<");
     });
   });
 
   describe("Measure MCP servers", () => {
-    it("sits between Run CLI doctors and Run again", () => {
-      expect(page(DOCTOR_REPORT, "ready")).toMatch(/>Run CLI doctors<\/button>[\s\S]*>Measure MCP servers<\/button>[\s\S]*>Run again</);
+    it("sits between Run harness doctors and Run again", () => {
+      expect(page(DOCTOR_REPORT, "ready")).toMatch(/>Run harness doctors<\/button>[\s\S]*>Measure MCP servers<\/button>[\s\S]*>Run again</);
     });
     it("while measuring, reads Measuring MCP servers… with aria-disabled", () => {
       const h = page(DOCTOR_REPORT, "ready", { measuring: true });
@@ -220,10 +238,10 @@ describe("DoctorPage", () => {
       expect(h).not.toContain("Measure MCP servers");
       expect(h).not.toContain("Measuring MCP servers");
     });
-    it("shows its line below the CLI line", () => {
+    it("shows its line below the harness doctors' line", () => {
       const h = page(DOCTOR_REPORT, "ready");
       expect(h).toContain(`<p class="doctor__cli">MCP servers haven&#x27;t been measured.`);
-      expect(h.indexOf("CLI doctors haven")).toBeLessThan(h.indexOf("MCP servers haven"));
+      expect(h.indexOf("Harness doctors haven")).toBeLessThan(h.indexOf("MCP servers haven"));
     });
   });
 
@@ -231,56 +249,47 @@ describe("DoctorPage", () => {
     it("renders a CLI item with no checkbox and its cannot_fix text", () => {
       const h = page(DOCTOR_CLI, "ready");
       expect((h.match(/type="checkbox"/g) ?? []).length).toBe(0);
-      expect(h).toContain("Qwen Code has no doctor command");
+      expect(h).toContain("Antigravity has no doctor command");
       expect(h).toContain("Reinstall Codex to restore the sandbox helpers.");
     });
-    it("a CLI with no doctor command says so under Info, Copilot CLI too", () => {
+    it("a CLI with no doctor command says so under Info", () => {
       const h = page(DOCTOR_CLI, "ready");
       expect(h).toMatch(/>Info <span class="doctor__group-count">/);
       const info = h.slice(h.search(/>Info <span class="doctor__group-count">/));
-      expect(info).toContain("Copilot CLI has no doctor command.");
-      expect(info).toContain("Qwen Code has no doctor command.");
+      expect(info).toContain("Antigravity has no doctor command.");
     });
+
   });
 
-  describe("Keep my file and Stop keeping", () => {
-    it("a row with action keep has a Keep my file button after its checkbox and text, named with the title", () => {
-      const h = page(DOCTOR_KEEP, "ready", { onKeep: noop });
-      expect(h).toMatch(/<button type="button"[^>]*aria-label="Keep my file: [^"]*isn&#x27;t Marshell&#x27;s file any more"[^>]*>Keep my file<\/button>/);
-      expect(h.indexOf(`type="checkbox"`)).toBeLessThan(h.indexOf(">Keep my file<"));
-      expect(h.indexOf("holds something Marshell")).toBeLessThan(h.indexOf(">Keep my file<"));
+  describe("Use this copy's text", () => {
+    it("a row with action useCopy has the button after its checkbox and text, named with the title", () => {
+      const h = page(DOCTOR_DRIFT, "ready", { onAction: noop });
+      expect(h).toMatch(/<button type="button" class="doctor__btn" aria-label="Use this copy&#x27;s text: \.claude\/rules\/marshell-security\.md changed outside Marshell">Use this copy&#x27;s text<\/button>/);
+      expect(h.indexOf(`type="checkbox"`)).toBeLessThan(h.indexOf(">Use this copy&#x27;s text<"));
+      expect(h.indexOf("loads text the doc")).toBeLessThan(h.indexOf(">Use this copy&#x27;s text<"));
     });
-    it("a row with action stopKeeping has a Stop keeping button and no checkbox", () => {
-      const h = page(DOCTOR_KEEP, "ready", { onKeep: noop });
-      expect(h).toMatch(/aria-label="Stop keeping: Copilot CLI&#x27;s hooks file has your changes"[^>]*>Stop keeping<\/button>/);
-      expect((h.match(/type="checkbox"/g) ?? []).length).toBe(1);
+    it("rows without an action have no such button", () => {
+      expect(page(DOCTOR_REPORT, "ready")).not.toContain("Use this copy");
     });
-    it("rows without an action have neither button", () => {
-      const h = page(DOCTOR_REPORT, "ready");
-      expect(h).not.toContain("Keep my file");
-      expect(h).not.toContain("Stop keeping");
-    });
-    it("the busy row's button keeps the focus (aria-disabled) and reads Keeping…, and the unchecked row stays unchecked", () => {
-      const h = page(DOCTOR_KEEP, "ready", { onKeep: noop, keeping: "hooksfile.copilot" });
-      expect(h).toMatch(/<button type="button"[^>]*aria-disabled="true"[^>]*>Keeping…<\/button>/);
-      expect(h).not.toMatch(/<button[^>]*disabled=""[^>]*>Keeping…/);
-      // Both rows are one file's: the button that replaces the pressed one is found by this mark.
-      expect((h.match(/data-doctor-keep="copilot\|"/g) ?? []).length).toBe(2);
-      expect(h).toContain(">Stop keeping<");
-      expect((h.match(/checked=""/g) ?? []).length).toBe(0);
-    });
-    it("while a fix is applied, the Keep my file and Stop keeping buttons are aria-disabled, as the checkboxes are disabled", () => {
-      const h = page(DOCTOR_KEEP, "fixing", { onKeep: noop });
-      expect(h).toMatch(/<button type="button"[^>]*aria-disabled="true"[^>]*>Keep my file<\/button>/);
-      expect(h).toMatch(/<button type="button"[^>]*aria-disabled="true"[^>]*>Stop keeping<\/button>/);
-      // After a fix the checkboxes wait for the next run, and the two buttons work: a press starts that run.
-      for (const phase of ["ready", "fixed"] as const) {
-        expect(page(DOCTOR_KEEP, phase, { onKeep: noop })).not.toMatch(/<button type="button"[^>]*aria-disabled="true"[^>]*>(Keep my file|Stop keeping)<\/button>/);
+    // #362: Keep my file and Stop keeping went with Copilot CLI's hooks file.
+    it("offers no Keep my file or Stop keeping", () => {
+      for (const report of Object.values(fixtures).filter((f): f is DoctorReport => typeof f === "object" && f !== null && "items" in f)) {
+        const h = page(report, "ready", { onAction: noop });
+        expect(h).not.toContain("Keep my file");
+        expect(h).not.toContain("Stop keeping");
       }
     });
-    it("a failed press shows the server's message in the page's error line", () => {
-      const h = page(DOCTOR_KEEP, "ready", { onKeep: noop, keepError: "This item can't be fixed any more. Run the check again." });
-      expect(h).toMatch(/<p class="doctor__failed"[^>]*>[^<]*Run the check again\./);
+    it("the busy row's button keeps the focus (aria-disabled) and reads Preparing…, and the unchecked row stays unchecked", () => {
+      const h = page(DOCTOR_DRIFT, "ready", { onAction: noop, acting: DOCTOR_DRIFT.items[0]!.id });
+      expect(h).toMatch(/<button type="button"[^>]*aria-disabled="true"[^>]*>Preparing…<\/button>/);
+      expect(h).not.toMatch(/<button[^>]*disabled=""[^>]*>Preparing…/);
+      expect((h.match(/checked=""/g) ?? []).length).toBe(0);
+    });
+    it("while a fix is applied the button is aria-disabled, as the checkboxes are disabled", () => {
+      expect(page(DOCTOR_DRIFT, "fixing", { onAction: noop })).toMatch(/<button type="button"[^>]*aria-disabled="true"[^>]*>Use this copy&#x27;s text<\/button>/);
+      for (const phase of ["ready", "fixed"] as const) {
+        expect(page(DOCTOR_DRIFT, phase, { onAction: noop })).not.toMatch(/<button type="button"[^>]*aria-disabled="true"[^>]*>Use this copy&#x27;s text<\/button>/);
+      }
     });
   });
   describe("instruction files", () => {

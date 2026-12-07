@@ -63,7 +63,8 @@ export function arrivalAnnouncement(row: RowModel): string {
 /** "Read the focused session's status": the state and the phrase the row shows. */
 export function statusSentence(row: RowModel | null): string {
   if (!row) return "No terminal selected";
-  return `${spokenLabel(row)}: ${GLYPHS[row.status].label}. ${row.phrase}`;
+  // A recognised harness has no status to read: its name and phrase only.
+  return row.status === "none" ? `${spokenLabel(row)}. ${row.phrase}`.trim() : `${spokenLabel(row)}: ${GLYPHS[row.status].label}. ${row.phrase}`;
 }
 
 /** A request can arrive in a session that is not the focused one; when the count of sessions that need you rises, say so. */

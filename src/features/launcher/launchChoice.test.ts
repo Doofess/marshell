@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { AGENT_IDS } from "../../components/AgentMark/agents";
 import { TOOL_IDS } from "../../components/AgentMark/tools";
+import { isRecognised, RECOGNISED, recognisedEntry } from "../sessions/recognised";
 import { PROJECTS } from "./fixtures";
 import {
   LAUNCH_AGENTS,
@@ -73,6 +74,13 @@ describe("what the shell and agent chips offer", () => {
     expect(LAUNCH_AGENTS.map((p) => p.label)).toEqual(["Claude", "Codex", "Antigravity", "GitHub Copilot", "Cursor", "opencode", "Amp", "Qwen", "Grok"]);
     expect(LAUNCH_AGENTS.map((p) => p.id)).not.toContain("gemini");
   });
+  it("lists each recognised harness as the core's table names it, with no mode and no first prompt", () => {
+    for (const p of LAUNCH_AGENTS.filter((x) => isRecognised(x.id))) {
+      expect(p.cli, p.id).toBe(recognisedEntry(p.id)!.cli);
+      expect(p, p.id).toMatchObject({ modes: [], noFirst: true });
+    }
+    for (const id of ["claude", "codex", "antigravity"]) expect(LAUNCH_AGENTS.find((p) => p.id === id), id).not.toHaveProperty("noFirst");
+  });
   it("has unique ids, labels and a first-line hint for each", () => {
     expect(new Set(LAUNCH_AGENTS.map((p) => p.id)).size).toBe(LAUNCH_AGENTS.length);
     expect(new Set(LAUNCH_AGENTS.map((p) => p.label)).size).toBe(LAUNCH_AGENTS.length);
@@ -119,6 +127,11 @@ describe("remembered choices", () => {
   it("explains what it applied, naming the project", () => {
     expect(rememberedNote("my-app", { mode: "plan", pace: "Quick" })).toBe("Remembered for my-app: Plan · Quick. Change a choice to update it.");
   });
+  it("leaves the mode out for a program with none, and says nothing when only a mode was remembered", () => {
+    expect(rememberedNote("my-app", { mode: "plan", pace: "Quick" }, [])).toBe("Remembered for my-app: Quick. Change a choice to update it.");
+    expect(rememberedNote("my-app", { mode: "plan" }, [])).toBeNull();
+    expect(rememberedNote("my-app", { mode: "plan" }, ["plan"])).toBe("Remembered for my-app: Plan. Change a choice to update it.");
+  });
   it("says nothing when nothing was remembered", () => {
     expect(rememberedNote("my-app", undefined)).toBeNull();
     expect(rememberedNote("my-app", {})).toBeNull();
@@ -153,15 +166,17 @@ describe("the session's name", () => {
     expect(defaultSessionName("claude", LAUNCH_AGENTS, pwsh)).toBe("Claude Code");
     expect(defaultSessionName("codex", LAUNCH_AGENTS, pwsh)).toBe("Codex");
     expect(defaultSessionName("antigravity", LAUNCH_AGENTS, pwsh)).toBe("Antigravity");
-    expect(defaultSessionName("qwen", LAUNCH_AGENTS, pwsh)).toBe("Qwen Code");
-    expect(defaultSessionName("copilot", LAUNCH_AGENTS, pwsh)).toBe("Copilot CLI");
     const preset: LaunchProgram = { ...LAUNCH_AGENTS[0]!, id: "preset:deepseek", preset: "deepseek", agent: "claude" };
     expect(defaultSessionName("preset:deepseek", [preset], pwsh)).toBe("Claude Code");
     expect(defaultSessionName(null, LAUNCH_AGENTS, pwsh)).toBe("PowerShell 7");
   });
+  it("a recognised harness defaults to the CLI name the core's table gives it, whatever the program list says", () => {
+    for (const r of RECOGNISED) expect(defaultSessionName(r.id, [], pwsh), r.id).toBe(r.cli);
+    expect(defaultSessionName("grok", LAUNCH_AGENTS, pwsh)).toBe("Grok Build");
+    expect(defaultSessionName("cursor", LAUNCH_AGENTS, pwsh)).toBe("Cursor CLI");
+  });
   it("an_own_agent_defaults_to_the_shell_name", () => {
     expect(defaultSessionName("my-agent", [{ ...LAUNCH_AGENTS[0]!, id: "my-agent", label: "Mine" }], pwsh)).toBe("PowerShell 7");
-    expect(defaultSessionName("cursor", LAUNCH_AGENTS, pwsh)).toBe("PowerShell 7");
   });
   it("cleanName drops control and bidi characters, and keeps 120", () => {
     expect(cleanName("a\tb\nc\u202ed\u200fe\u061cf")).toBe("abcdef");

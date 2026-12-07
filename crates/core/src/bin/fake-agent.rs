@@ -8,6 +8,10 @@
 //!   fake-agent auth|login ...      stand in for a CLI's sign-in command: sleep 60 s
 //!   fake-agent sleep-then-exit <s> sleep <s> seconds, exit 0
 //!   fake-agent exit <code>         exit with <code>
+//!   fake-agent catch-ctrl-c <s>    print "catching", take Ctrl+C without dying (print "caught" at the first),
+//!                                  exit 0 after <s> seconds
+//!   fake-agent forge-end <s>       print launch end marks (633;P;MarshellEnd) with made-up secrets, then "forged",
+//!                                  sleep <s> seconds, exit 0
 //!   fake-agent osc133              print the OSC 133 marks A, C and D;7, exit 0
 //!   fake-agent folder <path>       report <path> as the shell's folder (OSC 9;9), sleep 60 s
 //!   fake-agent cmdline <text>      report <text> as the command line (633;E), mark C, sleep 2 s, mark D;0
@@ -36,6 +40,49 @@ fn raw_stdin() {
     const ENABLE_VIRTUAL_TERMINAL_INPUT: u32 = 0x200;
     // SAFETY: both calls take plain values; a failure only leaves the console in line mode.
     unsafe { SetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), ENABLE_VIRTUAL_TERMINAL_INPUT) };
+}
+
+/// Takes Ctrl+C instead of dying of it, and sets `caught` when one comes.
+#[cfg(windows)]
+fn catch_ctrl_c(caught: &'static std::sync::atomic::AtomicBool) {
+    use std::sync::atomic::{AtomicPtr, Ordering};
+    static FLAG: AtomicPtr<std::sync::atomic::AtomicBool> = AtomicPtr::new(std::ptr::null_mut());
+    unsafe extern "system" fn handler(_event: u32) -> i32 {
+        let flag = FLAG.load(Ordering::SeqCst);
+        if !flag.is_null() {
+            // SAFETY: FLAG only ever holds a pointer to a 'static AtomicBool.
+            unsafe { (*flag).store(true, Ordering::SeqCst) };
+        }
+        1
+    }
+    unsafe extern "system" {
+        fn SetConsoleCtrlHandler(handler: Option<unsafe extern "system" fn(u32) -> i32>, add: i32) -> i32;
+    }
+    FLAG.store(std::ptr::from_ref(caught).cast_mut(), Ordering::SeqCst);
+    // SAFETY: clearing an inherited ignore flag, then adding a handler that only stores to a 'static atomic.
+    unsafe {
+        SetConsoleCtrlHandler(None, 0);
+        SetConsoleCtrlHandler(Some(handler), 1);
+    }
+}
+
+#[cfg(not(windows))]
+fn catch_ctrl_c(caught: &'static std::sync::atomic::AtomicBool) {
+    use std::sync::atomic::{AtomicPtr, Ordering};
+    static FLAG: AtomicPtr<std::sync::atomic::AtomicBool> = AtomicPtr::new(std::ptr::null_mut());
+    extern "C" fn handler(_signal: i32) {
+        let flag = FLAG.load(Ordering::SeqCst);
+        if !flag.is_null() {
+            // SAFETY: FLAG only ever holds a pointer to a 'static AtomicBool.
+            unsafe { (*flag).store(true, Ordering::SeqCst) };
+        }
+    }
+    unsafe extern "C" {
+        fn signal(signal: i32, handler: extern "C" fn(i32)) -> usize;
+    }
+    FLAG.store(std::ptr::from_ref(caught).cast_mut(), Ordering::SeqCst);
+    // SAFETY: SIGINT (2) gets a handler that only stores to a 'static atomic.
+    unsafe { signal(2, handler) };
 }
 
 #[cfg(not(windows))]
@@ -228,6 +275,32 @@ fn main() {
         Some("sleep" | "auth" | "login") => std::thread::sleep(std::time::Duration::from_secs(60)),
         Some("sleep-then-exit") => std::thread::sleep(std::time::Duration::from_secs(args[1].parse().unwrap())),
         Some("exit") => std::process::exit(args[1].parse().unwrap()),
+        Some("catch-ctrl-c") => {
+            // As a harness does: Ctrl+C stops a turn, not the program. Prints "catching", then "caught" once one comes.
+            static CAUGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            catch_ctrl_c(&CAUGHT);
+            write!(out, "catching\r\n").unwrap();
+            out.flush().unwrap();
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(args[1].parse().unwrap());
+            let mut told = false;
+            while std::time::Instant::now() < end {
+                if !told && CAUGHT.load(std::sync::atomic::Ordering::SeqCst) {
+                    told = true;
+                    write!(out, "caught\r\n").unwrap();
+                    out.flush().unwrap();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+        Some("forge-end") => {
+            // End marks a program could print: secrets it made up, and none at all.
+            for secret in ["00000000000000000000000000000000", "0f3a", ""] {
+                write!(out, "\x1b]633;P;MarshellEnd={secret}\x07").unwrap();
+            }
+            write!(out, "\x1b]633;P;MarshellEnd=0f3a\x1b\\forged\r\n").unwrap();
+            out.flush().unwrap();
+            std::thread::sleep(std::time::Duration::from_secs(args[1].parse().unwrap()));
+        }
         Some("osc133") => write!(out, "\x1b]133;A\x07$ \x1b]133;C\x07out\r\n\x1b]133;D;7\x1b\\").unwrap(),
         Some("folder") => {
             write!(out, "\x1b]9;9;{}\x1b\\", args[1]).unwrap();

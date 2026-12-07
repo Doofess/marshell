@@ -18,12 +18,10 @@ pub const PREVIOUS: &[&str] = &[
 ];
 
 /// Every agent with a skill: its id and the CLI's name, as a plan's title says it.
-pub const AGENTS: [(&str, &str); 5] = [
+pub const AGENTS: [(&str, &str); 3] = [
     ("claude", "Claude Code"),
     ("codex", "Codex"),
     ("antigravity", "Antigravity CLI"),
-    ("qwen", "Qwen Code"),
-    ("copilot", "Copilot CLI"),
 ];
 
 /// The CLI's name for `agent`'s id.
@@ -41,8 +39,6 @@ pub fn skill_path(agent: &str, env: &dyn Fn(&str) -> Option<String>, user_home: 
         },
         "codex" => user_home.join(".agents"),
         "antigravity" => user_home.join(".gemini").join("config"),
-        "qwen" => crate::agents::qwen::home(env, user_home),
-        "copilot" => crate::agents::copilot::home(env, user_home),
         _ => return None,
     };
     Some(root.join("skills").join("marshell").join("SKILL.md"))
@@ -139,23 +135,16 @@ mod tests {
         assert_eq!(p("claude", &set(" ")), Some(tail("/h/.claude")));
         assert_eq!(p("codex", &no_env), Some(tail("/h/.agents")));
         assert_eq!(p("antigravity", &no_env), Some(tail("/h/.gemini/config")));
-        assert_eq!(p("qwen", &no_env), Some(tail("/h/.qwen")));
-        assert_eq!(
-            p("qwen", &|k| (k == "QWEN_HOME").then(|| "~/q".to_string())),
-            Some(tail("/h/q"))
-        );
-        assert_eq!(p("copilot", &no_env), Some(tail("/h/.copilot")));
-        assert_eq!(
-            p("copilot", &|k| (k == "COPILOT_HOME").then(|| "/c".to_string())),
-            Some(tail("/c"))
-        );
+        // Copilot CLI (#359) and Qwen Code (#360) are recognised harnesses: Marshell puts no skill there.
+        assert_eq!(p("copilot", &no_env), None);
+        assert_eq!(p("qwen", &no_env), None);
         assert_eq!(p("grok", &no_env), None);
     }
 
     #[test]
     fn every_agent_in_the_table_has_a_skill_path_and_a_name() {
-        assert!(AGENTS.contains(&("qwen", "Qwen Code")));
-        assert!(AGENTS.contains(&("copilot", "Copilot CLI")));
+        assert_eq!(cli_name("copilot"), None);
+        assert_eq!(cli_name("qwen"), None);
         for (id, name) in AGENTS {
             assert!(skill_path(id, &no_env, Path::new("/h")).is_some(), "{id}");
             assert_eq!(cli_name(id), Some(name));
@@ -201,6 +190,15 @@ mod tests {
         for gone in ["MARSHELL_SESSION_NUMBER", "--session", "`t7`", "or a tab id"] {
             assert!(!SKILL_TEXT.contains(gone), "{gone}");
         }
+    }
+
+    /// Spec #353 story 19 and slice #350 decision 12: the skill's description says "harness", the glossary's word.
+    #[test]
+    fn the_skill_says_harness_not_agent_cli() {
+        let description = SKILL_TEXT.lines().nth(2).unwrap();
+        assert!(description.starts_with("description: "), "{description}");
+        assert!(description.contains("to hand work to another harness"), "{description}");
+        assert!(!SKILL_TEXT.contains("agent CLI"));
     }
 
     #[test]

@@ -4,7 +4,8 @@ import { describe, expect, it } from "vitest";
 import { parseUnifiedDiff } from "../../components/DiffView/diff";
 import type { AgentSetup } from "../../generated/AgentSetup";
 import { consentProps } from "../agents/agentsState";
-import { COPILOT_SETUP, PREVIEW, QWEN_SETUP } from "../agents/fixtures";
+import { PREVIEW } from "../agents/fixtures";
+
 import { ConsentCard } from "./ConsentCard";
 import { Detected } from "./Detected";
 import { canEdit, CAPABILITIES, CLI_NAME, consentHeadline, entryCount, removalCopy, type Capability, type Detection } from "./consent";
@@ -266,41 +267,6 @@ describe("headline and card wording", () => {
   });
 });
 
-describe("Qwen Code's consent card", () => {
-  const card = (setup: AgentSetup) => {
-    const { allow: _allow, done: _done, ...props } = consentProps(setup, { preview: PREVIEW, open: false, busy: false });
-    return renderToStaticMarkup(createElement(ConsentCard, props));
-  };
-  it('Qwen\'s card is named "Qwen Code" and its removal uses the removal copy', () => {
-    const h = card(QWEN_SETUP);
-    expect(h).toContain('data-agent="qwen"');
-    expect(h).toContain(">Qwen Code</h3>");
-    expect(h).toContain("puts your own status line back from statusline-chain.json and deletes that file");
-    expect(h).toContain("Add 9 hook entries");
-    expect(h).toContain("Keep my status line working");
-    expect(h).not.toContain("Your Qwen Code status line is a preset");
-  });
-  it("a preset status line shows the preset copy", () => {
-    const h = card({ ...QWEN_SETUP, statusline_preset: true });
-    expect(h).toContain("Your Qwen Code status line is a preset, so Marshell leaves it as it is. Rows show context % once per turn.");
-    expect(h).not.toContain("Keep my status line working");
-    expect(h).not.toContain("statusline-chain.json");
-    expect(h).toContain("Add 9 hook entries in");
-    expect(h).not.toMatch(/and a status line|status line it added|chain your status line/);
-  });
-  it("counts 8 status events and 1 permission entry, as the core installs them", () => {
-    expect(entryCount("qwen", ALL)).toBe(9);
-    expect(entryCount("qwen", { ...ALL, status: false })).toBe(1);
-  });
-  it("offers the skill switch, as the other CLIs do (slice 6l2 decision 3), and no bulk allow", () => {
-    const h = card(QWEN_SETUP);
-    expect(h).toContain("Install the marshell skill");
-    expect(h).not.toContain("Not available yet");
-    expect(CAPABILITIES.qwen.skill.available).toBe(true);
-    expect(h).not.toContain("Allow all");
-  });
-});
-
 describe("empty states take their shortcut from the keymap", () => {
   it("shows the launcher's own binding per system and not a hard-coded one", () => {
     const win = emptyStatesFor("windows").find((e) => e.id === "no-sessions")!;
@@ -311,29 +277,9 @@ describe("empty states take their shortcut from the keymap", () => {
   });
 });
 
-describe("Copilot CLI's consent card", () => {
-  const card = (setup: AgentSetup) => {
-    const { allow: _allow, done: _done, ...props } = consentProps(setup, { preview: PREVIEW, open: false, busy: false });
-    return renderToStaticMarkup(createElement(ConsentCard, props));
-  };
-  it('Copilot\'s card is titled "Set up Copilot CLI hooks" and its removal uses the removal copy', () => {
-    const h = card(COPILOT_SETUP);
-    expect(h).toContain('data-agent="copilot"');
-    expect(h).toContain(">Copilot CLI</h3>");
-    expect(h).toContain("puts your own status line back from statusline-chain.json and deletes that file");
-    expect(h).toContain("Keep my status line working");
-    expect(h).not.toContain("Allow all");
-    expect(CLI_NAME.copilot).toBe("Copilot CLI");
-  });
-  it("Copilot's approve switch is off and disabled, with its reason", () => {
-    const h = card(COPILOT_SETUP);
-    expect(h).toContain("Copilot CLI asks in its own terminal. Its hook can&#x27;t tell which requests Copilot would allow by itself.");
-    expect(CAPABILITIES.copilot.approve).toMatchObject({ available: false, entries: 0 });
-    expect(CAPABILITIES.copilot.skill).toEqual({ available: true, entries: 0 });
-  });
-  it("Copilot's status adds 9 entries", () => {
-    expect(entryCount("copilot", ALL)).toBe(9);
-    expect(entryCount("copilot", { ...ALL, status: false })).toBe(0);
-    expect(card(COPILOT_SETUP)).toContain("Add 9 hook entries");
+describe("Copilot CLI (#359) and Qwen Code (#360), recognised harnesses", () => {
+  it("have no consent card: no name or capabilities of an adapter", () => {
+    expect(Object.keys(CLI_NAME)).toEqual(["claude", "codex", "antigravity"]);
+    expect(Object.keys(CAPABILITIES)).toEqual(["claude", "codex", "antigravity"]);
   });
 });

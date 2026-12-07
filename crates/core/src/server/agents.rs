@@ -1,5 +1,5 @@
 //! What Marshell knows about an agent's hook setup, and the previews that install and remove it.
-//! Only `claude`, `codex`, `antigravity`, `qwen` and `copilot` have an adapter; any other agent is a 404. Applying goes through
+//! Only `claude`, `codex` and `antigravity` have an adapter; any other agent is a 404. Applying goes through
 //! `/v1/config/apply`.
 
 use super::{AppState, DistroTarget};
@@ -8,13 +8,8 @@ use crate::agents::antigravity::hooks as agy;
 use crate::agents::claude::{self, hooks};
 use crate::agents::codex::{self, trust};
 use crate::agents::common::Bridge;
-use crate::agents::copilot::hooks as copilot_hooks;
-use crate::agents::copilot::kept::{self, Kept};
 use crate::agents::install::{codex_newer, install_kind, update_text};
-use crate::agents::qwen::hooks as qwen_hooks;
-use crate::agents::settings_view::{
-    control, has_bom, json_repeats_a_key, masked_render, parse_masked, read_managed, text_problem, view,
-};
+use crate::agents::settings_view::{control, has_bom, masked_render, parse_masked, read_managed, text_problem, view};
 use crate::agents::skill;
 use crate::agents::{parse_any_version, run_version_text};
 use crate::bridge;
@@ -53,8 +48,6 @@ use std::time::{Duration, SystemTime};
 const AGENT: &str = "claude";
 const CODEX: &str = "codex";
 const ANTIGRAVITY: &str = "antigravity";
-const QWEN: &str = "qwen";
-const COPILOT: &str = "copilot";
 const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
 const WSL_VERSION_TIMEOUT: Duration = Duration::from_secs(8);
 const WSL_VERSION_TTL: Duration = Duration::from_secs(10 * 60);
@@ -134,8 +127,6 @@ pub(crate) enum Adapter {
     Claude,
     Codex,
     Antigravity,
-    Qwen,
-    Copilot,
 }
 
 pub(super) fn adapter(agent: &str) -> Result<Adapter, Fail> {
@@ -143,8 +134,6 @@ pub(super) fn adapter(agent: &str) -> Result<Adapter, Fail> {
         AGENT => Ok(Adapter::Claude),
         CODEX => Ok(Adapter::Codex),
         ANTIGRAVITY => Ok(Adapter::Antigravity),
-        QWEN => Ok(Adapter::Qwen),
-        COPILOT => Ok(Adapter::Copilot),
         _ => Err((StatusCode::NOT_FOUND, "no such agent".to_string())),
     }
 }
@@ -156,8 +145,6 @@ impl Adapter {
             Adapter::Claude => AGENT,
             Adapter::Codex => CODEX,
             Adapter::Antigravity => ANTIGRAVITY,
-            Adapter::Qwen => QWEN,
-            Adapter::Copilot => return "Copilot CLI",
         };
         skill::cli_name(id).unwrap_or(id)
     }
@@ -209,56 +196,6 @@ struct AgyInputs {
     chain_text: Option<String>,
 }
 
-/// The user home, Qwen Code's settings file and the chain, as text (`None` for a missing file).
-struct QwenInputs {
-    user_home: PathBuf,
-    settings_path: PathBuf,
-    text: Option<String>,
-    chain_text: Option<String>,
-}
-
-/// The hooks files the person kept, from Marshell's own record. A record that is missing or can't be read keeps none.
-pub(crate) fn copilot_kept_record(marshell_home: &Path) -> Kept {
-    let text = std::fs::read_to_string(kept::record_path(marshell_home)).ok();
-    Kept::parse(text.as_deref())
-}
-
-/// The hooks file isn't Marshell's whole file, and it still holds what the person kept (PLAN §9, 6n3 decision 20).
-pub(crate) fn copilot_hooks_file_is_kept(kept: &Kept, hooks_path: &Path, hooks_text: Option<&str>) -> bool {
-    let Some(text) = hooks_text else {
-        return false;
-    };
-    copilot_hooks::file_problem(Some(text)) == Some(copilot_hooks::FileProblem::NotMarshells)
-        && read_value(text)
-            .ok()
-            .is_some_and(|file| file.is_object() && kept.holds(hooks_path, &file))
-}
-
-/// Copilot CLI's three files and where they are; the text is `None` for a missing file.
-struct CopilotInputs {
-    /// The person kept the hooks file as it is: a plan changes only Marshell's own entries in it.
-    kept: bool,
-    hooks_path: PathBuf,
-    settings_path: PathBuf,
-    chain_path: Option<PathBuf>,
-    hooks_text: Option<String>,
-    settings_text: Option<String>,
-    chain_text: Option<String>,
-}
-
-impl CopilotInputs {
-    fn files(&self) -> copilot_hooks::Files<'_> {
-        copilot_hooks::Files {
-            hooks_path: &self.hooks_path,
-            hooks_text: self.hooks_text.as_deref(),
-            settings_path: &self.settings_path,
-            settings_text: self.settings_text.as_deref(),
-            chain_path: self.chain_path.as_deref(),
-            chain_text: self.chain_text.as_deref(),
-        }
-    }
-}
-
 /// The user's home folder, Codex's `hooks.json` and its text.
 struct CodexInputs {
     hooks_path: PathBuf,
@@ -281,61 +218,10 @@ impl AppState {
         }
     }
 
-    /// The user home Qwen Code's `.qwen` folder sits under. A home a test named is used as it is.
-    fn qwen_user_home(&self) -> Result<PathBuf, Fail> {
-        match &self.0.qwen_home {
-            Some(home) => Ok(home.clone()),
-            None => super::files::home_dir().ok_or_else(|| failed("the user's home folder is not known")),
-        }
-    }
-
-    /// Qwen Code's user `settings.json`: `QWEN_HOME` from the environment when it is set, else `<home>/.qwen`. A home a
-    /// test named replaces both, and the environment is not read.
-    fn qwen_settings_path(&self, user_home: &Path) -> PathBuf {
-        match &self.0.qwen_home {
-            Some(_) => qwen_hooks::settings_path(&|_| None, user_home),
-            None => qwen_hooks::settings_path(&|k| std::env::var(k).ok(), user_home),
-        }
-    }
-
-    /// Qwen Code's read-only system settings: the file a test named, else the one for this OS.
-    /// `QWEN_CODE_SYSTEM_SETTINGS_PATH` is not read (slice 6l1 decision 3, 6l2 decision 9).
-    fn qwen_system_settings_path(&self) -> PathBuf {
-        self.0
-            .qwen_system_settings
-            .clone()
-            .unwrap_or_else(|| PathBuf::from(crate::agents::qwen::system_settings_for(std::env::consts::OS)))
-    }
-
-    /// Copilot CLI's own folder, where its `settings.json` and `hooks` are: `COPILOT_HOME` from the environment when it
-    /// is set, else `<home>/.copilot`. A home a test named replaces both, and the environment is not read.
-    fn copilot_user_home(&self) -> Result<PathBuf, Fail> {
-        self.copilot_dir()
-            .ok_or_else(|| failed("the user's home folder is not known"))
-    }
-
-    /// A variable of the process environment that Copilot CLI reads, except where a test named a home.
-    fn copilot_env(&self, key: &str) -> Option<String> {
-        match self.copilot_home_named() {
-            Some(_) => None,
-            None => std::env::var(key).ok(),
-        }
-    }
-
     /// Where `agent`'s `marshell` skill file goes. A skill home named by a test replaces the user's home and the
     /// process environment; otherwise it is the user's home, with `CLAUDE_CONFIG_DIR` from the environment.
     fn skill_file(&self, agent: &str) -> Result<PathBuf, Fail> {
-        // Qwen Code's and Copilot CLI's skills follow their own homes (`QWEN_HOME`, `COPILOT_HOME`), which a test names
-        // with `with_qwen_home` and `with_copilot_home`.
         let path = match &self.0.skill_home {
-            _ if agent == QWEN && self.0.qwen_home.is_some() => {
-                skill::skill_path(agent, &|_| None, self.0.qwen_home.as_deref().unwrap_or(Path::new("")))
-            }
-            _ if agent == COPILOT && self.0.copilot_home.is_some() => skill::skill_path(
-                agent,
-                &|_| None,
-                self.0.copilot_home.as_deref().unwrap_or(Path::new("")),
-            ),
             Some(home) => skill::skill_path(agent, &|_| None, home),
             None => {
                 let home = super::files::home_dir().ok_or_else(|| failed("the user's home folder is not known"))?;
@@ -493,23 +379,6 @@ impl AppState {
         distro: &str,
         want: &HookPlanRequest,
     ) -> Result<ChangeSet, Fail> {
-        self.distro_install_with(adapter, distro, want, false)
-    }
-
-    /// `distro_install` for Copilot CLI, except that a hooks file that parses and isn't Marshell's is replaced with
-    /// Marshell's hooks. Only the Doctor's fix, which a person picks, asks for it.
-    pub(crate) fn distro_copilot_install_over(&self, distro: &str, want: &HookPlanRequest) -> Result<ChangeSet, Fail> {
-        self.distro_install_with(Adapter::Copilot, distro, want, true)
-    }
-
-    /// `replace_foreign` matters only to Copilot CLI, whose hooks file is wholly Marshell's.
-    fn distro_install_with(
-        &self,
-        adapter: Adapter,
-        distro: &str,
-        want: &HookPlanRequest,
-        replace_foreign: bool,
-    ) -> Result<ChangeSet, Fail> {
         let target = self.distro_target(distro)?;
         self.ensure_bridge(want)?;
         let bridge = Bridge::Distro {
@@ -541,45 +410,6 @@ impl AppState {
                     want,
                 )
             }
-            // The distro's own `~/.qwen`: a `QWEN_HOME` set inside the distro is not followed.
-            Adapter::Qwen => {
-                let path = home.join(".qwen").join("settings.json");
-                let text = read_text(&path).map_err(|e| refused(&e))?;
-                qwen_hooks::install_plan(&path, &home, text.as_deref(), None, None, &bridge, want)
-            }
-            // The distro's own `~/.copilot`, with no chain file: a `COPILOT_HOME` set inside the distro is not followed.
-            Adapter::Copilot => {
-                let dir = home.join(".copilot");
-                let (hooks_path, settings_path) = (copilot_hooks::hooks_path(&dir), copilot_hooks::settings_path(&dir));
-                let hooks_text = read_text(&hooks_path).map_err(|e| refused(&e))?;
-                let settings_text = read_text(&settings_path).map_err(|e| refused(&e))?;
-                // The replace is the Doctor's fix a person picked; otherwise a kept file changes only Marshell's entries.
-                let is_kept = !replace_foreign
-                    && copilot_hooks_file_is_kept(
-                        &copilot_kept_record(&self.0.home),
-                        &hooks_path,
-                        hooks_text.as_deref(),
-                    );
-                let plan = if replace_foreign {
-                    copilot_hooks::install_plan_over
-                } else if is_kept {
-                    copilot_hooks::install_plan_kept
-                } else {
-                    copilot_hooks::install_plan
-                };
-                plan(
-                    &copilot_hooks::Files {
-                        hooks_path: &hooks_path,
-                        hooks_text: hooks_text.as_deref(),
-                        settings_path: &settings_path,
-                        settings_text: settings_text.as_deref(),
-                        chain_path: None,
-                        chain_text: None,
-                    },
-                    &bridge,
-                    want,
-                )
-            }
         }
         .map_err(|e| refused(&e))
     }
@@ -587,38 +417,10 @@ impl AppState {
     /// The plan to take Marshell's hooks out of `distro`.
     fn distro_remove(&self, adapter: Adapter, distro: &str) -> Result<RemovePreview, Fail> {
         let home = self.distro_target(distro)?.home;
-        // A hooks file the person kept loses only Marshell's entries, which `marshell uninstall` doesn't plan.
-        if matches!(adapter, Adapter::Copilot) {
-            let dir = home.join(".copilot");
-            let (hooks_path, settings_path) = (copilot_hooks::hooks_path(&dir), copilot_hooks::settings_path(&dir));
-            let hooks_text = read_text(&hooks_path).map_err(|e| refused(&e))?;
-            let settings_text = read_text(&settings_path).map_err(|e| refused(&e))?;
-            if copilot_hooks_file_is_kept(&copilot_kept_record(&self.0.home), &hooks_path, hooks_text.as_deref()) {
-                let plan = copilot_hooks::remove_plan_kept(
-                    &copilot_hooks::Files {
-                        hooks_path: &hooks_path,
-                        hooks_text: hooks_text.as_deref(),
-                        settings_path: &settings_path,
-                        settings_text: settings_text.as_deref(),
-                        chain_path: None,
-                        chain_text: None,
-                    },
-                    Some(distro),
-                )
-                .map_err(|e| refused(&e))?;
-                // With Marshell's entries out, the file is the person's alone: `managed.json` stops naming it.
-                return Ok(RemovePreview {
-                    preview: self.0.config.preview_handing_back(plan.changes, &[hooks_path]),
-                    statusline_left: plan.statusline_left,
-                });
-            }
-        }
         let agent = match adapter {
             Adapter::Claude => AGENT,
             Adapter::Codex => CODEX,
             Adapter::Antigravity => ANTIGRAVITY,
-            Adapter::Qwen => QWEN,
-            Adapter::Copilot => COPILOT,
         };
         // The same plan `marshell uninstall` makes (`agents::distro`), so the dialog and the CLI never differ.
         let (changes, statusline_left) =
@@ -643,40 +445,6 @@ impl AppState {
         })
     }
 
-    fn qwen_inputs(&self) -> Result<QwenInputs, Fail> {
-        let user_home = self.qwen_user_home()?;
-        let settings_path = self.qwen_settings_path(&user_home);
-        let text = read_text(&settings_path).map_err(|e| refused(&e))?;
-        // The chain is Marshell's own file; a chain that cannot be read is the same as none.
-        let chain_text = std::fs::read_to_string(paths::statusline_chain(&self.0.home, QWEN)).ok();
-        Ok(QwenInputs {
-            user_home,
-            settings_path,
-            text,
-            chain_text,
-        })
-    }
-
-    fn copilot_inputs(&self) -> Result<CopilotInputs, Fail> {
-        let dir = self.copilot_user_home()?;
-        let (hooks_path, settings_path) = (copilot_hooks::hooks_path(&dir), copilot_hooks::settings_path(&dir));
-        let hooks_text = read_text(&hooks_path).map_err(|e| refused(&e))?;
-        let settings_text = read_text(&settings_path).map_err(|e| refused(&e))?;
-        let chain_path = paths::statusline_chain(&self.0.home, COPILOT);
-        // The chain is Marshell's own file; a chain that cannot be read is the same as none.
-        let chain_text = std::fs::read_to_string(&chain_path).ok();
-        let kept = copilot_hooks_file_is_kept(&copilot_kept_record(&self.0.home), &hooks_path, hooks_text.as_deref());
-        Ok(CopilotInputs {
-            kept,
-            hooks_path,
-            settings_path,
-            chain_path: Some(chain_path),
-            hooks_text,
-            settings_text,
-            chain_text,
-        })
-    }
-
     fn codex_inputs(&self) -> Result<CodexInputs, Fail> {
         let user_home = super::files::home_dir().ok_or_else(|| failed("the user's home folder is not known"))?;
         let hooks_path = self.codex_hooks_path(&user_home);
@@ -689,7 +457,7 @@ impl AppState {
     pub(crate) fn codex_version(&self, exe: Option<&Path>) -> Option<String> {
         match &self.0.codex_version {
             Some(pinned) => pinned.clone(),
-            None => exe.and_then(|exe| self.version_of(exe, parse_any_version, None)),
+            None => exe.and_then(|exe| self.version_of(exe, parse_any_version)),
         }
     }
 
@@ -764,7 +532,7 @@ impl AppState {
     pub(crate) fn claude_version(&self, exe: Option<&Path>) -> Option<String> {
         match &self.0.claude_version {
             Some(pinned) => pinned.clone(),
-            None => exe.and_then(|exe| self.version_of(exe, claude::parse_version, None)),
+            None => exe.and_then(|exe| self.version_of(exe, claude::parse_version)),
         }
     }
 
@@ -778,23 +546,8 @@ impl AppState {
             && let Some(pinned) = &self.0.agy_version
         {
             pinned.clone()
-        } else if agent == "qwen" {
-            // `qwen --version` prints the bare version; a pinned one (tests) replaces asking the executable.
-            match &self.0.qwen_version {
-                Some(pinned) => pinned.clone(),
-                None => exe.and_then(|exe| {
-                    let package = package_dir_of_qwen(exe);
-                    self.version_of(exe, crate::agents::qwen::parse_version, package.as_deref())
-                }),
-            }
-        } else if agent == "copilot" {
-            // `copilot --version` prints "GitHub Copilot CLI 1.0.106."; a pinned one (tests) replaces asking it.
-            match &self.0.copilot_version {
-                Some(pinned) => pinned.clone(),
-                None => exe.and_then(|exe| self.version_of(exe, crate::agents::copilot::parse_version, None)),
-            }
         } else {
-            exe.and_then(|exe| self.version_of(exe, parse_any_version, None))
+            exe.and_then(|exe| self.version_of(exe, parse_any_version))
         }
     }
 
@@ -806,10 +559,9 @@ impl AppState {
             return pinned.clone();
         }
         let exe = agent_command(agent)?;
-        // Claude Code's and Copilot CLI's first lines hold more than the number.
+        // Claude Code's first line holds more than the number.
         let parse: fn(&str) -> Option<String> = match agent {
             AGENT => claude::parse_version,
-            COPILOT => crate::agents::copilot::parse_version,
             _ => parse_any_version,
         };
         let key = (distro.to_lowercase(), agent.to_string());
@@ -849,10 +601,9 @@ impl AppState {
     }
 
     /// Cache stdout per executable and its stamp; parse on every read so a generic lookup
-    /// cannot make Claude's strict gate accept output it would otherwise reject. `package` is the
-    /// folder an update replaces while the launcher stays put, if the agent has one.
-    fn version_of(&self, exe: &Path, parse: fn(&str) -> Option<String>, package: Option<&Path>) -> Option<String> {
-        let stamp = version_stamp(exe, package);
+    /// cannot make Claude's strict gate accept output it would otherwise reject.
+    fn version_of(&self, exe: &Path, parse: fn(&str) -> Option<String>) -> Option<String> {
+        let stamp = version_stamp(exe);
         let text = cached_version(&self.0.versions, exe, stamp, || {
             run_version_text(exe, VERSION_TIMEOUT).filter(|text| parse(text).is_some())
         })?;
@@ -860,28 +611,11 @@ impl AppState {
     }
 }
 
-/// What a remembered version was read at: the executable's modified time and, for an agent whose update
-/// swaps a package folder while its launcher stays as it was, that folder's modified time. A folder is
-/// created fresh by every install or update, which the files inside it (archives keep build-time modified
-/// times, npm tarballs normalise them) do not show.
-pub(super) type VersionStamp = (Option<SystemTime>, Option<SystemTime>);
+/// What a remembered version was read at: the executable's modified time.
+pub(super) type VersionStamp = Option<SystemTime>;
 
-fn version_stamp(exe: &Path, package: Option<&Path>) -> VersionStamp {
-    let modified = |path: &Path| std::fs::metadata(path).and_then(|m| m.modified()).ok();
-    (modified(exe), package.and_then(modified))
-}
-
-/// The folder Qwen Code's own files sit in, beside its launcher: `..\qwen-code` for the standalone install
-/// (`bin\qwen.cmd` calls `..\qwen-code\bin\qwen.cmd`) and `node_modules\@qwen-code\qwen-code` for an npm
-/// global install. `None` when neither exists.
-fn package_dir_of_qwen(exe: &Path) -> Option<PathBuf> {
-    let dir = exe.parent()?;
-    [
-        dir.join("..").join("qwen-code"),
-        dir.join("node_modules").join("@qwen-code").join("qwen-code"),
-    ]
-    .into_iter()
-    .find(|candidate| candidate.is_dir())
+fn version_stamp(exe: &Path) -> VersionStamp {
+    std::fs::metadata(exe).and_then(|m| m.modified()).ok()
 }
 
 /// The version `cache` holds for `exe` at this stamp, else what `ask` reads. A version that
@@ -924,7 +658,6 @@ pub(crate) fn setup_of(st: &AppState) -> Result<AgentSetup, Fail> {
         agent: AGENT.to_string(),
         admin_unavailable: None,
         found: exe.is_some(),
-        not_found_note: None,
         version,
         exe_path: exe.map(|p| p.to_string_lossy().into_owned()),
         settings_path: settings_path.to_string_lossy().into_owned(),
@@ -936,7 +669,6 @@ pub(crate) fn setup_of(st: &AppState) -> Result<AgentSetup, Fail> {
         approve_installed: false,
         has_own_statusline: false,
         chained: false,
-        statusline_preset: false,
         needs_trust: false,
         trust: None,
         bridge_path: paths::bridge_exe(home).to_string_lossy().into_owned(),
@@ -999,7 +731,6 @@ pub(crate) fn codex_setup_of(st: &AppState) -> Result<AgentSetup, Fail> {
         agent: CODEX.to_string(),
         admin_unavailable: crate::agents::codex::admin_unavailable(version.as_deref()),
         found: exe.is_some(),
-        not_found_note: None,
         version,
         exe_path: exe.map(|p| p.to_string_lossy().into_owned()),
         settings_path: hooks_path.to_string_lossy().into_owned(),
@@ -1011,7 +742,6 @@ pub(crate) fn codex_setup_of(st: &AppState) -> Result<AgentSetup, Fail> {
         approve_installed: false,
         has_own_statusline: false,
         chained: false,
-        statusline_preset: false,
         needs_trust: true,
         trust: None,
         bridge_path: paths::bridge_exe(home).to_string_lossy().into_owned(),
@@ -1070,7 +800,6 @@ pub(crate) fn agy_setup_of(st: &AppState) -> Result<AgentSetup, Fail> {
         agent: ANTIGRAVITY.to_string(),
         admin_unavailable: None,
         found: exe.is_some(),
-        not_found_note: None,
         version,
         exe_path: exe.map(|p| p.to_string_lossy().into_owned()),
         settings_path: settings_file.to_string_lossy().into_owned(),
@@ -1082,7 +811,6 @@ pub(crate) fn agy_setup_of(st: &AppState) -> Result<AgentSetup, Fail> {
         approve_installed: false,
         has_own_statusline: false,
         chained: false,
-        statusline_preset: false,
         needs_trust: false,
         trust: None,
         bridge_path: paths::bridge_exe(home).to_string_lossy().into_owned(),
@@ -1141,175 +869,12 @@ pub(crate) fn agy_setup_of(st: &AppState) -> Result<AgentSetup, Fail> {
     Ok(setup)
 }
 
-/// Qwen Code's setup: its user `settings.json`, read and never written here. A missing file reads as Qwen's default
-/// status line, a preset that Marshell leaves as it is.
-pub(crate) fn qwen_setup_of(st: &AppState) -> Result<AgentSetup, Fail> {
-    let home = &st.0.home;
-    let user_home = st.qwen_user_home()?;
-    let settings_path = st.qwen_settings_path(&user_home);
-    let exe = st.agent_exe_of(QWEN);
-    let version = st.agent_version(QWEN, exe.as_deref());
-    let (skill, skill_path, skill_problem) = st.skill_of(QWEN)?;
-
-    let mut setup = AgentSetup {
-        agent: QWEN.to_string(),
-        admin_unavailable: None,
-        found: exe.is_some(),
-        not_found_note: None,
-        version,
-        exe_path: exe.map(|p| p.to_string_lossy().into_owned()),
-        settings_path: settings_path.to_string_lossy().into_owned(),
-        skips_all: crate::agents::qwen::skips_all(&user_home),
-        hooks_path: None,
-        settings_state: SettingsState::Ok,
-        parse_error: None,
-        hooks: HookInstall::None,
-        approve_installed: false,
-        has_own_statusline: false,
-        chained: false,
-        statusline_preset: false,
-        needs_trust: false,
-        trust: None,
-        bridge_path: paths::bridge_exe(home).to_string_lossy().into_owned(),
-        snapshots_dir: paths::snapshots_dir(home).to_string_lossy().into_owned(),
-        skill,
-        skill_path,
-        skill_problem,
-    };
-
-    let text = match std::fs::read_to_string(&settings_path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == ErrorKind::NotFound => {
-            setup.settings_state = SettingsState::Missing;
-            // No file: Qwen shows its default preset status line.
-            setup.statusline_preset = true;
-            return Ok(setup);
-        }
-        Err(e) => {
-            setup.settings_state = SettingsState::Unparsable;
-            setup.parse_error = Some(ParseProblem {
-                line: 1,
-                message: e.to_string(),
-            });
-            return Ok(setup);
-        }
-    };
-    let settings = match (parse_problem(&text), read_value(&text)) {
-        (None, Ok(settings)) => settings,
-        (problem, _) => {
-            let (line, message) = problem.unwrap_or((1, "the file does not parse".to_string()));
-            setup.settings_state = SettingsState::Unparsable;
-            setup.parse_error = Some(ParseProblem { line, message });
-            return Ok(setup);
-        }
-    };
-    if std::fs::metadata(&settings_path).is_ok_and(|m| m.permissions().readonly()) {
-        setup.settings_state = SettingsState::ReadOnly;
-    }
-    let chain = std::fs::read_to_string(paths::statusline_chain(home, QWEN))
-        .ok()
-        .and_then(|t| read_value(&t).ok());
-    let found = qwen_hooks::inspect(&settings, chain.as_ref(), home);
-    setup.hooks = found.install;
-    setup.approve_installed = found.approve_installed;
-    setup.has_own_statusline = found.has_own_statusline;
-    setup.chained = found.chained;
-    setup.statusline_preset = found.preset_statusline;
-    Ok(setup)
-}
-
-/// Copilot CLI's setup: its `settings.json` and Marshell's `hooks/marshell.json`, read and never written here. There
-/// is no approve switch (decision 12).
-pub(crate) fn copilot_setup_of(st: &AppState) -> Result<AgentSetup, Fail> {
-    let home = &st.0.home;
-    let dir = st.copilot_user_home()?;
-    let (hooks_path, settings_path) = (copilot_hooks::hooks_path(&dir), copilot_hooks::settings_path(&dir));
-    let exe = st.agent_exe_of(COPILOT);
-    let version = st.agent_version(COPILOT, exe.as_deref());
-    // A PATH that holds only VS Code's launcher reads as not installed, and says why.
-    let not_found_note = (exe.is_none()
-        && matches!(
-            st.agent_finder(&[]).copilot_exe(),
-            Err(crate::agents::identify::Missing::Rejected { .. })
-        ))
-    .then(|| crate::agents::copilot::exe::SHIM_ONLY_NOTE.to_string());
-
-    // A file that can't be read as text reads as holding nothing, and the setup says so for the settings.
-    let hooks_text = std::fs::read_to_string(&hooks_path).ok();
-    let (settings_text, unreadable) = match std::fs::read_to_string(&settings_path) {
-        Ok(text) => (Some(text), None),
-        Err(e) if e.kind() == ErrorKind::NotFound => (None, None),
-        Err(e) => (None, Some(e.to_string())),
-    };
-    let chain_text = std::fs::read_to_string(paths::statusline_chain(home, COPILOT)).ok();
-    let (skill, skill_path, skill_problem) = st.skill_of(COPILOT)?;
-
-    let mut setup = AgentSetup {
-        agent: COPILOT.to_string(),
-        admin_unavailable: None,
-        found: exe.is_some(),
-        not_found_note,
-        version,
-        exe_path: exe.map(|p| p.to_string_lossy().into_owned()),
-        settings_path: settings_path.to_string_lossy().into_owned(),
-        skips_all: crate::agents::copilot::skips_all(settings_text.as_deref(), &|k| st.copilot_env(k)),
-        hooks_path: Some(hooks_path.to_string_lossy().into_owned()),
-        settings_state: SettingsState::Ok,
-        parse_error: None,
-        hooks: HookInstall::None,
-        approve_installed: false,
-        has_own_statusline: false,
-        chained: false,
-        statusline_preset: false,
-        needs_trust: false,
-        trust: None,
-        bridge_path: paths::bridge_exe(home).to_string_lossy().into_owned(),
-        snapshots_dir: paths::snapshots_dir(home).to_string_lossy().into_owned(),
-        skill,
-        skill_path,
-        skill_problem,
-    };
-    match (&settings_text, unreadable) {
-        (_, Some(message)) => {
-            setup.settings_state = SettingsState::Unparsable;
-            setup.parse_error = Some(ParseProblem { line: 1, message });
-        }
-        (None, None) => setup.settings_state = SettingsState::Missing,
-        (Some(text), None) => {
-            if let Some((line, message)) = parse_problem(text) {
-                setup.settings_state = SettingsState::Unparsable;
-                setup.parse_error = Some(ParseProblem { line, message });
-            } else if std::fs::metadata(&settings_path).is_ok_and(|m| m.permissions().readonly()) {
-                setup.settings_state = SettingsState::ReadOnly;
-            }
-        }
-    }
-    let chain_path = paths::statusline_chain(home, COPILOT);
-    let found = copilot_hooks::inspect(
-        &copilot_hooks::Files {
-            hooks_path: &hooks_path,
-            hooks_text: hooks_text.as_deref(),
-            settings_path: &settings_path,
-            settings_text: settings_text.as_deref(),
-            chain_path: Some(&chain_path),
-            chain_text: chain_text.as_deref(),
-        },
-        &Bridge::local(home),
-    );
-    setup.hooks = found.install;
-    setup.has_own_statusline = found.has_own_statusline;
-    setup.chained = found.chained;
-    Ok(setup)
-}
-
 pub async fn setup(State(st): State<AppState>, UrlPath(agent): UrlPath<String>) -> Result<Json<AgentSetup>, Fail> {
     let adapter = adapter(&agent)?;
     let setup = tokio::task::spawn_blocking(move || match adapter {
-        Adapter::Copilot => copilot_setup_of(&st),
         Adapter::Claude => setup_of(&st),
         Adapter::Codex => codex_setup_of(&st),
         Adapter::Antigravity => agy_setup_of(&st),
-        Adapter::Qwen => qwen_setup_of(&st),
     })
     .await
     .map_err(failed)??;
@@ -1324,7 +889,7 @@ pub async fn wsl_distros(State(st): State<AppState>) -> Json<WslDistros> {
     })
 }
 
-/// Which of the agent CLIs Marshell can start are on this machine, in the order claude, codex, antigravity, qwen, copilot.
+/// Which of the agent CLIs Marshell can start are on this machine, in the order claude, codex, antigravity.
 pub async fn found(State(st): State<AppState>) -> Result<Json<Vec<AgentFound>>, Fail> {
     let list = tokio::task::spawn_blocking(move || found_exes(&st))
         .await
@@ -1332,12 +897,12 @@ pub async fn found(State(st): State<AppState>) -> Result<Json<Vec<AgentFound>>, 
     Ok(Json(list))
 }
 
-/// Each agent CLI, in the order claude, codex, antigravity, qwen, copilot, with the program that was found. Looks for
+/// Each agent CLI, in the order claude, codex, antigravity, with the program that was found. Looks for
 /// programs, so callers go through `spawn_blocking`.
 fn found_exes(st: &AppState) -> Vec<AgentFound> {
     let profiles = st.0.profiles.lock().unwrap().profiles.clone();
     let finder = st.agent_finder(&[]);
-    ["claude", "codex", "antigravity", "qwen", "copilot"]
+    ["claude", "codex", "antigravity"]
         .into_iter()
         .map(|agent| {
             let exe = st.adapter_exe(&profiles, agent, &finder);
@@ -1437,39 +1002,11 @@ fn account_of(st: &AppState, agent: &str, kind: Adapter) -> AccountStatus {
         email: None,
         plan: None,
         method: None,
-        last_account: None,
-        token_env: None,
         checked_ms: 0,
     };
     match kind {
         // Antigravity has no status command, so nothing is run.
         Adapter::Antigravity => status.sign_in = SignIn::NoCommand,
-        // Copilot CLI has no status command: its own config file names the last account, and the environment may
-        // hold a token. Only the login, the host and the variable's name go out.
-        Adapter::Copilot => {
-            status.sign_in = SignIn::NoCommand;
-            status.last_account = st
-                .copilot_dir()
-                .and_then(|dir| std::fs::read_to_string(dir.join("config.json")).ok())
-                .and_then(|text| crate::agents::copilot::last_account(&text));
-            status.token_env = crate::agents::copilot::token_env(&|k| st.copilot_env(k)).map(str::to_string);
-        }
-        Adapter::Qwen => {
-            status.sign_in = SignIn::NoCommand;
-            let selected = |path: &Path| {
-                let text = std::fs::read_to_string(path).ok()?;
-                if parse_problem(&text).is_some() {
-                    return None;
-                }
-                read_value(&text)
-                    .ok()?
-                    .pointer("/security/auth/selectedType")?
-                    .as_str()
-                    .map(crate::agents::qwen::auth_label)
-            };
-            let system = st.qwen_system_settings_path();
-            status.method = selected(&system).or_else(|| selected(&st.qwen_settings_path(&st.qwen_user_home().ok()?)));
-        }
         Adapter::Claude => {
             if let Some(exe) = st.agent_exe_of(agent)
                 && let Some((code, out)) = (st.0.status_runner)(&exe, &["auth", "status"])
@@ -1504,7 +1041,7 @@ pub async fn settings_view(
     Ok(Json(view))
 }
 
-/// Where an agent's user settings file is, and Claude's managed settings or Qwen's system settings.
+/// Where an agent's user settings file is, and Claude's managed settings.
 pub(super) fn settings_file(st: &AppState, kind: Adapter) -> Result<(PathBuf, Option<(PathBuf, Value)>), Fail> {
     let no_home = || failed("the user's home folder is not known");
     Ok(match kind {
@@ -1521,11 +1058,6 @@ pub(super) fn settings_file(st: &AppState, kind: Adapter) -> Result<(PathBuf, Op
         }
         Adapter::Codex => (st.codex_dir().ok_or_else(no_home)?.join("config.toml"), None),
         Adapter::Antigravity => (agy::settings_path(&st.agy_user_home()?), None),
-        Adapter::Qwen => {
-            let system = st.qwen_system_settings_path();
-            (st.qwen_settings_path(&st.qwen_user_home()?), read_managed(&[system]))
-        }
-        Adapter::Copilot => (copilot_hooks::settings_path(&st.copilot_user_home()?), None),
     })
 }
 
@@ -1642,8 +1174,6 @@ fn settings_plan_of(
         Adapter::Claude => "Change Claude Code settings",
         Adapter::Codex => "Change Codex settings",
         Adapter::Antigravity => "Change Antigravity settings",
-        Adapter::Qwen => "Change Qwen Code settings",
-        Adapter::Copilot => "Change Copilot CLI settings",
     };
     let cs = ChangeSet {
         title: title.to_string(),
@@ -1789,9 +1319,6 @@ fn raw_op(agent: &str, view: &AgentSettingsView, had_bom: bool, crlf: bool, text
     let body = text.trim_start_matches('\u{feff}');
     if let Some(line) = text_problem(agent, body) {
         return Err(unprocessable(format!("The text doesn't parse at line {line}.")));
-    }
-    if matches!(agent, "qwen" | "copilot") && json_repeats_a_key(body) {
-        return Err(unprocessable("Raw editing is off: a key appears twice in this file."));
     }
     if agent == "antigravity" {
         let before = view.text.as_deref().and_then(|t| top_value(t, "enableTelemetry"));
@@ -1989,22 +1516,6 @@ pub(super) fn undo_snapshot(st: &AppState, info: &SnapshotInfo) -> Result<ApplyR
 /// The plan that sets up `adapter`'s hooks for Windows: the same one the Agents dialog's "Set up" makes. It puts the
 /// bridge back first when `want` asks for status hooks and it is missing.
 pub(crate) fn hook_install_changes(st: &AppState, adapter: Adapter, want: &HookPlanRequest) -> Result<ChangeSet, Fail> {
-    hook_install_changes_with(st, adapter, want, false)
-}
-
-/// `hook_install_changes` for Copilot CLI, except that a hooks file that parses and isn't Marshell's is replaced with
-/// Marshell's hooks. Only the Doctor's fix, which a person picks, asks for it.
-pub(crate) fn copilot_install_over_changes(st: &AppState, want: &HookPlanRequest) -> Result<ChangeSet, Fail> {
-    hook_install_changes_with(st, Adapter::Copilot, want, true)
-}
-
-/// `replace_foreign` matters only to Copilot CLI, whose hooks file is wholly Marshell's.
-fn hook_install_changes_with(
-    st: &AppState,
-    adapter: Adapter,
-    want: &HookPlanRequest,
-    replace_foreign: bool,
-) -> Result<ChangeSet, Fail> {
     match adapter {
         Adapter::Claude => {
             let inputs = st.inputs()?;
@@ -2041,31 +1552,6 @@ fn hook_install_changes_with(
                 &Bridge::local(&st.0.home),
                 want,
             )
-        }
-        Adapter::Qwen => {
-            let inputs = st.qwen_inputs()?;
-            st.ensure_bridge(want)?;
-            qwen_hooks::install_plan(
-                &inputs.settings_path,
-                &inputs.user_home,
-                inputs.text.as_deref(),
-                inputs.chain_text.as_deref(),
-                Some(&paths::statusline_chain(&st.0.home, QWEN)),
-                &Bridge::local(&st.0.home),
-                want,
-            )
-        }
-        Adapter::Copilot => {
-            let inputs = st.copilot_inputs()?;
-            st.ensure_bridge(want)?;
-            let plan = if replace_foreign {
-                copilot_hooks::install_plan_over
-            } else if inputs.kept {
-                copilot_hooks::install_plan_kept
-            } else {
-                copilot_hooks::install_plan
-            };
-            plan(&inputs.files(), &Bridge::local(&st.0.home), want)
         }
     }
     .map_err(|e| refused(&e))
@@ -2198,41 +1684,6 @@ pub async fn remove_plan(
                 statusline_left: false,
             })
         }
-        (Adapter::Qwen, None) => {
-            let inputs = st.qwen_inputs()?;
-            let plan = qwen_hooks::remove_plan(
-                &inputs.settings_path,
-                &inputs.user_home,
-                inputs.text.as_deref(),
-                inputs.chain_text.as_deref(),
-                Some(&paths::statusline_chain(&st.0.home, QWEN)),
-                None,
-            )
-            .map_err(|e| refused(&e))?;
-            Ok(RemovePreview {
-                preview: st.0.config.preview(plan.changes),
-                statusline_left: plan.statusline_left,
-            })
-        }
-        (Adapter::Copilot, None) => {
-            let inputs = st.copilot_inputs()?;
-            let files = inputs.files();
-            let (plan, preview) = if inputs.kept {
-                // With Marshell's entries out, the kept file is the person's alone: `managed.json` stops naming it.
-                let plan = copilot_hooks::remove_plan_kept(&files, None).map_err(|e| refused(&e))?;
-                let handed_back = [files.hooks_path.to_path_buf()];
-                let preview = st.0.config.preview_handing_back(plan.changes.clone(), &handed_back);
-                (plan, preview)
-            } else {
-                let plan = copilot_hooks::remove_plan(&files, None).map_err(|e| refused(&e))?;
-                let preview = st.0.config.preview(plan.changes.clone());
-                (plan, preview)
-            };
-            Ok(RemovePreview {
-                preview,
-                statusline_left: plan.statusline_left,
-            })
-        }
     })
     .await
     .map_err(failed)??;
@@ -2363,7 +1814,7 @@ mod tests {
     }
 
     fn at(n: u64) -> VersionStamp {
-        (Some(secs(n)), None)
+        Some(secs(n))
     }
 
     #[test]
@@ -2416,76 +1867,20 @@ mod tests {
         assert_eq!(runs.get(), 2);
     }
 
-    /// Sets a folder's modified time; Windows opens a directory only with backup semantics.
-    fn set_dir_modified(dir: &Path, when: SystemTime) {
-        let mut options = std::fs::OpenOptions::new();
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            options.write(true).custom_flags(0x0200_0000); // FILE_FLAG_BACKUP_SEMANTICS
-        }
-        #[cfg(not(windows))]
-        options.read(true);
-        options.open(dir).unwrap().set_modified(when).unwrap();
-    }
-
+    /// An executable left as it was keeps its version cached.
     #[test]
-    fn a_qwen_self_update_that_keeps_the_wrapper_is_read_again() {
+    fn an_unchanged_executable_is_read_once() {
         let tmp = tempfile::tempdir().unwrap();
-        let wrapper = tmp.path().join("bin").join("qwen.cmd");
-        let package = tmp.path().join("qwen-code");
-        std::fs::create_dir_all(wrapper.parent().unwrap()).unwrap();
-        std::fs::write(&wrapper, "@echo off").unwrap();
-        std::fs::create_dir(&package).unwrap();
-        set_dir_modified(&package, secs(1_000_000));
-        std::fs::File::options()
-            .write(true)
-            .open(&wrapper)
-            .unwrap()
-            .set_modified(secs(500_000))
-            .unwrap();
-
+        let exe = tmp.path().join("codex.cmd");
+        std::fs::write(&exe, "").unwrap();
         let cache = Mutex::new(HashMap::new());
         let runs = Cell::new(0);
-        let read = |version: &'static str| {
-            let package = package_dir_of_qwen(&wrapper);
-            let stamp = version_stamp(&wrapper, package.as_deref());
-            cached_version(&cache, &wrapper, stamp, || {
-                runs.set(runs.get() + 1);
-                Some(version.to_string())
-            })
-        };
-        assert_eq!(read("0.14.0").as_deref(), Some("0.14.0"));
-        assert_eq!(read("0.14.0").as_deref(), Some("0.14.0"));
-        assert_eq!(runs.get(), 1);
-
-        // The self-update swaps the package folder and leaves the wrapper untouched.
-        std::fs::remove_dir(&package).unwrap();
-        std::fs::create_dir(&package).unwrap();
-        set_dir_modified(&package, secs(2_000_000));
-        assert_eq!(read("0.15.0").as_deref(), Some("0.15.0"));
-        assert_eq!(runs.get(), 2);
-        assert_eq!(read("0.15.0").as_deref(), Some("0.15.0"));
-        assert_eq!(runs.get(), 2);
-
-        // An npm global install keeps the package under node_modules next to the shim.
-        let npm = tmp.path().join("global").join("npm");
-        let shim = npm.join("qwen.cmd");
-        let npm_package = npm.join("node_modules").join("@qwen-code").join("qwen-code");
-        std::fs::create_dir_all(&npm_package).unwrap();
-        assert_eq!(package_dir_of_qwen(&shim), Some(npm_package));
-
-        // Another agent has no package folder to look at, so its version stays cached.
-        let other = tmp.path().join("other").join("codex.cmd");
-        std::fs::create_dir_all(other.parent().unwrap()).unwrap();
-        std::fs::write(&other, "").unwrap();
-        let other_runs = Cell::new(0);
         let ask = || {
-            other_runs.set(other_runs.get() + 1);
+            runs.set(runs.get() + 1);
             Some("1.0.0".to_string())
         };
-        cached_version(&cache, &other, version_stamp(&other, None), ask);
-        cached_version(&cache, &other, version_stamp(&other, None), ask);
-        assert_eq!(other_runs.get(), 1);
+        cached_version(&cache, &exe, version_stamp(&exe), ask);
+        cached_version(&cache, &exe, version_stamp(&exe), ask);
+        assert_eq!(runs.get(), 1);
     }
 }

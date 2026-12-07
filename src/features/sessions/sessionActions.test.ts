@@ -9,9 +9,9 @@ const endpoint = { port: 1, token: "t", platform: "windows" } as Endpoint;
 const info = (tab_id: string): SessionInfo => ({ tab_id, name: tab_id, agent: null, profile_id: "pwsh", cwd: "C:/x", project: "C:/x", state: { kind: "running" } }) as SessionInfo;
 
 describe("the core's session command", () => {
-  const row = { ...info("a"), agent: "qwen", mode: "manual" } as SessionInfo;
+  const row = { ...info("a"), agent: "claude", mode: "manual" } as SessionInfo;
   it("the restart bar shows the command it was given", async () => {
-    const resumeCommand = vi.fn().mockResolvedValue({ ok: true, command: "qwen --resume chat-123 --approval-mode plan", form: "by_id" });
+    const resumeCommand = vi.fn().mockResolvedValue({ ok: true, command: "claude --resume chat-123 --permission-mode plan", form: "by_id" });
     const actions = new SessionActions({
       api: { close: vi.fn(), reopen: vi.fn(), rename: vi.fn(), reorder: vi.fn(), resume: vi.fn(), restart: vi.fn(), pause: vi.fn(), cont: vi.fn(), resumeCommand },
       context: () => ({ endpoint, infos: [row], selectedId: "a" }),
@@ -19,27 +19,27 @@ describe("the core's session command", () => {
     });
     expect(actions.askRestart("a", "plan")).toBe(true);
     expect(actions.getState().restarting).toBeNull();
-    await vi.waitFor(() => expect(actions.getState().restarting?.command).toBe("qwen --resume chat-123 --approval-mode plan"));
+    await vi.waitFor(() => expect(actions.getState().restarting?.command).toBe("claude --resume chat-123 --permission-mode plan"));
     expect(resumeCommand).toHaveBeenCalledWith(endpoint, "a", { for: "restart", mode: "plan" });
-    expect(restartBarText(row, "plan", false, false, actions.getState().restarting?.command)).toBe("Restart x · a in Plan? It ends and runs qwen --resume chat-123 --approval-mode plan.");
+    expect(restartBarText(row, "plan", false, false, actions.getState().restarting?.command)).toBe("Restart x · a in Plan? It ends and runs claude --resume chat-123 --permission-mode plan.");
   });
   it("the resume bar shows the command it was given", async () => {
-    const request = vi.fn().mockResolvedValue({ ok: true, command: "qwen --resume chat-123 --approval-mode default", form: "by_id" });
+    const request = vi.fn().mockResolvedValue({ ok: true, command: "claude --resume chat-123 --permission-mode manual", form: "by_id" });
     const command = await fetchSessionCommand(endpoint, "a", { for: "resume" }, request);
     expect(request).toHaveBeenCalledWith(endpoint, "a", { for: "resume" });
-    expect(sessionResumeCommand(row, "PowerShell", command)).toBe("qwen --resume chat-123 --approval-mode default");
+    expect(sessionResumeCommand(row, "PowerShell", command)).toBe("claude --resume chat-123 --permission-mode manual");
   });
   it("falls back to the local text", async () => {
     const request = vi.fn().mockRejectedValue(new Error("offline"));
     const command = await fetchSessionCommand(endpoint, "a", { for: "resume" }, request);
-    expect(sessionResumeCommand(row, "PowerShell", command)).toBe("qwen --continue --approval-mode default");
-    expect(restartBarText(row, "plan", false, false, command)).toBe("Restart x · a in Plan? It ends and runs qwen --continue --approval-mode plan.");
+    expect(sessionResumeCommand(row, "PowerShell", command)).toBe("claude --continue --permission-mode manual");
+    expect(restartBarText(row, "plan", false, false, command)).toBe("Restart x · a in Plan? It ends and runs claude --continue --permission-mode plan.");
   });
   it("falls back to the local text when the core does not answer in time", async () => {
     const request = vi.fn().mockReturnValue(new Promise(() => {}));
     const command = await fetchSessionCommand(endpoint, "a", { for: "resume" }, request, 20);
     expect(command).toBeUndefined();
-    expect(sessionResumeCommand(row, "PowerShell", command)).toBe("qwen --continue --approval-mode default");
+    expect(sessionResumeCommand(row, "PowerShell", command)).toBe("claude --continue --permission-mode manual");
   });
   it("an unanswered fetch still opens the restart bar after two seconds", async () => {
     vi.useFakeTimers();
@@ -79,7 +79,7 @@ describe("the core's session command", () => {
     expect(actions.getState().restartLoading).toBe("a");
     if (action === "cancel") actions.cancelRestart();
     else actions.dispose();
-    finish({ ok: true, command: "qwen --resume stale", form: "by_id" });
+    finish({ ok: true, command: "claude --resume stale", form: "by_id" });
     await result;
     await Promise.resolve();
     expect(actions.getState().restarting).toBeNull();
@@ -96,7 +96,7 @@ describe("the core's session command", () => {
     });
     actions.askRestart("a", "plan");
     currentEndpoint = { ...endpoint, port: 2 };
-    finish({ ok: true, command: "qwen --resume stale", form: "by_id" });
+    finish({ ok: true, command: "claude --resume stale", form: "by_id" });
     await result;
     await Promise.resolve();
     expect(actions.getState().restarting).toBeNull();

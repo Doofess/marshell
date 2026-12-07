@@ -27,6 +27,16 @@ fn sleeper_profile() -> marshell_protocol::api::Profile {
     }
 }
 
+/// Prints the line it was given (`print -c <line>`) and exits, so the screen shows what a start ran.
+fn printer_profile() -> marshell_protocol::api::Profile {
+    marshell_protocol::api::Profile {
+        id: "printer".into(),
+        name: "Printer".into(),
+        command: vec![env!("CARGO_BIN_EXE_fake-agent").into(), "print".into()],
+        ..sleeper_profile()
+    }
+}
+
 fn state_in(home: &Path) -> AppState {
     common::tie_children_to_test();
     AppState::new(
@@ -34,8 +44,10 @@ fn state_in(home: &Path) -> AppState {
         PORT,
         vec![ORIGIN.into()],
         home.to_path_buf(),
-        vec![sleeper_profile()],
+        vec![sleeper_profile(), printer_profile()],
     )
+    // Every program is "found" by name; nothing is run but the profile's own program.
+    .with_agent_path(|command| Some(std::path::PathBuf::from(command)))
 }
 
 fn api(method: &str, path: &str, body: Option<serde_json::Value>) -> Request<Body> {
@@ -217,6 +229,145 @@ async fn a_saved_split_reopens_on_its_focused_session() {
     let doc = json_of(res).await;
     assert_eq!(doc["view"]["panes"], serde_json::json!(["t3"]));
     assert_eq!(doc["view"]["active"], 0);
+}
+
+/// Waits until `tab`'s screen holds `needle`.
+async fn wait_for_screen(state: &AppState, tab: &str, needle: &str) {
+    let start = Instant::now();
+    loop {
+        let screen = state.session(tab).map(|s| s.peek(24).join("\n")).unwrap_or_default();
+        if screen.contains(needle) {
+            return;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "{needle:?} never showed; screen: {screen:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+/// An "Ended last time" tab of a recognised harness, saved by the old launcher with a mode, lists with no mode before
+/// anything starts it; a supported harness's tab keeps its own.
+#[tokio::test]
+async fn an_ended_recognised_harness_tab_lists_with_no_mode() {
+    let home = tempfile::tempdir().unwrap();
+    let tab = |id: &str, agent: &str| {
+        serde_json::json!({
+            "tab_id": id, "name": id, "agent": agent, "mode": "manual", "profile_id": "printer", "cwd": "",
+        })
+    };
+    let saved = serde_json::json!({
+        "version": 1,
+        "tabs": [tab("tq", "qwen"), tab("tc", "copilot"), tab("tu", "cursor"), tab("tk", "claude")],
+        "view": { "panes": [null], "active": 0, "sidebar": "expanded", "sidebar_width": 288, "shell_hidden": false, "grouped": false },
+        "launcher": {}
+    });
+    std::fs::write(home.path().join("layout.json"), saved.to_string()).unwrap();
+    let state = state_in(home.path());
+    let app = router(state);
+    let rows = sessions(&app).await;
+    let mode_of = |id: &str| {
+        rows["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["tab_id"] == id)
+            .unwrap_or_else(|| panic!("{id} is not listed: {rows}"))["mode"]
+            .clone()
+    };
+    for id in ["tq", "tc", "tu"] {
+        assert!(mode_of(id).is_null(), "{id}: {rows}");
+    }
+    assert_eq!(mode_of("tk"), "manual");
+}
+
+/// Tabs of recognised harnesses saved by the old launcher with a mode ("Ended last time" after a restart of Marshell)
+/// start again as their plain command, in their folder, with the mode dropped: Resume, and Reopen once closed.
+#[tokio::test]
+async fn an_ended_recognised_harness_tab_starts_again_as_its_plain_command() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let cwd = work.path().to_string_lossy().into_owned();
+    let tab = |id: &str, agent: &str, mode: &str| {
+        serde_json::json!({
+            "tab_id": id, "name": id, "agent": agent, "mode": mode, "profile_id": "printer", "cwd": cwd,
+        })
+    };
+    let saved = serde_json::json!({
+        "version": 1,
+        "tabs": [tab("tq", "qwen", "manual"), tab("tc", "copilot", "plan"), tab("tu", "cursor", "manual")],
+        "view": { "panes": [null], "active": 0, "sidebar": "expanded", "sidebar_width": 288, "shell_hidden": false, "grouped": false },
+        "launcher": {}
+    });
+    std::fs::write(home.path().join("layout.json"), saved.to_string()).unwrap();
+    let state = state_in(home.path());
+    let app = router(state.clone());
+    let rows = sessions(&app).await;
+    assert_eq!(rows["sessions"][0]["state"]["kind"], "ended");
+
+    for (id, program) in [("tq", "qwen"), ("tc", "copilot"), ("tu", "cursor-agent")] {
+        let res = app
+            .clone()
+            .oneshot(api(
+                "POST",
+                &format!("/v1/sessions/{id}/resume"),
+                Some(serde_json::json!({ "cols": 80, "rows": 24 })),
+            ))
+            .await
+            .unwrap();
+        let status = res.status();
+        assert_eq!(status, StatusCode::OK, "{id}: {}", json_of(res).await);
+        wait_for_screen(&state, id, &format!("-c {program}; printf")).await;
+        let rows = sessions(&app).await;
+        let row = rows["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["tab_id"] == id)
+            .unwrap();
+        assert!(row["mode"].is_null(), "{id}: {row}");
+        assert_eq!(row["cwd"], cwd.as_str());
+    }
+
+    // Closed, then reopened: a new row of the same harness, its plain command again, no mode.
+    state
+        .registry()
+        .set_mode("tu", Some(marshell_protocol::api::SessionMode::Manual));
+    let res = app
+        .clone()
+        .oneshot(api("DELETE", "/v1/sessions/tu", None))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    let res = app
+        .clone()
+        .oneshot(api(
+            "POST",
+            "/v1/sessions/reopen",
+            Some(serde_json::json!({ "tab_id": "tu" })),
+        ))
+        .await
+        .unwrap();
+    let status = res.status();
+    let reopened = json_of(res).await;
+    assert_eq!(status, StatusCode::OK, "{reopened}");
+    let new_tab = reopened["tab_id"].as_str().unwrap();
+    wait_for_screen(&state, new_tab, "-c cursor-agent; printf").await;
+    let rows = sessions(&app).await;
+    let row = rows["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["tab_id"] == new_tab)
+        .unwrap();
+    assert_eq!(row["agent"], "cursor");
+    assert!(row["mode"].is_null(), "{row}");
+    for row in sessions(&app).await["sessions"].as_array().unwrap() {
+        if let Some(session) = state.remove_session(row["tab_id"].as_str().unwrap()) {
+            session.force_kill();
+        }
+    }
 }
 
 #[tokio::test]

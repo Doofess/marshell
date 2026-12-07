@@ -92,7 +92,15 @@ fn poll(
     engine.set_view(state.effective_view(), now);
     let holds = state.holds().views();
     let settings = state.notify_settings();
-    let mut requests = engine.observe(snapshot, &holds, &settings, minute, now);
+    // A harness launched from the launcher runs in a shell that stays when it exits: only the registry's end mark
+    // knows, and a change to it is not broadcast, so it is read on every tick.
+    let launched_exited: std::collections::HashSet<String> = snapshot
+        .sessions
+        .iter()
+        .filter(|s| state.registry().harness_running(&s.tab_id) == Some(false))
+        .map(|s| s.tab_id.clone())
+        .collect();
+    let mut requests = engine.observe(snapshot, &holds, &launched_exited, &settings, minute, now);
     requests.extend(engine.tick(&settings, minute, now));
     if state.notify_paused() {
         engine.discard_pending();
@@ -145,7 +153,6 @@ mod tests {
                     seven_day_pct: None,
                     subagents: 0,
                     subagents_finished: 0,
-                    last_turn_event_ms: 0,
                 }),
                 preset: None,
                 ports: Vec::new(),
@@ -271,7 +278,7 @@ mod tests {
             crate::registry::Relaunch {
                 elevated: false,
                 profile_id: "pwsh".into(),
-                agent: Some("grok".into()),
+                agent: Some("codex".into()),
                 cwd: "C:/work".into(),
                 mode: None,
                 name: "A".into(),
@@ -332,5 +339,114 @@ mod tests {
         assert_eq!(state.effective_view(), view);
         assert!(poll(&state, &mut engine, &snapshot(LiveState::Working, 3), 720, at(33)).is_empty());
         assert!(poll(&state, &mut engine, &snapshot(LiveState::Done, 4), 720, at(64)).is_empty());
+    }
+
+    fn launched(tab: &str, agent: Option<&str>) -> crate::registry::Relaunch {
+        crate::registry::Relaunch {
+            elevated: false,
+            profile_id: "pwsh".into(),
+            agent: agent.map(String::from),
+            cwd: "C:/work".into(),
+            mode: None,
+            name: tab.into(),
+            preset: None,
+        }
+    }
+
+    /// A recognised harness gets no "needs you": its row and the tray show no attention, so its bell or OSC 9/777 raises
+    /// none, launched as one or typed into a shell, and no banner, sound or flash. A supported harness's bell and a plain
+    /// program's still do.
+    #[test]
+    fn a_recognised_harnesss_bell_or_notification_raises_no_attention_or_notification() {
+        let home = tempfile::tempdir().unwrap();
+        let state = AppState::new("t".into(), 1, vec![], home.path().into(), vec![]);
+        let reg = state.registry();
+        reg.reserve("grok", launched("grok", Some("grok")));
+        reg.reserve("typed", launched("typed", None));
+        let generation = reg.generation("typed").unwrap();
+        reg.mark("typed", crate::pty::Mark::Executed, &state.effective_view());
+        reg.set_foreground(
+            "typed",
+            generation,
+            Some(marshell_protocol::api::Foreground {
+                program: "grok".into(),
+                command_line: None,
+                agent: Some("grok".into()),
+            }),
+        );
+        reg.reserve("codex", launched("codex", Some("codex")));
+        reg.reserve("plain", launched("plain", None));
+        reg.mark("plain", crate::pty::Mark::Executed, &state.effective_view());
+        let start = Instant::now();
+        let at = |secs| start + Duration::from_secs(secs);
+        let mut engine = engine::Engine::starting_at(start);
+        // The first look only records.
+        assert!(poll(&state, &mut engine, &reg.snapshot(), 720, at(0)).is_empty());
+        let attention = |tab: &str| {
+            let rows = reg.snapshot().sessions;
+            rows.into_iter().find(|s| s.tab_id == tab).unwrap().attention
+        };
+        for tab in ["grok", "typed"] {
+            reg.mark(tab, crate::pty::Mark::Bell, &state.effective_view());
+            reg.mark(
+                tab,
+                crate::pty::Mark::Notify(Some("Done?".into())),
+                &state.effective_view(),
+            );
+            assert_eq!(attention(tab), None, "{tab}");
+        }
+        for secs in [1, 5, 70, 130] {
+            assert!(
+                poll(&state, &mut engine, &reg.snapshot(), 720, at(secs)).is_empty(),
+                "{secs}"
+            );
+        }
+        // A supported harness's bell and a plain program's are still "needs you". (The one earlier may also be
+        // reminded of by then: only the tab's own banner is looked for.)
+        for (tab, secs) in [("codex", 200), ("plain", 400)] {
+            reg.mark(tab, crate::pty::Mark::Bell, &state.effective_view());
+            assert!(attention(tab).is_some(), "{tab}");
+            let told = poll(&state, &mut engine, &reg.snapshot(), 720, at(secs));
+            let own = told
+                .iter()
+                .find(|r| r.banner.as_ref().and_then(|b| b.tab_id.as_deref()) == Some(tab));
+            assert_eq!(own.and_then(|r| r.sound), Some(SoundKind::NeedsYou), "{tab}: {told:?}");
+        }
+    }
+
+    /// A bell's attention from before a recognised harness came to the front goes with it: the row and the tray show
+    /// none, so no reminder sound is left to come for it.
+    #[test]
+    fn attention_from_before_a_recognised_harness_came_to_the_front_leaves_no_reminder() {
+        let home = tempfile::tempdir().unwrap();
+        let state = AppState::new("t".into(), 1, vec![], home.path().into(), vec![]);
+        let reg = state.registry();
+        reg.reserve("shell", launched("shell", None));
+        let generation = reg.generation("shell").unwrap();
+        reg.mark("shell", crate::pty::Mark::Executed, &state.effective_view());
+        let start = Instant::now();
+        let at = |secs| start + Duration::from_secs(secs);
+        let mut engine = engine::Engine::starting_at(start);
+        // The first look only records.
+        assert!(poll(&state, &mut engine, &reg.snapshot(), 720, at(0)).is_empty());
+        reg.mark("shell", crate::pty::Mark::Bell, &state.effective_view());
+        let told = poll(&state, &mut engine, &reg.snapshot(), 720, at(1));
+        assert_eq!(told.len(), 1);
+        assert_eq!(told[0].sound, Some(SoundKind::NeedsYou));
+        // A script starts Grok: nobody typed, so nothing else took the attention.
+        reg.set_foreground(
+            "shell",
+            generation,
+            Some(marshell_protocol::api::Foreground {
+                program: "grok".into(),
+                command_line: None,
+                agent: Some("grok".into()),
+            }),
+        );
+        for secs in [5, 70, 130, 400] {
+            let told = poll(&state, &mut engine, &reg.snapshot(), 720, at(secs));
+            assert!(told.is_empty(), "{secs}: {told:?}");
+        }
+        assert_eq!(reg.snapshot().sessions[0].attention, None);
     }
 }

@@ -87,6 +87,16 @@ Where the text below disagrees with this list, this list wins. `docs/PLAN.md` ho
 
 Body updated 2026-10-10 to match the Amendments and docs/PLAN.md; PLAN is the detailed source.
 
+## Amendment (2026-12-06, approved by the owner)
+
+Where the text below says "agent CLI", "agent CLIs" or names the CLIs Marshell supports, this amendment wins. The details are in `docs/PLAN.md` ("Slice #350 decisions (2026-12-06)") and `docs/adr/0004-three-supported-harnesses-and-recognised-ones.md`. The original lines are unchanged.
+
+- **Word.** A coding-agent program Marshell runs is a **harness** (`GLOSSARY.md`). The docs and the screens say "harness"; the code keeps "agent" (`docs/adr/0003-code-keeps-agent-names-for-harnesses.md`).
+- **Supported harnesses.** Marshell fully supports three: Claude Code, Codex CLI and Antigravity. Each gets an adapter, hooks, configuration through the config service, History and the Doctor. DeepSeek's `dsh` is to join them in a slice of its own.
+  - *Amendment (2026-12-07, the owner's word):* `dsh` was dropped. Its terminal UI is third party, and you have to set it up yourself. A harness is now recognised only if its vendor offers an official install of a CLI that starts a terminal UI (`docs/adr/0005-recognised-harnesses-need-an-official-install.md`).
+- **Recognised harnesses.** Copilot CLI, Qwen Code, Cursor, opencode, Amp, Grok, Kimi, Aider and Crush. Marshell detects and labels each with its mark, colour and name, starts it from the launcher, notifies when it stops and later shows its basic information. It never hooks one, writes its configuration, reads its history or checks it in the Doctor.
+- **Any other program** still works with reduced status, as the brief promises.
+
 ## How to use this
 
 Everything from section 1 down is the prompt. Paste it whole into Claude Code once it is in plan mode.

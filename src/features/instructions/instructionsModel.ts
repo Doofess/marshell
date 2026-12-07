@@ -7,7 +7,7 @@ import { CLI_NAME } from "../onboarding/consent";
 import type { CliId } from "../onboarding/types";
 
 /** The CLIs in Marshell's order. */
-const CLIS: CliId[] = ["claude", "codex", "antigravity", "qwen", "copilot"];
+const CLIS: CliId[] = ["claude", "codex", "antigravity"];
 const inOrder = (clis: string[]) => [...CLIS.filter((c) => clis.includes(c)), ...clis.filter((c) => !(CLIS as string[]).includes(c))];
 
 /** What the editor holds for one doc. */
@@ -35,7 +35,7 @@ export const draftOf = (doc: LibraryDoc): Draft => ({
   hash: doc.hash,
 });
 
-/** A new doc: a user doc is for the CLIs found on this PC, a project doc for all five (decision 10). */
+/** A new doc: a user doc is for the CLIs found on this PC, a project doc for all of Marshell's CLIs (decision 10). */
 export const newDraft = (scope: DocScope, found: string[]): Draft => ({
   scope,
   name: "",
@@ -71,16 +71,10 @@ export function toSave(d: Draft, project: string | null): DocSave {
   return s;
 }
 
-/** In a project doc Copilot CLI reads Claude Code's copy, so it can't be unticked while Claude Code is ticked. */
-export const copilotLocked = (d: Draft): boolean => d.scope === "project" && d.clis.includes("claude") && d.clis.includes("copilot");
-
 /** Ticks or unticks a CLI (decision 51). */
 export function toggleCli(d: Draft, cli: string): Draft {
-  if (cli === "copilot" && copilotLocked(d)) return d;
   if (d.clis.includes(cli)) return { ...d, clis: d.clis.filter((c) => c !== cli) };
-  const next = [...d.clis, cli];
-  if (cli === "claude" && d.scope === "project" && !next.includes("copilot")) next.push("copilot");
-  return { ...d, clis: inOrder(next) };
+  return { ...d, clis: inOrder([...d.clis, cli]) };
 }
 
 /** The bar over the page; null when there is nothing to say. */

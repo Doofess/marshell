@@ -1,13 +1,13 @@
 use super::AppState;
 use super::agents::install_kind_of;
 use crate::agents::codex::supports_no_daemon;
-use crate::agents::identify::{Missing, find};
+use crate::agents::identify::Missing;
 use crate::agents::install::update_argv;
 use crate::agents::manifest::mode_label;
 use crate::agents::presets::{self, PresetLaunch};
 use crate::auth;
 use crate::profiles::detect::{
-    Program, ResumeTarget, agent_command, build_line, default_shell, line_argv, mode_args, new_session_args,
+    Program, ResumeTarget, agent_command, build_line, default_shell, line_argv, line_argv_with_end, mode_args,
     resume_args,
 };
 use crate::pty::{FreezeError, Session, SpawnSpec};
@@ -33,17 +33,20 @@ type ApiError = (StatusCode, String);
 /// The profile id of a session started from an explicit `shell` argv.
 const CUSTOM_PROFILE: &str = "custom";
 
-/// The name an agent session gets when the request names none.
-/// None for an id that is not a launcher agent; callers validate the id first.
+/// The name an agent session gets when the request names none: a supported harness's, or a recognised harness's
+/// program name (`GLOSSARY.md`). None for any other id; callers validate the id first.
 pub(super) fn agent_display_name(agent: &str) -> Option<&'static str> {
     match agent {
         "claude" => Some("Claude Code"),
         "codex" => Some("Codex"),
         "antigravity" => Some("Antigravity"),
-        "qwen" => Some("Qwen Code"),
-        "copilot" => Some("Copilot CLI"),
-        _ => None,
+        _ => crate::agents::recognised::get(agent).map(|r| r.cli),
     }
+}
+
+/// The recognised harness `agent` names, if it does. One starts with its plain command: no mode, first prompt or resume.
+fn recognised(agent: Option<&str>) -> Option<&'static crate::agents::recognised::Recognised> {
+    agent.and_then(crate::agents::recognised::get)
 }
 
 /// The `COLORFGBG` value (foreground;background as ANSI palette numbers) for a terminal's scheme.
@@ -141,9 +144,15 @@ pub(super) struct Resolved {
     pub(super) cwd: Option<String>,
     /// Shell integration is on, so the output carries prompt marks.
     marks: bool,
-    /// The session id Marshell gave a new Copilot CLI conversation with `--session-id`; the tab is linked to it once the
-    /// process is running. None for every other start, and for a resumed one.
-    session_id: Option<String>,
+    /// For an agent: the argv that also writes the end mark once the agent returns to its shell, and that mark's secret.
+    /// Only a session Marshell hosts runs it (`spawn_into_map`); a console outside Marshell runs the plain `argv`.
+    pub(super) end: Option<EndMarked>,
+}
+
+/// A launch argv that writes the end mark (`line_argv_with_end`), and the per-launch secret the mark carries.
+pub(super) struct EndMarked {
+    argv: Vec<String>,
+    secret: String,
 }
 
 impl Resolved {
@@ -193,14 +202,27 @@ pub(super) async fn resolve_with(
     if let Some(preset) = preset {
         check_preset(agent, preset)?;
     }
+    // A recognised harness starts with its plain command: a conversation to resume is refused, and a mode or a
+    // continue is dropped (a create that asks for a mode is refused before this, in `create_as`).
+    let (resume, mode) = match recognised(agent) {
+        Some(r) if matches!(resume, Some(ResumeTarget::Session(_) | ResumeTarget::Fork(_))) => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                format!(
+                    "{} starts with its plain command, so Marshell can't resume its conversations.",
+                    r.cli
+                ),
+            ));
+        }
+        Some(_) => (None, None),
+        None => (resume, mode),
+    };
     let no_daemon = daemonless && agent == Some("codex") && codex_takes_no_daemon(st, elevated).await?;
     let agents = st.agents();
-    // A manifest agent has a mode only where its manifest maps one; so has Copilot CLI, where it has no flag.
-    let flagged = match agent {
-        Some("copilot") => Some(("copilot", "Copilot CLI")),
-        Some(a) => agents.manifest(a).map(|m| (m.id.as_str(), m.name.as_str())),
-        None => None,
-    };
+    // An own agent has a mode only where its manifest maps one.
+    let flagged = agent
+        .and_then(|a| agents.manifest(a))
+        .map(|m| (m.id.as_str(), m.name.as_str()));
     if let (Some((id, name)), Some(mode)) = (flagged, mode)
         && mode_args(&agents, id, mode).is_none()
     {
@@ -226,17 +248,9 @@ pub(super) async fn resolve_with(
             let spec = agent
                 .zip(command.as_deref())
                 .map(|(id, c)| (id, Program::of_command(c)));
-            // A new Copilot CLI conversation gets an id Marshell picked, so the tab can be linked to it at once. A WSL
-            // distro's Copilot is linked by its hooks and status line, as the other CLIs there are.
-            let session_id = (agent == Some("copilot") && resume.is_none() && p.family != ShellFamily::Wsl)
-                .then(crate::agents::copilot::new_session_id);
             let command = spec
                 .map(|(id, program)| {
-                    let extra = match (resume, &session_id) {
-                        (Some(target), _) => resume_args(&agents, id, target),
-                        (None, Some(session)) => new_session_args(id, session),
-                        (None, None) => Vec::new(),
-                    };
+                    let extra = resume.map_or_else(Vec::new, |target| resume_args(&agents, id, target));
                     let prompt = if resume.is_some() { None } else { prompt };
                     build_line(&p, &agents, id, program, prompt, &extra, mode, no_daemon)
                 })
@@ -245,6 +259,14 @@ pub(super) async fn resolve_with(
             let mut argv = command
                 .as_ref()
                 .map_or_else(|| p.command.clone(), |line| line_argv(&p, line.clone()));
+            // A new secret for each start, so a mark a program prints, or one from an earlier process, can't pass.
+            let end = command.as_ref().map(|line| {
+                let secret = auth::random_hex(16);
+                EndMarked {
+                    argv: line_argv_with_end(&p, line.clone(), &secret),
+                    secret,
+                }
+            });
             let mut env = p.env.clone();
             let mut env_remove = Vec::new();
             let mut env_strip = None;
@@ -277,7 +299,7 @@ pub(super) async fn resolve_with(
                 env_strip,
                 cwd: p.cwd,
                 marks,
-                session_id,
+                end,
             })
         }
         // A reopened session that started from an explicit argv has no argv to restore.
@@ -289,54 +311,51 @@ pub(super) async fn resolve_with(
     }
 }
 
-/// Only VS Code's `copilot-shim` is on PATH: it is never launched.
-const COPILOT_SHIM_ONLY: &str =
-    "Only VS Code's copilot shim was found. Install Copilot CLI with winget install GitHub.Copilot, then try again.";
-/// No Copilot CLI program was found.
-const COPILOT_NOT_FOUND: &str = "Copilot CLI isn't installed, or isn't on PATH.";
-
-/// The program word an agent starts with. An adapter's is fixed, except Copilot CLI's, which is the real program's full path. A manifest agent's is the first of its
-/// commands that resolves on PATH as that agent (off the async workers: a version check may run its
-/// `--version`); a WSL distro has its own PATH, so there it is the first command. An unknown id gets
-/// itself, and `launch_argv` refuses it.
+/// The program word an agent starts with. A manifest agent's (a recognised harness or an own agent) is the first of its
+/// commands that resolves on PATH as that agent (off the async workers: a version check may run its `--version`), or
+/// the path the search found when the bare command would not run that file (Copilot CLI past VS Code's launcher, or
+/// in its winget folder; Qwen Code in its standalone folder); a WSL distro has its own PATH, so there it is the first command. A supported harness's is
+/// fixed. An unknown id gets itself, and `launch_argv` refuses it.
 pub(super) async fn program_command(
     st: &AppState,
     id: &str,
     wsl: bool,
     profile_env: &[(String, String)],
 ) -> Result<String, ApiError> {
-    // Copilot CLI runs by the full path of the real program: a bare `copilot` can be VS Code's shim (decision 11). A WSL
-    // distro has its own PATH, so there it is the word.
-    if id == "copilot" && !wsl {
-        let finder = st.agent_finder(profile_env);
-        let found = tokio::task::spawn_blocking(move || finder.copilot_exe())
-            .await
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-        return match found {
-            Ok(path) => Ok(path.to_string_lossy().into_owned()),
-            Err(Missing::Rejected { .. }) => Err((StatusCode::BAD_REQUEST, COPILOT_SHIM_ONLY.into())),
-            Err(Missing::NotOnPath | Missing::WrongVersion { .. }) => {
-                Err((StatusCode::BAD_REQUEST, COPILOT_NOT_FOUND.into()))
-            }
-        };
-    }
-    if let Some(command) = agent_command(id) {
-        return Ok(command.to_string());
-    }
     let Some(m) = st.agents().manifest(id).cloned() else {
-        return Ok(id.to_string());
+        return Ok(agent_command(id).unwrap_or(id).to_string());
     };
     if wsl {
         return Ok(m.commands.first().cloned().unwrap_or_else(|| id.to_string()));
     }
     let (finder, versions) = (st.agent_finder(profile_env), st.0.agent_versions.clone());
     let name = m.name.clone();
-    let found = tokio::task::spawn_blocking(move || find(&m, &|c| finder.path_of(c), &|p| versions.get(p)))
-        .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    // The program's own name: beside another program of the same command, the product's name (GitHub Copilot beside VS
+    // Code's shim) could be read as that one. An own agent's entry that didn't parse may have none.
+    let program = if m.cli.trim().is_empty() {
+        m.name.clone()
+    } else {
+        m.cli.clone()
+    };
+    let found = tokio::task::spawn_blocking(move || {
+        finder
+            .find(&m, &|p| versions.get(p))
+            .map(|found| finder.launch_word(&found))
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     match found {
-        Ok(found) => Ok(found.command),
-        Err(Missing::NotOnPath | Missing::Rejected { .. } | Missing::WrongVersion { .. }) => Err((
+        Ok(word) => Ok(word),
+        // A command by that name exists, but in a folder the table gives to another program, so "isn't on PATH" would
+        // be wrong.
+        Err(Missing::Rejected { path }) => Err((
+            StatusCode::BAD_REQUEST,
+            format!(
+                "Only {} was found, and it isn't {program}. Install {program}, then try again.",
+                path.display()
+            ),
+        )),
+        Err(Missing::NotOnPath | Missing::WrongVersion { .. }) => Err((
             StatusCode::BAD_REQUEST,
             format!("{name} isn't installed, or isn't on PATH."),
         )),
@@ -372,7 +391,7 @@ fn custom(argv: Vec<String>) -> Resolved {
         env_strip: None,
         cwd: None,
         marks: false,
-        session_id: None,
+        end: None,
     }
 }
 
@@ -391,7 +410,6 @@ pub(super) fn cli_task_argv(
             let args: &[&str] = match agent {
                 "claude" => &["auth", "login"],
                 "codex" => &["login"],
-                "copilot" => &["login"],
                 _ => return Err((StatusCode::BAD_REQUEST, format!("{name} has no sign-in command."))),
             };
             // A shim is not a program the pty can start: cmd.exe runs it.
@@ -469,11 +487,13 @@ async fn start_cli_task(
     .await
 }
 
-/// Refuses an agent whose program is not on PATH. The shell would start anyway and say so
-/// itself, so look for the agent first. A WSL distro has its own PATH: those are not checked.
+/// Refuses a supported harness whose program is not on PATH. The shell would start anyway and say so
+/// itself, so look for the agent first. A WSL distro has its own PATH: those are not checked. A manifest agent was
+/// looked for already, when its program word was chosen (`program_command`).
 pub(super) fn check_agent_installed(st: &AppState, run: &Resolved, agent: Option<&str>) -> Result<(), ApiError> {
     if let Some(agent) = agent
         && run.family != ShellFamily::Wsl
+        && st.agents().manifest(agent).is_none()
         && let Some(command) = agent_command(agent)
         && !st.agent_finder(&run.env).on_path(command)
     {
@@ -546,6 +566,7 @@ pub(super) async fn start_script(
         Ok(mut run) => {
             run.argv = argv;
             run.marks = false;
+            run.end = None;
             run
         }
         Err(_) => custom(argv),
@@ -621,30 +642,6 @@ async fn start_session_as(
     Ok(CreateSessionResponse { tab_id })
 }
 
-/// Links `tab_id` to the Copilot CLI session Marshell named in the launch (`--session-id`), so a Restart finds it with the
-/// hooks off as well. Does nothing for any other start.
-async fn link_launched_session(st: &AppState, tab_id: &str, session_id: Option<&str>, cwd: &str) {
-    let Some(session_id) = session_id else { return };
-    let Some(dir) = st.copilot_dir() else { return };
-    let hello = serde_json::json!({ "sessionId": session_id, "cwd": cwd, "hook_event_name": "sessionStart" });
-    let Some(body) = crate::agents::copilot::link_body(&hello, &dir) else {
-        return;
-    };
-    let recording = st
-        .session(tab_id)
-        .and_then(|s| s.recording_path())
-        .and_then(|path| path.file_name().map(|name| name.to_string_lossy().into_owned()));
-    let at_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64);
-    // The index and the sidecar are files: off the async workers.
-    let (history, tab) = (st.history(), tab_id.to_string());
-    let _ = tokio::task::spawn_blocking(move || {
-        history.note_event("copilot", &tab, recording.as_deref(), &body, at_ms, None)
-    })
-    .await;
-}
-
 /// Starts the process for a tab that is already in the registry, and stores its session.
 /// The caller undoes the registry change when this fails.
 #[allow(clippy::too_many_arguments)]
@@ -660,12 +657,10 @@ async fn launch(
     record: bool,
     elevated: bool,
 ) -> Result<(), ApiError> {
-    let (session_id, folder) = (run.session_id.clone(), cwd.clone());
     spawn_into_map(
         st, tab_id, generation, run, agent, cwd, size, scheme, record, elevated, true,
     )
     .await?;
-    link_launched_session(st, tab_id, session_id.as_deref(), &folder).await;
     // A close can land between reserve and insert, when the map has nothing to kill yet.
     // Checking after the insert catches it: a later close finds the session in the map.
     if !st.0.registry.is_open(tab_id) {
@@ -720,6 +715,11 @@ pub(super) async fn spawn_into_map(
     ]);
     let registry = st.0.registry.clone();
     let exited_tab = tab_id.to_string();
+    // An agent runs the argv that writes the end mark, and only this process's secret ends its harness.
+    let (argv, end_secret) = match run.end {
+        Some(EndMarked { argv, secret }) => (argv, Some(secret)),
+        None => (run.argv, None),
+    };
     // Every session passes on terminal notifications and bells; only one with shell integration has prompt marks.
     let on_mark: Option<crate::pty::MarkCallback> = {
         let registry = st.0.registry.clone();
@@ -729,6 +729,13 @@ pub(super) async fn spawn_into_map(
         let tab = tab_id.to_string();
         let marks = run.marks;
         Some(Box::new(move |mark| {
+            if let crate::pty::Mark::HarnessEnd(secret) = &mark {
+                // Program output can print an end mark too, but not with this launch's secret.
+                if end_secret.as_deref() == Some(secret.as_str()) {
+                    registry.set_harness_exited(&tab, generation);
+                }
+                return;
+            }
             if !marks && !matches!(mark, crate::pty::Mark::Notify(_) | crate::pty::Mark::Bell) {
                 return;
             }
@@ -751,11 +758,11 @@ pub(super) async fn spawn_into_map(
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());
     let recording = crate::paths::recordings_dir(&st.0.home).join(format!("{tab_id}-{unix_ms}.cast"));
-    let shell = run.argv.first().cloned();
+    let shell = argv.first().cloned();
     // The exit callback runs on the PTY wait thread; preserve the caller's subscriber there.
     let exit_dispatch = tracing::dispatcher::get_default(Clone::clone);
     let spec = SpawnSpec {
-        argv: run.argv,
+        argv,
         cwd: (!cwd.is_empty()).then(|| PathBuf::from(cwd)),
         env,
         // Every session, shell or agent: the markers would reach a shell's children too. The profile's
@@ -824,10 +831,13 @@ fn spawn_failure(error: &anyhow::Error) -> ApiError {
     }
 }
 
-/// The mode a session starts in. An agent that runs as administrator always starts in Manual, whatever was asked
-/// (slice 6j2 decision 2); a shell has none; an ordinary start keeps what was asked.
+/// The mode a session starts in. A recognised harness has none, whatever was asked or saved (an old launcher saved
+/// one); an agent that runs as administrator always starts in Manual, whatever was asked (slice 6j2 decision 2); a
+/// shell has none; an ordinary start keeps what was asked.
 pub(super) fn launch_mode(elevated: bool, agent: Option<&str>, requested: Option<SessionMode>) -> Option<SessionMode> {
-    if elevated && agent.is_some() {
+    if recognised(agent).is_some() {
+        None
+    } else if elevated && agent.is_some() {
         Some(SessionMode::Manual)
     } else {
         requested
@@ -866,6 +876,13 @@ pub(super) async fn create_as(
     }
     if let Some(agent) = req.agent.as_deref().filter(|a| !st.agents().is_known(a)) {
         return Err((StatusCode::BAD_REQUEST, format!("Unknown agent: {agent}.")));
+    }
+    // Only a request that asks for a mode is refused; a start, restart or reopen that only carries one drops it.
+    if let (Some(r), Some(_), None) = (recognised(req.agent.as_deref()), req.mode, &req.shell) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!("{} starts with its plain command, so it takes no mode.", r.cli),
+        ));
     }
     // An explicit argv keeps the old behaviour: run it as given, as a custom profile.
     // A plain shell has no mode.
@@ -1226,12 +1243,13 @@ pub(super) const NO_CONVERSATION: &str = "Claude Code no longer has this convers
 /// What a Resume or Restart starts.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Resume {
-    /// One Claude, Codex, Antigravity or Qwen Code conversation, by its session id.
+    /// One Claude, Codex or Antigravity conversation, by its session id.
     Session(String),
-    /// The CLI's own continue flag: nothing is known about the tab, or the agent is none of those four.
+    /// The CLI's own continue flag: nothing is known about the tab, or the agent is an own agent.
     Last,
-    /// A session with no transcript (Claude's never written, Codex's rollout missing): start the CLI with no
-    /// resume flag. (Not its continue flag, which could pick up another tab's conversation in the same folder.)
+    /// A session with no transcript (Claude's never written, Codex's rollout missing), or a recognised harness: start
+    /// the CLI with no resume flag. (Not its continue flag, which could pick up another tab's conversation in the same
+    /// folder.)
     Fresh,
 }
 
@@ -1249,8 +1267,8 @@ impl Resume {
 /// Which conversation a Resume or Restart of `tab` should pick up, from the sessions index: the tab's latest
 /// conversation of its own agent. It never falls back to another conversation: `Err(message)` means Marshell
 /// had this one and Claude has lost it.
-/// - No row of the tab's agent, a row that fails the id and path check, or an agent other than Claude, Codex
-///   Antigravity and Qwen Code: `Resume::Last`.
+/// - A recognised harness: `Resume::Fresh`, its plain command.
+/// - No row of the tab's agent, a row that fails the id and path check, or an own agent: `Resume::Last`.
 /// - The transcript (Codex's rollout, agy's `transcript_full.jsonl`) is a file: `Resume::Session(id)`.
 /// - Claude's transcript is missing and Marshell holds an archive of it: `Err`, the conversation is lost.
 /// - Claude's transcript is missing and there is no archive: the session never wrote anything (Claude may create
@@ -1259,7 +1277,11 @@ impl Resume {
 ///   told from one Codex never wrote (slice 6a2 decision 4). So is agy's transcript: the file exists from the
 ///   first prompt, so a missing one starts fresh.
 pub(super) fn resume_session(st: &AppState, tab: &str, agent: Option<&str>) -> Result<Resume, &'static str> {
-    let Some(agent @ ("claude" | "codex" | "antigravity" | "qwen" | "copilot")) = agent else {
+    // A recognised harness starts again as its plain command: Marshell reads none of its conversations.
+    if recognised(agent).is_some() {
+        return Ok(Resume::Fresh);
+    }
+    let Some(agent @ ("claude" | "codex" | "antigravity")) = agent else {
         return Ok(Resume::Last);
     };
     let Some(meta) = st.history().latest_for_tab_of(tab, agent) else {
@@ -1518,13 +1540,15 @@ pub(super) async fn restart_as(
     let session = resume_session_blocking(st, &tab, info.agent.as_deref())
         .await
         .map_err(Refusal::reason)?;
+    // A recognised harness has no mode: the bar's is dropped and it starts again as its plain command.
+    let mode = recognised(info.agent.as_deref()).map_or(Some(req.mode), |_| None);
     let run = resolve_with(
         st,
         Some(&info.profile_id),
         info.agent.as_deref(),
         None,
         session.target(),
-        Some(req.mode),
+        mode,
         info.preset.as_deref(),
         true,
         info.elevated,
@@ -1539,7 +1563,7 @@ pub(super) async fn restart_as(
     // old process's exit (which the kill below causes) no longer touches it.
     let (saved, generation) =
         st.0.registry
-            .begin_restart(&tab, req.mode)
+            .begin_restart(&tab, mode)
             .map_err(|_| Refusal::not_found())?;
     // No lock is held here: `remove_session` drops the map lock before it returns, and `kill` only
     // signals the process tree and returns.
@@ -1664,6 +1688,22 @@ mod tests {
     }
 
     #[test]
+    fn each_agent_start_gets_its_own_end_secret_and_only_the_hosted_argv_carries_it() {
+        let first = resolved_codex(Some("0.170.2"), None);
+        let second = resolved_codex(Some("0.170.2"), None);
+        let (Some(a), Some(b)) = (&first.end, &second.end) else {
+            panic!("an agent start writes the end mark");
+        };
+        assert_eq!(a.secret.len(), 32);
+        assert_ne!(a.secret, b.secret, "a new secret for each start");
+        assert!(a.argv.last().unwrap().contains(&format!("MarshellEnd={}", a.secret)));
+        // The plain argv (a console outside Marshell runs it), the bar's command and the bare command never hold it.
+        assert_eq!(first.argv.last().unwrap(), "& codex --no-daemon");
+        assert!(!first.command.as_deref().unwrap().contains(&a.secret));
+        assert!(!first.bare_command().unwrap().contains(&a.secret));
+    }
+
+    #[test]
     fn the_bars_command_has_no_call_operator_but_the_argv_keeps_it() {
         let run = resolved_codex(Some("0.170.2"), Some(ResumeTarget::Last));
         assert_eq!(run.argv.last().unwrap(), "& codex resume --last --no-daemon");
@@ -1713,10 +1753,20 @@ mod tests {
             argv_of("codex", CliTaskKind::SignIn, r"C:\x\codex.exe", &unknown).unwrap(),
             words(&[r"C:\x\codex.exe", "login"])
         );
-        assert_eq!(
-            argv_of("copilot", CliTaskKind::SignIn, r"C:\x\copilot.exe", &unknown).unwrap(),
-            words(&[r"C:\x\copilot.exe", "login"])
-        );
+    }
+
+    /// Copilot CLI is a recognised harness (#359): Accounts has no sign-in for it.
+    #[test]
+    fn copilot_cli_has_no_sign_in_tab() {
+        let (status, message) = argv_of(
+            "copilot",
+            CliTaskKind::SignIn,
+            r"C:\x\copilot.exe",
+            &InstallKind::Unknown,
+        )
+        .unwrap_err();
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(message, "Copilot CLI has no sign-in command.");
     }
 
     #[test]
@@ -2264,85 +2314,26 @@ mod tests {
         assert_eq!(resume_session(&st, "t1", Some("antigravity")), Ok(Resume::Fresh));
     }
 
-    const QWEN_ID: &str = "00000000-0000-4000-8000-000000000003";
-
-    /// A Qwen `SessionStart` for `id` in `tab`, as the bridge posts it, with Qwen's transcript path under `dir`.
-    /// The tab is opened in the registry first. Returns the transcript's path; the file itself is not written.
-    fn note_qwen(st: &AppState, tab: &str, id: &str, dir: &std::path::Path, at_ms: u64) -> std::path::PathBuf {
-        let transcript = dir
-            .join(".qwen")
-            .join("projects")
-            .join("c--work-app")
-            .join("chats")
-            .join(format!("{id}.jsonl"));
-        st.registry().reserve(
-            tab,
-            crate::registry::Relaunch {
-                elevated: false,
-                profile_id: "pwsh".into(),
-                agent: Some("qwen".into()),
-                cwd: dir.to_string_lossy().into_owned(),
-                mode: None,
-                name: "qwen".into(),
-                preset: None,
-            },
-        );
-        let body = serde_json::json!({
-            "hook_event_name": "SessionStart",
-            "session_id": id,
-            "transcript_path": transcript.to_string_lossy(),
-            "cwd": dir.to_string_lossy(),
-        });
-        st.history().note_event("qwen", tab, None, &body, at_ms, None);
-        transcript
-    }
-
+    /// A recognised harness's tab starts again as its plain command: never by id, never with a continue flag.
     #[test]
-    fn a_qwen_tab_resumes_its_latest_session() {
+    fn a_recognised_harness_tab_always_starts_fresh() {
         let home = tempfile::tempdir().unwrap();
-        let work = tempfile::tempdir().unwrap();
         let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new());
-        let transcript = note_qwen(&st, "t1", QWEN_ID, work.path(), 1);
-        std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
-        std::fs::write(&transcript, "{}\n").unwrap();
-        assert_eq!(
-            resume_session(&st, "t1", Some("qwen")),
-            Ok(Resume::Session(QWEN_ID.to_string()))
-        );
-        assert_eq!(
-            resume_session(&st, "t1", Some("qwen")).unwrap().target(),
-            Some(ResumeTarget::Session(QWEN_ID))
-        );
-        // The session is the tab's own: another tab continues.
-        assert_eq!(resume_session(&st, "t2", Some("qwen")), Ok(Resume::Last));
-        // Another agent's lookup does not see it.
+        for agent in ["qwen", "copilot", "cursor", "aider"] {
+            assert_eq!(resume_session(&st, "t1", Some(agent)), Ok(Resume::Fresh), "{agent}");
+        }
+        // An own agent still continues its last conversation, and a supported harness with none on record does too.
+        assert_eq!(resume_session(&st, "t1", Some("mine")), Ok(Resume::Last));
         assert_eq!(resume_session(&st, "t1", Some("claude")), Ok(Resume::Last));
     }
 
-    /// A Qwen transcript that is not a file is a session that is gone: start fresh, never with `--continue`, which
-    /// could pick up another tab's.
+    /// The launch of a recognised harness is its program and nothing else: a mode and a Last target are dropped, a
+    /// conversation to resume is refused, and a WSL distro runs its own program by name.
     #[test]
-    fn a_qwen_tab_whose_transcript_is_gone_starts_fresh() {
-        let home = tempfile::tempdir().unwrap();
-        let work = tempfile::tempdir().unwrap();
-        let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new());
-        note_qwen(&st, "t1", QWEN_ID, work.path(), 1);
-        assert_eq!(resume_session(&st, "t1", Some("qwen")), Ok(Resume::Fresh));
-    }
-
-    const COPILOT_ID: &str = "00000000-0000-4000-8000-000000000004";
-
-    /// A state whose Copilot search is exactly `dirs` and `local_app_data`, and whose Copilot files are under `home`.
-    /// Nothing here reads the real PATH, `LOCALAPPDATA` or `~/.copilot`, and nothing is run.
-    fn copilot_state(
-        family: ShellFamily,
-        dirs: Vec<PathBuf>,
-        local_app_data: Option<PathBuf>,
-        copilot_home: &std::path::Path,
-    ) -> AppState {
-        let profile = marshell_protocol::api::Profile {
-            id: "p".into(),
-            name: "p".into(),
+    fn a_recognised_harness_resolves_to_its_plain_command() {
+        let profile = |id: &str, family| marshell_protocol::api::Profile {
+            id: id.into(),
+            name: id.into(),
             command: vec!["pwsh.exe".into()],
             family,
             cwd: None,
@@ -2351,184 +2342,36 @@ mod tests {
             terminal_theme: None,
             detected: true,
         };
-        let home = tempfile::tempdir().unwrap().keep();
-        AppState::new("t".into(), 1, Vec::new(), home, vec![profile])
-            .with_copilot_search(dirs, local_app_data)
-            .with_copilot_home(copilot_home.to_path_buf())
-    }
-
-    /// An empty `file` in `<root>/<segments...>`; the folder is returned.
-    fn folder_with(root: &std::path::Path, segments: &[&str], file: &str) -> PathBuf {
-        let dir = segments.iter().fold(root.to_path_buf(), |dir, s| dir.join(s));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(file), "").unwrap();
-        dir
-    }
-
-    fn resolve_copilot(st: &AppState, resume: Option<ResumeTarget<'_>>) -> Result<Resolved, ApiError> {
-        tokio::runtime::Builder::new_current_thread()
-            .build()
-            .unwrap()
-            .block_on(resolve(st, Some("p"), Some("copilot"), None, resume, None, None))
-    }
-
-    #[test]
-    fn a_new_copilot_tab_runs_the_real_exe_with_a_session_id() {
-        let root = tempfile::tempdir().unwrap();
-        let shim = folder_with(root.path(), &["VS Code", "copilot-shim"], "copilot.exe");
-        let real = folder_with(root.path(), &["npm"], "copilot.exe");
-        let st = copilot_state(ShellFamily::PowerShell, vec![shim, real.clone()], None, root.path());
-        let run = resolve_copilot(&st, None).unwrap();
-        let id = run
-            .session_id
-            .clone()
-            .expect("a new Copilot launch picks its session id");
-        let exe = real.join("copilot.exe");
-        assert_eq!(
-            run.command.as_deref(),
-            Some(format!("& '{}' --session-id {id}", exe.display()).as_str())
-        );
-        assert!(!run.command.as_deref().unwrap().contains("copilot-shim"));
-        assert_eq!(id.len(), 36);
-        // Each launch picks its own.
-        assert_ne!(resolve_copilot(&st, None).unwrap().session_id, Some(id.clone()));
-
-        // The core links the tab to that id at once, so a Restart finds it with the hooks off as well.
-        let work = root.path().join("work");
-        st.registry().reserve(
-            "t1",
-            crate::registry::Relaunch {
-                elevated: false,
-                profile_id: "p".into(),
-                agent: Some("copilot".into()),
-                cwd: work.to_string_lossy().into_owned(),
-                mode: None,
-                name: "Copilot CLI".into(),
-                preset: None,
-            },
-        );
-        tokio::runtime::Builder::new_current_thread()
-            .build()
-            .unwrap()
-            .block_on(link_launched_session(
-                &st,
-                "t1",
-                run.session_id.as_deref(),
-                &work.to_string_lossy(),
-            ));
-        let linked = st.history().latest_for_tab_of("t1", "copilot").expect("linked");
-        assert_eq!(linked.session_id, id);
-        assert_eq!(
-            std::path::PathBuf::from(&linked.transcript_path),
-            root.path()
-                .join(".copilot")
-                .join("session-state")
-                .join(&id)
-                .join("events.jsonl")
-        );
-        assert_eq!(linked.cwd, work.to_string_lossy());
-    }
-
-    #[test]
-    fn a_copilot_launch_with_only_the_shim_is_refused_with_the_copy() {
-        let root = tempfile::tempdir().unwrap();
-        let shim = folder_with(root.path(), &["VS Code", "copilot-shim"], "copilot.cmd");
-        let st = copilot_state(ShellFamily::PowerShell, vec![shim], None, root.path());
-        let refused = resolve_copilot(&st, None).err().expect("the shim is not launched");
-        assert_eq!(
-            refused,
-            (
-                StatusCode::BAD_REQUEST,
-                "Only VS Code's copilot shim was found. Install Copilot CLI with winget install GitHub.Copilot, then try again."
-                    .to_string()
-            )
-        );
-        let empty = copilot_state(ShellFamily::PowerShell, Vec::new(), None, root.path());
-        assert_eq!(
-            resolve_copilot(&empty, None).err().unwrap(),
-            (
-                StatusCode::BAD_REQUEST,
-                "Copilot CLI isn't installed, or isn't on PATH.".to_string()
-            )
-        );
-        // The shim is no way to know the program is there for anything else either.
-        let finder = st.agent_finder(&[]);
-        assert_eq!(finder.path_of("copilot"), None);
-        assert!(!finder.on_path("copilot"));
-    }
-
-    #[test]
-    fn a_copilot_launch_in_wsl_runs_the_distros_own_copilot() {
-        let root = tempfile::tempdir().unwrap();
-        let st = copilot_state(ShellFamily::Wsl, Vec::new(), None, root.path());
-        let run = resolve_copilot(&st, None).unwrap();
-        assert_eq!(run.session_id, None);
-        assert!(
-            run.command.as_deref().unwrap().ends_with("copilot"),
-            "{:?}",
-            run.command
-        );
-    }
-
-    /// A Copilot hook body for `id` in `tab`, given the way the core records it.
-    fn note_copilot(st: &AppState, tab: &str, id: &str, dir: &std::path::Path, at_ms: u64) -> std::path::PathBuf {
-        st.registry().reserve(
-            tab,
-            crate::registry::Relaunch {
-                elevated: false,
-                profile_id: "p".into(),
-                agent: Some("copilot".into()),
-                cwd: dir.to_string_lossy().into_owned(),
-                mode: None,
-                name: "Copilot CLI".into(),
-                preset: None,
-            },
-        );
-        let body = crate::agents::copilot::link_body(
-            &serde_json::json!({"sessionId": id, "cwd": dir.to_string_lossy(), "hook_event_name": "sessionStart"}),
-            st.copilot_dir().as_deref().unwrap(),
+        let home = tempfile::tempdir().unwrap();
+        let st = AppState::new(
+            "t".into(),
+            1,
+            Vec::new(),
+            home.path().to_path_buf(),
+            vec![profile("p", ShellFamily::PowerShell), profile("w", ShellFamily::Wsl)],
         )
-        .unwrap();
-        st.history().note_event("copilot", tab, None, &body, at_ms, None);
-        st.copilot_dir()
-            .unwrap()
-            .join("session-state")
-            .join(id)
-            .join("events.jsonl")
-    }
-
-    #[test]
-    fn a_copilot_tab_resumes_its_chosen_session() {
-        let root = tempfile::tempdir().unwrap();
-        let real = folder_with(root.path(), &["npm"], "copilot.cmd");
-        let st = copilot_state(ShellFamily::PowerShell, vec![real], None, root.path());
-        let work = tempfile::tempdir().unwrap();
-        let events = note_copilot(&st, "t1", COPILOT_ID, work.path(), 1);
-        std::fs::create_dir_all(events.parent().unwrap()).unwrap();
-        std::fs::write(&events, "{}\n").unwrap();
-        let resume = resume_session(&st, "t1", Some("copilot"));
-        assert_eq!(resume, Ok(Resume::Session(COPILOT_ID.to_string())));
-        // The tab's own: another tab continues.
-        assert_eq!(resume_session(&st, "t2", Some("copilot")), Ok(Resume::Last));
-        assert_eq!(resume_session(&st, "t1", Some("claude")), Ok(Resume::Last));
-
-        // `--resume=<id>` is one argument, and a resumed session picks no id of its own.
-        let run = resolve_copilot(&st, resume.unwrap().target()).unwrap();
-        assert_eq!(run.session_id, None);
-        let command = run.command.unwrap();
-        assert!(command.ends_with(&format!("--resume={COPILOT_ID}")), "{command}");
-        assert!(!command.contains("--session-id"), "{command}");
-    }
-
-    /// Copilot writes `events.jsonl` with the session; one that is not a file is a session that is gone: start fresh,
-    /// never with `--continue`, which could pick up another tab's.
-    #[test]
-    fn a_copilot_tab_whose_transcript_is_gone_starts_fresh() {
-        let root = tempfile::tempdir().unwrap();
-        let st = copilot_state(ShellFamily::PowerShell, Vec::new(), None, root.path());
-        let work = tempfile::tempdir().unwrap();
-        note_copilot(&st, "t1", COPILOT_ID, work.path(), 1);
-        assert_eq!(resume_session(&st, "t1", Some("copilot")), Ok(Resume::Fresh));
+        .with_agent_path(|command| Some(PathBuf::from(command)));
+        let run = |profile: &str, resume, mode| {
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap()
+                .block_on(resolve(&st, Some(profile), Some("copilot"), None, resume, mode, None))
+        };
+        for mode in [None, Some(SessionMode::Manual), Some(SessionMode::Bypass)] {
+            for resume in [None, Some(ResumeTarget::Last)] {
+                assert_eq!(run("p", resume, mode).unwrap().command.as_deref(), Some("& copilot"));
+            }
+        }
+        assert_eq!(run("w", None, None).unwrap().command.as_deref(), Some("copilot"));
+        for target in [ResumeTarget::Session("abc-1"), ResumeTarget::Fork("abc-1")] {
+            assert_eq!(
+                run("p", Some(target), None).err(),
+                Some((
+                    StatusCode::BAD_REQUEST,
+                    "Copilot CLI starts with its plain command, so Marshell can't resume its conversations.".into()
+                ))
+            );
+        }
     }
 
     #[test]

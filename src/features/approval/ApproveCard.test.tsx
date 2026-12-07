@@ -74,27 +74,16 @@ describe("ApproveCard: an Antigravity request", () => {
   });
 });
 
-describe("ApproveCard: a Qwen request", () => {
-  const qwen: ApprovalRequest = { ...APPROVALS.safeBash, session: { ...APPROVALS.safeBash.session, agent: "qwen" } };
-  it("a Qwen card has Allow and Deny and no Always allow", () => {
+describe("ApproveCard: no arm of its own for Qwen Code, a recognised harness since #360", () => {
+  it("a card naming Qwen Code is answered like any agent's: no note, and Always allow where the request has a rule", () => {
+    const qwen: ApprovalRequest = { ...APPROVALS.safeBash, session: { ...APPROVALS.safeBash.session, agent: "qwen" } };
     const h = html(qwen);
-    expect(qwen.alwaysRule).toBeDefined();
-    expect(h).toContain('data-agent="qwen"');
-    expect(h).toContain("Allow once");
-    expect(h).toContain("Deny");
-    expect(h).not.toContain("Always allow");
-    expect(h).not.toContain('aria-keyshortcuts="A"');
-    // Its own class, so the lane shows the whole sentence instead of clipping it to one line as it does a path.
-    // A sentence, not a path: it doesn't take the folder line's class (monospace, cut to one line in the lane).
-    expect(h).toContain('<p class="approve-card__note">Qwen Code can&#x27;t keep an always-allow rule from Marshell. Allow this once instead.</p>');
-    expect(keyAction("a", { risky: false, armed: true, truncated: false, expanded: false, hasAlways: false, noTerminal: false })).not.toBe("always");
-  });
-  it("a released Qwen card says it is asking in its own terminal now", () => {
-    const h = html({ ...qwen, state: { phase: "released", afterMs: 120_000 } });
-    expect(h).toContain("asking in its own terminal now");
-    expect(h).not.toContain("denied it");
+    expect(h).not.toContain("approve-card__note");
+    expect(h).not.toContain("Qwen Code can&#x27;t keep");
+    expect(h).toContain("Always allow");
   });
 });
+
 
 describe("ApproveCard: a Codex request", () => {
   it("a Codex card offers no Always allow", () => {

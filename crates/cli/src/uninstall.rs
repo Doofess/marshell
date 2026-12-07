@@ -7,10 +7,7 @@
 use marshell_core::agents::antigravity::hooks as agy_hooks;
 use marshell_core::agents::claude::hooks::{RemovePlan, remove_plan, settings_path};
 use marshell_core::agents::codex::hooks as codex_hooks;
-use marshell_core::agents::copilot;
-use marshell_core::agents::copilot::hooks as copilot_hooks;
 use marshell_core::agents::distro as distro_hooks;
-use marshell_core::agents::qwen::hooks as qwen_hooks;
 use marshell_core::agents::skill;
 use marshell_core::config::guard::{DevFence, unverbatim};
 use marshell_core::config::managed;
@@ -26,6 +23,11 @@ use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// The harnesses uninstall takes Marshell out of: the supported ones. Guard: the shared distro and skill tables list
+/// only these since #360, and this filter stays so that a harness added there is never touched by uninstall unless it
+/// is supported, as the owner ruled (#353).
+const SUPPORTED: [&str; 3] = ["claude", "codex", "antigravity"];
 
 /// How `run` looks into WSL: the installed distros, a distro's home as a path under its share (None when it doesn't
 /// answer), and whether that home is a plain folder a test pinned.
@@ -295,7 +297,7 @@ pub fn run(
             .map(|changes| (text, changes))
             .map_err(|e| e.to_string())
     });
-    // Codex's, Antigravity's, Qwen Code's or Copilot CLI's hooks could not be planned, so their entries may still point at the bridge.
+    // Codex's or Antigravity's hooks could not be planned, so their entries may still point at the bridge.
     let mut hooks_failed = false;
     // A skill file could not be read: the removal goes on without it, but the exit code says it was left.
     let mut skill_unread = false;
@@ -343,74 +345,8 @@ pub fn run(
             hooks_failed = true;
         }
     }
-    // Qwen Code's user settings.json and its chain, the same way: a problem is reported and the rest goes on.
-    let qwen_file = qwen_hooks::settings_path(env, user_home);
-    let qwen = read_text(&qwen_file).and_then(|text| {
-        let chain = paths::statusline_chain(home, "qwen");
-        let chain_text = read_text(&chain)?;
-        qwen_hooks::remove_plan(
-            &qwen_file,
-            user_home,
-            text.as_deref(),
-            chain_text.as_deref(),
-            Some(&chain),
-            None,
-        )
-        .map(|plan| (text, plan))
-        .map_err(|e| e.to_string())
-    });
-    match qwen {
-        Ok((text, qwen_plan)) => {
-            plan.statusline_left |= qwen_plan.statusline_left;
-            if !qwen_plan.changes.edits.is_empty() {
-                extras.push(qwen_plan.changes);
-            } else if text.is_some() {
-                let _ = writeln!(out, "Marshell has no hooks in {}.", qwen_file.display());
-            }
-        }
-        Err(e) => {
-            let _ = writeln!(out, "{e}");
-            hooks_failed = true;
-        }
-    }
-    // Copilot CLI's hooks file, settings.json and chain, the same way: a problem is reported and the rest goes on.
-    // A `marshell.json` the person wrote counts as a problem too, because it may hold Marshell's entries as well. A
-    // bridge that is gone makes Copilot refuse every tool call, so bin stays (slice 6n1 decision 13).
-    let copilot_dir = copilot::home(env, user_home);
-    let copilot_hooks_file = copilot_hooks::hooks_path(&copilot_dir);
-    let copilot_settings_file = copilot_hooks::settings_path(&copilot_dir);
-    let copilot = read_text(&copilot_hooks_file).and_then(|hooks_text| {
-        let settings_text = read_text(&copilot_settings_file)?;
-        let chain = paths::statusline_chain(home, "copilot");
-        let chain_text = read_text(&chain)?;
-        copilot_hooks::remove_plan(
-            &copilot_hooks::Files {
-                hooks_path: &copilot_hooks_file,
-                hooks_text: hooks_text.as_deref(),
-                settings_path: &copilot_settings_file,
-                settings_text: settings_text.as_deref(),
-                chain_path: Some(&chain),
-                chain_text: chain_text.as_deref(),
-            },
-            None,
-        )
-        .map(|plan| (hooks_text, plan))
-        .map_err(|e| e.to_string())
-    });
-    match copilot {
-        Ok((text, copilot_plan)) => {
-            plan.statusline_left |= copilot_plan.statusline_left;
-            if !copilot_plan.changes.edits.is_empty() {
-                extras.push(copilot_plan.changes);
-            } else if text.is_some() {
-                let _ = writeln!(out, "Marshell has no hooks in {}.", copilot_hooks_file.display());
-            }
-        }
-        Err(e) => {
-            let _ = writeln!(out, "{e}");
-            hooks_failed = true;
-        }
-    }
+    // Qwen Code and Copilot CLI are recognised harnesses now: uninstall reads and writes nothing of theirs, and builds
+    // no cleanup of entries an older Marshell left there (#353, the owner's ruling).
     // The instruction library's copies in the user-level folders: the ones Marshell wrote and nobody edited go, an
     // edited one stays and is said so. The docs in `<home>/instructions` are never part of it.
     let library = uninstall_plan(&Roots::from_env(env, user_home));
@@ -495,7 +431,8 @@ pub fn run(
         // Each agent's removal is previewed on its own first, so a file that is refused or doesn't plan is reported by
         // path and left, and the rest of the distro, the other distros and Windows go on.
         let (mut found, mut failed, mut library_found, mut library_refused) = (false, false, false, false);
-        for (agent, plan) in distro_hooks::remove_plans(name, distro_home, home) {
+        let plans = distro_hooks::remove_plans(name, distro_home, home);
+        for (agent, plan) in plans.into_iter().filter(|(agent, _)| SUPPORTED.contains(agent)) {
             match plan {
                 Err(e) => {
                     let _ = writeln!(out, "{e}");
@@ -557,7 +494,7 @@ pub fn run(
     }
     // The marshell skill each CLI has: one Marshell wrote joins the removal, an edited one is left. Each removal
     // is previewed on its own first, so a skill the config service refuses is left out and the rest goes on.
-    for (agent, name) in skill::AGENTS {
+    for (agent, name) in skill::AGENTS.into_iter().filter(|(agent, _)| SUPPORTED.contains(agent)) {
         let Some(path) = skill::skill_path(agent, env, user_home) else {
             continue;
         };
@@ -636,7 +573,7 @@ pub fn run(
         if hooks_failed && bin.exists() {
             let _ = writeln!(
                 out,
-                "The folder {} was left in place, because Codex's, Antigravity's, Qwen Code's or Copilot CLI's hooks may still point at it.",
+                "The folder {} was left in place, because Codex's or Antigravity's hooks may still point at it.",
                 bin.display()
             );
         }
@@ -1146,183 +1083,61 @@ mod tests {
         assert!(!marshell_core::paths::bin_dir(&f.home).exists(), "{out}");
     }
 
-    /// Installs Qwen Code's hooks into `<user home>/.qwen/settings.json` through the real plan and config service.
-    fn install_qwen(f: &Fixture, original: &str) -> PathBuf {
-        use marshell_core::agents::qwen::hooks as qh;
-        let path = qh::settings_path(&no_env, &f.user_home);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, original).unwrap();
-        let want = HookPlanRequest {
-            status: true,
-            statusline: true,
-            approve: false,
-            skill: false,
-            distro: None,
-        };
-        let chain = paths::statusline_chain(&f.home, "qwen");
-        let bridge = Bridge::local(&f.home);
-        let changes =
-            qh::install_plan(&path, &f.user_home, Some(original), None, Some(&chain), &bridge, &want).unwrap();
-        let service = ConfigService::new(f.home.clone());
-        let preview = service.preview(changes);
-        assert!(preview.can_apply, "{preview:?}");
-        let request = ApplyRequest {
-            changeset_id: preview.changeset_id.clone(),
-            expected_hashes: preview
-                .files
-                .iter()
-                .map(|f| ExpectedHash {
-                    path: f.path.clone(),
-                    hash: f.before_hash.clone(),
-                })
-                .collect(),
-        };
-        service.apply(&request, 4).unwrap();
-        assert!(std::fs::read_to_string(&path).unwrap().contains("mshl1"));
-        path
-    }
-
+    // #353: Qwen Code and Copilot CLI are recognised harnesses, and uninstall has no step for either. Their files, with
+    // entries an older Marshell wrote or ones that don't parse, are neither read for a plan nor changed, and they keep
+    // nothing (the bridge included) from going.
     #[test]
-    fn uninstall_removes_qwens_hooks_and_restores_its_status_line() {
+    fn uninstall_leaves_qwen_codes_and_copilot_clis_files_alone() {
         let f = installed(ORIGINAL);
-        let mine = "{\n  \"theme\": \"dark\",\n  \"ui\": {\"statusLine\": {\"type\": \"command\", \"command\": \"my-qwen-line\"}}\n}\n";
-        let qwen = install_qwen(&f, mine);
-        let during = std::fs::read_to_string(&qwen).unwrap();
-        assert!(!during.contains("my-qwen-line"), "{during}");
-        let (code, out) = run_with(&f, "y\n", false);
-        assert_eq!(code, 0, "{out}");
-        assert_eq!(out.matches("Apply these changes?").count(), 1, "{out}");
-        assert!(out.contains("settings.json"), "{out}");
-        assert_eq!(std::fs::read_to_string(&qwen).unwrap(), mine);
-        assert_eq!(std::fs::read_to_string(&f.settings).unwrap(), ORIGINAL);
-        assert!(!marshell_core::paths::bin_dir(&f.home).exists(), "{out}");
-    }
-
-    #[test]
-    fn uninstall_goes_on_past_a_qwen_settings_file_that_does_not_parse() {
-        let f = installed(ORIGINAL);
-        let path = marshell_core::agents::qwen::hooks::settings_path(&no_env, &f.user_home);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, "{ \"ui\": [oops\n").unwrap();
-        let (code, out) = run_with(&f, "y\n", false);
-        assert!(
-            out.contains(&*path.to_string_lossy()) && out.contains("does not parse"),
-            "{out}"
+        let bridge = paths::bridge_exe(&f.home).to_string_lossy().replace('\\', "/");
+        let qwen = f.user_home.join(".qwen").join("settings.json");
+        let qwen_text = format!(
+            "{{\"hooks\": {{\"Stop\": [{{\"hooks\": [{{\"type\": \"command\", \"command\": \"\\\"{bridge}\\\" event --agent qwen --tag mshl1\"}}]}}]}}}}\n"
         );
-        assert_eq!(out.matches("Apply these changes?").count(), 1, "{out}");
-        assert_eq!(std::fs::read_to_string(&f.settings).unwrap(), ORIGINAL);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ \"ui\": [oops\n");
-        // Qwen's entries may still run the bridge, so bin stays and the exit says so.
-        assert!(marshell_core::paths::bridge_exe(&f.home).exists());
-        assert!(out.contains("left in place"), "{out}");
-        assert_ne!(code, 0, "{out}");
-    }
-
-    /// Installs Copilot CLI's hooks and status line under `<user home>/.copilot` through the real plan and config
-    /// service, over `original` as its `settings.json`. Returns the hooks file and the settings file.
-    fn install_copilot(f: &Fixture, original: &str) -> (PathBuf, PathBuf) {
-        use marshell_core::agents::copilot::hooks as ch;
-        let dir = f.user_home.join(".copilot");
-        let (hooks, settings) = (ch::hooks_path(&dir), ch::settings_path(&dir));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(&settings, original).unwrap();
-        let want = HookPlanRequest {
-            status: true,
-            statusline: true,
-            approve: false,
-            skill: false,
-            distro: None,
-        };
-        let chain = paths::statusline_chain(&f.home, "copilot");
-        let changes = ch::install_plan(
-            &ch::Files {
-                hooks_path: &hooks,
-                hooks_text: None,
-                settings_path: &settings,
-                settings_text: Some(original),
-                chain_path: Some(&chain),
-                chain_text: None,
-            },
-            &Bridge::local(&f.home),
-            &want,
-        )
-        .unwrap();
-        let service = ConfigService::new(f.home.clone());
-        let preview = service.preview(changes);
-        assert!(preview.can_apply, "{preview:?}");
-        let request = ApplyRequest {
-            changeset_id: preview.changeset_id.clone(),
-            expected_hashes: preview
-                .files
-                .iter()
-                .map(|f| ExpectedHash {
-                    path: f.path.clone(),
-                    hash: f.before_hash.clone(),
-                })
-                .collect(),
-        };
-        service.apply(&request, 5).unwrap();
-        assert!(std::fs::read_to_string(&hooks).unwrap().contains("mshl1"));
-        (hooks, settings)
-    }
-
-    #[test]
-    fn uninstall_removes_copilots_hooks_and_restores_its_status_line() {
-        let f = installed(ORIGINAL);
-        let mine = "{\r\n  \"theme\": \"dark\",\r\n  \"statusLine\": {\"type\": \"command\", \"command\": \"my-copilot-line\", \"padding\": 2}\r\n}\r\n";
-        let (hooks, settings) = install_copilot(&f, mine);
-        let during = std::fs::read_to_string(&settings).unwrap();
-        assert!(!during.contains("my-copilot-line"), "{during}");
+        let copilot = f.user_home.join(".copilot");
+        let copilot_hooks = copilot.join("hooks").join("marshell.json");
+        let copilot_hooks_text = format!(
+            "{{\"version\": 1, \"hooks\": {{\"sessionStart\": [{{\"type\": \"command\", \"bash\": \"'{bridge}' event --agent copilot --tag mshl1\"}}]}}}}\n"
+        );
+        let copilot_settings = copilot.join("settings.json");
+        let broken = "{ \"statusLine\": [oops\n";
+        let skills = [
+            f.user_home
+                .join(".qwen")
+                .join("skills")
+                .join("marshell")
+                .join("SKILL.md"),
+            copilot.join("skills").join("marshell").join("SKILL.md"),
+        ];
+        let seeded: Vec<(PathBuf, Vec<u8>)> = [
+            (qwen.clone(), qwen_text.into_bytes()),
+            (copilot_hooks.clone(), copilot_hooks_text.into_bytes()),
+            (copilot_settings.clone(), broken.as_bytes().to_vec()),
+            (
+                skills[0].clone(),
+                marshell_core::agents::skill::SKILL_TEXT.as_bytes().to_vec(),
+            ),
+            (
+                skills[1].clone(),
+                marshell_core::agents::skill::SKILL_TEXT.as_bytes().to_vec(),
+            ),
+        ]
+        .into_iter()
+        .collect();
+        for (path, bytes) in &seeded {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
         let (code, out) = run_with(&f, "y\n", false);
         assert_eq!(code, 0, "{out}");
         assert_eq!(out.matches("Apply these changes?").count(), 1, "{out}");
-        assert!(out.contains("marshell.json"), "{out}");
-        assert!(!hooks.exists(), "{out}");
-        assert_eq!(std::fs::read_to_string(&settings).unwrap(), mine);
-        assert!(!paths::statusline_chain(&f.home, "copilot").exists());
+        for (path, bytes) in &seeded {
+            assert_eq!(&std::fs::read(path).unwrap(), bytes, "{}", path.display());
+            assert!(!out.contains(&*path.to_string_lossy()), "{}: {out}", path.display());
+        }
+        assert!(!out.contains("Qwen") && !out.contains("Copilot"), "{out}");
         assert_eq!(std::fs::read_to_string(&f.settings).unwrap(), ORIGINAL);
         assert!(!marshell_core::paths::bin_dir(&f.home).exists(), "{out}");
-    }
-
-    #[test]
-    fn uninstall_follows_copilot_home_from_the_env_it_is_given() {
-        let f = installed(ORIGINAL);
-        let (hooks, _) = install_copilot(&f, "{}\n");
-        // COPILOT_HOME names another folder, so the file under `<home>/.copilot` is not looked at.
-        let elsewhere = f.user_home.join("elsewhere");
-        let env = |k: &str| (k == "COPILOT_HOME").then(|| elsewhere.to_string_lossy().into_owned());
-        let (code, out) = run_with_env(&f, "y\n", false, &env);
-        assert_eq!(code, 0, "{out}");
-        assert!(hooks.exists(), "{out}");
-    }
-
-    #[test]
-    fn uninstall_keeps_the_bridge_while_copilots_hooks_may_remain() {
-        // A file that does not parse, then one the person wrote: each time bin stays and the note names Copilot CLI.
-        for (text, says) in [
-            ("{ \"hooks\": [oops\n", "does not parse"),
-            (
-                "{\"version\":1,\"hooks\":{\"preToolUse\":[{\"type\":\"command\",\"exec\":\"mine.exe\",\"args\":[]}]}}\n",
-                "holds hooks Marshell didn't write",
-            ),
-        ] {
-            let f = installed(ORIGINAL);
-            let hooks = marshell_core::agents::copilot::hooks::hooks_path(&f.user_home.join(".copilot"));
-            std::fs::create_dir_all(hooks.parent().unwrap()).unwrap();
-            std::fs::write(&hooks, text).unwrap();
-            let (code, out) = run_with(&f, "y\n", false);
-            assert!(out.contains(&*hooks.to_string_lossy()) && out.contains(says), "{out}");
-            // Claude's removal went on, and the person's file is as they left it.
-            assert_eq!(out.matches("Apply these changes?").count(), 1, "{out}");
-            assert_eq!(std::fs::read_to_string(&f.settings).unwrap(), ORIGINAL);
-            assert_eq!(std::fs::read_to_string(&hooks).unwrap(), text);
-            assert!(marshell_core::paths::bridge_exe(&f.home).exists(), "{out}");
-            assert!(
-                out.contains("Codex's, Antigravity's, Qwen Code's or Copilot CLI's hooks may still point at it."),
-                "{out}"
-            );
-            assert_ne!(code, 0, "{out}");
-        }
     }
 
     #[test]
@@ -1748,55 +1563,20 @@ mod tests {
     }
 
     #[test]
-    fn uninstall_removes_qwens_skill() {
+    fn a_recognised_harnesss_skill_is_never_read_or_removed() {
         let f = installed(ORIGINAL);
-        let path = put_skill(&f, "qwen", marshell_core::agents::skill::SKILL_TEXT.as_bytes());
-        let (code, out) = run_with(&f, "", true);
-        assert_eq!(code, 0, "{out}");
-        assert!(out.contains(&*path.to_string_lossy()), "{out}");
-        assert!(!path.exists() && !path.parent().unwrap().exists(), "{out}");
-    }
-
-    #[test]
-    fn an_edited_qwen_skill_is_left() {
-        let f = installed(ORIGINAL);
-        let path = put_skill(&f, "qwen", b"mine");
-        let (code, out) = run_with(&f, "", true);
-        assert_eq!(code, 0, "{out}");
-        assert_eq!(std::fs::read(&path).unwrap(), b"mine");
-        assert!(
-            out.contains(&format!(
-                "Left {}: it was edited after Marshell installed it.",
-                path.display()
-            )),
-            "{out}"
-        );
-    }
-
-    #[test]
-    fn uninstall_removes_copilots_skill() {
-        let f = installed(ORIGINAL);
-        let path = put_skill(&f, "copilot", marshell_core::agents::skill::SKILL_TEXT.as_bytes());
-        let (code, out) = run_with(&f, "", true);
-        assert_eq!(code, 0, "{out}");
-        assert!(out.contains(&*path.to_string_lossy()), "{out}");
-        assert!(!path.exists() && !path.parent().unwrap().exists(), "{out}");
-    }
-
-    #[test]
-    fn an_edited_copilot_skill_is_left() {
-        let f = installed(ORIGINAL);
-        let path = put_skill(&f, "copilot", b"mine");
-        let (code, out) = run_with(&f, "", true);
-        assert_eq!(code, 0, "{out}");
-        assert_eq!(std::fs::read(&path).unwrap(), b"mine");
-        assert!(
-            out.contains(&format!(
-                "Left {}: it was edited after Marshell installed it.",
-                path.display()
-            )),
-            "{out}"
-        );
+        for agent in ["qwen", "copilot"] {
+            for bytes in [marshell_core::agents::skill::SKILL_TEXT.as_bytes(), b"mine"] {
+                // The skill table names neither path since #359 and #360: an older Marshell wrote each there.
+                let path = f.user_home.join(format!(".{agent}/skills/marshell/SKILL.md"));
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, bytes).unwrap();
+                let (code, out) = run_with(&f, "", true);
+                assert_eq!(code, 0, "{agent}: {out}");
+                assert_eq!(std::fs::read(&path).unwrap(), bytes, "{agent}: {out}");
+                assert!(!out.contains(&*path.to_string_lossy()), "{agent}: {out}");
+            }
+        }
     }
 
     #[test]
@@ -1869,10 +1649,7 @@ mod tests {
         let (code, out) = run_with(&f, "", true);
         assert_eq!(code, 1, "{out}");
         assert!(out.contains(&format!("Couldn't read {}", path.display())), "{out}");
-        assert!(
-            !out.contains("Codex's, Antigravity's, Qwen Code's or Copilot CLI's"),
-            "{out}"
-        );
+        assert!(!out.contains("Codex's or Antigravity's"), "{out}");
         assert!(marshell_core::paths::bin_dir(&f.home).exists(), "{out}");
     }
 
@@ -1904,7 +1681,7 @@ mod tests {
         let (code, out) = run_with(&f, "", true);
         assert_eq!(code, 1, "{out}");
         assert!(
-            out.contains("Codex's, Antigravity's, Qwen Code's or Copilot CLI's"),
+            out.contains("because Codex's or Antigravity's hooks may still point at it."),
             "{out}"
         );
         assert!(path.exists());
@@ -1939,7 +1716,9 @@ mod tests {
         "{\"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"my-stop\"}]}]}}\n";
     const MINE_AGY: &str =
         "{\"mine\": {\"enabled\": true, \"Stop\": [{\"type\": \"command\", \"command\": \"my-stop\"}]}}\n";
-    const MINE_QWEN: &str = "{\n  \"theme\": \"dark\",\n  \"ui\": {\"statusLine\": {\"type\": \"command\", \"command\": \"my-qwen-line\"}}\n}\n";
+    /// Qwen Code's settings in a distro, holding an entry an older Marshell wrote: a recognised harness's file that
+    /// uninstall never changes (#353).
+    const OLD_QWEN: &str = "{\"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"/mnt/c/Users/x/.marshell/bin/marshell-hook.exe\", \"args\": [\"event\", \"--agent\", \"qwen\", \"--tag\", \"mshl1\"]}]}]}}\n";
 
     fn apply_pinned(service: &ConfigService, changes: ChangeSet, at: u64) {
         let preview = service.preview(changes);
@@ -1958,17 +1737,16 @@ mod tests {
         service.apply(&request, at).unwrap();
     }
 
-    /// The four agents' files in a distro home: the person's own entries, with Marshell's hooks installed beside them
-    /// through the real plans and a pinned service, as the Agents dialog does. Returns the four files.
-    fn install_in_distro(f: &Fixture, home: &Path) -> [PathBuf; 4] {
+    /// The three supported harnesses' files in a distro home: the person's own entries, with Marshell's hooks installed
+    /// beside them through the real plans and a pinned service, as the Agents dialog does. Returns the three files.
+    fn install_in_distro(f: &Fixture, home: &Path) -> [PathBuf; 3] {
         install_in_named_distro(f, "Ubuntu", home)
     }
 
     /// `install_in_distro` for the distro `name`.
-    fn install_in_named_distro(f: &Fixture, name: &str, home: &Path) -> [PathBuf; 4] {
+    fn install_in_named_distro(f: &Fixture, name: &str, home: &Path) -> [PathBuf; 3] {
         use marshell_core::agents::antigravity::hooks as ah;
         use marshell_core::agents::codex::hooks as ch;
-        use marshell_core::agents::qwen::hooks as qh;
         let listed = name.to_string();
         let service = ConfigService::with_distros(f.home.clone(), Arc::new(move || vec![listed.clone()]));
         service.record_distro_home(name, home, true);
@@ -1986,13 +1764,7 @@ mod tests {
         let claude = home.join(".claude").join("settings.json");
         let codex = home.join(".codex").join("hooks.json");
         let agy = ah::hooks_path(home);
-        let qwen = home.join(".qwen").join("settings.json");
-        for (path, text) in [
-            (&claude, MINE_CLAUDE),
-            (&codex, MINE_CODEX),
-            (&agy, MINE_AGY),
-            (&qwen, MINE_QWEN),
-        ] {
+        for (path, text) in [(&claude, MINE_CLAUDE), (&codex, MINE_CODEX), (&agy, MINE_AGY)] {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, text).unwrap();
         }
@@ -2011,16 +1783,14 @@ mod tests {
         apply_pinned(&service, changes, 11);
         let changes = ah::install_plan(home, Some(MINE_AGY), None, None, None, &bridge, &want).unwrap();
         apply_pinned(&service, changes, 12);
-        let changes = qh::install_plan(&qwen, home, Some(MINE_QWEN), None, None, &bridge, &want).unwrap();
-        apply_pinned(&service, changes, 13);
-        for path in [&claude, &codex, &agy, &qwen] {
+        for path in [&claude, &codex, &agy] {
             assert!(
                 std::fs::read_to_string(path).unwrap().contains("mshl1"),
                 "{}",
                 path.display()
             );
         }
-        [claude, codex, agy, qwen]
+        [claude, codex, agy]
     }
 
     /// Runs with `--yes`, the given listed distros and homes, and a pinned service. The third value is the distros the
@@ -2075,9 +1845,15 @@ mod tests {
         let f = installed(ORIGINAL);
         let distro = fake_distro_home();
         let files = install_in_distro(&f, distro.path());
+        let qwen = distro.path().join(".qwen").join("settings.json");
+        std::fs::create_dir_all(qwen.parent().unwrap()).unwrap();
+        std::fs::write(&qwen, OLD_QWEN).unwrap();
         let (code, out, asked) = run_in_wsl(&f, &["Ubuntu"], &[("Ubuntu", distro.path())]);
         assert_eq!(code, 0, "{out}");
         assert_eq!(asked, ["Ubuntu"]);
+        // A recognised harness's file in the distro is left as it was, Marshell's old entry and all.
+        assert_eq!(std::fs::read_to_string(&qwen).unwrap(), OLD_QWEN, "{out}");
+        assert!(!out.contains(&*qwen.to_string_lossy()), "{out}");
         assert!(out.contains("Looking in WSL distros: Ubuntu."), "{out}");
         assert!(out.contains("Ubuntu: Marshell's hooks found."), "{out}");
         for file in &files {
@@ -2088,7 +1864,6 @@ mod tests {
         assert!(claude.contains("my-stop") && claude.contains("my-line"), "{claude}");
         assert!(std::fs::read_to_string(&files[1]).unwrap().contains("my-stop"));
         assert!(std::fs::read_to_string(&files[2]).unwrap().contains("my-stop"));
-        assert!(std::fs::read_to_string(&files[3]).unwrap().contains("my-qwen-line"));
         // The Windows hooks came out too, and the program folder with them.
         assert_eq!(std::fs::read_to_string(&f.settings).unwrap(), ORIGINAL);
         assert!(!marshell_core::paths::bin_dir(&f.home).exists(), "{out}");
@@ -2132,7 +1907,7 @@ mod tests {
             "{out}"
         );
         assert_eq!(std::fs::read_to_string(&files[1]).unwrap(), broken);
-        for file in [&files[0], &files[2], &files[3]] {
+        for file in [&files[0], &files[2]] {
             let after = std::fs::read_to_string(file).unwrap();
             assert!(!after.contains("mshl1"), "{}: {after}", file.display());
         }
@@ -2316,11 +2091,15 @@ mod tests {
     fn uninstall_removes_distro_copies() {
         let f = installed(ORIGINAL);
         let distro = fake_distro_home();
-        let copy = distro.path().join(".qwen/rules/marshell-security.md");
+        let copy = distro.path().join(".gemini/config/rules/marshell-security.md");
         write(&copy, &library_copy("security"));
+        // A copy an older Marshell wrote for Qwen Code: a recognised harness's folder, left alone (#353).
+        let old = distro.path().join(".qwen/rules/marshell-security.md");
+        write(&old, &library_copy("security"));
         let name = "MarshellTestDistro";
         let (_, out, _) = run_in_wsl(&f, &[name], &[(name, distro.path())]);
         assert!(!copy.exists(), "{out}");
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), library_copy("security"));
         assert!(
             out.contains("MarshellTestDistro: instruction library copies found."),
             "{out}"
@@ -2334,7 +2113,7 @@ mod tests {
         // Only hooks point at bin: a library copy Marshell can't remove is said and counted, and bin still goes.
         let f = installed(ORIGINAL);
         let distro = fake_distro_home();
-        let copy = distro.path().join(".qwen/rules/marshell-security.md");
+        let copy = distro.path().join(".gemini/config/rules/marshell-security.md");
         write(&copy, &library_copy("security"));
         let mut permissions = std::fs::metadata(&copy).unwrap().permissions();
         permissions.set_readonly(true);

@@ -5,14 +5,13 @@ pub mod antigravity;
 pub mod claude;
 pub mod codex;
 pub mod common;
-pub mod copilot;
 pub mod distro;
 pub mod identify;
 pub mod install;
 pub mod manifest;
 pub mod own;
 pub mod presets;
-pub mod qwen;
+pub mod recognised;
 pub mod settings_view;
 pub mod skill;
 mod usage_scan;
@@ -244,7 +243,7 @@ use serde_json::Value;
 
 /// Whether Marshell can show and answer this agent's permission requests.
 pub fn supports_permissions(agent: &str) -> bool {
-    matches!(agent, "claude" | "codex" | "antigravity" | "qwen")
+    matches!(agent, "claude" | "codex" | "antigravity")
 }
 
 /// A held request's card, when its agent is known and it belongs to a tab.
@@ -257,7 +256,6 @@ pub fn permission_view(p: &PendingPermission) -> Option<PermissionView> {
         "claude" => claude::request::view(p),
         "codex" => codex::request::view(p),
         "antigravity" => antigravity::request::view(p),
-        "qwen" => qwen::request::view(p),
         _ => None,
     }
 }
@@ -268,31 +266,27 @@ pub fn permission_output(agent: &str, decision: &PermissionDecision, request: &V
         "claude" => claude::permission_output(decision, request),
         "codex" => codex::request::permission_output(decision, request),
         "antigravity" => antigravity::request::permission_output(decision, request),
-        "qwen" => qwen::request::permission_output(decision, request),
         _ => Err("This agent can't take a decision yet."),
     }
 }
 
 /// The files this event says `agent`'s file tool wrote, as that CLI gave them. Empty for any other event, for a call
-/// the event says failed, and for an agent that isn't one of the five.
+/// the event says failed, and for an agent that isn't one of the three.
 pub fn written(agent: &str, body: &Value) -> Vec<String> {
     match agent {
         "claude" => claude::writes::written(body),
         "codex" => codex::writes::written(body),
         "antigravity" => antigravity::writes::written(body),
-        "qwen" => qwen::writes::written(body),
-        "copilot" => copilot::writes::written(body),
         _ => Vec::new(),
     }
 }
 
 /// What a released or timed-out hold answers instead of the 204. `None` for an agent whose own prompt takes
-/// over (Claude Code, Codex, Qwen Code: no decision, so Qwen shows its own dialog). Antigravity gets a deny: only a
-/// Bypass tab is held, and there agy runs the call on an empty answer.
+/// over (Claude Code, Codex). Antigravity gets a deny: only a Bypass tab is held, and there agy runs the call on an
+/// empty answer.
 pub fn release_output(agent: &str, _request: &Value) -> Option<Value> {
     match agent {
         "antigravity" => Some(antigravity::request::release_output()),
-        "qwen" => None,
         _ => None,
     }
 }

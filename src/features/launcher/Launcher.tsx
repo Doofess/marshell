@@ -196,7 +196,7 @@ export function Launcher({ view, onChange, onQuery, onPick, onUsePath, onBrowse,
   const start = () => {
     if (canStart) onStart?.();
   };
-  const note = agentRun && !modeLocked ? rememberedNote(project?.name ?? "this folder", remembered) : null;
+  const note = agentRun && !modeLocked ? rememberedNote(project?.name ?? "this folder", remembered, program?.modes) : null;
   const folderOpen = query !== null;
   const shellsOpen = !folderOpen && view.shellsOpen === true;
   const agentsOpen = !folderOpen && !shellsOpen && view.agentsOpen === true;
@@ -220,7 +220,8 @@ export function Launcher({ view, onChange, onQuery, onPick, onUsePath, onBrowse,
   const uid = useId();
   const id = (name: string) => `${uid}-${name}`;
   // Focus stays on a chip while its list is open (aria-activedescendant), so a note is read only through the chip it is about.
-  const cmdNote = agentRun && cmdShell;
+  // The note is about a first prompt Command Prompt can't pass: an agent that takes none (a recognised harness) has nothing to say.
+  const cmdNote = agentRun && cmdShell && !program?.noFirst;
   const notes = (...shown: [boolean, string][]) => shown.filter(([on]) => on).map(([, name]) => id(name)).join(" ") || undefined;
   const agentNotes = notes([checking, "checking"], [offer.state === "unreached", "unreached"], [agentsOpen && missing !== null, "missing"], [cmdNote, "cmd-note"]);
   const toggleAdmin = () => {

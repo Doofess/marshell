@@ -50,20 +50,8 @@ describe("ConsentCard", () => {
     expect(h).toContain("removes the hook entries it added and puts your own status line back from statusline-chain.json and deletes that file");
     expect(h).toContain("Skip: use limited status");
   });
-  it("says what Copilot CLI's row loses when the person keeps their own status line as it is", () => {
-    const copilot = { ...CONSENT.claude, detection: { ...CONSENT.claude.detection, cli: "copilot" as const } };
-    const note = "With your own status line left as it is, a Copilot CLI row reads Ended after /clear until your next prompt.";
-    const card = (scenario: typeof CONSENT.claude, value: typeof on) => renderToStaticMarkup(<ConsentCard scenario={scenario} on={value} />);
-    expect(card(copilot, { ...on, approve: false, statusline: false })).toContain(note);
-    expect(card(copilot, { ...on, approve: false })).not.toContain(note);
-    expect(card(copilot, { ...on, approve: false, status: false, statusline: false })).not.toContain(note);
-    expect(card(CONSENT.claude, { ...on, statusline: false })).not.toContain(note);
-  });
-  it("Copilot's card has no approve-needs-status line", () => {
+  it("Claude Code's approve switch works, so its card says what it needs", () => {
     const line = "Approve from anywhere needs live status to know when a request is answered.";
-    const copilot = { ...CONSENT.claude, detection: { ...CONSENT.claude.detection, cli: "copilot" as const } };
-    expect(renderToStaticMarkup(<ConsentCard scenario={copilot} on={on} />)).not.toContain(line);
-    // Claude Code's approve switch works, so its card still says what it needs.
     expect(renderToStaticMarkup(<ConsentCard scenario={CONSENT.claude} on={on} />)).toContain(line);
   });
   it("has a switch for each capability and explains an unavailable one", () => {

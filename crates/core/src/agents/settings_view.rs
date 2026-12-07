@@ -46,30 +46,14 @@ pub fn curated(agent: &str) -> &'static [&'static str] {
             "verbosity",
             "enableTelemetry",
         ],
-        "qwen" => &[
-            "model.name",
-            "tools.approvalMode",
-            "general.enableAutoUpdate",
-            "privacy.usageStatisticsEnabled",
-            "ui.theme",
-            "general.vimMode",
-        ],
-        "copilot" => &[
-            "model",
-            "defaultPermissionMode",
-            "autoUpdate",
-            "autoUpdatesChannel",
-            "theme",
-            "includeCoAuthoredBy",
-        ],
         _ => &[],
     }
 }
 
 /// The form's control for a curated key, the one place the choices are written down. The values are SchemaStore's
 /// `claude-code-settings.json`, Codex `rust-v0.164.0`, Antigravity's schema
-/// (`antigravity.google/schemas/v1/settings.json`) and Qwen Code 0.26.5's schema; Codex's `untrusted` is refused at
-/// load and `on-failure` is a deprecated alias, so neither is offered.
+/// (`antigravity.google/schemas/v1/settings.json`); Codex's `untrusted` is refused at load and `on-failure` is a
+/// deprecated alias, so neither is offered.
 pub(crate) fn control(agent: &str, key: &str) -> Option<FieldControl> {
     let choice = |values: &[&str]| FieldControl::Choice {
         values: values.iter().map(|v| v.to_string()).collect(),
@@ -111,15 +95,6 @@ pub(crate) fn control(agent: &str, key: &str) -> Option<FieldControl> {
             "tokyo night",
         ]),
         ("antigravity", "verbosity") => choice(&["high", "medium", "low"]),
-        ("qwen", "model.name" | "ui.theme") => FieldControl::Text,
-        ("qwen", "tools.approvalMode") => choice(&["plan", "default", "auto-edit", "auto", "yolo"]),
-        ("qwen", "general.enableAutoUpdate" | "privacy.usageStatisticsEnabled" | "general.vimMode") => {
-            FieldControl::Switch
-        }
-        ("copilot", "model" | "theme") => FieldControl::Text,
-        ("copilot", "defaultPermissionMode") => choice(&["manual", "assisted", "allow-all"]),
-        ("copilot", "autoUpdatesChannel") => choice(&["stable", "prerelease"]),
-        ("copilot", "autoUpdate" | "includeCoAuthoredBy") => FieldControl::Switch,
         _ => return None,
     })
 }
@@ -213,77 +188,6 @@ pub fn mask(value: &mut Value) {
 /// `mask` for a TOML value.
 pub fn mask_toml(value: &mut toml::Value) {
     mask_tree(value);
-}
-
-/// Qwen's secret containers keep their structure and only string leaves are hidden. In particular, `auth` and
-/// `gitCoAuthor` are objects to walk, while numeric token limits and booleans stay visible.
-fn mask_qwen(value: &mut Value) {
-    mask_leaves(value, &|path, key| {
-        key.eq_ignore_ascii_case("env")
-            || (path.is_empty() && key == "modelProviders")
-            || (path.len() == 2 && path[0] == "mcpServers" && key == "headers")
-            || (path.first().is_some_and(|p| p == "telemetry") && key.to_lowercase().ends_with("headers"))
-    });
-}
-
-/// Copilot CLI's masking, leaves only like Qwen's: the name rule would hide `includeCoAuthoredBy` and
-/// `storeTokenPlaintext`, which are booleans the form shows. Everything under a key named `env` or `headers`, under
-/// `sandbox.credentials` and under a `telemetry` key whose name holds `headers`, and the `proxyUrl` at the top, is
-/// hidden; so is any string whose own key looks secret. The match is case-insensitive, which hides at least as much as
-/// Copilot's own reading would. No managed file is read for Copilot (6n2 decision 10).
-fn mask_copilot(value: &mut Value) {
-    mask_leaves(value, &|path, key| {
-        let key = key.to_lowercase();
-        key == "env"
-            || key == "headers"
-            || (path.len() == 1 && path[0].eq_ignore_ascii_case("sandbox") && key == "credentials")
-            || (path.first().is_some_and(|p| p.eq_ignore_ascii_case("telemetry")) && key.contains("headers"))
-            || (path.is_empty() && key == "proxyurl")
-    });
-}
-
-/// The masking walk for an agent whose secret containers keep their structure. `container(path, key)` says whether
-/// everything under `key`, an entry of the object at `path`, is hidden: each string leaf there becomes `hidden`. Outside
-/// them a string leaf is hidden when its own key passes `is_secret_key`, and an array of strings goes through
-/// `mask_words`. A number or a boolean is never hidden.
-fn mask_leaves(value: &mut Value, container: &dyn Fn(&[String], &str) -> bool) {
-    fn walk(node: &mut Value, path: &mut Vec<String>, hide: bool, container: &dyn Fn(&[String], &str) -> bool) {
-        match node {
-            Value::Object(map) => {
-                for (key, child) in map {
-                    let secret_container = container(path, key);
-                    path.push(key.clone());
-                    walk(child, path, hide || secret_container, container);
-                    path.pop();
-                }
-            }
-            Value::Array(items) => {
-                if !hide && items.iter().all(Value::is_string) {
-                    let words: Vec<String> = items.iter().filter_map(|v| v.as_str().map(str::to_string)).collect();
-                    let masked = mask_words(&words);
-                    // The shared command scrubber may combine the words. Qwen and Copilot keep every array leaf, so hide
-                    // those strings individually when the scrubber cannot return one value per word.
-                    *items = if masked.len() == items.len() {
-                        masked.into_iter().map(Value::String).collect()
-                    } else {
-                        vec![Value::String(HIDDEN.to_string()); items.len()]
-                    };
-                }
-                for child in items {
-                    walk(child, path, hide, container);
-                }
-            }
-            Value::String(s) => {
-                *s = if hide || path.last().is_some_and(|key| is_secret_key(key)) {
-                    HIDDEN.to_string()
-                } else {
-                    mask_string(s).into_owned()
-                };
-            }
-            _ => {}
-        }
-    }
-    walk(value, &mut Vec::new(), false, container);
 }
 
 fn mask_tree<T: Tree>(node: &mut T) {
@@ -588,11 +492,6 @@ fn json_hides(body: &str) -> JsonHides {
     }
 }
 
-/// A raw JSONC draft must not introduce repeated keys, even if its parsed tree would keep only the last value.
-pub(crate) fn json_repeats_a_key(text: &str) -> bool {
-    json_hides(text.strip_prefix('\u{feff}').unwrap_or(text)).repeated_key
-}
-
 /// The comments of TOML `text` (each from its `#` to the end of the line), skipping `#` inside any of the four kinds
 /// of string.
 fn toml_comments(text: &str) -> Vec<&str> {
@@ -726,11 +625,7 @@ pub(crate) fn parse_masked(agent: &str, text: &str) -> Result<Parsed, u32> {
             None => read_value(text).map_err(|_| 1u32)?,
         };
         let before = value.clone();
-        match agent {
-            "qwen" => mask_qwen(&mut value),
-            "copilot" => mask_copilot(&mut value),
-            _ => mask(&mut value),
-        }
+        mask(&mut value);
         let body = text.strip_prefix('\u{feff}').unwrap_or(text);
         let hides = json_hides(body);
         // A secret wins over the other reasons: it keeps the text from the page altogether.
@@ -738,10 +633,7 @@ pub(crate) fn parse_masked(agent: &str, text: &str) -> Result<Parsed, u32> {
             Some(RawLock::Hidden)
         } else if hides.repeated_key {
             Some(RawLock::RepeatedKey)
-        } else if !matches!(agent, "qwen" | "copilot")
-            && !body.trim().is_empty()
-            && serde_json::from_str::<Value>(body).is_err()
-        {
+        } else if !body.trim().is_empty() && serde_json::from_str::<Value>(body).is_err() {
             Some(RawLock::NotPlainJson)
         } else {
             None
@@ -760,111 +652,9 @@ pub(crate) fn masked_render(agent: &str, text: &str) -> Option<String> {
     parse_masked(agent, text).ok().and_then(|p| p.raw)
 }
 
-/// `text` with its `//` and `/* */` comments blanked, as npm's strip-json-comments does with its defaults: every
-/// character of a comment but whitespace becomes a space, so the line numbers stay. Comment-like text inside a string
-/// is left alone, and a block comment that never closes runs to the end.
-fn blank_comments(text: &str) -> String {
-    let blank = |c: char| if c.is_whitespace() || c == '\u{feff}' { c } else { ' ' };
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    let mut in_string = false;
-    while let Some(c) = chars.next() {
-        if in_string {
-            out.push(c);
-            match c {
-                '\\' => out.extend(chars.next()),
-                '"' => in_string = false,
-                _ => {}
-            }
-        } else if c == '"' {
-            in_string = true;
-            out.push(c);
-        } else if c == '/' && chars.peek() == Some(&'/') {
-            out.push_str("  ");
-            chars.next();
-            while let Some(&n) = chars.peek() {
-                if n == '\n' {
-                    break;
-                }
-                out.push(blank(n));
-                chars.next();
-            }
-        } else if c == '/' && chars.peek() == Some(&'*') {
-            out.push_str("  ");
-            chars.next();
-            while let Some(n) = chars.next() {
-                if n == '*' && chars.peek() == Some(&'/') {
-                    out.push_str("  ");
-                    chars.next();
-                    break;
-                }
-                out.push(blank(n));
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
-/// The line of the first problem when `text` is not a settings file Qwen Code loads. Qwen Code reads it with
-/// `JSON.parse(stripJsonComments(stripUtf8Bom(text)))`: one leading BOM and comments are fine, and the rest is strict
-/// JSON (no trailing comma, no single quotes, no bare keys) with an object at the top. Line 1 when the text is empty
-/// or the top is not an object.
-fn qwen_text_problem(text: &str) -> Option<u32> {
-    let body = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let plain = blank_comments(body);
-    if plain.trim().is_empty() {
-        return Some(1);
-    }
-    match serde_json::from_str::<Value>(&plain) {
-        Ok(Value::Object(_)) => None,
-        Ok(_) => Some(1),
-        Err(e) => Some(u32::try_from(e.line().max(1)).unwrap_or(u32::MAX)),
-    }
-}
-
-/// The line of the first problem when `text` is not a settings file Copilot CLI loads. Copilot 1.0.106 reads it as
-/// JSONC: one leading BOM, comments and trailing commas are fine (6n2 decision 16), and an object must stand at the
-/// top. Line 1 when the text is empty or the top is not an object.
-fn copilot_text_problem(text: &str) -> Option<u32> {
-    let body = text.strip_prefix('\u{feff}').unwrap_or(text);
-    if body.trim().is_empty() {
-        return Some(1);
-    }
-    if let Some((line, _)) = parse_problem(body) {
-        return Some(line);
-    }
-    // The shared JSONC reader also takes bare keys, single quotes, missing commas, hex and JSON5 numbers. Nothing in
-    // the research says Copilot CLI loads those, so a save has only the three it was seen to load (fail closed).
-    let strict = ParseOptions {
-        allow_comments: true,
-        allow_trailing_commas: true,
-        allow_loose_object_property_names: false,
-        allow_missing_commas: false,
-        allow_single_quoted_strings: false,
-        allow_hexadecimal_numbers: false,
-        allow_unary_plus_numbers: false,
-        allow_bare_decimal_point_numbers: false,
-        allow_non_finite_numbers: false,
-        allow_extended_string_escapes: false,
-    };
-    match jsonc_parser::parse_to_serde_value::<Value>(body, &strict) {
-        Ok(Value::Object(_)) => None,
-        Ok(_) => Some(1),
-        Err(e) => Some(u32::try_from(e.line_display()).unwrap_or(u32::MAX)),
-    }
-}
-
 /// The line of the first problem when `text` is not a whole settings file for `agent`: strict JSON with an object at
-/// the top for Claude Code and Antigravity, JSONC for Qwen Code and Copilot CLI, TOML for Codex.
+/// the top for Claude Code and Antigravity, TOML for Codex.
 pub(crate) fn text_problem(agent: &str, text: &str) -> Option<u32> {
-    if agent == "qwen" {
-        return qwen_text_problem(text);
-    }
-    if agent == "copilot" {
-        return copilot_text_problem(text);
-    }
     if agent == "codex" {
         return text
             .parse::<toml::Table>()
@@ -879,7 +669,7 @@ pub(crate) fn text_problem(agent: &str, text: &str) -> Option<u32> {
 }
 
 /// The view of `agent`'s settings file at `path`, given what reading it gave. `managed` is Claude's managed settings
-/// or Qwen's system settings (already read, with the path of the file it came from).
+/// (already read, with the path of the file it came from).
 pub fn view(
     agent: &str,
     path: &Path,
@@ -898,13 +688,9 @@ pub fn view(
         text: None,
         raw_lock: None,
     };
-    let mut managed = managed.filter(|_| matches!(agent, "claude" | "qwen"));
+    let mut managed = managed.filter(|_| agent == "claude");
     if let Some((_, m)) = managed.as_mut() {
-        if agent == "qwen" {
-            mask_qwen(m);
-        } else {
-            mask(m);
-        }
+        mask(m);
     }
     let hash = text.as_ref().ok().map(|t| hash_bytes(t.as_bytes()));
     // The text itself, kept only when masking changes nothing in the file and no repeated key stands in the way.
@@ -936,7 +722,7 @@ pub fn view(
         }
     };
     out.raw = raw;
-    out.editable = matches!(agent, "claude" | "codex" | "antigravity" | "qwen" | "copilot");
+    out.editable = matches!(agent, "claude" | "codex" | "antigravity");
     out.hash = hash;
     out.text = plain;
     if out.editable && out.state == ViewState::Ok {
@@ -1015,138 +801,10 @@ mod tests {
     }
 
     #[test]
-    fn qwen_curated_rows_and_controls() {
-        let v = run("qwen", "{}");
-        assert!(v.editable);
-        assert_eq!(
-            v.curated.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(),
-            [
-                "model.name",
-                "tools.approvalMode",
-                "general.enableAutoUpdate",
-                "privacy.usageStatisticsEnabled",
-                "ui.theme",
-                "general.vimMode"
-            ]
-        );
-        assert_eq!(v.curated[0].control, Some(FieldControl::Text));
-        assert_eq!(
-            v.curated[1].control,
-            Some(FieldControl::Choice {
-                values: ["plan", "default", "auto-edit", "auto", "yolo"]
-                    .map(str::to_string)
-                    .to_vec()
-            })
-        );
-        for i in [2, 3, 5] {
-            assert_eq!(v.curated[i].control, Some(FieldControl::Switch));
-        }
-        assert_eq!(v.curated[4].control, Some(FieldControl::Text));
-    }
-
-    #[test]
-    fn qwen_secrets_are_hidden() {
-        let cases = [
-            (
-                json!({"security": {"auth": {"apiKey": "private-value"}}}),
-                "/security/auth/apiKey",
-            ),
-            (json!({"env": {"DEBUG": "private-value"}}), "/env/DEBUG"),
-            (
-                json!({"modelProviders": {"openai": [{"model": "private-value"}]}}),
-                "/modelProviders/openai/0/model",
-            ),
-            (
-                json!({"mcpServers": {"s": {"env": {"X": "private-value"}}}}),
-                "/mcpServers/s/env/X",
-            ),
-            (
-                json!({"mcpServers": {"s": {"headers": {"X-Custom": "private-value"}}}}),
-                "/mcpServers/s/headers/X-Custom",
-            ),
-            (
-                json!({"hooks": {"Stop": [{"hooks": [{"env": {"X": "private-value"}}]}]}}),
-                "/hooks/Stop/0/hooks/0/env/X",
-            ),
-            (
-                json!({"telemetry": {"otlpHeaders": {"X-Custom": "private-value"}}}),
-                "/telemetry/otlpHeaders/X-Custom",
-            ),
-            (
-                json!({"privateToken": {"name": "visible", "password": "private-value"}}),
-                "/privateToken/password",
-            ),
-            (
-                json!({"custom": {"accessToken": "private-value"}}),
-                "/custom/accessToken",
-            ),
-        ];
-        for (input, pointer) in cases {
-            let v = run("qwen", &input.to_string());
-            let raw: Value = serde_json::from_str(v.raw.as_deref().unwrap()).unwrap();
-            assert_eq!(raw.pointer(pointer), Some(&json!("hidden")), "{pointer}");
-            if let Some(name) = input.pointer("/privateToken/name") {
-                assert_eq!(raw.pointer("/privateToken/name"), Some(name));
-            }
-            let form = v.others.iter().map(|r| r.value.as_deref().unwrap()).collect::<String>();
-            assert!(
-                form.contains("hidden") && !form.contains("private-value"),
-                "{pointer}: {form}"
-            );
-            assert_eq!(v.raw_lock, Some(RawLock::Hidden));
-            assert!(v.text.is_none());
-        }
-    }
-
-    #[test]
-    fn qwen_selected_type_is_shown_and_raw_stays_editable() {
-        let text = "{ // my choice\n \"security\": {\"auth\": {\"selectedType\": \"qwen-oauth\"}},\n}";
-        let v = run("qwen", text);
-        assert!(v.editable);
-        assert_eq!(v.raw_lock, None);
-        assert_eq!(v.text.as_deref(), Some(text));
-        assert!(
-            value_of(&v.others, "security")
-                .unwrap()
-                .value
-                .as_deref()
-                .unwrap()
-                .contains("qwen-oauth")
-        );
-    }
-
-    #[test]
-    fn qwen_masking_preserves_command_array_shape() {
-        let v = run(
-            "qwen",
-            r#"{"args":["docker","login","-u","person","-p","private-value"]}"#,
-        );
-        let raw: Value = serde_json::from_str(v.raw.as_deref().unwrap()).unwrap();
-        assert_eq!(raw["args"].as_array().unwrap().len(), 6);
-        assert!(!v.raw.as_deref().unwrap().contains("private-value"));
-        assert_eq!(v.raw_lock, Some(RawLock::Hidden));
-        assert!(v.text.is_none());
-    }
-
-    #[test]
-    fn git_co_author_and_token_limits_are_not_hidden() {
-        let text = r#"{"general":{"gitCoAuthor":{"commit":true}},"model":{"maxTokens":32768},"env":{"COUNT":3,"ENABLED":false},"tokenLimit":12}"#;
-        let v = run("qwen", text);
-        let raw: Value = serde_json::from_str(v.raw.as_deref().unwrap()).unwrap();
-        assert_eq!(raw.pointer("/general/gitCoAuthor/commit"), Some(&json!(true)));
-        assert_eq!(raw.pointer("/model/maxTokens"), Some(&json!(32768)));
-        assert_eq!(raw.pointer("/env/COUNT"), Some(&json!(3)));
-        assert_eq!(raw.pointer("/env/ENABLED"), Some(&json!(false)));
-        assert_eq!(raw["tokenLimit"], 12);
-        assert_eq!(v.raw_lock, None);
-        assert_eq!(v.text.as_deref(), Some(text));
-    }
-
-    #[test]
     fn claude_masking_is_unchanged() {
         let v = run(
             "claude",
-            r#"{"security":{"auth":{"selectedType":"qwen-oauth"}},"general":{"gitCoAuthor":{"commit":true}},"maxTokens":32768}"#,
+            r#"{"security":{"auth":{"selectedType":"oauth-personal"}},"general":{"gitCoAuthor":{"commit":true}},"maxTokens":32768}"#,
         );
         let raw: Value = serde_json::from_str(v.raw.as_deref().unwrap()).unwrap();
         assert_eq!(raw.pointer("/security/auth"), Some(&json!("hidden")));
@@ -1155,263 +813,37 @@ mod tests {
         assert_eq!(raw["maxTokens"], "hidden");
     }
 
+    /// Copilot CLI (#359) and Qwen Code (#360) are recognised harnesses: Marshell shows and edits none of their
+    /// settings.
     #[test]
-    fn qwen_masking_is_unchanged() {
-        let v = run(
-            "qwen",
-            r#"{"security":{"auth":{"selectedType":"qwen-oauth","apiKey":"private-value"}},"mcpServers":{"s":{"headers":{"X-Custom":"private-value"}}},"general":{"gitCoAuthor":{"commit":true}},"maxTokens":32768}"#,
-        );
-        let raw: Value = serde_json::from_str(v.raw.as_deref().unwrap()).unwrap();
-        assert_eq!(raw.pointer("/security/auth/selectedType"), Some(&json!("qwen-oauth")));
-        assert_eq!(raw.pointer("/security/auth/apiKey"), Some(&json!("hidden")));
-        assert_eq!(raw.pointer("/mcpServers/s/headers/X-Custom"), Some(&json!("hidden")));
-        assert_eq!(raw.pointer("/general/gitCoAuthor/commit"), Some(&json!(true)));
-        assert_eq!(raw["maxTokens"], 32768);
-    }
-
-    #[test]
-    fn copilot_curated_rows_and_controls() {
-        let v = run("copilot", "{}");
-        assert!(v.editable);
-        assert_eq!(
-            v.curated.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(),
-            [
-                "model",
-                "defaultPermissionMode",
-                "autoUpdate",
-                "autoUpdatesChannel",
-                "theme",
-                "includeCoAuthoredBy"
-            ]
-        );
-        assert_eq!(v.curated[0].control, Some(FieldControl::Text));
-        assert_eq!(
-            v.curated[1].control,
-            Some(FieldControl::Choice {
-                values: ["manual", "assisted", "allow-all"].map(str::to_string).to_vec()
-            })
-        );
-        assert_eq!(v.curated[2].control, Some(FieldControl::Switch));
-        assert_eq!(
-            v.curated[3].control,
-            Some(FieldControl::Choice {
-                values: ["stable", "prerelease"].map(str::to_string).to_vec()
-            })
-        );
-        assert_eq!(v.curated[4].control, Some(FieldControl::Text));
-        assert_eq!(v.curated[5].control, Some(FieldControl::Switch));
-        // No managed file is read for Copilot (decision 10): no row is locked.
-        assert!(v.curated.iter().all(|r| r.lock.is_none()));
-    }
-
-    #[test]
-    fn copilot_secrets_are_hidden() {
-        let cases = [
-            (
-                json!({"hooks": {"preToolUse": [{"type": "command", "env": {"X": "private-value"}}]}}),
-                "/hooks/preToolUse/0/env/X",
-            ),
-            (
-                json!({"mcpServers": {"s": {"headers": {"X-Custom": "private-value"}}}}),
-                "/mcpServers/s/headers/X-Custom",
-            ),
-            (
-                json!({"sandbox": {"credentials": {"envVars": ["private-value"]}}}),
-                "/sandbox/credentials/envVars/0",
-            ),
-            (
-                json!({"sandbox": {"credentials": {"envVars": {"NAME": "private-value"}}}}),
-                "/sandbox/credentials/envVars/NAME",
-            ),
-            (
-                json!({"telemetry": {"headersProvider": "private-value"}}),
-                "/telemetry/headersProvider",
-            ),
-            (
-                json!({"telemetry": {"otlp": {"extraHeaders": {"X-Custom": "private-value"}}}}),
-                "/telemetry/otlp/extraHeaders/X-Custom",
-            ),
-            (json!({"proxyUrl": "http://person@example.test:8080"}), "/proxyUrl"),
-            (
-                json!({"sandbox": {"userPolicy": {"network": {"proxy": {"password": "private-value"}}}}}),
-                "/sandbox/userPolicy/network/proxy/password",
-            ),
-        ];
-        for (input, pointer) in cases {
-            let v = run("copilot", &input.to_string());
-            let raw: Value = serde_json::from_str(v.raw.as_deref().unwrap()).unwrap();
-            assert_eq!(raw.pointer(pointer), Some(&json!("hidden")), "{pointer}");
-            let form = v.others.iter().map(|r| r.value.as_deref().unwrap()).collect::<String>();
-            assert!(
-                form.contains("hidden") && !form.contains("private-value") && !form.contains("person"),
-                "{pointer}: {form}"
-            );
-            assert!(!v.raw.as_deref().unwrap().contains("private-value"), "{pointer}");
-            assert_eq!(v.raw_lock, Some(RawLock::Hidden), "{pointer}");
-            assert!(v.text.is_none(), "{pointer}");
+    fn a_recognised_harness_has_no_settings_form() {
+        for (agent, key) in [("copilot", "model"), ("qwen", "model.name")] {
+            assert!(curated(agent).is_empty(), "{agent}");
+            assert_eq!(control(agent, key), None, "{agent}");
+            let v = run(agent, r#"{"model":{"name":"m"}}"#);
+            assert!(!v.editable, "{agent}");
+            assert!(v.curated.is_empty(), "{agent}");
+            // Its text is judged as plain JSON, like any CLI without its own reader: a comment is a problem.
+            assert_eq!(text_problem(agent, "{ // mine\n}"), Some(1), "{agent}");
         }
-        // Only strings are hidden: a number or a boolean under a hidden key shows.
-        let v = run(
-            "copilot",
-            r#"{"env":{"COUNT":3,"ON":false},"telemetry":{"headersLimit":5},"proxyUrl":7}"#,
-        );
-        let raw: Value = serde_json::from_str(v.raw.as_deref().unwrap()).unwrap();
-        assert_eq!(raw.pointer("/env/COUNT"), Some(&json!(3)));
-        assert_eq!(raw.pointer("/env/ON"), Some(&json!(false)));
-        assert_eq!(raw.pointer("/telemetry/headersLimit"), Some(&json!(5)));
-        assert_eq!(raw["proxyUrl"], 7);
-        assert_eq!(v.raw_lock, None);
-    }
-
-    #[test]
-    fn co_authored_by_and_store_token_plaintext_are_not_hidden() {
-        let text = "{ // mine\n \"includeCoAuthoredBy\": true,\n \"storeTokenPlaintext\": false,\n}";
-        let v = run("copilot", text);
-        let raw: Value = serde_json::from_str(v.raw.as_deref().unwrap()).unwrap();
-        assert_eq!(raw["includeCoAuthoredBy"], true);
-        assert_eq!(raw["storeTokenPlaintext"], false);
-        let row = value_of(&v.curated, "includeCoAuthoredBy").unwrap();
-        assert_eq!(row.value.as_deref(), Some("true"));
-        assert_eq!(row.lock, None);
-        assert_eq!(
-            value_of(&v.others, "storeTokenPlaintext").unwrap().value.as_deref(),
-            Some("false")
-        );
-        assert_eq!(v.raw_lock, None);
-        assert_eq!(v.text.as_deref(), Some(text));
-    }
-
-    #[test]
-    fn a_copilot_file_with_comments_and_a_trailing_comma_stays_raw_editable() {
-        let text = "\u{feff}{ // mine\n \"model\": \"gpt\",\n \"theme\": \"dark\",\n}";
-        let v = run("copilot", text);
-        assert!(v.editable);
-        assert_eq!(v.raw_lock, None);
-        // The text the person edits never carries the byte-order mark.
-        assert_eq!(v.text.as_deref(), Some(&text['\u{feff}'.len_utf8()..]));
-        // Copilot CLI loads it, so saving it is no problem either.
-        assert_eq!(text_problem("copilot", text), None);
-        assert_eq!(text_problem("copilot", &text['\u{feff}'.len_utf8()..]), None);
-    }
-
-    #[test]
-    fn a_copilot_file_with_a_repeated_key_is_raw_read_only() {
-        let v = run("copilot", r#"{"model":"first","model":"second"}"#);
-        assert!(v.editable);
-        assert_eq!(v.raw_lock, Some(RawLock::RepeatedKey));
-        assert!(v.text.is_none());
-    }
-
-    #[test]
-    fn copilot_text_problem_names_the_line() {
-        for (bad, line) in [
-            ("{\n\"a\": ,\n}", 2),
-            ("{\n\n a: 1\n}", 3),
-            // The missing comma is found after the first value, on its line.
-            ("{\"a\": 1\n\"b\": 2}", 1),
-            ("{\n\"a\": 'x'\n}", 2),
-            ("{\"a\": 0x10}", 1),
-            ("{\n/* two\nlines */ \"a\": ,\n}", 3),
-            ("", 1),
-            ("  \n\n", 1),
-            ("// only a comment\n", 1),
-        ] {
-            assert_eq!(text_problem("copilot", bad), Some(line), "{bad:?}");
-        }
-        for ok in [
-            "{}",
-            "\u{feff}{}",
-            "// head\n{ /* in */ \"a\": 1, // tail\n}",
-            "{\r\n  \"a\": [1, 2,],\r\n}\r\n",
-        ] {
-            assert_eq!(text_problem("copilot", ok), None, "{ok:?}");
-        }
-    }
-
-    #[test]
-    fn an_array_at_the_top_is_a_problem() {
-        for bad in ["[]", "[{\"a\": 1}]", "null", "1", "\"text\"", "\u{feff}[]"] {
-            assert_eq!(text_problem("copilot", bad), Some(1), "{bad:?}");
-        }
-    }
-
-    #[test]
-    fn qwen_system_file_makes_a_row_read_only() {
+        // Nor is a system settings file read over Qwen Code's own.
         let v = view(
             "qwen",
             Path::new("settings.json"),
-            Ok(r#"{"model":{"name":"user"},"general":{"vimMode":true}}"#.into()),
+            Ok("{}".into()),
             Some((
                 PathBuf::from("C:/org/settings.json"),
                 json!({"model":{"name":"system"}}),
             )),
         );
-        let row = value_of(&v.curated, "model.name").unwrap();
-        assert_eq!(row.value.as_deref(), Some("system"));
-        assert_eq!(row.scope, ViewScope::Managed);
-        assert_eq!(
-            row.lock,
-            Some(FieldLock::Managed {
-                path: "C:/org/settings.json".into()
-            })
-        );
-        assert_eq!(value_of(&v.curated, "general.vimMode").unwrap().lock, None);
+        assert!(v.curated.is_empty() && v.others.is_empty(), "{v:?}");
     }
 
     #[test]
-    fn a_qwen_file_with_comments_stays_raw_editable() {
-        let text = "{ // mine\n \"model\": {\"name\": \"qwen\",},\n}";
-        let v = run("qwen", text);
-        assert!(v.editable);
-        assert_eq!(v.raw_lock, None);
-        assert_eq!(v.text.as_deref(), Some(text));
-        // Shown and opened for editing, but saved only as text Qwen Code loads: the trailing comma is refused.
-        assert_eq!(text_problem("qwen", text), Some(2));
-    }
-
-    #[test]
-    fn a_qwen_save_accepts_comments_and_a_bom_and_nothing_looser() {
-        for ok in [
-            "{}",
-            "\u{feff}{}",
-            "// head\n{ /* in */ \"a\": 1 // tail\n}",
-            r#"{"u": "http://x", "v": "a/*b*/c", "w": "q\" // not a comment"}"#,
-            "{\"a\": 1}\n/* unterminated comment",
-            "{\r\n// c\r\n\"a\": 1\r\n}\r\n",
-        ] {
-            assert_eq!(text_problem("qwen", ok), None, "{ok:?}");
+    fn an_array_at_the_top_is_a_problem() {
+        for bad in ["[]", "[{\"a\": 1}]", "null", "1", "\"text\""] {
+            assert_eq!(text_problem("claude", bad), Some(1), "{bad:?}");
         }
-    }
-
-    #[test]
-    fn a_qwen_save_refuses_what_qwen_code_cannot_load_with_the_line() {
-        for (bad, line) in [
-            ("{\n\"a\": 1,\n}", 3),
-            ("{\"a\": [1, 2,]}", 1),
-            ("", 1),
-            ("  \n\n", 1),
-            ("// only a comment\n", 1),
-            ("{\n\"a\": 'x'\n}", 2),
-            ("{\n\n a: 1\n}", 3),
-            ("{\"a\": 1\n\"b\": 2}", 2),
-            ("{\"a\": 0x10}", 1),
-            ("[]", 1),
-            ("\"text\"", 1),
-            ("1", 1),
-            ("{\"a\": 1} // c\n{\"b\": 2}", 2),
-            ("{\n/* two\nlines */ \"a\": ,\n}", 3),
-            ("{\"a\": \"x\"/*c*/ \"b\": 1}", 1),
-        ] {
-            assert_eq!(text_problem("qwen", bad), Some(line), "{bad:?}");
-        }
-    }
-
-    #[test]
-    fn a_qwen_file_with_a_repeated_key_is_raw_read_only() {
-        let v = run("qwen", r#"{"model":{"name":"first","name":"second"}}"#);
-        assert!(v.editable);
-        assert_eq!(v.raw_lock, Some(RawLock::RepeatedKey));
-        assert!(v.text.is_none());
     }
 
     #[test]

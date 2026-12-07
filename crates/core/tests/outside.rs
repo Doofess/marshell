@@ -44,14 +44,18 @@ fn sleeper() -> Profile {
 }
 
 fn state(home: &Path) -> AppState {
-    // An agent with no continue flag, as a person's own agents.json can hold.
+    // An agent with no continue flag and one with a continue flag, as a person's own agents.json can hold.
     let own = json!({
         "id": "no-resume", "name": "No Resume", "cli": "No Resume", "mark": "copilot", "commands": ["no-resume"],
         "prompt": {"style": "none"}, "continue": null, "modes": {"manual": []},
     });
+    let continues = json!({
+        "id": "goes-on", "name": "Goes On", "cli": "Goes On", "mark": "generic", "commands": ["goes-on"],
+        "prompt": {"style": "none"}, "continue": ["--continue"], "modes": {"manual": []},
+    });
     std::fs::write(
         home.join("agents.json"),
-        json!({"version": 1, "agents": [own]}).to_string(),
+        json!({"version": 1, "agents": [own, continues]}).to_string(),
     )
     .unwrap();
     AppState::new(
@@ -247,74 +251,28 @@ async fn resume_command_falls_back_to_continue_last_then_fresh() {
     assert!(command.ends_with("claude"), "{command}");
 }
 
-/// A new Copilot tab starts under an id Marshell picked and is linked to it at once, so the command to resume it names
-/// that id as soon as Copilot has written the session.
-#[tokio::test]
-async fn a_new_copilot_tab_is_linked_to_the_session_id_it_was_started_with() {
-    let home = tempfile::tempdir().unwrap();
-    let copilot_user = tempfile::tempdir().unwrap();
-    let work = tempfile::tempdir().unwrap();
-    let st = state(home.path()).with_copilot_home(copilot_user.path().to_path_buf());
-    let app = router(st.clone());
-
-    let tab = start(&app, Some("copilot"), work.path(), json!({})).await;
-    let linked = st
-        .history()
-        .latest_for_tab_of(&tab, "copilot")
-        .expect("linked at start");
-    assert_eq!(linked.session_id.len(), 36, "{}", linked.session_id);
-    let events = copilot_user
-        .path()
-        .join(".copilot")
-        .join("session-state")
-        .join(&linked.session_id)
-        .join("events.jsonl");
-    assert_eq!(Path::new(&linked.transcript_path), events);
-
-    // Copilot has written nothing yet: a new session, never `--continue`.
-    let (status, body) = get(&app, &format!("/v1/sessions/{tab}/resume-command")).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["form"], "fresh");
-    // Once it has, the id is the way back, as one argument.
-    std::fs::create_dir_all(events.parent().unwrap()).unwrap();
-    std::fs::write(&events, "{}\n").unwrap();
-    let (status, body) = get(&app, &format!("/v1/sessions/{tab}/resume-command")).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["form"], "by_id");
-    let command = body["command"].as_str().unwrap();
-    assert!(
-        command.contains(&format!("copilot --resume={}", linked.session_id)),
-        "{command}"
-    );
-    assert!(!command.contains("--session-id"), "{command}");
-}
-
 #[tokio::test]
 async fn resume_command_continue_last_for_a_manifest_agent() {
     let home = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
     let app = router(state(home.path()));
 
-    let cursor = start(&app, Some("cursor"), work.path(), json!({})).await;
-    let (status, body) = get(&app, &format!("/v1/sessions/{cursor}/resume-command")).await;
+    let mine = start(&app, Some("goes-on"), work.path(), json!({})).await;
+    let (status, body) = get(&app, &format!("/v1/sessions/{mine}/resume-command")).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["form"], "continue_last");
     assert!(
-        body["command"].as_str().unwrap().ends_with("cursor-agent --continue"),
+        body["command"].as_str().unwrap().ends_with("goes-on --continue"),
         "{body}"
     );
 
-    // Aider's manifest has its own continue flag, so it has a command too.
-    let aider = start(&app, Some("aider"), work.path(), json!({})).await;
-    let (status, body) = get(&app, &format!("/v1/sessions/{aider}/resume-command")).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(
-        body["command"]
-            .as_str()
-            .unwrap()
-            .ends_with("aider --restore-chat-history"),
-        "{body}"
-    );
+    // A recognised harness has no way to continue: refused.
+    for (id, name) in [("cursor", "Cursor"), ("aider", "Aider")] {
+        let tab = start(&app, Some(id), work.path(), json!({})).await;
+        let (status, body) = get(&app, &format!("/v1/sessions/{tab}/resume-command")).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(reason(&body), format!("{name} has no resume command."));
+    }
 
     // An agent whose manifest has no `continue`: refused, for the copy and for the console.
     let own = start(&app, Some("no-resume"), work.path(), json!({})).await;
@@ -662,9 +620,9 @@ async fn continue_last_is_held_per_agent_and_folder() {
     let st = state(home.path());
     let app = router(st.clone());
 
-    let first = start(&app, Some("cursor"), work.path(), json!({})).await;
-    let second = start(&app, Some("cursor"), work.path(), json!({})).await;
-    let other = start(&app, Some("cursor"), elsewhere.path(), json!({})).await;
+    let first = start(&app, Some("goes-on"), work.path(), json!({})).await;
+    let second = start(&app, Some("goes-on"), work.path(), json!({})).await;
+    let other = start(&app, Some("goes-on"), elsewhere.path(), json!({})).await;
     for tab in [&first, &second, &other] {
         end_tab(&st, tab).await;
     }

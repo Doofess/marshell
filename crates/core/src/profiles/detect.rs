@@ -62,6 +62,12 @@ pub fn session_base_env() -> Vec<(String, String)> {
 
 /// The file `name` runs from the PATH `path`, with the PATHEXT endings on Windows.
 pub fn command_path_in(path: &std::ffi::OsStr, name: &str) -> Option<PathBuf> {
+    command_paths_in(path, name).into_iter().next()
+}
+
+/// Every file `name` runs from on the PATH `path`, one per folder, in PATH order: what `command_path_in` finds first,
+/// then the ones a later folder holds.
+pub fn command_paths_in(path: &std::ffi::OsStr, name: &str) -> Vec<PathBuf> {
     let dirs: Vec<PathBuf> = std::env::split_paths(path).collect();
     let pathext = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string());
     let exts: Vec<&str> = if cfg!(windows) {
@@ -69,7 +75,9 @@ pub fn command_path_in(path: &std::ffi::OsStr, name: &str) -> Option<PathBuf> {
     } else {
         Vec::new()
     };
-    found_in(&dirs, name, &exts)
+    dirs.iter()
+        .filter_map(|dir| found_in(std::slice::from_ref(dir), name, &exts))
+        .collect()
 }
 
 /// The first directory's `name` plus one of the endings, or else `name` itself.
@@ -312,8 +320,6 @@ pub fn agent_command(agent: &str) -> Option<&'static str> {
         "claude" => Some("claude"),
         "codex" => Some("codex"),
         "antigravity" => Some("agy"),
-        "qwen" => Some("qwen"),
-        "copilot" => Some("copilot"),
         _ => None,
     }
 }
@@ -394,8 +400,6 @@ pub(crate) fn adapter_of_exe(name: &str) -> Option<&'static str> {
         "claude" => Some("claude"),
         "codex" => Some("codex"),
         "agy" => Some("antigravity"),
-        "qwen" => Some("qwen"),
-        "copilot" => Some("copilot"),
         _ if name.starts_with("codex-") => Some("codex"),
         _ => None,
     }
@@ -414,14 +418,13 @@ pub(crate) fn adapter_of_package(name: &str) -> Option<&'static str> {
     match name {
         "@anthropic-ai/claude-code" => Some("claude"),
         "@openai/codex" => Some("codex"),
-        "@qwen-code/qwen-code" => Some("qwen"),
-        "@github/copilot" => Some("copilot"),
         _ => None,
     }
 }
 
-/// The adapter agent a node-run command line (its words, quotes removed) starts: the program is `node` and one of its
-/// words is a script of Qwen Code or of Claude Code's npm package.
+/// The agent a node-run command line (its words, quotes removed) starts: the program is `node` and one of its words is a
+/// script of Qwen Code or of Claude Code's npm package. Detection only: Qwen Code is a recognised harness (#360), and
+/// its node processes name no program the recognised table could match.
 /// - Qwen Code: the npm package (`...\@qwen-code\qwen-code\...`) or the standalone install (`...\qwen-code\lib\cli-entry.js`
 ///   or `...\qwen-code\lib\cli.js`, where the launcher's path may hold `bin\..\`).
 /// - Claude Code: the npm package's `...\@anthropic-ai\claude-code\cli.js`, which the `claude` shim runs in Git Bash or cmd.
@@ -496,7 +499,7 @@ pub fn agent_in(agents: &Agents, chain: &[String], command_line: Option<&str>) -
 pub enum ResumeTarget<'a> {
     /// The CLI's own "last conversation in this folder".
     Last,
-    /// One conversation by the CLI's session id. Claude Code, Codex, Antigravity, Qwen Code and Copilot CLI take one.
+    /// One conversation by the CLI's session id. Claude Code, Codex and Antigravity take one.
     Session(&'a str),
     /// A new conversation that starts from one by the CLI's session id, leaving the original as it is.
     /// Only Claude Code can fork; every other agent continues its last conversation as `Last` does.
@@ -518,23 +521,9 @@ pub fn resume_args(agents: &Agents, agent: &str, target: ResumeTarget) -> Vec<St
         ("codex", _) => vec!["resume", "--last"],
         ("antigravity", ResumeTarget::Session(id)) => vec!["--conversation", id],
         ("antigravity", _) => vec!["--continue"],
-        ("qwen", ResumeTarget::Session(id)) => vec!["--resume", id],
-        ("qwen", _) => vec!["--continue"],
-        // Copilot CLI takes the id as one argument; its other forms continue the last session of the folder.
-        ("copilot", ResumeTarget::Session(id)) => return vec![format!("--resume={id}")],
-        ("copilot", _) => vec!["--continue"],
         _ => Vec::new(),
     };
     args.into_iter().map(String::from).collect()
-}
-
-/// The arguments that start a new conversation under an id Marshell picks, for the CLIs that take one: Copilot CLI's
-/// `--session-id`. Empty for every other agent, which names its own.
-pub fn new_session_args(agent: &str, id: &str) -> Vec<String> {
-    match agent {
-        "copilot" => vec!["--session-id".to_string(), id.to_string()],
-        _ => Vec::new(),
-    }
 }
 
 /// What to type into `agent`'s prompt so it reads the image at `path`: the absolute path in quotes.
@@ -553,7 +542,7 @@ pub fn attachment_ref(agent: Option<&str>, path: &Path) -> String {
 pub fn review_command(agent: Option<&str>) -> Option<&'static str> {
     match agent {
         Some("claude") => Some("/code-review"),
-        Some("codex" | "copilot" | "qwen") => Some("/review"),
+        Some("codex") => Some("/review"),
         _ => None,
     }
 }
@@ -585,8 +574,6 @@ pub fn comments_delivery(agent: Option<&str>) -> CommentsDelivery {
     match agent {
         Some("claude") => CommentsDelivery::Paste,
         Some("codex") => CommentsDelivery::Paste,
-        Some("copilot") => CommentsDelivery::Paste,
-        Some("qwen") => CommentsDelivery::Paste,
         Some("antigravity") => CommentsDelivery::Paste,
         _ => CommentsDelivery::File,
     }
@@ -630,16 +617,6 @@ pub fn mode_args(agents: &Agents, agent: &str, mode: SessionMode) -> Option<Vec<
         ("antigravity", FullAuto) => Some(&["--mode", "auto"]),
         ("antigravity", Bypass) => Some(&["--dangerously-skip-permissions"]),
         ("codex" | "antigravity", _) => Some(&[]),
-        // Qwen Code's own approval modes. No flag for Don't ask: it has no such mode.
-        ("qwen", Manual) => Some(&["--approval-mode", "default"]),
-        ("qwen", Plan) => Some(&["--approval-mode", "plan"]),
-        ("qwen", AutoEdit) => Some(&["--approval-mode", "auto-edit"]),
-        ("qwen", FullAuto) => Some(&["--approval-mode", "auto"]),
-        ("qwen", Bypass) => Some(&["--approval-mode", "yolo"]),
-        // Copilot CLI: no flag for Manual, `--plan`, `--allow-all`. The other modes it has no flag for are refused.
-        ("copilot", Manual) => Some(&[]),
-        ("copilot", Plan) => Some(&["--plan"]),
-        ("copilot", Bypass) => Some(&["--allow-all"]),
         _ => None,
     };
     if let Some(flags) = adapter {
@@ -769,9 +746,9 @@ pub(crate) fn build_line(
     }
     let manifest = agents.manifest(agent);
     let prompt = prompt.filter(|p| !p.is_empty());
-    // The flag before the first prompt: agy's, Qwen Code's and a manifest's own, else none (a positional argument).
+    // The flag before the first prompt: agy's and a manifest's own, else none (a positional argument).
     let prompt_flag: Option<&str> = match manifest.map(|m| &m.prompt) {
-        None if matches!(agent, "antigravity" | "qwen" | "copilot") => Some("-i"),
+        None if agent == "antigravity" => Some("-i"),
         None | Some(PromptStyle::Positional) => None,
         Some(PromptStyle::Flag { flag }) => Some(flag),
         Some(PromptStyle::None) => {
@@ -915,6 +892,38 @@ pub(crate) fn line_argv(profile: &Profile, mut line: String) -> Vec<String> {
     argv
 }
 
+/// `line_argv` for a harness Marshell hosts: once the line's program returns, the shell writes the end mark with
+/// `secret` (`Mark::HarnessEnd`) before it takes over. PowerShell writes it in a `finally`, so a Ctrl+C that stops the
+/// line writes it too; cmd after `&`, whatever the exit code; a POSIX shell (WSL too) before its `exec`. The mark is an
+/// OSC the terminal ignores, so nothing shows. `secret` is hex, so no shell needs it quoted. Each shell makes the escape
+/// itself at run time, so the argv holds no control byte: a program that prints its shell's command line (a process
+/// listing) prints no working mark.
+pub(crate) fn line_argv_with_end(profile: &Profile, line: String, secret: &str) -> Vec<String> {
+    debug_assert!(secret.chars().all(|c| c.is_ascii_hexdigit()), "the secret is hex");
+    let mark = format!("{}{secret}", crate::pty::osc133::HARNESS_END_PREFIX);
+    let line = match profile.family {
+        // `[char]27`: Windows PowerShell 5 has no `e escape. Single quotes only, so nothing needs escaping in the argv.
+        ShellFamily::PowerShell => {
+            format!("try {{ {line} }} finally {{ [Console]::Write([char]27 + ']{mark}' + [char]7) }}")
+        }
+        // The harness runs in a cmd of its own: Ctrl+C under a batch file (a `.cmd` shim) asks "Terminate batch job
+        // (Y/N)?", and Y ends the rest of that cmd's line, here only the inner one's. Only `prompt` makes an escape
+        // (`$E`), so a second cmd, reading nothing, draws the mark as its prompt once and ends. The mark ends in ST
+        // (`$E\`), since `prompt` has no bell; `$E[A` takes back the line break cmd draws before a prompt, so the screen
+        // is as it was. Not `\` last: the argv's quoting would double a trailing backslash. Known limit: `%ERRORLEVEL%`
+        // then reads the second cmd's 0, not the harness's code; keeping it needs `/v:on` in the person's shell. The
+        // limit is recorded in #353. Both cmds by their full path under `%SystemRoot%`: COMSPEC can name another
+        // program, under a folder with a space the line can't quote, and a bare `cmd.exe` is looked for in the project
+        // folder first.
+        ShellFamily::Cmd => {
+            let cmd = r"%SystemRoot%\System32\cmd.exe";
+            format!("{cmd} /d /c {line} & {cmd} /d /k prompt $E]{mark}$E\\$E[A<nul")
+        }
+        ShellFamily::Posix | ShellFamily::Wsl => format!(r"{line}; printf '\033]{mark}\007'"),
+    };
+    line_argv(profile, line)
+}
+
 /// One argument of a launch preset, as it goes into the command line.
 #[derive(Clone, PartialEq, Eq)]
 pub enum PresetArg {
@@ -987,15 +996,15 @@ pub fn preset_line(family: ShellFamily, program: &str, args: &[PresetArg]) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agents::manifest::{AgentManifest, PromptStyle, shipped};
+    use crate::agents::manifest::{AgentManifest, PromptStyle};
 
-    /// The program a test launches for `agent`: an adapter's command, else the manifest's first command.
+    /// The program a test launches for `agent`: an adapter's command, else the recognised harness's first command.
     fn program_of_agent(agent: &str) -> Program<'static> {
         if let Some(command) = agent_command(agent) {
             return Program::Name(command);
         }
-        match shipped().iter().find(|m| m.id == agent) {
-            Some(m) => Program::Name(&m.commands[0]),
+        match crate::agents::recognised::get(agent) {
+            Some(r) => Program::Name(r.commands[0]),
             None => Program::Name("nope"),
         }
     }
@@ -1076,6 +1085,29 @@ mod tests {
         assert!(found_in(&dirs, "plain", &[]).is_some());
         assert!(found_in(&dirs, "claude", &[".EXE"]).is_none());
         assert!(found_in(&dirs, "agy", &[".EXE", ".cmd"]).is_none());
+    }
+
+    #[test]
+    fn command_paths_in_lists_each_folders_file_in_path_order() {
+        let (first, empty, second) = (
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+        );
+        let ending = if cfg!(windows) { ".cmd" } else { "" };
+        for dir in [&first, &second] {
+            std::fs::write(dir.path().join(format!("tool{ending}")), "").unwrap();
+        }
+        let path = std::env::join_paths([first.path(), empty.path(), second.path()]).unwrap();
+        // PATHEXT's case names the file (`tool.CMD`), and Windows paths compare without case.
+        let lower = |p: &PathBuf| p.to_string_lossy().to_lowercase();
+        let file = |dir: &tempfile::TempDir| lower(&dir.path().join(format!("tool{ending}")));
+        assert_eq!(
+            command_paths_in(&path, "tool").iter().map(lower).collect::<Vec<_>>(),
+            [file(&first), file(&second)]
+        );
+        assert_eq!(command_path_in(&path, "tool").as_ref().map(lower), Some(file(&first)));
+        assert!(command_paths_in(&path, "nothing").is_empty());
     }
 
     #[test]
@@ -1517,7 +1549,8 @@ mod tests {
         assert_eq!(resume_args("codex", ResumeTarget::Last), ["resume", "--last"]);
         assert_eq!(resume_args("antigravity", ResumeTarget::Last), ["--continue"]);
         assert_eq!(resume_args("antigravity", ResumeTarget::Fork("abc-1")), ["--continue"]);
-        assert_eq!(resume_args("aider", ResumeTarget::Last), ["--restore-chat-history"]);
+        // A recognised harness has no continue.
+        assert!(resume_args("aider", ResumeTarget::Last).is_empty());
         assert!(resume_args("nope", ResumeTarget::Last).is_empty());
     }
 
@@ -1683,7 +1716,6 @@ mod tests {
         assert_eq!(mode_args("antigravity", AutoEdit), ["--mode", "accept-edits"]);
         assert_eq!(mode_args("antigravity", FullAuto), ["--mode", "auto"]);
         assert_eq!(mode_args("antigravity", Bypass), ["--dangerously-skip-permissions"]);
-        assert_eq!(mode_args("aider", Bypass), ["--yes-always"]);
     }
 
     #[test]
@@ -1779,6 +1811,18 @@ mod tests {
         assert_eq!(agent_command("aider"), None);
     }
 
+    /// Copilot CLI is a recognised harness (#359): no adapter owns its program or package, and its recognised row finds
+    /// both.
+    #[test]
+    fn copilot_cli_is_found_by_its_recognised_row_not_an_adapter() {
+        assert_eq!(agent_command("copilot"), None);
+        assert_eq!(adapter_of_exe("copilot"), None);
+        assert_eq!(adapter_of_package("@github/copilot"), None);
+        let agents = crate::agents::manifest::Agents::shipped();
+        assert_eq!(agents.agent_of_exe("copilot").as_deref(), Some("copilot"));
+        assert_eq!(agents.agent_of_package("@github/copilot").as_deref(), Some("copilot"));
+    }
+
     #[test]
     fn program_name_is_the_lowercase_basename_without_one_ending() {
         assert_eq!(program_name("C:\\x\\Codex.EXE"), "codex");
@@ -1827,134 +1871,53 @@ mod tests {
     }
 
     #[test]
-    fn grok_launches_with_a_positional_prompt_and_its_mode() {
-        let argv = launch_argv(&pwsh(), Some("grok"), Some("fix it"), Some(SessionMode::Manual)).unwrap();
-        assert_eq!(argv.last().unwrap(), "& grok --permission-mode default 'fix it'");
-    }
-
-    #[test]
-    fn qwen_takes_its_prompt_after_dash_i() {
-        let argv = launch_argv(&pwsh(), Some("qwen"), Some("x"), Some(SessionMode::Plan)).unwrap();
-        assert_eq!(argv.last().unwrap(), "& qwen --approval-mode plan -i 'x'");
-    }
-
-    #[test]
-    fn qwen_resumes_by_session_id() {
-        let id = "00000000-0000-4000-8000-000000000001";
-        assert_eq!(resume_args("qwen", ResumeTarget::Session(id)), ["--resume", id]);
-        // The shared builder puts the resume flag before the mode's flags, as it does for Claude Code.
-        let argv = launch_argv_resume(
-            &pwsh(),
-            Some("qwen"),
-            Some(SessionMode::Manual),
-            ResumeTarget::Session(id),
-        )
-        .unwrap();
-        assert_eq!(
-            argv.last().unwrap(),
-            &format!("& qwen --resume {id} --approval-mode default")
-        );
-    }
-
-    #[test]
-    fn qwen_continues_without_an_id() {
-        assert_eq!(resume_args("qwen", ResumeTarget::Last), ["--continue"]);
-        assert_eq!(resume_args("qwen", ResumeTarget::Fork("abc-1")), ["--continue"]);
-        let argv = launch_argv_resume(&pwsh(), Some("qwen"), None, ResumeTarget::Last).unwrap();
-        assert_eq!(argv.last().unwrap(), "& qwen --continue");
-    }
-
-    #[test]
-    fn qwen_is_an_adapter_with_its_mode_flags() {
-        assert_eq!(agent_command("qwen"), Some("qwen"));
-        assert!(Agents::shipped().manifest("qwen").is_none());
-        assert!(Agents::shipped().is_known("qwen"));
-        assert_eq!(
-            mode_args("qwen", SessionMode::Manual).unwrap(),
-            ["--approval-mode", "default"]
-        );
-        assert_eq!(
-            mode_args("qwen", SessionMode::Plan).unwrap(),
-            ["--approval-mode", "plan"]
-        );
-        assert_eq!(
-            mode_args("qwen", SessionMode::AutoEdit).unwrap(),
-            ["--approval-mode", "auto-edit"]
-        );
-        assert_eq!(
-            mode_args("qwen", SessionMode::FullAuto).unwrap(),
-            ["--approval-mode", "auto"]
-        );
-        assert_eq!(
-            mode_args("qwen", SessionMode::Bypass).unwrap(),
-            ["--approval-mode", "yolo"]
-        );
-        assert_eq!(mode_args("qwen", SessionMode::DontAsk), None);
-        assert_eq!(agent_in(&["pwsh".into(), "qwen".into()], None).as_deref(), Some("qwen"));
-        assert_eq!(agent_in(&[], Some("npx @qwen-code/qwen-code")).as_deref(), Some("qwen"));
-    }
-
-    const COPILOT_ID: &str = "00000000-0000-4000-8000-000000000001";
-
-    #[test]
-    fn copilot_resumes_by_session_id_in_one_argument() {
-        assert_eq!(
-            resume_args("copilot", ResumeTarget::Session(COPILOT_ID)),
-            [format!("--resume={COPILOT_ID}")]
-        );
-        let argv = launch_argv_resume(
-            &pwsh(),
-            Some("copilot"),
-            Some(SessionMode::Plan),
-            ResumeTarget::Session(COPILOT_ID),
-        )
-        .unwrap();
-        assert_eq!(argv.last().unwrap(), &format!("& copilot --resume={COPILOT_ID} --plan"));
-    }
-
-    #[test]
-    fn copilot_continues_without_an_id() {
-        assert_eq!(resume_args("copilot", ResumeTarget::Last), ["--continue"]);
-        assert_eq!(resume_args("copilot", ResumeTarget::Fork("abc-1")), ["--continue"]);
-        let argv = launch_argv_resume(&pwsh(), Some("copilot"), None, ResumeTarget::Last).unwrap();
-        assert_eq!(argv.last().unwrap(), "& copilot --continue");
-    }
-
-    #[test]
-    fn a_new_copilot_session_gets_its_id() {
-        assert_eq!(
-            new_session_args("copilot", COPILOT_ID),
-            ["--session-id".to_string(), COPILOT_ID.to_string()]
-        );
-        for other in ["claude", "codex", "antigravity", "qwen", "grok", "nope"] {
-            assert!(new_session_args(other, COPILOT_ID).is_empty(), "{other}");
+    fn a_recognised_harness_launches_as_its_plain_command() {
+        for (agent, line) in [("grok", "& grok"), ("qwen", "& qwen"), ("copilot", "& copilot")] {
+            let argv = launch_argv(&pwsh(), Some(agent), None, Some(SessionMode::Manual)).unwrap();
+            assert_eq!(argv.last().unwrap(), line, "{agent}");
         }
     }
 
+    /// Qwen Code and Copilot CLI are recognised harnesses: no mode flags, no resume, typed by hand they are still
+    /// detected.
     #[test]
-    fn copilot_modes_are_the_manifests() {
-        assert_eq!(mode_args("copilot", SessionMode::Manual).unwrap(), Vec::<String>::new());
-        assert_eq!(mode_args("copilot", SessionMode::Plan).unwrap(), ["--plan"]);
-        assert_eq!(mode_args("copilot", SessionMode::Bypass).unwrap(), ["--allow-all"]);
-        for refused in [SessionMode::AutoEdit, SessionMode::FullAuto, SessionMode::DontAsk] {
-            assert_eq!(mode_args("copilot", refused), None, "{refused:?}");
+    fn qwen_and_copilot_have_no_mode_or_resume_and_are_detected() {
+        for (agent, package) in [("qwen", "npx @qwen-code/qwen-code"), ("copilot", "npx @github/copilot")] {
+            for mode in [
+                SessionMode::Manual,
+                SessionMode::Plan,
+                SessionMode::AutoEdit,
+                SessionMode::FullAuto,
+                SessionMode::Bypass,
+                SessionMode::DontAsk,
+            ] {
+                assert_eq!(mode_args(agent, mode), None, "{agent} {mode:?}");
+            }
+            for target in [
+                ResumeTarget::Last,
+                ResumeTarget::Session("00000000-0000-4000-8000-000000000001"),
+                ResumeTarget::Fork("abc-1"),
+            ] {
+                assert!(resume_args(agent, target).is_empty(), "{agent} {target:?}");
+            }
+            assert_eq!(agent_in(&["pwsh".into(), agent.into()], None).as_deref(), Some(agent));
+            assert_eq!(agent_in(&[], Some(package)).as_deref(), Some(agent));
         }
-        let argv = launch_argv(&pwsh(), Some("copilot"), Some("x"), Some(SessionMode::Bypass)).unwrap();
-        assert_eq!(argv.last().unwrap(), "& copilot --allow-all -i 'x'");
     }
 
+    /// No recognised harness has an adapter's command, program or package (#359, #360): the recognised table alone
+    /// names them, and detection goes through its rows.
     #[test]
-    fn a_copilot_exe_or_npm_package_is_copilot() {
-        assert_eq!(agent_command("copilot"), Some("copilot"));
-        assert!(Agents::shipped().manifest("copilot").is_none());
-        assert!(Agents::shipped().is_known("copilot"));
-        assert_eq!(adapter_of_exe("copilot"), Some("copilot"));
-        assert_eq!(adapter_of_package("@github/copilot"), Some("copilot"));
-        assert_eq!(
-            agent_in(&["pwsh".into(), "copilot".into()], None).as_deref(),
-            Some("copilot")
-        );
-        assert_eq!(agent_in(&[], Some("npx @github/copilot")).as_deref(), Some("copilot"));
+    fn no_recognised_harness_is_an_adapter() {
+        for r in crate::agents::recognised::RECOGNISED {
+            assert_eq!(agent_command(r.id), None, "{}", r.id);
+            for name in r.commands.iter().chain(r.exe_names) {
+                assert_eq!(adapter_of_exe(name), None, "{} {name}", r.id);
+            }
+            for package in r.packages {
+                assert_eq!(adapter_of_package(package), None, "{} {package}", r.id);
+            }
+        }
     }
 
     #[test]
@@ -2002,17 +1965,14 @@ mod tests {
     }
 
     #[test]
-    fn opencode_takes_its_prompt_after_dash_dash_prompt() {
-        let argv = launch_argv(&pwsh(), Some("opencode"), Some("x"), None).unwrap();
-        assert_eq!(argv.last().unwrap(), "& opencode --prompt 'x'");
-        let sh = profile("login-shell", &["/bin/zsh", "-l"], ShellFamily::Posix);
-        let argv = launch_argv(&sh, Some("opencode"), Some("it's"), None).unwrap();
-        assert!(argv.last().unwrap().starts_with("opencode --prompt 'it'\\''s';"));
-    }
-
-    #[test]
     fn a_prompt_for_a_cli_without_one_is_refused() {
+        // No recognised harness takes a first prompt.
         for (agent, cli) in [
+            ("qwen", "Qwen Code"),
+            ("copilot", "Copilot CLI"),
+            ("cursor", "Cursor CLI"),
+            ("opencode", "opencode"),
+            ("grok", "Grok Build"),
             ("kimi", "Kimi Code CLI"),
             ("crush", "Crush"),
             ("amp", "Amp"),
@@ -2027,7 +1987,7 @@ mod tests {
     }
 
     #[test]
-    fn manifest_resume_uses_continue_for_every_target() {
+    fn a_recognised_harness_resumes_as_its_plain_command_for_every_target() {
         for target in [
             ResumeTarget::Last,
             ResumeTarget::Session("abc-1"),
@@ -2039,18 +1999,22 @@ mod tests {
                     .pop()
                     .unwrap()
             };
-            assert_eq!(line("grok"), "& grok --continue");
-            assert_eq!(line("amp"), "& amp threads continue");
-            assert_eq!(line("aider"), "& aider --restore-chat-history");
+            assert_eq!(line("grok"), "& grok");
+            assert_eq!(line("amp"), "& amp");
+            assert_eq!(line("aider"), "& aider");
+            assert_eq!(line("qwen"), "& qwen");
+            assert_eq!(line("copilot"), "& copilot");
         }
     }
 
     #[test]
     fn an_unmapped_mode_adds_no_flags_and_is_refused_by_the_server() {
-        assert_eq!(mode_args("cursor", SessionMode::AutoEdit), None);
-        assert_eq!(mode_args("opencode", SessionMode::Manual), None);
-        assert_eq!(mode_args("cursor", SessionMode::Manual), Some(vec![]));
-        assert_eq!(mode_args("cursor", SessionMode::Plan), Some(vec!["--plan".to_string()]));
+        // A recognised harness maps no mode at all.
+        for agent in ["cursor", "opencode", "grok", "aider"] {
+            for mode in [SessionMode::Manual, SessionMode::Plan, SessionMode::Bypass] {
+                assert_eq!(mode_args(agent, mode), None, "{agent} {mode:?}");
+            }
+        }
         // The adapters keep `Some(&[])` where they had no flags.
         assert_eq!(mode_args("antigravity", SessionMode::Manual), Some(vec![]));
         assert_eq!(mode_args("codex", SessionMode::DontAsk), Some(vec![]));
@@ -2074,6 +2038,58 @@ mod tests {
             continue_args: None,
             modes: Default::default(),
         }
+    }
+
+    /// An own agent whose manifest puts its first prompt after a flag: the flag goes before the prompt, and the prompt
+    /// is quoted for the shell (POSIX's `'\''` included).
+    #[test]
+    fn an_own_agents_prompt_flag_goes_before_its_quoted_prompt() {
+        let mut agent = own_agent("mine");
+        agent.prompt = PromptStyle::Flag {
+            flag: "--prompt".into(),
+        };
+        let agents = Agents::with_own(vec![agent]);
+        let launch = |profile: &Profile, prompt: &str| {
+            super::launch_argv(
+                profile,
+                &agents,
+                Some(("mine", Program::Name("mine"))),
+                Some(prompt),
+                None,
+                false,
+            )
+            .unwrap()
+        };
+        assert_eq!(launch(&pwsh(), "x").last().unwrap(), "& mine --prompt 'x'");
+        let sh = profile("login-shell", &["/bin/zsh", "-l"], ShellFamily::Posix);
+        let line = launch(&sh, "it's").pop().unwrap();
+        assert!(line.starts_with("mine --prompt 'it'\\''s'; exec"), "{line}");
+    }
+
+    /// An own agent with a positional prompt and mapped modes: the mode's flags come first, then the prompt.
+    #[test]
+    fn an_own_agents_mode_flags_go_before_its_positional_prompt() {
+        let mut agent = own_agent("mine");
+        agent.modes.insert(SessionMode::Manual, vec![]);
+        agent
+            .modes
+            .insert(SessionMode::Plan, vec!["--permission-mode".into(), "plan".into()]);
+        let agents = Agents::with_own(vec![agent]);
+        let launch = |mode| {
+            super::launch_argv(
+                &pwsh(),
+                &agents,
+                Some(("mine", Program::Name("mine"))),
+                Some("fix it"),
+                Some(mode),
+                false,
+            )
+            .unwrap()
+            .pop()
+            .unwrap()
+        };
+        assert_eq!(launch(SessionMode::Plan), "& mine --permission-mode plan 'fix it'");
+        assert_eq!(launch(SessionMode::Manual), "& mine 'fix it'");
     }
 
     #[test]
@@ -2329,11 +2345,92 @@ mod tests {
     }
 
     #[test]
+    fn no_launch_line_holds_a_control_byte() {
+        // A program that prints its shell's command line (a process listing) must not print a working end mark: each
+        // shell builds the escape at run time.
+        for (id, command, family) in [
+            ("pwsh", "pwsh.exe", ShellFamily::PowerShell),
+            ("powershell", "powershell.exe", ShellFamily::PowerShell),
+            ("cmd", "cmd.exe", ShellFamily::Cmd),
+            ("bash", "bash", ShellFamily::Posix),
+            ("git-bash", "C:/Git/bin/bash.exe", ShellFamily::Posix),
+            ("wsl", "wsl.exe", ShellFamily::Wsl),
+        ] {
+            let argv = line_argv_with_end(&profile(id, &[command], family), "tool go".into(), "0f3a");
+            for word in &argv {
+                assert!(!word.chars().any(|c| c < ' '), "{id}: {word:?}");
+            }
+            assert!(
+                argv.last().unwrap().contains("633;P;MarshellEnd=0f3a"),
+                "{id}: {argv:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_launch_line_writes_its_end_mark_once_the_harness_returns() {
+        let line = |p: &Profile| line_argv_with_end(p, "tool go".into(), "0f3a");
+        // PowerShell (7 and Windows PowerShell 5 alike): in a `finally`, so a Ctrl+C that stops the line writes it too.
+        // `[char]27`, since Windows PowerShell 5 has no `e escape.
+        let ps_line = "try { tool go } finally { [Console]::Write([char]27 + ']633;P;MarshellEnd=0f3a' + [char]7) }";
+        let pwsh = profile("pwsh", &["pwsh.exe", "-NoLogo"], ShellFamily::PowerShell);
+        assert_eq!(line(&pwsh), ["pwsh.exe", "-NoLogo", "-NoExit", "-Command", ps_line]);
+        let ps5 = profile("powershell", &["powershell.exe"], ShellFamily::PowerShell);
+        assert_eq!(line(&ps5), ["powershell.exe", "-NoExit", "-Command", ps_line]);
+        // cmd: the harness in a cmd of its own, then, after `&`, which runs whatever the harness's exit code, a second
+        // cmd that draws the mark as its prompt and ends.
+        let cmd = profile("cmd", &["cmd.exe", "/d"], ShellFamily::Cmd);
+        assert_eq!(
+            line(&cmd),
+            [
+                "cmd.exe",
+                "/d",
+                "/k",
+                concat!(
+                    r"%SystemRoot%\System32\cmd.exe /d /c tool go & ",
+                    r"%SystemRoot%\System32\cmd.exe /d /k prompt $E]633;P;MarshellEnd=0f3a$E\$E[A<nul"
+                )
+            ]
+        );
+        // POSIX shells and WSL: before the shell replaces itself.
+        let printf = r"printf '\033]633;P;MarshellEnd=0f3a\007'";
+        let sh = profile("bash", &["bash", "-l"], ShellFamily::Posix);
+        assert_eq!(
+            line(&sh),
+            ["bash", "-l", "-c", &format!("tool go; {printf}; exec \"$SHELL\" -l")]
+        );
+        let git_bash = profile("git-bash", &["C:/Git/bin/bash.exe", "-l"], ShellFamily::Posix);
+        assert_eq!(
+            line(&git_bash),
+            [
+                "C:/Git/bin/bash.exe",
+                "-l",
+                "-c",
+                &format!("tool go; {printf}; exec 'C:/Git/bin/bash.exe' -l")
+            ]
+        );
+        let wsl = profile("wsl", &["wsl.exe", "-d", "Ubuntu"], ShellFamily::Wsl);
+        assert_eq!(
+            line(&wsl),
+            [
+                "wsl.exe",
+                "-d",
+                "Ubuntu",
+                "--exec",
+                "bash",
+                "-lc",
+                &format!("tool go; {printf}; exec bash -l")
+            ]
+        );
+    }
+
+    #[test]
     fn review_commands_per_cli() {
         assert_eq!(review_command(Some("claude")), Some("/code-review"));
-        for agent in ["codex", "copilot", "qwen"] {
-            assert_eq!(review_command(Some(agent)), Some("/review"), "{agent}");
-        }
+        assert_eq!(review_command(Some("codex")), Some("/review"));
+        // Copilot CLI (#359) and Qwen Code (#360) are recognised harnesses: no review command of their own.
+        assert_eq!(review_command(Some("copilot")), None);
+        assert_eq!(review_command(Some("qwen")), None);
         assert_eq!(review_command(Some("antigravity")), None);
         assert_eq!(review_command(Some("crush")), None);
         assert_eq!(review_command(None), None);
@@ -2353,9 +2450,12 @@ mod tests {
 
     #[test]
     fn comments_delivery_per_cli() {
-        for agent in ["claude", "codex", "copilot", "qwen", "antigravity"] {
+        for agent in ["claude", "codex", "antigravity"] {
             assert_eq!(comments_delivery(Some(agent)), CommentsDelivery::Paste, "{agent}");
         }
+        // Copilot CLI (#359) and Qwen Code (#360) are recognised harnesses: they get a file, as any other program does.
+        assert_eq!(comments_delivery(Some("copilot")), CommentsDelivery::File);
+        assert_eq!(comments_delivery(Some("qwen")), CommentsDelivery::File);
         assert_eq!(comments_delivery(Some("crush")), CommentsDelivery::File);
         assert_eq!(comments_delivery(None), CommentsDelivery::File);
         assert_eq!(PASTE_MAX, 16_000);
@@ -2377,7 +2477,7 @@ mod tests {
                 Some((agent.trim().to_string(), command.trim().trim_matches('"').to_string()))
             })
             .collect();
-        assert_eq!(pairs.len(), 4, "{pairs:?}");
+        assert_eq!(pairs.len(), 2, "{pairs:?}");
         for (agent, command) in &pairs {
             assert_eq!(review_command(Some(agent)), Some(command.as_str()), "{agent}");
         }

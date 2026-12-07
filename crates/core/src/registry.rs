@@ -121,6 +121,9 @@ pub struct Entry {
     /// Another agent runs in front of a row that was launched as an agent, and the launched one is gone from the
     /// foreground: the agent the watcher saw. The row still says what it was launched as. Not serialized.
     displaced_by: Option<String>,
+    /// The harness the row was launched as has returned to its shell, for this process: the launch line's end mark said
+    /// so (`set_harness_exited`), and a restart or resume clears it. Not part of the row, so not serialized.
+    harness_exited: bool,
     /// The row's attention is an agent's own prompt that its status line reported (`agent_prompt`). Looking at the
     /// tab does not clear it. Not serialized.
     agent_prompt: bool,
@@ -197,6 +200,7 @@ impl Entry {
             last_input_ms: None,
             progress_hold: false,
             displaced_by: None,
+            harness_exited: false,
             agent_prompt: false,
             listen_pending: Vec::new(),
             foreground_from_hooks: false,
@@ -212,7 +216,18 @@ impl Entry {
         self.info.state == SessionState::Running
             && !self.info.paused
             && self.info.live.is_none()
+            && !self.runs_recognised()
             && (self.info.agent.is_some() || self.info.foreground.as_ref().is_some_and(|f| f.agent.is_some()))
+    }
+
+    /// The row runs a recognised harness, launched as one or in front of a shell. Marshell shows no status for one:
+    /// no live status, no output activity and no turns.
+    fn runs_recognised(&self) -> bool {
+        let in_front = self.info.foreground.as_ref().and_then(|f| f.agent.as_deref());
+        [self.info.agent.as_deref(), in_front]
+            .into_iter()
+            .flatten()
+            .any(|agent| crate::agents::recognised::get(agent).is_some())
     }
 
     /// A plain shell row that no longer runs an agent in front keeps no output activity or hold.
@@ -276,7 +291,14 @@ impl Entry {
 
     /// Sets attention, or keeps the one already set: a flood of bells is one attention, from its first
     /// signal. A later message fills in a missing one. True when the row changed.
+    ///
+    /// Never on a row that runs a recognised harness: it gets no "needs you" (AGENTS.md, Working rules), and its row and
+    /// the tray show none, so the notifier, which reads only this, must not raise one either. Every writer of
+    /// attention comes through here: a terminal program's signal (`mark`) and an agent's own prompt (`agent_prompt`).
     fn note_attention(&mut self, message: Option<String>) -> bool {
+        if self.runs_recognised() {
+            return false;
+        }
         match &mut self.info.attention {
             Some(attention) => {
                 if attention.message.is_none() && message.is_some() {
@@ -503,12 +525,20 @@ impl Registry {
 
     /// Adds the saved tabs as Ended rows, in the given order, with their tab ids.
     /// Nothing is started.
-    /// `relaunch_of` says how each tab would be started again.
+    /// `relaunch_of` says how each tab would be started again. A recognised harness's tab keeps no mode (an older
+    /// launcher saved one): Marshell starts one as its plain command.
     pub fn seed_ended(&self, tabs: &[SavedTab], relaunch_of: impl Fn(&SavedTab) -> Relaunch) {
         let mut state = self.state.lock().unwrap();
         for tab in tabs {
             let generation = state.next_generation();
             let project = crate::projects::project_of(&tab.cwd);
+            let recognised = tab
+                .agent
+                .as_deref()
+                .is_some_and(|agent| crate::agents::recognised::get(agent).is_some());
+            let mode = tab.mode.filter(|_| !recognised);
+            let mut spec = relaunch_of(tab);
+            spec.mode = spec.mode.filter(|_| !recognised);
             state.open.push(Entry {
                 info: SessionInfo {
                     tab_id: tab.tab_id.clone(),
@@ -518,7 +548,7 @@ impl Registry {
                     cwd: tab.cwd.clone(),
                     subfolder: crate::projects::subfolder_of(&tab.cwd, &project),
                     project,
-                    mode: tab.mode,
+                    mode,
                     preset: tab.preset.clone(),
                     state: SessionState::Ended,
                     command: CommandState::Unknown,
@@ -537,7 +567,7 @@ impl Registry {
                     references: None,
                     turns: Default::default(),
                 },
-                spec: relaunch_of(tab),
+                spec,
                 generation,
                 running: Default::default(),
                 waiting: false,
@@ -548,6 +578,7 @@ impl Registry {
                 last_input_ms: None,
                 progress_hold: false,
                 displaced_by: None,
+                harness_exited: false,
                 agent_prompt: false,
                 listen_pending: Vec::new(),
                 foreground_from_hooks: false,
@@ -610,6 +641,8 @@ impl Registry {
         entry.info.subfolder = crate::projects::subfolder_of(&entry.spec.cwd, &entry.info.project);
         entry.generation = generation;
         entry.session_started = false;
+        // The new process starts its harness again.
+        entry.harness_exited = false;
         // A new process has no turns, and no Mark unread hold.
         entry.info.turns = Default::default();
         entry.turn_state = Default::default();
@@ -619,10 +652,15 @@ impl Registry {
     }
 
     /// Starts a Restart: the tab, in any state, becomes Running in the same row with the new mode
-    /// (kept for Resume and layout.json too). The generation moves on, so the old process's exit
-    /// no longer counts. Returns how to start it and the new generation. The caller has already
+    /// (kept for Resume and layout.json too; none for a recognised harness). The generation moves on, so the old
+    /// process's exit no longer counts. Returns how to start it and the new generation. The caller has already
     /// checked that the restart can happen, and kills the old process after this.
-    pub fn begin_restart(&self, tab_id: &str, mode: SessionMode) -> Result<(Relaunch, u64), ResumeRefusal> {
+    pub fn begin_restart(
+        &self,
+        tab_id: &str,
+        mode: impl Into<Option<SessionMode>>,
+    ) -> Result<(Relaunch, u64), ResumeRefusal> {
+        let mode = mode.into();
         let mut state = self.state.lock().unwrap();
         let generation = state.next_generation();
         let entry = state
@@ -630,8 +668,8 @@ impl Registry {
             .iter_mut()
             .find(|e| e.info.tab_id == tab_id)
             .ok_or(ResumeRefusal::NotFound)?;
-        entry.info.mode = Some(mode);
-        entry.spec.mode = Some(mode);
+        entry.info.mode = mode;
+        entry.spec.mode = mode;
         entry.info.state = SessionState::Running;
         entry.info.script = None;
         entry.info.setup = None;
@@ -647,6 +685,8 @@ impl Registry {
         entry.info.subfolder = crate::projects::subfolder_of(&entry.spec.cwd, &entry.info.project);
         entry.generation = generation;
         entry.session_started = false;
+        // The new process starts its harness again.
+        entry.harness_exited = false;
         // A new process has no turns, and no Mark unread hold.
         entry.info.turns = Default::default();
         entry.turn_state = Default::default();
@@ -811,6 +851,11 @@ impl Registry {
         {
             entry.info.foreground = foreground;
             entry.drop_activity_without_agent();
+            // A recognised harness in front gets no "needs you" (`note_attention`): attention from before it came takes
+            // its reminder with it, since the row and the tray no longer show it.
+            if entry.runs_recognised() {
+                entry.drop_attention();
+            }
             self.tx.send_replace(state.snapshot());
         }
     }
@@ -827,8 +872,11 @@ impl Registry {
     /// shell with a DEBUG trap of its own. A hook of the session `session_id` names, when that
     /// session's SessionEnd was already seen (`clear_hook_agent`), is refused too: it is the agent's last word.
     pub fn mark_hook_agent(&self, tab_id: &str, agent: &str, session_id: Option<&str>) -> bool {
-        // The program names of the adapter agents (`ADAPTER_EXES` in the manifest).
-        let Some(program) = crate::profiles::detect::agent_command(agent) else {
+        // The program names of the supported harnesses (`ADAPTER_EXES` in the manifest). A recognised harness's
+        // hooks mark nothing: Marshell shows no status for one.
+        let Some(program) =
+            crate::profiles::detect::agent_command(agent).filter(|_| crate::agents::recognised::get(agent).is_none())
+        else {
             return false;
         };
         let mut state = self.state.lock().unwrap();
@@ -1044,10 +1092,12 @@ impl Registry {
                 .live
                 .as_ref()
                 .is_some_and(|live| live.state == LiveState::NeedsPermission);
-            if needs_permission || entry.info.attention.is_some() {
+            if needs_permission
+                || entry.info.attention.is_some()
+                || !entry.note_attention(Some("Waiting for you in the terminal".to_string()))
+            {
                 false
             } else {
-                entry.note_attention(Some("Waiting for you in the terminal".to_string()));
                 if let Some(attention) = &mut entry.info.attention {
                     attention.limited = true;
                 }
@@ -1232,7 +1282,8 @@ impl Registry {
             | Mark::Cwd(_)
             | Mark::Notify(_)
             | Mark::Progress(_)
-            | Mark::Bell => return,
+            | Mark::Bell
+            | Mark::HarnessEnd(_) => return,
         };
         let changed = entry.info.command != next;
         if changed {
@@ -1259,6 +1310,7 @@ impl Registry {
         let mut state = self.state.lock().unwrap();
         if let Some(entry) = state.reported_mut(tab_id)
             && entry.info.state == SessionState::Running
+            && !entry.runs_recognised()
             && let Some(Fold {
                 live: next,
                 failed_turn,
@@ -1323,11 +1375,10 @@ impl Registry {
     /// hooks reach any row whose process tree runs `claude`, and another agent's mode isn't theirs.
     pub fn set_live_mode(&self, tab_id: &str, agent: &str, mode: SessionMode) {
         let mut state = self.state.lock().unwrap();
-        // Claude Code's and Qwen Code's hooks carry the mode; each sets only its own agent's row. (Codex's
-        // `mode_of` is not applied yet.)
+        // Claude Code's hooks carry the mode, and set only a Claude row's. (Codex's `mode_of` is not applied yet.)
         if let Some(entry) = state.open.iter_mut().find(|e| e.info.tab_id == tab_id)
             && entry.info.state == SessionState::Running
-            && matches!(agent, "claude" | "qwen")
+            && agent == "claude"
             && entry.info.agent.as_deref() == Some(agent)
             && entry.info.mode != Some(mode)
         {
@@ -1662,6 +1713,34 @@ impl Registry {
         }
     }
 
+    /// Whether the harness the open tab was launched as (a supported or recognised harness, or an own agent) still runs:
+    /// false once it has returned to its shell while the shell stays (the launch line's end mark), until a restart or
+    /// resume starts it again, and false while the tab isn't Running. None for a tab that isn't open or wasn't launched
+    /// as a harness. Internal: the row (`SessionInfo`) doesn't carry it, and a change to it is not broadcast, so a reader
+    /// polls it (as the notifier's tick does).
+    pub fn harness_running(&self, tab_id: &str) -> Option<bool> {
+        let state = self.state.lock().unwrap();
+        let entry = state.open.iter().find(|e| e.info.tab_id == tab_id)?;
+        entry.info.agent.as_ref()?;
+        Some(entry.info.state == SessionState::Running && !entry.harness_exited)
+    }
+
+    /// Records that the launched harness of the process of `generation` has returned to its shell. Ignored for an old
+    /// `generation`, a row that is not Running or one that was not launched as a harness. Not part of the row, so
+    /// nothing is broadcast.
+    pub(crate) fn set_harness_exited(&self, tab_id: &str, generation: u64) {
+        let mut state = self.state.lock().unwrap();
+        if let Some(entry) = state
+            .open
+            .iter_mut()
+            .find(|e| e.info.tab_id == tab_id && e.generation == generation)
+            && entry.info.state == SessionState::Running
+            && entry.info.agent.is_some()
+        {
+            entry.harness_exited = true;
+        }
+    }
+
     /// The preset the tab started with, whether the tab is open or among the recently closed.
     pub fn preset_of_tab(&self, tab_id: &str) -> Option<String> {
         let state = self.state.lock().unwrap();
@@ -1893,37 +1972,45 @@ mod tests {
         assert_eq!(spec.mode, Some(SessionMode::Plan));
     }
 
-    /// Qwen Code's hooks carry its mode too (slice 6l1), and set only a Qwen row's, never another agent's.
+    /// A recognised harness's terminal shows no live status: no Working, Needs you or Done from its reports, no
+    /// output activity, no turns and no mode. A shell running one in front is the same, and its hooks don't mark it.
     #[test]
-    fn qwens_live_mode_updates_only_a_qwen_row() {
+    fn a_recognised_harness_row_gets_no_status_activity_turns_or_mode() {
         let reg = Registry::new();
-        let qwen = Relaunch {
-            agent: Some("qwen".into()),
-            mode: Some(SessionMode::Manual),
-            ..relaunch("Qwen Code")
-        };
-        reg.reserve("q", qwen);
-        let claude = Relaunch {
-            agent: Some("claude".into()),
-            mode: Some(SessionMode::Manual),
-            ..relaunch("Claude")
-        };
-        reg.reserve("c", claude);
-        let mode_of = |tab: &str| {
-            reg.snapshot()
-                .sessions
-                .into_iter()
-                .find(|s| s.tab_id == tab)
-                .unwrap()
-                .mode
-        };
-        reg.set_live_mode("q", "qwen", SessionMode::AutoEdit);
-        assert_eq!(mode_of("q"), Some(SessionMode::AutoEdit));
-        // Another agent's hooks reaching the row set nothing.
-        reg.set_live_mode("q", "claude", SessionMode::Bypass);
-        assert_eq!(mode_of("q"), Some(SessionMode::AutoEdit));
-        reg.set_live_mode("c", "qwen", SessionMode::Bypass);
-        assert_eq!(mode_of("c"), Some(SessionMode::Manual));
+        for (tab, agent) in [("q", "qwen"), ("p", "copilot"), ("u", "cursor")] {
+            reg.reserve(
+                tab,
+                Relaunch {
+                    agent: Some(agent.into()),
+                    ..relaunch(tab)
+                },
+            );
+        }
+        reg.reserve("s", relaunch("Shell"));
+        reg.set_foreground(
+            "s",
+            generation_of(&reg, "s"),
+            Some(Foreground {
+                program: "qwen".into(),
+                command_line: None,
+                agent: Some("qwen".into()),
+            }),
+        );
+        reg.reserve("h", relaunch("Hooked"));
+        for (tab, agent) in [("q", "qwen"), ("p", "copilot"), ("u", "cursor"), ("s", "qwen")] {
+            for state in [LiveState::Working, LiveState::NeedsPermission, LiveState::Done] {
+                reg.update_live(tab, |_| Some(live(state)));
+            }
+            reg.set_live_mode(tab, agent, SessionMode::AutoEdit);
+            reg.set_activity(tab, generation_of(&reg, tab), Some(Activity::Working));
+            assert!(!reg.activity_candidates().iter().any(|(t, _)| t == tab), "{tab}");
+            let r = row(&reg, tab);
+            assert_eq!((r.live, r.activity, r.mode), (None, None, None), "{tab}");
+            assert_eq!(r.turns, Default::default(), "{tab}");
+        }
+        assert!(!reg.mark_hook_agent("h", "qwen", None));
+        assert!(!reg.mark_hook_agent("h", "copilot", None));
+        assert_eq!(row(&reg, "h").foreground, None);
     }
 
     #[test]
@@ -2850,6 +2937,46 @@ mod tests {
         assert_eq!(reg.effective_agent("agent").as_deref(), Some("claude"));
     }
 
+    #[test]
+    fn a_launched_harness_that_left_its_shell_reads_as_exited_until_a_new_process() {
+        let reg = Registry::new();
+        reg.reserve(
+            "agent",
+            Relaunch {
+                agent: Some("claude".into()),
+                ..relaunch("A")
+            },
+        );
+        reg.reserve("shell", relaunch("B"));
+        let generation = generation_of(&reg, "agent");
+        assert_eq!(reg.harness_running("agent"), Some(true), "just launched");
+        assert_eq!(reg.harness_running("shell"), None, "a plain shell has no harness");
+        assert_eq!(reg.harness_running("nope"), None);
+        // An old process's mark changes nothing.
+        reg.set_harness_exited("agent", generation - 1);
+        assert_eq!(reg.harness_running("agent"), Some(true));
+        let before = reg.snapshot();
+        reg.set_harness_exited("agent", generation);
+        assert_eq!(reg.harness_running("agent"), Some(false));
+        // Nothing visible changes: the row is the same, still launched as the harness.
+        assert_eq!(reg.snapshot(), before);
+        // A plain shell row has no harness to end.
+        reg.set_harness_exited("shell", generation_of(&reg, "shell"));
+        assert_eq!(reg.harness_running("shell"), None);
+
+        // A restart (the mode bar's change too) starts the harness again, and the old process's mark is ignored.
+        let (_, restarted) = reg.begin_restart("agent", SessionMode::Plan).unwrap();
+        assert_eq!(reg.harness_running("agent"), Some(true));
+        reg.set_harness_exited("agent", generation);
+        assert_eq!(reg.harness_running("agent"), Some(true));
+        // So does a Resume of the exited tab, and an exited tab's harness runs no more.
+        reg.set_harness_exited("agent", restarted);
+        reg.mark_exited("agent", restarted, 0);
+        assert_eq!(reg.harness_running("agent"), Some(false));
+        reg.begin_resume("agent").unwrap();
+        assert_eq!(reg.harness_running("agent"), Some(true));
+    }
+
     fn live(state: LiveState) -> LiveStatus {
         LiveStatus {
             state,
@@ -2864,7 +2991,6 @@ mod tests {
             seven_day_pct: None,
             subagents: 0,
             subagents_finished: 0,
-            last_turn_event_ms: 0,
         }
     }
 
@@ -2998,6 +3124,54 @@ mod tests {
         assert!(row(&reg, "a").attention.is_some());
         // An unknown tab is ignored.
         reg.agent_prompt("nope", true);
+    }
+
+    /// A recognised harness gets no "needs you", from any writer: not from agy's prompt typed into the shell a launched
+    /// Grok left behind, which still names Grok, and not from a bell or OSC 9/777.
+    #[test]
+    fn a_recognised_harness_row_gets_no_attention_from_any_writer() {
+        let reg = Registry::new();
+        reg.reserve(
+            "g",
+            Relaunch {
+                agent: Some("grok".into()),
+                ..relaunch("G")
+            },
+        );
+        let mut rx = reg.subscribe();
+        rx.borrow_and_update();
+        reg.agent_prompt("g", true);
+        reg.mark("g", Mark::Bell, &away());
+        reg.mark("g", Mark::Notify(Some("Done?".into())), &away());
+        assert_eq!(row(&reg, "g").attention, None);
+        assert!(!reg.agent_prompt_showing("g"));
+        assert!(!rx.has_changed().unwrap());
+    }
+
+    /// A bell's attention stays when a plain program or a supported harness comes to the front, and goes when a
+    /// recognised harness does.
+    #[test]
+    fn attention_goes_only_when_a_recognised_harness_comes_to_the_front() {
+        let reg = Registry::new();
+        let in_front = |program: &str, agent: Option<&str>| {
+            Some(Foreground {
+                program: program.into(),
+                command_line: None,
+                agent: agent.map(String::from),
+            })
+        };
+        for (tab, program, agent, kept) in [
+            ("p", "python", None, true),
+            ("c", "codex", Some("codex"), true),
+            ("g", "grok", Some("grok"), false),
+        ] {
+            reg.reserve(tab, relaunch(tab));
+            reg.mark(tab, Mark::Executed, &away());
+            reg.mark(tab, Mark::Bell, &away());
+            assert!(row(&reg, tab).attention.is_some(), "{tab}");
+            reg.set_foreground(tab, generation_of(&reg, tab), in_front(program, agent));
+            assert_eq!(row(&reg, tab).attention.is_some(), kept, "{tab}");
+        }
     }
 
     #[test]
@@ -3937,9 +4111,10 @@ mod tests {
         }
     }
 
-    fn grok_relaunch(name: &str) -> Relaunch {
+    /// An own agent: it has no hooks, so its row takes the output fallback.
+    fn own_relaunch(name: &str) -> Relaunch {
         Relaunch {
-            agent: Some("grok".into()),
+            agent: Some("mine".into()),
             ..relaunch(name)
         }
     }
@@ -3947,7 +4122,7 @@ mod tests {
     #[test]
     fn progress_holds_working_until_cleared() {
         let reg = Registry::new();
-        reg.reserve("g", grok_relaunch("G"));
+        reg.reserve("g", own_relaunch("G"));
         let generation = generation_of(&reg, "g");
         reg.set_activity("g", generation, Some(Activity::Idle));
         assert_eq!(row(&reg, "g").activity, Some(Activity::Idle));
@@ -3981,7 +4156,7 @@ mod tests {
         let reg = Registry::new();
         reg.reserve("hook", agent_relaunch("H"));
         reg.reserve("plain", relaunch("P"));
-        reg.reserve("exited", grok_relaunch("E"));
+        reg.reserve("exited", own_relaunch("E"));
         reg.update_live("hook", |_| Some(live(LiveState::Idle)));
         reg.set_foreground("plain", generation_of(&reg, "plain"), Some(typed(None)));
         let before = reg.snapshot();
@@ -4009,9 +4184,9 @@ mod tests {
         reg.reserve("idle", relaunch("I"));
         reg.reserve("paused", relaunch("P"));
         let generation = generation_of(&reg, "typed");
-        reg.set_foreground("typed", generation, Some(typed(Some("grok"))));
+        reg.set_foreground("typed", generation, Some(typed(Some("mine"))));
         reg.set_foreground("vim", generation_of(&reg, "vim"), Some(typed(None)));
-        reg.set_foreground("paused", generation_of(&reg, "paused"), Some(typed(Some("grok"))));
+        reg.set_foreground("paused", generation_of(&reg, "paused"), Some(typed(Some("mine"))));
         reg.set_paused("paused", generation_of(&reg, "paused"), true);
         assert_eq!(reg.activity_candidates(), vec![("typed".to_string(), generation)]);
 

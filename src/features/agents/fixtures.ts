@@ -14,7 +14,6 @@ export const SETUP: AgentSetup = {
   approve_installed: false,
   has_own_statusline: true,
   chained: false,
-  statusline_preset: false,
   needs_trust: false,
   bridge_path: "C:/m/bin/marshell-hook.exe",
   snapshots_dir: "C:/m/snapshots",
@@ -44,27 +43,6 @@ export const AGY_SETUP: AgentSetup = {
   settings_path: "C:/h/.gemini/antigravity-cli/settings.json",
   hooks_path: "C:/h/.gemini/config/hooks.json",
   skill_path: "C:/h/.gemini/config/skills/marshell/SKILL.md",
-};
-
-/** Test input only: what the core sends for a Qwen Code with no hooks of Marshell's yet. */
-export const QWEN_SETUP: AgentSetup = {
-  ...SETUP,
-  agent: "qwen",
-  version: "0.19.0",
-  exe_path: "C:/bin/qwen.cmd",
-  settings_path: "C:/h/.qwen/settings.json",
-  skill_path: "C:/h/.qwen/skills/marshell/SKILL.md",
-};
-
-/** Test input only: what the core sends for a Copilot CLI with no hooks of Marshell's yet. */
-export const COPILOT_SETUP: AgentSetup = {
-  ...SETUP,
-  agent: "copilot",
-  version: "1.0.106",
-  exe_path: "C:/l/GitHubCopilotCLI/copilot.exe",
-  settings_path: "C:/h/.copilot/settings.json",
-  hooks_path: "C:/h/.copilot/hooks/marshell.json",
-  skill_path: "C:/h/.copilot/skills/marshell/SKILL.md",
 };
 
 const file = (path: string, diff: string): FilePreview => ({ path, scope: "user", applies: "newSessions", before_hash: "h0", diff, status: { kind: "changes" } }) as FilePreview;

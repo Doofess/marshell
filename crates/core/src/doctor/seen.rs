@@ -5,8 +5,8 @@
 //! The run takes the stamps after its reads, when it knows every path. A file written after the run started may have
 //! changed after the run read it, so a stamp whose time is that late is unsure, and an unsure set reads as changed.
 //! As it starts, a run stamps again the files the run before it read (`ReadFiles::again`): a file whose stamp is the
-//! same at the start and after the reads hasn't changed since the run started, however late its time. Apply, Undo and
-//! Keep my file write just before the run they start, and without this every request joined to that run ran again.
+//! same at the start and after the reads hasn't changed since the run started, however late its time. Apply and Undo
+//! write just before the run they start, and without this every request joined to that run ran again.
 //!
 //! A file on a network share or a mapped network drive is never stamped: touching a WSL distro's share starts a stopped
 //! distro, and another share can stall when it is offline. A request during a run joins it whatever happened to such a file.

@@ -26,7 +26,7 @@ export type DoctorPageProps = {
   onToggle: (id: string) => void;
   onFix: () => void;
   onRunAgain: () => void;
-  /** The CLI doctors are running (the button's own click or the core's). */
+  /** The harness doctors are running (the button's own click or the core's). */
   cliRunning: boolean;
   onRunCliDoctors: () => void;
   /** Measuring the MCP servers is running (the button's own click or the core's). */
@@ -39,12 +39,10 @@ export type DoctorPageProps = {
   onOpenFile?: (open: DoctorOpen) => void;
   /** The toast's "Restart them"; the brief's prop list leaves it out, but the toast needs it. */
   onRestart?: () => void;
-  /** A row's Keep my file or Stop keeping: it writes nothing of the CLI's and checks no row. */
-  onKeep?: (item: DoctorItem) => void;
-  /** The id of the row whose Keep or Stop keeping request is running. */
-  keeping?: string;
-  /** Why the last Keep or Stop keeping press failed. */
-  keepError?: string;
+  /** A row's own button (Use this copy's text), which checks no row. */
+  onAction?: (item: DoctorItem) => void;
+  /** The id of the row whose button's request is running. */
+  acting?: string;
 };
 
 /**
@@ -52,7 +50,7 @@ export type DoctorPageProps = {
  * report stays listed, read-only, and "Checking…" shows after the first 150 ms; a failure says why and offers Run again; after a fix each fixed row says Fixed in words, the receipt toast
  * floats for 10 seconds and then Undo last fix stays in the header. Info (managed settings) is listed and never has a control.
  */
-export function DoctorPage({ report, phase, selected, undo, nowMs, elapsedMs = 0, failure, onToggle, onFix, onRunAgain, cliRunning, onRunCliDoctors, measuring, onMeasure, onUndo, onShowDifferences, onOpenAgents, onOpenFile, onRestart, onKeep, keeping, keepError }: DoctorPageProps) {
+export function DoctorPage({ report, phase, selected, undo, nowMs, elapsedMs = 0, failure, onToggle, onFix, onRunAgain, cliRunning, onRunCliDoctors, measuring, onMeasure, onUndo, onShowDifferences, onOpenAgents, onOpenFile, onRestart, onAction, acting }: DoctorPageProps) {
   const uid = useId();
   const c = report ? counts(report) : { issues: 0, fixable: 0, unfixable: 0, offered: 0 };
   const chosen = report ? selectedFixable(report, selected).length : 0;
@@ -93,7 +91,7 @@ export function DoctorPage({ report, phase, selected, undo, nowMs, elapsedMs = 0
       )}
       {phase !== "fixing" && !running && (
         <button type="button" className="doctor__btn" aria-disabled={cliRunning ? "true" : undefined} onClick={cliRunning ? undefined : onRunCliDoctors}>
-          {cliRunning ? "Running CLI doctors…" : "Run CLI doctors"}
+          {cliRunning ? "Running harness doctors…" : "Run harness doctors"}
         </button>
       )}
       {phase !== "fixing" && !running && (
@@ -113,9 +111,8 @@ export function DoctorPage({ report, phase, selected, undo, nowMs, elapsedMs = 0
     <div className="doctor">
       <Page title="Doctor" subtitle={`Checked ${checked}`} actions={actions}>
         <div className="doctor__body" aria-busy={busy ? "true" : undefined}>
-          {phase === "running" && showProgress(elapsedMs) && <p className="doctor__progress">Checking Claude Code, Codex, Antigravity, Qwen Code and Copilot CLI…</p>}
+          {phase === "running" && showProgress(elapsedMs) && <p className="doctor__progress">Checking Claude Code, Codex and Antigravity…</p>}
           {phase === "failed" && <p className="doctor__failed">The doctor could not run: {failure}</p>}
-          {keepError && <p className="doctor__failed">{keepError}</p>}
           {/* The status line takes the focus when a check ends and the focused row is gone (`data-doctor-status`); Tab never stops on it. */}
           {clear && (
             <div className="doctor__status" tabIndex={-1} data-doctor-status="">
@@ -147,7 +144,7 @@ export function DoctorPage({ report, phase, selected, undo, nowMs, elapsedMs = 0
                 </h2>
                 <ul className="doctor__list">
                   {g.items.map((i) => (
-                    <DoctorRow key={i.id} item={i} fixed={fixedIds.has(i.id)} checked={selected.has(i.id)} disabled={phase !== "ready"} fixing={readOnly} keeping={keeping === i.id} onToggle={onToggle} onOpenAgents={onOpenAgents} onOpenFile={onOpenFile} onKeep={onKeep} />
+                    <DoctorRow key={i.id} item={i} fixed={fixedIds.has(i.id)} checked={selected.has(i.id)} disabled={phase !== "ready"} fixing={readOnly} acting={acting === i.id} onToggle={onToggle} onOpenAgents={onOpenAgents} onOpenFile={onOpenFile} onAction={onAction} />
                   ))}
                 </ul>
               </section>

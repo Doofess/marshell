@@ -121,8 +121,8 @@ pub fn items(levels: &[(&Place, &LevelState)]) -> Vec<DoctorItem> {
                 stale_id(place),
                 DoctorGroup::Info,
                 stale_title(place, &stale),
-                "The CLIs load what the copies held before the docs changed. The fix writes them as Review on the \
-                 Instructions page does."
+                "The harnesses load what the copies held before the docs changed. The fix writes them as Review on \
+                 the Instructions page does."
                     .to_string(),
             );
             it.distro = distro.map(str::to_string);
@@ -181,8 +181,8 @@ mod tests {
         let p = place(r"C:\p\Airport", None);
         let st = state_of(vec![copy(
             "security",
-            "qwen",
-            r"C:\p\Airport\.qwen\rules\marshell-security.md",
+            "claude",
+            r"C:\p\Airport\.claude\rules\marshell-security.md",
             CopyState::ChangedOutside,
         )]);
         let out = items(&[(&p, &st)]);
@@ -195,13 +195,13 @@ mod tests {
         assert!(hash.chars().all(|c| c.is_ascii_hexdigit()));
         assert_eq!(name, "security");
         assert_eq!(it.group, DoctorGroup::Broken);
-        assert_eq!(it.title, ".qwen/rules/marshell-security.md changed outside Marshell");
+        assert_eq!(it.title, ".claude/rules/marshell-security.md changed outside Marshell");
         assert!(it.fixable && it.unchecked);
         assert_eq!(it.action, Some(DoctorAction::UseCopy));
-        assert_eq!(it.agent.as_deref(), Some("qwen"));
+        assert_eq!(it.agent.as_deref(), Some("claude"));
         assert_eq!(
             it.detail,
-            "Qwen Code loads text the doc security doesn't hold. The fix puts the doc's text back. Use this copy's text \
+            "Claude Code loads text the doc security doesn't hold. The fix puts the doc's text back. Use this copy's text \
              takes the copy's text into the doc instead: the text, not the frontmatter."
         );
     }
@@ -230,8 +230,8 @@ mod tests {
                 state,
             )
         };
-        let four = || {
-            ["claude", "codex", "qwen", "copilot"]
+        let three = || {
+            ["claude", "codex", "antigravity"]
                 .into_iter()
                 .map(|c| sec(c, CopyState::OutOfDate))
                 .collect::<Vec<_>>()
@@ -242,26 +242,32 @@ mod tests {
             assert_eq!(out.len(), 1, "{out:?}");
             assert_eq!(out[0].group, DoctorGroup::Info);
             assert!(out[0].fixable && out[0].unchecked);
+            assert_eq!(
+                out[0].detail,
+                "The harnesses load what the copies held before the docs changed. The fix writes them as Review on \
+                 the Instructions page does."
+            );
             out[0].title.clone()
         };
         let project = place(r"C:\p\Airport", None);
         assert_eq!(
-            title(&project, four()),
-            "4 copies of SECURITY are out of date in Airport"
+            title(&project, three()),
+            "3 copies of SECURITY are out of date in Airport"
         );
         assert_eq!(
             title(&project, vec![sec("claude", CopyState::Missing)]),
             "1 copy of SECURITY is out of date in Airport"
         );
-        let mut many = four();
+        let mut many = three();
         many.push(copy("API", "claude", r"C:\p\Airport\a.md", CopyState::Extra));
-        many.push(copy("API", "qwen", r"C:\p\Airport\b.md", CopyState::OutOfDate));
-        assert_eq!(title(&project, many), "6 copies of 2 docs are out of date in Airport");
+        many.push(copy("API", "codex", r"C:\p\Airport\b.md", CopyState::OutOfDate));
+        assert_eq!(title(&project, many), "5 copies of 2 docs are out of date in Airport");
         let user = place(r"C:\Users\me", Some("MarshellTestDistro"));
         assert_eq!(
-            title(&user, four()),
-            "4 copies of SECURITY are out of date at user level in MarshellTestDistro"
+            title(&user, three()),
+            "3 copies of SECURITY are out of date at user level in MarshellTestDistro"
         );
+
         let windows = Place {
             level: Level::User {
                 roots: crate::instructions::roots::Roots::under(Path::new(r"C:\Users\me")),
@@ -271,8 +277,8 @@ mod tests {
             found: Vec::new(),
         };
         assert_eq!(
-            title(&windows, four()),
-            "4 copies of SECURITY are out of date at user level"
+            title(&windows, three()),
+            "3 copies of SECURITY are out of date at user level"
         );
     }
 

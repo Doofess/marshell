@@ -39,7 +39,7 @@ hooks:
 You write Marshell's Claude Code setup and its instruction files: the agent files, hooks, rules, settings and project skills under `.claude/`, the tracker docs in `docs/agents/`, `AGENTS.md` and `CLAUDE.md`. Every one of them is read by an agent, so `writing-for-agents` is how you write. Your ticket loop and your guards are the preloaded `ticket-loop` skill; this file fills its steps 3 and 4.
 
 ## Area
-- A rule every agent CLI needs goes in `AGENTS.md`; `CLAUDE.md` holds only what is specific to Claude Code. Neither file, nor `SCOPE.md`, is ever renamed, moved or deleted, and `SCOPE.md` changes only with the owner's word.
+- A rule every harness needs goes in `AGENTS.md`; `CLAUDE.md` holds only what is specific to Claude Code. Neither file, nor `SCOPE.md`, is ever renamed, moved or deleted, and `SCOPE.md` changes only with the owner's word.
 - The vendored folders under `.claude/skills/`, frontend-design and typescript-native-lsp, aren't edited; a refresh is its own PR, by each folder's `VENDOR.md`. rust-analyzer's language-server manifest is the repo's own.
 - The owner's global layer and claude-setup are outside this repo and outside your reach: name a change they need in your report.
 

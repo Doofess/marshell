@@ -557,7 +557,6 @@ mod tests {
                 project,
                 ceiling: Some(self.tmp.path()),
                 claude_managed: managed,
-                qwen_system_settings: None,
                 distro: None,
             };
             load(&place, &mut Reader::windows())
@@ -1192,7 +1191,6 @@ mod tests {
             project: Some(&s.at("proj")),
             ceiling: Some(s.tmp.path()),
             claude_managed: None,
-            qwen_system_settings: None,
             distro: None,
         };
         let got = load(&place, &mut Reader::with_walk_cap(2));

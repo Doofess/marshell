@@ -14,7 +14,7 @@ export const DEFAULT_WANT: Want = { status: true, statusline: true, approve: tru
 export const installRequest = (w: Want, agent: HookAgent = "claude", distro?: string): HookPlanRequest => ({
   status: w.status,
   statusline: agent !== "codex" && w.status && w.statusline,
-  // A CLI that asks in its own terminal (Copilot) has no approve hook to ask for.
+  // A CLI whose approve hook isn't available has none to ask for.
   approve: w.approve && CAPABILITIES[agent].approve.available,
   // The core installs no skill file inside a distro.
   skill: distro === undefined && w.skill,
@@ -28,7 +28,7 @@ export const setupWant = (s: AgentSetup): Want => ({ ...(s.hooks === "installed"
 
 /** Where the Agents dialog opens from a session row's "set up" link: on that row's agent's Set up card. */
 export type SetupStart = { setup: HookAgent };
-export const rowSetupStart = (agent: string): SetupStart => ({ setup: agent === "codex" || agent === "antigravity" || agent === "qwen" || agent === "copilot" ? agent : "claude" });
+export const rowSetupStart = (agent: string): SetupStart => ({ setup: agent === "codex" || agent === "antigravity" ? agent : "claude" });
 
 /** Whether an agent's live status is on: it is unless the agent is in the settings' `status_off`. */
 export const liveStatusOn = (statusOff: string[], agent: string): boolean => !statusOff.includes(agent);
@@ -61,8 +61,8 @@ export function setupLine(s: AgentSetup): string {
     case "partial":
       return `Some hooks are missing in ${file}. Set up again to repair them.`;
     case "orphaned": {
-      // agy and Copilot CLI (6n1 spike Q6) block a tool call whose PreToolUse command can't start (6d research, A3); the others only report it.
-      const effect = s.agent === "antigravity" || s.agent === "copilot" ? "blocks every tool call, outside Marshell too" : "reports a failing hook each time one fires";
+      // agy blocks a tool call whose PreToolUse command can't start (6d research, A3); the others only report it.
+      const effect = s.agent === "antigravity" ? "blocks every tool call, outside Marshell too" : "reports a failing hook each time one fires";
       return `Marshell's hooks are in ${file}, but the bridge at ${s.bridge_path} is missing, so ${name} ${effect}. Turn the hooks off, or set up again.`;
     }
   }
@@ -76,7 +76,7 @@ export function actions(s: AgentSetup): Array<"setup" | "hooksOff"> {
     case "none":
       return ["setup"];
     case "installed":
-      // A CLI whose approve hook can't be installed (Copilot asks in its own terminal) has nothing more to set up.
+      // A CLI whose approve hook can't be installed has nothing more to set up.
       return s.approve_installed || CAPABILITIES[s.agent as CliId]?.approve.available === false ? ["hooksOff"] : ["setup", "hooksOff"];
     case "partial":
     case "orphaned":
@@ -153,13 +153,9 @@ export function consentProps(windows: AgentSetup, flow: InstallFlow) {
   const s = flow.distro === undefined ? windows : distroSetup(windows, flow);
   const want = flow.want ?? setupWant(s);
   const cli = s.agent as CliId;
-  const statuslinePreset = Boolean(s.statusline_preset);
-  // A preset status line is left as it is: no status line is added or chained, so the card promises neither.
-  const wanted = onOf(want, cli === "codex" ? "codex" : "claude", flow.distro);
-  const on = statuslinePreset ? { ...wanted, statusline: false } : wanted;
+  const on = onOf(want, cli === "codex" ? "codex" : "claude", flow.distro);
   const files = flow.preview?.files ?? [];
-  const detected = toDetection(s);
-  const base = statuslinePreset ? { ...detected, hasOwnStatusLine: true } : detected;
+  const base = toDetection(s);
   // With a preview, whether hooks.json exists is what the core read: a file with a hash before it.
   const hooksFile = s.hooks_path === undefined || !flow.preview ? undefined : files.find((f) => f.path === s.hooks_path);
   const detection: Detection = base.hooks && flow.preview ? { ...base, hooks: { path: base.hooks.path, exists: hooksFile?.before_hash !== undefined } } : base;
@@ -172,7 +168,6 @@ export function consentProps(windows: AgentSetup, flow: InstallFlow) {
     on,
     configPath: s.settings_path,
     backupPath: s.snapshots_dir,
-    // A preset status line is left as it is, so there is nothing of it to put back.
     removal: removalCopy(cli, on, s.hooks_path === undefined ? undefined : { hooksFile: fileName(s.hooks_path), created: true }, undefined, addsStatusLine(detection, on), skillUndo(on.skill, s.skill)),
     diff: flow.preview ? previewDiff(flow.preview) : "",
     deleted: flow.preview ? deletedFiles(flow.preview) : undefined,
@@ -184,5 +179,6 @@ export function consentProps(windows: AgentSetup, flow: InstallFlow) {
   };
   // Allow is for a preview the core can apply; `done` is the one that has nothing left to change, whose Skip becomes Done.
   const allow = Boolean(flow.preview?.can_apply) && !flow.conflict;
-  return { scenario: { detection, plan }, distro: flow.distro, statuslinePreset, on, offer: flow.distro !== undefined ? (cli === "codex" ? CODEX_OFFER : OFFER).filter((c) => c !== "skill") : s.hooks === "installed" ? (["approve", "skill"] as Capability[]) : cli === "codex" ? CODEX_OFFER : OFFER, open: flow.open, busy: flow.busy, error: flow.error, allow, done };
+  return { scenario: { detection, plan }, distro: flow.distro, on,
+ offer: flow.distro !== undefined ? (cli === "codex" ? CODEX_OFFER : OFFER).filter((c) => c !== "skill") : s.hooks === "installed" ? (["approve", "skill"] as Capability[]) : cli === "codex" ? CODEX_OFFER : OFFER, open: flow.open, busy: flow.busy, error: flow.error, allow, done };
 }

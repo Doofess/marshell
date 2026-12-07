@@ -68,7 +68,7 @@ export const DOCTOR_PROBLEMS: DoctorReport = {
   ],
 };
 
-/** After "Run CLI doctors": a Codex fail, a Claude warning and a CLI with no doctor command, all report-only, in the core's copy. */
+/** After "Run harness doctors": a Codex fail, a Claude warning and a harness with no doctor command, all report-only, in the core's copy. */
 export const DOCTOR_CLI: DoctorReport = {
   checked_at_ms: NOW - 12_000,
   cli_checked_at_ms: NOW - 20_000,
@@ -76,18 +76,27 @@ export const DOCTOR_CLI: DoctorReport = {
   items: [
     { id: "cli.codex.sandbox.helpers", agent: "codex", group: "broken", title: "Codex's doctor: Sandbox helpers are missing", detail: "Check sandbox.helpers, found by codex doctor. Marshell reports it and doesn't change it.", fixable: false, cannot_fix: "Reinstall Codex to restore the sandbox helpers.", open_agents: false },
     { id: "cli.claude.5f1c2a9e", agent: "claude", group: "info", title: "Claude Code's doctor: Multiple installations found", detail: "Found by claude doctor. Marshell reports it and doesn't change it.", fixable: false, cannot_fix: "Fix: Remove the npm installation with npm uninstall -g @anthropic-ai/claude-code", open_agents: false },
-    { id: "cli.qwen", agent: "qwen", group: "info", title: "Qwen Code has no doctor command.", detail: "Marshell's own checks still cover its hooks and settings.", fixable: false, open_agents: false },
-    { id: "cli.copilot", agent: "copilot", group: "info", title: "Copilot CLI has no doctor command.", detail: "Marshell's own checks still cover its hooks and settings.", fixable: false, open_agents: false },
+    { id: "cli.antigravity", agent: "antigravity", group: "info", title: "Antigravity has no doctor command.", detail: "Marshell's own checks still cover its hooks and settings.", fixable: false, open_agents: false },
   ],
 };
 
-/** The two rows that carry a button: a Copilot hooks file that isn't Marshell's any more, and one the person kept. */
-export const DOCTOR_KEEP: DoctorReport = {
+/** The row that carries a button: a library copy edited outside Marshell, which offers Use this copy's text beside its fix, in the core's copy. */
+export const DOCTOR_DRIFT: DoctorReport = {
   checked_at_ms: NOW - 12_000,
   duration_ms: 1_100,
   items: [
-    { id: "hooksfile.copilot", agent: "copilot", group: "broken", title: "C:\\Users\\you\\.copilot\\hooks\\marshell.json isn't Marshell's file any more", detail: "Marshell set Copilot CLI's hooks up in it, and it now holds something Marshell didn't write. Keep it as it is, or pick the fix to replace it with Marshell's hooks.", fixable: true, unchecked: true, open_agents: false, action: "keep" },
-    { id: "hookskept.copilot", agent: "copilot", group: "info", title: "Copilot CLI's hooks file has your changes", detail: "You kept C:\\Users\\you\\.copilot\\hooks\\marshell.json as it is. Marshell changes only its own hooks in it.", fixable: false, open_agents: false, action: "stopKeeping" },
+    {
+      id: "libdrift.3f2a9c1e.security",
+      agent: "claude",
+      group: "broken",
+      title: ".claude/rules/marshell-security.md changed outside Marshell",
+      detail: "Claude Code loads text the doc security doesn't hold. The fix puts the doc's text back. Use this copy's text takes the copy's text into the doc instead: the text, not the frontmatter.",
+      fixable: true,
+      unchecked: true,
+      path: "C:\\dev\\Airport\\.claude\\rules\\marshell-security.md",
+      open_agents: false,
+      action: "useCopy",
+    },
   ],
 };
 
@@ -102,7 +111,7 @@ export const DOCTOR_MEASURED: DoctorReport = {
   ],
 };
 
-/** One project's instruction line with the files two CLIs load, and a row with none, in the core's copy. */
+/** One project's instruction line with the files two harnesses load, and a row with none, in the core's copy. */
 export const DOCTOR_LOADS: DoctorReport = {
   checked_at_ms: NOW - 12_000,
   duration_ms: 1_200,
@@ -135,7 +144,7 @@ export const DOCTOR_LOADS: DoctorReport = {
         },
       ],
     },
-    { id: "cli.qwen", agent: "qwen", group: "info", title: "Qwen Code has no doctor command.", detail: "Marshell's own checks still cover its hooks and settings.", fixable: false, open_agents: false },
+    { id: "cli.antigravity", agent: "antigravity", group: "info", title: "Antigravity has no doctor command.", detail: "Marshell's own checks still cover its hooks and settings.", fixable: false, open_agents: false },
   ],
 };
 /** One finding of each kind the instruction checks make, in the core's copy: a row names the files it can open. */
@@ -147,7 +156,7 @@ export const DOCTOR_FINDINGS: DoctorReport = {
       id: "instrimport.3f2a9c1e.0a1b2c3d.4e5f6a7b.at",
       group: "broken",
       title: "CLAUDE.md in Airport imports a file that doesn't exist",
-      detail: "Line 12: @docs/setup.md. Claude Code loads nothing for it. Copilot CLI leaves it in as text.",
+      detail: "Line 12: @docs/setup.md. Claude Code loads nothing for it.",
       fixable: true,
       unchecked: true,
       open_agents: false,
@@ -182,10 +191,10 @@ export const DOCTOR_FINDINGS: DoctorReport = {
       opens: [{ path: "C:\\dev\\Airport\\AGENTS.md", line: 14, label: "Open AGENTS.md" }],
     },
     {
-      id: "instrtwice.copilot.3f2a9c1e.9c8d7e6f",
-      agent: "copilot",
+      id: "instrtwice.claude.3f2a9c1e.9c8d7e6f",
+      agent: "claude",
       group: "info",
-      title: "Copilot CLI loads AGENTS.md twice in Airport",
+      title: "Claude Code loads AGENTS.md twice in Airport",
       detail: "Once by its own name and once as an import of CLAUDE.md. About 250 tokens are sent twice.",
       fixable: false,
       open_agents: false,
@@ -195,7 +204,7 @@ export const DOCTOR_FINDINGS: DoctorReport = {
       id: "instrrepeat.3f2a9c1e.0a1b2c3d.9c8d7e6f",
       group: "info",
       title: "CLAUDE.md and AGENTS.md in Airport repeat 3 paragraphs",
-      detail: "Claude Code and Copilot CLI load both. The first is at CLAUDE.md:12 and AGENTS.md:30: “Use pnpm for the frontend and Cargo for Rust; both versions are pinned.”. About 420 tokens are sent twice.",
+      detail: "Claude Code and Codex load both. The first is at CLAUDE.md:12 and AGENTS.md:30: “Use pnpm for the frontend and Cargo for Rust; both versions are pinned.”. About 420 tokens are sent twice.",
       fixable: false,
       open_agents: false,
       opens: [

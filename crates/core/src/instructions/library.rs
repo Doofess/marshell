@@ -9,7 +9,7 @@ use super::copy::{Disk, Judged, Unwanted, copy_body, file_copy, judge_file, judg
 use super::doc::{self, CLIS, Doc};
 use super::roots::Roots;
 use crate::agents::codex::library as codex;
-use crate::agents::{antigravity, claude, copilot, qwen};
+use crate::agents::{antigravity, claude};
 use crate::doctor::instructions::display;
 use marshell_protocol::config::{Applies, ChangeSet, ConfigScope, EditOp, FileEdit};
 use marshell_protocol::instructions::{CopyRow, CopyState, DocScope};
@@ -37,7 +37,6 @@ fn not_installed_where(distro: Option<&str>) -> String {
 const NO_GLOBS: &str = "Codex has no globs, so this doc doesn't load in Codex.";
 const NOT_TICKED: &str = "Not ticked for this doc.";
 const OFF: &str = "This doc is off, so it gets no copy.";
-const SHARED: &str = "Copilot CLI reads .claude/rules, so it loads this too.";
 const CODEX_USER_WARNING: &str = "Your developer_instructions in ~/.codex/config.toml stop loading in this project, because the project sets its own.";
 const EDITED: &str = "It was edited, so Marshell leaves it; delete it yourself if you don't need it.";
 
@@ -55,7 +54,6 @@ pub enum Level {
 pub struct Notes {
     pub codex: Option<String>,
     pub codex_user_warning: bool,
-    pub qwen: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -67,8 +65,7 @@ pub struct Place {
     pub found: Vec<&'static str>,
 }
 
-/// One physical copy. A copy shared by Claude Code and Copilot CLI is listed under `claude`; Codex's copies share their
-/// file and differ by `doc`.
+/// One physical copy. Codex's copies share their file and differ by `doc`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CopyAt {
     pub doc: String,
@@ -113,8 +110,9 @@ struct Vendor {
     frontmatter: fn(&[String]) -> String,
 }
 
-/// The CLIs whose copies are one file each, in the order of `CLIS`.
-static VENDORS: [Vendor; 4] = [
+/// The CLIs whose copies are one file each, in the order of `CLIS`. A recognised harness has none, and the copies an
+/// earlier Marshell wrote for Copilot CLI or Qwen Code are left where they are (#353).
+static VENDORS: [Vendor; 2] = [
     Vendor {
         cli: "claude",
         user_dir: claude::library::user_dir,
@@ -130,22 +128,6 @@ static VENDORS: [Vendor; 4] = [
         file_name: antigravity::library::file_name,
         own_name: antigravity::library::own_name,
         frontmatter: antigravity::library::frontmatter,
-    },
-    Vendor {
-        cli: "qwen",
-        user_dir: qwen::library::user_dir,
-        project_dir: qwen::library::project_dir,
-        file_name: qwen::library::file_name,
-        own_name: qwen::library::own_name,
-        frontmatter: qwen::library::frontmatter,
-    },
-    Vendor {
-        cli: "copilot",
-        user_dir: copilot::library::user_dir,
-        project_dir: copilot::library::project_dir,
-        file_name: copilot::library::file_name,
-        own_name: copilot::library::own_name,
-        frontmatter: copilot::library::frontmatter,
     },
 ];
 
@@ -255,14 +237,13 @@ impl Ctx<'_> {
             }
     }
 
-    fn row(&self, cli: &str, path: Option<&Path>, state: CopyState, notes: Vec<String>, shared: bool) -> CopyRow {
+    fn row(&self, cli: &str, path: Option<&Path>, state: CopyState, notes: Vec<String>) -> CopyRow {
         CopyRow {
             cli: Some(cli.to_string()),
             distro: self.distro(),
             path: path.map(|p| self.show(p)),
             state,
             notes,
-            shared,
             fixes: false,
         }
     }
@@ -292,15 +273,12 @@ impl Ctx<'_> {
                 ));
             }
         }
-        if let Level::Project { notes: n, .. } = &self.place.level {
-            if cli == "codex" {
-                notes.extend(n.codex.clone());
-                if n.codex_user_warning {
-                    notes.push(CODEX_USER_WARNING.to_string());
-                }
-            }
-            if cli == "qwen" {
-                notes.extend(n.qwen.clone());
+        if let Level::Project { notes: n, .. } = &self.place.level
+            && cli == "codex"
+        {
+            notes.extend(n.codex.clone());
+            if n.codex_user_warning {
+                notes.push(CODEX_USER_WARNING.to_string());
             }
         }
         notes
@@ -317,9 +295,7 @@ pub(crate) fn shares_user_folders(project: &Path, roots: &Roots) -> bool {
         claude: c(&roots.claude),
         codex: c(&roots.codex),
         gemini: c(&roots.gemini),
-        qwen: c(&roots.qwen),
-        copilot: c(&roots.copilot),
-        home: roots.home.clone(),
+        ..roots.clone()
     };
     let same = |a: &Path, b: &Path| crate::projects::same_path(&a.to_string_lossy(), &b.to_string_lossy());
     VENDORS
@@ -353,8 +329,6 @@ enum Want {
     Copy,
     /// No copy, and why.
     No(String),
-    /// Copilot CLI in a project whose doc is for Claude Code: it reads `.claude/rules`.
-    Shared,
     /// The doc can't be read: its copies are left as they are.
     Broken,
 }
@@ -366,11 +340,7 @@ fn want(ctx: &Ctx, doc: &Doc, cli: &'static str) -> Want {
     if doc.scope == DocScope::Project && !doc.enabled {
         return Want::No(OFF.to_string());
     }
-    let ticked = |c: &'static str| doc.clis.contains(&c);
-    if !ctx.is_user() && cli == "copilot" && ticked("claude") {
-        return Want::Shared;
-    }
-    if !ticked(cli) {
+    if !doc.clis.contains(&cli) {
         return Want::No(NOT_TICKED.to_string());
     }
     if cli == "codex" && !doc.globs.is_empty() {
@@ -631,14 +601,14 @@ fn unwanted_notes(it: &Item, why: Option<&String>) -> Vec<String> {
     notes
 }
 
-/// A doc's rows and its items. `all` holds the items so far (the shared row reads Claude Code's).
+/// A doc's rows and its items. `all` holds the items so far.
 fn doc_rows(ctx: &Ctx, cfiles: &[CFile], all: &mut Vec<Item>, doc: &Doc) -> Vec<CopyRow> {
     if doc.duplicate {
         // It wants nothing and holds nothing: its name is the first doc's, whose copies those are.
         let why = doc.error.clone().unwrap_or_default();
         return CLIS
             .iter()
-            .map(|cli| ctx.row(cli, None, CopyState::NoCopy, vec![why.clone()], false))
+            .map(|cli| ctx.row(cli, None, CopyState::NoCopy, vec![why.clone()]))
             .collect();
     }
     let start = all.len();
@@ -660,14 +630,7 @@ fn doc_rows(ctx: &Ctx, cfiles: &[CFile], all: &mut Vec<Item>, doc: &Doc) -> Vec<
                 } else {
                     BROKEN
                 };
-                ctx.row(cli, None, CopyState::NoCopy, vec![why.to_string()], false)
-            }
-            Want::Shared => {
-                let claude = all[start..]
-                    .iter()
-                    .find(|i| i.cli == "claude" && i.wanted())
-                    .expect("a doc for Claude Code has a Claude Code copy");
-                ctx.row(cli, Some(&claude.path), claude.state, vec![SHARED.to_string()], true)
+                ctx.row(cli, None, CopyState::NoCopy, vec![why.to_string()])
             }
             Want::Copy => {
                 let at = mine
@@ -676,7 +639,7 @@ fn doc_rows(ctx: &Ctx, cfiles: &[CFile], all: &mut Vec<Item>, doc: &Doc) -> Vec<
                     .expect("a wanted copy has an item");
                 used.push(at);
                 let it = &all[at];
-                let mut row = ctx.row(cli, Some(&it.path), it.state, it.notes.clone(), false);
+                let mut row = ctx.row(cli, Some(&it.path), it.state, it.notes.clone());
                 row.fixes = it.state == CopyState::ChangedOutside;
                 row
             }
@@ -684,18 +647,18 @@ fn doc_rows(ctx: &Ctx, cfiles: &[CFile], all: &mut Vec<Item>, doc: &Doc) -> Vec<
                 Some(at) => {
                     used.push(at);
                     let it = &all[at];
-                    ctx.row(cli, Some(&it.path), it.state, unwanted_notes(it, Some(why)), false)
+                    ctx.row(cli, Some(&it.path), it.state, unwanted_notes(it, Some(why)))
                 }
-                None => ctx.row(cli, None, CopyState::NoCopy, vec![why.clone()], false),
+                None => ctx.row(cli, None, CopyState::NoCopy, vec![why.clone()]),
             },
         };
         rows.push(row);
     }
-    // An unwanted copy no CLI row shows (the `.github` copy beside a shared Copilot CLI row, a block in Codex's other
-    // user file) gets a row of its own, so Review never removes what the page doesn't list.
+    // An unwanted copy no CLI row shows (a block in Codex's other user file) gets a row of its own, so Review never
+    // removes what the page doesn't list.
     for (at, it) in all.iter().enumerate().skip(start) {
         if matches!(it.kind, Kind::Unwanted { .. }) && !used.contains(&at) {
-            rows.push(ctx.row(it.cli, Some(&it.path), it.state, unwanted_notes(it, None), false));
+            rows.push(ctx.row(it.cli, Some(&it.path), it.state, unwanted_notes(it, None)));
         }
     }
     rows
@@ -714,7 +677,7 @@ fn orphan_row(ctx: &Ctx, it_cli: &str, path: &Path, name: &str, ours: bool) -> C
     } else {
         CopyState::ChangedOutside
     };
-    ctx.row(it_cli, Some(path), state, vec![note], false)
+    ctx.row(it_cli, Some(path), state, vec![note])
 }
 
 /// Copies whose doc is gone, in the CLI's folder or Codex's files. A name that any doc has, without case, belongs
@@ -1149,7 +1112,8 @@ pub struct Uninstall {
     pub left: Vec<String>,
 }
 
-/// Removes every copy Marshell wrote in the four user folders and Codex's two user files: a file or block whose hash
+/// Removes every copy Marshell wrote in Claude Code's and Antigravity's user folders and Codex's two user files (a
+/// recognised harness's folder is never looked in, #353): a file or block whose hash
 /// holds is Ours and goes; an edited one stays and is listed; a file Marshell didn't write is never touched or listed.
 pub fn uninstall_plan(roots: &Roots) -> Uninstall {
     let show = |p: &Path| display(p, None, &roots.home);
@@ -1214,7 +1178,7 @@ pub fn uninstall_plan(roots: &Roots) -> Uninstall {
     Uninstall {
         changes: ChangeSet {
             title: "Remove the instruction library's copies".to_string(),
-            reason: "Take out each copy Marshell wrote in the CLIs' folders.".to_string(),
+            reason: "Take out each copy Marshell wrote in the harnesses' folders.".to_string(),
             edits,
         },
         left,
@@ -1232,7 +1196,7 @@ mod tests {
     use marshell_protocol::instructions::DocScope;
     use std::fs;
 
-    const ALL: [&str; 5] = CLIS;
+    const ALL: [&str; 3] = CLIS;
     const CLAUDE: &str = ".claude/rules/marshell-security.md";
     const AGY: &str = ".agents/rules/marshell-security.md";
     const QWEN: &str = ".qwen/rules/marshell-security.md";
@@ -1340,7 +1304,7 @@ mod tests {
         fs::write(p, text).unwrap();
     }
 
-    /// A project with `security` applied (all five CLIs found).
+    /// A project with `security` applied (all three CLIs found).
     fn applied(root: &Path) -> Place {
         let p = place(root, vec![security(root)], &ALL);
         apply(&review(&p));
@@ -1348,79 +1312,62 @@ mod tests {
     }
 
     #[test]
-    fn new_project_doc_wants_four_files() {
+    fn new_project_doc_wants_three_files() {
         let t = tempfile::tempdir().unwrap();
         let root = t.path();
         let p = place(root, vec![security(root)], &ALL);
         let edits = review(&p);
-        assert_eq!(rels(root, &edits), [AGY, CLAUDE, CODEX, QWEN]);
+        assert_eq!(rels(root, &edits), [AGY, CLAUDE, CODEX]);
         assert!(edits.iter().all(|e| matches!(e.op, EditOp::CreateFile { .. })));
         assert!(edits.iter().all(|e| e.expected_hash.is_none()));
         assert!(edits.iter().all(|e| e.scope == ConfigScope::Project));
         assert!(edits.iter().all(|e| e.applies == Applies::NewSessions));
         let st = state(&p);
-        assert_eq!(st.out_of_date, 4);
+        assert_eq!(st.out_of_date, 3);
         assert_eq!(st.changed_outside, 0);
-        let copilot = &st.rows[0].1[4];
-        assert!(copilot.shared);
-        assert_eq!(copilot.cli.as_deref(), Some("copilot"));
-        assert_eq!(copilot.path.as_deref(), Some(CLAUDE));
-        assert_eq!(copilot.state, CopyState::Missing);
-        assert_eq!(
-            copilot.notes,
-            ["Copilot CLI reads .claude/rules, so it loads this too."]
-        );
-        assert_eq!(states(&st, 0)[..4], [CopyState::Missing; 4]);
+        let clis: Vec<Option<&str>> = st.rows[0].1.iter().map(|r| r.cli.as_deref()).collect();
+        assert_eq!(clis, [Some("claude"), Some("codex"), Some("antigravity")]);
+        assert_eq!(states(&st, 0), [CopyState::Missing; 3]);
     }
 
     #[test]
-    fn copilot_alone_gets_github_instructions() {
+    fn a_doc_naming_a_recognised_harness_leaves_its_folders_alone() {
+        // Copies an earlier Marshell wrote for Copilot CLI and Qwen Code stay where they are: no row, no edit (#353).
         let t = tempfile::tempdir().unwrap();
         let root = t.path();
-        let d = project_doc(root, "security", "---\nclis: [copilot]\n---\nBe careful.\n");
+        write(root, QWEN, &file_copy("", "security", "s", "Be careful.\n"));
+        write(root, GITHUB, &file_copy("", "security", "s", "Be careful.\n"));
+        write(
+            root,
+            ".qwen/rules/marshell-gone.md",
+            &file_copy("", "gone", "s", "Old\n"),
+        );
+        let d = project_doc(
+            root,
+            "security",
+            "---\nclis: [claude, copilot, qwen]\n---\nBe careful.\n",
+        );
+        assert_eq!(d.error, None);
         let p = place(root, vec![d], &ALL);
-        assert_eq!(rels(root, &review(&p)), [GITHUB]);
-        let row = &state(&p).rows[0].1[4];
-        assert!(!row.shared);
-        assert_eq!(row.state, CopyState::Missing);
-        assert_eq!(row.path.as_deref(), Some(GITHUB));
+        assert_eq!(rels(root, &review(&p)), [CLAUDE]);
+        let st = state(&p);
+        assert_eq!(st.rows[0].1.len(), 3);
+        assert!(st.orphans.is_empty());
+        assert!(st.copies.iter().all(|c| CLIS.contains(&c.cli)));
+        let delete = plan_edits(&p, &Pick::Delete("security".into()), user(), &yes);
+        assert!(delete.is_empty(), "{delete:?}");
     }
 
     #[test]
-    fn hand_written_doc_with_claude_shares_with_copilot() {
+    fn hand_written_doc_with_claude_only() {
         let t = tempfile::tempdir().unwrap();
         let root = t.path();
         let d = project_doc(root, "security", "---\nclis: [claude]\n---\nBe careful.\n");
         let p = place(root, vec![d], &ALL);
         assert_eq!(rels(root, &review(&p)), [CLAUDE]);
         let st = state(&p);
-        assert!(st.rows[0].1[4].shared);
         assert_eq!(st.rows[0].1[1].state, CopyState::NoCopy);
         assert_eq!(st.rows[0].1[1].notes, ["Not ticked for this doc."]);
-    }
-
-    #[test]
-    fn github_copy_goes_once_claude_is_ticked() {
-        let t = tempfile::tempdir().unwrap();
-        let root = t.path();
-        let github_only = project_doc(root, "security", "---\nclis: [copilot]\n---\nBe careful.\n");
-        apply(&review(&place(root, vec![github_only], &ALL)));
-        assert!(root.join(GITHUB).exists());
-        let both = project_doc(root, "security", "---\nclis: [claude, copilot]\n---\nBe careful.\n");
-        let p = place(root, vec![both], &ALL);
-        let edits = review(&p);
-        assert_eq!(rels(root, &edits), [CLAUDE, GITHUB]);
-        assert!(matches!(edit_of(root, &edits, GITHUB).op, EditOp::DeleteFile));
-        assert!(matches!(edit_of(root, &edits, CLAUDE).op, EditOp::CreateFile { .. }));
-        let st = state(&p);
-        assert_eq!(st.out_of_date, 2);
-        // The `.github` copy has a row of its own after the five, so Review removes nothing the page doesn't list.
-        assert_eq!(st.rows[0].1.len(), 6);
-        assert!(st.rows[0].1[4].shared);
-        assert_eq!(st.rows[0].1[5].state, CopyState::Extra);
-        assert_eq!(st.rows[0].1[5].path.as_deref(), Some(GITHUB));
-        let copies: Vec<(&str, CopyState)> = st.copies.iter().map(|c| (c.cli, c.state)).collect();
-        assert_eq!(copies, [("claude", CopyState::Missing), ("copilot", CopyState::Extra)]);
     }
 
     #[test]
@@ -1429,7 +1376,7 @@ mod tests {
         let root = t.path();
         let p = applied(root);
         let st = state(&p);
-        assert_eq!(states(&st, 0), [CopyState::InSync; 5]);
+        assert_eq!(states(&st, 0), [CopyState::InSync; 3]);
         assert_eq!(st.out_of_date, 0);
         assert_eq!(st.changed_outside, 0);
         assert!(review(&p).is_empty());
@@ -1440,12 +1387,12 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let root = t.path();
         let p = applied(root);
-        for path in [CLAUDE, AGY, QWEN, CODEX] {
+        for path in [CLAUDE, AGY, CODEX] {
             let text = read(root, path).replace('\n', "\r\n");
             write(root, path, &text);
         }
         let st = state(&p);
-        assert_eq!(states(&st, 0), [CopyState::InSync; 5]);
+        assert_eq!(states(&st, 0), [CopyState::InSync; 3]);
         assert!(review(&p).is_empty());
     }
 
@@ -1456,13 +1403,13 @@ mod tests {
         applied(root);
         let p = place(root, vec![project_doc(root, "security", "New text.\n")], &ALL);
         let st = state(&p);
-        assert_eq!(states(&st, 0), [CopyState::OutOfDate; 5]);
-        assert_eq!(st.out_of_date, 4);
+        assert_eq!(states(&st, 0), [CopyState::OutOfDate; 3]);
+        assert_eq!(st.out_of_date, 3);
         let edits = review(&p);
-        assert_eq!(rels(root, &edits), [AGY, CLAUDE, CODEX, QWEN]);
+        assert_eq!(rels(root, &edits), [AGY, CLAUDE, CODEX]);
         assert!(edits.iter().all(|e| matches!(e.op, EditOp::ReplaceText { .. })));
         apply(&edits);
-        assert_eq!(states(&state(&p), 0), [CopyState::InSync; 5]);
+        assert_eq!(states(&state(&p), 0), [CopyState::InSync; 3]);
     }
 
     #[test]
@@ -1473,20 +1420,11 @@ mod tests {
         let off = project_doc(root, "security", "---\nenabled: false\n---\nBe careful.\n");
         let p = place(root, vec![off], &ALL);
         let edits = review(&p);
-        assert_eq!(rels(root, &edits), [AGY, CLAUDE, CODEX, QWEN]);
+        assert_eq!(rels(root, &edits), [AGY, CLAUDE, CODEX]);
         assert!(edits.iter().all(|e| matches!(e.op, EditOp::DeleteFile)));
         let st = state(&p);
-        assert_eq!(
-            states(&st, 0),
-            [
-                CopyState::Extra,
-                CopyState::Extra,
-                CopyState::Extra,
-                CopyState::Extra,
-                CopyState::NoCopy
-            ]
-        );
-        assert_eq!(st.out_of_date, 4);
+        assert_eq!(states(&st, 0), [CopyState::Extra; 3]);
+        assert_eq!(st.out_of_date, 3);
         apply(&edits);
         assert!(!root.join(CODEX).exists());
         assert!(review(&p).is_empty());
@@ -1508,18 +1446,18 @@ mod tests {
         let root = t.path();
         write(
             root,
-            ".qwen/rules/marshell-gone.md",
+            ".agents/rules/marshell-gone.md",
             &file_copy("", "gone", "s", "Old\n"),
         );
         let p = place(root, vec![], &ALL);
         let edits = review(&p);
-        assert_eq!(rels(root, &edits), [".qwen/rules/marshell-gone.md"]);
+        assert_eq!(rels(root, &edits), [".agents/rules/marshell-gone.md"]);
         assert!(matches!(edits[0].op, EditOp::DeleteFile));
         let st = state(&p);
         assert_eq!(st.orphans.len(), 1);
         assert_eq!(st.orphans[0].state, CopyState::Extra);
-        assert_eq!(st.orphans[0].cli.as_deref(), Some("qwen"));
-        assert_eq!(st.orphans[0].path.as_deref(), Some(".qwen/rules/marshell-gone.md"));
+        assert_eq!(st.orphans[0].cli.as_deref(), Some("antigravity"));
+        assert_eq!(st.orphans[0].path.as_deref(), Some(".agents/rules/marshell-gone.md"));
         assert_eq!(
             st.orphans[0].notes,
             ["From gone, a doc that is gone. Review removes it."]
@@ -1532,7 +1470,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let root = t.path();
         let copy = file_copy("", "gone", "s", "Old\n").replace("Old", "Mine");
-        write(root, ".qwen/rules/marshell-gone.md", &copy);
+        write(root, ".agents/rules/marshell-gone.md", &copy);
         let p = place(root, vec![], &ALL);
         assert!(review(&p).is_empty());
         let st = state(&p);
@@ -1554,7 +1492,7 @@ mod tests {
         let root = t.path();
         write(
             root,
-            ".qwen/rules/marshell-security-old.md",
+            ".agents/rules/marshell-security-old.md",
             &file_copy("", "security", "s", "Old\n"),
         );
         let p = place(root, vec![], &ALL);
@@ -1583,7 +1521,7 @@ mod tests {
             );
         }
         let delete = plan_edits(&p, &Pick::Delete("security".into()), user(), &yes);
-        assert_eq!(delete.len(), 4, "deleting a broken doc takes its untouched copies");
+        assert_eq!(delete.len(), 3, "deleting a broken doc takes its untouched copies");
     }
 
     #[test]
@@ -1620,15 +1558,14 @@ mod tests {
         let note = ".claude/rules/marshell-security.md isn't a copy Marshell wrote, so Marshell leaves it.";
         assert_eq!(st.rows[0].1[0].state, CopyState::Taken);
         assert_eq!(st.rows[0].1[0].notes, [note]);
-        assert_eq!(st.rows[0].1[4].state, CopyState::Taken);
         let edits = review(&p);
-        assert_eq!(rels(root, &edits), [AGY, CODEX, QWEN]);
+        assert_eq!(rels(root, &edits), [AGY, CODEX]);
         let pick = Pick::Fixes {
             update: true,
             put_back: vec![("security".into(), "claude")],
         };
         let all = plan_edits(&p, &pick, user(), &yes);
-        assert_eq!(rels(root, &all), [AGY, CODEX, QWEN]);
+        assert_eq!(rels(root, &all), [AGY, CODEX]);
     }
 
     #[test]
@@ -1643,7 +1580,7 @@ mod tests {
         let p = place(root, vec![first, second], &ALL);
         let st = state(&p);
         assert_eq!(states(&st, 0)[1], CopyState::InSync);
-        assert_eq!(states(&st, 1), [CopyState::NoCopy; 5]);
+        assert_eq!(states(&st, 1), [CopyState::NoCopy; 3]);
         assert_eq!(st.rows[1].1[0].notes, ["Another doc here is named a."]);
         assert!(review(&p).is_empty());
         // The first doc's section still updates.
@@ -1689,11 +1626,11 @@ Be careful.
         let editable = |path: &Path| {
             !path
                 .components()
-                .any(|c| c.as_os_str() == ".qwen" || c.as_os_str() == ".codex")
+                .any(|c| c.as_os_str() == ".agents" || c.as_os_str() == ".codex")
         };
         let edits = plan_edits(&p, &Pick::Review, user(), &editable);
-        assert_eq!(rels(root, &edits), [AGY, CLAUDE]);
-        assert_eq!(level_state(&p, user(), &editable).out_of_date, 2);
+        assert_eq!(rels(root, &edits), [CLAUDE]);
+        assert_eq!(level_state(&p, user(), &editable).out_of_date, 1);
     }
 
     #[test]
@@ -1709,7 +1646,7 @@ Be careful.
             &t.path().join("b"),
             "Be careful.
 ",
-            &["qwen"],
+            &["antigravity"],
         );
         let cs = review_plan(&[a, b], &home_a, &yes);
         assert_eq!(cs.title, "Update the copies");
@@ -1724,10 +1661,10 @@ Be careful.
         let t = tempfile::tempdir().unwrap();
         let root = t.path();
         let p = applied(root);
-        let edited = read(root, QWEN).replace("Be careful.", "Mine.");
-        write(root, QWEN, &edited);
+        let edited = read(root, AGY).replace("Be careful.", "Mine.");
+        write(root, AGY, &edited);
         let st = state(&p);
-        assert_eq!(st.rows[0].1[3].state, CopyState::ChangedOutside);
+        assert_eq!(st.rows[0].1[2].state, CopyState::ChangedOutside);
         assert_eq!(st.changed_outside, 1);
         assert_eq!(st.out_of_date, 0);
         assert!(review(&p).is_empty());
@@ -1744,13 +1681,7 @@ Be careful.
         let rows = &st.rows[0].1;
         assert_eq!(rows[0].state, CopyState::ChangedOutside);
         assert!(rows[0].fixes, "Claude Code's row has the fixes");
-        assert_eq!(rows[4].state, CopyState::ChangedOutside);
-        assert!(rows[4].shared);
-        assert!(
-            !rows[4].fixes,
-            "the shared Copilot CLI row leaves the fixes to Claude Code's"
-        );
-        assert!(rows[1..4].iter().all(|r| !r.fixes));
+        assert!(rows[1..].iter().all(|r| !r.fixes));
         assert_eq!(st.changed_outside, 1);
     }
 
@@ -1759,28 +1690,24 @@ Be careful.
         let t = tempfile::tempdir().unwrap();
         let root = t.path();
         applied(root);
-        let edited = read(root, QWEN).replace("Be careful.", "Mine.");
-        write(root, QWEN, &edited);
-        let doc = project_doc(
-            root,
-            "security",
-            "---\nclis: [claude, codex, antigravity, copilot]\n---\nBe careful.\n",
-        );
+        let edited = read(root, AGY).replace("Be careful.", "Mine.");
+        write(root, AGY, &edited);
+        let doc = project_doc(root, "security", "---\nclis: [claude, codex]\n---\nBe careful.\n");
         let p = place(root, vec![doc], &ALL);
         let st = state(&p);
-        let qwen = &st.rows[0].1[3];
-        assert_eq!(qwen.state, CopyState::ChangedOutside);
-        assert!(!qwen.fixes);
+        let agy = &st.rows[0].1[2];
+        assert_eq!(agy.state, CopyState::ChangedOutside);
+        assert!(!agy.fixes);
         assert_eq!(
-            qwen.notes,
+            agy.notes,
             [
                 "Not ticked for this doc.",
                 "It was edited, so Marshell leaves it; delete it yourself if you don't need it."
             ]
         );
         assert_eq!(st.changed_outside, 0);
-        assert!(st.copies.iter().all(|c| c.cli != "qwen"));
-        assert!(!rels(root, &review(&p)).contains(&QWEN.to_string()));
+        assert!(st.copies.iter().all(|c| c.cli != "antigravity"));
+        assert!(!rels(root, &review(&p)).contains(&AGY.to_string()));
     }
 
     /// A folder link at `link` to `target`: a symlink, or a junction on Windows without developer mode.
@@ -1812,16 +1739,16 @@ Be careful.
         // A copy Marshell wrote elsewhere, which Review would otherwise take for an orphan here.
         let theirs = file_copy("", "gone", "s", "Theirs.\n");
         fs::write(outside.join("rules").join("marshell-gone.md"), &theirs).unwrap();
-        if let Err(e) = link_dir(&root.join(".qwen"), &outside) {
+        if let Err(e) = link_dir(&root.join(".agents"), &outside) {
             eprintln!("skipped: cannot create a folder link here: {e}");
             return;
         }
         let p = place(&root, vec![security(&root)], &ALL);
         let st = state(&p);
-        assert_eq!(st.rows[0].1[3].state, CopyState::Refused);
+        assert_eq!(st.rows[0].1[2].state, CopyState::Refused);
         assert!(st.orphans.is_empty());
         let edits = review(&p);
-        assert!(edits.iter().all(|e| !e.path.contains(".qwen")), "{edits:?}");
+        assert!(edits.iter().all(|e| !e.path.contains(".agents")), "{edits:?}");
         assert_eq!(
             fs::read_to_string(outside.join("rules").join("marshell-gone.md")).unwrap(),
             theirs
@@ -1849,11 +1776,6 @@ Be careful.
             ..Roots::under(&home)
         };
         assert!(shares_user_folders(&project, &codex));
-        let copilot = Roots {
-            copilot: project.join(".github"),
-            ..Roots::under(&home)
-        };
-        assert!(shares_user_folders(&project, &copilot));
         // A CLI home somewhere else inside the project is no clash.
         let inside = Roots {
             codex: project.join("tools").join("codex-home"),
@@ -1871,13 +1793,13 @@ Be careful.
         let root = crate::projects::canonical(&root);
         let outside = t.path().join("outside");
         fs::create_dir_all(&outside).unwrap();
-        if let Err(e) = link_dir(&root.join(".qwen"), &outside) {
+        if let Err(e) = link_dir(&root.join(".agents"), &outside) {
             eprintln!("skipped: cannot create a folder link here: {e}");
             return;
         }
         fs::remove_dir(&outside).unwrap();
         assert!(!stays_inside(
-            &root.join(".qwen").join("rules").join("marshell-a.md"),
+            &root.join(".agents").join("rules").join("marshell-a.md"),
             &root
         ));
         assert!(stays_inside(
@@ -1891,29 +1813,29 @@ Be careful.
         let t = tempfile::tempdir().unwrap();
         let root = t.path();
         let p = place(root, vec![security(root)], &ALL);
-        let editable = |path: &Path| !path.components().any(|c| c.as_os_str() == ".qwen");
+        let editable = |path: &Path| !path.components().any(|c| c.as_os_str() == ".agents");
         let st = level_state(&p, user(), &editable);
-        assert_eq!(st.rows[0].1[3].state, CopyState::Refused);
+        assert_eq!(st.rows[0].1[2].state, CopyState::Refused);
         assert_eq!(
-            st.rows[0].1[3].notes,
+            st.rows[0].1[2].notes,
             ["Marshell may not write here, so this copy is left out."]
         );
-        assert_eq!(st.out_of_date, 3);
+        assert_eq!(st.out_of_date, 2);
         let edits = plan_edits(&p, &Pick::Review, user(), &editable);
-        assert_eq!(rels(root, &edits), [AGY, CLAUDE, CODEX]);
+        assert_eq!(rels(root, &edits), [CLAUDE, CODEX]);
     }
 
     #[test]
     fn a_copy_over_4_mib_is_refused() {
         let t = tempfile::tempdir().unwrap();
         let root = t.path();
-        write(root, QWEN, &"x".repeat(4 * 1024 * 1024 + 1));
+        write(root, AGY, &"x".repeat(4 * 1024 * 1024 + 1));
         let p = place(root, vec![security(root)], &ALL);
         let st = state(&p);
-        assert_eq!(st.rows[0].1[3].state, CopyState::Refused);
-        assert_eq!(rels(root, &review(&p)), [AGY, CLAUDE, CODEX]);
+        assert_eq!(st.rows[0].1[2].state, CopyState::Refused);
+        assert_eq!(rels(root, &review(&p)), [CLAUDE, CODEX]);
         // A too big file no doc wants is ignored: no row, no edit.
-        write(root, ".agents/rules/marshell-gone.md", &"x".repeat(4 * 1024 * 1024 + 1));
+        write(root, ".claude/rules/marshell-gone.md", &"x".repeat(4 * 1024 * 1024 + 1));
         let q = place(root, vec![], &ALL);
         assert!(review(&q).is_empty());
         assert!(state(&q).orphans.is_empty());
@@ -1931,7 +1853,7 @@ Be careful.
             st.rows[0].1[1].notes,
             ["Codex has no globs, so this doc doesn't load in Codex."]
         );
-        assert_eq!(rels(root, &review(&p)), [AGY, CLAUDE, QWEN]);
+        assert_eq!(rels(root, &review(&p)), [AGY, CLAUDE]);
         assert_eq!(
             st.rows[0].1[2].notes,
             [
@@ -1984,7 +1906,7 @@ Be careful.
             ["Not installed on this PC. The copy is for teammates who use it."]
         );
         assert!(st.rows[0].1[0].notes.is_empty());
-        assert_eq!(rels(root, &review(&p)), [AGY, CLAUDE, CODEX, QWEN]);
+        assert_eq!(rels(root, &review(&p)), [AGY, CLAUDE, CODEX]);
     }
 
     #[test]
@@ -2019,11 +1941,11 @@ Be careful.
                 "Antigravity CLI cuts a rule past 24,000 bytes, and this copy is {with_comma} bytes."
             )]
         );
-        assert!(st.rows[0].1[3].notes.is_empty());
+        assert!(st.rows[0].1[0].notes.is_empty());
     }
 
     #[test]
-    fn project_notes_reach_the_codex_and_qwen_rows() {
+    fn project_notes_reach_the_codex_row() {
         let t = tempfile::tempdir().unwrap();
         let root = t.path();
         let mut p = place(root, vec![security(root)], &ALL);
@@ -2032,7 +1954,6 @@ Be careful.
             notes: Notes {
                 codex: Some("Codex note.".into()),
                 codex_user_warning: true,
-                qwen: Some("Qwen note.".into()),
             },
         };
         let st = state(&p);
@@ -2043,7 +1964,7 @@ Be careful.
                 "Your developer_instructions in ~/.codex/config.toml stop loading in this project, because the project sets its own."
             ]
         );
-        assert_eq!(st.rows[0].1[3].notes, ["Qwen note."]);
+        assert!(st.rows[0].1[2].notes.is_empty());
     }
 
     fn user_place(t: &Path, doc_text: &str, found: &[&'static str]) -> (Place, PathBuf) {
@@ -2072,34 +1993,18 @@ Be careful.
         let edits = plan_edits(&p, &Pick::Review, &home, &yes);
         assert_eq!(
             rels(&home, &edits),
-            [
-                ".claude/rules/marshell-security.md",
-                ".codex/AGENTS.md",
-                ".copilot/instructions/marshell-security.instructions.md"
-            ]
+            [".claude/rules/marshell-security.md", ".codex/AGENTS.md"]
         );
         assert!(edits.iter().all(|e| e.scope == ConfigScope::User));
         let agents = content(edit_of(&home, &edits, ".codex/AGENTS.md"));
         assert!(agents.starts_with("<!-- marshell:begin doc security "));
         assert!(agents.contains("Be careful.\n<!-- marshell:end doc security -->"));
-        assert!(
-            !rels(&home, &edits)
-                .iter()
-                .any(|r| r.contains(".gemini") || r.contains(".qwen"))
-        );
         apply(&edits);
         let st = level_state(&p, &home, &yes);
         assert_eq!(
             states(&st, 0),
-            [
-                CopyState::InSync,
-                CopyState::InSync,
-                CopyState::NoCopy,
-                CopyState::NoCopy,
-                CopyState::InSync
-            ]
+            [CopyState::InSync, CopyState::InSync, CopyState::NoCopy]
         );
-        assert!(!st.rows[0].1[4].shared);
     }
 
     #[test]
@@ -2107,16 +2012,17 @@ Be careful.
         let t = tempfile::tempdir().unwrap();
         let (p, home) = user_place(t.path(), "Be careful.\n", &ALL);
         apply(&plan_edits(&p, &Pick::Review, &home, &yes));
-        assert!(home.join(".qwen/rules/marshell-security.md").exists());
+        let agy = ".gemini/config/rules/marshell-security.md";
+        assert!(home.join(agy).exists());
         let q = Place {
-            found: vec!["claude", "codex", "antigravity", "copilot"],
+            found: vec!["claude", "codex"],
             ..p
         };
         let edits = plan_edits(&q, &Pick::Review, &home, &yes);
-        assert_eq!(rels(&home, &edits), [".qwen/rules/marshell-security.md"]);
+        assert_eq!(rels(&home, &edits), [agy]);
         assert!(matches!(edits[0].op, EditOp::DeleteFile));
         let st = level_state(&q, &home, &yes);
-        assert_eq!(st.rows[0].1[3].state, CopyState::Extra);
+        assert_eq!(st.rows[0].1[2].state, CopyState::Extra);
         assert_eq!(st.out_of_date, 1);
     }
 
@@ -2230,7 +2136,7 @@ Be careful.
         let p = on_disk(root);
         let cs = delete_plan(std::slice::from_ref(&p), "Security", user(), &yes);
         assert_eq!(cs.title, "Delete security and its copies");
-        assert_eq!(rels(root, &cs.edits), [AGY, CLAUDE, CODEX, DOC, QWEN]);
+        assert_eq!(rels(root, &cs.edits), [AGY, CLAUDE, CODEX, DOC]);
         assert!(cs.edits.iter().all(|e| matches!(e.op, EditOp::DeleteFile)));
         assert_eq!(rel(root, &cs.edits[0]), DOC);
         assert_eq!(cs.edits[0].scope, ConfigScope::Project);
@@ -2243,10 +2149,10 @@ Be careful.
         let t = tempfile::tempdir().unwrap();
         let root = t.path();
         let p = on_disk(root);
-        let edited = read(root, QWEN).replace("Be careful.", "Mine.");
-        write(root, QWEN, &edited);
+        let edited = read(root, AGY).replace("Be careful.", "Mine.");
+        write(root, AGY, &edited);
         let cs = delete_plan(&[p], "security", user(), &yes);
-        assert_eq!(rels(root, &cs.edits), [AGY, CLAUDE, CODEX, DOC]);
+        assert_eq!(rels(root, &cs.edits), [CLAUDE, CODEX, DOC]);
     }
 
     #[test]
@@ -2254,15 +2160,18 @@ Be careful.
         let t = tempfile::tempdir().unwrap();
         let root = t.path();
         let p = on_disk(root);
-        let original = read(root, QWEN);
-        write(root, QWEN, &original.replace("Be careful.", "Mine."));
-        let cs = put_back_plan(&p, "security", "qwen", user(), &yes).unwrap();
-        assert_eq!(cs.title, "Put the doc's text back in .qwen/rules/marshell-security.md");
+        let original = read(root, AGY);
+        write(root, AGY, &original.replace("Be careful.", "Mine."));
+        let cs = put_back_plan(&p, "security", "antigravity", user(), &yes).unwrap();
+        assert_eq!(
+            cs.title,
+            "Put the doc's text back in .agents/rules/marshell-security.md"
+        );
         assert_eq!(cs.edits.len(), 1);
         assert_eq!(content(&cs.edits[0]), original);
         assert!(matches!(cs.edits[0].op, EditOp::ReplaceText { .. }));
         apply(&cs.edits);
-        assert_eq!(states(&state(&p), 0), [CopyState::InSync; 5]);
+        assert_eq!(states(&state(&p), 0), [CopyState::InSync; 3]);
     }
 
     #[test]
@@ -2270,12 +2179,28 @@ Be careful.
         let t = tempfile::tempdir().unwrap();
         let root = t.path();
         let p = on_disk(root);
-        assert!(put_back_plan(&p, "security", "qwen", user(), &yes).is_none());
+        assert!(put_back_plan(&p, "security", "antigravity", user(), &yes).is_none());
         assert_eq!(
-            take_copy_plan(&p, "security", "qwen", user(), &yes).err(),
+            take_copy_plan(&p, "security", "antigravity", user(), &yes).err(),
             Some(CantTake::Gone)
         );
-        assert!(put_back_plan(&p, "nope", "qwen", user(), &yes).is_none());
+        assert!(put_back_plan(&p, "nope", "antigravity", user(), &yes).is_none());
+    }
+
+    #[test]
+    fn a_copy_fix_for_a_recognised_harness_has_no_plan() {
+        // An earlier Marshell's Qwen Code copy, edited since: neither fix reaches it.
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path();
+        let p = on_disk(root);
+        write(root, QWEN, &file_copy("", "security", "s", "Mine.\n"));
+        for cli in ["qwen", "copilot"] {
+            assert!(put_back_plan(&p, "security", cli, user(), &yes).is_none());
+            assert_eq!(
+                take_copy_plan(&p, "security", cli, user(), &yes).err(),
+                Some(CantTake::Gone)
+            );
+        }
     }
 
     #[test]
@@ -2283,9 +2208,12 @@ Be careful.
         let t = tempfile::tempdir().unwrap();
         let root = t.path();
         let p = on_disk(root);
-        write(root, QWEN, &read(root, QWEN).replace("Be careful.", "Mine."));
-        let cs = take_copy_plan(&p, "security", "qwen", user(), &yes).unwrap();
-        assert_eq!(cs.title, "Use the text of .qwen/rules/marshell-security.md in security");
+        write(root, AGY, &read(root, AGY).replace("Be careful.", "Mine."));
+        let cs = take_copy_plan(&p, "security", "antigravity", user(), &yes).unwrap();
+        assert_eq!(
+            cs.title,
+            "Use the text of .agents/rules/marshell-security.md in security"
+        );
         assert_eq!(
             cs.reason,
             "Make the copy's text the doc's. Its other copies stay out of date until Review."
@@ -2294,20 +2222,14 @@ Be careful.
         assert_eq!(rel(root, &cs.edits[0]), DOC);
         assert_eq!(cs.edits[0].expected_hash.as_deref(), Some(p.docs[0].hash.as_str()));
         assert!(content(&cs.edits[0]).ends_with("---\nMine.\n"));
-        assert_eq!(rel(root, &cs.edits[1]), QWEN);
+        assert_eq!(rel(root, &cs.edits[1]), AGY);
         apply(&cs.edits);
         let docs = doc::read_dir(&root.join(".marshell/instructions"), DocScope::Project);
         assert_eq!(docs[0].body, "Mine.\n");
         let st = state(&place(root, docs, &ALL));
         assert_eq!(
             states(&st, 0),
-            [
-                CopyState::OutOfDate,
-                CopyState::OutOfDate,
-                CopyState::OutOfDate,
-                CopyState::InSync,
-                CopyState::OutOfDate
-            ]
+            [CopyState::OutOfDate, CopyState::OutOfDate, CopyState::InSync]
         );
     }
 
@@ -2317,10 +2239,10 @@ Be careful.
         let t = tempfile::tempdir().unwrap();
         let root = t.path();
         let p = on_disk(root);
-        let edited = read(root, QWEN).replace("Be careful.", "Mine.\n<!-- marshell:end doc security -->");
-        write(root, QWEN, &edited);
+        let edited = read(root, AGY).replace("Be careful.", "Mine.\n<!-- marshell:end doc security -->");
+        write(root, AGY, &edited);
         assert_eq!(
-            take_copy_plan(&p, "security", "qwen", user(), &yes).err(),
+            take_copy_plan(&p, "security", "antigravity", user(), &yes).err(),
             Some(CantTake::Marker)
         );
     }
@@ -2385,16 +2307,25 @@ Be careful.
         let copy = |name: &str| file_copy("", name, "s", "A\n");
         write(&home, ".claude/rules/marshell-a.md", &copy("a"));
         write(&home, ".gemini/config/rules/marshell-a.md", &copy("a"));
+        // An earlier Marshell's copies for Copilot CLI and Qwen Code are left (#353).
         write(&home, ".qwen/rules/marshell-a.md", &copy("a"));
         write(&home, ".copilot/instructions/marshell-a.instructions.md", &copy("a"));
-        write(&home, ".qwen/rules/marshell-b.md", &copy("b").replace("A\n", "Mine\n"));
-        write(&home, ".qwen/rules/marshell-mine.md", "Mine\n");
-        write(&home, ".qwen/rules/style.md", &copy("style"));
+        write(
+            &home,
+            ".claude/rules/marshell-b.md",
+            &copy("b").replace("A\n", "Mine\n"),
+        );
+        write(&home, ".claude/rules/marshell-mine.md", "Mine\n");
+        write(&home, ".claude/rules/style.md", &copy("style"));
         let a = block_text("a", "s", "A\n");
         let c = block_text("c", "s", "C\n").replace("\nC\n", "\nEdited\n");
         write(&home, ".codex/AGENTS.md", &format!("Mine\n\n{a}\n{c}"));
         let un = uninstall_plan(&roots);
         assert_eq!(un.changes.title, "Remove the instruction library's copies");
+        assert_eq!(
+            un.changes.reason,
+            "Take out each copy Marshell wrote in the harnesses' folders."
+        );
         let deletes: Vec<String> = un
             .changes
             .edits
@@ -2404,28 +2335,25 @@ Be careful.
             .collect();
         assert_eq!(
             deletes,
-            [
-                ".claude/rules/marshell-a.md",
-                ".gemini/config/rules/marshell-a.md",
-                ".qwen/rules/marshell-a.md",
-                ".copilot/instructions/marshell-a.instructions.md"
-            ]
+            [".claude/rules/marshell-a.md", ".gemini/config/rules/marshell-a.md"]
         );
-        assert_eq!(un.changes.edits.len(), 5);
+        assert_eq!(un.changes.edits.len(), 3);
         assert!(un.changes.edits.iter().all(|e| e.scope == ConfigScope::User));
         let agents = edit_of(&home, &un.changes.edits, ".codex/AGENTS.md");
         assert_eq!(content(agents), format!("Mine\n\n{c}"));
         assert_eq!(
             un.left,
             [
-                "Left ~/.qwen/rules/marshell-b.md: it was edited after Marshell wrote it.",
+                "Left ~/.claude/rules/marshell-b.md: it was edited after Marshell wrote it.",
                 "Left the c block in ~/.codex/AGENTS.md: it was edited after Marshell wrote it."
             ]
         );
         apply(&un.changes.edits);
-        assert_eq!(read(&home, ".qwen/rules/marshell-mine.md"), "Mine\n");
-        assert!(home.join(".qwen/rules/style.md").exists());
-        assert!(home.join(".qwen/rules/marshell-b.md").exists());
+        assert_eq!(read(&home, ".claude/rules/marshell-mine.md"), "Mine\n");
+        assert!(home.join(".claude/rules/style.md").exists());
+        assert!(home.join(".claude/rules/marshell-b.md").exists());
+        assert!(home.join(".qwen/rules/marshell-a.md").exists());
+        assert!(home.join(".copilot/instructions/marshell-a.instructions.md").exists());
     }
 
     #[test]

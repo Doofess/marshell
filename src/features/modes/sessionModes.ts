@@ -4,7 +4,7 @@ import type { CliId } from "../onboarding/types";
 import type { Mode } from "../sidebar/types";
 
 /**
- * Session modes: Marshell sets the mode, the same five for every agent CLI (docs/PLAN.md "Session modes"). With Marshell's
+ * Session modes: Marshell sets the mode, the same five for every supported harness (docs/PLAN.md "Session modes"). With Marshell's
  * permission hook on, a session starts in its CLI's strictest native mode, so every request reaches the hook, and the hook
  * answers by the mode; only Plan and a CLI's own classifier (Full auto) need the native mode itself. With the hook off, each mode
  * is the CLI's own launch flag. A risky request gets a card in every mode. Flags checked against `--help` of Claude Code,
@@ -34,28 +34,25 @@ export type Launch = { args: string[]; native: boolean };
 /** What a permission request touches: an edit (inside the project or not), a command, a fetch, an MCP tool. */
 export type Request = { kind: "edit" | "command" | "fetch" | "mcp" | "other"; inProject: boolean };
 
-/** Claude Code, Codex, Antigravity, Qwen Code and Copilot CLI are the agents with an adapter; every other agent is a manifest and has no entry below. */
-const isAdapter = (cli: string): cli is CliId => cli === "claude" || cli === "codex" || cli === "antigravity" || cli === "qwen" || cli === "copilot";
+/** Claude Code, Codex and Antigravity are the supported harnesses, the ones with an adapter; every other agent has no entry below. */
+const isAdapter = (cli: string): cli is CliId => cli === "claude" || cli === "codex" || cli === "antigravity";
 
 /**
- * The modes a running session can switch to: the five for an adapter, a manifest agent's mapped ones from the catalog, and none
- * for a manifest agent the catalog doesn't list (or no catalog), since the core refuses a mode it can't map.
+ * The modes a running session can switch to: the five for a supported harness, none for a recognised one (it starts with its
+ * plain command, and the core restarts it so), an own agent's mapped ones from the catalog, and none for an agent the catalog
+ * doesn't list (or no catalog), since the core refuses a mode it can't map.
  */
 export function offeredModes(agent: string | null | undefined, catalog: AgentCatalog | null): Mode[] {
   if (!agent) return [];
-  // Copilot CLI has Manual, Plan and Bypass only (its --plan and --allow-all).
-  if (agent === "copilot") return MODES.filter((m) => NATIVE.copilot[m] !== null);
   if (isAdapter(agent)) return MODES;
   const entry = catalog?.agents.find((a) => a.id === agent);
-  return entry ? catalogModes(entry.modes) : [];
+  return entry && entry.harness !== "recognised" ? catalogModes(entry.modes) : [];
 }
 
 const STRICT: Record<CliId, string[]> = {
   claude: ["--permission-mode", "manual"],
   codex: ["--sandbox", "read-only", "--ask-for-approval", "on-request"],
   antigravity: [],
-  qwen: ["--approval-mode", "default"],
-  copilot: [],
 };
 
 /** Each CLI's own flag per mode; null where the CLI has no such mode. `mode_args` in crates/core/src/profiles/detect.rs is what the core really runs: keep the two together. */
@@ -86,22 +83,6 @@ const NATIVE: Record<CliId, Record<Mode, string[] | null>> = {
     bypass: ["--dangerously-skip-permissions"],
     "dont-ask": null,
   },
-  qwen: {
-    manual: STRICT.qwen,
-    plan: ["--approval-mode", "plan"],
-    "auto-edit": ["--approval-mode", "auto-edit"],
-    "full-auto": ["--approval-mode", "auto"],
-    bypass: ["--approval-mode", "yolo"],
-    "dont-ask": null,
-  },
-  copilot: {
-    manual: STRICT.copilot,
-    plan: ["--plan"],
-    "auto-edit": null,
-    "full-auto": null,
-    bypass: ["--allow-all"],
-    "dont-ask": null,
-  },
 };
 
 /** A stand-in that needs no hook: Codex's read-only sandbox, where nothing can change, for Plan. */
@@ -112,23 +93,21 @@ const KEEPS_NATIVE: Mode[] = ["plan", "full-auto"];
 
 /**
  * How to start a CLI in a mode. With the hook on, the strictest start unless the mode needs the CLI's own; null when the mode can't be had.
- * A manifest agent's flags live in its manifest and the core adds them, so there is none to give for it here.
+ * An own agent's flags live in its manifest and the core adds them, and a recognised harness has none, so there is none to give for either here.
  */
 export function launchArgs(cli: string, mode: Mode, hooksOn: boolean): Launch | null {
   if (!isAdapter(cli)) return null;
   const own = NATIVE[cli][mode];
   const standIn = STAND_IN[cli]?.[mode];
   // Antigravity starts in its own flags with the hooks on or off (slice 6d decision 7: no strict start); the core's policy holds a call only in Bypass.
-  // Qwen Code is the same: the core starts it in its own --approval-mode flag whatever the hooks do.
-  // Copilot CLI too: its own flags, and it asks in its own terminal whatever the hooks do.
-  if (cli === "antigravity" || cli === "qwen" || cli === "copilot") return own ? { args: own, native: true } : null;
+  if (cli === "antigravity") return own ? { args: own, native: true } : null;
   if (!hooksOn) return own ? { args: own, native: true } : standIn ? { args: standIn, native: false } : null;
   if (KEEPS_NATIVE.includes(mode)) return own ? { args: own, native: true } : { args: STRICT[cli], native: false };
   return { args: STRICT[cli], native: mode === "manual" };
 }
 
 /** Whether the CLI judges requests itself in this mode (Full auto with a classifier of its own; none is known for Antigravity's `--mode auto`, so Marshell's risk check stands in). */
-const classifies = (cli: CliId, mode: Mode) => mode === "full-auto" && cli !== "antigravity" && cli !== "qwen" && cli !== "copilot";
+const classifies = (cli: CliId, mode: Mode) => mode === "full-auto" && cli !== "antigravity";
 
 /** What Marshell's hook answers when a CLI asks: allow, or ask (a card; the CLI's own prompt if approval is off). */
 export function decide(cli: CliId, mode: Mode, request: Request, risky: boolean): "allow" | "ask" {
@@ -150,13 +129,15 @@ export function decide(cli: CliId, mode: Mode, request: Request, risky: boolean)
 
 /**
  * Changing mode mid-session: instant when only Marshell's answer changes, native when the CLI's own mode must change too.
- * A manifest agent has no Marshell hook, so a mode it maps (`offered`, from the catalog) is always native and any other is unavailable.
+ * An own agent has no Marshell hook, so a mode it maps (`offered`, from the catalog) is always native and any other is unavailable;
+ * a recognised harness is offered none (`offeredModes`).
  */
 export function switchKind(cli: string, from: Mode, to: Mode, hooksOn: boolean, offered?: readonly Mode[]): "instant" | "native" | "unavailable" {
   if (!isAdapter(cli)) return offered?.includes(to) ? "native" : "unavailable";
   if (!launchArgs(cli, to, hooksOn)) return "unavailable";
   // Antigravity's mode is its own flag whatever Marshell's hook does, so a switch is never only Marshell's answer.
-  if (!hooksOn || cli === "antigravity" || cli === "qwen" || cli === "copilot") return "native";
+  if (!hooksOn || cli === "antigravity") return "native";
+
   const a = launchArgs(cli, from, true)!;
   const b = launchArgs(cli, to, true)!;
   return a.args.join(" ") === b.args.join(" ") ? "instant" : "native";

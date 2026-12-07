@@ -35,9 +35,9 @@ fn roots_under(home: &Path, claude_settings: Option<PathBuf>) -> ExtRoots {
 
 /// Windows roots. With `ext_home` set by a test, every CLI folder is at its default under it and the environment isn't
 /// read; `claude_settings` is the pinned `claude_settings` when set, else `<ext_home>/.claude/settings.json`.
-/// Otherwise the user home with CLAUDE_CONFIG_DIR, CODEX_HOME, QWEN_HOME and COPILOT_HOME (Copilot CLI's folder is the
-/// one the setup reads, `copilot_dir`), COPILOT_OFFLINE, and `claude_settings_path`. A unit test
-/// that names no home gets none, so no test reads the developer's.
+/// Otherwise the user home with CLAUDE_CONFIG_DIR, CODEX_HOME and `claude_settings_path`. The Doctor checks only the
+/// supported harnesses (#353), so no recognised harness's variable is read.
+/// A unit test that names no home gets none, so no test reads the developer's.
 pub(crate) fn windows_roots(st: &AppState) -> Option<ExtRoots> {
     if let Some(home) = &st.0.ext_home {
         return Some(roots_under(home, st.0.claude_settings.clone()));
@@ -54,22 +54,13 @@ pub(crate) fn windows_roots(st: &AppState) -> Option<ExtRoots> {
         }
         None => (home.join(".claude"), home.join(".claude.json")),
     };
-    let qwen_dir = crate::agents::qwen::home(&|k| std::env::var(k).ok(), &home);
-    // A Copilot home a test named is used as it is, and the environment isn't read for it.
-    let copilot_env = |key: &str| st.copilot_home_named().is_none().then(|| env(key)).flatten();
     Some(ExtRoots {
-        copilot_dir: st.copilot_dir().unwrap_or_else(|| home.join(".copilot")),
-        copilot_home_set: copilot_env("COPILOT_HOME").is_some(),
-        copilot_offline: copilot_env("COPILOT_OFFLINE").is_some_and(|v| v.trim().eq_ignore_ascii_case("true")),
         claude_tool_search: env("ENABLE_TOOL_SEARCH"),
-        qwen_runtime: env("QWEN_RUNTIME_DIR").map_or_else(|| qwen_dir.clone(), PathBuf::from),
-        gemini_dir: home.join(".gemini"),
         claude_settings: st.claude_settings_path(&home),
         codex_home: env("CODEX_HOME").map_or_else(|| home.join(".codex"), PathBuf::from),
-        qwen_dir,
         claude_dir,
         claude_json,
-        home,
+        ..ExtRoots::under(&home)
     })
 }
 
@@ -81,7 +72,7 @@ pub(crate) fn judge(command: &str, on_path: &dyn Fn(&str) -> bool) -> CommandSta
     if command.is_empty() {
         return CommandState::NotChecked;
     }
-    // Claude Code and Qwen Code expand `${VAR}` in a command.
+    // Claude Code expands `${VAR}` in a command.
     if command.contains(['$', '%']) {
         return CommandState::NotChecked;
     }
@@ -114,13 +105,11 @@ fn read_inventory(
     projects: &[PathBuf],
     command: &dyn Fn(&str) -> CommandState,
 ) -> Option<Inventory> {
-    use crate::agents::{antigravity, claude, codex, copilot, qwen};
+    use crate::agents::{antigravity, claude, codex};
     Some(match agent {
         "claude" => claude::extensions::inventory(roots, projects, command),
         "codex" => codex::extensions::inventory(roots, projects, command),
         "antigravity" => antigravity::extensions::inventory(roots, projects, command),
-        "qwen" => qwen::extensions::inventory(roots, projects, command),
-        "copilot" => copilot::extensions::inventory(roots, projects, command),
         _ => return None,
     })
 }
@@ -248,7 +237,7 @@ fn hash_of(text: &Option<String>) -> Option<String> {
     text.as_ref().map(|t| hash_bytes(t.as_bytes()))
 }
 
-/// `User` for a file in a CLI's own folder under a user home (`~/.claude.json`, `~/.qwen/settings.json`), else `Local`
+/// `User` for a file in a CLI's own folder under a user home (`~/.claude.json`, `~/.codex/config.toml`), else `Local`
 /// (a project's `.claude/settings.local.json`, a folder named by CLAUDE_CONFIG_DIR).
 fn scope_of(file: &Path, homes: &[PathBuf]) -> ConfigScope {
     let in_cli_folder = homes.iter().any(|home| {
@@ -471,7 +460,8 @@ mod tests {
     #[test]
     fn json_adds_merge_per_list() {
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join(".qwen").join("settings.json");
+        // A file in a CLI's own folder under the home, so its edits are User scope.
+        let file = dir.path().join(".claude").join("settings.json");
         let text = "{\n  \"mcp\": { \"excluded\": [\"old\"] }\n}\n";
         write(&file, text);
         let switches = [
@@ -641,7 +631,8 @@ mod tests {
     #[test]
     fn non_array_refuses() {
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join(".qwen").join("settings.json");
+        let file = dir.path().join("settings.json");
+
         write(&file, r#"{"mcp": {"excluded": "x"}}"#);
         let (status, _) = edits(&[add(&file, "/mcp/excluded", "a")], &[]).unwrap_err();
         assert_eq!(status, StatusCode::CONFLICT);

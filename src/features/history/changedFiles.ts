@@ -44,7 +44,7 @@ export function editDiff(path: string, card: ToolCard): string {
   const head = [`--- a/${name}`, `+++ b/${name}`];
   if (!card.detail) return head.join("\n");
   const created = card.file?.created === true;
-  // A card that holds a whole patch (Qwen Code's and Copilot CLI's edits): its hunks go under this file's headers.
+  // A card that holds a whole patch (an older Marshell's copies of Qwen Code and Copilot CLI edits): its hunks go under this file's headers.
   const patch = created ? [] : card.detail.split("\n");
   const at = patch.findIndex((l) => HUNK.test(l));
   if (at >= 0) {

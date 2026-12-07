@@ -109,10 +109,12 @@ describe("LiveApp: close", () => {
     expect(closeBarText(info(1, { agent: "antigravity" }))).toBe("Antigravity may be mid-task in my-app.");
   });
 
-  it("names an agent for a sentence: the CLI's own name, the mark's name, or the id", () => {
+  it("names an agent for a sentence: the harness's own name, the mark's name, or the id", () => {
     expect(agentLabel("claude")).toBe("Claude Code");
     expect(agentLabel("copilot")).toBe("Copilot CLI");
-    expect(agentLabel("cursor")).toBe("Cursor");
+    expect(agentLabel("cursor")).toBe("Cursor CLI");
+    expect(agentLabel("grok")).toBe("Grok Build");
+    expect(agentLabel("aider")).toBe("Aider");
     expect(agentLabel("my-cli")).toBe("my-cli");
   });
 

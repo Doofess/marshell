@@ -74,6 +74,14 @@ describe("traySessions", () => {
   it("lists a tab once, like the count does, however many requests it holds", () => {
     expect(traySessions([entry("a", { id: "1" }), entry("a", { id: "2" })], [row({ id: "a" })])).toHaveLength(1);
   });
+  it("never counts or lists a recognised harness's row, which has no status: its name only helps a same-named twin tell itself apart", () => {
+    const s = traySessions([], [row({ id: "g", name: "Grok Build", status: "none", phrase: "", agent: "grok" })]);
+    expect(s).toHaveLength(1);
+    const m = trayModel({ os: "windows", sessions: s, paused: false, doctorIssues: null, departures: false });
+    expect(m.waiting).toBe(0);
+    expect(m.items.some((i) => i.kind === "session")).toBe(false);
+    expect(m.tooltip).toBe("Marshell");
+  });
 });
 
 describe("trayModel", () => {

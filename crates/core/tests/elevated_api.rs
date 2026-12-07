@@ -71,7 +71,11 @@ fn state_in(home: &Path) -> AppState {
         PORT,
         vec![ORIGIN.into()],
         home.to_path_buf(),
-        vec![profile("sleeper", "sleep"), profile("echoer", "echo")],
+        vec![
+            profile("sleeper", "sleep"),
+            profile("echoer", "echo"),
+            profile("printer", "print"),
+        ],
     )
     .with_claude_version(Some("2.1.302".into()))
     .with_agent_path(|_| None)
@@ -606,6 +610,68 @@ async fn resume_and_reopen_start_an_elevated_agent_in_manual_whatever_it_was_sav
     st.registry().close("tp");
     st.remove_session("tp").unwrap().force_kill();
     assert_eq!(trusted.reopen(Some("tp".into())).await.unwrap_err(), NOT_ELEVATED);
+}
+
+/// A recognised harness has no modes, so an administrator start, Resume and Reopen of one run its plain command
+/// instead of forcing Manual (which it can't take); a mode the old launcher saved on its tab is dropped.
+#[cfg(windows)]
+#[tokio::test]
+async fn an_elevated_recognised_harness_starts_and_comes_back_as_its_plain_command() {
+    use marshell_protocol::api::SessionMode;
+    let home = tempfile::tempdir().unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let st = state_in(home.path())
+        .with_agent_path(|command| Some(std::path::PathBuf::from(command)))
+        .with_elevated_spawner(marked_spawner(calls.clone()));
+    let app = router(st.clone());
+    let trusted = st.trusted_for_tests();
+    let mode_of =
+        |rows: &[serde_json::Value], tab: &str| rows.iter().find(|r| r["tab_id"] == tab).unwrap()["mode"].clone();
+
+    // Create: the Administrator chip on Cursor.
+    let mut body = create_body("printer");
+    body["agent"] = serde_json::json!("cursor");
+    let tab = trusted_create(&st, body).await.unwrap().tab_id;
+    let session = st.session(&tab).unwrap();
+    assert!(session.is_elevated());
+    wait_for_screen(&session, "-c cursor-agent; printf").await;
+    assert!(mode_of(&rows(&app).await, &tab).is_null());
+    st.remove_session(&tab).unwrap().force_kill();
+
+    // Resume: an ended administrator Kimi tab the old launcher saved in Manual.
+    let saved = |tab: &str, agent: &str| {
+        st.registry().reserve(
+            tab,
+            Relaunch {
+                profile_id: "printer".into(),
+                agent: Some(agent.into()),
+                cwd: String::new(),
+                mode: Some(SessionMode::Manual),
+                name: tab.into(),
+                preset: None,
+                elevated: true,
+            },
+        );
+        let session = Session::spawn_marked_elevated_for_tests(tab.into(), spec("sleep")).unwrap();
+        st.insert_session(session);
+        st.remove_session(tab).unwrap().force_kill();
+    };
+    saved("tk", "kimi");
+    st.registry()
+        .mark_exited("tk", st.registry().generation("tk").unwrap(), 0);
+    trusted.resume("tk", 80, 24).await.unwrap();
+    wait_for_screen(&st.session("tk").unwrap(), "-c kimi; printf").await;
+    assert!(mode_of(&rows(&app).await, "tk").is_null());
+    st.remove_session("tk").unwrap().force_kill();
+
+    // Reopen: a closed administrator Crush tab saved in Manual.
+    saved("tc", "crush");
+    st.registry().close("tc");
+    let reopened = trusted.reopen(Some("tc".into())).await.unwrap().tab_id;
+    wait_for_screen(&st.session(&reopened).unwrap(), "-c crush; printf").await;
+    assert!(mode_of(&rows(&app).await, &reopened).is_null());
+    st.remove_session(&reopened).unwrap().force_kill();
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
 }
 
 // -- the API's writes --

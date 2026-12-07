@@ -326,7 +326,6 @@ fn skill_of(folder: &str, file: PathBuf, origin: Origin) -> Skill {
         origin,
         state,
         listed_chars: description.chars().count(),
-        first_line_chars: description.lines().next().unwrap_or("").chars().count(),
         name_only: false,
         off: false,
         hidden: false,
@@ -352,13 +351,8 @@ mod tests {
             claude_json: root.join(".claude.json"),
             claude_settings: root.join(".claude").join("settings.json"),
             codex_home: root.join(".codex"),
-            qwen_dir: root.join(".qwen"),
             claude_tool_search: None,
-            qwen_runtime: root.join(".qwen"),
             gemini_dir: root.join(".gemini"),
-            copilot_dir: root.join(".copilot"),
-            copilot_home_set: false,
-            copilot_offline: false,
         };
         (root, roots)
     }

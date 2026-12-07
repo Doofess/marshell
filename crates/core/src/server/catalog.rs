@@ -1,20 +1,20 @@
 //! The agent catalog the launcher reads, and the person's own agents in `agents.json`.
 
 use super::{AgentFinder, AppState};
-use crate::agents::identify::find;
-use crate::agents::manifest::{AgentManifest, PromptStyle, shipped};
+use crate::agents::manifest::{AgentManifest, PromptStyle};
 use crate::agents::own::{self, SaveError};
 use crate::agents::presets;
+use crate::agents::recognised::{self, RECOGNISED, Recognised};
 use crate::profiles::detect::{agent_command, mode_args};
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use marshell_protocol::api::SessionMode;
-use marshell_protocol::manifest::{AgentCatalog, CatalogAgent, CatalogPreset, OwnAgents, OwnAgentsSave};
+use marshell_protocol::manifest::{AgentCatalog, CatalogAgent, CatalogPreset, HarnessKind, OwnAgents, OwnAgentsSave};
 
-/// The agents with a Rust adapter, in launcher order: id, name, CLI, first-prompt style.
-fn adapters() -> [(&'static str, &'static str, &'static str, PromptStyle); 5] {
+/// The supported harnesses, in launcher order: id, name, CLI, first-prompt style.
+fn adapters() -> [(&'static str, &'static str, &'static str, PromptStyle); 3] {
     [
         ("claude", "Claude Code", "Claude Code", PromptStyle::Positional),
         ("codex", "Codex", "Codex CLI", PromptStyle::Positional),
@@ -22,13 +22,6 @@ fn adapters() -> [(&'static str, &'static str, &'static str, PromptStyle); 5] {
             "antigravity",
             "Antigravity",
             "Antigravity CLI",
-            PromptStyle::Flag { flag: "-i".into() },
-        ),
-        ("qwen", "Qwen", "Qwen Code", PromptStyle::Flag { flag: "-i".into() }),
-        (
-            "copilot",
-            "GitHub Copilot",
-            "Copilot CLI",
             PromptStyle::Flag { flag: "-i".into() },
         ),
     ]
@@ -43,20 +36,46 @@ const OFFERED: [SessionMode; 5] = [
     SessionMode::Bypass,
 ];
 
-fn manifest_entry(st: &AppState, finder: &AgentFinder, m: &AgentManifest, own: bool) -> CatalogAgent {
-    let found = find(m, &|c| finder.path_of(c), &|p| st.0.agent_versions.get(p)).ok();
+/// An own agent: its manifest's prompt, modes and continue.
+fn own_entry(st: &AppState, finder: &AgentFinder, m: &AgentManifest) -> CatalogAgent {
+    let found = finder.find(m, &|p| st.0.agent_versions.get(p)).ok();
     CatalogAgent {
         id: m.id.clone(),
         name: m.name.clone(),
         cli: m.cli.clone(),
         mark: m.mark.clone(),
+        harness: None,
         adapter: false,
-        own,
+        own: true,
         found: found.is_some(),
         version: found.and_then(|f| f.version),
         prompt: m.prompt.clone(),
         modes: m.modes.keys().copied().collect(),
         can_continue: m.continue_args.is_some(),
+    }
+}
+
+/// A recognised harness: launch only, so no mode, first prompt or continue.
+fn recognised_entry(st: &AppState, finder: &AgentFinder, r: &Recognised) -> CatalogAgent {
+    let (found, version) = if !r.windows {
+        (false, None)
+    } else {
+        let found = finder.find(&r.manifest(), &|p| st.0.agent_versions.get(p)).ok();
+        (found.is_some(), found.and_then(|f| f.version))
+    };
+    CatalogAgent {
+        id: r.id.into(),
+        name: r.name.into(),
+        cli: r.cli.into(),
+        mark: r.mark.into(),
+        harness: Some(HarnessKind::Recognised),
+        adapter: false,
+        own: false,
+        found,
+        version,
+        prompt: PromptStyle::None,
+        modes: Vec::new(),
+        can_continue: false,
     }
 }
 
@@ -85,6 +104,7 @@ pub(super) fn build_for(st: &AppState, profile_env: &[(String, String)], version
                 name: name.into(),
                 cli: cli.into(),
                 mark: id.into(),
+                harness: Some(HarnessKind::Supported),
                 adapter: true,
                 own: false,
                 found: exe.is_some(),
@@ -98,12 +118,12 @@ pub(super) fn build_for(st: &AppState, profile_env: &[(String, String)], version
             }
         })
         .collect();
-    let shipped_count = shipped().len();
+    list.extend(RECOGNISED.iter().map(|r| recognised_entry(st, &finder, r)));
     list.extend(
         agents
             .manifests()
-            .enumerate()
-            .map(|(i, m)| manifest_entry(st, &finder, m, i >= shipped_count)),
+            .filter(|m| recognised::get(&m.id).is_none())
+            .map(|m| own_entry(st, &finder, m)),
     );
     AgentCatalog {
         agents: list,
@@ -119,16 +139,25 @@ pub(super) fn build_for(st: &AppState, profile_env: &[(String, String)], version
 }
 
 /// What a WSL distro is asked for, per catalog agent in catalog order: the id and the word its shell starts, or None for
-/// an agent Marshell doesn't drive in WSL. A manifest agent's word is its first command.
+/// an agent Marshell doesn't drive in WSL. A recognised harness's or an own agent's word is its first command.
 pub(super) fn wsl_words(st: &AppState) -> Vec<(String, Option<String>)> {
     let mut list: Vec<(String, Option<String>)> = adapters()
         .into_iter()
         .map(|(id, ..)| (id.to_string(), agent_command(id).map(String::from)))
         .collect();
-    list.extend(st.agents().manifests().map(|m| {
-        let word = m.commands.first().cloned().unwrap_or_else(|| m.id.clone());
-        (m.id.clone(), Some(word))
+    list.extend(RECOGNISED.iter().map(|r| {
+        let word = r.commands.first().map(|c| c.to_string()).filter(|_| r.wsl);
+        (r.id.to_string(), word)
     }));
+    list.extend(
+        st.agents()
+            .manifests()
+            .filter(|m| recognised::get(&m.id).is_none())
+            .map(|m| {
+                let word = m.commands.first().cloned().unwrap_or_else(|| m.id.clone());
+                (m.id.clone(), Some(word))
+            }),
+    );
     list
 }
 

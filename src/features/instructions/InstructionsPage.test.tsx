@@ -10,9 +10,9 @@ import { InstructionsPage } from "./InstructionsPage";
 import { type Draft, newDraft } from "./instructionsModel";
 
 const noop = () => {};
-const row = (over: Partial<CopyRow> = {}): CopyRow => ({ cli: "claude", path: ".claude/rules/marshell-style.md", state: "in_sync", notes: [], shared: false, ...over });
+const row = (over: Partial<CopyRow> = {}): CopyRow => ({ cli: "claude", path: ".claude/rules/marshell-style.md", state: "in_sync", notes: [], ...over });
 const docView = (name: string, rows: CopyRow[] = [row()]): DocView => ({
-  doc: { name, scope: "project", path: `docs/instructions/${name}.md`, description: "How we write", clis: ["claude", "copilot"], globs: [], enabled: true, body: "Be brief.", hash: "abc" },
+  doc: { name, scope: "project", path: `docs/instructions/${name}.md`, description: "How we write", clis: ["claude", "codex"], globs: [], enabled: true, body: "Be brief.", hash: "abc" },
   rows,
 });
 const view = (over: Partial<LibraryView> = {}): LibraryView => ({ project: "C:\\dev\\app", user_docs: [], project_docs: [], user_orphans: [], project_orphans: [], out_of_date: 0, changed_outside: 0, found: ["claude"], ...over });
@@ -105,15 +105,23 @@ describe("InstructionsPage", () => {
     expect(page({ view: view({ project_orphans: [row({ state: "taken" })] }) })).toContain("Copies with no doc");
     expect(page()).not.toContain("Copies with no doc");
   });
-  it("shows a shared Copilot CLI row's note", () => {
-    const h = opened(draft(), [row({ cli: "copilot", shared: true, notes: ["Reads Claude Code's copy."] })]);
-    expect(h).toContain("Copilot CLI");
-    expect(h).toContain("Reads Claude Code&#x27;s copy.");
+  it("shows a row's note", () => {
+    const h = opened(draft(), [row({ cli: "antigravity", notes: ["Antigravity documents no limit."] })]);
+    expect(h).toContain("Antigravity documents no limit.");
   });
-  it("renders the Copilot CLI box disabled and checked in a project draft with claude ticked", () => {
-    const h = opened(draft({ clis: ["claude", "copilot"] }), []);
-    expect(h).toMatch(/<input(?=[^>]*type="checkbox")(?=[^>]*checked)(?=[^>]*disabled)[^>]*><span[^>]*>Copilot CLI/);
-    expect(h).toContain("Copilot CLI reads .claude/rules, so it loads this too.");
+  it("offers the three supported harnesses' boxes and none for Copilot CLI (#359) or Qwen Code (#360), recognised harnesses", () => {
+    const h = opened(draft({ clis: ["claude"] }), []);
+    const legend = h.indexOf("<legend>Harnesses</legend>");
+    expect(legend).toBeGreaterThan(-1);
+    const boxes = [...h.slice(legend, h.indexOf("</fieldset>", legend)).matchAll(/<input[^>]*type="checkbox"[^>]*><span[^>]*>([^<]*)</g)].map((m) => m[1]);
+    expect(boxes).toEqual(["Claude Code", "Codex", "Antigravity CLI"]);
+    expect(h).not.toContain("Copilot CLI");
+    expect(h).not.toContain("Qwen Code");
+    expect(h).not.toMatch(/<input(?=[^>]*type="checkbox")[^>]*disabled/);
+  });
+  // #362: the page says harness; a product name ("Antigravity CLI") keeps its own word.
+  it("says harness, never a generic CLI", () => {
+    for (const h of [page(), opened(draft(), [row()]), opened(draft({ scope: "user" }), [])]) expect(h.replace(/(Codex|Antigravity) CLI/g, "")).not.toMatch(/\bCLIs?\b/);
   });
   it("renders no On in this project for a user draft", () => {
     const h = opened(draft({ scope: "user" }), []);
@@ -128,7 +136,7 @@ describe("InstructionsPage", () => {
   });
   it("has the form's labels and buttons", () => {
     const h = opened(draft(), []);
-    for (const t of ["Name", "Description", "CLIs", "Globs", "Text", "Save", "Ctrl+S", "Delete…", "Loads in", "One per line, relative to the project. Empty: the doc always loads."]) expect(h).toContain(t);
+    for (const t of ["Name", "Description", "Harnesses", "Globs", "Text", "Save", "Ctrl+S", "Delete…", "Loads in", "One per line, relative to the project. Empty: the doc always loads."]) expect(h).toContain(t);
   });
 });
 
@@ -150,9 +158,10 @@ describe("CopiesReview", () => {
     expect(h).not.toContain(">Apply<");
   });
   it("says why a refused file can't change, and offers no working Apply", () => {
-    const refusedFile = { ...DOCTOR_PREVIEW.files[0]!, path: "C:/p/.qwen/rules/marshell-a.md", diff: "", status: { kind: "refused" as const, reason: "readOnly" as const, detail: "it is read-only" } };
+    const refusedFile = { ...DOCTOR_PREVIEW.files[0]!, path: "C:/p/.claude/rules/marshell-a.md", diff: "", status: { kind: "refused" as const, reason: "readOnly" as const, detail: "it is read-only" } };
     const h = sheet({ preview: { ...DOCTOR_PREVIEW, can_apply: false, files: [...DOCTOR_PREVIEW.files, refusedFile] } });
-    expect(h).toContain('Marshell will not edit <code dir="auto">C:/p/.qwen/rules/marshell-a.md</code>: it is read-only');
+    expect(h).toContain('Marshell will not edit <code dir="auto">C:/p/.claude/rules/marshell-a.md</code>: it is read-only');
+
     expect(h).toMatch(/aria-disabled="true">Apply</);
   });
   it("says there is nothing to update and offers only Close", () => {

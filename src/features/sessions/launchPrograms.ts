@@ -20,7 +20,7 @@ import { catalogModes, offeredMode } from "../modes/sessionModes";
 import { shellKind } from "./toRow";
 
 /** The agents with a Rust adapter. Without a catalog these are all the live launcher lists, as before the core had one. */
-const ADAPTER_AGENTS = ["claude", "codex", "antigravity", "qwen", "copilot"];
+const ADAPTER_AGENTS = ["claude", "codex", "antigravity"];
 const PRESET_PREFIX = "preset:";
 
 const askFirst = (name: string) => `What should ${name} do first? (optional)`;
@@ -29,6 +29,8 @@ const askFirst = (name: string) => `What should ${name} do first? (optional)`;
 function agentProgram(a: CatalogAgent): LaunchProgram {
   const own = ADAPTER_AGENTS.includes(a.id) ? LAUNCH_AGENTS.find((p) => p.id === a.id) : undefined;
   const base: LaunchProgram = own ?? { id: a.id, kind: isAgentId(a.mark) ? a.mark : "generic", label: a.name, cli: a.cli, group: "Agents", first: askFirst(a.name) };
+  // A recognised harness is only started: no mode, no first prompt (the core sends none for it, and this holds even for a stale entry).
+  if (a.harness === "recognised") return { ...base, modes: [], noFirst: true };
   // A CLI with no way to take a first prompt gets no box for one: the core refuses a prompt it can't pass.
   return { ...base, modes: catalogModes(a.modes), ...(a.prompt.style === "none" ? { noFirst: true } : {}) };
 }
@@ -40,7 +42,7 @@ function agentProgram(a: CatalogAgent): LaunchProgram {
  * claims nothing about any other agent.
  */
 export function liveAgents(catalog: AgentCatalog | null): LaunchProgram[] {
-  const agents = catalog === null ? ADAPTER_AGENTS.filter((id) => id !== "qwen" && id !== "copilot").map((id) => LAUNCH_AGENTS.find((p) => p.id === id)!) : catalog.agents.map(agentProgram);
+  const agents = catalog === null ? ADAPTER_AGENTS.map((id) => LAUNCH_AGENTS.find((p) => p.id === id)!) : catalog.agents.map(agentProgram);
   const presets = (catalog?.presets ?? []).flatMap((preset): LaunchProgram[] => {
     const target = catalog?.agents.find((a) => a.id === preset.agent);
     if (target === undefined) return [];

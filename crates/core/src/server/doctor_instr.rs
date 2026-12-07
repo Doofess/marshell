@@ -5,7 +5,7 @@
 
 use super::AppState;
 use super::doctor_ext::windows_roots;
-use crate::agents::{antigravity, claude, codex, copilot, qwen};
+use crate::agents::{antigravity, claude, codex};
 use crate::doctor::AgentFacts;
 use crate::doctor::ext::ExtRoots;
 use crate::doctor::instr_checks::{self, Finding};
@@ -20,14 +20,12 @@ const OUT_OF_TIME: &str = "not checked: the check ran out of time";
 /// The note on a project the budget ran out in, after some of its files were read.
 const PARTIAL: &str = "Marshell ran out of time while reading this folder, so files may be missing.";
 
-/// One CLI's `CliLoad` in one place, or none for an agent this doesn't know.
+/// One supported harness's `CliLoad` in one place, or none for any other agent.
 fn load_of(agent: &str, place: &Place, cx: &mut Reader) -> Option<CliLoad> {
     Some(match agent {
         "claude" => claude::instructions::load(place, cx),
         "codex" => codex::instructions::load(place, cx),
         "antigravity" => antigravity::instructions::load(place, cx),
-        "qwen" => qwen::instructions::load(place, cx),
-        "copilot" => copilot::instructions::load(place, cx),
         _ => return None,
     })
 }
@@ -92,7 +90,6 @@ pub(crate) fn loads(
             project: None,
             ceiling: None,
             claude_managed: None,
-            qwen_system_settings: None,
             distro: Some(distro),
         };
         let mut cx = Reader::distro(unc_root);
@@ -131,22 +128,12 @@ pub(super) fn windows_loads(
             .first()
             .and_then(|file| file.parent().map(Path::to_path_buf))
     };
-    let qwen_system: Option<PathBuf> = if pinned {
-        st.0.qwen_system_settings.clone()
-    } else {
-        Some(
-            st.0.qwen_system_settings
-                .clone()
-                .unwrap_or_else(|| PathBuf::from(qwen::system_settings_for(std::env::consts::OS))),
-        )
-    };
     let read = |project: Option<&Path>, cx: &mut Reader| -> Vec<CliLoad> {
         let place = Place {
             roots,
             project,
             ceiling: if pinned { project } else { None },
             claude_managed: claude_managed.as_deref(),
-            qwen_system_settings: qwen_system.as_deref(),
             distro: None,
         };
         agents.iter().filter_map(|agent| load_of(agent, &place, cx)).collect()

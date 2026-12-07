@@ -568,7 +568,7 @@ describe("Launcher: live programs", () => {
     expect(live({ ...DEFAULT_CHOICE, shell: "pwsh", agent: null })).not.toContain("<textarea");
     expect(live({ ...DEFAULT_CHOICE, shell: "pwsh" })).toContain("<textarea");
   });
-  describe("an agent whose manifest maps some modes", () => {
+  describe("an own agent whose manifest maps some modes", () => {
     const agentOf = (id: string, modes: LaunchProgram["modes"], extra: Partial<LaunchProgram> = {}): LaunchProgram => ({
       id,
       kind: id as LaunchProgram["kind"],
@@ -579,19 +579,19 @@ describe("Launcher: live programs", () => {
       ...(modes === undefined ? {} : { modes }),
       ...extra,
     });
-    const list = [agentOf("cursor", ["manual", "plan", "bypass"]), agentOf("opencode", []), agentOf("kimi", ["manual", "bypass"], { noFirst: true })];
+    const list = [agentOf("alpha", ["manual", "plan", "bypass"]), agentOf("beta", []), agentOf("gamma", ["manual", "bypass"], { noFirst: true })];
     const on = (program: string, mode: LauncherChoice["mode"] = "manual") => renderToStaticMarkup(<Launcher view={view({ choice: { ...DEFAULT_CHOICE, agent: program, mode } })} agents={list} paceChip={false} />);
     it("shows the mode chip for an agent with modes", () => {
-      expect(on("cursor", "plan")).toContain("Mode: Plan");
+      expect(on("alpha", "plan")).toContain("Mode: Plan");
     });
     it("shows no mode chip, and no mode in the sentence, for an agent with none", () => {
-      const h = on("opencode");
+      const h = on("beta");
       expect(h).not.toContain("Mode:");
       expect(h).not.toContain("mode,");
-      expect(h).toContain("Start PowerShell running opencode in my-app on main");
+      expect(h).toContain("Start PowerShell running beta in my-app on main");
     });
     it("hides the first-prompt box for a CLI that takes no first prompt and keeps its mode chip", () => {
-      const h = on("kimi");
+      const h = on("gamma");
       expect(h).not.toContain("<textarea");
       expect(h).toContain("Mode: Manual");
     });
@@ -600,6 +600,44 @@ describe("Launcher: live programs", () => {
     const h = live({ ...DEFAULT_CHOICE, shell: "pwsh" }, true);
     expect(count(h, /role="option"/g)).toBe(2);
     expect(h).not.toContain(">Tools<");
+  });
+});
+
+describe("Launcher: a recognised harness is only started", () => {
+  const choice = (agent: string): LauncherChoice => ({ ...DEFAULT_CHOICE, agent, mode: "plan" });
+  const on = (agent: string, extra: Partial<LauncherView> = {}) => renderToStaticMarkup(<Launcher view={view({ choice: choice(agent), remembered: { mode: "plan", pace: "Quick" }, ...extra })} />);
+  it("shows no first-prompt note under Command Prompt, since it takes no first prompt in any shell, while a supported harness keeps the note", () => {
+    const cmd: LaunchShell[] = [{ id: "cmd", label: "Command Prompt", kind: "cmd", family: "cmd" }];
+    const under = (agent: string) => renderToStaticMarkup(<Launcher shells={cmd} view={view({ choice: { ...DEFAULT_CHOICE, shell: "cmd", agent } })} />);
+    const qwen = under("qwen");
+    expect(qwen).toContain('aria-label="Agent: Qwen');
+    expect(qwen).not.toContain("can&#x27;t pass a first prompt");
+    expect(qwen).not.toContain("cmd-note");
+    expect(under("claude")).toContain("Command Prompt can&#x27;t pass a first prompt. Type it once Claude starts.");
+  });
+  it("shows its name in the agent chip and no mode chip, no first-prompt box and no remembered mode", () => {
+    const h = on("grok");
+    expect(h).toContain('aria-label="Agent: Grok"');
+    expect(h).toContain("Start PowerShell running Grok in my-app on main");
+    expect(h).not.toContain("Mode:");
+    expect(h).not.toContain("<textarea");
+    expect(h).not.toContain("Plan");
+    expect(h).toContain("Remembered for my-app: Quick.");
+  });
+  it("shows no version for it, and a supported harness keeps its mode chip and prompt box", () => {
+    const shown = on("cursor").replace(/<[^>]*>/g, " ");
+    expect(shown).not.toMatch(/\d+\.\d+|version/i);
+    expect(on("cursor")).not.toMatch(/aria-label="[^"]*(\d+\.\d+|version)/i);
+    const claude = on("claude");
+    expect(claude).toContain("Mode: Plan");
+    expect(claude).toContain("<textarea");
+  });
+  it("is reached with the keyboard alone: every chip is a button in the tab order and its list opens with Alt+Down", () => {
+    const h = on("amp");
+    expect(h).not.toContain('tabindex="-1" class="launcher__chip"');
+    for (const name of ["Shell: PowerShell", "Agent: Amp"]) expect(h).toMatch(new RegExp(`<button[^>]*role="combobox"[^>]*aria-label="${name}"`));
+    expect(h).toContain('aria-haspopup="listbox"');
+    expect(on("amp", { agentsOpen: true })).toContain('role="option"');
   });
 });
 

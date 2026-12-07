@@ -158,6 +158,128 @@ async fn stop_failure_raises_the_error_banner() {
     notifier.abort();
 }
 
+/// A row that runs a recognised harness, as a launch of one makes it, and the generation of its process.
+fn reserve_recognised(st: &AppState, tab: &str) -> u64 {
+    st.registry().reserve(
+        tab,
+        marshell_core::registry::Relaunch {
+            elevated: false,
+            profile_id: "none".into(),
+            agent: Some("grok".into()),
+            cwd: String::new(),
+            mode: None,
+            name: tab.into(),
+            preset: None,
+        },
+    );
+    st.registry().generation(tab).expect("the row has a process")
+}
+
+#[tokio::test]
+async fn a_recognised_harness_that_exits_raises_one_stopped_notice() {
+    let (app, st, got, notifier) = core();
+    put_view(&app, false).await;
+    let generation = reserve_recognised(&st, "g1");
+    // Let the notifier take its first look, which only records.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    st.registry().mark_exited("g1", generation, 1);
+    let seen = wait_for(&got, 1, Duration::from_secs(1)).await;
+    assert_eq!(seen.len(), 1, "got {seen:?}");
+    assert_eq!(seen[0].sound, Some(SoundKind::Done));
+    let banner = seen[0].banner.as_ref().expect("a banner");
+    assert_eq!(banner.title, "g1 stopped");
+    assert_eq!(banner.tab_id.as_deref(), Some("g1"));
+    // Nothing more comes of it.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(got.lock().unwrap().len(), 1);
+    notifier.abort();
+}
+
+#[tokio::test]
+async fn a_recognised_harness_that_exits_in_a_focused_window_raises_none() {
+    let (app, st, got, notifier) = core();
+    put_view(&app, true).await;
+    let generation = reserve_recognised(&st, "g1");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    st.registry().mark_exited("g1", generation, 0);
+    let seen = wait_for(&got, 1, Duration::from_millis(800)).await;
+    assert!(seen.is_empty(), "got {seen:?}");
+    notifier.abort();
+}
+
+/// Ending a core (Quit, or the supervisor starting another) kills every session, and each exit reaches the registry.
+/// None of those exits is the harness stopping on its own, so the notifier must not have a look at them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ending_the_core_kills_its_harnesses_without_a_stopped_notice() {
+    let home = tempfile::tempdir().unwrap();
+    let got: Got = Arc::default();
+    let sink: NotifySink = {
+        let got = got.clone();
+        Arc::new(move |req| got.lock().unwrap().push(req))
+    };
+    let core = marshell_core::server::start(marshell_core::server::CoreConfig {
+        home: home.path().to_path_buf(),
+        allowed_origins: vec![],
+        programs_dir: None,
+        notify: Some(sink),
+        focus: None,
+        notify_paused: Default::default(),
+        window_hidden: Default::default(),
+        in_front: None,
+        import: None,
+        doctor_on_start: false,
+        default_folder: None,
+        dev_build: false,
+        dev_scratch_home: false,
+    })
+    .await
+    .unwrap();
+    let st = core.state.clone();
+    let generation = reserve_recognised(&st, "g1");
+    let argv: &[&str] = if cfg!(windows) {
+        &["cmd", "/c", "ping -n 30 127.0.0.1 > nul"]
+    } else {
+        &["sh", "-c", "sleep 30"]
+    };
+    let exits = st.clone();
+    let session = marshell_core::pty::Session::spawn(
+        "g1".into(),
+        marshell_core::pty::SpawnSpec {
+            argv: argv.iter().map(|s| s.to_string()).collect(),
+            cwd: None,
+            env: vec![],
+            env_remove: vec![],
+            env_strip: None,
+            cols: 80,
+            rows: 24,
+            on_exit: Some(Box::new(move |code| {
+                exits.registry().mark_exited("g1", generation, code)
+            })),
+            on_mark: None,
+            record: None,
+            classify: None,
+            initial_command: None,
+        },
+    )
+    .unwrap();
+    st.insert_session(session);
+    st.report_view(UiView {
+        window_focused: false,
+        visible_tabs: vec![],
+        main_tab: None,
+    });
+    // Let the notifier take its first look, which only records.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    core.shutdown();
+    // The exit is told to the registry by the process's wait thread, a moment after the kill.
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    assert!(matches!(
+        st.registry().row("g1").map(|r| r.state),
+        Some(marshell_protocol::api::SessionState::Exited { .. })
+    ));
+    assert!(got.lock().unwrap().is_empty(), "got {:?}", got.lock().unwrap());
+}
+
 #[tokio::test]
 async fn a_focus_reported_after_the_first_look_silences_the_next_request() {
     let (app, _st, got, notifier) = core();

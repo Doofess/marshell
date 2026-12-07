@@ -41,7 +41,6 @@ pub struct Place<'a> {
     pub ceiling: Option<&'a Path>,
     /// Claude Code's managed folder; None reads none.
     pub claude_managed: Option<&'a Path>,
-    pub qwen_system_settings: Option<&'a Path>,
     pub distro: Option<&'a str>,
 }
 
@@ -944,7 +943,7 @@ pub fn imports_at(text: &str, syntax: ImportSyntax) -> Vec<ImportAt> {
     found
 }
 
-/// Block comments only, as Claude Code and Qwen Code strip them. One in a code fence is kept, and one that is never
+/// Block comments only, as Claude Code strips them. One in a code fence is kept, and one that is never
 /// closed is left as it is.
 pub fn strip_html_comments(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -1184,8 +1183,6 @@ fn advice(agent: &str) -> Option<&'static str> {
         "claude" => "Move the parts it needs only sometimes into .claude/rules/ files with paths:, or into a skill.",
         "codex" => "Move the parts about one folder into an AGENTS.md in that folder.",
         "antigravity" => "Move the parts it needs only sometimes into rules with trigger: model_decision.",
-        "qwen" => "Move the parts it needs only sometimes into .qwen/rules/ files with paths:.",
-        "copilot" => "Move the parts it needs only sometimes into .github/instructions/ files with applyTo.",
         _ => return None,
     })
 }
@@ -1550,7 +1547,6 @@ mod tests {
             project: Some(&project),
             ceiling: Some(tmp.path()),
             claude_managed: None,
-            qwen_system_settings: None,
             distro: None,
         };
         assert_eq!(
@@ -1574,7 +1570,6 @@ mod tests {
             project: Some(&project),
             ceiling: Some(&ceiling),
             claude_managed: None,
-            qwen_system_settings: None,
             distro: None,
         };
         let mut cx = Reader::windows();
@@ -2511,10 +2506,20 @@ mod tests {
     fn notes_ride_under_the_heading() {
         let tmp = tempfile::tempdir().unwrap();
         let project = project_in(tmp.path());
-        let mut copilot = load("copilot", Some(&project), tmp.path(), Vec::new());
-        copilot.notes = vec!["Copilot CLI documents no limit.".into()];
-        let got = items(&[copilot], std::slice::from_ref(&project), &|_| true);
-        assert_eq!(got[0].loads[0].notes, ["Copilot CLI documents no limit."]);
+        let mut agy = load("antigravity", Some(&project), tmp.path(), Vec::new());
+        agy.notes = vec!["Antigravity documents no limit.".into()];
+        let got = items(&[agy], std::slice::from_ref(&project), &|_| true);
+        assert_eq!(got[0].loads[0].notes, ["Antigravity documents no limit."]);
+    }
+
+    #[test]
+    fn only_the_supported_harnesses_get_advice() {
+        for agent in ["claude", "codex", "antigravity"] {
+            assert!(advice(agent).is_some(), "{agent}");
+        }
+        for agent in ["copilot", "qwen"] {
+            assert_eq!(advice(agent), None, "{agent}");
+        }
     }
 
     #[test]

@@ -358,11 +358,6 @@ pub struct LiveStatus {
     #[serde(skip)]
     #[ts(skip)]
     pub subagents_finished: u32,
-    /// When the last hook event that keeps a turn going came (Qwen's prompt, tool start and tool result), in the
-    /// clock `since_ms` uses. The core only: Qwen's idle_prompt race is measured from it. Never sent.
-    #[serde(skip)]
-    #[ts(skip)]
-    pub last_turn_event_ms: u64,
 }
 
 /// A row's output activity when its hooks say nothing.
@@ -2109,7 +2104,7 @@ pub struct Settings {
     pub status_off: Vec<String>,
     /// Which events notify, and how.
     pub notifications: NotifySettings,
-    /// Whether Marshell keeps its own copy of the conversations Claude Code, Codex, Qwen Code and Copilot CLI ran outside it.
+    /// Whether Marshell keeps its own copy of the conversations Claude Code and Codex ran outside it.
     pub history_import: bool,
     /// Recordings and images are kept up to this many GB (1024-based). None is no size limit.
     pub history_limit_gb: Option<u32>,

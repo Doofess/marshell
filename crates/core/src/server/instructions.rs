@@ -8,8 +8,6 @@ use super::agents::found_agents;
 use super::doctor::{managed_entries, partition_managed_distros};
 use super::doctor_ext::windows_roots;
 use crate::agents::codex::library::{Trust, project_trust, user_sets_developer_instructions};
-use crate::agents::qwen::extensions::{folder_trust_on, folder_trusted};
-use crate::config::jsonc::read_value;
 use crate::config::service::ApplyError;
 use crate::instructions::copy::{Disk, first_marker, read_disk};
 use crate::instructions::doc::{self, CLIS, Doc};
@@ -35,14 +33,13 @@ use std::path::{Path, PathBuf};
 const NOT_KNOWN: &str = "Marshell doesn't know this project.";
 const LINKED: &str = "This project's .marshell folder links outside it, so Marshell doesn't read its docs.";
 const USER_FOLDERS: &str =
-    "This project's CLI folders are your own user-level ones, so Marshell doesn't read its docs.";
+    "This project's harness folders are your own user-level ones, so Marshell doesn't read its docs.";
 const NO_DOC: &str = "No doc of that name here.";
 const CHANGED: &str = "This copy changed. Check again.";
 const TAKES_A_MARKER: &str = "This copy holds a line that marks Marshell's copies, so a doc can't take its text.";
 const NEEDS_PROJECT: &str = "A project doc needs a project.";
 const CODEX_NO_ENTRY: &str = "Codex loads it once you trust this project in Codex.";
 const CODEX_UNTRUSTED: &str = "Codex doesn't trust this project, so it loads none of its instructions.";
-const QWEN_UNTRUSTED: &str = "Qwen Code loads it once you trust this folder in Qwen Code.";
 
 /// Why a request stops: a sentence with its status, or an apply conflict with the files that changed.
 enum Stop {
@@ -193,8 +190,8 @@ fn read_text(path: &Path) -> Option<String> {
     }
 }
 
-/// Decision 17's sentences: whether Codex and Qwen Code load this project's files, from the user config where the
-/// project is (Windows', or the running distro's). Nothing is shown without a home to read.
+/// Decision 17's sentences: whether Codex loads this project's files, from the user config where the project is
+/// (Windows', or the running distro's). Nothing is shown without a home to read.
 fn notes_for(st: &AppState, root: &Path, distro: Option<&str>, distro_homes: &[(String, PathBuf)]) -> Notes {
     let roots = match distro {
         None => windows_roots(st).map(|r| Roots::from_ext(&r)),
@@ -224,21 +221,9 @@ fn notes_for(st: &AppState, root: &Path, distro: Option<&str>, distro_homes: &[(
         Trust::NoEntry => Some(CODEX_NO_ENTRY.to_string()),
         Trust::Untrusted => Some(CODEX_UNTRUSTED.to_string()),
     };
-    let json = |name: &str| read_text(&roots.qwen.join(name)).and_then(|t| read_value(&t).ok());
-    let settings = json("settings.json");
-    let qwen = if folder_trust_on(settings.as_ref()) {
-        let folder = match distro {
-            None => root.to_path_buf(),
-            Some(_) => PathBuf::from(&key),
-        };
-        (!folder_trusted(&json("trustedFolders.json"), &folder)).then(|| QWEN_UNTRUSTED.to_string())
-    } else {
-        None
-    };
     Notes {
         codex,
         codex_user_warning: user_sets_developer_instructions(config.as_deref()),
-        qwen,
     }
 }
 
@@ -352,7 +337,6 @@ fn waiting_row(distro: &str, note: String) -> CopyRow {
         path: None,
         state: CopyState::Waiting,
         notes: vec![note],
-        shared: false,
         fixes: false,
     }
 }
@@ -452,13 +436,16 @@ pub async fn library(State(st): State<AppState>, Query(q): Query<ViewQuery>) -> 
 
 // ---- saving ----
 
-/// What a person's save of a doc turns into, checked: the doc as it will be written and the doc it replaces.
+/// What a person's save of a doc turns into, checked: the doc as it will be written and the doc it replaces. A
+/// recognised harness in `clis` (Copilot CLI and Qwen Code among them, which were supported once) is dropped, as a doc
+/// file's `clis:` drops it when read; any other id that isn't a supported harness's is refused.
 fn doc_of<'a>(req: &DocSave, dir: &Path, docs: &'a [Doc]) -> Result<(Doc, Option<&'a Doc>), Stop> {
     let mut clis = Vec::new();
     for id in &req.clis {
         match CLIS.iter().find(|c| *c == id) {
             Some(c) => clis.push(*c),
-            None => return Err(Stop::unprocessable(format!("{id} isn't a CLI Marshell knows."))),
+            None if crate::agents::recognised::get(id).is_some() => {}
+            None => return Err(Stop::unprocessable(format!("{id} isn't a harness Marshell knows."))),
         }
     }
     let old = match &req.old_name {
@@ -712,6 +699,15 @@ mod tests {
             .then(|| PathBuf::from(format!(r"Z:\nowhere\{name}.exe")))
     }
 
+    /// The three supported harnesses, with Copilot CLI and Qwen Code installed beside them.
+    fn every_supported(name: &str) -> Option<PathBuf> {
+        matches!(
+            name.trim_end_matches(".exe"),
+            "claude" | "codex" | "agy" | "copilot" | "qwen"
+        )
+        .then(|| PathBuf::from(format!(r"Z:\nowhere\{name}.exe")))
+    }
+
     fn wsl_profile() -> Profile {
         Profile {
             id: "test-distro".into(),
@@ -877,16 +873,120 @@ mod tests {
         assert_eq!(v.user_docs.len(), 1);
         assert_eq!(v.project_docs.len(), 1);
         assert_eq!(v.project_note, None);
-        assert_eq!(v.found, ["claude", "codex", "copilot"]);
+        // Copilot CLI is found, but it is a recognised harness, so the library doesn't list it.
+        assert_eq!(v.found, ["claude", "codex"]);
         for d in v.user_docs.iter().chain(&v.project_docs) {
             let clis: Vec<&str> = d.rows.iter().map(|x| x.cli.as_deref().unwrap()).collect();
-            assert_eq!(clis, CLIS, "{}", d.doc.name);
+            assert_eq!(clis, ["claude", "codex", "antigravity"], "{}", d.doc.name);
         }
-        let rows = &v.user_docs[0].rows;
-        for cli in ["antigravity", "qwen"] {
-            let row = rows.iter().find(|x| x.cli.as_deref() == Some(cli)).unwrap();
-            assert_eq!(row.state, CopyState::NoCopy);
-            assert_eq!(row.notes, ["Not installed on this PC, so it gets no copy."]);
+        let row = v.user_docs[0]
+            .rows
+            .iter()
+            .find(|x| x.cli.as_deref() == Some("antigravity"))
+            .unwrap();
+        assert_eq!(row.state, CopyState::NoCopy);
+        assert_eq!(row.notes, ["Not installed on this PC, so it gets no copy."]);
+    }
+
+    #[tokio::test]
+    async fn a_doc_naming_copilot_or_qwen_loads_for_the_three_and_keeps_its_copies_updating() {
+        let r = rig_with(Vec::new(), |st| st.with_agent_path(every_supported));
+        let user_doc = r.home.join("instructions").join("security.md");
+        let project_doc = r.project.join(".marshell").join("instructions").join("api.md");
+        // Written before Copilot CLI and Qwen Code became recognised harnesses.
+        let named = |body: &str| format!("---\ndescription: 'd'\nclis: [claude, qwen, codex, copilot]\n---\n{body}");
+        write(&user_doc, &named("Be careful.\n"));
+        write(&project_doc, &named("Use the API.\n"));
+        let v = view_ok(&r.st, Some(&r.project)).await;
+        for d in v.user_docs.iter().chain(&v.project_docs) {
+            assert_eq!(d.doc.error, None, "{}", d.doc.name);
+            assert_eq!(d.doc.clis, ["claude", "codex"], "{}", d.doc.name);
+            let clis: Vec<&str> = d.rows.iter().map(|x| x.cli.as_deref().unwrap()).collect();
+            assert_eq!(clis, ["claude", "codex", "antigravity"], "{}", d.doc.name);
+        }
+        let (status, body) = post(&r.st, "review", &serde_json::json!({"project": r.project})).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        apply(&r.st, &serde_json::from_str(&body).unwrap());
+        let user_copy = r.ext.join(".claude").join("rules").join("marshell-security.md");
+        let project_copy = r.project.join(".claude").join("rules").join("marshell-api.md");
+        assert!(fs::read_to_string(&user_copy).unwrap().contains("Be careful."));
+        assert!(fs::read_to_string(&project_copy).unwrap().contains("Use the API."));
+        // The doc changes on disk, still naming both: its copies follow it.
+        write(&user_doc, &named("Be very careful.\n"));
+        write(&project_doc, &named("Use the new API.\n"));
+        let v = view_ok(&r.st, Some(&r.project)).await;
+        assert!(v.out_of_date > 0, "{v:?}");
+        let (status, body) = post(&r.st, "review", &serde_json::json!({"project": r.project})).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        apply(&r.st, &serde_json::from_str(&body).unwrap());
+        assert!(fs::read_to_string(&user_copy).unwrap().contains("Be very careful."));
+        assert!(fs::read_to_string(&project_copy).unwrap().contains("Use the new API."));
+        assert!(
+            fs::read_to_string(r.ext.join(".codex").join("AGENTS.md"))
+                .unwrap()
+                .contains("Be very careful.")
+        );
+        assert_eq!(view_ok(&r.st, Some(&r.project)).await.out_of_date, 0);
+        // Nothing is written for a recognised harness, anywhere.
+        for root in [&r.ext, &r.project] {
+            for folder in [".qwen", ".copilot", ".github"] {
+                assert!(!root.join(folder).exists(), "{}", root.join(folder).display());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_save_writes_only_supported_ids_and_an_unknown_id_still_fails() {
+        let r = rig();
+        let mut req = save_of("security", "Be careful.\n");
+        req.clis = vec!["claude".into(), "copilot".into(), "qwen".into(), "antigravity".into()];
+        let (status, body) = post(&r.st, "save", &req).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let file = r.home.join("instructions").join("security.md");
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(text.contains("\nclis: [claude, antigravity]\n"), "{text}");
+        // A doc on disk that names them loses them at its next save, though the page sent only the body.
+        write(&file, &doc_text("s", "Old.\n"));
+        let listed = view_ok(&r.st, None).await.user_docs[0].doc.clone();
+        let mut again = save_of("security", "New.\n");
+        again.old_name = Some("security".into());
+        again.expected_hash = Some(listed.hash);
+        again.clis = listed.clis;
+        let (status, body) = post(&r.st, "save", &again).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(text.contains("\nclis: [claude, codex, antigravity]\n"), "{text}");
+        // An id that is neither supported nor recognised is refused as before, and nothing is written.
+        let mut unknown = save_of("other", "x\n");
+        unknown.clis = vec!["claude".into(), "gemini".into()];
+        let (status, body) = post(&r.st, "save", &unknown).await;
+        assert_eq!(
+            (status, body.as_str()),
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "gemini isn't a harness Marshell knows."
+            )
+        );
+        assert!(!file.with_file_name("other.md").exists());
+        write(&file, "---\nclis: [claude, gemini]\n---\nBe careful.\n");
+        let listed = view_ok(&r.st, None).await.user_docs[0].doc.clone();
+        assert_eq!(
+            listed.error.as_deref(),
+            Some("Line 2: clis names gemini, which isn't one of claude, codex, antigravity.")
+        );
+    }
+
+    #[tokio::test]
+    async fn new_user_and_project_docs_default_to_the_three() {
+        let r = rig();
+        write(&r.home.join("instructions").join("security.md"), "Be careful.\n");
+        write(
+            &r.project.join(".marshell").join("instructions").join("api.md"),
+            "Use the API.\n",
+        );
+        let v = view_ok(&r.st, Some(&r.project)).await;
+        for d in v.user_docs.iter().chain(&v.project_docs) {
+            assert_eq!(d.doc.clis, ["claude", "codex", "antigravity"], "{}", d.doc.name);
         }
     }
 
@@ -1384,7 +1484,8 @@ mod tests {
             &r.ext.join(".marshell").join("instructions").join("api.md"),
             &doc_text("a", "Use the API.\n"),
         );
-        let sentence = "This project's CLI folders are your own user-level ones, so Marshell doesn't read its docs.";
+        let sentence =
+            "This project's harness folders are your own user-level ones, so Marshell doesn't read its docs.";
         let v = view_ok(&r.st, Some(&r.ext)).await;
         assert_eq!(v.project_note.as_deref(), Some(sentence));
         assert!(v.project_docs.is_empty() && v.project_orphans.is_empty());

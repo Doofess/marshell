@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { CopyRow } from "../../generated/CopyRow";
 import type { LibraryDoc } from "../../generated/LibraryDoc";
-import { barText, copilotLocked, copyFixes, copyFixOf, draftOf, isDirty, newDraft, rowLabel, stateText, toggleCli, toSave } from "./instructionsModel";
+import { barText, copyFixes, copyFixOf, draftOf, isDirty, newDraft, rowLabel, stateText, toggleCli, toSave } from "./instructionsModel";
 
-const doc: LibraryDoc = { name: "Api", scope: "project", path: "docs/instructions/Api.md", description: "d", clis: ["claude", "copilot"], globs: ["src/**", "*.ts"], enabled: true, body: "text\n", hash: "h1" };
-const row = (o: Partial<CopyRow>): CopyRow => ({ state: "in_sync", notes: [], shared: false, ...o });
+const doc: LibraryDoc = { name: "Api", scope: "project", path: "docs/instructions/Api.md", description: "d", clis: ["claude", "codex"], globs: ["src/**", "*.ts"], enabled: true, body: "text\n", hash: "h1" };
+const row = (o: Partial<CopyRow>): CopyRow => ({ state: "in_sync", notes: [], ...o });
 
 describe("barText", () => {
   it("covers the table", () => {
@@ -34,20 +34,16 @@ describe("stateText", () => {
 });
 
 describe("toggleCli", () => {
-  it("project: claude on ticks copilot, copilot stays on while claude is", () => {
+  it("project: each CLI ticks and unticks on its own, in Marshell's order", () => {
     const d = newDraft("project", []);
+    expect(d.clis).toEqual(["claude", "codex", "antigravity"]);
     const off = { ...d, clis: ["codex"] };
-    expect(toggleCli(off, "claude").clis).toEqual(["claude", "codex", "copilot"]);
-    const both = { ...d, clis: ["claude", "copilot"] };
-    expect(toggleCli(both, "copilot")).toBe(both);
-    expect(copilotLocked(both)).toBe(true);
-    expect(toggleCli(both, "claude").clis).toEqual(["copilot"]);
-    expect(copilotLocked(toggleCli(both, "claude"))).toBe(false);
+    expect(toggleCli(off, "claude").clis).toEqual(["claude", "codex"]);
+    expect(toggleCli({ ...d, clis: ["claude", "codex"] }, "claude").clis).toEqual(["codex"]);
   });
-  it("user: the two are independent", () => {
-    const d = { ...newDraft("user", []), clis: ["claude", "copilot"] };
-    expect(copilotLocked(d)).toBe(false);
-    expect(toggleCli(d, "copilot").clis).toEqual(["claude"]);
+  it("user: the same", () => {
+    const d = { ...newDraft("user", []), clis: ["claude", "antigravity"] };
+    expect(toggleCli(d, "antigravity").clis).toEqual(["claude"]);
     expect(toggleCli({ ...d, clis: [] }, "claude").clis).toEqual(["claude"]);
   });
 });
@@ -55,7 +51,7 @@ describe("toggleCli", () => {
 describe("drafts", () => {
   it("newDraft", () => {
     expect(newDraft("user", ["claude", "qwen"]).clis).toEqual(["claude", "qwen"]);
-    expect(newDraft("project", []).clis.length).toBe(5);
+    expect(newDraft("project", []).clis.length).toBe(3);
     expect(newDraft("user", []).hash).toBeNull();
   });
   it("isDirty", () => {
@@ -83,7 +79,8 @@ describe("drafts", () => {
 describe("rows", () => {
   it("rowLabel", () => {
     expect(rowLabel(row({ cli: "codex" }))).toBe("Codex");
-    expect(rowLabel(row({ cli: "qwen", distro: "Ubuntu" }))).toBe("Qwen Code in Ubuntu");
+    expect(rowLabel(row({ cli: "antigravity", distro: "Ubuntu" }))).toBe("Antigravity CLI in Ubuntu");
+
     expect(rowLabel(row({ state: "waiting", distro: "Ubuntu" }))).toBe("Ubuntu");
   });
   it("copyFixes", () => {

@@ -2250,7 +2250,9 @@ const NO_DEFAULT_COMMAND: &str = "The default branch's name can't be put in a co
 /// Where a Copilot CLI is "found": a name no real program has, so the test neither needs one installed nor looks one up
 /// on the machine's PATH. Nothing runs it: the session's program is the capturing one.
 fn copilot_stand_in(command: &str) -> Option<PathBuf> {
-    (command == "copilot").then(|| Path::new(env!("CARGO_TARGET_TMPDIR")).join("copilot-marshell-test.exe"))
+    // Copilot CLI and Qwen Code, recognised harnesses, start only once their program is found.
+    matches!(command, "copilot" | "qwen")
+        .then(|| Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{command}-marshell-test.exe")))
 }
 
 /// A session of the capturing program in the rig's checkout, for `agent`. Claude's version and settings are pinned

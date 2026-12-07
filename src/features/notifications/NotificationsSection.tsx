@@ -13,10 +13,13 @@ export const SETTINGS_UNREADABLE = "Couldn't read your settings. Close this and 
 /** Why the link switch is off and fixed in a dev build: the installed Marshell keeps the marshell:// link (#310). */
 const DEV_BUILD_LINK_REASON = "A dev build leaves links to the installed Marshell.";
 
-/** The three events that can show a banner, with the name each goes by in the section. */
-const EVENTS: { key: "needs_you" | "done" | "error"; label: string }[] = [
+/**
+ * The three events that can show a banner, with the name each goes by in the section. A recognised harness's "stopped" notice has no
+ * switches of its own: the core sends it on the Done channel (`Cat::Stopped` takes `settings.done`), so the Done group says so.
+ */
+const EVENTS: { key: "needs_you" | "done" | "error"; label: string; banner?: string; sound?: string }[] = [
   { key: "needs_you", label: "Needs you" },
-  { key: "done", label: "Done" },
+  { key: "done", label: "Done and stopped", banner: "Also shown when a recognised harness stops.", sound: "Also plays when a recognised harness stops." },
   { key: "error", label: "Error" },
 ];
 
@@ -54,11 +57,11 @@ export function NotificationsView({
     <div className="notifications">
       {settings === null && !error && <p className="notifications-dialog__line">Reading your settings…</p>}
       {settings !== null &&
-        EVENTS.map(({ key, label }) => (
+        EVENTS.map(({ key, label, banner: bannerHelp, sound: soundHelp }) => (
           <section key={key} className="notifications-dialog__group" aria-label={label}>
             <h3 className="notifications-dialog__name">{label}</h3>
-            <Switch label="Banner" checked={settings[key].banner} onChange={(banner) => channel(key, { banner })} />
-            <Switch label="Sound" checked={settings[key].sound} onChange={(sound) => channel(key, { sound })} />
+            <Switch label="Banner" checked={settings[key].banner} onChange={(banner) => channel(key, { banner })} {...(bannerHelp === undefined ? {} : { reason: bannerHelp })} />
+            <Switch label="Sound" checked={settings[key].sound} onChange={(sound) => channel(key, { sound })} {...(soundHelp === undefined ? {} : { reason: soundHelp })} />
           </section>
         ))}
       {settings !== null && (
