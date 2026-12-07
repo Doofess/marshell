@@ -31,8 +31,8 @@ pub enum Refusal {
 /// profile's spellings kept opening holes (#323's reviews). The scratch roots exist only in a live check
 /// (`MARSHELL_LIVE_CHECK=1`, the owner's second ruling of that day) whose `MARSHELL_HOME` names a scratch home
 /// (`paths::scratch_home_from`): then they are `MARSHELL_HOME`,
-/// `MARSHELL_DEFAULT_FOLDER`, the folder `MARSHELL_CLAUDE_SETTINGS` is in, the folders `CLAUDE_CONFIG_DIR`,
-/// `CODEX_HOME`, `COPILOT_HOME` and `QWEN_HOME` name (as each CLI reads them), and `USERPROFILE` (`HOME`
+/// `MARSHELL_DEFAULT_FOLDER`, the folder `MARSHELL_CLAUDE_SETTINGS` is in, the folders `CLAUDE_CONFIG_DIR` and
+/// `CODEX_HOME` name (as each CLI's adapter reads them), and `USERPROFILE` (`HOME`
 /// elsewhere) when it isn't the real profile. On a plain dev run there are none, so it previews but never writes.
 /// Which roots count, and how a path is matched, is `Guard::fenced`.
 ///
@@ -133,6 +133,8 @@ const PROFILE_GUARDED: [&str; 9] = [
     ".claude.json",
     ".codex",
     ".gemini",
+    // Kept though Marshell writes nothing for them (#353): Qwen Code and Copilot CLI, recognised harnesses a live check
+    // may start, read these real folders, so no scratch root may be, hold or sit inside one.
     ".qwen",
     ".copilot",
     ".agents",
@@ -307,7 +309,8 @@ fn plain(path: &Path) -> PathBuf {
 }
 
 /// The folders of a WSL distro's home that hold the agent CLIs' settings: nothing else in the distro is open.
-const DISTRO_AGENT_FOLDERS: [&str; 5] = [".claude", ".codex", ".gemini", ".qwen", ".copilot"];
+/// Only the three supported harnesses': Marshell writes nothing for a recognised harness (#353).
+const DISTRO_AGENT_FOLDERS: [&str; 3] = [".claude", ".codex", ".gemini"];
 
 /// A WSL distro whose home Marshell has looked up (through `wsl.exe`), as the config service records it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -486,7 +489,7 @@ impl Guard {
         })
     }
 
-    /// Also opens `.claude`, `.codex`, `.gemini`, `.qwen` and `.copilot` in each of these distro homes, and nothing else in the distro.
+    /// Also opens `.claude`, `.codex` and `.gemini` in each of these distro homes, and nothing else in the distro.
     /// A home that is not under its own distro's share (`\\wsl.localhost\<distro>` or `\\wsl$\<distro>`) opens
     /// nothing, except a pinned one, which a test says is a plain folder.
     /// Fenced (a dev build), a distro's folders stay refused all the same: they are on no drive of this PC (`DevFence`).
@@ -569,7 +572,7 @@ pub enum Holds {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WideHome {
     pub variable: &'static str,
-    /// The folder as the variable spells it (after the CLI adapter's own reading, so Qwen Code's `~` is expanded).
+    /// The folder as the variable spells it, after the CLI adapter's own reading.
     pub folder: PathBuf,
     pub holds: Holds,
 }
@@ -581,7 +584,7 @@ pub struct AgentHomes {
     pub wide: Vec<WideHome>,
 }
 
-/// The folder each of `COPILOT_HOME`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `QWEN_HOME` names, for a CLI whose home its
+/// The folder each of `CLAUDE_CONFIG_DIR` and `CODEX_HOME` names, for a CLI whose home its
 /// variable moves, as `agent_homes` gives them, with no Marshell home to protect. See `agent_homes` for the rule.
 pub fn moved_agent_homes(env: &dyn Fn(&str) -> Option<String>) -> Vec<PathBuf> {
     moved_agent_homes_as(env, &canonical)
@@ -593,11 +596,10 @@ fn moved_agent_homes_as(env: &dyn Fn(&str) -> Option<String>, resolve: &dyn Fn(&
     agent_homes_as(env, resolve, &profiles_of(env), None).open
 }
 
-/// The folder each of `COPILOT_HOME`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `QWEN_HOME` names, for a CLI whose home its
-/// variable moves. A variable counts only when it is set, not blank, absolute and free of `..`; one that fails adds
-/// nothing and the others still count. The value is read by the CLI's own adapter code, so the guard opens the folder
-/// the adapter writes to and no other. A `~` form of `QWEN_HOME` is read against the user's home, and with no known
-/// home it stays relative and adds nothing. On Windows the folder must be on a drive of the PC: a network share adds
+/// The folder each of `CLAUDE_CONFIG_DIR` and `CODEX_HOME` names, for a CLI whose home its variable moves
+/// (`named_homes`: a recognised harness's variable opens nothing). A variable counts only when it is set, not blank,
+/// absolute and free of `..`; one that fails adds nothing and the others still count. The value is read by the CLI's
+/// own adapter code, so the guard opens the folder the adapter writes to and no other. On Windows the folder must be on a drive of the PC: a network share adds
 /// nothing, and neither does a WSL distro's share, whose agent folders have their own rule (`with_distro_homes`). That
 /// holds for the path as it is written and for where it really is, so a drive letter mapped to a share and a link that
 /// leads into one add nothing either.
@@ -674,25 +676,14 @@ fn agent_homes_as(
     homes
 }
 
-/// The folder each of `COPILOT_HOME`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `QWEN_HOME` names when it is set and not
-/// blank, with `user_home` for Qwen Code's `~`: the folder that CLI writes to. A supported harness's is read by its
-/// own adapter code. Copilot CLI's and Qwen Code's are read here, as those CLIs read them: they are recognised
-/// harnesses now (#353), and the guard still keeps a dev build out of their real folders.
-fn named_homes(env: &dyn Fn(&str) -> Option<String>, user_home: &Path) -> [(&'static str, Option<PathBuf>); 4] {
+/// The folder each of `CLAUDE_CONFIG_DIR` and `CODEX_HOME` names when it is set and not blank, read by the CLI's own
+/// adapter code: the folder that CLI writes to. Only the supported harnesses' variables count: Marshell writes nothing
+/// for a recognised harness, so `COPILOT_HOME` and `QWEN_HOME` open nothing (#353).
+fn named_homes(env: &dyn Fn(&str) -> Option<String>, user_home: &Path) -> [(&'static str, Option<PathBuf>); 2] {
     use crate::agents::{codex, skill};
     let user_home = user_home.to_path_buf();
-    let named = |name: &str| env(name).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
-    let set = |name: &str| named(name).is_some();
-    // Qwen Code's `Storage.resolvePath`: `~`, `~/x` and `~\x` are under the home; anything else is taken as written.
-    let qwen_home = |value: String| match value.as_str() {
-        "~" => user_home.clone(),
-        v => match v.strip_prefix("~/").or_else(|| v.strip_prefix(r"~\")) {
-            Some(tail) => user_home.join(tail),
-            None => PathBuf::from(v),
-        },
-    };
+    let set = |name: &str| env(name).is_some_and(|v| !v.trim().is_empty());
     [
-        ("COPILOT_HOME", named("COPILOT_HOME").map(PathBuf::from)),
         (
             "CLAUDE_CONFIG_DIR",
             set("CLAUDE_CONFIG_DIR")
@@ -711,7 +702,6 @@ fn named_homes(env: &dyn Fn(&str) -> Option<String>, user_home: &Path) -> [(&'st
                 })
                 .flatten(),
         ),
-        ("QWEN_HOME", named("QWEN_HOME").map(qwen_home)),
     ]
 }
 
@@ -1233,57 +1223,38 @@ mod tests {
         ));
     }
 
+    /// #353: Qwen Code and Copilot CLI are recognised harnesses, and Marshell writes nothing of theirs, so their folders
+    /// in a distro's home are refused like any other: only the three supported harnesses' folders are open.
     #[test]
-    fn a_distro_qwen_folder_is_admitted() {
+    fn a_distro_qwen_or_copilot_folder_is_refused() {
         let home = "/home/u";
-        for path in [
+        let paths = [
             r"\\wsl.localhost\Ubuntu\home\u\.qwen\settings.json",
             r"\\wsl.localhost\Ubuntu\home\u\.qwen\skills\marshell\SKILL.md",
             r"\\wsl$\Ubuntu\home\u\.qwen",
             "//wsl.localhost/Ubuntu/home/u/.qwen/settings.json",
-        ] {
-            assert!(in_agent_folder("Ubuntu", home, Path::new(path)), "{path}");
-        }
-        // Only the folder itself: a look-alike, another case, a nested one and the home's other files stay refused.
-        for path in [
-            r"\\wsl.localhost\Ubuntu\home\u\.qwen.bak\settings.json",
-            r"\\wsl.localhost\Ubuntu\home\u\.Qwen\settings.json",
-            r"\\wsl.localhost\Ubuntu\home\u\qwen\settings.json",
-            r"\\wsl.localhost\Ubuntu\home\u\notes\.qwen\settings.json",
-            r"\\wsl.localhost\Ubuntu\home\u\.qwen\..\.bashrc",
-            r"\\wsl.localhost\Ubuntu\home\u\.config\qwen\settings.json",
-            r"\\wsl.localhost\Ubuntu\home\u\.agents\skills\marshell\SKILL.md",
-            r"\\wsl.localhost\Ubuntu\home\u\.bashrc",
-        ] {
-            assert!(!in_agent_folder("Ubuntu", home, Path::new(path)), "{path}");
-        }
-    }
-
-    #[test]
-    fn a_distro_copilot_folder_is_admitted() {
-        let home = "/home/u";
-        for path in [
             r"\\wsl.localhost\Ubuntu\home\u\.copilot\settings.json",
             r"\\wsl.localhost\Ubuntu\home\u\.copilot\hooks\marshell.json",
             r"\\wsl$\Ubuntu\home\u\.copilot",
             "//wsl.localhost/Ubuntu/home/u/.copilot/hooks/marshell.json",
-        ] {
-            assert!(in_agent_folder("Ubuntu", home, Path::new(path)), "{path}");
-        }
-        // Only the folder itself, and nothing else of the distro's home beside the five.
-        for path in [
-            r"\\wsl.localhost\Ubuntu\home\u\.copilot.bak\settings.json",
-            r"\\wsl.localhost\Ubuntu\home\u\.Copilot\settings.json",
-            r"\\wsl.localhost\Ubuntu\home\u\copilot\settings.json",
-            r"\\wsl.localhost\Ubuntu\home\u\notes\.copilot\settings.json",
-            r"\\wsl.localhost\Ubuntu\home\u\.copilot\..\.bashrc",
-            r"\\wsl.localhost\Ubuntu\home\u\.config\copilot\settings.json",
-            r"\\wsl.localhost\Ubuntu\home\u\.agents\skills\marshell\SKILL.md",
-            r"\\wsl.localhost\Ubuntu\home\u\.bashrc",
-        ] {
+        ];
+        for path in paths {
             assert!(!in_agent_folder("Ubuntu", home, Path::new(path)), "{path}");
         }
-        assert_eq!(DISTRO_AGENT_FOLDERS.len(), 5);
+        // A pinned home, a plain folder, opens them no more than a distro's share does.
+        let dir = tempfile::tempdir().unwrap();
+        let pinned = canonical(dir.path());
+        let guard = Guard::new(vec![], vec![], pinned.join("marshell")).with_distro_homes(&[DistroHome {
+            distro: "MarshellPinnedDistro".to_string(),
+            home: pinned.clone(),
+            pinned: true,
+        }]);
+        for folder in [".qwen", ".copilot"] {
+            let file = pinned.join(folder).join("settings.json");
+            assert_eq!(guard.check(&file), Err(Refusal::OutsideAllowed), "{}", file.display());
+        }
+        assert!(guard.check(&pinned.join(".claude").join("settings.json")).is_ok());
+        assert_eq!(&DISTRO_AGENT_FOLDERS[..], &[".claude", ".codex", ".gemini"]);
     }
 
     #[test]
@@ -1402,10 +1373,10 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn a_copilot_home_outside_the_profile_is_admitted() {
-        let home = r"D:\work\copilot-home";
-        let guard = moved_guard(&[("COPILOT_HOME", home)]);
-        for file in [r"settings.json", r"hooks\marshell.json", r"skills\marshell\SKILL.md"] {
+    fn a_codex_home_outside_the_profile_is_admitted() {
+        let home = r"D:\work\codex-home";
+        let guard = moved_guard(&[("CODEX_HOME", home)]);
+        for file in [r"config.toml", r"hooks.json", r"rules\marshell.md"] {
             let path = PathBuf::from(format!(r"{home}\{file}"));
             assert!(guard.check(&path).is_ok(), "{file}");
         }
@@ -1413,17 +1384,17 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn a_folder_beside_the_copilot_home_stays_closed() {
-        let guard = moved_guard(&[("COPILOT_HOME", r"D:\work\copilot-home")]);
-        for path in [r"D:\work\other\x.json", r"D:\work\copilot-home-2\x.json"] {
+    fn a_folder_beside_the_codex_home_stays_closed() {
+        let guard = moved_guard(&[("CODEX_HOME", r"D:\work\codex-home")]);
+        for path in [r"D:\work\other\x.json", r"D:\work\codex-home-2\x.json"] {
             assert_eq!(guard.check(Path::new(path)), Err(Refusal::OutsideAllowed), "{path}");
         }
     }
 
     #[test]
     fn moved_agent_homes_refuses_a_root_a_relative_path_a_dot_dot_and_a_blank() {
-        for value in [r"D:\", "copilot-home", r"D:\a\..\b", "  ", ""] {
-            for name in ["COPILOT_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "QWEN_HOME"] {
+        for value in [r"D:\", "codex-home", r"D:\a\..\b", "  ", ""] {
+            for name in HOME_VARIABLES {
                 let given = [(name, value)];
                 assert!(moved_agent_homes(&vars(&given)).is_empty(), "{name}={value:?}");
             }
@@ -1433,48 +1404,37 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn a_copilot_home_inside_marshells_home_is_still_marshells_own() {
-        let guard = moved_guard(&[("COPILOT_HOME", r"D:\m\home\cp")]);
-        let path = Path::new(r"D:\m\home\cp\settings.json");
+    fn a_codex_home_inside_marshells_home_is_still_marshells_own() {
+        let guard = moved_guard(&[("CODEX_HOME", r"D:\m\home\cx")]);
+        let path = Path::new(r"D:\m\home\cx\hooks.json");
         assert_eq!(guard.check(path), Err(Refusal::MarshellOwn));
     }
 
     #[cfg(windows)]
     #[test]
-    fn a_copilot_home_under_a_denied_folder_is_still_managed() {
-        let guard = moved_guard(&[("COPILOT_HOME", r"D:\org\cp")]);
-        let path = Path::new(r"D:\org\cp\settings.json");
+    fn a_codex_home_under_a_denied_folder_is_still_managed() {
+        let guard = moved_guard(&[("CODEX_HOME", r"D:\org\cx")]);
+        let path = Path::new(r"D:\org\cx\hooks.json");
         assert_eq!(guard.check(path), Err(Refusal::Managed));
     }
 
     #[cfg(windows)]
     #[test]
-    fn a_managed_file_name_in_the_copilot_home_is_still_refused() {
-        let guard = moved_guard(&[("COPILOT_HOME", r"D:\work\copilot-home")]);
-        let path = Path::new(r"D:\work\copilot-home\managed-settings.json");
+    fn a_managed_file_name_in_the_codex_home_is_still_refused() {
+        let guard = moved_guard(&[("CODEX_HOME", r"D:\work\codex-home")]);
+        let path = Path::new(r"D:\work\codex-home\managed-settings.json");
         assert_eq!(guard.check(path), Err(Refusal::Managed));
     }
 
     #[cfg(windows)]
     #[test]
     fn each_cli_home_variable_opens_its_own_folder() {
-        let given = [
-            ("COPILOT_HOME", r"D:\w\cp"),
-            ("CLAUDE_CONFIG_DIR", r"D:\w\cl"),
-            ("CODEX_HOME", r"D:\w\cx"),
-            ("QWEN_HOME", r"D:\w\qw"),
-        ];
+        let given = [("CLAUDE_CONFIG_DIR", r"D:\w\cl"), ("CODEX_HOME", r"D:\w\cx")];
         let homes = moved_agent_homes(&vars(&given));
-        let expected: Vec<PathBuf> = [r"D:\w\cp", r"D:\w\cl", r"D:\w\cx", r"D:\w\qw"]
-            .map(PathBuf::from)
-            .to_vec();
+        let expected: Vec<PathBuf> = [r"D:\w\cl", r"D:\w\cx"].map(PathBuf::from).to_vec();
         assert_eq!(homes, expected);
         let guard = moved_guard(&given);
-        for path in [
-            r"D:\w\cl\settings.json",
-            r"D:\w\cx\hooks.json",
-            r"D:\w\qw\settings.json",
-        ] {
+        for path in [r"D:\w\cl\settings.json", r"D:\w\cx\hooks.json"] {
             assert!(guard.check(Path::new(path)).is_ok(), "{path}");
         }
         assert_eq!(
@@ -1486,8 +1446,16 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_bad_home_variable_does_not_close_the_others() {
-        let given = [("CODEX_HOME", r"D:\"), ("QWEN_HOME", r"D:\w\qw")];
-        assert_eq!(moved_agent_homes(&vars(&given)), vec![PathBuf::from(r"D:\w\qw")]);
+        // `CLAUDE_CONFIG_DIR` is read first, so the bad one comes before the good one: a drive root, and a value that
+        // isn't usable at all.
+        for bad in [r"D:\", r"D:\a\..\b"] {
+            let given = [("CLAUDE_CONFIG_DIR", bad), ("CODEX_HOME", r"D:\w\cx")];
+            assert_eq!(
+                moved_agent_homes(&vars(&given)),
+                vec![PathBuf::from(r"D:\w\cx")],
+                "{bad}"
+            );
+        }
     }
 
     /// A home on a network share or in a WSL distro is not opened this way: a distro's agent folders have their own
@@ -1496,16 +1464,16 @@ mod tests {
     #[test]
     fn a_home_on_a_share_or_in_a_distro_adds_nothing() {
         for value in [
-            r"\\server\share\copilot-home",
-            r"\\wsl.localhost\Ubuntu\home\u\.copilot",
+            r"\\server\share\codex-home",
+            r"\\wsl.localhost\Ubuntu\home\u\.codex",
             r"\\wsl$\Ubuntu\home\u",
-            r"\\?\UNC\server\share\copilot-home",
-            "//server/share/copilot-home",
+            r"\\?\UNC\server\share\codex-home",
+            "//server/share/codex-home",
             // A verbatim spelling is not how a person sets a home either.
-            r"\\?\D:\w\cp",
+            r"\\?\D:\w\cx",
         ] {
-            for name in ["COPILOT_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "QWEN_HOME"] {
-                let given = [(name, value), ("QWEN_RUNTIME_DIR", r"D:\w\rt")];
+            for name in HOME_VARIABLES {
+                let given = [(name, value)];
                 assert!(moved_agent_homes(&vars(&given)).is_empty(), "{name}={value}");
             }
         }
@@ -1517,12 +1485,12 @@ mod tests {
     #[test]
     fn a_home_that_really_is_on_a_share_adds_nothing() {
         let really = |path: &Path| match path.to_str() {
-            Some(r"Z:\copilot") => PathBuf::from(r"\\server\share\copilot"),
+            Some(r"Z:\codex") => PathBuf::from(r"\\server\share\codex"),
             Some(r"D:\link") => PathBuf::from(r"\\wsl.localhost\Ubuntu\home\u"),
             _ => path.to_path_buf(),
         };
-        for value in [r"Z:\copilot", r"D:\link"] {
-            for name in ["COPILOT_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "QWEN_HOME"] {
+        for value in [r"Z:\codex", r"D:\link"] {
+            for name in HOME_VARIABLES {
                 let given = [(name, value)];
                 assert!(
                     moved_agent_homes_as(&vars(&given), &really).is_empty(),
@@ -1532,48 +1500,38 @@ mod tests {
         }
         // A folder that really is where it says still counts.
         assert_eq!(
-            moved_agent_homes_as(&vars(&[("COPILOT_HOME", r"D:\w\cp")]), &really),
-            vec![PathBuf::from(r"D:\w\cp")]
+            moved_agent_homes_as(&vars(&[("CODEX_HOME", r"D:\w\cx")]), &really),
+            vec![PathBuf::from(r"D:\w\cx")]
         );
     }
 
-    // #358: Copilot CLI's and Qwen Code's homes are read here, no longer by their adapters, the same way those read them.
+    /// #353: Copilot CLI and Qwen Code are recognised harnesses, and Marshell writes nothing of theirs, so their home
+    /// variables open nothing: not in a release build, and not as a dev build's scratch roots in a live check.
+    #[cfg(windows)]
     #[test]
-    fn a_recognised_harnesss_home_is_read_as_that_cli_reads_it() {
-        let home = Path::new(r"C:\Users\me");
-        let homes = |given: &[(&str, &str)]| {
-            let given: Vec<(String, String)> = given.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-            let env = move |k: &str| given.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
-            named_homes(&env, home)
-                .into_iter()
-                .filter(|(name, _)| matches!(*name, "COPILOT_HOME" | "QWEN_HOME"))
-                .collect::<Vec<_>>()
-        };
-        for (qwen, want) in [
-            ("~", home.to_path_buf()),
-            ("~/q", home.join("q")),
-            (r"~\q", home.join("q")),
-            (r" D:\q ", PathBuf::from(r"D:\q")),
-        ] {
-            let got = homes(&[("COPILOT_HOME", r" D:\c "), ("QWEN_HOME", qwen)]);
-            assert_eq!(
-                got,
-                [
-                    ("COPILOT_HOME", Some(PathBuf::from(r"D:\c"))),
-                    ("QWEN_HOME", Some(want))
-                ],
-                "{qwen}"
-            );
+    fn a_recognised_harnesss_home_variable_opens_nothing() {
+        let given = [("COPILOT_HOME", r"D:\w\cp"), ("QWEN_HOME", r"D:\w\qw")];
+        assert_eq!(moved_agent_homes(&vars(&given)), Vec::<PathBuf>::new());
+        let guard = moved_guard(&given);
+        for path in [r"D:\w\cp\settings.json", r"D:\w\qw\settings.json"] {
+            assert_eq!(guard.check(Path::new(path)), Err(Refusal::OutsideAllowed), "{path}");
         }
-        assert_eq!(
-            homes(&[("COPILOT_HOME", "  "), ("QWEN_HOME", "")]),
-            [("COPILOT_HOME", None), ("QWEN_HOME", None)]
-        );
+        // Nor one that holds the profile: it is no home of the guard's, so no refusal names it.
+        let homes = homes_of(&[("COPILOT_HOME", r"D:\u"), ("QWEN_HOME", "~")], &[r"D:\u\me"]);
+        assert_eq!(homes, AgentHomes::default());
+        let live = [
+            ("MARSHELL_HOME", r"D:\lc\home"),
+            ("COPILOT_HOME", r"D:\lc\copilot"),
+            ("QWEN_HOME", r"D:\lc\qwen"),
+            ("MARSHELL_LIVE_CHECK", "1"),
+        ];
+        let fence = DevFence::from_parts(&vars(&live), Some(PathBuf::from(r"D:\u\me")), true);
+        assert_eq!(fence.roots, [PathBuf::from(r"D:\lc\home")]);
     }
 
     // ---- a home variable that names a folder holding the profile or Marshell's home (slice 6s) ----
 
-    const HOME_VARIABLES: [&str; 4] = ["COPILOT_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "QWEN_HOME"];
+    const HOME_VARIABLES: [&str; 2] = ["CLAUDE_CONFIG_DIR", "CODEX_HOME"];
 
     /// `agent_homes_as` with nothing resolved (a folder is where its text says) and Marshell's home at `D:\m\home`.
     #[cfg(windows)]
@@ -1609,11 +1567,11 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn the_profile_itself_and_a_folder_in_it_stay_open() {
-        let given = [("CODEX_HOME", r"D:\u\me"), ("COPILOT_HOME", r"D:\u\me\.copilot")];
+        let given = [("CODEX_HOME", r"D:\u\me"), ("CLAUDE_CONFIG_DIR", r"D:\u\me\.claude")];
         let homes = homes_of(&given, &[r"D:\u\me"]);
         assert_eq!(
             homes.open,
-            vec![PathBuf::from(r"D:\u\me\.copilot"), PathBuf::from(r"D:\u\me")]
+            vec![PathBuf::from(r"D:\u\me\.claude"), PathBuf::from(r"D:\u\me")]
         );
         assert!(homes.wide.is_empty());
     }
@@ -1661,6 +1619,21 @@ mod tests {
         );
         assert!(homes.open.is_empty());
         assert_eq!(homes.wide, vec![wide("CODEX_HOME", r"D:\w", Holds::Profile)]);
+    }
+
+    /// Marshell's home inside the profile (`~/.marshell`): a variable naming the profile holds Marshell's home, yet it
+    /// is the profile, which stays open (rule 1 before rule 3).
+    #[cfg(windows)]
+    #[test]
+    fn a_home_variable_naming_the_profile_that_holds_marshells_home_stays_open() {
+        let homes = agent_homes_as(
+            &vars(&[("CODEX_HOME", r"D:\u\me")]),
+            &|p| p.to_path_buf(),
+            &[PathBuf::from(r"D:\u\me")],
+            Some(Path::new(r"D:\u\me\.marshell")),
+        );
+        assert_eq!(homes.open, vec![PathBuf::from(r"D:\u\me")]);
+        assert!(homes.wide.is_empty());
     }
 
     #[cfg(windows)]
@@ -1772,26 +1745,11 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_wide_home_does_not_close_the_others() {
-        let given = [("CODEX_HOME", r"D:\u"), ("QWEN_HOME", r"D:\w\qw")];
+        // `CLAUDE_CONFIG_DIR` is read first, so the wide one comes before the open one.
+        let given = [("CLAUDE_CONFIG_DIR", r"D:\u"), ("CODEX_HOME", r"D:\w\cx")];
         let homes = homes_of(&given, &[r"D:\u\me"]);
-        assert_eq!(homes.open, vec![PathBuf::from(r"D:\w\qw")]);
-        assert_eq!(homes.wide, vec![wide("CODEX_HOME", r"D:\u", Holds::Profile)]);
-    }
-
-    #[test]
-    fn qwens_tilde_is_the_profile_and_stays_open() {
-        let Some(profile) = dirs::home_dir() else {
-            return;
-        };
-        let mh = tempfile::tempdir().unwrap();
-        let homes = agent_homes_as(
-            &vars(&[("QWEN_HOME", "~")]),
-            &canonical,
-            std::slice::from_ref(&profile),
-            Some(mh.path()),
-        );
-        assert!(homes.wide.is_empty());
-        assert_eq!(homes.open, vec![profile]);
+        assert_eq!(homes.open, vec![PathBuf::from(r"D:\w\cx")]);
+        assert_eq!(homes.wide, vec![wide("CLAUDE_CONFIG_DIR", r"D:\u", Holds::Profile)]);
     }
 
     #[cfg(windows)]
@@ -1975,14 +1933,13 @@ mod tests {
         roots.sort();
         assert_eq!(
             roots,
+            // No `COPILOT_HOME` or `QWEN_HOME`: Marshell writes nothing for a recognised harness (#353).
             [
                 r"D:\lc\cc",
                 r"D:\lc\claude",
                 r"D:\lc\codex",
-                r"D:\lc\copilot",
                 r"D:\lc\home",
                 r"D:\lc\projects",
-                r"D:\lc\qwen",
                 r"D:\lc\user",
             ]
         );
@@ -2086,8 +2043,6 @@ mod tests {
             ("MARSHELL_CLAUDE_SETTINGS", lc.join("claude").join("settings.json")),
             ("CLAUDE_CONFIG_DIR", lc.join("claude-config")),
             ("CODEX_HOME", lc.join("codex")),
-            ("COPILOT_HOME", lc.join("copilot")),
-            ("QWEN_HOME", lc.join("qwen")),
             (PROFILE_VAR, lc.join("user")),
         ];
         for (name, path) in &vars {
@@ -2171,8 +2126,6 @@ mod tests {
                 .join("marshell")
                 .join("SKILL.md"),
             l.var("CODEX_HOME").join("hooks.json"),
-            l.var("COPILOT_HOME").join("settings.json"),
-            l.var("QWEN_HOME").join("settings.json"),
             l.var(PROFILE_VAR).join(".gemini").join("config").join("hooks.json"),
         ];
         match junction {
@@ -2277,7 +2230,7 @@ mod tests {
             l.var("MARSHELL_DEFAULT_FOLDER").join("app").join("AGENTS.md"),
             l.var("MARSHELL_CLAUDE_SETTINGS"),
             l.var("CODEX_HOME").join("hooks.json"),
-            l.var("QWEN_HOME").join("settings.json"),
+            l.var("CLAUDE_CONFIG_DIR").join("settings.json"),
             l.var(PROFILE_VAR).join(".claude").join("settings.json"),
         ] {
             assert!(release.check(&file).is_ok(), "{}", file.display());
@@ -2304,10 +2257,10 @@ mod tests {
         // The profile itself, a folder above it, a junction to it, and where its `.claude` really is.
         l.set("CODEX_HOME", l.profile.clone());
         l.set("MARSHELL_DEFAULT_FOLDER", l.out.clone());
-        l.set("QWEN_HOME", link_me.clone());
-        l.set("COPILOT_HOME", dots.clone());
+        l.set("CLAUDE_CONFIG_DIR", link_me.clone());
+        l.set("MARSHELL_CLAUDE_SETTINGS", dots.join("settings.json"));
         let beside = l.out.join("beside");
-        let (release, dev) = l.guards(&[app.clone(), beside.clone()], true);
+        let (release, dev) = l.guards(&[app.clone(), beside.clone(), dots.clone()], true);
         for file in [
             l.profile.join("notes.json"),
             beside.join("AGENTS.md"),
@@ -2397,8 +2350,9 @@ mod tests {
             counted(&dev)
         );
         assert_eq!(dev.check(&target.join("hooks.json")), Err(Refusal::DevBuild));
-        // The other roots still count.
-        assert!(dev.check(&l.var("QWEN_HOME").join("settings.json")).is_ok());
+        // The other roots still count, the one after `CODEX_HOME` (the scratch profile) included.
+        assert!(dev.check(&l.var("CLAUDE_CONFIG_DIR").join("settings.json")).is_ok());
+        assert!(dev.check(&l.var(PROFILE_VAR).join(".gemini").join("x.json")).is_ok());
     }
 
     /// `~/.codex` is a junction to a folder that is gone, spelt by its volume (`\\?\Volume{…}\…\dotfiles\codex`), which
