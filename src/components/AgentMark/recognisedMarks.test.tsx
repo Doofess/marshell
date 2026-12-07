@@ -26,7 +26,8 @@ describe("the recognised harnesses' marks (#361)", () => {
       expect(html).toContain(`aria-label="${name}"`);
       expect(colours).toMatch(new RegExp(String.raw`\[data-agent="${mark}"\][^{]*\{[^}]*--agent:\s*var\(--brand-`));
     });
-    it(`draws ${id}'s mark with no status motion`, () => {
+    // The working loops themselves are #364's to remove; this only checks a still mark carries no moving parts.
+    it(`draws ${id}'s still mark with no moving parts`, () => {
       const html = renderToStaticMarkup(<AgentMark agent={mark as SessionKind} label={name} />);
       expect(html).not.toContain("data-working");
       expect(html).not.toMatch(/agent-mark__(charge|pieces|cursor|parts|leg)/);
