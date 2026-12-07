@@ -330,6 +330,13 @@ pub(super) async fn program_command(
     }
     let (finder, versions) = (st.agent_finder(profile_env), st.0.agent_versions.clone());
     let name = m.name.clone();
+    // The program's own name: beside another program of the same command, the product's name (GitHub Copilot beside VS
+    // Code's shim) could be read as that one. An own agent's entry that didn't parse may have none.
+    let program = if m.cli.trim().is_empty() {
+        m.name.clone()
+    } else {
+        m.cli.clone()
+    };
     let found = tokio::task::spawn_blocking(move || {
         finder
             .find(&m, &|p| versions.get(p))
@@ -344,7 +351,7 @@ pub(super) async fn program_command(
         Err(Missing::Rejected { path }) => Err((
             StatusCode::BAD_REQUEST,
             format!(
-                "Only {} was found, and it isn't {name}. Install {name}, then try again.",
+                "Only {} was found, and it isn't {program}. Install {program}, then try again.",
                 path.display()
             ),
         )),
