@@ -20,6 +20,13 @@ describe("Rail", () => {
     expect(h).toContain("Claude Sonnet 5.5, Needs you: permission");
     expect(h).toContain("billing, ");
   });
+  it("gives a recognised harness's button its mark and no glyph, and its label no status", () => {
+    const grok: RowModel = { ...rows[0]!, id: "g", name: "Grok Build", status: "none", phrase: "", agent: "grok" };
+    const h = renderToStaticMarkup(<Rail rows={[grok]} needsYou={0} />);
+    expect(h).toContain('data-agent="grok"');
+    expect(h).not.toContain("status-glyph");
+    expect(h).not.toMatch(/aria-label="[^"]*(Needs you|Working|Idle|Done|Ended)/i);
+  });
   it("stacks a needs-you badge with a count at the top, only when something waits", () => {
     expect(renderToStaticMarkup(<Rail rows={rows} needsYou={2} />)).toContain("rail__badge");
     expect(renderToStaticMarkup(<Rail rows={rows} needsYou={0} />)).not.toContain("rail__badge");

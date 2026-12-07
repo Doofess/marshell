@@ -94,6 +94,13 @@ describe("renderReview 3c content", () => {
   it("is cumulative", () => {
     expect(renderReview("3c")).toContain('id="doctor"');
   });
+  it("says harness where the page's own sentences name what runs in a terminal, never an agent CLI", () => {
+    const html = renderReview("3c");
+    expect(html).toContain("but it runs no harness");
+    expect(html).toMatch(/Form and raw editing of each harness(&#x27;|')s settings/);
+    expect(html).not.toContain("but it runs no agent CLI");
+    expect(html).not.toMatch(/editing of each CLI/);
+  });
   it("never repeats an element id on the whole 3c page", () => {
     const ids = [...renderReview("3c").matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]!);
     expect([...new Set(ids.filter((id, i) => ids.indexOf(id) !== i))]).toEqual([]);

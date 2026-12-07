@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import type { LiveStatus } from "../../generated/LiveStatus";
 import type { Profile } from "../../generated/Profile";
 import type { SessionInfo } from "../../generated/SessionInfo";
+import { isAgentId } from "../../components/AgentMark/agents";
 import { rowLabel, rowTitle } from "../sidebar/labels";
+import { RECOGNISED_IDS } from "./recognised";
 import { ageTick, dropGoneSetupTabs, nameAgents, planRing, toRow } from "./toRow";
 
 const profile = (id: string, family: Profile["family"]): Profile => ({ id, name: id, command: [id], family, cwd: null, env: [], shell_integration: true, detected: true });
@@ -59,11 +61,33 @@ describe("toRow", () => {
     const bell = toRow(info({ agent: "claude", live, attention: { message: null, since_ms: 1000 } }), PROFILES);
     expect(bell).toMatchObject({ status: "working" });
   });
-  it("a Copilot (#359) or Qwen (#360) row, a recognised harness, waits for no hooks and offers no setup", () => {
-    for (const agent of ["copilot", "qwen"]) {
-      expect(toRow(info({ agent }), PROFILES)).toMatchObject({ agent, status: "limited", phrase: "Status limited" });
-      expect(toRow(info({ agent }), PROFILES, { claude: "none" })).not.toHaveProperty("setupLink");
+  it("a recognised harness's row has its mark and no status, no hooks to wait for and no setup", () => {
+    for (const agent of RECOGNISED_IDS) {
+      const row = toRow(info({ agent }), PROFILES, { claude: "none" });
+      expect(row, agent).toMatchObject({ status: "none", phrase: "" });
+      expect(row.agent, agent).toBe(isAgentId(agent) ? agent : "generic");
+      for (const key of ["setupLink", "note", "statusNote"]) expect(row, `${agent} ${key}`).not.toHaveProperty(key);
     }
+  });
+  it("a recognised harness's accessible name says its name and no status", () => {
+    const row = toRow(info({ agent: "copilot", name: "api" }), PROFILES);
+    const label = rowLabel(row);
+    expect(label).toContain("api, my-app.");
+    expect(label).toContain("GitHub Copilot.");
+    for (const status of ["Idle", "Working", "Done", "Needs you", "Status limited", "Running a command"]) expect(label, status).not.toContain(status);
+    expect(label).not.toMatch(/,\s*\./);
+    expect(rowTitle(row)).not.toContain("Status limited");
+  });
+  it("a recognised harness's row shows no status however its terminal has been busy", () => {
+    const live: LiveStatus = { state: "working", phrase: "Editing", since_ms: 0, recap: null, model: null, effort: null, context_pct: null, five_hour_pct: null, five_hour_resets_at: null, seven_day_pct: null, subagents: 0 };
+    for (const patch of [{ activity: "working" }, { activity: "idle" }, { status_note: "Copilot CLI 0.9 is older than Marshell knows" }, { live }, { attention: { message: "Asks", since_ms: 1, limited: true } }, { attention: { message: "Bell", since_ms: 1, limited: false } }, { attention: { message: null, since_ms: 1 } }, { stuck: { reason: "repeat", since_ms: 1 } }] satisfies Partial<SessionInfo>[]) {
+      expect(toRow(info({ agent: "grok", ...(patch as Partial<SessionInfo>) }), PROFILES), JSON.stringify(patch)).toMatchObject({ status: "none", phrase: "" });
+    }
+  });
+  it("a recognised harness's row still says when its terminal has ended, exited or paused", () => {
+    expect(toRow(info({ agent: "amp", state: { kind: "exited", code: 1 } }), PROFILES)).toMatchObject({ status: "ended", phrase: "Exited with code 1" });
+    expect(toRow(info({ agent: "amp", state: { kind: "ended" } }), PROFILES)).toMatchObject({ status: "ended", phrase: "Ended last time" });
+    expect(toRow(info({ agent: "amp", paused: true }), PROFILES)).toMatchObject({ status: "paused" });
   });
 
   it("an_antigravity_row_shows_no_plan_meter: only Claude Code's five-hour use makes the ring", () => {
@@ -237,9 +261,14 @@ describe("toRow", () => {
       expect(row).toMatchObject({ agent: "antigravity", status: "limited", phrase: "Status arrives with hooks" });
     });
 
-    it("a manifest agent in front keeps the fallback even with live status", () => {
+    it("an own agent in front keeps the fallback even with live status", () => {
       const live: LiveStatus = { state: "working", phrase: "Editing", since_ms: 0, recap: null, model: null, effort: null, context_pct: null, five_hour_pct: null, five_hour_resets_at: null, seven_day_pct: null, subagents: 0 };
-      expect(toRow(info({ foreground: fg("grok", "grok", "grok"), live }), PROFILES)).toMatchObject({ agent: "grok", status: "limited", phrase: "Status limited" });
+      expect(toRow(info({ foreground: fg("mine", "mine", "mine"), live }), PROFILES)).toMatchObject({ status: "limited", phrase: "Status limited" });
+    });
+    it("a recognised harness in front shows its mark and no status, even with live status", () => {
+      const live: LiveStatus = { state: "working", phrase: "Editing", since_ms: 0, recap: null, model: null, effort: null, context_pct: null, five_hour_pct: null, five_hour_resets_at: null, seven_day_pct: null, subagents: 0 };
+      for (const patch of [{}, { live }, { activity: "working" as const }])
+        expect(toRow(info({ foreground: fg("grok", "grok", "grok"), ...patch }), PROFILES)).toMatchObject({ agent: "grok", status: "none", phrase: "" });
     });
 
     it("no foreground keeps the shell's own mark", () => {
@@ -259,24 +288,22 @@ describe("toRow", () => {
     });
   });
 
-  describe("a manifest agent has no hooks to wait for", () => {
+  describe("an own agent has no hooks to wait for", () => {
     const fg = (program: string, agent: string) => ({ program, command_line: program, agent });
     it("a row without activity reads Status limited, not Status arrives with hooks", () => {
-      for (const agent of ["grok", "kimi", "aider"]) {
-        expect(toRow(info({ agent }), PROFILES), agent).toMatchObject({ status: "limited", phrase: "Status limited" });
-      }
+      expect(toRow(info({ agent: "mine" }), PROFILES)).toMatchObject({ status: "limited", phrase: "Status limited" });
     });
     it("a row with activity reads Working or Idle · Status limited", () => {
-      expect(toRow(info({ agent: "grok", activity: "working" }), PROFILES)).toMatchObject({ status: "working", phrase: "Working · Status limited" });
-      expect(toRow(info({ agent: "grok", activity: "idle" }), PROFILES)).toMatchObject({ status: "idle", phrase: "Idle · Status limited" });
+      expect(toRow(info({ agent: "mine", activity: "working" }), PROFILES)).toMatchObject({ status: "working", phrase: "Working · Status limited" });
+      expect(toRow(info({ agent: "mine", activity: "idle" }), PROFILES)).toMatchObject({ status: "idle", phrase: "Idle · Status limited" });
     });
     it("keeps the core's own note when it gives one", () => {
-      expect(toRow(info({ agent: "grok", status_note: "Grok 0.9 is older than Marshell knows" }), PROFILES).phrase).toBe("Grok 0.9 is older than Marshell knows");
+      expect(toRow(info({ agent: "mine", status_note: "Mine 0.9 is older than Marshell knows" }), PROFILES).phrase).toBe("Mine 0.9 is older than Marshell knows");
     });
-    it("a shell whose foreground is grok gets the same fallback", () => {
-      expect(toRow(info({ foreground: fg("grok", "grok") }), PROFILES)).toMatchObject({ agent: "grok", status: "limited", phrase: "Status limited" });
-      expect(toRow(info({ foreground: fg("grok", "grok"), activity: "working" }), PROFILES)).toMatchObject({ agent: "grok", status: "working", phrase: "Working · Status limited" });
-      expect(toRow(info({ foreground: fg("grok", "grok"), activity: "idle" }), PROFILES)).toMatchObject({ status: "idle", phrase: "Idle · Status limited" });
+    it("a shell whose foreground is an own agent gets the same fallback", () => {
+      expect(toRow(info({ foreground: fg("mine", "mine") }), PROFILES)).toMatchObject({ status: "limited", phrase: "Status limited" });
+      expect(toRow(info({ foreground: fg("mine", "mine"), activity: "working" }), PROFILES)).toMatchObject({ status: "working", phrase: "Working · Status limited" });
+      expect(toRow(info({ foreground: fg("mine", "mine"), activity: "idle" }), PROFILES)).toMatchObject({ status: "idle", phrase: "Idle · Status limited" });
     });
     it("leaves the copy of the adapters unchanged", () => {
       for (const agent of ["claude", "codex", "antigravity"]) {
@@ -304,6 +331,12 @@ describe("toRow", () => {
       expect(rowLabel(named[0]!, "comfortable")).toContain("Crush");
       expect(rowLabel(named[0]!, "comfortable")).not.toContain("Own agent");
       expect(rowLabel(named[1]!, "comfortable")).toContain("Own agent");
+    });
+    it("Aider typed into a shell shows the generic mark with Aider's name and no status", () => {
+      const typed = info({ foreground: { program: "aider", command_line: "aider", agent: "aider" } });
+      const [row] = nameAgents([toRow(typed, PROFILES)], [typed], [{ id: "aider", name: "Aider" }]);
+      expect(row).toMatchObject({ agent: "generic", agentName: "Aider", status: "none" });
+      expect(rowLabel(row!)).toContain("Aider.");
     });
   });
 

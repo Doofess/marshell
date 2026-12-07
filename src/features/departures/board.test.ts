@@ -128,3 +128,12 @@ describe("fitRows", () => {
     expect(fitRows(2000, { gate: [], others: [] })).toEqual({ gate: [], others: [], hidden: 0 });
   });
 });
+
+describe("a recognised harness on the board", () => {
+  const r = { id: "r1", name: "api", project: "my-app", projectKey: "my-app", agent: "grok", status: "none", phrase: "" } as const;
+  it("shows a dash for its status and the accessible name leaves the status out", () => {
+    const [b] = boardRows([r]);
+    expect(b!.statusText).toBe("–");
+    expect(boardRowLabel(b!)).toBe("api, my-app, Grok, waiting –, context –, –");
+  });
+});

@@ -1,10 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { GlyphKind } from "../../components/StatusGlyph/glyphs";
-import type { RowModel } from "../sidebar/types";
+import type { RowModel, RowStatus } from "../sidebar/types";
 
 export const FLASH_MS = 600;
 
-const ATTENTION: ReadonlySet<GlyphKind> = new Set(["needs-permission", "needs-question", "done-unseen", "done-seen", "error"]);
+const ATTENTION: ReadonlySet<RowStatus> = new Set(["needs-permission", "needs-question", "done-unseen", "done-seen", "error"]);
 
 /**
  * The rows whose status just changed into one that wants the user's eye. A turn that ends while its terminal is seen reads done-seen
@@ -12,12 +11,12 @@ const ATTENTION: ReadonlySet<GlyphKind> = new Set(["needs-permission", "needs-qu
  * the core's count of finished turns (`finished`, per row in `prevFinished`) went up: the sessions stream keeps only the latest
  * value, so a cycle can run between two snapshots and show as Done to Done. A rise is news, with the status the same or not.
  */
-export function attentionFlashes(prev: ReadonlyMap<string, GlyphKind> | null, rows: RowModel[], prevFinished: ReadonlyMap<string, number> = new Map()): string[] {
+export function attentionFlashes(prev: ReadonlyMap<string, RowStatus> | null, rows: RowModel[], prevFinished: ReadonlyMap<string, number> = new Map()): string[] {
   if (prev === null) return [];
   return rows.filter((row) => {
     const was = prev.get(row.id);
     if (row.muted || was === undefined || !ATTENTION.has(row.status)) return false;
-    const done = (kind: GlyphKind) => kind === "done-seen" || kind === "done-unseen";
+    const done = (kind: RowStatus) => kind === "done-seen" || kind === "done-unseen";
     const cycled = done(row.status) && done(was) && (row.finished ?? 0) > (prevFinished.get(row.id) ?? 0);
     if (was === row.status) return cycled;
     // Between the two Done checks nothing finished unless the count rose: the person looked (unseen to seen) or marked it unread (seen to unseen).
@@ -32,7 +31,7 @@ function cancel(flash: Flash) {
 }
 
 export function useRowFlash(rows: RowModel[]): RowModel[] {
-  const prev = useRef<ReadonlyMap<string, GlyphKind> | null>(null);
+  const prev = useRef<ReadonlyMap<string, RowStatus> | null>(null);
   const prevFinished = useRef<ReadonlyMap<string, number>>(new Map());
   const runs = useRef(new Map<string, Flash>());
   const [flashing, setFlashing] = useState<ReadonlySet<string>>(() => new Set());

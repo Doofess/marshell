@@ -11,6 +11,7 @@ import type { GlyphKind } from "../../components/StatusGlyph/glyphs";
 import { effectiveMode } from "../modes/sessionModes";
 import type { Detection } from "../onboarding/types";
 import type { RowModel } from "../sidebar/types";
+import { isRecognised } from "./recognised";
 
 /** The mark for a shell session, from its profile's family. A profile that no longer exists gets the generic program mark. */
 export function shellKind(profile: Profile | undefined): SessionKind {
@@ -108,7 +109,7 @@ export function planRing(infos: SessionInfo[], now = Date.now()): { pct: number;
 
 const isHookAgent = (agent: string): agent is HookAgent => agent === "claude" || agent === "codex" || agent === "antigravity";
 
-/** The agents with a Rust adapter. Any other agent is a manifest: Marshell writes no hooks for it, so there are none to wait for. */
+/** The agents with a Rust adapter. Any other agent (an own agent) is a manifest: Marshell writes no hooks for it, so there are none to wait for. A recognised harness is no manifest row: it has no status at all. */
 const isManifestAgent = (agent: string): boolean => !isHookAgent(agent);
 
 /** The pty fallback of an agent without live status: Working or Idle from its output, noted as limited. Undefined without activity. */
@@ -154,11 +155,15 @@ function rowOf(info: SessionInfo, profiles: Profile[], setup: Partial<Record<Hoo
   const profile = profiles.find((p) => p.id === info.profile_id);
   // The foreground only speaks for a shell that is running and not paused; a launched agent's row is its own.
   const fg = info.agent === null && info.state.kind === "running" && !info.paused ? info.foreground : null;
+  // A recognised harness, launched as one or typed into a shell: Marshell shows its mark and name, and no status.
+  const recognised = isRecognised(info.agent) || (fg !== null && isRecognised(fg.agent));
   const agent: SessionKind =
     fg !== null
       ? fg.agent !== null && isAgentId(fg.agent)
         ? fg.agent
-        : toolForProgram(fg.program)
+        : isRecognised(fg.agent)
+          ? "generic" // Aider and Crush have no mark of their own; `nameAgents` gives the row their name.
+          : toolForProgram(fg.program)
       : info.agent === null
         ? shellKind(profile)
         : isAgentId(info.agent)
@@ -185,6 +190,9 @@ function rowOf(info: SessionInfo, profiles: Profile[], setup: Partial<Record<Hoo
   if (info.state.kind === "ended") return { ...base, status: "ended", phrase: ENDED_PHRASE };
   if (info.state.kind === "exited") return { ...base, status: "ended", phrase: `Exited with code ${info.state.code}` };
   if (info.paused) return { ...base, status: "paused", phrase: "" };
+  // A recognised harness shows no status at all (docs/PLAN.md: no guessed status values; it gets a mark, colour, name and a stopped
+  // notice and nothing more), so a bell or a prompt guessed from its output changes nothing on its row either.
+  if (recognised) return { ...base, status: "none", phrase: "" };
   // A limited Needs you shows over live status too: on a live row only the core's "the agent shows its own prompt" sets
   // one (Antigravity's status line), and its hooks keep the row live meanwhile. A bell stays behind live status.
   if (info.attention !== null && (info.live === null || info.attention.limited === true)) {
@@ -228,7 +236,9 @@ export function nameAgents(rows: RowModel[], infos: SessionInfo[], agents: { id:
   if (agents === undefined) return rows;
   return rows.map((r) => {
     if (r.agent !== "generic") return r;
-    const id = infos.find((i) => i.tab_id === r.id)?.agent;
+    const found = infos.find((i) => i.tab_id === r.id);
+    // A harness typed into a shell is the shell row's foreground, not its agent.
+    const id = found?.agent ?? found?.foreground?.agent;
     const name = agents.find((a) => a.id === id)?.name;
     return name === undefined ? r : { ...r, agentName: name };
   });

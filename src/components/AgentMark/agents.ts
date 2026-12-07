@@ -77,15 +77,11 @@ export function critterSnapsToPixels(size: number): boolean {
 }
 
 /**
- * Cursor's logo is a solid cube with a pointer cut out of it (the two subpaths of its outline). Drawn apart, the cube
- * can stay still while the pointer moves: the pointer is cut out of the cube with a mask.
+ * The marks of the recognised harnesses that have a mark of their own (`crates/core/src/agents/recognised.rs`; Aider and Crush draw
+ * the generic one). Marshell reads no status of a recognised harness, so these marks never work: no loop, whatever `working` says.
  */
-const CURSOR_SPLIT = MARK_PATHS.cursor.indexOf("zm") + 1;
-export const CURSOR_CUBE = MARK_PATHS.cursor.slice(0, CURSOR_SPLIT);
-/** The pointer subpath, made absolute: the original starts with a relative `m-.603 1.176` from the cube's first point. */
-export const CURSOR_POINTER = `M21.503 6.856${MARK_PATHS.cursor.slice(MARK_PATHS.cursor.indexOf("L12.228"))}`;
+export const STILL_MARKS: readonly AgentId[] = ["copilot", "cursor", "opencode", "amp", "qwen", "grok", "kimi"];
 
-/** Amp's logo is three corner brackets and the custom agent's is a frame, a chevron and an underscore: separate shapes that can move on their own. */
+/** The custom agent's logo is a frame, a chevron and an underscore: separate shapes that can move on their own. */
 const SHAPES = /(?<=z)\s*(?=M)/;
-export const AMP_PIECES = MARK_PATHS.amp.split(SHAPES);
 export const GENERIC_PIECES = MARK_PATHS.generic.split(SHAPES);

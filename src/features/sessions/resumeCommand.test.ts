@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { RECOGNISED_IDS } from "./recognised";
 import { resumeCommand, sessionResumeCommand } from "./resumeCommand";
 
 describe("resumeCommand", () => {
@@ -29,24 +30,16 @@ describe("resumeCommand", () => {
   });
 });
 
-describe("resumeCommand for a manifest agent", () => {
-  it("is the manifest's command and continue arguments", () => {
-    expect(resumeCommand("grok", "PowerShell")).toBe("grok --continue");
-    expect(resumeCommand("amp", "PowerShell")).toBe("amp threads continue");
-    expect(resumeCommand("aider", "PowerShell")).toBe("aider --restore-chat-history");
-    expect(resumeCommand("cursor", "PowerShell")).toBe("cursor-agent --continue");
+describe("resumeCommand for a recognised harness or an own agent", () => {
+  it("has no resume text for any recognised harness, whatever the mode: only its name, as the plain command the core runs is its own to say", () => {
+    for (const id of RECOGNISED_IDS) {
+      expect(resumeCommand(id, "PowerShell"), id).toBe(id);
+      expect(resumeCommand(id, "pwsh", "bypass"), id).toBe(id);
+      expect(sessionResumeCommand({ agent: id, mode: "plan" }, "pwsh"), id).toBe(id);
+    }
   });
-  it("follows with the flags of the mode it started in, as the core does", () => {
-    expect(resumeCommand("grok", "pwsh", "bypass")).toBe("grok --continue --permission-mode bypassPermissions");
-    expect(resumeCommand("cursor", "pwsh", "manual")).toBe("cursor-agent --continue");
-    // A mode the manifest does not map adds nothing.
-    expect(resumeCommand("cursor", "pwsh", "auto-edit")).toBe("cursor-agent --continue");
-  });
-  it("shows only the name for an agent it has no manifest for, such as one of the person's own", () => {
+  it("shows only the name for an agent it has no command for, such as one of the person's own", () => {
     expect(resumeCommand("my-agent", "pwsh", "plan")).toBe("my-agent");
-  });
-  it("is the same through a session", () => {
-    expect(sessionResumeCommand({ agent: "grok", mode: null }, "pwsh")).toBe("grok --continue");
   });
 });
 

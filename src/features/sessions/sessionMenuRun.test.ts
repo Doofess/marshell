@@ -95,6 +95,11 @@ describe("Mode ▸ facts and focus", () => {
     expect(menuFacts("x", ctx()).agent).toBe(false);
   });
 
+  it("a recognised harness's tab offers no Mode, no Copy resume command and no Open in system terminal: it has no resume", () => {
+    const grok = { ...info("x"), agent: "grok" } as SessionInfo;
+    expect(menuFacts("x", ctx({ infos: [grok] })).agent).toBe(false);
+  });
+
   it("a shell promoted to an agent by its foreground has no Mode", () => {
     const promoted = { ...info("x"), agent: null, foreground: { program: "claude", command_line: "claude", agent: "claude" } } as SessionInfo;
     expect(menuFacts("x", ctx({ infos: [promoted] })).agent).toBe(false);

@@ -7,6 +7,7 @@ import type { Mode } from "../sidebar/types";
 import type { Endpoint } from "../../generated/Endpoint";
 import { sessions } from "../../lib/api/sessions";
 import { ENDED_FIRST, copyResumeCommand, openInSystemTerminal } from "./resumeActions";
+import { isRecognised } from "./recognised";
 import { offersModeChange, resumeBlockedReason } from "./resumeState";
 import { canMarkUnread, isUnread } from "./unread";
 
@@ -35,7 +36,8 @@ export function menuFacts(
   // Mode ▸ only when there is a mode to move to: an agent mapping one mode, or none, has nothing to offer.
   const otherMode = offered.some((m) => m !== info?.mode);
   return {
-    agent: info?.agent != null,
+    // A recognised harness has no resume command and no modes (can_continue is false for it), so its row offers neither.
+    agent: info?.agent != null && !isRecognised(info.agent),
     modeChangeable: otherMode && (row === undefined || offersModeChange(row, info)),
     // Not where the Resume bar would be disabled (its profile was removed): an item that can't apply is left out, never offered to fail.
     resumable: info !== undefined && info.state.kind !== "running" && resumeBlockedReason(info.profile_id, ctx.profiles) === undefined,

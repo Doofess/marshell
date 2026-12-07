@@ -169,3 +169,10 @@ describe("a repeated name is heard with its place", () => {
     expect(switchAnnouncement(row("needs-permission"))).toBe("payments · billing is waiting for your approval");
   });
 });
+
+describe("a recognised harness has no status to read", () => {
+  it("says its name and phrase, and no status word", () => {
+    const r = { id: "r1", name: "api", project: "my-app", projectKey: "my-app", agent: "grok", status: "none", phrase: "" } as const;
+    expect(statusSentence(r)).toBe("my-app · api.");
+  });
+});

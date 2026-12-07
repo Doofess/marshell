@@ -89,10 +89,10 @@ describe("SessionHeader", () => {
     expect(q).not.toContain("as Qwen Code last reported");
   });
 
-  it("says another agent's mode is the one the session started in, since a change inside that CLI is not tracked", () => {
+  it("says another agent's mode is the one the session started in, since a change inside that harness is not tracked", () => {
     const c = renderToStaticMarkup(<SessionHeader row={{ ...row("idle"), mode: "plan" }} />);
-    expect(c).toContain('aria-label="Started in Plan. A change made inside the CLI isn&#x27;t shown yet."');
-    expect(c).toContain('title="Started in Plan. A change made inside the CLI isn&#x27;t shown yet."');
+    expect(c).toContain('aria-label="Started in Plan. A change made inside the harness isn&#x27;t shown yet."');
+    expect(c).toContain('title="Started in Plan. A change made inside the harness isn&#x27;t shown yet."');
   });
   it("is a button that opens the mode menu when the window can restart, so its label is announced", () => {
     const b = renderToStaticMarkup(<SessionHeader row={row("working")} onMode={() => {}} />);

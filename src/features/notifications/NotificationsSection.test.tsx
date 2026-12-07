@@ -29,9 +29,17 @@ describe("NotificationsView", () => {
   it("starts its subheadings at h3, under the page's section heading", () => {
     expect(view()).toContain('<h3 class="notifications-dialog__name">Needs you</h3>');
   });
-  it("gives Needs you, Done and Error a Banner and a Sound switch each", () => {
+  it("gives Needs you, Done and stopped and Error a Banner and a Sound switch each", () => {
     const h = view();
-    for (const name of ["Needs you", "Done", "Error"]) expect(switchLabels(group(h, name))).toEqual(["Banner", "Sound"]);
+    for (const name of ["Needs you", "Done and stopped", "Error"]) expect(switchLabels(group(h, name))).toEqual(["Banner", "Sound"]);
+  });
+  it("says in the Done group's label and help that its switches also cover a recognised harness's stopped notice", () => {
+    const g = group(view(), "Done and stopped");
+    expect(g).toContain('<h3 class="notifications-dialog__name">Done and stopped</h3>');
+    expect(g).toContain("Also shown when a recognised harness stops.");
+    expect(g).toContain("Also plays when a recognised harness stops.");
+    // The other groups promise nothing about a harness.
+    for (const name of ["Needs you", "Error"]) expect(group(view(), name)).not.toContain("recognised harness");
   });
   it("gives Subagent done one Sound switch, off by default, with its help", () => {
     const g = group(view(), "Subagent done");
@@ -41,7 +49,7 @@ describe("NotificationsView", () => {
   });
   it("shows each switch in its saved state", () => {
     const h = view({ ...DEFAULTS, done: { banner: false, sound: true } });
-    expect(group(h, "Done").match(/checked=""/g)).toHaveLength(1);
+    expect(group(h, "Done and stopped").match(/checked=""/g)).toHaveLength(1);
   });
   it("renders the terminal alerts switch, on by default", () => {
     const h = view();

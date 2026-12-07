@@ -6,7 +6,7 @@ import { spokenLabel, terminalLabel } from "../sidebar/labels";
 
 /** A waiting request that is not the target: a 36 px one-liner, naming its terminal "billing · pwsh" as the card does (a screen reader also hears a repeated name's place). */
 export function LaneRow({ request, onJump }: { request: ApprovalRequest; onJump?: (request: ApprovalRequest) => void }) {
-  // A session asking for permission in its own terminal (Copilot CLI's every request) shows its row's phrase, not "Has a question".
+  // A session asking for permission in its own terminal (no request is held for it) shows its row's phrase, not "Has a question".
   const { detail } = request;
   const terminalPermission = request.asks === "permission" && detail.kind === "question";
   const isQuestion = detail.kind === "question" && !terminalPermission;

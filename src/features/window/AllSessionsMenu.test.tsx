@@ -76,3 +76,13 @@ describe("AllSessionsMenu: names and text agree", () => {
     expect(h.replace(/aria-label="[^"]*"/g, "")).not.toContain("2 of 3");
   });
 });
+
+describe("AllSessionsMenu: a recognised harness has no status", () => {
+  it("draws no glyph for it and names its mark with no status", () => {
+    const row = { id: "r1", name: "api", project: "my-app", projectKey: "my-app", agent: "grok", status: "none", phrase: "" } as const;
+    const h = renderToStaticMarkup(<AllSessionsMenu rows={[row]} />);
+    expect(h).not.toContain("status-glyph");
+    expect(h).toContain('. Grok."');
+    expect(h).not.toMatch(/Grok, /);
+  });
+});

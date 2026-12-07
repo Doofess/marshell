@@ -38,6 +38,9 @@ const catalogAgent = (over: Partial<CatalogAgent> & Pick<CatalogAgent, "id" | "n
   ...over,
 });
 const ALL_MODES: CatalogAgent["modes"] = ["bypass", "manual", "full-auto", "plan", "auto-edit"];
+/** A recognised harness as the core's catalog gives it (`crates/core/src/agents/recognised.rs`): the mark is the id, or generic for Aider and Crush. */
+const recognised = (id: string, name: string, cli: string, found = true): CatalogAgent =>
+  catalogAgent({ id, name, cli, mark: id === "aider" || id === "crush" ? "generic" : id, harness: "recognised", found, version: found ? "1.2.3" : null, prompt: { style: "none" }, modes: [], can_continue: false });
 const adapter = (id: string, name: string): CatalogAgent => catalogAgent({ id, name, adapter: true, modes: ALL_MODES });
 const DEEPSEEK = { id: "deepseek", name: "DeepSeek", agent: "claude", mark: "deepseek", problem: null };
 const catalogWith = (agents: CatalogAgent[], presets: AgentCatalog["presets"] = [DEEPSEEK]): AgentCatalog => ({ agents, presets });
@@ -45,41 +48,48 @@ const CATALOG = catalogWith([
   adapter("claude", "Claude Code"),
   adapter("codex", "Codex"),
   adapter("antigravity", "Antigravity"),
-  // A recognised harness since #360: no adapter, no modes, and named by its catalog entry.
-  catalogAgent({ id: "qwen", name: "Qwen Code", cli: "Qwen Code", mark: "qwen", prompt: { style: "none" } }),
-  catalogAgent({ id: "grok", name: "Grok", cli: "Grok Build", modes: ALL_MODES }),
-  catalogAgent({ id: "cursor", name: "Cursor", modes: ["plan", "bypass", "manual"] }),
-  catalogAgent({ id: "opencode", name: "opencode", modes: [], prompt: { style: "flag", flag: "--prompt" } }),
-  catalogAgent({ id: "amp", name: "Amp", prompt: { style: "none" }, modes: ["bypass"] }),
-  catalogAgent({ id: "kimi", name: "Kimi", prompt: { style: "none" }, modes: ["manual", "plan", "full-auto", "bypass"] }),
-  catalogAgent({ id: "aider", name: "Aider", found: false, prompt: { style: "none" }, modes: ["manual", "bypass"] }),
-  catalogAgent({ id: "crush", name: "Crush", mark: "generic", prompt: { style: "none" }, modes: ["manual", "bypass"] }),
+  // A recognised harness, as the core sends it since #360: no adapter, no modes, no prompt, no Resume, a version it doesn't show.
+  recognised("qwen", "Qwen", "Qwen Code"),
+  recognised("grok", "Grok", "Grok Build"),
+  recognised("cursor", "Cursor", "Cursor CLI"),
+  recognised("opencode", "opencode", "opencode"),
+  recognised("amp", "Amp", "Amp"),
+  recognised("kimi", "Kimi", "Kimi Code CLI"),
+  recognised("aider", "Aider", "Aider", false),
+  recognised("crush", "Crush", "Crush"),
+  // An own agent keeps what the person's `agents.json` gives it: modes and a first prompt.
+  catalogAgent({ id: "mine", name: "Mine", own: true, mark: "generic", modes: ["plan", "bypass", "manual"] }),
 ]);
 
 describe("liveAgents from the catalog", () => {
   const programs = liveAgents(CATALOG);
   const byId = (id: string) => programs.find((p) => p.id === id)!;
   it("lists every catalog agent in the catalog's order, then the preset: the shell's own answer says which it has", () => {
-    expect(programs.map((p) => p.id)).toEqual(["claude", "codex", "antigravity", "qwen", "grok", "cursor", "opencode", "amp", "kimi", "aider", "crush", "preset:deepseek"]);
+    expect(programs.map((p) => p.id)).toEqual(["claude", "codex", "antigravity", "qwen", "grok", "cursor", "opencode", "amp", "kimi", "aider", "crush", "mine", "preset:deepseek"]);
   });
-  it("labels a manifest agent by its catalog name and CLI, and keeps the adapters' own labels", () => {
+  it("labels a recognised harness by its catalog name and CLI, and keeps the adapters' own labels", () => {
     expect(byId("grok")).toMatchObject({ label: "Grok", cli: "Grok Build", group: "Agents", kind: "grok" });
     expect(byId("claude")).toMatchObject({ label: "Claude", cli: "Claude Code" });
     expect(byId("antigravity")).toMatchObject({ label: "Antigravity", cli: "Antigravity CLI" });
-    expect(byId("qwen")).toMatchObject({ label: "Qwen Code", cli: "Qwen Code", kind: "qwen", modes: [], noFirst: true });
+    expect(byId("qwen")).toMatchObject({ label: "Qwen", cli: "Qwen Code", kind: "qwen", modes: [], noFirst: true });
   });
 
-  it("hides the first-prompt box for a CLI that takes no first prompt, and only for those", () => {
-    for (const id of ["kimi", "crush", "amp"]) expect(byId(id).noFirst, id).toBe(true);
-    for (const id of ["claude", "grok", "cursor", "opencode"]) expect(byId(id).noFirst, id).toBeUndefined();
-    const aider = liveAgents(catalogWith([catalogAgent({ id: "aider", name: "Aider", prompt: { style: "none" } })], []));
-    expect(aider[0]!.noFirst).toBe(true);
+  it("a recognised harness has no mode, no first-prompt box and no version, even when a stale entry gives it some", () => {
+    for (const id of ["qwen", "grok", "cursor", "opencode", "amp", "kimi", "aider", "crush"]) {
+      expect(byId(id), id).toMatchObject({ modes: [], noFirst: true });
+      expect(byId(id), id).not.toHaveProperty("version");
+    }
+    const stale = liveAgents(catalogWith([{ ...recognised("grok", "Grok", "Grok Build"), modes: ALL_MODES, prompt: { style: "positional" }, can_continue: true }], []));
+    expect(stale[0]).toMatchObject({ modes: [], noFirst: true });
   });
-  it("offers only the modes the manifest maps, in MODES order, and none for opencode", () => {
-    expect(byId("cursor").modes).toEqual(["manual", "plan", "bypass"]);
-    expect(byId("grok").modes).toEqual(["manual", "plan", "auto-edit", "full-auto", "bypass"]);
-    expect(byId("amp").modes).toEqual(["bypass"]);
-    expect(byId("opencode").modes).toEqual([]);
+  it("hides the first-prompt box for a CLI that takes no first prompt, and only for those", () => {
+    expect(byId("mine").noFirst).toBeUndefined();
+    for (const id of ["claude", "codex", "antigravity"]) expect(byId(id).noFirst, id).toBeUndefined();
+    const own = liveAgents(catalogWith([catalogAgent({ id: "mine", name: "Mine", own: true, prompt: { style: "none" } })], []));
+    expect(own[0]!.noFirst).toBe(true);
+  });
+  it("offers an own agent only the modes its entry maps, in MODES order", () => {
+    expect(byId("mine").modes).toEqual(["manual", "plan", "bypass"]);
     expect(byId("claude").modes).toEqual(["manual", "plan", "auto-edit", "full-auto", "bypass"]);
   });
   it("marks an agent with its own mark, or the generic one when the catalog names a mark the app has none for", () => {
@@ -130,17 +140,15 @@ describe("starting from the catalog's programs", () => {
     expect(startProblem(choice("claude"), withProblem)).toBeUndefined();
     expect(startProblem(choice("profile:cmd"), withProblem)).toBeUndefined();
   });
-  it("sends no prompt to a CLI that takes none, even with text typed before switching to it", () => {
-    for (const id of ["kimi", "amp", "crush"]) expect(launchRequest(choice(id), "fix it", programs, DOC, PROJECTS, SIZE), id).not.toHaveProperty("prompt");
-    expect(launchRequest(choice("grok"), "fix it", programs, DOC, PROJECTS, SIZE).prompt).toBe("fix it");
+  it("sends a recognised harness only its id, with no prompt typed before switching to it and no mode", () => {
+    for (const id of ["qwen", "grok", "cursor", "opencode", "amp", "kimi", "aider", "crush"]) {
+      const req = launchRequest({ ...choice(id), mode: "plan" }, "fix it", programs, DOC, PROJECTS, SIZE);
+      expect(req, id).toEqual({ agent: id, profile_id: "pwsh", cwd: "C:/dev/my-app", cols: 120, rows: 30, elevated: false });
+    }
   });
-  it("sends a mode the manifest maps, falls back to the first one it maps, and sends none when it maps none", () => {
-    expect(launchRequest({ ...choice("grok"), mode: "plan" }, "", programs, DOC, PROJECTS, SIZE).mode).toBe("plan");
-    expect(launchRequest({ ...choice("cursor"), mode: "auto-edit" }, "", programs, DOC, PROJECTS, SIZE).mode).toBe("manual");
-    expect(launchRequest({ ...choice("amp"), mode: "manual" }, "", programs, DOC, PROJECTS, SIZE).mode).toBe("bypass");
-    const opencode = launchRequest({ ...choice("opencode"), mode: "plan" }, "", programs, DOC, PROJECTS, SIZE);
-    expect(opencode).not.toHaveProperty("mode");
-    expect(opencode.agent).toBe("opencode");
+  it("sends an own agent a mode its entry maps, falls back to the first one it maps, and its first prompt", () => {
+    expect(launchRequest({ ...choice("mine"), mode: "plan" }, "go", programs, DOC, PROJECTS, SIZE)).toMatchObject({ agent: "mine", mode: "plan", prompt: "go" });
+    expect(launchRequest({ ...choice("mine"), mode: "auto-edit" }, "", programs, DOC, PROJECTS, SIZE).mode).toBe("manual");
   });
   it("sends the adapters exactly what it did", () => {
     expect(launchRequest({ ...choice("codex"), mode: "plan" }, "go", programs, DOC, PROJECTS, SIZE)).toEqual({ agent: "codex", profile_id: "pwsh", cwd: "C:/dev/my-app", mode: "plan", prompt: "go", cols: 120, rows: 30, elevated: false });

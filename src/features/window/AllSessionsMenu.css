@@ -52,8 +52,14 @@
   font: inherit;
   text-align: start;
 }
-.all-sessions__row > .status-glyph {
+.all-sessions__row > .status-glyph,
+.all-sessions__row > .all-sessions__no-status {
   grid-area: glyph;
+}
+/* A recognised harness has no status: the column stays as wide as a glyph so the names line up. */
+.all-sessions__no-status {
+  inline-size: 16px;
+  block-size: 16px;
 }
 .all-sessions__stripe {
   position: absolute;

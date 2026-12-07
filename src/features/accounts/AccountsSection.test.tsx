@@ -32,9 +32,10 @@ describe("AccountsView", () => {
     expect(h).not.toContain("Sign in to");
     expect(h).toContain("Check again");
   });
-  it("says so when no CLI is found, with no Check again", () => {
+  it("says so when no supported harness is found, with no Check again, in the glossary's word", () => {
     const h = view([]);
-    expect(h).toContain("No agent CLI is installed, so there is nothing to sign in to.");
+    expect(h).toContain("No supported harness is installed, so there is nothing to sign in to.");
+    expect(h).not.toContain("agent CLI");
     expect(h).not.toContain("Check again");
   });
   it("shows Checking… and disables Check again while checking", () => {
