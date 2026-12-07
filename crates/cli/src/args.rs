@@ -25,9 +25,9 @@ Commands:
                       Open a web address or a file as a tab in a terminal's side pane, in the background. An
                       address starts with http:// or https://; anything else is a file. --terminal defaults
                       to the terminal the command runs in.
-  uninstall [--yes]   Take Marshell's hooks and its marshell skill out of each agent CLI's files, in
-                      Windows and in each WSL distro (which it may start), and remove the program folder
-                      <home>/bin. Shows what changes first and asks; --yes skips the question.
+  uninstall [--yes]   Take Marshell's hooks and its marshell skill out of each supported harness's files,
+                      in Windows and in each WSL distro (which it may start), and remove the program
+                      folder <home>/bin. Shows what changes first and asks; --yes skips the question.
 
 Options:
   --help, -h          Show this text.
@@ -276,6 +276,13 @@ mod tests {
     #[test]
     fn no_arguments_is_a_usage_error() {
         assert_eq!(parse(&args(&[])), Err(USAGE.to_string()));
+    }
+
+    /// Spec #353 story 19, slice #350 decision 12: the help says "harness" where it said "agent CLI" or a bare "CLI".
+    #[test]
+    fn the_help_says_harness() {
+        assert!(!USAGE.contains("CLI"), "{USAGE}");
+        assert!(USAGE.contains("each supported harness's files"), "{USAGE}");
     }
 
     #[test]
