@@ -4,7 +4,7 @@ import type { CliId } from "../onboarding/types";
 import type { Mode } from "../sidebar/types";
 
 /**
- * Session modes: Marshell sets the mode, the same five for every agent CLI (docs/PLAN.md "Session modes"). With Marshell's
+ * Session modes: Marshell sets the mode, the same five for every supported harness (docs/PLAN.md "Session modes"). With Marshell's
  * permission hook on, a session starts in its CLI's strictest native mode, so every request reaches the hook, and the hook
  * answers by the mode; only Plan and a CLI's own classifier (Full auto) need the native mode itself. With the hook off, each mode
  * is the CLI's own launch flag. A risky request gets a card in every mode. Flags checked against `--help` of Claude Code,
@@ -34,18 +34,19 @@ export type Launch = { args: string[]; native: boolean };
 /** What a permission request touches: an edit (inside the project or not), a command, a fetch, an MCP tool. */
 export type Request = { kind: "edit" | "command" | "fetch" | "mcp" | "other"; inProject: boolean };
 
-/** Claude Code, Codex and Antigravity are the agents with an adapter; every other agent is a manifest and has no entry below. */
+/** Claude Code, Codex and Antigravity are the supported harnesses, the ones with an adapter; every other agent has no entry below. */
 const isAdapter = (cli: string): cli is CliId => cli === "claude" || cli === "codex" || cli === "antigravity";
 
 /**
- * The modes a running session can switch to: the five for an adapter, a manifest agent's mapped ones from the catalog, and none
- * for a manifest agent the catalog doesn't list (or no catalog), since the core refuses a mode it can't map.
+ * The modes a running session can switch to: the five for a supported harness, none for a recognised one (it starts with its
+ * plain command, and the core restarts it so), an own agent's mapped ones from the catalog, and none for an agent the catalog
+ * doesn't list (or no catalog), since the core refuses a mode it can't map.
  */
 export function offeredModes(agent: string | null | undefined, catalog: AgentCatalog | null): Mode[] {
   if (!agent) return [];
   if (isAdapter(agent)) return MODES;
   const entry = catalog?.agents.find((a) => a.id === agent);
-  return entry ? catalogModes(entry.modes) : [];
+  return entry && entry.harness !== "recognised" ? catalogModes(entry.modes) : [];
 }
 
 const STRICT: Record<CliId, string[]> = {
@@ -92,7 +93,7 @@ const KEEPS_NATIVE: Mode[] = ["plan", "full-auto"];
 
 /**
  * How to start a CLI in a mode. With the hook on, the strictest start unless the mode needs the CLI's own; null when the mode can't be had.
- * A manifest agent's flags live in its manifest and the core adds them, so there is none to give for it here.
+ * An own agent's flags live in its manifest and the core adds them, and a recognised harness has none, so there is none to give for either here.
  */
 export function launchArgs(cli: string, mode: Mode, hooksOn: boolean): Launch | null {
   if (!isAdapter(cli)) return null;
@@ -128,7 +129,8 @@ export function decide(cli: CliId, mode: Mode, request: Request, risky: boolean)
 
 /**
  * Changing mode mid-session: instant when only Marshell's answer changes, native when the CLI's own mode must change too.
- * A manifest agent has no Marshell hook, so a mode it maps (`offered`, from the catalog) is always native and any other is unavailable.
+ * An own agent has no Marshell hook, so a mode it maps (`offered`, from the catalog) is always native and any other is unavailable;
+ * a recognised harness is offered none (`offeredModes`).
  */
 export function switchKind(cli: string, from: Mode, to: Mode, hooksOn: boolean, offered?: readonly Mode[]): "instant" | "native" | "unavailable" {
   if (!isAdapter(cli)) return offered?.includes(to) ? "native" : "unavailable";
