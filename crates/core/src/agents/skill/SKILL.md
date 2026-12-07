@@ -1,6 +1,6 @@
 ---
 name: marshell
-description: "Use inside a Marshell terminal (MARSHELL_TAB_ID is set) when the person asks to list, start, message or bring forward Marshell terminals, to hand work to another agent CLI in a new Marshell terminal, or to show a web page or a file in the side pane."
+description: "Use inside a Marshell terminal (MARSHELL_TAB_ID is set) when the person asks to list, start, message or bring forward Marshell terminals, to hand work to another harness in a new Marshell terminal, or to show a web page or a file in the side pane."
 ---
 
 # Marshell

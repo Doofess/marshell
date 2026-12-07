@@ -192,6 +192,15 @@ mod tests {
         }
     }
 
+    /// Spec #353 story 19 and slice #350 decision 12: the skill's description says "harness", the glossary's word.
+    #[test]
+    fn the_skill_says_harness_not_agent_cli() {
+        let description = SKILL_TEXT.lines().nth(2).unwrap();
+        assert!(description.starts_with("description: "), "{description}");
+        assert!(description.contains("to hand work to another harness"), "{description}");
+        assert!(!SKILL_TEXT.contains("agent CLI"));
+    }
+
     #[test]
     fn the_shipped_alpha_1_text_is_a_previous_one() {
         assert!(PREVIOUS.contains(&ALPHA_1));
