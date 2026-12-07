@@ -574,6 +574,18 @@ describe('the scout, live checker, merger, test runner and reviewer (#261)', () 
     assert.match(body, /AGENTS\.md/);
   });
 
+  test("behaviour a ticket doesn't name stays: a builder asks in its report, and a review grades the change in its next tier", () => {
+    // Why: on #360 a builder short of context dropped detection, relabelled history and removed a protocol field, none
+    // of them in its ticket (2026-12-07). The loop keeps what the ticket is silent on; AGENTS.md's next tier, and the
+    // reviewer's Important line that restates it, grade a branch that doesn't.
+    const step = loopSkill().split('\n').find((line) => line.startsWith('3. **Build**'));
+    assert.ok(step.includes('existing behaviour stays') && step.includes('report'), "step 3 keeps what the ticket doesn't name");
+    const next = readFileSync(path.join(ROOT, 'AGENTS.md'), 'utf8').split(/\r?\n/).find((line) => line.trim().startsWith('- next:'));
+    assert.ok(next && next.includes("its ticket doesn't name"), "AGENTS.md's next tier");
+    const important = agents['marshell-reviewer'].body.split('\n').find((line) => line.startsWith('- **Important:**'));
+    assert.ok(important && important.includes("its ticket doesn't name"), "marshell-reviewer's Important line");
+  });
+
   test('a resumed scout, live checker or merger first confirms where it works', () => {
     for (const name of ['scout', 'live-checker', 'merger']) {
       const resumed = agents[name].body.split('\n').find((line) => /resume/i.test(line));
