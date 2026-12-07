@@ -1446,8 +1446,16 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_bad_home_variable_does_not_close_the_others() {
-        let given = [("CODEX_HOME", r"D:\"), ("CLAUDE_CONFIG_DIR", r"D:\w\cl")];
-        assert_eq!(moved_agent_homes(&vars(&given)), vec![PathBuf::from(r"D:\w\cl")]);
+        // `CLAUDE_CONFIG_DIR` is read first, so the bad one comes before the good one: a drive root, and a value that
+        // isn't usable at all.
+        for bad in [r"D:\", r"D:\a\..\b"] {
+            let given = [("CLAUDE_CONFIG_DIR", bad), ("CODEX_HOME", r"D:\w\cx")];
+            assert_eq!(
+                moved_agent_homes(&vars(&given)),
+                vec![PathBuf::from(r"D:\w\cx")],
+                "{bad}"
+            );
+        }
     }
 
     /// A home on a network share or in a WSL distro is not opened this way: a distro's agent folders have their own
@@ -1613,6 +1621,21 @@ mod tests {
         assert_eq!(homes.wide, vec![wide("CODEX_HOME", r"D:\w", Holds::Profile)]);
     }
 
+    /// Marshell's home inside the profile (`~/.marshell`): a variable naming the profile holds Marshell's home, yet it
+    /// is the profile, which stays open (rule 1 before rule 3).
+    #[cfg(windows)]
+    #[test]
+    fn a_home_variable_naming_the_profile_that_holds_marshells_home_stays_open() {
+        let homes = agent_homes_as(
+            &vars(&[("CODEX_HOME", r"D:\u\me")]),
+            &|p| p.to_path_buf(),
+            &[PathBuf::from(r"D:\u\me")],
+            Some(Path::new(r"D:\u\me\.marshell")),
+        );
+        assert_eq!(homes.open, vec![PathBuf::from(r"D:\u\me")]);
+        assert!(homes.wide.is_empty());
+    }
+
     #[cfg(windows)]
     #[test]
     fn case_and_a_trailing_separator_do_not_hide_a_wide_home() {
@@ -1722,10 +1745,11 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_wide_home_does_not_close_the_others() {
-        let given = [("CODEX_HOME", r"D:\u"), ("CLAUDE_CONFIG_DIR", r"D:\w\cl")];
+        // `CLAUDE_CONFIG_DIR` is read first, so the wide one comes before the open one.
+        let given = [("CLAUDE_CONFIG_DIR", r"D:\u"), ("CODEX_HOME", r"D:\w\cx")];
         let homes = homes_of(&given, &[r"D:\u\me"]);
-        assert_eq!(homes.open, vec![PathBuf::from(r"D:\w\cl")]);
-        assert_eq!(homes.wide, vec![wide("CODEX_HOME", r"D:\u", Holds::Profile)]);
+        assert_eq!(homes.open, vec![PathBuf::from(r"D:\w\cx")]);
+        assert_eq!(homes.wide, vec![wide("CLAUDE_CONFIG_DIR", r"D:\u", Holds::Profile)]);
     }
 
     #[cfg(windows)]
@@ -2326,8 +2350,9 @@ mod tests {
             counted(&dev)
         );
         assert_eq!(dev.check(&target.join("hooks.json")), Err(Refusal::DevBuild));
-        // The other roots still count.
+        // The other roots still count, the one after `CODEX_HOME` (the scratch profile) included.
         assert!(dev.check(&l.var("CLAUDE_CONFIG_DIR").join("settings.json")).is_ok());
+        assert!(dev.check(&l.var(PROFILE_VAR).join(".gemini").join("x.json")).is_ok());
     }
 
     /// `~/.codex` is a junction to a folder that is gone, spelt by its volume (`\\?\Volume{…}\…\dotfiles\codex`), which
