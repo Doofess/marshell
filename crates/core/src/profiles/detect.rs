@@ -910,8 +910,14 @@ pub(crate) fn line_argv_with_end(profile: &Profile, line: String, secret: &str) 
         // (`$E`), so a second cmd, reading nothing, draws the mark as its prompt once and ends. The mark ends in ST
         // (`$E\`), since `prompt` has no bell; `$E[A` takes back the line break cmd draws before a prompt, so the screen
         // is as it was. Not `\` last: the argv's quoting would double a trailing backslash. Known limit: `%ERRORLEVEL%`
-        // then reads the second cmd's 0, not the harness's code; keeping it needs `/v:on` in the person's shell.
-        ShellFamily::Cmd => format!("%ComSpec% /d /c {line} & %ComSpec% /d /k prompt $E]{mark}$E\\$E[A<nul"),
+        // then reads the second cmd's 0, not the harness's code; keeping it needs `/v:on` in the person's shell. The
+        // limit is recorded in #353. Both cmds by their full path under `%SystemRoot%`: COMSPEC can name another
+        // program, under a folder with a space the line can't quote, and a bare `cmd.exe` is looked for in the project
+        // folder first.
+        ShellFamily::Cmd => {
+            let cmd = r"%SystemRoot%\System32\cmd.exe";
+            format!("{cmd} /d /c {line} & {cmd} /d /k prompt $E]{mark}$E\\$E[A<nul")
+        }
         ShellFamily::Posix | ShellFamily::Wsl => format!(r"{line}; printf '\033]{mark}\007'"),
     };
     line_argv(profile, line)
@@ -2329,7 +2335,10 @@ mod tests {
                 "cmd.exe",
                 "/d",
                 "/k",
-                r"%ComSpec% /d /c tool go & %ComSpec% /d /k prompt $E]633;P;MarshellEnd=0f3a$E\$E[A<nul"
+                concat!(
+                    r"%SystemRoot%\System32\cmd.exe /d /c tool go & ",
+                    r"%SystemRoot%\System32\cmd.exe /d /k prompt $E]633;P;MarshellEnd=0f3a$E\$E[A<nul"
+                )
             ]
         );
         // POSIX shells and WSL: before the shell replaces itself.

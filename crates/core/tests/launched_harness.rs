@@ -608,6 +608,22 @@ async fn ctrl_c_at_cmds_terminate_batch_job_prompt_still_reads_as_exited() {
     }
 }
 
+#[tokio::test]
+async fn cmd_launches_whatever_comspec_says() {
+    // COMSPEC can name another command processor, under a folder with a space (Take Command in Program Files). The
+    // launch must not run through it: the stand-in still runs, and its end is still seen.
+    let mut profile = cmd();
+    profile.env = vec![("COMSPEC".into(), r"C:\Program Files\JPSoft\TCMD35\tcc.exe".into())];
+    let f = fixture(vec![profile]);
+    let tab = create(&f, "cmd", "plan", serde_json::json!({})).await;
+    let (running_seen, exited) = follow(&f.state, &tab, Duration::from_secs(20)).await;
+    let text = screen(&f.state, &tab);
+    stop(&f.state, &tab);
+    assert!(running_seen, "the stand-in never ran; screen {text:?}");
+    assert!(exited, "the value never said exited; screen {text:?}");
+    assert!(!text.contains("not recognized"), "{text:?}");
+}
+
 /// A process started in a new process group ignores Ctrl+C, and so do its children: a test run under such a parent
 /// (a wrapper that starts cargo) would see no Ctrl+C in its shells. The app is started without one.
 fn allow_ctrl_c_in_children() {
