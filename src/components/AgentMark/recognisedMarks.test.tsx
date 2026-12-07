@@ -38,9 +38,11 @@ describe("the recognised harnesses' marks (#361)", () => {
         expect(html, `${mark} working=${working}`).not.toMatch(/agent-mark__(charge|pieces|cursor|parts|leg)/);
       }
     });
-    it.skipIf(mark === "generic")(`gives ${id}'s mark no working rule in motion.css`, () => {
-      expect(motion).not.toContain(`data-agent="${mark}"`);
-    });
+    // Aider and Crush's generic mark keeps its loop for the person's own agents, so only the marks of their own have none.
+    if (mark !== "generic")
+      it(`gives ${id}'s mark no working rule in motion.css`, () => {
+        expect(motion).not.toContain(`data-agent="${mark}"`);
+      });
     it(`draws ${id}'s mark in forced colours: one current colour, never a literal one or an opt-out`, () => {
       const html = renderToStaticMarkup(<AgentMark agent={mark as SessionKind} label={name} />);
       expect(html).toContain('fill="currentColor"');
