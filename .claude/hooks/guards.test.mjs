@@ -13,14 +13,14 @@ const WIN = process.platform === "win32";
 
 // ---- reasons, copied verbatim from the plan's tables -------------------------------------------------------------
 const R = {
-  S1: "Stop processes by PID only, after listing the tree: real agent CLIs run on this machine (SCOPE.md).",
+  S1: "Stop processes by PID only, after listing the tree: real harnesses run on this machine (SCOPE.md).",
   S2: "Don't delete a variable-built path recursively. Use a literal scratch path, and ask before cleaning scratch folders.",
   S3: 'The stash is shared with other sessions. Use a WIP commit, or git stash push -u -m "<tag>" and apply by SHA.',
   S3D: "The stash is shared by every session and worktree, so clear or an unnamed drop can destroy another session's work. Drop a stash by its SHA, and only your own.",
   S4: "Credential files and the real Marshell token are off limits (SCOPE.md). A live check reads its scratch home's token.",
   S5: "Don't name a test binary like a real CLI. Use a name like codex-marshell-test.exe.",
   S6: "The app starts only in a live check, with MARSHELL_HOME, MARSHELL_DEFAULT_FOLDER, MARSHELL_DOWNLOADS, MARSHELL_CLAUDE_SETTINGS, CLAUDE_CONFIG_DIR, CODEX_HOME, COPILOT_HOME, QWEN_HOME and USERPROFILE set to scratch folders (AGENTS.md), each exported or set on the start itself: run .claude/skills/marshell-live-check/live-check.ps1 start, as the marshell-live-check skill says.",
-  S6U: "marshell uninstall with --yes, -y or piped input writes the real agent CLI configs, Codex's ~/.agents skill, ~/.gemini and the WSL distros, which no scratch variable fully redirects, so no session runs it. Plain marshell uninstall only shows what would change; the uninstall code is tested in-process with temporary homes.",
+  S6U: "marshell uninstall with --yes, -y or piped input writes the real harness configs, Codex's ~/.agents skill, ~/.gemini and the WSL distros, which no scratch variable fully redirects, so no session runs it. Plain marshell uninstall only shows what would change; the uninstall code is tested in-process with temporary homes.",
   S7: "This can't be undone. Confirm with the user first.",
   S8: "Run cargo fmt --all before a Rust commit.",
   S9: `Run agy only through the agy-ask skill's script (node .claude/skills/agy-ask/run.mjs <brief file> <output file>), which starts it read-only with no shell; from the shell itself only agy --version, --help or models. Text that mentions agy is fine as a message: -m, --grep, --title or --body, or a quoted heredoc, in git commit, tag, notes, log or show, or gh pr or issue. To search for the word, use the Grep tool.`,
@@ -165,7 +165,7 @@ function scratchPs(over = {}) {
 }
 const SCRATCH_BASH = scratchBash();
 const SCRATCH_PS = scratchPs();
-// The cargo-lock wrapper as AGENTS.md gives it to the other agent CLIs, and as route-cargo.mjs writes it.
+// The cargo-lock wrapper as AGENTS.md gives it to the other harnesses, and as route-cargo.mjs writes it.
 const LOCK = `node '${fwd(path.join(HERE, "cargo-lock.mjs"))}'`;
 const monitor = (command, opts = {}) => shell(command, { ...opts, tool: "Monitor" });
 
@@ -645,7 +645,7 @@ describe("S6: the whole scratch set, each variable set and not a real home", () 
     test(`PowerShell: ${name} = ${v.realPs}`, () => denied(ps(`${scratchPs({ [name]: v.realPs })} ${LOCK} pnpm tauri dev`), R.S6));
     test(`Monitor: ${name} missing`, () => denied(monitor(`${scratchBash({ [name]: undefined })} marshell new --start`), R.S6));
   }
-  // The other agent CLIs' folders, and Codex's skills folder, are real homes whichever variable names them.
+  // The other harnesses' folders, and Codex's skills folder, are real homes whichever variable names them.
   for (const real of ["~/.gemini", "~/.qwen", "~/.agents", "~/.codex/sessions", "~"]) {
     test(`Bash: MARSHELL_HOME=${real}`, () => denied(shell(`${scratchBash({ MARSHELL_HOME: real })} pnpm tauri dev`), R.S6));
   }

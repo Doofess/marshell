@@ -154,7 +154,7 @@ const LOOP = 'ticket-loop';
 const AREA_AGENTS = {
   'shell-builder': ['sonnet', 'high', [TDD, DESIGN, LOOP], ['shell', 'launcher', 'palette', 'sidebar', 'settings', 'onboarding']],
   'side-pane-builder': ['sonnet', 'high', [TDD, DESIGN, LOOP], ['side pane', 'browser', 'pdf', 'editor', 'files', 'changes', 'github']],
-  'adapters-builder': ['opus', 'high', [TDD, LOOP], ['agent cli', 'detect', 'launch', 'hooks', 'transcript', 'instruction files']],
+  'adapters-builder': ['opus', 'high', [TDD, LOOP], ['harness', 'detect', 'launch', 'hooks', 'transcript', 'instruction files']],
   'config-builder': ['opus', 'high', [TDD, DESIGN, LOOP], ['config service', 'doctor', 'instruction library', 'managed files']],
   'core-builder': ['opus', 'high', [TDD, LOOP], ['pty', 'conpty', 'terminal', 'local api', 'guard', 'persistence']],
   'release-builder': ['opus', 'high', [TDD, LOOP], ['installer', 'release', 'workflows', 'owner approved']],
@@ -1125,7 +1125,7 @@ describe('the instruction files agree with each other and with what the setup do
   });
 
   test("AGENTS.md names ci.yml as CI's list instead of restating it", () => {
-    // Why: three copies of CI's list disagreed (SIM 0006 attempt 3); other agent CLIs read AGENTS.md alone.
+    // Why: three copies of CI's list disagreed (SIM 0006 attempt 3); other harnesses read AGENTS.md alone.
     const line = readFileSync(path.join(ROOT, 'AGENTS.md'), 'utf8')
       .split(/\r?\n/)
       .find((l) => l.startsWith('CI '));
@@ -1160,7 +1160,7 @@ describe('the instruction files agree with each other and with what the setup do
 
   test("Antigravity's always-on rule points at AGENTS.md, and every path it names exists", () => {
     // Why: it named an adapter file that never existed and sent Antigravity to PLAN.md and BRIEF.md alone; AGENTS.md
-    // sends every agent CLI to the spec issues, GLOSSARY.md and the ADRs.
+    // sends every harness to the spec issues, GLOSSARY.md and the ADRs.
     const rule = readFileSync(path.join(ROOT, '.agents', 'rules', 'marshell-development.md'), 'utf8');
     assert.match(rule, /^trigger: always_on$/m);
     assert.ok(rule.includes('`AGENTS.md`'));
@@ -1317,5 +1317,19 @@ describe("each agent's colour (owner's request, 2026-12-05)", () => {
       assert.notEqual(colourOf(name), merger, `${name} and merger`);
     }
     assert.notEqual(colourOf('setup-writer'), colourOf('docs-writer'), 'the two writers');
+  });
+});
+
+describe('the harness wording (#368)', () => {
+  test("no setup file calls the harnesses by the name GLOSSARY.md avoids", () => {
+    // Why: GLOSSARY.md's word is "harness", and it lists the old name under Avoid (spec #353). Vendored folders keep
+    // their upstream text. Tracked files only, so the lead's checkout skips the worktrees under .claude.
+    const listed = spawnSync('git', ['ls-files', '--', '.claude', 'docs/agents', 'AGENTS.md', 'CLAUDE.md'], { cwd: ROOT, encoding: 'utf8' });
+    assert.equal(listed.status, 0, listed.stderr);
+    const vendored = (file) => /^\.claude\/skills\/([^/]+)\//.test(file) && existsSync(path.join(ROOT, '.claude', 'skills', file.split('/')[2], 'VENDOR.md'));
+    const files = listed.stdout.split('\n').filter((file) => file && !vendored(file));
+    assert.ok(files.includes('CLAUDE.md') && files.includes('.claude/agents/scout.md'), files.join('\n'));
+    const said = files.filter((file) => /agent\s+CLI/i.test(readFileSync(path.join(ROOT, file), 'utf8')));
+    assert.deepEqual(said, []);
   });
 });

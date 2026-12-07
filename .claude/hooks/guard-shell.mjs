@@ -13,7 +13,7 @@ import { UNKNOWN, mentionsGit, parseGitWords, parts as gitArgs, readGit, treeDis
 // Its command is read like Bash's, as git-guard.mjs and route-cargo.mjs read it; this guard reads every tool's alike.
 const SHELL_TOOLS = new Set(["Bash", "PowerShell", "Monitor"]);
 
-const S1 = "Stop processes by PID only, after listing the tree: real agent CLIs run on this machine (SCOPE.md).";
+const S1 = "Stop processes by PID only, after listing the tree: real harnesses run on this machine (SCOPE.md).";
 const S2 = "Don't delete a variable-built path recursively. Use a literal scratch path, and ask before cleaning scratch folders.";
 const S3 = 'The stash is shared with other sessions. Use a WIP commit, or git stash push -u -m "<tag>" and apply by SHA.';
 const S3D =
@@ -23,7 +23,7 @@ const S5 = "Don't name a test binary like a real CLI. Use a name like codex-mars
 const S6 =
   "The app starts only in a live check, with MARSHELL_HOME, MARSHELL_DEFAULT_FOLDER, MARSHELL_DOWNLOADS, MARSHELL_CLAUDE_SETTINGS, CLAUDE_CONFIG_DIR, CODEX_HOME, COPILOT_HOME, QWEN_HOME and USERPROFILE set to scratch folders (AGENTS.md), each exported or set on the start itself: run .claude/skills/marshell-live-check/live-check.ps1 start, as the marshell-live-check skill says.";
 const S6U =
-  "marshell uninstall with --yes, -y or piped input writes the real agent CLI configs, Codex's ~/.agents skill, ~/.gemini and the WSL distros, which no scratch variable fully redirects, so no session runs it. Plain marshell uninstall only shows what would change; the uninstall code is tested in-process with temporary homes.";
+  "marshell uninstall with --yes, -y or piped input writes the real harness configs, Codex's ~/.agents skill, ~/.gemini and the WSL distros, which no scratch variable fully redirects, so no session runs it. Plain marshell uninstall only shows what would change; the uninstall code is tested in-process with temporary homes.";
 const S7 = "This can't be undone. Confirm with the user first.";
 const S8 = "Run cargo fmt --all before a Rust commit.";
 const S9 = `Run agy only through the agy-ask skill's script (node .claude/skills/agy-ask/run.mjs <brief file> <output file>), which starts it read-only with no shell; from the shell itself only agy --version, --help or models. Text that mentions agy is fine as a message: -m, --grep, --title or --body, or a quoted heredoc, in git commit, tag, notes, log or show, or gh pr or issue. To search for the word, use the Grep tool.`;
@@ -222,7 +222,7 @@ function touchesSensitiveFile(name, args) {
   });
 }
 
-// S6 and S6U read through the cargo-lock wrapper, the form AGENTS.md gives the other agent CLIs and route-cargo.mjs
+// S6 and S6U read through the cargo-lock wrapper, the form AGENTS.md gives the other harnesses and route-cargo.mjs
 // writes: `node <path>/cargo-lock.mjs <command>` runs <command>. No other wrapper is read; crafted forms are #265's.
 // The command comes back under its bare name, as route-cargo reads it: pnpm.cmd and pnpm.ps1 run pnpm.
 function throughLock(cmd) {
@@ -326,7 +326,7 @@ const SCRATCH_SET = [
   "COPILOT_HOME", "QWEN_HOME", "USERPROFILE",
 ];
 // The real homes no scratch variable may name: the home folder itself, ~/.claude.json, and these folders in it with
-// anything inside (Marshell's, each agent CLI's, Codex's skills folder, the app's default folder and Downloads).
+// anything inside (Marshell's, each harness's, Codex's skills folder, the app's default folder and Downloads).
 const REAL_DIRS = [".marshell", ".claude", ".codex", ".copilot", ".gemini", ".qwen", ".agents", "Marshell", "Downloads"];
 // `$env:NAME = value` in PowerShell, which sets the process's environment wherever it stands in the command.
 const PS_ASSIGN = new RegExp(`\\$\\{?env:(${SCRATCH_SET.join("|")})\\}?\\s*=(?!=)\\s*("([^"]*)"|'([^']*)'|[^\\s;&|)]*)`, "gi");
