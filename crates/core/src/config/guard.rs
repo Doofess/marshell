@@ -307,7 +307,8 @@ fn plain(path: &Path) -> PathBuf {
 }
 
 /// The folders of a WSL distro's home that hold the agent CLIs' settings: nothing else in the distro is open.
-const DISTRO_AGENT_FOLDERS: [&str; 5] = [".claude", ".codex", ".gemini", ".qwen", ".copilot"];
+/// Only the three supported harnesses': Marshell writes nothing for a recognised harness (#353).
+const DISTRO_AGENT_FOLDERS: [&str; 3] = [".claude", ".codex", ".gemini"];
 
 /// A WSL distro whose home Marshell has looked up (through `wsl.exe`), as the config service records it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -486,7 +487,7 @@ impl Guard {
         })
     }
 
-    /// Also opens `.claude`, `.codex`, `.gemini`, `.qwen` and `.copilot` in each of these distro homes, and nothing else in the distro.
+    /// Also opens `.claude`, `.codex` and `.gemini` in each of these distro homes, and nothing else in the distro.
     /// A home that is not under its own distro's share (`\\wsl.localhost\<distro>` or `\\wsl$\<distro>`) opens
     /// nothing, except a pinned one, which a test says is a plain folder.
     /// Fenced (a dev build), a distro's folders stay refused all the same: they are on no drive of this PC (`DevFence`).
@@ -1233,57 +1234,38 @@ mod tests {
         ));
     }
 
+    /// #353: Qwen Code and Copilot CLI are recognised harnesses, and Marshell writes nothing of theirs, so their folders
+    /// in a distro's home are refused like any other: only the three supported harnesses' folders are open.
     #[test]
-    fn a_distro_qwen_folder_is_admitted() {
+    fn a_distro_qwen_or_copilot_folder_is_refused() {
         let home = "/home/u";
-        for path in [
+        let paths = [
             r"\\wsl.localhost\Ubuntu\home\u\.qwen\settings.json",
             r"\\wsl.localhost\Ubuntu\home\u\.qwen\skills\marshell\SKILL.md",
             r"\\wsl$\Ubuntu\home\u\.qwen",
             "//wsl.localhost/Ubuntu/home/u/.qwen/settings.json",
-        ] {
-            assert!(in_agent_folder("Ubuntu", home, Path::new(path)), "{path}");
-        }
-        // Only the folder itself: a look-alike, another case, a nested one and the home's other files stay refused.
-        for path in [
-            r"\\wsl.localhost\Ubuntu\home\u\.qwen.bak\settings.json",
-            r"\\wsl.localhost\Ubuntu\home\u\.Qwen\settings.json",
-            r"\\wsl.localhost\Ubuntu\home\u\qwen\settings.json",
-            r"\\wsl.localhost\Ubuntu\home\u\notes\.qwen\settings.json",
-            r"\\wsl.localhost\Ubuntu\home\u\.qwen\..\.bashrc",
-            r"\\wsl.localhost\Ubuntu\home\u\.config\qwen\settings.json",
-            r"\\wsl.localhost\Ubuntu\home\u\.agents\skills\marshell\SKILL.md",
-            r"\\wsl.localhost\Ubuntu\home\u\.bashrc",
-        ] {
-            assert!(!in_agent_folder("Ubuntu", home, Path::new(path)), "{path}");
-        }
-    }
-
-    #[test]
-    fn a_distro_copilot_folder_is_admitted() {
-        let home = "/home/u";
-        for path in [
             r"\\wsl.localhost\Ubuntu\home\u\.copilot\settings.json",
             r"\\wsl.localhost\Ubuntu\home\u\.copilot\hooks\marshell.json",
             r"\\wsl$\Ubuntu\home\u\.copilot",
             "//wsl.localhost/Ubuntu/home/u/.copilot/hooks/marshell.json",
-        ] {
-            assert!(in_agent_folder("Ubuntu", home, Path::new(path)), "{path}");
-        }
-        // Only the folder itself, and nothing else of the distro's home beside the five.
-        for path in [
-            r"\\wsl.localhost\Ubuntu\home\u\.copilot.bak\settings.json",
-            r"\\wsl.localhost\Ubuntu\home\u\.Copilot\settings.json",
-            r"\\wsl.localhost\Ubuntu\home\u\copilot\settings.json",
-            r"\\wsl.localhost\Ubuntu\home\u\notes\.copilot\settings.json",
-            r"\\wsl.localhost\Ubuntu\home\u\.copilot\..\.bashrc",
-            r"\\wsl.localhost\Ubuntu\home\u\.config\copilot\settings.json",
-            r"\\wsl.localhost\Ubuntu\home\u\.agents\skills\marshell\SKILL.md",
-            r"\\wsl.localhost\Ubuntu\home\u\.bashrc",
-        ] {
+        ];
+        for path in paths {
             assert!(!in_agent_folder("Ubuntu", home, Path::new(path)), "{path}");
         }
-        assert_eq!(DISTRO_AGENT_FOLDERS.len(), 5);
+        // A pinned home, a plain folder, opens them no more than a distro's share does.
+        let dir = tempfile::tempdir().unwrap();
+        let pinned = canonical(dir.path());
+        let guard = Guard::new(vec![], vec![], pinned.join("marshell")).with_distro_homes(&[DistroHome {
+            distro: "MarshellPinnedDistro".to_string(),
+            home: pinned.clone(),
+            pinned: true,
+        }]);
+        for folder in [".qwen", ".copilot"] {
+            let file = pinned.join(folder).join("settings.json");
+            assert_eq!(guard.check(&file), Err(Refusal::OutsideAllowed), "{}", file.display());
+        }
+        assert!(guard.check(&pinned.join(".claude").join("settings.json")).is_ok());
+        assert_eq!(&DISTRO_AGENT_FOLDERS[..], &[".claude", ".codex", ".gemini"]);
     }
 
     #[test]
