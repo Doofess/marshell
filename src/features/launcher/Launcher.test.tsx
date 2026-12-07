@@ -606,6 +606,15 @@ describe("Launcher: live programs", () => {
 describe("Launcher: a recognised harness is only started", () => {
   const choice = (agent: string): LauncherChoice => ({ ...DEFAULT_CHOICE, agent, mode: "plan" });
   const on = (agent: string, extra: Partial<LauncherView> = {}) => renderToStaticMarkup(<Launcher view={view({ choice: choice(agent), remembered: { mode: "plan", pace: "Quick" }, ...extra })} />);
+  it("shows no first-prompt note under Command Prompt, since it takes no first prompt in any shell, while a supported harness keeps the note", () => {
+    const cmd: LaunchShell[] = [{ id: "cmd", label: "Command Prompt", kind: "cmd", family: "cmd" }];
+    const under = (agent: string) => renderToStaticMarkup(<Launcher shells={cmd} view={view({ choice: { ...DEFAULT_CHOICE, shell: "cmd", agent } })} />);
+    const qwen = under("qwen");
+    expect(qwen).toContain('aria-label="Agent: Qwen');
+    expect(qwen).not.toContain("can&#x27;t pass a first prompt");
+    expect(qwen).not.toContain("cmd-note");
+    expect(under("claude")).toContain("Command Prompt can&#x27;t pass a first prompt. Type it once Claude starts.");
+  });
   it("shows its name in the agent chip and no mode chip, no first-prompt box and no remembered mode", () => {
     const h = on("grok");
     expect(h).toContain('aria-label="Agent: Grok"');
