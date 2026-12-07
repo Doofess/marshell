@@ -455,10 +455,8 @@ fn config_files_of(st: &AppState, gathered: &Gathered) -> Vec<PathBuf> {
     let mut out = vec![paths::managed_file(&st.0.home)];
     for f in gathered.facts.iter().filter(|f| f.error.is_none()) {
         out.push(f.path.clone());
-        out.extend(f.problem_path.clone());
         out.extend(f.managed_settings.clone());
         out.push(f.notify.file.clone());
-        out.push(f.notify.settings.clone());
         match f.agent {
             "codex" => out.push(f.path.with_file_name("config.toml")),
             "antigravity" => out.extend(agy_home_of(&f.path).map(|home| agy::settings_path(&home))),
@@ -645,14 +643,12 @@ fn failed_facts(agent: &'static str, distro: Option<String>, message: String) ->
         found: false,
         path: PathBuf::new(),
         file: FileState::Ok,
-        problem_path: None,
         hooks: marshell_protocol::agents::HookInstall::None,
         approve_installed: false,
         has_own_statusline: false,
         chained: false,
         trust: None,
         set_up: false,
-        kept: false,
         bridge: PathBuf::new(),
         bridge_exists: false,
         version_note: None,
@@ -759,10 +755,8 @@ fn distro_agent_facts(
         distro: Some(distro.to_string()),
         found: true,
         set_up: set_up_of(entries, &path),
-        kept: false,
         path,
         file: FileState::Ok,
-        problem_path: None,
         hooks: HookInstall::None,
         approve_installed: false,
         // A distro keeps no chain: its own status line is left alone, so nothing here says it isn't chained.
@@ -884,10 +878,8 @@ fn facts_from(st: &AppState, agent: &'static str, setup: AgentSetup, entries: &[
         distro: None,
         found: setup.found,
         set_up: set_up_of(entries, &path),
-        kept: false,
         path,
         file,
-        problem_path: None,
         hooks: setup.hooks,
         approve_installed: setup.approve_installed,
         has_own_statusline: setup.has_own_statusline,
@@ -2082,7 +2074,7 @@ pub(in crate::server) mod tests {
             assert!(files.contains(&listed), "{} isn't stamped: {files:?}", listed.display());
         }
         // A recognised harness's folders aren't read, so they aren't stamped.
-        for unread in [roots.qwen_dir.join("skills"), roots.copilot_dir.join("skills")] {
+        for unread in [roots.qwen_dir.join("skills"), home.join(".copilot").join("skills")] {
             assert!(!files.contains(&unread), "{} is stamped: {files:?}", unread.display());
         }
     }
@@ -2516,7 +2508,6 @@ pub(in crate::server) mod tests {
                 file: config.clone(),
                 command: Some("a.exe x".into()),
                 hook_commands: Vec::new(),
-                ..Default::default()
             }
         );
         // A config.toml that doesn't parse gives no command.
@@ -2564,8 +2555,6 @@ pub(in crate::server) mod tests {
             .with_codex_hooks(project.join("codex-home").join("hooks.json"))
             .with_agy_home(project.join("agy-home"))
             .with_qwen_home(project.join("qwen-home"))
-            .with_copilot_home(root.join("copilot-home"))
-            .with_copilot_version(Some("1.0.106".into()))
             .with_qwen_system_settings(root.join("qwen-system.json"))
             .with_skill_home(root.join("skill-home"))
             .with_claude_compact_paths(root.join("claude-home"), vec![root.join("claude-managed.json")])

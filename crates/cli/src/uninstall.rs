@@ -25,8 +25,8 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The harnesses uninstall takes Marshell out of: the supported ones. The shared distro and skill tables still list
-/// Qwen Code and Copilot CLI until their adapters go (#359, #360); this filter keeps uninstall from touching either,
-/// as the owner ruled (#353).
+/// Qwen Code until its adapter goes (#360); this filter keeps uninstall from touching it or any other recognised
+/// harness, as the owner ruled (#353).
 const SUPPORTED: [&str; 3] = ["claude", "codex", "antigravity"];
 
 /// How `run` looks into WSL: the installed distros, a distro's home as a path under its share (None when it doesn't
@@ -1567,7 +1567,15 @@ mod tests {
         let f = installed(ORIGINAL);
         for agent in ["qwen", "copilot"] {
             for bytes in [marshell_core::agents::skill::SKILL_TEXT.as_bytes(), b"mine"] {
-                let path = put_skill(&f, agent, bytes);
+                // The skill table names no Copilot CLI path since #359: an older Marshell wrote it there.
+                let path = if agent == "copilot" {
+                    let path = f.user_home.join(".copilot/skills/marshell/SKILL.md");
+                    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                    std::fs::write(&path, bytes).unwrap();
+                    path
+                } else {
+                    put_skill(&f, agent, bytes)
+                };
                 let (code, out) = run_with(&f, "", true);
                 assert_eq!(code, 0, "{agent}: {out}");
                 assert_eq!(std::fs::read(&path).unwrap(), bytes, "{agent}: {out}");

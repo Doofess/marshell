@@ -4,10 +4,10 @@ import { Editor, type EditorHandle } from "../editor/Editor";
 import type { EditorPrefs } from "../editor/editorPrefs";
 import { CLI_NAME } from "../onboarding/consent";
 import type { CliId } from "../onboarding/types";
-import { type Draft, copilotLocked, toggleCli } from "./instructionsModel";
+import { type Draft, toggleCli } from "./instructionsModel";
 import { LoadsIn } from "./LoadsIn";
 
-const CLIS: CliId[] = ["claude", "codex", "antigravity", "qwen", "copilot"];
+const CLIS: CliId[] = ["claude", "codex", "antigravity", "qwen"];
 export type FormErrors = Partial<Record<"name" | "description" | "globs" | "save", string>>;
 
 const noop = () => {};
@@ -34,7 +34,6 @@ export function DocForm({ textRev, draft, docError, rows, errors, busy, prefs, a
 }) {
   const uid = useId();
   const id = (s: string) => `${uid}-${s}`;
-  const locked = copilotLocked(draft);
   const err = (key: keyof FormErrors) => (errors[key] === undefined ? undefined : id(`${key}-error`));
   const described = (key: "name" | "description" | "globs", hint?: string) => [err(key), hint].filter(Boolean).join(" ") || undefined;
   const loadsId = id("loads");
@@ -68,20 +67,12 @@ export function DocForm({ textRev, draft, docError, rows, errors, busy, prefs, a
         </div>
         <fieldset className="docform__clis">
           <legend>CLIs</legend>
-          {CLIS.map((cli) => {
-            const lock = cli === "copilot" && locked;
-            return (
-              <label key={cli} className="docform__check">
-                <input type="checkbox" checked={draft.clis.includes(cli)} disabled={lock} aria-describedby={lock ? id("copilot") : undefined} onChange={() => onDraft(toggleCli(draft, cli))} />
-                <span>{CLI_NAME[cli]}</span>
-              </label>
-            );
-          })}
-          {locked && (
-            <p id={id("copilot")} className="instructions__hint">
-              Copilot CLI reads .claude/rules, so it loads this too.
-            </p>
-          )}
+          {CLIS.map((cli) => (
+            <label key={cli} className="docform__check">
+              <input type="checkbox" checked={draft.clis.includes(cli)} onChange={() => onDraft(toggleCli(draft, cli))} />
+              <span>{CLI_NAME[cli]}</span>
+            </label>
+          ))}
         </fieldset>
         <div className="docform__field">
           <label htmlFor={id("globs")}>Globs</label>

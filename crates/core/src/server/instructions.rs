@@ -337,7 +337,6 @@ fn waiting_row(distro: &str, note: String) -> CopyRow {
         path: None,
         state: CopyState::Waiting,
         notes: vec![note],
-        shared: false,
         fixes: false,
     }
 }

@@ -12,6 +12,9 @@ describe("autoOpenNote", () => {
   it("says an agent that reports no file writes", () => {
     expect(autoOpenNote("my-agent", {})).toBe("Not in this terminal: my-agent reports no file writes.");
   });
+  it("Copilot CLI, a recognised harness since #359, reports no file writes", () => {
+    expect(autoOpenNote("copilot", {})).toBe("Not in this terminal: Copilot CLI reports no file writes.");
+  });
 });
 
 describe("autoOpenList", () => {

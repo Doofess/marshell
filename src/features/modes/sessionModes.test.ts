@@ -188,14 +188,11 @@ describe("Antigravity never starts or switches in a Marshell-held strict mode (s
       expect(switchKind("qwen", "manual", "dont-ask", hooksOn)).toBe("unavailable");
     }
   });
-  it("Copilot starts Plan with --plan and Bypass with --allow-all", () => {
+  it("Copilot CLI, a recognised harness since #359, has no modes of its own: it starts with its plain command", () => {
+    expect(offeredModes("copilot", null)).toEqual([]);
     for (const hooksOn of [true, false]) {
-      expect(launchArgs("copilot", "plan", hooksOn), `plan ${hooksOn}`).toEqual({ args: ["--plan"], native: true });
-      expect(launchArgs("copilot", "bypass", hooksOn), `bypass ${hooksOn}`).toEqual({ args: ["--allow-all"], native: true });
-      expect(launchArgs("copilot", "manual", hooksOn), `manual ${hooksOn}`).toEqual({ args: [], native: true });
-      expect(launchArgs("copilot", "auto-edit", hooksOn)).toBeNull();
-      expect(launchArgs("copilot", "full-auto", hooksOn)).toBeNull();
-      expect(switchKind("copilot", "manual", "plan", hooksOn)).toBe("native");
+      for (const mode of MODES) expect(launchArgs("copilot", mode, hooksOn), `${mode} ${hooksOn}`).toBeNull();
+      expect(switchKind("copilot", "manual", "plan", hooksOn)).toBe("unavailable");
     }
   });
   it("every_antigravity_mode_switch_is_native", () => {

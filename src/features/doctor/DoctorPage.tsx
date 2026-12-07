@@ -113,7 +113,7 @@ export function DoctorPage({ report, phase, selected, undo, nowMs, elapsedMs = 0
     <div className="doctor">
       <Page title="Doctor" subtitle={`Checked ${checked}`} actions={actions}>
         <div className="doctor__body" aria-busy={busy ? "true" : undefined}>
-          {phase === "running" && showProgress(elapsedMs) && <p className="doctor__progress">Checking Claude Code, Codex, Antigravity, Qwen Code and Copilot CLI…</p>}
+          {phase === "running" && showProgress(elapsedMs) && <p className="doctor__progress">Checking Claude Code, Codex, Antigravity and Qwen Code…</p>}
           {phase === "failed" && <p className="doctor__failed">The doctor could not run: {failure}</p>}
           {keepError && <p className="doctor__failed">{keepError}</p>}
           {/* The status line takes the focus when a check ends and the focused row is gone (`data-doctor-status`); Tab never stops on it. */}

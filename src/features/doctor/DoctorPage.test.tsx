@@ -75,7 +75,7 @@ describe("DoctorPage", () => {
   });
   it("running: says what is being checked and is busy, with no live region", () => {
     const h = page(null, "running", { elapsedMs: 400 });
-    expect(h).toContain("Checking Claude Code, Codex, Antigravity, Qwen Code and Copilot CLI…");
+    expect(h).toContain("Checking Claude Code, Codex, Antigravity and Qwen Code…");
     expect(h).toContain('aria-busy="true"');
     expect(h).not.toMatch(/aria-live|role="status"|role="alert"/);
   });
@@ -83,7 +83,7 @@ describe("DoctorPage", () => {
   it("running with a last report: shows its time and rows, read-only, under Checking…", () => {
     const h = page(DOCTOR_KEEP, "running", { elapsedMs: 400, onKeep: noop });
     expect(h).toContain("Checked 12 s ago");
-    expect(h).toContain("Checking Claude Code, Codex, Antigravity, Qwen Code and Copilot CLI…");
+    expect(h).toContain("Checking Claude Code, Codex, Antigravity and Qwen Code…");
     expect(h).toContain("Broken");
     expect(h).toMatch(/<input type="checkbox"[^>]*disabled=""/);
     expect(h).not.toMatch(/<input type="checkbox"(?![^>]*disabled="")/);

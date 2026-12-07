@@ -5,7 +5,6 @@ pub mod antigravity;
 pub mod claude;
 pub mod codex;
 pub mod common;
-pub mod copilot;
 pub mod distro;
 pub mod identify;
 pub mod install;
@@ -275,14 +274,13 @@ pub fn permission_output(agent: &str, decision: &PermissionDecision, request: &V
 }
 
 /// The files this event says `agent`'s file tool wrote, as that CLI gave them. Empty for any other event, for a call
-/// the event says failed, and for an agent that isn't one of the five.
+/// the event says failed, and for an agent that isn't one of the four.
 pub fn written(agent: &str, body: &Value) -> Vec<String> {
     match agent {
         "claude" => claude::writes::written(body),
         "codex" => codex::writes::written(body),
         "antigravity" => antigravity::writes::written(body),
         "qwen" => qwen::writes::written(body),
-        "copilot" => copilot::writes::written(body),
         _ => Vec::new(),
     }
 }

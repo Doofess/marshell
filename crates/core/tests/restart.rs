@@ -215,6 +215,95 @@ async fn a_recognised_harness_restarts_and_resumes_as_its_plain_command() {
     }
 }
 
+/// The PATH of `copilot_starts_by_the_path_found_past_the_shim`: VS Code's `copilot-shim` folder, then a real one.
+static SHIM_FIRST: std::sync::OnceLock<std::ffi::OsString> = std::sync::OnceLock::new();
+/// The PATH of `copilot_starts_from_its_winget_folder_when_path_has_only_the_shim`: the shim's folder alone.
+static SHIM_ONLY: std::sync::OnceLock<std::ffi::OsString> = std::sync::OnceLock::new();
+
+/// A state that looks programs up on the PATH `tab_path` reads and in `local_app_data`, never this machine's. No
+/// program is run: the printer profile prints the line it was given.
+fn searching_state(home: &Path, tab_path: fn() -> Option<std::ffi::OsString>, local_app_data: &Path) -> AppState {
+    common::tie_children_to_test();
+    let printer = Profile {
+        id: "printer".into(),
+        name: "printer".into(),
+        command: vec![env!("CARGO_BIN_EXE_fake-agent").into(), "print".into()],
+        family: ShellFamily::Posix,
+        cwd: None,
+        env: Vec::new(),
+        shell_integration: true,
+        terminal_theme: None,
+        detected: true,
+    };
+    AppState::new(
+        TOKEN.into(),
+        PORT,
+        vec![ORIGIN.into()],
+        home.to_path_buf(),
+        vec![printer],
+    )
+    .with_tab_path(tab_path)
+    .with_local_app_data(local_app_data.to_path_buf())
+}
+
+/// A folder under `root` holding an empty `file`, which is never run.
+fn folder_with(root: &Path, segments: &[&str], file: &str) -> std::path::PathBuf {
+    let dir = segments.iter().fold(root.to_path_buf(), |dir, s| dir.join(s));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(file), "").unwrap();
+    dir
+}
+
+/// Starts a Copilot CLI tab on the printer, wide enough that the line never wraps, and waits for `program` on screen.
+async fn starts_copilot_as(state: &AppState, work: &Path, program: &Path) {
+    let app = router(state.clone());
+    let body = serde_json::json!({
+        "cols": 400, "rows": 24, "profile_id": "printer", "cwd": work.to_string_lossy(), "agent": "copilot",
+    });
+    let (status, text) = try_create(&app, body).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let tab = serde_json::from_str::<serde_json::Value>(&text).unwrap()["tab_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // Without its ending: the search names the file with PATHEXT's case (`copilot.CMD`), which this machine sets.
+    wait_for_screen(state, &tab, &program.with_extension("").to_string_lossy()).await;
+    stop(state, &tab);
+}
+
+/// #359: with VS Code's `copilot-shim` folder first on PATH, the bare word `copilot` would run the shim. Copilot CLI is
+/// found past it, so its tab starts by the path the search found.
+#[tokio::test]
+async fn copilot_starts_by_the_path_found_past_the_shim() {
+    let (home, work, root) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    let shim = folder_with(root.path(), &["VS Code", "bin", "copilot-shim"], "copilot.exe");
+    let real = folder_with(root.path(), &["npm"], "copilot.cmd");
+    SHIM_FIRST.set(std::env::join_paths([&shim, &real]).unwrap()).unwrap();
+    let state = searching_state(home.path(), || SHIM_FIRST.get().cloned(), &root.path().join("local"));
+    starts_copilot_as(&state, work.path(), &real.join("copilot.cmd")).await;
+}
+
+/// #359: Copilot CLI's winget install is found in `%LOCALAPPDATA%\GitHubCopilotCLI` when the PATH has only the shim,
+/// and its tab starts by that path, since the bare word would run the shim or nothing.
+#[tokio::test]
+async fn copilot_starts_from_its_winget_folder_when_path_has_only_the_shim() {
+    let (home, work, root) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    let shim = folder_with(root.path(), &["bin", "copilot-shim"], "copilot.cmd");
+    let local = root.path().join("local");
+    let winget = folder_with(&local, &["GitHubCopilotCLI"], "copilot.exe");
+    SHIM_ONLY.set(std::env::join_paths([&shim]).unwrap()).unwrap();
+    let state = searching_state(home.path(), || SHIM_ONLY.get().cloned(), &local);
+    starts_copilot_as(&state, work.path(), &winget.join("copilot.exe")).await;
+}
+
 fn api(method: &str, path: &str, body: Option<serde_json::Value>) -> Request<Body> {
     let builder = Request::builder()
         .method(method)

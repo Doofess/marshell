@@ -1185,7 +1185,6 @@ fn advice(agent: &str) -> Option<&'static str> {
         "codex" => "Move the parts about one folder into an AGENTS.md in that folder.",
         "antigravity" => "Move the parts it needs only sometimes into rules with trigger: model_decision.",
         "qwen" => "Move the parts it needs only sometimes into .qwen/rules/ files with paths:.",
-        "copilot" => "Move the parts it needs only sometimes into .github/instructions/ files with applyTo.",
         _ => return None,
     })
 }
@@ -2511,10 +2510,10 @@ mod tests {
     fn notes_ride_under_the_heading() {
         let tmp = tempfile::tempdir().unwrap();
         let project = project_in(tmp.path());
-        let mut copilot = load("copilot", Some(&project), tmp.path(), Vec::new());
-        copilot.notes = vec!["Copilot CLI documents no limit.".into()];
-        let got = items(&[copilot], std::slice::from_ref(&project), &|_| true);
-        assert_eq!(got[0].loads[0].notes, ["Copilot CLI documents no limit."]);
+        let mut qwen = load("qwen", Some(&project), tmp.path(), Vec::new());
+        qwen.notes = vec!["Qwen Code documents no limit.".into()];
+        let got = items(&[qwen], std::slice::from_ref(&project), &|_| true);
+        assert_eq!(got[0].loads[0].notes, ["Qwen Code documents no limit."]);
     }
 
     #[test]

@@ -8,10 +8,9 @@ pub struct Roots {
     pub claude: PathBuf,
     pub codex: PathBuf,
     pub gemini: PathBuf,
-    /// Qwen Code's and Copilot CLI's folders, at their defaults: the library copies into neither (#353), and they stay
-    /// only for those adapters' own `library.rs` until #359 and #360 delete them.
+    /// Qwen Code's folder, at its default: the library copies into it no more (#353), and it stays only for that
+    /// adapter's own `library.rs` until #360 deletes it.
     pub qwen: PathBuf,
-    pub copilot: PathBuf,
     /// The level's user home, which its paths are shown under as `~/…`.
     pub home: PathBuf,
 }
@@ -24,7 +23,6 @@ impl Roots {
             codex: home.join(".codex"),
             gemini: home.join(".gemini"),
             qwen: home.join(".qwen"),
-            copilot: home.join(".copilot"),
             home: home.to_path_buf(),
         }
     }
@@ -47,7 +45,6 @@ impl Roots {
             codex: r.codex_home.clone(),
             gemini: r.gemini_dir.clone(),
             qwen: r.qwen_dir.clone(),
-            copilot: r.copilot_dir.clone(),
             home: r.home.clone(),
         }
     }

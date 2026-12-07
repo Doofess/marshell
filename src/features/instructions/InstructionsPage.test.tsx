@@ -10,9 +10,9 @@ import { InstructionsPage } from "./InstructionsPage";
 import { type Draft, newDraft } from "./instructionsModel";
 
 const noop = () => {};
-const row = (over: Partial<CopyRow> = {}): CopyRow => ({ cli: "claude", path: ".claude/rules/marshell-style.md", state: "in_sync", notes: [], shared: false, ...over });
+const row = (over: Partial<CopyRow> = {}): CopyRow => ({ cli: "claude", path: ".claude/rules/marshell-style.md", state: "in_sync", notes: [], ...over });
 const docView = (name: string, rows: CopyRow[] = [row()]): DocView => ({
-  doc: { name, scope: "project", path: `docs/instructions/${name}.md`, description: "How we write", clis: ["claude", "copilot"], globs: [], enabled: true, body: "Be brief.", hash: "abc" },
+  doc: { name, scope: "project", path: `docs/instructions/${name}.md`, description: "How we write", clis: ["claude", "codex"], globs: [], enabled: true, body: "Be brief.", hash: "abc" },
   rows,
 });
 const view = (over: Partial<LibraryView> = {}): LibraryView => ({ project: "C:\\dev\\app", user_docs: [], project_docs: [], user_orphans: [], project_orphans: [], out_of_date: 0, changed_outside: 0, found: ["claude"], ...over });
@@ -105,15 +105,15 @@ describe("InstructionsPage", () => {
     expect(page({ view: view({ project_orphans: [row({ state: "taken" })] }) })).toContain("Copies with no doc");
     expect(page()).not.toContain("Copies with no doc");
   });
-  it("shows a shared Copilot CLI row's note", () => {
-    const h = opened(draft(), [row({ cli: "copilot", shared: true, notes: ["Reads Claude Code's copy."] })]);
-    expect(h).toContain("Copilot CLI");
-    expect(h).toContain("Reads Claude Code&#x27;s copy.");
+  it("shows a row's note", () => {
+    const h = opened(draft(), [row({ cli: "qwen", notes: ["Qwen Code documents no limit."] })]);
+    expect(h).toContain("Qwen Code documents no limit.");
   });
-  it("renders the Copilot CLI box disabled and checked in a project draft with claude ticked", () => {
-    const h = opened(draft({ clis: ["claude", "copilot"] }), []);
-    expect(h).toMatch(/<input(?=[^>]*type="checkbox")(?=[^>]*checked)(?=[^>]*disabled)[^>]*><span[^>]*>Copilot CLI/);
-    expect(h).toContain("Copilot CLI reads .claude/rules, so it loads this too.");
+  it("offers the four supported CLIs' boxes and no Copilot CLI box, a recognised harness since #359", () => {
+    const h = opened(draft({ clis: ["claude"] }), []);
+    for (const name of ["Claude Code", "Codex", "Antigravity CLI", "Qwen Code"]) expect(h).toMatch(new RegExp(`<input[^>]*type="checkbox"[^>]*><span[^>]*>${name}<`));
+    expect(h).not.toContain("Copilot CLI");
+    expect(h).not.toMatch(/<input(?=[^>]*type="checkbox")[^>]*disabled/);
   });
   it("renders no On in this project for a user draft", () => {
     const h = opened(draft({ scope: "user" }), []);

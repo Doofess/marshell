@@ -35,8 +35,8 @@ fn roots_under(home: &Path, claude_settings: Option<PathBuf>) -> ExtRoots {
 
 /// Windows roots. With `ext_home` set by a test, every CLI folder is at its default under it and the environment isn't
 /// read; `claude_settings` is the pinned `claude_settings` when set, else `<ext_home>/.claude/settings.json`.
-/// Otherwise the user home with CLAUDE_CONFIG_DIR, CODEX_HOME and `claude_settings_path`. Qwen Code's and Copilot CLI's
-/// folders stay at their defaults and their variables aren't read: the Doctor checks only the supported harnesses (#353).
+/// Otherwise the user home with CLAUDE_CONFIG_DIR, CODEX_HOME and `claude_settings_path`. Qwen Code's folder
+/// stays at its default and its variable isn't read: the Doctor checks only the supported harnesses (#353).
 /// A unit test that names no home gets none, so no test reads the developer's.
 pub(crate) fn windows_roots(st: &AppState) -> Option<ExtRoots> {
     if let Some(home) = &st.0.ext_home {

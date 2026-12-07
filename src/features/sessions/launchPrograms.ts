@@ -20,7 +20,7 @@ import { catalogModes, offeredMode } from "../modes/sessionModes";
 import { shellKind } from "./toRow";
 
 /** The agents with a Rust adapter. Without a catalog these are all the live launcher lists, as before the core had one. */
-const ADAPTER_AGENTS = ["claude", "codex", "antigravity", "qwen", "copilot"];
+const ADAPTER_AGENTS = ["claude", "codex", "antigravity", "qwen"];
 const PRESET_PREFIX = "preset:";
 
 const askFirst = (name: string) => `What should ${name} do first? (optional)`;
@@ -40,7 +40,7 @@ function agentProgram(a: CatalogAgent): LaunchProgram {
  * claims nothing about any other agent.
  */
 export function liveAgents(catalog: AgentCatalog | null): LaunchProgram[] {
-  const agents = catalog === null ? ADAPTER_AGENTS.filter((id) => id !== "qwen" && id !== "copilot").map((id) => LAUNCH_AGENTS.find((p) => p.id === id)!) : catalog.agents.map(agentProgram);
+  const agents = catalog === null ? ADAPTER_AGENTS.filter((id) => id !== "qwen").map((id) => LAUNCH_AGENTS.find((p) => p.id === id)!) : catalog.agents.map(agentProgram);
   const presets = (catalog?.presets ?? []).flatMap((preset): LaunchProgram[] => {
     const target = catalog?.agents.find((a) => a.id === preset.agent);
     if (target === undefined) return [];

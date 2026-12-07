@@ -1,7 +1,6 @@
 //! The agent catalog the launcher reads, and the person's own agents in `agents.json`.
 
 use super::{AgentFinder, AppState};
-use crate::agents::identify::find;
 use crate::agents::manifest::{AgentManifest, PromptStyle};
 use crate::agents::own::{self, SaveError};
 use crate::agents::presets;
@@ -28,9 +27,8 @@ fn adapters() -> [(&'static str, &'static str, &'static str, PromptStyle); 3] {
     ]
 }
 
-/// Recognised harnesses whose program is still found by their adapter's own search (Copilot CLI looks past VS Code's
-/// launcher), until #359 and #360 delete those adapters.
-const FOUND_BY_ADAPTER: [&str; 2] = ["qwen", "copilot"];
+/// Recognised harnesses whose program is still found by their adapter's own search, until #360 deletes that adapter.
+const FOUND_BY_ADAPTER: [&str; 1] = ["qwen"];
 
 /// The five modes the launcher offers an adapter (`MODES` in `sessionModes.ts`). Don't ask is only reported, never offered.
 const OFFERED: [SessionMode; 5] = [
@@ -43,7 +41,7 @@ const OFFERED: [SessionMode; 5] = [
 
 /// An own agent: its manifest's prompt, modes and continue.
 fn own_entry(st: &AppState, finder: &AgentFinder, m: &AgentManifest) -> CatalogAgent {
-    let found = find(m, &|c| finder.path_of(c), &|p| st.0.agent_versions.get(p)).ok();
+    let found = finder.find(m, &|p| st.0.agent_versions.get(p)).ok();
     CatalogAgent {
         id: m.id.clone(),
         name: m.name.clone(),
@@ -78,7 +76,7 @@ fn recognised_entry(
             .and_then(|exe| st.agent_version(r.id, Some(exe)));
         (exe.is_some(), version)
     } else {
-        let found = find(&r.manifest(), &|c| finder.path_of(c), &|p| st.0.agent_versions.get(p)).ok();
+        let found = finder.find(&r.manifest(), &|p| st.0.agent_versions.get(p)).ok();
         (found.is_some(), found.and_then(|f| f.version))
     };
     CatalogAgent {

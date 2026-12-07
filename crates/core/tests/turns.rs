@@ -32,18 +32,10 @@ fn sleeper_profile() -> marshell_protocol::api::Profile {
     }
 }
 
-/// The versions of the other four CLIs' fixtures, pinned so no test runs a real one and each one's live status folds.
+/// The versions of the other three CLIs' fixtures, pinned so no test runs a real one and each one's live status folds.
 const CODEX: &str = "0.163.0";
 const QWEN: &str = "0.26.5";
 const AGY: &str = "1.4.7";
-const COPILOT: &str = "1.0.106";
-
-/// Where a Copilot CLI is "found": a name no real program has, so a Copilot session starts without one installed and
-/// never looks in this machine's `%LOCALAPPDATA%\GitHubCopilotCLI`. Nothing runs it: the session's program is the
-/// sleeper. Every other command finds nothing, as the empty tab PATH already gives.
-fn copilot_stand_in(command: &str) -> Option<std::path::PathBuf> {
-    (command == "copilot").then(|| std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("copilot-marshell-test.exe"))
-}
 
 fn state() -> AppState {
     common::tie_children_to_test();
@@ -64,11 +56,8 @@ fn state() -> AppState {
     .with_codex_version(Some(CODEX.into()))
     .with_qwen_home(user_home.clone())
     .with_qwen_version(Some(QWEN.into()))
-    .with_agy_home(user_home.clone())
+    .with_agy_home(user_home)
     .with_agy_version(Some(AGY.into()))
-    .with_copilot_home(user_home)
-    .with_copilot_version(Some(COPILOT.into()))
-    .with_agent_path(copilot_stand_in)
     .with_done_settle(SETTLE)
     .with_subagent_wait(Duration::from_millis(200));
     st.history().set_settle(Duration::from_millis(10));

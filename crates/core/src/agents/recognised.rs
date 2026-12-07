@@ -15,8 +15,12 @@ pub struct Recognised {
     pub mark: &'static str,
     /// Program names to look up on PATH, in order. A WSL distro is asked for the first.
     pub commands: &'static [&'static str],
-    /// Resolved paths containing one of these (case-insensitive, `/` read as `\`) are not this harness.
+    /// Resolved paths containing one of these (case-insensitive, `/` read as `\`) are not this harness. The search
+    /// goes on to a later PATH folder.
     pub reject_paths: &'static [&'static str],
+    /// Its own install files under `%LOCALAPPDATA%`, tried after the PATH. A harness found here, or past a rejected
+    /// PATH folder, starts by the path the search found, since its bare command would run something else or nothing.
+    pub local_installs: &'static [&'static str],
     /// A regex the `--version` output must match.
     pub version_shape: Option<&'static str>,
     /// Executable names (without extension) that identify a running process as this harness.
@@ -58,6 +62,7 @@ const fn harness(id: &'static str, name: &'static str, cli: &'static str, mark: 
         mark,
         commands: &[],
         reject_paths: &[],
+        local_installs: &[],
         version_shape: None,
         exe_names: &[],
         packages: &[],
@@ -77,6 +82,11 @@ pub const RECOGNISED: [Recognised; 9] = [
     },
     Recognised {
         commands: &["copilot"],
+        // VS Code's `copilot-shim` folder holds a `copilot` that starts the real one as its child, and may offer to
+        // install it; Marshell never runs it (6n1 decision 11). Winget puts the real one in its own folder, which may
+        // not be on the PATH a tab gets (`docs/research/2026-11-06-copilot-cli.md`).
+        reject_paths: &["\\copilot-shim\\"],
+        local_installs: &["GitHubCopilotCLI\\copilot.exe"],
         exe_names: &["copilot"],
         packages: &["@github/copilot"],
         ..harness("copilot", "GitHub Copilot", "Copilot CLI", "copilot")

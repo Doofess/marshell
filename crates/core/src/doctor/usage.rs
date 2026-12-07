@@ -940,11 +940,12 @@ mod tests {
 
     #[test]
     fn an_unused_built_in_server_says_it_comes_with_the_cli() {
-        let mut i = inv("copilot");
+        // No CLI Marshell reads ships a server since #359; Claude Code stands in for one that does.
+        let mut i = inv("claude");
         let mut s = server("github-mcp-server", UsedAs::Server("github-mcp-server".into()));
         s.origin = Origin::BuiltIn;
         s.switch = Ok(Switch::JsonAdd {
-            file: PathBuf::from("C:/h/.copilot/settings.json"),
+            file: PathBuf::from("C:/h/.claude/settings.json"),
             pointer: "/disabledMcpServers".into(),
             name: "github-mcp-server".into(),
         });
@@ -952,28 +953,28 @@ mod tests {
         let mut store = UsageStore::default();
         store
             .agents
-            .insert("copilot".into(), covered().agents.remove("claude").unwrap());
+            .insert("claude".into(), covered().agents.remove("claude").unwrap());
         store.first_sight.insert(
             format!(
-                "copilot:{}",
+                "claude:{}",
                 item_key(&i.servers[0].file, &i.servers[0].origin, "github-mcp-server")
             ),
             NOW - 40 * D,
         );
         let out = run(&i, &store, &[]);
         assert_eq!(out.len(), 1, "{out:?}");
-        assert!(out[0].id.starts_with("mcpunused.copilot."));
+        assert!(out[0].id.starts_with("mcpunused.claude."));
         assert_eq!(out[0].group, DoctorGroup::Waste);
         assert!(out[0].fixable && out[0].unchecked);
         assert_eq!(
             out[0].detail,
-            "It still starts with every Copilot CLI session. It comes with Copilot CLI. The fix turns it off and doesn't delete it."
+            "It still starts with every Claude Code session. It comes with Claude Code. The fix turns it off and doesn't delete it."
         );
 
         // Used in one project only: the broad-scope verdict is for the person's own servers alone.
         let used = store
             .agents
-            .get_mut("copilot")
+            .get_mut("claude")
             .unwrap()
             .used
             .entry("server:github-mcp-server".into())
