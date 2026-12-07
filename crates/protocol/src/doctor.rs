@@ -122,7 +122,7 @@ pub struct DoctorLoad {
     /// "Claude Code: about 2.4k tokens at start"
     pub heading: String,
     pub files: Vec<DoctorLoadFile>,
-    /// Sentences shown under the heading ("Copilot CLI documents no limit.").
+    /// Sentences shown under the heading ("Qwen Code documents no limit.").
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(optional, as = "Option<Vec<String>>")]
     pub notes: Vec<String>,
@@ -190,7 +190,7 @@ pub struct DoctorFixRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct DoctorKeepRequest {
-    /// The item's id, such as `hooksfile.copilot`.
+    /// The item's id.
     pub id: String,
     pub keep: bool,
 }

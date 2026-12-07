@@ -10,6 +10,6 @@ export type DoctorLoad = { agent: string,
  */
 heading: string, files: Array<DoctorLoadFile>, 
 /**
- * Sentences shown under the heading ("Copilot CLI documents no limit.").
+ * Sentences shown under the heading ("Qwen Code documents no limit.").
  */
 notes?: Array<string>, };

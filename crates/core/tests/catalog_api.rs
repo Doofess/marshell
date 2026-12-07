@@ -234,8 +234,13 @@ async fn catalog_lists_adapters_shipped_and_own_with_found_flags() {
     assert_eq!(mine["prompt"], json!({"style": "flag", "flag": "--prompt"}));
 }
 
-/// An app whose Copilot search is exactly `dirs` and no winget folder, with its version pinned. Nothing is run.
-fn copilot_app(dirs: Vec<PathBuf>) -> (tempfile::TempDir, axum::Router) {
+/// The PATH of `copilot_is_found_past_the_shim`'s first app: VS Code's `copilot-shim` folder, then a real one.
+static SHIM_FIRST: std::sync::OnceLock<std::ffi::OsString> = std::sync::OnceLock::new();
+/// The PATH of its second app: the shim's folder alone.
+static SHIM_ONLY: std::sync::OnceLock<std::ffi::OsString> = std::sync::OnceLock::new();
+
+/// An app that looks programs up on the PATH `tab_path` reads, with an empty `%LOCALAPPDATA%`. Nothing is run.
+fn copilot_app(tab_path: fn() -> Option<std::ffi::OsString>) -> (tempfile::TempDir, axum::Router) {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
@@ -246,8 +251,8 @@ fn copilot_app(dirs: Vec<PathBuf>) -> (tempfile::TempDir, axum::Router) {
         home,
         Vec::new(),
     )
-    .with_copilot_search(dirs, None)
-    .with_copilot_version(Some("1.0.106".into()));
+    .with_tab_path(tab_path)
+    .with_local_app_data(dir.path().join("local"));
     (dir, router(st))
 }
 
@@ -259,13 +264,34 @@ fn folder_with(root: &std::path::Path, segments: &[&str], file: &str) -> PathBuf
     dir
 }
 
+/// The PATH of `cursor_is_not_looked_for_past_grok`: Grok Build's `.grok\bin`, then an unrelated `agent`.
+static GROK_FIRST: std::sync::OnceLock<std::ffi::OsString> = std::sync::OnceLock::new();
+
+/// Only Copilot CLI's row looks past a rejected folder (#359). Cursor's `agent` with Grok Build's folder first on PATH
+/// stays not found, as before, even when some other program named `agent` comes later.
+#[tokio::test]
+async fn cursor_is_not_looked_for_past_grok() {
+    let root = tempfile::tempdir().unwrap();
+    let grok = folder_with(root.path(), &["u", ".grok", "bin"], "agent.exe");
+    let other = folder_with(root.path(), &["tools"], "agent.exe");
+    GROK_FIRST.set(std::env::join_paths([&grok, &other]).unwrap()).unwrap();
+
+    let (_keep, app) = copilot_app(|| GROK_FIRST.get().cloned());
+    let (status, catalog) = get(&app, "/v1/agents/catalog").await;
+    assert_eq!(status, StatusCode::OK, "{catalog}");
+    assert_eq!(entry(&catalog, "cursor")["found"], json!(false), "{catalog}");
+}
+
 #[tokio::test]
 async fn copilot_is_found_past_the_shim() {
     let root = tempfile::tempdir().unwrap();
     let shim = folder_with(root.path(), &["VS Code", "bin", "copilot-shim"], "copilot.exe");
     let real = folder_with(root.path(), &["npm"], "copilot.cmd");
 
-    let (_keep, app) = copilot_app(vec![shim.clone(), real]);
+    SHIM_FIRST.set(std::env::join_paths([&shim, &real]).unwrap()).unwrap();
+    SHIM_ONLY.set(std::env::join_paths([&shim]).unwrap()).unwrap();
+
+    let (_keep, app) = copilot_app(|| SHIM_FIRST.get().cloned());
     let (status, catalog) = get(&app, "/v1/agents/catalog").await;
     assert_eq!(status, StatusCode::OK, "{catalog}");
     let copilot = entry(&catalog, "copilot");
@@ -277,10 +303,12 @@ async fn copilot_is_found_past_the_shim() {
         ),
         (json!("recognised"), json!(false), json!(true))
     );
-    assert_eq!(copilot["version"], "1.0.106");
+    // A recognised harness reads a version only through a version shape, and Copilot CLI's row has none (#359): its
+    // `--version` unpacks the program on a first run, which can outlast the version check.
+    assert_eq!(copilot["version"], Value::Null);
 
     // With only the shim, Copilot is not found: it is never launched.
-    let (_keep, app) = copilot_app(vec![shim]);
+    let (_keep, app) = copilot_app(|| SHIM_ONLY.get().cloned());
     let (_, catalog) = get(&app, "/v1/agents/catalog").await;
     let copilot = entry(&catalog, "copilot");
     assert_eq!(

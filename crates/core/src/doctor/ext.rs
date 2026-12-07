@@ -8,7 +8,7 @@ use marshell_protocol::doctor::{DoctorGroup, DoctorItem};
 use super::checks::display_name;
 use crate::config::hash::hash_bytes;
 
-const ORDER: [&str; 5] = ["claude", "codex", "antigravity", "qwen", "copilot"];
+const ORDER: [&str; 4] = ["claude", "codex", "antigravity", "qwen"];
 const FIX_NOTE: &str = " The fix turns it off and doesn't delete it.";
 
 /// Where the CLI's files are, as the server resolved them. A reader never reads the environment.
@@ -23,8 +23,8 @@ pub struct ExtRoots {
     pub claude_settings: PathBuf,
     /// CODEX_HOME or `<home>/.codex`.
     pub codex_home: PathBuf,
-    /// `<home>/.qwen`. This field, `qwen_runtime` and the `copilot_` ones stay at their defaults, since the Doctor
-    /// reads no recognised harness (#353); they stay only for those adapters' own code until #359 and #360 delete it.
+    /// `<home>/.qwen`. This field and `qwen_runtime` stay at their defaults, since the Doctor reads no recognised
+    /// harness (#353); they stay only for that adapter's own code until #360 deletes it.
     pub qwen_dir: PathBuf,
     /// Marshell's own `ENABLE_TOOL_SEARCH`, which Claude Code reads when the user settings don't set it.
     pub claude_tool_search: Option<String>,
@@ -32,12 +32,6 @@ pub struct ExtRoots {
     pub qwen_runtime: PathBuf,
     /// `<home>/.gemini`.
     pub gemini_dir: PathBuf,
-    /// `<home>/.copilot`.
-    pub copilot_dir: PathBuf,
-    /// Always false: COPILOT_HOME isn't read.
-    pub copilot_home_set: bool,
-    /// Always false: COPILOT_OFFLINE isn't read.
-    pub copilot_offline: bool,
 }
 
 impl ExtRoots {
@@ -53,9 +47,6 @@ impl ExtRoots {
             claude_tool_search: None,
             qwen_runtime: home.join(".qwen"),
             gemini_dir: home.join(".gemini"),
-            copilot_dir: home.join(".copilot"),
-            copilot_home_set: false,
-            copilot_offline: false,
         }
     }
 }
@@ -66,7 +57,7 @@ pub enum Origin {
     Project(PathBuf),
     Plugin(String),
     Bundled,
-    /// Comes with the CLI, and is judged and switched like the person's own (Copilot CLI's GitHub server).
+    /// Comes with the CLI, and is judged and switched like the person's own.
     BuiltIn,
 }
 
@@ -277,7 +268,7 @@ pub enum SkillState {
     NoBlock,
     Missing(&'static str),
     BadName,
-    /// A field over the CLI's limit: (field, limit in characters). The CLI refuses the skill (Copilot CLI).
+    /// A field over the CLI's limit: (field, limit in characters). The CLI refuses the skill.
     TooLong(&'static str, usize),
 }
 
@@ -313,7 +304,7 @@ pub fn created_ms(skill_file: &Path) -> Option<u64> {
 pub struct Caps {
     pub per_skill: Option<usize>,
     pub listing_first_line_over: Option<usize>,
-    /// The CLI describes skills in full up to this many characters of listing and only names the rest (Copilot CLI).
+    /// The CLI describes skills in full up to this many characters of listing and only names the rest.
     /// The reader sets `name_only` on the skills past it.
     pub listing_named_over: Option<usize>,
 }
@@ -1172,10 +1163,10 @@ mod tests {
 
     #[test]
     fn a_skill_over_a_limit_is_broken_and_fixable_through_its_switch() {
-        let mut i = inv("copilot");
+        let mut i = inv("claude");
         let add = |name: &str| {
             Ok(Switch::JsonAdd {
-                file: PathBuf::from("C:/h/.copilot/settings.json"),
+                file: PathBuf::from("C:/h/.claude/settings.json"),
                 pointer: "/disabledSkills".into(),
                 name: name.into(),
             })
@@ -1192,10 +1183,10 @@ mod tests {
         i.skills = vec![c, b, a];
 
         let items = items(&[i], &Signals::default());
-        let broken = with_prefix(&items, "skill.copilot.");
+        let broken = with_prefix(&items, "skill.claude.");
         assert_eq!(broken.len(), 3);
         assert!(broken.iter().all(|it| it.group == DoctorGroup::Broken));
-        assert_eq!(broken[0].title, "Copilot CLI's skill a doesn't load");
+        assert_eq!(broken[0].title, "Claude Code's skill a doesn't load");
         assert_eq!(
             broken[0].detail,
             "Its name is over 64 characters. The fix turns it off and doesn't delete it."
@@ -1209,16 +1200,16 @@ mod tests {
         assert_eq!(broken[2].detail, "Its description is over 1,024 characters.");
         assert_eq!(
             broken[2].cannot_fix.as_deref(),
-            Some("Copilot CLI turns skills off by name, and another skill named c is in use.")
+            Some("Claude Code turns skills off by name, and another skill named c is in use.")
         );
-        // A skill Copilot refuses isn't listed, so it isn't in the cost.
+        // A skill the CLI refuses isn't listed, so it isn't in the cost.
         assert!(with_prefix(&items, "skillcost.").is_empty());
     }
 
     #[test]
     fn skills_listed_by_name_only_are_one_waste_item_with_the_count() {
         let named = |n: usize| {
-            let mut i = inv("copilot");
+            let mut i = inv("claude");
             i.caps.listing_named_over = Some(15_000);
             for k in 0..n {
                 let mut s = skill(&format!("s{k}"), 15);
@@ -1247,10 +1238,10 @@ mod tests {
         let all = items_of(named(69));
         let l = with_prefix(&all, "skilllisting.");
         assert_eq!(l.len(), 1);
-        assert_eq!(l[0].id, "skilllisting.copilot");
+        assert_eq!(l[0].id, "skilllisting.claude");
         assert_eq!(l[0].group, DoctorGroup::Waste);
         assert!(!l[0].fixable);
-        assert_eq!(l[0].title, "Copilot CLI lists 69 skills by name only");
+        assert_eq!(l[0].title, "Claude Code lists 69 skills by name only");
         assert_eq!(
             l[0].detail,
             "Its skill listing is over the 15,000 characters it describes in full, so the skills past that get no description."
@@ -1260,12 +1251,12 @@ mod tests {
             Some("Shorten the longest descriptions, or turn off skills you don't use.")
         );
         assert_eq!(l[0].path, None);
-        assert_eq!(l[0].agent.as_deref(), Some("copilot"));
+        assert_eq!(l[0].agent.as_deref(), Some("claude"));
 
         let one = items_of(named(1));
         assert_eq!(
             with_prefix(&one, "skilllisting.")[0].title,
-            "Copilot CLI lists 1 skill by name only"
+            "Claude Code lists 1 skill by name only"
         );
         // None named, or no cap: no item. A distro's item keeps the id and sets the distro.
         assert!(with_prefix(&items_of(named(0)), "skilllisting.").is_empty());
@@ -1276,9 +1267,9 @@ mod tests {
         wsl.distro = Some("Ubuntu".into());
         let wsl = items_of(wsl);
         let l = with_prefix(&wsl, "skilllisting.");
-        assert_eq!(l[0].id, "skilllisting.copilot@Ubuntu");
+        assert_eq!(l[0].id, "skilllisting.claude@Ubuntu");
         assert_eq!(l[0].distro.as_deref(), Some("Ubuntu"));
-        assert_eq!(l[0].title, "Copilot CLI in Ubuntu lists 2 skills by name only");
+        assert_eq!(l[0].title, "Claude Code in Ubuntu lists 2 skills by name only");
     }
 
     #[test]
@@ -1407,24 +1398,29 @@ mod tests {
     }
 
     #[test]
-    fn copilot_comes_after_qwen_and_a_built_in_server_is_judged_like_the_persons_own() {
-        let mut copilot = inv("copilot");
+    fn a_built_in_server_is_judged_like_the_persons_own() {
+        let mut claude = inv("claude");
         let mut gh = server("github-mcp-server", "f", missing("zz"), Err(NoSwitch::SameName));
         gh.origin = Origin::BuiltIn;
-        copilot.servers.push(gh);
+        claude.servers.push(gh);
         let mut qwen = inv("qwen");
         qwen.unreadable.push((PathBuf::from("q"), "Bad.".into()));
-        let titles: Vec<String> = items(&[copilot, qwen], &Signals::default())
+        let titles: Vec<String> = items(&[qwen, claude], &Signals::default())
             .into_iter()
             .map(|i| i.title)
             .collect();
         assert_eq!(
             titles,
             [
-                "Qwen Code's q can't be read",
-                "Copilot CLI's MCP server github-mcp-server can't start"
+                "Claude Code's MCP server github-mcp-server can't start",
+                "Qwen Code's q can't be read"
             ]
         );
+    }
+
+    #[test]
+    fn copilot_cli_is_not_in_the_extension_order_now_it_is_only_recognised() {
+        assert!(!ORDER.contains(&"copilot"));
     }
 
     #[test]

@@ -305,12 +305,6 @@ struct Inner {
     permission_hold: Duration,
     /// How long after a prompt arrived the hook route may still answer with a reference note.
     context_budget: Duration,
-    /// How long a Copilot `sessionEnd` the person asked for waits before the row reads Ended, so a `/clear` that goes on
-    /// under a new session never shows it.
-    copilot_end_hold: Duration,
-    /// The Copilot session each tab's hooks and status lines named last. It is kept here and not read from the history
-    /// index, which can be off for the run or slower than the hold.
-    copilot_sessions: Mutex<HashMap<String, String>>,
     /// How long a Working agent can go without a hook event before it reads Stuck.
     stuck_quiet: Duration,
     /// How long to wait for Claude to resume after its last background subagent stops.
@@ -339,12 +333,9 @@ struct Inner {
     /// The user home Qwen Code's `.qwen/settings.json` is planned under when a test names one; None means the user's
     /// home (and `QWEN_HOME` from the environment).
     qwen_home: Option<PathBuf>,
-    /// The user home Copilot CLI's `.copilot` files are planned under when a test names one; None means the user's
-    /// home (and `COPILOT_HOME` from the environment).
-    copilot_home: Option<PathBuf>,
-    /// The folders and the `LOCALAPPDATA` a test searches for the real Copilot CLI program, in place of the PATH a tab
-    /// gets and the environment. None means the real ones.
-    copilot_search: Option<(Vec<PathBuf>, Option<PathBuf>)>,
+    /// The `%LOCALAPPDATA%` a recognised harness's own install folder is looked for under when a test names one, in
+    /// place of the environment's.
+    local_app_data: Option<PathBuf>,
     /// The user home the Doctor reads MCP servers and skills under when a test names one; every CLI folder is then at
     /// its default under it and the environment is not read. None means the user's home and the environment.
     ext_home: Option<PathBuf>,
@@ -378,8 +369,6 @@ struct Inner {
     agy_version: Option<Option<String>>,
     /// A Qwen Code version a test pins, in place of asking the executable. `Some(None)` cannot be read.
     qwen_version: Option<Option<String>>,
-    /// A Copilot CLI version a test pins, in place of asking the executable. `Some(None)` cannot be read.
-    copilot_version: Option<Option<String>>,
     /// The version of an agent inside a WSL distro that a test pins, in place of asking `wsl.exe`. `Some(None)` cannot
     /// be read.
     wsl_version: Option<Option<String>>,
@@ -536,8 +525,6 @@ impl AppState {
             holds: crate::hooks::holds::Holds::default(),
             permission_hold: DEFAULT_PERMISSION_HOLD,
             context_budget: hook::CONTEXT_BUDGET,
-            copilot_end_hold: hook::COPILOT_END_HOLD,
-            copilot_sessions: Mutex::new(HashMap::new()),
             stuck_quiet: DEFAULT_STUCK_QUIET,
             subagent_wait: DEFAULT_SUBAGENT_WAIT,
             done_settle: DEFAULT_DONE_SETTLE,
@@ -551,8 +538,7 @@ impl AppState {
             codex_hooks: None,
             agy_home: None,
             qwen_home: None,
-            copilot_home: None,
-            copilot_search: None,
+            local_app_data: None,
             ext_home: None,
             qwen_system_settings: None,
             skill_home: None,
@@ -567,7 +553,6 @@ impl AppState {
             codex_version: None,
             agy_version: None,
             qwen_version: None,
-            copilot_version: None,
             wsl_version: None,
             wsl_versions: Mutex::new(HashMap::new()),
             distro_target: None,
@@ -692,35 +677,12 @@ impl AppState {
             .qwen_home = Some(user_home);
         self
     }
-    /// Names the user home under which Copilot CLI's `.copilot` files are planned, in place of the environment. Call
-    /// it before the state is cloned.
-    pub fn with_copilot_home(mut self, user_home: PathBuf) -> Self {
+    /// Names the `%LOCALAPPDATA%` a recognised harness's own install folder is looked for under, so a test never finds
+    /// a program installed on this machine. Call it before the state is cloned.
+    pub fn with_local_app_data(mut self, folder: PathBuf) -> Self {
         Arc::get_mut(&mut self.0)
-            .expect("with_copilot_home runs before the state is shared")
-            .copilot_home = Some(user_home);
-        self
-    }
-    /// The user home a test named for Copilot CLI's files, if any.
-    pub fn copilot_home_named(&self) -> Option<&Path> {
-        self.0.copilot_home.as_deref()
-    }
-    /// Copilot CLI's own folder (`COPILOT_HOME`, else `<home>/.copilot`), where its `session-state` is. A home a test
-    /// named is used as it is and the environment is not read. None when the user's home is not known.
-    pub(crate) fn copilot_dir(&self) -> Option<PathBuf> {
-        match &self.0.copilot_home {
-            Some(user_home) => Some(crate::agents::copilot::home(&|_| None, user_home)),
-            None => {
-                let user_home = files::home_dir()?;
-                Some(crate::agents::copilot::home(&|k| std::env::var(k).ok(), &user_home))
-            }
-        }
-    }
-    /// Names the folders and the `LOCALAPPDATA` that are searched for the real Copilot CLI program, in place of a tab's
-    /// PATH and the environment, so a test never finds the program on this machine. Call it before the state is cloned.
-    pub fn with_copilot_search(mut self, path_dirs: Vec<PathBuf>, local_app_data: Option<PathBuf>) -> Self {
-        Arc::get_mut(&mut self.0)
-            .expect("with_copilot_search runs before the state is shared")
-            .copilot_search = Some((path_dirs, local_app_data));
+            .expect("with_local_app_data runs before the state is shared")
+            .local_app_data = Some(folder);
         self
     }
     /// Names the user home the Doctor reads MCP servers and skills under, in place of the environment. Call it
@@ -870,14 +832,6 @@ impl AppState {
             .qwen_version = Some(version);
         self
     }
-    /// Pins the Copilot CLI version live status sees, so a test never runs a real `copilot`. `None` is a version that
-    /// cannot be read. Call it before the state is cloned.
-    pub fn with_copilot_version(mut self, version: Option<String>) -> Self {
-        Arc::get_mut(&mut self.0)
-            .expect("with_copilot_version runs before the state is shared")
-            .copilot_version = Some(version);
-        self
-    }
     /// Pins the version of an agent inside a WSL distro that live status sees, so a test never runs `wsl.exe`. `None` is
     /// a version that cannot be read. Call it before the state is cloned.
     pub fn with_wsl_version(mut self, version: Option<String>) -> Self {
@@ -929,28 +883,6 @@ impl AppState {
     }
     pub fn context_budget(&self) -> Duration {
         self.0.context_budget
-    }
-    /// Sets how long a Copilot `sessionEnd` that the person asked for waits before it folds (500 ms by default). Call
-    /// it before the state is cloned.
-    pub fn with_copilot_end_hold(mut self, hold: Duration) -> Self {
-        Arc::get_mut(&mut self.0)
-            .expect("with_copilot_end_hold runs before the state is shared")
-            .copilot_end_hold = hold;
-        self
-    }
-    pub fn copilot_end_hold(&self) -> Duration {
-        self.0.copilot_end_hold
-    }
-    /// Remembers `session` as the Copilot session the tab named last.
-    pub(crate) fn note_copilot_session(&self, tab: &str, session: &str) {
-        let mut sessions = self.0.copilot_sessions.lock().unwrap();
-        if sessions.get(tab).map(String::as_str) != Some(session) {
-            sessions.insert(tab.to_string(), session.to_string());
-        }
-    }
-    /// The Copilot session the tab named last, if it has named one.
-    pub(crate) fn copilot_session_of(&self, tab: &str) -> Option<String> {
-        self.0.copilot_sessions.lock().unwrap().get(tab).cloned()
     }
     /// Sets the hook silence threshold. Call it before the state is cloned.
     pub fn with_stuck_quiet(mut self, quiet: Duration) -> Self {
@@ -1052,7 +984,7 @@ impl AppState {
                 .map(|(_, value)| value.into()),
             read_tab_path: self.0.tab_path,
             tab_path: std::sync::OnceLock::new(),
-            copilot_search: self.0.copilot_search.clone(),
+            local_app_data: self.0.local_app_data.clone(),
         }
     }
     /// Replaces the PATH sessions are looked up on. Call it before the state is cloned.
@@ -1391,7 +1323,6 @@ impl AppState {
         let removed = self.0.sessions.lock().unwrap().remove(tab);
         self.holds().release_tab(tab);
         self.hook_log().forget_tab(tab);
-        self.0.copilot_sessions.lock().unwrap().remove(tab);
         removed
     }
     pub fn origin_allowed(&self, origin: &str) -> bool {
@@ -1513,7 +1444,8 @@ pub(crate) struct AgentFinder {
     profile_path: Option<std::ffi::OsString>,
     read_tab_path: fn() -> Option<std::ffi::OsString>,
     tab_path: std::sync::OnceLock<Option<std::ffi::OsString>>,
-    copilot_search: Option<(Vec<PathBuf>, Option<PathBuf>)>,
+    /// The `%LOCALAPPDATA%` a test named.
+    local_app_data: Option<PathBuf>,
 }
 
 impl AgentFinder {
@@ -1523,47 +1455,73 @@ impl AgentFinder {
             .or_else(|| self.tab_path.get_or_init(self.read_tab_path).as_deref())
     }
 
-    /// The real Copilot CLI program, never VS Code's `copilot-shim`: the search a test named; else, when a test swapped
-    /// the PATH lookup, what that finds (a path in a shim folder is the shim); else the PATH in use and then
-    /// `%LOCALAPPDATA%\GitHubCopilotCLI`. Touches the disk, so async callers go through `spawn_blocking`.
-    pub(crate) fn copilot_exe(&self) -> Result<PathBuf, crate::agents::identify::Missing> {
-        use crate::agents::copilot::exe;
-        use crate::agents::identify::Missing;
-        match (&self.copilot_search, self.path_of) {
-            (Some((dirs, local_app_data)), _) => exe::resolve(dirs, local_app_data.as_deref()),
-            (None, Some(swap)) => match swap("copilot") {
-                Some(path) if exe::in_shim_folder(&path) => Err(Missing::Rejected { path }),
-                Some(path) => Ok(path),
-                None => Err(Missing::NotOnPath),
-            },
-            (None, None) => {
-                let dirs: Vec<PathBuf> = self
-                    .path_in_use()
-                    .map(|p| std::env::split_paths(p).collect())
-                    .unwrap_or_default();
-                let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
-                exe::resolve(&dirs, local_app_data.as_deref())
-            }
-        }
-    }
-
     /// The file `command` runs from.
     pub(crate) fn path_of(&self, command: &str) -> Option<PathBuf> {
-        if command == "copilot" {
-            return self.copilot_exe().ok();
-        }
         match self.path_of {
             Some(swap) => swap(command),
             None => crate::profiles::detect::command_path_in(self.path_in_use()?, command),
         }
     }
 
+    /// Every file `command` runs from, in PATH order. A test's swap gives its one answer.
+    fn paths_of(&self, command: &str) -> Vec<PathBuf> {
+        match self.path_of {
+            Some(swap) => swap(command).into_iter().collect(),
+            None => self
+                .path_in_use()
+                .map(|path| crate::profiles::detect::command_paths_in(path, command))
+                .unwrap_or_default(),
+        }
+    }
+
+    /// A recognised harness's own install files, under the `%LOCALAPPDATA%` a test named, else the environment's. None
+    /// when a test swapped the PATH lookup and named none, so a test never finds a program installed on this machine.
+    fn installs_of(&self, id: &str) -> Vec<PathBuf> {
+        let Some(r) = crate::agents::recognised::get(id) else {
+            return Vec::new();
+        };
+        let base = match (&self.local_app_data, self.path_of) {
+            (Some(named), _) => Some(named.clone()),
+            (None, Some(_)) => None,
+            (None, None) => std::env::var_os("LOCALAPPDATA").map(PathBuf::from),
+        };
+        base.map(|base| r.local_installs.iter().map(|file| base.join(file)).collect())
+            .unwrap_or_default()
+    }
+
+    /// Where the manifest agent `m` runs from: each of its commands on this PATH, and then a recognised harness's own
+    /// install files. Only a row that `looks_past_rejects` is looked for past a rejected folder; any other takes the
+    /// first file each command resolves to, as before #359. Touches the disk, so async callers go through
+    /// `spawn_blocking`.
+    pub(crate) fn find(
+        &self,
+        m: &crate::agents::manifest::AgentManifest,
+        version_of: &dyn Fn(&Path) -> Option<String>,
+    ) -> Result<crate::agents::identify::Found, crate::agents::identify::Missing> {
+        let looks_past = crate::agents::recognised::get(&m.id).is_some_and(|r| r.looks_past_rejects);
+        let paths_of = |c: &str| {
+            if looks_past {
+                self.paths_of(c)
+            } else {
+                self.path_of(c).into_iter().collect()
+            }
+        };
+        crate::agents::identify::find_in(m, &paths_of, &self.installs_of(&m.id), version_of)
+    }
+
+    /// What a found manifest agent starts by: its bare command when that runs the file found, else the file's path.
+    /// A harness found past a rejected folder (VS Code's Copilot launcher) or in its own install folder starts by its
+    /// path, since the bare command would run something else or nothing.
+    pub(crate) fn launch_word(&self, found: &crate::agents::identify::Found) -> String {
+        if self.path_of(&found.command).as_deref() == Some(found.path.as_path()) {
+            found.command.clone()
+        } else {
+            found.path.to_string_lossy().into_owned()
+        }
+    }
+
     /// Whether `command` runs at all.
     pub(crate) fn on_path(&self, command: &str) -> bool {
-        // A test's swap of "everything is installed" stands for Copilot too, unless the test named a Copilot search.
-        if command == "copilot" && (self.on_path.is_none() || self.copilot_search.is_some()) {
-            return self.copilot_exe().is_ok();
-        }
         match self.on_path {
             Some(swap) => swap(command),
             None => self

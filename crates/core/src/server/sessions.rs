@@ -1,7 +1,7 @@
 use super::AppState;
 use super::agents::install_kind_of;
 use crate::agents::codex::supports_no_daemon;
-use crate::agents::identify::{Missing, find};
+use crate::agents::identify::Missing;
 use crate::agents::install::update_argv;
 use crate::agents::manifest::mode_label;
 use crate::agents::presets::{self, PresetLaunch};
@@ -312,9 +312,10 @@ pub(super) async fn resolve_with(
 }
 
 /// The program word an agent starts with. A manifest agent's (a recognised harness or an own agent) is the first of its
-/// commands that resolves on PATH as that agent (off the async workers: a version check may run its `--version`); a
-/// WSL distro has its own PATH, so there it is the first command. A supported harness's is fixed. An unknown id gets
-/// itself, and `launch_argv` refuses it.
+/// commands that resolves on PATH as that agent (off the async workers: a version check may run its `--version`), or
+/// the path the search found when the bare command would not run that file (Copilot CLI past VS Code's launcher, or
+/// in its winget folder); a WSL distro has its own PATH, so there it is the first command. A supported harness's is
+/// fixed. An unknown id gets itself, and `launch_argv` refuses it.
 pub(super) async fn program_command(
     st: &AppState,
     id: &str,
@@ -329,11 +330,15 @@ pub(super) async fn program_command(
     }
     let (finder, versions) = (st.agent_finder(profile_env), st.0.agent_versions.clone());
     let name = m.name.clone();
-    let found = tokio::task::spawn_blocking(move || find(&m, &|c| finder.path_of(c), &|p| versions.get(p)))
-        .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let found = tokio::task::spawn_blocking(move || {
+        finder
+            .find(&m, &|p| versions.get(p))
+            .map(|found| finder.launch_word(&found))
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     match found {
-        Ok(found) => Ok(found.command),
+        Ok(word) => Ok(word),
         Err(Missing::NotOnPath | Missing::Rejected { .. } | Missing::WrongVersion { .. }) => Err((
             StatusCode::BAD_REQUEST,
             format!("{name} isn't installed, or isn't on PATH."),
@@ -389,7 +394,6 @@ pub(super) fn cli_task_argv(
             let args: &[&str] = match agent {
                 "claude" => &["auth", "login"],
                 "codex" => &["login"],
-                "copilot" => &["login"],
                 _ => return Err((StatusCode::BAD_REQUEST, format!("{name} has no sign-in command."))),
             };
             // A shim is not a program the pty can start: cmd.exe runs it.
@@ -1733,10 +1737,20 @@ mod tests {
             argv_of("codex", CliTaskKind::SignIn, r"C:\x\codex.exe", &unknown).unwrap(),
             words(&[r"C:\x\codex.exe", "login"])
         );
-        assert_eq!(
-            argv_of("copilot", CliTaskKind::SignIn, r"C:\x\copilot.exe", &unknown).unwrap(),
-            words(&[r"C:\x\copilot.exe", "login"])
-        );
+    }
+
+    /// Copilot CLI is a recognised harness (#359): Accounts has no sign-in for it.
+    #[test]
+    fn copilot_cli_has_no_sign_in_tab() {
+        let (status, message) = argv_of(
+            "copilot",
+            CliTaskKind::SignIn,
+            r"C:\x\copilot.exe",
+            &InstallKind::Unknown,
+        )
+        .unwrap_err();
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(message, "Copilot CLI has no sign-in command.");
     }
 
     #[test]

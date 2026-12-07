@@ -2,7 +2,7 @@ use super::AppState;
 use crate::agents::claude::compact;
 use crate::agents::claude::status::{fold_event, fold_statusline_with_window, mode_of};
 use crate::agents::common::Gate;
-use crate::agents::{antigravity, codex, copilot, qwen};
+use crate::agents::{antigravity, codex, qwen};
 use crate::history::recorder::schedule_copy;
 use crate::hooks::holds::Outcome;
 use crate::hooks::log::HookEventRecord;
@@ -19,11 +19,6 @@ use serde::Deserialize;
 /// request (`budget` in `crates/hook/src/post.rs`), then prints nothing and lets the prompt go on as it is, so a
 /// note that comes later reaches no agent. 350 ms leaves the rest for the connect and the response.
 pub const CONTEXT_BUDGET: std::time::Duration = std::time::Duration::from_millis(350);
-
-/// How long a Copilot `sessionEnd` the person asked for waits before the row reads Ended. `/clear` sends one for the old
-/// session and a status line naming the new one follows about 0.2 s later; 500 ms covers that with room, and is well
-/// under the 2 s the bridge gives a `sessionEnd`.
-pub const COPILOT_END_HOLD: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// The note when it is ready in time to reach the agent, else None. The header chip shows what this returns, so it
 /// never claims a note the bridge had already given up on.
@@ -63,6 +58,11 @@ pub async fn post(
     let agent = header(&headers, HEADER_AGENT)
         .ok_or((StatusCode::BAD_REQUEST, "missing agent".to_string()))?
         .to_string();
+    // A harness with no adapter here changes nothing, and its body, which may carry a prompt, is kept nowhere: an
+    // older Marshell installed hooks for Copilot CLI, a recognised harness since #359, and they still call the bridge.
+    if !matches!(agent.as_str(), "claude" | "codex" | "antigravity" | "qwen") {
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    }
     let mut json: serde_json::Value =
         serde_json::from_slice(&body).map_err(|e| (StatusCode::BAD_REQUEST, format!("body is not JSON: {e}")))?;
     // A prompt or an email is personal: it goes before anything else sees the body (the log, the fold,
@@ -90,15 +90,6 @@ pub async fn post(
         // neither.
         object.remove("submitted_prompt");
         object.remove("last_assistant_message");
-        prompt = match object.remove("prompt") {
-            Some(serde_json::Value::String(text)) => Some(text),
-            _ => None,
-        };
-    } else if agent == "copilot"
-        && let Some(object) = json.as_object_mut()
-    {
-        // `initialPrompt` repeats the first prompt of a session: the core keeps neither it nor `prompt`.
-        object.remove("initialPrompt");
         prompt = match object.remove("prompt") {
             Some(serde_json::Value::String(text)) => Some(text),
             _ => None,
@@ -133,44 +124,23 @@ pub async fn post(
     // A WSL tab's processes are Linux ones the foreground watcher can't read: its hooks say which agent runs there. The
     // mark comes first, so the check below sees it and an event of another agent in that tab is dropped.
     let mut left_wsl = false;
-    let mut on_wsl = false;
-    let mut wsl_held = false;
-    // Each agent names its session and its start and end in its own way.
-    let (session_id, session_ends, session_starts) = if agent == "copilot" {
-        (
-            copilot::session_id_of(&json),
-            copilot::ends_session(&json),
-            copilot::starts_session(&json),
-        )
-    } else {
-        let event = json.get("hook_event_name").and_then(serde_json::Value::as_str);
-        (
-            json.get("session_id").and_then(serde_json::Value::as_str),
-            event == Some("SessionEnd"),
-            event == Some("SessionStart"),
-        )
-    };
-    if matches!(agent.as_str(), "claude" | "codex" | "antigravity" | "qwen" | "copilot")
-        && let Some(tab) = tab.as_deref()
+    // Each agent names its session and its start and end the same way.
+    let named_event = json.get("hook_event_name").and_then(serde_json::Value::as_str);
+    let (session_id, session_ends, session_starts) = (
+        json.get("session_id").and_then(serde_json::Value::as_str),
+        named_event == Some("SessionEnd"),
+        named_event == Some("SessionStart"),
+    );
+    if let Some(tab) = tab.as_deref()
         && in_wsl(&st, tab).await
     {
-        on_wsl = true;
         if session_ends {
-            // A Copilot end the person asked for (`/clear` sends the same one as `/exit`) waits, as on Windows: the mark
-            // and the fold both wait with it (`hold_copilot_end`), so a `/clear` keeps the row's agent and never reads
-            // Ended. An end that names an older session than the tab's isn't held: it goes the way every end goes.
-            wsl_held = agent == "copilot"
-                && role == HookRole::Event
-                && copilot::is_requested_end(&json)
-                && copilot_session(&st, role, tab, &json).await != CopilotSession::Stale;
-            if !wsl_held {
-                // The agent is gone from the row: nothing is left to fold into a status, even when no earlier hook marked
-                // it. A row launched as an agent (History's Resume opens `claude --resume ...; exec bash -l`) outlives the
-                // agent and has no mark to clear: it folds the SessionEnd as a Windows tab does, and shows Ended.
-                let cleared = st.registry().clear_hook_agent(tab, &agent, session_id);
-                let launched = st.registry().row(tab).is_some_and(|row| row.agent.is_some());
-                left_wsl = cleared || !launched;
-            }
+            // The agent is gone from the row: nothing is left to fold into a status, even when no earlier hook marked
+            // it. A row launched as an agent (History's Resume opens `claude --resume ...; exec bash -l`) outlives the
+            // agent and has no mark to clear: it folds the SessionEnd as a Windows tab does, and shows Ended.
+            let cleared = st.registry().clear_hook_agent(tab, &agent, session_id);
+            let launched = st.registry().row(tab).is_some_and(|row| row.agent.is_some());
+            left_wsl = cleared || !launched;
         } else if matches!(role, HookRole::Event | HookRole::Permission | HookRole::Statusline) {
             // A SessionStart runs the session again, even an ended one resumed under its own id.
             if session_starts {
@@ -190,7 +160,6 @@ pub async fn post(
     // the answer and its time are as they were; it sits outside the status fold, so the live-status switch doesn't
     // reach it.
     if role == HookRole::Event
-        && matches!(agent.as_str(), "claude" | "codex" | "antigravity" | "qwen" | "copilot")
         && let Some(tab) = tab.as_deref()
         && st.registry().is_open(tab)
         && let Some(job) = super::auto_open::pending(st.open_agent_html(), &agent, &json)
@@ -237,8 +206,6 @@ pub async fn post(
     let starts_prompt = match agent.as_str() {
         "claude" | "codex" => event == Some("UserPromptSubmit"),
         "qwen" => event == Some("UserPromptSubmit") && prompt.as_deref().is_some_and(|text| !text.is_empty()),
-        // Autopilot's continuations are prompts of Copilot's own text, so each one counts.
-        "copilot" => event == Some("userPromptSubmitted") && prompt.as_deref().is_some_and(|text| !text.is_empty()),
         "antigravity" => {
             event == Some("PreInvocation") && json.get("invocationNum").and_then(serde_json::Value::as_u64) == Some(0)
         }
@@ -253,31 +220,11 @@ pub async fn post(
     // The lookup runs beside the fold and the history (the history's index lock can be held by a search) under what
     // is left of the budget, so a slow fold can't make the answer later than the bridge waits.
     let fold = async {
-        if matches!(agent.as_str(), "claude" | "codex" | "antigravity" | "qwen" | "copilot")
-            && let Some(tab) = tab.as_deref()
-        {
-            // Copilot's session id changes inside one process (`/clear`): see `copilot_session`.
-            let session = if agent == "copilot" {
-                copilot_session(&st, role, tab, &json).await
-            } else {
-                CopilotSession::Current
-            };
-            if session == CopilotSession::Stale {
-                return;
-            }
+        if let Some(tab) = tab.as_deref() {
             if !left_wsl {
-                if wsl_held
-                    || (agent == "copilot" && role == HookRole::Event && !on_wsl && copilot::is_requested_end(&json))
-                {
-                    // `/clear` ends the old session before anything names the new one, so the end waits: a status
-                    // line or an event that links the tab to a newer session meanwhile drops it. The answer to the
-                    // hook doesn't wait.
-                    hold_copilot_end(&st, tab, &json, at_ms, wsl_held);
-                } else {
-                    fold_live_with(&st, &agent, role, tab, &json, at_ms, held).await;
-                }
+                fold_live_with(&st, &agent, role, tab, &json, at_ms, held).await;
             }
-            if (role == HookRole::Event || session == CopilotSession::Newer) && st.registry().is_open(tab) {
+            if role == HookRole::Event && st.registry().is_open(tab) {
                 record_history(&st, &agent, tab, &json, at_ms).await;
             }
         }
@@ -302,7 +249,6 @@ pub async fn post(
                 "codex" => codex::context_output(&found.note),
                 "antigravity" => antigravity::context_output(&found.note),
                 "qwen" => qwen::context_output(&found.note),
-                "copilot" => copilot::context_output(&found.note),
                 _ => crate::agents::claude::context_output(&found.note),
             };
             return Ok(Json(output).into_response());
@@ -319,87 +265,6 @@ pub async fn post(
         return Ok(hold_permission(&st, Some(tab), agent, json).await);
     }
     Ok(StatusCode::NO_CONTENT.into_response())
-}
-
-/// What a Copilot body says about the tab's session. `/clear` ends the old id and goes on under a new one in the same
-/// process, and its status line names the new id before any event does.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CopilotSession {
-    /// Nothing special: fold it as any other body.
-    Current,
-    /// A status line that names a session the tab is not linked to: link the tab to it.
-    Newer,
-    /// A `sessionEnd` of a session that is not the tab's latest linked one (a late one from `/clear`): change nothing.
-    Stale,
-}
-
-/// Compares the session `body` names with the session the tab named last and with its latest linked Copilot session.
-/// The index is a file, so it is read off the async workers. A tab that has named no other session, with history off or
-/// no session linked yet, has nothing stale.
-async fn copilot_session(st: &AppState, role: HookRole, tab: &str, body: &serde_json::Value) -> CopilotSession {
-    let text = |key: &str| body.get(key).and_then(serde_json::Value::as_str);
-    let (named, ending) = match role {
-        HookRole::Statusline => (text("session_id"), false),
-        HookRole::Event => (text("sessionId"), text("hook_event_name") == Some("sessionEnd")),
-        _ => return CopilotSession::Current,
-    };
-    let Some(named) = named.map(str::to_string) else {
-        return CopilotSession::Current;
-    };
-    // What the tab itself named last settles a late end before the index is asked: the index can be off for the run,
-    // and a link to the newer session can still be waiting for its lock.
-    if ending {
-        if st.copilot_session_of(tab).is_some_and(|last| last != named) {
-            return CopilotSession::Stale;
-        }
-    } else {
-        st.note_copilot_session(tab, &named);
-    }
-    let (history, tab) = (st.history(), tab.to_string());
-    let latest = tokio::task::spawn_blocking(move || history.latest_for_tab_of(&tab, "copilot"))
-        .await
-        .ok()
-        .flatten()
-        .map(|meta| meta.session_id);
-    match latest {
-        Some(latest) if latest == named => CopilotSession::Current,
-        Some(_) if ending => CopilotSession::Stale,
-        _ if ending => CopilotSession::Current,
-        _ if role == HookRole::Statusline => CopilotSession::Newer,
-        _ => CopilotSession::Current,
-    }
-}
-
-/// Folds a Copilot `sessionEnd` the person asked for after `copilot_end_hold`, in a detached task. The task asks
-/// `copilot_session` again with the same body: when the tab has named or been linked to a newer session meanwhile the
-/// end is dropped, else it folds as it would have at once. Nothing is held across the wait, and the state is read again
-/// after it: the tab may have closed, or the session been replaced.
-///
-/// For a WSL tab (`wsl`) the end's two effects wait together, because the hook's mark and the registry's ended session
-/// are the row's agent: after the wait, and only when the end isn't stale, the mark is cleared, the session is recorded
-/// as ended and the end folds only where it did at once before (a row launched as the agent, which has no mark to
-/// clear). A tab that is gone has no row, so nothing is cleared or folded.
-///
-/// A late newer link between the second check and the fold is a window of microseconds whose worst case is the row
-/// reading Ended for as long as the status line takes to arrive, which is what it did before the hold.
-fn hold_copilot_end(st: &AppState, tab: &str, body: &serde_json::Value, at_ms: u64, wsl: bool) {
-    let (st, tab, body) = (st.clone(), tab.to_string(), body.clone());
-    tokio::spawn(async move {
-        tokio::time::sleep(st.copilot_end_hold()).await;
-        if copilot_session(&st, HookRole::Event, &tab, &body).await == CopilotSession::Stale {
-            return;
-        }
-        if wsl {
-            let cleared = st
-                .registry()
-                .clear_hook_agent(&tab, "copilot", copilot::session_id_of(&body));
-            let launched = st.registry().row(&tab).is_some_and(|row| row.agent.is_some());
-            if cleared || !launched {
-                return;
-            }
-        }
-        fold_live_with(&st, "copilot", HookRole::Event, &tab, &body, at_ms, false).await;
-    });
 }
 
 /// Whether the tab's shell runs in a WSL distro. The first answer for a profile without `-d` asks `wsl.exe` for the default
@@ -476,16 +341,6 @@ fn count_note(st: &AppState, root: std::path::PathBuf, note: marshell_protocol::
 /// runs on its own and the response does not wait for it.
 async fn record_history(st: &AppState, agent: &str, tab: &str, body: &serde_json::Value, at_ms: u64) {
     let history = st.history();
-    // Copilot's bodies are camelCase and a status line's are snake_case: the recorder reads the one shape `link_body` makes.
-    // A Windows tab derives the transcript from the Copilot home, so that home is looked up here, and a WSL tab never uses it.
-    let copilot_dir = if agent == "copilot" {
-        match st.copilot_dir() {
-            Some(dir) => Some(dir),
-            None => return,
-        }
-    } else {
-        None
-    };
     let recording = st
         .session(tab)
         .and_then(|s| s.recording_path())
@@ -496,21 +351,6 @@ async fn record_history(st: &AppState, agent: &str, tab: &str, body: &serde_json
     // without `-d` runs `wsl.exe`, so it sits in the blocking task).
     let meta = tokio::task::spawn_blocking(move || {
         let distro = asker.wsl_distro_of_tab(&tab);
-        let body = match &copilot_dir {
-            None => body,
-            Some(dir) => {
-                // An end names no transcript: the path this tab's own record of the session holds is the one to copy.
-                // Another tab's record of the same id is never used.
-                let known = copilot::session_id_of(&body)
-                    .and_then(|id| noter.get("copilot", id).ok().flatten())
-                    .filter(|meta| meta.tab_id == tab)
-                    .map(|meta| meta.transcript_path);
-                // A WSL tab's transcript is the body's own Linux path or the stored one (already the distro's share
-                // form), never one built from the Windows home.
-                let home = distro.is_none().then_some(dir.as_path());
-                copilot::link_body_known(&body, home, known.as_deref())?
-            }
-        };
         noter.note_event(&agent, &tab, recording.as_deref(), &body, at_ms, distro.as_deref())
     })
     .await
@@ -522,7 +362,7 @@ async fn record_history(st: &AppState, agent: &str, tab: &str, body: &serde_json
 
 /// Folds what an agent (Claude Code, Codex or Antigravity) reported into the tab's live status. A permission
 /// request counts as an event (it folds to Needs permission). Without a known version, or with the switch off,
-/// the row gets a note saying why and keeps no status. Claude Code, Antigravity, Qwen Code and Copilot CLI send a status line.
+/// the row gets a note saying why and keeps no status. Claude Code, Antigravity and Qwen Code send a status line.
 #[cfg(test)]
 async fn fold_live(st: &AppState, agent: &str, role: HookRole, tab: &str, body: &serde_json::Value, at_ms: u64) {
     fold_live_with(st, agent, role, tab, body, at_ms, false).await;
@@ -539,7 +379,7 @@ async fn fold_live_with(
     held: bool,
 ) {
     if !matches!(role, HookRole::Event | HookRole::Permission | HookRole::Statusline)
-        || (role == HookRole::Statusline && !matches!(agent, "claude" | "antigravity" | "qwen" | "copilot"))
+        || (role == HookRole::Statusline && !matches!(agent, "claude" | "antigravity" | "qwen"))
         // An open row, or the shell panel's shell: its turns count before it is on the list (`Registry::folds_live`).
         || !st.registry().folds_live(tab)
     {
@@ -550,7 +390,6 @@ async fn fold_live_with(
         "codex" => ("Codex", codex::version_gate),
         "antigravity" => ("Antigravity", antigravity::version_gate),
         "qwen" => ("Qwen Code", qwen::version_gate),
-        "copilot" => ("Copilot CLI", copilot::version_gate),
         _ => return,
     };
     let off = st.0.settings.lock().unwrap().status_off.iter().any(|a| a == agent);
@@ -595,18 +434,6 @@ async fn fold_live_with(
                 if let Some(mode) = qwen::status::mode_of(body) {
                     st.registry().set_live_mode(tab, agent, mode);
                 }
-            }
-            st.registry().set_status_note(tab, None);
-        }
-        Gate::Known if agent == "copilot" => {
-            // No Done hold, subagent count or stuck check, and no mode: Copilot's bodies carry none.
-            if role == HookRole::Statusline {
-                st.registry()
-                    .update_live(tab, |prev| Some(copilot::status::fold_statusline(prev, body, at_ms)));
-            } else {
-                // An unrecoverable error ends a failed turn though the row reads Idle.
-                st.registry()
-                    .update_live_turn(tab, |prev| copilot::status::fold_turn(prev, body, at_ms));
             }
             st.registry().set_status_note(tab, None);
         }

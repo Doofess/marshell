@@ -6,9 +6,10 @@ describe("reviewCommandOf", () => {
   it.each([
     ["claude", "/code-review"],
     ["codex", "/review"],
-    ["copilot", "/review"],
     ["qwen", "/review"],
     ["antigravity", null],
+    // A recognised harness since #359: no review command of its own.
+    ["copilot", null],
     [null, null],
     ["something-else", null],
   ] as const)("gives %s the command %s", (agent, command) => {
@@ -20,9 +21,8 @@ describe("reviewLabel", () => {
   it("names Claude Code's command", () => {
     expect(reviewLabel("claude", "Claude Code")).toBe("Ask Claude Code to review (types /code-review)");
   });
-  it("names the /review command for Codex and Copilot", () => {
+  it("names the /review command for Codex", () => {
     expect(reviewLabel("codex", "Codex CLI")).toBe("Ask Codex CLI to review (types /review)");
-    expect(reviewLabel("copilot", "Copilot CLI")).toBe("Ask Copilot CLI to review (types /review)");
   });
   it("says Qwen Code reviews uncommitted work only", () => {
     expect(reviewLabel("qwen", "Qwen Code")).toBe("Ask Qwen Code to review (types /review, uncommitted work only)");

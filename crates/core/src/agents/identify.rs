@@ -46,12 +46,33 @@ pub fn find(
     path_of: &dyn Fn(&str) -> Option<PathBuf>,
     version_of: &dyn Fn(&Path) -> Option<String>,
 ) -> Result<Found, Missing> {
+    find_in(m, &|c| path_of(c).into_iter().collect(), &[], version_of)
+}
+
+/// `find`, where `paths_of` gives every file a command resolves to, in PATH order, so a rejected folder is looked past
+/// to a later one. After every command, `installs` (a harness's own install files, such as Copilot CLI's winget
+/// folder) are tried in order as its first command: a file there that exists and passes the same checks is found.
+pub fn find_in(
+    m: &AgentManifest,
+    paths_of: &dyn Fn(&str) -> Vec<PathBuf>,
+    installs: &[PathBuf],
+    version_of: &dyn Fn(&Path) -> Option<String>,
+) -> Result<Found, Missing> {
     // A shape that doesn't compile can never match, so the agent reads as the wrong program rather than as found.
     let shape = m.version_shape.as_deref().map(|s| regex::Regex::new(s).ok());
     let rejects: Vec<String> = m.reject_paths.iter().map(|r| normalised(r)).collect();
     let mut refusal = None;
-    for command in &m.commands {
-        let Some(path) = path_of(command) else { continue };
+    let installed = m
+        .commands
+        .first()
+        .into_iter()
+        .flat_map(|first| installs.iter().filter(|p| p.is_file()).map(move |p| (first, p.clone())));
+    let candidates = m
+        .commands
+        .iter()
+        .flat_map(|command| paths_of(command).into_iter().map(move |path| (command, path)))
+        .chain(installed);
+    for (command, path) in candidates {
         let resolved = normalised(&path.to_string_lossy());
         if rejects.iter().any(|r| resolved.contains(r.as_str())) {
             refusal.get_or_insert(Missing::Rejected { path });
@@ -159,7 +180,7 @@ mod tests {
 
     #[test]
     fn a_rejected_folder_matches_in_any_case_and_slash() {
-        // Copilot CLI's own shim search is `copilot::exe`; this is the manifests' generic rule, shown on a stand-in.
+        // The manifests' generic rule, shown on a stand-in.
         let mut other = manifest("cursor");
         other.commands = vec!["tool".into()];
         other.reject_paths = vec![r"\other-shim\".into()];
@@ -176,6 +197,74 @@ mod tests {
         }
         let none = |_: &str| None;
         assert!(matches!(find(&other, &none, &no_version), Err(Missing::NotOnPath)));
+    }
+
+    /// VS Code's `copilot-shim` folder holds a `copilot` that starts the real one as a child (decision 11 of 6n1): Copilot
+    /// CLI's row rejects that folder, in any case or slash, and only a whole folder of that name.
+    #[test]
+    fn copilot_is_looked_for_past_vs_codes_shim() {
+        let copilot = manifest("copilot");
+        let paths = |list: &'static [&'static str]| move |_: &str| list.iter().map(PathBuf::from).collect::<Vec<_>>();
+        let found = find_in(
+            &copilot,
+            &paths(&[r"C:\VS Code\bin\copilot-shim\copilot.exe", r"C:\npm\copilot.cmd"]),
+            &[],
+            &no_version,
+        )
+        .expect("the later PATH entry is found");
+        assert_eq!(
+            (found.command.as_str(), found.path),
+            ("copilot", PathBuf::from(r"C:\npm\copilot.cmd"))
+        );
+        for shim in [
+            r"C:\x\Copilot-Shim\copilot.exe",
+            r"c:\x\COPILOT-SHIM\copilot.cmd",
+            "C:/Program Files/VS Code/bin/copilot-shim/copilot.exe",
+        ] {
+            let only = move |_: &str| vec![PathBuf::from(shim)];
+            assert_eq!(
+                find_in(&copilot, &only, &[], &no_version),
+                Err(Missing::Rejected { path: shim.into() }),
+                "{shim}"
+            );
+        }
+        for near in [
+            r"C:\x\copilot-shim-not\copilot.exe",
+            r"C:\x\my-copilot-shim\copilot.exe",
+            r"C:\x\copilot-shims\copilot.exe",
+        ] {
+            let only = move |_: &str| vec![PathBuf::from(near)];
+            assert!(find_in(&copilot, &only, &[], &no_version).is_ok(), "{near}");
+        }
+    }
+
+    /// An install file is tried after the whole PATH, as the first command, and only when it exists.
+    #[test]
+    fn an_install_file_is_found_after_the_path() {
+        let root = tempfile::tempdir().unwrap();
+        let winget = root.path().join("GitHubCopilotCLI").join("copilot.exe");
+        let copilot = manifest("copilot");
+        let shim = |_: &str| vec![PathBuf::from(r"C:\VS Code\bin\copilot-shim\copilot.exe")];
+        let none = |_: &str| Vec::new();
+        assert_eq!(
+            find_in(&copilot, &shim, std::slice::from_ref(&winget), &no_version),
+            Err(Missing::Rejected {
+                path: PathBuf::from(r"C:\VS Code\bin\copilot-shim\copilot.exe")
+            }),
+            "a missing install file is not a find"
+        );
+        assert_eq!(
+            find_in(&copilot, &none, std::slice::from_ref(&winget), &no_version),
+            Err(Missing::NotOnPath)
+        );
+        std::fs::create_dir_all(winget.parent().unwrap()).unwrap();
+        std::fs::write(&winget, "").unwrap();
+        let found = find_in(&copilot, &shim, std::slice::from_ref(&winget), &no_version).unwrap();
+        assert_eq!((found.command.as_str(), found.path), ("copilot", winget.clone()));
+        // A real program on PATH comes first.
+        let real = |_: &str| vec![PathBuf::from(r"C:\npm\copilot.cmd")];
+        let found = find_in(&copilot, &real, std::slice::from_ref(&winget), &no_version).unwrap();
+        assert_eq!(found.path, PathBuf::from(r"C:\npm\copilot.cmd"));
     }
 
     #[test]

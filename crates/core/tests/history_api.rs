@@ -1680,8 +1680,13 @@ fn seed_qwen(env: &Env, dir: &Path) -> PathBuf {
 }
 
 const COPILOT_ID: &str = "00000000-0000-4000-8000-000000000001";
-const COPILOT_LOG: &str =
-    include_str!("fixtures/copilot/transcripts/1.0.106/00000000-0000-4000-8000-000000000001.jsonl");
+/// A Copilot CLI event log an older Marshell copied: its fixtures went with its adapter (#359), so a short one stands in.
+const COPILOT_LOG: &str = concat!(
+    r#"{"type":"user.message","data":{"content":"hello"},"id":"a","timestamp":"2026-11-20T16:32:58.288Z"}"#,
+    "\n",
+    r#"{"type":"assistant.message","data":{"content":"done"},"id":"b","timestamp":"2026-11-20T16:32:58.311Z"}"#,
+    "\n",
+);
 
 /// Where Copilot CLI keeps the session `id` under `dir`: `<dir>/.copilot/session-state/<id>/events.jsonl`.
 fn copilot_log_path(dir: &Path, id: &str) -> PathBuf {

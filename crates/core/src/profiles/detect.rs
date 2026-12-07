@@ -62,6 +62,12 @@ pub fn session_base_env() -> Vec<(String, String)> {
 
 /// The file `name` runs from the PATH `path`, with the PATHEXT endings on Windows.
 pub fn command_path_in(path: &std::ffi::OsStr, name: &str) -> Option<PathBuf> {
+    command_paths_in(path, name).into_iter().next()
+}
+
+/// Every file `name` runs from on the PATH `path`, one per folder, in PATH order: what `command_path_in` finds first,
+/// then the ones a later folder holds.
+pub fn command_paths_in(path: &std::ffi::OsStr, name: &str) -> Vec<PathBuf> {
     let dirs: Vec<PathBuf> = std::env::split_paths(path).collect();
     let pathext = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string());
     let exts: Vec<&str> = if cfg!(windows) {
@@ -69,7 +75,9 @@ pub fn command_path_in(path: &std::ffi::OsStr, name: &str) -> Option<PathBuf> {
     } else {
         Vec::new()
     };
-    found_in(&dirs, name, &exts)
+    dirs.iter()
+        .filter_map(|dir| found_in(std::slice::from_ref(dir), name, &exts))
+        .collect()
 }
 
 /// The first directory's `name` plus one of the endings, or else `name` itself.
@@ -313,7 +321,6 @@ pub fn agent_command(agent: &str) -> Option<&'static str> {
         "codex" => Some("codex"),
         "antigravity" => Some("agy"),
         "qwen" => Some("qwen"),
-        "copilot" => Some("copilot"),
         _ => None,
     }
 }
@@ -395,7 +402,6 @@ pub(crate) fn adapter_of_exe(name: &str) -> Option<&'static str> {
         "codex" => Some("codex"),
         "agy" => Some("antigravity"),
         "qwen" => Some("qwen"),
-        "copilot" => Some("copilot"),
         _ if name.starts_with("codex-") => Some("codex"),
         _ => None,
     }
@@ -415,7 +421,6 @@ pub(crate) fn adapter_of_package(name: &str) -> Option<&'static str> {
         "@anthropic-ai/claude-code" => Some("claude"),
         "@openai/codex" => Some("codex"),
         "@qwen-code/qwen-code" => Some("qwen"),
-        "@github/copilot" => Some("copilot"),
         _ => None,
     }
 }
@@ -539,7 +544,7 @@ pub fn attachment_ref(agent: Option<&str>, path: &Path) -> String {
 pub fn review_command(agent: Option<&str>) -> Option<&'static str> {
     match agent {
         Some("claude") => Some("/code-review"),
-        Some("codex" | "copilot" | "qwen") => Some("/review"),
+        Some("codex" | "qwen") => Some("/review"),
         _ => None,
     }
 }
@@ -571,7 +576,6 @@ pub fn comments_delivery(agent: Option<&str>) -> CommentsDelivery {
     match agent {
         Some("claude") => CommentsDelivery::Paste,
         Some("codex") => CommentsDelivery::Paste,
-        Some("copilot") => CommentsDelivery::Paste,
         Some("qwen") => CommentsDelivery::Paste,
         Some("antigravity") => CommentsDelivery::Paste,
         _ => CommentsDelivery::File,
@@ -1084,6 +1088,29 @@ mod tests {
         assert!(found_in(&dirs, "plain", &[]).is_some());
         assert!(found_in(&dirs, "claude", &[".EXE"]).is_none());
         assert!(found_in(&dirs, "agy", &[".EXE", ".cmd"]).is_none());
+    }
+
+    #[test]
+    fn command_paths_in_lists_each_folders_file_in_path_order() {
+        let (first, empty, second) = (
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+        );
+        let ending = if cfg!(windows) { ".cmd" } else { "" };
+        for dir in [&first, &second] {
+            std::fs::write(dir.path().join(format!("tool{ending}")), "").unwrap();
+        }
+        let path = std::env::join_paths([first.path(), empty.path(), second.path()]).unwrap();
+        // PATHEXT's case names the file (`tool.CMD`), and Windows paths compare without case.
+        let lower = |p: &PathBuf| p.to_string_lossy().to_lowercase();
+        let file = |dir: &tempfile::TempDir| lower(&dir.path().join(format!("tool{ending}")));
+        assert_eq!(
+            command_paths_in(&path, "tool").iter().map(lower).collect::<Vec<_>>(),
+            [file(&first), file(&second)]
+        );
+        assert_eq!(command_path_in(&path, "tool").as_ref().map(lower), Some(file(&first)));
+        assert!(command_paths_in(&path, "nothing").is_empty());
     }
 
     #[test]
@@ -1787,6 +1814,18 @@ mod tests {
         assert_eq!(agent_command("aider"), None);
     }
 
+    /// Copilot CLI is a recognised harness (#359): no adapter owns its program or package, and its recognised row finds
+    /// both.
+    #[test]
+    fn copilot_cli_is_found_by_its_recognised_row_not_an_adapter() {
+        assert_eq!(agent_command("copilot"), None);
+        assert_eq!(adapter_of_exe("copilot"), None);
+        assert_eq!(adapter_of_package("@github/copilot"), None);
+        let agents = crate::agents::manifest::Agents::shipped();
+        assert_eq!(agents.agent_of_exe("copilot").as_deref(), Some("copilot"));
+        assert_eq!(agents.agent_of_package("@github/copilot").as_deref(), Some("copilot"));
+    }
+
     #[test]
     fn program_name_is_the_lowercase_basename_without_one_ending() {
         assert_eq!(program_name("C:\\x\\Codex.EXE"), "codex");
@@ -2376,9 +2415,11 @@ mod tests {
     #[test]
     fn review_commands_per_cli() {
         assert_eq!(review_command(Some("claude")), Some("/code-review"));
-        for agent in ["codex", "copilot", "qwen"] {
+        for agent in ["codex", "qwen"] {
             assert_eq!(review_command(Some(agent)), Some("/review"), "{agent}");
         }
+        // Copilot CLI is a recognised harness since #359: no review command of its own.
+        assert_eq!(review_command(Some("copilot")), None);
         assert_eq!(review_command(Some("antigravity")), None);
         assert_eq!(review_command(Some("crush")), None);
         assert_eq!(review_command(None), None);
@@ -2398,9 +2439,11 @@ mod tests {
 
     #[test]
     fn comments_delivery_per_cli() {
-        for agent in ["claude", "codex", "copilot", "qwen", "antigravity"] {
+        for agent in ["claude", "codex", "qwen", "antigravity"] {
             assert_eq!(comments_delivery(Some(agent)), CommentsDelivery::Paste, "{agent}");
         }
+        // Copilot CLI is a recognised harness since #359: it gets a file, as any other program does.
+        assert_eq!(comments_delivery(Some("copilot")), CommentsDelivery::File);
         assert_eq!(comments_delivery(Some("crush")), CommentsDelivery::File);
         assert_eq!(comments_delivery(None), CommentsDelivery::File);
         assert_eq!(PASTE_MAX, 16_000);
@@ -2422,7 +2465,7 @@ mod tests {
                 Some((agent.trim().to_string(), command.trim().trim_matches('"').to_string()))
             })
             .collect();
-        assert_eq!(pairs.len(), 4, "{pairs:?}");
+        assert_eq!(pairs.len(), 3, "{pairs:?}");
         for (agent, command) in &pairs {
             assert_eq!(review_command(Some(agent)), Some(command.as_str()), "{agent}");
         }

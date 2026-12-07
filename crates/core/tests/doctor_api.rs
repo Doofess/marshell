@@ -149,8 +149,6 @@ fn state_on(
     .with_codex_hooks(codex)
     .with_agy_home(agy_home)
     .with_qwen_home(qwen_home)
-    .with_copilot_home(root.join("copilot-home"))
-    .with_copilot_version(Some("1.0.106".into()))
     // The MCP servers and skills are read under a scratch home, never the developer's.
     .with_ext_home(root.join("ext-home"))
     .with_qwen_system_settings(root.join("qwen-system.json"))

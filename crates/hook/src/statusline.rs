@@ -123,8 +123,7 @@ fn shell_for(agent: &str, env: Env) -> (shell::ShellCmd, bool) {
         };
         return (sh, false);
     }
-    // Copilot CLI runs a status line the same way (slice 6n1, research Q8).
-    if cfg!(windows) && (agent == "qwen" || agent == "copilot") {
+    if cfg!(windows) && agent == "qwen" {
         let sh = shell::ShellCmd {
             program: PathBuf::from("cmd.exe"),
             args_before_command: vec!["/d".into(), "/s".into(), "/c".into()],
@@ -295,24 +294,16 @@ mod tests {
         assert!(out.trim_end().to_ascii_lowercase().ends_with("cmd.exe"), "{out:?}");
     }
 
-    /// Copilot CLI runs a status line the way Qwen does (research Q8): `cmd.exe /d /s /c "<command>"`, verbatim.
+    /// Copilot CLI is a recognised harness since #359: it gets no status-line shell of its own, so a chain left under
+    /// its name runs with the shell `shell::resolve` picks, not verbatim through `cmd.exe /d /s /c`.
     #[cfg(windows)]
     #[test]
-    fn copilot_runs_its_chained_line_through_cmd_on_windows() {
-        let home = tempfile::tempdir().unwrap();
-        let chain = home.path().join("agents").join("copilot");
-        std::fs::create_dir_all(&chain).unwrap();
-        std::fs::write(
-            chain.join("statusline-chain.json"),
-            r#"{"statusLine":{"type":"command","command":"echo \"a b\" %COMSPEC%"}}"#,
-        )
-        .unwrap();
-        let path = std::env::var("PATH").unwrap_or_default();
-        let env = move |k: &str| (k == "PATH").then(|| path.clone());
-        let out = String::from_utf8(run(Some(home.path()), "copilot", b"{}", &env, false)).unwrap();
-        let out = out.trim_end().to_ascii_lowercase();
-        assert!(out.starts_with("\"a b\" "), "{out:?}");
-        assert!(out.ends_with("cmd.exe"), "{out:?}");
+    fn copilot_has_no_status_line_shell_of_its_own() {
+        let env = |_: &str| None;
+        let (_, verbatim) = shell_for("copilot", &env);
+        assert!(!verbatim);
+        let (_, verbatim) = shell_for("qwen", &env);
+        assert!(verbatim);
     }
 
     /// Qwen runs a status line with Node's `exec`: `cmd.exe /d /s /c "<command>"`, with the command verbatim, so

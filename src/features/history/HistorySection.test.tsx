@@ -16,7 +16,7 @@ describe("HistorySettingsView", () => {
   it("has the switch and the hint, word for word", () => {
     const h = view(true);
     expect(h).toContain('<span class="switch__text">Copy conversations run outside Marshell</span>');
-    expect(h).toContain("Marshell reads the conversation folders of Claude Code, Codex, Qwen Code and Copilot CLI and keeps its own copy of each conversation. It never changes their files. Conversations run in a Marshell terminal are kept whether this is on or off.");
+    expect(h).toContain("Marshell reads the conversation folders of Claude Code, Codex and Qwen Code and keeps its own copy of each conversation. It never changes their files. Conversations run in a Marshell terminal are kept whether this is on or off.");
     expect(h).not.toContain("Marshell tab");
   });
   it("shows the switch checked or not from the setting", () => {

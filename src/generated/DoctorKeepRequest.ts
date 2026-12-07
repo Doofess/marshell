@@ -5,6 +5,6 @@
  */
 export type DoctorKeepRequest = { 
 /**
- * The item's id, such as `hooksfile.copilot`.
+ * The item's id.
  */
 id: string, keep: boolean, };

@@ -237,14 +237,13 @@ impl Ctx<'_> {
             }
     }
 
-    fn row(&self, cli: &str, path: Option<&Path>, state: CopyState, notes: Vec<String>, shared: bool) -> CopyRow {
+    fn row(&self, cli: &str, path: Option<&Path>, state: CopyState, notes: Vec<String>) -> CopyRow {
         CopyRow {
             cli: Some(cli.to_string()),
             distro: self.distro(),
             path: path.map(|p| self.show(p)),
             state,
             notes,
-            shared,
             fixes: false,
         }
     }
@@ -602,14 +601,14 @@ fn unwanted_notes(it: &Item, why: Option<&String>) -> Vec<String> {
     notes
 }
 
-/// A doc's rows and its items. `all` holds the items so far (the shared row reads Claude Code's).
+/// A doc's rows and its items. `all` holds the items so far.
 fn doc_rows(ctx: &Ctx, cfiles: &[CFile], all: &mut Vec<Item>, doc: &Doc) -> Vec<CopyRow> {
     if doc.duplicate {
         // It wants nothing and holds nothing: its name is the first doc's, whose copies those are.
         let why = doc.error.clone().unwrap_or_default();
         return CLIS
             .iter()
-            .map(|cli| ctx.row(cli, None, CopyState::NoCopy, vec![why.clone()], false))
+            .map(|cli| ctx.row(cli, None, CopyState::NoCopy, vec![why.clone()]))
             .collect();
     }
     let start = all.len();
@@ -631,7 +630,7 @@ fn doc_rows(ctx: &Ctx, cfiles: &[CFile], all: &mut Vec<Item>, doc: &Doc) -> Vec<
                 } else {
                     BROKEN
                 };
-                ctx.row(cli, None, CopyState::NoCopy, vec![why.to_string()], false)
+                ctx.row(cli, None, CopyState::NoCopy, vec![why.to_string()])
             }
             Want::Copy => {
                 let at = mine
@@ -640,7 +639,7 @@ fn doc_rows(ctx: &Ctx, cfiles: &[CFile], all: &mut Vec<Item>, doc: &Doc) -> Vec<
                     .expect("a wanted copy has an item");
                 used.push(at);
                 let it = &all[at];
-                let mut row = ctx.row(cli, Some(&it.path), it.state, it.notes.clone(), false);
+                let mut row = ctx.row(cli, Some(&it.path), it.state, it.notes.clone());
                 row.fixes = it.state == CopyState::ChangedOutside;
                 row
             }
@@ -648,9 +647,9 @@ fn doc_rows(ctx: &Ctx, cfiles: &[CFile], all: &mut Vec<Item>, doc: &Doc) -> Vec<
                 Some(at) => {
                     used.push(at);
                     let it = &all[at];
-                    ctx.row(cli, Some(&it.path), it.state, unwanted_notes(it, Some(why)), false)
+                    ctx.row(cli, Some(&it.path), it.state, unwanted_notes(it, Some(why)))
                 }
-                None => ctx.row(cli, None, CopyState::NoCopy, vec![why.clone()], false),
+                None => ctx.row(cli, None, CopyState::NoCopy, vec![why.clone()]),
             },
         };
         rows.push(row);
@@ -659,7 +658,7 @@ fn doc_rows(ctx: &Ctx, cfiles: &[CFile], all: &mut Vec<Item>, doc: &Doc) -> Vec<
     // removes what the page doesn't list.
     for (at, it) in all.iter().enumerate().skip(start) {
         if matches!(it.kind, Kind::Unwanted { .. }) && !used.contains(&at) {
-            rows.push(ctx.row(it.cli, Some(&it.path), it.state, unwanted_notes(it, None), false));
+            rows.push(ctx.row(it.cli, Some(&it.path), it.state, unwanted_notes(it, None)));
         }
     }
     rows
@@ -678,7 +677,7 @@ fn orphan_row(ctx: &Ctx, it_cli: &str, path: &Path, name: &str, ours: bool) -> C
     } else {
         CopyState::ChangedOutside
     };
-    ctx.row(it_cli, Some(path), state, vec![note], false)
+    ctx.row(it_cli, Some(path), state, vec![note])
 }
 
 /// Copies whose doc is gone, in the CLI's folder or Codex's files. A name that any doc has, without case, belongs
@@ -1777,12 +1776,6 @@ Be careful.
             ..Roots::under(&home)
         };
         assert!(shares_user_folders(&project, &codex));
-        // A recognised harness's home gets no copies, so it shares nothing (Copilot CLI's once named `.github`).
-        let copilot = Roots {
-            copilot: project.join(".github"),
-            ..Roots::under(&home)
-        };
-        assert!(!shares_user_folders(&project, &copilot));
         // A CLI home somewhere else inside the project is no clash.
         let inside = Roots {
             codex: project.join("tools").join("codex-home"),

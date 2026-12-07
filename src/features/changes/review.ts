@@ -2,7 +2,6 @@
 const REVIEW_COMMANDS: Record<string, string> = {
   claude: "/code-review",
   codex: "/review",
-  copilot: "/review",
   qwen: "/review",
 };
 

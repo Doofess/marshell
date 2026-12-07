@@ -9,8 +9,9 @@ describe("resumeCommand", () => {
   it("qwen --continue", () => {
     expect(resumeCommand("qwen", "pwsh")).toBe("qwen --continue");
   });
-  it("copilot --continue", () => {
-    expect(resumeCommand("copilot", "pwsh")).toBe("copilot --continue");
+  it("Copilot CLI, a recognised harness since #359, reopens as its plain command", () => {
+    expect(resumeCommand("copilot", "pwsh")).toBe("copilot");
+    expect(resumeCommand("copilot", "pwsh", "plan")).toBe("copilot");
   });
   it("is agy --continue for Antigravity", () => {
     expect(resumeCommand("antigravity", "pwsh")).toBe("agy --continue");
