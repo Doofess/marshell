@@ -210,10 +210,6 @@ mod tests {
             serde_json::to_string(&crate::doctor::DoctorAction::UseCopy).unwrap(),
             "\"useCopy\""
         );
-        assert_eq!(
-            serde_json::to_string(&crate::doctor::DoctorAction::StopKeeping).unwrap(),
-            "\"stopKeeping\""
-        );
         let row = CopyRow {
             cli: None,
             distro: Some("MarshellTestDistro".into()),

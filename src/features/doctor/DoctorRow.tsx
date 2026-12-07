@@ -1,6 +1,6 @@
 import { type CSSProperties, Fragment, useId } from "react";
 import { AuxGlyph, StatusGlyph } from "../../components/StatusGlyph/StatusGlyph";
-import { keepFocusKey, keepLabel, keepName } from "./keep";
+import { actionLabel, actionName } from "./rowAction";
 import type { DoctorGroup, DoctorItem, DoctorOpen } from "./types";
 import "./Doctor.css";
 
@@ -15,15 +15,15 @@ function Mark({ group, done }: { group: DoctorGroup; done: boolean }) {
   );
 }
 
-type Props = { item: DoctorItem; fixed?: boolean; checked?: boolean; disabled?: boolean; fixing?: boolean; keeping?: boolean; onToggle?: (id: string) => void; onOpenAgents?: () => void; onOpenFile?: (open: DoctorOpen) => void; onKeep?: (item: DoctorItem) => void };
+type Props = { item: DoctorItem; fixed?: boolean; checked?: boolean; disabled?: boolean; fixing?: boolean; acting?: boolean; onToggle?: (id: string) => void; onOpenAgents?: () => void; onOpenFile?: (open: DoctorOpen) => void; onAction?: (item: DoctorItem) => void };
 
 /**
  * One finding: a glyph, the title (with a checkbox when Marshell can fix it), what it means, the file, and why it cannot be
  * fixed when it cannot. The group heading above the row says Broken, Waste or Info; a fixed row says Fixed in words.
- * An instruction line also opens to the files each CLI loads. The summary is described by the row's title, so a screen
+ * An instruction line also opens to the files each harness loads. The summary is described by the row's title, so a screen
  * reader tells thirty "Show the files" apart. A finding about files has a button for each, which opens it in the side pane.
  */
-export function DoctorRow({ item, fixed = false, checked = false, disabled = false, fixing = false, keeping = false, onToggle, onOpenAgents, onOpenFile, onKeep }: Props) {
+export function DoctorRow({ item, fixed = false, checked = false, disabled = false, fixing = false, acting = false, onToggle, onOpenAgents, onOpenFile, onAction }: Props) {
   const titleId = useId();
   const title = (
     <>
@@ -97,8 +97,8 @@ export function DoctorRow({ item, fixed = false, checked = false, disabled = fal
         {item.action && (
           <div>
             {/* aria-disabled, not disabled: the pressed button keeps the focus while its request runs. Off too while a fix is applied or a check runs (`fixing`). */}
-            <button type="button" className="doctor__btn" data-doctor-keep={keepFocusKey(item)} aria-label={keepName(item.action, item.title, keeping)} aria-disabled={keeping || fixing ? "true" : undefined} onClick={keeping || fixing ? undefined : () => onKeep?.(item)}>
-              {keepLabel(item.action, keeping)}
+            <button type="button" className="doctor__btn" aria-label={actionName(item.action, item.title, acting)} aria-disabled={acting || fixing ? "true" : undefined} onClick={acting || fixing ? undefined : () => onAction?.(item)}>
+              {actionLabel(item.action, acting)}
             </button>
           </div>
         )}

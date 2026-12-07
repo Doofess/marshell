@@ -7,28 +7,28 @@ const report = (items: DoctorItem[]): DoctorReport => ({ checked_at_ms: 0, durat
 const TAIL = "Codex's doctor contacts OpenAI.";
 
 describe("cliLine", () => {
-  it("says the CLI doctors haven't run before a run", () => {
-    expect(cliLine(undefined, 5_000)).toBe(`CLI doctors haven't run. ${TAIL}`);
+  it("says the harness doctors haven't run before a run", () => {
+    expect(cliLine(undefined, 5_000)).toBe(`Harness doctors haven't run. ${TAIL}`);
   });
   it("counts seconds under a minute", () => {
-    expect(cliLine(1_000, 13_000)).toBe(`CLI doctors ran 12 s ago. ${TAIL}`);
+    expect(cliLine(1_000, 13_000)).toBe(`Harness doctors ran 12 s ago. ${TAIL}`);
   });
   it("counts whole minutes, rounded down, from 60 s", () => {
-    expect(cliLine(0, 125_000)).toBe(`CLI doctors ran 2 min ago. ${TAIL}`);
-    expect(cliLine(0, 60_000)).toBe(`CLI doctors ran 1 min ago. ${TAIL}`);
+    expect(cliLine(0, 125_000)).toBe(`Harness doctors ran 2 min ago. ${TAIL}`);
+    expect(cliLine(0, 60_000)).toBe(`Harness doctors ran 1 min ago. ${TAIL}`);
   });
 });
 
 describe("cliDoneAnnouncement", () => {
   it("finds nothing when no Broken or Waste cli item exists", () => {
-    expect(cliDoneAnnouncement(report([]))).toBe("The CLI doctors found nothing.");
-    expect(cliDoneAnnouncement(report([item("cli.codex.x", "info"), item("hooks.claude", "broken")]))).toBe("The CLI doctors found nothing.");
+    expect(cliDoneAnnouncement(report([]))).toBe("The harness doctors found nothing.");
+    expect(cliDoneAnnouncement(report([item("cli.codex.x", "info"), item("hooks.claude", "broken")]))).toBe("The harness doctors found nothing.");
   });
   it("counts one issue", () => {
-    expect(cliDoneAnnouncement(report([item("cli.codex.x", "broken"), item("cli.claude.y", "info")]))).toBe("The CLI doctors found 1 issue.");
+    expect(cliDoneAnnouncement(report([item("cli.codex.x", "broken"), item("cli.claude.y", "info")]))).toBe("The harness doctors found 1 issue.");
   });
   it("counts Broken and Waste cli items", () => {
-    expect(cliDoneAnnouncement(report([item("cli.a", "broken"), item("cli.b", "waste"), item("cli.c", "broken"), item("cli.d", "info"), item("hooks.x", "waste")]))).toBe("The CLI doctors found 3 issues.");
+    expect(cliDoneAnnouncement(report([item("cli.a", "broken"), item("cli.b", "waste"), item("cli.c", "broken"), item("cli.d", "info"), item("hooks.x", "waste")]))).toBe("The harness doctors found 3 issues.");
   });
 });
 

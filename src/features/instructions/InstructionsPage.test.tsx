@@ -109,12 +109,19 @@ describe("InstructionsPage", () => {
     const h = opened(draft(), [row({ cli: "antigravity", notes: ["Antigravity documents no limit."] })]);
     expect(h).toContain("Antigravity documents no limit.");
   });
-  it("offers the three supported CLIs' boxes and none for Copilot CLI (#359) or Qwen Code (#360), recognised harnesses", () => {
+  it("offers the three supported harnesses' boxes and none for Copilot CLI (#359) or Qwen Code (#360), recognised harnesses", () => {
     const h = opened(draft({ clis: ["claude"] }), []);
-    for (const name of ["Claude Code", "Codex", "Antigravity CLI"]) expect(h).toMatch(new RegExp(`<input[^>]*type="checkbox"[^>]*><span[^>]*>${name}<`));
+    const legend = h.indexOf("<legend>Harnesses</legend>");
+    expect(legend).toBeGreaterThan(-1);
+    const boxes = [...h.slice(legend, h.indexOf("</fieldset>", legend)).matchAll(/<input[^>]*type="checkbox"[^>]*><span[^>]*>([^<]*)</g)].map((m) => m[1]);
+    expect(boxes).toEqual(["Claude Code", "Codex", "Antigravity CLI"]);
     expect(h).not.toContain("Copilot CLI");
     expect(h).not.toContain("Qwen Code");
     expect(h).not.toMatch(/<input(?=[^>]*type="checkbox")[^>]*disabled/);
+  });
+  // #362: the page says harness; a product name ("Antigravity CLI") keeps its own word.
+  it("says harness, never a generic CLI", () => {
+    for (const h of [page(), opened(draft(), [row()]), opened(draft({ scope: "user" }), [])]) expect(h.replace(/(Codex|Antigravity) CLI/g, "")).not.toMatch(/\bCLIs?\b/);
   });
   it("renders no On in this project for a user draft", () => {
     const h = opened(draft({ scope: "user" }), []);
@@ -129,7 +136,7 @@ describe("InstructionsPage", () => {
   });
   it("has the form's labels and buttons", () => {
     const h = opened(draft(), []);
-    for (const t of ["Name", "Description", "CLIs", "Globs", "Text", "Save", "Ctrl+S", "Delete…", "Loads in", "One per line, relative to the project. Empty: the doc always loads."]) expect(h).toContain(t);
+    for (const t of ["Name", "Description", "Harnesses", "Globs", "Text", "Save", "Ctrl+S", "Delete…", "Loads in", "One per line, relative to the project. Empty: the doc always loads."]) expect(h).toContain(t);
   });
 });
 

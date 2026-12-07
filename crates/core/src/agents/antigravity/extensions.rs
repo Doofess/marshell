@@ -326,7 +326,6 @@ fn skill_of(folder: &str, file: PathBuf, origin: Origin) -> Skill {
         origin,
         state,
         listed_chars: description.chars().count(),
-        first_line_chars: description.lines().next().unwrap_or("").chars().count(),
         name_only: false,
         off: false,
         hidden: false,

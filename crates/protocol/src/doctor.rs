@@ -16,16 +16,11 @@ pub enum DoctorGroup {
     Info,
 }
 
-/// A button a Doctor row carries besides the fix's checkbox. Keep and Stop keeping change what Marshell
-/// remembers about a file; Use this copy's text opens a fix preview that writes files.
+/// A button a Doctor row carries besides the fix's checkbox. Use this copy's text opens a fix preview that writes files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub enum DoctorAction {
-    /// "Keep my file": Marshell accepts the person's part of a file it set up.
-    Keep,
-    /// "Stop keeping": Marshell takes that acceptance back.
-    StopKeeping,
     /// "Use this copy's text": a library copy edited outside Marshell gives its text to the doc.
     UseCopy,
 }
@@ -186,15 +181,6 @@ pub struct DoctorFixRequest {
     pub item_ids: Vec<String>,
 }
 
-/// The Doctor row's button to press: `keep` is true for "Keep my file", false for "Stop keeping".
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
-pub struct DoctorKeepRequest {
-    /// The item's id.
-    pub id: String,
-    pub keep: bool,
-}
-
 /// One preview that fixes the chosen items.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
@@ -262,8 +248,7 @@ mod tests {
 
     #[test]
     fn actions_are_camel_case_and_left_out_when_absent() {
-        assert_eq!(serde_json::to_value(DoctorAction::Keep).unwrap(), "keep");
-        assert_eq!(serde_json::to_value(DoctorAction::StopKeeping).unwrap(), "stopKeeping");
+        assert_eq!(serde_json::to_value(DoctorAction::UseCopy).unwrap(), "useCopy");
         assert!(
             !serde_json::to_value(item())
                 .unwrap()
@@ -272,8 +257,15 @@ mod tests {
                 .contains_key("action")
         );
         let mut with = item();
-        with.action = Some(DoctorAction::StopKeeping);
-        assert_eq!(serde_json::to_value(&with).unwrap()["action"], "stopKeeping");
+        with.action = Some(DoctorAction::UseCopy);
+        assert_eq!(serde_json::to_value(&with).unwrap()["action"], "useCopy");
+        // #362: Keep my file and Stop keeping went with Copilot CLI's hooks file.
+        for gone in ["keep", "stopKeeping"] {
+            assert!(
+                serde_json::from_value::<DoctorAction>(serde_json::json!(gone)).is_err(),
+                "{gone}"
+            );
+        }
     }
 
     #[test]

@@ -4,7 +4,7 @@ import { ThemePair } from "../../design/ThemePair";
 import { unifiedDiff } from "../../lib/diff";
 import { DoctorPage, type DoctorPageProps, type DoctorPhase } from "./DoctorPage";
 import { DifferencesSheet, FixSheet } from "./FixSheet";
-import { DOCTOR_CLEAR, DOCTOR_CLI, DOCTOR_KEEP, DOCTOR_MEASURED, DOCTOR_PLAN, DOCTOR_PREVIEW, DOCTOR_PROBLEMS, DOCTOR_REPORT, UNDO_FIXED, filePreview } from "./fixtures";
+import { DOCTOR_CLEAR, DOCTOR_CLI, DOCTOR_DRIFT, DOCTOR_MEASURED, DOCTOR_PLAN, DOCTOR_PREVIEW, DOCTOR_PROBLEMS, DOCTOR_REPORT, UNDO_FIXED, filePreview } from "./fixtures";
 import { initialSelection } from "./report";
 import type { DoctorReport } from "./types";
 
@@ -39,12 +39,12 @@ const sheet = (plan = DOCTOR_PLAN, over: Partial<Parameters<typeof FixSheet>[0]>
 export const Ready: StoryObj = { render: () => <ThemePair label="Doctor: Broken and Info groups; a checkbox on each fixable row, Broken ones checked; retention is Info and unchecked; policy settings are Info with no control" stack>{page(DOCTOR_REPORT, "ready")}</ThemePair> };
 export const NothingChosen: StoryObj = { render: () => <ThemePair label="Doctor: with no row checked, the fix button is disabled" stack>{page(DOCTOR_REPORT, "ready", { selected: new Set() })}</ThemePair> };
 export const ReadyProblems: StoryObj = { render: () => <ThemePair label="Doctor: problems Marshell will not fix say why, in words, and Antigravity's row offers Open Agents" stack>{page(DOCTOR_PROBLEMS, "ready")}</ThemePair> };
-export const CliDoctorsRan: StoryObj = { render: () => <ThemePair label="Doctor: after Run CLI doctors, each CLI's problems are report-only rows that say Marshell only reports them, and the status line says when they ran" stack>{page(DOCTOR_CLI, "ready")}</ThemePair> };
-export const CliDoctorsRunning: StoryObj = { render: () => <ThemePair label="Doctor: while the CLI doctors run, the button reads Running CLI doctors… and stays focusable but does nothing" stack>{page(DOCTOR_CLI, "ready", { cliRunning: true })}</ThemePair> };
+export const CliDoctorsRan: StoryObj = { render: () => <ThemePair label="Doctor: after Run harness doctors, each harness's problems are report-only rows that say Marshell only reports them, and the status line says when they ran" stack>{page(DOCTOR_CLI, "ready")}</ThemePair> };
+export const CliDoctorsRunning: StoryObj = { render: () => <ThemePair label="Doctor: while the harness doctors run, the button reads Running harness doctors… and stays focusable but does nothing" stack>{page(DOCTOR_CLI, "ready", { cliRunning: true })}</ThemePair> };
 export const MeasureRan: StoryObj = { render: () => <ThemePair label="Doctor: after Measure MCP servers, the cost is an Info row, a server that didn't start is an unchecked Broken row, and the status line says when it was measured" stack>{page(DOCTOR_MEASURED, "ready")}</ThemePair> };
 export const Measuring: StoryObj = { render: () => <ThemePair label="Doctor: while the MCP servers are measured, the button reads Measuring MCP servers… and stays focusable but does nothing" stack>{page(DOCTOR_MEASURED, "ready", { measuring: true })}</ThemePair> };
-export const KeepButtons: StoryObj = { render: () => <ThemePair label="Doctor: a Copilot CLI hooks file the person edited offers Keep my file next to its fix, and a kept one offers Stop keeping" stack>{page(DOCTOR_KEEP, "ready")}</ThemePair> };
-export const KeepBusy: StoryObj = { render: () => <ThemePair label="Doctor: while Keep my file is sent, its button is disabled and reads Keeping…" stack>{page(DOCTOR_KEEP, "ready", { keeping: "hooksfile.copilot" })}</ThemePair> };
+export const UseCopy: StoryObj = { render: () => <ThemePair label="Doctor: a library copy edited outside Marshell offers Use this copy's text next to its unchecked fix" stack>{page(DOCTOR_DRIFT, "ready")}</ThemePair> };
+export const UseCopyBusy: StoryObj = { render: () => <ThemePair label="Doctor: while Use this copy's text prepares its fix, its button stays focusable, does nothing and reads Preparing…" stack>{page(DOCTOR_DRIFT, "ready", { acting: DOCTOR_DRIFT.items[0]!.id })}</ThemePair> };
 export const AllClear: StoryObj = { render: () => <ThemePair label="Doctor: all clear, with only Run again" stack>{page(DOCTOR_CLEAR, "ready")}</ThemePair> };
 export const Running: StoryObj = { render: () => <ThemePair label="Doctor: a check that takes over 150 ms says what it is checking; a quicker one shows nothing" stack>{page(null, "running", { elapsedMs: 400 })}</ThemePair> };
 export const Failed: StoryObj = { render: () => <ThemePair label="Doctor: when it cannot run it says why and offers Run again" stack>{page(null, "failed", { failure: "The core is not running." })}</ThemePair> };

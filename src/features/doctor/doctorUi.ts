@@ -40,7 +40,7 @@ export function onSummary(w: SummaryWatch, s: DoctorSummary | null, running: boo
   const failedSince = runFailedSince(s, w.seenFailed);
   if (failedSince && running) {
     // A newer report a run before it left is loaded too, and the failure shows beside it: a run the page joined can end
-    // well while another, queued by a Keep or an Apply, is going, then that one fails (round 4 of #327's review).
+    // well while another, queued by an Apply, is going, then that one fails (round 4 of #327's review).
     const newer = s.checked_at_ms !== undefined && (w.seen === undefined || s.checked_at_ms > w.seen);
     return { watch: { ...w, seenFailed: s.failed_at_ms, seen: later(w.seen, s.checked_at_ms) }, failed: true, load: newer };
   }
@@ -66,6 +66,9 @@ export function onRunAnswer(w: SummaryWatch, s: DoctorSummary): { watch: Summary
 /** The row that held the focus (`focusedId`, its item's id) is not in the report that replaced the rows: the focus goes to the status line. */
 export const rowFocusGone = (focusedId: string | undefined, report: { items: readonly { id: string }[] }): boolean =>
   focusedId !== undefined && !report.items.some((i) => i.id === focusedId);
+
+/** Whether the rows' change left the focus nowhere: on nothing, on the body, or on the page itself, which takes it while a check hides the rows. */
+export const focusLost = (active: unknown, body: unknown, page: unknown) => active === null || active === body || (page !== null && active === page);
 
 /** What the announcer says when the check the page started ends and its rows replace the last report's (#309). */
 export function checkDoneAnnouncement(report: DoctorReport): string {

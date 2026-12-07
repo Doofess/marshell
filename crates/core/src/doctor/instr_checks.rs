@@ -1253,7 +1253,7 @@ mod tests {
         assert_eq!(item.title, "CLAUDE.md in proj imports a file that doesn't exist");
         assert_eq!(
             item.detail,
-            "Line 4: @gone.md. Claude Code loads nothing for it. This CLI leaves it in as text."
+            "Line 4: @gone.md. Claude Code loads nothing for it. This harness leaves it in as text."
         );
         assert!(item.fixable);
         assert!(item.unchecked);

@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 const NOT_KNOWN: &str = "Marshell doesn't know this project.";
 const LINKED: &str = "This project's .marshell folder links outside it, so Marshell doesn't read its docs.";
 const USER_FOLDERS: &str =
-    "This project's CLI folders are your own user-level ones, so Marshell doesn't read its docs.";
+    "This project's harness folders are your own user-level ones, so Marshell doesn't read its docs.";
 const NO_DOC: &str = "No doc of that name here.";
 const CHANGED: &str = "This copy changed. Check again.";
 const TAKES_A_MARKER: &str = "This copy holds a line that marks Marshell's copies, so a doc can't take its text.";
@@ -445,7 +445,7 @@ fn doc_of<'a>(req: &DocSave, dir: &Path, docs: &'a [Doc]) -> Result<(Doc, Option
         match CLIS.iter().find(|c| *c == id) {
             Some(c) => clis.push(*c),
             None if crate::agents::recognised::get(id).is_some() => {}
-            None => return Err(Stop::unprocessable(format!("{id} isn't a CLI Marshell knows."))),
+            None => return Err(Stop::unprocessable(format!("{id} isn't a harness Marshell knows."))),
         }
     }
     let old = match &req.old_name {
@@ -962,7 +962,10 @@ mod tests {
         let (status, body) = post(&r.st, "save", &unknown).await;
         assert_eq!(
             (status, body.as_str()),
-            (StatusCode::UNPROCESSABLE_ENTITY, "gemini isn't a CLI Marshell knows.")
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "gemini isn't a harness Marshell knows."
+            )
         );
         assert!(!file.with_file_name("other.md").exists());
         write(&file, "---\nclis: [claude, gemini]\n---\nBe careful.\n");
@@ -1481,7 +1484,8 @@ mod tests {
             &r.ext.join(".marshell").join("instructions").join("api.md"),
             &doc_text("a", "Use the API.\n"),
         );
-        let sentence = "This project's CLI folders are your own user-level ones, so Marshell doesn't read its docs.";
+        let sentence =
+            "This project's harness folders are your own user-level ones, so Marshell doesn't read its docs.";
         let v = view_ok(&r.st, Some(&r.ext)).await;
         assert_eq!(v.project_note.as_deref(), Some(sentence));
         assert!(v.project_docs.is_empty() && v.project_orphans.is_empty());

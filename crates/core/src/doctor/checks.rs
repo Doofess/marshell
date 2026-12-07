@@ -77,7 +77,7 @@ pub fn display_name(agent: &str) -> &'static str {
         "claude" => "Claude Code",
         "codex" => "Codex",
         "antigravity" => "Antigravity",
-        _ => "This CLI",
+        _ => "This harness",
     }
 }
 
@@ -695,7 +695,7 @@ mod tests {
     #[test]
     fn a_recognised_harness_has_no_doctor_items() {
         for agent in ["copilot", "qwen"] {
-            assert_eq!(display_name(agent), "This CLI");
+            assert_eq!(display_name(agent), "This harness");
             assert!(!ORDER.contains(&agent));
         }
     }

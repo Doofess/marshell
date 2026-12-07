@@ -121,8 +121,8 @@ pub fn items(levels: &[(&Place, &LevelState)]) -> Vec<DoctorItem> {
                 stale_id(place),
                 DoctorGroup::Info,
                 stale_title(place, &stale),
-                "The CLIs load what the copies held before the docs changed. The fix writes them as Review on the \
-                 Instructions page does."
+                "The harnesses load what the copies held before the docs changed. The fix writes them as Review on \
+                 the Instructions page does."
                     .to_string(),
             );
             it.distro = distro.map(str::to_string);
@@ -242,6 +242,11 @@ mod tests {
             assert_eq!(out.len(), 1, "{out:?}");
             assert_eq!(out[0].group, DoctorGroup::Info);
             assert!(out[0].fixable && out[0].unchecked);
+            assert_eq!(
+                out[0].detail,
+                "The harnesses load what the copies held before the docs changed. The fix writes them as Review on \
+                 the Instructions page does."
+            );
             out[0].title.clone()
         };
         let project = place(r"C:\p\Airport", None);

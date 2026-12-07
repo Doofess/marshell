@@ -66,7 +66,7 @@ export function DocForm({ textRev, draft, docError, rows, errors, busy, prefs, a
           )}
         </div>
         <fieldset className="docform__clis">
-          <legend>CLIs</legend>
+          <legend>Harnesses</legend>
           {CLIS.map((cli) => (
             <label key={cli} className="docform__check">
               <input type="checkbox" checked={draft.clis.includes(cli)} onChange={() => onDraft(toggleCli(draft, cli))} />
