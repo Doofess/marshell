@@ -86,7 +86,7 @@ export const DOCTOR_DRIFT: DoctorReport = {
   duration_ms: 1_100,
   items: [
     {
-      id: "libdrift.3f2a9c1e.security.claude",
+      id: "libdrift.3f2a9c1e.security",
       agent: "claude",
       group: "broken",
       title: ".claude/rules/marshell-security.md changed outside Marshell",
