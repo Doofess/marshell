@@ -12,8 +12,9 @@ start: creates <Scratch>\mh (MARSHELL_HOME), <Scratch>\cc (CLAUDE_CONFIG_DIR, fo
        on 127.0.0.1:9333, and records the root PID (the lock's node.exe) in <Scratch>\pids.json.
        -Seed <folder> first copies <folder>\cc and <folder>\cx into them, so the app finds them on its first run.
 tree:  prints the process tree under the recorded root PID and stops nothing.
-stop:  prints the tree and stops it by PID, leaves first. If the tree holds an agent CLI (claude.exe,
-       codex.exe, node_repl.exe), nothing is stopped unless every such PID is named in -AlsoStop:
+stop:  prints the tree and stops it by PID, leaves first. If the tree holds a harness (claude.exe, codex.exe,
+       node_repl.exe, agy.exe, copilot.exe, or a Qwen Code's topmost node.exe), nothing is stopped unless every such
+       PID is named in -AlsoStop:
        the person may be using the dev window, and their sessions are not the check's to end.
 Nothing here deletes a folder. With -CodexAuth, start copies ~/.codex/auth.json into the scratch CODEX_HOME
        and stop deletes that copy. -CodexHome <short path> puts CODEX_HOME there instead of <Scratch>\cx; that
@@ -24,26 +25,18 @@ Nothing here deletes a folder. With -CodexAuth, start copies ~/.codex/auth.json 
        to the real ones first. start and restart also set MARSHELL_DOWNLOADS to <Scratch>\home\Downloads, where
        "Save screenshot" then writes (the core's Downloads folder doesn't follow USERPROFILE), and
        MARSHELL_DEFAULT_FOLDER to <Scratch>\home\Marshell, the default folder the app then makes and starts
-       shells in (the home folder Windows reports doesn't follow USERPROFILE either), and QWEN_HOME to
-       <Scratch>\home\.qwen (Qwen reads it before the profile), and MARSHELL_LIVE_CHECK=1 (without it a dev build
-       ignores every scratch home and writes no config). With -AgyAuth, it also copies ~/.gemini/oauth_creds.json and google_accounts.json into
-       <Scratch>\home\.gemini (nothing else), and stop deletes those two copies.
-       With -QwenFake, start also runs fake-openai.mjs (a scripted OpenAI-compatible model on 127.0.0.1:-QwenPort,
-       logging every request to <Scratch>\qwen-fake.jsonl), points OPENAI_BASE_URL, OPENAI_API_KEY and OPENAI_MODEL
-       at it for the app and its tabs, and writes <Scratch>\home\.qwen\settings.json selecting that provider, so
-       Qwen Code starts with no account. stop ends the fake model by its recorded PID.
-       start always sets COPILOT_HOME=<Scratch>\home\.copilot, or the new, empty folder -CopilotHome names (for a
-       Copilot home outside the user profile; deleted with the scratch folder at the end of the work). With -CopilotFake, it also runs a second fake model on
-       -CopilotPort (log <Scratch>\copilot-fake.jsonl), sets Copilot CLI's BYOK variables for it (COPILOT_PROVIDER_*,
-       COPILOT_MODEL, COPILOT_OFFLINE) and COPILOT_CACHE_HOME=<Scratch>\copilot-cache, and writes
-       <Scratch>\home\.copilot\settings.json with auto-update and the taskbar helper off, so Copilot CLI starts with
-       no sign-in (slice 6n1 decision 6). stop ends it by its recorded PID.
+       shells in (the home folder Windows reports doesn't follow USERPROFILE either), QWEN_HOME to
+       <Scratch>\home\.qwen and COPILOT_HOME to <Scratch>\home\.copilot (Qwen Code and Copilot CLI, recognised
+       harnesses a check may start, read their home variable before the profile), and MARSHELL_LIVE_CHECK=1 (without
+       it a dev build ignores every scratch home and writes no config). With -AgyAuth, it also copies
+       ~/.gemini/oauth_creds.json and google_accounts.json into <Scratch>\home\.gemini (nothing else), and stop deletes
+       those two copies.
        With -CodexHomeWide, start makes no cx folder and sets CODEX_HOME=<Scratch> itself, the folder that holds the
        scratch USERPROFILE (home) and the scratch MARSHELL_HOME (mh), to show the config guard refusing a home that
        wide (slice 6s decision 6). <Scratch> must then be outside the real user profile, for example C:\lc-6s-wide:
        the guard always allows the real profile, so under %TEMP% nothing would be refused.
 restart: starts `pnpm tauri dev` again on a scratch that start used and stop has stopped, with the homes pids.json
-       records. It creates and copies nothing (no sign-in copy, no fake model), logs to dev2.out.log and
+       records. It creates and copies nothing (no sign-in copy), logs to dev2.out.log and
        dev2.err.log, and records the new root PID.
 
 .EXAMPLE
@@ -69,20 +62,13 @@ param(
     # start only: copies ~/.gemini/oauth_creds.json and google_accounts.json (and nothing else) into the scratch
     # USERPROFILE's .gemini, so a real agy can sign in; stop deletes the two copies.
     [switch]$AgyAuth,
-    # start only: runs the fake model for Qwen Code (slice 6l1 decision 8); stop ends it.
-    [switch]$QwenFake,
-    [int]$QwenPort = 47612,
-    # start only: runs the fake model for Copilot CLI (slice 6n1 decision 6); stop ends it.
-    [switch]$CopilotFake,
-    [int]$CopilotPort = 47613,
-    # start only: a new literal folder to use as COPILOT_HOME instead of <Scratch>\home\.copilot, for a Copilot home
-    # outside the user profile (slice 6n2 decision 4).
-    [string]$CopilotHome,
     # The checkout to run; defaults to the one holding this script.
     [string]$Repo = (Join-Path $PSScriptRoot '..\..\..'),
     [int]$Port = 9333
 )
 $ErrorActionPreference = 'Stop'
+# Why: stop refuses while the tree holds one of these unnamed, since the person may have started it in the dev window.
+# copilot.exe stays: Copilot CLI is a recognised harness the launcher still starts (#353).
 $AgentNames = @('claude.exe', 'codex.exe', 'node_repl.exe', 'agy.exe', 'copilot.exe')
 # Why: the dev app's Rust build would run beside another agent's and run rustc out of memory (#259), and this script
 # starts it out of the routing hook's sight; the lock holds its slot until stop ends the tree.
@@ -96,13 +82,12 @@ if ($CodexHome) {
     $CodexHome = [System.IO.Path]::GetFullPath($CodexHome).TrimEnd('\')
     if ($CodexHome.Length -gt 60) { throw "CodexHome is $($CodexHome.Length) characters; Codex needs at most 60: $CodexHome" }
 }
-if ($CopilotHome) {
-    if (-not [System.IO.Path]::IsPathRooted($CopilotHome)) { throw "CopilotHome must be an absolute path: $CopilotHome" }
-    $CopilotHome = [System.IO.Path]::GetFullPath($CopilotHome).TrimEnd('\')
-}
+# Why: no scratch folder sits inside a real home. .qwen and .copilot stay: Qwen Code and Copilot CLI are recognised
+# harnesses a check may start, and the core's dev fence still opens their home variables (named_homes in
+# crates/core/src/config/guard.rs).
 foreach ($real in @("$HOME\.marshell", "$HOME\.claude", "$HOME\.codex", "$HOME\.gemini", "$HOME\.qwen", "$HOME\.copilot")) {
     $r = [System.IO.Path]::GetFullPath($real).TrimEnd('\')
-    foreach ($path in @($Scratch, $CodexHome, $CopilotHome) | Where-Object { $_ }) {
+    foreach ($path in @($Scratch, $CodexHome) | Where-Object { $_ }) {
         if ($path -ieq $r -or $path.StartsWith("$r\", 'OrdinalIgnoreCase')) { throw "$path is inside a real config folder: $real" }
     }
 }
@@ -131,6 +116,7 @@ function Get-Tree([int]$RootPid) {
     $walk = {
         param($p, $depth)
         # Qwen Code runs as node.exe (cli-entry.js, then cli.js twice); only the topmost Qwen node counts as the agent.
+        # It stays for the same reason as copilot.exe in $AgentNames: Qwen Code is a recognised harness (#353).
         $parent = @($byId["$($p.ParentProcessId)"])[0]
         $qwen = $p.Name -ieq 'node.exe' -and $p.CommandLine -match 'qwen-code' -and
             -not ($parent -and $parent.Name -ieq 'node.exe' -and $parent.CommandLine -match 'qwen-code')
@@ -180,29 +166,6 @@ function Remove-AuthCopy($rec) {
     }
 }
 
-function Start-FakeModel([int]$FakePort, [string]$Name) {
-    $fake = Start-Process -FilePath 'node' -ArgumentList "`"$(Join-Path $PSScriptRoot 'fake-openai.mjs')`"", $FakePort, "`"$(Join-Path $Scratch "$Name.jsonl")`"" `
-        -NoNewWindow -PassThru -RedirectStandardOutput (Join-Path $Scratch "$Name.out.log") -RedirectStandardError (Join-Path $Scratch "$Name.err.log")
-    [ordered]@{ pid = $fake.Id; port = $FakePort }
-}
-
-# A fake model runs outside the app's tree: it is stopped by its recorded PID, after checking it is still that process.
-function Stop-FakeModel($fakeRec, [string]$For) {
-    if (-not $fakeRec.pid) { return }
-    $p = Get-CimInstance Win32_Process -Filter "ProcessId = $($fakeRec.pid)" -Property Name, CreationDate, CommandLine
-    if (-not $p) { Write-Output "The fake model for $For (pid $($fakeRec.pid)) is already gone."; return }
-    if ($p.Name -ne 'node.exe' -or $p.CommandLine -notlike '*fake-openai.mjs*') {
-        Write-Output "PID $($fakeRec.pid) is now $($p.Name), not the fake model; not touching it."; return
-    }
-    Stop-Process -Id $fakeRec.pid -Force
-    Write-Output "Stopped the fake model for $For, pid $($fakeRec.pid)."
-}
-
-function Stop-FakeModels($rec) {
-    Stop-FakeModel $rec.qwenFake 'Qwen'
-    Stop-FakeModel $rec.copilotFake 'Copilot'
-}
-
 # Sets the homes the app and its tabs read and starts `pnpm tauri dev`. Returns the root PID and its creation time.
 # Write-Host here, not Write-Output: output would become part of the return value.
 function Start-DevApp([string]$RepoPath, $Homes, [string]$LogName) {
@@ -210,13 +173,15 @@ function Start-DevApp([string]$RepoPath, $Homes, [string]$LogName) {
     $env:CLAUDE_CONFIG_DIR = $Homes.claudeConfigDir
     $env:CODEX_HOME = $Homes.codexHome
     $env:MARSHELL_CLAUDE_SETTINGS = $Homes.claudeSettings
+    # Why: Copilot CLI, a recognised harness a check may start, and the core's dev fence read COPILOT_HOME, so one in
+    # the caller's env would reach a real Copilot home.
     $env:COPILOT_HOME = $Homes.copilotHome
     # Cargo and rustup find their homes through USERPROFILE too; keep the real ones for the build.
     if (-not $env:CARGO_HOME) { $env:CARGO_HOME = Join-Path $HOME '.cargo' }
     if (-not $env:RUSTUP_HOME) { $env:RUSTUP_HOME = Join-Path $HOME '.rustup' }
     $env:USERPROFILE = $Homes.agyHome
-    # Qwen Code and the core read QWEN_HOME before the profile, so one in the caller's env would reach a real Qwen home.
-    # This one is the scratch profile's .qwen, where -QwenFake writes its settings.
+    # Why: Qwen Code, a recognised harness a check may start, and the core's dev fence read QWEN_HOME before the
+    # profile, so one in the caller's env would reach a real Qwen home. This one is the scratch profile's .qwen.
     $env:QWEN_HOME = Join-Path $Homes.agyHome '.qwen'
     Write-Host "QWEN_HOME=$($env:QWEN_HOME)"
     # The core asks the system for the Downloads folder, which doesn't follow USERPROFILE: a page's screenshot would
@@ -231,10 +196,10 @@ function Start-DevApp([string]$RepoPath, $Homes, [string]$LogName) {
     $env:MARSHELL_LIVE_CHECK = '1'
     Write-Host 'MARSHELL_LIVE_CHECK=1'
     $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$Port"
-    # NO_COLOR here is the calling tool's own environment, not the person's: tabs would inherit it and CLIs would
+    # NO_COLOR here is the calling tool's own environment, not the person's: tabs would inherit it and harnesses would
     # drop colour (Qwen's /theme refuses to change). The app never sets it, so a real user's NO_COLOR still
     # reaches their tabs; only the live check's copy is cleared.
-    # A tool running inside Windows Terminal passes WT_SESSION and WT_PROFILE_ID on, and a CLI in a tab then takes
+    # A tool running inside Windows Terminal passes WT_SESSION and WT_PROFILE_ID on, and a harness in a tab then takes
     # the tab for Windows Terminal (Copilot CLI offered to set it up). Issue #100 tracks the app's own fix.
     foreach ($name in 'NO_COLOR', 'WT_SESSION', 'WT_PROFILE_ID') {
         if (Test-Path "Env:$name") {
@@ -297,42 +262,10 @@ switch ($Mode) {
                 Copy-Item -LiteralPath $from -Destination (Join-Path $gemini $name)
             }
         }
-        $fakeRec = $null
-        if ($QwenFake) {
-            $qwenDir = (New-Item -ItemType Directory -Path (Join-Path $agyHome '.qwen')).FullName
-            Set-Content -LiteralPath (Join-Path $qwenDir 'settings.json') -Encoding utf8NoBOM `
-                -Value '{ "security": { "auth": { "selectedType": "openai" } }, "model": { "name": "marshell-fake" }, "general": { "enableAutoUpdate": false } }'
-            # Without enableAutoUpdate false, a Qwen session that found a newer version updates the real install
-            # when it exits. The variable also skips the check, in case a check rewrites the settings file.
-            $env:QWEN_CODE_SKIP_UPDATE_CHECK_ONCE = 'true'
-            $fakeRec = Start-FakeModel $QwenPort 'qwen-fake'
-            $env:OPENAI_API_KEY = 'marshell-fake'
-            $env:OPENAI_BASE_URL = "http://127.0.0.1:$QwenPort/v1"
-            $env:OPENAI_MODEL = 'marshell-fake'
-        }
-        # Always a scratch Copilot home, so neither Copilot nor the core's Copilot adapter reads the real ~/.copilot.
-        if ($CopilotHome) {
-            if ((Test-Path -LiteralPath $CopilotHome) -and (Get-ChildItem -LiteralPath $CopilotHome -Force | Select-Object -First 1)) {
-                throw "CopilotHome is not empty: $CopilotHome. Use a new literal path."
-            }
-            $copilotDir = (Test-Path -LiteralPath $CopilotHome) ? (Get-Item -LiteralPath $CopilotHome).FullName : (New-Item -ItemType Directory -Path $CopilotHome).FullName
-        } else {
-            $copilotDir = (New-Item -ItemType Directory -Path (Join-Path $agyHome '.copilot')).FullName
-        }
-        $env:COPILOT_HOME = $copilotDir
-        $copilotFakeRec = $null
-        if ($CopilotFake) {
-            # autoUpdate false keeps a session from updating the real install; taskbarPresence false keeps its taskbar
-            # helper from starting outside the app's tree.
-            Set-Content -LiteralPath (Join-Path $copilotDir 'settings.json') -Encoding utf8NoBOM -Value '{"autoUpdate": false, "taskbarPresence": false}'
-            $copilotFakeRec = Start-FakeModel $CopilotPort 'copilot-fake'
-            $env:COPILOT_PROVIDER_BASE_URL = "http://127.0.0.1:$CopilotPort/v1"
-            $env:COPILOT_PROVIDER_TYPE = 'openai'
-            $env:COPILOT_PROVIDER_WIRE_API = 'completions'
-            $env:COPILOT_MODEL = 'marshell-fake'
-            $env:COPILOT_OFFLINE = 'true'
-            $env:COPILOT_CACHE_HOME = Join-Path $Scratch 'copilot-cache'
-        }
+        # Always a scratch Qwen and Copilot home, which Start-DevApp names in QWEN_HOME and COPILOT_HOME: a recognised
+        # harness started in the check finds its home there, never the real ~/.qwen or ~/.copilot.
+        New-Item -ItemType Directory -Path (Join-Path $agyHome '.qwen') | Out-Null
+        $copilotDir = (New-Item -ItemType Directory -Path (Join-Path $agyHome '.copilot')).FullName
         # Under the default folder Start-DevApp sets: a dev build writes instruction files only inside its scratch
         # roots (#322 item 6). The app makes that folder at start anyway, so making it first changes nothing.
         $settings = Join-Path (New-Item -ItemType Directory -Path (Join-Path $agyHome 'Marshell\proj\.claude')).FullName 'settings.local.json'
@@ -345,7 +278,7 @@ switch ($Mode) {
             }) 'dev'
         [ordered]@{
             root = $proc.Id; name = $proc.Name; created = $proc.Created
-            repo = $repo; marshellHome = $mh.FullName; claudeConfigDir = $cc.FullName; codexHome = $cx.FullName; codexAuth = [bool]$CodexAuth; agyAuth = [bool]$AgyAuth; agyHome = $agyHome; qwenFake = $fakeRec; copilotFake = $copilotFakeRec; copilotHome = $copilotDir; claudeSettings = $settings; cdp = "http://127.0.0.1:$Port"
+            repo = $repo; marshellHome = $mh.FullName; claudeConfigDir = $cc.FullName; codexHome = $cx.FullName; codexAuth = [bool]$CodexAuth; agyAuth = [bool]$AgyAuth; agyHome = $agyHome; copilotHome = $copilotDir; claudeSettings = $settings; cdp = "http://127.0.0.1:$Port"
         } | ConvertTo-Json | Set-Content -LiteralPath $PidsFile -Encoding utf8NoBOM
         Write-Output "Started pnpm tauri dev in $repo, root PID $($proc.Id)."
         Write-Output "MARSHELL_HOME=$($mh.FullName)"
@@ -354,8 +287,6 @@ switch ($Mode) {
         Write-Output "MARSHELL_CLAUDE_SETTINGS=$settings"
         Write-Output "USERPROFILE=$agyHome (agy's and Qwen's scratch home)"
         Write-Output "COPILOT_HOME=$copilotDir"
-        if ($fakeRec) { Write-Output "Fake model for Qwen: pid $($fakeRec.pid), http://127.0.0.1:$QwenPort/v1, log $Scratch\qwen-fake.jsonl" }
-        if ($copilotFakeRec) { Write-Output "Fake model for Copilot: pid $($copilotFakeRec.pid), http://127.0.0.1:$CopilotPort/v1, log $Scratch\copilot-fake.jsonl" }
         Write-Output "Logs: $Scratch\dev.out.log, $Scratch\dev.err.log. CDP: http://127.0.0.1:$Port/json/version"
     }
     'restart' {
@@ -370,14 +301,12 @@ switch ($Mode) {
             if (-not $rec.$need -or -not (Test-Path -LiteralPath $rec.$need)) { throw "pids.json names no $need that exists; start a new scratch instead." }
         }
         $proc = Start-DevApp $rec.repo $rec 'dev2'
-        # stop already deleted the sign-in copies and ended the fake models; this run has neither.
+        # stop already deleted the sign-in copies; this run has none.
         $rec.root = $proc.Id
         $rec.name = $proc.Name
         $rec.created = $proc.Created
         $rec.codexAuth = $false
         $rec.agyAuth = $false
-        $rec.qwenFake = $null
-        $rec.copilotFake = $null
         $rec.cdp = "http://127.0.0.1:$Port"
         $rec | ConvertTo-Json | Set-Content -LiteralPath $PidsFile -Encoding utf8NoBOM
         Write-Output "Started pnpm tauri dev again in $($rec.repo), root PID $($proc.Id), on the homes $PidsFile records."
@@ -393,7 +322,6 @@ switch ($Mode) {
             # The tree is gone already (stopped some other way), but the sign-in copy may not be.
             $old = Get-Content -LiteralPath $PidsFile -Raw | ConvertFrom-Json
             Remove-AuthCopy $old
-            Stop-FakeModels $old
             return
         }
         $tree = @(Get-Tree $rec.root)
@@ -402,7 +330,7 @@ switch ($Mode) {
         $unnamed = @($agents | Where-Object { $AlsoStop -notcontains $_.PID })
         if ($unnamed.Count) {
             Write-Output ''
-            Write-Output 'Stopped nothing. The tree holds agent CLIs not named in -AlsoStop:'
+            Write-Output 'Stopped nothing. The tree holds harnesses not named in -AlsoStop:'
             $unnamed | ForEach-Object { Write-Output "  $($_.Name) pid $($_.PID)" }
             Write-Output 'Name the ones this check started with -AlsoStop <pid,...>. Ask the user about any other.'
             exit 2
@@ -417,7 +345,6 @@ switch ($Mode) {
         $left = @($tree | Where-Object { Get-Process -Id $_.PID -ErrorAction SilentlyContinue })
         if ($left.Count) { Write-Output "Still running: $(($left | ForEach-Object { "$($_.Name) $($_.PID)" }) -join ', ')"; exit 1 }
         Remove-AuthCopy $rec
-        Stop-FakeModels $rec
         Write-Output "All $($tree.Count) recorded processes are gone. $Scratch was left in place."
     }
 }

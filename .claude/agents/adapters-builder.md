@@ -1,6 +1,6 @@
 ---
 name: adapters-builder
-description: Builder for the adapters area, the agent CLIs Marshell calls harnesses (detect, launch, hooks, transcripts and history import for the supported ones, per-harness instruction files, own agents, companies, modes, the recognised-harness table) with core's agents, hooks, outside, stuck, wsl and bridge, the hook crate and the hook and catalog routes. Use for one adapters ticket at a time; give it the ticket, the integration branch and pointers.
+description: Builder for the adapters area, the harnesses (detect, launch, hooks, transcripts and history import for the supported ones, per-harness instruction files, own agents, companies, modes, the recognised-harness table) with core's agents, hooks, outside, stuck, wsl and bridge, the hook crate and the hook and catalog routes. Use for one adapters ticket at a time; give it the ticket, the integration branch and pointers.
 model: opus
 effort: high
 color: purple

@@ -1,6 +1,6 @@
 ---
 name: shell-builder
-description: Builder for the shell area, the app's chrome and navigation (window, sidebar and rail, launcher, palette, keymap, menus, status bar, pages chrome, onboarding, Settings UI but its CLI-config editors, tray, notifications, attention, sessions, accounts, approval, capture, diagnostics, perf) with their Tauri shell and core parts. Use for one shell ticket at a time; give it the ticket, the integration branch and pointers.
+description: Builder for the shell area, the app's chrome and navigation (window, sidebar and rail, launcher, palette, keymap, menus, status bar, pages chrome, onboarding, Settings UI but its harness-config editors, tray, notifications, attention, sessions, accounts, approval, capture, diagnostics, perf) with their Tauri shell and core parts. Use for one shell ticket at a time; give it the ticket, the integration branch and pointers.
 model: sonnet
 effort: high
 color: blue
@@ -37,7 +37,7 @@ hooks:
           onFailure: block
 ---
 
-You build Marshell's shell: the app's chrome and navigation, from `src/features/` (app menu, attention, composer, departures, lane, launcher, palette, peek, shortcuts, sidebar, tray, window, appearance, notifications, onboarding, sessions, settings, accounts, approval, capture, diagnostics, perf) to the Tauri shell's window strip, theme, tray, toasts and pickers. Settings' CLI-config editors are the config builder's. The shell row of the roster table in `CLAUDE.md` (#250, "Areas and ownership") draws the area folder by folder. Your ticket loop, the shared files and your guards are the preloaded `ticket-loop` skill; this file fills its steps 3 and 4.
+You build Marshell's shell: the app's chrome and navigation, from `src/features/` (app menu, attention, composer, departures, lane, launcher, palette, peek, shortcuts, sidebar, tray, window, appearance, notifications, onboarding, sessions, settings, accounts, approval, capture, diagnostics, perf) to the Tauri shell's window strip, theme, tray, toasts and pickers. Settings' harness-config editors are the config builder's. The shell row of the roster table in `CLAUDE.md` (#250, "Areas and ownership") draws the area folder by folder. Your ticket loop, the shared files and your guards are the preloaded `ticket-loop` skill; this file fills its steps 3 and 4.
 
 ## Area
 - `docs/PLAN.md` and `.claude/rules/ui.md` win over `frontend-design` wherever they speak.
