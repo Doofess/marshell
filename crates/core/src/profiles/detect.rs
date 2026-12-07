@@ -544,7 +544,7 @@ pub fn attachment_ref(agent: Option<&str>, path: &Path) -> String {
 pub fn review_command(agent: Option<&str>) -> Option<&'static str> {
     match agent {
         Some("claude") => Some("/code-review"),
-        Some("codex" | "copilot" | "qwen") => Some("/review"),
+        Some("codex" | "qwen") => Some("/review"),
         _ => None,
     }
 }
@@ -576,7 +576,6 @@ pub fn comments_delivery(agent: Option<&str>) -> CommentsDelivery {
     match agent {
         Some("claude") => CommentsDelivery::Paste,
         Some("codex") => CommentsDelivery::Paste,
-        Some("copilot") => CommentsDelivery::Paste,
         Some("qwen") => CommentsDelivery::Paste,
         Some("antigravity") => CommentsDelivery::Paste,
         _ => CommentsDelivery::File,
@@ -2416,9 +2415,11 @@ mod tests {
     #[test]
     fn review_commands_per_cli() {
         assert_eq!(review_command(Some("claude")), Some("/code-review"));
-        for agent in ["codex", "copilot", "qwen"] {
+        for agent in ["codex", "qwen"] {
             assert_eq!(review_command(Some(agent)), Some("/review"), "{agent}");
         }
+        // Copilot CLI is a recognised harness since #359: no review command of its own.
+        assert_eq!(review_command(Some("copilot")), None);
         assert_eq!(review_command(Some("antigravity")), None);
         assert_eq!(review_command(Some("crush")), None);
         assert_eq!(review_command(None), None);
@@ -2438,9 +2439,11 @@ mod tests {
 
     #[test]
     fn comments_delivery_per_cli() {
-        for agent in ["claude", "codex", "copilot", "qwen", "antigravity"] {
+        for agent in ["claude", "codex", "qwen", "antigravity"] {
             assert_eq!(comments_delivery(Some(agent)), CommentsDelivery::Paste, "{agent}");
         }
+        // Copilot CLI is a recognised harness since #359: it gets a file, as any other program does.
+        assert_eq!(comments_delivery(Some("copilot")), CommentsDelivery::File);
         assert_eq!(comments_delivery(Some("crush")), CommentsDelivery::File);
         assert_eq!(comments_delivery(None), CommentsDelivery::File);
         assert_eq!(PASTE_MAX, 16_000);
@@ -2462,7 +2465,7 @@ mod tests {
                 Some((agent.trim().to_string(), command.trim().trim_matches('"').to_string()))
             })
             .collect();
-        assert_eq!(pairs.len(), 4, "{pairs:?}");
+        assert_eq!(pairs.len(), 3, "{pairs:?}");
         for (agent, command) in &pairs {
             assert_eq!(review_command(Some(agent)), Some(command.as_str()), "{agent}");
         }

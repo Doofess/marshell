@@ -1489,14 +1489,24 @@ impl AgentFinder {
             .unwrap_or_default()
     }
 
-    /// Where the manifest agent `m` runs from: each of its commands on this PATH, past a rejected folder, and then a
-    /// recognised harness's own install files. Touches the disk, so async callers go through `spawn_blocking`.
+    /// Where the manifest agent `m` runs from: each of its commands on this PATH, and then a recognised harness's own
+    /// install files. Only a row that `looks_past_rejects` is looked for past a rejected folder; any other takes the
+    /// first file each command resolves to, as before #359. Touches the disk, so async callers go through
+    /// `spawn_blocking`.
     pub(crate) fn find(
         &self,
         m: &crate::agents::manifest::AgentManifest,
         version_of: &dyn Fn(&Path) -> Option<String>,
     ) -> Result<crate::agents::identify::Found, crate::agents::identify::Missing> {
-        crate::agents::identify::find_in(m, &|c| self.paths_of(c), &self.installs_of(&m.id), version_of)
+        let looks_past = crate::agents::recognised::get(&m.id).is_some_and(|r| r.looks_past_rejects);
+        let paths_of = |c: &str| {
+            if looks_past {
+                self.paths_of(c)
+            } else {
+                self.path_of(c).into_iter().collect()
+            }
+        };
+        crate::agents::identify::find_in(m, &paths_of, &self.installs_of(&m.id), version_of)
     }
 
     /// What a found manifest agent starts by: its bare command when that runs the file found, else the file's path.

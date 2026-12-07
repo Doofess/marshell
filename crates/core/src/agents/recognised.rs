@@ -15,9 +15,12 @@ pub struct Recognised {
     pub mark: &'static str,
     /// Program names to look up on PATH, in order. A WSL distro is asked for the first.
     pub commands: &'static [&'static str],
-    /// Resolved paths containing one of these (case-insensitive, `/` read as `\`) are not this harness. The search
-    /// goes on to a later PATH folder.
+    /// Resolved paths containing one of these (case-insensitive, `/` read as `\`) are not this harness.
     pub reject_paths: &'static [&'static str],
+    /// Whether the search goes on past a rejected PATH folder to a later one holding the same command. Only where a
+    /// later file of that name is known to be this harness (Copilot CLI past VS Code's launcher): elsewhere a later
+    /// file could be any program of that name (Cursor's `agent`).
+    pub looks_past_rejects: bool,
     /// Its own install files under `%LOCALAPPDATA%`, tried after the PATH. A harness found here, or past a rejected
     /// PATH folder, starts by the path the search found, since its bare command would run something else or nothing.
     pub local_installs: &'static [&'static str],
@@ -62,6 +65,7 @@ const fn harness(id: &'static str, name: &'static str, cli: &'static str, mark: 
         mark,
         commands: &[],
         reject_paths: &[],
+        looks_past_rejects: false,
         local_installs: &[],
         version_shape: None,
         exe_names: &[],
@@ -86,6 +90,7 @@ pub const RECOGNISED: [Recognised; 9] = [
         // install it; Marshell never runs it (6n1 decision 11). Winget puts the real one in its own folder, which may
         // not be on the PATH a tab gets (`docs/research/2026-11-06-copilot-cli.md`).
         reject_paths: &["\\copilot-shim\\"],
+        looks_past_rejects: true,
         local_installs: &["GitHubCopilotCLI\\copilot.exe"],
         exe_names: &["copilot"],
         packages: &["@github/copilot"],
@@ -140,6 +145,7 @@ pub fn get(id: &str) -> Option<&'static Recognised> {
 
 #[cfg(test)]
 mod tests {
+    use super::RECOGNISED;
     use crate::agents::manifest::Agents;
     use crate::profiles::detect::agent_in;
 
@@ -155,6 +161,24 @@ mod tests {
         ("aider", "aider", "aider --model sonnet"),
         ("crush", "crush", "crush"),
     ];
+
+    /// Only Copilot CLI is looked for past a rejected folder and in install files of its own (#359); Cursor keeps its
+    /// first-hit search.
+    #[test]
+    fn only_copilot_looks_past_a_rejected_folder() {
+        let past: Vec<_> = RECOGNISED
+            .iter()
+            .filter(|r| r.looks_past_rejects)
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(past, ["copilot"]);
+        let installs: Vec<_> = RECOGNISED
+            .iter()
+            .filter(|r| !r.local_installs.is_empty())
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(installs, ["copilot"]);
+    }
 
     #[test]
     fn a_recognised_harness_typed_by_hand_is_detected_with_its_id() {

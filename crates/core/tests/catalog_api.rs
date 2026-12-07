@@ -264,6 +264,24 @@ fn folder_with(root: &std::path::Path, segments: &[&str], file: &str) -> PathBuf
     dir
 }
 
+/// The PATH of `cursor_is_not_looked_for_past_grok`: Grok Build's `.grok\bin`, then an unrelated `agent`.
+static GROK_FIRST: std::sync::OnceLock<std::ffi::OsString> = std::sync::OnceLock::new();
+
+/// Only Copilot CLI's row looks past a rejected folder (#359). Cursor's `agent` with Grok Build's folder first on PATH
+/// stays not found, as before, even when some other program named `agent` comes later.
+#[tokio::test]
+async fn cursor_is_not_looked_for_past_grok() {
+    let root = tempfile::tempdir().unwrap();
+    let grok = folder_with(root.path(), &["u", ".grok", "bin"], "agent.exe");
+    let other = folder_with(root.path(), &["tools"], "agent.exe");
+    GROK_FIRST.set(std::env::join_paths([&grok, &other]).unwrap()).unwrap();
+
+    let (_keep, app) = copilot_app(|| GROK_FIRST.get().cloned());
+    let (status, catalog) = get(&app, "/v1/agents/catalog").await;
+    assert_eq!(status, StatusCode::OK, "{catalog}");
+    assert_eq!(entry(&catalog, "cursor")["found"], json!(false), "{catalog}");
+}
+
 #[tokio::test]
 async fn copilot_is_found_past_the_shim() {
     let root = tempfile::tempdir().unwrap();
