@@ -321,6 +321,43 @@ async fn copilot_starts_from_its_winget_folder_when_path_has_only_the_shim() {
     starts_agent_as(&state, "copilot", work.path(), &winget.join("copilot.exe")).await;
 }
 
+/// The PATH of `copilot_is_refused_naming_the_shim_when_nothing_else_is_found`: the shim's folder alone.
+static SHIM_NOTHING_ELSE: std::sync::OnceLock<std::ffi::OsString> = std::sync::OnceLock::new();
+
+/// #353 review: with only VS Code's shim on PATH and no winget install, Copilot CLI is refused by naming the shim and
+/// the program's own name, since "isn't on PATH" would be wrong and "GitHub Copilot" could be read as the shim's.
+#[tokio::test]
+async fn copilot_is_refused_naming_the_shim_when_nothing_else_is_found() {
+    let (home, work, root) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    let shim = folder_with(root.path(), &["bin", "copilot-shim"], "copilot.cmd");
+    SHIM_NOTHING_ELSE.set(std::env::join_paths([&shim]).unwrap()).unwrap();
+    let state = searching_state(
+        home.path(),
+        || SHIM_NOTHING_ELSE.get().cloned(),
+        &root.path().join("local"),
+    );
+    let body = serde_json::json!({
+        "cols": 400, "rows": 24, "profile_id": "printer", "cwd": work.path().to_string_lossy(), "agent": "copilot",
+    });
+    let (status, text) = try_create(&router(state), body).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
+    // The search names the file with PATHEXT's case (`copilot.CMD`), so the path is compared without case and the
+    // rest exactly.
+    let expected = format!(
+        "Only {} was found, and it isn't Copilot CLI. Install Copilot CLI, then try again.",
+        shim.join("copilot.cmd").display()
+    );
+    assert_eq!(text.to_lowercase(), expected.to_lowercase());
+    assert!(
+        text.ends_with(", and it isn't Copilot CLI. Install Copilot CLI, then try again."),
+        "{text}"
+    );
+}
+
 /// The PATH of `qwen_starts_from_its_standalone_folder_when_path_has_none`: one empty folder.
 static NO_QWEN: std::sync::OnceLock<std::ffi::OsString> = std::sync::OnceLock::new();
 
@@ -349,8 +386,9 @@ static GROK_ALONE: std::sync::OnceLock<std::ffi::OsString> = std::sync::OnceLock
 static GROK_THEN_CURSOR: std::sync::OnceLock<std::ffi::OsString> = std::sync::OnceLock::new();
 
 /// #383: Cursor starts as `cursor-agent` from its own install and Grok as `grok` from its own, alone or side by side.
-/// With only Grok Build's `.grok\bin`, whose `agent.exe` is a copy of `grok.exe`, Cursor is refused as not installed
-/// rather than started as Grok (`docs/research/2026-12-07-recognised-official-install.md`, the 2026-12-07 addendum).
+/// With only Grok Build's `.grok\bin`, whose `agent.exe` is a copy of `grok.exe`, Cursor is refused, naming the file that
+/// isn't Cursor, rather than started as Grok (`docs/research/2026-12-07-recognised-official-install.md`, the 2026-12-07
+/// addendum).
 #[tokio::test]
 async fn cursor_and_grok_each_start_by_their_own_command() {
     let (work, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -384,13 +422,24 @@ async fn cursor_and_grok_each_start_by_their_own_command() {
                 let body = serde_json::json!({
                     "cols": 400, "rows": 24, "profile_id": "printer", "cwd": work.path().to_string_lossy(), "agent": agent,
                 });
-                assert_eq!(
-                    try_create(&app, body).await,
-                    (
-                        StatusCode::BAD_REQUEST,
-                        format!("{name} isn't installed, or isn't on PATH.")
-                    ),
-                );
+                let (status, text) = try_create(&app, body).await;
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
+                if agent == "cursor" {
+                    // Only Grok Build's `agent.exe` answers Cursor's second command. The search names the file with
+                    // PATHEXT's case (`agent.EXE`), so the path is compared without case and the rest exactly. The
+                    // refusal names the program, Cursor CLI, rather than the product.
+                    let expected = format!(
+                        "Only {} was found, and it isn't Cursor CLI. Install Cursor CLI, then try again.",
+                        grok.join("agent.exe").display()
+                    );
+                    assert_eq!(text.to_lowercase(), expected.to_lowercase());
+                    assert!(
+                        text.ends_with(", and it isn't Cursor CLI. Install Cursor CLI, then try again."),
+                        "{text}"
+                    );
+                } else {
+                    assert_eq!(text, format!("{name} isn't installed, or isn't on PATH."));
+                }
             }
         }
     }
