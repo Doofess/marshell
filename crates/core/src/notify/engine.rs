@@ -5,7 +5,8 @@
 use super::copy::{self, Kind, Who};
 use super::{Banner, NotifyRequest, SoundKind};
 use marshell_protocol::api::{
-    LiveState, NotifyChannel, NotifySettings, QuietHours, SessionInfo, SessionState, SessionsSnapshot, UiView,
+    CommandState, LiveState, NotifyChannel, NotifySettings, QuietHours, SessionInfo, SessionState, SessionsSnapshot,
+    UiView,
 };
 use marshell_protocol::hook::PermissionView;
 use std::collections::{HashMap, HashSet};
@@ -31,13 +32,15 @@ enum Cat {
     Done,
     Error,
     Subagent,
+    /// A recognised harness's process exited, whatever its exit code. It has the switches and the sound of Done.
+    Stopped,
 }
 
 impl Cat {
     fn sound(self) -> SoundKind {
         match self {
             Cat::NeedsYou => SoundKind::NeedsYou,
-            Cat::Done => SoundKind::Done,
+            Cat::Done | Cat::Stopped => SoundKind::Done,
             Cat::Error => SoundKind::Error,
             Cat::Subagent => SoundKind::SubagentDone,
         }
@@ -49,6 +52,7 @@ impl Cat {
             Cat::NeedsYou => Some(Kind::NeedsYou),
             Cat::Done => Some(Kind::Done),
             Cat::Error => Some(Kind::Error),
+            Cat::Stopped => Some(Kind::Stopped),
             Cat::Subagent => None,
         }
     }
@@ -84,6 +88,13 @@ struct Tab {
     wait: Option<Wait>,
     done_since: Option<u64>,
     error_since: Option<u64>,
+    /// The row was Running a recognised harness at the last look, so its end is a stop. Marshell shows no status for
+    /// one, so this is all the engine follows of it.
+    recognised: bool,
+    /// A recognised harness left the foreground of the shell while a command still ran: a stop once the prompt is back.
+    pending_stop: bool,
+    /// The recognised harness stopped, and the row has not started again: what a collected stopped notice checks.
+    stopped: bool,
     /// When the engine first saw the tab (or started): how long it has been out of sight, with no view.
     born: Instant,
     /// The last moment the tab was in view (window focused, tab visible).
@@ -104,6 +115,9 @@ impl Tab {
             wait: None,
             done_since: None,
             error_since: None,
+            recognised: false,
+            pending_stop: false,
+            stopped: false,
             born,
             last_seen: None,
         }
@@ -382,7 +396,7 @@ impl Engine {
 
     /// Ends the windows that are over. The collected events whose tab is still in that state go out as one banner.
     fn flush(&mut self, settings: &NotifySettings, minute: u16, now: Instant, out: &mut Vec<NotifyRequest>) {
-        for cat in [Cat::NeedsYou, Cat::Done, Cat::Error] {
+        for cat in [Cat::NeedsYou, Cat::Done, Cat::Error, Cat::Stopped] {
             let Some(window) = self.windows.get_mut(&cat) else {
                 continue;
             };
@@ -425,6 +439,10 @@ impl Engine {
         let Some(tab) = self.tabs.get(&entry.who.tab_id).filter(|t| !t.muted) else {
             return false;
         };
+        // A stopped harness has no live status to compare: its row only has to not have started again.
+        if cat == Cat::Stopped {
+            return tab.stopped;
+        }
         let Some(live) = tab.live.as_ref() else {
             return false;
         };
@@ -434,7 +452,7 @@ impl Engine {
             }),
             Cat::Done => live.state == LiveState::Done && live.since_ms == entry.since_ms,
             Cat::Error => live.state == LiveState::Error && live.since_ms == entry.since_ms,
-            Cat::Subagent => false,
+            Cat::Subagent | Cat::Stopped => false,
         }
     }
 
@@ -480,6 +498,7 @@ fn channel_of(settings: &NotifySettings, cat: Cat) -> NotifyChannel {
             banner: false,
             sound: settings.subagent_sound,
         },
+        Cat::Stopped => settings.done,
     }
 }
 
@@ -488,6 +507,7 @@ fn banner_of(kind: Kind, entry: &Entry) -> Banner {
         Kind::NeedsYou => copy::needs_you(&entry.who, &entry.phrase, entry.risky),
         Kind::Done => copy::done(&entry.who, entry.recap.as_deref()),
         Kind::Error => copy::error(&entry.who, &entry.phrase),
+        Kind::Stopped => copy::stopped(&entry.who),
     }
 }
 
@@ -507,6 +527,58 @@ fn needs_you_event(who: &Who, muted: bool, wait: &Wait, live: &Live, risky: bool
     }
 }
 
+/// The row runs a recognised harness, launched as one or in front of a shell.
+fn runs_recognised(info: &SessionInfo) -> bool {
+    let in_front = info.foreground.as_ref().and_then(|f| f.agent.as_deref());
+    [info.agent.as_deref(), in_front]
+        .into_iter()
+        .flatten()
+        .any(|agent| crate::agents::recognised::get(agent).is_some())
+}
+
+/// Tells when a recognised harness stops, whatever its exit code. Marshell reads no status of one, so the stop is all
+/// there is to follow: the process of a row launched as the harness exits (the row is Exited), or the one typed into a
+/// shell leaves the foreground with the shell back at its prompt. A restart, a resume or a close ends a process too, and
+/// none of them is a stop: they leave the row Running with the prompt not yet drawn, or take the row away.
+fn follow_recognised(tab: &mut Tab, info: &SessionInfo, seeding: bool, events: &mut Vec<Event>) {
+    let was = std::mem::replace(
+        &mut tab.recognised,
+        info.state == SessionState::Running && runs_recognised(info),
+    );
+    let after = was || tab.pending_stop;
+    let stopped = match info.state {
+        SessionState::Exited { .. } => after,
+        // The foreground may go a look before the prompt mark arrives: it waits for the prompt while a command still
+        // runs, and is dropped by anything else (a restart leaves no command state, the harness may be back in front).
+        SessionState::Running if tab.recognised => false,
+        SessionState::Running => after && matches!(info.command, CommandState::Prompt { .. }),
+        SessionState::Ended => false,
+    };
+    tab.pending_stop = info.state == SessionState::Running
+        && !tab.recognised
+        && after
+        && matches!(info.command, CommandState::Running);
+    if info.state == SessionState::Running {
+        tab.stopped = false;
+    }
+    if stopped && !seeding {
+        tab.stopped = true;
+        events.push(Event {
+            cat: Cat::Stopped,
+            entry: Entry {
+                who: tab.who.clone(),
+                permission: false,
+                terminal: false,
+                since_ms: 0,
+                phrase: String::new(),
+                recap: None,
+                risky: false,
+                muted: tab.muted,
+            },
+        });
+    }
+}
+
 /// Updates one tab from its row and pushes the events the difference makes.
 fn follow(
     tab: &mut Tab,
@@ -516,6 +588,7 @@ fn follow(
     now: Instant,
     events: &mut Vec<Event>,
 ) {
+    follow_recognised(tab, info, seeding, events);
     let (status, terminal) = match (&info.state, &info.live, &info.attention) {
         (SessionState::Running, Some(status), _) => (
             Live {
@@ -1618,6 +1691,230 @@ mod tests {
         let req = only(h.tick(1.6));
         assert_eq!(banner(&req).body, "Wants to run `npm test`");
         assert!(h.tick(2.0).is_empty());
+    }
+
+    /// An open row that runs a recognised harness (Grok), which has no live status.
+    fn grok(number: u32) -> SessionInfo {
+        let mut info = row(number, None);
+        info.agent = Some("grok".into());
+        info
+    }
+
+    fn exited(mut info: SessionInfo, code: i32) -> SessionInfo {
+        info.state = SessionState::Exited { code };
+        info
+    }
+
+    #[test]
+    fn a_recognised_harness_that_exits_raises_one_stopped_notice_named_by_its_label() {
+        let mut h = H::new();
+        h.obs(0.0, vec![grok(1)], &[]);
+        let req = only(h.obs(1.0, vec![exited(grok(1), 0)], &[]));
+        let b = banner(&req);
+        assert_eq!(b.title, "app · s1 stopped");
+        assert_eq!(b.body, "Stopped running.");
+        assert_eq!(b.meta, "app · s1");
+        assert_eq!(b.action, BannerAction::Open);
+        assert_eq!(b.tab_id.as_deref(), Some("t1"));
+        assert_eq!(req.sound, Some(SoundKind::Done));
+        assert!(!req.flash);
+        // The same exit seen again says nothing more.
+        assert!(h.obs(2.0, vec![exited(grok(1), 0)], &[]).is_empty());
+        assert!(h.tick(10.0).is_empty());
+    }
+
+    #[test]
+    fn a_failure_stops_it_the_same_as_a_clean_exit() {
+        for code in [1, 130, -1, -1073741510] {
+            let mut h = H::new();
+            h.obs(0.0, vec![grok(1)], &[]);
+            let req = only(h.obs(1.0, vec![exited(grok(1), code)], &[]));
+            assert_eq!(banner(&req).title, "app · s1 stopped", "exit code {code}");
+            assert_eq!(req.sound, Some(SoundKind::Done));
+        }
+    }
+
+    #[test]
+    fn a_stop_that_was_already_there_or_is_not_a_recognised_harnesss_is_silent() {
+        let mut h = H::new();
+        // Seen Exited at the first look: it stopped in an earlier run.
+        assert!(h.obs(0.0, vec![exited(grok(1), 0)], &[]).is_empty());
+        assert!(h.obs(1.0, vec![exited(grok(1), 0)], &[]).is_empty());
+        // An Ended row (restored from layout.json) never ran in this one.
+        let mut ended = grok(2);
+        ended.state = SessionState::Ended;
+        h.obs(2.0, vec![ended.clone(), grok(3)], &[]);
+        assert!(h.obs(3.0, vec![ended.clone(), grok(3)], &[]).is_empty());
+        // A supported harness's exit is not told here, and neither is a plain shell's.
+        let mut shell = row(4, None);
+        shell.agent = None;
+        h.obs(4.0, vec![row(5, None), shell.clone()], &[]);
+        assert!(
+            h.obs(5.0, vec![exited(row(5, None), 1), exited(shell, 1)], &[])
+                .is_empty()
+        );
+        assert!(h.tick(70.0).is_empty());
+    }
+
+    #[test]
+    fn the_stopped_notice_follows_the_usual_rules() {
+        // None while the window is in focus: the terminal is seen.
+        let mut h = H::new();
+        h.obs(0.0, vec![grok(1)], &[]);
+        h.view(0.5, true, &["t1"]);
+        assert!(h.obs(1.0, vec![exited(grok(1), 0)], &[]).is_empty());
+        h.view(2.0, false, &["t1"]);
+        assert!(h.tick(10.0).is_empty());
+        // None for a muted terminal.
+        let mut h = H::new();
+        let mut muted = grok(1);
+        muted.muted = true;
+        h.obs(0.0, vec![muted.clone()], &[]);
+        assert!(h.obs(1.0, vec![exited(muted, 0)], &[]).is_empty());
+        // The banner and sound switches are Done's: with both off, nothing; with the sound off, the banner alone.
+        let mut h = H::new();
+        h.settings.done = NotifyChannel {
+            banner: false,
+            sound: false,
+        };
+        h.obs(0.0, vec![grok(1), grok(2)], &[]);
+        assert!(h.obs(1.0, vec![exited(grok(1), 0), grok(2)], &[]).is_empty());
+        h.settings.done = NotifyChannel {
+            banner: true,
+            sound: false,
+        };
+        let req = only(h.obs(10.0, vec![exited(grok(1), 0), exited(grok(2), 0)], &[]));
+        assert_eq!(banner(&req).title, "app · s2 stopped");
+        assert_eq!(req.sound, None);
+        // Quiet hours hold back the sound, not the banner.
+        let mut h = H::new();
+        h.settings.quiet_hours = QuietHours {
+            enabled: true,
+            start: "11:00".into(),
+            end: "13:00".into(),
+        };
+        h.obs(0.0, vec![grok(1)], &[]);
+        let req = only(h.obs(1.0, vec![exited(grok(1), 0)], &[]));
+        assert!(req.banner.is_some());
+        assert_eq!(req.sound, None);
+    }
+
+    #[test]
+    fn a_stop_is_told_without_waiting_for_the_thirty_seconds_done_waits() {
+        let mut h = H::new();
+        h.obs(0.0, vec![grok(1)], &[]);
+        h.view(1.0, true, &["t1"]);
+        h.view(5.0, false, &["t1"]);
+        assert_eq!(h.obs(6.0, vec![exited(grok(1), 0)], &[]).len(), 1);
+    }
+
+    #[test]
+    fn stops_inside_one_window_are_one_banner_and_a_restart_in_between_drops_one() {
+        let all_stopped = || vec![exited(grok(1), 0), exited(grok(2), 1), exited(grok(3), 0)];
+        let mut h = H::new();
+        h.obs(0.0, vec![grok(1), grok(2), grok(3)], &[]);
+        let first = only(h.obs(1.0, vec![exited(grok(1), 0), grok(2), grok(3)], &[]));
+        assert_eq!(banner(&first).title, "app · s1 stopped");
+        assert!(h.obs(1.5, all_stopped(), &[]).is_empty());
+        let batch = only(h.tick(4.5));
+        assert_eq!(banner(&batch).title, "3 terminals stopped");
+        assert_eq!(banner(&batch).body, "app · s1, app · s2 and app · s3");
+        assert_eq!(banner(&batch).tab_id, None);
+        assert_eq!(batch.sound, Some(SoundKind::Done));
+        // The third is started again before the window ends: it is no longer one of those that stopped.
+        let mut h = H::new();
+        h.obs(0.0, vec![grok(1), grok(2), grok(3)], &[]);
+        h.obs(1.0, vec![exited(grok(1), 0), grok(2), grok(3)], &[]);
+        h.obs(1.5, all_stopped(), &[]);
+        h.obs(2.0, vec![exited(grok(1), 0), exited(grok(2), 1), grok(3)], &[]);
+        let batch = only(h.tick(4.5));
+        assert_eq!(banner(&batch).title, "2 terminals stopped");
+        assert_eq!(banner(&batch).body, "app · s1 and app · s2");
+    }
+
+    #[test]
+    fn a_restarted_harness_that_exits_again_is_stopped_again() {
+        let mut h = H::new();
+        h.obs(0.0, vec![grok(1)], &[]);
+        assert_eq!(h.obs(1.0, vec![exited(grok(1), 0)], &[]).len(), 1);
+        h.obs(2.0, vec![grok(1)], &[]);
+        assert_eq!(h.obs(10.0, vec![exited(grok(1), 2)], &[]).len(), 1);
+    }
+
+    /// A shell row with Grok typed into it: in front, running, or back at the prompt.
+    fn typed(foreground: Option<&str>, command: CommandState) -> SessionInfo {
+        let mut info = row(1, None);
+        info.agent = None;
+        info.command = command;
+        info.foreground = foreground.map(|agent| marshell_protocol::api::Foreground {
+            program: agent.into(),
+            command_line: None,
+            agent: Some(agent.into()),
+        });
+        info
+    }
+
+    #[test]
+    fn a_harness_typed_into_a_shell_is_stopped_when_the_prompt_is_back() {
+        let mut h = H::new();
+        h.obs(0.0, vec![typed(None, CommandState::Prompt { last_exit: None })], &[]);
+        h.obs(1.0, vec![typed(Some("grok"), CommandState::Running)], &[]);
+        assert!(
+            h.obs(2.0, vec![typed(Some("grok"), CommandState::Running)], &[])
+                .is_empty()
+        );
+        let req = only(h.obs(
+            3.0,
+            vec![typed(None, CommandState::Prompt { last_exit: Some(130) })],
+            &[],
+        ));
+        assert_eq!(banner(&req).title, "app · s1 stopped");
+        assert!(
+            h.obs(4.0, vec![typed(None, CommandState::Prompt { last_exit: None })], &[])
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_foreground_that_goes_before_the_prompt_is_a_stop_once_the_prompt_is_back() {
+        let at_prompt = || typed(None, CommandState::Prompt { last_exit: Some(0) });
+        let mut h = H::new();
+        h.obs(0.0, vec![typed(Some("grok"), CommandState::Running)], &[]);
+        // The watcher read the process tree before the shell drew its prompt.
+        assert!(h.obs(1.0, vec![typed(None, CommandState::Running)], &[]).is_empty());
+        assert!(h.obs(2.0, vec![typed(None, CommandState::Running)], &[]).is_empty());
+        let req = only(h.obs(3.0, vec![at_prompt()], &[]));
+        assert_eq!(banner(&req).title, "app · s1 stopped");
+        assert!(h.obs(4.0, vec![at_prompt()], &[]).is_empty());
+        // A restart in between starts over: no integration reported, so no prompt to wait for.
+        let mut h = H::new();
+        h.obs(0.0, vec![typed(Some("grok"), CommandState::Running)], &[]);
+        h.obs(1.0, vec![typed(None, CommandState::Running)], &[]);
+        h.obs(2.0, vec![typed(None, CommandState::Unknown)], &[]);
+        assert!(h.obs(3.0, vec![at_prompt()], &[]).is_empty());
+        // The harness back in front before the prompt: it never stopped.
+        let mut h = H::new();
+        h.obs(0.0, vec![typed(Some("grok"), CommandState::Running)], &[]);
+        h.obs(1.0, vec![typed(None, CommandState::Running)], &[]);
+        h.obs(2.0, vec![typed(Some("grok"), CommandState::Running)], &[]);
+        assert!(h.obs(3.0, vec![typed(None, CommandState::Running)], &[]).is_empty());
+    }
+
+    #[test]
+    fn a_foreground_that_goes_without_the_prompt_is_not_a_stop() {
+        // A restart or a lost reading clears the foreground, with the shell not at its prompt.
+        for command in [CommandState::Unknown, CommandState::Running] {
+            let mut h = H::new();
+            h.obs(0.0, vec![typed(Some("grok"), CommandState::Running)], &[]);
+            assert!(h.obs(1.0, vec![typed(None, command)], &[]).is_empty());
+        }
+        // Another harness's program, or a supported one, in front does not start a stop.
+        let mut h = H::new();
+        h.obs(0.0, vec![typed(Some("claude"), CommandState::Running)], &[]);
+        assert!(
+            h.obs(1.0, vec![typed(None, CommandState::Prompt { last_exit: Some(0) })], &[])
+                .is_empty()
+        );
     }
 
     #[test]

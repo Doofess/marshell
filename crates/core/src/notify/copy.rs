@@ -93,6 +93,7 @@ pub enum Kind {
     NeedsYou,
     Done,
     Error,
+    Stopped,
 }
 
 /// A session that needs a permission or an answer. `phrase` is the row's line 2.
@@ -130,6 +131,16 @@ pub fn error(who: &Who, phrase: &str) -> Banner {
     )
 }
 
+/// A recognised harness's process exited. Marshell reads no status of one, so the notice says only that it stopped,
+/// and names the terminal by its label.
+pub fn stopped(who: &Who) -> Banner {
+    who.banner(
+        format!("{} stopped", who.label()),
+        "Stopped running.".into(),
+        BannerAction::Open,
+    )
+}
+
 /// The one reminder for a wait that has gone on: the needs-you title, and how long it has been.
 pub fn escalation(who: &Who, minutes: u64, permission: bool, risky: bool) -> Banner {
     let what = if permission {
@@ -154,7 +165,7 @@ pub fn batch(kind: Kind, items: &[(Who, bool)]) -> Banner {
     let title = match kind {
         Kind::NeedsYou => format!("{k} terminals need you"),
         Kind::Done => format!("{k} terminals are done"),
-        Kind::Error => format!("{k} terminals stopped"),
+        Kind::Error | Kind::Stopped => format!("{k} terminals stopped"),
     };
     let named: Vec<String> = items.iter().map(|(w, _)| w.label()).collect();
     let list = match named.split_last() {
@@ -352,6 +363,17 @@ mod tests {
     }
 
     #[test]
+    fn a_stopped_harness_is_named_by_its_terminal_label() {
+        let b = stopped(&api());
+        assert_eq!(b.title, "my-app · api-server stopped");
+        assert_eq!(b.body, "Stopped running.");
+        assert_eq!(b.meta, "my-app · api-server");
+        assert_eq!(b.action, BannerAction::Open);
+        assert_eq!(b.tab_id.as_deref(), Some("t3"));
+        assert_eq!(stopped(&who("t", "grok", "")).title, "grok stopped");
+    }
+
+    #[test]
     fn the_meta_line_names_the_project_when_there_is_one() {
         assert_eq!(api().meta(), "my-app · api-server");
     }
@@ -428,6 +450,7 @@ mod tests {
             needs_you(&api(), "Has a question", false),
             done(&api(), None),
             error(&api(), "rate limit reached"),
+            stopped(&api()),
             escalation(&api(), 1, true, false),
         ];
         for b in all {
