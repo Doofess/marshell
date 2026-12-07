@@ -91,6 +91,8 @@ struct Tab {
     /// The row was Running a recognised harness at the last look, so its end is a stop. Marshell shows no status for
     /// one, so this is all the engine follows of it.
     recognised: bool,
+    /// The recognised harness the row was launched as was running at the last look (not typed into its shell).
+    launched: bool,
     /// A recognised harness left the foreground of the shell while a command still ran: a stop once the prompt is back.
     pending_stop: bool,
     /// The recognised harness stopped, and the row has not started again: what a collected stopped notice checks.
@@ -116,6 +118,7 @@ impl Tab {
             done_since: None,
             error_since: None,
             recognised: false,
+            launched: false,
             pending_stop: false,
             stopped: false,
             born,
@@ -213,10 +216,13 @@ impl Engine {
     }
 
     /// Looks at a snapshot of the sessions. The first look only records, so a restart replays nothing.
+    /// `launched_exited` names the Running rows whose launched harness has returned to its shell
+    /// (`Registry::harness_running` reads false): the snapshot's rows don't carry that.
     pub fn observe(
         &mut self,
         snap: &SessionsSnapshot,
         holds: &[PermissionView],
+        launched_exited: &HashSet<String>,
         settings: &NotifySettings,
         minute_of_day: u16,
         now: Instant,
@@ -232,7 +238,15 @@ impl Engine {
             let tab = self.tabs.entry(info.tab_id.clone()).or_insert_with(|| Tab::new(born));
             tab.who = Who::among(info, &snap.sessions);
             tab.muted = info.muted;
-            follow(tab, info, holds, seeding, now, &mut events);
+            follow(
+                tab,
+                info,
+                holds,
+                launched_exited.contains(&info.tab_id),
+                seeding,
+                now,
+                &mut events,
+            );
         }
         // A wait that ended, or was replaced by another, has nothing left to remind about.
         let tabs = &self.tabs;
@@ -527,38 +541,50 @@ fn needs_you_event(who: &Who, muted: bool, wait: &Wait, live: &Live, risky: bool
     }
 }
 
-/// The row runs a recognised harness, launched as one or in front of a shell.
-fn runs_recognised(info: &SessionInfo) -> bool {
-    let in_front = info.foreground.as_ref().and_then(|f| f.agent.as_deref());
-    [info.agent.as_deref(), in_front]
-        .into_iter()
-        .flatten()
-        .any(|agent| crate::agents::recognised::get(agent).is_some())
+fn is_recognised(agent: Option<&str>) -> bool {
+    agent.is_some_and(|agent| crate::agents::recognised::get(agent).is_some())
+}
+
+/// The row runs the recognised harness it was launched as, which has not returned to its shell (`launched_exited`).
+fn runs_launched(info: &SessionInfo, launched_exited: bool) -> bool {
+    info.state == SessionState::Running && !launched_exited && is_recognised(info.agent.as_deref())
+}
+
+/// The row runs a recognised harness typed into its shell, which is in front.
+fn runs_typed(info: &SessionInfo) -> bool {
+    info.state == SessionState::Running && is_recognised(info.foreground.as_ref().and_then(|f| f.agent.as_deref()))
 }
 
 /// Tells when a recognised harness stops, whatever its exit code. Marshell reads no status of one, so the stop is all
 /// there is to follow: the process of a row launched as the harness exits (the row is Exited), or the one typed into a
 /// shell leaves the foreground with the shell back at its prompt. A restart, a resume or a close ends a process too, and
 /// none of them is a stop: they leave the row Running with the prompt not yet drawn, or take the row away.
-fn follow_recognised(tab: &mut Tab, info: &SessionInfo, seeding: bool, events: &mut Vec<Event>) {
-    let was = std::mem::replace(
-        &mut tab.recognised,
-        info.state == SessionState::Running && runs_recognised(info),
-    );
+///
+/// A harness launched from the launcher runs inside a shell that stays when it exits, so its row never turns Exited
+/// (the shell has no integration to tell a prompt by, either). The launch line's end mark says when it returned to the
+/// shell: `launched_exited`, which is `Registry::harness_running` reading false for this row.
+fn follow_recognised(tab: &mut Tab, info: &SessionInfo, launched_exited: bool, seeding: bool, events: &mut Vec<Event>) {
+    let launched_was = std::mem::replace(&mut tab.launched, runs_launched(info, launched_exited));
+    let was = std::mem::replace(&mut tab.recognised, tab.launched || runs_typed(info));
+    // The launched harness returned to its shell: the end mark is the stop, with no prompt to wait for.
+    let launched_end = launched_was && !tab.launched && launched_exited && info.state == SessionState::Running;
     let after = was || tab.pending_stop;
     let stopped = match info.state {
         SessionState::Exited { .. } => after,
         // The foreground may go a look before the prompt mark arrives: it waits for the prompt while a command still
         // runs, and is dropped by anything else (a restart leaves no command state, the harness may be back in front).
         SessionState::Running if tab.recognised => false,
-        SessionState::Running => after && matches!(info.command, CommandState::Prompt { .. }),
+        SessionState::Running => launched_end || (after && matches!(info.command, CommandState::Prompt { .. })),
         SessionState::Ended => false,
     };
     tab.pending_stop = info.state == SessionState::Running
         && !tab.recognised
+        && !launched_end
         && after
         && matches!(info.command, CommandState::Running);
-    if info.state == SessionState::Running {
+    // Only a harness running again takes the stop back. A Running row at its prompt, looked at every 250 ms, is the
+    // harness still stopped: clearing it there lost the stop of one that came second in a batch window.
+    if tab.recognised {
         tab.stopped = false;
     }
     if stopped && !seeding {
@@ -584,11 +610,12 @@ fn follow(
     tab: &mut Tab,
     info: &SessionInfo,
     holds: &[PermissionView],
+    launched_exited: bool,
     seeding: bool,
     now: Instant,
     events: &mut Vec<Event>,
 ) {
-    follow_recognised(tab, info, seeding, events);
+    follow_recognised(tab, info, launched_exited, seeding, events);
     let (status, terminal) = match (&info.state, &info.live, &info.attention) {
         (SessionState::Running, Some(status), _) => (
             Live {
@@ -889,7 +916,8 @@ mod tests {
 
         fn obs(&mut self, secs: f64, rows: Vec<SessionInfo>, holds: &[PermissionView]) -> Vec<NotifyRequest> {
             let now = self.at(secs);
-            self.e.observe(&snap(rows), holds, &self.settings, self.minute, now)
+            self.e
+                .observe(&snap(rows), holds, &HashSet::new(), &self.settings, self.minute, now)
         }
 
         fn tick(&mut self, secs: f64) -> Vec<NotifyRequest> {
@@ -1843,7 +1871,11 @@ mod tests {
 
     /// A shell row with Grok typed into it: in front, running, or back at the prompt.
     fn typed(foreground: Option<&str>, command: CommandState) -> SessionInfo {
-        let mut info = row(1, None);
+        typed_n(1, foreground, command)
+    }
+
+    fn typed_n(number: u32, foreground: Option<&str>, command: CommandState) -> SessionInfo {
+        let mut info = row(number, None);
         info.agent = None;
         info.command = command;
         info.foreground = foreground.map(|agent| marshell_protocol::api::Foreground {
@@ -1873,6 +1905,60 @@ mod tests {
             h.obs(4.0, vec![typed(None, CommandState::Prompt { last_exit: None })], &[])
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn a_launched_harness_that_returns_to_its_shell_is_stopped_once_with_the_row_still_running() {
+        let gone: HashSet<String> = ["t1".to_string()].into();
+        let mut h = H::new();
+        let look = |h: &mut H, secs: f64, exited: &HashSet<String>| {
+            let now = h.at(secs);
+            h.e.observe(&snap(vec![grok(1)]), &[], exited, &h.settings, h.minute, now)
+        };
+        look(&mut h, 0.0, &HashSet::new());
+        assert!(look(&mut h, 1.0, &HashSet::new()).is_empty());
+        let req = only(look(&mut h, 2.0, &gone));
+        assert_eq!(banner(&req).title, "app · s1 stopped");
+        // Seen again, it says nothing more, and neither does the shell ending later.
+        assert!(look(&mut h, 3.0, &gone).is_empty());
+        assert!(h.tick(10.0).is_empty());
+        assert!(h.obs(11.0, vec![exited(grok(1), 0)], &[]).is_empty());
+        // A restart starts it again, and its end is a stop again.
+        look(&mut h, 12.0, &HashSet::new());
+        assert_eq!(look(&mut h, 13.0, &gone).len(), 1);
+        // One already returned at the first look stopped in an earlier run.
+        let mut h = H::new();
+        assert!(look(&mut h, 0.0, &gone).is_empty());
+        assert!(look(&mut h, 1.0, &gone).is_empty());
+    }
+
+    #[test]
+    fn a_typed_harnesss_stop_that_comes_second_in_a_window_still_goes_out_in_the_batch() {
+        let prompt = || CommandState::Prompt { last_exit: Some(0) };
+        let running = || typed_n(2, Some("grok"), CommandState::Running);
+        let mut h = H::new();
+        h.obs(
+            0.0,
+            vec![
+                typed_n(1, Some("grok"), CommandState::Running),
+                typed_n(2, Some("grok"), CommandState::Running),
+            ],
+            &[],
+        );
+        let first = only(h.obs(1.0, vec![typed_n(1, None, prompt()), running()], &[]));
+        assert_eq!(banner(&first).title, "app · s1 stopped");
+        // The second one's prompt is back inside the window, and the notifier looks every 250 ms after that.
+        assert!(
+            h.obs(1.5, vec![typed_n(1, None, prompt()), typed_n(2, None, prompt())], &[])
+                .is_empty()
+        );
+        assert!(
+            h.obs(2.0, vec![typed_n(1, None, prompt()), typed_n(2, None, prompt())], &[])
+                .is_empty()
+        );
+        let batch = only(h.tick(4.5));
+        assert_eq!(banner(&batch).title, "2 terminals stopped");
+        assert_eq!(banner(&batch).body, "app · s1 and app · s2");
     }
 
     #[test]

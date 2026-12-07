@@ -92,7 +92,15 @@ fn poll(
     engine.set_view(state.effective_view(), now);
     let holds = state.holds().views();
     let settings = state.notify_settings();
-    let mut requests = engine.observe(snapshot, &holds, &settings, minute, now);
+    // A harness launched from the launcher runs in a shell that stays when it exits: only the registry's end mark
+    // knows, and a change to it is not broadcast, so it is read on every tick.
+    let launched_exited: std::collections::HashSet<String> = snapshot
+        .sessions
+        .iter()
+        .filter(|s| state.registry().harness_running(&s.tab_id) == Some(false))
+        .map(|s| s.tab_id.clone())
+        .collect();
+    let mut requests = engine.observe(snapshot, &holds, &launched_exited, &settings, minute, now);
     requests.extend(engine.tick(&settings, minute, now));
     if state.notify_paused() {
         engine.discard_pending();
