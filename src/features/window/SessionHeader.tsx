@@ -24,7 +24,7 @@ const TRACKED_MODE: Partial<Record<RowModel["agent"], string>> = { claude: "Clau
 
 const modeTitle = (agent: RowModel["agent"], mode: Mode) => {
   const tracked = TRACKED_MODE[agent];
-  return tracked ? `Mode: ${modeLabel(mode)}, as ${tracked} last reported.` : `Started in ${modeLabel(mode)}. A change made inside the CLI isn't shown yet.`;
+  return tracked ? `Mode: ${modeLabel(mode)}, as ${tracked} last reported.` : `Started in ${modeLabel(mode)}. A change made inside the harness isn't shown yet.`;
 };
 
 export const headerDanger = (mode?: Mode) => mode === "bypass" || mode === "full-auto";

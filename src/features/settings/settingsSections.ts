@@ -19,7 +19,7 @@ export const SETTINGS_SECTIONS: Array<{ id: SettingsSection; label: string }> = 
   { id: "advanced", label: "Advanced" },
 ];
 
-/** The agent CLIs that have a section of their own. */
+/** The supported harnesses that have a section of their own. */
 export type CompanyAgent = "claude" | "codex" | "antigravity";
 
 /** What the person sees for each company CLI. */

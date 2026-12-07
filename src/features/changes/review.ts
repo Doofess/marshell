@@ -4,7 +4,7 @@ const REVIEW_COMMANDS: Record<string, string> = {
   codex: "/review",
 };
 
-/** The command that asks an agent CLI to review the changes, or null where it has none (Antigravity, a plain shell, an unknown CLI). */
+/** The command that asks a supported harness to review the changes, or null where it has none (Antigravity, a plain shell, an unknown CLI). */
 export function reviewCommandOf(agent: string | null): string | null {
   return agent !== null && Object.hasOwn(REVIEW_COMMANDS, agent) ? REVIEW_COMMANDS[agent]! : null;
 }

@@ -68,7 +68,7 @@ export const COMMANDS: Command[] = [
   { id: "clean-up-task", label: "Clean up a missing task…", group: "Terminals" },
   { id: "move-up", label: "Move terminal up the list", group: "Terminals", binding: { code: "ArrowUp", alt: true, shift: true } },
   { id: "move-down", label: "Move terminal down the list", group: "Terminals", binding: { code: "ArrowDown", alt: true, shift: true } },
-  // Session modes, the same five for every agent CLI (docs/PLAN.md "Session modes"); unbound, so a person picks the keys.
+  // Session modes, the same five for every supported harness (docs/PLAN.md "Session modes"); unbound, so a person picks the keys.
   { id: "pause", label: "Pause terminal", group: "Terminals" },
   { id: "continue", label: "Continue terminal", group: "Terminals" },
   { id: "change-mode", label: "Change mode…", group: "Terminals" },

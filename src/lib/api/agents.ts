@@ -22,7 +22,7 @@ export const getSetup = (ep: Endpoint, agent: HookAgent) => api<AgentSetup>(ep, 
 /** The WSL distros the core accepts for a hooks setup. */
 export const listWslDistros = (ep: Endpoint) => api<WslDistros>(ep, "GET", "/v1/agents/wsl-distros");
 
-/** Which agent CLIs are on this machine: Claude Code, Codex and Antigravity, in that order. */
+/** Which supported harnesses are on this machine: Claude Code, Codex and Antigravity, in that order. A recognised harness is the catalog's to list, not this route's. */
 export const listAgents = (ep: Endpoint) => api<AgentFound[]>(ep, "GET", "/v1/agents");
 
 /** The preview of the requested status, approval and status line hooks. A 422 ApiError says why the file is refused. */

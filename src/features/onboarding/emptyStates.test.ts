@@ -17,4 +17,9 @@ describe("EMPTY_STATES", () => {
   it("uses the plan's own sentence for no sessions", () => {
     expect(EMPTY_STATES.find((e) => e.id === "no-sessions")!.body).toBe("Start one with Ctrl+Shift+T.");
   });
+  it("asks for the three supported harnesses only: a recognised harness has no adapter to set up", () => {
+    const body = EMPTY_STATES.find((e) => e.id === "no-agents")!.body;
+    expect(body).toBe("Install Claude Code, Codex or Antigravity, or continue with shells and tools.");
+    expect(body).not.toMatch(/Qwen|Copilot/);
+  });
 });

@@ -1,7 +1,7 @@
 import type { AccountStatus } from "../../generated/AccountStatus";
 import { relativeTime } from "../history/historyState";
 
-export const NONE_FOUND = "No agent CLI is installed, so there is nothing to sign in to.";
+export const NONE_FOUND = "No supported harness is installed, so there is nothing to sign in to.";
 export const CHECKING = "Checking…";
 export const UNREACHABLE = "Couldn't reach the Marshell core.";
 export const CHECKED = "Checked the sign-in status.";

@@ -18,6 +18,8 @@ describe("Detected", () => {
     const h = renderToStaticMarkup(<Detected detections={DETECTIONS.none} />);
     expect(h).toContain("No coding agents found");
     expect(h).toContain("Continue with shells and tools");
+    expect(h).toContain("Install Claude Code, Codex or Antigravity, or continue with shells and tools.");
+    expect(h).not.toMatch(/Qwen|Copilot/);
   });
   it("says a file that does not parse, is read-only or is managed, in words", () => {
     expect(renderToStaticMarkup(<Detected detections={DETECTIONS.unparsable} />)).toContain("does not parse");
