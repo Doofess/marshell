@@ -291,7 +291,14 @@ impl Entry {
 
     /// Sets attention, or keeps the one already set: a flood of bells is one attention, from its first
     /// signal. A later message fills in a missing one. True when the row changed.
+    ///
+    /// Never on a row that runs a recognised harness: it gets no "needs you" (AGENTS.md, Working rules), and its row and
+    /// the tray show none, so the notifier, which reads only this, must not raise one either. Every writer of
+    /// attention comes through here: a terminal program's signal (`mark`) and an agent's own prompt (`agent_prompt`).
     fn note_attention(&mut self, message: Option<String>) -> bool {
+        if self.runs_recognised() {
+            return false;
+        }
         match &mut self.info.attention {
             Some(attention) => {
                 if attention.message.is_none() && message.is_some() {
@@ -844,6 +851,11 @@ impl Registry {
         {
             entry.info.foreground = foreground;
             entry.drop_activity_without_agent();
+            // A recognised harness in front gets no "needs you" (`note_attention`): attention from before it came takes
+            // its reminder with it, since the row and the tray no longer show it.
+            if entry.runs_recognised() {
+                entry.drop_attention();
+            }
             self.tx.send_replace(state.snapshot());
         }
     }
@@ -1080,10 +1092,12 @@ impl Registry {
                 .live
                 .as_ref()
                 .is_some_and(|live| live.state == LiveState::NeedsPermission);
-            if needs_permission || entry.info.attention.is_some() {
+            if needs_permission
+                || entry.info.attention.is_some()
+                || !entry.note_attention(Some("Waiting for you in the terminal".to_string()))
+            {
                 false
             } else {
-                entry.note_attention(Some("Waiting for you in the terminal".to_string()));
                 if let Some(attention) = &mut entry.info.attention {
                     attention.limited = true;
                 }
@@ -3110,6 +3124,54 @@ mod tests {
         assert!(row(&reg, "a").attention.is_some());
         // An unknown tab is ignored.
         reg.agent_prompt("nope", true);
+    }
+
+    /// A recognised harness gets no "needs you", from any writer: not from agy's prompt typed into the shell a launched
+    /// Grok left behind, which still names Grok, and not from a bell or OSC 9/777.
+    #[test]
+    fn a_recognised_harness_row_gets_no_attention_from_any_writer() {
+        let reg = Registry::new();
+        reg.reserve(
+            "g",
+            Relaunch {
+                agent: Some("grok".into()),
+                ..relaunch("G")
+            },
+        );
+        let mut rx = reg.subscribe();
+        rx.borrow_and_update();
+        reg.agent_prompt("g", true);
+        reg.mark("g", Mark::Bell, &away());
+        reg.mark("g", Mark::Notify(Some("Done?".into())), &away());
+        assert_eq!(row(&reg, "g").attention, None);
+        assert!(!reg.agent_prompt_showing("g"));
+        assert!(!rx.has_changed().unwrap());
+    }
+
+    /// A bell's attention stays when a plain program or a supported harness comes to the front, and goes when a
+    /// recognised harness does.
+    #[test]
+    fn attention_goes_only_when_a_recognised_harness_comes_to_the_front() {
+        let reg = Registry::new();
+        let in_front = |program: &str, agent: Option<&str>| {
+            Some(Foreground {
+                program: program.into(),
+                command_line: None,
+                agent: agent.map(String::from),
+            })
+        };
+        for (tab, program, agent, kept) in [
+            ("p", "python", None, true),
+            ("c", "codex", Some("codex"), true),
+            ("g", "grok", Some("grok"), false),
+        ] {
+            reg.reserve(tab, relaunch(tab));
+            reg.mark(tab, Mark::Executed, &away());
+            reg.mark(tab, Mark::Bell, &away());
+            assert!(row(&reg, tab).attention.is_some(), "{tab}");
+            reg.set_foreground(tab, generation_of(&reg, tab), in_front(program, agent));
+            assert_eq!(row(&reg, tab).attention.is_some(), kept, "{tab}");
+        }
     }
 
     #[test]
