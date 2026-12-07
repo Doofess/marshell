@@ -115,18 +115,22 @@ describe("MainWindow: logo and accent", () => {
 });
 
 describe("MainWindow: the palette button says what it is", () => {
-  it("is a labelled button with a magnifier and the words Command palette, not a bare plus", () => {
+  it("is an icon-only button labelled Command palette, drawn as the Command key symbol, not a bare plus", () => {
     const h = html();
-    expect(h).toMatch(/class="window__palette"[^>]*aria-label="Command palette"[\s\S]*?data-icon="search"[\s\S]*?<span>Command palette<\/span>/);
+    expect(h).toMatch(/class="window__palette"[^>]*aria-label="Command palette"[^>]*><svg[^>]*data-icon="command"[^>]*aria-hidden="true"[\s\S]*?<\/svg><\/button>/);
+    expect(h).not.toContain("<span>Command palette</span>");
+    expect(h).not.toContain('data-icon="search"');
     expect(h).not.toContain("M1 5h8M5 1v8");
   });
   it("names what it opens and the shortcut in its tooltip", () => {
     expect(html()).toContain("Search terminals, projects and commands (Ctrl+Shift+K)");
     expect(html({ os: "mac" })).toContain("(⌘K)");
   });
-  it("uses the same magnifier in the rail, where there is room for the icon only", () => {
+  it("uses the same symbol in the rail", () => {
     const h = html({ sidebarPref: "rail" });
-    expect(h.slice(h.indexOf("window__bar-side"), h.indexOf("window__bar-main"))).toContain('data-icon="search"');
+    const side = h.slice(h.indexOf("window__bar-side"), h.indexOf("window__bar-main"));
+    expect(side).toContain('data-icon="command"');
+    expect(side).not.toContain('data-icon="search"');
     expect(h).not.toContain("M2.5 4.5L6 7l-3.5 2.5M7.5 10h4");
   });
 });

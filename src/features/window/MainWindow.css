@@ -74,38 +74,19 @@
   background: transparent;
   color: var(--text-2);
 }
-/* A wide, labelled button, so nobody has to guess what an icon means. */
+/* Icon only, in the expanded bar and in the rail: a 32 by 28 px button, the size of the sidebar button beside it. */
 .window__palette {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
+  display: grid;
+  place-items: center;
+  flex: none;
+  inline-size: 32px;
   block-size: 28px;
-  min-inline-size: 0;
   margin-inline-start: var(--space-1);
-  padding-inline: var(--space-2) var(--space-3);
+  padding: 0;
   border: 0;
   border-radius: var(--radius);
   background: var(--fill);
   color: var(--text-2);
-  font: inherit;
-  font-size: var(--text-12);
-  white-space: nowrap;
-}
-/* At the 200 px sidebar the words give way (the logo and the sidebar button stay whole). */
-.window__palette span {
-  min-inline-size: 0;
-  overflow: clip;
-  text-overflow: ellipsis;
-}
-.window__palette svg {
-  flex: none;
-}
-/* In the rail there are no words: a 32 by 28 px button, the size of the sidebar button beside it. */
-.window[data-mode="rail"] .window__palette {
-  flex: none;
-  justify-content: center;
-  inline-size: 32px;
-  padding: 0;
 }
 .window__palette:focus-visible {
   outline: 2px solid var(--focus, var(--accent));
