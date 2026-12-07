@@ -80,7 +80,7 @@ describe("toRow", () => {
   });
   it("a recognised harness's row shows no status however its terminal has been busy", () => {
     const live: LiveStatus = { state: "working", phrase: "Editing", since_ms: 0, recap: null, model: null, effort: null, context_pct: null, five_hour_pct: null, five_hour_resets_at: null, seven_day_pct: null, subagents: 0 };
-    for (const patch of [{ activity: "working" }, { activity: "idle" }, { status_note: "Copilot CLI 0.9 is older than Marshell knows" }, { live }, { attention: { message: "Asks", since_ms: 1, limited: true } }, { stuck: { reason: "repeat", since_ms: 1 } }] satisfies Partial<SessionInfo>[]) {
+    for (const patch of [{ activity: "working" }, { activity: "idle" }, { status_note: "Copilot CLI 0.9 is older than Marshell knows" }, { live }, { attention: { message: "Asks", since_ms: 1, limited: true } }, { attention: { message: "Bell", since_ms: 1, limited: false } }, { attention: { message: null, since_ms: 1 } }, { stuck: { reason: "repeat", since_ms: 1 } }] satisfies Partial<SessionInfo>[]) {
       expect(toRow(info({ agent: "grok", ...(patch as Partial<SessionInfo>) }), PROFILES), JSON.stringify(patch)).toMatchObject({ status: "none", phrase: "" });
     }
   });

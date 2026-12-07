@@ -54,7 +54,7 @@ const CATALOG = catalogWith([
   recognised("cursor", "Cursor", "Cursor CLI"),
   recognised("opencode", "opencode", "opencode"),
   recognised("amp", "Amp", "Amp"),
-  recognised("kimi", "Kimi", "Kimi"),
+  recognised("kimi", "Kimi", "Kimi Code CLI"),
   recognised("aider", "Aider", "Aider", false),
   recognised("crush", "Crush", "Crush"),
   // An own agent keeps what the person's `agents.json` gives it: modes and a first prompt.

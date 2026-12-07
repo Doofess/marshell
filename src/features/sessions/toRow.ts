@@ -190,17 +190,17 @@ function rowOf(info: SessionInfo, profiles: Profile[], setup: Partial<Record<Hoo
   if (info.state.kind === "ended") return { ...base, status: "ended", phrase: ENDED_PHRASE };
   if (info.state.kind === "exited") return { ...base, status: "ended", phrase: `Exited with code ${info.state.code}` };
   if (info.paused) return { ...base, status: "paused", phrase: "" };
+  // A recognised harness shows no status at all (docs/PLAN.md: no guessed status values; it gets a mark, colour, name and a stopped
+  // notice and nothing more), so a bell or a prompt guessed from its output changes nothing on its row either.
+  if (recognised) return { ...base, status: "none", phrase: "" };
   // A limited Needs you shows over live status too: on a live row only the core's "the agent shows its own prompt" sets
   // one (Antigravity's status line), and its hooks keep the row live meanwhile. A bell stays behind live status.
-  // A recognised harness's limited Needs you (a prompt guessed from its output) is a guess too, so it shows no status.
-  if (info.attention !== null && (info.live === null || info.attention.limited === true) && !(recognised && info.attention.limited === true)) {
+  if (info.attention !== null && (info.live === null || info.attention.limited === true)) {
     const message = info.attention.message ?? "Wants your attention";
     // A prompt matched from a tool's output text is a guess, not a hook: say so.
     if (info.attention.limited === true) return { ...base, status: "needs-question", phrase: `${message} · ${LIMITED_NOTE}`, note: LIMITED_NOTE };
     return { ...base, status: "needs-question", phrase: message };
   }
-  // No live status, no output fallback, no hooks coming: the row names the harness and says nothing more.
-  if (recognised) return { ...base, status: "none", phrase: "" };
   if (info.agent !== null) {
     if (info.live !== null) return { ...base, ...liveRow(info.live, info.stuck, now) };
     // A hook agent (Claude Code, Codex, Antigravity) without Marshell's hooks: say so and offer the setup, ahead of the output fallback. An unknown state (not fetched yet) says and offers nothing.

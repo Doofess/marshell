@@ -136,6 +136,13 @@ describe("Palette: open terminals, found by their text", () => {
     for (const g of glyphs(PALETTE_SESSIONS.map((s) => ({ ...s, marked: true })))) expect(g).toContain("data-marked");
     for (const g of glyphs(PALETTE_SESSIONS)) expect(g).not.toContain("data-marked");
   });
+  it("gives a recognised harness's terminal its name and no glyph, and its accessible name says no status", () => {
+    const grok = { ...PALETTE_SESSIONS[0]!, status: "none" as const, agent: "grok" as const };
+    const h = renderToStaticMarkup(<Palette view={{ query: "", activeIndex: 0 }} sessions={[grok]} os="windows" />);
+    const row = /data-kind="session"[\s\S]*?<\/li>/.exec(h)![0];
+    expect(row).not.toContain("status-glyph");
+    expect(/aria-label="Go to ([^"]*)"/.exec(h)![1]).not.toMatch(/Needs you|Working|Idle|Done|Ended|Paused|Stuck|Error/i);
+  });
   it("lists the terminals and every command", () => {
     expect(options(h)).toBe(PALETTE_SESSIONS.length + COMMANDS.length);
   });

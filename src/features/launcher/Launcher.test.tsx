@@ -568,7 +568,7 @@ describe("Launcher: live programs", () => {
     expect(live({ ...DEFAULT_CHOICE, shell: "pwsh", agent: null })).not.toContain("<textarea");
     expect(live({ ...DEFAULT_CHOICE, shell: "pwsh" })).toContain("<textarea");
   });
-  describe("an agent whose manifest maps some modes", () => {
+  describe("an own agent whose manifest maps some modes", () => {
     const agentOf = (id: string, modes: LaunchProgram["modes"], extra: Partial<LaunchProgram> = {}): LaunchProgram => ({
       id,
       kind: id as LaunchProgram["kind"],
@@ -579,19 +579,19 @@ describe("Launcher: live programs", () => {
       ...(modes === undefined ? {} : { modes }),
       ...extra,
     });
-    const list = [agentOf("cursor", ["manual", "plan", "bypass"]), agentOf("opencode", []), agentOf("kimi", ["manual", "bypass"], { noFirst: true })];
+    const list = [agentOf("alpha", ["manual", "plan", "bypass"]), agentOf("beta", []), agentOf("gamma", ["manual", "bypass"], { noFirst: true })];
     const on = (program: string, mode: LauncherChoice["mode"] = "manual") => renderToStaticMarkup(<Launcher view={view({ choice: { ...DEFAULT_CHOICE, agent: program, mode } })} agents={list} paceChip={false} />);
     it("shows the mode chip for an agent with modes", () => {
-      expect(on("cursor", "plan")).toContain("Mode: Plan");
+      expect(on("alpha", "plan")).toContain("Mode: Plan");
     });
     it("shows no mode chip, and no mode in the sentence, for an agent with none", () => {
-      const h = on("opencode");
+      const h = on("beta");
       expect(h).not.toContain("Mode:");
       expect(h).not.toContain("mode,");
-      expect(h).toContain("Start PowerShell running opencode in my-app on main");
+      expect(h).toContain("Start PowerShell running beta in my-app on main");
     });
     it("hides the first-prompt box for a CLI that takes no first prompt and keeps its mode chip", () => {
-      const h = on("kimi");
+      const h = on("gamma");
       expect(h).not.toContain("<textarea");
       expect(h).toContain("Mode: Manual");
     });
