@@ -75,8 +75,9 @@ const fn harness(id: &'static str, name: &'static str, cli: &'static str, mark: 
     }
 }
 
-/// Every recognised harness, in launcher order. Each has a Windows program (`docs/research/2026-10-25-agent-and-tool-cli-manifests.md`;
-/// Amp's is unofficial), and each is offered in a WSL distro only where its first command is found there.
+/// Every recognised harness, in launcher order. Each has a Windows program (`docs/research/2026-10-25-agent-and-tool-cli-manifests.md`,
+/// `docs/research/2026-12-07-recognised-official-install.md`), and each is offered in a WSL distro only where its first
+/// command is found there.
 pub const RECOGNISED: [Recognised; 9] = [
     Recognised {
         commands: &["qwen"],
@@ -100,7 +101,9 @@ pub const RECOGNISED: [Recognised; 9] = [
         ..harness("copilot", "GitHub Copilot", "Copilot CLI", "copilot")
     },
     Recognised {
-        // Grok Build installs its own `agent.exe`, which is not Cursor's.
+        // Grok Build's installer puts an `agent.exe` in `.grok\bin` that is a copy of its `grok.exe` and answers
+        // `--version` as Grok, so it is not Cursor's (`docs/research/2026-12-07-recognised-official-install.md`,
+        // the 2026-12-07 addendum).
         commands: &["cursor-agent", "agent"],
         reject_paths: &["\\.grok\\bin\\"],
         exe_names: &["cursor-agent"],
@@ -109,13 +112,16 @@ pub const RECOGNISED: [Recognised; 9] = [
     Recognised {
         commands: &["opencode"],
         exe_names: &["opencode"],
-        packages: &["opencode-ai"],
+        // V1, then V2 (`docs/research/2026-12-07-recognised-official-install.md`, finding 4).
+        packages: &["opencode-ai", "@opencode/cli"],
         ..harness("opencode", "opencode", "opencode", "opencode")
     },
     Recognised {
         commands: &["amp"],
         exe_names: &["amp"],
-        packages: &["@sourcegraph/amp"],
+        // `@sourcegraph/amp` is the old name, an alias npm still resolves to the same CLI on 2026-12-07, past its
+        // announced removal (`docs/research/2026-12-07-recognised-official-install.md`, finding 5).
+        packages: &["@ampcode/cli", "@sourcegraph/amp"],
         ..harness("amp", "Amp", "Amp", "amp")
     },
     Recognised {
@@ -181,6 +187,22 @@ mod tests {
             .map(|r| r.id)
             .collect();
         assert_eq!(installs, ["qwen", "copilot"]);
+    }
+
+    /// opencode's V1 (`opencode-ai`) and V2 (`@opencode/cli`) packages, and Amp's package (`@ampcode/cli`) and the old
+    /// name npm still resolves to it (`@sourcegraph/amp`), started through npx
+    /// (`docs/research/2026-12-07-recognised-official-install.md`, findings 4 and 5).
+    #[test]
+    fn opencode_and_amp_are_detected_through_each_of_their_packages() {
+        let agents = Agents::shipped();
+        for (typed, id) in [
+            ("npx opencode-ai", "opencode"),
+            ("npx @opencode/cli@latest", "opencode"),
+            ("npx @ampcode/cli", "amp"),
+            ("npx @sourcegraph/amp", "amp"),
+        ] {
+            assert_eq!(agent_in(&agents, &[], Some(typed)).as_deref(), Some(id), "{typed}");
+        }
     }
 
     #[test]

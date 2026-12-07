@@ -239,7 +239,17 @@ static SHIM_FIRST: std::sync::OnceLock<std::ffi::OsString> = std::sync::OnceLock
 /// The PATH of its second app: the shim's folder alone.
 static SHIM_ONLY: std::sync::OnceLock<std::ffi::OsString> = std::sync::OnceLock::new();
 
-/// An app that looks programs up on the PATH `tab_path` reads, with an empty `%LOCALAPPDATA%`. Nothing is run.
+/// Grok Build's `--version` line on this PC for any file in a `.grok\bin` folder, where its installer puts `grok.exe` and
+/// an `agent.exe` copy of it (`docs/research/2026-12-07-recognised-official-install.md`, the 2026-12-07 addendum).
+/// Nothing else answers, and nothing is run.
+fn grok_build_version(path: &std::path::Path) -> Option<String> {
+    path.parent()?
+        .ends_with(std::path::Path::new(".grok").join("bin"))
+        .then(|| "grok 1.0.70 (f50904eaee6c) [stable]\n".into())
+}
+
+/// An app that looks programs up on the PATH `tab_path` reads, with an empty `%LOCALAPPDATA%`. Nothing is run: a
+/// `--version` is answered by `grok_build_version`.
 fn copilot_app(tab_path: fn() -> Option<std::ffi::OsString>) -> (tempfile::TempDir, axum::Router) {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
@@ -252,7 +262,8 @@ fn copilot_app(tab_path: fn() -> Option<std::ffi::OsString>) -> (tempfile::TempD
         Vec::new(),
     )
     .with_tab_path(tab_path)
-    .with_local_app_data(dir.path().join("local"));
+    .with_local_app_data(dir.path().join("local"))
+    .with_agent_versions(VersionCache::with_reader(grok_build_version));
     (dir, router(st))
 }
 
@@ -339,6 +350,55 @@ async fn cursor_is_not_looked_for_past_grok() {
     let (status, catalog) = get(&app, "/v1/agents/catalog").await;
     assert_eq!(status, StatusCode::OK, "{catalog}");
     assert_eq!(entry(&catalog, "cursor")["found"], json!(false), "{catalog}");
+}
+
+/// The PATHs of `cursor_and_grok_are_each_found_by_their_own_install`: Cursor's install alone, Grok Build's alone, and
+/// both with Grok Build's first.
+static CURSOR_ALONE: std::sync::OnceLock<std::ffi::OsString> = std::sync::OnceLock::new();
+static GROK_ALONE: std::sync::OnceLock<std::ffi::OsString> = std::sync::OnceLock::new();
+static GROK_THEN_CURSOR: std::sync::OnceLock<std::ffi::OsString> = std::sync::OnceLock::new();
+
+/// #383: Cursor's installer puts `cursor-agent.exe` and an `agent.exe` copy in `%LOCALAPPDATA%\cursor-agent`; Grok
+/// Build's puts `grok.exe` and an `agent.exe` copy of it in `.grok\bin` (`docs/research/2026-12-07-recognised-official-install.md`).
+/// Each harness is found by its own install, alone or beside the other: Grok Build's `agent` is never Cursor.
+#[tokio::test]
+async fn cursor_and_grok_are_each_found_by_their_own_install() {
+    let root = tempfile::tempdir().unwrap();
+    let cursor = folder_with(root.path(), &["local", "cursor-agent"], "cursor-agent.exe");
+    folder_with(root.path(), &["local", "cursor-agent"], "agent.exe");
+    let grok = folder_with(root.path(), &["u", ".grok", "bin"], "grok.exe");
+    folder_with(root.path(), &["u", ".grok", "bin"], "agent.exe");
+    CURSOR_ALONE.set(std::env::join_paths([&cursor]).unwrap()).unwrap();
+    GROK_ALONE.set(std::env::join_paths([&grok]).unwrap()).unwrap();
+    GROK_THEN_CURSOR
+        .set(std::env::join_paths([&grok, &cursor]).unwrap())
+        .unwrap();
+
+    let found = |catalog: &Value, id: &str| {
+        (
+            entry(catalog, id)["found"].clone(),
+            entry(catalog, id)["version"].clone(),
+        )
+    };
+    type TabPath = fn() -> Option<std::ffi::OsString>;
+    let cases: [(TabPath, bool, bool); 3] = [
+        (|| CURSOR_ALONE.get().cloned(), true, false),
+        (|| GROK_ALONE.get().cloned(), false, true),
+        (|| GROK_THEN_CURSOR.get().cloned(), true, true),
+    ];
+    for (path, cursor_found, grok_found) in cases {
+        let (_keep, app) = copilot_app(path);
+        let (status, catalog) = get(&app, "/v1/agents/catalog").await;
+        assert_eq!(status, StatusCode::OK, "{catalog}");
+        // Cursor's row has no version shape, so it reads no version; Grok's reads its own.
+        assert_eq!(
+            found(&catalog, "cursor"),
+            (json!(cursor_found), Value::Null),
+            "{catalog}"
+        );
+        let grok_version = if grok_found { json!("1.0.70") } else { Value::Null };
+        assert_eq!(found(&catalog, "grok"), (json!(grok_found), grok_version), "{catalog}");
+    }
 }
 
 #[tokio::test]

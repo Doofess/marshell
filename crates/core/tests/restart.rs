@@ -219,8 +219,18 @@ static SHIM_FIRST: std::sync::OnceLock<std::ffi::OsString> = std::sync::OnceLock
 /// The PATH of `copilot_starts_from_its_winget_folder_when_path_has_only_the_shim`: the shim's folder alone.
 static SHIM_ONLY: std::sync::OnceLock<std::ffi::OsString> = std::sync::OnceLock::new();
 
+/// Grok Build's `--version` line on this PC for any file in a `.grok\bin` folder, where its installer puts `grok.exe` and
+/// an `agent.exe` copy of it (`docs/research/2026-12-07-recognised-official-install.md`, the 2026-12-07 addendum).
+/// Nothing else answers, and nothing is run.
+fn grok_build_version(path: &Path) -> Option<String> {
+    path.parent()?
+        .ends_with(Path::new(".grok").join("bin"))
+        .then(|| "grok 1.0.70 (f50904eaee6c) [stable]\n".into())
+}
+
 /// A state that looks programs up on the PATH `tab_path` reads and in `local_app_data`, never this machine's. No
-/// program is run: the printer profile prints the line it was given.
+/// program is run: the printer profile prints the line it was given, and a `--version` is answered by
+/// `grok_build_version`.
 fn searching_state(home: &Path, tab_path: fn() -> Option<std::ffi::OsString>, local_app_data: &Path) -> AppState {
     common::tie_children_to_test();
     let printer = Profile {
@@ -243,6 +253,9 @@ fn searching_state(home: &Path, tab_path: fn() -> Option<std::ffi::OsString>, lo
     )
     .with_tab_path(tab_path)
     .with_local_app_data(local_app_data.to_path_buf())
+    .with_agent_versions(marshell_core::agents::identify::VersionCache::with_reader(
+        grok_build_version,
+    ))
 }
 
 /// A folder under `root` holding an empty `file`, which is never run.
@@ -255,6 +268,12 @@ fn folder_with(root: &Path, segments: &[&str], file: &str) -> std::path::PathBuf
 
 /// Starts an `agent` tab on the printer, wide enough that the line never wraps, and waits for `program` on screen.
 async fn starts_agent_as(state: &AppState, agent: &str, work: &Path, program: &Path) {
+    // Without its ending: the search names the file with PATHEXT's case (`copilot.CMD`), which this machine sets.
+    starts_agent_showing(state, agent, work, &program.with_extension("").to_string_lossy()).await;
+}
+
+/// Starts an `agent` tab on the printer, wide enough that the line never wraps, and waits for `needle` on screen.
+async fn starts_agent_showing(state: &AppState, agent: &str, work: &Path, needle: &str) {
     let app = router(state.clone());
     let body = serde_json::json!({
         "cols": 400, "rows": 24, "profile_id": "printer", "cwd": work.to_string_lossy(), "agent": agent,
@@ -265,8 +284,7 @@ async fn starts_agent_as(state: &AppState, agent: &str, work: &Path, program: &P
         .as_str()
         .unwrap()
         .to_string();
-    // Without its ending: the search names the file with PATHEXT's case (`copilot.CMD`), which this machine sets.
-    wait_for_screen(state, &tab, &program.with_extension("").to_string_lossy()).await;
+    wait_for_screen(state, &tab, needle).await;
     stop(state, &tab);
 }
 
@@ -322,6 +340,60 @@ async fn qwen_starts_from_its_standalone_folder_when_path_has_none() {
     NO_QWEN.set(std::env::join_paths([&empty]).unwrap()).unwrap();
     let state = searching_state(home.path(), || NO_QWEN.get().cloned(), &local);
     starts_agent_as(&state, "qwen", work.path(), &standalone.join("qwen.cmd")).await;
+}
+
+/// The PATHs of `cursor_and_grok_each_start_by_their_own_command`: Cursor's install alone, Grok Build's alone, and both
+/// with Grok Build's first.
+static CURSOR_ALONE: std::sync::OnceLock<std::ffi::OsString> = std::sync::OnceLock::new();
+static GROK_ALONE: std::sync::OnceLock<std::ffi::OsString> = std::sync::OnceLock::new();
+static GROK_THEN_CURSOR: std::sync::OnceLock<std::ffi::OsString> = std::sync::OnceLock::new();
+
+/// #383: Cursor starts as `cursor-agent` from its own install and Grok as `grok` from its own, alone or side by side.
+/// With only Grok Build's `.grok\bin`, whose `agent.exe` is a copy of `grok.exe`, Cursor is refused as not installed
+/// rather than started as Grok (`docs/research/2026-12-07-recognised-official-install.md`, the 2026-12-07 addendum).
+#[tokio::test]
+async fn cursor_and_grok_each_start_by_their_own_command() {
+    let (work, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let local = root.path().join("local");
+    let cursor = folder_with(&local, &["cursor-agent"], "cursor-agent.exe");
+    folder_with(&local, &["cursor-agent"], "agent.exe");
+    let grok = folder_with(root.path(), &["u", ".grok", "bin"], "grok.exe");
+    folder_with(root.path(), &["u", ".grok", "bin"], "agent.exe");
+    CURSOR_ALONE.set(std::env::join_paths([&cursor]).unwrap()).unwrap();
+    GROK_ALONE.set(std::env::join_paths([&grok]).unwrap()).unwrap();
+    GROK_THEN_CURSOR
+        .set(std::env::join_paths([&grok, &cursor]).unwrap())
+        .unwrap();
+    type TabPath = fn() -> Option<std::ffi::OsString>;
+    let cases: [(TabPath, bool, bool); 3] = [
+        (|| CURSOR_ALONE.get().cloned(), true, false),
+        (|| GROK_ALONE.get().cloned(), false, true),
+        (|| GROK_THEN_CURSOR.get().cloned(), true, true),
+    ];
+    for (path, has_cursor, has_grok) in cases {
+        let home = tempfile::tempdir().unwrap();
+        let state = searching_state(home.path(), path, &local);
+        for (agent, has, command, name) in [
+            ("cursor", has_cursor, "cursor-agent", "Cursor"),
+            ("grok", has_grok, "grok", "Grok"),
+        ] {
+            if has {
+                starts_agent_showing(&state, agent, work.path(), &format!("-c {command}; printf")).await;
+            } else {
+                let app = router(state.clone());
+                let body = serde_json::json!({
+                    "cols": 400, "rows": 24, "profile_id": "printer", "cwd": work.path().to_string_lossy(), "agent": agent,
+                });
+                assert_eq!(
+                    try_create(&app, body).await,
+                    (
+                        StatusCode::BAD_REQUEST,
+                        format!("{name} isn't installed, or isn't on PATH.")
+                    ),
+                );
+            }
+        }
+    }
 }
 
 fn api(method: &str, path: &str, body: Option<serde_json::Value>) -> Request<Body> {
