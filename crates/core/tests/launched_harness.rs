@@ -732,7 +732,7 @@ async fn a_recognised_harness_started_from_the_launcher_raises_a_stop_when_it_ex
         let tab = json["tab_id"].as_str().unwrap().to_string();
         tokio::time::sleep(Duration::from_millis(800)).await;
         let silent_while_running = got.lock().unwrap().is_empty();
-        let (_, exited) = follow(&state, &tab, Duration::from_secs(20)).await;
+        let (running_seen, exited) = follow(&state, &tab, Duration::from_secs(20)).await;
         // The notifier looks every 250 ms.
         let start = Instant::now();
         while got.lock().unwrap().is_empty() && start.elapsed() < Duration::from_secs(5) {
@@ -746,6 +746,11 @@ async fn a_recognised_harness_started_from_the_launcher_raises_a_stop_when_it_ex
         assert!(
             silent_while_running,
             "{}: a notice came while it ran: {seen:?}",
+            profile.id
+        );
+        assert!(
+            running_seen,
+            "{}: the stand-in never ran in front of the shell",
             profile.id
         );
         assert!(exited, "{}: the harness never read as exited", profile.id);
