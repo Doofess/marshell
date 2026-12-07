@@ -82,9 +82,9 @@ if ($CodexHome) {
     $CodexHome = [System.IO.Path]::GetFullPath($CodexHome).TrimEnd('\')
     if ($CodexHome.Length -gt 60) { throw "CodexHome is $($CodexHome.Length) characters; Codex needs at most 60: $CodexHome" }
 }
-# Why: no scratch folder sits inside a real home. .qwen and .copilot stay: Qwen Code and Copilot CLI are recognised
-# harnesses a check may start, and the core's dev fence still opens their home variables (named_homes in
-# crates/core/src/config/guard.rs).
+# Why: no scratch folder sits inside a real home. .qwen and .copilot stay: Qwen Code and Copilot CLI, recognised
+# harnesses a check may start, read QWEN_HOME and COPILOT_HOME and their real folders, so start points the variables
+# at scratch folders and refuses a scratch inside the real ones.
 foreach ($real in @("$HOME\.marshell", "$HOME\.claude", "$HOME\.codex", "$HOME\.gemini", "$HOME\.qwen", "$HOME\.copilot")) {
     $r = [System.IO.Path]::GetFullPath($real).TrimEnd('\')
     foreach ($path in @($Scratch, $CodexHome) | Where-Object { $_ }) {
@@ -173,15 +173,15 @@ function Start-DevApp([string]$RepoPath, $Homes, [string]$LogName) {
     $env:CLAUDE_CONFIG_DIR = $Homes.claudeConfigDir
     $env:CODEX_HOME = $Homes.codexHome
     $env:MARSHELL_CLAUDE_SETTINGS = $Homes.claudeSettings
-    # Why: Copilot CLI, a recognised harness a check may start, and the core's dev fence read COPILOT_HOME, so one in
-    # the caller's env would reach a real Copilot home.
+    # Why: Copilot CLI, a recognised harness a check may start, reads COPILOT_HOME, so one in the caller's env would
+    # reach a real Copilot home.
     $env:COPILOT_HOME = $Homes.copilotHome
     # Cargo and rustup find their homes through USERPROFILE too; keep the real ones for the build.
     if (-not $env:CARGO_HOME) { $env:CARGO_HOME = Join-Path $HOME '.cargo' }
     if (-not $env:RUSTUP_HOME) { $env:RUSTUP_HOME = Join-Path $HOME '.rustup' }
     $env:USERPROFILE = $Homes.agyHome
-    # Why: Qwen Code, a recognised harness a check may start, and the core's dev fence read QWEN_HOME before the
-    # profile, so one in the caller's env would reach a real Qwen home. This one is the scratch profile's .qwen.
+    # Why: Qwen Code, a recognised harness a check may start, reads QWEN_HOME before the profile, so one in the
+    # caller's env would reach a real Qwen home. This one is the scratch profile's .qwen.
     $env:QWEN_HOME = Join-Path $Homes.agyHome '.qwen'
     Write-Host "QWEN_HOME=$($env:QWEN_HOME)"
     # The core asks the system for the Downloads folder, which doesn't follow USERPROFILE: a page's screenshot would
