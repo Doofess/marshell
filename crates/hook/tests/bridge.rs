@@ -760,30 +760,25 @@ fn a_qwen_event_with_no_core_prints_nothing() {
     }
 }
 
+/// Qwen Code is a recognised harness since #360: it has no approve cards, so an entry an older Marshell left in its
+/// settings prints nothing, whatever answers on the port.
 #[test]
-fn a_qwen_permission_answer_from_the_core_is_printed() {
+fn a_qwen_permission_call_prints_nothing_whatever_the_core_answers() {
     for body in [
         decision(r#"{"behavior":"allow"}"#),
         decision(r#"{"behavior":"deny","message":"Denied in Marshell."}"#),
+        decision(
+            r#"{"behavior":"allow","updatedPermissions":[{"type":"addRules","rules":[{"toolName":"write_file"}],"behavior":"allow","destination":"session"}]}"#,
+        ),
     ] {
         let home = tempfile::tempdir().unwrap();
         let fake = serve(Reply::new(200, &body));
         write_endpoint(home.path(), fake.port, "t");
-        let out = go(home.path(), TAB, qwen("permission"), QWEN_REQUEST);
-        assert_eq!(String::from_utf8(out).unwrap(), body);
+        assert!(
+            go(home.path(), TAB, qwen("permission"), QWEN_REQUEST).is_empty(),
+            "{body}"
+        );
     }
-}
-
-#[test]
-fn a_qwen_permission_answer_with_updated_permissions_is_refused() {
-    // Marshell never keeps an always-allow rule for Qwen (slice 6l1 decision 5), so such an answer is not the core's.
-    let home = tempfile::tempdir().unwrap();
-    let body = decision(
-        r#"{"behavior":"allow","updatedPermissions":[{"type":"addRules","rules":[{"toolName":"write_file"}],"behavior":"allow","destination":"session"}]}"#,
-    );
-    let fake = serve(Reply::new(200, &body));
-    write_endpoint(home.path(), fake.port, "t");
-    assert!(go(home.path(), TAB, qwen("permission"), QWEN_REQUEST).is_empty());
 }
 
 fn copilot(role: &str, event: Option<&str>) -> Vec<String> {

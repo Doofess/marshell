@@ -7,7 +7,7 @@ export const AUTO_OPEN_OK = "Opens its HTML files";
 
 type Hooks = Partial<Record<HookAgent, HookInstall>>;
 
-const HOOK_AGENTS: readonly string[] = ["claude", "codex", "antigravity", "qwen"];
+const HOOK_AGENTS: readonly string[] = ["claude", "codex", "antigravity"];
 const isHookAgent = (agent: string): agent is HookAgent => HOOK_AGENTS.includes(agent);
 
 /** Why the session's agent can't have its HTML files opened; null when it can, and for a session with no agent. */

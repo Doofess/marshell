@@ -23,7 +23,7 @@ describe("AccountsView", () => {
   it("a CLI with no sign-in status command gets no Sign in button", () => {
     const h = view([
       { agent: "antigravity", status: st("antigravity", "no_command") },
-      { agent: "qwen", status: st("qwen", "no_command") },
+      { agent: "codex", status: st("codex", "no_command") },
     ]);
     expect(h).not.toContain("Sign in to");
   });

@@ -583,9 +583,7 @@ mod tests {
             claude_json: root.join(".claude.json"),
             claude_settings: root.join(".claude").join("settings.json"),
             codex_home: root.join(".codex"),
-            qwen_dir: root.join(".qwen"),
             claude_tool_search: None,
-            qwen_runtime: root.join(".qwen"),
             gemini_dir: root.join(".gemini"),
         };
         (root, roots)

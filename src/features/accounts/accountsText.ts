@@ -8,15 +8,8 @@ export const CHECKED = "Checked the sign-in status.";
 
 const upperFirst = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
-/** The lines under the first. Qwen Code's settings name the sign-in type they choose (the core sends its label as `method`). */
-export function accountExtraLines(s: AccountStatus): string[] {
-  if (s.sign_in !== "no_command" || s.agent !== "qwen") return [];
-  return s.method ? [`Its settings choose ${s.method}.`] : [];
-}
-
 /** One CLI's sign-in line, from what its status command reported. Unknown parts are left out. */
 export function accountLine(s: AccountStatus, name: string, now: number): string {
-  if (s.sign_in === "no_command" && s.agent === "qwen") return `${name} has no sign-in status command, so Marshell can't show one. Sign in with /auth in a Qwen Code terminal.`;
   if (s.sign_in === "no_command") return `${name} has no sign-in status command, so Marshell can't show one.`;
   const time = relativeTime(now - s.checked_ms);
   switch (s.sign_in) {
@@ -34,10 +27,11 @@ export function accountLine(s: AccountStatus, name: string, now: number): string
 }
 
 /**
- * What is announced when a sign-in tab ends. A CLI with no status command has a line that already names it, and what is
- * known about its account follows; the others get their name before the line.
+ * What is announced when a sign-in tab ends. A CLI with no status command has a line that already names it; the others get
+ * their name before the line.
  */
 export function signInResult(s: AccountStatus, name: string, now: number): string {
   const line = accountLine(s, name, now);
-  return s.sign_in === "no_command" ? [line, ...accountExtraLines(s)].join(" ") : `${name}: ${line}`;
+  return s.sign_in === "no_command" ? line : `${name}: ${line}`;
 }
+

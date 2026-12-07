@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { AgentSetup } from "../../generated/AgentSetup";
 import { AgentsSectionView, escapeLeavesPanel, SETUP_UNREADABLE, type Panel } from "./AgentsSection";
 import type { HooksUndo } from "./agentsState";
-import { AGY_SETUP, CODEX_SETUP, PREVIEW, QWEN_SETUP, SETUP } from "./fixtures";
+import { AGY_SETUP, CODEX_SETUP, PREVIEW, SETUP } from "./fixtures";
 import { nameContainsLabel } from "../../lib/labelInName";
 
 const none = () => {};
@@ -27,7 +27,7 @@ describe("AgentsSectionView switches", () => {
 
 describe("AgentsSectionView skill row", () => {
   const skillHandlers = { install: none, remove: none, apply: none, toggleDiff: none, reload: none, cancel: none };
-  const skills = { claude: { flow: null, on: skillHandlers }, codex: { flow: null, on: skillHandlers }, antigravity: { flow: null, on: skillHandlers }, qwen: { flow: null, on: skillHandlers } };
+  const skills = { claude: { flow: null, on: skillHandlers }, codex: { flow: null, on: skillHandlers }, antigravity: { flow: null, on: skillHandlers } };
   const withSkills = (setup: AgentSetup) => renderToStaticMarkup(<AgentsSectionView setup={setup} panel={{ kind: "list" }} liveStatus={true} skills={skills} {...handlers} />);
   it("shows the skill row for a CLI that is found", () => {
     expect(withSkills(SETUP)).toContain('data-agent-skill="claude"');
@@ -330,16 +330,16 @@ describe("AgentsSectionView errors", () => {
 
 describe("AgentsSectionView WSL group", () => {
   const wsl = (distros: string[] | undefined) =>
-    renderToStaticMarkup(<AgentsSectionView setup={SETUP} codex={CODEX_SETUP} antigravity={AGY_SETUP} qwen={QWEN_SETUP} panel={{ kind: "list" }} liveStatus={true} wslDistros={distros} {...handlers} />);
+    renderToStaticMarkup(<AgentsSectionView setup={SETUP} codex={CODEX_SETUP} antigravity={AGY_SETUP} panel={{ kind: "list" }} liveStatus={true} wslDistros={distros} {...handlers} />);
   it("the_wsl_group_lists_each_distro", () => {
     const h = wsl(["Ubuntu", "Debian"]);
-    for (const agent of ["claude", "codex", "antigravity", "qwen"]) expect(h).toContain(`data-wsl-group="${agent}"`);
+    for (const agent of ["claude", "codex", "antigravity"]) expect(h).toContain(`data-wsl-group="${agent}"`);
     expect(h).toContain("Agents you run inside a WSL distro read their own settings there. Set up writes Marshell&#x27;s hooks into that distro.");
     for (const d of ["Ubuntu", "Debian"]) {
       expect(h).toContain(`>Set up in ${d}</button>`);
       expect(h).toContain(`>Remove from ${d}</button>`);
     }
-    expect(h.match(/>Set up in Ubuntu<\/button>/g)).toHaveLength(4);
+    expect(h.match(/>Set up in Ubuntu<\/button>/g)).toHaveLength(3);
     // Set up comes before Remove, and the group comes after the Windows controls.
     expect(h.indexOf(">Set up in Ubuntu<")).toBeLessThan(h.indexOf(">Remove from Ubuntu<"));
     expect(h.indexOf(">Hooks off<")).toBeLessThan(h.indexOf('data-wsl-group="claude"'));
@@ -368,11 +368,11 @@ describe("AgentsSectionView setup panel heading", () => {
 });
 
 describe("AgentsSectionView with a CLI missing on Windows", () => {
-  const missing = (agent: "codex" | "antigravity" | "qwen", distros: string[] | undefined) => {
-    const props = agent === "codex" ? { codex: { ...CODEX_SETUP, found: false } } : agent === "qwen" ? { qwen: { ...QWEN_SETUP, found: false } } : { antigravity: { ...AGY_SETUP, found: false } };
+  const missing = (agent: "codex" | "antigravity", distros: string[] | undefined) => {
+    const props = agent === "codex" ? { codex: { ...CODEX_SETUP, found: false } } : { antigravity: { ...AGY_SETUP, found: false } };
     return renderToStaticMarkup(<AgentsSectionView setup={SETUP} {...props} panel={{ kind: "list" }} liveStatus={true} wslDistros={distros} {...handlers} />);
   };
-  for (const agent of ["codex", "antigravity", "qwen"] as const) {
+  for (const agent of ["codex", "antigravity"] as const) {
     it(`${agent}_not_found_on_windows_still_offers_its_wsl_group`, () => {
       const h = missing(agent, ["Ubuntu"]);
       const from = h.indexOf(`data-agent-card="${agent}"`);
@@ -386,7 +386,7 @@ describe("AgentsSectionView with a CLI missing on Windows", () => {
     });
     it(`${agent}_not_found_on_windows_keeps_its_live_status_switch`, () => {
       // Live status is Marshell's own setting, and it governs the agent's rows in a distro too.
-      const props = agent === "codex" ? { codex: { ...CODEX_SETUP, found: false }, codexLiveStatus: true } : agent === "qwen" ? { qwen: { ...QWEN_SETUP, found: false }, qwenLiveStatus: true } : { antigravity: { ...AGY_SETUP, found: false }, antigravityLiveStatus: true };
+      const props = agent === "codex" ? { codex: { ...CODEX_SETUP, found: false }, codexLiveStatus: true } : { antigravity: { ...AGY_SETUP, found: false }, antigravityLiveStatus: true };
       const h = renderToStaticMarkup(<AgentsSectionView setup={SETUP} {...props} panel={{ kind: "list" }} liveStatus={true} wslDistros={["Ubuntu"]} {...handlers} />);
       const from = h.indexOf(`data-agent-card="${agent}"`);
       expect(h.slice(from, h.indexOf("</section>", from))).toContain("Live status");
@@ -394,7 +394,6 @@ describe("AgentsSectionView with a CLI missing on Windows", () => {
     it(`${agent}_not_found_with_hooks_left_and_no_distros_shows_only_hooks_off`, () => {
       const setups = {
         codex: { codex: { ...CODEX_SETUP, found: false, hooks: "installed" as const, trust: "untrusted" as const }, codexLiveStatus: true },
-        qwen: { qwen: { ...QWEN_SETUP, found: false, hooks: "installed" as const }, qwenLiveStatus: true },
         antigravity: { antigravity: { ...AGY_SETUP, found: false, hooks: "installed" as const }, antigravityLiveStatus: true },      };
       const h = renderToStaticMarkup(<AgentsSectionView setup={SETUP} {...setups[agent]} panel={{ kind: "list" }} liveStatus={true} wslDistros={[]} {...handlers} />);
       const from = h.indexOf(`data-agent-card="${agent}"`);
@@ -411,45 +410,19 @@ describe("AgentsSectionView with a CLI missing on Windows", () => {
   }
 });
 
-describe("AgentsSectionView: Qwen Code", () => {
-  const qs = { flow: null, on: { install: none, remove: none, apply: none, toggleDiff: none, reload: none, cancel: none } };
-  const withQwen = (qwen: AgentSetup | null, panel: Panel = { kind: "list" }, skillsOn = false) =>
-    renderToStaticMarkup(<AgentsSectionView setup={SETUP} qwen={qwen} panel={panel} liveStatus={true} qwenLiveStatus={true} {...(skillsOn ? { skills: { claude: qs, codex: qs, antigravity: qs, qwen: qs } } : {})} {...handlers} />);
-  const section = (h: string) => h.slice(h.indexOf('aria-label="Qwen Code"'));
-
-  it("lists Qwen Code with its hook state and a Set up button", () => {
-    const h = section(withQwen(QWEN_SETUP));
-    expect(h).toContain("version 0.19.0");
-    expect(h).toContain("Not set up. Terminals show limited status.");
-    expect(h).toContain(">Set up</button>");
-    expect(h).toContain("Live status");
-    expect(withQwen(null)).not.toContain('aria-label="Qwen Code"');
-    expect(withQwen({ ...QWEN_SETUP, found: false })).not.toContain('aria-label="Qwen Code"');
-    expect(section(withQwen({ ...QWEN_SETUP, hooks: "installed", approve_installed: true }))).toContain("Hooks on in C:/h/.qwen/settings.json.");
-  });
-  it("Qwen's skill row offers Install the marshell skill", () => {
-    const h = section(withQwen(QWEN_SETUP, { kind: "list" }, true));
-    expect(h).toContain('data-agent-skill="qwen"');
-    expect(h).toContain("Install the marshell skill</button>");
-    expect(h).not.toContain("comes in a later version");
-  });
-  it("the Hooks off panel is titled for Qwen Code", () => {
-    expect(withQwen({ ...QWEN_SETUP, hooks: "installed" }, { kind: "off", agent: "qwen", removal: null, busy: false })).toContain("Turn Qwen Code hooks off");
-  });
-});
-
-describe("AgentsSectionView: Copilot CLI", () => {
-  it("has no section now it is only a recognised harness (#359)", () => {
-    const h = renderToStaticMarkup(<AgentsSectionView setup={SETUP} codex={CODEX_SETUP} antigravity={AGY_SETUP} qwen={QWEN_SETUP} panel={{ kind: "list" }} liveStatus={true} wslDistros={["Ubuntu"]} {...handlers} />);
-    expect(h).not.toContain("Copilot CLI");
-    expect(h).not.toContain('data-agent-card="copilot"');
+describe("AgentsSectionView: Copilot CLI and Qwen Code", () => {
+  it("has no section for either now each is only a recognised harness (#359, #360)", () => {
+    const h = renderToStaticMarkup(<AgentsSectionView setup={SETUP} codex={CODEX_SETUP} antigravity={AGY_SETUP} panel={{ kind: "list" }} liveStatus={true} wslDistros={["Ubuntu"]} {...handlers} />);
+    for (const name of ["Copilot CLI", "Qwen Code"]) expect(h).not.toContain(name);
+    for (const agent of ["copilot", "qwen"]) expect(h).not.toContain(`data-agent-card="${agent}"`);
   });
 });
 
 describe("AgentsSectionView: the Hooks off undo offer", () => {
   const offerView = (hooksUndo: HooksUndo | null, over: { codex?: AgentSetup; undoBusy?: boolean; distros?: string[] } = {}) =>
     renderToStaticMarkup(
-      <AgentsSectionView setup={SETUP} codex={over.codex ?? CODEX_SETUP} antigravity={AGY_SETUP} qwen={QWEN_SETUP} panel={{ kind: "list" }} liveStatus={true} wslDistros={over.distros ?? ["Ubuntu", "Debian"]} hooksUndo={hooksUndo} undoBusy={over.undoBusy} {...handlers} onUndo={none} />,
+      <AgentsSectionView setup={SETUP} codex={over.codex ?? CODEX_SETUP} antigravity={AGY_SETUP} panel={{ kind: "list" }}
+ liveStatus={true} wslDistros={over.distros ?? ["Ubuntu", "Debian"]} hooksUndo={hooksUndo} undoBusy={over.undoBusy} {...handlers} onUndo={none} />,
     );
   /** One CLI's card: from its section tag to the next one. */
   const card = (h: string, agent: string) => {
@@ -465,7 +438,7 @@ describe("AgentsSectionView: the Hooks off undo offer", () => {
     const h = offerView(codexOffer);
     expect(card(h, "codex")).toContain(LINE);
     expect(card(h, "codex")).toMatch(/<button type="button"[^>]*>Undo<\/button>/);
-    for (const other of ["claude", "antigravity", "qwen"]) {
+    for (const other of ["claude", "antigravity"]) {
       expect(card(h, other)).not.toContain("Hooks off for");
       expect(card(h, other)).not.toContain(">Undo<");
     }

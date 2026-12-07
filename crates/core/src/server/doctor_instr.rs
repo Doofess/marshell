@@ -90,7 +90,6 @@ pub(crate) fn loads(
             project: None,
             ceiling: None,
             claude_managed: None,
-            qwen_system_settings: None,
             distro: Some(distro),
         };
         let mut cx = Reader::distro(unc_root);
@@ -135,8 +134,6 @@ pub(super) fn windows_loads(
             project,
             ceiling: if pinned { project } else { None },
             claude_managed: claude_managed.as_deref(),
-            // Only Qwen Code's reader looked at its system settings, and the Doctor reads no recognised harness (#353).
-            qwen_system_settings: None,
             distro: None,
         };
         agents.iter().filter_map(|agent| load_of(agent, &place, cx)).collect()

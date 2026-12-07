@@ -1645,7 +1645,13 @@ async fn a_codex_conversation_opens_from_the_archive() {
 }
 
 const QWEN_ID: &str = "00000000-0000-4000-8000-000000000002";
-const QWEN_CHAT: &str = include_str!("fixtures/qwen/transcripts/0.26.5/00000000-0000-4000-8000-000000000002.jsonl");
+/// A Qwen Code chat an older Marshell copied: its fixtures went with its adapter (#360), so a short one stands in.
+const QWEN_CHAT: &str = concat!(
+    r#"{"uuid":"a","sessionId":"00000000-0000-4000-8000-000000000002","timestamp":"2026-11-20T16:32:58.288Z","type":"user","message":{"role":"user","parts":[{"text":"hello"}]}}"#,
+    "\n",
+    r#"{"uuid":"b","parentUuid":"a","sessionId":"00000000-0000-4000-8000-000000000002","timestamp":"2026-11-20T16:32:58.311Z","type":"assistant","message":{"role":"model","parts":[{"text":"done"}]}}"#,
+    "\n",
+);
 
 /// Where Qwen Code keeps the chat `id` under `dir`: `<dir>/.qwen/projects/<slug>/chats/<id>.jsonl`.
 fn qwen_chat_path(dir: &Path, id: &str) -> PathBuf {

@@ -32,9 +32,8 @@ fn sleeper_profile() -> marshell_protocol::api::Profile {
     }
 }
 
-/// The versions of the other three CLIs' fixtures, pinned so no test runs a real one and each one's live status folds.
+/// The versions of the other two CLIs' fixtures, pinned so no test runs a real one and each one's live status folds.
 const CODEX: &str = "0.163.0";
-const QWEN: &str = "0.26.5";
 const AGY: &str = "1.4.7";
 
 fn state() -> AppState {
@@ -54,8 +53,6 @@ fn state() -> AppState {
     .with_claude_version(Some(KNOWN.into()))
     .with_claude_compact_paths(user_home.clone(), Vec::new())
     .with_codex_version(Some(CODEX.into()))
-    .with_qwen_home(user_home.clone())
-    .with_qwen_version(Some(QWEN.into()))
     .with_agy_home(user_home)
     .with_agy_version(Some(AGY.into()))
     .with_done_settle(SETTLE)

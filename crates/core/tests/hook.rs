@@ -170,21 +170,37 @@ async fn hook_log_keeps_the_last_200() {
     assert_eq!(got[199]["body"]["n"], 205);
 }
 
-/// #359: an older Marshell's hooks for Copilot CLI, a recognised harness now, still call the bridge. Their bodies change
-/// nothing and are kept nowhere, so the prompts they carry never reach the hook log.
+/// #359 and #360: an older Marshell's hooks for Copilot CLI and Qwen Code, recognised harnesses now, still call the
+/// bridge. Their bodies change nothing and are kept nowhere, so the prompts they carry never reach the hook log.
 #[tokio::test]
 async fn a_hook_from_a_harness_with_no_adapter_is_kept_nowhere() {
     let app = app();
-    for (role, body) in [
+    let copilot = [
         (
             "event",
             br#"{"hook_event_name":"userPromptSubmitted","sessionId":"s","prompt":"my secret"}"#.to_vec(),
         ),
         ("statusline", br#"{"session_id":"s","model":{"id":"m"}}"#.to_vec()),
         ("permission", br#"{"toolName":"bash","toolArgs":"rm -rf /"}"#.to_vec()),
-    ] {
-        let req = hook(Some(role), Some("copilot"), None, body);
-        assert_eq!(status(&app, req).await, StatusCode::NO_CONTENT, "{role}");
+    ];
+    let qwen = [
+        (
+            "event",
+            br#"{"hook_event_name":"UserPromptSubmit","session_id":"s","prompt":"my secret"}"#.to_vec(),
+        ),
+        ("context", br#"{"hook_event_name":"UserPromptSubmit","prompt":"my secret"}"#.to_vec()),
+        ("statusline", br#"{"session_id":"s","model":{"display_name":"m"}}"#.to_vec()),
+        (
+            "permission",
+            br#"{"hook_event_name":"PermissionRequest","tool_name":"write_file","tool_input":{"file_path":"C:/p/b.txt"}}"#
+                .to_vec(),
+        ),
+    ];
+    for (agent, calls) in [("copilot", copilot.to_vec()), ("qwen", qwen.to_vec())] {
+        for (role, body) in calls {
+            let req = hook(Some(role), Some(agent), Some("t"), body);
+            assert_eq!(status(&app, req).await, StatusCode::NO_CONTENT, "{agent} {role}");
+        }
     }
     assert!(events(&app, None).await.is_empty());
 }
@@ -1966,185 +1982,6 @@ async fn antigravity_input_is_still_stripped() {
     for (path, content) in &files {
         assert!(!content.contains(secret), "{} has the prompt", path.display());
     }
-}
-
-// Qwen Code. Its bodies are Claude-shaped; the fixtures are the ones recorded from a real 0.26.5.
-
-/// A Qwen Code version Marshell has recorded; pinned so no test runs a real `qwen`.
-const QWEN: &str = "0.26.5";
-
-/// A state whose Qwen files would be planned under a scratch home and whose `qwen` version is pinned.
-fn qwen_state(version: Option<&str>) -> AppState {
-    state(Some(KNOWN))
-        .with_qwen_home(tempfile::tempdir().unwrap().keep())
-        .with_qwen_version(version.map(str::to_string))
-}
-
-/// A row that runs Qwen in `cwd`, with no process: enough for a hook to name an open tab. (A real session needs
-/// `qwen` on PATH, and no test here finds a program on this machine's PATH.)
-fn reserve_qwen(st: &AppState, cwd: &std::path::Path) -> String {
-    st.registry().reserve(
-        "qwen-tab",
-        marshell_core::registry::Relaunch {
-            elevated: false,
-            profile_id: "none".into(),
-            agent: Some("qwen".into()),
-            cwd: cwd.to_string_lossy().into_owned(),
-            mode: None,
-            name: "Qwen".into(),
-            preset: None,
-        },
-    );
-    "qwen-tab".into()
-}
-
-fn qwen_fixture(dir: &str, name: &str) -> serde_json::Value {
-    let text = std::fs::read_to_string(format!(
-        "{}/tests/fixtures/qwen/{dir}/{QWEN}/{name}.json",
-        env!("CARGO_MANIFEST_DIR")
-    ))
-    .unwrap();
-    serde_json::from_str(&text).unwrap()
-}
-
-async fn post_qwen_as(
-    app: &axum::Router,
-    role: &str,
-    tab: Option<&str>,
-    body: &serde_json::Value,
-) -> (StatusCode, String) {
-    let res = app
-        .clone()
-        .oneshot(hook(Some(role), Some("qwen"), tab, serde_json::to_vec(body).unwrap()))
-        .await
-        .unwrap();
-    let code = res.status();
-    let bytes = axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
-    (code, String::from_utf8_lossy(&bytes).into_owned())
-}
-
-/// Posts the recorded hook body `name` to `tab` as an event.
-async fn post_qwen(app: &axum::Router, tab: &str, name: &str) -> (StatusCode, String) {
-    post_qwen_as(app, "event", Some(tab), &qwen_fixture("hooks", name)).await
-}
-
-#[tokio::test]
-async fn a_qwen_prompt_is_never_logged_or_kept() {
-    let st = qwen_state(Some(QWEN));
-    let app = router(st.clone());
-    let p = project();
-    let tab = reserve_qwen(&st, &p.repo);
-
-    let secret = "QWENSECRET-6602";
-    let mut prompt = qwen_fixture("hooks", "UserPromptSubmit");
-    prompt["prompt"] = format!("{secret} hello").into();
-    prompt["submitted_prompt"] = format!("{secret} hello").into();
-    post_qwen_as(&app, "event", Some(&tab), &prompt).await;
-    let mut stopped = qwen_fixture("hooks", "Stop");
-    stopped["last_assistant_message"] = format!("{secret} answer").into();
-    post_qwen_as(&app, "event", Some(&tab), &stopped).await;
-
-    // The row has no process, so the log keeps these under no tab.
-    let logged = events(&app, None).await;
-    let sessions = serde_json::to_string(&st.registry().snapshot().sessions).unwrap();
-    let mut files = Vec::new();
-    texts_under(st.home(), &mut files);
-    stop(&st, &tab);
-
-    assert_eq!(logged.len(), 2);
-    let text = serde_json::to_string(&logged).unwrap();
-    for key in ["\"prompt\"", "\"submitted_prompt\"", "\"last_assistant_message\""] {
-        assert!(!text.contains(key), "the hook log has {key}: {text}");
-    }
-    assert!(text.contains("UserPromptSubmit"), "the rest of the body stays: {text}");
-    assert!(
-        !text.contains(secret) && !sessions.contains(secret),
-        "the prompt is kept"
-    );
-    for (path, content) in &files {
-        assert!(!content.contains(secret), "{} has the prompt", path.display());
-    }
-}
-
-#[tokio::test]
-async fn a_qwen_prompt_naming_an_alias_gets_the_note_as_additional_context() {
-    let st = qwen_state(Some(QWEN));
-    let app = router(st.clone());
-    let p = project();
-    save_refs(&st, &p.repo, true, login_button());
-    let tab = reserve_qwen(&st, &p.repo);
-
-    let (code, text) = submit(&app, "qwen", Some(&tab), "fix the Login Button please").await;
-    let shown = row(&st, &tab).references;
-    // A prompt that names nothing clears the chip.
-    let (fresh, _) = submit(&app, "qwen", Some(&tab), "fix the logout link").await;
-    let cleared = row(&st, &tab).references;
-    stop(&st, &tab);
-
-    assert_eq!(code, StatusCode::OK, "{text}");
-    let note = format!(
-        "References: 'login button' = {}.",
-        p.repo.join("src").join("login.rs").display()
-    );
-    let answer: serde_json::Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(
-        answer,
-        serde_json::json!({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": note}})
-    );
-    let shown = shown.expect("the chip's note");
-    assert_eq!((shown.names, shown.note), (vec!["login button".to_string()], note));
-    assert_eq!((fresh, cleared), (StatusCode::NO_CONTENT, None));
-}
-
-#[tokio::test]
-async fn an_unrecorded_qwen_version_gets_the_note_and_no_status() {
-    for (version, note) in [
-        (Some("0.27.0"), "Qwen Code 0.27.0 is not one Marshell has recorded yet"),
-        (
-            Some("0.25.0"),
-            "Qwen Code 0.25.0 is older than the versions Marshell knows",
-        ),
-        (None, "Qwen Code's version could not be read"),
-    ] {
-        let st = qwen_state(version);
-        let app = router(st.clone());
-        let p = project();
-        let tab = reserve_qwen(&st, &p.repo);
-
-        post_qwen(&app, &tab, "UserPromptSubmit").await;
-        post_qwen_as(&app, "statusline", Some(&tab), &qwen_fixture("statusline", "working")).await;
-        let info = row(&st, &tab);
-        stop(&st, &tab);
-        assert_eq!(info.live, None, "{version:?}");
-        assert_eq!(info.status_note.as_deref(), Some(note));
-    }
-}
-
-#[tokio::test]
-async fn qwen_status_off_says_so() {
-    let st = qwen_state(Some(QWEN));
-    let app = router(st.clone());
-    let p = project();
-    let tab = reserve_qwen(&st, &p.repo);
-    let settings = serde_json::json!({ "appearance": {}, "status_off": ["qwen"] });
-    let res = app
-        .clone()
-        .oneshot(
-            base("PUT", "/v1/settings")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(settings.to_string()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-
-    post_qwen(&app, &tab, "UserPromptSubmit").await;
-    post_qwen_as(&app, "statusline", Some(&tab), &qwen_fixture("statusline", "working")).await;
-    let info = row(&st, &tab);
-    stop(&st, &tab);
-    assert_eq!(info.live, None);
-    assert_eq!(info.status_note.as_deref(), Some("Live status is off for Qwen Code"));
 }
 
 // ---- A turn end in a tab copies the conversation, for every CLI that has a transcript ----

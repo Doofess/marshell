@@ -217,7 +217,7 @@ pub fn codex_items(ran: &Ran, distro: Option<&str>) -> Vec<DoctorItem> {
     out
 }
 
-/// Antigravity and Qwen Code.
+/// Antigravity.
 pub fn no_doctor_item(agent: &str, distro: Option<&str>) -> DoctorItem {
     item(
         agent,
@@ -414,13 +414,13 @@ mod tests {
         assert_eq!(unread[0].id, "cli.claude@Ubuntu");
         assert_eq!(unread[0].title, "Claude Code's doctor in Ubuntu didn't give a result");
 
-        let q = no_doctor_item("qwen", d);
-        assert_eq!(q.id, "cli.qwen@Ubuntu");
-        assert_eq!(q.title, "Qwen Code in Ubuntu has no doctor command.");
+        let q = no_doctor_item("antigravity", d);
+        assert_eq!(q.id, "cli.antigravity@Ubuntu");
+        assert_eq!(q.title, "Antigravity in Ubuntu has no doctor command.");
         assert_eq!(q.detail, "Marshell's own checks still cover its hooks and settings.");
         assert_eq!(q.group, DoctorGroup::Info);
         assert_eq!(q.cannot_fix, None);
-        assert_report_only(&q, "qwen", d);
+        assert_report_only(&q, "antigravity", d);
 
         let a = no_doctor_item("antigravity", None);
         assert_eq!(a.id, "cli.antigravity");

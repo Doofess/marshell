@@ -35,8 +35,8 @@ fn roots_under(home: &Path, claude_settings: Option<PathBuf>) -> ExtRoots {
 
 /// Windows roots. With `ext_home` set by a test, every CLI folder is at its default under it and the environment isn't
 /// read; `claude_settings` is the pinned `claude_settings` when set, else `<ext_home>/.claude/settings.json`.
-/// Otherwise the user home with CLAUDE_CONFIG_DIR, CODEX_HOME and `claude_settings_path`. Qwen Code's folder
-/// stays at its default and its variable isn't read: the Doctor checks only the supported harnesses (#353).
+/// Otherwise the user home with CLAUDE_CONFIG_DIR, CODEX_HOME and `claude_settings_path`. The Doctor checks only the
+/// supported harnesses (#353), so no recognised harness's variable is read.
 /// A unit test that names no home gets none, so no test reads the developer's.
 pub(crate) fn windows_roots(st: &AppState) -> Option<ExtRoots> {
     if let Some(home) = &st.0.ext_home {
@@ -72,7 +72,7 @@ pub(crate) fn judge(command: &str, on_path: &dyn Fn(&str) -> bool) -> CommandSta
     if command.is_empty() {
         return CommandState::NotChecked;
     }
-    // Claude Code and Qwen Code expand `${VAR}` in a command.
+    // Claude Code expands `${VAR}` in a command.
     if command.contains(['$', '%']) {
         return CommandState::NotChecked;
     }
@@ -237,7 +237,7 @@ fn hash_of(text: &Option<String>) -> Option<String> {
     text.as_ref().map(|t| hash_bytes(t.as_bytes()))
 }
 
-/// `User` for a file in a CLI's own folder under a user home (`~/.claude.json`, `~/.qwen/settings.json`), else `Local`
+/// `User` for a file in a CLI's own folder under a user home (`~/.claude.json`, `~/.codex/config.toml`), else `Local`
 /// (a project's `.claude/settings.local.json`, a folder named by CLAUDE_CONFIG_DIR).
 fn scope_of(file: &Path, homes: &[PathBuf]) -> ConfigScope {
     let in_cli_folder = homes.iter().any(|home| {
@@ -460,7 +460,7 @@ mod tests {
     #[test]
     fn json_adds_merge_per_list() {
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join(".qwen").join("settings.json");
+        let file = dir.path().join("settings.json");
         let text = "{\n  \"mcp\": { \"excluded\": [\"old\"] }\n}\n";
         write(&file, text);
         let switches = [
@@ -630,7 +630,8 @@ mod tests {
     #[test]
     fn non_array_refuses() {
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join(".qwen").join("settings.json");
+        let file = dir.path().join("settings.json");
+
         write(&file, r#"{"mcp": {"excluded": "x"}}"#);
         let (status, _) = edits(&[add(&file, "/mcp/excluded", "a")], &[]).unwrap_err();
         assert_eq!(status, StatusCode::CONFLICT);

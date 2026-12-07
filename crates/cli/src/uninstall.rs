@@ -24,9 +24,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// The harnesses uninstall takes Marshell out of: the supported ones. The shared distro and skill tables still list
-/// Qwen Code until its adapter goes (#360); this filter keeps uninstall from touching it or any other recognised
-/// harness, as the owner ruled (#353).
+/// The harnesses uninstall takes Marshell out of: the supported ones. Guard: the shared distro and skill tables list
+/// only these since #360, and this filter stays so that a harness added there is never touched by uninstall unless it
+/// is supported, as the owner ruled (#353).
 const SUPPORTED: [&str; 3] = ["claude", "codex", "antigravity"];
 
 /// How `run` looks into WSL: the installed distros, a distro's home as a path under its share (None when it doesn't

@@ -124,8 +124,8 @@ pub struct CoreConfig {
     /// The shell's word on whether the window is in front (`with_window_in_front`). None where there is no window to
     /// ask (the CLI, tests): the webview's report then decides alone.
     pub in_front: Option<InFront>,
-    /// The folders of Claude Code's, Codex's and Qwen Code's conversations, for the importer. None in tests: then no
-    /// importer runs, so nothing reads the real `~/.claude`, `~/.codex` or `~/.qwen`.
+    /// The folders of Claude Code's and Codex's conversations, for the importer. None in tests: then no importer runs,
+    /// so nothing reads the real `~/.claude` or `~/.codex`.
     pub import: Option<crate::history::import::ImportRoots>,
     /// Whether the Doctor runs its checks once at startup. false in tests: then nothing reads the real CLI folders at
     /// startup, and no CLI is asked for its `--version`.
@@ -330,17 +330,12 @@ struct Inner {
     codex_hooks: Option<PathBuf>,
     /// The user home Antigravity's files are planned under when a test names one; None means the user's home.
     agy_home: Option<PathBuf>,
-    /// The user home Qwen Code's `.qwen/settings.json` is planned under when a test names one; None means the user's
-    /// home (and `QWEN_HOME` from the environment).
-    qwen_home: Option<PathBuf>,
     /// The `%LOCALAPPDATA%` a recognised harness's own install folder is looked for under when a test names one, in
     /// place of the environment's.
     local_app_data: Option<PathBuf>,
     /// The user home the Doctor reads MCP servers and skills under when a test names one; every CLI folder is then at
     /// its default under it and the environment is not read. None means the user's home and the environment.
     ext_home: Option<PathBuf>,
-    /// Qwen Code's read-only system settings file when a test names one; otherwise the fixed ProgramData path.
-    qwen_system_settings: Option<PathBuf>,
     /// The user home the `marshell` skill files are planned under when a test names one; None means the user's
     /// home, and `CLAUDE_CONFIG_DIR` from the environment. A named home also stops the environment from being read.
     skill_home: Option<PathBuf>,
@@ -356,9 +351,8 @@ struct Inner {
     /// How many times the Doctor's instruction-file read ran, so a test can tell that only a run reads them.
     #[cfg(test)]
     instr_reads: std::sync::atomic::AtomicUsize,
-    /// `--version` of each agent executable with the stamp it was read at (the file's modified time, and its
-    /// package folder's for Qwen Code). A different stamp asks again, and a version that could not be read is
-    /// not kept.
+    /// `--version` of each agent executable with the stamp it was read at (the file's modified time). A different
+    /// stamp asks again, and a version that could not be read is not kept.
     versions: Mutex<HashMap<PathBuf, (agents::VersionStamp, String)>>,
     /// A Claude Code version a test pins, in place of asking the executable. `Some(None)` is a
     /// version that cannot be read.
@@ -367,8 +361,6 @@ struct Inner {
     codex_version: Option<Option<String>>,
     /// An Antigravity version a test pins, in place of asking the executable. `Some(None)` cannot be read.
     agy_version: Option<Option<String>>,
-    /// A Qwen Code version a test pins, in place of asking the executable. `Some(None)` cannot be read.
-    qwen_version: Option<Option<String>>,
     /// The version of an agent inside a WSL distro that a test pins, in place of asking `wsl.exe`. `Some(None)` cannot
     /// be read.
     wsl_version: Option<Option<String>>,
@@ -537,10 +529,8 @@ impl AppState {
             claude_settings: None,
             codex_hooks: None,
             agy_home: None,
-            qwen_home: None,
             local_app_data: None,
             ext_home: None,
-            qwen_system_settings: None,
             skill_home: None,
             claude_compact_paths: None,
             programs_dir: None,
@@ -552,7 +542,6 @@ impl AppState {
             claude_version: None,
             codex_version: None,
             agy_version: None,
-            qwen_version: None,
             wsl_version: None,
             wsl_versions: Mutex::new(HashMap::new()),
             distro_target: None,
@@ -669,14 +658,6 @@ impl AppState {
             .agy_home = Some(user_home);
         self
     }
-    /// Names the user home under which Qwen Code's `.qwen/settings.json` is planned, in place of the environment.
-    /// Call it before the state is cloned.
-    pub fn with_qwen_home(mut self, user_home: PathBuf) -> Self {
-        Arc::get_mut(&mut self.0)
-            .expect("with_qwen_home runs before the state is shared")
-            .qwen_home = Some(user_home);
-        self
-    }
     /// Names the `%LOCALAPPDATA%` a recognised harness's own install folder is looked for under, so a test never finds
     /// a program installed on this machine. Call it before the state is cloned.
     pub fn with_local_app_data(mut self, folder: PathBuf) -> Self {
@@ -691,14 +672,6 @@ impl AppState {
         Arc::get_mut(&mut self.0)
             .expect("with_ext_home runs before the state is shared")
             .ext_home = Some(home);
-        self
-    }
-
-    /// Names Qwen Code's read-only system settings file. Call it before the state is cloned.
-    pub fn with_qwen_system_settings(mut self, path: PathBuf) -> Self {
-        Arc::get_mut(&mut self.0)
-            .expect("with_qwen_system_settings runs before the state is shared")
-            .qwen_system_settings = Some(path);
         self
     }
 
@@ -822,14 +795,6 @@ impl AppState {
         Arc::get_mut(&mut self.0)
             .expect("with_agy_version runs before the state is shared")
             .agy_version = Some(version);
-        self
-    }
-    /// Pins the Qwen Code version live status sees, so a test never runs a real `qwen`. `None` is a version that
-    /// cannot be read. Call it before the state is cloned.
-    pub fn with_qwen_version(mut self, version: Option<String>) -> Self {
-        Arc::get_mut(&mut self.0)
-            .expect("with_qwen_version runs before the state is shared")
-            .qwen_version = Some(version);
         self
     }
     /// Pins the version of an agent inside a WSL distro that live status sees, so a test never runs `wsl.exe`. `None` is

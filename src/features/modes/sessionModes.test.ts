@@ -179,22 +179,16 @@ describe("Antigravity never starts or switches in a Marshell-held strict mode (s
       expect(launchArgs("antigravity", "bypass", hooksOn), `bypass ${hooksOn}`).toEqual({ args: ["--dangerously-skip-permissions"], native: true });
     }
   });
-  it("Qwen starts each mode with its --approval-mode flag", () => {
-    const flag = { manual: "default", plan: "plan", "auto-edit": "auto-edit", "full-auto": "auto", bypass: "yolo" } as const;
-    for (const hooksOn of [true, false]) {
-      for (const [mode, value] of Object.entries(flag)) expect(launchArgs("qwen", mode as keyof typeof flag, hooksOn), `${mode} ${hooksOn}`).toEqual({ args: ["--approval-mode", value], native: true });
-      expect(launchArgs("qwen", "dont-ask", hooksOn)).toBeNull();
-      expect(switchKind("qwen", "manual", "plan", hooksOn)).toBe("native");
-      expect(switchKind("qwen", "manual", "dont-ask", hooksOn)).toBe("unavailable");
+  it("Copilot CLI (#359) and Qwen Code (#360), recognised harnesses, have no modes of their own: each starts with its plain command", () => {
+    for (const cli of ["copilot", "qwen"]) {
+      expect(offeredModes(cli, null)).toEqual([]);
+      for (const hooksOn of [true, false]) {
+        for (const mode of MODES) expect(launchArgs(cli, mode, hooksOn), `${cli} ${mode} ${hooksOn}`).toBeNull();
+        expect(switchKind(cli, "manual", "plan", hooksOn)).toBe("unavailable");
+      }
     }
   });
-  it("Copilot CLI, a recognised harness since #359, has no modes of its own: it starts with its plain command", () => {
-    expect(offeredModes("copilot", null)).toEqual([]);
-    for (const hooksOn of [true, false]) {
-      for (const mode of MODES) expect(launchArgs("copilot", mode, hooksOn), `${mode} ${hooksOn}`).toBeNull();
-      expect(switchKind("copilot", "manual", "plan", hooksOn)).toBe("unavailable");
-    }
-  });
+
   it("every_antigravity_mode_switch_is_native", () => {
     for (const hooksOn of [true, false]) for (const from of MODES) for (const to of MODES) expect(switchKind("antigravity", from, to, hooksOn), `${from} to ${to} ${hooksOn}`).toBe("native");
   });

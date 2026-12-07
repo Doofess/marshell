@@ -75,7 +75,7 @@ describe("DoctorPage", () => {
   });
   it("running: says what is being checked and is busy, with no live region", () => {
     const h = page(null, "running", { elapsedMs: 400 });
-    expect(h).toContain("Checking Claude Code, Codex, Antigravity and Qwen Code…");
+    expect(h).toContain("Checking Claude Code, Codex and Antigravity…");
     expect(h).toContain('aria-busy="true"');
     expect(h).not.toMatch(/aria-live|role="status"|role="alert"/);
   });
@@ -83,7 +83,7 @@ describe("DoctorPage", () => {
   it("running with a last report: shows its time and rows, read-only, under Checking…", () => {
     const h = page(DOCTOR_KEEP, "running", { elapsedMs: 400, onKeep: noop });
     expect(h).toContain("Checked 12 s ago");
-    expect(h).toContain("Checking Claude Code, Codex, Antigravity and Qwen Code…");
+    expect(h).toContain("Checking Claude Code, Codex and Antigravity…");
     expect(h).toContain("Broken");
     expect(h).toMatch(/<input type="checkbox"[^>]*disabled=""/);
     expect(h).not.toMatch(/<input type="checkbox"(?![^>]*disabled="")/);
@@ -231,16 +231,16 @@ describe("DoctorPage", () => {
     it("renders a CLI item with no checkbox and its cannot_fix text", () => {
       const h = page(DOCTOR_CLI, "ready");
       expect((h.match(/type="checkbox"/g) ?? []).length).toBe(0);
-      expect(h).toContain("Qwen Code has no doctor command");
+      expect(h).toContain("Antigravity has no doctor command");
       expect(h).toContain("Reinstall Codex to restore the sandbox helpers.");
     });
-    it("a CLI with no doctor command says so under Info, Copilot CLI too", () => {
+    it("a CLI with no doctor command says so under Info", () => {
       const h = page(DOCTOR_CLI, "ready");
       expect(h).toMatch(/>Info <span class="doctor__group-count">/);
       const info = h.slice(h.search(/>Info <span class="doctor__group-count">/));
-      expect(info).toContain("Copilot CLI has no doctor command.");
-      expect(info).toContain("Qwen Code has no doctor command.");
+      expect(info).toContain("Antigravity has no doctor command.");
     });
+
   });
 
   describe("Keep my file and Stop keeping", () => {

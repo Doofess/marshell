@@ -15,9 +15,10 @@ import "./History.css";
 export const NO_ARCHIVE_COPY = "Marshell has no copy of this conversation yet.";
 
 /** The agent's name in the view's sentences; an agent not named here reads as Claude Code, the one History had before Codex. */
-const agentName = (agent: string) => (agent === "codex" ? "Codex" : agent === "qwen" ? "Qwen Code" : "Claude Code");
-/** Codex and Qwen Code have no fork, and their conversations are titled by the first prompt. */
-const titledByPrompt = (agent: string) => agent === "codex" || agent === "qwen";
+const agentName = (agent: string) => (agent === "codex" ? "Codex" : "Claude Code");
+/** Codex has no fork, and its conversations are titled by the first prompt. */
+const titledByPrompt = (agent: string) => agent === "codex";
+
 
 const limitedNotice = (agent: string, version: string | undefined) =>
   version

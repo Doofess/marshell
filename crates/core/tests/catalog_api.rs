@@ -264,6 +264,37 @@ fn folder_with(root: &std::path::Path, segments: &[&str], file: &str) -> PathBuf
     dir
 }
 
+/// The PATH of `qwen_is_found_by_the_recognised_table`: one folder holding a `qwen.cmd`.
+static QWEN_PATH: std::sync::OnceLock<std::ffi::OsString> = std::sync::OnceLock::new();
+
+/// #360: Qwen Code has no adapter. Its row is the recognised table's, found on the PATH like any recognised harness,
+/// with no version read (its row has no version shape) and nothing run.
+#[tokio::test]
+async fn qwen_is_found_by_the_recognised_table() {
+    let root = tempfile::tempdir().unwrap();
+    let npm = folder_with(root.path(), &["npm"], "qwen.cmd");
+    QWEN_PATH.set(std::env::join_paths([&npm]).unwrap()).unwrap();
+
+    let (_keep, app) = copilot_app(|| QWEN_PATH.get().cloned());
+    let (status, catalog) = get(&app, "/v1/agents/catalog").await;
+    assert_eq!(status, StatusCode::OK, "{catalog}");
+    let qwen = entry(&catalog, "qwen");
+    assert_eq!(
+        (
+            qwen["harness"].clone(),
+            qwen["adapter"].clone(),
+            qwen["found"].clone(),
+            qwen["version"].clone(),
+            qwen["modes"].clone(),
+        ),
+        (json!("recognised"), json!(false), json!(true), Value::Null, json!([])),
+        "{catalog}"
+    );
+    // And the agent routes know no Qwen Code: its setup is a 404, like any agent without an adapter.
+    let (status, _) = get(&app, "/v1/agents/qwen/setup").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
 /// The PATH of `cursor_is_not_looked_for_past_grok`: Grok Build's `.grok\bin`, then an unrelated `agent`.
 static GROK_FIRST: std::sync::OnceLock<std::ffi::OsString> = std::sync::OnceLock::new();
 

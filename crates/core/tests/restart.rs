@@ -52,7 +52,6 @@ fn state_in(home: &Path, agent_on_path: fn(&str) -> bool) -> AppState {
     )
     .with_agent_check(agent_on_path)
     .with_agent_path(|command| Some(std::path::PathBuf::from(command)))
-    .with_qwen_home(home.to_path_buf())
     .with_codex_version(Some("9.9.9".into()))
 }
 

@@ -1,5 +1,5 @@
 //! What Marshell knows about an agent's hook setup, and the previews that install and remove it.
-//! Only `claude`, `codex`, `antigravity` and `qwen` have an adapter; any other agent is a 404. Applying goes through
+//! Only `claude`, `codex` and `antigravity` have an adapter; any other agent is a 404. Applying goes through
 //! `/v1/config/apply`.
 
 use super::{AppState, DistroTarget};
@@ -9,10 +9,7 @@ use crate::agents::claude::{self, hooks};
 use crate::agents::codex::{self, trust};
 use crate::agents::common::Bridge;
 use crate::agents::install::{codex_newer, install_kind, update_text};
-use crate::agents::qwen::hooks as qwen_hooks;
-use crate::agents::settings_view::{
-    control, has_bom, json_repeats_a_key, masked_render, parse_masked, read_managed, text_problem, view,
-};
+use crate::agents::settings_view::{control, has_bom, masked_render, parse_masked, read_managed, text_problem, view};
 use crate::agents::skill;
 use crate::agents::{parse_any_version, run_version_text};
 use crate::bridge;
@@ -51,7 +48,6 @@ use std::time::{Duration, SystemTime};
 const AGENT: &str = "claude";
 const CODEX: &str = "codex";
 const ANTIGRAVITY: &str = "antigravity";
-const QWEN: &str = "qwen";
 const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
 const WSL_VERSION_TIMEOUT: Duration = Duration::from_secs(8);
 const WSL_VERSION_TTL: Duration = Duration::from_secs(10 * 60);
@@ -131,7 +127,6 @@ pub(crate) enum Adapter {
     Claude,
     Codex,
     Antigravity,
-    Qwen,
 }
 
 pub(super) fn adapter(agent: &str) -> Result<Adapter, Fail> {
@@ -139,7 +134,6 @@ pub(super) fn adapter(agent: &str) -> Result<Adapter, Fail> {
         AGENT => Ok(Adapter::Claude),
         CODEX => Ok(Adapter::Codex),
         ANTIGRAVITY => Ok(Adapter::Antigravity),
-        QWEN => Ok(Adapter::Qwen),
         _ => Err((StatusCode::NOT_FOUND, "no such agent".to_string())),
     }
 }
@@ -151,7 +145,6 @@ impl Adapter {
             Adapter::Claude => AGENT,
             Adapter::Codex => CODEX,
             Adapter::Antigravity => ANTIGRAVITY,
-            Adapter::Qwen => QWEN,
         };
         skill::cli_name(id).unwrap_or(id)
     }
@@ -203,14 +196,6 @@ struct AgyInputs {
     chain_text: Option<String>,
 }
 
-/// The user home, Qwen Code's settings file and the chain, as text (`None` for a missing file).
-struct QwenInputs {
-    user_home: PathBuf,
-    settings_path: PathBuf,
-    text: Option<String>,
-    chain_text: Option<String>,
-}
-
 /// The user's home folder, Codex's `hooks.json` and its text.
 struct CodexInputs {
     hooks_path: PathBuf,
@@ -233,40 +218,10 @@ impl AppState {
         }
     }
 
-    /// The user home Qwen Code's `.qwen` folder sits under. A home a test named is used as it is.
-    fn qwen_user_home(&self) -> Result<PathBuf, Fail> {
-        match &self.0.qwen_home {
-            Some(home) => Ok(home.clone()),
-            None => super::files::home_dir().ok_or_else(|| failed("the user's home folder is not known")),
-        }
-    }
-
-    /// Qwen Code's user `settings.json`: `QWEN_HOME` from the environment when it is set, else `<home>/.qwen`. A home a
-    /// test named replaces both, and the environment is not read.
-    fn qwen_settings_path(&self, user_home: &Path) -> PathBuf {
-        match &self.0.qwen_home {
-            Some(_) => qwen_hooks::settings_path(&|_| None, user_home),
-            None => qwen_hooks::settings_path(&|k| std::env::var(k).ok(), user_home),
-        }
-    }
-
-    /// Qwen Code's read-only system settings: the file a test named, else the one for this OS.
-    /// `QWEN_CODE_SYSTEM_SETTINGS_PATH` is not read (slice 6l1 decision 3, 6l2 decision 9).
-    fn qwen_system_settings_path(&self) -> PathBuf {
-        self.0
-            .qwen_system_settings
-            .clone()
-            .unwrap_or_else(|| PathBuf::from(crate::agents::qwen::system_settings_for(std::env::consts::OS)))
-    }
-
     /// Where `agent`'s `marshell` skill file goes. A skill home named by a test replaces the user's home and the
     /// process environment; otherwise it is the user's home, with `CLAUDE_CONFIG_DIR` from the environment.
     fn skill_file(&self, agent: &str) -> Result<PathBuf, Fail> {
-        // Qwen Code's skill follows its own home (`QWEN_HOME`), which a test names with `with_qwen_home`.
         let path = match &self.0.skill_home {
-            _ if agent == QWEN && self.0.qwen_home.is_some() => {
-                skill::skill_path(agent, &|_| None, self.0.qwen_home.as_deref().unwrap_or(Path::new("")))
-            }
             Some(home) => skill::skill_path(agent, &|_| None, home),
             None => {
                 let home = super::files::home_dir().ok_or_else(|| failed("the user's home folder is not known"))?;
@@ -455,12 +410,6 @@ impl AppState {
                     want,
                 )
             }
-            // The distro's own `~/.qwen`: a `QWEN_HOME` set inside the distro is not followed.
-            Adapter::Qwen => {
-                let path = home.join(".qwen").join("settings.json");
-                let text = read_text(&path).map_err(|e| refused(&e))?;
-                qwen_hooks::install_plan(&path, &home, text.as_deref(), None, None, &bridge, want)
-            }
         }
         .map_err(|e| refused(&e))
     }
@@ -472,7 +421,6 @@ impl AppState {
             Adapter::Claude => AGENT,
             Adapter::Codex => CODEX,
             Adapter::Antigravity => ANTIGRAVITY,
-            Adapter::Qwen => QWEN,
         };
         // The same plan `marshell uninstall` makes (`agents::distro`), so the dialog and the CLI never differ.
         let (changes, statusline_left) =
@@ -497,20 +445,6 @@ impl AppState {
         })
     }
 
-    fn qwen_inputs(&self) -> Result<QwenInputs, Fail> {
-        let user_home = self.qwen_user_home()?;
-        let settings_path = self.qwen_settings_path(&user_home);
-        let text = read_text(&settings_path).map_err(|e| refused(&e))?;
-        // The chain is Marshell's own file; a chain that cannot be read is the same as none.
-        let chain_text = std::fs::read_to_string(paths::statusline_chain(&self.0.home, QWEN)).ok();
-        Ok(QwenInputs {
-            user_home,
-            settings_path,
-            text,
-            chain_text,
-        })
-    }
-
     fn codex_inputs(&self) -> Result<CodexInputs, Fail> {
         let user_home = super::files::home_dir().ok_or_else(|| failed("the user's home folder is not known"))?;
         let hooks_path = self.codex_hooks_path(&user_home);
@@ -523,7 +457,7 @@ impl AppState {
     pub(crate) fn codex_version(&self, exe: Option<&Path>) -> Option<String> {
         match &self.0.codex_version {
             Some(pinned) => pinned.clone(),
-            None => exe.and_then(|exe| self.version_of(exe, parse_any_version, None)),
+            None => exe.and_then(|exe| self.version_of(exe, parse_any_version)),
         }
     }
 
@@ -598,7 +532,7 @@ impl AppState {
     pub(crate) fn claude_version(&self, exe: Option<&Path>) -> Option<String> {
         match &self.0.claude_version {
             Some(pinned) => pinned.clone(),
-            None => exe.and_then(|exe| self.version_of(exe, claude::parse_version, None)),
+            None => exe.and_then(|exe| self.version_of(exe, claude::parse_version)),
         }
     }
 
@@ -612,17 +546,8 @@ impl AppState {
             && let Some(pinned) = &self.0.agy_version
         {
             pinned.clone()
-        } else if agent == "qwen" {
-            // `qwen --version` prints the bare version; a pinned one (tests) replaces asking the executable.
-            match &self.0.qwen_version {
-                Some(pinned) => pinned.clone(),
-                None => exe.and_then(|exe| {
-                    let package = package_dir_of_qwen(exe);
-                    self.version_of(exe, crate::agents::qwen::parse_version, package.as_deref())
-                }),
-            }
         } else {
-            exe.and_then(|exe| self.version_of(exe, parse_any_version, None))
+            exe.and_then(|exe| self.version_of(exe, parse_any_version))
         }
     }
 
@@ -676,10 +601,9 @@ impl AppState {
     }
 
     /// Cache stdout per executable and its stamp; parse on every read so a generic lookup
-    /// cannot make Claude's strict gate accept output it would otherwise reject. `package` is the
-    /// folder an update replaces while the launcher stays put, if the agent has one.
-    fn version_of(&self, exe: &Path, parse: fn(&str) -> Option<String>, package: Option<&Path>) -> Option<String> {
-        let stamp = version_stamp(exe, package);
+    /// cannot make Claude's strict gate accept output it would otherwise reject.
+    fn version_of(&self, exe: &Path, parse: fn(&str) -> Option<String>) -> Option<String> {
+        let stamp = version_stamp(exe);
         let text = cached_version(&self.0.versions, exe, stamp, || {
             run_version_text(exe, VERSION_TIMEOUT).filter(|text| parse(text).is_some())
         })?;
@@ -687,28 +611,11 @@ impl AppState {
     }
 }
 
-/// What a remembered version was read at: the executable's modified time and, for an agent whose update
-/// swaps a package folder while its launcher stays as it was, that folder's modified time. A folder is
-/// created fresh by every install or update, which the files inside it (archives keep build-time modified
-/// times, npm tarballs normalise them) do not show.
-pub(super) type VersionStamp = (Option<SystemTime>, Option<SystemTime>);
+/// What a remembered version was read at: the executable's modified time.
+pub(super) type VersionStamp = Option<SystemTime>;
 
-fn version_stamp(exe: &Path, package: Option<&Path>) -> VersionStamp {
-    let modified = |path: &Path| std::fs::metadata(path).and_then(|m| m.modified()).ok();
-    (modified(exe), package.and_then(modified))
-}
-
-/// The folder Qwen Code's own files sit in, beside its launcher: `..\qwen-code` for the standalone install
-/// (`bin\qwen.cmd` calls `..\qwen-code\bin\qwen.cmd`) and `node_modules\@qwen-code\qwen-code` for an npm
-/// global install. `None` when neither exists.
-fn package_dir_of_qwen(exe: &Path) -> Option<PathBuf> {
-    let dir = exe.parent()?;
-    [
-        dir.join("..").join("qwen-code"),
-        dir.join("node_modules").join("@qwen-code").join("qwen-code"),
-    ]
-    .into_iter()
-    .find(|candidate| candidate.is_dir())
+fn version_stamp(exe: &Path) -> VersionStamp {
+    std::fs::metadata(exe).and_then(|m| m.modified()).ok()
 }
 
 /// The version `cache` holds for `exe` at this stamp, else what `ask` reads. A version that
@@ -763,7 +670,6 @@ pub(crate) fn setup_of(st: &AppState) -> Result<AgentSetup, Fail> {
         approve_installed: false,
         has_own_statusline: false,
         chained: false,
-        statusline_preset: false,
         needs_trust: false,
         trust: None,
         bridge_path: paths::bridge_exe(home).to_string_lossy().into_owned(),
@@ -838,7 +744,6 @@ pub(crate) fn codex_setup_of(st: &AppState) -> Result<AgentSetup, Fail> {
         approve_installed: false,
         has_own_statusline: false,
         chained: false,
-        statusline_preset: false,
         needs_trust: true,
         trust: None,
         bridge_path: paths::bridge_exe(home).to_string_lossy().into_owned(),
@@ -909,7 +814,6 @@ pub(crate) fn agy_setup_of(st: &AppState) -> Result<AgentSetup, Fail> {
         approve_installed: false,
         has_own_statusline: false,
         chained: false,
-        statusline_preset: false,
         needs_trust: false,
         trust: None,
         bridge_path: paths::bridge_exe(home).to_string_lossy().into_owned(),
@@ -968,90 +872,12 @@ pub(crate) fn agy_setup_of(st: &AppState) -> Result<AgentSetup, Fail> {
     Ok(setup)
 }
 
-/// Qwen Code's setup: its user `settings.json`, read and never written here. A missing file reads as Qwen's default
-/// status line, a preset that Marshell leaves as it is.
-pub(crate) fn qwen_setup_of(st: &AppState) -> Result<AgentSetup, Fail> {
-    let home = &st.0.home;
-    let user_home = st.qwen_user_home()?;
-    let settings_path = st.qwen_settings_path(&user_home);
-    let exe = st.agent_exe_of(QWEN);
-    let version = st.agent_version(QWEN, exe.as_deref());
-    let (skill, skill_path, skill_problem) = st.skill_of(QWEN)?;
-
-    let mut setup = AgentSetup {
-        agent: QWEN.to_string(),
-        admin_unavailable: None,
-        found: exe.is_some(),
-        not_found_note: None,
-        version,
-        exe_path: exe.map(|p| p.to_string_lossy().into_owned()),
-        settings_path: settings_path.to_string_lossy().into_owned(),
-        skips_all: crate::agents::qwen::skips_all(&user_home),
-        hooks_path: None,
-        settings_state: SettingsState::Ok,
-        parse_error: None,
-        hooks: HookInstall::None,
-        approve_installed: false,
-        has_own_statusline: false,
-        chained: false,
-        statusline_preset: false,
-        needs_trust: false,
-        trust: None,
-        bridge_path: paths::bridge_exe(home).to_string_lossy().into_owned(),
-        snapshots_dir: paths::snapshots_dir(home).to_string_lossy().into_owned(),
-        skill,
-        skill_path,
-        skill_problem,
-    };
-
-    let text = match std::fs::read_to_string(&settings_path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == ErrorKind::NotFound => {
-            setup.settings_state = SettingsState::Missing;
-            // No file: Qwen shows its default preset status line.
-            setup.statusline_preset = true;
-            return Ok(setup);
-        }
-        Err(e) => {
-            setup.settings_state = SettingsState::Unparsable;
-            setup.parse_error = Some(ParseProblem {
-                line: 1,
-                message: e.to_string(),
-            });
-            return Ok(setup);
-        }
-    };
-    let settings = match (parse_problem(&text), read_value(&text)) {
-        (None, Ok(settings)) => settings,
-        (problem, _) => {
-            let (line, message) = problem.unwrap_or((1, "the file does not parse".to_string()));
-            setup.settings_state = SettingsState::Unparsable;
-            setup.parse_error = Some(ParseProblem { line, message });
-            return Ok(setup);
-        }
-    };
-    if std::fs::metadata(&settings_path).is_ok_and(|m| m.permissions().readonly()) {
-        setup.settings_state = SettingsState::ReadOnly;
-    }
-    let chain = std::fs::read_to_string(paths::statusline_chain(home, QWEN))
-        .ok()
-        .and_then(|t| read_value(&t).ok());
-    let found = qwen_hooks::inspect(&settings, chain.as_ref(), home);
-    setup.hooks = found.install;
-    setup.approve_installed = found.approve_installed;
-    setup.has_own_statusline = found.has_own_statusline;
-    setup.chained = found.chained;
-    setup.statusline_preset = found.preset_statusline;
-    Ok(setup)
-}
-
 pub async fn setup(State(st): State<AppState>, UrlPath(agent): UrlPath<String>) -> Result<Json<AgentSetup>, Fail> {
     let adapter = adapter(&agent)?;
     let setup = tokio::task::spawn_blocking(move || match adapter {
         Adapter::Claude => setup_of(&st),
         Adapter::Codex => codex_setup_of(&st),
         Adapter::Antigravity => agy_setup_of(&st),
-        Adapter::Qwen => qwen_setup_of(&st),
     })
     .await
     .map_err(failed)??;
@@ -1066,7 +892,7 @@ pub async fn wsl_distros(State(st): State<AppState>) -> Json<WslDistros> {
     })
 }
 
-/// Which of the agent CLIs Marshell can start are on this machine, in the order claude, codex, antigravity, qwen.
+/// Which of the agent CLIs Marshell can start are on this machine, in the order claude, codex, antigravity.
 pub async fn found(State(st): State<AppState>) -> Result<Json<Vec<AgentFound>>, Fail> {
     let list = tokio::task::spawn_blocking(move || found_exes(&st))
         .await
@@ -1074,12 +900,12 @@ pub async fn found(State(st): State<AppState>) -> Result<Json<Vec<AgentFound>>, 
     Ok(Json(list))
 }
 
-/// Each agent CLI, in the order claude, codex, antigravity, qwen, with the program that was found. Looks for
+/// Each agent CLI, in the order claude, codex, antigravity, with the program that was found. Looks for
 /// programs, so callers go through `spawn_blocking`.
 fn found_exes(st: &AppState) -> Vec<AgentFound> {
     let profiles = st.0.profiles.lock().unwrap().profiles.clone();
     let finder = st.agent_finder(&[]);
-    ["claude", "codex", "antigravity", "qwen"]
+    ["claude", "codex", "antigravity"]
         .into_iter()
         .map(|agent| {
             let exe = st.adapter_exe(&profiles, agent, &finder);
@@ -1184,22 +1010,6 @@ fn account_of(st: &AppState, agent: &str, kind: Adapter) -> AccountStatus {
     match kind {
         // Antigravity has no status command, so nothing is run.
         Adapter::Antigravity => status.sign_in = SignIn::NoCommand,
-        Adapter::Qwen => {
-            status.sign_in = SignIn::NoCommand;
-            let selected = |path: &Path| {
-                let text = std::fs::read_to_string(path).ok()?;
-                if parse_problem(&text).is_some() {
-                    return None;
-                }
-                read_value(&text)
-                    .ok()?
-                    .pointer("/security/auth/selectedType")?
-                    .as_str()
-                    .map(crate::agents::qwen::auth_label)
-            };
-            let system = st.qwen_system_settings_path();
-            status.method = selected(&system).or_else(|| selected(&st.qwen_settings_path(&st.qwen_user_home().ok()?)));
-        }
         Adapter::Claude => {
             if let Some(exe) = st.agent_exe_of(agent)
                 && let Some((code, out)) = (st.0.status_runner)(&exe, &["auth", "status"])
@@ -1234,7 +1044,7 @@ pub async fn settings_view(
     Ok(Json(view))
 }
 
-/// Where an agent's user settings file is, and Claude's managed settings or Qwen's system settings.
+/// Where an agent's user settings file is, and Claude's managed settings.
 pub(super) fn settings_file(st: &AppState, kind: Adapter) -> Result<(PathBuf, Option<(PathBuf, Value)>), Fail> {
     let no_home = || failed("the user's home folder is not known");
     Ok(match kind {
@@ -1251,10 +1061,6 @@ pub(super) fn settings_file(st: &AppState, kind: Adapter) -> Result<(PathBuf, Op
         }
         Adapter::Codex => (st.codex_dir().ok_or_else(no_home)?.join("config.toml"), None),
         Adapter::Antigravity => (agy::settings_path(&st.agy_user_home()?), None),
-        Adapter::Qwen => {
-            let system = st.qwen_system_settings_path();
-            (st.qwen_settings_path(&st.qwen_user_home()?), read_managed(&[system]))
-        }
     })
 }
 
@@ -1371,7 +1177,6 @@ fn settings_plan_of(
         Adapter::Claude => "Change Claude Code settings",
         Adapter::Codex => "Change Codex settings",
         Adapter::Antigravity => "Change Antigravity settings",
-        Adapter::Qwen => "Change Qwen Code settings",
     };
     let cs = ChangeSet {
         title: title.to_string(),
@@ -1517,9 +1322,6 @@ fn raw_op(agent: &str, view: &AgentSettingsView, had_bom: bool, crlf: bool, text
     let body = text.trim_start_matches('\u{feff}');
     if let Some(line) = text_problem(agent, body) {
         return Err(unprocessable(format!("The text doesn't parse at line {line}.")));
-    }
-    if agent == "qwen" && json_repeats_a_key(body) {
-        return Err(unprocessable("Raw editing is off: a key appears twice in this file."));
     }
     if agent == "antigravity" {
         let before = view.text.as_deref().and_then(|t| top_value(t, "enableTelemetry"));
@@ -1754,19 +1556,6 @@ pub(crate) fn hook_install_changes(st: &AppState, adapter: Adapter, want: &HookP
                 want,
             )
         }
-        Adapter::Qwen => {
-            let inputs = st.qwen_inputs()?;
-            st.ensure_bridge(want)?;
-            qwen_hooks::install_plan(
-                &inputs.settings_path,
-                &inputs.user_home,
-                inputs.text.as_deref(),
-                inputs.chain_text.as_deref(),
-                Some(&paths::statusline_chain(&st.0.home, QWEN)),
-                &Bridge::local(&st.0.home),
-                want,
-            )
-        }
     }
     .map_err(|e| refused(&e))
 }
@@ -1896,22 +1685,6 @@ pub async fn remove_plan(
             Ok(RemovePreview {
                 preview: st.0.config.preview(changes),
                 statusline_left: false,
-            })
-        }
-        (Adapter::Qwen, None) => {
-            let inputs = st.qwen_inputs()?;
-            let plan = qwen_hooks::remove_plan(
-                &inputs.settings_path,
-                &inputs.user_home,
-                inputs.text.as_deref(),
-                inputs.chain_text.as_deref(),
-                Some(&paths::statusline_chain(&st.0.home, QWEN)),
-                None,
-            )
-            .map_err(|e| refused(&e))?;
-            Ok(RemovePreview {
-                preview: st.0.config.preview(plan.changes),
-                statusline_left: plan.statusline_left,
             })
         }
     })
@@ -2044,7 +1817,7 @@ mod tests {
     }
 
     fn at(n: u64) -> VersionStamp {
-        (Some(secs(n)), None)
+        Some(secs(n))
     }
 
     #[test]
@@ -2097,76 +1870,20 @@ mod tests {
         assert_eq!(runs.get(), 2);
     }
 
-    /// Sets a folder's modified time; Windows opens a directory only with backup semantics.
-    fn set_dir_modified(dir: &Path, when: SystemTime) {
-        let mut options = std::fs::OpenOptions::new();
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            options.write(true).custom_flags(0x0200_0000); // FILE_FLAG_BACKUP_SEMANTICS
-        }
-        #[cfg(not(windows))]
-        options.read(true);
-        options.open(dir).unwrap().set_modified(when).unwrap();
-    }
-
+    /// An executable left as it was keeps its version cached.
     #[test]
-    fn a_qwen_self_update_that_keeps_the_wrapper_is_read_again() {
+    fn an_unchanged_executable_is_read_once() {
         let tmp = tempfile::tempdir().unwrap();
-        let wrapper = tmp.path().join("bin").join("qwen.cmd");
-        let package = tmp.path().join("qwen-code");
-        std::fs::create_dir_all(wrapper.parent().unwrap()).unwrap();
-        std::fs::write(&wrapper, "@echo off").unwrap();
-        std::fs::create_dir(&package).unwrap();
-        set_dir_modified(&package, secs(1_000_000));
-        std::fs::File::options()
-            .write(true)
-            .open(&wrapper)
-            .unwrap()
-            .set_modified(secs(500_000))
-            .unwrap();
-
+        let exe = tmp.path().join("codex.cmd");
+        std::fs::write(&exe, "").unwrap();
         let cache = Mutex::new(HashMap::new());
         let runs = Cell::new(0);
-        let read = |version: &'static str| {
-            let package = package_dir_of_qwen(&wrapper);
-            let stamp = version_stamp(&wrapper, package.as_deref());
-            cached_version(&cache, &wrapper, stamp, || {
-                runs.set(runs.get() + 1);
-                Some(version.to_string())
-            })
-        };
-        assert_eq!(read("0.14.0").as_deref(), Some("0.14.0"));
-        assert_eq!(read("0.14.0").as_deref(), Some("0.14.0"));
-        assert_eq!(runs.get(), 1);
-
-        // The self-update swaps the package folder and leaves the wrapper untouched.
-        std::fs::remove_dir(&package).unwrap();
-        std::fs::create_dir(&package).unwrap();
-        set_dir_modified(&package, secs(2_000_000));
-        assert_eq!(read("0.15.0").as_deref(), Some("0.15.0"));
-        assert_eq!(runs.get(), 2);
-        assert_eq!(read("0.15.0").as_deref(), Some("0.15.0"));
-        assert_eq!(runs.get(), 2);
-
-        // An npm global install keeps the package under node_modules next to the shim.
-        let npm = tmp.path().join("global").join("npm");
-        let shim = npm.join("qwen.cmd");
-        let npm_package = npm.join("node_modules").join("@qwen-code").join("qwen-code");
-        std::fs::create_dir_all(&npm_package).unwrap();
-        assert_eq!(package_dir_of_qwen(&shim), Some(npm_package));
-
-        // Another agent has no package folder to look at, so its version stays cached.
-        let other = tmp.path().join("other").join("codex.cmd");
-        std::fs::create_dir_all(other.parent().unwrap()).unwrap();
-        std::fs::write(&other, "").unwrap();
-        let other_runs = Cell::new(0);
         let ask = || {
-            other_runs.set(other_runs.get() + 1);
+            runs.set(runs.get() + 1);
             Some("1.0.0".to_string())
         };
-        cached_version(&cache, &other, version_stamp(&other, None), ask);
-        cached_version(&cache, &other, version_stamp(&other, None), ask);
-        assert_eq!(other_runs.get(), 1);
+        cached_version(&cache, &exe, version_stamp(&exe), ask);
+        cached_version(&cache, &exe, version_stamp(&exe), ask);
+        assert_eq!(runs.get(), 1);
     }
 }

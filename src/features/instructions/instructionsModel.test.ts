@@ -36,14 +36,14 @@ describe("stateText", () => {
 describe("toggleCli", () => {
   it("project: each CLI ticks and unticks on its own, in Marshell's order", () => {
     const d = newDraft("project", []);
-    expect(d.clis).toEqual(["claude", "codex", "antigravity", "qwen"]);
+    expect(d.clis).toEqual(["claude", "codex", "antigravity"]);
     const off = { ...d, clis: ["codex"] };
     expect(toggleCli(off, "claude").clis).toEqual(["claude", "codex"]);
     expect(toggleCli({ ...d, clis: ["claude", "codex"] }, "claude").clis).toEqual(["codex"]);
   });
   it("user: the same", () => {
-    const d = { ...newDraft("user", []), clis: ["claude", "qwen"] };
-    expect(toggleCli(d, "qwen").clis).toEqual(["claude"]);
+    const d = { ...newDraft("user", []), clis: ["claude", "antigravity"] };
+    expect(toggleCli(d, "antigravity").clis).toEqual(["claude"]);
     expect(toggleCli({ ...d, clis: [] }, "claude").clis).toEqual(["claude"]);
   });
 });
@@ -51,7 +51,7 @@ describe("toggleCli", () => {
 describe("drafts", () => {
   it("newDraft", () => {
     expect(newDraft("user", ["claude", "qwen"]).clis).toEqual(["claude", "qwen"]);
-    expect(newDraft("project", []).clis.length).toBe(4);
+    expect(newDraft("project", []).clis.length).toBe(3);
     expect(newDraft("user", []).hash).toBeNull();
   });
   it("isDirty", () => {
@@ -79,7 +79,8 @@ describe("drafts", () => {
 describe("rows", () => {
   it("rowLabel", () => {
     expect(rowLabel(row({ cli: "codex" }))).toBe("Codex");
-    expect(rowLabel(row({ cli: "qwen", distro: "Ubuntu" }))).toBe("Qwen Code in Ubuntu");
+    expect(rowLabel(row({ cli: "antigravity", distro: "Ubuntu" }))).toBe("Antigravity CLI in Ubuntu");
+
     expect(rowLabel(row({ state: "waiting", distro: "Ubuntu" }))).toBe("Ubuntu");
   });
   it("copyFixes", () => {

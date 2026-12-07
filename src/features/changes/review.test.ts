@@ -6,10 +6,10 @@ describe("reviewCommandOf", () => {
   it.each([
     ["claude", "/code-review"],
     ["codex", "/review"],
-    ["qwen", "/review"],
     ["antigravity", null],
-    // A recognised harness since #359: no review command of its own.
+    // Recognised harnesses since #359 and #360: no review command of their own.
     ["copilot", null],
+    ["qwen", null],
     [null, null],
     ["something-else", null],
   ] as const)("gives %s the command %s", (agent, command) => {
@@ -24,11 +24,10 @@ describe("reviewLabel", () => {
   it("names the /review command for Codex", () => {
     expect(reviewLabel("codex", "Codex CLI")).toBe("Ask Codex CLI to review (types /review)");
   });
-  it("says Qwen Code reviews uncommitted work only", () => {
-    expect(reviewLabel("qwen", "Qwen Code")).toBe("Ask Qwen Code to review (types /review, uncommitted work only)");
-  });
   it("says a CLI with no review command types a request", () => {
     expect(reviewLabel("antigravity", "Antigravity")).toBe("Ask Antigravity to review (no review command, so it types a request)");
+    // Qwen Code is a recognised harness since #360: it gets the typed request, as any program does.
+    expect(reviewLabel("qwen", "Qwen Code")).toBe("Ask Qwen Code to review (no review command, so it types a request)");
     expect(reviewLabel("unknown", "Some CLI")).toBe("Ask Some CLI to review (no review command, so it types a request)");
   });
 });

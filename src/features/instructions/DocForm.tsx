@@ -7,7 +7,7 @@ import type { CliId } from "../onboarding/types";
 import { type Draft, toggleCli } from "./instructionsModel";
 import { LoadsIn } from "./LoadsIn";
 
-const CLIS: CliId[] = ["claude", "codex", "antigravity", "qwen"];
+const CLIS: CliId[] = ["claude", "codex", "antigravity"];
 export type FormErrors = Partial<Record<"name" | "description" | "globs" | "save", string>>;
 
 const noop = () => {};
