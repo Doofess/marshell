@@ -1178,7 +1178,7 @@ pub fn uninstall_plan(roots: &Roots) -> Uninstall {
     Uninstall {
         changes: ChangeSet {
             title: "Remove the instruction library's copies".to_string(),
-            reason: "Take out each copy Marshell wrote in the CLIs' folders.".to_string(),
+            reason: "Take out each copy Marshell wrote in the harnesses' folders.".to_string(),
             edits,
         },
         left,
@@ -2322,6 +2322,10 @@ Be careful.
         write(&home, ".codex/AGENTS.md", &format!("Mine\n\n{a}\n{c}"));
         let un = uninstall_plan(&roots);
         assert_eq!(un.changes.title, "Remove the instruction library's copies");
+        assert_eq!(
+            un.changes.reason,
+            "Take out each copy Marshell wrote in the harnesses' folders."
+        );
         let deletes: Vec<String> = un
             .changes
             .edits

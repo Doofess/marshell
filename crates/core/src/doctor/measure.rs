@@ -80,18 +80,6 @@ pub fn server_chars(rule: &CostRule, listed: &Listed, full: bool) -> usize {
                     .map(|t| tool_full("", None, t))
                     .sum::<usize>()
         }
-        Listing::FirstLines { heading, cap } => {
-            heading.chars().count()
-                + counted
-                    .map(|t| {
-                        if always(t) {
-                            tool_full("", None, t)
-                        } else {
-                            t.name.chars().count() + cut_len(first_line(&t.description), Some(*cap))
-                        }
-                    })
-                    .sum::<usize>()
-        }
         Listing::NamesOnly => counted.map(|t| by_name("", t)).sum(),
         Listing::FullUnder {
             prefix,
@@ -206,7 +194,7 @@ pub(crate) fn items(inv: &Inventory, measured: Option<&Measurements>, out: &mut 
                     DoctorGroup::Broken,
                     format!("{cli}'s MCP server {} didn't start", s.name),
                     format!(
-                        "When Marshell started it to measure it, {}. A CLI started from your shell can have an environment Marshell's doesn't.",
+                        "When Marshell started it to measure it, {}. A harness started from your shell can have an environment Marshell's doesn't.",
                         why(failure)
                     ),
                     Some(s.file.display().to_string()),
@@ -329,11 +317,6 @@ mod tests {
             cap: 4,
         });
         assert_eq!(server_chars(&ns, &l, false), 6 + 4);
-        let fl = rule(Listing::FirstLines {
-            heading: "s".into(),
-            cap: 3,
-        });
-        assert_eq!(server_chars(&fl, &l, false), 1 + (5 + 3) + (4 + 0));
         let full = rule(Listing::Full {
             prefix: "".into(),
             desc_cap: Some(5),
@@ -527,7 +510,7 @@ mod tests {
                 assert_eq!(it.group, DoctorGroup::Broken);
                 assert_eq!(it.title, "Claude Code's MCP server a didn't start");
                 let base = format!(
-                    "When Marshell started it to measure it, {why}. A CLI started from your shell can have an environment Marshell's doesn't."
+                    "When Marshell started it to measure it, {why}. A harness started from your shell can have an environment Marshell's doesn't."
                 );
                 assert!(it.unchecked);
                 assert_eq!(it.fixable, fixable);

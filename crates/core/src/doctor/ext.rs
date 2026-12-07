@@ -50,8 +50,6 @@ pub enum Origin {
     Project(PathBuf),
     Plugin(String),
     Bundled,
-    /// Comes with the CLI, and is judged and switched like the person's own.
-    BuiltIn,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -168,8 +166,6 @@ pub enum Listing {
     },
     /// One line: `namespace`, and the first line of the instructions cut at `cap` (Codex).
     Namespace { namespace: String, cap: usize },
-    /// `heading`, then each tool's name and the first line of its description, cut at `cap`.
-    FirstLines { heading: String, cap: usize },
     /// Each tool's name only (Antigravity).
     NamesOnly,
     /// Claude Code's `auto:N`: Full while every such server's full cost totals under `percent`% of 200,000 tokens,
@@ -261,8 +257,6 @@ pub enum SkillState {
     NoBlock,
     Missing(&'static str),
     BadName,
-    /// A field over the CLI's limit: (field, limit in characters). The CLI refuses the skill.
-    TooLong(&'static str, usize),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -274,8 +268,6 @@ pub struct Skill {
     pub state: SkillState,
     /// What the CLI lists besides the name: `description` (+ `when_to_use` for Claude Code), in characters.
     pub listed_chars: usize,
-    /// The description's first line, in characters (a listing cut to first lines).
-    pub first_line_chars: usize,
     /// Listed by name only (Claude Code's `"name-only"`).
     pub name_only: bool,
     pub off: bool,
@@ -296,10 +288,6 @@ pub fn created_ms(skill_file: &Path) -> Option<u64> {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Caps {
     pub per_skill: Option<usize>,
-    pub listing_first_line_over: Option<usize>,
-    /// The CLI describes skills in full up to this many characters of listing and only names the rest.
-    /// The reader sets `name_only` on the skills past it.
-    pub listing_named_over: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -462,19 +450,6 @@ fn build(inv: &[Inventory], sig: &Signals) -> Vec<(DoctorItem, Option<Switch>)> 
     out
 }
 
-/// `1024` as `1,024`.
-fn thousands(n: usize) -> String {
-    let digits = n.to_string();
-    let mut out = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
-}
-
 pub(crate) fn tokens(chars: usize) -> usize {
     chars.div_ceil(4)
 }
@@ -596,7 +571,6 @@ fn inventory_items(inv: &Inventory, out: &mut Vec<(DoctorItem, Option<Switch>)>)
             SkillState::NoBlock => "Its SKILL.md doesn't start with a --- block that closes.".to_string(),
             SkillState::Missing(field) => format!("Its SKILL.md has no {field}."),
             SkillState::BadName => format!("Its name has characters {cli} refuses."),
-            SkillState::TooLong(field, limit) => format!("Its {field} is over {} characters.", thousands(*limit)),
         };
         let mut item = mk(
             format!("skill.{}.{}{suffix}", inv.agent, item_key(&s.file, &s.origin, &s.name)),
@@ -631,13 +605,13 @@ fn inventory_items(inv: &Inventory, out: &mut Vec<(DoctorItem, Option<Switch>)>)
         }
     }
 
-    // 5 and 6. The listing cut and the cost, over the skills that are listed. A skill that doesn't load isn't listed.
+    // 5. The cost, over the skills that are listed. A skill that doesn't load isn't listed.
     let listed: Vec<&Skill> = inv
         .skills
         .iter()
         .filter(|s| !s.off && !s.hidden && s.state == SkillState::Ok)
         .collect();
-    let full_chars = |s: &Skill| -> usize {
+    let counted = |s: &Skill| -> usize {
         let desc = if s.name_only {
             0
         } else {
@@ -645,58 +619,7 @@ fn inventory_items(inv: &Inventory, out: &mut Vec<(DoctorItem, Option<Switch>)>)
         };
         s.name.chars().count() + desc
     };
-    let uncut_total: usize = listed
-        .iter()
-        .filter(|s| s.origin != Origin::Bundled)
-        .map(|s| full_chars(s))
-        .sum();
-    let cut = inv.caps.listing_first_line_over.filter(|cap| uncut_total > *cap);
-    if let Some(cap) = cut {
-        let mut item = mk(
-            format!("skilllisting.{}{suffix}", inv.agent),
-            DoctorGroup::Waste,
-            format!("{cli}{place} cuts its skills' descriptions to their first line"),
-            format!("Its skill listing is {uncut_total} characters, over the {cap} it keeps in full."),
-            None,
-        );
-        item.cannot_fix = Some("Shorten the longest descriptions, or turn off skills you don't use.".into());
-        out.push((item, None));
-    }
-    if let Some(cap) = inv.caps.listing_named_over {
-        let named = listed
-            .iter()
-            .filter(|s| s.name_only && s.origin != Origin::Bundled)
-            .count();
-        if named > 0 {
-            let mut item = mk(
-                format!("skilllisting.{}{suffix}", inv.agent),
-                DoctorGroup::Waste,
-                format!(
-                    "{cli}{place} lists {} by name only",
-                    if named == 1 {
-                        "1 skill".to_string()
-                    } else {
-                        format!("{named} skills")
-                    }
-                ),
-                format!(
-                    "Its skill listing is over the {} characters it describes in full, so the skills past that get no description.",
-                    thousands(cap)
-                ),
-                None,
-            );
-            item.cannot_fix = Some("Shorten the longest descriptions, or turn off skills you don't use.".into());
-            out.push((item, None));
-        }
-    }
     if !listed.is_empty() {
-        let counted = |s: &Skill| -> usize {
-            if cut.is_some() && s.origin != Origin::Bundled && !s.name_only {
-                s.name.chars().count() + s.first_line_chars
-            } else {
-                full_chars(s)
-            }
-        };
         let total: usize = listed.iter().map(|s| counted(s)).sum();
         let mut largest: Vec<(usize, &str)> = listed.iter().map(|s| (counted(s), s.name.as_str())).collect();
         largest.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
@@ -798,7 +721,6 @@ mod tests {
             origin: Origin::User,
             state: SkillState::Ok,
             listed_chars: listed,
-            first_line_chars: listed.min(10),
             name_only: false,
             off: false,
             hidden: false,
@@ -1118,158 +1040,6 @@ mod tests {
     }
 
     #[test]
-    fn a_listing_cut_to_first_lines() {
-        // No CLI Marshell reads cuts its listing this way since #360; Antigravity stands in for one that does.
-        let mut i = inv("antigravity");
-        i.caps.listing_first_line_over = Some(8000);
-        i.skills.push(skill("a", 8000));
-        let mut bundled = skill("bb", 100);
-        bundled.origin = Origin::Bundled;
-        i.skills.push(bundled);
-        let items = items(&[i], &Signals::default());
-        let l = with_prefix(&items, "skilllisting.");
-        assert_eq!(l.len(), 1);
-        assert_eq!(l[0].id, "skilllisting.antigravity");
-        assert_eq!(l[0].group, DoctorGroup::Waste);
-        assert_eq!(
-            l[0].title,
-            "Antigravity cuts its skills' descriptions to their first line"
-        );
-        assert_eq!(
-            l[0].detail,
-            "Its skill listing is 8001 characters, over the 8000 it keeps in full."
-        );
-        assert_eq!(
-            l[0].cannot_fix.as_deref(),
-            Some("Shorten the longest descriptions, or turn off skills you don't use.")
-        );
-        assert_eq!(l[0].path, None);
-        // a: 1 + 10 (first line), bb: 2 + 100 (bundled, kept whole) = 113 characters.
-        let cost = with_prefix(&items, "skillcost.");
-        assert_eq!(
-            cost[0].title,
-            "Antigravity's skills add about 29 tokens to each session"
-        );
-
-        // Exactly at the cap: no cut.
-        let mut j = inv("antigravity");
-        j.caps.listing_first_line_over = Some(8000);
-        j.skills.push(skill("a", 7999));
-        assert!(with_prefix(&super::items(&[j], &Signals::default()), "skilllisting.").is_empty());
-    }
-
-    #[test]
-    fn a_skill_over_a_limit_is_broken_and_fixable_through_its_switch() {
-        let mut i = inv("claude");
-        let add = |name: &str| {
-            Ok(Switch::JsonAdd {
-                file: PathBuf::from("C:/h/.claude/settings.json"),
-                pointer: "/disabledSkills".into(),
-                name: name.into(),
-            })
-        };
-        let mut a = skill("a", 1);
-        a.state = SkillState::TooLong("name", 64);
-        a.switch = add("a");
-        let mut b = skill("b", 1);
-        b.state = SkillState::TooLong("description", 1024);
-        b.switch = add("b");
-        let mut c = skill("c", 1);
-        c.state = SkillState::TooLong("description", 1024);
-        c.switch = Err(NoSwitch::SameName);
-        i.skills = vec![c, b, a];
-
-        let items = items(&[i], &Signals::default());
-        let broken = with_prefix(&items, "skill.claude.");
-        assert_eq!(broken.len(), 3);
-        assert!(broken.iter().all(|it| it.group == DoctorGroup::Broken));
-        assert_eq!(broken[0].title, "Claude Code's skill a doesn't load");
-        assert_eq!(
-            broken[0].detail,
-            "Its name is over 64 characters. The fix turns it off and doesn't delete it."
-        );
-        assert!(broken[0].fixable);
-        assert_eq!(
-            broken[1].detail,
-            "Its description is over 1,024 characters. The fix turns it off and doesn't delete it."
-        );
-        assert!(!broken[2].fixable);
-        assert_eq!(broken[2].detail, "Its description is over 1,024 characters.");
-        assert_eq!(
-            broken[2].cannot_fix.as_deref(),
-            Some("Claude Code turns skills off by name, and another skill named c is in use.")
-        );
-        // A skill the CLI refuses isn't listed, so it isn't in the cost.
-        assert!(with_prefix(&items, "skillcost.").is_empty());
-    }
-
-    #[test]
-    fn skills_listed_by_name_only_are_one_waste_item_with_the_count() {
-        let named = |n: usize| {
-            let mut i = inv("claude");
-            i.caps.listing_named_over = Some(15_000);
-            for k in 0..n {
-                let mut s = skill(&format!("s{k}"), 15);
-                s.name_only = true;
-                i.skills.push(s);
-            }
-            i.skills.push(skill("described", 15));
-            // None of these counts: off, hidden, not loading and bundled skills.
-            let mut off = skill("off", 15);
-            off.name_only = true;
-            off.off = true;
-            let mut hidden = skill("hidden", 15);
-            hidden.name_only = true;
-            hidden.hidden = true;
-            let mut bad = skill("bad", 15);
-            bad.name_only = true;
-            bad.state = SkillState::NoBlock;
-            let mut bundled = skill("bundled", 15);
-            bundled.name_only = true;
-            bundled.origin = Origin::Bundled;
-            i.skills.extend([off, hidden, bad, bundled]);
-            i
-        };
-
-        let items_of = |i: Inventory| super::items(&[i], &Signals::default());
-        let all = items_of(named(69));
-        let l = with_prefix(&all, "skilllisting.");
-        assert_eq!(l.len(), 1);
-        assert_eq!(l[0].id, "skilllisting.claude");
-        assert_eq!(l[0].group, DoctorGroup::Waste);
-        assert!(!l[0].fixable);
-        assert_eq!(l[0].title, "Claude Code lists 69 skills by name only");
-        assert_eq!(
-            l[0].detail,
-            "Its skill listing is over the 15,000 characters it describes in full, so the skills past that get no description."
-        );
-        assert_eq!(
-            l[0].cannot_fix.as_deref(),
-            Some("Shorten the longest descriptions, or turn off skills you don't use.")
-        );
-        assert_eq!(l[0].path, None);
-        assert_eq!(l[0].agent.as_deref(), Some("claude"));
-
-        let one = items_of(named(1));
-        assert_eq!(
-            with_prefix(&one, "skilllisting.")[0].title,
-            "Claude Code lists 1 skill by name only"
-        );
-        // None named, or no cap: no item. A distro's item keeps the id and sets the distro.
-        assert!(with_prefix(&items_of(named(0)), "skilllisting.").is_empty());
-        let mut no_cap = named(3);
-        no_cap.caps.listing_named_over = None;
-        assert!(with_prefix(&items_of(no_cap), "skilllisting.").is_empty());
-        let mut wsl = named(2);
-        wsl.distro = Some("Ubuntu".into());
-        let wsl = items_of(wsl);
-        let l = with_prefix(&wsl, "skilllisting.");
-        assert_eq!(l[0].id, "skilllisting.claude@Ubuntu");
-        assert_eq!(l[0].distro.as_deref(), Some("Ubuntu"));
-        assert_eq!(l[0].title, "Claude Code in Ubuntu lists 2 skills by name only");
-    }
-
-    #[test]
     fn cost_line() {
         let mut i = inv("claude");
         i.skills.push(skill("a", 7));
@@ -1390,27 +1160,6 @@ mod tests {
                 "Claude Code's skills add about 2 tokens to each session",
                 "Antigravity's q can't be read",
                 "Claude Code's w in Debian can't be read",
-            ]
-        );
-    }
-
-    #[test]
-    fn a_built_in_server_is_judged_like_the_persons_own() {
-        let mut claude = inv("claude");
-        let mut gh = server("github-mcp-server", "f", missing("zz"), Err(NoSwitch::SameName));
-        gh.origin = Origin::BuiltIn;
-        claude.servers.push(gh);
-        let mut agy = inv("antigravity");
-        agy.unreadable.push((PathBuf::from("q"), "Bad.".into()));
-        let titles: Vec<String> = items(&[agy, claude], &Signals::default())
-            .into_iter()
-            .map(|i| i.title)
-            .collect();
-        assert_eq!(
-            titles,
-            [
-                "Claude Code's MCP server github-mcp-server can't start",
-                "Antigravity's q can't be read"
             ]
         );
     }

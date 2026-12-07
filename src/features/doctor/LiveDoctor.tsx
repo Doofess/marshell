@@ -3,7 +3,7 @@ import type { ConfigPreview } from "../../generated/ConfigPreview";
 import type { DoctorSummary } from "../../generated/DoctorSummary";
 import type { Endpoint } from "../../generated/Endpoint";
 import type { SessionInfo } from "../../generated/SessionInfo";
-import { applyFix, doctorReport, keepDoctorItem, lastFix, measureMcpServers, planFix, runCliDoctors, runDoctor, undoDifferences, undoFix } from "../../lib/api/doctor";
+import { applyFix, doctorReport, lastFix, measureMcpServers, planFix, runCliDoctors, runDoctor, undoDifferences, undoFix } from "../../lib/api/doctor";
 import { ApiError } from "../../lib/api/client";
 import { useDialogFocus } from "../../lib/useDialogFocus";
 import { useCoverPage } from "../browser/pageCover";
@@ -14,8 +14,7 @@ import { cliDoneAnnouncement } from "./cliDoctors";
 import { measureDoneAnnouncement } from "./measure";
 import { useClickRun } from "./useClickRun";
 import { planRestarts, skippedReceipt } from "./doctorRestart";
-import { checkDoneAnnouncement, fixAnnouncement, onRunAnswer, onSummary, rowFocusGone, RUN_STOPPED, RUN_STOPPED_ANNOUNCEMENT, undoRefusedAnnouncement, watchFrom } from "./doctorUi";
-import { keepDone, keepFocusKey, keepFocusLost, pressKeep } from "./keep";
+import { checkDoneAnnouncement, fixAnnouncement, focusLost, onRunAnswer, onSummary, rowFocusGone, RUN_STOPPED, RUN_STOPPED_ANNOUNCEMENT, undoRefusedAnnouncement, watchFrom } from "./doctorUi";
 import { selectedFixable } from "./report";
 import type { DoctorItem, DoctorOpen } from "./types";
 import { DifferencesSheet, FixSheet } from "./FixSheet";
@@ -49,10 +48,7 @@ export type LiveDoctorProps = {
 export function LiveDoctor({ endpoint, summary, infos, isWorking, actions, announce, onOpenAgents, onOpenFile, onClose }: LiveDoctorProps) {
   const [m, dispatch] = useReducer(doctorReducer, INITIAL_DOCTOR);
   const [diff, setDiff] = useState<ConfigPreview | null>(null);
-  const [keeping, setKeeping] = useState<string>();
-  const [keepError, setKeepError] = useState<string>();
-  // The mark of the button a press swapped away (`keepFocusKey`), until the report that holds its successor is shown.
-  const keepFocus = useRef<{ key: string; id: string }>(undefined);
+  const [acting, setActing] = useState<string>();
   // The item of the row that held the focus when the page's check ended, until its report is shown.
   const checkFocus = useRef<string>(undefined);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -153,7 +149,7 @@ export function LiveDoctor({ endpoint, summary, infos, isWorking, actions, annou
 
   useEffect(() => react(), [summary, react]);
 
-  // The CLI doctors and Measure: each button stays busy from the click until the report carries a newer run.
+  // The harness doctors and Measure: each button stays busy from the click until the report carries a newer run.
   const cli = useClickRun({
     endpoint,
     report: m.report,
@@ -164,7 +160,7 @@ export function LiveDoctor({ endpoint, summary, infos, isWorking, actions, annou
     load,
     announce,
     done: cliDoneAnnouncement,
-    failed: (e) => `Couldn't run the CLI doctors: ${e}`,
+    failed: (e) => `Couldn't run the harness doctors: ${e}`,
   });
   const measure = useClickRun({
     endpoint,
@@ -179,49 +175,19 @@ export function LiveDoctor({ endpoint, summary, infos, isWorking, actions, annou
     failed: (e) => `Couldn't measure the MCP servers: ${e}`,
   });
 
-  // Keep my file and Stop keeping write nothing of the CLI's: the core remembers the choice and asks for a new run.
-  const keep = async (item: DoctorItem) => {
-    if (!endpoint || !item.action || keeping || m.phase === "fixing") return;
-    // Use this copy's text writes the doc, so it goes through the fix sheet: the plan, Apply, Reload and Undo are the Doctor's own.
-    if (item.action === "useCopy") {
-      setKeepError(undefined);
-      setKeeping(item.id);
-      try {
-        dispatch({ type: "planned", plan: await planFix(endpoint, [`libadopt.${item.id.slice("libdrift.".length)}`]) });
-      } catch (e) {
-        announce(`Couldn't prepare the fix: ${message(e)}`);
-        void run();
-      }
-      setKeeping(undefined);
-      return;
+  // A row's own button. Use this copy's text writes the doc, so it goes through the fix sheet: the plan, Apply, Reload and
+  // Undo are the Doctor's own.
+  const act = async (item: DoctorItem) => {
+    if (!endpoint || item.action !== "useCopy" || acting || m.phase === "fixing") return;
+    setActing(item.id);
+    try {
+      dispatch({ type: "planned", plan: await planFix(endpoint, [`libadopt.${item.id.slice("libdrift.".length)}`]) });
+    } catch (e) {
+      announce(`Couldn't prepare the fix: ${message(e)}`);
+      void run();
     }
-    setKeepError(undefined);
-    setKeeping(item.id);
-    // Set before the request: the new report can be shown before the reply is handled, and the focus effect runs once
-    // per report. Until the row is gone the effect leaves this alone.
-    keepFocus.current = { key: keepFocusKey(item), id: item.id };
-    const r = await pressKeep(() => keepDoctorItem(endpoint, item.id, item.action === "keep"), load);
-    setKeeping(undefined);
-    if (!r.ok) {
-      keepFocus.current = undefined;
-      setKeepError(r.message);
-      announce(r.message);
-      return;
-    }
-    announce(keepDone(item.action));
+    setActing(undefined);
   };
-
-  // A press swaps the row for its other form. The pressed button is gone with it, so the focus goes to the button that
-  // took its place, unless the person has moved the focus somewhere else in the meantime.
-  useEffect(() => {
-    const want = keepFocus.current;
-    // Until the new report is shown the pressed row is still there, with the focus on its button.
-    if (!want || !m.report || m.report.items.some((i) => i.id === want.id)) return;
-    keepFocus.current = undefined;
-    if (!keepFocusLost(document.activeElement, document.body, root.current)) return;
-    const next = [...(root.current?.querySelectorAll<HTMLElement>("[data-doctor-keep]") ?? [])].find((b) => b.dataset.doctorKeep === want.key);
-    (next ?? root.current)?.focus();
-  }, [m.report]);
 
   // A check that ends replaces the rows. When the row that held the focus is not in the new report, the focus goes to the
   // report's status line rather than to nothing, unless the person has moved it meanwhile (review of #309).
@@ -229,7 +195,7 @@ export function LiveDoctor({ endpoint, summary, infos, isWorking, actions, annou
     const was = checkFocus.current;
     checkFocus.current = undefined;
     if (!m.report || !rowFocusGone(was, m.report)) return;
-    if (!keepFocusLost(document.activeElement, document.body, root.current)) return;
+    if (!focusLost(document.activeElement, document.body, root.current)) return;
     root.current?.querySelector<HTMLElement>("[data-doctor-status]")?.focus();
   }, [m.report]);
 
@@ -338,9 +304,8 @@ export function LiveDoctor({ endpoint, summary, infos, isWorking, actions, annou
         onOpenAgents={onOpenAgents}
         onOpenFile={onOpenFile}
         onRestart={() => void restart()}
-        onKeep={(item) => void keep(item)}
-        keeping={keeping}
-        keepError={keepError}
+        onAction={(item) => void act(item)}
+        acting={acting}
       />
       {m.plan && (
         <div className="live-doctor__sheet">

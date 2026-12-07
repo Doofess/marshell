@@ -262,7 +262,6 @@ fn first_paragraph(text: &str) -> String {
 struct Parsed {
     name: String,
     listed_chars: usize,
-    first_line_chars: usize,
     hidden: bool,
 }
 
@@ -289,7 +288,6 @@ fn parse_skill(folder: &str, file: &Path) -> Option<Parsed> {
     Some(Parsed {
         name,
         listed_chars: description.chars().count() + when,
-        first_line_chars: description.lines().next().unwrap_or("").chars().count(),
         hidden: meta.hidden,
     })
 }
@@ -329,7 +327,6 @@ fn skills_in(
             origin: origin.clone(),
             state: SkillState::Ok,
             listed_chars: p.listed_chars,
-            first_line_chars: p.first_line_chars,
             name_only: ov.contains(&"name-only"),
             off: ov.contains(&"off"),
             // "user-invocable-only" keeps the skill out of the model's listing, as `disable-model-invocation` does.
@@ -559,8 +556,6 @@ pub fn inventory(roots: &ExtRoots, projects: &[PathBuf], command: &dyn Fn(&str) 
         found: true,
         caps: Caps {
             per_skill: Some(PER_SKILL_CAP),
-            listing_first_line_over: None,
-            listing_named_over: None,
         },
         servers,
         skills,

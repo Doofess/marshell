@@ -57,7 +57,7 @@ const AGENTS: [&str; 3] = ["claude", "codex", "antigravity"];
 
 /// `POST /v1/doctor/run`: opening the Doctor and Run again. It joins a run that is going rather than queueing another,
 /// unless a file that run read has changed since (#309): the side pane's save, an apply, an Instructions write and an
-/// outside editor ask for no run themselves. What Marshell's Doctor changes (a fix, an undo, Keep my file) asks for its
+/// outside editor ask for no run themselves. What Marshell's Doctor changes (a fix, an undo) asks for its
 /// own run with `request_run`.
 pub async fn run(State(st): State<AppState>) -> (StatusCode, Json<DoctorSummary>) {
     let asked = st.clone();
@@ -200,7 +200,7 @@ pub(crate) fn request_cli_run(st: &AppState) {
                 cli.checked_at_ms = Some(now_ms());
             }
             // The old findings stay, and the flag still clears below.
-            Err(e) => tracing::warn!("the CLI doctors' run failed: {e}"),
+            Err(e) => tracing::warn!("the harness doctors' run failed: {e}"),
         }
         // `running` goes true here, before `cli_running` goes false.
         request_run(&st);
@@ -269,7 +269,7 @@ type ReadFacts = Arc<dyn Fn(&AppState) -> Gathered + Send + Sync>;
 /// What a request does when a run is going.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WhileRunning {
-    /// One more run follows it: something changed after the run may have read it (a fix, an undo, Keep my file, the CLI
+    /// One more run follows it: something changed after the run may have read it (a fix, an undo, the harness
     /// doctors' or a measurement's results).
     Follow,
     /// The request is answered by the run that is going: opening the Doctor and Run again changed nothing (#309).
