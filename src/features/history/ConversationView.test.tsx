@@ -365,8 +365,20 @@ describe("ConversationView resume confirm and Fork", () => {
     expect(html(codex, { editor: "delete" })).toContain("Delete Marshell&#x27;s copy of “Fix the invoice rounding”? Codex&#x27;s own file is not touched.");
     for (const editor of [undefined, "rename", "delete"] as const) expect(html(codex, editor ? { editor } : {})).not.toContain("Claude Code");
   });
-  it("has no words of its own for Qwen Code, a recognised harness since #360", () => {
-    expect(html(conv([], { agent: "qwen" }), { editor: "delete" })).not.toContain("Qwen Code");
-  });
-
+  // An older Marshell kept Qwen Code's and Copilot CLI's conversations; recognised harnesses since #359 and #360, they are
+  // still never named as Claude Code, and get no Fork, which works only for Claude Code.
+  for (const [agent, name] of [
+    ["qwen", "Qwen Code"],
+    ["copilot", "Copilot CLI"],
+  ] as const) {
+    it(`names ${name}, not Claude Code, in an older ${name} conversation's notices and editors`, () => {
+      const c = conv([], { agent, limited: true, version: "1.0.0" });
+      expect(html(c)).toContain(`Status limited: ${name} 1.0.0 saved this conversation, and Marshell hasn&#x27;t been tested with that version. Some parts may be missing.`);
+      expect(html({ ...c, version: undefined })).toContain(`Status limited: this conversation has no ${name} version, so some parts may be missing.`);
+      expect(html(c, { editor: "rename" })).toContain("Leave empty to use the first prompt.");
+      expect(html(c, { editor: "delete" })).toContain(`${name}&#x27;s own file is not touched.`);
+      expect(html(c)).not.toContain(">Fork<");
+      for (const editor of [undefined, "rename", "delete"] as const) expect(html(c, editor ? { editor } : {})).not.toContain("Claude Code");
+    });
+  }
 });

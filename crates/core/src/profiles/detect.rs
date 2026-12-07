@@ -320,7 +320,6 @@ pub fn agent_command(agent: &str) -> Option<&'static str> {
         "claude" => Some("claude"),
         "codex" => Some("codex"),
         "antigravity" => Some("agy"),
-        "qwen" => Some("qwen"),
         _ => None,
     }
 }
@@ -401,7 +400,6 @@ pub(crate) fn adapter_of_exe(name: &str) -> Option<&'static str> {
         "claude" => Some("claude"),
         "codex" => Some("codex"),
         "agy" => Some("antigravity"),
-        "qwen" => Some("qwen"),
         _ if name.starts_with("codex-") => Some("codex"),
         _ => None,
     }
@@ -420,13 +418,13 @@ pub(crate) fn adapter_of_package(name: &str) -> Option<&'static str> {
     match name {
         "@anthropic-ai/claude-code" => Some("claude"),
         "@openai/codex" => Some("codex"),
-        "@qwen-code/qwen-code" => Some("qwen"),
         _ => None,
     }
 }
 
-/// The adapter agent a node-run command line (its words, quotes removed) starts: the program is `node` and one of its
-/// words is a script of Qwen Code or of Claude Code's npm package.
+/// The agent a node-run command line (its words, quotes removed) starts: the program is `node` and one of its words is a
+/// script of Qwen Code or of Claude Code's npm package. Detection only: Qwen Code is a recognised harness (#360), and
+/// its node processes name no program the recognised table could match.
 /// - Qwen Code: the npm package (`...\@qwen-code\qwen-code\...`) or the standalone install (`...\qwen-code\lib\cli-entry.js`
 ///   or `...\qwen-code\lib\cli.js`, where the launcher's path may hold `bin\..\`).
 /// - Claude Code: the npm package's `...\@anthropic-ai\claude-code\cli.js`, which the `claude` shim runs in Git Bash or cmd.
@@ -1904,6 +1902,21 @@ mod tests {
             }
             assert_eq!(agent_in(&["pwsh".into(), agent.into()], None).as_deref(), Some(agent));
             assert_eq!(agent_in(&[], Some(package)).as_deref(), Some(agent));
+        }
+    }
+
+    /// No recognised harness has an adapter's command, program or package (#359, #360): the recognised table alone
+    /// names them, and detection goes through its rows.
+    #[test]
+    fn no_recognised_harness_is_an_adapter() {
+        for r in crate::agents::recognised::RECOGNISED {
+            assert_eq!(agent_command(r.id), None, "{}", r.id);
+            for name in r.commands.iter().chain(r.exe_names) {
+                assert_eq!(adapter_of_exe(name), None, "{} {name}", r.id);
+            }
+            for package in r.packages {
+                assert_eq!(adapter_of_package(package), None, "{} {package}", r.id);
+            }
         }
     }
 

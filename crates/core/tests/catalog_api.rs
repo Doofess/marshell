@@ -295,6 +295,34 @@ async fn qwen_is_found_by_the_recognised_table() {
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
+/// The PATH of `a_standalone_qwen_is_found_in_its_install_folder`: one empty folder.
+static EMPTY_PATH: std::sync::OnceLock<std::ffi::OsString> = std::sync::OnceLock::new();
+
+/// #360: Qwen Code's standalone install puts `%LOCALAPPDATA%\qwen-code\bin\qwen.cmd`, which may not be on the PATH a
+/// tab gets (`docs/research/2026-10-25-agent-and-tool-cli-manifests.md`). The recognised row finds it there, as Copilot
+/// CLI's finds its winget folder.
+#[tokio::test]
+async fn a_standalone_qwen_is_found_in_its_install_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let empty = root.path().join("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    EMPTY_PATH.set(std::env::join_paths([&empty]).unwrap()).unwrap();
+
+    let (keep, app) = copilot_app(|| EMPTY_PATH.get().cloned());
+    let (_, catalog) = get(&app, "/v1/agents/catalog").await;
+    assert_eq!(entry(&catalog, "qwen")["found"], json!(false), "{catalog}");
+
+    folder_with(&keep.path().join("local"), &["qwen-code", "bin"], "qwen.cmd");
+    let (status, catalog) = get(&app, "/v1/agents/catalog").await;
+    assert_eq!(status, StatusCode::OK, "{catalog}");
+    let qwen = entry(&catalog, "qwen");
+    assert_eq!(
+        (qwen["found"].clone(), qwen["version"].clone()),
+        (json!(true), Value::Null),
+        "{catalog}"
+    );
+}
+
 /// The PATH of `cursor_is_not_looked_for_past_grok`: Grok Build's `.grok\bin`, then an unrelated `agent`.
 static GROK_FIRST: std::sync::OnceLock<std::ffi::OsString> = std::sync::OnceLock::new();
 

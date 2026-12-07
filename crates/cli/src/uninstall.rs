@@ -1567,15 +1567,10 @@ mod tests {
         let f = installed(ORIGINAL);
         for agent in ["qwen", "copilot"] {
             for bytes in [marshell_core::agents::skill::SKILL_TEXT.as_bytes(), b"mine"] {
-                // The skill table names no Copilot CLI path since #359: an older Marshell wrote it there.
-                let path = if agent == "copilot" {
-                    let path = f.user_home.join(".copilot/skills/marshell/SKILL.md");
-                    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-                    std::fs::write(&path, bytes).unwrap();
-                    path
-                } else {
-                    put_skill(&f, agent, bytes)
-                };
+                // The skill table names neither path since #359 and #360: an older Marshell wrote each there.
+                let path = f.user_home.join(format!(".{agent}/skills/marshell/SKILL.md"));
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, bytes).unwrap();
                 let (code, out) = run_with(&f, "", true);
                 assert_eq!(code, 0, "{agent}: {out}");
                 assert_eq!(std::fs::read(&path).unwrap(), bytes, "{agent}: {out}");

@@ -2,6 +2,7 @@ import type { Client } from "../../generated/Client";
 import type { ImportStatus } from "../../generated/ImportStatus";
 import type { HistoryEntry } from "../../generated/HistoryEntry";
 import type { HistoryQuery } from "../../generated/HistoryQuery";
+import { agentLabel } from "../sessions/sessionActions";
 import type { HistoryFilters } from "./HistoryView";
 
 const DAY_MS = 86_400_000;
@@ -107,8 +108,8 @@ export function clientMark(c: Client): string | null {
 }
 
 const AGENT_NAMES: Record<string, string> = { claude: "Claude Code", codex: "Codex CLI" };
-/** An agent's name in the Agent filter; an agent not named here shows its id. */
-export const historyAgentLabel = (agent: string): string => AGENT_NAMES[agent] ?? agent;
+/** An agent's name in the Agent filter; any other is the app's own name for it (`agentLabel`: an older Marshell's Qwen Code and Copilot CLI conversations), else its id. */
+export const historyAgentLabel = (agent: string): string => AGENT_NAMES[agent] ?? agentLabel(agent);
 
 /** The progress line while the import copies files; null when it isn't copying (or not yet known). */
 export const importLine = (s: ImportStatus | null): string | null =>

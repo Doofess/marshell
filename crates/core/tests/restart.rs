@@ -253,11 +253,11 @@ fn folder_with(root: &Path, segments: &[&str], file: &str) -> std::path::PathBuf
     dir
 }
 
-/// Starts a Copilot CLI tab on the printer, wide enough that the line never wraps, and waits for `program` on screen.
-async fn starts_copilot_as(state: &AppState, work: &Path, program: &Path) {
+/// Starts an `agent` tab on the printer, wide enough that the line never wraps, and waits for `program` on screen.
+async fn starts_agent_as(state: &AppState, agent: &str, work: &Path, program: &Path) {
     let app = router(state.clone());
     let body = serde_json::json!({
-        "cols": 400, "rows": 24, "profile_id": "printer", "cwd": work.to_string_lossy(), "agent": "copilot",
+        "cols": 400, "rows": 24, "profile_id": "printer", "cwd": work.to_string_lossy(), "agent": agent,
     });
     let (status, text) = try_create(&app, body).await;
     assert_eq!(status, StatusCode::OK, "{text}");
@@ -283,7 +283,7 @@ async fn copilot_starts_by_the_path_found_past_the_shim() {
     let real = folder_with(root.path(), &["npm"], "copilot.cmd");
     SHIM_FIRST.set(std::env::join_paths([&shim, &real]).unwrap()).unwrap();
     let state = searching_state(home.path(), || SHIM_FIRST.get().cloned(), &root.path().join("local"));
-    starts_copilot_as(&state, work.path(), &real.join("copilot.cmd")).await;
+    starts_agent_as(&state, "copilot", work.path(), &real.join("copilot.cmd")).await;
 }
 
 /// #359: Copilot CLI's winget install is found in `%LOCALAPPDATA%\GitHubCopilotCLI` when the PATH has only the shim,
@@ -300,7 +300,28 @@ async fn copilot_starts_from_its_winget_folder_when_path_has_only_the_shim() {
     let winget = folder_with(&local, &["GitHubCopilotCLI"], "copilot.exe");
     SHIM_ONLY.set(std::env::join_paths([&shim]).unwrap()).unwrap();
     let state = searching_state(home.path(), || SHIM_ONLY.get().cloned(), &local);
-    starts_copilot_as(&state, work.path(), &winget.join("copilot.exe")).await;
+    starts_agent_as(&state, "copilot", work.path(), &winget.join("copilot.exe")).await;
+}
+
+/// The PATH of `qwen_starts_from_its_standalone_folder_when_path_has_none`: one empty folder.
+static NO_QWEN: std::sync::OnceLock<std::ffi::OsString> = std::sync::OnceLock::new();
+
+/// #360: a standalone Qwen Code is found in `%LOCALAPPDATA%\qwen-code\bin` when the PATH has no `qwen`, and its tab
+/// starts by that path, since the bare word would run nothing.
+#[tokio::test]
+async fn qwen_starts_from_its_standalone_folder_when_path_has_none() {
+    let (home, work, root) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    let empty = root.path().join("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    let local = root.path().join("local");
+    let standalone = folder_with(&local, &["qwen-code", "bin"], "qwen.cmd");
+    NO_QWEN.set(std::env::join_paths([&empty]).unwrap()).unwrap();
+    let state = searching_state(home.path(), || NO_QWEN.get().cloned(), &local);
+    starts_agent_as(&state, "qwen", work.path(), &standalone.join("qwen.cmd")).await;
 }
 
 fn api(method: &str, path: &str, body: Option<serde_json::Value>) -> Request<Body> {

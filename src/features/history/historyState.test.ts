@@ -160,8 +160,9 @@ describe("where a conversation ran", () => {
   it("names the agents", () => {
     expect(historyAgentLabel("claude")).toBe("Claude Code");
     expect(historyAgentLabel("codex")).toBe("Codex CLI");
-    // A recognised harness since #360: an older Marshell's Qwen Code conversations show its id.
-    expect(historyAgentLabel("qwen")).toBe("qwen");
+    // Recognised harnesses since #359 and #360, whose conversations an older Marshell kept: each by its own name.
+    expect(historyAgentLabel("qwen")).toBe("Qwen Code");
+    expect(historyAgentLabel("copilot")).toBe("Copilot CLI");
     expect(historyAgentLabel("other")).toBe("other");
   });
   it("words the import's progress, or says nothing when it isn't copying", () => {

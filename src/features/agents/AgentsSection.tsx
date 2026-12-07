@@ -174,12 +174,6 @@ function AgentList({ setup, agent, liveStatus, error, on, skill, distros, offer,
       <p className={orphaned ? "agents-dialog__warning" : "agents-dialog__line"} dir="auto">
         {setupLine(setup)}
       </p>
-      {/* Why the CLI wasn't found, when the core knows more than that it isn't on PATH. Its own sentence, shown as sent. */}
-      {!setup.found && setup.not_found_note !== undefined && (
-        <p className="agents-dialog__line" dir="auto">
-          {setup.not_found_note}
-        </p>
-      )}
       {agent === "codex" && setup.found && setup.trust && <TrustLine trust={setup.trust} />}
       {skill && setup.found && <SkillRow agent={agent} setup={setup} flow={skill.flow} on={skill.on} />}
       {/* Antigravity's hooks and its status line live in two files; both are named. */}

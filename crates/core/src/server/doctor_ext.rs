@@ -460,7 +460,8 @@ mod tests {
     #[test]
     fn json_adds_merge_per_list() {
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("settings.json");
+        // A file in a CLI's own folder under the home, so its edits are User scope.
+        let file = dir.path().join(".claude").join("settings.json");
         let text = "{\n  \"mcp\": { \"excluded\": [\"old\"] }\n}\n";
         write(&file, text);
         let switches = [

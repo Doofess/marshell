@@ -1,5 +1,6 @@
 import { DiffView } from "../../components/DiffView/DiffView";
 import type { Conversation } from "../../generated/Conversation";
+import { agentLabel } from "../sessions/sessionActions";
 import { editDiff, filesChanged } from "./changedFiles";
 
 /** The note and the empty line, per agent: each names the tools whose edits the transcript records. */
@@ -15,6 +16,14 @@ const COPY: Record<string, { note: string; none: string }> = {
   },
 };
 
+/** Any other agent's copy (an older Marshell's Qwen Code and Copilot CLI conversations): named as itself, with no tools, since Marshell no longer reads its transcript. */
+const otherCopy = (agent: string) => {
+  const name = agentLabel(agent);
+  return {
+    note: `Only the edits Marshell recorded from ${name} are listed. Changes made through shell commands, such as sed or a code generator, aren't.`,
+    none: `${name} didn't edit any files in this conversation.`,
+  };
+};
 
 /** `+3 −1`, with an en dash for a count the transcript didn't give. */
 const counts = (added: number | null, removed: number | null) => `+${added ?? "–"} −${removed ?? "–"}`;
@@ -25,7 +34,7 @@ const counts = (added: number | null, removed: number | null) => `+${added ?? "�
  */
 export function FilesChanged({ conversation, onGoToTurn }: { conversation: Conversation; onGoToTurn: (turn: number) => void }) {
   const files = filesChanged(conversation);
-  const copy = COPY[conversation.agent] ?? CLAUDE_COPY;
+  const copy = COPY[conversation.agent] ?? otherCopy(conversation.agent);
   return (
     <section className="files" aria-label="Files changed">
       <h3 className="files__heading">{files.length === 1 ? "1 file changed" : `${files.length} files changed`}</h3>
