@@ -360,4 +360,10 @@ describe("SessionRow: a recognised harness has no status", () => {
       expect(html, density).toContain('aria-label="api, my-app. Grok."');
     }
   });
+  it("never works its mark, so Aider and Crush never run the generic mark's loop meant for the person's own agents", () => {
+    for (const agent of ["grok", "aider", "crush"]) {
+      const html = renderToStaticMarkup(<SessionRow row={{ ...recognised, agent: agent === "grok" ? "grok" : "generic", agentName: agent }} density="comfortable" />);
+      expect(html, agent).not.toContain("data-working");
+    }
+  });
 });

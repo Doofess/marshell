@@ -10,6 +10,7 @@ import type { SessionKind } from "./kinds";
 const table = readFileSync(new URL("../../../crates/core/src/agents/recognised.rs", import.meta.url), "utf8");
 const colours = readFileSync(new URL("./agent-colors.css", import.meta.url), "utf8");
 const markCss = readFileSync(new URL("./AgentMark.css", import.meta.url), "utf8");
+const motion = readFileSync(new URL("../../styles/motion.css", import.meta.url), "utf8");
 
 /** Each `harness("id", "name", "cli", "mark")` in the table. */
 const RECOGNISED = [...table.matchAll(/harness\("([^"]+)", "([^"]+)", "([^"]+)", "([^"]+)"\)/g)].map(([, id, name, , mark]) => ({ id: id!, name: name!, mark: mark! }));
@@ -26,11 +27,19 @@ describe("the recognised harnesses' marks (#361)", () => {
       expect(html).toContain(`aria-label="${name}"`);
       expect(colours).toMatch(new RegExp(String.raw`\[data-agent="${mark}"\][^{]*\{[^}]*--agent:\s*var\(--brand-`));
     });
-    // The working loops themselves are #364's to remove; this only checks a still mark carries no moving parts.
-    it(`draws ${id}'s still mark with no moving parts`, () => {
-      const html = renderToStaticMarkup(<AgentMark agent={mark as SessionKind} label={name} />);
-      expect(html).not.toContain("data-working");
-      expect(html).not.toMatch(/agent-mark__(charge|pieces|cursor|parts|leg)/);
+    // A recognised harness has no status (#364), so its mark never works: no loop in motion.css and no moving part in the markup,
+    // even when a caller passes `working`. Aider and Crush draw the generic mark, whose loop belongs to the person's own agents:
+    // their rows have no status, so nothing ever hands them `working` (SessionRow.test.tsx).
+    it(`draws ${id}'s mark still, even when told it is working`, () => {
+      for (const working of [false, true]) {
+        const html = renderToStaticMarkup(<AgentMark agent={mark as SessionKind} label={name} working={working} />);
+        if (mark === "generic" && working) continue;
+        expect(html, `${mark} working=${working}`).not.toContain("data-working");
+        expect(html, `${mark} working=${working}`).not.toMatch(/agent-mark__(charge|pieces|cursor|parts|leg)/);
+      }
+    });
+    it.skipIf(mark === "generic")(`gives ${id}'s mark no working rule in motion.css`, () => {
+      expect(motion).not.toContain(`data-agent="${mark}"`);
     });
     it(`draws ${id}'s mark in forced colours: one current colour, never a literal one or an opt-out`, () => {
       const html = renderToStaticMarkup(<AgentMark agent={mark as SessionKind} label={name} />);
