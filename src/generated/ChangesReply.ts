@@ -49,4 +49,12 @@ head: string | null,
 /**
  * The pull request's base branch, when GitHub has it and this checkout does not.
  */
-pr_base_unfetched: string | null, };
+pr_base_unfetched: string | null, 
+/**
+ * The tab's directory as its shell reported it (`FileList::shown`). On Refused, `folder` is this text too.
+ */
+shown?: string, 
+/**
+ * One plain sentence when the tab's directory is gone and the checkout is the folder it started in.
+ */
+note?: string, };

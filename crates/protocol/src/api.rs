@@ -1136,6 +1136,15 @@ pub struct FileList {
     pub files: Vec<String>,
     /// True when the list was cut short at the file cap or the time limit.
     pub truncated: bool,
+    /// The tab's directory as its shell reported it, however the core opened it (a WSL shell's `/home/me` is read
+    /// through its share, and `/mnt/d/x` through `D:\x`). The launch folder's text when the reported one is gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub shown: Option<String>,
+    /// One plain sentence when the tab's directory is gone and the root is the folder it started in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub note: Option<String>,
 }
 
 /// POST /v1/sessions/{tab}/tree body: the folders of the session's project to list, one level each.
@@ -1168,6 +1177,14 @@ pub struct TreeReply {
     /// The files the checkout has changed, for the tree's marks.
     #[serde(default)]
     pub changes: Vec<ChangeMark>,
+    /// As `FileList::shown`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub shown: Option<String>,
+    /// As `FileList::note`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub note: Option<String>,
 }
 
 /// How a file differs from the base.
@@ -1255,6 +1272,14 @@ pub struct ChangesReply {
     pub head: Option<String>,
     /// The pull request's base branch, when GitHub has it and this checkout does not.
     pub pr_base_unfetched: Option<String>,
+    /// The tab's directory as its shell reported it (`FileList::shown`). On Refused, `folder` is this text too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub shown: Option<String>,
+    /// One plain sentence when the tab's directory is gone and the checkout is the folder it started in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub note: Option<String>,
 }
 
 /// A changed file, marked in the file tree.
@@ -1875,6 +1900,14 @@ pub struct SearchReply {
     pub files: Vec<SearchFile>,
     /// Why the search stopped before it had read everything. Null when it finished.
     pub cut: Option<SearchCut>,
+    /// As `FileList::shown`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub shown: Option<String>,
+    /// As `FileList::note`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub note: Option<String>,
 }
 
 /// What stopped a search early.

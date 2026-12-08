@@ -12,6 +12,7 @@ use super::files::{
     refused_except_wsl_with, row_of, strip_verbatim,
 };
 use super::ignores::Ignores;
+use super::place::place_of;
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -302,25 +303,29 @@ pub async fn tree(State(st): State<AppState>, Path(tab): Path<String>, Json(req)
     if req.dirs.is_empty() || req.dirs.len() > MAX_ASKS {
         return (StatusCode::BAD_REQUEST, "Ask for 1 to 64 folders.").into_response();
     }
-    let row = row_of(&st, &tab);
-    let session = st.session(&tab);
-    let reported = session.and_then(|s| s.current_cwd());
-    let marks_state = st.clone();
+    let Some(row) = row_of(&st, &tab) else {
+        return (StatusCode::NOT_FOUND, "This terminal has no folder.").into_response();
+    };
     let done = tokio::task::spawn_blocking(move || {
-        let found = project_root(row.as_ref(), reported)?;
+        let place = place_of(&st, &row);
+        let Some(found) = project_root(&row, &place) else {
+            return Err(place.sentence("Files"));
+        };
         let dirs = tree_with(&found, &req.dirs, &git_tracked);
         // Every reply carries the marks, `same` folders too: an edit leaves its folder's modified time alone.
-        let changes = tree_marks(&marks_state, row.as_ref(), &found);
-        Some(TreeReply {
+        let changes = tree_marks(&st, &row, &found);
+        Ok(TreeReply {
             root: strip_verbatim(found.path()).unwrap_or_default(),
             dirs,
             changes,
+            shown: place.shown().map(str::to_string),
+            note: place.note(),
         })
     })
     .await;
     match done {
-        Ok(Some(reply)) => Json(reply).into_response(),
-        Ok(None) => (StatusCode::NOT_FOUND, "This terminal has no folder.").into_response(),
+        Ok(Ok(reply)) => Json(reply).into_response(),
+        Ok(Err(sentence)) => (StatusCode::NOT_FOUND, sentence).into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }

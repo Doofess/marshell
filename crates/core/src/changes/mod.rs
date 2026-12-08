@@ -615,6 +615,8 @@ fn build_reply(
         reason: None,
         head: check.head_oid.clone(),
         pr_base_unfetched: check.pr_base_unfetched.clone(),
+        shown: None,
+        note: None,
     })
 }
 
