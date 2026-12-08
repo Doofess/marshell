@@ -3,31 +3,73 @@
 //! updates from the shell's and the harness's reports), so a tab with a running process, an ended one that has no
 //! session and the shell panel's shell all answer alike, and no reader keeps a copy of its own.
 //!
-//! The reported text is shown as it was reported. Here it becomes a place this PC may open: a Linux path in a WSL
-//! tab is read through its Windows drive (`/mnt/<drive>/…`) or its distro's share, and a place the core must not
-//! touch (a network path, a device, a link to one) is refused, never replaced by the launch directory.
+//! The answer is a place the core opened, or `Unopenable`: the directory exactly as it was reported and the reason,
+//! as one plain sentence. Nothing else stands in for it silently. The one fallback is the launch directory when the
+//! current one is gone (it is then said, `Open::fell_back`), and when the launch directory is gone too the place is
+//! unopenable for every panel alike.
+//!
+//! On Windows a reported Linux path is made a path this PC opens: `/mnt/<drive>/…` and a Git Bash's `/<drive>/…` go
+//! through their drive, and any other path of a WSL tab through its distro's share. Elsewhere a `/…` path is a local
+//! path as it always was.
 
 use super::AppState;
-use super::files::{Installed, installed_distros, links_refused, off_limits_with};
+use super::files::{Installed, installed_distros, links_refused, off_limits_with, wsl_distro};
 use marshell_protocol::api::SessionInfo;
 use std::path::{Path, PathBuf};
+
+/// Why a reported directory can't be opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Why {
+    /// A network or device path, or a link to one.
+    Network,
+    /// A path in a WSL distro's share, and WSL lists no such distro.
+    DistroNotInstalled,
+    /// A path in a WSL distro's share, and WSL listed no distro at all (it failed or was too slow).
+    WslSilent,
+    /// A path with no form this PC can open: a Linux path in a tab that has no distro, or one that steps up.
+    NotHere,
+    /// A Linux path in a WSL tab whose distro can't be named.
+    NoDistro,
+    /// The directory and the folder the tab started in are both gone.
+    Gone,
+}
+
+impl Why {
+    /// The sentence a person reads, for the panel `panel` ("Files" or "Changes").
+    pub(super) fn sentence(self, shown: &str, panel: &str) -> String {
+        match self {
+            Why::Network => format!("{shown} is on a network share, so {panel} doesn't read it."),
+            Why::DistroNotInstalled => {
+                format!("{shown} is in a WSL distro that isn't installed, so {panel} doesn't read it.")
+            }
+            Why::WslSilent => format!("WSL didn't answer, so {panel} can't read {shown}."),
+            Why::NotHere => format!("{shown} isn't a folder on this PC, so {panel} can't open it."),
+            Why::NoDistro => format!("{panel} can't tell which WSL distro {shown} is in."),
+            Why::Gone => format!("{shown} and the folder this terminal started in no longer exist."),
+        }
+    }
+}
 
 /// Where a tab is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Place {
-    /// A folder the core may open: the tab's current directory, or the launch directory when the current one is gone
-    /// or has no form this PC can open.
+    /// A folder the core opens.
     Open {
         /// The folder as this PC opens it.
         dir: PathBuf,
-        /// The directory as it was reported, for what the person reads.
+        /// The directory as it was reported (the launch directory's text when `fell_back`).
         shown: String,
+        /// The reported directory that is gone, when this is the folder the tab started in instead.
+        fell_back: Option<String>,
     },
-    /// The tab is somewhere the core must not touch: a network or device path, or a link that leads to one.
-    Refused { shown: String },
+    /// The directory, exactly as it was reported, that the core can't open, and why.
+    Unopenable { shown: String, why: Why },
     /// The tab has no directory.
     Nowhere,
 }
+
+/// What a reader says when there is no folder to read.
+pub(super) const NO_FOLDER: &str = "This terminal has no folder.";
 
 impl Place {
     /// The folder, when there is one to open.
@@ -37,55 +79,150 @@ impl Place {
             _ => None,
         }
     }
-}
 
-/// `text` (a directory as a shell reported it) as this PC opens it. A Windows path is its own. A path that starts with
-/// a `/` is a Linux path, and belongs to a WSL tab: `/mnt/<drive>/…` opens through its drive, anything else through the
-/// tab's distro (`distro`, asked only for such a path). None for a Linux path in any other tab, which names nothing on
-/// this PC. It reads the text only.
-fn local_form(text: &str, distro: Option<&dyn Fn() -> Option<String>>) -> Option<PathBuf> {
-    // `//server/share` is a share spelled with slashes: the guard's to refuse, not a Linux path.
-    if !text.starts_with('/') || text.starts_with("//") {
-        return Some(PathBuf::from(text));
-    }
-    let distro = distro?;
-    crate::wsl::to_windows("", text).or_else(|| crate::wsl::to_windows(&distro()?, text))
-}
-
-/// The place `row` is in: its current directory, else where it started. `wsl` is None for a tab that is not a WSL
-/// shell, else it names the distro; `off_limits` says whether a folder may not be touched and `is_dir` whether it is
-/// a folder.
-fn place_with(
-    row: &SessionInfo,
-    wsl: Option<&dyn Fn() -> Option<String>>,
-    off_limits: &dyn Fn(&Path) -> bool,
-    is_dir: &dyn Fn(&Path) -> bool,
-) -> Place {
-    let current = row.current_dir.as_deref().filter(|dir| !dir.is_empty());
-    if let Some(shown) = current
-        && let Some(dir) = local_form(shown, wsl).filter(|dir| dir.is_absolute())
-    {
-        if off_limits(&dir) {
-            return Place::Refused {
-                shown: shown.to_string(),
-            };
+    /// The directory as it was reported, when there is one.
+    pub(super) fn shown(&self) -> Option<&str> {
+        match self {
+            Place::Open { shown, .. } | Place::Unopenable { shown, .. } => Some(shown),
+            Place::Nowhere => None,
         }
-        // A folder that is gone leaves the tab where it started.
-        if is_dir(&dir) {
+    }
+
+    /// The sentence that says the reported directory is gone and its launch folder shows instead, when it is.
+    pub(super) fn note(&self) -> Option<String> {
+        match self {
+            Place::Open {
+                fell_back: Some(gone), ..
+            } => Some(format!(
+                "{gone} no longer exists, so this shows the folder the terminal started in."
+            )),
+            _ => None,
+        }
+    }
+
+    /// The one sentence for a place with no folder to read, for the panel `panel`.
+    pub(super) fn sentence(&self, panel: &str) -> String {
+        match self {
+            Place::Unopenable { shown, why } => why.sentence(shown, panel),
+            _ => NO_FOLDER.to_string(),
+        }
+    }
+}
+
+/// What a tab's directory is read with: the platform, the tab's WSL distro, and the disk. A test hands over its own.
+struct Reading<'a> {
+    /// Whether this PC is Windows, where a reported Linux path is mapped.
+    windows: bool,
+    /// The distro of a WSL tab: None for a tab of any other shell. The closure names it, or None when it can't.
+    wsl: Option<&'a dyn Fn() -> Option<String>>,
+    /// The distros WSL lists as installed.
+    installed: Installed<'a>,
+    /// Whether a link on the way leads somewhere the core may not go.
+    links: &'a dyn Fn(&Path) -> bool,
+    /// Whether the path is a folder.
+    is_dir: &'a dyn Fn(&Path) -> bool,
+}
+
+impl Reading<'_> {
+    /// `text` (a directory as a shell reported it) as this PC opens it. Reads the text only.
+    fn local_form(&self, text: &str) -> Result<PathBuf, Why> {
+        // A Windows path, a share, or any path on a PC that is not Windows is its own.
+        if !self.windows || !text.starts_with('/') || text.starts_with("//") {
+            return Ok(PathBuf::from(text));
+        }
+        let Some(distro) = self.wsl else {
+            // Git Bash's `/c/dev/x` is `C:\dev\x`. Any other path is the shell's own and names nothing here.
+            let drive = text[1..].split('/').next().unwrap_or_default();
+            let is_drive = drive.len() == 1 && drive.as_bytes()[0].is_ascii_alphabetic();
+            return if is_drive {
+                crate::wsl::to_windows("", &format!("/mnt{text}")).ok_or(Why::NotHere)
+            } else {
+                Err(Why::NotHere)
+            };
+        };
+        // `/mnt/<drive>/…` needs no distro. `..` is never followed.
+        if let Some(through_drive) = crate::wsl::to_windows("", text) {
+            return Ok(through_drive);
+        }
+        if text.split('/').any(|part| part == "..") {
+            return Err(Why::NotHere);
+        }
+        let name = distro().ok_or(Why::NoDistro)?;
+        crate::wsl::to_windows(&name, text).ok_or(Why::NotHere)
+    }
+
+    /// Why `dir` may not be touched, or None when it may.
+    fn off_limits(&self, dir: &Path) -> Option<Why> {
+        if !off_limits_with(dir, self.installed, self.links) {
+            return None;
+        }
+        let share = dir.to_str().and_then(wsl_distro);
+        Some(match share {
+            Some(_) if (self.installed)().is_empty() => Why::WslSilent,
+            Some(distro) if !(self.installed)().iter().any(|d| d.eq_ignore_ascii_case(distro)) => {
+                Why::DistroNotInstalled
+            }
+            _ => Why::Network,
+        })
+    }
+
+    /// The place `row` is in: its current directory, else where it started.
+    fn place(&self, row: &SessionInfo) -> Place {
+        let launch = |reported: Option<&str>| {
+            if row.cwd.is_empty() {
+                return match reported {
+                    Some(shown) => Place::Unopenable {
+                        shown: shown.to_string(),
+                        why: Why::Gone,
+                    },
+                    None => Place::Nowhere,
+                };
+            }
+            let dir = PathBuf::from(&row.cwd);
+            if let Some(why) = self.off_limits(&dir) {
+                return Place::Unopenable {
+                    shown: row.cwd.clone(),
+                    why,
+                };
+            }
+            if !(self.is_dir)(&dir) {
+                // The folder the tab started in is gone as well: both are said, with the reported one first.
+                return Place::Unopenable {
+                    shown: reported.unwrap_or(&row.cwd).to_string(),
+                    why: Why::Gone,
+                };
+            }
+            Place::Open {
+                dir,
+                shown: row.cwd.clone(),
+                fell_back: reported.map(str::to_string),
+            }
+        };
+        let Some(shown) = row.current_dir.as_deref().filter(|dir| !dir.is_empty()) else {
+            return launch(None);
+        };
+        let unopenable = |why| Place::Unopenable {
+            shown: shown.to_string(),
+            why,
+        };
+        let dir = match self.local_form(shown) {
+            // Off Windows a `/…` path is absolute by its text (the test hands over `windows: false` on a Windows PC).
+            Ok(dir) if dir.is_absolute() || (!self.windows && shown.starts_with('/')) => dir,
+            Ok(_) => return unopenable(Why::NotHere),
+            Err(why) => return unopenable(why),
+        };
+        if let Some(why) = self.off_limits(&dir) {
+            return unopenable(why);
+        }
+        if (self.is_dir)(&dir) {
             return Place::Open {
                 dir,
                 shown: shown.to_string(),
+                fell_back: None,
             };
         }
-    }
-    let launch = PathBuf::from(&row.cwd);
-    match (row.cwd.is_empty(), off_limits(&launch)) {
-        (true, _) => Place::Nowhere,
-        (false, true) => Place::Refused { shown: row.cwd.clone() },
-        (false, false) => Place::Open {
-            dir: launch,
-            shown: row.cwd.clone(),
-        },
+        // The folder is gone: the tab shows where it started, and says so, when that is still there.
+        launch(Some(shown))
     }
 }
 
@@ -101,13 +238,14 @@ pub(super) fn place_of(st: &AppState, row: &SessionInfo) -> Place {
         let profile = profile.as_ref()?;
         crate::wsl::distro_of_argv(&profile.command).or_else(crate::wsl::default_distro)
     };
-    let installed: Installed = &installed_distros;
-    place_with(
-        row,
-        profile.as_ref().map(|_| &distro as &dyn Fn() -> Option<String>),
-        &|dir| off_limits_with(dir, installed, &links_refused),
-        &|dir| dir.is_dir(),
-    )
+    Reading {
+        windows: cfg!(windows),
+        wsl: profile.as_ref().map(|_| &distro as &dyn Fn() -> Option<String>),
+        installed: &installed_distros,
+        links: &links_refused,
+        is_dir: &|dir| dir.is_dir(),
+    }
+    .place(row)
 }
 
 #[cfg(test)]
@@ -146,51 +284,123 @@ mod tests {
         }
     }
 
-    /// The guard with these distros installed and no link anywhere, and every absolute path a folder: nothing here
-    /// touches a disk or a share.
-    fn place(row: &SessionInfo, wsl: Option<&str>, installed: &[&str]) -> Place {
-        let list = || installed.iter().map(|d| d.to_string()).collect();
-        let distro = || wsl.map(str::to_string);
-        place_with(
-            row,
-            wsl.map(|_| &distro as &dyn Fn() -> Option<String>),
-            &|dir| off_limits_with(dir, &list, &|_| false),
-            &|_| true,
-        )
+    /// A PC with these distros installed, no link anywhere and these folders (every absolute path when `only` is None).
+    struct Pc<'a> {
+        windows: bool,
+        installed: Vec<&'a str>,
+        wsl: Option<Option<&'a str>>,
+        only: Option<Vec<&'a str>>,
+    }
+
+    impl<'a> Pc<'a> {
+        fn windows() -> Self {
+            Pc {
+                windows: true,
+                installed: Vec::new(),
+                wsl: None,
+                only: None,
+            }
+        }
+        fn installed(mut self, distros: &[&'a str]) -> Self {
+            self.installed = distros.to_vec();
+            self
+        }
+        /// The tab is a WSL shell in this distro (None: one whose distro can't be named).
+        fn wsl(mut self, distro: Option<&'a str>) -> Self {
+            self.wsl = Some(distro);
+            self
+        }
+        fn folders(mut self, only: &[&'a str]) -> Self {
+            self.only = Some(only.to_vec());
+            self
+        }
+        fn place(&self, row: &SessionInfo) -> Place {
+            let list = || self.installed.iter().map(|d| d.to_string()).collect();
+            let name = self.wsl.flatten().map(str::to_string);
+            let distro = || name.clone();
+            Reading {
+                windows: self.windows,
+                wsl: self.wsl.map(|_| &distro as &dyn Fn() -> Option<String>),
+                installed: &list,
+                links: &|_| false,
+                is_dir: &|dir| {
+                    self.only
+                        .as_ref()
+                        .is_none_or(|only| only.iter().any(|d| Path::new(d) == dir))
+                },
+            }
+            .place(row)
+        }
     }
 
     fn open(dir: &str, shown: &str) -> Place {
         Place::Open {
             dir: PathBuf::from(dir),
             shown: shown.into(),
+            fell_back: None,
+        }
+    }
+
+    fn unopenable(shown: &str, why: Why) -> Place {
+        Place::Unopenable {
+            shown: shown.into(),
+            why,
         }
     }
 
     #[test]
     fn a_tab_is_where_it_reported_and_not_where_it_started() {
         let tab = row(r"C:\work", Some(r"C:\work\src"));
-        assert_eq!(place(&tab, None, &[]), open(r"C:\work\src", r"C:\work\src"));
+        assert_eq!(Pc::windows().place(&tab), open(r"C:\work\src", r"C:\work\src"));
     }
 
     #[test]
     fn a_tab_with_no_current_directory_is_where_it_started() {
-        assert_eq!(place(&row(r"C:\work", None), None, &[]), open(r"C:\work", r"C:\work"));
-        assert_eq!(
-            place(&row(r"C:\work", Some("")), None, &[]),
-            open(r"C:\work", r"C:\work")
-        );
+        let pc = Pc::windows();
+        assert_eq!(pc.place(&row(r"C:\work", None)), open(r"C:\work", r"C:\work"));
+        assert_eq!(pc.place(&row(r"C:\work", Some(""))), open(r"C:\work", r"C:\work"));
     }
 
     #[test]
     fn a_tab_with_no_directory_at_all_is_nowhere() {
-        assert_eq!(place(&row("", None), None, &[]), Place::Nowhere);
+        assert_eq!(Pc::windows().place(&row("", None)), Place::Nowhere);
     }
 
+    /// Story 21: the tab keeps its panels when its directory is deleted, and says so.
     #[test]
-    fn a_current_directory_that_is_gone_leaves_the_tab_where_it_started() {
+    fn a_current_directory_that_is_gone_shows_the_launch_folder_and_says_so() {
         let tab = row(r"C:\work", Some(r"C:\work\deleted"));
-        let place = place_with(&tab, None, &|_| false, &|dir| dir == Path::new(r"C:\work"));
-        assert_eq!(place, open(r"C:\work", r"C:\work"));
+        let place = Pc::windows().folders(&[r"C:\work"]).place(&tab);
+        assert_eq!(
+            place,
+            Place::Open {
+                dir: PathBuf::from(r"C:\work"),
+                shown: r"C:\work".into(),
+                fell_back: Some(r"C:\work\deleted".into()),
+            }
+        );
+        assert_eq!(
+            place.note().as_deref(),
+            Some(r"C:\work\deleted no longer exists, so this shows the folder the terminal started in.")
+        );
+        // A place that is not a fallback has nothing to say.
+        assert_eq!(open(r"C:\work", r"C:\work").note(), None);
+    }
+
+    /// Both are gone: no panel shows a folder the tab is not in, and each says the same sentence.
+    #[test]
+    fn a_tab_whose_launch_folder_is_gone_too_is_unopenable() {
+        let tab = row(r"C:\work", Some(r"C:\work\deleted"));
+        let place = Pc::windows().folders(&[]).place(&tab);
+        assert_eq!(place, unopenable(r"C:\work\deleted", Why::Gone));
+        // With no current directory the launch folder is the reported one.
+        let place = Pc::windows().folders(&[]).place(&row(r"C:\work", None));
+        assert_eq!(place, unopenable(r"C:\work", Why::Gone));
+        assert_eq!(
+            place.sentence("Files"),
+            r"C:\work and the folder this terminal started in no longer exist."
+        );
+        assert_eq!(place.sentence("Files"), place.sentence("Changes"));
     }
 
     /// The tab is in a network folder: it is refused as it is, and the launch folder doesn't stand in for it, so
@@ -200,31 +410,53 @@ mod tests {
         for share in [
             r"\\192.0.2.1\share\proj",
             r"\\wsl.localhost.evil\Ubuntu\home",
-            r"\\wsl.localhost\NotInstalled\home",
             r"\\?\UNC\wsl.localhost\Ubuntu\home",
             r"\\.\pipe\x",
         ] {
             let tab = row(r"C:\work", Some(share));
             assert_eq!(
-                place(&tab, None, &["Ubuntu"]),
-                Place::Refused { shown: share.into() },
+                Pc::windows().installed(&["Ubuntu"]).place(&tab),
+                unopenable(share, Why::Network),
                 "{share}"
             );
         }
+        assert_eq!(
+            unopenable(r"\\192.0.2.1\share", Why::Network).sentence("Changes"),
+            r"\\192.0.2.1\share is on a network share, so Changes doesn't read it."
+        );
     }
 
     #[test]
-    fn a_folder_in_an_installed_distro_is_open_and_in_no_other_is_refused() {
+    fn a_folder_in_an_installed_distro_is_open_and_in_no_other_is_not() {
         let share = r"\\wsl.localhost\Ubuntu\home\me\proj";
         let tab = row(r"C:\work", Some(share));
-        assert_eq!(place(&tab, None, &["Ubuntu"]), open(share, share));
-        assert_eq!(place(&tab, None, &["Debian"]), Place::Refused { shown: share.into() });
+        assert_eq!(Pc::windows().installed(&["Ubuntu"]).place(&tab), open(share, share));
+        assert_eq!(
+            Pc::windows().installed(&["Debian"]).place(&tab),
+            unopenable(share, Why::DistroNotInstalled)
+        );
         let old = r"\\wsl$\Ubuntu\home\me\proj";
-        assert_eq!(place(&row(r"C:\work", Some(old)), None, &["Ubuntu"]), open(old, old));
+        assert_eq!(
+            Pc::windows().installed(&["Ubuntu"]).place(&row(r"C:\work", Some(old))),
+            open(old, old)
+        );
+    }
+
+    /// `wsl.exe -l -q` failing or timing out lists no distro: Files and Changes say WSL didn't answer, not that the
+    /// folder is on a network share.
+    #[test]
+    fn a_wsl_that_lists_nothing_is_said_to_be_silent() {
+        let share = r"\\wsl.localhost\Ubuntu\home\me";
+        let place = Pc::windows().place(&row(r"C:\work", Some(share)));
+        assert_eq!(place, unopenable(share, Why::WslSilent));
+        assert_eq!(
+            place.sentence("Files"),
+            r"WSL didn't answer, so Files can't read \\wsl.localhost\Ubuntu\home\me."
+        );
     }
 
     #[test]
-    fn a_wsl_tabs_mnt_directory_opens_through_its_drive() {
+    fn a_wsl_tabs_mnt_directory_opens_through_its_drive_and_shows_what_was_reported() {
         let tab = row(r"C:\work", Some("/mnt/d/src/my app"));
         // No distro is needed for it, so none is asked.
         let asked = std::cell::Cell::new(false);
@@ -232,8 +464,14 @@ mod tests {
             asked.set(true);
             Some("Ubuntu".to_string())
         };
-        let place = place_with(&tab, Some(&distro), &|_| false, &|_| true);
-        assert_eq!(place, open(r"D:\src\my app", "/mnt/d/src/my app"));
+        let reading = Reading {
+            windows: true,
+            wsl: Some(&distro),
+            installed: &Vec::new,
+            links: &|_| false,
+            is_dir: &|_| true,
+        };
+        assert_eq!(reading.place(&tab), open(r"D:\src\my app", "/mnt/d/src/my app"));
         assert!(!asked.get());
     }
 
@@ -241,46 +479,102 @@ mod tests {
     fn a_wsl_tabs_linux_directory_opens_through_its_distros_share() {
         let tab = row(r"C:\work", Some("/home/me/proj"));
         assert_eq!(
-            place(&tab, Some("Ubuntu"), &["Ubuntu"]),
+            Pc::windows().wsl(Some("Ubuntu")).installed(&["Ubuntu"]).place(&tab),
             open(r"\\wsl.localhost\Ubuntu\home\me\proj", "/home/me/proj")
         );
-        // A distro that isn't installed (the list is empty) is no share to open, and not the launch folder either.
+        // A distro WSL doesn't list is no share to open, and not the launch folder either.
         assert_eq!(
-            place(&tab, Some("Ubuntu"), &[]),
-            Place::Refused {
-                shown: "/home/me/proj".into()
-            }
+            Pc::windows().wsl(Some("Ubuntu")).installed(&["Debian"]).place(&tab),
+            unopenable("/home/me/proj", Why::DistroNotInstalled)
         );
     }
 
     #[test]
-    fn a_linux_directory_in_a_tab_that_is_not_wsl_opens_nothing_on_this_pc() {
+    fn a_wsl_tab_whose_distro_cannot_be_named_is_unopenable() {
         let tab = row(r"C:\work", Some("/home/me/proj"));
-        assert_eq!(place(&tab, None, &["Ubuntu"]), open(r"C:\work", r"C:\work"));
+        let place = Pc::windows().wsl(None).place(&tab);
+        assert_eq!(place, unopenable("/home/me/proj", Why::NoDistro));
+        assert_eq!(
+            place.sentence("Files"),
+            "Files can't tell which WSL distro /home/me/proj is in."
+        );
     }
 
     #[test]
-    fn a_wsl_tab_whose_distro_cannot_be_named_stays_at_its_launch_folder() {
-        let tab = row(r"C:\work", Some("/home/me/proj"));
-        let none = || None;
-        let place = place_with(&tab, Some(&none), &|_| false, &|_| true);
-        assert_eq!(place, open(r"C:\work", r"C:\work"));
-    }
-
-    #[test]
-    fn a_linux_path_that_steps_up_is_not_opened() {
+    fn a_path_that_steps_up_is_not_opened() {
         let tab = row(r"C:\work", Some("/mnt/c/../Windows"));
-        assert_eq!(place(&tab, Some("Ubuntu"), &["Ubuntu"]), open(r"C:\work", r"C:\work"));
+        assert_eq!(
+            Pc::windows().wsl(Some("Ubuntu")).installed(&["Ubuntu"]).place(&tab),
+            unopenable("/mnt/c/../Windows", Why::NotHere)
+        );
+        let msys = row(r"C:\work", Some("/c/../Windows"));
+        assert_eq!(Pc::windows().place(&msys), unopenable("/c/../Windows", Why::NotHere));
+    }
+
+    /// Git Bash reports `/c/dev/repoB` (`marshell.bash`): the tab follows `cd` through the drive, and shows the text
+    /// the shell reported.
+    #[test]
+    fn a_git_bash_directory_opens_through_its_drive() {
+        for (reported, opened) in [("/c/dev/repoB", r"C:\dev\repoB"), ("/d", r"D:\"), ("/D/x y", r"D:\x y")] {
+            let tab = row(r"C:\work", Some(reported));
+            assert_eq!(Pc::windows().place(&tab), open(opened, reported), "{reported}");
+        }
+    }
+
+    /// A Git Bash path with no drive (`/usr/bin`, `/tmp`) is on no disk this PC opens, and the tab is not moved to its
+    /// launch folder: it is said.
+    #[test]
+    fn another_msys_path_in_a_non_wsl_tab_is_unopenable_with_a_sentence() {
+        for reported in ["/usr/bin", "/tmp", "/home/me", "/cc/x"] {
+            let tab = row(r"C:\work", Some(reported));
+            let place = Pc::windows().place(&tab);
+            assert_eq!(place, unopenable(reported, Why::NotHere), "{reported}");
+            assert_eq!(
+                place.sentence("Changes"),
+                format!("{reported} isn't a folder on this PC, so Changes can't open it.")
+            );
+        }
     }
 
     #[test]
-    fn a_launch_folder_on_a_share_is_refused() {
+    fn a_relative_directory_is_unopenable() {
+        let tab = row(r"C:\work", Some("src/lib"));
+        assert_eq!(Pc::windows().place(&tab), unopenable("src/lib", Why::NotHere));
+    }
+
+    /// Off Windows a `/…` path is a local path as it was before: no WSL or Git Bash mapping applies.
+    #[test]
+    fn off_windows_a_slash_path_is_local() {
+        let mut pc = Pc::windows();
+        pc.windows = false;
+        let tab = row("/home/me", Some("/home/me/proj"));
+        assert_eq!(pc.place(&tab), open("/home/me/proj", "/home/me/proj"));
+        let tab = row("/home/me", Some("/c/dev"));
+        assert_eq!(pc.place(&tab), open("/c/dev", "/c/dev"));
+    }
+
+    /// Finding 4: a launch folder that is not a folder is not opened as one, so no reader walks up to an ancestor.
+    #[test]
+    fn a_launch_folder_that_is_gone_is_unopenable_and_not_open() {
+        let tab = row(r"C:\work\gone", None);
+        assert_eq!(
+            Pc::windows().folders(&[r"C:\work"]).place(&tab),
+            unopenable(r"C:\work\gone", Why::Gone)
+        );
+    }
+
+    #[test]
+    fn a_launch_folder_on_a_share_is_unopenable() {
         let tab = row(r"\\192.0.2.1\share", None);
         assert_eq!(
-            place(&tab, None, &[]),
-            Place::Refused {
-                shown: r"\\192.0.2.1\share".into()
-            }
+            Pc::windows().place(&tab),
+            unopenable(r"\\192.0.2.1\share", Why::Network)
         );
+    }
+
+    #[test]
+    fn the_sentence_of_a_place_with_no_folder_to_read_is_one_plain_line() {
+        assert_eq!(Place::Nowhere.sentence("Files"), NO_FOLDER);
+        assert_eq!(open("C:/x", "C:/x").sentence("Files"), NO_FOLDER);
     }
 }

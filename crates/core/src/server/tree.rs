@@ -307,20 +307,25 @@ pub async fn tree(State(st): State<AppState>, Path(tab): Path<String>, Json(req)
         return (StatusCode::NOT_FOUND, "This terminal has no folder.").into_response();
     };
     let done = tokio::task::spawn_blocking(move || {
-        let found = project_root(&row, &place_of(&st, &row))?;
+        let place = place_of(&st, &row);
+        let Some(found) = project_root(&row, &place) else {
+            return Err(place.sentence("Files"));
+        };
         let dirs = tree_with(&found, &req.dirs, &git_tracked);
         // Every reply carries the marks, `same` folders too: an edit leaves its folder's modified time alone.
         let changes = tree_marks(&st, &row, &found);
-        Some(TreeReply {
+        Ok(TreeReply {
             root: strip_verbatim(found.path()).unwrap_or_default(),
             dirs,
             changes,
+            shown: place.shown().map(str::to_string),
+            note: place.note(),
         })
     })
     .await;
     match done {
-        Ok(Some(reply)) => Json(reply).into_response(),
-        Ok(None) => (StatusCode::NOT_FOUND, "This terminal has no folder.").into_response(),
+        Ok(Ok(reply)) => Json(reply).into_response(),
+        Ok(Err(sentence)) => (StatusCode::NOT_FOUND, sentence).into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }

@@ -129,7 +129,7 @@ pub(super) async fn admitted(path: &str) -> bool {
 /// separators and then the server as its own component, exactly `wsl.localhost` or `wsl$` (the case of a host name
 /// doesn't count). None for any other path, and for one that steps up or holds a dot a name could hide, which
 /// Windows would resolve before the share sees it.
-fn wsl_distro(path: &str) -> Option<&str> {
+pub(super) fn wsl_distro(path: &str) -> Option<&str> {
     let sep = ['\\', '/'];
     let rest = path.strip_prefix(sep)?.strip_prefix(sep)?;
     let mut parts = rest.split(sep);
@@ -1104,20 +1104,25 @@ pub async fn list(State(st): State<AppState>, Path(tab): Path<String>) -> Respon
         return StatusCode::NOT_FOUND.into_response();
     };
     let done = tokio::task::spawn_blocking(move || {
-        let found = project_root(&row, &place_of(&st, &row))?;
+        let place = place_of(&st, &row);
+        let Some(found) = project_root(&row, &place) else {
+            return Err(place.sentence("Files"));
+        };
         let root = found.path().to_path_buf();
         let (files, truncated) = list_root(&found, &git_tracked);
-        Some((root, files, truncated))
+        Ok((root, files, truncated, place))
     })
     .await;
     match done {
-        Ok(Some((root, files, truncated))) => Json(FileList {
+        Ok(Ok((root, files, truncated, place))) => Json(FileList {
             root: strip_verbatim(&root).unwrap_or_default(),
             files,
             truncated,
+            shown: place.shown().map(str::to_string),
+            note: place.note(),
         })
         .into_response(),
-        Ok(None) => (StatusCode::NOT_FOUND, "This terminal has no folder.").into_response(),
+        Ok(Err(sentence)) => (StatusCode::NOT_FOUND, sentence).into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
@@ -1163,6 +1168,7 @@ mod tests {
         Place::Open {
             dir: dir.to_path_buf(),
             shown: dir.to_string_lossy().into_owned(),
+            fell_back: None,
         }
     }
 
@@ -1217,7 +1223,16 @@ mod tests {
         let row = row_in(&base);
         assert_eq!(project_root(&row, &Place::Nowhere), None);
         let shown = r"\\192.0.2.1\share".to_string();
-        assert_eq!(project_root(&row, &Place::Refused { shown }), None);
+        assert_eq!(
+            project_root(
+                &row,
+                &Place::Unopenable {
+                    shown,
+                    why: crate::server::place::Why::Network
+                }
+            ),
+            None
+        );
     }
 
     #[test]

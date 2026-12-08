@@ -9,7 +9,7 @@ use super::AppState;
 use super::attachments::{effective_agent, paste_pieces};
 use super::files::{Root, checkout_above, checkout_of, off_limits, row_of};
 use super::fill::{Busy, NotReady, busy};
-use super::place::{Place, place_of};
+use super::place::{Place, Why, place_of};
 use super::sessions::cannot_resume;
 use crate::paths;
 use crate::profiles::detect::{
@@ -69,18 +69,17 @@ fn empty_reply(kind: ChangesKind, folder: String, reason: Option<String>) -> Cha
         reason,
         head: None,
         pr_base_unfetched: None,
+        shown: None,
+        note: None,
     }
 }
 
-fn network_sentence(folder: &str) -> String {
-    format!("{folder} is on a network share, so Changes doesn't read it.")
-}
-
-/// What Changes answers for a folder the core may not touch.
-fn refusal(folder: &str) -> NoTarget {
+/// What Changes answers for a folder it can't open: the folder exactly as it was reported, and the reason as the
+/// sentence Files gives the same place.
+fn refusal(folder: &str, why: Why) -> NoTarget {
     NoTarget {
         kind: ChangesKind::Refused,
-        reason: Some(network_sentence(folder)),
+        reason: Some(why.sentence(folder, "Changes")),
         folder: folder.to_string(),
     }
 }
@@ -103,8 +102,8 @@ pub(super) fn changes_target(row: &SessionInfo, place: &Place) -> Result<Target,
                 reason: None,
             });
         }
-        Place::Refused { shown } => return Err(refusal(shown)),
-        Place::Open { dir, shown } => (dir, shown),
+        Place::Unopenable { shown, why } => return Err(refusal(shown, *why)),
+        Place::Open { dir, shown, .. } => (dir, shown),
     };
     let Some(checkout) = checkout_above(dir) else {
         return Err(NoTarget {
@@ -115,7 +114,7 @@ pub(super) fn changes_target(row: &SessionInfo, place: &Place) -> Result<Target,
     };
     // The checkout may be above the folder, or reached through a link the folder's own check did not see.
     if off_limits(&checkout) {
-        return Err(refusal(shown));
+        return Err(refusal(shown, Why::Network));
     }
     Ok(Target {
         moved: moved_from_launch(row, &checkout),
@@ -151,11 +150,18 @@ fn error_reply(error: ChangesError, folder: &str, target: &Target) -> ChangesRep
 /// The reply to a request. Blocking.
 fn answer(st: &AppState, row: &SessionInfo, req: &ChangesRequest, cancel: &AtomicBool) -> ChangesReply {
     let place = place_of(st, row);
-    let folder = match &place {
-        Place::Open { shown, .. } | Place::Refused { shown } => shown.clone(),
-        Place::Nowhere => String::new(),
-    };
-    let target = match changes_target(row, &place) {
+    // Every answer carries the directory as the shell reported it, and says when the folder is not that one.
+    ChangesReply {
+        shown: place.shown().map(str::to_string),
+        note: place.note(),
+        ..read(st, row, &place, req, cancel)
+    }
+}
+
+/// The reply for `place`, without what says where the tab is.
+fn read(st: &AppState, row: &SessionInfo, place: &Place, req: &ChangesRequest, cancel: &AtomicBool) -> ChangesReply {
+    let folder = place.shown().unwrap_or_default().to_string();
+    let target = match changes_target(row, place) {
         Ok(target) => with_bases(st, target),
         Err(none) => return none.into_reply(),
     };
@@ -458,6 +464,7 @@ mod tests {
         Place::Open {
             dir: dir.to_path_buf(),
             shown: dir.to_string_lossy().into_owned(),
+            fell_back: None,
         }
     }
 
@@ -483,7 +490,14 @@ mod tests {
         let base = crate::projects::canonical(tmp.path());
         let a = checkout(&base, "a");
         let shown = r"\\wsl.localhost\Ubuntu\home".to_string();
-        let none = changes_target(&row(&a), &Place::Refused { shown: shown.clone() }).unwrap_err();
+        let none = changes_target(
+            &row(&a),
+            &Place::Unopenable {
+                shown: shown.clone(),
+                why: Why::Network,
+            },
+        )
+        .unwrap_err();
         assert_eq!(none.kind, ChangesKind::Refused);
         assert_eq!(
             none.reason.as_deref(),

@@ -197,29 +197,39 @@ async fn changes_of(app: &axum::Router, tab: &str) -> (StatusCode, String, Strin
     )
 }
 
-/// A tab that has ended has no process, and its tree reads where it was, as the open tab did: the one current
-/// directory the core keeps, not the launch folder its row also carries.
-#[tokio::test]
-async fn an_ended_tab_is_read_in_its_current_directory_and_not_its_launch_directory() {
-    let home = tempfile::tempdir().unwrap();
-    let scratch = tempfile::tempdir().unwrap();
-    let launch = scratch.path().join("launch");
-    std::fs::create_dir_all(&launch).unwrap();
-    let moved = checkout(scratch.path(), "moved");
-    let reports = osc7("localhost", &text(&moved.join("sub")));
-    let first = state_in(home.path(), vec![profile("reporter", &["emit", &reports])]);
+/// What the Files list answers for `tab`: its status and body (the reply as JSON, or the sentence of a 404).
+async fn files_reply(app: &axum::Router, tab: &str) -> (StatusCode, String) {
+    send(app, "GET", &format!("/v1/sessions/{tab}/files"), None).await
+}
+
+/// What the Files tree answers for `tab`: its status and body.
+async fn tree_reply(app: &axum::Router, tab: &str) -> (StatusCode, String) {
+    let body = serde_json::json!({ "dirs": [{ "dir": "", "stamp": null }] });
+    send(app, "POST", &format!("/v1/sessions/{tab}/tree"), Some(body)).await
+}
+
+/// What Changes answers for `tab`, as JSON.
+async fn changes_reply(app: &axum::Router, tab: &str) -> serde_json::Value {
+    let body = serde_json::json!({ "stamp": null, "hide_whitespace": false });
+    json(app, "POST", &format!("/v1/sessions/{tab}/changes"), Some(body)).await
+}
+
+fn parsed(body: &str) -> serde_json::Value {
+    serde_json::from_str(body).unwrap_or_else(|e| panic!("{e}: {body}"))
+}
+
+/// A core that lists `tab` as ended: a first core ran a shell launched in `launch` that reported `reported` (and
+/// saved the tab with it), was killed, and a second core read the saved layout. Returns the second core's app.
+async fn ended_tab(home: &Path, launch: &Path, reported: &str) -> (axum::Router, String) {
+    let reports = osc7("localhost", reported);
+    let first = state_in(home, vec![profile("reporter", &["emit", &reports])]);
     let app = router(first.clone());
-    let tab = open(&app, "reporter", &launch).await;
-    let moved_text = text(&moved.join("sub"));
-    until_row(&app, &tab, "the report is folded", |r| {
-        r["current_dir"] == moved_text.as_str()
-    })
-    .await;
-    assert_eq!(files_root(&app, &tab).await, Ok(canon(&moved)));
+    let tab = open(&app, "reporter", launch).await;
+    until_row(&app, &tab, "the report is folded", |r| r["current_dir"] == reported).await;
     // The tab was saved with its directory once it moved (a layout write follows each change).
     let started = Instant::now();
     loop {
-        let saved = std::fs::read_to_string(home.path().join("layout.json")).unwrap_or_default();
+        let saved = std::fs::read_to_string(home.join("layout.json")).unwrap_or_default();
         if saved.contains(&tab) && saved.contains("moved") {
             break;
         }
@@ -233,18 +243,158 @@ async fn an_ended_tab_is_read_in_its_current_directory_and_not_its_launch_direct
     stop(&first, &tab);
     drop(app);
     drop(first);
-
-    let second = state_in(home.path(), vec![profile("reporter", &["sleep"])]);
-    let app = router(second.clone());
+    let second = state_in(home, vec![profile("reporter", &["sleep"])]);
+    let app = router(second);
     let info = row(&app, &tab).await;
     assert_eq!(info["state"]["kind"], "ended", "{info}");
-    assert_eq!(info["cwd"], text(&launch), "{info}");
+    (app, tab)
+}
+
+/// Removes a folder, trying again for a while: the process that had it as its folder was just killed.
+async fn remove_dir(dir: &Path) {
+    let started = Instant::now();
+    while std::fs::remove_dir_all(dir).is_err() {
+        assert!(started.elapsed() < Duration::from_secs(20), "{dir:?} would not go");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// A tab that has ended has no process, and its tree reads where it was, as the open tab did: the one current
+/// directory the core keeps, not the launch folder its row also carries.
+#[tokio::test]
+async fn an_ended_tab_is_read_in_its_current_directory_and_not_its_launch_directory() {
+    let home = tempfile::tempdir().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let launch = scratch.path().join("launch");
+    std::fs::create_dir_all(&launch).unwrap();
+    let moved = checkout(scratch.path(), "moved");
+    let (app, tab) = ended_tab(home.path(), &launch, &text(&moved.join("sub"))).await;
+
     assert_eq!(files_root(&app, &tab).await, Ok(canon(&moved)));
     assert_eq!(tree_root(&app, &tab).await, Ok(canon(&moved)));
-    let (status, _, folder) = changes_of(&app, &tab).await;
-    assert_eq!(status, StatusCode::OK);
+    let reply = changes_reply(&app, &tab).await;
     // Changes names the checkout Files is rooted at.
-    assert_eq!(folder, canon(&moved));
+    assert_eq!(reply["folder"], canon(&moved));
+    // Every answer says where the shell is, as it reported.
+    assert_eq!(reply["shown"], text(&moved.join("sub")));
+    assert_eq!(
+        parsed(&files_reply(&app, &tab).await.1)["shown"],
+        text(&moved.join("sub"))
+    );
+    assert_eq!(
+        parsed(&tree_reply(&app, &tab).await.1)["shown"],
+        text(&moved.join("sub"))
+    );
+}
+
+/// Story 21: a directory deleted under the tab leaves its panels on the folder it started in, and each says so, once,
+/// with the reported path.
+#[tokio::test]
+async fn a_deleted_current_directory_shows_the_launch_folder_in_every_panel_and_says_so() {
+    let home = tempfile::tempdir().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let launch = checkout(scratch.path(), "launch");
+    let moved = checkout(scratch.path(), "moved");
+    let reported = text(&moved.join("sub"));
+    let (app, tab) = ended_tab(home.path(), &launch, &reported).await;
+    remove_dir(&moved).await;
+
+    let note = format!("{reported} no longer exists, so this shows the folder the terminal started in.");
+    let files = parsed(&files_reply(&app, &tab).await.1);
+    assert_eq!(
+        (files["root"].as_str(), files["note"].as_str()),
+        (Some(canon(&launch).as_str()), Some(note.as_str()))
+    );
+    assert_eq!(files["shown"], text(&launch));
+    let tree = parsed(&tree_reply(&app, &tab).await.1);
+    assert_eq!(
+        (tree["root"].as_str(), tree["note"].as_str()),
+        (Some(canon(&launch).as_str()), Some(note.as_str()))
+    );
+    let changes = changes_reply(&app, &tab).await;
+    assert_eq!(changes["folder"], canon(&launch));
+    assert_eq!(changes["note"], note.as_str());
+}
+
+/// Both gone: no panel shows a folder the tab is not in. Files and Changes say the same sentence about the same path,
+/// and Changes does not walk up to a checkout above the launch folder.
+#[tokio::test]
+async fn a_tab_with_both_directories_gone_is_unopenable_in_files_and_changes_alike() {
+    let home = tempfile::tempdir().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    // The launch folder is inside a checkout, so a reader that walked up would find one.
+    let outer = checkout(scratch.path(), "outer");
+    let launch = outer.join("sub");
+    let moved = checkout(scratch.path(), "moved");
+    let reported = text(&moved.join("sub"));
+    let (app, tab) = ended_tab(home.path(), &launch, &reported).await;
+    remove_dir(&moved).await;
+    remove_dir(&launch).await;
+
+    let sentence = format!("{reported} and the folder this terminal started in no longer exist.");
+    let (status, body) = files_reply(&app, &tab).await;
+    assert_eq!((status, body.as_str()), (StatusCode::NOT_FOUND, sentence.as_str()));
+    let (status, body) = tree_reply(&app, &tab).await;
+    assert_eq!((status, body.as_str()), (StatusCode::NOT_FOUND, sentence.as_str()));
+    let changes = changes_reply(&app, &tab).await;
+    assert_eq!(changes["kind"], "refused", "{changes}");
+    assert_eq!(changes["folder"], reported);
+    assert_eq!(changes["reason"], sentence.as_str());
+}
+
+/// A Git Bash reports `/c/dev/x`: the tab follows `cd` through its drive, and every answer shows the reported text.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_git_bash_tab_follows_cd_through_its_drive() {
+    let home = tempfile::tempdir().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let launch = scratch.path().join("launch");
+    std::fs::create_dir_all(&launch).unwrap();
+    let repo = checkout(scratch.path(), "repo");
+    let real = canon(&repo.join("sub"));
+    let (drive, rest) = real.split_at(2);
+    let msys = format!("/{}{}", drive[..1].to_lowercase(), rest.replace('\\', "/"));
+    let reports = [osc7("localhost", &msys), SYNCED.to_string()].concat();
+    let st = state_in(home.path(), vec![profile("bash", &["emit", &reports])]);
+    let app = router(st.clone());
+    let tab = open(&app, "bash", &launch).await;
+    until_row(&app, &tab, "the report is folded", |r| !r["attention"].is_null()).await;
+
+    assert_eq!(files_root(&app, &tab).await, Ok(canon(&repo)));
+    assert_eq!(parsed(&tree_reply(&app, &tab).await.1)["shown"], msys.as_str());
+    assert_eq!(changes_reply(&app, &tab).await["shown"], msys.as_str());
+    stop(&st, &tab);
+}
+
+/// A Git Bash path with no drive is on no disk of this PC: both panels say so, and the launch folder doesn't stand in.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_path_with_no_form_on_this_pc_is_unopenable_with_a_sentence_in_files_and_changes() {
+    let home = tempfile::tempdir().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let launch = checkout(scratch.path(), "launch");
+    let reports = [osc7("localhost", "/usr/bin"), SYNCED.to_string()].concat();
+    let st = state_in(home.path(), vec![profile("bash", &["emit", &reports])]);
+    let app = router(st.clone());
+    let tab = open(&app, "bash", &launch).await;
+    until_row(&app, &tab, "the report is folded", |r| !r["attention"].is_null()).await;
+
+    let (status, body) = files_reply(&app, &tab).await;
+    assert_eq!(
+        (status, body.as_str()),
+        (
+            StatusCode::NOT_FOUND,
+            "/usr/bin isn't a folder on this PC, so Files can't open it."
+        )
+    );
+    let changes = changes_reply(&app, &tab).await;
+    assert_eq!(changes["kind"], "refused", "{changes}");
+    assert_eq!(changes["folder"], "/usr/bin");
+    assert_eq!(
+        changes["reason"],
+        "/usr/bin isn't a folder on this PC, so Changes can't open it."
+    );
+    stop(&st, &tab);
 }
 
 /// Over `ssh` the remote shell reports a directory of another machine. It becomes no current directory (#403), so
@@ -325,5 +475,8 @@ async fn a_wsl_tabs_mnt_directory_opens_through_its_drive() {
 
     assert_eq!(files_root(&app, &tab).await, Ok(canon(&repo)));
     assert_eq!(tree_root(&app, &tab).await, Ok(canon(&repo)));
+    // The panels show the path as the WSL shell reported it, not the drive form the core opened.
+    assert_eq!(parsed(&tree_reply(&app, &tab).await.1)["shown"], linux.as_str());
+    assert_eq!(changes_reply(&app, &tab).await["shown"], linux.as_str());
     stop(&st, &tab);
 }
