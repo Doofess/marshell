@@ -18,17 +18,28 @@ import type { Turns } from "./Turns";
  */
 export type SessionInfo = { tab_id: string, name: string, 
 /**
- * "claude", "codex" or "antigravity". None means a plain shell.
+ * What the tab was launched as: "claude", "codex" or "antigravity", a recognised harness or an own agent. None means a
+ * plain shell. It never changes while the tab lives: Restart, Resume and the mode read it. What runs in the tab now
+ * is `harness`.
  */
-agent: string | null, profile_id: string, 
+agent: string | null, 
+/**
+ * The harness running in the tab now, by the same ids as `agent`: the one the tab was launched as until it returns to
+ * its shell, else one the shell runs in front (the foreground watcher saw it, or its own reports said so). Absent while
+ * only the shell runs. The row's mark, colour, name, close prompt and Resume follow it; a recognised harness gets only
+ * its mark, colour and name. A tab that is not running keeps the harness that ran when it stopped, and a tab restored
+ * after a restart the one saved with it. Absent too from an app from before it.
+ */
+harness?: string, profile_id: string, 
 /**
  * The launch directory: where the tab's process started. It never follows a `cd`; `current_dir` does.
  */
 cwd: string, 
 /**
- * The current directory: where the tab is now, exactly as its shell last reported it (a WSL or Git Bash shell
- * writes a POSIX path), and `cwd` while it has reported none. The core always sets it, and each change is pushed
- * with the session list. A remote shell's report (over `ssh`) never moves it. A restart of the app lists a saved
+ * The current directory: where the tab is now, exactly as it was last reported (a WSL or Git Bash shell writes a
+ * POSIX path), and `cwd` while nothing has reported one. While a harness runs, the directory it reports wins over
+ * the shell's; once it exits, the shell's applies again. The core always sets it, and each change is pushed with
+ * the session list. A remote shell's report (over `ssh`) never moves it. A restart of the app lists a saved
  * tab in its last current directory; a new process in the tab starts it again where that process starts. Absent
  * only from an app from before it, which reads as `cwd`.
  */
@@ -58,8 +69,8 @@ command: CommandState,
  */
 paused: boolean, 
 /**
- * The program a plain shell session is running in front of its shell, found by the core.
- * None at the prompt, and always None for a session launched as an agent.
+ * The program a shell session is running in front of its shell, found by the core. None at the prompt, and None
+ * for a session launched as an agent until that agent has returned to its shell.
  */
 foreground: Foreground | null, 
 /**

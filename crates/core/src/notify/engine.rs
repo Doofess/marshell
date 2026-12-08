@@ -809,6 +809,7 @@ mod tests {
             tab_id: format!("t{number}"),
             name: format!("s{number}"),
             agent: Some("claude".into()),
+            harness: Some("claude".into()),
             profile_id: "p".into(),
             cwd: String::new(),
             current_dir: None,

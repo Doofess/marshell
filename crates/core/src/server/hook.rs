@@ -116,11 +116,20 @@ pub async fn post(
     let mut left_wsl = false;
     // Each agent names its session and its start and end the same way.
     let named_event = json.get("hook_event_name").and_then(serde_json::Value::as_str);
-    let (session_id, session_ends, session_starts) = (
+    let (session_id, session_ends) = (
         json.get("session_id").and_then(serde_json::Value::as_str),
         named_event == Some("SessionEnd"),
-        named_event == Some("SessionStart"),
     );
+    // A main session's start (a subagent's events carry its `agent_id`) comes before anything of it folds: it runs an
+    // ended session again, and a tab whose launched harness returned to its shell takes this new one's reports, the
+    // start's own included. Each supported harness that sends one counts.
+    if let Some(tab) = tab.as_deref()
+        && role == HookRole::Event
+        && named_event == Some("SessionStart")
+        && json.get("agent_id").is_none()
+    {
+        st.registry().session_started_in(tab, &agent, session_id);
+    }
     if let Some(tab) = tab.as_deref()
         && in_wsl(&st, tab).await
     {
@@ -132,10 +141,6 @@ pub async fn post(
             let launched = st.registry().row(tab).is_some_and(|row| row.agent.is_some());
             left_wsl = cleared || !launched;
         } else if matches!(role, HookRole::Event | HookRole::Permission | HookRole::Statusline) {
-            // A SessionStart runs the session again, even an ended one resumed under its own id.
-            if session_starts {
-                st.registry().forget_ended_session(tab);
-            }
             st.registry().mark_hook_agent(tab, &agent, session_id);
         }
     }
@@ -775,6 +780,125 @@ mod tests {
         assert_eq!(code, StatusCode::NO_CONTENT, "{text}");
         tokio::time::sleep(Duration::from_millis(400)).await;
         assert_eq!(crate::references::note_totals(c.st.home(), &c.root, now_ms()), None);
+    }
+
+    /// A state whose tab "a" was launched as `launched`, which has returned to its shell: a shell row with no harness in
+    /// front, that takes no late word of the harness that left.
+    fn returned_to_shell(home: &std::path::Path, launched: &str) -> AppState {
+        let st = AppState::new("test-token".into(), 5555, vec![], home.into(), vec![])
+            .with_claude_version(Some("2.1.302".into()))
+            .with_codex_version(Some("0.163.0".into()))
+            .with_agy_version(Some("1.4.7".into()))
+            .with_claude_compact_paths(home.join("user"), vec![]);
+        let generation = st.registry().reserve(
+            "a",
+            crate::registry::Relaunch {
+                elevated: false,
+                profile_id: "test".into(),
+                agent: Some(launched.into()),
+                cwd: "C:/work".into(),
+                mode: None,
+                name: "A".into(),
+                preset: None,
+            },
+        );
+        st.registry().set_harness_exited("a", generation);
+        st
+    }
+
+    /// Posts `agent`'s hook event `body` from tab "a".
+    async fn event(st: &AppState, agent: &str, body: serde_json::Value) {
+        use tower::ServiceExt;
+        let request = axum::http::Request::builder()
+            .method("POST")
+            .uri("/v1/hook")
+            .header(axum::http::header::HOST, "127.0.0.1:5555")
+            .header(axum::http::header::AUTHORIZATION, "Bearer test-token")
+            .header("x-marshell-role", "event")
+            .header("x-marshell-agent", agent)
+            .header("x-marshell-tab", "a")
+            .header("x-marshell-version", "0.0.0")
+            .body(axum::body::Body::from(serde_json::to_vec(&body).unwrap()))
+            .unwrap();
+        let res = crate::server::router(st.clone()).oneshot(request).await.unwrap();
+        assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    }
+
+    fn live_of(st: &AppState) -> Option<LiveState> {
+        st.registry().snapshot().sessions[0].live.as_ref().map(|l| l.state)
+    }
+
+    fn shell_mark(st: &AppState, mark: crate::pty::Mark) {
+        let view = marshell_protocol::api::UiView {
+            window_focused: false,
+            visible_tabs: Vec::new(),
+            main_tab: None,
+        };
+        st.registry().mark("a", mark, &view);
+    }
+
+    /// A supported harness typed into the shell of a tab whose launched harness has left starts a session before the
+    /// watcher names it: the row takes its reports from that start on, the start's own included (Claude Code's and
+    /// Codex's read Idle; Antigravity's shows nothing of its own). Before it, a report is the late word of the harness
+    /// that left. Each harness's own start event counts: agy sends `SessionStart` at a new conversation's first prompt.
+    #[tokio::test]
+    async fn a_session_started_in_a_launched_tabs_shell_shows_from_its_start() {
+        let cases = [
+            ("claude", "antigravity", Some(LiveState::Idle), "UserPromptSubmit"),
+            ("codex", "antigravity", Some(LiveState::Idle), "UserPromptSubmit"),
+            ("antigravity", "claude", None, "PreInvocation"),
+        ];
+        for (agent, launched, at_start, next) in cases {
+            let home = tempfile::tempdir().unwrap();
+            let st = returned_to_shell(home.path(), launched);
+            let report = json!({"hook_event_name": next, "session_id": "s2", "invocationNum": 1});
+            event(&st, agent, report.clone()).await;
+            assert_eq!(live_of(&st), None, "{agent}: before its start");
+            event(
+                &st,
+                agent,
+                json!({"hook_event_name": "SessionStart", "session_id": "s2"}),
+            )
+            .await;
+            assert_eq!(live_of(&st), at_start, "{agent}");
+            event(&st, agent, report).await;
+            assert_eq!(live_of(&st), Some(LiveState::Working), "{agent}");
+        }
+    }
+
+    /// A session that starts while the shell is at its prompt runs nothing in front of it (a background `claude -p … &`,
+    /// a `Start-Job`, a `/clear` just after `/exit`): the row takes none of its reports. One that starts in a command
+    /// takes them while that command runs, and what it reported goes when the command is over.
+    #[tokio::test]
+    async fn only_a_session_started_in_a_running_command_reaches_the_row_and_only_while_it_runs() {
+        use crate::pty::Mark;
+        let home = tempfile::tempdir().unwrap();
+        let st = returned_to_shell(home.path(), "antigravity");
+        shell_mark(&st, Mark::Executed);
+        shell_mark(&st, Mark::Finished(Some(0)));
+        for name in ["SessionStart", "UserPromptSubmit", "Stop", "SessionEnd"] {
+            event(&st, "claude", json!({"hook_event_name": name, "session_id": "bg"})).await;
+        }
+        assert_eq!(live_of(&st), None, "at the prompt");
+
+        shell_mark(&st, Mark::Executed);
+        event(
+            &st,
+            "claude",
+            json!({"hook_event_name": "SessionStart", "session_id": "s2"}),
+        )
+        .await;
+        event(
+            &st,
+            "claude",
+            json!({"hook_event_name": "SessionEnd", "session_id": "s2"}),
+        )
+        .await;
+        assert_eq!(live_of(&st), Some(LiveState::Ended), "in a running command");
+        shell_mark(&st, Mark::Finished(Some(0)));
+        assert_eq!(live_of(&st), None, "its command is over");
+        event(&st, "claude", json!({"hook_event_name": "Stop", "session_id": "s2"})).await;
+        assert_eq!(live_of(&st), None, "a late word after it");
     }
 
     #[tokio::test]

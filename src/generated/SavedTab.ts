@@ -34,4 +34,16 @@ elevated: boolean,
  * The preset it started with. A layout.json from before this field existed reads as None. Never a key:
  * a restart reads the key again.
  */
-preset?: string, };
+preset?: string, 
+/**
+ * The harness running in the tab when it was saved (`SessionInfo::harness`), for Resume: null when only its shell
+ * ran. A layout.json from before this field existed has none, which reads as the harness the tab was launched as
+ * (`agent`).
+ */
+harness?: string | null, 
+/**
+ * Whether someone chose the tab's name (typed in the launcher, a rename, or a name the start asked for): it then
+ * never follows the harness running in the tab. A layout.json from before this field existed has none: its tab
+ * counts as named unless its name is the one Marshell would have given it.
+ */
+named?: boolean, };

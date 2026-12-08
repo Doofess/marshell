@@ -12,8 +12,8 @@
 use super::AppState;
 use super::shell_panel::{PANEL_GENERATION, take_and_adopt};
 use crate::agents::manifest::Agents;
-use crate::profiles::detect::{agent_in, agent_of_node_argv, program_of};
-use crate::pty::Session;
+use crate::profiles::detect::{agent_in, program_of};
+use crate::pty::{Session, process_argv};
 use crate::watch::{Watch, watch_for, watch_for_argv};
 use marshell_protocol::api::Foreground;
 use std::sync::Arc;
@@ -215,8 +215,8 @@ fn fresh(taken_at: u64, now: u64, reading: Reading) -> Reading {
 /// agent and ends a second later. The hand-off waits for the same panel tab, at the same command
 /// epoch, on two readings at least `CONFIRM` apart, so the command was still running a tick later
 /// (another session's C mark can wake the watcher twice within that).
-/// `pending` is the first sighting. The agent need not be in the process chain: an npm-installed
-/// claude runs as node, so the command line or node's script names it.
+/// `pending` is the first sighting. The agent need not be named by its program: an npm-installed
+/// claude runs as node, whose own script names it.
 fn seen_twice(pending: &mut Option<(String, u64, Instant)>, tab: &str, epoch: u64, now: Instant) -> bool {
     match pending {
         Some((t, e, first)) if t == tab && *e == epoch => {
@@ -233,18 +233,26 @@ fn seen_twice(pending: &mut Option<(String, u64, Instant)>, tab: &str, epoch: u6
     }
 }
 
-/// Reads the session's process chain, the deepest process's arguments and the reported command line. Blocking.
-/// The watch is what the processes say the command is; `None` when they could not be read, so the watch stays as it was.
+/// Reads the session's process chain, the deepest process's arguments, a `node`'s where it may be the agent, and the
+/// reported command line. Blocking. The watch is what the processes say the command is; `None` when they could not be
+/// read, so the watch stays as it was.
 fn read(agents: &Agents, session: &Session) -> (Reading, Option<Watch>) {
-    let (chain, argv) = session.foreground_reading();
-    let mut reading = foreground_of(agents, chain.as_deref(), session.command_line());
-    // A standalone or npm Qwen Code, or an npm Claude Code, runs as `node`, which names no agent: its script, in the
-    // deepest process's words, does.
-    if let Some(Some(fg)) = &mut reading
-        && fg.agent.is_none()
-    {
-        fg.agent = argv.as_deref().and_then(agent_of_node_argv).map(String::from);
-    }
+    let pids = session.foreground_chain_pids();
+    let chain: Option<Vec<String>> = pids.as_ref().map(|c| c.iter().map(|(_, name)| name.clone()).collect());
+    let deepest = pids.as_ref().and_then(|c| c.len().checked_sub(1));
+    let argv = pids
+        .as_ref()
+        .and_then(|c| c.last())
+        .and_then(|(pid, _)| process_argv(*pid));
+    // A standalone or npm Qwen Code, an npm Claude Code or another npm agent runs as `node`, which names no agent: its
+    // script, in that process's own words, does. The deepest process's are read already, for the watch.
+    let reading = foreground_of(agents, chain.as_deref(), session.command_line(), |at| {
+        if Some(at) == deepest {
+            argv.clone()
+        } else {
+            pids.as_ref()?.get(at).and_then(|(pid, _)| process_argv(*pid))
+        }
+    });
     let watch = match &reading {
         // Nothing runs in front of the shell: a watch set by an earlier reading goes.
         Some(None) if chain.is_some() => Some(Watch::default()),
@@ -265,12 +273,15 @@ fn watch_of_reading(argv: Option<&[String]>, chain: Option<&[String]>) -> Option
     }
 }
 
-/// What the chain (outermost first) and the reported command line say the shell is running.
-/// `Some(None)`: nothing. `None`: something runs but it cannot be named.
+/// What the chain (outermost first) and the reported command line say the shell is running. Only the chain's processes
+/// name an agent (`agent_in`, with `argv` reading a process's own words); the command line only names the program
+/// while no process could be read, and it is shown with it. `Some(None)`: nothing. `None`: something runs but it cannot
+/// be named.
 fn foreground_of(
     agents: &Agents,
     chain: Option<&[String]>,
     command_line: Option<String>,
+    argv: impl FnMut(usize) -> Option<Vec<String>>,
 ) -> Option<Option<Foreground>> {
     let chain = chain.unwrap_or(&[]);
     if chain.is_empty() && command_line.is_none() {
@@ -280,7 +291,7 @@ fn foreground_of(
         Some(last) => last.clone(),
         None => program_of(command_line.as_deref()?)?,
     };
-    let agent = agent_in(agents, chain, command_line.as_deref());
+    let agent = agent_in(agents, chain, argv);
     Some(Some(Foreground {
         program,
         command_line,
@@ -355,36 +366,55 @@ mod tests {
         items.iter().map(|s| s.to_string()).collect()
     }
 
+    /// No process's own words were read.
+    fn unread(_: usize) -> Option<Vec<String>> {
+        None
+    }
+
     #[test]
     fn nothing_running_is_no_foreground() {
-        assert_eq!(foreground_of(&Agents::shipped(), None, None), Some(None));
-        assert_eq!(foreground_of(&Agents::shipped(), Some(&[][..]), None), Some(None));
+        assert_eq!(foreground_of(&Agents::shipped(), None, None, unread), Some(None));
+        assert_eq!(
+            foreground_of(&Agents::shipped(), Some(&[][..]), None, unread),
+            Some(None)
+        );
     }
 
     #[test]
     fn the_deepest_process_is_the_program() {
         let chain = names(&["pnpm", "node"]);
-        let fg = foreground_of(&Agents::shipped(), Some(chain.as_slice()), Some("pnpm dev".into()))
-            .unwrap()
-            .unwrap();
+        let fg = foreground_of(
+            &Agents::shipped(),
+            Some(chain.as_slice()),
+            Some("pnpm dev".into()),
+            unread,
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(fg.program, "node");
         assert_eq!(fg.command_line.as_deref(), Some("pnpm dev"));
         assert_eq!(fg.agent, None);
     }
 
+    /// The reported command line is text any program can print: with no process read it names the program shown, never
+    /// an agent.
     #[test]
-    fn the_command_line_names_the_program_when_the_chain_is_empty() {
-        let fg = foreground_of(&Agents::shipped(), None, Some("npx @openai/codex".into()))
-            .unwrap()
-            .unwrap();
-        assert_eq!(fg.program, "@openai/codex");
-        assert_eq!(fg.agent.as_deref(), Some("codex"));
+    fn the_command_line_names_the_program_but_no_agent_when_the_chain_is_empty() {
+        for (line, program) in [("npx @openai/codex", "@openai/codex"), ("claude", "claude")] {
+            for chain in [None, Some(&[][..])] {
+                let fg = foreground_of(&Agents::shipped(), chain, Some(line.into()), unread)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(fg.program, program);
+                assert_eq!(fg.agent, None, "{line}");
+            }
+        }
     }
 
     #[test]
     fn an_agent_anywhere_in_the_chain_names_it() {
         let chain = names(&["node", "codex-win32-x64"]);
-        let fg = foreground_of(&Agents::shipped(), Some(chain.as_slice()), None)
+        let fg = foreground_of(&Agents::shipped(), Some(chain.as_slice()), None, unread)
             .unwrap()
             .unwrap();
         assert_eq!(fg.agent.as_deref(), Some("codex"));
@@ -450,6 +480,6 @@ mod tests {
 
     #[test]
     fn a_command_line_that_names_nothing_is_skipped() {
-        assert_eq!(foreground_of(&Agents::shipped(), None, Some("&".into())), None);
+        assert_eq!(foreground_of(&Agents::shipped(), None, Some("&".into()), unread), None);
     }
 }

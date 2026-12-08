@@ -434,6 +434,7 @@ mod tests {
             tab_id: "t1".into(),
             name: "s1".into(),
             agent: None,
+            harness: None,
             profile_id: "p".into(),
             cwd: text.clone(),
             current_dir: None,

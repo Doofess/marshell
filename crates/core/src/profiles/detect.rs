@@ -422,31 +422,144 @@ pub(crate) fn adapter_of_package(name: &str) -> Option<&'static str> {
     }
 }
 
-/// The agent a node-run command line (its words, quotes removed) starts: the program is `node` and one of its words is a
-/// script of Qwen Code or of Claude Code's npm package. Detection only: Qwen Code is a recognised harness (#360), and
-/// its node processes name no program the recognised table could match.
+/// Node's options that take the next word as their value when written without `=` (`-r hook.js`), from `node --help`
+/// (Node 26) and a few older releases' (`--experimental-policy`). Any other option is a switch, as node takes it.
+const NODE_VALUE_OPTIONS: &[&str] = &[
+    "-r",
+    "--require",
+    "--import",
+    "--loader",
+    "--experimental-loader",
+    "-C",
+    "--conditions",
+    "--allow-fs-read",
+    "--allow-fs-write",
+    "--build-sea",
+    "--build-snapshot-config",
+    "--cpu-prof-dir",
+    "--cpu-prof-interval",
+    "--cpu-prof-name",
+    "--debug-port",
+    "--diagnostic-dir",
+    "--disable-proto",
+    "--disable-warning",
+    "--dns-result-order",
+    "--env-file",
+    "--env-file-if-exists",
+    "--es-module-specifier-resolution",
+    "--experimental-config-file",
+    "--experimental-default-type",
+    "--experimental-package-map",
+    "--experimental-policy",
+    "--experimental-sea-config",
+    "--experimental-specifier-resolution",
+    "--experimental-test-isolation",
+    "--experimental-test-tag-filter",
+    "--heap-prof-dir",
+    "--heap-prof-interval",
+    "--heap-prof-name",
+    "--heapsnapshot-near-heap-limit",
+    "--heapsnapshot-signal",
+    "--icu-data-dir",
+    "--input-type",
+    "--inspect-port",
+    "--inspect-publish-uid",
+    "--localstorage-file",
+    "--max-http-header-size",
+    "--max-old-space-size-percentage",
+    "--network-family-autoselection-attempt-timeout",
+    "--openssl-config",
+    "--policy-integrity",
+    "--redirect-warnings",
+    "--report-dir",
+    "--report-directory",
+    "--report-filename",
+    "--report-signal",
+    "--secure-heap",
+    "--secure-heap-min",
+    "--security-revert",
+    "--snapshot-blob",
+    "--test-concurrency",
+    "--test-coverage-branches",
+    "--test-coverage-exclude",
+    "--test-coverage-functions",
+    "--test-coverage-include",
+    "--test-coverage-lines",
+    "--test-global-setup",
+    "--test-isolation",
+    "--test-name-pattern",
+    "--test-random-seed",
+    "--test-reporter",
+    "--test-reporter-destination",
+    "--test-rerun-failures",
+    "--test-shard",
+    "--test-skip-pattern",
+    "--test-timeout",
+    "--title",
+    "--tls-cipher-list",
+    "--tls-keylog",
+    "--trace-event-categories",
+    "--trace-event-file-pattern",
+    "--trace-require-module",
+    "--unhandled-rejections",
+    "--use-largepages",
+    "--v8-pool-size",
+    "--watch-kill-signal",
+    "--watch-path",
+];
+
+/// Node's options after which it runs no script file: code given on the line, a package.json script, a syntax check,
+/// or the test runner, whose test files run in node processes of their own.
+const NODE_NO_SCRIPT_OPTIONS: &[&str] = &[
+    "-e", "--eval", "-p", "--print", "-pe", "--run", "-c", "--check", "--test",
+];
+
+/// The script a `node` command line (its words, quotes removed) runs: the first word after node's own options, where a
+/// value-taking option written without `=` takes the next word along (`-r hook.js`), and `--` ends the options. None when
+/// the program isn't node, or node runs no script file (`-e`, `-p`, `--run`, stdin's `-`). Words after the script are the
+/// script's own arguments, never what runs.
+fn node_script(argv: &[String]) -> Option<&str> {
+    if program_name(argv.first()?) != "node" {
+        return None;
+    }
+    let mut words = argv.iter().skip(1).map(String::as_str);
+    while let Some(word) = words.next() {
+        if word == "--" {
+            return words.next();
+        }
+        if word == "-" || !word.starts_with('-') {
+            return (word != "-").then_some(word);
+        }
+        // Node takes `_` for `-` inside an option's name (`--input_type`); the tables spell each with `-`.
+        let (name, inline_value) = word.split_once('=').map_or((word, false), |(name, _)| (name, true));
+        let name = name.replace('_', "-");
+        if NODE_NO_SCRIPT_OPTIONS.contains(&name.as_str()) {
+            return None;
+        }
+        if !inline_value && NODE_VALUE_OPTIONS.contains(&name.as_str()) {
+            words.next();
+        }
+    }
+    None
+}
+
+/// The agent a node-run command line (its words, quotes removed) starts: the program is `node` and the script it runs
+/// (`node_script`) is Qwen Code's or Claude Code's npm package's. Detection only: Qwen Code is a recognised harness
+/// (#360), and its node processes name no program the recognised table could match.
 /// - Qwen Code: the npm package (`...\@qwen-code\qwen-code\...`) or the standalone install (`...\qwen-code\lib\cli-entry.js`
 ///   or `...\qwen-code\lib\cli.js`, where the launcher's path may hold `bin\..\`).
 /// - Claude Code: the npm package's `...\@anthropic-ai\claude-code\cli.js`, which the `claude` shim runs in Git Bash or cmd.
 ///
 /// A typed `qwen` or `claude` is named by the program itself; this is for the node processes below it.
 pub(crate) fn agent_of_node_argv(argv: &[String]) -> Option<&'static str> {
-    if program_name(argv.first()?) != "node" {
-        return None;
+    let parts = script_parts(node_script(argv)?);
+    if is_qwen_script(&parts) {
+        Some("qwen")
+    } else if is_claude_script(&parts) {
+        Some("claude")
+    } else {
+        None
     }
-    argv.iter()
-        .skip(1)
-        .filter(|word| !word.starts_with('-'))
-        .find_map(|script| {
-            let parts = script_parts(script);
-            if is_qwen_script(&parts) {
-                Some("qwen")
-            } else if is_claude_script(&parts) {
-                Some("claude")
-            } else {
-                None
-            }
-        })
 }
 
 /// A script path's parts, lowercased, with `.` dropped and `..` taken back: `bin\..\lib` is `lib`, as Qwen's launcher
@@ -480,18 +593,47 @@ fn is_qwen_script(parts: &[String]) -> bool {
     matches!(*file, "cli.js" | "cli-entry.js") && folders.ends_with(&["qwen-code", "lib"])
 }
 
-/// The agent a foreground process chain (outermost first) or a typed command line runs, if any.
-/// The chain is checked first, deepest process first, then the command line.
-pub fn agent_in(agents: &Agents, chain: &[String], command_line: Option<&str>) -> Option<String> {
-    if let Some(agent) = chain.iter().rev().find_map(|name| agents.agent_of_exe(name)) {
-        return Some(agent);
+/// The agent a `node` process runs, from the script its own command line (`argv`) runs (`node_script`): Qwen Code's or
+/// Claude Code's (`agent_of_node_argv`), or a script inside an agent's npm package
+/// (`…\node_modules\@github\copilot\index.js`), which an npm install runs as `node`.
+pub(crate) fn agent_of_node(agents: &Agents, argv: &[String]) -> Option<String> {
+    if let Some(agent) = agent_of_node_argv(argv) {
+        return Some(agent.to_string());
     }
-    let command_line = command_line?;
-    let program = program_of(command_line)?;
-    agents
-        .agent_of_exe(&program)
-        .or_else(|| agents.agent_of_package(&program))
-        .or_else(|| agent_of_node_argv(&words(command_line)).map(String::from))
+    agents.agent_of_package(&package_of_script(node_script(argv)?)?)
+}
+
+/// The npm package a script is a file of: the folder after the path's last `node_modules`, with its scope
+/// (`@scope/name`) when it has one.
+fn package_of_script(script: &str) -> Option<String> {
+    let parts = script_parts(script);
+    let at = parts.iter().rposition(|part| part == "node_modules")?;
+    let name = parts.get(at + 1)?;
+    if name.starts_with('@') {
+        Some(format!("{name}/{}", parts.get(at + 2)?))
+    } else {
+        Some(name.clone())
+    }
+}
+
+/// The agent a foreground process chain (outermost first) runs, if any: the outermost process that is one, the first
+/// agent the shell started, since an agent below it is its child (a `codex exec` its Bash tool runs). A process is an
+/// agent by its program's name, or a `node` by the script its own command line runs (`agent_of_node`), which `argv`
+/// reads for the process at that place in the chain: an npm install runs as `node`. Only what runs names an agent,
+/// never the command line a shell reports (OSC 633;E), which is text any program can print.
+pub fn agent_in(
+    agents: &Agents,
+    chain: &[String],
+    mut argv: impl FnMut(usize) -> Option<Vec<String>>,
+) -> Option<String> {
+    chain.iter().enumerate().find_map(|(at, name)| {
+        agents.agent_of_exe(name).or_else(|| {
+            (name == "node")
+                .then(|| argv(at))
+                .flatten()
+                .and_then(|words| agent_of_node(agents, &words))
+        })
+    })
 }
 
 /// Which conversation a resumed agent should pick up.
@@ -1071,8 +1213,9 @@ mod tests {
         super::mode_args(&Agents::shipped(), agent, mode)
     }
 
-    fn agent_in(chain: &[String], command_line: Option<&str>) -> Option<String> {
-        super::agent_in(&Agents::shipped(), chain, command_line)
+    /// `super::agent_in` with the shipped agents, where `node` is the own command line of each `node` in the chain.
+    fn agent_in(chain: &[String], node: Option<&str>) -> Option<String> {
+        super::agent_in(&Agents::shipped(), chain, |_| node.map(words))
     }
 
     #[test]
@@ -1848,22 +1991,29 @@ mod tests {
     }
 
     #[test]
-    fn agent_in_reads_the_chain_then_the_command_line() {
+    fn agent_in_reads_the_processes_that_run() {
         let chain = |names: &[&str]| names.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let agent = |names: &[&str], line: Option<&str>| agent_in(&chain(names), line);
+        let agent = |names: &[&str], node: Option<&str>| agent_in(&chain(names), node);
         assert_eq!(
             agent(&["cmd", "node", "codex-x86_64-pc-windows-msvc"], None).as_deref(),
             Some("codex")
         );
         assert_eq!(agent(&["claude"], None).as_deref(), Some("claude"));
         assert_eq!(agent(&["agy"], None).as_deref(), Some("antigravity"));
+        // `npx @anthropic-ai/claude-code` runs node on the package's script.
         assert_eq!(
-            agent(&[], Some("npx @anthropic-ai/claude-code")).as_deref(),
+            agent(
+                &["node", "cmd", "node"],
+                Some(r"node C:\u\npm-cache\_npx\1f\node_modules\@anthropic-ai\claude-code\cli.js")
+            )
+            .as_deref(),
             Some("claude")
         );
-        assert_eq!(agent(&["node"], Some("git status")), None);
+        assert_eq!(agent(&["node"], Some("node server.js")), None);
+        assert_eq!(agent(&["node"], None), None);
         assert_eq!(agent(&["claude-helper"], None), None);
         assert_eq!(agent(&["codex"], None).as_deref(), Some("codex"));
+        assert_eq!(agent(&[], None), None);
     }
 
     fn pwsh() -> Profile {
@@ -1878,11 +2028,14 @@ mod tests {
         }
     }
 
-    /// Qwen Code and Copilot CLI are recognised harnesses: no mode flags, no resume, typed by hand they are still
-    /// detected.
+    /// Qwen Code and Copilot CLI are recognised harnesses: no mode flags, no resume, run by hand they are still
+    /// detected, by their program or as their npm package's node.
     #[test]
     fn qwen_and_copilot_have_no_mode_or_resume_and_are_detected() {
-        for (agent, package) in [("qwen", "npx @qwen-code/qwen-code"), ("copilot", "npx @github/copilot")] {
+        for (agent, node) in [
+            ("qwen", r"node C:\u\npm\node_modules\@qwen-code\qwen-code\dist\index.js"),
+            ("copilot", r"node C:\u\npm\node_modules\@github\copilot\index.js"),
+        ] {
             for mode in [
                 SessionMode::Manual,
                 SessionMode::Plan,
@@ -1901,7 +2054,7 @@ mod tests {
                 assert!(resume_args(agent, target).is_empty(), "{agent} {target:?}");
             }
             assert_eq!(agent_in(&["pwsh".into(), agent.into()], None).as_deref(), Some(agent));
-            assert_eq!(agent_in(&[], Some(package)).as_deref(), Some(agent));
+            assert_eq!(agent_in(&["node".into()], Some(node)).as_deref(), Some(agent));
         }
     }
 
@@ -1930,7 +2083,11 @@ mod tests {
             r#"node C:\Users\u\AppData\Roaming\npm\node_modules\@qwen-code\qwen-code\cli.js"#,
         ];
         for line in lines {
-            assert_eq!(agent_in(&[], Some(line)).as_deref(), Some("qwen"), "{line}");
+            assert_eq!(
+                agent_in(&["node".into()], Some(line)).as_deref(),
+                Some("qwen"),
+                "{line}"
+            );
             assert_eq!(agent_of_node_argv(&words(line)), Some("qwen"), "{line}");
         }
         // Other node programs, and another project's qwen-code folder, are nobody's.
@@ -1940,7 +2097,7 @@ mod tests {
             r#"node C:\work\qwen-code\cli.js"#,
             r#"python C:\work\qwen-code\lib\cli.js"#,
         ] {
-            assert_eq!(agent_in(&[], Some(line)), None, "{line}");
+            assert_eq!(agent_in(&["node".into()], Some(line)), None, "{line}");
             assert_eq!(agent_of_node_argv(&words(line)), None, "{line}");
         }
     }
@@ -2158,20 +2315,190 @@ mod tests {
     fn foreground_names_come_from_manifests() {
         let chain = |names: &[&str]| names.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let agents = Agents::with_own(vec![own_agent("my-agent-marshell-test")]);
-        let agent = |names: &[&str], line: Option<&str>| super::agent_in(&agents, &chain(names), line);
+        // `node` is the own command line of each `node` in the chain.
+        let agent = |names: &[&str], node: Option<&str>| super::agent_in(&agents, &chain(names), |_| node.map(words));
         assert_eq!(agent(&["pwsh", "grok"], None).as_deref(), Some("grok"));
         // Grok installs an `agent.exe` too: a bare `agent` is nobody's.
         assert_eq!(agent(&["pwsh", "agent"], None), None);
         assert_eq!(agent(&["pwsh", "grok", "agent"], None).as_deref(), Some("grok"));
         assert_eq!(agent(&["pwsh", "cursor-agent"], None).as_deref(), Some("cursor"));
-        assert_eq!(agent(&[], Some("npx @qwen-code/qwen-code")).as_deref(), Some("qwen"));
-        assert_eq!(agent(&[], Some("npx opencode-ai run")).as_deref(), Some("opencode"));
+        // An npm package runs as node on a script of its own.
+        for (script, id) in [
+            (r"C:\u\npm\node_modules\@qwen-code\qwen-code\dist\index.js", "qwen"),
+            (
+                r"C:\u\npm-cache\_npx\9a\node_modules\opencode-ai\bin\opencode",
+                "opencode",
+            ),
+            (r"C:\u\npm\node_modules\@ampcode\cli\dist\main.js", "amp"),
+            (r"C:\u\npm\node_modules\@openai\codex\bin\codex.js", "codex"),
+        ] {
+            let node = format!("node {script}");
+            assert_eq!(agent(&["node"], Some(&node)).as_deref(), Some(id), "{script}");
+        }
+        // A file beside a package, or of another package, is nobody's.
+        for script in [
+            r"C:\work\node_modules\.bin\vitest",
+            r"C:\work\node_modules\pnpm\bin\pnpm.cjs",
+            r"C:\work\claude-code\cli.js",
+        ] {
+            let node = format!("node {script}");
+            assert_eq!(agent(&["node"], Some(&node)), None, "{script}");
+        }
         assert_eq!(agent(&["my agent"], None).as_deref(), Some("mine"));
-        // The deepest process wins, adapter or not.
-        assert_eq!(agent(&["claude", "grok"], None).as_deref(), Some("grok"));
-        assert_eq!(agent(&["grok", "claude"], None).as_deref(), Some("claude"));
+        // The outermost agent wins, adapter or not: the one the shell started. One deeper is its child (a `codex exec`
+        // its Bash tool runs), never what the person typed.
+        assert_eq!(agent(&["claude", "grok"], None).as_deref(), Some("claude"));
+        assert_eq!(agent(&["grok", "claude"], None).as_deref(), Some("grok"));
+        assert_eq!(
+            agent(&["pwsh", "claude", "pwsh", "codex"], None).as_deref(),
+            Some("claude")
+        );
+        // A node that names no agent is passed over.
+        assert_eq!(agent(&["node", "codex"], None).as_deref(), Some("codex"));
+        assert_eq!(
+            agent(&["node", "codex"], Some(r"node C:\w\node_modules\vite\bin\vite.js")).as_deref(),
+            Some("codex")
+        );
+        // An npm Claude runs as `node` on its script, the outermost agent: the `codex exec` its Bash tool runs is its
+        // child, and Claude it stays (also once a `codex …;` typed before it has exited).
+        let npm_claude = r"node C:\npm\node_modules\@anthropic-ai\claude-code\cli.js";
+        assert_eq!(agent(&["node", "codex"], Some(npm_claude)).as_deref(), Some("claude"));
+        assert_eq!(agent(&["node"], Some(npm_claude)).as_deref(), Some("claude"));
+        // A native agent in front of a node is the outer one.
+        assert_eq!(agent(&["codex", "node"], Some(npm_claude)).as_deref(), Some("codex"));
         // Shipped-only agents don't know the own one.
-        assert_eq!(super::agent_in(&Agents::shipped(), &chain(&["my agent"]), None), None);
+        assert_eq!(
+            super::agent_in(&Agents::shipped(), &chain(&["my agent"]), |_| None),
+            None
+        );
+    }
+
+    /// A node names a harness only by the script it runs: the first word after node's own options. A harness's path
+    /// later on the line (another program's argument) or as an option's value (a preload) is not what runs.
+    #[test]
+    fn a_node_names_its_harness_only_by_the_script_it_runs() {
+        let agent = |line: &str| agent_in(&["node".into()], Some(line));
+        let codex_js = r"C:\Users\u\AppData\Roaming\npm\node_modules\@openai\codex\bin\codex.js";
+        let copilot_js = r"C:\u\npm\node_modules\@github\copilot\x.js";
+        // Prettier runs; Codex's script is only the file it checks.
+        assert_eq!(
+            agent(&format!(
+                r"node C:\w\node_modules\prettier\bin\prettier.cjs --check {codex_js}"
+            )),
+            None
+        );
+        // `server.js` runs; Copilot's file is only preloaded.
+        assert_eq!(agent(&format!("node -r {copilot_js} server.js")), None);
+    }
+
+    /// Each option of node's that takes a value takes the next word when written without `=`: a harness's script there
+    /// is preloaded or read, never run, for Claude Code's and Qwen Code's script checks and for an npm package's.
+    #[test]
+    fn a_harness_script_as_a_nodes_option_value_names_nothing() {
+        let claude_js = r"C:\u\npm\node_modules\@anthropic-ai\claude-code\cli.js";
+        let qwen_js = r"C:\u\npm\node_modules\@qwen-code\qwen-code\cli.js";
+        let codex_js = r"C:\u\npm\node_modules\@openai\codex\bin\codex.js";
+        let copilot_js = r"C:\u\npm\node_modules\@github\copilot\index.js";
+        let shipped = Agents::shipped();
+        // The preloads and the common ones by name, from `node --help`; then every one the table holds.
+        let named = [
+            "-r",
+            "--require",
+            "--import",
+            "--loader",
+            "--experimental-loader",
+            "-C",
+            "--conditions",
+            "--env-file",
+            "--env-file-if-exists",
+            "--input-type",
+            "--title",
+            "--inspect-port",
+            "--debug-port",
+            "--watch-path",
+            "--disable-warning",
+            "--experimental-config-file",
+            "--redirect-warnings",
+            "--snapshot-blob",
+            "--icu-data-dir",
+            "--openssl-config",
+        ];
+        for option in named.iter().chain(NODE_VALUE_OPTIONS) {
+            for script in [claude_js, qwen_js] {
+                let line = format!("node {option} {script} server.js");
+                assert_eq!(agent_of_node_argv(&words(&line)), None, "{line}");
+            }
+            for script in [codex_js, copilot_js] {
+                let line = format!("node {option} {script} server.js");
+                assert_eq!(agent_of_node(&shipped, &words(&line)), None, "{line}");
+            }
+        }
+        // The same options written with `=` are one word, and the script after them runs.
+        for (option, script, id) in [
+            ("--require", claude_js, "claude"),
+            ("--import", qwen_js, "qwen"),
+            ("-C", codex_js, "codex"),
+            ("--loader", copilot_js, "copilot"),
+        ] {
+            let line = format!("node {option}=x.js {script}");
+            assert_eq!(agent_of_node(&shipped, &words(&line)).as_deref(), Some(id), "{line}");
+            let line = format!("node {option}={script} server.js");
+            assert_eq!(agent_of_node(&shipped, &words(&line)), None, "{line}");
+        }
+        // A preload or a switch before the script leaves the script what runs, and `--` ends node's options.
+        for (line, id) in [
+            (format!(r"node -r .\hook.js {claude_js}"), "claude"),
+            (format!("node --expose-gc --inspect {qwen_js} --resume x"), "qwen"),
+            (format!("node --inspect-port 9229 {copilot_js}"), "copilot"),
+            (format!("node -- {codex_js}"), "codex"),
+        ] {
+            assert_eq!(agent_of_node(&shipped, &words(&line)).as_deref(), Some(id), "{line}");
+        }
+    }
+
+    /// A node that runs no script file (code on the line, a package.json script, stdin, a syntax check, the test
+    /// runner) names no harness, whatever path its words hold.
+    #[test]
+    fn a_node_that_runs_no_script_names_nothing() {
+        let claude_js = r"C:\u\npm\node_modules\@anthropic-ai\claude-code\cli.js";
+        let codex_js = r"C:\u\npm\node_modules\@openai\codex\bin\codex.js";
+        let shipped = Agents::shipped();
+        for option in [
+            "-e", "--eval", "-p", "--print", "-pe", "--run", "-c", "--check", "--test",
+        ] {
+            for script in [claude_js, codex_js] {
+                for line in [
+                    format!("node {option} {script}"),
+                    format!("node {option}={script} {script}"),
+                ] {
+                    assert_eq!(agent_of_node(&shipped, &words(&line)), None, "{line}");
+                }
+            }
+        }
+        // `-` reads the script from stdin.
+        assert_eq!(agent_of_node(&shipped, &words(&format!("node - {claude_js}"))), None);
+    }
+
+    /// Node takes `_` for `-` inside an option's name (`--input_type module`), so an option spelt with `_` takes its
+    /// value as the `-` spelling does.
+    #[test]
+    fn a_nodes_option_spelt_with_underscores_takes_its_value() {
+        let shipped = Agents::shipped();
+        let agent = |line: &str| agent_of_node(&shipped, &words(line));
+        // `server.js` runs; Copilot's file is only the loader.
+        assert_eq!(
+            agent(r"node --experimental_loader C:\u\npm\node_modules\@github\copilot\x.js server.js"),
+            None
+        );
+        // Claude Code runs; `.env` is only the env file.
+        assert_eq!(
+            agent(r"node --env_file .env C:\u\npm\node_modules\@anthropic-ai\claude-code\cli.js").as_deref(),
+            Some("claude")
+        );
+        assert_eq!(
+            agent(r"node --env_file=.env C:\u\npm\node_modules\@anthropic-ai\claude-code\cli.js").as_deref(),
+            Some("claude")
+        );
     }
 
     #[test]

@@ -112,6 +112,7 @@ impl AppState {
             tab_id: tab.to_string(),
             name,
             agent: None,
+            harness: None,
             profile_id,
             subfolder: crate::projects::reported_subfolder(&current, &project),
             current_dir: Some(current),

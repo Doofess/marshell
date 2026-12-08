@@ -158,17 +158,17 @@ mod tests {
     use crate::agents::manifest::Agents;
     use crate::profiles::detect::agent_in;
 
-    /// Each recognised harness, the program a terminal runs it as, and how a person types it.
-    const BY_HAND: [(&str, &str, &str); 9] = [
-        ("qwen", "qwen", "qwen"),
-        ("copilot", "copilot", "copilot --banner"),
-        ("cursor", "cursor-agent", "cursor-agent"),
-        ("opencode", "opencode", "npx opencode-ai"),
-        ("amp", "amp", "amp"),
-        ("grok", "grok", "grok"),
-        ("kimi", "kimi", "kimi"),
-        ("aider", "aider", "aider --model sonnet"),
-        ("crush", "crush", "crush"),
+    /// Each recognised harness and the program a terminal runs it as.
+    const BY_HAND: [(&str, &str); 9] = [
+        ("qwen", "qwen"),
+        ("copilot", "copilot"),
+        ("cursor", "cursor-agent"),
+        ("opencode", "opencode"),
+        ("amp", "amp"),
+        ("grok", "grok"),
+        ("kimi", "kimi"),
+        ("aider", "aider"),
+        ("crush", "crush"),
     ];
 
     /// Only Copilot CLI is looked for past a rejected folder (#359); Cursor keeps its first-hit search. Qwen Code's
@@ -191,30 +191,33 @@ mod tests {
 
     /// opencode's V1 (`opencode-ai`) and V2 (`@opencode/cli`) packages, and Amp's package (`@ampcode/cli`) and the old
     /// name npm still resolves to it (`@sourcegraph/amp`), started through npx
-    /// (`docs/research/2026-12-07-recognised-official-install.md`, findings 4 and 5).
+    /// (`docs/research/2026-12-07-recognised-official-install.md`, findings 4 and 5): npx runs node on a script in the
+    /// package's folder, which names it.
     #[test]
     fn opencode_and_amp_are_detected_through_each_of_their_packages() {
         let agents = Agents::shipped();
-        for (typed, id) in [
-            ("npx opencode-ai", "opencode"),
-            ("npx @opencode/cli@latest", "opencode"),
-            ("npx @ampcode/cli", "amp"),
-            ("npx @sourcegraph/amp", "amp"),
+        for (package, id) in [
+            (r"opencode-ai\bin\opencode", "opencode"),
+            (r"@opencode\cli\bin\opencode.js", "opencode"),
+            (r"@ampcode\cli\dist\main.js", "amp"),
+            (r"@sourcegraph\amp\dist\main.js", "amp"),
         ] {
-            assert_eq!(agent_in(&agents, &[], Some(typed)).as_deref(), Some(id), "{typed}");
+            let node = format!(r"node C:\u\npm-cache\_npx\4b\node_modules\{package}");
+            let words: Vec<String> = node.split(' ').map(String::from).collect();
+            let found = agent_in(&agents, &["node".to_string()], |_| Some(words.clone()));
+            assert_eq!(found.as_deref(), Some(id), "{package}");
         }
     }
 
     #[test]
-    fn a_recognised_harness_typed_by_hand_is_detected_with_its_id() {
+    fn a_recognised_harness_run_by_hand_is_detected_with_its_id() {
         let agents = Agents::shipped();
-        for (id, exe, typed) in BY_HAND {
+        for (id, exe) in BY_HAND {
             let chain = ["pwsh".to_string(), exe.to_string()];
-            assert_eq!(agent_in(&agents, &chain, None).as_deref(), Some(id), "{exe} running");
             assert_eq!(
-                agent_in(&agents, &[], Some(typed)).as_deref(),
+                agent_in(&agents, &chain, |_| None).as_deref(),
                 Some(id),
-                "{typed} typed"
+                "{exe} running"
             );
         }
     }

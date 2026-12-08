@@ -15,11 +15,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const PNG_SIGNATURE: [u8; 8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
 
-/// The agent the session runs: the one it was started as, else the one in the foreground of its shell.
+/// The agent the session runs now: its harness (`SessionInfo::harness`), the one it was launched as until that returns
+/// to its shell, else the one in front of its shell. A tab whose launched agent returned to its shell is a plain shell.
 pub(crate) fn effective_agent(info: &SessionInfo) -> Option<String> {
-    info.agent
-        .clone()
-        .or_else(|| info.foreground.as_ref().and_then(|f| f.agent.clone()))
+    info.harness.clone()
 }
 
 /// POST /v1/sessions/{tab}/attachments: the body is a PNG. 404 for an unknown tab, 400 for anything
