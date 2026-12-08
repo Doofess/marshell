@@ -388,7 +388,10 @@ describe('the ticket-loop skill the builders and writers preload (#250 end revie
     for (const part of ['hand edit with Edit or Write', 'one file per call', 'rename', 'bypass-mode note', 'Edit and Write win', '`guard-files.mjs`', "`CLAUDE.md`'s Editing"]) {
       assert.ok(step.includes(part), `step 3 lacks "${part}"`);
     }
-    assert.doesNotMatch(step, /python|\bawk\b|fails often|replace_all/i, 'step 3 names a tool past the note, restates the why or keeps replace_all');
+    const stray = (text) => text.split(/(?<=\.)\s+/).filter((s) => !s.includes('bypass-mode note')).join(' ');
+    const banned = /heredoc|python|\bsed\b|\bawk\b|file guard|fails often|replace_all/i;
+    assert.doesNotMatch(stray(step), banned, 'step 3 names a tool or the guard outside the note, or keeps replace_all');
+    assert.match(stray(`${step} Use sed for small edits.`), banned, 'the ban reads the rest of step 3');
     const editing = claudeMd().split('\n').find((line) => line.startsWith('- **Editing:**'));
     assert.ok(editing && editing.includes('heredoc'), "CLAUDE.md's Editing line keeps the why");
   });
@@ -579,11 +582,14 @@ describe('the scout, live checker, merger, test runner and reviewer (#261)', () 
     // of them in its ticket (2026-12-07). The loop keeps what the ticket is silent on; AGENTS.md's next tier, and the
     // reviewer's Important line that restates it, grade a branch that doesn't.
     const step = loopSkill().split('\n').find((line) => line.startsWith('3. **Build**'));
-    assert.ok(step.includes('existing behaviour stays') && step.includes('report'), "step 3 keeps what the ticket doesn't name");
+    const keep = "Where the ticket is silent, existing behaviour stays: a removal or change of behaviour it doesn't name goes in your report as a question.";
+    assert.ok(step.includes(keep), "step 3 keeps what the ticket doesn't name");
+    // A fix branch has no ticket and a spec's PR has many, so the tier names what each carries.
+    const unnamed = "behaviour the branch removes or changes that its ticket, spec or fix doesn't name";
     const next = readFileSync(path.join(ROOT, 'AGENTS.md'), 'utf8').split(/\r?\n/).find((line) => line.trim().startsWith('- next:'));
-    assert.ok(next && next.includes("its ticket doesn't name"), "AGENTS.md's next tier");
+    assert.ok(next && next.includes(unnamed), "AGENTS.md's next tier");
     const important = agents['marshell-reviewer'].body.split('\n').find((line) => line.startsWith('- **Important:**'));
-    assert.ok(important && important.includes("its ticket doesn't name"), "marshell-reviewer's Important line");
+    assert.ok(important && important.includes(unnamed), "marshell-reviewer's Important line");
   });
 
   test('a resumed scout, live checker or merger first confirms where it works', () => {

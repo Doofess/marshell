@@ -66,7 +66,7 @@ A tag `v0.1.0-alpha.N` starts the release workflow (`.github/workflows/release.y
 - Every branch is worked in its own git worktree, and the main checkout stays on `main`. Another agent's or another slice's worktree is never yours to touch. (Where each harness keeps its worktrees is in that harness's own file; Claude Code's is in `CLAUDE.md`.)
 - A review grades by what a person using Marshell gets if the branch ships:
   - first: data loss, a security hole, a crash, and a write to a real user config;
-  - next: a broken keyboard or forced-colors path, an unmet plan decision, and behaviour the branch removes or changes that its ticket doesn't name;
+  - next: a broken keyboard or forced-colors path, an unmet plan decision, and behaviour the branch removes or changes that its ticket, spec or fix doesn't name;
   - style is skipped.
 - A real review finding is fixed with a test that fails without the fix. A finding that isn't real is answered with the line of code that makes it wrong or harmless.
 
