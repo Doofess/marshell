@@ -8,7 +8,8 @@
 use super::AppState;
 use super::changes::tree_marks;
 use super::files::{
-    Root, Tracked, git_tracked, links_refused, modified_ms, project_root, refused, row_of, strip_verbatim,
+    Root, Tracked, git_tracked, links_refused, modified_ms, project_root, refused, refused_except_wsl, row_of,
+    strip_verbatim,
 };
 use super::ignores::Ignores;
 use axum::Json;
@@ -123,7 +124,8 @@ fn find(root: &std::path::Path, canonical_root: &std::path::Path, dir: &str) -> 
     let Some(text) = cur.to_str() else {
         return Found::Refused;
     };
-    if refused(text) {
+    // The root may be a folder in an installed WSL distro (`project_root`), and what is below it is too.
+    if refused_except_wsl(text) {
         return Found::Refused;
     }
     // A short name (`GIT~1`) or a case the text check missed shows only in the real path.
