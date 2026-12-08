@@ -14,6 +14,7 @@
 //!                                  sleep <s> seconds, exit 0
 //!   fake-agent osc133              print the OSC 133 marks A, C and D;7, exit 0
 //!   fake-agent folder <path>       report <path> as the shell's folder (OSC 9;9), sleep 60 s
+//!   fake-agent emit <text>         print <text> as it is (escape sequences included, no line break), sleep 60 s
 //!   fake-agent cmdline <text>      report <text> as the command line (633;E), mark C, sleep 2 s, mark D;0
 //!   fake-agent secret-run <line> <out>  report <line> (633;E), mark C, print <out>, mark D and A, print "visible after"
 //!   fake-agent tool-prompt <line> <prompt>  report <line> (633;E), mark C, print <prompt> with no line break, then
@@ -304,6 +305,11 @@ fn main() {
         Some("osc133") => write!(out, "\x1b]133;A\x07$ \x1b]133;C\x07out\r\n\x1b]133;D;7\x1b\\").unwrap(),
         Some("folder") => {
             write!(out, "\x1b]9;9;{}\x1b\\", args[1]).unwrap();
+            out.flush().unwrap();
+            std::thread::sleep(std::time::Duration::from_secs(60));
+        }
+        Some("emit") => {
+            write!(out, "{}", args[1]).unwrap();
             out.flush().unwrap();
             std::thread::sleep(std::time::Duration::from_secs(60));
         }

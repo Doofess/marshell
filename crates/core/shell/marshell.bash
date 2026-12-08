@@ -24,6 +24,7 @@ fi
 
 __marshell_ran=
 __marshell_in_prompt=
+__marshell_url=
 # bash 4.4 and later with promptvars on: PS0 marks a command's start. Bash expands PS0 once per executed command
 # line and not for an empty, comment-only or syntax-error line. The subscript's arithmetic sets __marshell_ran in
 # the shell, the element is unset so it prints nothing, and `-` keeps it safe under `set -u`.
@@ -32,6 +33,26 @@ __marshell_use_ps0=
 if { [ "${BASH_VERSINFO[0]}" -gt 4 ] || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -ge 4 ]; }; } && shopt -q promptvars; then
     __marshell_use_ps0=1
 fi
+
+# The folder as the path of a file:// URI: each byte but a letter, a digit and - . _ ~ / is percent-encoded, so Marshell
+# reads it back exactly and a folder name can't end the sequence early. Byte by byte (LC_ALL=C), into __marshell_url,
+# in bash itself: a command substitution would fork at every prompt, which is slow in Git Bash.
+__marshell_urlencode() {
+    local LC_ALL=C s=$1 c i
+    __marshell_url=
+    case $s in
+        *[!a-zA-Z0-9/._~-]*) ;;
+        *) __marshell_url=$s; return 0 ;;
+    esac
+    for (( i = 0; i < ${#s}; i++ )); do
+        c=${s:i:1}
+        case $c in
+            [a-zA-Z0-9/._~-]) ;;
+            *) printf -v c '%%%02X' "'$c" ;;
+        esac
+        __marshell_url+=$c
+    done
+}
 
 # First in PROMPT_COMMAND: report how the last command ended, then the folder.
 __marshell_prompt_start() {
@@ -43,7 +64,8 @@ __marshell_prompt_start() {
         printf '\033]133;D\033\\'
     fi
     __marshell_ran=
-    printf '\033]7;file://%s%s\033\\' "${HOSTNAME:-}" "$PWD"
+    __marshell_urlencode "$PWD"
+    printf '\033]7;file://%s%s\033\\' "${HOSTNAME:-}" "$__marshell_url"
     return $code
 }
 
