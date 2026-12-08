@@ -139,6 +139,27 @@ fn a_null_chain_still_reaches_the_core() {
     assert_eq!(c.body, STDIN);
 }
 
+/// Grok Build and Copilot CLI run Claude Code's settings: a Claude status line one of them runs is not Claude's, so the
+/// core gets no copy of it, which would name the tab "Claude Code". The person's own line still runs and prints.
+#[test]
+fn a_claude_status_line_run_by_grok_or_copilot_reaches_no_core() {
+    for (name, value) in [("GROK_HOOK_EVENT", "status_line"), ("COPILOT_CLI", "1")] {
+        let home = tempfile::tempdir().unwrap();
+        let fake = serve(Reply::new(204, ""));
+        write_endpoint(home.path(), fake.port, "t");
+        write_chain(home.path(), "cat");
+        let path = std::env::var("PATH").unwrap_or_default();
+        let extra = [("PATH", path.as_str()), ("MARSHELL_TAB_ID", "tab1"), (name, value)];
+        let env = env_of(home.path(), &extra);
+        let out = run(&argv("statusline"), &mut Cursor::new(STDIN.to_vec()), &env);
+        assert_eq!(out, STDIN, "{name}");
+        assert!(
+            fake.captured(Duration::from_millis(300)).is_none(),
+            "{name}: the bridge posted a status line that is not Claude's"
+        );
+    }
+}
+
 #[test]
 fn a_missing_chain_file_still_reaches_the_core() {
     let home = tempfile::tempdir().unwrap();

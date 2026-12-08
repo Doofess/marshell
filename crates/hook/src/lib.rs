@@ -61,21 +61,17 @@ fn call(args: &Args, stdin: &mut dyn Read, env: Env, ancestors: Ancestors, home:
         }
         Vec::new()
     };
+    let not_claudes = runs_for_another(args, env);
     if role == HookRole::Statusline {
         // The original's own stdin is never capped: only the copy sent to the core is.
         let mut bytes = Vec::new();
         if let Err(e) = stdin.read_to_end(&mut bytes) {
             return fail(&format!("cannot read stdin: {e}"));
         }
-        return statusline::run(home, &args.agent, &bytes, env, args.no_chain);
+        // The person's own line runs whoever runs it; only Claude Code's own reaches the core.
+        return statusline::run(home, &args.agent, &bytes, env, args.no_chain, !not_claudes);
     }
-    // Grok Build runs Claude Code's hooks from `.claude/settings*.json`; its events are not Claude's.
-    if args.agent == "claude" && env("GROK_HOOK_EVENT").is_some_and(|v| !v.is_empty()) {
-        return Vec::new();
-    }
-    // Copilot CLI runs a trusted project's `.claude/settings.json` hooks with `COPILOT_CLI` set and no
-    // `COPILOT_HOOK_DIR` (6n1 spike Q14); its events are not Claude's either.
-    if args.agent == "claude" && env("COPILOT_CLI").is_some_and(|v| !v.is_empty()) {
+    if not_claudes {
         return Vec::new();
     }
     let body = match post::read_capped(stdin) {
@@ -132,6 +128,19 @@ fn call(args: &Args, stdin: &mut dyn Read, env: Env, ancestors: Ancestors, home:
         Err(PostError::Closed) => neutral(args),
         Err(PostError::Failed(msg)) => fail(&msg.replace(&token, "***")),
     }
+}
+
+/// Whether this Claude Code call comes from another harness that runs Claude Code's settings, whose events and status
+/// lines are not Claude's: the core would take them for Claude Code's and name the tab after it (a recognised harness
+/// is never named through a supported one's hooks).
+/// - Grok Build runs Claude Code's hooks from `.claude/settings*.json`, with `GROK_HOOK_EVENT` set.
+/// - Copilot CLI runs a trusted project's `.claude/settings.json` hooks with `COPILOT_CLI` set and no `COPILOT_HOOK_DIR`
+///   (6n1 spike Q14).
+fn runs_for_another(args: &Args, env: Env) -> bool {
+    args.agent == "claude"
+        && ["GROK_HOOK_EVENT", "COPILOT_CLI"]
+            .iter()
+            .any(|name| env(name).is_some_and(|v| !v.is_empty()))
 }
 
 /// What a call without an answer from the core prints: the permission role's neutral bytes, nothing
