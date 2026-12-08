@@ -5,6 +5,8 @@
 mod ssh;
 mod turns;
 
+pub use ssh::SshWatch;
+
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
@@ -708,6 +710,8 @@ pub struct Registry {
     /// Read when a turn finishes, to see it at once on a tab on screen. Called under the state lock: it must take no
     /// lock that a holder of a `watch::Ref` or of a view source waits on while it wants the state lock.
     view: RwLock<ViewSource>,
+    /// A foreground watcher reads the rows for an `ssh`, so a directory report waits for its reading (`registry::ssh`).
+    places_reports: std::sync::atomic::AtomicBool,
 }
 
 impl Default for Registry {
@@ -735,6 +739,7 @@ impl Registry {
             state: Mutex::new(state),
             tx,
             view: RwLock::new(nothing_seen),
+            places_reports: Default::default(),
         }
     }
 
@@ -846,10 +851,12 @@ impl Registry {
     }
 
     /// A directory the tab's process `generation` reported: the tab's current directory from now on (the shell panel's
-    /// shell's too), unless an `ssh` runs in front of its shell, whose remote shell it then came from (`registry::ssh`).
-    /// A report from a process the tab no longer runs (one a Restart or Resume replaced) moves nothing. Broadcasts when a
-    /// row changed.
+    /// shell's too), unless an `ssh` runs in front of its shell, whose remote shell it then came from. Where the
+    /// foreground watcher reads the row, the report waits for its next reading to say which (`registry::ssh`). A report
+    /// from a process the tab no longer runs (one a Restart or Resume replaced) moves nothing. Broadcasts when a row
+    /// changed.
     pub fn report_dir(&self, tab_id: &str, generation: u64, dir: &str) {
+        let places = self.places_reports.load(std::sync::atomic::Ordering::Relaxed);
         let mut state = self.state.lock().unwrap();
         let on_list = state.open.iter().any(|e| e.info.tab_id == tab_id);
         let Some(entry) = state.reported_mut(tab_id) else {
@@ -858,8 +865,8 @@ impl Registry {
         if entry.generation != generation || entry.info.state != SessionState::Running {
             return;
         }
-        entry.dir_generation = Some(generation);
-        if entry.take_dir_report(dir) && on_list {
+        let hold = places && on_list && entry.read_for_ssh();
+        if entry.take_dir_report(dir, hold) && on_list {
             self.tx.send_replace(state.snapshot());
         }
     }
@@ -1717,10 +1724,6 @@ impl Registry {
         }
         if matches!(mark, Mark::Executed) {
             entry.executed_seen = true;
-        }
-        // What a command runs reports between these marks; the shell itself only at its prompt.
-        if matches!(mark, Mark::Executed) || command_ended {
-            entry.command_window(matches!(mark, Mark::Executed));
         }
         let next = match mark {
             Mark::Executed => CommandState::Running,

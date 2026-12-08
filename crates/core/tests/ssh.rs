@@ -26,6 +26,13 @@ const SSH: &str = "ssh-marshell-test";
 /// `.\`), as `ssh -p 2200 me@box.example`. It "logs in" until the file `go` exists (`release`), or at once with none,
 /// prints `reports`, and stays `stays_ms`, so the shell is then left with nothing in front.
 fn profile(reports: &str, stays_ms: u64, go: Option<&Path>) -> Profile {
+    let line = format!(r".\{SSH}.exe -p 2200 me@box.example");
+    let command = ["cmd.exe", "/d", "/k", &line].map(String::from).to_vec();
+    profile_running(command, reports, stays_ms, go)
+}
+
+/// A tab whose own program is `command`, the stand-in told as `profile` says.
+fn profile_running(command: Vec<String>, reports: &str, stays_ms: u64, go: Option<&Path>) -> Profile {
     let mut env: Vec<(String, String)> = vec![
         ("FAKE_SSH_EMIT".into(), reports.into()),
         ("FAKE_SSH_FOR_MS".into(), stays_ms.to_string()),
@@ -36,9 +43,7 @@ fn profile(reports: &str, stays_ms: u64, go: Option<&Path>) -> Profile {
     Profile {
         id: "ssh".into(),
         name: "ssh".into(),
-        command: ["cmd.exe", "/d", "/k", &format!(r".\{SSH}.exe -p 2200 me@box.example")]
-            .map(String::from)
-            .to_vec(),
+        command,
         family: ShellFamily::Cmd,
         cwd: None,
         env,
@@ -48,11 +53,34 @@ fn profile(reports: &str, stays_ms: u64, go: Option<&Path>) -> Profile {
     }
 }
 
-/// A Marshell home, the folder the tab runs in (holding the stand-in), and the home whose `.ssh/config` is `config`.
+/// A Marshell home, the folder the tab runs in (holding the stand-in), the home whose `.ssh/config` is `config`, and
+/// a ProgramData folder standing in for the machine's, with no `ssh\ssh_config` unless a test writes one.
 struct Scratch {
     home: tempfile::TempDir,
     folder: tempfile::TempDir,
     ssh_home: tempfile::TempDir,
+    program_data: tempfile::TempDir,
+}
+
+impl Scratch {
+    fn stand_in(&self) -> String {
+        self.folder
+            .path()
+            .join(format!("{SSH}.exe"))
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    /// Writes the system-wide config the stand-in, a Windows OpenSSH by its folder, reads.
+    fn system_config(&self, text: &str) {
+        let ssh = self.program_data.path().join("ssh");
+        std::fs::create_dir_all(&ssh).unwrap();
+        std::fs::write(ssh.join("ssh_config"), text).unwrap();
+    }
+
+    fn g_ran(&self) -> std::path::PathBuf {
+        self.ssh_home.path().join(".ssh").join("g-ran")
+    }
 }
 
 fn scratch(config: &str) -> Scratch {
@@ -61,12 +89,9 @@ fn scratch(config: &str) -> Scratch {
         home: tempfile::tempdir().unwrap(),
         folder: tempfile::tempdir().unwrap(),
         ssh_home: tempfile::tempdir().unwrap(),
+        program_data: tempfile::tempdir().unwrap(),
     };
-    std::fs::copy(
-        env!("CARGO_BIN_EXE_fake-agent"),
-        scratch.folder.path().join(format!("{SSH}.exe")),
-    )
-    .unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_fake-agent"), scratch.stand_in()).unwrap();
     std::fs::create_dir(scratch.ssh_home.path().join(".ssh")).unwrap();
     std::fs::write(scratch.ssh_home.path().join(".ssh").join("config"), config).unwrap();
     scratch
@@ -75,14 +100,22 @@ fn scratch(config: &str) -> Scratch {
 /// The state, its tab's stand-in waiting for `release` (`gated`) before it reports.
 fn state_in(scratch: &Scratch, reports: &str, stays_ms: u64, gated: bool) -> AppState {
     let go = gated.then(|| go_file(scratch));
+    state_with(scratch, profile(reports, stays_ms, go.as_deref()))
+}
+
+fn state_with(scratch: &Scratch, profile: Profile) -> AppState {
     AppState::new(
         TOKEN.into(),
         PORT,
         vec![ORIGIN.into()],
         scratch.home.path().to_path_buf(),
-        vec![profile(reports, stays_ms, go.as_deref())],
+        vec![profile],
     )
-    .with_ssh(SSH, scratch.ssh_home.path().to_path_buf())
+    .with_ssh(
+        SSH,
+        scratch.ssh_home.path().to_path_buf(),
+        scratch.program_data.path().to_path_buf(),
+    )
 }
 
 fn go_file(scratch: &Scratch) -> std::path::PathBuf {
@@ -140,7 +173,9 @@ async fn listed(app: &axum::Router, tab: &str) -> (String, serde_json::Value) {
     (text, row)
 }
 
-/// Polls the tab's row until `done` holds; every list on the way carries no line of `ssh -G` but the target's.
+/// Polls the tab's row until `done` holds. On every poll on the way the list carries no line of `ssh -G` but the
+/// target's, and the tab's current directory is its launch directory: no report from the remote shell ever moves it,
+/// not even for a moment before the watcher sees the `ssh`.
 async fn until_row(
     app: &axum::Router,
     tab: &str,
@@ -153,6 +188,7 @@ async fn until_row(
         for secret in ["identityfile", "id_marshell_test", "forwardagent"] {
             assert!(!text.contains(secret), "the list carries {secret}: {text}");
         }
+        assert_eq!(row["current_dir"], row["cwd"], "{what}: {row}");
         if done(&row) {
             return row;
         }
@@ -201,9 +237,12 @@ async fn an_ssh_tab_shows_the_machine_ssh_g_resolves_and_the_remote_directory() 
         "{row}"
     );
     assert_eq!(row["current_dir"], launch.as_str(), "{row}");
-    // `ssh -G` ran on the config Marshell scanned, with its home.
-    let ran = std::fs::read_to_string(scratch.ssh_home.path().join(".ssh").join("g-ran")).unwrap();
+    // `ssh -G` ran with the home Marshell scanned, reading its configs itself as the login does: no `-F`, the
+    // destination and its options in the order given.
+    let ran = std::fs::read_to_string(scratch.g_ran()).unwrap();
     assert_eq!(ran, scratch.ssh_home.path().to_string_lossy());
+    let args = std::fs::read_to_string(scratch.g_ran().with_file_name("g-args")).unwrap();
+    assert_eq!(args.lines().collect::<Vec<_>>(), ["-G", "-p", "2200", "me@box.example"]);
 
     let row = until_row(&app, &tab, "the ssh goes when it ends", |r| r.get("ssh").is_none()).await;
     assert_eq!(row["current_dir"], launch.as_str(), "{row}");
@@ -275,6 +314,62 @@ async fn a_config_with_match_exec_names_the_command_lines_target_and_runs_nothin
         "{row}"
     );
     assert!(row["ssh"].get("directory").is_none(), "{row}");
-    assert!(!scratch.ssh_home.path().join(".ssh").join("g-ran").exists());
+    assert!(!scratch.g_ran().exists());
+    stop(&st, &tab);
+}
+
+/// The owner's ruling of 2026-12-08: ssh reads the system-wide config too, so a `Match exec` there, or in a file it
+/// includes, counts as one in the person's own: Marshell runs nothing, and the command line names the target.
+#[tokio::test]
+async fn a_system_wide_config_with_match_exec_names_the_command_lines_target_and_runs_nothing() {
+    let scratch = scratch("Host box.example\n  User gee\n");
+    scratch.system_config("Include 'conf.d/*.conf'\n");
+    let conf_d = scratch.program_data.path().join("ssh").join("conf.d");
+    std::fs::create_dir_all(&conf_d).unwrap();
+    std::fs::write(conf_d.join("a.conf"), "Match exec \"marshell-test-never-run\"\n").unwrap();
+    let st = state_in(&scratch, "", 4000, false);
+    let app = router(st.clone());
+    let tab = open(&app, scratch.folder.path()).await;
+
+    let row = until_row(&app, &tab, "the command line's target", |r| {
+        !r["ssh"]["target"].is_null()
+    })
+    .await;
+    assert_eq!(
+        row["ssh"]["target"],
+        serde_json::json!({"user": "me", "host": "box.example", "port": 2200}),
+        "{row}"
+    );
+    assert!(!scratch.g_ran().exists());
+    stop(&st, &tab);
+}
+
+/// The owner's ruling of 2026-12-08: a tab whose own program is `ssh` (a profile with the command `ssh me@box`) is an
+/// SSH tab like one whose shell runs it: the same `ssh -G` target, the same remote directory, and both go when it ends.
+#[tokio::test]
+async fn a_tab_whose_own_program_is_ssh_is_an_ssh_tab() {
+    let scratch = scratch("");
+    let command = [scratch.stand_in(), "-p".into(), "2200".into(), "me@box.example".into()].to_vec();
+    let go = go_file(&scratch);
+    let st = state_with(&scratch, profile_running(command, &remote_reports(), 1500, Some(&go)));
+    let app = router(st.clone());
+    let tab = open(&app, scratch.folder.path()).await;
+
+    until_row(&app, &tab, "the ssh is seen", |r| r.get("ssh").is_some()).await;
+    release(&scratch);
+    let row = until_row(&app, &tab, "the target and the remote directory", |r| {
+        !r["ssh"]["target"].is_null() && r["ssh"]["directory"] == "/srv/app"
+    })
+    .await;
+    assert_eq!(
+        row["ssh"]["target"],
+        serde_json::json!({"user": "gee", "host": "192.0.2.7", "port": 2222}),
+        "{row}"
+    );
+    let row = until_row(&app, &tab, "the ssh goes with the tab's program", |r| {
+        r.get("ssh").is_none()
+    })
+    .await;
+    assert_ne!(row["state"], "running", "{row}");
     stop(&st, &tab);
 }

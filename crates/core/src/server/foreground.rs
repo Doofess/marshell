@@ -6,19 +6,22 @@
 //! front (see `displacing_agent`). That is not shown in the row; it decides whose hooks the tab takes.
 //!
 //! A shell session is looked at only if it was not launched as an agent, is running and not paused, and
-//! either has a command running, has never sent a C mark (cmd, and shells without integration), or
-//! still shows a program (so a result that lost a race with the D mark is cleared next tick).
+//! either has a command running, has never sent a C mark (cmd, and shells without integration), still
+//! shows a program (so a result that lost a race with the D mark is cleared next tick), shows an `ssh`,
+//! or has an `ssh` to check for (`check_ssh`).
 
 use super::AppState;
 use super::shell_panel::{PANEL_GENERATION, take_and_adopt};
 use crate::agents::manifest::Agents;
 use crate::profiles::detect::{agent_in, program_of};
 use crate::pty::{Session, image_path, process_argv};
+use crate::registry::SshWatch;
 use crate::ssh::{SshProcess, first_ssh};
 use crate::watch::{Watch, watch_for, watch_for_argv};
 use marshell_protocol::api::Foreground;
+use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// How often a running command is looked at, at most. A command that starts wakes the watcher early.
 const POLL: Duration = Duration::from_secs(1);
@@ -29,27 +32,46 @@ const CONFIRM: Duration = Duration::from_millis(900);
 
 /// Which session a reading is for.
 enum Target {
-    /// A registry row, the generation of the process the reading was taken from, and whether the row shows an `ssh`.
-    Row { tab: String, generation: u64, ssh: bool },
+    /// A registry row, the generation of the process the reading was taken from, what the row has of an `ssh`, and
+    /// whether it is to be read for one even at its prompt (`check_ssh`).
+    Row {
+        tab: String,
+        generation: u64,
+        ssh: SshWatch,
+        check: bool,
+    },
     /// The shell panel's shell, which has no row.
     Panel { tab: String },
 }
 
+/// The first `ssh` a reading found in front of a shell.
+struct FoundSsh {
+    process: SshProcess,
+    /// Its program file, which `ssh -G` runs.
+    image: Option<std::path::PathBuf>,
+    /// When it started: a report that came before was not its remote shell's.
+    started: Option<SystemTime>,
+}
+
 /// What a reading found of an `ssh` in front of the shell: `Some(None)` none (or a harness in front of it),
-/// `Some(Some(_))` the first one with its program file, `None` nothing was read.
-type SshReading = Option<Option<(SshProcess, Option<std::path::PathBuf>)>>;
+/// `Some(Some(_))` the first one, `None` nothing was read.
+type SshReading = Option<Option<FoundSsh>>;
 
 /// Starts the watcher on the current runtime. Does nothing outside one.
 pub(super) fn spawn_watcher(state: &AppState) {
     let Ok(runtime) = tokio::runtime::Handle::try_current() else {
         return;
     };
+    // The watcher places each row's directory reports from now on (`registry::ssh`).
+    state.0.registry.place_reports_by_watcher();
     let wake = state.0.foreground_wake.clone();
     // A weak handle, so this task does not keep a dropped core alive.
     let inner = Arc::downgrade(&state.0);
     runtime.spawn(async move {
         // The panel's agent sighting that has not been confirmed yet. See `seen_twice`.
         let mut pending: Option<(String, u64, Instant)> = None;
+        // Each row's command epoch at its last applied reading for an `ssh`. See `check_ssh`.
+        let mut checked: HashMap<String, u64> = HashMap::new();
         loop {
             tokio::select! {
                 _ = tokio::time::sleep(POLL) => {}
@@ -58,9 +80,41 @@ pub(super) fn spawn_watcher(state: &AppState) {
             let Some(inner) = inner.upgrade() else {
                 return;
             };
-            tick(&AppState(inner), &mut pending).await;
+            tick(&AppState(inner), &mut pending, &mut checked).await;
         }
     });
+}
+
+/// Whether a row is to be read for an `ssh` even at its prompt: a report waits for a reading to place it, or a C, D or
+/// A mark came since the last reading (`checked`, the epoch it was taken at). A prompt mark may be a remote shell's,
+/// sent through an `ssh` the watcher hasn't seen yet (its C mark woke the watcher before `ssh` started): such a mark
+/// can only come once `ssh` runs, so one reading after it tells.
+fn check_ssh(watch: SshWatch, checked: Option<u64>, epoch: u64) -> bool {
+    watch.holds || checked != Some(epoch)
+}
+
+/// What a pass reads of a session's processes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Look {
+    /// Nothing: a shell at its prompt runs nothing in front.
+    Nothing,
+    /// Only whether an `ssh` runs in front, for a shell at its prompt (`check_ssh`): what else runs stays unshown, as
+    /// a GUI program it started is not its foreground.
+    ForSsh,
+    /// Everything: the program in front, its watch and its `ssh`.
+    Whole,
+}
+
+/// What to read of a session at its prompt (`at_prompt`) or not, that shows an `ssh` (read whole until it goes, since a
+/// remote shell's prompt marks reach the tab too) or is to be checked for one.
+fn look(at_prompt: bool, shows_ssh: bool, check_ssh: bool) -> Look {
+    if !at_prompt || shows_ssh {
+        Look::Whole
+    } else if check_ssh {
+        Look::ForSsh
+    } else {
+        Look::Nothing
+    }
 }
 
 /// Whether this session is worth looking at now.
@@ -72,18 +126,25 @@ fn polled(session: &Session, shows_foreground: bool) -> bool {
 
 /// One pass. The registry and the sessions map are locked only while the work list is made and
 /// while the results are applied, never across the blocking process reads or an `.await`.
-async fn tick(st: &AppState, pending: &mut Option<(String, u64, Instant)>) {
+async fn tick(st: &AppState, pending: &mut Option<(String, u64, Instant)>, checked: &mut HashMap<String, u64>) {
     let mut work: Vec<(Target, Arc<Session>, u64)> = Vec::new();
-    for (tab, generation, shows) in st.0.registry.foreground_candidates() {
-        // A row showing an `ssh` is read until the `ssh` is gone, whatever its prompt marks say: a remote shell's own
-        // reach the tab too.
-        let ssh = st.0.registry.shows_ssh(&tab);
-        if let Some(session) = st.session(&tab)
-            && polled(&session, shows || ssh)
-        {
+    let candidates = st.0.registry.foreground_candidates();
+    checked.retain(|tab, _| candidates.iter().any(|(t, _, _)| t == tab));
+    for (tab, generation, shows) in candidates {
+        let ssh = st.0.registry.ssh_watch(&tab);
+        if let Some(session) = st.session(&tab) {
             // The epoch comes before the reading, so a mark that lands during it is noticed.
             let epoch = session.command_epoch();
-            work.push((Target::Row { tab, generation, ssh }, session, epoch));
+            let check = check_ssh(ssh, checked.get(&tab).copied(), epoch);
+            if polled(&session, shows || ssh.shows || check) {
+                let target = Target::Row {
+                    tab,
+                    generation,
+                    ssh,
+                    check,
+                };
+                work.push((target, session, epoch));
+            }
         }
     }
     if let Some(tab) = st.panel_tab()
@@ -113,17 +174,26 @@ async fn tick(st: &AppState, pending: &mut Option<(String, u64, Instant)>) {
         let shells = work
             .into_iter()
             .map(|(target, session, epoch)| {
-                let shows_ssh = matches!(target, Target::Row { ssh: true, .. });
-                let prompt = at_prompt(session.ever_executed(), session.command_running()) && !shows_ssh;
-                let mut watch = None;
-                let mut ssh = None;
-                let reading = reading_for(prompt, || {
-                    let read = read(&agents, &session, &is_ssh);
-                    (watch, ssh) = (read.watch, read.ssh);
-                    read.reading
-                });
+                let (shows_ssh, check) = match &target {
+                    Target::Row { ssh, check, .. } => (ssh.shows, *check),
+                    Target::Panel { .. } => (false, false),
+                };
+                let prompt = at_prompt(session.ever_executed(), session.command_running());
+                // What came before this moment, a reading that finds no `ssh` places as the shell's.
+                let read_from = SystemTime::now();
+                let (reading, watch, ssh) = match look(prompt, shows_ssh, check) {
+                    Look::Nothing => (Some(None), None, None),
+                    Look::Whole => {
+                        let read = read(&agents, &session, &is_ssh);
+                        (read.reading, read.watch, read.ssh)
+                    }
+                    Look::ForSsh => match read(&agents, &session, &is_ssh) {
+                        read @ Read { ssh: Some(Some(_)), .. } => (read.reading, read.watch, read.ssh),
+                        read => (Some(None), None, read.ssh),
+                    },
+                };
                 // The session comes back for its epoch at apply time.
-                (target, session, epoch, reading, watch, ssh)
+                (target, session, epoch, reading, watch, ssh, read_from)
             })
             .collect::<Vec<_>>();
         // `None` when the chain cannot be read: the row keeps what it had.
@@ -148,12 +218,15 @@ async fn tick(st: &AppState, pending: &mut Option<(String, u64, Instant)>) {
     }
     // The panel's agent in this pass, if any: the tab, the epoch it was read at and what it runs.
     let mut panel_agent: Option<(String, u64, Foreground)> = None;
-    for (target, session, epoch, reading, watch, ssh) in readings {
+    for (target, session, epoch, reading, watch, ssh, read_from) in readings {
         // A reading taken at another epoch says nothing of the `ssh` either.
         if let Target::Row { tab, generation, .. } = &target
             && epoch == session.command_epoch()
         {
-            apply_ssh(st, tab, *generation, ssh);
+            if ssh.is_some() {
+                checked.insert(tab.clone(), epoch);
+            }
+            apply_ssh(st, tab, *generation, ssh, read_from);
         }
         // `None`: the program could not be named, or a C, D or A mark came while it was being
         // read. Either way leave the row as it is: the marks, and the next pass, have the say.
@@ -190,23 +263,28 @@ async fn tick(st: &AppState, pending: &mut Option<(String, u64, Instant)>) {
     }
 }
 
-/// Puts what a reading of the tab's process `generation` found of an `ssh` in the registry. A new `ssh` has its target
-/// resolved once, on its own blocking task, so a slow `ssh -G` holds up no other tab; the answer counts only while that
-/// `ssh` is still the row's.
-fn apply_ssh(st: &AppState, tab: &str, generation: u64, ssh: SshReading) {
+/// Puts what a reading of the tab's process `generation`, started at `read_from`, found of an `ssh` in the registry. A
+/// new `ssh` has its target resolved once, on its own blocking task, so a slow `ssh -G` holds up no other tab; the
+/// answer counts only while that `ssh` is still the row's.
+fn apply_ssh(st: &AppState, tab: &str, generation: u64, ssh: SshReading, read_from: SystemTime) {
     let registry = &st.0.registry;
     match ssh {
-        Some(Some((found, image))) => {
-            if !registry.ssh_seen(tab, generation, found.pid, &found.argv) {
+        Some(Some(FoundSsh {
+            process,
+            image,
+            started,
+        })) => {
+            if !registry.ssh_seen(tab, generation, process.pid, &process.argv, started) {
                 return;
             }
-            let (registry, home, tab) = (registry.clone(), st.0.ssh_home.clone(), tab.to_string());
+            let (registry, tab) = (registry.clone(), tab.to_string());
+            let (home, program_data) = (st.0.ssh_home.clone(), st.0.ssh_program_data.clone());
             tokio::task::spawn_blocking(move || {
-                let target = crate::ssh::resolve(&found, image.as_deref(), home.as_deref());
-                registry.ssh_resolved(&tab, generation, found.pid, target);
+                let target = crate::ssh::resolve(&process, image.as_deref(), home.as_deref(), program_data.as_deref());
+                registry.ssh_resolved(&tab, generation, process.pid, target);
             });
         }
-        Some(None) => registry.ssh_gone(tab, generation),
+        Some(None) => registry.ssh_gone(tab, generation, read_from),
         None => {}
     }
 }
@@ -237,11 +315,6 @@ type Reading = Option<Option<Foreground>>;
 /// not its foreground, but is still a live child that a chain read would find.
 fn at_prompt(ever_executed: bool, command_running: bool) -> bool {
     ever_executed && !command_running
-}
-
-/// The reading for a session: nothing at its prompt, without looking at the chain, else `read()`.
-fn reading_for(at_prompt: bool, read: impl FnOnce() -> Reading) -> Reading {
-    if at_prompt { Some(None) } else { read() }
 }
 
 /// The reading to apply, or `None` to apply nothing: a reading taken at one command epoch is stale
@@ -307,13 +380,22 @@ fn read(agents: &Agents, session: &Session, is_ssh: &dyn Fn(&str) -> bool) -> Re
     // A harness in front is the tab's, whatever it runs: its `ssh` is not the tab's.
     let ssh = pids.as_ref().map(|pids| match &reading {
         Some(Some(Foreground { agent: Some(_), .. })) => None,
-        _ => first_ssh(pids, is_ssh, &mut argv_at).map(|found| {
+        _ => first_ssh(&with_root(session.pid(), pids), is_ssh, |at| match at.checked_sub(1) {
+            Some(at) => argv_at(at),
+            None => session.pid().and_then(process_argv),
+        })
+        .map(|process| {
             // The program `ssh -G` will run, read now and only from an `ssh` by its name: a pid can be reused.
-            let image = (!found.wsl)
-                .then(|| image_path(found.pid))
+            let image = (!process.wsl)
+                .then(|| image_path(process.pid))
                 .flatten()
                 .filter(|path| is_ssh(&crate::profiles::detect::program_name(&path.to_string_lossy())));
-            (found, image)
+            let started = crate::pty::started_at(process.pid);
+            FoundSsh {
+                process,
+                image,
+                started,
+            }
         }),
     });
     let watch = match &reading {
@@ -322,6 +404,17 @@ fn read(agents: &Agents, session: &Session, is_ssh: &dyn Fn(&str) -> bool) -> Re
         _ => watch_of_reading(argv.as_deref(), chain.as_deref()),
     };
     Read { reading, watch, ssh }
+}
+
+/// The chain `first_ssh` reads: the tab's own program (`root`, named by its program file) first, then the chain in front
+/// of it. A profile whose command is `ssh me@box` runs `ssh` as the tab's own program, and that tab is an SSH tab like
+/// one whose shell runs it. Only the `ssh` check reads the root: the foreground and its harness are what runs in front.
+fn with_root(root: Option<u32>, chain: &[(u32, String)]) -> Vec<(u32, String)> {
+    let root = root.map(|pid| {
+        let name = image_path(pid).map(|path| crate::profiles::detect::program_name(&path.to_string_lossy()));
+        (pid, name.unwrap_or_default())
+    });
+    root.into_iter().chain(chain.iter().cloned()).collect()
 }
 
 /// The watch for what the foreground processes run: the deepest process's words when they could be read, else the
@@ -380,10 +473,35 @@ mod tests {
         assert!(!at_prompt(true, true));
         // No integration: no C mark yet, so the chain is the only source.
         assert!(!at_prompt(false, false));
-        let reading = reading_for(true, || panic!("the chain was read at the prompt"));
-        assert_eq!(reading, Some(None));
-        let reading = reading_for(false, || Some(Some(shown("notepad"))));
-        assert_eq!(reading, Some(Some(shown("notepad"))));
+        assert_eq!(look(true, false, false), Look::Nothing);
+        assert_eq!(look(false, false, false), Look::Whole);
+    }
+
+    /// A row showing an `ssh` is read whole at its prompt: the remote shell's prompt marks put it there.
+    #[test]
+    fn a_row_showing_an_ssh_is_read_whole_at_its_prompt() {
+        assert_eq!(look(true, true, false), Look::Whole);
+        assert_eq!(look(true, true, true), Look::Whole);
+    }
+
+    /// A PowerShell tab runs `ssh box`: its C mark wakes the watcher before `ssh.exe` exists, and the remote shell's own
+    /// prompt marks then put the row at its prompt. Those marks moved the epoch, so the row is read once more, for an
+    /// `ssh` only, and found; a local command's end is read once and then left alone. A held report keeps it read.
+    #[test]
+    fn a_prompt_mark_after_the_last_reading_has_the_row_read_for_an_ssh() {
+        let none = SshWatch::default();
+        // C mark (epoch 1): read whole, no `ssh` yet.
+        assert_eq!(look(false, false, check_ssh(none, None, 1)), Look::Whole);
+        // The remote shell's D and A marks (epoch 3) come before the next reading.
+        let check = check_ssh(none, Some(1), 3);
+        assert!(check);
+        assert_eq!(look(true, false, check), Look::ForSsh);
+        // Read at epoch 3: nothing more until another mark.
+        assert!(!check_ssh(none, Some(3), 3));
+        assert_eq!(look(true, false, false), Look::Nothing);
+        // A report waiting for a reading.
+        let holds = SshWatch { holds: true, ..none };
+        assert!(check_ssh(holds, Some(3), 3));
     }
 
     #[test]

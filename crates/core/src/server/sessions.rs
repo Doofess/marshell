@@ -747,14 +747,16 @@ pub(super) async fn spawn_into_map(
                 }
                 return;
             }
+            // A directory report waits for the watcher's next reading to place it (`registry::ssh`): read now.
             if let crate::pty::Mark::Cwd(dir) = &mark {
                 registry.report_dir(&tab, generation, dir);
+                wake.notify_one();
                 return;
             }
             if let crate::pty::Mark::Remote(report) = mark {
-                if registry.report_remote(&tab, generation, report)
-                    && let Some(distro) = &wsl_distro
-                {
+                let ask = registry.report_remote(&tab, generation, report);
+                wake.notify_one();
+                if ask && let Some(distro) = &wsl_distro {
                     // Off the reader thread: `wsl.exe` may take seconds to answer.
                     let (registry, tab, distro) = (registry.clone(), tab.clone(), distro.clone());
                     std::thread::spawn(move || {
@@ -768,12 +770,16 @@ pub(super) async fn spawn_into_map(
             if !marks && !matches!(mark, crate::pty::Mark::Notify(_) | crate::pty::Mark::Bell) {
                 return;
             }
-            let started = mark == crate::pty::Mark::Executed;
+            let wakes = matches!(
+                mark,
+                crate::pty::Mark::Executed | crate::pty::Mark::Finished(_) | crate::pty::Mark::PromptStart
+            );
             // Read before the registry lock is taken.
             registry.mark(&tab, mark, &view());
             // A command just started: look at what it runs now, not up to a second later. After the
-            // registry knows the command runs, which is what lets a program be shown for the row.
-            if started {
+            // registry knows the command runs, which is what lets a program be shown for the row. A prompt mark may
+            // be a remote shell's, sent through an `ssh` the watcher hasn't seen yet: look for it now too.
+            if wakes {
                 wake.notify_one();
             }
         }))

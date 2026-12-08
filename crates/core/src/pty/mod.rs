@@ -159,6 +159,20 @@ pub(crate) fn command_line(pid: u32) -> Option<String> {
     }
 }
 
+/// When process `pid` started, or `None` where it cannot be read (it is gone, runs as another user, or the platform's
+/// start time isn't read here). Blocking.
+pub(crate) fn started_at(pid: u32) -> Option<std::time::SystemTime> {
+    #[cfg(windows)]
+    {
+        proctree::started_at(pid)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
 /// The program file process `pid` runs, or `None` where it cannot be read (the process is gone, runs as another user,
 /// or the platform keeps none). Blocking.
 pub(crate) fn image_path(pid: u32) -> Option<std::path::PathBuf> {

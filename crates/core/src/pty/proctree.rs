@@ -256,6 +256,17 @@ pub(super) fn command_line(pid: u32) -> Option<String> {
     Some(String::from_utf16_lossy(wide))
 }
 
+/// When process `pid` started, on the clock `SystemTime::now` reads, or `None` if it is gone or cannot be queried.
+/// Windows may stamp a start at its timer's tick, so never after it really began. Blocking.
+pub(super) fn started_at(pid: u32) -> Option<std::time::SystemTime> {
+    // 1970-01-01 in FILETIME's 100 ns units since 1601-01-01.
+    const UNIX_EPOCH: u64 = 116_444_736_000_000_000;
+    let since = creation_time(pid).ok()??.checked_sub(UNIX_EPOCH)?;
+    let span =
+        std::time::Duration::from_secs(since / 10_000_000) + std::time::Duration::from_nanos(since % 10_000_000 * 100);
+    std::time::SystemTime::UNIX_EPOCH.checked_add(span)
+}
+
 /// The program file process `pid` runs, or `None` if it is gone or cannot be opened. Blocking.
 pub(super) fn image_path(pid: u32) -> Option<std::path::PathBuf> {
     use std::os::windows::ffi::OsStringExt;
@@ -363,6 +374,16 @@ mod tests {
             exe.to_string_lossy().to_lowercase()
         );
         assert_eq!(image_path(u32::MAX - 1), None);
+    }
+
+    #[test]
+    fn started_at_reads_a_process_start_on_the_system_clock() {
+        let started = started_at(std::process::id()).expect("this process's start");
+        let now = std::time::SystemTime::now();
+        assert!(started <= now, "{started:?} is after {now:?}");
+        // This test run started within the hour.
+        assert!(now.duration_since(started).unwrap() < std::time::Duration::from_secs(3600));
+        assert_eq!(started_at(u32::MAX - 1), None);
     }
 
     #[test]

@@ -185,7 +185,14 @@ async fn a_remote_report_leaves_the_current_directory_unchanged() {
     let app = router(st.clone());
     let tab = open(&app, "ssh", launch.path()).await;
 
-    let info = until_row(&app, &tab, "the reports are folded", |r| !r["attention"].is_null()).await;
+    // Each report waits for the foreground watcher's next reading, which finds no `ssh`: the local one is the shell's.
+    until_row(&app, &tab, "the reports are folded and placed", |r| {
+        !r["attention"].is_null() && r["current_dir"] == text(&here)
+    })
+    .await;
+    // A later reading places the remote ones too, as nobody's.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let info = row(&app, &tab).await;
     assert_eq!(info["current_dir"], text(&here), "{info}");
     stop(&st, &tab);
 }
