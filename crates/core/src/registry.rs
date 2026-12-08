@@ -486,6 +486,10 @@ impl Entry {
             command_line: None,
             agent: Some(agent.into()),
         });
+        // A mark already standing stays as it was made: whether the watcher reads the tab doesn't change.
+        if self.foreground_from_hooks && self.info.foreground == foreground {
+            return false;
+        }
         self.foreground_from_hooks = true;
         self.hook_mark_watched = watched;
         if self.info.foreground == foreground {
@@ -2188,6 +2192,17 @@ impl Registry {
         let state = self.state.lock().unwrap();
         let entry = state.open.iter().find(|e| e.info.tab_id == tab_id)?;
         entry.info.harness.clone()
+    }
+
+    /// The harness a permission request from the open tab may wait for a card for: the row's harness, unless only a
+    /// hook's name stands for it on a tab whose processes the watcher reads and hasn't yet seen it in
+    /// (`hook_mark_watched`). Any program with the tab's id can post a hook (an Antigravity IDE started from the tab's
+    /// shell reads the same hooks), so only the watcher's, the launch's or, in a WSL tab, the hooks' own word holds one.
+    pub fn holding_agent(&self, tab_id: &str) -> Option<String> {
+        let state = self.state.lock().unwrap();
+        let entry = state.open.iter().find(|e| e.info.tab_id == tab_id)?;
+        let stand_in = entry.foreground_from_hooks && entry.hook_mark_watched && !entry.launched_running();
+        entry.info.harness.clone().filter(|_| !stand_in)
     }
 
     /// Whether `agent`'s session `session_id` runs below the session of that harness the open tab follows (Claude Code's

@@ -158,11 +158,11 @@ pub async fn post(
     }
     // A request waits for a card only in an open tab that runs the requesting agent: an agent started from a plain
     // shell tab inherits the tab's id (Antigravity's IDE reads the same hooks.json), and a tab the foreground
-    // watcher hasn't seen it in yet isn't one to hold for. Anything else passes before it folds anything, so the
-    // agent asks in its own terminal.
+    // watcher hasn't seen it in yet isn't one to hold for, though a hook's name stands in for it on the row meanwhile
+    // (`Registry::holding_agent`). Anything else passes before it folds anything, so the agent asks in its own terminal.
     if role == HookRole::Permission
         && !tab.as_deref().is_some_and(|t| {
-            st.registry().is_open(t) && st.registry().effective_agent(t).as_deref() == Some(agent.as_str())
+            st.registry().is_open(t) && st.registry().holding_agent(t).as_deref() == Some(agent.as_str())
         })
     {
         return Ok(StatusCode::NO_CONTENT.into_response());
