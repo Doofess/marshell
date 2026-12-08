@@ -193,12 +193,10 @@ pub(crate) fn plan(command: &Command, wsl: bool, home: Option<&std::path::Path>)
         return Plan::CommandLine;
     };
     // ssh refuses these on its command line, but never let one through to a config it reads.
-    let options = command.resolve.chunks(2).filter(|pair| pair[0] == "-o");
-    if options
-        .filter_map(|pair| pair.get(1))
-        .filter_map(|value| config_tokens(value).into_iter().next())
-        .any(|keyword| keyword.eq_ignore_ascii_case("match") || keyword.eq_ignore_ascii_case("include"))
-    {
+    let options = command.resolve.windows(2).filter(|pair| pair[0] == "-o");
+    if options.map(|pair| &pair[1]).any(|value| {
+        may_match_exec(value) || keyword_of(value).is_none_or(|(keyword, _)| keyword.eq_ignore_ascii_case("include"))
+    }) {
         return Plan::CommandLine;
     }
     let config = match command.config.as_deref() {
@@ -314,18 +312,15 @@ fn scan_file(file: &std::path::Path, home: &std::path::Path, depth: usize, files
     }
     let text = std::fs::read(file).map_err(|_| ())?;
     for line in String::from_utf8_lossy(&text).lines() {
-        let tokens = config_tokens(line);
-        let Some(keyword) = tokens.first() else { continue };
-        if keyword.eq_ignore_ascii_case("match") {
-            if tokens[1..]
-                .iter()
-                .any(|t| t.trim_start_matches('!').eq_ignore_ascii_case("exec"))
-            {
-                return Err(());
-            }
-        } else if keyword.eq_ignore_ascii_case("include") {
-            for pattern in &tokens[1..] {
-                for path in include_paths(pattern, home)? {
+        if may_match_exec(line) {
+            return Err(());
+        }
+        let Some((keyword, rest)) = keyword_of(line) else {
+            continue;
+        };
+        if keyword.eq_ignore_ascii_case("include") {
+            for pattern in include_words(rest)? {
+                for path in include_paths(&pattern, home)? {
                     scan_file(&path, home, depth + 1, files)?;
                 }
             }
@@ -334,28 +329,116 @@ fn scan_file(file: &std::path::Path, home: &std::path::Path, depth: usize, files
     Ok(())
 }
 
-/// The words of a config line as ssh splits them: at white space and `=`, double quotes kept together and removed.
-fn config_tokens(line: &str) -> Vec<String> {
-    let (mut tokens, mut word, mut quoted, mut open) = (Vec::new(), String::new(), false, false);
-    for c in line.chars() {
-        match c {
-            '"' => {
-                quoted = !quoted;
-                open = true;
-            }
-            c if !quoted && (c.is_whitespace() || c == '=') => {
-                if open || !word.is_empty() {
-                    tokens.push(std::mem::take(&mut word));
-                    open = false;
-                }
-            }
-            c => word.push(c),
+/// The white space `strdelim` skips.
+const CONFIG_SPACE: [char; 4] = [' ', '\t', '\r', '\n'];
+
+/// Whether a config line may be a `Match` with an `exec`, however its words are quoted or escaped: with every quote and
+/// backslash taken out, it starts with `match` (past white space and `=`) and holds `exec` anywhere. More than ssh
+/// would read as one (a host named `exec-box` too, which only costs `ssh -G`), never less: each word ssh makes of the
+/// line is a run of its characters with only quotes and backslashes taken out.
+fn may_match_exec(line: &str) -> bool {
+    let bare: String = line
+        .chars()
+        .filter(|c| !matches!(c, '"' | '\'' | '\\'))
+        .collect::<String>()
+        .to_ascii_lowercase();
+    let bare = bare.trim_start_matches(|c: char| CONFIG_SPACE.contains(&c) || c == '=');
+    bare.starts_with("match") && bare.contains("exec")
+}
+
+/// A config line's keyword and the rest of the line, as ssh's `readconf` takes them: the first word by `strdelim` (a
+/// second one when the first is empty). None for a comment, an empty line, and a line ssh skips (an unclosed quote in
+/// its keyword).
+fn keyword_of(line: &str) -> Option<(String, &str)> {
+    let (mut keyword, mut rest) = strdelim(line)?;
+    if keyword.is_empty() {
+        (keyword, rest) = strdelim(rest)?;
+    }
+    (!keyword.is_empty() && !keyword.starts_with('#')).then_some((keyword, rest))
+}
+
+/// OpenSSH's `strdelim`: the next word, ended by white space, a double quote or one `=` (which may have white space
+/// around it), and the text after it. A word that starts a double quote runs to the next one, with both removed.
+/// None for a quote that isn't closed.
+fn strdelim(text: &str) -> Option<(String, &str)> {
+    let Some(at) = text.find(|c: char| CONFIG_SPACE.contains(&c) || c == '"' || c == '=') else {
+        return Some((text.to_string(), ""));
+    };
+    fn trim(s: &str) -> &str {
+        s.trim_start_matches(CONFIG_SPACE)
+    }
+    let after = &text[at + 1..];
+    if text[at..].starts_with('"') {
+        let close = after.find('"')?;
+        return Some((format!("{}{}", &text[..at], &after[..close]), trim(&after[close + 1..])));
+    }
+    let mut rest = trim(after);
+    // One `=` may follow white space, unless the word already ended at one.
+    if !text[at..].starts_with('=')
+        && let Some(past) = rest.strip_prefix('=')
+    {
+        rest = trim(past);
+    }
+    Some((text[..at].to_string(), rest))
+}
+
+/// The paths an Include line's arguments name, split both ways an OpenSSH may split them: by `argv_split` (8.7 on:
+/// single and double quotes; `\'`, `\"`, `\\` and, outside quotes, `\ ` escapes; any other backslash kept; a `#` that
+/// starts a word ends the line), and by `strdelim` (before 8.7, still Windows 10's). Both sets are scanned: whichever
+/// ssh runs, it reads no file Marshell didn't. `Err` for a quote `argv_split` can't close, which ssh refuses.
+fn include_words(rest: &str) -> Result<Vec<String>, ()> {
+    let mut words = argv_split(rest)?;
+    let mut text = rest;
+    while let Some((word, next)) = strdelim(text) {
+        if word.is_empty() {
+            break;
         }
+        if !words.contains(&word) {
+            words.push(word);
+        }
+        text = next;
     }
-    if open || !word.is_empty() {
-        tokens.push(word);
+    Ok(words)
+}
+
+/// OpenSSH's `argv_split` with `terminate_on_comment`. `Err` for an unclosed quote.
+fn argv_split(text: &str) -> Result<Vec<String>, ()> {
+    let mut words = Vec::new();
+    let mut chars = text.chars().peekable();
+    loop {
+        while chars.next_if(|c| matches!(c, ' ' | '\t')).is_some() {}
+        match chars.peek() {
+            None | Some('#') => return Ok(words),
+            Some(_) => {}
+        }
+        let (mut word, mut quote) = (String::new(), None);
+        while let Some(&c) = chars.peek() {
+            if quote.is_none() && matches!(c, ' ' | '\t') {
+                break;
+            }
+            chars.next();
+            match c {
+                '\\' => match chars.peek() {
+                    Some(&next @ ('\'' | '"' | '\\')) => {
+                        chars.next();
+                        word.push(next);
+                    }
+                    Some(' ') if quote.is_none() => {
+                        chars.next();
+                        word.push(' ');
+                    }
+                    _ => word.push('\\'),
+                },
+                '"' | '\'' if quote.is_none() => quote = Some(c),
+                c if quote == Some(c) => quote = None,
+                c => word.push(c),
+            }
+        }
+        if quote.is_some() {
+            return Err(());
+        }
+        words.push(word);
     }
-    tokens
 }
 
 /// The files an Include pattern names, as ssh resolves it in a user config: `~/` and a relative path in `home`'s
@@ -530,6 +613,13 @@ mod tests {
             "Match=exec true",
             "  Match \"exec\" true",
             "Match canonical all exec true",
+            // ssh (8.7 on) also takes single quotes and backslash escapes in a Match line's words.
+            "Match !'exec' \"true\"",
+            "Match host box 'exec' true",
+            "Match \"ex\"ec true",
+            "\"Match\" exec true",
+            "=Match exec true",
+            "Match ex'ec' true",
         ] {
             assert_eq!(scan_of(&home_with(Some(line), &[])), Scan::Unsure, "{line}");
             // In an included file, at any depth, by a relative path, a ~ path or a glob.
@@ -539,6 +629,41 @@ mod tests {
             );
             assert_eq!(scan_of(&nested), Scan::Unsure, "{line} nested");
         }
+    }
+
+    /// An Include path is read as ssh (8.7 on) splits it (`argv_split`): single and double quotes, `\ `, `\\`, `\'` and
+    /// `\"` escapes, and any other backslash kept, as a Windows path needs. Each spelling still reaches the file.
+    #[test]
+    fn an_include_is_followed_however_its_path_is_quoted_or_escaped() {
+        let exec = "Match exec \"cmd /c whoami\"\n";
+        for include in [
+            "Include 'conf.d/*'",
+            "Include \"conf.d/*\"",
+            "Include conf.d/'a.conf'",
+            r"Include ~/.ssh/Home\ Office/x.conf",
+            "Include 'Home Office/x.conf'",
+            "Include=\"Home Office/x.conf\"",
+        ] {
+            let home = home_with(Some(include), &[("conf.d/a.conf", exec), ("Home Office/x.conf", exec)]);
+            assert_eq!(scan_of(&home), Scan::Unsure, "{include}");
+        }
+        // A Windows path, whose backslashes ssh keeps unless one escapes a space, a quote or another backslash. (A
+        // temporary folder's path may hold a space, as this PC's does.)
+        let home = home_with(None, &[("Home Office/x.conf", exec)]);
+        let target = home.path().join(".ssh").join("Home Office").join("x.conf");
+        let plain = target.display().to_string();
+        for include in [
+            format!("Include {}", plain.replace(' ', r"\ ")),
+            format!("Include \"{plain}\""),
+            format!("Include '{plain}'"),
+            format!("Include \"{}\"", plain.replace('\\', r"\\")),
+        ] {
+            std::fs::write(home.path().join(".ssh").join("config"), &include).unwrap();
+            assert_eq!(scan_of(&home), Scan::Unsure, "{include}");
+        }
+        // A quote ssh can't close is a line it refuses: nothing says what it would read.
+        let home = home_with(Some("Include \"conf.d/a.conf\n"), &[("conf.d/a.conf", "Host a\n")]);
+        assert_eq!(scan_of(&home), Scan::Unsure);
     }
 
     /// What Marshell can't be sure ssh reads the same way counts as unsure, so `ssh -G` is not run.
