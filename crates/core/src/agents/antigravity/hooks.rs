@@ -23,7 +23,8 @@ pub const HOOK_NAME: &str = "marshell";
 /// The events whose hooks carry live status, and the tab's harness, in the order they are installed. `PreToolUse` is
 /// Marshell's approve entry, or with approve off an event entry, so it is not in this list. `SessionStart` fires once at
 /// a new conversation's first prompt, and not for one `--conversation` resumes
-/// (`docs/research/2026-10-26-antigravity-hooks.md` A1, A8). agy has no hook for a conversation's end.
+/// (`docs/research/2026-10-26-antigravity-hooks.md` A1, A8). No hook for a conversation's end is documented or was
+/// observed (`docs/research/2026-10-15-local-install-check.md` §5).
 pub const STATUS_EVENTS: [&str; 5] = ["SessionStart", "PostToolUse", "PreInvocation", "PostInvocation", "Stop"];
 
 const AGENT: &str = "antigravity";
