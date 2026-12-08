@@ -1258,6 +1258,27 @@ mod tests {
         assert_eq!(gone.attention, None);
     }
 
+    /// On a tab launched as one harness, another that takes its place (the person quit Claude Code and typed `codex`)
+    /// may report before the watcher names it: the directory in that first report becomes the tab's once the watcher
+    /// does, not only from its next report on.
+    #[tokio::test]
+    async fn a_displacing_harnesss_first_report_moves_the_tab_once_it_names_the_row() {
+        let home = tempfile::tempdir().unwrap();
+        let st = returned_to_shell(home.path(), "claude");
+        // The launched Claude Code runs: it has not returned to its shell.
+        let relaunch = st.registry().begin_restart("a", None).unwrap();
+        st.registry().process_started("a", relaunch.1);
+        let start = json!({"hook_event_name": "SessionStart", "session_id": "c1", "cwd": "C:/work/codex"});
+        event(&st, "codex", start).await;
+        let before = row_of(&st);
+        st.registry()
+            .set_displacing_agent("a", relaunch.1, Some("codex".into()));
+        let displaced = row_of(&st);
+        assert_eq!(before.current_dir.as_deref(), Some("C:/work"));
+        assert_eq!(displaced.harness.as_deref(), Some("codex"));
+        assert_eq!(displaced.current_dir.as_deref(), Some("C:/work/codex"));
+    }
+
     /// A run of the same harness below the one in front (Claude Code's Bash tool running `claude -p` from a subfolder)
     /// shares the tab's id: its reports neither move the tab's directory nor, with its end, end the outer harness, take
     /// its name or the status it reported. In a WSL tab, a shell tab the watcher reads and a tab launched as the harness.

@@ -219,6 +219,10 @@ pub struct Entry {
     /// The session of the row's harness that the tab follows, and the directory it reported: the current directory while
     /// that harness is the row's (`follow_dir`). Not serialized.
     harness_session: Option<HarnessSession>,
+    /// While the launched harness runs, the session of another harness that reported before the watcher named it the
+    /// row's (`displaced_by`): it becomes the followed session, its directory with it, once the row names its harness.
+    /// Gone with that session's end, a new process or the launched harness's return to its shell. Not serialized.
+    displacing_session: Option<HarnessSession>,
 }
 
 /// The session of the row's harness whose reports move the tab (`Entry::harness_session`): the first one that reported
@@ -308,6 +312,7 @@ impl Entry {
             naming,
             shell_dir: String::new(),
             harness_session: None,
+            displacing_session: None,
         };
         entry.follow_shell(&current);
         entry.follow_harness();
@@ -372,6 +377,17 @@ impl Entry {
                 self.harness_session = None;
                 self.follow_dir();
             }
+            // A harness that took the launched one's place and reported before it was named: its report counts now.
+            if self.harness_session.is_none()
+                && self.launched_running()
+                && self
+                    .displacing_session
+                    .as_ref()
+                    .is_some_and(|session| self.info.harness.as_deref() == Some(session.agent.as_str()))
+            {
+                self.harness_session = self.displacing_session.take();
+                self.follow_dir();
+            }
         }
         if let Some(name) = name
             && self.info.name != name
@@ -417,10 +433,25 @@ impl Entry {
             return false;
         }
         let mut changed = false;
-        if !self.launched_running() {
-            changed |= self.mark_hook(agent, session_id, watched);
-        }
         let ended = session_id.is_some() && self.ended_session.as_deref() == session_id;
+        if !self.launched_running() {
+            self.displacing_session = None;
+            changed |= self.mark_hook(agent, session_id, watched);
+        } else if !ended && self.info.agent.as_deref() != Some(agent) && self.info.harness.as_deref() != Some(agent) {
+            // Another harness than the launched one, not yet named in its place (`displaced_by`): its report waits for
+            // the watcher to name it (`follow_harness`). A newer session of it takes the place of an older one.
+            let held = self.displacing_session.take().filter(|held| {
+                held.agent == agent && (held.id.is_none() || session_id.is_none() || held.id.as_deref() == session_id)
+            });
+            self.displacing_session = Some(HarnessSession {
+                agent: agent.to_string(),
+                id: held
+                    .as_ref()
+                    .and_then(|h| h.id.clone())
+                    .or_else(|| session_id.map(str::to_string)),
+                dir: dir.map(str::to_string).or_else(|| held.and_then(|h| h.dir)),
+            });
+        }
         if !ended && !self.runs_below(agent, session_id) && self.info.harness.as_deref() == Some(agent) {
             let followed = match self.harness_session.take() {
                 Some(followed) if followed.agent == agent => followed,
@@ -520,6 +551,9 @@ impl Entry {
         }
         if self.runs_below(agent, session_id) {
             return (false, false);
+        }
+        if self.displacing_session.as_ref().is_some_and(|s| s.agent == agent) {
+            self.displacing_session = None;
         }
         let cleared = self.foreground_from_hooks
             && self.info.foreground.as_ref().and_then(|f| f.agent.as_deref()) == Some(agent)
@@ -937,6 +971,7 @@ impl Registry {
         }
         // Where the old process's harness worked is not where the new one does.
         entry.harness_session = None;
+        entry.displacing_session = None;
         let mut changed = entry.follow_harness();
         if entry.dir_generation != Some(generation) {
             entry.dir_generation = Some(generation);
@@ -1059,6 +1094,7 @@ impl Registry {
                 naming,
                 shell_dir: String::new(),
                 harness_session: None,
+                displacing_session: None,
             };
             // The tab comes back where it was, not where it started.
             entry.follow_shell(tab.current_dir.as_deref().unwrap_or(&tab.cwd));
