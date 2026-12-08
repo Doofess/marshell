@@ -1246,6 +1246,87 @@ async fn input_types_text_without_enter() {
     assert_eq!(res.status(), StatusCode::NO_CONTENT);
 }
 
+/// Posts `hello` followed by `control` to `/input` and checks the route refuses it and the agent never gets the line.
+async fn input_refuses(control: &str) {
+    let tmp = spaced_tmp();
+    let home = base(&tmp).join("home");
+    let state = echo_state(&home);
+    let app = router(state.clone());
+    let body =
+        serde_json::json!({ "cols": 80, "rows": 24, "profile_id": "echoer", "cwd": base(&tmp).to_string_lossy() });
+    let res = app
+        .clone()
+        .oneshot(api("POST", "/v1/sessions", Some(body)))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let tab = json_of(res).await["tab_id"].as_str().unwrap().to_string();
+    let session = state.session(&tab).unwrap();
+    let route = format!("/v1/sessions/{tab}/input");
+
+    let text = format!("hello{control}");
+    let res = app
+        .clone()
+        .oneshot(api("POST", &route, Some(serde_json::json!({ "text": text }))))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{control:?}");
+    let bytes = axum::body::to_bytes(res.into_body(), 4096).await.unwrap();
+    assert_eq!(
+        &bytes[..],
+        "The text can't hold line breaks or other control characters: Marshell never presses Enter.".as_bytes(),
+        "{control:?}"
+    );
+    assert!(
+        !output_has(&session, "got:hello", std::time::Duration::from_millis(500)),
+        "{control:?} reached the agent as a line"
+    );
+
+    let res = app
+        .clone()
+        .oneshot(api("DELETE", &format!("/v1/sessions/{tab}"), None))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn input_refuses_a_csi_u_enter() {
+    input_refuses("\u{1b}[13u").await;
+}
+
+#[tokio::test]
+async fn input_refuses_a_csi_u_enter_with_modifiers() {
+    input_refuses("\u{1b}[13;1u").await;
+}
+
+#[tokio::test]
+async fn input_refuses_a_keypad_enter() {
+    input_refuses("\u{1b}OM").await;
+}
+
+#[tokio::test]
+async fn input_refuses_a_win32_input_mode_enter() {
+    input_refuses("\u{1b}[13;28;13;1;0;1_").await;
+}
+
+#[tokio::test]
+async fn input_refuses_a_one_character_csi_enter() {
+    input_refuses("\u{9b}13u").await;
+}
+
+#[tokio::test]
+async fn input_refuses_the_end_of_a_bracketed_paste() {
+    input_refuses("\u{1b}[201~").await;
+}
+
+#[tokio::test]
+async fn input_refuses_other_control_keys() {
+    for control in ["\u{3}", "\t", "\u{7f}", "\u{1b}"] {
+        input_refuses(control).await;
+    }
+}
+
 // ---- removing a task ----
 
 fn remove_req(task: &marshell_protocol::api::Task, sessions: u32, home: &Path) -> RemoveRequest {
