@@ -1209,6 +1209,56 @@ mod tests {
         }
     }
 
+    /// A Codex hook body as Codex 0.163.0 sent it.
+    fn codex_hook(name: &str) -> serde_json::Value {
+        let text = match name {
+            "SessionStart" => include_str!("../../tests/fixtures/codex/hooks/0.163.0/SessionStart.json"),
+            "UserPromptSubmit" => include_str!("../../tests/fixtures/codex/hooks/0.163.0/UserPromptSubmit.json"),
+            "SessionEnd" => include_str!("../../tests/fixtures/codex/hooks/0.163.0/SessionEnd.json"),
+            _ => unreachable!("no fixture for {name}"),
+        };
+        serde_json::from_str(text).unwrap()
+    }
+
+    /// Codex's own hooks report its start, its directory and its end, as it sent them: in a shell tab its start names
+    /// the row and moves it to the directory Codex works in, and its end gives the tab back to the shell; in a tab
+    /// launched as Codex the directory follows it too, and the row shows Ended.
+    #[tokio::test]
+    async fn codexs_hooks_report_its_start_directory_and_end() {
+        let dir = codex_hook("SessionStart")["cwd"].as_str().unwrap().to_string();
+        for launched in [false, true] {
+            let home = tempfile::tempdir().unwrap();
+            let st = if launched {
+                let st = returned_to_shell(home.path(), "codex");
+                let (_, generation) = st.registry().begin_restart("a", None).unwrap();
+                st.registry().process_started("a", generation);
+                st
+            } else {
+                let st = windows_shell_tab(home.path());
+                shell_mark(&st, crate::pty::Mark::Executed);
+                st
+            };
+            event(&st, "codex", codex_hook("SessionStart")).await;
+            let started = row_of(&st);
+            event(&st, "codex", codex_hook("UserPromptSubmit")).await;
+            let running = row_of(&st);
+            event(&st, "codex", codex_hook("SessionEnd")).await;
+            let ended = row_of(&st);
+            let case = if launched { "launched" } else { "shell" };
+            assert_eq!(started.harness.as_deref(), Some("codex"), "{case}");
+            assert_eq!(started.current_dir.as_deref(), Some(dir.as_str()), "{case}");
+            assert_eq!(running.live.map(|l| l.state), Some(LiveState::Working), "{case}");
+            assert_eq!(ended.current_dir.as_deref(), Some("C:/work"), "{case}");
+            if launched {
+                assert_eq!(ended.harness.as_deref(), Some("codex"));
+                assert_eq!(ended.live.map(|l| l.state), Some(LiveState::Ended));
+            } else {
+                assert_eq!(ended.harness, None);
+                assert_eq!(ended.live, None);
+            }
+        }
+    }
+
     /// In a WSL tab the watcher reads only Windows processes (`wsl.exe`), which name no harness: a hook's name stays.
     #[tokio::test]
     async fn in_a_wsl_tab_the_watchers_reading_leaves_a_hooks_name() {
