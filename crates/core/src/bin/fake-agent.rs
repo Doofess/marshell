@@ -23,7 +23,8 @@
 //!                                  the names end at a "-c" word, where a launch line starts
 //!   fake-agent capture-input <f>   read stdin raw, turn bracketed paste on (2004h), append every byte read to <f>
 //!   fake-agent capture-input-plain <f>  like capture-input, but never turns bracketed paste on; prints "plain-ready"
-//!   fake-agent mcp <mode>         an MCP server over stdio, as the Doctor's probe meets it: ok (a banner line, a
+//!   ssh-marshell-test <ssh args>   a copy under that name stands in for `ssh` (see `fake_ssh`)
+//!   fake-agent mcp <mode>        an MCP server over stdio, as the Doctor's probe meets it: ok (a banner line, a
 //!                                  request to the client, two pages of tools; with FAKE_MCP_ECHO set it reports its
 //!                                  environment's names as its instructions), notools, silent, exit3, garbage,
 //!                                  refuse, flood (20 MiB of non-JSON lines), grandchild (after `initialize`, starts
@@ -214,9 +215,43 @@ fn mcp_send_raw(out: &mut impl Write, text: &str) {
     let _ = out.flush();
 }
 
+/// The `ssh` stand-in, when this program runs as a copy named `ssh-marshell-test`. With `-G` it writes the HOME it was
+/// given to `g-ran` beside its `-F` file (so a test sees whether it ran, and with which home), and prints what
+/// `ssh -G` prints for a target, an `identityfile` line among it. Otherwise it waits `FAKE_SSH_WAIT_MS`, prints
+/// `FAKE_SSH_EMIT` as it is (the remote shell's reports), and stays `FAKE_SSH_FOR_MS` (60 s).
+fn fake_ssh(args: &[String], out: &mut impl Write) {
+    if args.iter().any(|a| a == "-G") {
+        let config = args.iter().position(|a| a == "-F").and_then(|at| args.get(at + 1));
+        if let Some(config) = config.filter(|c| c.as_str() != "none") {
+            let marker = std::path::Path::new(config).with_file_name("g-ran");
+            std::fs::write(marker, std::env::var("HOME").unwrap_or_default()).unwrap();
+        }
+        let printed =
+            "user gee\nhostname 192.0.2.7\nport 2222\nidentityfile ~/.ssh/id_marshell_test\nforwardagent no\n";
+        write!(out, "{printed}").unwrap();
+        return;
+    }
+    let ms = |name: &str, default: u64| {
+        std::time::Duration::from_millis(std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default))
+    };
+    // A remote shell takes a moment to log in before it reports anything.
+    std::thread::sleep(ms("FAKE_SSH_WAIT_MS", 0));
+    write!(out, "{}", std::env::var("FAKE_SSH_EMIT").unwrap_or_default()).unwrap();
+    out.flush().unwrap();
+    std::thread::sleep(ms("FAKE_SSH_FOR_MS", 60_000));
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut out = std::io::stdout().lock();
+    let me = std::env::current_exe().ok();
+    if me
+        .as_deref()
+        .and_then(|p| p.file_stem())
+        .is_some_and(|stem| stem == "ssh-marshell-test")
+    {
+        return fake_ssh(&args, &mut out);
+    }
     match args.first().map(String::as_str) {
         Some("print") => writeln!(out, "{}", args[1..].join(" ")).unwrap(),
         Some("echo") => {

@@ -14,7 +14,7 @@
 
 use super::AppState;
 use super::files::{Installed, installed_distros, links_refused, off_limits_with, wsl_distro};
-use marshell_protocol::api::SessionInfo;
+use marshell_protocol::api::{SessionInfo, SshTarget};
 use std::path::{Path, PathBuf};
 
 /// Why a reported directory can't be opened.
@@ -34,6 +34,8 @@ pub(super) enum Why {
     Gone,
     /// The directory and a different folder the tab started in are both gone.
     GoneWithLaunch,
+    /// The tab is on another machine, over `ssh`: its place is that machine (`user@host`), and no folder of this PC.
+    Remote,
 }
 
 impl Why {
@@ -50,6 +52,7 @@ impl Why {
             Why::NoDistro => format!("{panel} can't tell which WSL distro {shown} is in."),
             Why::Gone => format!("{shown} no longer exists."),
             Why::GoneWithLaunch => format!("{shown} and the folder this terminal started in no longer exist."),
+            Why::Remote => format!("This terminal is on {shown} over SSH, so {panel} doesn't show its files."),
         }
     }
 }
@@ -170,8 +173,21 @@ impl Reading<'_> {
         })
     }
 
-    /// The place `row` is in: its current directory, else where it started.
+    /// The place `row` is in: the other machine while it runs `ssh`, else its current directory, else where it started.
     fn place(&self, row: &SessionInfo) -> Place {
+        if let Some(ssh) = &row.ssh {
+            let shown = match &ssh.target {
+                Some(SshTarget {
+                    user: Some(user), host, ..
+                }) => format!("{user}@{host}"),
+                Some(SshTarget { host, .. }) => host.clone(),
+                None => "another machine".to_string(),
+            };
+            return Place::Unopenable {
+                shown,
+                why: Why::Remote,
+            };
+        }
         let launch = |reported: Option<&str>| {
             if row.cwd.is_empty() {
                 return match reported {
@@ -273,6 +289,7 @@ mod tests {
             profile_id: "p".into(),
             cwd: cwd.into(),
             current_dir: current.map(str::to_string),
+            ssh: None,
             project: cwd.into(),
             subfolder: String::new(),
             mode: None,
@@ -599,6 +616,41 @@ mod tests {
         assert_eq!(
             Pc::windows().place(&tab),
             unopenable(r"\\192.0.2.1\share", Why::Network)
+        );
+    }
+
+    /// Story 33: a tab on another machine over SSH has no folder on this PC, whatever its current directory (the local
+    /// shell's, from before `ssh`) or its remote one says. Every panel says where it is instead.
+    #[test]
+    fn a_tab_on_another_machine_over_ssh_has_no_local_folder() {
+        use marshell_protocol::api::{SshInfo, SshTarget};
+        let on = |target: Option<SshTarget>, directory: Option<&str>| SessionInfo {
+            ssh: Some(SshInfo {
+                target,
+                directory: directory.map(str::to_string),
+            }),
+            ..row(r"C:\work", Some(r"C:\work\src"))
+        };
+        let target = |user: Option<&str>, host: &str| SshTarget {
+            user: user.map(str::to_string),
+            host: host.into(),
+            port: Some(22),
+        };
+        let place = Pc::windows().place(&on(Some(target(Some("me"), "192.0.2.20")), Some("/srv/app")));
+        assert_eq!(place, unopenable("me@192.0.2.20", Why::Remote));
+        assert_eq!(
+            place.sentence("Files"),
+            "This terminal is on me@192.0.2.20 over SSH, so Files doesn't show its files."
+        );
+        assert_eq!(
+            Pc::windows().place(&on(Some(target(None, "box")), None)),
+            unopenable("box", Why::Remote)
+        );
+        let unknown = Pc::windows().place(&on(None, None));
+        assert_eq!(unknown, unopenable("another machine", Why::Remote));
+        assert_eq!(
+            unknown.sentence("Changes"),
+            "This terminal is on another machine over SSH, so Changes doesn't show its files."
         );
     }
 

@@ -725,7 +725,8 @@ pub(super) async fn spawn_into_map(
     // Every session passes on terminal notifications, bells and directory reports (a shell Marshell has no script for
     // may report its own, as the session's `current_cwd` already takes); only one with shell integration has prompt
     // marks. A directory report carries this process's generation, so one the replaced process sends late moves
-    // nothing. A remote shell's report (`Mark::Remote`) is not this PC's directory and never becomes the tab's.
+    // nothing. A remote shell's report (`Mark::Remote`) is not this PC's directory: it is the remote directory of the
+    // tab's `ssh`, or, from a WSL tab's own distro by its own host name, the tab's (`registry::ssh`).
     let on_mark: Option<crate::pty::MarkCallback> = {
         let registry = st.0.registry.clone();
         let wake = st.0.foreground_wake.clone();
@@ -733,6 +734,11 @@ pub(super) async fn spawn_into_map(
         let view = st.view_reader();
         let tab = tab_id.to_string();
         let marks = run.marks;
+        // A WSL tab's distro, which may have a host name of its own (`Some(None)`: the default distro), and how to ask
+        // it. Asked once per tab, when the first OSC 7 from a host that isn't this PC comes (the owner's ruling of
+        // 2026-12-08): a distro is never started just to ask.
+        let wsl_distro = (run.family == ShellFamily::Wsl).then(|| crate::wsl::distro_of_argv(&argv));
+        let wsl_host = st.0.wsl_host;
         Some(Box::new(move |mark| {
             if let crate::pty::Mark::HarnessEnd(secret) = &mark {
                 // Program output can print an end mark too, but not with this launch's secret.
@@ -743,6 +749,20 @@ pub(super) async fn spawn_into_map(
             }
             if let crate::pty::Mark::Cwd(dir) = &mark {
                 registry.report_dir(&tab, generation, dir);
+                return;
+            }
+            if let crate::pty::Mark::Remote(report) = mark {
+                if registry.report_remote(&tab, generation, report)
+                    && let Some(distro) = &wsl_distro
+                {
+                    // Off the reader thread: `wsl.exe` may take seconds to answer.
+                    let (registry, tab, distro) = (registry.clone(), tab.clone(), distro.clone());
+                    std::thread::spawn(move || {
+                        if let Some(host) = wsl_host(distro.as_deref()) {
+                            registry.set_local_host(&tab, &host);
+                        }
+                    });
+                }
                 return;
             }
             if !marks && !matches!(mark, crate::pty::Mark::Notify(_) | crate::pty::Mark::Bell) {

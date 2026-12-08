@@ -2,6 +2,7 @@
 //! The UI never invents any of these; it reads them from `snapshot()` or
 //! follows `subscribe()`.
 
+mod ssh;
 mod turns;
 
 use std::collections::VecDeque;
@@ -207,6 +208,8 @@ pub struct Entry {
     /// The harness that reported where it works, and that directory: the current directory while that harness is the
     /// row's (`follow_dir`). Not serialized.
     harness_dir: Option<(String, String)>,
+    /// The `ssh` in front of the shell and the reports around it, beside the row's `ssh`. Not serialized.
+    ssh: ssh::SshTrack,
 }
 
 impl Entry {
@@ -231,6 +234,7 @@ impl Entry {
                 profile_id: relaunch.profile_id.clone(),
                 cwd: relaunch.cwd.clone(),
                 current_dir: None,
+                ssh: None,
                 subfolder: String::new(),
                 project: crate::projects::project_of(&relaunch.cwd),
                 mode: relaunch.mode,
@@ -275,6 +279,7 @@ impl Entry {
             naming,
             shell_dir: String::new(),
             harness_dir: None,
+            ssh: Default::default(),
         };
         entry.follow_shell(&current);
         entry.follow_harness();
@@ -841,8 +846,9 @@ impl Registry {
     }
 
     /// A directory the tab's process `generation` reported: the tab's current directory from now on (the shell panel's
-    /// shell's too). A report from a process the tab no longer runs (one a Restart or Resume replaced) moves nothing.
-    /// Broadcasts when a row changed.
+    /// shell's too), unless an `ssh` runs in front of its shell, whose remote shell it then came from (`registry::ssh`).
+    /// A report from a process the tab no longer runs (one a Restart or Resume replaced) moves nothing. Broadcasts when a
+    /// row changed.
     pub fn report_dir(&self, tab_id: &str, generation: u64, dir: &str) {
         let mut state = self.state.lock().unwrap();
         let on_list = state.open.iter().any(|e| e.info.tab_id == tab_id);
@@ -853,7 +859,7 @@ impl Registry {
             return;
         }
         entry.dir_generation = Some(generation);
-        if entry.follow_shell(dir) && on_list {
+        if entry.take_dir_report(dir) && on_list {
             self.tx.send_replace(state.snapshot());
         }
     }
@@ -947,6 +953,7 @@ impl Registry {
                     profile_id: tab.profile_id.clone(),
                     cwd: tab.cwd.clone(),
                     current_dir: None,
+                    ssh: None,
                     subfolder: String::new(),
                     project,
                     mode,
@@ -991,6 +998,7 @@ impl Registry {
                 naming,
                 shell_dir: String::new(),
                 harness_dir: None,
+                ssh: Default::default(),
             };
             // The tab comes back where it was, not where it started.
             entry.follow_shell(tab.current_dir.as_deref().unwrap_or(&tab.cwd));
@@ -1046,6 +1054,7 @@ impl Registry {
         entry.info.paused = false;
         entry.info.foreground = None;
         entry.foreground_from_hooks = false;
+        entry.drop_ssh();
         entry.executed_seen = false;
         entry.ended_session = None;
         entry.clear_live();
@@ -1091,6 +1100,7 @@ impl Registry {
         entry.info.paused = false;
         entry.info.foreground = None;
         entry.foreground_from_hooks = false;
+        entry.drop_ssh();
         entry.executed_seen = false;
         entry.ended_session = None;
         entry.clear_live();
@@ -1162,6 +1172,7 @@ impl Registry {
             entry.info.paused = false;
             entry.info.foreground = None;
             entry.foreground_from_hooks = false;
+            entry.drop_ssh();
             entry.clear_live();
             self.tx.send_replace(state.snapshot());
         }
@@ -1706,6 +1717,10 @@ impl Registry {
         }
         if matches!(mark, Mark::Executed) {
             entry.executed_seen = true;
+        }
+        // What a command runs reports between these marks; the shell itself only at its prompt.
+        if matches!(mark, Mark::Executed) || command_ended {
+            entry.command_window(matches!(mark, Mark::Executed));
         }
         let next = match mark {
             Mark::Executed => CommandState::Running,

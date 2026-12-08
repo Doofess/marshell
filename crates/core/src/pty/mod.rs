@@ -11,7 +11,7 @@ mod this_pc;
 
 pub use buffer::{FLUSH_BYTES, MAX_UNACKED, SCROLLBACK_BYTES};
 pub use freeze::FreezeError;
-pub use osc133::{Mark, RemoteReport};
+pub use osc133::{Mark, RemoteReport, RemoteSource};
 pub(crate) use session::force_kill_tree;
 pub use session::{Classifier, HOST_TERMINAL_MARKERS, MarkCallback, PtyParts, Pull, Session, SpawnSpec};
 
@@ -151,6 +151,24 @@ pub(crate) fn command_line(pid: u32) -> Option<String> {
         let text = String::from_utf8_lossy(&raw);
         let line = text.trim_end_matches('\0').replace('\0', " ");
         (!line.is_empty()).then_some(line)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+/// The program file process `pid` runs, or `None` where it cannot be read (the process is gone, runs as another user,
+/// or the platform keeps none). Blocking.
+pub(crate) fn image_path(pid: u32) -> Option<std::path::PathBuf> {
+    #[cfg(windows)]
+    {
+        proctree::image_path(pid)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_link(format!("/proc/{pid}/exe")).ok()
     }
     #[cfg(not(any(windows, target_os = "linux")))]
     {

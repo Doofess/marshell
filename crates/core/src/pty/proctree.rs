@@ -256,6 +256,26 @@ pub(super) fn command_line(pid: u32) -> Option<String> {
     Some(String::from_utf16_lossy(wide))
 }
 
+/// The program file process `pid` runs, or `None` if it is gone or cannot be opened. Blocking.
+pub(super) fn image_path(pid: u32) -> Option<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::Threading::{PROCESS_NAME_WIN32, QueryFullProcessImageNameW};
+
+    // SAFETY: the result is checked; the handle is closed by `Owned` on every path.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return None;
+    }
+    let handle = Owned(handle);
+    // A Win32 path is at most 32,767 wide chars.
+    let mut buffer = vec![0u16; 32_768];
+    let mut len = buffer.len() as u32;
+    // SAFETY: `buffer` is writable for `len` wide chars, and the call writes at most that many and sets `len`.
+    let ok = unsafe { QueryFullProcessImageNameW(handle.0, PROCESS_NAME_WIN32, buffer.as_mut_ptr(), &mut len) } != 0;
+    (ok && len > 0 && (len as usize) <= buffer.len())
+        .then(|| std::ffi::OsString::from_wide(&buffer[..len as usize]).into())
+}
+
 /// The words of a Windows command line, by the `CommandLineToArgvW` rules: whitespace separates words outside quotes;
 /// backslashes are literal unless a quote follows them; `2n` backslashes and a quote give `n` backslashes and toggle
 /// quoting, `2n+1` give `n` backslashes and a literal quote; inside quotes a doubled quote is a literal quote.
@@ -332,6 +352,17 @@ mod tests {
             "{argv:?} does not start with {name}"
         );
         assert_eq!(command_line(u32::MAX - 1), None);
+    }
+
+    #[test]
+    fn image_path_of_this_process_is_its_program() {
+        let exe = std::env::current_exe().unwrap();
+        let found = image_path(std::process::id()).expect("this process's program");
+        assert_eq!(
+            found.to_string_lossy().to_lowercase(),
+            exe.to_string_lossy().to_lowercase()
+        );
+        assert_eq!(image_path(u32::MAX - 1), None);
     }
 
     #[test]

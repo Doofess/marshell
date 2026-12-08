@@ -10,6 +10,7 @@ import type { ScriptKind } from "./ScriptKind";
 import type { SessionMode } from "./SessionMode";
 import type { SessionState } from "./SessionState";
 import type { SetupResult } from "./SetupResult";
+import type { SshInfo } from "./SshInfo";
 import type { Stuck } from "./Stuck";
 import type { Turns } from "./Turns";
 
@@ -44,6 +45,12 @@ cwd: string,
  * only from an app from before it, which reads as `cwd`.
  */
 current_dir?: string, 
+/**
+ * Set while the tab's shell runs an interactive `ssh` and no harness runs in front of it: the machine it is on and
+ * the remote shell's directory. A directory reported while it is set is the remote one, never `current_dir`.
+ * Never saved with the tab.
+ */
+ssh?: SshInfo, 
 /**
  * The git repo root of `cwd` (the main checkout, for a task worktree), or `cwd` itself outside git.
  */

@@ -188,6 +188,12 @@ pub struct SessionInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub current_dir: Option<String>,
+    /// Set while the tab's shell runs an interactive `ssh` and no harness runs in front of it: the machine it is on and
+    /// the remote shell's directory. A directory reported while it is set is the remote one, never `current_dir`.
+    /// Never saved with the tab.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub ssh: Option<SshInfo>,
     /// The git repo root of `cwd` (the main checkout, for a task worktree), or `cwd` itself outside git.
     pub project: String,
     /// `current_dir` relative to `project`, for telling terminals of one name apart. Empty at the project's own folder
@@ -407,6 +413,39 @@ pub struct Foreground {
     pub command_line: Option<String>,
     /// "claude", "codex" or "antigravity" when the program is a known agent CLI.
     pub agent: Option<String>,
+}
+
+/// A tab whose shell runs an interactive `ssh` (Windows OpenSSH, Git Bash's, or one `wsl … ssh` starts): the first one
+/// in front of the shell, whatever it runs below it. Gone once that `ssh` leaves.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SshInfo {
+    /// The machine it connects to. Absent until it is known, and when neither `ssh -G` nor the command line names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub target: Option<SshTarget>,
+    /// Where the remote shell last said it is (OSC 3008, an OSC 7 or an OSC 9;9 while `ssh` runs), exactly as it said
+    /// it. Absent while it has said nothing: Marshell never guesses a remote path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub directory: Option<String>,
+}
+
+/// Who and where an `ssh` connects to: resolved once per `ssh` process with `ssh -G`, or read from its command line when
+/// the person's SSH config has a `Match exec` (which `ssh -G` would run) or `ssh -G` can't say. The jump host of `-J` is
+/// never the target.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SshTarget {
+    /// Absent when only the command line was read and it names no user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub user: Option<String>,
+    pub host: String,
+    /// Absent when only the command line was read and it names no port.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub port: Option<u16>,
 }
 
 /// A shell session's command state, folded from OSC 133 marks.
@@ -2777,6 +2816,7 @@ mod tests {
             profile_id: "p".into(),
             cwd: "c".into(),
             current_dir: None,
+            ssh: None,
             project: "c".into(),
             subfolder: String::new(),
             mode: None,
