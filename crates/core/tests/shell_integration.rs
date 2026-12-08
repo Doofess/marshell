@@ -362,6 +362,146 @@ fn pwsh_reports_its_folder_after_cd() {
     }
 }
 
+/// Folder names a report must bring back exactly: a space, a literal `%20`, a `;` and Unicode.
+const ODD_NAMES: [&str; 4] = ["a b", "100%20", "x;y", "é日本"];
+
+/// Reads until the folder the session reports passes `ok`, and returns it.
+fn wait_for_cwd(sh: &mut Shell, what: &str, ok: impl Fn(&str) -> bool) -> String {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let cwd = sh.session.current_cwd().map(|p| p.to_string_lossy().into_owned());
+        if let Some(cwd) = cwd.filter(|c| ok(c)) {
+            return cwd;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{what}: folder is {:?}\noutput: {}",
+            sh.session.current_cwd(),
+            sh.text()
+        );
+        sh.read_some();
+    }
+}
+
+/// A PowerShell expression for `text`, built from char codes, so typing it doesn't depend on the console's code page.
+fn pwsh_literal(text: &str) -> String {
+    let codes: Vec<String> = text.encode_utf16().map(|unit| unit.to_string()).collect();
+    format!("(-join [char[]]({}))", codes.join(","))
+}
+
+#[test]
+fn pwsh_reports_odd_folder_names_exactly_with_osc_7() {
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, "");
+        let home = sh._home.path().to_path_buf();
+        for dir in ODD_NAMES {
+            std::fs::create_dir(home.join(dir)).unwrap();
+        }
+        sh.expect(Mark::PromptStart);
+        let start = wait_for_cwd(&mut sh, name, |_| true);
+        for dir in ODD_NAMES {
+            sh.type_line(&format!("Set-Location -LiteralPath {}\r", pwsh_literal(dir)));
+            let want = Path::new(&start).join(dir).to_string_lossy().into_owned();
+            wait_for_cwd(&mut sh, &format!("{name}, {dir}"), |cwd| cwd == want);
+            sh.type_line("Set-Location ..\r");
+            wait_for_cwd(&mut sh, &format!("{name}, back from {dir}"), |cwd| cwd == start);
+        }
+        let text = sh.text();
+        assert!(text.contains("\x1b]7;file://"), "{name}: no OSC 7 in {text}");
+        assert!(!text.contains("\x1b]9;9;"), "{name}: still OSC 9;9 in {text}");
+    }
+}
+
+#[test]
+fn pwsh_keeps_reporting_after_a_theme_replaces_the_prompt() {
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, "");
+        std::fs::create_dir(sh._home.path().join("sub")).unwrap();
+        sh.expect(Mark::PromptStart);
+        let start = wait_for_cwd(&mut sh, name, |_| true);
+        // As oh-my-posh or starship do when loaded after Marshell's script: their prompt replaces ours outright.
+        sh.type_line("function global:prompt { 'themed> ' }; Set-Location sub\r");
+        wait_for_cwd(&mut sh, &format!("{name}, sub"), |cwd| cwd.ends_with("sub"));
+        sh.expect(Mark::PromptStart);
+        sh.type_line("Set-Location ..\r");
+        wait_for_cwd(&mut sh, &format!("{name}, back"), |cwd| cwd == start);
+        sh.expect(Mark::PromptStart);
+        // The theme's prompt is still the one shown.
+        sh.expect_text("themed> ");
+    }
+}
+
+#[test]
+fn cmd_reports_its_folder_after_cd_with_osc_9_9() {
+    if !cfg!(windows) {
+        return skipped("cmd");
+    }
+    let mut sh = Shell::start(profile("cmd.exe", ShellFamily::Cmd), |home| {
+        std::fs::create_dir(home.join("a b")).unwrap();
+    });
+    sh.expect(Mark::PromptStart);
+    sh.type_line("cd \"a b\"\r");
+    wait_for_cwd(&mut sh, "cmd", |cwd| cwd.ends_with("\\a b"));
+    assert!(sh.text().contains("\x1b]9;9;"), "no OSC 9;9 in {}", sh.text());
+}
+
+/// A bash `$'…'` word for `text`, each byte in octal, so typing it needs only ASCII.
+fn bash_literal(text: &str) -> String {
+    let bytes: String = text.bytes().map(|b| format!("\\{b:03o}")).collect();
+    format!("$'{bytes}'")
+}
+
+#[test]
+fn bash_reports_odd_folder_names_exactly() {
+    let Some(bash) = bash() else {
+        return skipped("bash");
+    };
+    let mut sh = Shell::start(profile(&bash, ShellFamily::Posix), |home| {
+        for dir in ODD_NAMES {
+            std::fs::create_dir(home.join(dir)).unwrap();
+        }
+    });
+    sh.expect(Mark::PromptStart);
+    let start = wait_for_cwd(&mut sh, "bash", |_| true);
+    for dir in ODD_NAMES {
+        sh.type_line(&format!("cd {}\r", bash_literal(dir)));
+        let want = format!("{start}/{dir}");
+        wait_for_cwd(&mut sh, dir, |cwd| cwd == want);
+        sh.type_line("cd ..\r");
+        wait_for_cwd(&mut sh, &format!("back from {dir}"), |cwd| cwd == start);
+    }
+}
+
+#[test]
+fn bash_never_reports_a_folder_named_with_esc_or_bel() {
+    let Some(bash) = bash() else {
+        return skipped("bash");
+    };
+    let mut sh = Shell::start(profile(&bash, ShellFamily::Posix), |_| {});
+    sh.expect(Mark::PromptStart);
+    let start = wait_for_cwd(&mut sh, "bash", |_| true);
+    // Raw, a BEL would end the report at `b`, a real folder beside it, and an ESC would start a new sequence.
+    for dir in ["b\x07x", "b\x1b]133;A\x07"] {
+        sh.type_line(&format!("mkdir -p b {0} && cd {0}\r", bash_literal(dir)));
+        sh.expect(Mark::PromptStart);
+        sh.type_line("cd ..\r");
+        sh.expect(Mark::PromptStart);
+        let reports: Vec<Mark> = sh
+            .marks
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|m| matches!(m, Mark::Cwd(_) | Mark::Remote(_)))
+            .cloned()
+            .collect();
+        assert!(
+            reports.iter().all(|m| *m == Mark::Cwd(start.clone())),
+            "{dir:?}: {reports:?}\noutput: {}",
+            sh.text()
+        );
+    }
+}
+
 #[test]
 fn bash_reports_prompt_running_and_exit() {
     let Some(bash) = bash() else {

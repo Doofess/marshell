@@ -1,6 +1,8 @@
 //! Finds OSC 133 prompt and command marks (`ESC ] 133 ; X [; params] BEL|ST`) in shell output,
-//! the typed command line a shell reports as `ESC ] 633 ; E ; <escaped text> BEL|ST`, and the folder it
-//! reports as `ESC ] 9 ; 9 ; <path>` (PowerShell and cmd) or `ESC ] 7 ; file://<host>/<path>` (bash).
+//! the typed command line a shell reports as `ESC ] 633 ; E ; <escaped text> BEL|ST`, and the directory it
+//! reports as `ESC ] 9 ; 9 ; <path>` (cmd, or any shell) or `ESC ] 7 ; file://<host>/<percent-encoded path>`
+//! (PowerShell, bash, zsh and fish). A report from another machine (OSC 7 with another host, or systemd's
+//! `ESC ] 3008 ; start=…` context) is a remote report, never a local directory.
 //! Also finds OSC 9 text, OSC 777 and kitty OSC 99 notifications, OSC 9;4 progress states, and bells
 //! outside escape strings.
 //! The scanner only reads: the bytes still go to the terminal unchanged, so xterm sees the marks too.
@@ -14,8 +16,10 @@ pub enum Mark {
     Finished(Option<i32>),
     /// The command line the user entered, unescaped. Not yet trimmed or capped.
     CommandLine(String),
-    /// The shell's current folder, with any quotes and `file://` host dropped.
+    /// The shell's current directory on this PC, decoded: from OSC 9;9, or from OSC 7 whose host is this PC.
     Cwd(String),
+    /// Where a shell on another machine says it is: OSC 7 with another host, or OSC 3008. Never a local directory.
+    Remote(RemoteReport),
     /// Trimmed notification text, capped at 200 characters.
     Notify(Option<String>),
     /// An OSC 9;4 progress state, 0 to 4: 0 clear, 1 normal, 2 error, 3 indeterminate, 4 paused.
@@ -27,6 +31,15 @@ pub enum Mark {
     HarnessEnd(String),
 }
 
+/// A directory report from a shell on another machine, decoded. Each part is what the remote shell sent, and only
+/// what it sent: OSC 7 gives a host and a directory, OSC 3008 may give a user, a host and a directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteReport {
+    pub user: Option<String>,
+    pub host: Option<String>,
+    pub directory: Option<String>,
+}
+
 /// What comes before the secret in a launch line's end mark: a VS Code style property (OSC 633;P), which the terminal
 /// ignores and the recording drops with every other 633.
 pub(crate) const HARNESS_END_PREFIX: &str = "633;P;MarshellEnd=";
@@ -35,6 +48,7 @@ const START: &[u8] = b"133;";
 const START_LINE: &[u8] = b"633;E;";
 const START_CWD9: &[u8] = b"9;9;";
 const START_CWD7: &[u8] = b"7;";
+const START_CONTEXT: &[u8] = b"3008;";
 const START_NOTIFY: &[u8] = b"777;notify;";
 const START_PROGRESS: &[u8] = b"9;4;";
 const START_KITTY: &[u8] = b"99;";
@@ -151,6 +165,7 @@ impl OscBody {
                     START_LINE,
                     START_CWD9,
                     START_CWD7,
+                    START_CONTEXT,
                     START_NOTIFY,
                     START_PROGRESS,
                     START_KITTY,
@@ -211,6 +226,8 @@ impl OscBody {
                 } else if start == START_KITTY {
                     // Kitty chunks need the scanner's pending notification: `finish_body` takes them.
                     None
+                } else if start == START_CONTEXT {
+                    context_from_osc3008(&carry)
                 } else {
                     cwd_from_osc7(&carry)
                 };
@@ -415,39 +432,113 @@ fn decode_base64(text: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// The body of `9;9;<path>`, without the quotes some shells put around it.
+/// The body of `9;9;<path>`, without the quotes some shells put around it. The path is raw, so it is taken only as
+/// clean text (`clean_text`).
 fn cwd_from_osc9(body: &[u8]) -> Option<Mark> {
     let body = body.strip_prefix(b"\"").unwrap_or(body);
     let body = body.strip_suffix(b"\"").unwrap_or(body);
-    (!body.is_empty()).then(|| Mark::Cwd(String::from_utf8_lossy(body).into_owned()))
+    let path = clean_text(body.to_vec())?;
+    (!path.is_empty()).then_some(Mark::Cwd(path))
 }
 
-/// The body of `7;file://<host>/<path>`: the host is dropped and the path percent-decoded. A drive
-/// path (`/C:/x`) loses its leading slash.
+/// The body of `7;file://<host>/<path>`, with the host and the path percent-decoded strictly: anything that can't be
+/// decoded cleanly is no report at all. A drive path (`/C:/x`, `/C:\x`) or a UNC path (`/\\server\share`) loses its
+/// leading slash, so a Windows path comes back as the shell gave it.
 fn cwd_from_osc7(body: &[u8]) -> Option<Mark> {
-    let after_host = body.strip_prefix(b"file://")?;
-    let path = &after_host[after_host.iter().position(|&b| b == b'/')?..];
-    let mut out = Vec::with_capacity(path.len());
-    let mut i = 0;
-    while i < path.len() {
-        if path[i] == b'%'
-            && let Some(hex) = path.get(i + 1..i + 3)
-            && hex.iter().all(u8::is_ascii_hexdigit)
-            && let Some(byte) = std::str::from_utf8(hex)
-                .ok()
-                .and_then(|h| u8::from_str_radix(h, 16).ok())
-        {
-            out.push(byte);
-            i += 3;
+    let after_scheme = body.strip_prefix(b"file://")?;
+    let slash = after_scheme.iter().position(|&b| b == b'/')?;
+    let host = percent_decode(&after_scheme[..slash])?;
+    let mut path = percent_decode(&after_scheme[slash..])?;
+    let b = path.as_bytes();
+    if (b.len() >= 3 && b[1].is_ascii_alphabetic() && b[2] == b':') || path.starts_with(r"/\\") {
+        path.remove(0);
+    }
+    Some(if super::this_pc::is_this_pc(&host) {
+        Mark::Cwd(path)
+    } else {
+        Mark::Remote(RemoteReport {
+            user: None,
+            host: Some(host),
+            directory: Some(path),
+        })
+    })
+}
+
+/// The body of `3008;start=<id>;<key>=<value>;…` (systemd's OSC 3008 context): its `user`, `hostname` and `cwd`, each
+/// unescaped strictly (`\xHH` is the byte HH, and any other backslash spoils the report). Always a remote report,
+/// whatever host it names: nothing but OSC 9;9 and OSC 7 sets a local directory. None for an `end=`, and for a start
+/// that names none of the three.
+fn context_from_osc3008(body: &[u8]) -> Option<Mark> {
+    let mut fields = body.split(|&b| b == b';');
+    fields.next()?.strip_prefix(b"start=")?;
+    let mut report = RemoteReport {
+        user: None,
+        host: None,
+        directory: None,
+    };
+    for field in fields {
+        let Some((key, value)) = split_at_byte(field, b'=') else {
             continue;
+        };
+        let slot = match key {
+            b"user" => &mut report.user,
+            b"hostname" => &mut report.host,
+            b"cwd" => &mut report.directory,
+            _ => continue,
+        };
+        if slot.is_none() {
+            *slot = Some(unescape_strict(value)?);
         }
-        out.push(path[i]);
-        i += 1;
     }
-    if out.len() >= 3 && out[0] == b'/' && out[1].is_ascii_alphabetic() && out[2] == b':' {
-        out.remove(0);
+    (report.user.is_some() || report.host.is_some() || report.directory.is_some()).then_some(Mark::Remote(report))
+}
+
+/// Undoes `\xHH` escaping strictly: any other backslash, or text that isn't clean (`clean_text`), is None.
+fn unescape_strict(text: &[u8]) -> Option<String> {
+    let mut out = Vec::with_capacity(text.len());
+    let mut i = 0;
+    while i < text.len() {
+        if text[i] == b'\\' {
+            if text.get(i + 1) != Some(&b'x') {
+                return None;
+            }
+            out.push(hex_byte(text.get(i + 2..i + 4)?)?);
+            i += 4;
+        } else {
+            out.push(text[i]);
+            i += 1;
+        }
     }
-    (!out.is_empty()).then(|| Mark::Cwd(String::from_utf8_lossy(&out).into_owned()))
+    clean_text(out)
+}
+
+/// Percent-decodes `text` strictly: each `%` starts two hex digits, and the result is clean text (`clean_text`).
+fn percent_decode(text: &[u8]) -> Option<String> {
+    let mut out = Vec::with_capacity(text.len());
+    let mut i = 0;
+    while i < text.len() {
+        if text[i] == b'%' {
+            out.push(hex_byte(text.get(i + 1..i + 3)?)?);
+            i += 3;
+        } else {
+            out.push(text[i]);
+            i += 1;
+        }
+    }
+    clean_text(out)
+}
+
+/// Two hex digits as a byte.
+fn hex_byte(hex: &[u8]) -> Option<u8> {
+    let digit = |b: &u8| char::from(*b).to_digit(16);
+    Some((digit(hex.first()?)? * 16 + digit(hex.get(1)?)?) as u8)
+}
+
+/// The bytes as text, when they are UTF-8 and hold no control character (C0, DEL or C1). A directory name holding
+/// one is never taken: once printed, it could end a sequence early or start a new one.
+fn clean_text(bytes: Vec<u8>) -> Option<String> {
+    let text = String::from_utf8(bytes).ok()?;
+    (!text.chars().any(char::is_control)).then_some(text)
 }
 
 /// Undoes the shell's escaping: `\\` is a backslash and `\xHH` is the byte HH. Any other
@@ -776,8 +867,8 @@ mod tests {
             ("9;9;", "x".repeat(MAX_LINE_BODY), Mark::Cwd("x".repeat(MAX_LINE_BODY))),
             (
                 "7;",
-                format!("file://h/{}", "x".repeat(MAX_LINE_BODY - 9)),
-                Mark::Cwd(format!("/{}", "x".repeat(MAX_LINE_BODY - 9))),
+                format!("file:///{}", "x".repeat(MAX_LINE_BODY - 8)),
+                Mark::Cwd(format!("/{}", "x".repeat(MAX_LINE_BODY - 8))),
             ),
         ] {
             let mut s = Osc133Scanner::default();
@@ -962,19 +1053,45 @@ mod tests {
     }
 
     #[test]
-    fn osc_7_gives_the_decoded_path_without_the_host() {
+    fn osc_9_9_holding_a_control_character_or_bad_utf8_is_no_report() {
+        for bad in [
+            &b"C:\\a\x01b"[..],
+            b"C:\\a\x7fb",
+            "C:\\a\u{85}b".as_bytes(),
+            b"C:\\a\xffb",
+            b"C:\\a\xc3",
+        ] {
+            let mut bytes = b"\x1b]9;9;".to_vec();
+            bytes.extend_from_slice(bad);
+            bytes.push(0x07);
+            assert!(scan(&bytes).is_empty(), "{bad:?}");
+        }
+        assert_eq!(scan("\x1b]9;9;C:\\é 日\x07".as_bytes()), [Mark::Cwd("C:\\é 日".into())]);
+    }
+
+    #[test]
+    fn osc_7_on_this_pc_gives_the_decoded_path() {
         assert_eq!(
-            scan(b"\x1b]7;file://host/home/u/a%20b\x07"),
+            scan(b"\x1b]7;file://LocalHost/home/u/a%20b\x07"),
             [Mark::Cwd("/home/u/a b".into())]
         );
         assert_eq!(scan(b"\x1b]7;file:///C:/x\x07"), [Mark::Cwd("C:/x".into())]);
         assert_eq!(scan(b"\x1b]7;file:///home/u\x1b\\"), [Mark::Cwd("/home/u".into())]);
+        // PowerShell's UNC location keeps its backslashes, without the slash before them.
+        assert_eq!(
+            scan(b"\x1b]7;file:///%5C%5Cserver%5Cshare%5Cx\x07"),
+            [Mark::Cwd(r"\\server\share\x".into())]
+        );
         assert!(scan(b"\x1b]7;http://h/x\x07").is_empty());
+        assert!(scan(b"\x1b]7;file://localhost\x07").is_empty());
     }
 
     #[test]
     fn a_folder_split_across_chunks_is_found() {
-        for all in [&b"a\x1b]9;9;C:\\x\x1b\\b"[..], &b"a\x1b]7;file://h/x%20y\x07b"[..]] {
+        for all in [
+            &b"a\x1b]9;9;C:\\x\x1b\\b"[..],
+            &b"a\x1b]7;file://localhost/x%20y\x07b"[..],
+        ] {
             for cut in 0..=all.len() {
                 let mut s = Osc133Scanner::default();
                 let mut out = s.scan(&all[..cut]);

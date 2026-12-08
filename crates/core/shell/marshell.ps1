@@ -1,6 +1,6 @@
 # Marshell shell integration for PowerShell 7 and Windows PowerShell 5.
 # Marshell runs this after PowerShell has loaded your profile. It never edits your profile.
-# It marks each prompt and command (OSC 133) and reports the folder (OSC 9;9), so Marshell can
+# It marks each prompt and command (OSC 133) and reports the folder (OSC 7), so Marshell can
 # show whether a command is running and how the last one ended.
 # Your profile may turn on strict mode: the reads here don't fail under it, and each function
 # turns it off for itself only (a function's own scope), so your setting stays as it is.
@@ -8,11 +8,32 @@
 if ((Get-Variable MARSHELL_SHELL_INTEGRATION -Scope Global -ValueOnly -ErrorAction Ignore) -eq 1) { return }
 $global:MARSHELL_SHELL_INTEGRATION = 1
 
-$global:__MarshellPrompt = $function:prompt
+$global:__MarshellPrompt = $null
+$global:__MarshellPrompted = $false
 $global:__MarshellReadLine = $null
 $global:__MarshellLastId = -1
 if ($h = Get-History -Count 1) { $global:__MarshellLastId = $h.Id }
 $global:__MarshellLastError = if ($Error.Count -gt 0) { $Error[0] } else { $null }
+
+# The folder as OSC 7: file://<this PC>/<the path as UTF-8, percent-encoded>. Every byte but a letter, a digit and
+# - . _ ~ / : is encoded, the backslashes too, so Marshell reads the path back exactly as PowerShell has it, and a
+# folder name can't end the sequence early. Only the FileSystem provider has a folder: elsewhere (HKCU:\) it says nothing.
+function global:__MarshellCwd {
+    Set-StrictMode -Off
+    $loc = $executionContext.SessionState.Path.CurrentLocation
+    if ($loc.Provider.Name -ne 'FileSystem') { return '' }
+    $path = New-Object Text.StringBuilder
+    foreach ($b in [Text.Encoding]::UTF8.GetBytes($loc.ProviderPath)) {
+        if (($b -ge 97 -and $b -le 122) -or ($b -ge 65 -and $b -le 90) -or ($b -ge 48 -and $b -le 58) -or
+            $b -eq 45 -or $b -eq 46 -or $b -eq 95 -or $b -eq 126 -or $b -eq 47) {
+            [void]$path.Append([char]$b)
+        } else {
+            [void]$path.Append('%').Append($b.ToString('X2'))
+        }
+    }
+    $e = [char]27
+    "$e]7;file://$([Environment]::MachineName)/$($path.ToString())$e\"
+}
 
 # Emits C once the user has entered a command line. PSReadLine can load after this script,
 # so the prompt below wraps it the first time it finds it.
@@ -22,6 +43,17 @@ function global:__MarshellWrapReadLine {
     $global:__MarshellReadLine = $function:PSConsoleHostReadLine
     function global:PSConsoleHostReadLine {
         Set-StrictMode -Off
+        # A theme or profile that replaced `prompt` after this script ran (lazily, or from a command) left this prompt
+        # unmarked. Mark it now, and wrap the new prompt so the next ones are marked by the prompt again.
+        if (-not $global:__MarshellPrompted) {
+            $e = [char]27
+            [Console]::Write("$e]133;D$e\$(__MarshellCwd)$e]133;A$e\")
+            # The command that ran before is over without a code: the next prompt reports only the ones after it.
+            if ($h = Get-History -Count 1) { $global:__MarshellLastId = $h.Id }
+            $global:__MarshellLastError = if ($Error.Count -gt 0) { $Error[0] } else { $null }
+            __MarshellInstallPrompt
+        }
+        $global:__MarshellPrompted = $false
         $line = & $global:__MarshellReadLine
         if ($line -and $line.Trim()) {
             # Report the typed line first, cut to its first line and 200 chars (all Marshell shows):
@@ -37,38 +69,44 @@ function global:__MarshellWrapReadLine {
     }
 }
 
-function global:prompt {
-    # Read these first: anything run below overwrites them.
-    $ok = $global:?
+# Wraps the prompt there is now (yours, a theme's, or PowerShell's own), which ours calls for the text.
+function global:__MarshellInstallPrompt {
     Set-StrictMode -Off
-    $code = $global:LASTEXITCODE
-    $e = [char]27
-    $out = ''
-    $h = Get-History -Count 1
-    if ($h -and $h.Id -ne $global:__MarshellLastId) {
-        $global:__MarshellLastId = $h.Id
-        # A failed cmdlet adds to $Error; a native command that exits non-zero doesn't, and sets $LASTEXITCODE.
-        # So the code is only the native one when no new error came, never a code left over from earlier.
-        $newError = $Error.Count -gt 0 -and -not [object]::ReferenceEquals($Error[0], $global:__MarshellLastError)
-        $exit = if ($ok) { 0 } elseif (-not $newError -and $code -is [int] -and $code -ne 0) { $code } else { 1 }
-        $out += "$e]133;D;$exit$e\"
-    } else {
-        $out += "$e]133;D$e\"
+    $global:__MarshellPrompt = $function:prompt
+    function global:prompt {
+        # Read these first: anything run below overwrites them.
+        $ok = $global:?
+        Set-StrictMode -Off
+        $global:__MarshellPrompted = $true
+        $code = $global:LASTEXITCODE
+        $e = [char]27
+        $out = ''
+        $h = Get-History -Count 1
+        if ($h -and $h.Id -ne $global:__MarshellLastId) {
+            $global:__MarshellLastId = $h.Id
+            # A failed cmdlet adds to $Error; a native command that exits non-zero doesn't, and sets $LASTEXITCODE.
+            # So the code is only the native one when no new error came, never a code left over from earlier.
+            $newError = $Error.Count -gt 0 -and -not [object]::ReferenceEquals($Error[0], $global:__MarshellLastError)
+            $exit = if ($ok) { 0 } elseif (-not $newError -and $code -is [int] -and $code -ne 0) { $code } else { 1 }
+            $out += "$e]133;D;$exit$e\"
+        } else {
+            $out += "$e]133;D$e\"
+        }
+        $out += __MarshellCwd
+        $out += "$e]133;A$e\"
+        __MarshellWrapReadLine
+        $inner = $global:__MarshellPrompt
+        if (-not $inner) { $inner = { "PS $($executionContext.SessionState.Path.CurrentLocation)> " } }
+        # The user's own prompt (oh-my-posh, starship) reads $LASTEXITCODE and $?: give it the real ones.
+        # Write-Error with Ignore records nothing and only sets $? to false, as the failed command did.
+        if ($null -ne $code) { $global:LASTEXITCODE = $code }
+        if (-not $ok) { Write-Error 'failure' -ErrorAction Ignore }
+        $text = & $inner
+        if ($null -ne $code) { $global:LASTEXITCODE = $code }
+        $global:__MarshellLastError = if ($Error.Count -gt 0) { $Error[0] } else { $null }
+        $out + ($text -join '')
     }
-    $loc = $executionContext.SessionState.Path.CurrentLocation
-    if ($loc.Provider.Name -eq 'FileSystem') { $out += "$e]9;9;$($loc.ProviderPath)$e\" }
-    $out += "$e]133;A$e\"
-    __MarshellWrapReadLine
-    $inner = $global:__MarshellPrompt
-    if (-not $inner) { $inner = { "PS $($executionContext.SessionState.Path.CurrentLocation)> " } }
-    # The user's own prompt (oh-my-posh, starship) reads $LASTEXITCODE and $?: give it the real ones.
-    # Write-Error with Ignore records nothing and only sets $? to false, as the failed command did.
-    if ($null -ne $code) { $global:LASTEXITCODE = $code }
-    if (-not $ok) { Write-Error 'failure' -ErrorAction Ignore }
-    $text = & $inner
-    if ($null -ne $code) { $global:LASTEXITCODE = $code }
-    $global:__MarshellLastError = if ($Error.Count -gt 0) { $Error[0] } else { $null }
-    $out + ($text -join '')
 }
 
+__MarshellInstallPrompt
 __MarshellWrapReadLine

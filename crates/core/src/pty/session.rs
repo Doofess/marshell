@@ -249,7 +249,7 @@ fn shown_command_line(text: &str) -> Option<String> {
 pub struct Session {
     id: String,
     command: Mutex<CommandTrack>,
-    /// The folder the shell last reported (OSC 9;9 or OSC 7).
+    /// The folder the shell last reported on this PC (OSC 9;9, or OSC 7 with this PC's host).
     cwd: Mutex<Option<PathBuf>>,
     output: Mutex<Output>,
     /// The reader thread waits here while the client is more than MAX_UNACKED behind.
@@ -586,7 +586,8 @@ impl Session {
                     track.line_watch_epoch = None;
                 }
                 Mark::CommandStart => {}
-                Mark::Notify(_) | Mark::Progress(_) | Mark::Bell | Mark::HarnessEnd(_) => {}
+                // A remote shell's directory is not this PC's: it never becomes the current one.
+                Mark::Notify(_) | Mark::Progress(_) | Mark::Bell | Mark::HarnessEnd(_) | Mark::Remote(_) => {}
                 Mark::Cwd(path) => *self.cwd.lock().unwrap() = Some(PathBuf::from(path)),
             }
         }

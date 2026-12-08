@@ -1280,6 +1280,7 @@ impl Registry {
             Mark::CommandStart
             | Mark::CommandLine(_)
             | Mark::Cwd(_)
+            | Mark::Remote(_)
             | Mark::Notify(_)
             | Mark::Progress(_)
             | Mark::Bell

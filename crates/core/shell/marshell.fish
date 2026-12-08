@@ -22,7 +22,9 @@ if not set -q MARSHELL_SHELL_INTEGRATION
             printf '\e]133;D\e\\'
         end
         set -g __marshell_status ''
-        printf '\e]7;file://%s%s\e\\' $hostname $PWD
+        # The path percent-encoded as UTF-8, so Marshell reads it back exactly and a folder name can't end the
+        # sequence early.
+        printf '\e]7;file://%s%s\e\\' $hostname (string escape --style=url $PWD)
         printf '\e]133;A\e\\'
     end
 end
