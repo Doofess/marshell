@@ -269,6 +269,7 @@ mod tests {
             tab_id: "t1".into(),
             name: "s1".into(),
             agent: None,
+            harness: None,
             profile_id: "p".into(),
             cwd: cwd.into(),
             current_dir: current.map(str::to_string),

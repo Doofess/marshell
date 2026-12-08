@@ -594,6 +594,41 @@ async fn fill_without_wait_refuses_a_hooked_claude_row_before_its_session_start(
     }
 }
 
+/// Fill reads the harness running in the tab now (#406), not what the tab was launched as: a Claude in a shell tab is
+/// held until its SessionStart, as a launched one is.
+#[tokio::test]
+async fn fill_holds_for_the_session_start_of_the_claude_running_in_the_tab_now() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (st, app) = hooked_claude_state(tmp.path()).await;
+    let fill = |tab: &str| {
+        let req = api("POST", &format!("/v1/sessions/{tab}/fill"), fill_body("hello", false));
+        let app = app.clone();
+        async move {
+            let res = app.oneshot(req).await.unwrap();
+            let status = res.status();
+            (status, body_of(res).await)
+        }
+    };
+
+    // A shell tab whose hooks say Claude runs in it.
+    let shell = start(&app, "echoer", tmp.path()).await;
+    assert!(st.registry().mark_hook_agent(&shell, "claude", None));
+    assert_eq!(
+        fill(&shell).await,
+        (StatusCode::CONFLICT, r#"{"reason":"waiting"}"#.into())
+    );
+    let res = app
+        .clone()
+        .oneshot(hook_request("event", &shell, "SessionStart"))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    assert_eq!(fill(&shell).await.0, StatusCode::NO_CONTENT);
+    if let Some(session) = st.remove_session(&shell) {
+        session.force_kill();
+    }
+}
+
 async fn start_agy(app: &axum::Router, cwd: &Path) -> String {
     let body = serde_json::json!({
         "cols": 80, "rows": 24, "profile_id": "echoer", "agent": "antigravity", "cwd": cwd.to_string_lossy(),

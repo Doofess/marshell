@@ -237,7 +237,10 @@ async fn a_launched_harness_that_returns_to_its_shell_leaves_a_shell_tab() {
     // Under the target folder, whose path has no space for cmd to split.
     let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     own_agent(home.path(), dir.path(), 2);
-    let st = state_in(home.path(), vec![cmd()]).with_agent_path(|command| Some(command.into()));
+    // Nothing answers the side pane's opens here: the route answers once this has passed.
+    let st = state_in(home.path(), vec![cmd()])
+        .with_agent_path(|command| Some(command.into()))
+        .with_open_wait(Duration::from_millis(50));
     let app = router(st.clone());
     let tab = open(
         &app,
@@ -249,6 +252,20 @@ async fn a_launched_harness_that_returns_to_its_shell_leaves_a_shell_tab() {
 
     let launched = row(&app, &tab).await;
     let back = until_row(&app, &tab, "the stand-in returned to cmd", |r| r["harness"].is_null()).await;
+    // A file the shell asks to open is marked as the shell's, not the stand-in's that left.
+    let file = work.path().join("notes.txt");
+    std::fs::write(&file, "x").unwrap();
+    let res = app
+        .clone()
+        .oneshot(api(
+            "POST",
+            &format!("/v1/sessions/{tab}/open"),
+            Some(serde_json::json!({ "target": text(&file), "from": tab })),
+        ))
+        .await
+        .unwrap();
+    let open_status = res.status();
+    let opened_by: Vec<String> = st.opens().subscribe().borrow().iter().map(|o| o.by.clone()).collect();
     // A plain shell now: nothing types an agent's review into it.
     let review = app
         .clone()
@@ -266,6 +283,8 @@ async fn a_launched_harness_that_returns_to_its_shell_leaves_a_shell_tab() {
     remove(dir).await;
     assert_eq!(review_status, StatusCode::CONFLICT, "{review_body}");
     assert!(review_body.contains("no_agent"), "{review_body}");
+    assert_eq!(open_status, StatusCode::ACCEPTED);
+    assert_eq!(opened_by, vec!["shell".to_string()]);
     assert_eq!(launched["harness"], "stand-in", "{launched}");
     // An own agent has no name of its own: the row keeps its shell's, both ways.
     assert_eq!(launched["name"], "cmd", "{launched}");

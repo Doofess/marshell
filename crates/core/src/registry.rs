@@ -529,9 +529,10 @@ impl Entry {
 
     /// Whether a harness's report (a hook's fold) may land on the row: not on one whose launched harness has returned to
     /// its shell while nothing runs in front, where only the late word of the harness that left (a SessionEnd after the
-    /// end mark) could come from.
+    /// end mark) could come from. A session started there since (`session_started`, which the harness's leaving
+    /// reset) is a new harness's, before the watcher names it: its reports land.
     fn takes_reports(&self) -> bool {
-        !(self.info.agent.is_some() && self.harness_exited && self.info.harness.is_none())
+        !(self.info.agent.is_some() && self.harness_exited && self.info.harness.is_none() && !self.session_started)
     }
 
     /// Takes away the agent a hook named: the foreground, and the status that agent reported. False when no hook
@@ -864,10 +865,11 @@ impl Registry {
         }
     }
 
-    /// True while an agent's report for the tab has somewhere to fold: an open row, or the shell panel's shell. Not a
-    /// row whose launched harness returned to its shell while nothing runs in front (`Entry::takes_reports`).
+    /// True while an agent's report for the tab has somewhere to fold: an open row, or the shell panel's shell. Each
+    /// writer of a report then checks that the row takes one (`Entry::takes_reports`): a SessionStart must still reach
+    /// `follow_subagent_wait`, which reopens a row that doesn't.
     pub fn folds_live(&self, tab_id: &str) -> bool {
-        self.state.lock().unwrap().folding_mut(tab_id).is_some()
+        self.state.lock().unwrap().reported_mut(tab_id).is_some()
     }
 
     /// Adds the saved tabs as Ended rows, in the given order, with their tab ids and their last current directories.
@@ -1824,7 +1826,12 @@ impl Registry {
         use crate::agents::claude::status::{WAITING_PHRASE, running_subagents};
 
         let mut state = self.state.lock().unwrap();
-        if let Some(entry) = state.folding_mut(tab_id)
+        // A main session's SessionStart, never the late word of a harness that left: it reopens a row that takes no
+        // reports (`Entry::takes_reports`), before the watcher names the new harness.
+        let starts = body.get("agent_id").is_none()
+            && body.get("hook_event_name").and_then(serde_json::Value::as_str) == Some("SessionStart");
+        if let Some(entry) = state.reported_mut(tab_id)
+            && (entry.takes_reports() || starts)
             && entry.info.state == SessionState::Running
             && matches!(entry.info.harness.as_deref(), None | Some("claude"))
         {
@@ -3683,9 +3690,30 @@ mod tests {
         reg.set_harness_exited("a", generation);
         assert_eq!(blank(&reg), (None, None, None, None));
         // Its SessionEnd, after the end mark, and anything else it said late.
+        let event = |name: &str| serde_json::json!({ "hook_event_name": name, "session_id": "s1" });
         report(&reg);
         reg.update_live("a", |_| Some(live(LiveState::Ended)));
+        for late in ["Stop", "SessionEnd", "Notification"] {
+            reg.follow_subagent_wait("a", &event(late));
+        }
+        report(&reg);
         assert_eq!(blank(&reg), (None, None, None, None));
+        assert!(!reg.session_started("a"));
+
+        // A Claude typed into the shell starts a session before the watcher names it: a SessionStart is never the late
+        // word of the harness that left, so the row takes its reports from then on, and fill no longer waits for one.
+        reg.follow_subagent_wait("a", &event("SessionStart"));
+        assert!(reg.session_started("a"));
+        report(&reg);
+        assert!(row(&reg, "a").live.is_some());
+        reg.set_foreground("a", generation, agent_named("claude"));
+        assert!(
+            row(&reg, "a").live.is_some(),
+            "named by the watcher, it keeps what it reported"
+        );
+        reg.set_foreground("a", generation, None);
+        assert_eq!(blank(&reg), (None, None, None, None));
+        assert!(!reg.session_started("a"));
 
         // The watcher sees Codex in the shell: its reports fold, and go when the watcher no longer sees it.
         reg.set_foreground("a", generation, agent_named("codex"));

@@ -480,19 +480,19 @@ fn is_qwen_script(parts: &[String]) -> bool {
     matches!(*file, "cli.js" | "cli-entry.js") && folders.ends_with(&["qwen-code", "lib"])
 }
 
-/// The agent a foreground process chain (outermost first) or a typed command line runs, if any.
-/// The chain is checked first, outermost process first: the first agent the shell started is the one that runs in the
-/// tab, and an agent below it is its child (a `codex exec` its Bash tool runs). Then the command line.
+/// The agent a typed command line or a foreground process chain (outermost first) runs, if any: the outermost one,
+/// the first agent the shell started, since an agent below it is its child (a `codex exec` its Bash tool runs).
+/// What was typed is what the shell started, so it goes first: an npm agent runs as `node`, which the chain can't name.
+/// Then the chain, outermost process first.
 pub fn agent_in(agents: &Agents, chain: &[String], command_line: Option<&str>) -> Option<String> {
-    if let Some(agent) = chain.iter().find_map(|name| agents.agent_of_exe(name)) {
-        return Some(agent);
-    }
-    let command_line = command_line?;
-    let program = program_of(command_line)?;
-    agents
-        .agent_of_exe(&program)
-        .or_else(|| agents.agent_of_package(&program))
-        .or_else(|| agent_of_node_argv(&words(command_line)).map(String::from))
+    let typed = command_line.and_then(|line| {
+        let program = program_of(line)?;
+        agents
+            .agent_of_exe(&program)
+            .or_else(|| agents.agent_of_package(&program))
+            .or_else(|| agent_of_node_argv(&words(line)).map(String::from))
+    });
+    typed.or_else(|| chain.iter().find_map(|name| agents.agent_of_exe(name)))
 }
 
 /// Which conversation a resumed agent should pick up.
@@ -1849,7 +1849,7 @@ mod tests {
     }
 
     #[test]
-    fn agent_in_reads_the_chain_then_the_command_line() {
+    fn agent_in_reads_the_command_line_then_the_chain() {
         let chain = |names: &[&str]| names.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let agent = |names: &[&str], line: Option<&str>| agent_in(&chain(names), line);
         assert_eq!(
@@ -2178,6 +2178,19 @@ mod tests {
         );
         // A wrapper that names no agent is passed over.
         assert_eq!(agent(&["node", "codex"], None).as_deref(), Some("codex"));
+        // What the person typed is what the shell started, the outermost of all: an npm Claude runs as `node`, which the
+        // chain can't name, and the `codex exec` its Bash tool runs must not take its place.
+        assert_eq!(agent(&["node", "codex"], Some("claude")).as_deref(), Some("claude"));
+        assert_eq!(
+            agent(
+                &["node", "codex"],
+                Some(r"node C:\npm\node_modules\@anthropic-ai\claude-code\cli.js")
+            )
+            .as_deref(),
+            Some("claude")
+        );
+        // A typed command that names no agent leaves it to the chain.
+        assert_eq!(agent(&["node", "codex"], Some("pnpm dev")).as_deref(), Some("codex"));
         // Shipped-only agents don't know the own one.
         assert_eq!(super::agent_in(&Agents::shipped(), &chain(&["my agent"]), None), None);
     }
