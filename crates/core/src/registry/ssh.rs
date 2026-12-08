@@ -185,6 +185,13 @@ impl Entry {
         self.place_before(read_from) | shown
     }
 
+    /// A reading started at `read_from` couldn't read the processes at all. With no `ssh` shown, what was held from
+    /// before it is the shell's own, as every report was before the watcher placed them: a tab Marshell can't see into
+    /// keeps following `cd`. A shown `ssh` stays, and so does what it was given. True when the row changed.
+    fn ssh_unread(&mut self, read_from: SystemTime) -> bool {
+        self.info.ssh.is_none() && self.place_before(read_from)
+    }
+
     /// Forgets the `ssh` and the reports around it: the tab's process ended, or a new one starts. True when the row
     /// changed.
     pub(super) fn drop_ssh(&mut self) -> bool {
@@ -267,6 +274,17 @@ impl Registry {
         let mut state = self.state.lock().unwrap();
         if let Some(entry) = running(&mut state.open, tab_id, generation)
             && entry.ssh_ends(read_from)
+        {
+            self.tx.send_replace(state.snapshot());
+        }
+    }
+
+    /// A reading of the tab's process `generation`, started at `read_from`, couldn't read its processes (they are gone,
+    /// or can't be opened, or the platform keeps no chain): `Entry::ssh_unread`. Broadcasts on a change.
+    pub fn ssh_unread(&self, tab_id: &str, generation: u64, read_from: SystemTime) {
+        let mut state = self.state.lock().unwrap();
+        if let Some(entry) = running(&mut state.open, tab_id, generation)
+            && entry.ssh_unread(read_from)
         {
             self.tx.send_replace(state.snapshot());
         }
@@ -538,6 +556,24 @@ mod tests {
         reg.ssh_gone("a", generation, moment());
         assert_eq!(dir(&reg), "C:/work/app");
         assert_eq!(row(&reg).ssh, None);
+    }
+
+    /// A reading that can't read the processes (an elevated tab's, or a platform's with no chain) can't say a report was
+    /// remote: what came before it is the shell's own, so the tab keeps following `cd`. One showing an `ssh` keeps it.
+    #[test]
+    fn a_reading_that_cannot_read_the_processes_leaves_the_report_to_the_shell() {
+        let reg = watched();
+        let generation = reg.reserve("a", relaunch());
+        reg.report_dir("a", generation, "C:/work/app");
+        reg.ssh_unread("a", generation, moment());
+        assert_eq!(dir(&reg), "C:/work/app");
+        assert!(!reg.ssh_watch("a").holds);
+
+        reg.ssh_seen("a", generation, 7, &argv("ssh box"), Some(moment()));
+        reg.report_dir("a", generation, "/srv/app");
+        reg.ssh_unread("a", generation, moment());
+        assert_eq!(dir(&reg), "C:/work/app");
+        assert_eq!(row(&reg).ssh, ssh(None, Some("/srv/app")));
     }
 
     /// A row the watcher doesn't read for an `ssh` takes a report at once: one running the harness it was launched as,

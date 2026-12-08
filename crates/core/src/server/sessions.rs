@@ -747,15 +747,20 @@ pub(super) async fn spawn_into_map(
                 }
                 return;
             }
-            // A directory report waits for the watcher's next reading to place it (`registry::ssh`): read now.
+            // A directory report that waits for the watcher's next reading to place it (`registry::ssh`): read now.
+            let placed = || {
+                if registry.ssh_watch(&tab).holds {
+                    wake.notify_one();
+                }
+            };
             if let crate::pty::Mark::Cwd(dir) = &mark {
                 registry.report_dir(&tab, generation, dir);
-                wake.notify_one();
+                placed();
                 return;
             }
             if let crate::pty::Mark::Remote(report) = mark {
                 let ask = registry.report_remote(&tab, generation, report);
-                wake.notify_one();
+                placed();
                 if ask && let Some(distro) = &wsl_distro {
                     // Off the reader thread: `wsl.exe` may take seconds to answer.
                     let (registry, tab, distro) = (registry.clone(), tab.clone(), distro.clone());

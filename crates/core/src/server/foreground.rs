@@ -26,6 +26,9 @@ use std::time::{Duration, Instant, SystemTime};
 /// How often a running command is looked at, at most. A command that starts wakes the watcher early.
 const POLL: Duration = Duration::from_secs(1);
 
+/// The shortest time between two passes, however often the watcher is woken.
+const MIN_GAP: Duration = Duration::from_millis(50);
+
 /// How long an agent in the shell panel must keep running before the panel hands it off. A bit
 /// under `POLL`, so the next regular tick confirms it.
 const CONFIRM: Duration = Duration::from_millis(900);
@@ -53,9 +56,17 @@ struct FoundSsh {
     started: Option<SystemTime>,
 }
 
-/// What a reading found of an `ssh` in front of the shell: `Some(None)` none (or a harness in front of it),
-/// `Some(Some(_))` the first one, `None` nothing was read.
-type SshReading = Option<Option<FoundSsh>>;
+/// What a pass learned of an `ssh` in front of a shell.
+enum SshReading {
+    /// The processes weren't looked at: a shell at its prompt with nothing to check (`Look::Nothing`).
+    NotRead,
+    /// They were looked at but couldn't be read: gone, not to be opened (an elevated tab's), or no chain on this platform.
+    Unreadable,
+    /// No `ssh` in front, or a harness in front of it.
+    Absent,
+    /// The first `ssh` in front.
+    Found(FoundSsh),
+}
 
 /// Starts the watcher on the current runtime. Does nothing outside one.
 pub(super) fn spawn_watcher(state: &AppState) {
@@ -72,11 +83,17 @@ pub(super) fn spawn_watcher(state: &AppState) {
         let mut pending: Option<(String, u64, Instant)> = None;
         // Each row's command epoch at its last applied reading for an `ssh`. See `check_ssh`.
         let mut checked: HashMap<String, u64> = HashMap::new();
+        let mut last = Instant::now();
         loop {
             tokio::select! {
                 _ = tokio::time::sleep(POLL) => {}
                 _ = wake.notified() => {}
             }
+            // A burst of wakes (a command that prints directory reports in a loop) runs one pass per `MIN_GAP` at most.
+            if let Some(wait) = MIN_GAP.checked_sub(last.elapsed()) {
+                tokio::time::sleep(wait).await;
+            }
+            last = Instant::now();
             let Some(inner) = inner.upgrade() else {
                 return;
             };
@@ -182,13 +199,16 @@ async fn tick(st: &AppState, pending: &mut Option<(String, u64, Instant)>, check
                 // What came before this moment, a reading that finds no `ssh` places as the shell's.
                 let read_from = SystemTime::now();
                 let (reading, watch, ssh) = match look(prompt, shows_ssh, check) {
-                    Look::Nothing => (Some(None), None, None),
+                    Look::Nothing => (Some(None), None, SshReading::NotRead),
                     Look::Whole => {
                         let read = read(&agents, &session, &is_ssh);
                         (read.reading, read.watch, read.ssh)
                     }
                     Look::ForSsh => match read(&agents, &session, &is_ssh) {
-                        read @ Read { ssh: Some(Some(_)), .. } => (read.reading, read.watch, read.ssh),
+                        read @ Read {
+                            ssh: SshReading::Found(_),
+                            ..
+                        } => (read.reading, read.watch, read.ssh),
                         read => (Some(None), None, read.ssh),
                     },
                 };
@@ -223,7 +243,7 @@ async fn tick(st: &AppState, pending: &mut Option<(String, u64, Instant)>, check
         if let Target::Row { tab, generation, .. } = &target
             && epoch == session.command_epoch()
         {
-            if ssh.is_some() {
+            if matches!(ssh, SshReading::Absent | SshReading::Found(_)) {
                 checked.insert(tab.clone(), epoch);
             }
             apply_ssh(st, tab, *generation, ssh, read_from);
@@ -269,11 +289,11 @@ async fn tick(st: &AppState, pending: &mut Option<(String, u64, Instant)>, check
 fn apply_ssh(st: &AppState, tab: &str, generation: u64, ssh: SshReading, read_from: SystemTime) {
     let registry = &st.0.registry;
     match ssh {
-        Some(Some(FoundSsh {
+        SshReading::Found(FoundSsh {
             process,
             image,
             started,
-        })) => {
+        }) => {
             if !registry.ssh_seen(tab, generation, process.pid, &process.argv, started) {
                 return;
             }
@@ -284,8 +304,9 @@ fn apply_ssh(st: &AppState, tab: &str, generation: u64, ssh: SshReading, read_fr
                 registry.ssh_resolved(&tab, generation, process.pid, target);
             });
         }
-        Some(None) => registry.ssh_gone(tab, generation, read_from),
-        None => {}
+        SshReading::Absent => registry.ssh_gone(tab, generation, read_from),
+        SshReading::Unreadable => registry.ssh_unread(tab, generation, read_from),
+        SshReading::NotRead => {}
     }
 }
 
@@ -378,26 +399,29 @@ fn read(agents: &Agents, session: &Session, is_ssh: &dyn Fn(&str) -> bool) -> Re
     // script, in that process's own words, does.
     let reading = foreground_of(agents, chain.as_deref(), session.command_line(), &mut argv_at);
     // A harness in front is the tab's, whatever it runs: its `ssh` is not the tab's.
-    let ssh = pids.as_ref().map(|pids| match &reading {
-        Some(Some(Foreground { agent: Some(_), .. })) => None,
-        _ => first_ssh(&with_root(session.pid(), pids), is_ssh, |at| match at.checked_sub(1) {
-            Some(at) => argv_at(at),
-            None => session.pid().and_then(process_argv),
+    let root = session.pid();
+    let ssh = match (&pids, &reading) {
+        (None, _) => SshReading::Unreadable,
+        (Some(_), Some(Some(Foreground { agent: Some(_), .. }))) => SshReading::Absent,
+        (Some(pids), _) => first_ssh(&with_root(root, pids), is_ssh, |at| match root {
+            Some(root) if at == 0 => process_argv(root),
+            Some(_) => argv_at(at - 1),
+            None => argv_at(at),
         })
-        .map(|process| {
+        .map_or(SshReading::Absent, |process| {
             // The program `ssh -G` will run, read now and only from an `ssh` by its name: a pid can be reused.
             let image = (!process.wsl)
                 .then(|| image_path(process.pid))
                 .flatten()
                 .filter(|path| is_ssh(&crate::profiles::detect::program_name(&path.to_string_lossy())));
             let started = crate::pty::started_at(process.pid);
-            FoundSsh {
+            SshReading::Found(FoundSsh {
                 process,
                 image,
                 started,
-            }
+            })
         }),
-    });
+    };
     let watch = match &reading {
         // Nothing runs in front of the shell: a watch set by an earlier reading goes.
         Some(None) if chain.is_some() => Some(Watch::default()),
