@@ -28,4 +28,4 @@ Scope: this ADR and `GLOSSARY.md` only. #397 is the rename slice. Until it ships
 ## Consequences
 
 - #397 renames the UI copy and `docs/PLAN.md`: the Launcher's "New terminal" sheet, the "History" page and the history UI's "conversation" for a whole past session among them. It also updates `src/lib/terminalWording.test.ts`, which guards the on-screen wording until then.
-- The code needs no change: it already says tab (`tab_id`, `SessionInfo`), as ADR 0002 records.
+- The code needs no change: it keeps its names (`SessionInfo`, `/v1/sessions`, `terminal_id`, `MARSHELL_TERMINAL_ID`, `Conversation`, `ConversationView`), as ADR 0002 does for session and tab. New code says tab, as `tab_id` does.

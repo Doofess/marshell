@@ -2,6 +2,8 @@
 
 Marshell is a terminal: a desktop app that runs and watches tabs, for AI harnesses and for any other program, grouped by project.
 
+Until #397, the app's screen and `docs/PLAN.md` keep "terminal" and "History", new on-screen copy matches them, and a review doesn't flag those words (ADR 0006).
+
 ## Language
 
 ### Projects and tabs
@@ -45,7 +47,7 @@ The feature that lists a harness's past sessions, which Marshell reads for each 
 _Avoid_: History
 
 **Conversation**:
-The content within a session: its turns, in order. Not another word for a session. The code keeps `Conversation` and `ConversationView` (ADR 0002); only the history UI's copy, which calls a whole past session a conversation, changes in #397.
+The content within a session: its turns, in order. Not another word for a session. The code keeps `Conversation` and `ConversationView` (ADR 0006); only the history UI's copy, which calls a whole past session a conversation, changes in #397.
 _Avoid_: session (for its content)
 
 ### Harnesses and agents
