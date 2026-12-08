@@ -8,8 +8,8 @@
 use super::AppState;
 use super::changes::tree_marks;
 use super::files::{
-    Root, Tracked, git_tracked, links_refused, modified_ms, project_root, refused, refused_except_wsl, row_of,
-    strip_verbatim,
+    Installed, Root, Tracked, git_tracked, installed_distros, links_refused, modified_ms, project_root, refused,
+    refused_except_wsl_with, row_of, strip_verbatim,
 };
 use super::ignores::Ignores;
 use axum::Json;
@@ -100,6 +100,23 @@ enum Found {
 }
 
 fn find(root: &std::path::Path, canonical_root: &std::path::Path, dir: &str) -> Found {
+    find_with(
+        root,
+        canonical_root,
+        dir,
+        &installed_distros,
+        &crate::projects::canonical,
+    )
+}
+
+/// `find` with the installed distros from `installed` and the real path of a folder from `real`.
+fn find_with(
+    root: &std::path::Path,
+    canonical_root: &std::path::Path,
+    dir: &str,
+    installed: Installed,
+    real: &dyn Fn(&std::path::Path) -> PathBuf,
+) -> Found {
     let Some(parts) = clean_parts(dir) else {
         return Found::Refused;
     };
@@ -125,11 +142,11 @@ fn find(root: &std::path::Path, canonical_root: &std::path::Path, dir: &str) -> 
         return Found::Refused;
     };
     // The root may be a folder in an installed WSL distro (`project_root`), and what is below it is too.
-    if refused_except_wsl(text) {
+    if refused_except_wsl_with(text, installed) {
         return Found::Refused;
     }
     // A short name (`GIT~1`) or a case the text check missed shows only in the real path.
-    let real = crate::projects::canonical(&cur);
+    let real = real(&cur);
     let Ok(below) = real.strip_prefix(canonical_root) else {
         return Found::Refused;
     };
@@ -391,6 +408,30 @@ mod tests {
 
     fn kind_of(d: &TreeDir, name: &str) -> TreeEntryKind {
         d.entries.iter().find(|e| e.name == name).unwrap().kind
+    }
+
+    /// `find` for the root itself (no ask), with a list of installed distros and a disk that changes no path, so
+    /// nothing touches a share.
+    fn find_root(root: &str, installed: &[&str]) -> Found {
+        let root = FsPath::new(root);
+        let list = || installed.iter().map(|d| d.to_string()).collect();
+        find_with(root, root, "", &list, &|p| p.to_path_buf())
+    }
+
+    #[test]
+    fn a_root_in_an_installed_distro_is_found_and_any_other_share_is_not() {
+        let share = r"\\wsl.localhost\Ubuntu\home\me\proj";
+        assert!(matches!(find_root(share, &["Ubuntu"]), Found::Dir(p) if p == FsPath::new(share)));
+        // A root `project_root` opened is checked again here, so a distro that went away is refused.
+        assert!(matches!(find_root(share, &[]), Found::Refused));
+        assert!(matches!(find_root(share, &["Debian"]), Found::Refused));
+        for other in [
+            r"\\192.0.2.1\share\proj",
+            r"\\wsl.localhost.example.com\Ubuntu\home",
+            r"\\?\UNC\wsl.localhost\Ubuntu\home",
+        ] {
+            assert!(matches!(find_root(other, &["Ubuntu"]), Found::Refused), "{other}");
+        }
     }
 
     /// Makes a symlink; false where the OS refuses, so the test can skip itself.

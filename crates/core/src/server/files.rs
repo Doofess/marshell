@@ -4,7 +4,7 @@
 //! program printed, so every path goes through `refused` before the first filesystem call. Touching
 //! a UNC path would send the person's NTLM hash to whoever the server name points at.
 //!
-//! One network-looking path stays on this PC: a folder in a WSL distro's own share, which `refused_except_wsl`
+//! One network-looking path stays on this PC: a folder in a WSL distro's own share, which `refused_except_wsl_with`
 //! admits for the Files panel's folders (`first_folder`, the tree). It matches the parsed path against the
 //! distros WSL lists, never a text prefix; every other guard keeps `refused`.
 
@@ -87,12 +87,8 @@ pub fn refused(path: &str) -> bool {
 pub(crate) type Installed<'a> = &'a dyn Fn() -> Vec<String>;
 
 /// `refused`, except that a path inside an installed WSL distro's share is not: the one network-looking
-/// path that stays on this PC. Only the Files panel's folders use it; every other guard keeps `refused`.
-pub(crate) fn refused_except_wsl(path: &str) -> bool {
-    refused_except_wsl_with(path, &installed_distros)
-}
-
-/// `refused_except_wsl` with the installed distros from `installed`.
+/// path that stays on this PC. Only the Files panel's folders use it (with `installed_distros`); every other
+/// guard keeps `refused`.
 pub(crate) fn refused_except_wsl_with(path: &str, installed: Installed) -> bool {
     let Some(distro) = wsl_distro(path) else {
         return refused(path);
@@ -105,8 +101,9 @@ pub(crate) fn refused_except_wsl_with(path: &str, installed: Installed) -> bool 
     if windows_refused(path) {
         return true;
     }
-    let distro = distro.to_lowercase();
-    !installed().iter().any(|d| d.to_lowercase() == distro)
+    // Only the case of an ASCII letter doesn't count. Unicode folding would equate U+212A (Kelvin sign) with `k`, and
+    // a share WSL doesn't have is not one the guard may touch.
+    !installed().iter().any(|d| d.eq_ignore_ascii_case(distro))
 }
 
 /// The distro a `\\wsl.localhost\<distro>\…` or `\\wsl$\<distro>\…` path names, read from the parsed path: two
@@ -133,12 +130,30 @@ const INSTALLED_MEMORY: Duration = Duration::from_secs(5);
 
 /// The installed distros, as WSL lists them (`wsl.exe -l -q`, which starts none), remembered for 5 seconds.
 /// Blocks up to 5 seconds when it has to ask, so a caller on an async thread goes through `spawn_blocking`.
-/// Empty off Windows, and when `wsl.exe` is missing, fails or is too slow, so then no share opens.
-fn installed_distros() -> Vec<String> {
+/// Empty off Windows, and when `wsl.exe` is missing, fails or is too slow (it is then ended, so a hung WSL service
+/// doesn't leave one process behind per poll), so then no share opens.
+pub(crate) fn installed_distros() -> Vec<String> {
     static CACHE: Mutex<Option<(Instant, Vec<String>)>> = Mutex::new(None);
     remembered(&CACHE, &Instant::now, || {
-        crate::wsl::list_distros(Duration::from_secs(5))
+        listed(crate::profiles::detect::run_wsl_capture(
+            &["-l", "-q"],
+            Duration::from_secs(5),
+        ))
     })
+}
+
+/// The distros in what `wsl.exe -l -q` gave: its exit code and output, or None when it was not done in time. Nothing
+/// when it failed. A name has no white space, so the sentence WSL prints for a PC with no distro (even with an exit
+/// code of 0) is never read as the names of some; Docker Desktop's own distros are left out as `wsl::parse_distro_list`
+/// does.
+fn listed(output: Option<(i32, Vec<u8>)>) -> Vec<String> {
+    let Some((0, stdout)) = output else {
+        return Vec::new();
+    };
+    crate::wsl::parse_distro_list(&stdout)
+        .into_iter()
+        .filter(|name| !name.contains(char::is_whitespace))
+        .collect()
 }
 
 /// The list in `cache` while it is younger than `INSTALLED_MEMORY`, else what `fetch` finds, which is stored.
@@ -985,7 +1000,7 @@ fn walk_files(root: &std::path::Path) -> (Vec<String>, bool) {
 }
 
 /// The first of these that is a folder the core may touch, spelled as the disk spells it. A folder in an
-/// installed WSL distro counts (`refused_except_wsl`); any other network path never does.
+/// installed WSL distro counts (`refused_except_wsl_with`); any other network path never does.
 fn first_folder(candidates: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
     first_folder_with(candidates, &installed_distros)
 }
@@ -1576,6 +1591,52 @@ mod tests {
     }
 
     #[test]
+    fn a_name_that_only_folds_to_an_installed_distro_is_refused() {
+        // U+212A (Kelvin sign) lowercases to `k`, and U+0130 (dotted capital I) to `i` and a dot: Unicode case folding
+        // would admit a share WSL doesn't have. Only the case of the ASCII letters doesn't count.
+        for p in [
+            "\\\\wsl.localhost\\\u{212a}ali-linux\\home",
+            "\\\\wsl$\\\u{212a}ALI-LINUX",
+            "\\\\wsl.localhost\\kal\u{130}-linux\\home",
+        ] {
+            assert!(wsl_refused(p, &["kali-linux"]), "{p:?} should be refused");
+        }
+        assert!(!wsl_refused(r"\\wsl.localhost\KALI-Linux\home", &["kali-linux"]));
+        // A distro with a non-ASCII name opens only under that very spelling.
+        assert!(!wsl_refused(
+            "\\\\wsl.localhost\\\u{e9}t\u{e9}\\home",
+            &["\u{e9}t\u{e9}"]
+        ));
+        assert!(wsl_refused(
+            "\\\\wsl.localhost\\\u{c9}T\u{c9}\\home",
+            &["\u{e9}t\u{e9}"]
+        ));
+    }
+
+    #[test]
+    fn what_wsl_prints_is_taken_as_a_list_only_when_it_exited_cleanly_and_names_distros() {
+        let utf16 = |text: &str| -> Vec<u8> {
+            std::iter::once(0xfeff_u16)
+                .chain(text.encode_utf16())
+                .flat_map(u16::to_le_bytes)
+                .collect()
+        };
+        let names = utf16("Ubuntu\r\nkali-linux\r\ndocker-desktop\r\n");
+        assert_eq!(listed(Some((0, names.clone()))), ["Ubuntu", "kali-linux"]);
+        // Not done in time (and then ended), or a failure: no distro, whatever it printed.
+        assert!(listed(None).is_empty());
+        assert!(listed(Some((1, names))).is_empty());
+        // A sentence for a PC with WSL and no distro is no distro's name, even when WSL exits with 0.
+        for sentence in [
+            "Windows Subsystem for Linux has no installed distributions.\r\n",
+            "Windows Subsystem for Linux has no installed distributions.\r\nYou can resolve this by installing a distribution.\r\n",
+            "There are no running distributions.\r\n",
+        ] {
+            assert!(listed(Some((0, utf16(sentence)))).is_empty(), "{sentence}");
+        }
+    }
+
+    #[test]
     fn every_other_network_path_is_refused_whatever_wsl_lists() {
         for p in [
             r"\\server\share\a",
@@ -1793,7 +1854,7 @@ mod tests {
     }
 
     /// A link inside a distro's share that leads out of it is refused as any link is: the guard that opens the distro's
-    /// files (`refused_except_wsl`) is not the one a link's target goes through.
+    /// files (`refused_except_wsl_with`) is not the one a link's target goes through.
     #[cfg(windows)]
     #[test]
     fn a_link_inside_a_distro_that_leads_to_a_network_path_is_refused() {
