@@ -61,6 +61,7 @@ A tag `v0.1.0-alpha.N` starts the release workflow (`.github/workflows/release.y
 - Treat configuration and instruction-file writes as safety-critical. Follow the planned config service, preview, backup, atomic-write, managed-file, and undo rules. Never silently edit a user's harness configuration.
 - Instruction files: a rule every agent needs goes in this file; `CLAUDE.md` holds only what is specific to Claude Code. Do not rename, move, or delete either one.
 - Avoid unrelated cleanup. Inspect `git status` before editing and do not overwrite or revert pre-existing user changes.
+- Where your task is silent, existing behaviour stays. A removal or change of behaviour it doesn't name goes in your report as a question; meanwhile keep the behaviour, finish the rest, and name any criterion that keeping it blocks.
 - Follow nearby code style and make focused changes. New dependencies follow the policy in `SCOPE.md`.
 - Commit messages read `type(scope): what changed, as a sentence`, as in `git log`.
 - Every branch is worked in its own git worktree, and the main checkout stays on `main`. Another agent's or another slice's worktree is never yours to touch. (Where each harness keeps its worktrees is in that harness's own file; Claude Code's is in `CLAUDE.md`.)

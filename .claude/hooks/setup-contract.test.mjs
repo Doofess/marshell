@@ -388,10 +388,14 @@ describe('the ticket-loop skill the builders and writers preload (#250 end revie
     for (const part of ['hand edit with Edit or Write', 'one file per call', 'rename', 'bypass-mode note', 'Edit and Write win', '`guard-files.mjs`', "`CLAUDE.md`'s Editing"]) {
       assert.ok(step.includes(part), `step 3 lacks "${part}"`);
     }
-    const stray = (text) => text.split(/(?<=\.)\s+/).filter((s) => !s.includes('bypass-mode note')).join(' ');
+    // The note's sentence may name what the engine's note offers and the guard it skips; nothing else may name a tool.
+    const parts = (text, inNote) => text.split(/(?<=\.)\s+/).filter((s) => s.includes('bypass-mode note') === inNote).join(' ');
     const banned = /heredoc|python|\bsed\b|\bawk\b|file guard|fails often|replace_all/i;
-    assert.doesNotMatch(stray(step), banned, 'step 3 names a tool or the guard outside the note, or keeps replace_all');
-    assert.match(stray(`${step} Use sed for small edits.`), banned, 'the ban reads the rest of step 3');
+    const pastNote = /python|\bawk\b|fails often|replace_all/i;
+    assert.doesNotMatch(parts(step, false), banned, 'step 3 names a tool or the guard outside the note, or keeps replace_all');
+    assert.doesNotMatch(parts(step, true), pastNote, "the note's sentence names more than the engine's note offers");
+    assert.match(parts(`${step} Use sed for small edits.`, false), banned, 'the ban reads the rest of step 3');
+    assert.match(parts(step.replace('bypass-mode note', 'bypass-mode note, or replace_all,'), true), pastNote, "the ban reads the note's sentence");
     const editing = claudeMd().split('\n').find((line) => line.startsWith('- **Editing:**'));
     assert.ok(editing && editing.includes('heredoc'), "CLAUDE.md's Editing line keeps the why");
   });
@@ -579,14 +583,20 @@ describe('the scout, live checker, merger, test runner and reviewer (#261)', () 
 
   test("behaviour a ticket doesn't name stays: a builder asks in its report, and a review grades the change in its next tier", () => {
     // Why: on #360 a builder short of context dropped detection, relabelled history and removed a protocol field, none
-    // of them in its ticket (2026-12-07). The loop keeps what the ticket is silent on; AGENTS.md's next tier, and the
-    // reviewer's Important line that restates it, grade a branch that doesn't.
+    // of them in its ticket (2026-12-07). AGENTS.md holds the rule, as every harness's builders need it, and the loop's
+    // step 3 points there; AGENTS.md's next tier, and the reviewer's Important line that restates it, grade a branch
+    // that doesn't keep it.
     const step = loopSkill().split('\n').find((line) => line.startsWith('3. **Build**'));
-    const keep = "Where the ticket is silent, existing behaviour stays: a removal or change of behaviour it doesn't name goes in your report as a question.";
-    assert.ok(step.includes(keep), "step 3 keeps what the ticket doesn't name");
+    assert.ok(step.includes("Where the ticket is silent, existing behaviour stays, as `AGENTS.md`'s Working rules say."), 'step 3 points at the rule');
+    const agentsMd = readFileSync(path.join(ROOT, 'AGENTS.md'), 'utf8').split(/\r?\n/);
+    const rule = agentsMd.find((line) => line.startsWith('- Where your task is silent, existing behaviour stays.'));
+    assert.ok(rule, "AGENTS.md's Working rules hold the rule");
+    for (const part of ['in your report as a question', 'keep the behaviour', 'finish the rest', 'any criterion that keeping it blocks']) {
+      assert.ok(rule.includes(part), `the rule lacks "${part}"`);
+    }
     // A fix branch has no ticket and a spec's PR has many, so the tier names what each carries.
     const unnamed = "behaviour the branch removes or changes that its ticket, spec or fix doesn't name";
-    const next = readFileSync(path.join(ROOT, 'AGENTS.md'), 'utf8').split(/\r?\n/).find((line) => line.trim().startsWith('- next:'));
+    const next = agentsMd.find((line) => line.trim().startsWith('- next:'));
     assert.ok(next && next.includes(unnamed), "AGENTS.md's next tier");
     const important = agents['marshell-reviewer'].body.split('\n').find((line) => line.startsWith('- **Important:**'));
     assert.ok(important && important.includes(unnamed), "marshell-reviewer's Important line");
