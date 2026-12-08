@@ -11,7 +11,7 @@ use crate::profiles::detect::{
     resume_args,
 };
 use crate::pty::{FreezeError, Session, SpawnSpec};
-use crate::registry::{MarkRefusal, Relaunch, ResumeRefusal};
+use crate::registry::{MarkRefusal, Naming, Relaunch, ResumeRefusal};
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -33,16 +33,9 @@ type ApiError = (StatusCode, String);
 /// The profile id of a session started from an explicit `shell` argv.
 const CUSTOM_PROFILE: &str = "custom";
 
-/// The name an agent session gets when the request names none: a supported harness's, or a recognised harness's
-/// program name (`GLOSSARY.md`). None for any other id; callers validate the id first.
-pub(super) fn agent_display_name(agent: &str) -> Option<&'static str> {
-    match agent {
-        "claude" => Some("Claude Code"),
-        "codex" => Some("Codex"),
-        "antigravity" => Some("Antigravity"),
-        _ => crate::agents::recognised::get(agent).map(|r| r.cli),
-    }
-}
+/// The name an agent session gets when the request names none, and the name a harness gives the row it runs in
+/// (`registry::harness_name`). None for any other id; callers validate the id first.
+pub(super) use crate::registry::harness_name as agent_display_name;
 
 /// The recognised harness `agent` names, if it does. One starts with its plain command: no mode, first prompt or resume.
 fn recognised(agent: Option<&str>) -> Option<&'static crate::agents::recognised::Recognised> {
@@ -608,13 +601,19 @@ async fn start_session_as(
     check_agent_installed(st, &run, agent.as_deref())?;
     let cwd = start_folder(&run, cwd, None);
     // The base name: the requested one, else the agent, else the profile.
-    // A requested name follows the rename rules, whoever asks: control characters dropped, trimmed, 120 characters.
-    let name = name
-        .and_then(|n| crate::history::marks::normalize_name(&n))
-        .unwrap_or_else(|| {
-            let agent_name = agent.as_deref().and_then(agent_display_name);
-            agent_name.map_or_else(|| run.profile_name.clone(), String::from)
-        });
+    // A requested name follows the rename rules, whoever asks: control characters dropped, trimmed, 120 characters. It
+    // stays; Marshell's own name follows the harness running in the tab, and goes back to the profile's when it exits.
+    let requested = name.and_then(|n| crate::history::marks::normalize_name(&n));
+    let naming = match requested {
+        Some(_) => Naming::Kept,
+        None => Naming::Follows {
+            shell: run.profile_name.clone(),
+        },
+    };
+    let name = requested.unwrap_or_else(|| {
+        let agent_name = agent.as_deref().and_then(agent_display_name);
+        agent_name.map_or_else(|| run.profile_name.clone(), String::from)
+    });
 
     let tab_id = auth::new_id("t");
     // The id is new, so the claim always succeeds. Held until the process is in the map, so a
@@ -633,6 +632,7 @@ async fn start_session_as(
         },
         script,
         setup,
+        naming,
     );
     if let Err(err) = launch(st, &tab_id, generation, run, agent, cwd, size, scheme, record, elevated).await {
         // A spawn failed, or the tab was closed while it started (then there is no open row to release).
@@ -1192,11 +1192,13 @@ pub(super) async fn reopen_as(
     .await?;
     // The window resizes the terminal as soon as it attaches.
     // The saved session has no colour scheme, so a reopened one starts without COLORFGBG.
+    // A name someone chose comes back; Marshell's own is given again, and follows the harness as before.
+    let name = st.0.registry.name_kept(&closed_id).then_some(saved.name);
     let created = start_session_as(
         st,
         run,
         saved.agent,
-        Some(saved.name),
+        name,
         Some(saved.cwd),
         (80, 24),
         None,

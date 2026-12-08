@@ -125,6 +125,7 @@ mod tests {
                 tab_id: "t1".into(),
                 name: "s1".into(),
                 agent: Some("claude".into()),
+                harness: Some("claude".into()),
                 profile_id: "p".into(),
                 cwd: String::new(),
                 current_dir: None,

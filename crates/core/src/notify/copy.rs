@@ -204,6 +204,7 @@ mod tests {
             tab_id: "t".into(),
             name: "n".into(),
             agent: None,
+            harness: None,
             profile_id: "p".into(),
             cwd: String::new(),
             current_dir: None,

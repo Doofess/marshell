@@ -452,15 +452,26 @@ impl AppState {
         // The tabs of the last run come back as Ended rows. Nothing is started, and this runs before
         // the saver subscribes, so seeding never writes the file.
         let registry = Arc::new(Registry::new());
-        registry.seed_ended(&layout.tabs, |tab| Relaunch {
-            profile_id: tab.profile_id.clone(),
-            agent: tab.agent.clone(),
-            cwd: tab.cwd.clone(),
-            mode: tab.mode,
-            name: tab.name.clone(),
-            preset: tab.preset.clone(),
-            elevated: tab.elevated,
-        });
+        registry.seed_ended(
+            &layout.tabs,
+            |tab| Relaunch {
+                profile_id: tab.profile_id.clone(),
+                agent: tab.agent.clone(),
+                cwd: tab.cwd.clone(),
+                mode: tab.mode,
+                name: tab.name.clone(),
+                preset: tab.preset.clone(),
+                elevated: tab.elevated,
+            },
+            // The name a tab of the profile gets (`sessions::start_session_as`); a started argv's is "Shell".
+            |tab| {
+                profiles
+                    .profiles
+                    .iter()
+                    .find(|p| p.id == tab.profile_id)
+                    .map_or_else(|| "Shell".to_string(), |p| p.name.clone())
+            },
+        );
         let (view, _) = tokio::sync::watch::channel(marshell_protocol::api::UiView {
             window_focused: false,
             visible_tabs: Vec::new(),

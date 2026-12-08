@@ -944,6 +944,8 @@ mod tests {
             muted: false,
             elevated: false,
             preset: None,
+            harness: None,
+            named: None,
         }
     }
 

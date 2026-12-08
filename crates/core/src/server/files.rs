@@ -1115,6 +1115,7 @@ mod tests {
             tab_id: "t1".into(),
             name: "s1".into(),
             agent: None,
+            harness: None,
             profile_id: "p".into(),
             cwd: repo.join("sub").to_string_lossy().into_owned(),
             current_dir: None,

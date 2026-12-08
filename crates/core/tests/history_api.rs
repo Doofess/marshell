@@ -2120,10 +2120,12 @@ async fn a_cleanup_keeps_the_images_of_a_tab_restored_from_the_last_run() {
         muted: false,
         elevated: false,
         preset: None,
+        harness: None,
+        named: None,
     };
-    env.state
-        .registry()
-        .seed_ended(&[saved], |tab| marshell_core::registry::Relaunch {
+    env.state.registry().seed_ended(
+        &[saved],
+        |tab| marshell_core::registry::Relaunch {
             elevated: false,
             profile_id: tab.profile_id.clone(),
             agent: None,
@@ -2131,7 +2133,9 @@ async fn a_cleanup_keeps_the_images_of_a_tab_restored_from_the_last_run() {
             mode: None,
             name: tab.name.clone(),
             preset: None,
-        });
+        },
+        |tab| tab.profile_id.clone(),
+    );
     let image = marshell_core::paths::attachments_dir(env.home.path())
         .join("t7")
         .join("a.png");

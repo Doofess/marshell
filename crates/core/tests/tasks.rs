@@ -1461,10 +1461,12 @@ async fn remove_closes_sessions_and_deletes_everything() {
         muted: false,
         elevated: false,
         preset: None,
+        harness: None,
+        named: None,
     };
-    state
-        .registry()
-        .seed_ended(&[old], |tab| marshell_core::registry::Relaunch {
+    state.registry().seed_ended(
+        &[old],
+        |tab| marshell_core::registry::Relaunch {
             elevated: false,
             profile_id: tab.profile_id.clone(),
             agent: None,
@@ -1472,7 +1474,9 @@ async fn remove_closes_sessions_and_deletes_everything() {
             mode: None,
             name: tab.name.clone(),
             preset: None,
-        });
+        },
+        |tab| tab.profile_id.clone(),
+    );
     assert_eq!(state.registry().snapshot().sessions.len(), 4);
 
     // The route's plan counts the two running sessions.

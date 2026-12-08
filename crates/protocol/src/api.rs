@@ -164,14 +164,25 @@ pub enum SessionState {
 pub struct SessionInfo {
     pub tab_id: String,
     pub name: String,
-    /// "claude", "codex" or "antigravity". None means a plain shell.
+    /// What the tab was launched as: "claude", "codex" or "antigravity", a recognised harness or an own agent. None means a
+    /// plain shell. It never changes while the tab lives: Restart, Resume and the mode read it. What runs in the tab now
+    /// is `harness`.
     pub agent: Option<String>,
+    /// The harness running in the tab now, by the same ids as `agent`: the one the tab was launched as until it returns to
+    /// its shell, else one the shell runs in front (the foreground watcher saw it, or its own reports said so). Absent while
+    /// only the shell runs. The row's mark, colour, name, close prompt and Resume follow it; a recognised harness gets only
+    /// its mark, colour and name. A tab that is not running keeps the harness that ran when it stopped, and a tab restored
+    /// after a restart the one saved with it. Absent too from an app from before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub harness: Option<String>,
     pub profile_id: String,
     /// The launch directory: where the tab's process started. It never follows a `cd`; `current_dir` does.
     pub cwd: String,
-    /// The current directory: where the tab is now, exactly as its shell last reported it (a WSL or Git Bash shell
-    /// writes a POSIX path), and `cwd` while it has reported none. The core always sets it, and each change is pushed
-    /// with the session list. A remote shell's report (over `ssh`) never moves it. A restart of the app lists a saved
+    /// The current directory: where the tab is now, exactly as it was last reported (a WSL or Git Bash shell writes a
+    /// POSIX path), and `cwd` while nothing has reported one. While a harness runs, the directory it reports wins over
+    /// the shell's; once it exits, the shell's applies again. The core always sets it, and each change is pushed with
+    /// the session list. A remote shell's report (over `ssh`) never moves it. A restart of the app lists a saved
     /// tab in its last current directory; a new process in the tab starts it again where that process starts. Absent
     /// only from an app from before it, which reads as `cwd`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -194,8 +205,8 @@ pub struct SessionInfo {
     /// True while the core has frozen the process tree. Always false once the session has ended.
     #[serde(default)]
     pub paused: bool,
-    /// The program a plain shell session is running in front of its shell, found by the core.
-    /// None at the prompt, and always None for a session launched as an agent.
+    /// The program a shell session is running in front of its shell, found by the core. None at the prompt, and None
+    /// for a session launched as an agent until that agent has returned to its shell.
     #[serde(default)]
     pub foreground: Option<Foreground>,
     /// What an agent is doing, folded by the core from its hook events and status line. None for a
@@ -464,6 +475,32 @@ pub struct SavedTab {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub preset: Option<String>,
+    /// The harness running in the tab when it was saved (`SessionInfo::harness`), for Resume: null when only its shell
+    /// ran. A layout.json from before this field existed has none, which reads as the harness the tab was launched as
+    /// (`agent`).
+    #[serde(default, with = "present", skip_serializing_if = "Option::is_none")]
+    #[ts(optional, as = "Option<Option<String>>")]
+    pub harness: Option<Option<String>>,
+    /// Whether someone chose the tab's name (typed in the launcher, a rename, or a name the start asked for): it then
+    /// never follows the harness running in the tab. A layout.json from before this field existed has none: its tab
+    /// counts as named unless its name is the one Marshell would have given it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub named: Option<bool>,
+}
+
+/// A field that is there, null included: `Some(None)` for null, so a missing field (`None`, serde's default) stays
+/// apart from one saved as null.
+mod present {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(value: &Option<Option<String>>, serializer: S) -> Result<S::Ok, S::Error> {
+        value.serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Option<String>>, D::Error> {
+        Option::<String>::deserialize(deserializer).map(Some)
+    }
 }
 
 /// One place a file tab has shown: the path, where in it, and how.
@@ -2677,12 +2714,33 @@ mod tests {
         assert!(!serde_json::from_str::<SavedTab>(json).unwrap().muted);
     }
 
+    /// A saved tab's harness tells three cases apart: a harness ran, only the shell ran (null), and a layout.json from
+    /// before the field (absent), which Resume reads as what the tab was launched as.
+    #[test]
+    fn a_saved_tabs_harness_keeps_null_apart_from_absent() {
+        let read = |extra: &str| {
+            let json =
+                format!(r#"{{"tab_id":"a","name":"A","agent":"claude","profile_id":"cmd","cwd":"C:/w"{extra}}}"#);
+            serde_json::from_str::<SavedTab>(&json).unwrap()
+        };
+        assert_eq!(read("").harness, None);
+        assert_eq!(read(r#","harness":null"#).harness, Some(None));
+        assert_eq!(read(r#","harness":"codex""#).harness, Some(Some("codex".into())));
+        for tab in [read(""), read(r#","harness":null"#), read(r#","harness":"codex""#)] {
+            let back: SavedTab = serde_json::from_str(&serde_json::to_string(&tab).unwrap()).unwrap();
+            assert_eq!(back, tab);
+        }
+        assert_eq!(read("").named, None);
+        assert_eq!(read(r#","named":false"#).named, Some(false));
+    }
+
     #[test]
     fn session_info_without_muted_deserializes_false() {
         let info = SessionInfo {
             tab_id: "a".into(),
             name: "n".into(),
             agent: None,
+            harness: None,
             profile_id: "p".into(),
             cwd: "c".into(),
             current_dir: None,
