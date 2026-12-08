@@ -342,6 +342,45 @@ async fn a_tab_with_both_directories_gone_is_unopenable_in_files_and_changes_ali
     assert_eq!(changes["reason"], sentence.as_str());
 }
 
+/// A tab that never moved has one folder: its deleted launch folder is said once, in Files and Changes alike.
+#[tokio::test]
+async fn a_tab_that_never_moved_says_its_gone_folder_once() {
+    let home = tempfile::tempdir().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let launch = checkout(scratch.path(), "stayed");
+    let first = state_in(home.path(), vec![profile("sitter", &["sleep"])]);
+    let app = router(first.clone());
+    let tab = open(&app, "sitter", &launch).await;
+    let started = Instant::now();
+    loop {
+        let saved = std::fs::read_to_string(home.path().join("layout.json")).unwrap_or_default();
+        if saved.contains(&tab) {
+            break;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "the tab was never saved: {saved}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    stop(&first, &tab);
+    drop(app);
+    drop(first);
+    let app = router(state_in(home.path(), vec![profile("sitter", &["sleep"])]));
+    let info = row(&app, &tab).await;
+    assert_eq!(info["state"]["kind"], "ended", "{info}");
+    remove_dir(&launch).await;
+
+    let shown = text(&launch);
+    let sentence = format!("{shown} no longer exists.");
+    let (status, body) = files_reply(&app, &tab).await;
+    assert_eq!((status, body.as_str()), (StatusCode::NOT_FOUND, sentence.as_str()));
+    let changes = changes_reply(&app, &tab).await;
+    assert_eq!(changes["kind"], "refused", "{changes}");
+    assert_eq!(changes["folder"], shown);
+    assert_eq!(changes["reason"], sentence.as_str());
+}
+
 /// A Git Bash reports `/c/dev/x`: the tab follows `cd` through its drive, and every answer shows the reported text.
 #[cfg(windows)]
 #[tokio::test]
@@ -384,7 +423,7 @@ async fn a_path_with_no_form_on_this_pc_is_unopenable_with_a_sentence_in_files_a
         (status, body.as_str()),
         (
             StatusCode::NOT_FOUND,
-            "/usr/bin isn't a folder on this PC, so Files can't open it."
+            "Marshell can't tell where /usr/bin is on this PC, so Files can't open it."
         )
     );
     let changes = changes_reply(&app, &tab).await;
@@ -392,7 +431,7 @@ async fn a_path_with_no_form_on_this_pc_is_unopenable_with_a_sentence_in_files_a
     assert_eq!(changes["folder"], "/usr/bin");
     assert_eq!(
         changes["reason"],
-        "/usr/bin isn't a folder on this PC, so Changes can't open it."
+        "Marshell can't tell where /usr/bin is on this PC, so Changes can't open it."
     );
     stop(&st, &tab);
 }

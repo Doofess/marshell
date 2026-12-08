@@ -30,8 +30,10 @@ pub(super) enum Why {
     NotHere,
     /// A Linux path in a WSL tab whose distro can't be named.
     NoDistro,
-    /// The directory and the folder the tab started in are both gone.
+    /// The directory is gone, and it is the only folder the tab has (it never moved, or it has no launch folder).
     Gone,
+    /// The directory and a different folder the tab started in are both gone.
+    GoneWithLaunch,
 }
 
 impl Why {
@@ -43,9 +45,11 @@ impl Why {
                 format!("{shown} is in a WSL distro that isn't installed, so {panel} doesn't read it.")
             }
             Why::WslSilent => format!("WSL didn't answer, so {panel} can't read {shown}."),
-            Why::NotHere => format!("{shown} isn't a folder on this PC, so {panel} can't open it."),
+            // The path may well exist (Git Bash's /usr/bin does); it has no form this PC can open.
+            Why::NotHere => format!("Marshell can't tell where {shown} is on this PC, so {panel} can't open it."),
             Why::NoDistro => format!("{panel} can't tell which WSL distro {shown} is in."),
-            Why::Gone => format!("{shown} and the folder this terminal started in no longer exist."),
+            Why::Gone => format!("{shown} no longer exists."),
+            Why::GoneWithLaunch => format!("{shown} and the folder this terminal started in no longer exist."),
         }
     }
 }
@@ -186,10 +190,17 @@ impl Reading<'_> {
                 };
             }
             if !(self.is_dir)(&dir) {
-                // The folder the tab started in is gone as well: both are said, with the reported one first.
-                return Place::Unopenable {
-                    shown: reported.unwrap_or(&row.cwd).to_string(),
-                    why: Why::Gone,
+                // The folder the tab started in is gone as well: both are said, with the reported one first, unless
+                // they are one folder.
+                return match reported {
+                    Some(shown) if !shown.eq_ignore_ascii_case(&row.cwd) => Place::Unopenable {
+                        shown: shown.to_string(),
+                        why: Why::GoneWithLaunch,
+                    },
+                    _ => Place::Unopenable {
+                        shown: reported.unwrap_or(&row.cwd).to_string(),
+                        why: Why::Gone,
+                    },
                 };
             }
             Place::Open {
@@ -387,20 +398,38 @@ mod tests {
         assert_eq!(open(r"C:\work", r"C:\work").note(), None);
     }
 
-    /// Both are gone: no panel shows a folder the tab is not in, and each says the same sentence.
+    /// Both are gone: no panel shows a folder the tab is not in, and each says the same sentence. Two different
+    /// folders are both named.
     #[test]
     fn a_tab_whose_launch_folder_is_gone_too_is_unopenable() {
         let tab = row(r"C:\work", Some(r"C:\work\deleted"));
         let place = Pc::windows().folders(&[]).place(&tab);
-        assert_eq!(place, unopenable(r"C:\work\deleted", Why::Gone));
-        // With no current directory the launch folder is the reported one.
-        let place = Pc::windows().folders(&[]).place(&row(r"C:\work", None));
-        assert_eq!(place, unopenable(r"C:\work", Why::Gone));
+        assert_eq!(place, unopenable(r"C:\work\deleted", Why::GoneWithLaunch));
         assert_eq!(
             place.sentence("Files"),
-            r"C:\work and the folder this terminal started in no longer exist."
+            r"C:\work\deleted and the folder this terminal started in no longer exist."
         );
         assert_eq!(place.sentence("Files"), place.sentence("Changes"));
+    }
+
+    /// A tab that never moved has one folder, said once.
+    #[test]
+    fn a_tab_that_never_moved_and_whose_folder_is_gone_says_it_once() {
+        let place = Pc::windows().folders(&[]).place(&row(r"C:\work", None));
+        assert_eq!(place, unopenable(r"C:\work", Why::Gone));
+        assert_eq!(place.sentence("Files"), r"C:\work no longer exists.");
+        assert_eq!(place.sentence("Files"), place.sentence("Changes"));
+        // A report of the launch folder itself, in another case, is the same folder.
+        let place = Pc::windows().folders(&[]).place(&row(r"C:\work", Some(r"c:\WORK")));
+        assert_eq!(place.sentence("Changes"), r"c:\WORK no longer exists.");
+    }
+
+    /// A tab with no launch folder on record has no starting folder to name.
+    #[test]
+    fn a_gone_directory_in_a_tab_with_no_launch_folder_names_no_starting_folder() {
+        let place = Pc::windows().folders(&[]).place(&row("", Some(r"C:\work\deleted")));
+        assert_eq!(place, unopenable(r"C:\work\deleted", Why::Gone));
+        assert_eq!(place.sentence("Files"), r"C:\work\deleted no longer exists.");
     }
 
     /// The tab is in a network folder: it is refused as it is, and the launch folder doesn't stand in for it, so
@@ -531,7 +560,7 @@ mod tests {
             assert_eq!(place, unopenable(reported, Why::NotHere), "{reported}");
             assert_eq!(
                 place.sentence("Changes"),
-                format!("{reported} isn't a folder on this PC, so Changes can't open it.")
+                format!("Marshell can't tell where {reported} is on this PC, so Changes can't open it.")
             );
         }
     }
