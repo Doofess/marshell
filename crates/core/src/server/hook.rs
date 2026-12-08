@@ -6,6 +6,7 @@ use crate::agents::{antigravity, codex};
 use crate::history::recorder::schedule_copy;
 use crate::hooks::holds::Outcome;
 use crate::hooks::log::HookEventRecord;
+use crate::registry::HarnessReport;
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Query, State};
@@ -111,38 +112,30 @@ pub async fn post(
         body: json.clone(),
     };
     st.hook_log().push(rec, |tab| st.session(tab).is_some());
-    // A WSL tab's processes are Linux ones the foreground watcher can't read: its hooks say which agent runs there. The
-    // mark comes first, so the check below sees it and an event of another agent in that tab is dropped.
-    let mut left_wsl = false;
-    // Each agent names its session and its start and end the same way.
-    let named_event = json.get("hook_event_name").and_then(serde_json::Value::as_str);
-    let (session_id, session_ends) = (
-        json.get("session_id").and_then(serde_json::Value::as_str),
-        named_event == Some("SessionEnd"),
-    );
-    // A main session's start (a subagent's events carry its `agent_id`) comes before anything of it folds: it runs an
-    // ended session again, and a tab whose launched harness returned to its shell takes this new one's reports, the
-    // start's own included. Each supported harness that sends one counts.
+    // What the harness says about the tab it runs in: that its session started, runs or ended there, and the directory
+    // it works in. It comes first, so the check below sees the harness it names and an event of another agent in that
+    // tab is dropped.
+    let mut left = false;
     if let Some(tab) = tab.as_deref()
-        && role == HookRole::Event
-        && named_event == Some("SessionStart")
-        && json.get("agent_id").is_none()
+        && let Some(report) = harness_report(&agent, role, &json)
     {
-        st.registry().session_started_in(tab, &agent, session_id);
-    }
-    if let Some(tab) = tab.as_deref()
-        && in_wsl(&st, tab).await
-    {
-        if session_ends {
-            // The agent is gone from the row: nothing is left to fold into a status, even when no earlier hook marked
-            // it. A row launched as an agent (History's Resume opens `claude --resume ...; exec bash -l`) outlives the
-            // agent and has no mark to clear: it folds the SessionEnd as a Windows tab does, and shows Ended.
-            let cleared = st.registry().clear_hook_agent(tab, &agent, session_id);
-            let launched = st.registry().row(tab).is_some_and(|row| row.agent.is_some());
-            left_wsl = cleared || !launched;
-        } else if matches!(role, HookRole::Event | HookRole::Permission | HookRole::Statusline) {
-            st.registry().mark_hook_agent(tab, &agent, session_id);
+        // A WSL tab's processes are Linux ones the foreground watcher can't read: there its hooks say which harness
+        // runs. Anywhere else the watcher names it wherever it can, and a hook's name stands in only until its next read.
+        // The end of a run below the harness in front (its Bash tool's `claude -p`) ends that run alone: the row's
+        // harness goes on, so it folds into no status either.
+        let below = match report {
+            HarnessReport::Ended { agent, session_id } => Some(st.registry().runs_below(tab, agent, session_id)),
+            _ => None,
+        };
+        if in_wsl(&st, tab) {
+            st.registry().report_harness(tab, report);
+        } else {
+            st.registry().report_watched_harness(tab, report);
         }
+        // The harness is gone from the row: nothing is left to fold into a status. A row whose harness runs on (one
+        // launched as it: History's Resume opens `claude --resume ...; exec bash -l`) folds the SessionEnd, and shows
+        // Ended, as one the watcher named does: the watcher takes the harness, with its status, once it sees it go.
+        left = below.is_some_and(|below| below || st.registry().effective_agent(tab).is_none());
     }
     // Grok Build runs Claude Code's hooks too. A tab that runs another agent takes no event or hold
     // from this one, so its own prompt applies.
@@ -165,11 +158,11 @@ pub async fn post(
     }
     // A request waits for a card only in an open tab that runs the requesting agent: an agent started from a plain
     // shell tab inherits the tab's id (Antigravity's IDE reads the same hooks.json), and a tab the foreground
-    // watcher hasn't seen it in yet isn't one to hold for. Anything else passes before it folds anything, so the
-    // agent asks in its own terminal.
+    // watcher hasn't seen it in yet isn't one to hold for, though a hook's name stands in for it on the row meanwhile
+    // (`Registry::holding_agent`). Anything else passes before it folds anything, so the agent asks in its own terminal.
     if role == HookRole::Permission
         && !tab.as_deref().is_some_and(|t| {
-            st.registry().is_open(t) && st.registry().effective_agent(t).as_deref() == Some(agent.as_str())
+            st.registry().is_open(t) && st.registry().holding_agent(t).as_deref() == Some(agent.as_str())
         })
     {
         return Ok(StatusCode::NO_CONTENT.into_response());
@@ -213,7 +206,7 @@ pub async fn post(
     // is left of the budget, so a slow fold can't make the answer later than the bridge waits.
     let fold = async {
         if let Some(tab) = tab.as_deref() {
-            if !left_wsl {
+            if !left {
                 fold_live_with(&st, &agent, role, tab, &json, at_ms, held).await;
             }
             if role == HookRole::Event && st.registry().is_open(tab) {
@@ -258,18 +251,54 @@ pub async fn post(
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
-/// Whether the tab's shell runs in a WSL distro. The first answer for a profile without `-d` asks `wsl.exe` for the default
-/// distro, so it runs off the async workers.
-async fn in_wsl(st: &AppState, tab: &str) -> bool {
-    let (asker, tab) = (st.clone(), tab.to_string());
-    tokio::task::spawn_blocking(move || asker.wsl_distro_of_tab(&tab).is_some())
-        .await
-        .unwrap_or(false)
+/// What a supported harness's hook call says about the tab it came from (`Registry::report_harness`), or None for a call
+/// that says nothing of it (a context call, or a recording).
+///
+/// - A main session's `SessionStart` (a subagent's events carry its `agent_id`) is its start: it runs an ended session
+///   again, and a tab whose launched harness returned to its shell takes this new one's reports, the start's own
+///   included. `SessionEnd` is its end. Any other event, a permission request or a status line says it runs.
+/// - The session is the body's `session_id`; Antigravity's hook events name it `conversationId` (its status line says
+///   `session_id`).
+/// - The directory is the body's `cwd`, exactly as the harness wrote it: Claude Code's and Codex's events and the status
+///   lines of Claude Code and Antigravity carry one. Antigravity's hook events carry none (`workspacePaths` is empty,
+///   `docs/research/2026-10-26-antigravity-hooks.md` A5), so its status line reports where it works.
+fn harness_report<'a>(agent: &'a str, role: HookRole, json: &'a serde_json::Value) -> Option<HarnessReport<'a>> {
+    let text = |key: &str| json.get(key).and_then(serde_json::Value::as_str);
+    let event = text("hook_event_name");
+    if event != Some("SessionEnd") && !matches!(role, HookRole::Event | HookRole::Permission | HookRole::Statusline) {
+        return None;
+    }
+    let session_id = match agent {
+        "antigravity" => text("conversationId").or_else(|| text("session_id")),
+        _ => text("session_id"),
+    };
+    let dir = text("cwd");
+    Some(match event {
+        Some("SessionStart") if role == HookRole::Event && json.get("agent_id").is_none() => {
+            HarnessReport::Started { agent, session_id, dir }
+        }
+        Some("SessionEnd") => HarnessReport::Ended { agent, session_id },
+        _ => HarnessReport::Running { agent, session_id, dir },
+    })
 }
 
-/// The note for the aliases `prompt` names in the project of the folder the agent runs in, with paths in that
-/// folder's own checkout. That folder is the one the tab's shell last reported (a shell opened in repo A where the
-/// person ran `cd ..\B; claude` is in B), and the tab's start folder when the shell reported none.
+/// Whether the tab's shell runs in WSL, where the foreground watcher can't see its processes: by its profile's family
+/// alone, as the side pane's place reads it (`place::place_of`). A WSL tab whose distro can't be named (no `-d`, and WSL
+/// slow to say its default) is one all the same. Asks nothing of WSL.
+fn in_wsl(st: &AppState, tab: &str) -> bool {
+    let Some(profile_id) = st.registry().profile_of_tab(tab) else {
+        return false;
+    };
+    st.profiles_snapshot()
+        .profiles
+        .iter()
+        .any(|p| p.id == profile_id && matches!(p.family, marshell_protocol::api::ShellFamily::Wsl))
+}
+
+/// The note for the aliases `prompt` names in the project of the directory the agent works in, with paths in that
+/// directory's own checkout. That directory is the tab's current directory: the one the harness reports, else the one
+/// its shell last reported (a shell opened in repo A where the person ran `cd ..\B; claude` is in B), and the tab's
+/// launch directory when neither reported one.
 /// None when there is no prompt, the references are off, the file can't be read, or nothing matches: the prompt
 /// then goes on as it is. The read is one small file, off the async workers.
 async fn references_for(
@@ -278,24 +307,11 @@ async fn references_for(
     prompt: Option<String>,
 ) -> Option<(std::path::PathBuf, marshell_protocol::api::ReferenceNote)> {
     let prompt = prompt?;
-    let reported = st
-        .session(tab)
-        .and_then(|s| s.current_cwd())
-        .map(|p| p.to_string_lossy().into_owned())
-        .filter(|cwd| !cwd.is_empty());
-    let cwd = reported.or_else(|| st.registry().cwd_of_tab(tab).filter(|cwd| !cwd.is_empty()))?;
     let (home, asker, tab) = (st.home().to_path_buf(), st.clone(), tab.to_string());
     tokio::task::spawn_blocking(move || {
-        // A WSL tab's folder is a Linux path (or the start folder, a Windows one): the files are read as Windows
-        // paths, and the note spells them the way the distro reads them.
+        let cwd = note_folder(&asker, &tab)?.to_string_lossy().into_owned();
+        // The note spells the paths the way the tab's distro reads them.
         let distro = asker.wsl_distro_of_tab(&tab);
-        let cwd = match &distro {
-            Some(distro) if cwd.starts_with('/') => {
-                crate::wsl::to_windows(distro, &cwd)?.to_string_lossy().into_owned()
-            }
-            Some(_) if !std::path::Path::new(&cwd).is_absolute() => return None,
-            _ => cwd,
-        };
         let root = std::path::PathBuf::from(crate::projects::project_of(&cwd));
         let checkout =
             crate::scripts::checkout_root(std::path::Path::new(&cwd)).unwrap_or_else(|| std::path::PathBuf::from(&cwd));
@@ -308,6 +324,15 @@ async fn references_for(
     })
     .await
     .unwrap_or(None)
+}
+
+/// The folder the note reads, as this PC opens it: the tab's place, the one check every reader of a tab's reported
+/// directory goes through (`place::place_of`). A reported directory is untrusted (ADR 0008), so a network path, a
+/// look-alike of a WSL share among them, and a relative one are no folder, and the note looks for no `.git` above them.
+/// Blocking: it reads the disk, and asks WSL for its distros when the tab is in one.
+fn note_folder(st: &AppState, tab: &str) -> Option<std::path::PathBuf> {
+    let row = super::files::row_of(st, tab)?;
+    super::place::place_of(st, &row).dir().map(std::path::Path::to_path_buf)
 }
 
 /// Counts a note that goes out, for the Doctor's reference-notes items. It runs on its own blocking thread and the
@@ -719,8 +744,16 @@ mod tests {
 
     /// Posts a prompt of tab "a" and returns the answer's status and body text.
     async fn prompt(st: &AppState, text: &str) -> (StatusCode, String) {
+        prompt_from(st, text, None).await
+    }
+
+    /// `prompt`, from a harness that says it works in `cwd`.
+    async fn prompt_from(st: &AppState, text: &str, cwd: Option<&std::path::Path>) -> (StatusCode, String) {
         use tower::ServiceExt;
-        let body = json!({"hook_event_name": "UserPromptSubmit", "prompt": text});
+        let mut body = json!({"hook_event_name": "UserPromptSubmit", "prompt": text});
+        if let Some(cwd) = cwd {
+            body["cwd"] = cwd.to_string_lossy().into_owned().into();
+        }
         let request = axum::http::Request::builder()
             .method("POST")
             .uri("/v1/hook")
@@ -771,6 +804,65 @@ mod tests {
         let seen = seen.expect("the note is counted within 2 s");
         assert_eq!(seen.notes, 1);
         assert_eq!(seen.top_alias, Some(("login button".to_string(), 1)));
+    }
+
+    /// The note reads the project the harness works in now, as its own report says, not the one its tab opened in: a
+    /// harness in another checkout (a worktree, or `cd ..\B; claude` in the tab's shell) gets that checkout's aliases, with
+    /// its paths.
+    #[tokio::test]
+    async fn the_note_follows_the_directory_the_harness_reports() {
+        let c = counted(Duration::from_secs(30));
+        let other = crate::projects::canonical(c._dir.path()).join("other");
+        std::fs::create_dir_all(other.join(".git")).unwrap();
+        std::fs::create_dir_all(other.join("src")).unwrap();
+        std::fs::write(other.join("src").join("login.rs"), "fn login() {}").unwrap();
+        crate::references::save(
+            c.st.home(),
+            &marshell_protocol::api::ReferencesUpdate {
+                root: other.to_string_lossy().into_owned(),
+                enabled: true,
+                aliases: vec![marshell_protocol::api::Alias {
+                    name: "login button".into(),
+                    path: "src/login.rs".into(),
+                }],
+            },
+        )
+        .unwrap();
+        let (code, text) = prompt_from(&c.st, "fix the login button", Some(&other)).await;
+        assert_eq!(code, StatusCode::OK, "{text}");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&text).unwrap(),
+            expected_answer(&other.join("src").join("login.rs"))
+        );
+    }
+
+    /// A reported directory is untrusted (ADR 0008): the note never reads a network share, a look-alike of a WSL one
+    /// included, nor a relative path, which would resolve against Marshell's own folder. The harness's own checkout is
+    /// read as before.
+    #[tokio::test]
+    async fn the_note_reads_no_network_or_relative_directory_a_harness_reports() {
+        let c = counted(Duration::from_secs(30));
+        let report = |dir: &str| {
+            c.st.registry().report_harness(
+                "a",
+                HarnessReport::Running {
+                    agent: "claude",
+                    session_id: Some("s1"),
+                    dir: Some(dir),
+                },
+            );
+            note_folder(&c.st, "a")
+        };
+        for refused in [
+            r"\\wsl.localhost.evil\Ubuntu\x",
+            r"\\host\share\x",
+            "rel",
+            r"rel\deeper",
+        ] {
+            assert_eq!(report(refused), None, "{refused}");
+        }
+        let repo = c.file.parent().unwrap().parent().unwrap().to_path_buf();
+        assert_eq!(report(&repo.to_string_lossy()), Some(repo));
     }
 
     #[tokio::test]
@@ -839,8 +931,8 @@ mod tests {
 
     /// A supported harness typed into the shell of a tab whose launched harness has left starts a session before the
     /// watcher names it: the row takes its reports from that start on, the start's own included (Claude Code's and
-    /// Codex's read Idle; Antigravity's shows nothing of its own). Before it, a report is the late word of the harness
-    /// that left. Each harness's own start event counts: agy sends `SessionStart` at a new conversation's first prompt.
+    /// Codex's read Idle; Antigravity's shows nothing of its own). Each harness's own start event counts: agy sends
+    /// `SessionStart` at a new conversation's first prompt.
     #[tokio::test]
     async fn a_session_started_in_a_launched_tabs_shell_shows_from_its_start() {
         let cases = [
@@ -852,8 +944,6 @@ mod tests {
             let home = tempfile::tempdir().unwrap();
             let st = returned_to_shell(home.path(), launched);
             let report = json!({"hook_event_name": next, "session_id": "s2", "invocationNum": 1});
-            event(&st, agent, report.clone()).await;
-            assert_eq!(live_of(&st), None, "{agent}: before its start");
             event(
                 &st,
                 agent,
@@ -866,9 +956,36 @@ mod tests {
         }
     }
 
+    /// The late word of a launched harness that returned to its shell, after its session's end (a status line or a Stop
+    /// that lands after `SessionEnd`), names nothing and folds nothing, though its shell sends no prompt mark.
+    #[tokio::test]
+    async fn a_launched_harnesss_word_after_its_end_names_nothing_in_its_shell() {
+        let home = tempfile::tempdir().unwrap();
+        let st = returned_to_shell(home.path(), "claude");
+        event(
+            &st,
+            "claude",
+            json!({"hook_event_name": "SessionEnd", "session_id": "s1", "cwd": "C:/work/x"}),
+        )
+        .await;
+        event(
+            &st,
+            "claude",
+            json!({"hook_event_name": "Stop", "session_id": "s1", "cwd": "C:/work/x"}),
+        )
+        .await;
+        statusline(&st, "claude", json!({"session_id": "s1", "cwd": "C:/work/x"})).await;
+        let row = row_of(&st);
+        assert_eq!(row.harness, None);
+        assert_eq!(row.foreground, None);
+        assert_eq!(row.live, None);
+        assert_eq!(row.current_dir.as_deref(), Some("C:/work"));
+    }
+
     /// A session that starts while the shell is at its prompt runs nothing in front of it (a background `claude -p … &`,
     /// a `Start-Job`, a `/clear` just after `/exit`): the row takes none of its reports. One that starts in a command
-    /// takes them while that command runs, and what it reported goes when the command is over.
+    /// takes them while that command runs, and what it reported goes when the command is over, or with its session's
+    /// end, which leaves the shell row nothing to show.
     #[tokio::test]
     async fn only_a_session_started_in_a_running_command_reaches_the_row_and_only_while_it_runs() {
         use crate::pty::Mark;
@@ -882,23 +999,470 @@ mod tests {
         assert_eq!(live_of(&st), None, "at the prompt");
 
         shell_mark(&st, Mark::Executed);
-        event(
-            &st,
-            "claude",
-            json!({"hook_event_name": "SessionStart", "session_id": "s2"}),
-        )
-        .await;
+        for name in ["SessionStart", "UserPromptSubmit"] {
+            event(&st, "claude", json!({"hook_event_name": name, "session_id": "s2"})).await;
+        }
+        assert_eq!(live_of(&st), Some(LiveState::Working), "in a running command");
         event(
             &st,
             "claude",
             json!({"hook_event_name": "SessionEnd", "session_id": "s2"}),
         )
         .await;
-        assert_eq!(live_of(&st), Some(LiveState::Ended), "in a running command");
+        assert_eq!(row_of(&st).harness, None, "its session ended");
+        assert_eq!(live_of(&st), None, "its session ended");
+
+        for name in ["SessionStart", "UserPromptSubmit"] {
+            event(&st, "claude", json!({"hook_event_name": name, "session_id": "s3"})).await;
+        }
+        assert_eq!(live_of(&st), Some(LiveState::Working), "a new session in the command");
         shell_mark(&st, Mark::Finished(Some(0)));
         assert_eq!(live_of(&st), None, "its command is over");
-        event(&st, "claude", json!({"hook_event_name": "Stop", "session_id": "s2"})).await;
+        event(&st, "claude", json!({"hook_event_name": "Stop", "session_id": "s3"})).await;
         assert_eq!(live_of(&st), None, "a late word after it");
+    }
+
+    /// A state whose tab "a" runs in the WSL distro Ubuntu, where the foreground watcher can't see its processes, from the
+    /// launch directory `C:/work`: launched as `launched`, or a shell tab. Every harness's version in the distro is pinned
+    /// to `version`.
+    fn wsl_tab(home: &std::path::Path, launched: Option<&str>, version: &str) -> AppState {
+        let profile = marshell_protocol::api::Profile {
+            id: "wsl-ubuntu".into(),
+            name: "Ubuntu".into(),
+            command: vec!["wsl.exe".into(), "-d".into(), "Ubuntu".into()],
+            family: marshell_protocol::api::ShellFamily::Wsl,
+            cwd: None,
+            env: Vec::new(),
+            shell_integration: true,
+            terminal_theme: None,
+            detected: true,
+        };
+        let st = AppState::new("test-token".into(), 5555, vec![], home.into(), vec![profile])
+            .with_wsl_version(Some(version.into()))
+            .with_claude_compact_paths(home.join("user"), vec![]);
+        st.registry().reserve(
+            "a",
+            crate::registry::Relaunch {
+                elevated: false,
+                profile_id: "wsl-ubuntu".into(),
+                agent: launched.map(str::to_string),
+                cwd: "C:/work".into(),
+                mode: None,
+                name: "A".into(),
+                preset: None,
+            },
+        );
+        st
+    }
+
+    fn row_of(st: &AppState) -> marshell_protocol::api::SessionInfo {
+        st.registry().snapshot().sessions[0].clone()
+    }
+
+    /// A harness typed into a WSL tab's shell after the harness it was launched as returned there names the row from its
+    /// own reports, works in the directory it reports, and takes both away when its session ends: the watcher can't see
+    /// it there.
+    #[tokio::test]
+    async fn a_harness_typed_after_a_wsl_tabs_launched_one_left_names_the_row_until_it_ends() {
+        let home = tempfile::tempdir().unwrap();
+        let st = wsl_tab(home.path(), Some("codex"), "2.1.302");
+        let generation = st.registry().generation("a").unwrap();
+        st.registry().set_harness_exited("a", generation);
+        let start = json!({"hook_event_name": "SessionStart", "session_id": "c2", "cwd": "/home/me/proj"});
+        event(&st, "claude", start).await;
+        event(
+            &st,
+            "claude",
+            json!({"hook_event_name": "UserPromptSubmit", "session_id": "c2", "cwd": "/home/me/proj"}),
+        )
+        .await;
+        let running = row_of(&st);
+        event(
+            &st,
+            "claude",
+            json!({"hook_event_name": "SessionEnd", "session_id": "c2", "cwd": "/home/me/proj"}),
+        )
+        .await;
+        let back = row_of(&st);
+        assert_eq!(running.harness.as_deref(), Some("claude"));
+        assert_eq!(running.current_dir.as_deref(), Some("/home/me/proj"));
+        assert_eq!(running.live.map(|l| l.state), Some(LiveState::Working));
+        assert_eq!(back.harness, None);
+        assert_eq!(back.current_dir.as_deref(), Some("C:/work"));
+        assert_eq!(back.live, None);
+    }
+
+    /// A state whose shell tab "a" (no WSL) was opened in `C:/work`, with each supported harness's version pinned.
+    fn windows_shell_tab(home: &std::path::Path) -> AppState {
+        let st = AppState::new("test-token".into(), 5555, vec![], home.into(), vec![])
+            .with_claude_version(Some("2.1.302".into()))
+            .with_codex_version(Some("0.163.0".into()))
+            .with_agy_version(Some("1.4.7".into()))
+            .with_claude_compact_paths(home.join("user"), vec![]);
+        st.registry().reserve(
+            "a",
+            crate::registry::Relaunch {
+                elevated: false,
+                profile_id: "test".into(),
+                agent: None,
+                cwd: "C:/work".into(),
+                mode: None,
+                name: "A".into(),
+                preset: None,
+            },
+        );
+        st
+    }
+
+    /// A state with tab "a", made in a scratch home.
+    type TabIn = fn(&std::path::Path) -> AppState;
+
+    /// The foreground watcher's reading of tab "a": `agent`'s program in front of its shell, or nothing.
+    fn watcher_sees(st: &AppState, agent: Option<&str>) {
+        watcher_reads(st, agent, agent);
+    }
+
+    /// The foreground watcher's reading of tab "a": `program` in front of its shell, naming `agent`, or nothing.
+    fn watcher_reads(st: &AppState, program: Option<&str>, agent: Option<&str>) {
+        let generation = st.registry().generation("a").unwrap();
+        let foreground = program.map(|program| marshell_protocol::api::Foreground {
+            program: program.into(),
+            command_line: None,
+            agent: agent.map(str::to_string),
+        });
+        st.registry().set_foreground("a", generation, foreground);
+    }
+
+    /// The watcher names a tab's harness wherever it can, and a supported harness's hooks name it before the watcher's
+    /// first read: a harness started in another folder (`codex -C C:\dev\x`, or `Set-Location x; claude`) shows that
+    /// folder from its start report on, and keeps it once the watcher names it. Its session's end puts the shell's
+    /// directory back, and the watcher takes the harness when it sees the process go.
+    #[tokio::test]
+    async fn on_a_tab_the_watcher_sees_a_harnesss_start_report_names_it_and_moves_the_directory_at_once() {
+        for agent in ["claude", "codex"] {
+            let home = tempfile::tempdir().unwrap();
+            let st = windows_shell_tab(home.path());
+            shell_mark(&st, crate::pty::Mark::Executed);
+            let report = |name: &str| json!({"hook_event_name": name, "session_id": "s1", "cwd": "C:/work/tree"});
+            event(&st, agent, report("SessionStart")).await;
+            let before_watcher = row_of(&st);
+            watcher_sees(&st, Some(agent));
+            let watched = row_of(&st);
+            event(&st, agent, report("UserPromptSubmit")).await;
+            let running = row_of(&st);
+            event(&st, agent, report("SessionEnd")).await;
+            let ended = row_of(&st);
+            watcher_sees(&st, None);
+            let back = row_of(&st);
+            assert_eq!(before_watcher.harness.as_deref(), Some(agent), "{agent}");
+            assert_eq!(before_watcher.current_dir.as_deref(), Some("C:/work/tree"), "{agent}");
+            assert_eq!(watched.harness.as_deref(), Some(agent), "{agent}");
+            assert_eq!(watched.current_dir.as_deref(), Some("C:/work/tree"), "{agent}");
+            assert_eq!(running.current_dir.as_deref(), Some("C:/work/tree"), "{agent}");
+            assert_eq!(ended.current_dir.as_deref(), Some("C:/work"), "{agent}");
+            assert_eq!(back.harness, None, "{agent}");
+            assert_eq!(back.current_dir.as_deref(), Some("C:/work"), "{agent}");
+        }
+    }
+
+    /// Where the watcher sees the tab's processes, a name a hook gave the tab lasts only until the watcher's next read:
+    /// a harness that quit without its end report (a crash, a closed console) is gone from the row once the watcher sees
+    /// nothing, or another program, in front. That holds in a shell that sends no prompt mark (cmd, a shell without
+    /// integration) and in the shell a launched harness returned to, where nothing else would take it.
+    #[tokio::test]
+    async fn a_name_a_hook_gave_a_watched_tab_goes_when_the_watcher_reads_the_harness_gone() {
+        let start = json!({"hook_event_name": "SessionStart", "session_id": "s1", "cwd": "C:/work/tree"});
+        let cases: [(&str, TabIn, Option<&str>); 3] = [
+            ("cmd, nothing in front", windows_shell_tab, None),
+            ("cmd, python in front", windows_shell_tab, Some("python.exe")),
+            ("a launched tab's shell", |home| returned_to_shell(home, "codex"), None),
+        ];
+        for (case, tab, program) in cases {
+            let home = tempfile::tempdir().unwrap();
+            let st = tab(home.path());
+            event(&st, "claude", start.clone()).await;
+            let named = row_of(&st);
+            watcher_reads(&st, program, None);
+            let gone = row_of(&st);
+            event(&st, "claude", json!({"hook_event_name": "Stop", "session_id": "s1"})).await;
+            assert_eq!(named.harness.as_deref(), Some("claude"), "{case}");
+            assert_eq!(gone.harness, None, "{case}");
+            assert_eq!(
+                gone.foreground.map(|f| f.program),
+                program.map(str::to_string),
+                "{case}"
+            );
+            assert_eq!(gone.current_dir.as_deref(), Some("C:/work"), "{case}");
+            assert_eq!(gone.live, None, "{case}");
+        }
+    }
+
+    /// A run of the same harness below the one in front (Claude Code's Bash tool running `claude -p` from a subfolder)
+    /// shares the tab's id: its reports neither move the tab's directory nor, with its end, end the outer harness, take
+    /// its name or the status it reported. In a WSL tab, a shell tab the watcher reads and a tab launched as the harness.
+    #[tokio::test]
+    async fn a_nested_run_of_the_same_harness_neither_moves_nor_ends_the_outer_one() {
+        let cases: [(&str, TabIn, &str); 3] = [
+            ("a WSL tab", |home| wsl_tab(home, None, "2.1.302"), "/home/me/a"),
+            ("a watched shell tab", windows_shell_tab, "C:/work/a"),
+            ("a launched tab", |home| returned_to_shell(home, "claude"), "C:/work/a"),
+        ];
+        for (case, tab, outer) in cases {
+            let home = tempfile::tempdir().unwrap();
+            let st = tab(home.path());
+            if case == "a launched tab" {
+                // The launched Claude Code runs: it has not returned to its shell.
+                let generation = st.registry().generation("a").unwrap();
+                let relaunch = st.registry().begin_restart("a", None).unwrap();
+                assert!(relaunch.1 > generation);
+                st.registry().process_started("a", relaunch.1);
+            } else {
+                shell_mark(&st, crate::pty::Mark::Executed);
+            }
+            let report = |name: &str, session: &str, cwd: &str| json!({"hook_event_name": name, "session_id": session, "cwd": cwd});
+            event(&st, "claude", report("SessionStart", "outer", outer)).await;
+            if case == "a watched shell tab" {
+                watcher_sees(&st, Some("claude"));
+            }
+            event(&st, "claude", report("UserPromptSubmit", "outer", outer)).await;
+            let inner = format!("{outer}/sub");
+            for name in ["SessionStart", "UserPromptSubmit", "SessionEnd"] {
+                event(&st, "claude", report(name, "inner", &inner)).await;
+            }
+            let row = row_of(&st);
+            assert_eq!(row.harness.as_deref(), Some("claude"), "{case}");
+            assert_eq!(row.current_dir.as_deref(), Some(outer), "{case}");
+            assert_eq!(row.live.map(|l| l.state), Some(LiveState::Working), "{case}");
+            event(&st, "claude", report("SessionEnd", "outer", outer)).await;
+            assert_ne!(
+                row_of(&st).current_dir.as_deref(),
+                Some(outer),
+                "{case}: the outer one's end"
+            );
+        }
+    }
+
+    /// A Codex hook body as Codex 0.163.0 sent it.
+    fn codex_hook(name: &str) -> serde_json::Value {
+        let text = match name {
+            "SessionStart" => include_str!("../../tests/fixtures/codex/hooks/0.163.0/SessionStart.json"),
+            "UserPromptSubmit" => include_str!("../../tests/fixtures/codex/hooks/0.163.0/UserPromptSubmit.json"),
+            "SessionEnd" => include_str!("../../tests/fixtures/codex/hooks/0.163.0/SessionEnd.json"),
+            _ => unreachable!("no fixture for {name}"),
+        };
+        serde_json::from_str(text).unwrap()
+    }
+
+    /// Codex's own hooks report its start, its directory and its end, as it sent them: in a shell tab its start names
+    /// the row and moves it to the directory Codex works in, and its end gives the tab back to the shell; in a tab
+    /// launched as Codex the directory follows it too, and the row shows Ended.
+    #[tokio::test]
+    async fn codexs_hooks_report_its_start_directory_and_end() {
+        let dir = codex_hook("SessionStart")["cwd"].as_str().unwrap().to_string();
+        for launched in [false, true] {
+            let home = tempfile::tempdir().unwrap();
+            let st = if launched {
+                let st = returned_to_shell(home.path(), "codex");
+                let (_, generation) = st.registry().begin_restart("a", None).unwrap();
+                st.registry().process_started("a", generation);
+                st
+            } else {
+                let st = windows_shell_tab(home.path());
+                shell_mark(&st, crate::pty::Mark::Executed);
+                st
+            };
+            event(&st, "codex", codex_hook("SessionStart")).await;
+            let started = row_of(&st);
+            event(&st, "codex", codex_hook("UserPromptSubmit")).await;
+            let running = row_of(&st);
+            event(&st, "codex", codex_hook("SessionEnd")).await;
+            let ended = row_of(&st);
+            let case = if launched { "launched" } else { "shell" };
+            assert_eq!(started.harness.as_deref(), Some("codex"), "{case}");
+            assert_eq!(started.current_dir.as_deref(), Some(dir.as_str()), "{case}");
+            assert_eq!(running.live.map(|l| l.state), Some(LiveState::Working), "{case}");
+            assert_eq!(ended.current_dir.as_deref(), Some("C:/work"), "{case}");
+            if launched {
+                assert_eq!(ended.harness.as_deref(), Some("codex"));
+                assert_eq!(ended.live.map(|l| l.state), Some(LiveState::Ended));
+            } else {
+                assert_eq!(ended.harness, None);
+                assert_eq!(ended.live, None);
+            }
+        }
+    }
+
+    /// A tab is a WSL one by its profile's family alone, as the side pane's place reads it: one whose distro can't be
+    /// named (no `-d`, and WSL slow to say its default) still runs processes the watcher can't see, so its hooks' name is
+    /// never one the watcher's reading takes. A tab of any other profile is watched.
+    #[tokio::test]
+    async fn a_tab_is_wsl_by_its_profiles_family_whatever_its_distro() {
+        let home = tempfile::tempdir().unwrap();
+        let profile = |id: &str, family, command: &[&str]| marshell_protocol::api::Profile {
+            id: id.into(),
+            name: id.into(),
+            command: command.iter().map(|c| c.to_string()).collect(),
+            family,
+            cwd: None,
+            env: Vec::new(),
+            shell_integration: true,
+            terminal_theme: None,
+            detected: true,
+        };
+        use marshell_protocol::api::ShellFamily;
+        let st = AppState::new(
+            "test-token".into(),
+            5555,
+            vec![],
+            home.path().into(),
+            vec![
+                profile("wsl-default", ShellFamily::Wsl, &["wsl.exe"]),
+                profile("pwsh", ShellFamily::PowerShell, &["pwsh.exe"]),
+            ],
+        );
+        for (tab, profile_id) in [("w", "wsl-default"), ("p", "pwsh"), ("u", "unknown")] {
+            st.registry().reserve(
+                tab,
+                crate::registry::Relaunch {
+                    elevated: false,
+                    profile_id: profile_id.into(),
+                    agent: None,
+                    cwd: "C:/work".into(),
+                    mode: None,
+                    name: tab.into(),
+                    preset: None,
+                },
+            );
+        }
+        assert!(in_wsl(&st, "w"));
+        assert!(!in_wsl(&st, "p"));
+        assert!(!in_wsl(&st, "u"));
+    }
+
+    /// In a WSL tab the watcher reads only Windows processes (`wsl.exe`), which name no harness: a hook's name stays.
+    #[tokio::test]
+    async fn in_a_wsl_tab_the_watchers_reading_leaves_a_hooks_name() {
+        let home = tempfile::tempdir().unwrap();
+        let st = wsl_tab(home.path(), None, "2.1.302");
+        shell_mark(&st, crate::pty::Mark::Executed);
+        event(
+            &st,
+            "claude",
+            json!({"hook_event_name": "SessionStart", "session_id": "s1", "cwd": "/home/me/a"}),
+        )
+        .await;
+        watcher_reads(&st, Some("wsl.exe"), None);
+        let row = row_of(&st);
+        assert_eq!(row.harness.as_deref(), Some("claude"));
+        assert_eq!(row.current_dir.as_deref(), Some("/home/me/a"));
+    }
+
+    /// In a WSL tab, where only hooks name the harness, a report names only the harness that runs in front of the shell:
+    /// a harness that another one runs below itself (Claude Code's Bash tool running `codex exec`) shares the tab's id
+    /// but names nothing, and a late report of a harness that left (after the shell's prompt came back) names nothing.
+    #[tokio::test]
+    async fn in_a_wsl_tab_neither_a_harness_below_another_nor_a_late_report_names_the_row() {
+        use crate::pty::Mark;
+        let home = tempfile::tempdir().unwrap();
+        let st = wsl_tab(home.path(), None, "2.1.302");
+        shell_mark(&st, Mark::Executed);
+        let report =
+            |name: &str, session: &str, cwd: &str| json!({"hook_event_name": name, "session_id": session, "cwd": cwd});
+        event(&st, "claude", report("SessionStart", "s1", "/home/me/a")).await;
+        event(&st, "codex", report("SessionStart", "x1", "/home/me/b")).await;
+        event(&st, "codex", report("PreToolUse", "x1", "/home/me/b")).await;
+        let below = row_of(&st);
+        shell_mark(&st, Mark::Finished(Some(1)));
+        event(&st, "claude", report("Stop", "s1", "/home/me/a")).await;
+        let late = row_of(&st);
+        assert_eq!(below.harness.as_deref(), Some("claude"));
+        assert_eq!(below.current_dir.as_deref(), Some("/home/me/a"));
+        assert_eq!(late.harness, None);
+        assert_eq!(late.current_dir.as_deref(), Some("C:/work"));
+    }
+
+    /// A recognised harness gets no reports from its hooks (an older Marshell installed some for Qwen Code and Copilot
+    /// CLI): even in a WSL tab, where hooks name the harness, its call names none and moves no directory.
+    #[tokio::test]
+    async fn a_recognised_harnesss_hook_names_nothing_and_moves_no_directory() {
+        let home = tempfile::tempdir().unwrap();
+        let st = wsl_tab(home.path(), None, "2.1.302");
+        shell_mark(&st, crate::pty::Mark::Executed);
+        for agent in ["qwen", "copilot"] {
+            for name in ["SessionStart", "UserPromptSubmit"] {
+                event(
+                    &st,
+                    agent,
+                    json!({"hook_event_name": name, "session_id": "q1", "cwd": "/home/me/elsewhere"}),
+                )
+                .await;
+            }
+        }
+        let row = row_of(&st);
+        assert_eq!(row.harness, None);
+        assert_eq!(row.foreground, None);
+        assert_eq!(row.current_dir.as_deref(), Some("C:/work"));
+    }
+
+    /// Posts `agent`'s status line `body` from tab "a".
+    async fn statusline(st: &AppState, agent: &str, body: serde_json::Value) {
+        use tower::ServiceExt;
+        let request = axum::http::Request::builder()
+            .method("POST")
+            .uri("/v1/hook")
+            .header(axum::http::header::HOST, "127.0.0.1:5555")
+            .header(axum::http::header::AUTHORIZATION, "Bearer test-token")
+            .header("x-marshell-role", "statusline")
+            .header("x-marshell-agent", agent)
+            .header("x-marshell-tab", "a")
+            .header("x-marshell-version", "0.0.0")
+            .body(axum::body::Body::from(serde_json::to_vec(&body).unwrap()))
+            .unwrap();
+        let res = crate::server::router(st.clone()).oneshot(request).await.unwrap();
+        assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    }
+
+    /// An Antigravity hook body as agy 1.4.7 sent it, with the event name the bridge adds from `--event`.
+    fn agy_event(name: &str, body: &str) -> serde_json::Value {
+        let mut body: serde_json::Value = serde_json::from_str(body).unwrap();
+        body["hook_event_name"] = name.into();
+        body
+    }
+
+    /// Antigravity's hooks name the WSL tab's harness, and its status line, the only report of it that carries a
+    /// directory, says where it works. It has no session-end hook: the shell's prompt takes both when it exits.
+    #[tokio::test]
+    async fn antigravity_names_a_wsl_tab_and_its_status_line_reports_the_directory() {
+        let home = tempfile::tempdir().unwrap();
+        let st = wsl_tab(home.path(), None, "1.4.7");
+        shell_mark(&st, crate::pty::Mark::Executed);
+        let line: serde_json::Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/antigravity/statusline/1.4.7/working.json"
+        ))
+        .unwrap();
+        let dir = line["cwd"].as_str().unwrap().to_string();
+        event(
+            &st,
+            "antigravity",
+            agy_event(
+                "SessionStart",
+                include_str!("../../tests/fixtures/antigravity/hooks/1.4.7/SessionStart.json"),
+            ),
+        )
+        .await;
+        let started = row_of(&st);
+        statusline(&st, "antigravity", line).await;
+        let running = row_of(&st);
+        shell_mark(&st, crate::pty::Mark::Finished(Some(0)));
+        let back = row_of(&st);
+        assert_eq!(started.harness.as_deref(), Some("antigravity"));
+        assert_eq!(running.current_dir.as_deref(), Some(dir.as_str()));
+        assert!(
+            running.live.is_some(),
+            "the status line folds into the row: {running:?}"
+        );
+        assert_eq!(back.harness, None);
+        assert_eq!(back.current_dir.as_deref(), Some("C:/work"));
     }
 
     #[tokio::test]
