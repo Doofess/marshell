@@ -298,23 +298,11 @@ async fn references_for(
     prompt: Option<String>,
 ) -> Option<(std::path::PathBuf, marshell_protocol::api::ReferenceNote)> {
     let prompt = prompt?;
-    let cwd = st
-        .registry()
-        .current_dir(tab)
-        .filter(|cwd| !cwd.is_empty())
-        .or_else(|| st.registry().cwd_of_tab(tab).filter(|cwd| !cwd.is_empty()))?;
     let (home, asker, tab) = (st.home().to_path_buf(), st.clone(), tab.to_string());
     tokio::task::spawn_blocking(move || {
-        // A WSL tab's folder is a Linux path (or the start folder, a Windows one): the files are read as Windows
-        // paths, and the note spells them the way the distro reads them.
+        let cwd = note_folder(&asker, &tab)?.to_string_lossy().into_owned();
+        // The note spells the paths the way the tab's distro reads them.
         let distro = asker.wsl_distro_of_tab(&tab);
-        let cwd = match &distro {
-            Some(distro) if cwd.starts_with('/') => {
-                crate::wsl::to_windows(distro, &cwd)?.to_string_lossy().into_owned()
-            }
-            Some(_) if !std::path::Path::new(&cwd).is_absolute() => return None,
-            _ => cwd,
-        };
         let root = std::path::PathBuf::from(crate::projects::project_of(&cwd));
         let checkout =
             crate::scripts::checkout_root(std::path::Path::new(&cwd)).unwrap_or_else(|| std::path::PathBuf::from(&cwd));
@@ -327,6 +315,15 @@ async fn references_for(
     })
     .await
     .unwrap_or(None)
+}
+
+/// The folder the note reads, as this PC opens it: the tab's place, the one check every reader of a tab's reported
+/// directory goes through (`place::place_of`). A reported directory is untrusted (ADR 0008), so a network path, a
+/// look-alike of a WSL share among them, and a relative one are no folder, and the note looks for no `.git` above them.
+/// Blocking: it reads the disk, and asks WSL for its distros when the tab is in one.
+fn note_folder(st: &AppState, tab: &str) -> Option<std::path::PathBuf> {
+    let row = super::files::row_of(st, tab)?;
+    super::place::place_of(st, &row).dir().map(std::path::Path::to_path_buf)
 }
 
 /// Counts a note that goes out, for the Doctor's reference-notes items. It runs on its own blocking thread and the
@@ -828,6 +825,35 @@ mod tests {
             serde_json::from_str::<serde_json::Value>(&text).unwrap(),
             expected_answer(&other.join("src").join("login.rs"))
         );
+    }
+
+    /// A reported directory is untrusted (ADR 0008): the note never reads a network share, a look-alike of a WSL one
+    /// included, nor a relative path, which would resolve against Marshell's own folder. The harness's own checkout is
+    /// read as before.
+    #[tokio::test]
+    async fn the_note_reads_no_network_or_relative_directory_a_harness_reports() {
+        let c = counted(Duration::from_secs(30));
+        let report = |dir: &str| {
+            c.st.registry().report_harness(
+                "a",
+                HarnessReport::Running {
+                    agent: "claude",
+                    session_id: Some("s1"),
+                    dir: Some(dir),
+                },
+            );
+            note_folder(&c.st, "a")
+        };
+        for refused in [
+            r"\\wsl.localhost.evil\Ubuntu\x",
+            r"\\host\share\x",
+            "rel",
+            r"rel\deeper",
+        ] {
+            assert_eq!(report(refused), None, "{refused}");
+        }
+        let repo = c.file.parent().unwrap().parent().unwrap().to_path_buf();
+        assert_eq!(report(&repo.to_string_lossy()), Some(repo));
     }
 
     #[tokio::test]
