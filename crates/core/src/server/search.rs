@@ -12,6 +12,7 @@ use super::files::{
     under_plain_folders,
 };
 use super::ignores::{Ignores, walk_unignored};
+use super::place::place_of;
 use crate::git::{self, Stopped};
 use axum::Json;
 use axum::extract::{Path, State};
@@ -569,13 +570,13 @@ pub async fn search(State(st): State<AppState>, Path(tab): Path<String>, Json(re
     if let Some(refusal) = check_query(&req.q) {
         return (StatusCode::BAD_REQUEST, refusal).into_response();
     }
-    let row = row_of(&st, &tab);
-    let session = st.session(&tab);
-    let reported = session.and_then(|s| s.current_cwd());
+    let Some(row) = row_of(&st, &tab) else {
+        return (StatusCode::NOT_FOUND, "This terminal has no folder.").into_response();
+    };
     let cancel = Arc::new(AtomicBool::new(false));
     let _stop = CancelOnDrop(cancel.clone());
     let done = tokio::task::spawn_blocking(move || {
-        let found = project_root(row.as_ref(), reported)?;
+        let found = project_root(&row, &place_of(&st, &row))?;
         Some(run_search(&found, &req.q, &cancel))
     })
     .await;

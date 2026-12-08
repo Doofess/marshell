@@ -29,6 +29,7 @@ mod merge;
 pub mod opens;
 mod outside;
 mod permissions;
+mod place;
 mod ports;
 mod profiles;
 mod projects;

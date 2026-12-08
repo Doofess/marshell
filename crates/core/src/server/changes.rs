@@ -1,13 +1,15 @@
 //! POST /v1/sessions/{tab}/changes: what the checkout the shell is in has changed, for the Changes
 //! panel; and the marks the Files tree draws from the same check.
 //!
-//! The checkout is the one the shell reports, not the launch one: the panel follows the person.
-//! `changes_target` picks it and refuses a network folder before any git runs.
+//! The checkout is the one the tab is in (its current directory, read through `place_of` as the Files tree reads
+//! it), not the launch one: the panel follows the person. `changes_target` picks it and refuses a network folder
+//! before any git runs; an installed WSL distro's folder is no network folder here (ADR 0008).
 
 use super::AppState;
 use super::attachments::{effective_agent, paste_pieces};
-use super::files::{Root, checkout_above, checkout_of, links_refused, refused, row_of};
+use super::files::{Root, checkout_above, checkout_of, off_limits, row_of};
 use super::fill::{Busy, NotReady, busy};
+use super::place::{Place, place_of};
 use super::sessions::cannot_resume;
 use crate::paths;
 use crate::profiles::detect::{
@@ -74,16 +76,13 @@ fn network_sentence(folder: &str) -> String {
     format!("{folder} is on a network share, so Changes doesn't read it.")
 }
 
-/// The folder the panel looks at: the one the shell reported, else the launch folder. None when there is neither.
-pub(super) fn candidate_of(row: &SessionInfo, reported: Option<PathBuf>) -> Option<PathBuf> {
-    reported
-        .filter(|p| !p.as_os_str().is_empty())
-        .or_else(|| (!row.cwd.is_empty()).then(|| PathBuf::from(&row.cwd)))
-}
-
-/// Whether the core may not touch this folder: a network or device path, or a link that leads to one.
-fn off_limits(path: &std::path::Path) -> bool {
-    path.to_str().is_none_or(refused) || links_refused(path)
+/// What Changes answers for a folder the core may not touch.
+fn refusal(folder: &str) -> NoTarget {
+    NoTarget {
+        kind: ChangesKind::Refused,
+        reason: Some(network_sentence(folder)),
+        folder: folder.to_string(),
+    }
 }
 
 /// Whether `checkout` is not the one the session was launched in.
@@ -92,36 +91,31 @@ pub(super) fn moved_from_launch(row: &SessionInfo, checkout: &std::path::Path) -
     checkout_of(row).is_none_or(|launch| !crate::projects::same_path(&launch.to_string_lossy(), &checkout))
 }
 
-/// The checkout to read. This is not `project_root`: that keeps a launch checkout ahead of the shell's folder
-/// and drops a refused folder for the launch one, so a shell in a network folder would show the launch checkout's
-/// changes. Here the reported folder decides, and a refused one is refused, never replaced.
-pub(super) fn changes_target(row: &SessionInfo, reported: Option<PathBuf>) -> Result<Target, NoTarget> {
-    let Some(candidate) = candidate_of(row, reported) else {
+/// The checkout to read: the one that holds the tab's current directory, the same one the Files tree is rooted at
+/// (`project_root`), since both start from the same `Place`. A place the core may not touch is refused, never
+/// replaced by the launch checkout.
+pub(super) fn changes_target(row: &SessionInfo, place: &Place) -> Result<Target, NoTarget> {
+    let (dir, shown) = match place {
+        Place::Nowhere => {
+            return Err(NoTarget {
+                kind: ChangesKind::NoRepo,
+                folder: String::new(),
+                reason: None,
+            });
+        }
+        Place::Refused { shown } => return Err(refusal(shown)),
+        Place::Open { dir, shown } => (dir, shown),
+    };
+    let Some(checkout) = checkout_above(dir) else {
         return Err(NoTarget {
             kind: ChangesKind::NoRepo,
-            folder: String::new(),
-            reason: None,
-        });
-    };
-    let folder = candidate.to_string_lossy().into_owned();
-    let refusal = || NoTarget {
-        kind: ChangesKind::Refused,
-        reason: Some(network_sentence(&folder)),
-        folder: folder.clone(),
-    };
-    if off_limits(&candidate) {
-        return Err(refusal());
-    }
-    let Some(checkout) = checkout_above(&candidate) else {
-        return Err(NoTarget {
-            kind: ChangesKind::NoRepo,
-            folder: folder.clone(),
+            folder: shown.clone(),
             reason: None,
         });
     };
     // The checkout may be above the folder, or reached through a link the folder's own check did not see.
     if off_limits(&checkout) {
-        return Err(refusal());
+        return Err(refusal(shown));
     }
     Ok(Target {
         moved: moved_from_launch(row, &checkout),
@@ -155,17 +149,13 @@ fn error_reply(error: ChangesError, folder: &str, target: &Target) -> ChangesRep
 }
 
 /// The reply to a request. Blocking.
-fn answer(
-    st: &AppState,
-    row: &SessionInfo,
-    reported: Option<PathBuf>,
-    req: &ChangesRequest,
-    cancel: &AtomicBool,
-) -> ChangesReply {
-    let folder = candidate_of(row, reported.clone())
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let target = match changes_target(row, reported) {
+fn answer(st: &AppState, row: &SessionInfo, req: &ChangesRequest, cancel: &AtomicBool) -> ChangesReply {
+    let place = place_of(st, row);
+    let folder = match &place {
+        Place::Open { shown, .. } | Place::Refused { shown } => shown.clone(),
+        Place::Nowhere => String::new(),
+    };
+    let target = match changes_target(row, &place) {
         Ok(target) => with_bases(st, target),
         Err(none) => return none.into_reply(),
     };
@@ -198,17 +188,16 @@ impl Drop for CancelOnDrop {
 
 /// POST /v1/sessions/{tab}/changes
 pub async fn changes(State(st): State<AppState>, Path(tab): Path<String>, Json(req): Json<ChangesRequest>) -> Response {
-    let reported = st.session(&tab).and_then(|s| s.current_cwd());
     let Some(row) = row_of(&st, &tab) else {
         return (StatusCode::NOT_FOUND, "There is no such terminal.").into_response();
     };
-    if candidate_of(&row, reported.clone()).is_none() {
+    if row.cwd.is_empty() && row.current_dir.as_deref().is_none_or(str::is_empty) {
         return (StatusCode::NOT_FOUND, "This terminal has no folder.").into_response();
     }
     let cancel = Arc::new(AtomicBool::new(false));
     let _stop = CancelOnDrop(cancel.clone());
     let state = st.clone();
-    let done = tokio::task::spawn_blocking(move || answer(&state, &row, reported, &req, &cancel)).await;
+    let done = tokio::task::spawn_blocking(move || answer(&state, &row, &req, &cancel)).await;
     match done {
         Ok(reply) => Json(reply).into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
@@ -394,7 +383,7 @@ fn marks_of(check: &Check, prefix: &str) -> Vec<ChangeMark> {
 
 /// The tree's marks for its root. Blocking, and never waits for git: with no check yet it answers none and
 /// the next poll has them (`ChangesCache::marks`).
-pub(super) fn tree_marks(st: &AppState, row: Option<&SessionInfo>, root: &Root) -> Vec<ChangeMark> {
+pub(super) fn tree_marks(st: &AppState, row: &SessionInfo, root: &Root) -> Vec<ChangeMark> {
     let (checkout, root_path) = match root {
         Root::Plain(_) => return Vec::new(),
         Root::Checkout(top) => (top, top),
@@ -410,7 +399,7 @@ pub(super) fn tree_marks(st: &AppState, row: Option<&SessionInfo>, root: &Root) 
         st,
         Target {
             checkout: checkout.clone(),
-            moved: row.is_some_and(|r| moved_from_launch(r, checkout)),
+            moved: moved_from_launch(row, checkout),
             task_base: None,
             pr_base: None,
         },
@@ -465,34 +454,42 @@ mod tests {
         }
     }
 
+    fn open(dir: &std::path::Path) -> Place {
+        Place::Open {
+            dir: dir.to_path_buf(),
+            shown: dir.to_string_lossy().into_owned(),
+        }
+    }
+
     #[test]
-    fn target_prefers_the_reported_folder_over_a_launch_checkout() {
+    fn target_is_the_checkout_holding_the_place_and_not_the_launch_checkout() {
         let tmp = tempfile::tempdir().unwrap();
         let base = crate::projects::canonical(tmp.path());
         let a = checkout(&base, "a");
         let b = checkout(&base, "b");
-        let target = changes_target(&row(&a), Some(b.clone())).unwrap();
+        std::fs::create_dir_all(b.join("sub")).unwrap();
+        let target = changes_target(&row(&a), &open(&b.join("sub"))).unwrap();
         assert_eq!(target.checkout, b);
         assert!(target.moved);
-        // Without a reported folder the launch folder is the candidate, and the shell has not moved.
-        let target = changes_target(&row(&a), None).unwrap();
+        // In the launch checkout the shell has not moved.
+        let target = changes_target(&row(&a), &open(&a)).unwrap();
         assert_eq!(target.checkout, a);
         assert!(!target.moved);
     }
 
     #[test]
-    fn target_refuses_a_reported_network_folder() {
+    fn target_refuses_a_refused_place_and_never_falls_back_to_the_launch_checkout() {
         let tmp = tempfile::tempdir().unwrap();
         let base = crate::projects::canonical(tmp.path());
         let a = checkout(&base, "a");
-        let share = PathBuf::from(r"\\wsl.localhost\Ubuntu\home");
-        let none = changes_target(&row(&a), Some(share)).unwrap_err();
+        let shown = r"\\wsl.localhost\Ubuntu\home".to_string();
+        let none = changes_target(&row(&a), &Place::Refused { shown: shown.clone() }).unwrap_err();
         assert_eq!(none.kind, ChangesKind::Refused);
         assert_eq!(
             none.reason.as_deref(),
             Some(r"\\wsl.localhost\Ubuntu\home is on a network share, so Changes doesn't read it.")
         );
-        assert_eq!(none.folder, r"\\wsl.localhost\Ubuntu\home");
+        assert_eq!(none.folder, shown);
     }
 
     #[test]
@@ -501,9 +498,12 @@ mod tests {
         let base = crate::projects::canonical(tmp.path());
         let plain = base.join("plain");
         std::fs::create_dir_all(&plain).unwrap();
-        let none = changes_target(&row(&plain), None).unwrap_err();
+        let none = changes_target(&row(&plain), &open(&plain)).unwrap_err();
         assert_eq!(none.kind, ChangesKind::NoRepo);
         assert_eq!(none.folder, plain.to_string_lossy());
+        let nowhere = changes_target(&row(&plain), &Place::Nowhere).unwrap_err();
+        assert_eq!(nowhere.kind, ChangesKind::NoRepo);
+        assert_eq!(nowhere.folder, "");
     }
 
     #[test]
