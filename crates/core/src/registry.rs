@@ -189,9 +189,15 @@ pub struct Entry {
     /// serialized.
     foreground_from_hooks: bool,
     /// The hook that named the `foreground` came from a tab whose processes the watcher reads (any tab but a WSL one,
-    /// `Registry::report_watched_harness`): the name stands for the harness only until the watcher's next reading, which
-    /// takes it over or, without that harness, takes it away. Read only while `foreground_from_hooks`. Not serialized.
+    /// `Registry::report_watched_harness`): the name stands for the harness until the watcher reads that harness, which
+    /// takes it over, or another program than the one it was given over (`hook_mark_over`), which takes it away. Read
+    /// only while `foreground_from_hooks`. Not serialized.
     hook_mark_watched: bool,
+    /// The program the watcher read in front when a hook named the `foreground` on a tab it reads (`hook_mark_watched`),
+    /// None when it read nothing there: `wsl.exe` typed in a PowerShell tab, a `bun` that runs the harness, a cmd that
+    /// started it in the background. While the watcher reads that same program, and no agent, the hook's name stays
+    /// (`set_foreground`). Not serialized.
+    hook_mark_over: Option<String>,
     /// This process (generation) has sent an Executed mark at least once, so its prompt state can be trusted: a shell
     /// that skips the DEBUG trap (the person has one already) never sends one, and stays at Prompt while an agent runs.
     /// Reset by a restart or resume. Not serialized.
@@ -294,6 +300,7 @@ impl Entry {
             listen_pending: Vec::new(),
             foreground_from_hooks: false,
             hook_mark_watched: false,
+            hook_mark_over: None,
             executed_seen: false,
             ended_session: None,
             turn_state: Default::default(),
@@ -490,6 +497,9 @@ impl Entry {
         if self.foreground_from_hooks && self.info.foreground == foreground {
             return false;
         }
+        // What stood in front until now is the watcher's reading: a hook's mark of another agent refuses this one
+        // (`hook_in_front`), and one of this agent returned above.
+        self.hook_mark_over = self.info.foreground.as_ref().map(|f| f.program.clone());
         self.foreground_from_hooks = true;
         self.hook_mark_watched = watched;
         if self.info.foreground == foreground {
@@ -1041,6 +1051,7 @@ impl Registry {
                 listen_pending: Vec::new(),
                 foreground_from_hooks: false,
                 hook_mark_watched: false,
+                hook_mark_over: None,
                 executed_seen: false,
                 ended_session: None,
                 turn_state: Default::default(),
@@ -1309,9 +1320,10 @@ impl Registry {
     /// A foreground a hook named where the watcher can't see (`mark_hook_agent`, a WSL tab) is left alone, but for a
     /// reading that sees that same agent: then the watcher sees this tab's processes, so it takes the foreground over,
     /// and its next reading without the agent clears it. One a hook named where the watcher sees
-    /// (`report_watched_harness`) stood in only until this reading: the reading takes it over or, without that agent,
-    /// replaces it, so a harness that quit with no end report (a crash, cmd, a shell that sends no prompt mark) leaves no
-    /// name behind. Hook and watcher may name the agent in either order and come to the same row. Broadcasts only on a
+    /// (`report_watched_harness`) stands in while the watcher reads the program it was given over (`hook_mark_over`:
+    /// `wsl.exe`, a `bun`, nothing in a cmd that started the harness in the background), which takes neither it nor
+    /// what the harness reported. A reading of that agent takes it over; any other replaces it, so a harness that quit
+    /// with no end report (a crash, then `python` in cmd) leaves no name behind. Hook and watcher may name the agent in either order and come to the same row. Broadcasts only on a
     /// change.
     pub fn set_foreground(&self, tab_id: &str, generation: u64, foreground: Option<Foreground>) {
         let mut state = self.state.lock().unwrap();
@@ -1332,7 +1344,15 @@ impl Registry {
         if entry.foreground_from_hooks {
             let named = |f: &Option<Foreground>| f.as_ref().and_then(|f| f.agent.clone());
             let same = named(&foreground).is_some() && named(&foreground) == named(&entry.info.foreground);
-            if !same && !entry.hook_mark_watched {
+            // The program the hook's name was given over is still the one in front, and names no agent: the watcher
+            // can't see the harness that runs in it (`hook_mark_over`), so the name and what it reported stay.
+            let over = named(&foreground).is_none()
+                && match (&foreground, &entry.hook_mark_over) {
+                    (None, None) => true,
+                    (Some(now), Some(then)) => now.program.eq_ignore_ascii_case(then),
+                    _ => false,
+                };
+            if !same && (!entry.hook_mark_watched || over) {
                 return;
             }
             entry.foreground_from_hooks = false;
@@ -1408,10 +1428,10 @@ impl Registry {
     }
 
     /// `report_harness` for a tab whose processes the foreground watcher reads (any tab but a WSL one). The watcher, which
-    /// sees what runs, names the tab's harness wherever it can; a report names it only until the watcher's next reading
-    /// (`set_foreground`), so before the watcher's first read the harness and the directory it reports show at once, and
-    /// a name with no harness behind it lasts one reading at most, in a cmd shell or a launched tab's shell that sends no
-    /// prompt mark too.
+    /// sees what runs, names the tab's harness wherever it can; a report names it where the watcher can't, until the
+    /// watcher reads that harness or another program in front (`set_foreground`). So before the watcher's first read the
+    /// harness and the directory it reports show at once, and a name with no harness behind it goes with the next
+    /// program, in a cmd shell or a launched tab's shell that sends no prompt mark too.
     pub fn report_watched_harness(&self, tab_id: &str, report: HarnessReport<'_>) -> bool {
         self.report(tab_id, report, true)
     }

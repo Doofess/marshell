@@ -1165,36 +1165,97 @@ mod tests {
         }
     }
 
-    /// Where the watcher sees the tab's processes, a name a hook gave the tab lasts only until the watcher's next read:
-    /// a harness that quit without its end report (a crash, a closed console) is gone from the row once the watcher sees
-    /// nothing, or another program, in front. That holds in a shell that sends no prompt mark (cmd, a shell without
-    /// integration) and in the shell a launched harness returned to, where nothing else would take it.
+    /// Where the watcher sees the tab's processes, a name a hook gave the tab goes once the watcher reads another program
+    /// in front than the one the name was given over: a harness that quit without its end report (a crash, a closed
+    /// console) is gone from the row when `python` runs. That holds in a shell that sends no prompt mark (cmd, a shell
+    /// without integration) and in the shell a launched harness returned to, where nothing else would take it. While the
+    /// watcher reads nothing in front, as it did when the hook named the harness (a cmd that started it in the background,
+    /// `start /b claude -p`), the name stays, as the owner ruled on #408.
     #[tokio::test]
-    async fn a_name_a_hook_gave_a_watched_tab_goes_when_the_watcher_reads_the_harness_gone() {
+    async fn a_name_a_hook_gave_a_watched_tab_goes_when_the_watcher_reads_another_program() {
         let start = json!({"hook_event_name": "SessionStart", "session_id": "s1", "cwd": "C:/work/tree"});
-        let cases: [(&str, TabIn, Option<&str>); 3] = [
-            ("cmd, nothing in front", windows_shell_tab, None),
-            ("cmd, python in front", windows_shell_tab, Some("python.exe")),
-            ("a launched tab's shell", |home| returned_to_shell(home, "codex"), None),
+        let cases: [(&str, TabIn, Option<&str>, bool); 4] = [
+            ("cmd, nothing in front", windows_shell_tab, None, true),
+            ("cmd, python in front", windows_shell_tab, Some("python.exe"), false),
+            (
+                "a launched tab's shell, nothing in front",
+                |home| returned_to_shell(home, "codex"),
+                None,
+                true,
+            ),
+            (
+                "a launched tab's shell, python in front",
+                |home| returned_to_shell(home, "codex"),
+                Some("python.exe"),
+                false,
+            ),
         ];
-        for (case, tab, program) in cases {
+        for (case, tab, program, stays) in cases {
             let home = tempfile::tempdir().unwrap();
             let st = tab(home.path());
             event(&st, "claude", start.clone()).await;
             let named = row_of(&st);
             watcher_reads(&st, program, None);
-            let gone = row_of(&st);
+            let read = row_of(&st);
             event(&st, "claude", json!({"hook_event_name": "Stop", "session_id": "s1"})).await;
             assert_eq!(named.harness.as_deref(), Some("claude"), "{case}");
-            assert_eq!(gone.harness, None, "{case}");
+            if stays {
+                assert_eq!(read.harness.as_deref(), Some("claude"), "{case}");
+                assert_eq!(read.current_dir.as_deref(), Some("C:/work/tree"), "{case}");
+                assert_eq!(read.live, named.live, "{case}");
+                continue;
+            }
+            assert_eq!(read.harness, None, "{case}");
             assert_eq!(
-                gone.foreground.map(|f| f.program),
+                read.foreground.map(|f| f.program),
                 program.map(str::to_string),
                 "{case}"
             );
-            assert_eq!(gone.current_dir.as_deref(), Some("C:/work"), "{case}");
-            assert_eq!(gone.live, None, "{case}");
+            assert_eq!(read.current_dir.as_deref(), Some("C:/work"), "{case}");
+            assert_eq!(read.live, None, "{case}");
         }
+    }
+
+    /// Where the watcher sees the tab's processes but can't name the harness (`wsl` typed in a PowerShell tab, then
+    /// `claude` inside it), a hook's name stays while the program in front is the one that was there when the hook
+    /// named it, as the owner ruled on #408: such a reading takes neither the name nor the live status, the attention
+    /// or a held Done. Another program taking the front still takes them all.
+    #[tokio::test]
+    async fn a_hooks_name_stays_while_the_program_it_was_given_over_stays_in_front() {
+        let home = tempfile::tempdir().unwrap();
+        let st = windows_shell_tab(home.path());
+        shell_mark(&st, crate::pty::Mark::Executed);
+        watcher_reads(&st, Some("wsl.exe"), None);
+        event(
+            &st,
+            "claude",
+            json!({"hook_event_name": "UserPromptSubmit", "session_id": "s1"}),
+        )
+        .await;
+        // The harness asks in its own terminal: the row needs the person.
+        st.registry().agent_prompt("a", true);
+        let mut done = row_of(&st).live.expect("the prompt's status");
+        done.state = LiveState::Done;
+        assert!(st.registry().hold_done("a", done));
+        let named = row_of(&st);
+        watcher_reads(&st, Some("wsl.exe"), None);
+        watcher_reads(&st, Some("WSL.EXE"), None);
+        let kept = row_of(&st);
+        st.registry().settle_done("a");
+        let settled = row_of(&st);
+        watcher_reads(&st, Some("python.exe"), None);
+        let gone = row_of(&st);
+        assert_eq!(named.harness.as_deref(), Some("claude"));
+        assert!(named.attention.is_some());
+        assert_eq!(kept.harness.as_deref(), Some("claude"));
+        assert_eq!(kept.name, named.name);
+        assert_eq!(kept.live, named.live);
+        assert_eq!(kept.attention, named.attention);
+        assert_eq!(settled.live.map(|l| l.state), Some(LiveState::Done), "the held Done");
+        assert_eq!(gone.harness, None);
+        assert_eq!(gone.foreground.map(|f| f.program).as_deref(), Some("python.exe"));
+        assert_eq!(gone.live, None);
+        assert_eq!(gone.attention, None);
     }
 
     /// A run of the same harness below the one in front (Claude Code's Bash tool running `claude -p` from a subfolder)
