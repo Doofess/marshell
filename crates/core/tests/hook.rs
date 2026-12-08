@@ -1230,16 +1230,31 @@ async fn a_lone_session_end_in_a_wsl_tab_leaves_no_status() {
     assert_eq!(info.live, None);
 }
 
+/// A non-WSL shell tab's processes are the watcher's to read: a hook names the tab's harness only until the watcher's
+/// next reading, which, without that harness in front, takes the name away (the owner's ruling 1 on #408).
 #[tokio::test]
-async fn a_non_wsl_shell_tab_is_not_marked_by_hooks() {
+async fn a_non_wsl_shell_tab_is_marked_by_hooks_only_until_the_watcher_reads_it() {
     let st = wsl_state();
     let app = router(st.clone());
     let tab = start_shell(&app, "sleeper").await;
     assert_eq!(st.wsl_distro_of_tab(&tab), None);
     post_fixture(&app, "event", &tab, "UserPromptSubmit").await;
-    let info = row(&st, &tab);
+    let marked = foreground_agent(&st, &tab);
+    let generation = st.registry().generation(&tab).unwrap();
+    st.registry().set_foreground(
+        &tab,
+        generation,
+        Some(marshell_protocol::api::Foreground {
+            program: "fake-agent".into(),
+            command_line: None,
+            agent: None,
+        }),
+    );
+    let read = row(&st, &tab);
     stop(&st, &tab);
-    assert_eq!(info.foreground, None);
+    assert_eq!(marked.as_deref(), Some("claude"));
+    assert_eq!(read.foreground.and_then(|f| f.agent), None);
+    assert_eq!(read.harness, None);
 }
 
 #[tokio::test]
