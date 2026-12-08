@@ -14,15 +14,15 @@ _Avoid_: workspace, repo
 A Worktree (short for working tree) is an isolated directory workspace containing a live, editable copy of a project's files where an agent or developer performs changes, builds, and tests independently from other workspaces. Git project or not.
 
 **Terminal**:
-The window that shows text and takes your keystrokes, such as Windows Terminal, ConEmu or Cmder. Marshell is a terminal. A terminal is the program, not what runs inside it: those are shells and harnesses, each in a tab.
-_Avoid_: shell, session, tab (for one item in Marshell's list)
+The window that shows text and takes your keystrokes, such as Windows Terminal, ConEmu or Cmder. Marshell is a terminal. A terminal is the program, not what runs inside it: those are a shell, a harness or another program, each in a tab.
+_Avoid_: shell, session, tab
 
 **Shell**:
 A command-line program that runs in a terminal: sh, bash, zsh, fish, dash, ksh, cmd, Windows PowerShell (`powershell.exe`) and pwsh.
 _Avoid_: terminal
 
 **Tab**:
-Each item in Marshell's list: one shell or harness running, with its own screen, status and tab id. The code already says tab (`tab_id`, `docs/adr/0002-code-keeps-session-and-tab-names.md`), and Windows Terminal, ConEmu and Cmder call these tabs too. Not the side pane's tabs (see Panel tab).
+Each item in Marshell's list: one shell, harness or other program running, with its own screen, status and tab id. The code already says tab (`tab_id`, `docs/adr/0002-code-keeps-session-and-tab-names.md`), and Windows Terminal, ConEmu and Cmder call these tabs too. Not the side pane's tabs (see Panel tab).
 _Avoid_: terminal, session, pane
 
 **Tab id**:
@@ -34,18 +34,18 @@ The name a tab is shown by: its project and its own name, as in "billing · clau
 _Avoid_: terminal label
 
 **Shell tab**:
-A tab that isn't running a harness, whether a bare shell or another program.
+Any tab that isn't running a harness, whether a bare shell or another program such as `npm run dev` or `ssh`.
 _Avoid_: plain terminal, manual CLI, plain shell
 
 **Session**:
 A single, continuous run or working instance of an AI agent that tracks its conversation, state, tool calls, and results across multiple steps or user turns. One at a time per tab that runs a harness. Resume session continues one, and session history lists them. In short: an AI agent, plus its tab and its harness.
 
 **Session history**:
-The feature that lists a harness's past sessions, which Marshell reads for each supported harness, and lets you open, resume or fork one.
+The feature that lists a harness's past sessions, which Marshell reads for each supported harness, and lets you open, resume or fork one. The page's title says "History" until #397 (ADR 0006).
 _Avoid_: History
 
 **Conversation**:
-The content within a session: its turns, in order. Not another word for a session.
+The content within a session: its turns, in order. Not another word for a session. The code and the history UI call a whole past session a conversation (`ConversationView`); they keep that until #397 (ADR 0002, ADR 0006).
 _Avoid_: session (for its content)
 
 ### Harnesses and agents
@@ -184,7 +184,7 @@ A full-window view, such as Doctor, Session history, Instructions or Settings.
 _Avoid_: Settings pane
 
 **Launcher**:
-The New terminal sheet, where a tab's program, project and options are chosen. (The sheet's title keeps "terminal" until the rename slice, ADR 0006.)
+The New terminal sheet, where a tab's program, project and options are chosen. (The sheet's title keeps "terminal" until #397, ADR 0006.)
 
 **Command palette**:
 The searchable list of every command.
