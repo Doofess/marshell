@@ -1114,6 +1114,9 @@ mod tests {
         st
     }
 
+    /// A state with tab "a", made in a scratch home.
+    type TabIn = fn(&std::path::Path) -> AppState;
+
     /// The foreground watcher's reading of tab "a": `agent`'s program in front of its shell, or nothing.
     fn watcher_sees(st: &AppState, agent: Option<&str>) {
         watcher_reads(st, agent, agent);
@@ -1169,7 +1172,7 @@ mod tests {
     #[tokio::test]
     async fn a_name_a_hook_gave_a_watched_tab_goes_when_the_watcher_reads_the_harness_gone() {
         let start = json!({"hook_event_name": "SessionStart", "session_id": "s1", "cwd": "C:/work/tree"});
-        let cases: [(&str, fn(&std::path::Path) -> AppState, Option<&str>); 3] = [
+        let cases: [(&str, TabIn, Option<&str>); 3] = [
             ("cmd, nothing in front", windows_shell_tab, None),
             ("cmd, python in front", windows_shell_tab, Some("python.exe")),
             ("a launched tab's shell", |home| returned_to_shell(home, "codex"), None),
@@ -1199,7 +1202,7 @@ mod tests {
     /// its name or the status it reported. In a WSL tab, a shell tab the watcher reads and a tab launched as the harness.
     #[tokio::test]
     async fn a_nested_run_of_the_same_harness_neither_moves_nor_ends_the_outer_one() {
-        let cases: [(&str, fn(&std::path::Path) -> AppState, &str); 3] = [
+        let cases: [(&str, TabIn, &str); 3] = [
             ("a WSL tab", |home| wsl_tab(home, None, "2.1.302"), "/home/me/a"),
             ("a watched shell tab", windows_shell_tab, "C:/work/a"),
             ("a launched tab", |home| returned_to_shell(home, "claude"), "C:/work/a"),
