@@ -86,7 +86,8 @@ pub enum Naming {
 /// works in, exactly as it reported it, when the report names one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HarnessReport<'a> {
-    /// A session started (`SessionStart`): as `Running`, and a session that ended in the tab before may run again.
+    /// A session started (`SessionStart`): as `Running`, a session that ended in the tab before may run again, and a tab
+    /// whose launched harness returned to its shell takes this one's reports (`Registry::session_started_in`).
     Started {
         agent: &'a str,
         session_id: Option<&'a str>,
@@ -171,6 +172,10 @@ pub struct Entry {
     /// The harness the row was launched as has returned to its shell, for this process: the launch line's end mark said
     /// so (`set_harness_exited`), and a restart or resume clears it. Not part of the row, so not serialized.
     harness_exited: bool,
+    /// Since the launched harness returned to its shell, a new harness's session started in front of it
+    /// (`Entry::session_starts`), before the watcher names that harness: the row takes its reports again
+    /// (`takes_reports`). Its leaving, the end of the shell's command and a new process take it. Not serialized.
+    reopened: bool,
     /// The row's attention is an agent's own prompt that its status line reported (`agent_prompt`). Looking at the
     /// tab does not clear it. Not serialized.
     agent_prompt: bool,
@@ -259,6 +264,7 @@ impl Entry {
             progress_hold: false,
             displaced_by: None,
             harness_exited: false,
+            reopened: false,
             agent_prompt: false,
             listen_pending: Vec::new(),
             foreground_from_hooks: false,
@@ -388,32 +394,51 @@ impl Entry {
         changed
     }
 
-    /// A hook of `agent` names it in front of this shell row: see `Registry::mark_hook_agent`. True when the row changed.
-    fn mark_hook(&mut self, agent: &str, session_id: Option<&str>) -> bool {
-        // The program names of the supported harnesses (`ADAPTER_EXES` in the manifest). A recognised harness's
-        // hooks mark nothing: Marshell shows no status for one.
-        let Some(program) =
-            crate::profiles::detect::agent_command(agent).filter(|_| crate::agents::recognised::get(agent).is_none())
-        else {
-            return false;
-        };
+    /// The program of `agent` when a hook of its session `session_id` may stand for it running in front of this shell:
+    /// a supported harness (a recognised one's hooks mark nothing, since Marshell shows no status for one), on a Running,
+    /// unpaused row whose launched harness doesn't run, whose shell is not at its prompt (once this process has sent an
+    /// Executed mark, so its prompt state can be trusted: a background `claude -p … &` or a `/clear` after `/exit`
+    /// reports from there), whose foreground names no other agent, and not for a session that ended here.
+    fn hook_in_front(&self, agent: &str, session_id: Option<&str>) -> Option<&'static str> {
+        // The program names of the supported harnesses (`ADAPTER_EXES` in the manifest).
+        let program = crate::profiles::detect::agent_command(agent)
+            .filter(|_| crate::agents::recognised::get(agent).is_none())?;
         let other_agent = self
             .info
             .foreground
             .as_ref()
             .and_then(|f| f.agent.as_deref())
             .is_some_and(|a| a != agent);
-        // The watcher already sees it in front: the watcher, which also sees it leave, keeps the say.
-        let watched = !self.foreground_from_hooks
-            && self.info.foreground.as_ref().and_then(|f| f.agent.as_deref()) == Some(agent);
-        if self.info.state != SessionState::Running
+        let refused = self.info.state != SessionState::Running
             || self.info.paused
             || self.launched_running()
             || (self.executed_seen && matches!(self.info.command, CommandState::Prompt { .. }))
             || (session_id.is_some() && self.ended_session.as_deref() == session_id)
-            || other_agent
-            || watched
-        {
+            || other_agent;
+        (!refused).then_some(program)
+    }
+
+    /// `agent`'s session `session_id` started in this tab (its own start report). A session that ended here may run
+    /// again under its own id (`claude --resume`). On a row whose launched harness has returned to its shell, which
+    /// takes no report (`takes_reports`), the start is never the late word of the harness that left: where a hook may
+    /// stand for `agent` in front of the shell (`hook_in_front`), the row takes this harness's reports from now on,
+    /// before the watcher names it. Changes nothing the row shows.
+    fn session_starts(&mut self, agent: &str, session_id: Option<&str>) {
+        self.ended_session = None;
+        if !self.takes_reports() && self.hook_in_front(agent, session_id).is_some() {
+            self.reopened = true;
+        }
+    }
+
+    /// A hook of `agent` names it in front of this shell row: see `Registry::mark_hook_agent`. True when the row changed.
+    fn mark_hook(&mut self, agent: &str, session_id: Option<&str>) -> bool {
+        let Some(program) = self.hook_in_front(agent, session_id) else {
+            return false;
+        };
+        // The watcher already sees it in front: the watcher, which also sees it leave, keeps the say.
+        let watched = !self.foreground_from_hooks
+            && self.info.foreground.as_ref().and_then(|f| f.agent.as_deref()) == Some(agent);
+        if watched {
             return false;
         }
         let foreground = Some(Foreground {
@@ -512,8 +537,10 @@ impl Entry {
     }
 
     /// Forgets what a harness reported, when it leaves the tab: its live status, its attention, its stuck verdict, its
-    /// output activity, its note, its subagents and a held Done, and that its session started (`session_started`).
+    /// output activity, its note, its subagents and a held Done, that its session started (`session_started`), and the
+    /// reports it took on a row it reopened (`reopened`).
     fn drop_harness_status(&mut self) {
+        self.reopened = false;
         self.info.live = None;
         self.drop_attention();
         self.info.stuck = None;
@@ -529,10 +556,10 @@ impl Entry {
 
     /// Whether a harness's report (a hook's fold) may land on the row: not on one whose launched harness has returned to
     /// its shell while nothing runs in front, where only the late word of the harness that left (a SessionEnd after the
-    /// end mark) could come from. A session started there since (`session_started`, which the harness's leaving
-    /// reset) is a new harness's, before the watcher names it: its reports land.
+    /// end mark) could come from. A new harness's session that started in front of the shell since (`reopened`) is one
+    /// the watcher has not named yet: its reports land.
     fn takes_reports(&self) -> bool {
-        !(self.info.agent.is_some() && self.harness_exited && self.info.harness.is_none() && !self.session_started)
+        !(self.info.agent.is_some() && self.harness_exited && self.info.harness.is_none() && !self.reopened)
     }
 
     /// Takes away the agent a hook named: the foreground, and the status that agent reported. False when no hook
@@ -865,11 +892,10 @@ impl Registry {
         }
     }
 
-    /// True while an agent's report for the tab has somewhere to fold: an open row, or the shell panel's shell. Each
-    /// writer of a report then checks that the row takes one (`Entry::takes_reports`): a SessionStart must still reach
-    /// `follow_subagent_wait`, which reopens a row that doesn't.
+    /// True while an agent's report for the tab has somewhere to fold: an open row, or the shell panel's shell. Not a
+    /// row whose launched harness returned to its shell while nothing runs in front (`Entry::takes_reports`).
     pub fn folds_live(&self, tab_id: &str) -> bool {
-        self.state.lock().unwrap().reported_mut(tab_id).is_some()
+        self.state.lock().unwrap().folding_mut(tab_id).is_some()
     }
 
     /// Adds the saved tabs as Ended rows, in the given order, with their tab ids and their last current directories.
@@ -954,6 +980,7 @@ impl Registry {
                 progress_hold: false,
                 displaced_by: None,
                 harness_exited: false,
+                reopened: false,
                 agent_prompt: false,
                 listen_pending: Vec::new(),
                 foreground_from_hooks: false,
@@ -1278,12 +1305,15 @@ impl Registry {
         )
     }
 
-    /// A SessionStart came from this tab: whatever session ended here before may run again (`claude --resume` keeps its
-    /// id), so `mark_hook_agent` no longer refuses it.
-    pub fn forget_ended_session(&self, tab_id: &str) {
+    /// A main session of `agent` started in this tab (its session-start hook event), before any report of it folds:
+    /// whatever session ended here before may run again (`claude --resume` keeps its id), so `mark_hook_agent` no longer
+    /// refuses it, and a tab whose launched harness has returned to its shell takes this new harness's reports before
+    /// the watcher names it (`Entry::session_starts`). Names no harness: the watcher, or `mark_hook_agent` where it
+    /// can't see, does that. Changes nothing the row shows, so nothing is broadcast.
+    pub fn session_started_in(&self, tab_id: &str, agent: &str, session_id: Option<&str>) {
         let mut state = self.state.lock().unwrap();
         if let Some(entry) = state.open.iter_mut().find(|e| e.info.tab_id == tab_id) {
-            entry.ended_session = None;
+            entry.session_starts(agent, session_id);
         }
     }
 
@@ -1334,8 +1364,7 @@ impl Registry {
         };
         let changed = match report {
             HarnessReport::Started { agent, session_id, dir } => {
-                // A session that ended here may run again under its own id (`claude --resume`).
-                entry.ended_session = None;
+                entry.session_starts(agent, session_id);
                 entry.harness_runs(agent, session_id, dir)
             }
             HarnessReport::Running { agent, session_id, dir } => entry.harness_runs(agent, session_id, dir),
@@ -1663,10 +1692,17 @@ impl Registry {
         // The command is over or the prompt is back: whatever ran is gone.
         let command_ended = matches!(mark, Mark::Finished(_) | Mark::PromptStart);
         let hook_agent_cleared = command_ended && entry.drop_hook_agent();
-        let cleared = (command_ended && entry.info.foreground.take().is_some()) | hook_agent_cleared;
+        let mut cleared = (command_ended && entry.info.foreground.take().is_some()) | hook_agent_cleared;
         if cleared {
             entry.follow_harness();
             entry.drop_activity_without_agent();
+        }
+        // A harness that reopened the row (`Entry::session_starts`) ran in this command, and leaves with it, its reports
+        // too: what it says later finds a row that takes none.
+        if command_ended && entry.reopened && entry.info.harness.is_none() {
+            let before = entry.info.clone();
+            entry.drop_harness_status();
+            cleared |= entry.info != before;
         }
         if matches!(mark, Mark::Executed) {
             entry.executed_seen = true;
@@ -1826,12 +1862,7 @@ impl Registry {
         use crate::agents::claude::status::{WAITING_PHRASE, running_subagents};
 
         let mut state = self.state.lock().unwrap();
-        // A main session's SessionStart, never the late word of a harness that left: it reopens a row that takes no
-        // reports (`Entry::takes_reports`), before the watcher names the new harness.
-        let starts = body.get("agent_id").is_none()
-            && body.get("hook_event_name").and_then(serde_json::Value::as_str) == Some("SessionStart");
-        if let Some(entry) = state.reported_mut(tab_id)
-            && (entry.takes_reports() || starts)
+        if let Some(entry) = state.folding_mut(tab_id)
             && entry.info.state == SessionState::Running
             && matches!(entry.info.harness.as_deref(), None | Some("claude"))
         {
@@ -3702,6 +3733,7 @@ mod tests {
 
         // A Claude typed into the shell starts a session before the watcher names it: a SessionStart is never the late
         // word of the harness that left, so the row takes its reports from then on, and fill no longer waits for one.
+        reg.session_started_in("a", "claude", Some("s2"));
         reg.follow_subagent_wait("a", &event("SessionStart"));
         assert!(reg.session_started("a"));
         report(&reg);

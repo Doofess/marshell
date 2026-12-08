@@ -480,19 +480,48 @@ fn is_qwen_script(parts: &[String]) -> bool {
     matches!(*file, "cli.js" | "cli-entry.js") && folders.ends_with(&["qwen-code", "lib"])
 }
 
-/// The agent a typed command line or a foreground process chain (outermost first) runs, if any: the outermost one,
-/// the first agent the shell started, since an agent below it is its child (a `codex exec` its Bash tool runs).
-/// What was typed is what the shell started, so it goes first: an npm agent runs as `node`, which the chain can't name.
-/// Then the chain, outermost process first.
+/// The agent a foreground process chain (outermost first) or a typed command line runs, if any: the outermost one, the
+/// first agent the shell started, since an agent below it is its child (a `codex exec` its Bash tool runs).
+/// - The shell's own child names an agent: that one runs in front, whatever the line typed before it (after
+///   `codex "fix the tests"; claude`, Claude).
+/// - Else what was typed, which the shell started: an npm agent runs as `node`, which the chain can't name.
+/// - Else the chain's deeper processes, outermost first.
 pub fn agent_in(agents: &Agents, chain: &[String], command_line: Option<&str>) -> Option<String> {
+    let in_chain = || chain.iter().find_map(|name| agents.agent_of_exe(name));
+    if let Some(agent) = chain.first().and_then(|name| agents.agent_of_exe(name)) {
+        return Some(agent);
+    }
     let typed = command_line.and_then(|line| {
-        let program = program_of(line)?;
-        agents
-            .agent_of_exe(&program)
-            .or_else(|| agents.agent_of_package(&program))
-            .or_else(|| agent_of_node_argv(&words(line)).map(String::from))
+        statements(line).into_iter().find_map(|statement| {
+            let program = program_of(statement)?;
+            agents
+                .agent_of_exe(&program)
+                .or_else(|| agents.agent_of_package(&program))
+                .or_else(|| agent_of_node_argv(&words(statement)).map(String::from))
+        })
     });
-    typed.or_else(|| chain.iter().find_map(|name| agents.agent_of_exe(name)))
+    typed.or_else(in_chain)
+}
+
+/// The statements of a command line, first to last: its parts between `;`, `&` and `|` (and so `&&` and `||`) outside
+/// single and double quotes, each running a program of its own (`Set-Location C:\dev; claude`). A pwsh call operator
+/// (`& 'C:\a b\claude.cmd'`) splits off only an empty part before its program.
+fn statements(line: &str) -> Vec<&str> {
+    let (mut out, mut start, mut quote) = (Vec::new(), 0, None);
+    for (i, c) in line.char_indices() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(c),
+            (None, ';' | '&' | '|') => {
+                out.push(&line[start..i]);
+                start = i + c.len_utf8();
+            }
+            (None, _) => {}
+        }
+    }
+    out.push(&line[start..]);
+    out
 }
 
 /// Which conversation a resumed agent should pick up.
@@ -2191,6 +2220,32 @@ mod tests {
         );
         // A typed command that names no agent leaves it to the chain.
         assert_eq!(agent(&["node", "codex"], Some("pnpm dev")).as_deref(), Some("codex"));
+        // The shell's own child names a harness: that one runs in front, whatever the line typed before it. After
+        // `codex "fix the tests"; claude` Codex has exited and Claude runs.
+        assert_eq!(
+            agent(&["claude"], Some(r#"codex "fix the tests"; claude"#)).as_deref(),
+            Some("claude")
+        );
+        assert_eq!(agent(&["claude", "codex"], Some("codex")).as_deref(), Some("claude"));
+        // Each statement of the typed line runs a program of its own: an npm Claude after a `Set-Location`, or a `cd`
+        // in cmd or a shell.
+        for line in [
+            r"Set-Location C:\dev\Airport; claude",
+            r"cd C:\dev\Airport && claude --resume",
+            r"cd C:\dev\Airport & claude",
+            "git pull || claude",
+        ] {
+            assert_eq!(agent(&["node"], Some(line)).as_deref(), Some("claude"), "{line}");
+        }
+        // A harness's name in a string or an argument runs nothing.
+        for line in [
+            "echo claude; ls",
+            r#"git commit -m "fix claude; codex""#,
+            "Write-Host 'a & claude'",
+            "pwsh -c claude",
+        ] {
+            assert_eq!(agent(&["node"], Some(line)), None, "{line}");
+        }
         // Shipped-only agents don't know the own one.
         assert_eq!(super::agent_in(&Agents::shipped(), &chain(&["my agent"]), None), None);
     }
