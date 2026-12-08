@@ -360,6 +360,94 @@ async fn hook_reports_and_the_watcher_arriving_together_agree() {
     assert_eq!(back["current_dir"], running["cwd"], "{back}");
 }
 
+/// The command line a shell reports (OSC 633;E) is text, which any program can print: it never names the tab's harness,
+/// only what runs does. `pnpm test && claude` names nothing while the tests run (here a stand-in that is no harness
+/// reports that line and runs), and a line that names a harness names nothing while nothing runs.
+#[tokio::test]
+async fn a_reported_command_line_never_names_the_harness() {
+    let home = tempfile::tempdir().unwrap();
+    let fake = env!("CARGO_BIN_EXE_fake-agent");
+    let profiles = vec![
+        // cmd runs the stand-in, which reports the line, marks the command running and runs 2 s.
+        cmd_running("Command Prompt", format!("{fake} cmdline pnpm test ^&^& claude")),
+        // The tab's own program prints a line that names Claude Code, and nothing runs in front of it.
+        common::family_profile(
+            "printer",
+            vec![fake.into(), "emit".into(), "\x1b]633;E;claude\x07".into()],
+            ShellFamily::Posix,
+        ),
+    ];
+    let st = state_in(home.path(), profiles);
+    let app = router(st.clone());
+    let work = tempfile::tempdir().unwrap();
+    let tests = open(&app, "Command Prompt", work.path(), serde_json::json!({})).await;
+    let printer = open(&app, "printer", work.path(), serde_json::json!({})).await;
+
+    let during = until_row(&app, &tests, "the watcher read the stand-in", |r| {
+        r["foreground"]["program"] == "fake-agent"
+    })
+    .await;
+    let idle = until_row(&app, &printer, "the watcher read the printed line", |r| {
+        r["foreground"]["command_line"] == "claude"
+    })
+    .await;
+    stop(&st, &tests);
+    stop(&st, &printer);
+    assert_eq!(during["foreground"]["command_line"], "pnpm test && claude", "{during}");
+    assert!(during["harness"].is_null(), "{during}");
+    assert!(during["foreground"]["agent"].is_null(), "{during}");
+    assert_eq!(during["name"], "Command Prompt", "{during}");
+    assert!(idle["harness"].is_null(), "{idle}");
+    assert!(idle["foreground"]["agent"].is_null(), "{idle}");
+}
+
+/// Fails unless the real `node`, which an npm-installed harness runs as, is on this PC's PATH: cmd finds it there by name
+/// (its folder may hold a space cmd would split).
+fn assert_node_on_path() {
+    let found = std::env::var_os("PATH")
+        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join("node.exe").is_file()));
+    assert!(found, "node.exe on PATH");
+}
+
+/// An npm Claude Code runs as `node …\@anthropic-ai\claude-code\cli.js`, which names no harness by its program: its own
+/// command line's script does. Its Bash tool's `codex exec` below it is its child, so the row stays Claude Code's.
+/// Here the script is a stand-in at that path (it starts the Codex copy and waits), run by the real node.
+#[tokio::test]
+async fn an_npm_harness_running_another_below_it_names_the_row() {
+    let home = tempfile::tempdir().unwrap();
+    // Under the target folder, whose path has no space for cmd to split.
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let package = dir.path().join(r"node_modules\@anthropic-ai\claude-code");
+    std::fs::create_dir_all(&package).unwrap();
+    let script = package.join("cli.js");
+    std::fs::write(
+        &script,
+        "require('child_process').spawn(process.argv[2], ['sleep'], { stdio: 'ignore' });\n\
+         setTimeout(() => {}, 60000);\n",
+    )
+    .unwrap();
+    let codex = dir.path().join(CODEX_COPY);
+    std::fs::copy(env!("CARGO_BIN_EXE_fake-agent"), &codex).unwrap();
+    assert_node_on_path();
+    let line = format!("node {} {}", text(&script), text(&codex));
+    let st = state_in(home.path(), vec![cmd_running("Command Prompt", line)]);
+    let app = router(st.clone());
+    let tab = open(&app, "Command Prompt", dir.path(), serde_json::json!({})).await;
+
+    let running = until_row(&app, &tab, "the watcher read Codex below node", |r| {
+        r["foreground"]["program"] == "codex-marshell-test"
+    })
+    .await;
+    // A few more readings: it stays.
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    let later = row(&app, &tab).await;
+    stop(&st, &tab);
+    remove(dir).await;
+    assert_eq!(running["harness"], "claude", "{running}");
+    assert_eq!(running["name"], "Claude Code", "{running}");
+    assert_eq!(later["harness"], "claude", "{later}");
+}
+
 /// A name the person typed in the launcher stays while a harness runs in the tab, and after.
 #[tokio::test]
 async fn a_typed_name_is_never_replaced() {

@@ -935,14 +935,6 @@ impl Session {
     pub fn foreground_argv(&self) -> Option<Vec<String>> {
         argv_of(&self.foreground_chain_pids()?)
     }
-
-    /// The chain's names and the deepest process's words from one read of the process list. Blocking.
-    pub fn foreground_reading(&self) -> (Option<Vec<String>>, Option<Vec<String>>) {
-        match self.foreground_chain_pids() {
-            Some(chain) => (Some(names_of(&chain)), argv_of(&chain)),
-            None => (None, None),
-        }
-    }
 }
 
 fn names_of(chain: &[(u32, String)]) -> Vec<String> {
@@ -951,8 +943,7 @@ fn names_of(chain: &[(u32, String)]) -> Vec<String> {
 
 fn argv_of(chain: &[(u32, String)]) -> Option<Vec<String>> {
     let (pid, _) = chain.last()?;
-    let argv = super::split_args(&super::command_line(*pid)?);
-    (!argv.is_empty()).then_some(argv)
+    super::process_argv(*pid)
 }
 
 #[cfg(windows)]

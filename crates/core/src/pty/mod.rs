@@ -159,6 +159,13 @@ pub(crate) fn command_line(pid: u32) -> Option<String> {
     }
 }
 
+/// The words of process `pid`'s own command line (`command_line`, split by `split_args`), or `None` where it cannot be
+/// read or is empty. Blocking.
+pub(crate) fn process_argv(pid: u32) -> Option<Vec<String>> {
+    let argv = split_args(&command_line(pid)?);
+    (!argv.is_empty()).then_some(argv)
+}
+
 /// The words of a command line from `command_line`: the `CommandLineToArgvW` rules on Windows, whitespace elsewhere.
 pub(crate) fn split_args(line: &str) -> Vec<String> {
     #[cfg(windows)]
