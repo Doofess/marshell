@@ -20,18 +20,29 @@ export type SessionInfo = { tab_id: string, name: string,
 /**
  * "claude", "codex" or "antigravity". None means a plain shell.
  */
-agent: string | null, profile_id: string, cwd: string, 
+agent: string | null, profile_id: string, 
+/**
+ * The launch directory: where the tab's process started. It never follows a `cd`; `current_dir` does.
+ */
+cwd: string, 
+/**
+ * The current directory: where the tab is now, exactly as its shell last reported it (a WSL or Git Bash shell
+ * writes a POSIX path), and `cwd` while it has reported none. The core always sets it, and each change is pushed
+ * with the session list. A remote shell's report (over `ssh`) never moves it. A restart of the app lists a saved
+ * tab in its last current directory; a new process in the tab starts it again where that process starts. Absent
+ * only from an app from before it, which reads as `cwd`.
+ */
+current_dir?: string, 
 /**
  * The git repo root of `cwd` (the main checkout, for a task worktree), or `cwd` itself outside git.
  */
 project: string, 
 /**
- * The folder the shell last reported (or `cwd`, while it has reported none) relative to `project`, for telling
- * terminals of one name apart. Empty at the project's own folder
- * (and with no project). Below the project it is the rest of the path, in `cwd`'s own style of separators
+ * `current_dir` relative to `project`, for telling terminals of one name apart. Empty at the project's own folder
+ * (and with no project). Below the project it is the rest of the path, in `current_dir`'s own style of separators
  * (`src\api`, or `src/api` for a WSL terminal), with no leading or trailing separator. Outside the project's
- * folder (a terminal that left its repository, or a linked worktree elsewhere) it is `cwd` in full. An app from
- * before it sends none, which reads as empty.
+ * folder (a terminal that left its repository, or a linked worktree elsewhere) it is `current_dir` in full. An app
+ * from before it sends none, which reads as empty.
  */
 subfolder: string, 
 /**

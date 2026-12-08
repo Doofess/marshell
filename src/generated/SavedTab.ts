@@ -8,7 +8,16 @@ export type SavedTab = { tab_id: string, name: string,
 /**
  * "claude", "codex" or "antigravity". None means a plain shell.
  */
-agent: string | null, profile_id: string, cwd: string, 
+agent: string | null, profile_id: string, 
+/**
+ * The launch directory.
+ */
+cwd: string, 
+/**
+ * The tab's current directory when it was saved (`SessionInfo::current_dir`): a restart lists the tab there. A
+ * layout.json from before this field existed has none, which reads as `cwd`.
+ */
+current_dir?: string, 
 /**
  * The mode it started in. A layout.json from before this field existed reads as None.
  */

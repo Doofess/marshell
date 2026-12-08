@@ -720,7 +720,9 @@ pub(super) async fn spawn_into_map(
         Some(EndMarked { argv, secret }) => (argv, Some(secret)),
         None => (run.argv, None),
     };
-    // Every session passes on terminal notifications and bells; only one with shell integration has prompt marks.
+    // Every session passes on terminal notifications, bells and directory reports (a shell Marshell has no script for
+    // may report its own, as the session's `current_cwd` already takes); only one with shell integration has prompt
+    // marks.
     let on_mark: Option<crate::pty::MarkCallback> = {
         let registry = st.0.registry.clone();
         let wake = st.0.foreground_wake.clone();
@@ -736,7 +738,12 @@ pub(super) async fn spawn_into_map(
                 }
                 return;
             }
-            if !marks && !matches!(mark, crate::pty::Mark::Notify(_) | crate::pty::Mark::Bell) {
+            if !marks
+                && !matches!(
+                    mark,
+                    crate::pty::Mark::Notify(_) | crate::pty::Mark::Bell | crate::pty::Mark::Cwd(_)
+                )
+            {
                 return;
             }
             let started = mark == crate::pty::Mark::Executed;

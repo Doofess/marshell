@@ -146,8 +146,8 @@ pub struct Entry {
 }
 
 impl Entry {
-    /// A Running entry for a process `relaunch` started, with nothing reported yet. `reported`: the folder its shell
-    /// last reported, where the folder starts instead of the start folder.
+    /// A Running entry for a process `relaunch` started, with nothing reported yet. `reported`: the directory its shell
+    /// last reported, where the current directory starts instead of the launch directory.
     fn running(
         tab_id: &str,
         relaunch: Relaunch,
@@ -156,20 +156,17 @@ impl Entry {
         setup: Option<SetupResult>,
         reported: Option<&str>,
     ) -> Self {
-        let project = crate::projects::project_of(&relaunch.cwd);
-        let subfolder = match reported {
-            Some(reported) => crate::projects::reported_subfolder(reported, &project),
-            None => crate::projects::subfolder_of(&relaunch.cwd, &project),
-        };
-        Entry {
+        let current = reported.unwrap_or(&relaunch.cwd).to_string();
+        let mut entry = Entry {
             info: SessionInfo {
                 tab_id: tab_id.to_string(),
                 name: relaunch.name.clone(),
                 agent: relaunch.agent.clone(),
                 profile_id: relaunch.profile_id.clone(),
                 cwd: relaunch.cwd.clone(),
-                subfolder,
-                project,
+                current_dir: None,
+                subfolder: String::new(),
+                project: crate::projects::project_of(&relaunch.cwd),
                 mode: relaunch.mode,
                 preset: relaunch.preset.clone(),
                 state: SessionState::Running,
@@ -207,7 +204,19 @@ impl Entry {
             executed_seen: false,
             ended_session: None,
             turn_state: Default::default(),
+        };
+        entry.set_current_dir(&current);
+        entry
+    }
+
+    /// The one writer of the tab's current directory, and of the subfolder read from it. True when the row changed.
+    fn set_current_dir(&mut self, dir: &str) -> bool {
+        if self.info.current_dir.as_deref() == Some(dir) {
+            return false;
         }
+        self.info.subfolder = crate::projects::reported_subfolder(dir, &self.info.project);
+        self.info.current_dir = Some(dir.to_string());
+        true
     }
 
     /// True for a row the output watcher fills: Running, not paused, without live status, and an
@@ -523,7 +532,7 @@ impl Registry {
         self.tx.send_replace(state.snapshot());
     }
 
-    /// Adds the saved tabs as Ended rows, in the given order, with their tab ids.
+    /// Adds the saved tabs as Ended rows, in the given order, with their tab ids and their last current directories.
     /// Nothing is started.
     /// `relaunch_of` says how each tab would be started again. A recognised harness's tab keeps no mode (an older
     /// launcher saved one): Marshell starts one as its plain command.
@@ -539,14 +548,15 @@ impl Registry {
             let mode = tab.mode.filter(|_| !recognised);
             let mut spec = relaunch_of(tab);
             spec.mode = spec.mode.filter(|_| !recognised);
-            state.open.push(Entry {
+            let mut entry = Entry {
                 info: SessionInfo {
                     tab_id: tab.tab_id.clone(),
                     name: tab.name.clone(),
                     agent: tab.agent.clone(),
                     profile_id: tab.profile_id.clone(),
                     cwd: tab.cwd.clone(),
-                    subfolder: crate::projects::subfolder_of(&tab.cwd, &project),
+                    current_dir: None,
+                    subfolder: String::new(),
                     project,
                     mode,
                     preset: tab.preset.clone(),
@@ -585,7 +595,10 @@ impl Registry {
                 executed_seen: false,
                 ended_session: None,
                 turn_state: Default::default(),
-            });
+            };
+            // The tab comes back where it was, not where it started.
+            entry.set_current_dir(tab.current_dir.as_deref().unwrap_or(&tab.cwd));
+            state.open.push(entry);
         }
         self.tx.send_replace(state.snapshot());
     }
@@ -602,6 +615,7 @@ impl Registry {
                 agent: e.info.agent.clone(),
                 profile_id: e.info.profile_id.clone(),
                 cwd: e.info.cwd.clone(),
+                current_dir: e.info.current_dir.clone(),
                 mode: e.info.mode,
                 muted: e.info.muted,
                 elevated: e.info.elevated,
@@ -637,8 +651,9 @@ impl Registry {
         entry.executed_seen = false;
         entry.ended_session = None;
         entry.clear_live();
-        // The new shell starts in the start folder; the old one's reported folder goes with it.
-        entry.info.subfolder = crate::projects::subfolder_of(&entry.spec.cwd, &entry.info.project);
+        // The new shell starts in the launch directory; the old one's current directory goes with it.
+        let launch = entry.spec.cwd.clone();
+        entry.set_current_dir(&launch);
         entry.generation = generation;
         entry.session_started = false;
         // The new process starts its harness again.
@@ -681,8 +696,9 @@ impl Registry {
         entry.executed_seen = false;
         entry.ended_session = None;
         entry.clear_live();
-        // As in `begin_resume`: the new shell starts in the start folder.
-        entry.info.subfolder = crate::projects::subfolder_of(&entry.spec.cwd, &entry.info.project);
+        // As in `begin_resume`: the new shell starts in the launch directory.
+        let launch = entry.spec.cwd.clone();
+        entry.set_current_dir(&launch);
         entry.generation = generation;
         entry.session_started = false;
         // The new process starts its harness again.
@@ -1235,11 +1251,9 @@ impl Registry {
             return;
         }
         if let Mark::Cwd(path) = &mark {
-            // The folder the shell reports is where it is now, so a repeated name's folder follows it. A shell that
-            // never reports one keeps the folder it started in.
-            let subfolder = crate::projects::reported_subfolder(path, &entry.info.project);
-            if entry.info.subfolder != subfolder {
-                entry.info.subfolder = subfolder;
+            // The directory the shell reports is where the tab is now. A shell that never reports one stays in its
+            // launch directory. A remote shell's report (`Mark::Remote`) is not this PC's directory and moves nothing.
+            if entry.set_current_dir(path) {
                 self.tx.send_replace(state.snapshot());
             }
             return;
@@ -2430,6 +2444,7 @@ mod tests {
             agent: Some("claude".into()),
             profile_id: "pwsh".into(),
             cwd: "C:/work".into(),
+            current_dir: None,
             mode: None,
             muted: false,
             elevated: false,

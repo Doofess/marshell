@@ -1117,6 +1117,7 @@ mod tests {
             agent: None,
             profile_id: "p".into(),
             cwd: repo.join("sub").to_string_lossy().into_owned(),
+            current_dir: None,
             project: repo.to_string_lossy().into_owned(),
             subfolder: String::new(),
             mode: None,

@@ -811,6 +811,7 @@ mod tests {
             agent: Some("claude".into()),
             profile_id: "p".into(),
             cwd: String::new(),
+            current_dir: None,
             project: "C:/work/app".into(),
             subfolder: String::new(),
             mode: None,

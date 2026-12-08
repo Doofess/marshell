@@ -206,6 +206,7 @@ mod tests {
             agent: None,
             profile_id: "p".into(),
             cwd: String::new(),
+            current_dir: None,
             project: project.into(),
             subfolder: String::new(),
             mode: None,

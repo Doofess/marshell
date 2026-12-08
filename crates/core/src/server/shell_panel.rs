@@ -112,6 +112,7 @@ impl AppState {
             agent: None,
             profile_id,
             subfolder: crate::projects::subfolder_of(&cwd, &project),
+            current_dir: Some(cwd.clone()),
             cwd,
             project,
             mode: None,

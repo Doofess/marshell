@@ -127,6 +127,7 @@ mod tests {
                 agent: Some("claude".into()),
                 profile_id: "p".into(),
                 cwd: String::new(),
+                current_dir: None,
                 project: String::new(),
                 subfolder: String::new(),
                 mode: None,

@@ -2115,6 +2115,7 @@ async fn a_cleanup_keeps_the_images_of_a_tab_restored_from_the_last_run() {
         agent: None,
         profile_id: "printer".into(),
         cwd: env.work.path().to_string_lossy().into_owned(),
+        current_dir: None,
         mode: None,
         muted: false,
         elevated: false,

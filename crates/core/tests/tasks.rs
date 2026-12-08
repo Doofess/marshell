@@ -1456,6 +1456,7 @@ async fn remove_closes_sessions_and_deletes_everything() {
         agent: None,
         profile_id: "sleeper".into(),
         cwd: task.path.clone(),
+        current_dir: None,
         mode: None,
         muted: false,
         elevated: false,
