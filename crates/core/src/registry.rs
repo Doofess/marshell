@@ -372,15 +372,15 @@ impl Entry {
     }
 
     /// `agent`'s own report says it runs in this tab, in session `session_id`, working in `dir` if the report names
-    /// one. On a shell row it names the harness as `mark_hook` says; on a row whose launched harness runs, only that
-    /// harness's report counts. The directory counts while `agent` is the row's harness, and not for a session that has
-    /// ended. True when the row changed.
-    fn harness_runs(&mut self, agent: &str, session_id: Option<&str>, dir: Option<&str>) -> bool {
+    /// one. With `names`, on a shell row it names the harness as `mark_hook` says; on a row whose launched harness runs,
+    /// only that harness's report counts. The directory counts while `agent` is the row's harness, and not for a session
+    /// that has ended. True when the row changed.
+    fn harness_runs(&mut self, agent: &str, session_id: Option<&str>, dir: Option<&str>, names: bool) -> bool {
         if self.info.state != SessionState::Running || self.info.paused {
             return false;
         }
         let mut changed = false;
-        if !self.launched_running() {
+        if names && !self.launched_running() {
             changed |= self.mark_hook(agent, session_id);
         }
         let ended = session_id.is_some() && self.ended_session.as_deref() == session_id;
@@ -1342,6 +1342,20 @@ impl Registry {
     /// A report is untrusted (ADR 0008): a directory that is empty or not clean text (`osc133::is_clean`, a shell's
     /// report's rule) is no directory, though the rest of the report stands.
     pub fn report_harness(&self, tab_id: &str, report: HarnessReport<'_>) -> bool {
+        self.report(tab_id, report, true)
+    }
+
+    /// `report_harness` for a tab whose processes the foreground watcher reads (any tab but a WSL one): only what runs
+    /// names a tab's harness, and there the watcher sees what runs, so the report names none. Its start, its end and the
+    /// directory it reports count as `report_harness`'s do, the directory once the watcher or the launch names `agent`. A
+    /// hook's mark there could outlive its harness: the watcher leaves a hook's mark alone (`set_foreground`), and
+    /// neither a cmd shell nor a launched tab's shell sends the prompt mark that takes one.
+    pub fn report_watched_harness(&self, tab_id: &str, report: HarnessReport<'_>) -> bool {
+        self.report(tab_id, report, false)
+    }
+
+    /// `report_harness`, where `names` says whether a running harness's report may name a shell row's harness.
+    fn report(&self, tab_id: &str, report: HarnessReport<'_>, names: bool) -> bool {
         fn clean(dir: Option<&str>) -> Option<&str> {
             dir.filter(|d| !d.is_empty() && crate::pty::osc133::is_clean(d))
         }
@@ -1365,9 +1379,9 @@ impl Registry {
         let changed = match report {
             HarnessReport::Started { agent, session_id, dir } => {
                 entry.session_starts(agent, session_id);
-                entry.harness_runs(agent, session_id, dir)
+                entry.harness_runs(agent, session_id, dir, names)
             }
-            HarnessReport::Running { agent, session_id, dir } => entry.harness_runs(agent, session_id, dir),
+            HarnessReport::Running { agent, session_id, dir } => entry.harness_runs(agent, session_id, dir, names),
             HarnessReport::Ended { agent, session_id } => entry.harness_ended(agent, session_id).1,
         };
         if changed {

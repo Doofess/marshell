@@ -20,9 +20,12 @@ use std::path::{Path, PathBuf};
 /// The one named hook in `hooks.json` that holds Marshell's entries.
 pub const HOOK_NAME: &str = "marshell";
 
-/// The events whose hooks carry live status, in the order they are installed. `PreToolUse` is
-/// Marshell's approve entry, or with approve off an event entry, so it is not in this list.
-pub const STATUS_EVENTS: [&str; 4] = ["PostToolUse", "PreInvocation", "PostInvocation", "Stop"];
+/// The events whose hooks carry live status, and the tab's harness, in the order they are installed. `PreToolUse` is
+/// Marshell's approve entry, or with approve off an event entry, so it is not in this list. `SessionStart` fires once at
+/// a new conversation's first prompt, and not for one `--conversation` resumes
+/// (`docs/research/2026-10-26-antigravity-hooks.md` A1, A8). No hook for a conversation's end is documented or was
+/// observed (`docs/research/2026-10-15-local-install-check.md` §5).
+pub const STATUS_EVENTS: [&str; 5] = ["SessionStart", "PostToolUse", "PreInvocation", "PostInvocation", "Stop"];
 
 const AGENT: &str = "antigravity";
 const AGENT_NAME: &str = "Antigravity";
@@ -827,6 +830,33 @@ mod tests {
                 e.path == chain_file(&home).to_string_lossy()
             );
         }
+    }
+
+    /// agy's `SessionStart` is its one report that a new conversation started in a tab: a tab whose launched harness
+    /// returned to its shell takes agy's reports from it on, as it does Claude Code's and Codex's. A setup from before it
+    /// lacks the entry, so it reads as partial, and the setup offers to add it.
+    #[test]
+    fn the_status_entries_include_session_start() {
+        let home = real_home();
+        let (_, installed) = install(&Files::default(), &STATUS, &home);
+        let hook = &installed.hooks_value()[HOOK_NAME];
+        let list = hook["SessionStart"].as_array().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(
+            command_of(&list[0]),
+            hook_command(&home, "event", "SessionStart").unwrap()
+        );
+        assert_eq!(list[0]["timeout"], 5);
+
+        let mut older = installed.hooks_value();
+        older[HOOK_NAME].as_object_mut().unwrap().shift_remove("SessionStart");
+        let found = inspect(
+            Some(&older),
+            Some(&installed.settings_value()),
+            Some(&installed.chain_value()),
+            &home,
+        );
+        assert_eq!(found.install, HookInstall::Partial);
     }
 
     #[test]
