@@ -73,7 +73,7 @@ A tag `v0.1.0-alpha.N` starts the release workflow (`.github/workflows/release.y
 
 ## Gotchas
 
-- The code calls a terminal a session or a tab (`SessionInfo`, `tab_id`, `/v1/sessions`), on purpose: `docs/adr/0002-code-keeps-session-and-tab-names.md`.
+- The code calls a tab a session in places (`SessionInfo`, `/v1/sessions`), on purpose, and new code says tab, as `tab_id` does: `docs/adr/0002-code-keeps-session-and-tab-names.md` and `docs/adr/0006-marshell-is-a-terminal-and-its-items-are-tabs.md`.
 - xterm.js 6 on Windows: Ctrl+V reaches the CLI as ^V and fires no paste event, and Ctrl+Shift+V is the terminal's paste.
 - Enabling Tauri's native file drop disables in-page HTML5 drag and drop on Windows.
 - The webview's CSP allows only the app and loopback. A request to anywhere else is blocked in dev and in the build, and shows only as a CSP error in the webview console.

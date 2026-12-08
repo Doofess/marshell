@@ -27,10 +27,13 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("../design/Colours.stories", () => ({ default: { title: "Design / Colours" }, Palette: { render: () => null } }));
 vi.setConfig({ testTimeout: 30_000 });
 
-/** The words GLOSSARY.md avoids for terminals, own agents and policy settings, and what each is guarded against. */
+/**
+ * The on-screen wording from before ADR 0006, guarded until #397, the rename slice, which updates this list: the screen
+ * says terminal where the glossary now says tab. The glossary still avoids the other words.
+ */
 const AVOIDED: Array<[string, RegExp]> = [
   ["Custom agent", /custom agent/i],
-  ["tab for a terminal", /\btabs?\b/i],
+  ["tab, where the screen says terminal", /\btabs?\b/i],
   ["Go to session", /go to session/i],
   ["Managed for policy settings", /\bmanaged\b/i],
 ];
