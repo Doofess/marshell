@@ -93,7 +93,7 @@ pub(super) fn assess(
     session: &crate::pty::Session,
     hooks: Option<HookInstall>,
 ) -> Assessed {
-    let hooked = claude_hooked(row.agent.as_deref(), row.status_note.as_deref(), hooks);
+    let hooked = claude_hooked(row.harness.as_deref(), row.status_note.as_deref(), hooks);
     let started = st.registry().session_started(tab);
     let found = |busy| Assessed {
         busy: Some(busy),
@@ -156,7 +156,7 @@ pub(super) async fn busy(
     row: &SessionInfo,
     session: &crate::pty::Session,
 ) -> Result<Option<Busy>, NotReady> {
-    let hooks = if row.agent.as_deref() == Some("claude") {
+    let hooks = if row.harness.as_deref() == Some("claude") {
         hooks_within(HOOKS_LOOKUP, read_hooks(st)).await?
     } else {
         None
@@ -178,7 +178,7 @@ pub async fn fill(State(st): State<AppState>, Path(tab): Path<String>, Json(req)
     let claude = st
         .registry()
         .row(&tab)
-        .is_some_and(|r| r.agent.as_deref() == Some("claude"));
+        .is_some_and(|r| r.harness.as_deref() == Some("claude"));
     let hooks = if claude {
         let lookup = read_hooks(&st);
         match tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), lookup).await {

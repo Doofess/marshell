@@ -311,6 +311,10 @@ impl Entry {
         };
         let mut changed = false;
         if self.info.harness != harness {
+            // What the harness that leaves reported goes with it, by whatever path it leaves.
+            if self.info.harness.is_some() {
+                self.drop_harness_status();
+            }
             self.info.harness = harness;
             changed = true;
             // A shell row no longer running a harness keeps no output activity.
@@ -437,6 +441,17 @@ impl Entry {
             && self.info.foreground.as_ref().and_then(|f| f.agent.as_deref()) == Some(agent)
             && self.drop_hook_agent();
         let mut changed = cleared;
+        // The watcher named it (or took a hook's mark over): it keeps the harness until it sees the process go, but what
+        // the harness reported goes now. A launched harness's end is folded instead: its row shows Ended.
+        if !cleared
+            && !self.launched_running()
+            && self.info.harness.as_deref() == Some(agent)
+            && self.info.state == SessionState::Running
+        {
+            let before = self.info.clone();
+            self.drop_harness_status();
+            changed |= self.info != before;
+        }
         if self.harness_dir.as_ref().is_some_and(|(a, _)| a == agent) {
             self.harness_dir = None;
             changed |= self.follow_dir();
@@ -492,17 +507,31 @@ impl Entry {
 
     /// `clear_live`, but the ports stay: they belong to the row's shell, not to the agent that reported.
     fn clear_agent_status(&mut self) {
+        self.drop_harness_status();
+        self.displaced_by = None;
+    }
+
+    /// Forgets what a harness reported, when it leaves the tab: its live status, its attention, its stuck verdict, its
+    /// output activity, its note, its subagents and a held Done, and that its session started (`session_started`).
+    fn drop_harness_status(&mut self) {
         self.info.live = None;
         self.drop_attention();
         self.info.stuck = None;
         self.stuck = StuckTracker::default();
         self.info.activity = None;
         self.progress_hold = false;
-        self.displaced_by = None;
         self.info.status_note = None;
         self.running.clear();
         self.waiting = false;
         self.pending_done = None;
+        self.session_started = false;
+    }
+
+    /// Whether a harness's report (a hook's fold) may land on the row: not on one whose launched harness has returned to
+    /// its shell while nothing runs in front, where only the late word of the harness that left (a SessionEnd after the
+    /// end mark) could come from.
+    fn takes_reports(&self) -> bool {
+        !(self.info.agent.is_some() && self.harness_exited && self.info.harness.is_none())
     }
 
     /// Takes away the agent a hook named: the foreground, and the status that agent reported. False when no hook
@@ -615,6 +644,19 @@ impl State {
             .iter_mut()
             .chain(self.panel.iter_mut())
             .find(|e| e.info.tab_id == tab_id)
+    }
+
+    /// `reported_mut`, for a harness's report: only a row that takes one (`Entry::takes_reports`).
+    fn folding_mut(&mut self, tab_id: &str) -> Option<&mut Entry> {
+        self.reported_mut(tab_id).filter(|e| e.takes_reports())
+    }
+
+    /// An open row that takes a harness's report (`Entry::takes_reports`).
+    fn open_folding_mut(&mut self, tab_id: &str) -> Option<&mut Entry> {
+        self.open
+            .iter_mut()
+            .find(|e| e.info.tab_id == tab_id)
+            .filter(|e| e.takes_reports())
     }
 
     fn next_generation(&mut self) -> u64 {
@@ -822,9 +864,10 @@ impl Registry {
         }
     }
 
-    /// True while an agent's report for the tab has somewhere to fold: an open row, or the shell panel's shell.
+    /// True while an agent's report for the tab has somewhere to fold: an open row, or the shell panel's shell. Not a
+    /// row whose launched harness returned to its shell while nothing runs in front (`Entry::takes_reports`).
     pub fn folds_live(&self, tab_id: &str) -> bool {
-        self.state.lock().unwrap().reported_mut(tab_id).is_some()
+        self.state.lock().unwrap().folding_mut(tab_id).is_some()
     }
 
     /// Adds the saved tabs as Ended rows, in the given order, with their tab ids and their last current directories.
@@ -1263,7 +1306,26 @@ impl Registry {
     /// (`mark_hook_agent`); on a row whose launched harness runs, only that harness's reports count. While the reporting
     /// harness is the row's, the directory it reports is the tab's current directory, over the shell's; once it ends or
     /// leaves the front, the shell's applies again. Broadcasts only on a change; returns whether the row changed.
+    ///
+    /// A report is untrusted (ADR 0008): a directory that is empty or not clean text (`osc133::is_clean`, a shell's
+    /// report's rule) is no directory, though the rest of the report stands.
     pub fn report_harness(&self, tab_id: &str, report: HarnessReport<'_>) -> bool {
+        fn clean(dir: Option<&str>) -> Option<&str> {
+            dir.filter(|d| !d.is_empty() && crate::pty::osc133::is_clean(d))
+        }
+        let report = match report {
+            HarnessReport::Started { agent, session_id, dir } => HarnessReport::Started {
+                agent,
+                session_id,
+                dir: clean(dir),
+            },
+            HarnessReport::Running { agent, session_id, dir } => HarnessReport::Running {
+                agent,
+                session_id,
+                dir: clean(dir),
+            },
+            ended @ HarnessReport::Ended { .. } => ended,
+        };
         let mut state = self.state.lock().unwrap();
         let Some(entry) = state.open.iter_mut().find(|e| e.info.tab_id == tab_id) else {
             return false;
@@ -1422,7 +1484,7 @@ impl Registry {
     /// Broadcasts only on a change.
     pub fn agent_prompt(&self, tab_id: &str, pending: bool) {
         let mut state = self.state.lock().unwrap();
-        let Some(entry) = state.open.iter_mut().find(|e| e.info.tab_id == tab_id) else {
+        let Some(entry) = state.open_folding_mut(tab_id) else {
             return;
         };
         if entry.info.state != SessionState::Running {
@@ -1643,7 +1705,7 @@ impl Registry {
     pub fn update_live_turn(&self, tab_id: &str, f: impl FnOnce(Option<&LiveStatus>) -> Option<Fold>) {
         let view = self.view_source();
         let mut state = self.state.lock().unwrap();
-        if let Some(entry) = state.reported_mut(tab_id)
+        if let Some(entry) = state.folding_mut(tab_id)
             && entry.info.state == SessionState::Running
             && !entry.runs_recognised()
             && let Some(Fold {
@@ -1665,7 +1727,7 @@ impl Registry {
     /// Feeds a hook event, never a status line, into the session's stuck tracker.
     pub fn stuck_event(&self, tab_id: &str, signal: StuckSignal, now_ms: u64) {
         let mut state = self.state.lock().unwrap();
-        if let Some(entry) = state.open.iter_mut().find(|e| e.info.tab_id == tab_id)
+        if let Some(entry) = state.open_folding_mut(tab_id)
             && entry.info.state == SessionState::Running
         {
             let previous = entry.info.stuck.clone();
@@ -1710,11 +1772,13 @@ impl Registry {
     /// hooks reach any row whose process tree runs `claude`, and another agent's mode isn't theirs.
     pub fn set_live_mode(&self, tab_id: &str, agent: &str, mode: SessionMode) {
         let mut state = self.state.lock().unwrap();
-        // Claude Code's hooks carry the mode, and set only a Claude row's. (Codex's `mode_of` is not applied yet.)
+        // Claude Code's hooks carry the mode, and set only a Claude row's, while the launched Claude runs: once it has
+        // returned to its shell, a Claude typed there is not what Restart starts. (Codex's `mode_of` is not applied yet.)
         if let Some(entry) = state.open.iter_mut().find(|e| e.info.tab_id == tab_id)
             && entry.info.state == SessionState::Running
             && agent == "claude"
-            && entry.info.agent.as_deref() == Some(agent)
+            && entry.launched_running()
+            && entry.info.harness.as_deref() == Some(agent)
             && entry.info.mode != Some(mode)
         {
             entry.info.mode = Some(mode);
@@ -1726,13 +1790,13 @@ impl Registry {
     /// Follows the subagents the agent reports: folds the hook body into the tab's running set and,
     /// when it changed, sets the live status's count to the set's size (and counts a SubagentStop that took
     /// an id out in `subagents_finished`, which the main Stop and SessionEnd never raise). Applied only to an open
-    /// Running row that is Claude's or a plain shell's (where `claude` was typed), never another
-    /// agent's. Broadcasts once per change.
+    /// Running row whose harness (`harness`) is Claude, or none yet (a shell where `claude` was typed, before the
+    /// watcher saw it), never another agent's. Broadcasts once per change.
     pub fn update_subagents(&self, tab_id: &str, body: &serde_json::Value) {
         let mut state = self.state.lock().unwrap();
-        if let Some(entry) = state.reported_mut(tab_id)
+        if let Some(entry) = state.folding_mut(tab_id)
             && entry.info.state == SessionState::Running
-            && matches!(entry.info.agent.as_deref(), None | Some("claude"))
+            && matches!(entry.info.harness.as_deref(), None | Some("claude"))
             && crate::agents::claude::status::fold_subagents(&mut entry.running, body)
         {
             let count = entry.running.len() as u32;
@@ -1760,9 +1824,9 @@ impl Registry {
         use crate::agents::claude::status::{WAITING_PHRASE, running_subagents};
 
         let mut state = self.state.lock().unwrap();
-        if let Some(entry) = state.reported_mut(tab_id)
+        if let Some(entry) = state.folding_mut(tab_id)
             && entry.info.state == SessionState::Running
-            && matches!(entry.info.agent.as_deref(), None | Some("claude"))
+            && matches!(entry.info.harness.as_deref(), None | Some("claude"))
         {
             // Every hook event is newer than a held Done; a Stop holds its own after this runs.
             entry.pending_done = None;
@@ -1835,9 +1899,9 @@ impl Registry {
     /// process change drops it. A status line update does not.
     pub fn hold_done(&self, tab_id: &str, done: LiveStatus) -> bool {
         let mut state = self.state.lock().unwrap();
-        if let Some(entry) = state.reported_mut(tab_id)
+        if let Some(entry) = state.folding_mut(tab_id)
             && entry.info.state == SessionState::Running
-            && matches!(entry.info.agent.as_deref(), None | Some("claude"))
+            && matches!(entry.info.harness.as_deref(), None | Some("claude"))
         {
             entry.pending_done = Some(done);
             return true;
@@ -1892,7 +1956,7 @@ impl Registry {
     /// leaves no stale status. Applied only to an open Running row. Broadcasts only on a change.
     pub fn set_status_note(&self, tab_id: &str, note: Option<String>) {
         let mut state = self.state.lock().unwrap();
-        if let Some(entry) = state.open.iter_mut().find(|e| e.info.tab_id == tab_id)
+        if let Some(entry) = state.open_folding_mut(tab_id)
             && entry.info.state == SessionState::Running
             && (entry.info.status_note != note || (note.is_some() && entry.info.live.is_some()))
         {
@@ -3587,6 +3651,102 @@ mod tests {
         let (_, restarted) = reg.begin_restart("a", SessionMode::Plan).unwrap();
         reg.process_started("a", restarted);
         assert_eq!(harness(&reg, "a"), (Some("claude".into()), "Claude Code".into()));
+    }
+
+    /// What a harness reported goes with it, however it leaves the tab: its live status (an Ended one would offer Resume
+    /// on a plain shell, a Working one would make the shell look stuck), its attention, its stuck verdict and its note.
+    /// Its reports that come later (a SessionEnd after the end mark) find a shell row and fold nothing.
+    #[test]
+    fn a_harness_takes_its_status_with_it_when_it_leaves() {
+        let reg = Registry::new();
+        let launched = Relaunch {
+            agent: Some("claude".into()),
+            ..relaunch("Claude Code")
+        };
+        let generation = reg.reserve_script("a", launched, None, None, follows("PowerShell 7"));
+        // A note says why a status is missing, so it goes before the status it would drop.
+        let report = |reg: &Registry| {
+            reg.set_status_note("a", Some("note".into()));
+            reg.update_live("a", |_| Some(live(LiveState::Working)));
+            reg.agent_prompt("a", true);
+            reg.check_stuck(u64::MAX / 2, 1);
+        };
+        let blank = |reg: &Registry| {
+            let info = row(reg, "a");
+            (info.live, info.attention, info.stuck, info.status_note)
+        };
+        report(&reg);
+        let shown = row(&reg, "a");
+        assert!(shown.live.is_some() && shown.attention.is_some() && shown.status_note.is_some());
+
+        // The launched harness returns to its shell.
+        reg.set_harness_exited("a", generation);
+        assert_eq!(blank(&reg), (None, None, None, None));
+        // Its SessionEnd, after the end mark, and anything else it said late.
+        report(&reg);
+        reg.update_live("a", |_| Some(live(LiveState::Ended)));
+        assert_eq!(blank(&reg), (None, None, None, None));
+
+        // The watcher sees Codex in the shell: its reports fold, and go when the watcher no longer sees it.
+        reg.set_foreground("a", generation, agent_named("codex"));
+        report(&reg);
+        assert!(row(&reg, "a").live.is_some());
+        reg.set_foreground("a", generation, None);
+        assert_eq!(blank(&reg), (None, None, None, None));
+    }
+
+    /// A harness's end takes the status it reported, whether its hooks or the watcher named it in the shell: a status
+    /// left behind would still ask for permission after it left. The watcher then sees the process go.
+    #[test]
+    fn a_harnesss_end_takes_its_status_whoever_named_it() {
+        for watcher_first in [true, false] {
+            let reg = Registry::new();
+            let generation = reg.reserve("a", relaunch("A"));
+            if watcher_first {
+                reg.set_foreground("a", generation, agent_named("claude"));
+                reg.mark_hook_agent("a", "claude", Some("s1"));
+            } else {
+                reg.mark_hook_agent("a", "claude", Some("s1"));
+                reg.set_foreground("a", generation, agent_named("claude"));
+            }
+            reg.update_live("a", |_| Some(live(LiveState::NeedsPermission)));
+            assert!(row(&reg, "a").live.is_some(), "watcher first: {watcher_first}");
+
+            reg.clear_hook_agent("a", "claude", Some("s1"));
+            assert_eq!(row(&reg, "a").live, None, "watcher first: {watcher_first}");
+            // Until the watcher sees it go, the harness is still in front.
+            assert_eq!(harness(&reg, "a").0.as_deref(), Some("claude"));
+            reg.set_foreground("a", generation, None);
+            assert_eq!(harness(&reg, "a").0, None);
+        }
+    }
+
+    /// A harness's report is untrusted (ADR 0008), as a shell's is: a directory with a control character, or longer than
+    /// Windows' longest path, or empty, is no directory. The harness still counts as running.
+    #[test]
+    fn a_harness_reports_only_a_clean_directory() {
+        let reg = Registry::new();
+        let generation = reg.reserve("a", relaunch("A"));
+        reg.report_dir("a", generation, "C:/work/shell");
+        let longest = format!("C:/{}", "a".repeat(32_767 - 3));
+        let too_long = format!("{longest}a");
+        for dir in [
+            "C:/work/\u{1b}]0;title\u{7}",
+            "C:/work/\u{9b}x",
+            "C:/work/\n",
+            "",
+            too_long.as_str(),
+        ] {
+            reg.report_harness("a", running_report("claude", dir));
+            assert_eq!(harness(&reg, "a").0.as_deref(), Some("claude"));
+            assert_eq!(dir_of(&reg, "a"), "C:/work/shell", "{:?}", dir.get(..20));
+        }
+        reg.report_harness("a", running_report("claude", &longest));
+        assert_eq!(dir_of(&reg, "a"), longest);
+    }
+
+    fn dir_of(reg: &Registry, tab_id: &str) -> String {
+        row(reg, tab_id).current_dir.unwrap_or_default()
     }
 
     fn live(state: LiveState) -> LiveStatus {

@@ -249,8 +249,23 @@ async fn a_launched_harness_that_returns_to_its_shell_leaves_a_shell_tab() {
 
     let launched = row(&app, &tab).await;
     let back = until_row(&app, &tab, "the stand-in returned to cmd", |r| r["harness"].is_null()).await;
+    // A plain shell now: nothing types an agent's review into it.
+    let review = app
+        .clone()
+        .oneshot(api(
+            "POST",
+            &format!("/v1/sessions/{tab}/review"),
+            Some(serde_json::json!({})),
+        ))
+        .await
+        .unwrap();
+    let review_status = review.status();
+    let review_body =
+        String::from_utf8_lossy(&axum::body::to_bytes(review.into_body(), usize::MAX).await.unwrap()).into_owned();
     stop(&st, &tab);
     remove(dir).await;
+    assert_eq!(review_status, StatusCode::CONFLICT, "{review_body}");
+    assert!(review_body.contains("no_agent"), "{review_body}");
     assert_eq!(launched["harness"], "stand-in", "{launched}");
     // An own agent has no name of its own: the row keeps its shell's, both ways.
     assert_eq!(launched["name"], "cmd", "{launched}");

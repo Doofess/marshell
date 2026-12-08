@@ -481,9 +481,10 @@ fn is_qwen_script(parts: &[String]) -> bool {
 }
 
 /// The agent a foreground process chain (outermost first) or a typed command line runs, if any.
-/// The chain is checked first, deepest process first, then the command line.
+/// The chain is checked first, outermost process first: the first agent the shell started is the one that runs in the
+/// tab, and an agent below it is its child (a `codex exec` its Bash tool runs). Then the command line.
 pub fn agent_in(agents: &Agents, chain: &[String], command_line: Option<&str>) -> Option<String> {
-    if let Some(agent) = chain.iter().rev().find_map(|name| agents.agent_of_exe(name)) {
+    if let Some(agent) = chain.iter().find_map(|name| agents.agent_of_exe(name)) {
         return Some(agent);
     }
     let command_line = command_line?;
@@ -2167,9 +2168,16 @@ mod tests {
         assert_eq!(agent(&[], Some("npx @qwen-code/qwen-code")).as_deref(), Some("qwen"));
         assert_eq!(agent(&[], Some("npx opencode-ai run")).as_deref(), Some("opencode"));
         assert_eq!(agent(&["my agent"], None).as_deref(), Some("mine"));
-        // The deepest process wins, adapter or not.
-        assert_eq!(agent(&["claude", "grok"], None).as_deref(), Some("grok"));
-        assert_eq!(agent(&["grok", "claude"], None).as_deref(), Some("claude"));
+        // The outermost agent wins, adapter or not: the one the shell started. One deeper is its child (a `codex exec`
+        // its Bash tool runs), never what the person typed.
+        assert_eq!(agent(&["claude", "grok"], None).as_deref(), Some("claude"));
+        assert_eq!(agent(&["grok", "claude"], None).as_deref(), Some("grok"));
+        assert_eq!(
+            agent(&["pwsh", "claude", "pwsh", "codex"], None).as_deref(),
+            Some("claude")
+        );
+        // A wrapper that names no agent is passed over.
+        assert_eq!(agent(&["node", "codex"], None).as_deref(), Some("codex"));
         // Shipped-only agents don't know the own one.
         assert_eq!(super::agent_in(&Agents::shipped(), &chain(&["my agent"]), None), None);
     }

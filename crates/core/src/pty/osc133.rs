@@ -547,8 +547,14 @@ fn hex_byte(hex: &[u8]) -> Option<u8> {
 /// it could end a sequence early or start a new one.
 fn clean_text(bytes: Vec<u8>) -> Option<String> {
     let text = String::from_utf8(bytes).ok()?;
-    let clean = !text.chars().any(char::is_control) && text.encode_utf16().count() <= MAX_DIRECTORY_UNITS;
-    clean.then_some(text)
+    is_clean(&text).then_some(text)
+}
+
+/// Whether reported text holds no control character (C0, DEL or C1) and is no longer than Windows' longest path
+/// (`MAX_DIRECTORY_UNITS`): the rule for a directory a shell reports, and for one a harness reports
+/// (`Registry::report_harness`).
+pub fn is_clean(text: &str) -> bool {
+    !text.chars().any(char::is_control) && text.encode_utf16().count() <= MAX_DIRECTORY_UNITS
 }
 
 /// Undoes the shell's escaping: `\\` is a backslash and `\xHH` is the byte HH. Any other
