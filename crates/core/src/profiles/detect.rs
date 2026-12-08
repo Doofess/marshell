@@ -530,11 +530,13 @@ fn node_script(argv: &[String]) -> Option<&str> {
         if word == "-" || !word.starts_with('-') {
             return (word != "-").then_some(word);
         }
-        let name = word.split_once('=').map_or(word, |(name, _)| name);
-        if NODE_NO_SCRIPT_OPTIONS.contains(&name) {
+        // Node takes `_` for `-` inside an option's name (`--input_type`); the tables spell each with `-`.
+        let (name, inline_value) = word.split_once('=').map_or((word, false), |(name, _)| (name, true));
+        let name = name.replace('_', "-");
+        if NODE_NO_SCRIPT_OPTIONS.contains(&name.as_str()) {
             return None;
         }
-        if name == word && NODE_VALUE_OPTIONS.contains(&name) {
+        if !inline_value && NODE_VALUE_OPTIONS.contains(&name.as_str()) {
             words.next();
         }
     }
@@ -2475,6 +2477,28 @@ mod tests {
         }
         // `-` reads the script from stdin.
         assert_eq!(agent_of_node(&shipped, &words(&format!("node - {claude_js}"))), None);
+    }
+
+    /// Node takes `_` for `-` inside an option's name (`--input_type module`), so an option spelt with `_` takes its
+    /// value as the `-` spelling does.
+    #[test]
+    fn a_nodes_option_spelt_with_underscores_takes_its_value() {
+        let shipped = Agents::shipped();
+        let agent = |line: &str| agent_of_node(&shipped, &words(line));
+        // `server.js` runs; Copilot's file is only the loader.
+        assert_eq!(
+            agent(r"node --experimental_loader C:\u\npm\node_modules\@github\copilot\x.js server.js"),
+            None
+        );
+        // Claude Code runs; `.env` is only the env file.
+        assert_eq!(
+            agent(r"node --env_file .env C:\u\npm\node_modules\@anthropic-ai\claude-code\cli.js").as_deref(),
+            Some("claude")
+        );
+        assert_eq!(
+            agent(r"node --env_file=.env C:\u\npm\node_modules\@anthropic-ai\claude-code\cli.js").as_deref(),
+            Some("claude")
+        );
     }
 
     #[test]
