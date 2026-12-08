@@ -401,6 +401,18 @@ fn an_osc_7_report_is_percent_decoded_strictly() {
     assert_eq!(cwd, Some(r"C:\Users\me\a b".into()));
 }
 
+#[test]
+fn a_long_unicode_path_is_still_reported() {
+    // 1,000 CJK characters are 9,000 bytes once percent-encoded: Windows allows paths far longer than that.
+    let name = "日".repeat(1000);
+    let encoded = "%E6%97%A5".repeat(1000);
+    let report = format!("\x1b]7;file:///C:%5C{encoded}\x1b\\");
+    let last = Mark::Cwd(format!(r"C:\{name}"));
+    let (got, cwd) = directory_reports(&report, &last);
+    assert_eq!(got, [last]);
+    assert_eq!(cwd, Some(format!(r"C:\{name}").into()));
+}
+
 fn remote(user: Option<&str>, host: Option<&str>, directory: Option<&str>) -> Mark {
     Mark::Remote(RemoteReport {
         user: user.map(Into::into),

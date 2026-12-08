@@ -432,6 +432,71 @@ fn pwsh_keeps_reporting_after_a_theme_replaces_the_prompt() {
 }
 
 #[test]
+fn pwsh_never_wraps_its_own_prompt_in_itself() {
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, "function prompt { 'mine> ' }\n");
+        std::fs::create_dir(sh._home.path().join("sub")).unwrap();
+        sh.expect(Mark::PromptStart);
+        // What the ReadLine fallback does whenever a prompt went unmarked while Marshell's own was installed.
+        sh.type_line(
+            "$global:__MarshellPrompted = $false; __MarshellInstallPrompt; __MarshellInstallPrompt; Set-Location sub\r",
+        );
+        wait_for_cwd(&mut sh, name, |cwd| cwd.ends_with("sub"));
+        sh.expect(Mark::PromptStart);
+        sh.type_line("prompt\r");
+        sh.expect(Mark::PromptStart);
+        sh.expect_text("mine> ");
+        let text = sh.text();
+        assert!(!text.to_lowercase().contains("call depth"), "{name}: {text}");
+    }
+}
+
+#[test]
+fn pwsh_marks_nothing_at_a_pushed_runspaces_prompt() {
+    if !cfg!(windows) {
+        return skipped("Enter-PSHostProcess");
+    }
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, "");
+        sh.expect(Mark::PromptStart);
+        // Another PowerShell of the same kind, started by this one, and entered: the host now runs that process's
+        // prompt and this one's ReadLine.
+        sh.type_line(
+            "$p = Start-Process (Get-Process -Id $PID).Path -ArgumentList '-NoProfile','-Command','Start-Sleep 60' \
+             -PassThru -WindowStyle Hidden; Start-Sleep 2; Enter-PSHostProcess -Id $p.Id\r",
+        );
+        sh.expect(Mark::Executed);
+        sh.expect_text("[Process:");
+        let entered = sh.marks.lock().unwrap().len();
+        sh.type_line("'probe-' + 'one'\r");
+        sh.expect_text("probe-one");
+        sh.type_line("'probe-' + 'two'\r");
+        sh.expect_text("probe-two");
+        sh.settle();
+        let pushed: Vec<Mark> = sh.marks.lock().unwrap()[entered..]
+            .iter()
+            .filter(|m| matches!(m, Mark::PromptStart | Mark::Finished(_) | Mark::Cwd(_)))
+            .cloned()
+            .collect();
+        assert!(
+            pushed.is_empty(),
+            "{name}: marked a pushed prompt: {pushed:?}\noutput: {}",
+            sh.text()
+        );
+        // Back home, the prompt marks again, and nothing was wrapped in itself.
+        sh.type_line("exit\r");
+        sh.expect(Mark::PromptStart);
+        sh.type_line("Stop-Process -Id $p.Id\r");
+        sh.expect(Mark::PromptStart);
+        assert!(
+            !sh.text().to_lowercase().contains("call depth"),
+            "{name}: {}",
+            sh.text()
+        );
+    }
+}
+
+#[test]
 fn cmd_reports_its_folder_after_cd_with_osc_9_9() {
     if !cfg!(windows) {
         return skipped("cmd");
@@ -470,6 +535,39 @@ fn bash_reports_odd_folder_names_exactly() {
         sh.type_line("cd ..\r");
         wait_for_cwd(&mut sh, &format!("back from {dir}"), |cwd| cwd == start);
     }
+}
+
+/// Starts `shell` (zsh or fish) with the odd folder names in its home, and checks each comes back exactly after `cd`.
+/// `word` turns a name into what is typed after `cd`.
+fn posix_reports_odd_folder_names_exactly(shell: &str, word: impl Fn(&str) -> String) {
+    if !command_on_path(shell) {
+        return skipped(shell);
+    }
+    let mut sh = Shell::start(profile(shell, ShellFamily::Posix), |home| {
+        for dir in ODD_NAMES {
+            std::fs::create_dir(home.join(dir)).unwrap();
+        }
+    });
+    sh.expect(Mark::PromptStart);
+    let start = wait_for_cwd(&mut sh, shell, |_| true);
+    for dir in ODD_NAMES {
+        sh.type_line(&format!("cd {}\r", word(dir)));
+        let want = format!("{start}/{dir}");
+        wait_for_cwd(&mut sh, &format!("{shell}, {dir}"), |cwd| cwd == want);
+        sh.type_line("cd ..\r");
+        wait_for_cwd(&mut sh, &format!("{shell}, back from {dir}"), |cwd| cwd == start);
+    }
+}
+
+#[test]
+fn zsh_reports_odd_folder_names_exactly() {
+    posix_reports_odd_folder_names_exactly("zsh", bash_literal);
+}
+
+#[test]
+fn fish_reports_odd_folder_names_exactly() {
+    // In fish's single quotes only \' and \\ are special, and none of the names holds either.
+    posix_reports_odd_folder_names_exactly("fish", |dir| format!("'{dir}'"));
 }
 
 #[test]

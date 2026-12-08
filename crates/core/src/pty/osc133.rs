@@ -55,8 +55,12 @@ const START_KITTY: &[u8] = b"99;";
 const START_END: &[u8] = HARNESS_END_PREFIX.as_bytes();
 /// A mark is a few bytes; anything unterminated past this is not one of ours.
 const MAX_CARRY: usize = 128;
-/// A command line or folder can be long, but a body past this is dropped.
+/// A command line can be long, but a body past this is dropped.
 const MAX_LINE_BODY: usize = 4096;
+/// A directory report's bound: Windows' longest path (32,767 UTF-16 units) percent-encoded, at up to 9 bytes a unit
+/// (a 3-byte UTF-8 character as three `%XX`), with room for the scheme, a host and OSC 3008's other fields. A body
+/// past this is dropped.
+const MAX_DIRECTORY_BODY: usize = 9 * 32_767 + 1024;
 const MAX_NOTIFY_CHARS: usize = 200;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -187,6 +191,8 @@ impl OscBody {
             Self::Legacy { start, carry } => {
                 let limit = if *start == START || *start == START_PROGRESS || *start == START_END {
                     MAX_CARRY
+                } else if *start == START_CWD9 || *start == START_CWD7 || *start == START_CONTEXT {
+                    MAX_DIRECTORY_BODY
                 } else {
                     MAX_LINE_BODY
                 };
@@ -864,11 +870,24 @@ mod tests {
                 "x".repeat(MAX_LINE_BODY),
                 Mark::CommandLine("x".repeat(MAX_LINE_BODY)),
             ),
-            ("9;9;", "x".repeat(MAX_LINE_BODY), Mark::Cwd("x".repeat(MAX_LINE_BODY))),
+            (
+                "9;9;",
+                "x".repeat(MAX_DIRECTORY_BODY),
+                Mark::Cwd("x".repeat(MAX_DIRECTORY_BODY)),
+            ),
             (
                 "7;",
-                format!("file:///{}", "x".repeat(MAX_LINE_BODY - 8)),
-                Mark::Cwd(format!("/{}", "x".repeat(MAX_LINE_BODY - 8))),
+                format!("file:///{}", "x".repeat(MAX_DIRECTORY_BODY - 8)),
+                Mark::Cwd(format!("/{}", "x".repeat(MAX_DIRECTORY_BODY - 8))),
+            ),
+            (
+                "3008;",
+                format!("start=1;cwd=/{}", "x".repeat(MAX_DIRECTORY_BODY - 13)),
+                Mark::Remote(RemoteReport {
+                    user: None,
+                    host: None,
+                    directory: Some(format!("/{}", "x".repeat(MAX_DIRECTORY_BODY - 13))),
+                }),
             ),
         ] {
             let mut s = Osc133Scanner::default();
@@ -1106,7 +1125,7 @@ mod tests {
     fn an_oversized_folder_is_dropped_and_the_scanner_recovers() {
         let mut s = Osc133Scanner::default();
         let mut long = b"\x1b]9;9;".to_vec();
-        long.extend(std::iter::repeat_n(b'x', 5000));
+        long.extend(std::iter::repeat_n(b'x', MAX_DIRECTORY_BODY + 1));
         assert!(s.scan(&long).is_empty());
         assert_eq!(s.scan(b"\x07 \x1b]133;A\x07"), [Mark::PromptStart]);
         // Terminated in the same read: still no mark.

@@ -9,6 +9,7 @@ if ((Get-Variable MARSHELL_SHELL_INTEGRATION -Scope Global -ValueOnly -ErrorActi
 $global:MARSHELL_SHELL_INTEGRATION = 1
 
 $global:__MarshellPrompt = $null
+$global:__MarshellOwnPrompt = $null
 $global:__MarshellPrompted = $false
 $global:__MarshellReadLine = $null
 $global:__MarshellLastId = -1
@@ -45,7 +46,9 @@ function global:__MarshellWrapReadLine {
         Set-StrictMode -Off
         # A theme or profile that replaced `prompt` after this script ran (lazily, or from a command) left this prompt
         # unmarked. Mark it now, and wrap the new prompt so the next ones are marked by the prompt again.
-        if (-not $global:__MarshellPrompted) {
+        # In a pushed runspace (Enter-PSSession, Enter-PSHostProcess, Debug-Runspace) the prompt was the other
+        # runspace's and the shell isn't at its own prompt: mark nothing, and wrap nothing.
+        if (-not $global:__MarshellPrompted -and -not $Host.IsRunspacePushed) {
             $e = [char]27
             [Console]::Write("$e]133;D$e\$(__MarshellCwd)$e]133;A$e\")
             # The command that ran before is over without a code: the next prompt reports only the ones after it.
@@ -69,9 +72,11 @@ function global:__MarshellWrapReadLine {
     }
 }
 
-# Wraps the prompt there is now (yours, a theme's, or PowerShell's own), which ours calls for the text.
+# Wraps the prompt there is now (yours, a theme's, or PowerShell's own), which ours calls for the text. A prompt that
+# is already ours stays as it is: wrapped in itself, it would call itself until the call depth overflows.
 function global:__MarshellInstallPrompt {
     Set-StrictMode -Off
+    if ($global:__MarshellOwnPrompt -and [object]::ReferenceEquals($function:prompt, $global:__MarshellOwnPrompt)) { return }
     $global:__MarshellPrompt = $function:prompt
     function global:prompt {
         # Read these first: anything run below overwrites them.
@@ -106,6 +111,7 @@ function global:__MarshellInstallPrompt {
         $global:__MarshellLastError = if ($Error.Count -gt 0) { $Error[0] } else { $null }
         $out + ($text -join '')
     }
+    $global:__MarshellOwnPrompt = $function:prompt
 }
 
 __MarshellInstallPrompt
