@@ -50,8 +50,7 @@ pub(crate) fn command_of(argv: &[String]) -> Command {
             has_command = true;
             break;
         };
-        let mut chars = letters.char_indices();
-        while let Some((at, letter)) = chars.next() {
+        for (at, letter) in letters.char_indices() {
             if WITH_VALUE.contains(letter) {
                 let attached = &letters[at + letter.len_utf8()..];
                 let value = if attached.is_empty() {

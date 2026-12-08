@@ -25,7 +25,7 @@ const SSH: &str = "ssh-marshell-test";
 /// A `cmd /k` tab that runs the stand-in from the tab's folder (`cmd` here doesn't search the current folder, so
 /// `.\`), as `ssh -p 2200 me@box.example`. It logs in for 1.5 s, prints `reports`, and stays 4 s, so the shell is
 /// left with nothing in front.
-fn profile(reports: &str) -> Profile {
+fn profile(reports: &str, stays_ms: u64) -> Profile {
     Profile {
         id: "ssh".into(),
         name: "ssh".into(),
@@ -37,7 +37,7 @@ fn profile(reports: &str) -> Profile {
         env: vec![
             ("FAKE_SSH_EMIT".into(), reports.into()),
             ("FAKE_SSH_WAIT_MS".into(), "1500".into()),
-            ("FAKE_SSH_FOR_MS".into(), "4000".into()),
+            ("FAKE_SSH_FOR_MS".into(), stays_ms.to_string()),
         ],
         shell_integration: false,
         terminal_theme: None,
@@ -69,13 +69,13 @@ fn scratch(config: &str) -> Scratch {
     scratch
 }
 
-fn state_in(scratch: &Scratch, reports: &str) -> AppState {
+fn state_in(scratch: &Scratch, reports: &str, stays_ms: u64) -> AppState {
     AppState::new(
         TOKEN.into(),
         PORT,
         vec![ORIGIN.into()],
         scratch.home.path().to_path_buf(),
-        vec![profile(reports)],
+        vec![profile(reports, stays_ms)],
     )
     .with_ssh(SSH, scratch.ssh_home.path().to_path_buf())
 }
@@ -170,7 +170,7 @@ fn remote_reports() -> String {
 #[tokio::test]
 async fn an_ssh_tab_shows_the_machine_ssh_g_resolves_and_the_remote_directory() {
     let scratch = scratch("Host box.example\n  User gee\n  Port 2222\n");
-    let st = state_in(&scratch, &remote_reports());
+    let st = state_in(&scratch, &remote_reports(), 4000);
     let app = router(st.clone());
     let tab = open(&app, scratch.folder.path()).await;
     let launch = scratch.folder.path().to_string_lossy().into_owned();
@@ -194,12 +194,32 @@ async fn an_ssh_tab_shows_the_machine_ssh_g_resolves_and_the_remote_directory() 
     stop(&st, &tab);
 }
 
+/// A remote shell's last report can come just before `ssh` exits, with no reading of the watcher between: a path that
+/// looks like this PC's (OSC 9;9) is still the remote shell's, and never becomes the tab's directory once `ssh` is gone.
+#[tokio::test]
+async fn a_remote_report_just_before_ssh_exits_never_moves_the_tab() {
+    let scratch = scratch("");
+    let report = "\x1b]9;9;\"C:\\Users\\gee\"\x1b\\";
+    let st = state_in(&scratch, report, 50);
+    let app = router(st.clone());
+    let tab = open(&app, scratch.folder.path()).await;
+    let launch = scratch.folder.path().to_string_lossy().into_owned();
+
+    until_row(&app, &tab, "the ssh is seen", |r| r.get("ssh").is_some()).await;
+    until_row(&app, &tab, "the ssh goes", |r| r.get("ssh").is_none()).await;
+    // A second reading after it went.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let (_, row) = listed(&app, &tab).await;
+    assert_eq!(row["current_dir"], launch.as_str(), "{row}");
+    stop(&st, &tab);
+}
+
 /// Where the SSH config decides by running a command (`Match exec`), Marshell runs nothing: `ssh -G` would run it. The
 /// command line's `user@host` and `-p` are the target.
 #[tokio::test]
 async fn a_config_with_match_exec_names_the_command_lines_target_and_runs_nothing() {
     let scratch = scratch("Match exec \"marshell-test-never-run\"\n  User other\n");
-    let st = state_in(&scratch, "");
+    let st = state_in(&scratch, "", 4000);
     let app = router(st.clone());
     let tab = open(&app, scratch.folder.path()).await;
 

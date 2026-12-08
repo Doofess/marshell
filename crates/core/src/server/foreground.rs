@@ -29,13 +29,8 @@ const CONFIRM: Duration = Duration::from_millis(900);
 
 /// Which session a reading is for.
 enum Target {
-    /// A registry row, the generation of the process the reading was taken from, and, while the row shows an `ssh`, the
-    /// number of its last directory report before the reading (`Registry::ssh_watch`).
-    Row {
-        tab: String,
-        generation: u64,
-        ssh: Option<u64>,
-    },
+    /// A registry row, the generation of the process the reading was taken from, and whether the row shows an `ssh`.
+    Row { tab: String, generation: u64, ssh: bool },
     /// The shell panel's shell, which has no row.
     Panel { tab: String },
 }
@@ -82,9 +77,9 @@ async fn tick(st: &AppState, pending: &mut Option<(String, u64, Instant)>) {
     for (tab, generation, shows) in st.0.registry.foreground_candidates() {
         // A row showing an `ssh` is read until the `ssh` is gone, whatever its prompt marks say: a remote shell's own
         // reach the tab too.
-        let ssh = st.0.registry.ssh_watch(&tab);
+        let ssh = st.0.registry.shows_ssh(&tab);
         if let Some(session) = st.session(&tab)
-            && polled(&session, shows || ssh.is_some())
+            && polled(&session, shows || ssh)
         {
             // The epoch comes before the reading, so a mark that lands during it is noticed.
             let epoch = session.command_epoch();
@@ -118,7 +113,7 @@ async fn tick(st: &AppState, pending: &mut Option<(String, u64, Instant)>) {
         let shells = work
             .into_iter()
             .map(|(target, session, epoch)| {
-                let shows_ssh = matches!(target, Target::Row { ssh: Some(_), .. });
+                let shows_ssh = matches!(target, Target::Row { ssh: true, .. });
                 let prompt = at_prompt(session.ever_executed(), session.command_running()) && !shows_ssh;
                 let mut watch = None;
                 let mut ssh = None;
@@ -155,14 +150,10 @@ async fn tick(st: &AppState, pending: &mut Option<(String, u64, Instant)>) {
     let mut panel_agent: Option<(String, u64, Foreground)> = None;
     for (target, session, epoch, reading, watch, ssh) in readings {
         // A reading taken at another epoch says nothing of the `ssh` either.
-        if let Target::Row {
-            tab,
-            generation,
-            ssh: read_after,
-        } = &target
+        if let Target::Row { tab, generation, .. } = &target
             && epoch == session.command_epoch()
         {
-            apply_ssh(st, tab, *generation, read_after.unwrap_or(0), ssh);
+            apply_ssh(st, tab, *generation, ssh);
         }
         // `None`: the program could not be named, or a C, D or A mark came while it was being
         // read. Either way leave the row as it is: the marks, and the next pass, have the say.
@@ -199,14 +190,14 @@ async fn tick(st: &AppState, pending: &mut Option<(String, u64, Instant)>) {
     }
 }
 
-/// Puts what a reading of the tab's process `generation` found of an `ssh` in the registry, after report number
-/// `read_after`. A new `ssh` has its target resolved once, on its own blocking task, so a slow `ssh -G` holds up no
-/// other tab; the answer counts only while that `ssh` is still the row's.
-fn apply_ssh(st: &AppState, tab: &str, generation: u64, read_after: u64, ssh: SshReading) {
+/// Puts what a reading of the tab's process `generation` found of an `ssh` in the registry. A new `ssh` has its target
+/// resolved once, on its own blocking task, so a slow `ssh -G` holds up no other tab; the answer counts only while that
+/// `ssh` is still the row's.
+fn apply_ssh(st: &AppState, tab: &str, generation: u64, ssh: SshReading) {
     let registry = &st.0.registry;
     match ssh {
         Some(Some((found, image))) => {
-            if !registry.ssh_seen(tab, generation, found.pid, &found.argv, read_after) {
+            if !registry.ssh_seen(tab, generation, found.pid, &found.argv) {
                 return;
             }
             let (registry, home, tab) = (registry.clone(), st.0.ssh_home.clone(), tab.to_string());

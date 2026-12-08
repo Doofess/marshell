@@ -13,12 +13,6 @@ pub(super) struct SshTrack {
     /// The `ssh` in front of the shell, as the watcher last saw it: its pid and command line. Its target is resolved
     /// once for each.
     process: Option<(u32, Vec<String>)>,
-    /// A local-looking report (`Registry::report_dir`) that came while `ssh` was in front, after the watcher's last
-    /// reading that still saw it, with its number: if the next reading finds `ssh` gone, it was the local shell's own
-    /// prompt, the first after `ssh` exited, and the shell is there.
-    held: Option<(u64, String)>,
-    /// The number of the last directory report.
-    seq: u64,
     /// From the shell's Executed mark to the end of that command: the shell side's directory when it started, and the
     /// newest directory reported since. The shell itself reports only at its prompt, so what came meanwhile came from
     /// what the command runs: when the watcher first sees an `ssh` there, it was the remote shell's.
@@ -41,14 +35,16 @@ struct CommandReports {
 impl Entry {
     /// A directory a report from this process gave, as a local one: the shell side's directory, unless an `ssh` is in
     /// front, whose remote shell it then came from. True when the row changed.
+    ///
+    /// A report that came while the row showed an `ssh` stays the remote shell's even if the next reading finds the
+    /// `ssh` gone: the local shell's own report from its first prompt after `ssh` exits can't be told from the remote
+    /// shell's last, so the tab's directory waits for the local shell's next report rather than take a remote path.
     pub(super) fn take_dir_report(&mut self, dir: &str) -> bool {
-        self.ssh.seq += 1;
         self.ssh.unplaced = None;
         if let Some(command) = &mut self.ssh.command {
             command.latest = Some(dir.to_string());
         }
         if self.info.ssh.is_some() {
-            self.ssh.held = Some((self.ssh.seq, dir.to_string()));
             return self.remote_directory(dir);
         }
         self.follow_shell(dir)
@@ -110,18 +106,13 @@ impl Entry {
     }
 
     /// The watcher sees the `ssh` `(pid, argv)` in front of the shell. A new one starts the row's `ssh`, and takes the
-    /// reports of the command it runs in, from before the watcher saw it, as its remote shell's. For the one already
-    /// there, a held report that came before the reading (`read_after`) was its remote shell's too. Returns whether the
+    /// reports of the command it runs in, from before the watcher saw it, as its remote shell's. Returns whether the
     /// `ssh` is new (so its target is to be resolved), and whether the row changed.
-    fn ssh_starts(&mut self, pid: u32, argv: &[String], read_after: u64) -> (bool, bool) {
+    fn ssh_starts(&mut self, pid: u32, argv: &[String]) -> (bool, bool) {
         if self.ssh.process.as_ref().is_some_and(|(p, a)| *p == pid && a == argv) {
-            if self.ssh.held.as_ref().is_some_and(|(seq, _)| *seq <= read_after) {
-                self.ssh.held = None;
-            }
             return (false, false);
         }
         self.ssh.process = Some((pid, argv.to_vec()));
-        self.ssh.held = None;
         let mut directory = None;
         let mut changed = false;
         if let Some(command) = &mut self.ssh.command
@@ -140,17 +131,11 @@ impl Entry {
         (true, changed)
     }
 
-    /// The watcher no longer sees an `ssh` in front of the shell: the row's `ssh` goes, and a report held since its last
-    /// sighting is the local shell's. True when the row changed.
-    /// A reading with none in front of the shell comes every second: the command's reports and an unplaced one stay.
+    /// The watcher no longer sees an `ssh` in front of the shell: the row's `ssh` goes. Such a reading comes every
+    /// second, so the command's reports and an unplaced one stay. True when the row changed.
     fn ssh_ends(&mut self) -> bool {
         self.ssh.process = None;
-        let held = self.ssh.held.take();
-        let mut changed = self.info.ssh.take().is_some();
-        if let Some((_, dir)) = held {
-            changed |= self.follow_shell(&dir);
-        }
-        changed
+        self.info.ssh.take().is_some()
     }
 
     /// Forgets the `ssh` and the reports around it: the tab's process ended, or a new one starts. True when the row
@@ -158,36 +143,30 @@ impl Entry {
     pub(super) fn drop_ssh(&mut self) -> bool {
         self.ssh.command = None;
         self.ssh.unplaced = None;
-        self.ssh_ends_quietly()
-    }
-
-    fn ssh_ends_quietly(&mut self) -> bool {
-        self.ssh.process = None;
-        self.ssh.held = None;
-        self.info.ssh.take().is_some()
+        self.ssh_ends()
     }
 }
 
 impl Registry {
-    /// The number of the tab's last directory report, while its row shows an `ssh`: the watcher reads it before it reads
-    /// the processes, and reads the row's processes even at its prompt (a remote shell's own prompt marks reach it).
-    /// None for a row without one.
-    pub fn ssh_watch(&self, tab_id: &str) -> Option<u64> {
+    /// Whether the tab's row shows an `ssh`: the watcher then reads its processes even at its prompt, since a remote
+    /// shell's own prompt marks reach the tab too.
+    pub fn shows_ssh(&self, tab_id: &str) -> bool {
         let state = self.state.lock().unwrap();
-        let entry = state.open.iter().find(|e| e.info.tab_id == tab_id)?;
-        entry.info.ssh.as_ref().map(|_| entry.ssh.seq)
+        state
+            .open
+            .iter()
+            .any(|e| e.info.tab_id == tab_id && e.info.ssh.is_some())
     }
 
-    /// The watcher sees the `ssh` `(pid, argv)` in front of the shell of the tab's process `generation`, in a reading
-    /// taken after report number `read_after` (`ssh_watch`). Applied only to a Running row of that generation. Returns
-    /// true when this `ssh` is new to the row, so its target is to be resolved (once: a second sighting returns false).
-    /// Broadcasts on a change.
-    pub fn ssh_seen(&self, tab_id: &str, generation: u64, pid: u32, argv: &[String], read_after: u64) -> bool {
+    /// The watcher sees the `ssh` `(pid, argv)` in front of the shell of the tab's process `generation`. Applied only to
+    /// a Running row of that generation. Returns true when this `ssh` is new to the row, so its target is to be resolved
+    /// (once: a second sighting returns false). Broadcasts on a change.
+    pub fn ssh_seen(&self, tab_id: &str, generation: u64, pid: u32, argv: &[String]) -> bool {
         let mut state = self.state.lock().unwrap();
         let Some(entry) = running(&mut state.open, tab_id, generation) else {
             return false;
         };
-        let (new, changed) = entry.ssh_starts(pid, argv, read_after);
+        let (new, changed) = entry.ssh_starts(pid, argv);
         if changed {
             self.tx.send_replace(state.snapshot());
         }
@@ -340,11 +319,11 @@ mod tests {
     fn while_ssh_is_in_front_every_report_is_the_remote_shells() {
         let reg = Registry::new();
         let generation = reg.reserve("a", relaunch());
-        assert_eq!(reg.ssh_watch("a"), None);
-        assert!(reg.ssh_seen("a", generation, 7, &argv("ssh me@box"), 0));
+        assert!(!reg.shows_ssh("a"));
+        assert!(reg.ssh_seen("a", generation, 7, &argv("ssh me@box")));
         assert_eq!(row(&reg).ssh, ssh(None, None));
         // Its target is resolved once: a second sighting of the same process asks nothing.
-        assert!(!reg.ssh_seen("a", generation, 7, &argv("ssh me@box"), 0));
+        assert!(!reg.ssh_seen("a", generation, 7, &argv("ssh me@box")));
         reg.ssh_resolved("a", generation, 7, Some(box_target()));
         assert_eq!(row(&reg).ssh, ssh(Some(box_target()), None));
         // OSC 3008, an OSC 7 from another host, and an OSC 9;9 or a local-looking OSC 7 alike.
@@ -360,16 +339,11 @@ mod tests {
         reg.ssh_resolved("a", generation + 1, 7, None);
         assert_eq!(row(&reg).ssh.unwrap().target, Some(box_target()));
 
-        let read_after = reg.ssh_watch("a").unwrap();
-        assert!(!reg.ssh_seen("a", generation, 7, &argv("ssh me@box"), read_after));
+        assert!(reg.shows_ssh("a"));
         reg.ssh_gone("a", generation);
         assert_eq!(row(&reg).ssh, None);
-        assert_eq!(reg.ssh_watch("a"), None);
-        assert_eq!(
-            dir(&reg),
-            "C:/work",
-            "a report the last reading saw ssh after was remote"
-        );
+        assert!(!reg.shows_ssh("a"));
+        assert_eq!(dir(&reg), "C:/work");
         reg.report_dir("a", generation, "C:/work/src");
         assert_eq!(dir(&reg), "C:/work/src");
     }
@@ -398,7 +372,7 @@ mod tests {
         assert_eq!(dir(&reg), "/home/me");
         // A reading that came before `ssh` started finds none, and that keeps what the command reported.
         reg.ssh_gone("a", generation);
-        assert!(reg.ssh_seen("a", generation, 7, &argv("ssh box"), 0));
+        assert!(reg.ssh_seen("a", generation, 7, &argv("ssh box")));
         assert_eq!(dir(&reg), "C:/work/app");
         assert_eq!(row(&reg).ssh, ssh(None, Some("/home/me")));
 
@@ -407,7 +381,7 @@ mod tests {
         let generation = reg.reserve("a", relaunch());
         reg.mark("a", Mark::Executed, &away());
         reg.report_remote("a", generation, remote(RemoteSource::Context, Some("box"), "/srv"));
-        reg.ssh_seen("a", generation, 7, &argv("ssh box"), 0);
+        reg.ssh_seen("a", generation, 7, &argv("ssh box"));
         assert_eq!(row(&reg).ssh, ssh(None, Some("/srv")));
         assert_eq!(dir(&reg), "C:/work");
 
@@ -418,27 +392,25 @@ mod tests {
         reg.mark("a", Mark::PromptStart, &away());
         reg.report_dir("a", generation, "C:/work/src");
         reg.mark("a", Mark::Executed, &away());
-        reg.ssh_seen("a", generation, 7, &argv("ssh box"), 0);
+        reg.ssh_seen("a", generation, 7, &argv("ssh box"));
         assert_eq!(dir(&reg), "C:/work/src");
         assert_eq!(row(&reg).ssh, ssh(None, None));
     }
 
-    /// `Set-Location C:\dev; ssh box`: after ssh exits, the local prompt reports `C:\dev` before the watcher's next
-    /// reading. That report, the last one after a reading that still saw ssh, is the shell's once ssh is found gone.
+    /// The remote shell's last report can come just before `ssh` exits, with no reading between; the local shell's first
+    /// prompt after it can too. They can't be told apart, so neither moves the tab: its directory waits for the local
+    /// shell's next report.
     #[test]
-    fn the_local_prompts_report_after_ssh_exits_moves_the_tab() {
+    fn a_report_while_ssh_showed_never_moves_the_tab_once_it_is_gone() {
         let reg = Registry::new();
         let generation = reg.reserve("a", relaunch());
-        reg.ssh_seen("a", generation, 7, &argv("ssh box"), 0);
+        reg.ssh_seen("a", generation, 7, &argv("ssh box"));
         reg.report_dir("a", generation, "C:/remote-looking");
-        let read_after = reg.ssh_watch("a").unwrap();
-        reg.ssh_seen("a", generation, 7, &argv("ssh box"), read_after);
-        // ssh exits; the local shell reports where it is.
-        reg.report_dir("a", generation, "C:/dev");
-        assert_eq!(dir(&reg), "C:/work");
         reg.ssh_gone("a", generation);
-        assert_eq!(dir(&reg), "C:/dev");
+        assert_eq!(dir(&reg), "C:/work");
         assert_eq!(row(&reg).ssh, None);
+        reg.report_dir("a", generation, "C:/dev");
+        assert_eq!(dir(&reg), "C:/dev");
     }
 
     /// A row's ssh goes with its process: an exit, a Restart and a Resume. A reading of a replaced process changes
@@ -447,16 +419,16 @@ mod tests {
     fn an_exit_restart_or_resume_takes_the_ssh_away() {
         let reg = Registry::new();
         let first = reg.reserve("a", relaunch());
-        reg.ssh_seen("a", first, 7, &argv("ssh box"), 0);
+        reg.ssh_seen("a", first, 7, &argv("ssh box"));
         reg.mark_exited("a", first, 0);
         assert_eq!(row(&reg).ssh, None);
         let (_, _, second) = reg.begin_resume("a").unwrap();
         assert!(
-            !reg.ssh_seen("a", first, 7, &argv("ssh box"), 0),
+            !reg.ssh_seen("a", first, 7, &argv("ssh box")),
             "an old process's reading"
         );
         assert_eq!(row(&reg).ssh, None);
-        reg.ssh_seen("a", second, 9, &argv("ssh box"), 0);
+        reg.ssh_seen("a", second, 9, &argv("ssh box"));
         assert!(row(&reg).ssh.is_some());
         let (_, third) = reg
             .begin_restart("a", None::<marshell_protocol::api::SessionMode>)
@@ -465,7 +437,7 @@ mod tests {
         reg.report_remote("a", second, remote(RemoteSource::Context, None, "/srv"));
         reg.ssh_gone("a", second);
         assert!(
-            reg.ssh_seen("a", third, 9, &argv("ssh box"), 0),
+            reg.ssh_seen("a", third, 9, &argv("ssh box")),
             "a new process starts its own"
         );
     }
