@@ -148,10 +148,17 @@ async fn session(app: &axum::Router, profile_id: &str, cwd: &Path) -> String {
     json_of(res).await["tab_id"].as_str().unwrap().to_string()
 }
 
-/// Waits until the shell of `tab` has reported its folder.
+/// Waits until the shell of `tab` has reported a folder other than where it started, and the core keeps it as the
+/// tab's current directory (the one every side-pane reader reads).
 async fn reported(state: &AppState, tab: &str) {
     let started = Instant::now();
-    while state.session(tab).and_then(|s| s.current_cwd()).is_none() {
+    while !state
+        .registry()
+        .snapshot()
+        .sessions
+        .iter()
+        .any(|s| s.tab_id == tab && s.current_dir.as_deref().is_some_and(|dir| dir != s.cwd))
+    {
         assert!(
             started.elapsed() < Duration::from_secs(30),
             "the shell never reported a folder"
@@ -322,12 +329,16 @@ async fn tree_marks_are_relative_to_the_root_and_skip_deleted() {
     let (_state, app, tab) = shell_in(&scratch, &repo.join("sub")).await;
 
     // No check has run yet: the first reply has no marks, and the check starts in the background.
+    // The tab is in `sub`, and the tree is rooted at the checkout holding it (slice #400 decision 4).
     let first = tree(&app, &tab, None).await;
-    assert_eq!(first["root"], canon(&repo.join("sub")));
+    assert_eq!(first["root"], canon(&repo));
     assert_eq!(marks(&first), Vec::<String>::new());
-    // The next polls have them: only what is under the root, with the root's prefix gone, and no deleted file.
+    // The next polls have them: paths relative to the root, and no deleted file.
     let later = tree_until_marks_change(&app, &tab, None, &[]).await;
-    assert_eq!(marks(&later), ["b.txt:modified", "new.txt:untracked"]);
+    assert_eq!(
+        marks(&later),
+        ["a.txt:modified", "sub/b.txt:modified", "sub/new.txt:untracked"]
+    );
 }
 
 #[tokio::test]

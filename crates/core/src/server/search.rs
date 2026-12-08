@@ -12,6 +12,7 @@ use super::files::{
     under_plain_folders,
 };
 use super::ignores::{Ignores, walk_unignored};
+use super::place::place_of;
 use crate::git::{self, Stopped};
 use axum::Json;
 use axum::extract::{Path, State};
@@ -340,6 +341,8 @@ impl<'a> Found<'a> {
                 .map(|(path, lines)| SearchFile { path, lines })
                 .collect(),
             cut,
+            shown: None,
+            note: None,
         }
     }
 }
@@ -349,6 +352,8 @@ fn empty(root: &FsPath) -> SearchReply {
         root: strip_verbatim(root).unwrap_or_default(),
         files: Vec::new(),
         cut: None,
+        shown: None,
+        note: None,
     }
 }
 
@@ -569,19 +574,26 @@ pub async fn search(State(st): State<AppState>, Path(tab): Path<String>, Json(re
     if let Some(refusal) = check_query(&req.q) {
         return (StatusCode::BAD_REQUEST, refusal).into_response();
     }
-    let row = row_of(&st, &tab);
-    let session = st.session(&tab);
-    let reported = session.and_then(|s| s.current_cwd());
+    let Some(row) = row_of(&st, &tab) else {
+        return (StatusCode::NOT_FOUND, "This terminal has no folder.").into_response();
+    };
     let cancel = Arc::new(AtomicBool::new(false));
     let _stop = CancelOnDrop(cancel.clone());
     let done = tokio::task::spawn_blocking(move || {
-        let found = project_root(row.as_ref(), reported)?;
-        Some(run_search(&found, &req.q, &cancel))
+        let place = place_of(&st, &row);
+        let Some(found) = project_root(&row, &place) else {
+            return Err(place.sentence("Files"));
+        };
+        Ok(SearchReply {
+            shown: place.shown().map(str::to_string),
+            note: place.note(),
+            ..run_search(&found, &req.q, &cancel)
+        })
     })
     .await;
     match done {
-        Ok(Some(reply)) => Json(reply).into_response(),
-        Ok(None) => (StatusCode::NOT_FOUND, "This terminal has no folder.").into_response(),
+        Ok(Ok(reply)) => Json(reply).into_response(),
+        Ok(Err(sentence)) => (StatusCode::NOT_FOUND, sentence).into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }

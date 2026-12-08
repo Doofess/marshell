@@ -17,4 +17,12 @@ files: Array<SearchFile>,
 /**
  * Why the search stopped before it had read everything. Null when it finished.
  */
-cut: SearchCut | null, };
+cut: SearchCut | null, 
+/**
+ * As `FileList::shown`.
+ */
+shown?: string, 
+/**
+ * As `FileList::note`.
+ */
+note?: string, };

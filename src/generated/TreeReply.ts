@@ -17,4 +17,12 @@ dirs: Array<TreeDir>,
 /**
  * The files the checkout has changed, for the tree's marks.
  */
-changes: Array<ChangeMark>, };
+changes: Array<ChangeMark>, 
+/**
+ * As `FileList::shown`.
+ */
+shown?: string, 
+/**
+ * As `FileList::note`.
+ */
+note?: string, };
