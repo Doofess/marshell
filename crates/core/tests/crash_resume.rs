@@ -1,0 +1,236 @@
+//! #391: after an unclean shutdown (the PC lost power with a harness running in a tab), the next start lists the tab as
+//! "Ended last time", and its Resume should start the harness's resume in the folder the conversation ran in, as
+//! History's resume command does.
+//!
+//! Each test runs a first core whose tab runs a stand-in, posts the harness's SessionStart through the hook route, waits
+//! for layout.json to list the tab, then kills the process mid-run and drops the core without closing anything. A second
+//! core on the same `MARSHELL_HOME` resumes the tab with a profile whose program prints the line it was given.
+
+mod common;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use marshell_core::server::{AppState, router};
+use marshell_protocol::api::{Profile, ShellFamily};
+use std::path::Path;
+use std::time::{Duration, Instant};
+use tower::ServiceExt;
+
+const TOKEN: &str = "test-token";
+const PORT: u16 = 5555;
+const ORIGIN: &str = "http://tauri.localhost";
+const SESSION: &str = "crash-391";
+
+/// The tab's shell profile. The first core's runs the fake agent in "sleep" (it stays up until killed); the second
+/// core's runs it in "print", which writes the line a launch appended (`-c <line>`) and ends.
+fn shell(mode: &str) -> Profile {
+    Profile {
+        id: "shell".into(),
+        name: "shell".into(),
+        command: vec![env!("CARGO_BIN_EXE_fake-agent").into(), mode.into()],
+        family: ShellFamily::Posix,
+        cwd: None,
+        env: Vec::new(),
+        shell_integration: true,
+        terminal_theme: None,
+        detected: true,
+    }
+}
+
+fn state_in(home: &Path, mode: &str) -> AppState {
+    common::tie_children_to_test();
+    AppState::new(
+        TOKEN.into(),
+        PORT,
+        vec![ORIGIN.into()],
+        home.to_path_buf(),
+        vec![shell(mode)],
+    )
+    .with_agent_check(|_| true)
+}
+
+fn request(method: &str, path: &str) -> axum::http::request::Builder {
+    Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::HOST, format!("127.0.0.1:{PORT}"))
+        .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+}
+
+fn api(method: &str, path: &str, body: Option<serde_json::Value>) -> Request<Body> {
+    match body {
+        Some(json) => request(method, path)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json.to_string()))
+            .unwrap(),
+        None => request(method, path).body(Body::empty()).unwrap(),
+    }
+}
+
+async fn json_of(res: axum::response::Response) -> serde_json::Value {
+    let bytes = axum::body::to_bytes(res.into_body(), 64 * 1024).await.unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+async fn row(app: &axum::Router, tab: &str) -> serde_json::Value {
+    let res = app.clone().oneshot(api("GET", "/v1/sessions", None)).await.unwrap();
+    json_of(res).await["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["tab_id"] == tab)
+        .cloned()
+        .unwrap_or_else(|| panic!("{tab} is not listed"))
+}
+
+/// Claude Code's SessionStart for the tab, as the bridge posts it: the conversation runs in `work`.
+async fn session_start(app: &axum::Router, tab: &str, work: &Path) {
+    let transcript = work.join(format!("{SESSION}.jsonl"));
+    std::fs::write(&transcript, "{}\n").unwrap();
+    let body = serde_json::json!({
+        "hook_event_name": "SessionStart",
+        "session_id": SESSION,
+        "transcript_path": transcript.to_string_lossy(),
+        "cwd": work.to_string_lossy(),
+    });
+    let req = request("POST", "/v1/hook")
+        .header("x-marshell-role", "event")
+        .header("x-marshell-agent", "claude")
+        .header("x-marshell-tab", tab)
+        .header("x-marshell-version", "0.0.0")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
+    assert!(res.status().is_success(), "hook refused: {}", res.status());
+}
+
+/// Polls until `done` holds, or fails with `what`.
+async fn until(what: &str, done: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < Duration::from_secs(10), "never: {what}");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+fn saved_tab_ids(home: &Path) -> Vec<String> {
+    std::fs::read(home.join("layout.json"))
+        .ok()
+        .and_then(|text| serde_json::from_slice::<serde_json::Value>(&text).ok())
+        .and_then(|doc| {
+            doc["tabs"].as_array().map(|tabs| {
+                tabs.iter()
+                    .filter_map(|t| t["tab_id"].as_str().map(String::from))
+                    .collect()
+            })
+        })
+        .unwrap_or_default()
+}
+
+/// Opens one tab with `create`, lets Claude Code start in it in `work`, then cuts the power: the process is killed
+/// and the core dropped, with nothing closed. Returns the tab id.
+async fn run_then_crash(home: &Path, work: &Path, create: serde_json::Value) -> String {
+    let first = state_in(home, "sleep");
+    let app = router(first.clone());
+    let res = app
+        .clone()
+        .oneshot(api("POST", "/v1/sessions", Some(create)))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let tab = json_of(res).await["tab_id"].as_str().unwrap().to_string();
+    session_start(&app, &tab, work).await;
+    until("the history index knows the tab's conversation", || {
+        first.history().latest_for_tab(&tab).is_some()
+    })
+    .await;
+    until("layout.json lists the tab", || saved_tab_ids(home).contains(&tab)).await;
+    if let Some(session) = first.remove_session(&tab) {
+        session.force_kill();
+    }
+    drop(app);
+    drop(first);
+    tab
+}
+
+/// Starts a second core on the same home, presses Resume on the "Ended last time" row, and returns the line the
+/// resumed program was given and the row after the start.
+async fn resume_after_restart(home: &Path, tab: &str) -> (String, serde_json::Value) {
+    let second = state_in(home, "print");
+    let app = router(second.clone());
+    assert_eq!(row(&app, tab).await["state"]["kind"], "ended");
+    let res = app
+        .clone()
+        .oneshot(api(
+            "POST",
+            &format!("/v1/sessions/{tab}/resume"),
+            Some(serde_json::json!({ "cols": 80, "rows": 24 })),
+        ))
+        .await
+        .unwrap();
+    let status = res.status();
+    assert_eq!(status, StatusCode::OK, "{}", json_of(res).await);
+    // "print" ends once it wrote its line; the screen then holds all of it.
+    let start = Instant::now();
+    loop {
+        let now = row(&app, tab).await;
+        if now["state"]["kind"] != "running" {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the resumed program never ended: {now}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let screen = second.session(tab).map(|s| s.peek(24).join("\n")).unwrap_or_default();
+    let after = row(&app, tab).await;
+    if let Some(session) = second.remove_session(tab) {
+        session.force_kill();
+    }
+    (screen, after)
+}
+
+/// (a) A tab launched as Claude Code in the project folder.
+#[tokio::test]
+async fn a_tab_launched_as_the_harness_resumes_its_conversation_in_its_folder_after_a_crash() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let create = serde_json::json!({
+        "cols": 80, "rows": 24, "profile_id": "shell", "cwd": work.path().to_string_lossy(), "agent": "claude",
+    });
+    let tab = run_then_crash(home.path(), work.path(), create).await;
+
+    let (screen, after) = resume_after_restart(home.path(), &tab).await;
+    assert!(
+        screen.contains(&format!("claude --resume {SESSION}")),
+        "Resume didn't run the harness's resume: {screen:?}"
+    );
+    assert_eq!(after["cwd"], work.path().to_string_lossy().as_ref(), "{after}");
+}
+
+// #391 red repro: a plain shell tab started in the home folder, in which the person ran Claude Code in a project,
+// comes back after a crash as the plain shell in the home folder. Remove the ignore with the fix.
+/// (b) A plain shell tab started in the home folder; the person runs Claude Code in the project inside it.
+#[ignore = "#391 red repro"]
+#[tokio::test]
+async fn a_shell_tab_that_ran_the_harness_resumes_its_conversation_in_its_folder_after_a_crash() {
+    let home = tempfile::tempdir().unwrap();
+    let user_home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let create = serde_json::json!({
+        "cols": 80, "rows": 24, "profile_id": "shell", "cwd": user_home.path().to_string_lossy(),
+    });
+    let tab = run_then_crash(home.path(), work.path(), create).await;
+
+    let (screen, after) = resume_after_restart(home.path(), &tab).await;
+    let resumed = screen.contains(&format!("claude --resume {SESSION}"));
+    let in_folder = after["cwd"] == work.path().to_string_lossy().as_ref();
+    assert!(
+        resumed && in_folder,
+        "Resume ran {screen:?} with agent {} in {}, not the harness's resume in {}",
+        after["agent"],
+        after["cwd"],
+        work.path().display()
+    );
+}
