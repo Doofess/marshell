@@ -3,6 +3,10 @@
 //! These routes read any file the person can read, and `resolve` runs on mouse hover over text a
 //! program printed, so every path goes through `refused` before the first filesystem call. Touching
 //! a UNC path would send the person's NTLM hash to whoever the server name points at.
+//!
+//! One network-looking path stays on this PC: a folder in a WSL distro's own share, which `refused_except_wsl_with`
+//! admits for the Files panel's folders (`first_folder`, the tree). It matches the parsed path against the
+//! distros WSL lists, never a text prefix; every other guard keeps `refused`.
 
 use super::AppState;
 use super::ignores::{IGNORE_CASE, Ignores, walk_unignored};
@@ -76,6 +80,97 @@ pub fn refused(path: &str) -> bool {
         return true;
     }
     false
+}
+
+/// The distros WSL lists as installed. A caller hands one over so the list is asked only when a path names
+/// a WSL share, and a test hands over its own.
+pub(crate) type Installed<'a> = &'a dyn Fn() -> Vec<String>;
+
+/// `refused`, except that a path inside an installed WSL distro's share is not: the one network-looking
+/// path that stays on this PC. Only the Files panel's folders use it (with `installed_distros`); every other
+/// guard keeps `refused`.
+pub(crate) fn refused_except_wsl_with(path: &str, installed: Installed) -> bool {
+    let Some(distro) = wsl_distro(path) else {
+        return refused(path);
+    };
+    // A NUL, or the rules of Windows names (a reserved name, a colon), still apply below the share.
+    if path.contains('\0') {
+        return true;
+    }
+    #[cfg(windows)]
+    if windows_refused(path) {
+        return true;
+    }
+    // Only the case of an ASCII letter doesn't count. Unicode folding would equate U+212A (Kelvin sign) with `k`, and
+    // a share WSL doesn't have is not one the guard may touch.
+    !installed().iter().any(|d| d.eq_ignore_ascii_case(distro))
+}
+
+/// The distro a `\\wsl.localhost\<distro>\…` or `\\wsl$\<distro>\…` path names, read from the parsed path: two
+/// separators and then the server as its own component, exactly `wsl.localhost` or `wsl$` (the case of a host name
+/// doesn't count). None for any other path, and for one that steps up or holds a dot a name could hide, which
+/// Windows would resolve before the share sees it.
+fn wsl_distro(path: &str) -> Option<&str> {
+    let sep = ['\\', '/'];
+    let rest = path.strip_prefix(sep)?.strip_prefix(sep)?;
+    let mut parts = rest.split(sep);
+    let server = parts.next()?;
+    if !(server.eq_ignore_ascii_case("wsl.localhost") || server.eq_ignore_ascii_case("wsl$")) {
+        return None;
+    }
+    let distro = parts.next().filter(|distro| !distro.is_empty())?;
+    // `.`, `..` and `... ` are all dots and spaces, and Windows drops the trailing ones of a name.
+    let hides_a_dot = parts.any(|part| !part.is_empty() && part.trim_end_matches(['.', ' ']).is_empty());
+    (!hides_a_dot).then_some(distro)
+}
+
+/// How long the list of installed distros is remembered, so a tree that reads the disk every 2 seconds
+/// doesn't start `wsl.exe` each time.
+const INSTALLED_MEMORY: Duration = Duration::from_secs(5);
+
+/// The installed distros, as WSL lists them (`wsl.exe -l -q`, which starts none), remembered for 5 seconds.
+/// Blocks up to 5 seconds when it has to ask, so a caller on an async thread goes through `spawn_blocking`.
+/// Empty off Windows, and when `wsl.exe` is missing, fails or is too slow (it is then ended, so a hung WSL service
+/// doesn't leave one process behind per poll), so then no share opens.
+pub(crate) fn installed_distros() -> Vec<String> {
+    static CACHE: Mutex<Option<(Instant, Vec<String>)>> = Mutex::new(None);
+    remembered(&CACHE, &Instant::now, || {
+        listed(crate::profiles::detect::run_wsl_capture(
+            &["-l", "-q"],
+            Duration::from_secs(5),
+        ))
+    })
+}
+
+/// The distros in what `wsl.exe -l -q` gave: its exit code and output, or None when it was not done in time. Nothing
+/// when it failed. A name has no white space, so the sentence WSL prints for a PC with no distro (even with an exit
+/// code of 0) is never read as the names of some; Docker Desktop's own distros are left out as `wsl::parse_distro_list`
+/// does.
+fn listed(output: Option<(i32, Vec<u8>)>) -> Vec<String> {
+    let Some((0, stdout)) = output else {
+        return Vec::new();
+    };
+    crate::wsl::parse_distro_list(&stdout)
+        .into_iter()
+        .filter(|name| !name.contains(char::is_whitespace))
+        .collect()
+}
+
+/// The list in `cache` while it is younger than `INSTALLED_MEMORY`, else what `fetch` finds, which is stored.
+/// The lock is not held while `fetch` runs `wsl.exe`.
+fn remembered(
+    cache: &Mutex<Option<(Instant, Vec<String>)>>,
+    now: &dyn Fn() -> Instant,
+    fetch: impl FnOnce() -> Vec<String>,
+) -> Vec<String> {
+    if let Some((at, list)) = cache.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+        && now().saturating_duration_since(*at) < INSTALLED_MEMORY
+    {
+        return list.clone();
+    }
+    let list = fetch();
+    *cache.lock().unwrap_or_else(|e| e.into_inner()) = Some((now(), list.clone()));
+    list
 }
 
 #[cfg(windows)]
@@ -904,14 +999,21 @@ fn walk_files(root: &std::path::Path) -> (Vec<String>, bool) {
     (files, false)
 }
 
-/// The first of these that is a folder the core may touch, spelled as the disk spells it.
+/// The first of these that is a folder the core may touch, spelled as the disk spells it. A folder in an
+/// installed WSL distro counts (`refused_except_wsl_with`); any other network path never does.
 fn first_folder(candidates: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
+    first_folder_with(candidates, &installed_distros)
+}
+
+/// `first_folder` with the installed distros from `installed`.
+fn first_folder_with(candidates: impl IntoIterator<Item = PathBuf>, installed: Installed) -> Option<PathBuf> {
+    let allowed = |s: &str| !refused_except_wsl_with(s, installed);
     candidates
         .into_iter()
-        .find(|p| p.to_str().is_some_and(|s| !s.is_empty() && !refused(s)) && !links_refused(p) && p.is_dir())
+        .find(|p| p.to_str().is_some_and(|s| !s.is_empty() && allowed(s)) && !links_refused(p) && p.is_dir())
         .map(|p| crate::projects::canonical(&p))
         // A symlink may have led somewhere the string did not show.
-        .filter(|p| p.to_str().is_some_and(|s| !refused(s)))
+        .filter(|p| p.to_str().is_some_and(allowed))
 }
 
 /// The project folder of a session and whether it is a git checkout. In a repo the root is the
@@ -1402,6 +1504,258 @@ mod tests {
         }
     }
 
+    /// `refused_except_wsl_with` against a fixed list of installed distros.
+    fn wsl_refused(path: &str, installed: &[&str]) -> bool {
+        refused_except_wsl_with(path, &|| installed.iter().map(|d| d.to_string()).collect())
+    }
+
+    #[test]
+    fn an_installed_distros_share_is_opened_on_an_exact_match() {
+        for p in [
+            r"\\wsl.localhost\Ubuntu",
+            r"\\wsl.localhost\Ubuntu\home\me\proj",
+            r"\\wsl$\Ubuntu\home\me\proj",
+            // Either separator, and the host and the distro in any case, as Windows reads them.
+            "//wsl.localhost/Ubuntu/home/me",
+            r"\\WSL.LOCALHOST\ubuntu\home",
+            r"\\wsl$\UBUNTU\a/b\c",
+        ] {
+            assert!(!wsl_refused(p, &["Ubuntu", "Debian"]), "{p:?} should open");
+        }
+        // The distro the path names is the one that counts, not the first of the list.
+        assert!(!wsl_refused(r"\\wsl.localhost\Debian\x", &["Ubuntu", "Debian"]));
+    }
+
+    #[test]
+    fn a_look_alike_of_the_wsl_server_is_refused() {
+        for p in [
+            r"\\wsl.localhost.example.com\Ubuntu\home",
+            r"\\wsl.localhost@SSL\Ubuntu\home",
+            r"\\wsl.localhost@8080\Ubuntu\home",
+            r"\\wsl.localhost.\Ubuntu\home",
+            r"\\wsl.localhost:445\Ubuntu\home",
+            r"\\wsl.localhostevil\Ubuntu\home",
+            r"\\evilwsl.localhost\Ubuntu\home",
+            r"\\wsl$.example.com\Ubuntu\home",
+            r"\\wsl$x\Ubuntu\home",
+            r"\\wsl\Ubuntu\home",
+            r"\\wsl.localhost\\Ubuntu\home",
+            // The text starts like a WSL share, but the server is another one.
+            r"\\192.0.2.1\wsl.localhost\Ubuntu",
+            r"\\evil\Ubuntu\wsl.localhost",
+            r"\\evil\wsl$\Ubuntu",
+            // A third separator, a bare server and a missing distro.
+            r"\\\wsl.localhost\Ubuntu\home",
+            r"\\wsl.localhost",
+            r"\\wsl.localhost\",
+            r"\\wsl$",
+        ] {
+            assert!(wsl_refused(p, &["Ubuntu"]), "{p:?} should be refused");
+        }
+    }
+
+    #[test]
+    fn the_verbatim_and_device_forms_of_a_wsl_share_are_refused() {
+        for p in [
+            r"\\?\UNC\wsl.localhost\Ubuntu\home",
+            r"\\?\UNC\wsl$\Ubuntu\home",
+            "//?/UNC/wsl.localhost/Ubuntu/home",
+            r"\\.\UNC\wsl.localhost\Ubuntu\home",
+            r"\\?\wsl.localhost\Ubuntu\home",
+            r"\\.\wsl.localhost\Ubuntu\home",
+            r"\??\UNC\wsl.localhost\Ubuntu\home",
+        ] {
+            assert!(wsl_refused(p, &["Ubuntu"]), "{p:?} should be refused");
+        }
+    }
+
+    #[test]
+    fn a_distro_that_is_not_installed_is_refused() {
+        for p in [
+            r"\\wsl.localhost\Debian\home",
+            r"\\wsl$\Debian",
+            // Names that read like an installed one.
+            r"\\wsl.localhost\Ubuntu.\home",
+            r"\\wsl.localhost\Ubuntu \home",
+            r"\\wsl.localhost\Ubuntu-22.04\home",
+            r"\\wsl.localhost\Ubuntu2\home",
+            r"\\wsl.localhost\Ubunt\home",
+            r"\\wsl.localhost\Ubuntu@SSL\home",
+            r"\\wsl.localhost\..\home",
+            r"\\wsl.localhost\.\home",
+        ] {
+            assert!(wsl_refused(p, &["Ubuntu"]), "{p:?} should be refused");
+        }
+        // WSL lists none, or can't be asked.
+        assert!(wsl_refused(r"\\wsl.localhost\Ubuntu\home", &[]));
+    }
+
+    #[test]
+    fn a_name_that_only_folds_to_an_installed_distro_is_refused() {
+        // U+212A (Kelvin sign) lowercases to `k`, and U+0130 (dotted capital I) to `i` and a dot: Unicode case folding
+        // would admit a share WSL doesn't have. Only the case of the ASCII letters doesn't count.
+        for p in [
+            "\\\\wsl.localhost\\\u{212a}ali-linux\\home",
+            "\\\\wsl$\\\u{212a}ALI-LINUX",
+            "\\\\wsl.localhost\\kal\u{130}-linux\\home",
+        ] {
+            assert!(wsl_refused(p, &["kali-linux"]), "{p:?} should be refused");
+        }
+        assert!(!wsl_refused(r"\\wsl.localhost\KALI-Linux\home", &["kali-linux"]));
+        // A distro with a non-ASCII name opens only under that very spelling.
+        assert!(!wsl_refused(
+            "\\\\wsl.localhost\\\u{e9}t\u{e9}\\home",
+            &["\u{e9}t\u{e9}"]
+        ));
+        assert!(wsl_refused(
+            "\\\\wsl.localhost\\\u{c9}T\u{c9}\\home",
+            &["\u{e9}t\u{e9}"]
+        ));
+    }
+
+    #[test]
+    fn what_wsl_prints_is_taken_as_a_list_only_when_it_exited_cleanly_and_names_distros() {
+        let utf16 = |text: &str| -> Vec<u8> {
+            std::iter::once(0xfeff_u16)
+                .chain(text.encode_utf16())
+                .flat_map(u16::to_le_bytes)
+                .collect()
+        };
+        let names = utf16("Ubuntu\r\nkali-linux\r\ndocker-desktop\r\n");
+        assert_eq!(listed(Some((0, names.clone()))), ["Ubuntu", "kali-linux"]);
+        // Not done in time (and then ended), or a failure: no distro, whatever it printed.
+        assert!(listed(None).is_empty());
+        assert!(listed(Some((1, names))).is_empty());
+        // A sentence for a PC with WSL and no distro is no distro's name, even when WSL exits with 0.
+        for sentence in [
+            "Windows Subsystem for Linux has no installed distributions.\r\n",
+            "Windows Subsystem for Linux has no installed distributions.\r\nYou can resolve this by installing a distribution.\r\n",
+            "There are no running distributions.\r\n",
+        ] {
+            assert!(listed(Some((0, utf16(sentence)))).is_empty(), "{sentence}");
+        }
+    }
+
+    #[test]
+    fn every_other_network_path_is_refused_whatever_wsl_lists() {
+        for p in [
+            r"\\server\share\a",
+            "//server/share/a",
+            r"\\192.0.2.1\Ubuntu\home",
+            r"\\localhost\Ubuntu\home",
+            r"\\Ubuntu\wsl.localhost\home",
+            r"\\?\C:\a",
+            r"\\.\pipe\x",
+            r"\??\C:\a",
+            "/\\server/share",
+        ] {
+            assert!(
+                wsl_refused(p, &["Ubuntu", "server", "share", "192.0.2.1"]),
+                "{p:?} should be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn a_wsl_path_that_steps_out_of_its_distro_or_hides_a_dot_is_refused() {
+        for p in [
+            r"\\wsl.localhost\Ubuntu\..\Debian\home",
+            r"\\wsl.localhost\Ubuntu\home\..\..\..\x",
+            "//wsl.localhost/Ubuntu/home/../../x",
+            r"\\wsl.localhost\Ubuntu\home\.\x",
+            // Windows drops trailing dots and spaces, which turns these into `..`.
+            r"\\wsl.localhost\Ubuntu\home\... \x",
+            r"\\wsl.localhost\Ubuntu\home\.. \x",
+            "\\\\wsl.localhost\\Ubuntu\\home\0\\x",
+        ] {
+            assert!(wsl_refused(p, &["Ubuntu"]), "{p:?} should be refused");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_wsl_path_keeps_the_windows_name_rules() {
+        for p in [
+            r"\\wsl.localhost\Ubuntu\home\NUL",
+            r"\\wsl.localhost\Ubuntu\home\con.txt",
+            r"\\wsl.localhost\Ubuntu\home\a.txt:stream",
+            r"\\wsl.localhost\Ubuntu\C:\x",
+        ] {
+            assert!(wsl_refused(p, &["Ubuntu"]), "{p:?} should be refused");
+        }
+        assert!(!wsl_refused(r"\\wsl.localhost\Ubuntu\home\console.rs", &["Ubuntu"]));
+    }
+
+    #[test]
+    fn the_distro_list_is_asked_only_for_a_wsl_share() {
+        let asked = std::cell::Cell::new(0);
+        let list = || {
+            asked.set(asked.get() + 1);
+            vec!["Ubuntu".to_string()]
+        };
+        for p in [
+            r"C:\a\b",
+            "/home/u",
+            r"\\server\share",
+            r"\\?\UNC\wsl.localhost\Ubuntu",
+            r"\\wsl.localhost.example.com\Ubuntu",
+            r"\\wsl.localhost",
+        ] {
+            refused_except_wsl_with(p, &list);
+        }
+        assert_eq!(asked.get(), 0);
+        refused_except_wsl_with(r"\\wsl.localhost\Ubuntu\x", &list);
+        assert_eq!(asked.get(), 1);
+    }
+
+    #[test]
+    fn a_reported_folder_on_another_share_is_skipped_for_the_next_candidate() {
+        let tmp = tempfile::tempdir().unwrap();
+        let local = tmp.path().to_path_buf();
+        // None of these reaches the disk: each is refused by its text. The list names the servers too, so only the
+        // exact WSL match could let one through.
+        let list = || vec!["Ubuntu".to_string(), "192.0.2.1".to_string(), "server".to_string()];
+        for share in [
+            r"\\192.0.2.1\share\proj",
+            r"\\server\share",
+            r"\\wsl.localhost.example.com\Ubuntu\home",
+            r"\\wsl.localhost@SSL\Ubuntu\home",
+            r"\\?\UNC\wsl.localhost\Ubuntu\home",
+            r"\\wsl.localhost\Debian\home",
+        ] {
+            let found = first_folder_with([PathBuf::from(share), local.clone()], &list);
+            assert_eq!(found, Some(crate::projects::canonical(&local)), "{share}");
+            assert_eq!(first_folder_with([PathBuf::from(share)], &list), None, "{share}");
+        }
+    }
+
+    #[test]
+    fn the_distro_list_is_remembered_for_five_seconds() {
+        let cache = Mutex::new(None);
+        let start = Instant::now();
+        let asked = std::cell::Cell::new(0);
+        let fetch = || {
+            asked.set(asked.get() + 1);
+            vec![format!("Ubuntu{}", asked.get())]
+        };
+        assert_eq!(remembered(&cache, &|| start, fetch), ["Ubuntu1"]);
+        let later = |secs| move || start + Duration::from_secs(secs);
+        assert_eq!(remembered(&cache, &later(4), fetch), ["Ubuntu1"]);
+        assert_eq!(asked.get(), 1);
+        assert_eq!(remembered(&cache, &later(6), fetch), ["Ubuntu2"]);
+        // The new list is remembered from when it was stored.
+        assert_eq!(remembered(&cache, &later(10), fetch), ["Ubuntu2"]);
+        assert_eq!(asked.get(), 2);
+    }
+
+    #[test]
+    fn a_path_off_the_wsl_server_keeps_the_strict_rules() {
+        assert!(!wsl_refused(r"C:\a\b.rs", &[]));
+        assert!(!wsl_refused("/home/u/a", &[]));
+        assert!(wsl_refused("/home/u/a\0b", &["Ubuntu"]));
+        assert_eq!(wsl_refused("src/a.rs", &[]), refused("src/a.rs"));
+    }
+
     #[test]
     fn allows_ordinary_paths() {
         for p in [
@@ -1497,6 +1851,29 @@ mod tests {
             !asked.iter().any(|p| p.starts_with(&link) && p != &link),
             "asked {asked:?}"
         );
+    }
+
+    /// A link inside a distro's share that leads out of it is refused as any link is: the guard that opens the distro's
+    /// files (`refused_except_wsl_with`) is not the one a link's target goes through.
+    #[cfg(windows)]
+    #[test]
+    fn a_link_inside_a_distro_that_leads_to_a_network_path_is_refused() {
+        let link = PathBuf::from(r"\\wsl.localhost\Ubuntu\home\me\link");
+        for target in [
+            r"\\192.0.2.1\share",
+            "//192.0.2.1/share",
+            r"\\?\UNC\192.0.2.1\share",
+            r"\\wsl.localhost.example.com\Ubuntu\home",
+            r"\\wsl.localhost@SSL\Ubuntu\home",
+        ] {
+            let links = Links::new(&[(&link, target)]);
+            assert!(links.refused(&link.join("x.txt")), "{target}");
+            // The link is found on the way down from the distro's own root.
+            assert_eq!(links.asked.borrow().last(), Some(&link), "{target}");
+        }
+        // A link to a folder of the same distro is no network path, and the rest is checked there.
+        let inside = Links::new(&[(&link, r"C:\work")]);
+        assert!(!inside.refused(&link.join("x.txt")));
     }
 
     #[test]
