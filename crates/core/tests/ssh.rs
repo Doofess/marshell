@@ -23,9 +23,16 @@ const ORIGIN: &str = "http://tauri.localhost";
 const SSH: &str = "ssh-marshell-test";
 
 /// A `cmd /k` tab that runs the stand-in from the tab's folder (`cmd` here doesn't search the current folder, so
-/// `.\`), as `ssh -p 2200 me@box.example`. It logs in for 1.5 s, prints `reports`, and stays 4 s, so the shell is
-/// left with nothing in front.
-fn profile(reports: &str, stays_ms: u64) -> Profile {
+/// `.\`), as `ssh -p 2200 me@box.example`. It "logs in" until the file `go` exists (`release`), or at once with none,
+/// prints `reports`, and stays `stays_ms`, so the shell is then left with nothing in front.
+fn profile(reports: &str, stays_ms: u64, go: Option<&Path>) -> Profile {
+    let mut env: Vec<(String, String)> = vec![
+        ("FAKE_SSH_EMIT".into(), reports.into()),
+        ("FAKE_SSH_FOR_MS".into(), stays_ms.to_string()),
+    ];
+    if let Some(go) = go {
+        env.push(("FAKE_SSH_GO".into(), go.to_string_lossy().into_owned()));
+    }
     Profile {
         id: "ssh".into(),
         name: "ssh".into(),
@@ -34,11 +41,7 @@ fn profile(reports: &str, stays_ms: u64) -> Profile {
             .to_vec(),
         family: ShellFamily::Cmd,
         cwd: None,
-        env: vec![
-            ("FAKE_SSH_EMIT".into(), reports.into()),
-            ("FAKE_SSH_WAIT_MS".into(), "1500".into()),
-            ("FAKE_SSH_FOR_MS".into(), stays_ms.to_string()),
-        ],
+        env,
         shell_integration: false,
         terminal_theme: None,
         detected: true,
@@ -69,15 +72,26 @@ fn scratch(config: &str) -> Scratch {
     scratch
 }
 
-fn state_in(scratch: &Scratch, reports: &str, stays_ms: u64) -> AppState {
+/// The state, its tab's stand-in waiting for `release` (`gated`) before it reports.
+fn state_in(scratch: &Scratch, reports: &str, stays_ms: u64, gated: bool) -> AppState {
+    let go = gated.then(|| go_file(scratch));
     AppState::new(
         TOKEN.into(),
         PORT,
         vec![ORIGIN.into()],
         scratch.home.path().to_path_buf(),
-        vec![profile(reports, stays_ms)],
+        vec![profile(reports, stays_ms, go.as_deref())],
     )
     .with_ssh(SSH, scratch.ssh_home.path().to_path_buf())
+}
+
+fn go_file(scratch: &Scratch) -> std::path::PathBuf {
+    scratch.home.path().join("ssh-go")
+}
+
+/// Lets a gated stand-in print its reports: once the row shows its `ssh`, so they come while it does.
+fn release(scratch: &Scratch) {
+    std::fs::write(go_file(scratch), "").unwrap();
 }
 
 fn api(method: &str, path: &str, body: Option<serde_json::Value>) -> Request<Body> {
@@ -170,11 +184,13 @@ fn remote_reports() -> String {
 #[tokio::test]
 async fn an_ssh_tab_shows_the_machine_ssh_g_resolves_and_the_remote_directory() {
     let scratch = scratch("Host box.example\n  User gee\n  Port 2222\n");
-    let st = state_in(&scratch, &remote_reports(), 4000);
+    let st = state_in(&scratch, &remote_reports(), 4000, true);
     let app = router(st.clone());
     let tab = open(&app, scratch.folder.path()).await;
     let launch = scratch.folder.path().to_string_lossy().into_owned();
 
+    until_row(&app, &tab, "the ssh is seen", |r| r.get("ssh").is_some()).await;
+    release(&scratch);
     let row = until_row(&app, &tab, "the target and the remote directory", |r| {
         !r["ssh"]["target"].is_null() && r["ssh"]["directory"] == "/srv/app"
     })
@@ -200,16 +216,42 @@ async fn an_ssh_tab_shows_the_machine_ssh_g_resolves_and_the_remote_directory() 
 async fn a_remote_report_just_before_ssh_exits_never_moves_the_tab() {
     let scratch = scratch("");
     let report = "\x1b]9;9;\"C:\\Users\\gee\"\x1b\\";
-    let st = state_in(&scratch, report, 50);
+    let st = state_in(&scratch, report, 50, true);
     let app = router(st.clone());
     let tab = open(&app, scratch.folder.path()).await;
     let launch = scratch.folder.path().to_string_lossy().into_owned();
 
     until_row(&app, &tab, "the ssh is seen", |r| r.get("ssh").is_some()).await;
+    release(&scratch);
     until_row(&app, &tab, "the ssh goes", |r| r.get("ssh").is_none()).await;
     // A second reading after it went.
     tokio::time::sleep(Duration::from_millis(1500)).await;
     let (_, row) = listed(&app, &tab).await;
+    assert_eq!(row["current_dir"], launch.as_str(), "{row}");
+    stop(&st, &tab);
+}
+
+/// The remote shell can report before the watcher first sees the `ssh` (it reads once a second), in a shell with no
+/// prompt marks to say a command started: that report is the remote shell's too, and never the tab's directory.
+#[tokio::test]
+async fn a_remote_report_before_the_first_sighting_never_moves_the_tab() {
+    let scratch = scratch("");
+    let reports = [
+        "\x1b]9;9;\"C:\\Users\\gee\"\x1b\\",
+        "\x1b]7;file://box.example/home/gee\x1b\\",
+    ]
+    .concat();
+    let st = state_in(&scratch, &reports, 4000, false);
+    let app = router(st.clone());
+    let tab = open(&app, scratch.folder.path()).await;
+    let launch = scratch.folder.path().to_string_lossy().into_owned();
+
+    let row = until_row(&app, &tab, "the ssh is seen", |r| r.get("ssh").is_some()).await;
+    assert_eq!(row["current_dir"], launch.as_str(), "{row}");
+    let row = until_row(&app, &tab, "the remote directory", |r| {
+        r["ssh"]["directory"] == "/home/gee"
+    })
+    .await;
     assert_eq!(row["current_dir"], launch.as_str(), "{row}");
     stop(&st, &tab);
 }
@@ -219,7 +261,7 @@ async fn a_remote_report_just_before_ssh_exits_never_moves_the_tab() {
 #[tokio::test]
 async fn a_config_with_match_exec_names_the_command_lines_target_and_runs_nothing() {
     let scratch = scratch("Match exec \"marshell-test-never-run\"\n  User other\n");
-    let st = state_in(&scratch, "", 4000);
+    let st = state_in(&scratch, "", 4000, false);
     let app = router(st.clone());
     let tab = open(&app, scratch.folder.path()).await;
 

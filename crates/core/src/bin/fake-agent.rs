@@ -217,8 +217,8 @@ fn mcp_send_raw(out: &mut impl Write, text: &str) {
 
 /// The `ssh` stand-in, when this program runs as a copy named `ssh-marshell-test`. With `-G` it writes the HOME it was
 /// given to `g-ran` beside its `-F` file (so a test sees whether it ran, and with which home), and prints what
-/// `ssh -G` prints for a target, an `identityfile` line among it. Otherwise it waits `FAKE_SSH_WAIT_MS`, prints
-/// `FAKE_SSH_EMIT` as it is (the remote shell's reports), and stays `FAKE_SSH_FOR_MS` (60 s).
+/// `ssh -G` prints for a target, an `identityfile` line among it. Otherwise it waits for the file `FAKE_SSH_GO` and
+/// `FAKE_SSH_WAIT_MS`, prints `FAKE_SSH_EMIT` as it is (the remote shell's reports), and stays `FAKE_SSH_FOR_MS` (60 s).
 fn fake_ssh(args: &[String], out: &mut impl Write) {
     if args.iter().any(|a| a == "-G") {
         let config = args.iter().position(|a| a == "-F").and_then(|at| args.get(at + 1));
@@ -234,7 +234,14 @@ fn fake_ssh(args: &[String], out: &mut impl Write) {
     let ms = |name: &str, default: u64| {
         std::time::Duration::from_millis(std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default))
     };
-    // A remote shell takes a moment to log in before it reports anything.
+    // A remote shell takes a moment to log in before it reports anything: until the file `FAKE_SSH_GO` names exists
+    // (at most 30 s), else `FAKE_SSH_WAIT_MS`.
+    if let Some(go) = std::env::var_os("FAKE_SSH_GO") {
+        let start = std::time::Instant::now();
+        while !std::path::Path::new(&go).exists() && start.elapsed() < std::time::Duration::from_secs(30) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
     std::thread::sleep(ms("FAKE_SSH_WAIT_MS", 0));
     write!(out, "{}", std::env::var("FAKE_SSH_EMIT").unwrap_or_default()).unwrap();
     out.flush().unwrap();

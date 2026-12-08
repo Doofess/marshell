@@ -41,6 +41,7 @@ impl Entry {
     /// shell's last, so the tab's directory waits for the local shell's next report rather than take a remote path.
     pub(super) fn take_dir_report(&mut self, dir: &str) -> bool {
         self.ssh.unplaced = None;
+        self.open_unmarked_window();
         if let Some(command) = &mut self.ssh.command {
             command.latest = Some(dir.to_string());
         }
@@ -80,10 +81,20 @@ impl Entry {
                 _ => {}
             }
         }
+        self.open_unmarked_window();
         if let Some(command) = &mut self.ssh.command {
             command.latest = Some(directory.clone());
         }
         (self.remote_directory(&directory), ask)
+    }
+
+    /// A shell with no prompt marks (none has come yet) never says when a command starts: its window opens at the first
+    /// report since the watcher's last reading found nothing in front (`ssh_ends` closes it), so a report from an
+    /// `ssh`'s remote shell the watcher hasn't seen yet is taken back when it does.
+    fn open_unmarked_window(&mut self) {
+        if !self.executed_seen && self.ssh.command.is_none() && self.info.ssh.is_none() {
+            self.command_window(true);
+        }
     }
 
     /// Sets the remote shell's directory while an `ssh` is in front. True when the row changed.
@@ -132,9 +143,13 @@ impl Entry {
     }
 
     /// The watcher no longer sees an `ssh` in front of the shell: the row's `ssh` goes. Such a reading comes every
-    /// second, so the command's reports and an unplaced one stay. True when the row changed.
+    /// second, so the command's reports and an unplaced one stay; in a shell with no prompt marks, what came before the
+    /// reading was the shell's own (`open_unmarked_window`). True when the row changed.
     fn ssh_ends(&mut self) -> bool {
         self.ssh.process = None;
+        if !self.executed_seen {
+            self.ssh.command = None;
+        }
         self.info.ssh.take().is_some()
     }
 
@@ -395,6 +410,29 @@ mod tests {
         reg.ssh_seen("a", generation, 7, &argv("ssh box"));
         assert_eq!(dir(&reg), "C:/work/src");
         assert_eq!(row(&reg).ssh, ssh(None, None));
+    }
+
+    /// A shell with no prompt marks never says a command started: what came since the watcher's last reading that found
+    /// nothing in front is taken back when its next one finds an `ssh`. What such a reading saw stays the shell's.
+    #[test]
+    fn without_prompt_marks_the_reports_since_the_last_empty_reading_are_the_first_sightings() {
+        let reg = Registry::new();
+        let generation = reg.reserve("a", relaunch());
+        reg.report_dir("a", generation, "C:/work/app");
+        reg.ssh_gone("a", generation);
+        reg.report_dir("a", generation, r"C:\Users\gee");
+        reg.report_remote("a", generation, remote(RemoteSource::FileUri, Some("box"), "/home/gee"));
+        assert!(reg.ssh_seen("a", generation, 7, &argv("ssh box")));
+        assert_eq!(dir(&reg), "C:/work/app");
+        assert_eq!(row(&reg).ssh, ssh(None, Some("/home/gee")));
+
+        // From the tab's start too, before any reading.
+        let reg = Registry::new();
+        let generation = reg.reserve("a", relaunch());
+        reg.report_dir("a", generation, r"C:\Users\gee");
+        reg.ssh_seen("a", generation, 7, &argv("ssh box"));
+        assert_eq!(dir(&reg), "C:/work");
+        assert_eq!(row(&reg).ssh, ssh(None, Some(r"C:\Users\gee")));
     }
 
     /// The remote shell's last report can come just before `ssh` exits, with no reading between; the local shell's first
