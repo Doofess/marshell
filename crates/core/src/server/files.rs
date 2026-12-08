@@ -21,6 +21,7 @@ use marshell_protocol::api::{FileList, FileStat, ResolveRequest, ResolveResponse
 use serde::Deserialize;
 use std::io::Read;
 use std::path::{Path as FsPath, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
@@ -152,13 +153,55 @@ const INSTALLED_MEMORY: Duration = Duration::from_secs(5);
 /// Empty off Windows, and when `wsl.exe` is missing, fails or is too slow (it is then ended, so a hung WSL service
 /// doesn't leave one process behind per poll), so then no share opens.
 pub(crate) fn installed_distros() -> Vec<String> {
-    static CACHE: Mutex<Option<(Instant, Vec<String>)>> = Mutex::new(None);
-    remembered(&CACHE, &Instant::now, || {
-        listed(crate::profiles::detect::run_wsl_capture(
-            &["-l", "-q"],
-            Duration::from_secs(5),
-        ))
+    remembered(&INSTALLED, &Instant::now, ask_installed)
+}
+
+/// The installed distros WSL last listed (`installed_distros`), whatever their age, without waiting for `wsl.exe`: for
+/// a reader with a time budget, the reference note. When the list is missing or older than `INSTALLED_MEMORY`, WSL is
+/// asked again on a thread of its own, so the next reader has it. Empty until WSL first answered.
+pub(crate) fn remembered_distros() -> Vec<String> {
+    static ASKING: AtomicBool = AtomicBool::new(false);
+    remembered_now(&INSTALLED, &Instant::now, &ASKING, ask_installed, |job| {
+        drop(std::thread::spawn(job))
     })
+}
+
+/// The distros WSL listed last, and when: `installed_distros` and `remembered_distros` share it.
+static INSTALLED: Mutex<Option<(Instant, Vec<String>)>> = Mutex::new(None);
+
+/// Asks WSL for its installed distros (`wsl.exe -l -q`, up to 5 seconds).
+fn ask_installed() -> Vec<String> {
+    listed(crate::profiles::detect::run_wsl_capture(
+        &["-l", "-q"],
+        Duration::from_secs(5),
+    ))
+}
+
+/// The list in `cache`, whatever its age, read at once (empty when there is none). When there is none or it is older
+/// than `INSTALLED_MEMORY`, and no ask is under way (`asking`), `spawn` gets the job that runs `fetch` and stores what
+/// it finds.
+fn remembered_now<F>(
+    cache: &'static Mutex<Option<(Instant, Vec<String>)>>,
+    now: &dyn Fn() -> Instant,
+    asking: &'static AtomicBool,
+    fetch: F,
+    spawn: impl FnOnce(Box<dyn FnOnce() + Send>),
+) -> Vec<String>
+where
+    F: FnOnce() -> Vec<String> + Send + 'static,
+{
+    let (list, fresh) = match cache.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        Some((at, list)) => (list.clone(), now().saturating_duration_since(*at) < INSTALLED_MEMORY),
+        None => (Vec::new(), false),
+    };
+    if !fresh && !asking.swap(true, Ordering::SeqCst) {
+        spawn(Box::new(move || {
+            let list = fetch();
+            *cache.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), list));
+            asking.store(false, Ordering::SeqCst);
+        }));
+    }
+    list
 }
 
 /// The distros in what `wsl.exe -l -q` gave: its exit code and output, or None when it was not done in time. Nothing
@@ -1880,6 +1923,31 @@ mod tests {
         // The new list is remembered from when it was stored.
         assert_eq!(remembered(&cache, &later(10), fetch), ["Ubuntu2"]);
         assert_eq!(asked.get(), 2);
+    }
+
+    /// A reader with a time budget (the reference note) gets the list WSL last gave, whatever its age, and never waits
+    /// for `wsl.exe`: a list that is missing or old is asked for again on a thread of its own, one at a time.
+    #[test]
+    fn the_remembered_distro_list_is_read_without_asking_wsl() {
+        static CACHE: Mutex<Option<(Instant, Vec<String>)>> = Mutex::new(None);
+        static ASKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let start = Instant::now();
+        let later = |secs| move || start + Duration::from_secs(secs);
+        let jobs: std::cell::RefCell<Vec<Box<dyn FnOnce() + Send>>> = Default::default();
+        let spawn = |job: Box<dyn FnOnce() + Send>| jobs.borrow_mut().push(job);
+        let fetch = || vec!["Ubuntu".to_string()];
+        // Nothing listed yet: nothing to read, and one ask starts beside the reader.
+        assert!(remembered_now(&CACHE, &|| start, &ASKING, fetch, spawn).is_empty());
+        assert!(remembered_now(&CACHE, &|| start, &ASKING, fetch, spawn).is_empty());
+        assert_eq!(jobs.borrow().len(), 1, "one ask at a time");
+        jobs.borrow_mut().pop().unwrap()();
+        assert_eq!(remembered_now(&CACHE, &later(4), &ASKING, fetch, spawn), ["Ubuntu"]);
+        assert!(jobs.borrow().is_empty(), "a fresh list is not asked for again");
+        // An old list is still read at once, and asked for again.
+        let renamed = || vec!["Debian".to_string()];
+        assert_eq!(remembered_now(&CACHE, &later(60), &ASKING, renamed, spawn), ["Ubuntu"]);
+        jobs.borrow_mut().pop().unwrap()();
+        assert_eq!(remembered_now(&CACHE, &later(61), &ASKING, renamed, spawn), ["Debian"]);
     }
 
     #[test]

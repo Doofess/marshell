@@ -128,6 +128,7 @@ pub async fn post(
             _ => None,
         };
         if in_wsl(&st, tab) {
+            warm_wsl_lists();
             st.registry().report_harness(tab, report);
         } else {
             st.registry().report_watched_harness(tab, report);
@@ -311,7 +312,7 @@ async fn references_for(
     tokio::task::spawn_blocking(move || {
         let cwd = note_folder(&asker, &tab)?.to_string_lossy().into_owned();
         // The note spells the paths the way the tab's distro reads them.
-        let distro = asker.wsl_distro_of_tab(&tab);
+        let distro = remembered_distro_of_tab(&asker, &tab);
         let root = std::path::PathBuf::from(crate::projects::project_of(&cwd));
         let checkout =
             crate::scripts::checkout_root(std::path::Path::new(&cwd)).unwrap_or_else(|| std::path::PathBuf::from(&cwd));
@@ -329,10 +330,33 @@ async fn references_for(
 /// The folder the note reads, as this PC opens it: the tab's place, the one check every reader of a tab's reported
 /// directory goes through (`place::place_of`). A reported directory is untrusted (ADR 0008), so a network path, a
 /// look-alike of a WSL share among them, and a relative one are no folder, and the note looks for no `.git` above them.
-/// Blocking: it reads the disk, and asks WSL for its distros when the tab is in one.
+/// A gone directory falls back to the tab's launch folder, as the side pane's does. The note has a time budget, so a
+/// WSL tab's distros are the ones WSL last named (`place::remembered_place_of`): it never waits for `wsl.exe`.
+/// Blocking: it reads the disk.
 fn note_folder(st: &AppState, tab: &str) -> Option<std::path::PathBuf> {
     let row = super::files::row_of(st, tab)?;
-    super::place::place_of(st, &row).dir().map(std::path::Path::to_path_buf)
+    super::place::remembered_place_of(st, &row)
+        .dir()
+        .map(std::path::Path::to_path_buf)
+}
+
+/// The WSL distro the tab's shell runs in (`AppState::wsl_distro_of_tab`), with its default distro as remembered
+/// (`wsl::remembered_default_distro`): within the note's time budget, never waiting for `wsl.exe`.
+fn remembered_distro_of_tab(st: &AppState, tab: &str) -> Option<String> {
+    let profile_id = st.registry().profile_of_tab(tab)?;
+    let profile = st
+        .profiles_snapshot()
+        .profiles
+        .into_iter()
+        .find(|p| p.id == profile_id && matches!(p.family, marshell_protocol::api::ShellFamily::Wsl))?;
+    crate::wsl::distro_of_argv(&profile.command).or_else(crate::wsl::remembered_default_distro)
+}
+
+/// Asks WSL, off the request's path, for what a WSL tab's note reads: its installed distros and its default distro, when
+/// they are missing or old. A harness's hooks report before its first prompt, so its first note finds them.
+fn warm_wsl_lists() {
+    drop(super::files::remembered_distros());
+    drop(crate::wsl::remembered_default_distro());
 }
 
 /// Counts a note that goes out, for the Doctor's reference-notes items. It runs on its own blocking thread and the
@@ -863,6 +887,23 @@ mod tests {
         }
         let repo = c.file.parent().unwrap().parent().unwrap().to_path_buf();
         assert_eq!(report(&repo.to_string_lossy()), Some(repo));
+    }
+
+    /// When the directory the harness reports is gone (a deleted worktree), the note reads the tab's launch folder, as the
+    /// side pane does, the owner ruled on #408: the prompt still gets that checkout's aliases.
+    #[tokio::test]
+    async fn a_gone_directory_gives_the_note_the_tabs_launch_folder() {
+        let c = counted(Duration::from_secs(30));
+        let repo = c.file.parent().unwrap().parent().unwrap().to_path_buf();
+        let gone = repo.join("gone");
+        let (code, text) = prompt_from(&c.st, "fix the login button", Some(&gone)).await;
+        assert_eq!(row_of(&c.st).current_dir, Some(gone.to_string_lossy().into_owned()));
+        assert_eq!(note_folder(&c.st, "a"), Some(repo));
+        assert_eq!(code, StatusCode::OK, "{text}");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&text).unwrap(),
+            expected_answer(&c.file)
+        );
     }
 
     #[tokio::test]

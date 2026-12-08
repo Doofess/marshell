@@ -239,6 +239,29 @@ impl Reading<'_> {
 
 /// The place the tab `row` is in. Blocking: it reads the disk, and asks WSL for its distros when the tab is in one.
 pub(super) fn place_of(st: &AppState, row: &SessionInfo) -> Place {
+    place_with(st, row, &installed_distros, &crate::wsl::default_distro)
+}
+
+/// `place_of` for a reader with a time budget (the reference note): a WSL tab's distros are the ones WSL last named
+/// (`files::remembered_distros`, `wsl::remembered_default_distro`), so it never waits for `wsl.exe`, which is asked on
+/// a thread of its own when they are missing or old. Until WSL first answered, a path in its share has no place.
+/// Blocking: it reads the disk.
+pub(super) fn remembered_place_of(st: &AppState, row: &SessionInfo) -> Place {
+    place_with(
+        st,
+        row,
+        &super::files::remembered_distros,
+        &crate::wsl::remembered_default_distro,
+    )
+}
+
+/// `place_of` with the installed distros from `installed` and the default distro from `default_distro`.
+fn place_with(
+    st: &AppState,
+    row: &SessionInfo,
+    installed: Installed,
+    default_distro: &dyn Fn() -> Option<String>,
+) -> Place {
     let profile = st
         .profiles_snapshot()
         .profiles
@@ -247,12 +270,12 @@ pub(super) fn place_of(st: &AppState, row: &SessionInfo) -> Place {
         .filter(|p| matches!(p.family, marshell_protocol::api::ShellFamily::Wsl));
     let distro = || {
         let profile = profile.as_ref()?;
-        crate::wsl::distro_of_argv(&profile.command).or_else(crate::wsl::default_distro)
+        crate::wsl::distro_of_argv(&profile.command).or_else(default_distro)
     };
     Reading {
         windows: cfg!(windows),
         wsl: profile.as_ref().map(|_| &distro as &dyn Fn() -> Option<String>),
-        installed: &installed_distros,
+        installed,
         links: &links_refused,
         is_dir: &|dir| dir.is_dir(),
     }
