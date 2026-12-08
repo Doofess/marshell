@@ -289,6 +289,68 @@ async fn a_tab_saved_before_the_current_directory_was_kept_comes_back_in_its_lau
     assert_eq!(info["current_dir"], text(launch.path()), "{info}");
 }
 
+/// A Resume whose process can't start (here a missing program; a declined UAC prompt is the same) leaves the tab where
+/// it was, in the list and in layout.json: the next Resume still knows the directory.
+#[tokio::test]
+async fn a_resume_that_cannot_start_keeps_the_saved_current_directory() {
+    let home = tempfile::tempdir().unwrap();
+    let launch = tempfile::tempdir().unwrap();
+    let moved = launch.path().join("moved");
+    let doc = serde_json::json!({
+        "version": 1,
+        "tabs": [{ "tab_id": "tgone", "number": 1, "name": "gone", "agent": null, "profile_id": "gone",
+                   "cwd": text(launch.path()), "current_dir": text(&moved) }],
+        "view": { "panes": [null], "active": 0, "sidebar": "expanded", "sidebar_width": 288, "shell_hidden": false, "grouped": false },
+        "launcher": {}
+    });
+    std::fs::write(home.path().join("layout.json"), doc.to_string()).unwrap();
+    let missing = Profile {
+        command: vec![text(&home.path().join("no-such-shell-marshell-test.exe"))],
+        ..profile("gone", &[])
+    };
+    let st = state_in(home.path(), vec![missing]);
+    let app = router(st.clone());
+
+    let res = app
+        .clone()
+        .oneshot(api(
+            "POST",
+            "/v1/sessions/tgone/resume",
+            Some(serde_json::json!({ "cols": 80, "rows": 24 })),
+        ))
+        .await
+        .unwrap();
+    assert!(!res.status().is_success(), "the missing program started");
+    let info = row(&app, "tgone").await;
+    assert_eq!(info["current_dir"], text(&moved), "{info}");
+    // A rename is saved after the failed start's own change, so once layout.json has it, it has that change too.
+    let res = app
+        .clone()
+        .oneshot(api(
+            "PATCH",
+            "/v1/sessions/tgone",
+            Some(serde_json::json!({ "name": "renamed" })),
+        ))
+        .await
+        .unwrap();
+    assert!(res.status().is_success(), "rename refused: {}", res.status());
+    let start = Instant::now();
+    let saved = loop {
+        let doc: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(home.path().join("layout.json")).unwrap()).unwrap_or_default();
+        let tab = doc["tabs"][0].clone();
+        if tab["name"] == "renamed" {
+            break tab;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the rename was never saved: {tab}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    };
+    assert_eq!(saved["current_dir"], text(&moved), "{saved}");
+}
+
 /// Polls layout.json until it saves `tab` in `dir`.
 async fn until_saved(home: &Path, tab: &str, dir: &str) {
     let saved = || -> Option<serde_json::Value> {

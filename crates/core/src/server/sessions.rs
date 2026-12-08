@@ -672,6 +672,8 @@ async fn launch(
             "The terminal was closed while it was starting.".into(),
         ));
     }
+    // Only now does a Restart or Resume take the tab back to its launch directory.
+    st.0.registry.process_started(tab_id, generation);
     Ok(())
 }
 
@@ -722,7 +724,8 @@ pub(super) async fn spawn_into_map(
     };
     // Every session passes on terminal notifications, bells and directory reports (a shell Marshell has no script for
     // may report its own, as the session's `current_cwd` already takes); only one with shell integration has prompt
-    // marks.
+    // marks. A directory report carries this process's generation, so one the replaced process sends late moves
+    // nothing. A remote shell's report (`Mark::Remote`) is not this PC's directory and never becomes the tab's.
     let on_mark: Option<crate::pty::MarkCallback> = {
         let registry = st.0.registry.clone();
         let wake = st.0.foreground_wake.clone();
@@ -738,12 +741,11 @@ pub(super) async fn spawn_into_map(
                 }
                 return;
             }
-            if !marks
-                && !matches!(
-                    mark,
-                    crate::pty::Mark::Notify(_) | crate::pty::Mark::Bell | crate::pty::Mark::Cwd(_)
-                )
-            {
+            if let crate::pty::Mark::Cwd(dir) = &mark {
+                registry.report_dir(&tab, generation, dir);
+                return;
+            }
+            if !marks && !matches!(mark, crate::pty::Mark::Notify(_) | crate::pty::Mark::Bell) {
                 return;
             }
             let started = mark == crate::pty::Mark::Executed;
