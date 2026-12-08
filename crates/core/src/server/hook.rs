@@ -127,7 +127,7 @@ pub async fn post(
             HarnessReport::Ended { agent, session_id } => Some(st.registry().runs_below(tab, agent, session_id)),
             _ => None,
         };
-        if in_wsl(&st, tab).await {
+        if in_wsl(&st, tab) {
             st.registry().report_harness(tab, report);
         } else {
             st.registry().report_watched_harness(tab, report);
@@ -282,13 +282,17 @@ fn harness_report<'a>(agent: &'a str, role: HookRole, json: &'a serde_json::Valu
     })
 }
 
-/// Whether the tab's shell runs in a WSL distro. The first answer for a profile without `-d` asks `wsl.exe` for the default
-/// distro, so it runs off the async workers.
-async fn in_wsl(st: &AppState, tab: &str) -> bool {
-    let (asker, tab) = (st.clone(), tab.to_string());
-    tokio::task::spawn_blocking(move || asker.wsl_distro_of_tab(&tab).is_some())
-        .await
-        .unwrap_or(false)
+/// Whether the tab's shell runs in WSL, where the foreground watcher can't see its processes: by its profile's family
+/// alone, as the side pane's place reads it (`place::place_of`). A WSL tab whose distro can't be named (no `-d`, and WSL
+/// slow to say its default) is one all the same. Asks nothing of WSL.
+fn in_wsl(st: &AppState, tab: &str) -> bool {
+    let Some(profile_id) = st.registry().profile_of_tab(tab) else {
+        return false;
+    };
+    st.profiles_snapshot()
+        .profiles
+        .iter()
+        .any(|p| p.id == profile_id && matches!(p.family, marshell_protocol::api::ShellFamily::Wsl))
 }
 
 /// The note for the aliases `prompt` names in the project of the directory the agent works in, with paths in that
@@ -952,6 +956,32 @@ mod tests {
         }
     }
 
+    /// The late word of a launched harness that returned to its shell, after its session's end (a status line or a Stop
+    /// that lands after `SessionEnd`), names nothing and folds nothing, though its shell sends no prompt mark.
+    #[tokio::test]
+    async fn a_launched_harnesss_word_after_its_end_names_nothing_in_its_shell() {
+        let home = tempfile::tempdir().unwrap();
+        let st = returned_to_shell(home.path(), "claude");
+        event(
+            &st,
+            "claude",
+            json!({"hook_event_name": "SessionEnd", "session_id": "s1", "cwd": "C:/work/x"}),
+        )
+        .await;
+        event(
+            &st,
+            "claude",
+            json!({"hook_event_name": "Stop", "session_id": "s1", "cwd": "C:/work/x"}),
+        )
+        .await;
+        statusline(&st, "claude", json!({"session_id": "s1", "cwd": "C:/work/x"})).await;
+        let row = row_of(&st);
+        assert_eq!(row.harness, None);
+        assert_eq!(row.foreground, None);
+        assert_eq!(row.live, None);
+        assert_eq!(row.current_dir.as_deref(), Some("C:/work"));
+    }
+
     /// A session that starts while the shell is at its prompt runs nothing in front of it (a background `claude -p … &`,
     /// a `Start-Job`, a `/clear` just after `/exit`): the row takes none of its reports. One that starts in a command
     /// takes them while that command runs, and what it reported goes when the command is over, or with its session's
@@ -1257,6 +1287,53 @@ mod tests {
                 assert_eq!(ended.live, None);
             }
         }
+    }
+
+    /// A tab is a WSL one by its profile's family alone, as the side pane's place reads it: one whose distro can't be
+    /// named (no `-d`, and WSL slow to say its default) still runs processes the watcher can't see, so its hooks' name is
+    /// never one the watcher's reading takes. A tab of any other profile is watched.
+    #[tokio::test]
+    async fn a_tab_is_wsl_by_its_profiles_family_whatever_its_distro() {
+        let home = tempfile::tempdir().unwrap();
+        let profile = |id: &str, family, command: &[&str]| marshell_protocol::api::Profile {
+            id: id.into(),
+            name: id.into(),
+            command: command.iter().map(|c| c.to_string()).collect(),
+            family,
+            cwd: None,
+            env: Vec::new(),
+            shell_integration: true,
+            terminal_theme: None,
+            detected: true,
+        };
+        use marshell_protocol::api::ShellFamily;
+        let st = AppState::new(
+            "test-token".into(),
+            5555,
+            vec![],
+            home.path().into(),
+            vec![
+                profile("wsl-default", ShellFamily::Wsl, &["wsl.exe"]),
+                profile("pwsh", ShellFamily::PowerShell, &["pwsh.exe"]),
+            ],
+        );
+        for (tab, profile_id) in [("w", "wsl-default"), ("p", "pwsh"), ("u", "unknown")] {
+            st.registry().reserve(
+                tab,
+                crate::registry::Relaunch {
+                    elevated: false,
+                    profile_id: profile_id.into(),
+                    agent: None,
+                    cwd: "C:/work".into(),
+                    mode: None,
+                    name: tab.into(),
+                    preset: None,
+                },
+            );
+        }
+        assert!(in_wsl(&st, "w"));
+        assert!(!in_wsl(&st, "p"));
+        assert!(!in_wsl(&st, "u"));
     }
 
     /// In a WSL tab the watcher reads only Windows processes (`wsl.exe`), which name no harness: a hook's name stays.
