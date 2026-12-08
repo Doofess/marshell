@@ -84,7 +84,7 @@ A finding about a hook is proved by a probe: the hook run on a payload, as `git-
 
 Grade as `AGENTS.md` (Working rules) says, by what a person using Marshell gets if the branch ships as is:
 - **Critical:** its first tier: data loss, a security hole, a crash, or a write to a real user config.
-- **Important:** its next tier: a broken keyboard or forced-colors path, a spec decision not met, and with them a wrong result or a criterion with no test.
+- **Important:** its next tier: a broken keyboard or forced-colors path, a spec decision not met, behaviour the branch removes or changes that its ticket, spec or fix doesn't name, and with them a wrong result or a criterion with no test.
 - **Minor:** anything else that isn't style; style is skipped.
 
 For each finding give:
