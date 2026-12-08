@@ -120,17 +120,22 @@ pub async fn post(
         && let Some(report) = harness_report(&agent, role, &json)
     {
         // A WSL tab's processes are Linux ones the foreground watcher can't read: there its hooks say which harness
-        // runs. Anywhere else the watcher does, and the report names none.
-        let ended = matches!(report, HarnessReport::Ended { .. });
+        // runs. Anywhere else the watcher names it wherever it can, and a hook's name stands in only until its next read.
+        // The end of a run below the harness in front (its Bash tool's `claude -p`) ends that run alone: the row's
+        // harness goes on, so it folds into no status either.
+        let below = match report {
+            HarnessReport::Ended { agent, session_id } => Some(st.registry().runs_below(tab, agent, session_id)),
+            _ => None,
+        };
         if in_wsl(&st, tab).await {
             st.registry().report_harness(tab, report);
-            // The harness is gone from the row: nothing is left to fold into a status. A row whose harness runs on (one
-            // launched as it: History's Resume opens `claude --resume ...; exec bash -l`) folds the SessionEnd, and shows
-            // Ended. Elsewhere the watcher takes the harness, with its status, once it sees the process go.
-            left = ended && st.registry().effective_agent(tab).is_none();
         } else {
             st.registry().report_watched_harness(tab, report);
         }
+        // The harness is gone from the row: nothing is left to fold into a status. A row whose harness runs on (one
+        // launched as it: History's Resume opens `claude --resume ...; exec bash -l`) folds the SessionEnd, and shows
+        // Ended, as one the watcher named does: the watcher takes the harness, with its status, once it sees it go.
+        left = below.is_some_and(|below| below || st.registry().effective_agent(tab).is_none());
     }
     // Grok Build runs Claude Code's hooks too. A tab that runs another agent takes no event or hold
     // from this one, so its own prompt applies.
@@ -922,8 +927,8 @@ mod tests {
 
     /// A supported harness typed into the shell of a tab whose launched harness has left starts a session before the
     /// watcher names it: the row takes its reports from that start on, the start's own included (Claude Code's and
-    /// Codex's read Idle; Antigravity's shows nothing of its own). Before it, a report is the late word of the harness
-    /// that left. Each harness's own start event counts: agy sends `SessionStart` at a new conversation's first prompt.
+    /// Codex's read Idle; Antigravity's shows nothing of its own). Each harness's own start event counts: agy sends
+    /// `SessionStart` at a new conversation's first prompt.
     #[tokio::test]
     async fn a_session_started_in_a_launched_tabs_shell_shows_from_its_start() {
         let cases = [
@@ -935,8 +940,6 @@ mod tests {
             let home = tempfile::tempdir().unwrap();
             let st = returned_to_shell(home.path(), launched);
             let report = json!({"hook_event_name": next, "session_id": "s2", "invocationNum": 1});
-            event(&st, agent, report.clone()).await;
-            assert_eq!(live_of(&st), None, "{agent}: before its start");
             event(
                 &st,
                 agent,
@@ -951,7 +954,8 @@ mod tests {
 
     /// A session that starts while the shell is at its prompt runs nothing in front of it (a background `claude -p … &`,
     /// a `Start-Job`, a `/clear` just after `/exit`): the row takes none of its reports. One that starts in a command
-    /// takes them while that command runs, and what it reported goes when the command is over.
+    /// takes them while that command runs, and what it reported goes when the command is over, or with its session's
+    /// end, which leaves the shell row nothing to show.
     #[tokio::test]
     async fn only_a_session_started_in_a_running_command_reaches_the_row_and_only_while_it_runs() {
         use crate::pty::Mark;
@@ -965,22 +969,26 @@ mod tests {
         assert_eq!(live_of(&st), None, "at the prompt");
 
         shell_mark(&st, Mark::Executed);
-        event(
-            &st,
-            "claude",
-            json!({"hook_event_name": "SessionStart", "session_id": "s2"}),
-        )
-        .await;
+        for name in ["SessionStart", "UserPromptSubmit"] {
+            event(&st, "claude", json!({"hook_event_name": name, "session_id": "s2"})).await;
+        }
+        assert_eq!(live_of(&st), Some(LiveState::Working), "in a running command");
         event(
             &st,
             "claude",
             json!({"hook_event_name": "SessionEnd", "session_id": "s2"}),
         )
         .await;
-        assert_eq!(live_of(&st), Some(LiveState::Ended), "in a running command");
+        assert_eq!(row_of(&st).harness, None, "its session ended");
+        assert_eq!(live_of(&st), None, "its session ended");
+
+        for name in ["SessionStart", "UserPromptSubmit"] {
+            event(&st, "claude", json!({"hook_event_name": name, "session_id": "s3"})).await;
+        }
+        assert_eq!(live_of(&st), Some(LiveState::Working), "a new session in the command");
         shell_mark(&st, Mark::Finished(Some(0)));
         assert_eq!(live_of(&st), None, "its command is over");
-        event(&st, "claude", json!({"hook_event_name": "Stop", "session_id": "s2"})).await;
+        event(&st, "claude", json!({"hook_event_name": "Stop", "session_id": "s3"})).await;
         assert_eq!(live_of(&st), None, "a late word after it");
     }
 
@@ -1078,41 +1086,145 @@ mod tests {
 
     /// The foreground watcher's reading of tab "a": `agent`'s program in front of its shell, or nothing.
     fn watcher_sees(st: &AppState, agent: Option<&str>) {
+        watcher_reads(st, agent, agent);
+    }
+
+    /// The foreground watcher's reading of tab "a": `program` in front of its shell, naming `agent`, or nothing.
+    fn watcher_reads(st: &AppState, program: Option<&str>, agent: Option<&str>) {
         let generation = st.registry().generation("a").unwrap();
-        let foreground = agent.map(|agent| marshell_protocol::api::Foreground {
-            program: agent.into(),
+        let foreground = program.map(|program| marshell_protocol::api::Foreground {
+            program: program.into(),
             command_line: None,
-            agent: Some(agent.into()),
+            agent: agent.map(str::to_string),
         });
         st.registry().set_foreground("a", generation, foreground);
     }
 
-    /// Where the watcher sees the tab's processes, only it names the tab's harness: a hook is text any program with the
-    /// tab's id can send. Once the watcher names the harness, the directory its hooks report is the tab's; its session's
-    /// end puts the shell's back, and the watcher takes the harness when it sees the process go.
+    /// The watcher names a tab's harness wherever it can, and a supported harness's hooks name it before the watcher's
+    /// first read: a harness started in another folder (`codex -C C:\dev\x`, or `Set-Location x; claude`) shows that
+    /// folder from its start report on, and keeps it once the watcher names it. Its session's end puts the shell's
+    /// directory back, and the watcher takes the harness when it sees the process go.
     #[tokio::test]
-    async fn on_a_tab_the_watcher_sees_hooks_report_the_directory_and_name_no_harness() {
+    async fn on_a_tab_the_watcher_sees_a_harnesss_start_report_names_it_and_moves_the_directory_at_once() {
+        for agent in ["claude", "codex"] {
+            let home = tempfile::tempdir().unwrap();
+            let st = windows_shell_tab(home.path());
+            shell_mark(&st, crate::pty::Mark::Executed);
+            let report = |name: &str| json!({"hook_event_name": name, "session_id": "s1", "cwd": "C:/work/tree"});
+            event(&st, agent, report("SessionStart")).await;
+            let before_watcher = row_of(&st);
+            watcher_sees(&st, Some(agent));
+            let watched = row_of(&st);
+            event(&st, agent, report("UserPromptSubmit")).await;
+            let running = row_of(&st);
+            event(&st, agent, report("SessionEnd")).await;
+            let ended = row_of(&st);
+            watcher_sees(&st, None);
+            let back = row_of(&st);
+            assert_eq!(before_watcher.harness.as_deref(), Some(agent), "{agent}");
+            assert_eq!(before_watcher.current_dir.as_deref(), Some("C:/work/tree"), "{agent}");
+            assert_eq!(watched.harness.as_deref(), Some(agent), "{agent}");
+            assert_eq!(watched.current_dir.as_deref(), Some("C:/work/tree"), "{agent}");
+            assert_eq!(running.current_dir.as_deref(), Some("C:/work/tree"), "{agent}");
+            assert_eq!(ended.current_dir.as_deref(), Some("C:/work"), "{agent}");
+            assert_eq!(back.harness, None, "{agent}");
+            assert_eq!(back.current_dir.as_deref(), Some("C:/work"), "{agent}");
+        }
+    }
+
+    /// Where the watcher sees the tab's processes, a name a hook gave the tab lasts only until the watcher's next read:
+    /// a harness that quit without its end report (a crash, a closed console) is gone from the row once the watcher sees
+    /// nothing, or another program, in front. That holds in a shell that sends no prompt mark (cmd, a shell without
+    /// integration) and in the shell a launched harness returned to, where nothing else would take it.
+    #[tokio::test]
+    async fn a_name_a_hook_gave_a_watched_tab_goes_when_the_watcher_reads_the_harness_gone() {
+        let start = json!({"hook_event_name": "SessionStart", "session_id": "s1", "cwd": "C:/work/tree"});
+        let cases: [(&str, fn(&std::path::Path) -> AppState, Option<&str>); 3] = [
+            ("cmd, nothing in front", windows_shell_tab, None),
+            ("cmd, python in front", windows_shell_tab, Some("python.exe")),
+            ("a launched tab's shell", |home| returned_to_shell(home, "codex"), None),
+        ];
+        for (case, tab, program) in cases {
+            let home = tempfile::tempdir().unwrap();
+            let st = tab(home.path());
+            event(&st, "claude", start.clone()).await;
+            let named = row_of(&st);
+            watcher_reads(&st, program, None);
+            let gone = row_of(&st);
+            event(&st, "claude", json!({"hook_event_name": "Stop", "session_id": "s1"})).await;
+            assert_eq!(named.harness.as_deref(), Some("claude"), "{case}");
+            assert_eq!(gone.harness, None, "{case}");
+            assert_eq!(
+                gone.foreground.map(|f| f.program),
+                program.map(str::to_string),
+                "{case}"
+            );
+            assert_eq!(gone.current_dir.as_deref(), Some("C:/work"), "{case}");
+            assert_eq!(gone.live, None, "{case}");
+        }
+    }
+
+    /// A run of the same harness below the one in front (Claude Code's Bash tool running `claude -p` from a subfolder)
+    /// shares the tab's id: its reports neither move the tab's directory nor, with its end, end the outer harness, take
+    /// its name or the status it reported. In a WSL tab, a shell tab the watcher reads and a tab launched as the harness.
+    #[tokio::test]
+    async fn a_nested_run_of_the_same_harness_neither_moves_nor_ends_the_outer_one() {
+        let cases: [(&str, fn(&std::path::Path) -> AppState, &str); 3] = [
+            ("a WSL tab", |home| wsl_tab(home, None, "2.1.302"), "/home/me/a"),
+            ("a watched shell tab", windows_shell_tab, "C:/work/a"),
+            ("a launched tab", |home| returned_to_shell(home, "claude"), "C:/work/a"),
+        ];
+        for (case, tab, outer) in cases {
+            let home = tempfile::tempdir().unwrap();
+            let st = tab(home.path());
+            if case == "a launched tab" {
+                // The launched Claude Code runs: it has not returned to its shell.
+                let generation = st.registry().generation("a").unwrap();
+                let relaunch = st.registry().begin_restart("a", None).unwrap();
+                assert!(relaunch.1 > generation);
+                st.registry().process_started("a", relaunch.1);
+            } else {
+                shell_mark(&st, crate::pty::Mark::Executed);
+            }
+            let report = |name: &str, session: &str, cwd: &str| json!({"hook_event_name": name, "session_id": session, "cwd": cwd});
+            event(&st, "claude", report("SessionStart", "outer", outer)).await;
+            if case == "a watched shell tab" {
+                watcher_sees(&st, Some("claude"));
+            }
+            event(&st, "claude", report("UserPromptSubmit", "outer", outer)).await;
+            let inner = format!("{outer}/sub");
+            for name in ["SessionStart", "UserPromptSubmit", "SessionEnd"] {
+                event(&st, "claude", report(name, "inner", &inner)).await;
+            }
+            let row = row_of(&st);
+            assert_eq!(row.harness.as_deref(), Some("claude"), "{case}");
+            assert_eq!(row.current_dir.as_deref(), Some(outer), "{case}");
+            assert_eq!(row.live.map(|l| l.state), Some(LiveState::Working), "{case}");
+            event(&st, "claude", report("SessionEnd", "outer", outer)).await;
+            assert_ne!(
+                row_of(&st).current_dir.as_deref(),
+                Some(outer),
+                "{case}: the outer one's end"
+            );
+        }
+    }
+
+    /// In a WSL tab the watcher reads only Windows processes (`wsl.exe`), which name no harness: a hook's name stays.
+    #[tokio::test]
+    async fn in_a_wsl_tab_the_watchers_reading_leaves_a_hooks_name() {
         let home = tempfile::tempdir().unwrap();
-        let st = windows_shell_tab(home.path());
+        let st = wsl_tab(home.path(), None, "2.1.302");
         shell_mark(&st, crate::pty::Mark::Executed);
-        let report = |name: &str| json!({"hook_event_name": name, "session_id": "s1", "cwd": "C:/work/tree"});
-        event(&st, "claude", report("SessionStart")).await;
-        let before_watcher = row_of(&st);
-        watcher_sees(&st, Some("claude"));
-        event(&st, "claude", report("UserPromptSubmit")).await;
-        let running = row_of(&st);
-        event(&st, "claude", report("SessionEnd")).await;
-        let ended = row_of(&st);
-        watcher_sees(&st, None);
-        let back = row_of(&st);
-        assert_eq!(before_watcher.harness, None, "a hook alone names nothing here");
-        assert_eq!(before_watcher.foreground, None);
-        assert_eq!(before_watcher.current_dir.as_deref(), Some("C:/work"));
-        assert_eq!(running.harness.as_deref(), Some("claude"));
-        assert_eq!(running.current_dir.as_deref(), Some("C:/work/tree"));
-        assert_eq!(ended.current_dir.as_deref(), Some("C:/work"));
-        assert_eq!(back.harness, None);
-        assert_eq!(back.current_dir.as_deref(), Some("C:/work"));
+        event(
+            &st,
+            "claude",
+            json!({"hook_event_name": "SessionStart", "session_id": "s1", "cwd": "/home/me/a"}),
+        )
+        .await;
+        watcher_reads(&st, Some("wsl.exe"), None);
+        let row = row_of(&st);
+        assert_eq!(row.harness.as_deref(), Some("claude"));
+        assert_eq!(row.current_dir.as_deref(), Some("/home/me/a"));
     }
 
     /// In a WSL tab, where only hooks name the harness, a report names only the harness that runs in front of the shell:
