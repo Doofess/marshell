@@ -1,10 +1,10 @@
 # Marshell
 
-Marshell is a desktop app that runs and watches terminals, for AI harnesses and for any other program, grouped by project.
+Marshell is a terminal: a desktop app that runs and watches tabs, for AI harnesses and for any other program, grouped by project.
 
 ## Language
 
-### Projects and terminals
+### Projects and tabs
 
 **Project**:
 A Project is the workspace boundary—typically a directory or Git repository root—that defines the agent's local scope, configuration hierarchy, permissions, and persistent state. A repository's worktrees belong to its project.
@@ -14,22 +14,39 @@ _Avoid_: workspace, repo
 A Worktree (short for working tree) is an isolated directory workspace containing a live, editable copy of a project's files where an agent or developer performs changes, builds, and tests independently from other workspaces. Git project or not.
 
 **Terminal**:
-A single instance run of a command prompt software e.g. pwsh, bash, git and etc. Marshell shows each one in its window, whether it runs a harness or not, with its own screen, status and terminal id. A shell means the same thing, but the docs and the app say terminal.
-_Avoid_: session, tab
+The window that shows text and takes your keystrokes, such as Windows Terminal, ConEmu or Cmder. Marshell is a terminal. A terminal is the program, not what runs inside it: those are shells and harnesses, each in a tab.
+_Avoid_: shell, session, tab (for one item in Marshell's list)
 
-**Terminal id**:
-A terminal's permanent identifier: never reused, kept across restarts, and never shown in the app.
-_Avoid_: session number, tab id
+**Shell**:
+A command-line program that runs in a terminal: sh, bash, zsh, fish, dash, ksh, cmd, Windows PowerShell (`powershell.exe`) and pwsh.
+_Avoid_: terminal
 
-**Terminal label**:
-The name a terminal is shown by: its project and its own name, as in "billing · claude".
+**Tab**:
+Each item in Marshell's list: one shell or harness running, with its own screen, status and tab id. The code already says tab (`tab_id`, `docs/adr/0002-code-keeps-session-and-tab-names.md`), and Windows Terminal, ConEmu and Cmder call these tabs too. Not the side pane's tabs (see Panel tab).
+_Avoid_: terminal, session, pane
 
-**Plain terminal**:
-A terminal that isn't running a harness, whether a bare shell or another program.
-_Avoid_: manual CLI, plain shell
+**Tab id**:
+A tab's permanent identifier: never reused, kept across restarts, and never shown in the app.
+_Avoid_: terminal id, session number
+
+**Tab label**:
+The name a tab is shown by: its project and its own name, as in "billing · claude".
+_Avoid_: terminal label
+
+**Shell tab**:
+A tab that isn't running a harness, whether a bare shell or another program.
+_Avoid_: plain terminal, manual CLI, plain shell
 
 **Session**:
-A single, continuous run or working instance of an AI agent that tracks its conversation history, state, tool calls, and results across multiple steps or user turns. One at a time per terminal that runs a harness. Resume session continues one, and History lists them. In short: an AI agent, plus its terminal and its harness.
+A single, continuous run or working instance of an AI agent that tracks its conversation, state, tool calls, and results across multiple steps or user turns. One at a time per tab that runs a harness. Resume session continues one, and session history lists them. In short: an AI agent, plus its tab and its harness.
+
+**Session history**:
+The feature that lists a harness's past sessions, which Marshell reads for each supported harness, and lets you open, resume or fork one.
+_Avoid_: History
+
+**Conversation**:
+The content within a session: its turns, in order. Not another word for a session.
+_Avoid_: session (for its content)
 
 ### Harnesses and agents
 
@@ -41,7 +58,7 @@ The software infrastructure surrounding an AI model that turns its raw reasoning
 _Avoid_: agent CLI, runtime, company
 
 **Supported harness**:
-A harness Marshell has an adapter for, so it hooks it, configures it through the config service, reads its history and checks it in the Doctor.
+A harness Marshell has an adapter for, so it hooks it, configures it through the config service, reads its session history and checks it in the Doctor.
 
 **Recognised harness**:
 A harness Marshell detects and labels with its mark, colour and name, and whose basic information it reads without ever writing its configuration. Marshell recognises a harness only if its vendor offers an official install of a CLI that starts a terminal UI. A terminal UI from a third party, or one you have to set up yourself, doesn't count (`docs/adr/0005-recognised-harnesses-need-an-official-install.md`).
@@ -114,7 +131,7 @@ An AI Agent Connector is a pre-built, user-facing integration (often packaged wi
 Language Server Protocol (LSP) is an open JSON-RPC 2.0 standard (originally created by Microsoft for VS Code) that decouples code editors/AI agents (Clients) from language-specific static analysis engines (Language Servers).
 
 **Vendor**:
-The company behind a harness, whose colour and mark identify that harness's terminals.
+The company behind a harness, whose colour and mark identify that harness's tabs.
 
 **Own agent**:
 A harness setup the user defines in Marshell, such as a preset for another model provider.
@@ -141,13 +158,13 @@ The skill Marshell installs in each harness so its agents can drive Marshell.
 ### The window
 
 **Sidebar**:
-The window's left column, listing projects and terminals.
+The window's left column, listing projects and tabs.
 
 **Rail**:
 The sidebar folded to a narrow strip of marks.
 
 **Main area**:
-Where the one terminal on screen is shown.
+Where the one tab on screen is shown.
 
 **Side pane**:
 The pane at the main area's far edge that holds the panels.
@@ -156,46 +173,46 @@ _Avoid_: preview pane
 **Panel**:
 One of the side pane's views: Browser, Files or Changes, each with its own tabs.
 
-**Tab**:
-One item open in a side-pane panel, such as a page in Browser, a file in Files or a diff in Changes.
+**Panel tab**:
+One item open in a side-pane panel, such as a page in Browser, a file in Files or a diff in Changes. Not a tab in the list (see Tab).
 
 **Shell panel**:
-A plain scratch shell in the sidebar, which can be moved into the terminal list.
+A plain scratch shell in the sidebar, which can be moved into the tab list.
 
 **Page**:
-A full-window view, such as Doctor, History, Instructions or Settings.
+A full-window view, such as Doctor, Session history, Instructions or Settings.
 _Avoid_: Settings pane
 
 **Launcher**:
-The New terminal sheet, where a terminal's program, project and options are chosen.
+The New terminal sheet, where a tab's program, project and options are chosen. (The sheet's title keeps "terminal" until the rename slice, ADR 0006.)
 
 **Command palette**:
 The searchable list of every command.
 
 **Peek**:
-A short look at a terminal's recent screen without switching to it.
+A short look at a tab's recent screen without switching to it.
 
 **Prompt line**:
-The input docked under a harness's terminal.
+The input docked under a harness's tab.
 _Avoid_: composer
 
 **Status bar**:
 The thin bar along the window's foot.
 
 **Departures board**:
-One board of every terminal and its status. Its Gate calls group holds the terminals that need you.
+One board of every tab and its status. Its Gate calls group holds the tabs that need you.
 
 ### Status
 
 **Status**:
-What a terminal's glyph says about its program, such as Working, Needs you, Done or Ended.
+What a tab's glyph says about its program, such as Working, Needs you, Done or Ended.
 
 **Needs you**:
-The status of a terminal whose harness is waiting for the user, at a permission prompt or a question. Commands call such a terminal "waiting".
+The status of a tab whose harness is waiting for the user, at a permission prompt or a question. Commands call such a tab "waiting".
 _Avoid_: attention, approval, held request
 
 **Attention**:
-A bell or notification that a terminal's program raises.
+A bell or notification that a tab's program raises.
 
 **Turn**:
 In an AI agent system, a Turn is a single execution cycle in which the model is invoked, performs reasoning, and emits an output—either a tool call (for the harness to run) or a final response (to return control to the user).
@@ -205,7 +222,7 @@ One run of a harness's work, from a prompt to the harness's own report that it f
 _Avoid_: turn
 
 **Unread**:
-A terminal with a finished cycle the user hasn't seen at its last line.
+A tab with a finished cycle the user hasn't seen at its last line.
 _Avoid_: unseen, Done unseen
 
 ### Configuration and instructions
