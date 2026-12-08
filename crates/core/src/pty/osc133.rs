@@ -57,10 +57,12 @@ const START_END: &[u8] = HARNESS_END_PREFIX.as_bytes();
 const MAX_CARRY: usize = 128;
 /// A command line can be long, but a body past this is dropped.
 const MAX_LINE_BODY: usize = 4096;
-/// A directory report's bound: Windows' longest path (32,767 UTF-16 units) percent-encoded, at up to 9 bytes a unit
-/// (a 3-byte UTF-8 character as three `%XX`), with room for the scheme, a host and OSC 3008's other fields. A body
-/// past this is dropped.
-const MAX_DIRECTORY_BODY: usize = 9 * 32_767 + 1024;
+/// Windows' longest path, in UTF-16 units. A decoded directory (or host, or user) longer than this is no report: it
+/// would only carry kilobytes into every tab snapshot.
+const MAX_DIRECTORY_UNITS: usize = 32_767;
+/// A directory report's bound: the longest path percent-encoded, at up to 9 bytes a unit (a 3-byte UTF-8 character
+/// as three `%XX`), with room for the scheme, a host and OSC 3008's other fields. A body past this is dropped.
+const MAX_DIRECTORY_BODY: usize = 9 * MAX_DIRECTORY_UNITS + 1024;
 const MAX_NOTIFY_CHARS: usize = 200;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -540,11 +542,13 @@ fn hex_byte(hex: &[u8]) -> Option<u8> {
     Some((digit(hex.first()?)? * 16 + digit(hex.get(1)?)?) as u8)
 }
 
-/// The bytes as text, when they are UTF-8 and hold no control character (C0, DEL or C1). A directory name holding
-/// one is never taken: once printed, it could end a sequence early or start a new one.
+/// The bytes as text, when they are UTF-8, hold no control character (C0, DEL or C1) and are no longer than Windows'
+/// longest path (`MAX_DIRECTORY_UNITS`). A directory name holding a control character is never taken: once printed,
+/// it could end a sequence early or start a new one.
 fn clean_text(bytes: Vec<u8>) -> Option<String> {
     let text = String::from_utf8(bytes).ok()?;
-    (!text.chars().any(char::is_control)).then_some(text)
+    let clean = !text.chars().any(char::is_control) && text.encode_utf16().count() <= MAX_DIRECTORY_UNITS;
+    clean.then_some(text)
 }
 
 /// Undoes the shell's escaping: `\\` is a backslash and `\xHH` is the byte HH. Any other
@@ -870,23 +874,19 @@ mod tests {
                 "x".repeat(MAX_LINE_BODY),
                 Mark::CommandLine("x".repeat(MAX_LINE_BODY)),
             ),
-            (
-                "9;9;",
-                "x".repeat(MAX_DIRECTORY_BODY),
-                Mark::Cwd("x".repeat(MAX_DIRECTORY_BODY)),
-            ),
-            (
-                "7;",
-                format!("file:///{}", "x".repeat(MAX_DIRECTORY_BODY - 8)),
-                Mark::Cwd(format!("/{}", "x".repeat(MAX_DIRECTORY_BODY - 8))),
-            ),
+            // A directory report's body fills its bound only with fields Marshell doesn't read: its directory stays
+            // within Windows' longest path.
             (
                 "3008;",
-                format!("start=1;cwd=/{}", "x".repeat(MAX_DIRECTORY_BODY - 13)),
+                format!(
+                    "start=1;machineid={};cwd=/{}",
+                    "m".repeat(MAX_DIRECTORY_BODY - "start=1;machineid=;cwd=/".len() - 32_766),
+                    "x".repeat(32_766)
+                ),
                 Mark::Remote(RemoteReport {
                     user: None,
                     host: None,
-                    directory: Some(format!("/{}", "x".repeat(MAX_DIRECTORY_BODY - 13))),
+                    directory: Some(format!("/{}", "x".repeat(32_766))),
                 }),
             ),
         ] {
@@ -1119,6 +1119,33 @@ mod tests {
                 assert!(matches!(out[0], Mark::Cwd(_)));
             }
         }
+    }
+
+    #[test]
+    fn a_directory_longer_than_windows_allows_is_no_report() {
+        // Windows' longest path is 32,767 UTF-16 units: one more, in any form, is no report.
+        let units = 32_767;
+        let x = |n: usize| "x".repeat(n);
+        let osc9 = |dir: &str| scan(format!("\x1b]9;9;{dir}\x07").as_bytes());
+        assert_eq!(osc9(&x(units)), [Mark::Cwd(x(units))]);
+        assert!(osc9(&x(units + 1)).is_empty());
+        // A character outside the BMP is two units.
+        assert!(osc9(&format!("{}\u{1d11e}", x(units - 1))).is_empty());
+
+        let osc7 = |n: usize| scan(format!("\x1b]7;file:///{}\x07", "%78".repeat(n)).as_bytes());
+        assert_eq!(osc7(units - 1), [Mark::Cwd(format!("/{}", x(units - 1)))]);
+        assert!(osc7(units).is_empty());
+
+        let osc3008 = |n: usize| scan(format!("\x1b]3008;start=1;cwd=/{}\x07", x(n)).as_bytes());
+        assert_eq!(
+            osc3008(units - 1),
+            [Mark::Remote(RemoteReport {
+                user: None,
+                host: None,
+                directory: Some(format!("/{}", x(units - 1))),
+            })]
+        );
+        assert!(osc3008(units).is_empty());
     }
 
     #[test]

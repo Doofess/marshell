@@ -460,10 +460,14 @@ fn pwsh_marks_nothing_at_a_pushed_runspaces_prompt() {
         let mut sh = pwsh_with_profile(name, "");
         sh.expect(Mark::PromptStart);
         // Another PowerShell of the same kind, started by this one, and entered: the host now runs that process's
-        // prompt and this one's ReadLine.
+        // prompt and this one's ReadLine. -NoNewWindow keeps it on this test's own console, so no window opens
+        // anywhere (a new console could open a terminal window that takes focus). It reads no input. Entered once
+        // its host pipe is up, polled for at most 15 s.
         sh.type_line(
-            "$p = Start-Process (Get-Process -Id $PID).Path -ArgumentList '-NoProfile','-Command','Start-Sleep 60' \
-             -PassThru -WindowStyle Hidden; Start-Sleep 2; Enter-PSHostProcess -Id $p.Id\r",
+            "$p = Start-Process (Get-Process -Id $PID).Path -ArgumentList '-NoProfile','-NonInteractive','-Command',\
+             'Start-Sleep 60' -PassThru -NoNewWindow; $t = [Diagnostics.Stopwatch]::StartNew(); \
+             while (-not (Get-PSHostProcessInfo -Id $p.Id -ErrorAction Ignore) -and $t.Elapsed.TotalSeconds -lt 15) \
+             { Start-Sleep -Milliseconds 100 }; Enter-PSHostProcess -Id $p.Id\r",
         );
         sh.expect(Mark::Executed);
         sh.expect_text("[Process:");
