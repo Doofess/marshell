@@ -143,11 +143,15 @@ pub struct Entry {
     ended_session: Option<String>,
     /// Beside `info.turns`: when the last turn finished. Reset with the turns by a restart or resume. Not serialized.
     turn_state: turns::TurnState,
+    /// The process (generation) that put `info.current_dir` where it is, by a report or by starting: None while it is
+    /// the one the row was made or restored with. A Restart or Resume keeps the old directory until its process has
+    /// started (`process_started`), unless that process reported first. Not serialized.
+    dir_generation: Option<u64>,
 }
 
 impl Entry {
-    /// A Running entry for a process `relaunch` started, with nothing reported yet. `reported`: the folder its shell
-    /// last reported, where the folder starts instead of the start folder.
+    /// A Running entry for a process `relaunch` started, with nothing reported yet. `reported`: the directory its shell
+    /// last reported, where the current directory starts instead of the launch directory.
     fn running(
         tab_id: &str,
         relaunch: Relaunch,
@@ -156,20 +160,17 @@ impl Entry {
         setup: Option<SetupResult>,
         reported: Option<&str>,
     ) -> Self {
-        let project = crate::projects::project_of(&relaunch.cwd);
-        let subfolder = match reported {
-            Some(reported) => crate::projects::reported_subfolder(reported, &project),
-            None => crate::projects::subfolder_of(&relaunch.cwd, &project),
-        };
-        Entry {
+        let current = reported.unwrap_or(&relaunch.cwd).to_string();
+        let mut entry = Entry {
             info: SessionInfo {
                 tab_id: tab_id.to_string(),
                 name: relaunch.name.clone(),
                 agent: relaunch.agent.clone(),
                 profile_id: relaunch.profile_id.clone(),
                 cwd: relaunch.cwd.clone(),
-                subfolder,
-                project,
+                current_dir: None,
+                subfolder: String::new(),
+                project: crate::projects::project_of(&relaunch.cwd),
                 mode: relaunch.mode,
                 preset: relaunch.preset.clone(),
                 state: SessionState::Running,
@@ -207,7 +208,20 @@ impl Entry {
             executed_seen: false,
             ended_session: None,
             turn_state: Default::default(),
+            dir_generation: None,
+        };
+        entry.set_current_dir(&current);
+        entry
+    }
+
+    /// The one writer of the tab's current directory, and of the subfolder read from it. True when the row changed.
+    fn set_current_dir(&mut self, dir: &str) -> bool {
+        if self.info.current_dir.as_deref() == Some(dir) {
+            return false;
         }
+        self.info.subfolder = crate::projects::reported_subfolder(dir, &self.info.project);
+        self.info.current_dir = Some(dir.to_string());
+        true
     }
 
     /// True for a row the output watcher fills: Running, not paused, without live status, and an
@@ -462,17 +476,25 @@ impl Registry {
     }
 
     /// Adds a Running row at the end for a process that is already running (the shell panel's), whose exit callback
-    /// was built with `generation`. The row's id is `tab_id`, the one the process started with. `reported` is the
-    /// folder the shell last reported, if it reported one: the row's folder starts there, not where the shell started,
-    /// because an agent that took the shell over may never let it report again.
+    /// was built with `generation`. The row's id is `tab_id`, the one the process started with. Its current directory
+    /// is where the shell last reported, not where it started, because an agent that took the shell over may never let
+    /// it report again.
     ///
     /// When the shell was the panel's (`open_panel`), its entry leaves the panel in the same critical section, so a
-    /// report can't fall between the two. The row keeps what its agent reported there: the turns and the seen ones, the
-    /// live status, a held Done and a wait for subagents, so a turn that finishes across the move counts once.
-    pub fn adopt(&self, tab_id: &str, relaunch: Relaunch, generation: u64, reported: Option<&str>) {
+    /// report can't fall between the two. The row keeps what the panel's entry followed: the current directory, and what
+    /// its agent reported there: the turns and the seen ones, the live status, a held Done and a wait for subagents, so a
+    /// turn that finishes across the move counts once. Without a panel entry, `reported` reads the directory the shell
+    /// last reported; it is called under the registry's lock, so a report the shell sends meanwhile reaches the row.
+    pub fn adopt(&self, tab_id: &str, relaunch: Relaunch, generation: u64, reported: impl FnOnce() -> Option<String>) {
         let mut state = self.state.lock().unwrap();
-        let mut entry = Entry::running(tab_id, relaunch, generation, None, None, reported);
-        if let Some(panel) = state.panel.take_if(|p| p.info.tab_id == tab_id) {
+        let panel = state.panel.take_if(|p| p.info.tab_id == tab_id);
+        let current = match &panel {
+            Some(panel) => panel.info.current_dir.clone(),
+            None => reported(),
+        };
+        let mut entry = Entry::running(tab_id, relaunch, generation, None, None, current.as_deref());
+        if let Some(panel) = panel {
+            entry.dir_generation = panel.dir_generation;
             entry.info.turns = panel.info.turns;
             entry.turn_state = panel.turn_state;
             entry.info.live = panel.info.live;
@@ -485,11 +507,69 @@ impl Registry {
     }
 
     /// The shell panel started the shell `tab_id`, whose exit callback was built with `generation`: its agent's reports
-    /// fold and its turns count from now on, off the list. Replaces the entry of an earlier panel shell. Broadcasts.
-    pub fn open_panel(&self, tab_id: &str, relaunch: Relaunch, generation: u64) {
+    /// fold, its directory reports move its current directory and its turns count from now on, off the list. Replaces
+    /// the entry of an earlier panel shell. Broadcasts. `reported` reads the directory the shell has reported already; it
+    /// is called under the registry's lock, so a report the shell sends meanwhile reaches the entry.
+    pub fn open_panel(
+        &self,
+        tab_id: &str,
+        relaunch: Relaunch,
+        generation: u64,
+        reported: impl FnOnce() -> Option<String>,
+    ) {
         let mut state = self.state.lock().unwrap();
-        state.panel = Some(Entry::running(tab_id, relaunch, generation, None, None, None));
+        let current = reported();
+        state.panel = Some(Entry::running(
+            tab_id,
+            relaunch,
+            generation,
+            None,
+            None,
+            current.as_deref(),
+        ));
         self.tx.send_replace(state.snapshot());
+    }
+
+    /// The tab's current directory: its row's, or the shell panel's entry's while `tab_id` is the panel's shell.
+    pub fn current_dir(&self, tab_id: &str) -> Option<String> {
+        let mut state = self.state.lock().unwrap();
+        state.reported_mut(tab_id)?.info.current_dir.clone()
+    }
+
+    /// A directory the tab's process `generation` reported: the tab's current directory from now on (the shell panel's
+    /// shell's too). A report from a process the tab no longer runs (one a Restart or Resume replaced) moves nothing.
+    /// Broadcasts when a row changed.
+    pub fn report_dir(&self, tab_id: &str, generation: u64, dir: &str) {
+        let mut state = self.state.lock().unwrap();
+        let on_list = state.open.iter().any(|e| e.info.tab_id == tab_id);
+        let Some(entry) = state.reported_mut(tab_id) else {
+            return;
+        };
+        if entry.generation != generation || entry.info.state != SessionState::Running {
+            return;
+        }
+        entry.dir_generation = Some(generation);
+        if entry.set_current_dir(dir) && on_list {
+            self.tx.send_replace(state.snapshot());
+        }
+    }
+
+    /// The tab's process `generation` has started: it is in the launch directory, unless it has reported another one
+    /// already. Until now a Restart or Resume kept the old process's directory, so a start that fails loses nothing.
+    /// Broadcasts on a change.
+    pub fn process_started(&self, tab_id: &str, generation: u64) {
+        let mut state = self.state.lock().unwrap();
+        let Some(entry) = state.open.iter_mut().find(|e| e.info.tab_id == tab_id) else {
+            return;
+        };
+        if entry.generation != generation || entry.dir_generation == Some(generation) {
+            return;
+        }
+        entry.dir_generation = Some(generation);
+        let launch = entry.spec.cwd.clone();
+        if entry.set_current_dir(&launch) {
+            self.tx.send_replace(state.snapshot());
+        }
     }
 
     /// The shell panel no longer holds the shell `tab_id` (it exited, or the panel let it go): its turns go with it.
@@ -523,7 +603,7 @@ impl Registry {
         self.tx.send_replace(state.snapshot());
     }
 
-    /// Adds the saved tabs as Ended rows, in the given order, with their tab ids.
+    /// Adds the saved tabs as Ended rows, in the given order, with their tab ids and their last current directories.
     /// Nothing is started.
     /// `relaunch_of` says how each tab would be started again. A recognised harness's tab keeps no mode (an older
     /// launcher saved one): Marshell starts one as its plain command.
@@ -539,14 +619,15 @@ impl Registry {
             let mode = tab.mode.filter(|_| !recognised);
             let mut spec = relaunch_of(tab);
             spec.mode = spec.mode.filter(|_| !recognised);
-            state.open.push(Entry {
+            let mut entry = Entry {
                 info: SessionInfo {
                     tab_id: tab.tab_id.clone(),
                     name: tab.name.clone(),
                     agent: tab.agent.clone(),
                     profile_id: tab.profile_id.clone(),
                     cwd: tab.cwd.clone(),
-                    subfolder: crate::projects::subfolder_of(&tab.cwd, &project),
+                    current_dir: None,
+                    subfolder: String::new(),
                     project,
                     mode,
                     preset: tab.preset.clone(),
@@ -585,7 +666,11 @@ impl Registry {
                 executed_seen: false,
                 ended_session: None,
                 turn_state: Default::default(),
-            });
+                dir_generation: None,
+            };
+            // The tab comes back where it was, not where it started.
+            entry.set_current_dir(tab.current_dir.as_deref().unwrap_or(&tab.cwd));
+            state.open.push(entry);
         }
         self.tx.send_replace(state.snapshot());
     }
@@ -602,6 +687,7 @@ impl Registry {
                 agent: e.info.agent.clone(),
                 profile_id: e.info.profile_id.clone(),
                 cwd: e.info.cwd.clone(),
+                current_dir: e.info.current_dir.clone(),
                 mode: e.info.mode,
                 muted: e.info.muted,
                 elevated: e.info.elevated,
@@ -637,8 +723,8 @@ impl Registry {
         entry.executed_seen = false;
         entry.ended_session = None;
         entry.clear_live();
-        // The new shell starts in the start folder; the old one's reported folder goes with it.
-        entry.info.subfolder = crate::projects::subfolder_of(&entry.spec.cwd, &entry.info.project);
+        // The new shell starts in the launch directory, but the old current directory stays until it has started
+        // (`process_started`): a start that fails leaves the tab, and layout.json, where it was.
         entry.generation = generation;
         entry.session_started = false;
         // The new process starts its harness again.
@@ -681,8 +767,7 @@ impl Registry {
         entry.executed_seen = false;
         entry.ended_session = None;
         entry.clear_live();
-        // As in `begin_resume`: the new shell starts in the start folder.
-        entry.info.subfolder = crate::projects::subfolder_of(&entry.spec.cwd, &entry.info.project);
+        // As in `begin_resume`: the current directory stays until the new process has started.
         entry.generation = generation;
         entry.session_started = false;
         // The new process starts its harness again.
@@ -1208,7 +1293,8 @@ impl Registry {
 
     /// Folds a shell-integration mark into the tab's command state, and a terminal program's notification
     /// or bell into its attention, unless `view` already shows the tab in a focused window: attention the person
-    /// can see is seen. Marks for an exited or unknown tab are ignored. Broadcasts only on a change.
+    /// can see is seen. Marks for an exited or unknown tab are ignored. Broadcasts only on a change. A directory report
+    /// is not folded here: it goes to `report_dir` with the generation of the process that sent it.
     pub fn mark(&self, tab_id: &str, mark: Mark, view: &UiView) {
         let mut state = self.state.lock().unwrap();
         let Some(entry) = state.open.iter_mut().find(|e| e.info.tab_id == tab_id) else {
@@ -1231,16 +1317,6 @@ impl Registry {
                     entry.info.activity = Some(Activity::Working);
                     self.tx.send_replace(state.snapshot());
                 }
-            }
-            return;
-        }
-        if let Mark::Cwd(path) = &mark {
-            // The folder the shell reports is where it is now, so a repeated name's folder follows it. A shell that
-            // never reports one keeps the folder it started in.
-            let subfolder = crate::projects::reported_subfolder(path, &entry.info.project);
-            if entry.info.subfolder != subfolder {
-                entry.info.subfolder = subfolder;
-                self.tx.send_replace(state.snapshot());
             }
             return;
         }
@@ -2155,7 +2231,7 @@ mod tests {
     #[test]
     fn adopt_adds_a_row_with_the_tab_id_it_is_given() {
         let reg = Registry::new();
-        reg.adopt("p", relaunch("Shell"), 0, None);
+        reg.adopt("p", relaunch("Shell"), 0, || None);
         assert_eq!(reg.row("p").unwrap().tab_id, "p");
         assert_eq!(tab_ids(&reg), vec!["p"]);
     }
@@ -2267,41 +2343,84 @@ mod tests {
     #[test]
     fn a_reported_folder_moves_the_subfolder() {
         let reg = Registry::new();
-        reg.reserve("a", relaunch("A"));
+        let generation = reg.reserve("a", relaunch("A"));
         let sub = |reg: &Registry| reg.snapshot().sessions[0].subfolder.clone();
         assert_eq!(sub(&reg), "");
         let mut rx = reg.subscribe();
         rx.borrow_and_update();
-        reg.mark("a", Mark::Cwd("C:/work/src/api".into()), &away());
+        reg.report_dir("a", generation, "C:/work/src/api");
         assert_eq!(sub(&reg), "src/api");
         assert!(rx.has_changed().unwrap());
         rx.borrow_and_update();
-        reg.mark("a", Mark::Cwd("C:/work/src/api".into()), &away());
+        reg.report_dir("a", generation, "C:/work/src/api");
         assert!(!rx.has_changed().unwrap());
-        reg.mark("a", Mark::Cwd("C:/work".into()), &away());
+        reg.report_dir("a", generation, "C:/work");
         assert_eq!(sub(&reg), "");
         // Git Bash reports `$PWD`: the same folders, written the POSIX way.
-        reg.mark("a", Mark::Cwd("/c/work/src/api".into()), &away());
+        reg.report_dir("a", generation, "/c/work/src/api");
         assert_eq!(sub(&reg), "src/api");
-        reg.mark("a", Mark::Cwd("/c/work".into()), &away());
+        reg.report_dir("a", generation, "/c/work");
         assert_eq!(sub(&reg), "");
     }
 
-    /// A Resume or Restart starts a new shell in the start folder, so the old shell's reported folder goes with it.
+    fn dir(reg: &Registry) -> String {
+        reg.snapshot().sessions[0].current_dir.clone().unwrap_or_default()
+    }
+
+    /// A Resume or Restart keeps the tab's current directory until its new process has started, so a start that fails
+    /// (a declined UAC prompt, a missing program) loses nothing. The new process starts in the launch directory.
     #[test]
-    fn a_resume_or_restart_goes_back_to_the_start_folder() {
+    fn a_new_process_takes_the_tab_back_to_its_launch_directory_only_once_it_has_started() {
         let reg = Registry::new();
-        reg.reserve("a", relaunch("A"));
-        let sub = |reg: &Registry| reg.snapshot().sessions[0].subfolder.clone();
-        reg.mark("a", Mark::Cwd("C:/work/src/api".into()), &away());
-        assert_eq!(sub(&reg), "src/api");
-        reg.mark_exited("a", generation_of(&reg, "a"), 0);
-        reg.begin_resume("a").unwrap();
-        assert_eq!(sub(&reg), "");
-        reg.mark("a", Mark::Cwd("C:/work/src/api".into()), &away());
-        assert_eq!(sub(&reg), "src/api");
-        reg.begin_restart("a", SessionMode::Manual).unwrap();
-        assert_eq!(sub(&reg), "");
+        let first = reg.reserve("a", relaunch("A"));
+        reg.report_dir("a", first, "C:/work/src/api");
+        reg.mark_exited("a", first, 0);
+        // A Resume whose process never starts.
+        let (_, previous, _) = reg.begin_resume("a").unwrap();
+        assert_eq!(dir(&reg), "C:/work/src/api");
+        reg.set_state("a", previous);
+        assert_eq!(dir(&reg), "C:/work/src/api");
+        // One that starts.
+        let (_, _, resumed) = reg.begin_resume("a").unwrap();
+        reg.process_started("a", resumed);
+        assert_eq!(dir(&reg), "C:/work");
+        assert_eq!(reg.snapshot().sessions[0].subfolder, "");
+        reg.report_dir("a", resumed, "C:/work/src/api");
+        // A Restart whose process never starts.
+        let (_, restarted) = reg.begin_restart("a", SessionMode::Manual).unwrap();
+        reg.mark_exited("a", restarted, -1);
+        assert_eq!(dir(&reg), "C:/work/src/api");
+    }
+
+    /// Each process's reports count only while it is the tab's process: a report the replaced one sends late moves
+    /// nothing. The new process's own report counts even when it lands before the start is noted.
+    #[test]
+    fn a_report_from_a_replaced_process_moves_nothing() {
+        let reg = Registry::new();
+        let old = reg.reserve("a", relaunch("A"));
+        let (_, new) = reg.begin_restart("a", SessionMode::Manual).unwrap();
+        reg.report_dir("a", new, "C:/work/early");
+        reg.process_started("a", new);
+        assert_eq!(dir(&reg), "C:/work/early");
+        reg.report_dir("a", old, "C:/work/old");
+        assert_eq!(dir(&reg), "C:/work/early");
+    }
+
+    /// The shell panel's shell follows its reports before it is a tab, and the row it is adopted as keeps them. A report
+    /// sent before the registry knew the shell is read from the shell under the registry's lock, so none falls between.
+    #[test]
+    fn the_shell_panels_shell_follows_its_reports_and_its_row_keeps_them() {
+        let reg = Registry::new();
+        reg.open_panel("p", relaunch("Shell"), 0, || Some("C:/work/early".into()));
+        assert_eq!(reg.current_dir("p").as_deref(), Some("C:/work/early"));
+        reg.report_dir("p", 0, "C:/work/src");
+        assert_eq!(reg.current_dir("p").as_deref(), Some("C:/work/src"));
+        reg.adopt("p", relaunch("Shell"), 0, || Some("C:/work/stale".into()));
+        assert_eq!(dir(&reg), "C:/work/src");
+        assert_eq!(reg.snapshot().sessions[0].subfolder, "src");
+        // A shell adopted with no panel entry starts where it last reported.
+        reg.adopt("q", relaunch("Shell"), 0, || Some("C:/work/q".into()));
+        assert_eq!(reg.current_dir("q").as_deref(), Some("C:/work/q"));
     }
 
     #[test]
@@ -2430,6 +2549,7 @@ mod tests {
             agent: Some("claude".into()),
             profile_id: "pwsh".into(),
             cwd: "C:/work".into(),
+            current_dir: None,
             mode: None,
             muted: false,
             elevated: false,

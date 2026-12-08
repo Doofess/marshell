@@ -167,15 +167,23 @@ pub struct SessionInfo {
     /// "claude", "codex" or "antigravity". None means a plain shell.
     pub agent: Option<String>,
     pub profile_id: String,
+    /// The launch directory: where the tab's process started. It never follows a `cd`; `current_dir` does.
     pub cwd: String,
+    /// The current directory: where the tab is now, exactly as its shell last reported it (a WSL or Git Bash shell
+    /// writes a POSIX path), and `cwd` while it has reported none. The core always sets it, and each change is pushed
+    /// with the session list. A remote shell's report (over `ssh`) never moves it. A restart of the app lists a saved
+    /// tab in its last current directory; a new process in the tab starts it again where that process starts. Absent
+    /// only from an app from before it, which reads as `cwd`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub current_dir: Option<String>,
     /// The git repo root of `cwd` (the main checkout, for a task worktree), or `cwd` itself outside git.
     pub project: String,
-    /// The folder the shell last reported (or `cwd`, while it has reported none) relative to `project`, for telling
-    /// terminals of one name apart. Empty at the project's own folder
-    /// (and with no project). Below the project it is the rest of the path, in `cwd`'s own style of separators
+    /// `current_dir` relative to `project`, for telling terminals of one name apart. Empty at the project's own folder
+    /// (and with no project). Below the project it is the rest of the path, in `current_dir`'s own style of separators
     /// (`src\api`, or `src/api` for a WSL terminal), with no leading or trailing separator. Outside the project's
-    /// folder (a terminal that left its repository, or a linked worktree elsewhere) it is `cwd` in full. An app from
-    /// before it sends none, which reads as empty.
+    /// folder (a terminal that left its repository, or a linked worktree elsewhere) it is `current_dir` in full. An app
+    /// from before it sends none, which reads as empty.
     #[serde(default)]
     pub subfolder: String,
     /// The mode the process started in. None for a plain shell, or an agent started with no mode.
@@ -435,7 +443,13 @@ pub struct SavedTab {
     /// "claude", "codex" or "antigravity". None means a plain shell.
     pub agent: Option<String>,
     pub profile_id: String,
+    /// The launch directory.
     pub cwd: String,
+    /// The tab's current directory when it was saved (`SessionInfo::current_dir`): a restart lists the tab there. A
+    /// layout.json from before this field existed has none, which reads as `cwd`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub current_dir: Option<String>,
     /// The mode it started in. A layout.json from before this field existed reads as None.
     #[serde(default)]
     pub mode: Option<SessionMode>,
@@ -2671,6 +2685,7 @@ mod tests {
             agent: None,
             profile_id: "p".into(),
             cwd: "c".into(),
+            current_dir: None,
             project: "c".into(),
             subfolder: String::new(),
             mode: None,

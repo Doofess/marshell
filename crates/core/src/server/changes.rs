@@ -441,6 +441,7 @@ mod tests {
             agent: None,
             profile_id: "p".into(),
             cwd: text.clone(),
+            current_dir: None,
             project: text,
             subfolder: String::new(),
             mode: None,
