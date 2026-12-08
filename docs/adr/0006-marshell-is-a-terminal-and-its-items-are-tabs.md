@@ -2,20 +2,20 @@
 
 - Status: accepted
 - Date: 2026-12-08
-- Supersedes in part: ADR 0002, its wording that the app and the docs call a running program a "terminal", and its sentence "New code says 'terminal'"
+- Supersedes in part: ADR 0002, its sentence "New code says 'terminal'" now, and its wording that the app calls a running program a "terminal" when #397 ships
 
-`GLOSSARY.md` called each item in Marshell's list a terminal, and said "a shell means the same thing". On 2026-12-08 the owner found that wrong. In their words: "A terminal is the window that shows text and takes your keystrokes. example terminals -> Windows Terminal, ConEmu, Cmder." Marshell is a terminal. What runs inside one is a shell or a harness.
+`GLOSSARY.md` called each item in Marshell's list a terminal, and said "a shell means the same thing". On 2026-12-08 the owner found that wrong. In their words: "A terminal is the window that shows text and takes your keystrokes. example terminals -> Windows Terminal, ConEmu, Cmder." Marshell is a terminal. What runs inside one is a shell, a harness or another program.
 
 The decision, as the glossary now has it:
 
 - **Terminal** is the program: the window that shows text and takes your keystrokes. Marshell is one.
 - **Shell** is a command-line program that runs in a terminal: sh, bash, zsh, fish, dash, ksh, cmd, Windows PowerShell (`powershell.exe`) and pwsh.
-- **Tab** is each item in Marshell's list: one shell or harness running, with its own screen, status and id. Windows Terminal, ConEmu and Cmder call these tabs too. The side pane's tabs are **panel tabs**.
-- **Shell tab** replaces "plain terminal": a tab that isn't running a harness.
+- **Tab** is each item in Marshell's list: one shell, harness or other program running, with its own screen, status and id. Windows Terminal, ConEmu and Cmder call these tabs too. The side pane's tabs are **panel tabs**.
+- **Shell tab** replaces "plain terminal": any tab that isn't running a harness.
 - **Tab id** and **tab label** replace "terminal id" and "terminal label".
 - **Session history** is the name of the feature that lists past sessions (today "History"). A **conversation** is the content within a session, not another word for a session (owner, 2026-12-08, #392).
 
-ADR 0002 stands where it says the code keeps its session and tab names and the `/v1/sessions` routes. Only its sentence "New code says 'terminal'" changes: new code says tab, as `tab_id` does.
+ADR 0002 stands where it says the code keeps its session and tab names and the `/v1/sessions` routes. Its sentence "New code says 'terminal'" changes now: new code says tab, as `tab_id` does. Its wording that the app calls an item a terminal changes when #397 ships.
 
 Scope: this ADR and `GLOSSARY.md` only. #397 is the rename slice. Until it ships, on-screen copy and `docs/PLAN.md` keep their current words ("terminal", "History"), new copy matches the screen around it, and a review doesn't flag those words. The glossary's words apply to docs and agent prose.
 

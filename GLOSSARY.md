@@ -45,7 +45,7 @@ The feature that lists a harness's past sessions, which Marshell reads for each 
 _Avoid_: History
 
 **Conversation**:
-The content within a session: its turns, in order. Not another word for a session. The code and the history UI call a whole past session a conversation (`ConversationView`); they keep that until #397 (ADR 0002, ADR 0006).
+The content within a session: its turns, in order. Not another word for a session. The code keeps `Conversation` and `ConversationView` (ADR 0002); only the history UI's copy, which calls a whole past session a conversation, changes in #397.
 _Avoid_: session (for its content)
 
 ### Harnesses and agents
@@ -171,13 +171,13 @@ The pane at the main area's far edge that holds the panels.
 _Avoid_: preview pane
 
 **Panel**:
-One of the side pane's views: Browser, Files or Changes, each with its own tabs.
+One of the side pane's views: Browser, Files or Changes, each with its own panel tabs.
 
 **Panel tab**:
 One item open in a side-pane panel, such as a page in Browser, a file in Files or a diff in Changes. Not a tab in the list (see Tab).
 
 **Shell panel**:
-A plain scratch shell in the sidebar, which can be moved into the tab list.
+A scratch shell in the sidebar, which can be moved into the tab list as a shell tab.
 
 **Page**:
 A full-window view, such as Doctor, Session history, Instructions or Settings.
