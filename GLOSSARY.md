@@ -39,6 +39,14 @@ _Avoid_: terminal label
 Any tab that isn't running a harness, whether a bare shell or another program such as `npm run dev` or `ssh`.
 _Avoid_: plain terminal, manual CLI, plain shell
 
+**Launch directory**:
+The directory a tab opened in. It never changes.
+_Avoid_: start folder, launch folder
+
+**Current directory**:
+The directory a tab is in now, as its shell or its harness last reported. It starts as the launch directory and moves when the person changes directory.
+_Avoid_: working folder, cwd
+
 **Session**:
 A single, continuous run or working instance of an AI agent that tracks its conversation, state, tool calls, and results across multiple steps or user turns. One at a time per tab that runs a harness. Resume session continues one, and session history lists them. In short: an AI agent, plus its tab and its harness.
 

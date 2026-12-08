@@ -1,6 +1,6 @@
 # ADR 0001: Threat model for the local API, hooks and config writes
 
-- Status: accepted
+- Status: accepted. Superseded in part by ADR 0007
 - Date: 2026-10-18
 - Slice: 3b (PLAN §9, "Slice 3b decisions")
 
@@ -46,7 +46,7 @@ Out of scope:
 ### `/v1/sessions/{tab}/input`, paste and paste-paths
 
 - Token only; anyone with the token can type into any session. That is the point of the route (the UI and the hook bridge use it), so the token is the boundary.
-- Marshell never presses Enter on its own. Prompts, pastes and dropped paths are placed in the input, and the person sends them.
+- Marshell never presses Enter on its own. Prompts, pastes and dropped paths are placed in the input, and the person sends them. (ADR 0007 allows two features to press Enter from Marshell's window, behind a toggle; no route in this section does.)
 - Input sent through the API counts as typing: it releases a held permission request, so a hook can't hold an answer open while text is pushed in behind it.
 
 ### Hook endpoint (`/v1/hook`) and the bridge (`crates/hook`)
