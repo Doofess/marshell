@@ -1,6 +1,6 @@
 //! `POST /v1/sessions/{tab}/fill`: puts text on a session's prompt line, for the `marshell` CLI. Like `/input` it
-//! never presses Enter (SCOPE.md "Never"). Unlike `/input` it refuses every control character, not just a line
-//! break, and with `wait` it holds the text back until the agent is ready for it.
+//! never presses Enter (SCOPE.md "Never") and refuses every control character. Unlike `/input` it caps the text
+//! at 4000 characters, and with `wait` it holds the text back until the agent is ready for it.
 
 use super::AppState;
 use super::sessions::cannot_resume;
@@ -26,11 +26,16 @@ pub const FILL_QUIET: Duration = Duration::from_millis(1500);
 /// How often readiness is looked at.
 const POLL: Duration = Duration::from_millis(100);
 
-/// Refuses text that could press a key other than a printable one: every C0 control (Enter, Tab, Ctrl+C and
-/// the Escape that starts a CSI-u Enter or the end of a bracketed paste), DEL and every C1 control (U+009B is
-/// a one-character CSI). Also text over 4000 characters.
+/// Whether the text could press a key other than a printable one: every C0 control (Enter, Tab, Ctrl+C and
+/// the Escape that starts a CSI-u, keypad or win32-input-mode Enter or the end of a bracketed paste), DEL and
+/// every C1 control (U+009B is a one-character CSI).
+pub(super) fn has_control(text: &str) -> bool {
+    text.chars().any(|c| c < ' ' || ('\u{7f}'..='\u{9f}').contains(&c))
+}
+
+/// Refuses text with a control character (`has_control`), and text over 4000 characters.
 pub fn check_text(text: &str) -> Result<(), &'static str> {
-    if text.chars().any(|c| c < ' ' || ('\u{7f}'..='\u{9f}').contains(&c)) {
+    if has_control(text) {
         return Err(TEXT_REFUSED);
     }
     if text.chars().count() > MAX_CHARS {

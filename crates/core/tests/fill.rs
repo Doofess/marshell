@@ -413,22 +413,63 @@ async fn fill_goes_on_once_the_person_typed_after_the_question() {
     assert_eq!(res.status(), StatusCode::CONFLICT);
     assert_eq!(body_of(res).await, r#"{"reason":"waiting"}"#);
 
-    // Escape in the terminal: no hook follows, and the row still says it has a question.
-    assert_eq!(
-        app.clone().oneshot(typed("\u{1b}")).await.unwrap().status(),
-        StatusCode::NO_CONTENT
-    );
+    // Escape pressed in the pane: no hook follows, and the row still says it has a question.
+    let _pane = press_in_pane(&app, &tab, b"\x1b").await;
+    // The socket's frame lands a moment later; until then the fill is still refused, with no effect.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        let status = app
+            .clone()
+            .oneshot(api("POST", &route, fill_body("hello", false)))
+            .await
+            .unwrap()
+            .status();
+        if status != StatusCode::CONFLICT || Instant::now() >= deadline {
+            break status;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(status, StatusCode::NO_CONTENT);
     let live = st.registry().row(&tab).unwrap().live.map(|l| l.state);
     assert_eq!(live, Some(marshell_protocol::api::LiveState::NeedsQuestion));
-    let res = app
-        .clone()
-        .oneshot(api("POST", &route, fill_body("hello", false)))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::NO_CONTENT);
     if let Some(session) = st.remove_session(&tab) {
         session.force_kill();
     }
+}
+
+/// Presses `keys` in the tab's pane the way the person does: an input frame on the pane's socket, which takes any
+/// key (the API's `/input` refuses control characters). The socket is returned so it stays open.
+async fn press_in_pane(
+    app: &axum::Router,
+    tab: &str,
+    keys: &[u8],
+) -> tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>> {
+    use futures_util::SinkExt;
+    use marshell_protocol::frames::{INPUT, RESUME};
+    use std::future::IntoFuture;
+    use tokio_tungstenite::tungstenite::Message;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(axum::serve(listener, app.clone()).into_future());
+    let mut req = format!("ws://127.0.0.1:{port}/v1/pty/{tab}")
+        .into_client_request()
+        .unwrap();
+    // The state answers only to the Host of its own port, whichever port serves it here.
+    req.headers_mut()
+        .insert(header::HOST, format!("127.0.0.1:{PORT}").parse().unwrap());
+    req.headers_mut().insert(
+        "Sec-WebSocket-Protocol",
+        format!("marshell.v1, token.{TOKEN}").parse().unwrap(),
+    );
+    let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+    let mut resume = vec![RESUME];
+    resume.extend_from_slice(&0u64.to_be_bytes());
+    ws.send(Message::Binary(resume.into())).await.unwrap();
+    let mut input = vec![INPUT];
+    input.extend_from_slice(keys);
+    ws.send(Message::Binary(input.into())).await.unwrap();
+    ws
 }
 
 async fn body_of_request(req: &mut Request<Body>) -> String {

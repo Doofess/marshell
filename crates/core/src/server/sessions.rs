@@ -1082,7 +1082,8 @@ pub async fn reorder(State(st): State<AppState>, Json(req): Json<ReorderRequest>
 
 /// Types text into the session as if the user had typed it. The bytes go to the pty as they are;
 /// no Enter is added, so the user reads it first and presses Enter themselves. A line break in the
-/// text would submit it, so that is refused.
+/// text would submit it, so that is refused, and so is every other control character: an Escape
+/// can start an encoded Enter (CSI-u, keypad, win32-input-mode) that a harness or ConPTY reads as one.
 pub async fn input(State(st): State<AppState>, Path(tab): Path<String>, Json(req): Json<InputRequest>) -> Response {
     let Some(session) = st.session(&tab) else {
         return StatusCode::NOT_FOUND.into_response();
@@ -1096,6 +1097,9 @@ pub async fn input(State(st): State<AppState>, Path(tab): Path<String>, Json(req
     }
     if req.text.contains(['\r', '\n']) {
         return (StatusCode::BAD_REQUEST, "The text can't contain a line break.").into_response();
+    }
+    if super::fill::has_control(&req.text) {
+        return (StatusCode::BAD_REQUEST, super::fill::TEXT_REFUSED).into_response();
     }
     // Typed text answers in the terminal, the same as a key in the pane.
     st.holds().release_tab(&tab);
