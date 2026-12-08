@@ -24,8 +24,9 @@ pub(crate) struct Command {
     pub interactive: bool,
     /// The last `-F` (the one ssh reads), when one is given.
     pub config: Option<String>,
-    /// The words `ssh -G` needs to resolve the same target: each `-l`, `-p`, `-o` and `-J` with its value, then the
-    /// destination. Never `-F`, a key or a log file.
+    /// The words `ssh -G` needs to resolve the same target: each `-l`, `-p`, `-o` and `-J` with its value, and the
+    /// destination (after `--` when it came after one), in the order given, since ssh keeps the first user and port it
+    /// reads. Never `-F`, a key or a log file.
     pub resolve: Vec<String>,
 }
 
@@ -33,8 +34,9 @@ pub(crate) struct Command {
 /// ends them, and the first word after the destination that is not an option starts the remote command.
 pub(crate) fn command_of(argv: &[String]) -> Command {
     let mut out = Command::default();
-    let (mut user, mut port, mut destination): (Option<String>, Option<u16>, Option<String>) = (None, None, None);
-    let (mut has_command, mut forced_tty, mut no_shell) = (false, false, false);
+    // ssh keeps the first user and port it reads, in the order it reads them: an `-l` or `-p`, or the destination's own.
+    let (mut user, mut port, mut host): (Option<String>, Option<u16>, Option<String>) = (None, None, None);
+    let (mut has_command, mut forced_tty, mut no_shell, mut destination) = (false, false, false, false);
     let mut words = argv.iter().skip(1);
     let mut options_done = false;
     while let Some(word) = words.next() {
@@ -43,12 +45,20 @@ pub(crate) fn command_of(argv: &[String]) -> Command {
             continue;
         }
         let Some(letters) = word.strip_prefix('-').filter(|l| !options_done && !l.is_empty()) else {
-            if destination.is_none() {
-                destination = Some(word.clone());
-                continue;
+            if destination {
+                has_command = true;
+                break;
             }
-            has_command = true;
-            break;
+            destination = true;
+            if options_done {
+                out.resolve.push("--".into());
+            }
+            out.resolve.push(word.clone());
+            let (dest_user, dest_host, dest_port) = split_destination(word);
+            user = user.or(dest_user);
+            port = port.or(dest_port);
+            host = dest_host;
+            continue;
         };
         for (at, letter) in letters.char_indices() {
             if WITH_VALUE.contains(letter) {
@@ -84,16 +94,11 @@ pub(crate) fn command_of(argv: &[String]) -> Command {
             }
         }
     }
-    out.interactive = destination.is_some() && !no_shell && (!has_command || forced_tty);
-    let Some(destination) = destination else {
-        return out;
-    };
-    out.resolve.push(destination.clone());
-    let (dest_user, host, dest_port) = split_destination(&destination);
+    out.interactive = destination && !no_shell && (!has_command || forced_tty);
     out.target = host.filter(|h| !h.is_empty()).map(|host| SshTarget {
-        user: user.or(dest_user).filter(|u| !u.is_empty()),
+        user: user.filter(|u| !u.is_empty()),
         host,
-        port: port.or(dest_port),
+        port,
     });
     out
 }
@@ -743,6 +748,16 @@ mod tests {
             ("ssh ssh://[::1]:22", target(None, "::1", Some(22))),
             // Options may follow the destination, as ssh reads them.
             ("ssh box -p 99 -l carol", target(Some("carol"), "box", Some(99))),
+            // ssh takes the first user and port it reads, in the order they come: a destination's before a later
+            // `-l` or `-p`, an earlier `-l` or `-p` before the destination's.
+            ("ssh me@box -l carol", target(Some("me"), "box", None)),
+            ("ssh -l carol me@box", target(Some("carol"), "box", None)),
+            ("ssh -l carol -l dave box", target(Some("carol"), "box", None)),
+            (
+                "ssh ssh://me@box:2200 -p 22 -l carol",
+                target(Some("me"), "box", Some(2200)),
+            ),
+            ("ssh -p 22 ssh://me@box:2200", target(Some("me"), "box", Some(22))),
             ("ssh -- me@box", target(Some("me"), "box", None)),
             // The last @ separates the user.
             ("ssh first@last@box", target(Some("first@last"), "box", None)),
@@ -885,6 +900,15 @@ mod tests {
         assert_eq!(
             command_of(&words("ssh -luser -p22 box")).resolve,
             words("-l user -p 22 box")
+        );
+        // In the order given, so ssh -G takes the same first user and port.
+        assert_eq!(
+            command_of(&words("ssh me@box -l carol -p 22 ls")).resolve,
+            words("me@box -l carol -p 22")
+        );
+        assert_eq!(
+            command_of(&words("ssh -l carol -- me@box")).resolve,
+            words("-l carol -- me@box")
         );
     }
 
