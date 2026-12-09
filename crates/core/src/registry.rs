@@ -306,6 +306,10 @@ pub struct Entry {
     /// The session of the row's harness that the tab follows, and the directory it reported: the current directory while
     /// that harness is the row's (`follow_dir`). Not serialized.
     harness_session: Option<HarnessSession>,
+    /// The harness and the directory it last reported while it was the row's harness, in this process (#411, the
+    /// owner's ruling 17): where Resume types its line to go. Unlike `harness_session`, kept after the harness leaves;
+    /// a new process (`process_started`) drops it. Not serialized.
+    harness_dir: Option<(String, String)>,
     /// While the launched harness runs, the session of another harness that reported before the watcher named it the
     /// row's (`displaced_by`): it becomes the followed session, its directory with it, once the row names its harness.
     /// Gone with that session's end, a new process or the launched harness's return to its shell. Not serialized.
@@ -405,6 +409,7 @@ impl Entry {
             naming,
             shell_dir: String::new(),
             harness_session: None,
+            harness_dir: None,
             displacing_session: None,
             ssh: Default::default(),
         };
@@ -557,6 +562,9 @@ impl Entry {
                     in_turn: false,
                 },
             };
+            if let Some(dir) = dir {
+                self.harness_dir = Some((agent.to_string(), dir.to_string()));
+            }
             self.harness_session = Some(HarnessSession {
                 id: followed.id.or_else(|| session_id.map(str::to_string)),
                 dir: dir.map(str::to_string).or(followed.dir),
@@ -1075,6 +1083,18 @@ impl Registry {
         self.tx.send_replace(state.snapshot());
     }
 
+    /// The directory `agent` last reported in the tab's current process, while it ran as the row's harness (#411, the
+    /// owner's ruling 17): where its conversation lives, kept after it exits, until the tab starts a new process.
+    pub fn harness_dir(&self, tab_id: &str, agent: &str) -> Option<String> {
+        let state = self.state.lock().unwrap();
+        let entry = state.open.iter().find(|e| e.info.tab_id == tab_id)?;
+        entry
+            .harness_dir
+            .as_ref()
+            .filter(|(reported_by, _)| reported_by == agent)
+            .map(|(_, dir)| dir.clone())
+    }
+
     /// The tab's current directory: its row's, or the shell panel's entry's while `tab_id` is the panel's shell.
     pub fn current_dir(&self, tab_id: &str) -> Option<String> {
         let mut state = self.state.lock().unwrap();
@@ -1115,6 +1135,7 @@ impl Registry {
         }
         // Where the old process's harness worked is not where the new one does.
         entry.harness_session = None;
+        entry.harness_dir = None;
         entry.displacing_session = None;
         let mut changed = entry.follow_harness();
         if entry.dir_generation != Some(generation) {
@@ -1240,6 +1261,7 @@ impl Registry {
                 naming,
                 shell_dir: String::new(),
                 harness_session: None,
+                harness_dir: None,
                 displacing_session: None,
                 ssh: Default::default(),
             };
@@ -4078,6 +4100,32 @@ mod tests {
         assert_eq!(dir_of(&reg), "C:/work/wt", "kept until the new process starts");
         reg.process_started("l", third);
         assert_eq!(dir_of(&reg), "C:/work");
+    }
+
+    /// #411, the owner's ruling 17: Resume's typed line goes to the directory the harness last ran in, where its
+    /// conversation lives. That directory outlives the harness's run, as the tab's current directory doesn't, until the
+    /// tab starts a new process; only the row's harness's own report sets it.
+    #[test]
+    fn the_harnesss_last_directory_outlives_its_run_until_a_new_process() {
+        let reg = Registry::new();
+        let launched = Relaunch {
+            agent: Some("claude".into()),
+            ..relaunch("L")
+        };
+        let first = reg.reserve("l", launched);
+        assert_eq!(reg.harness_dir("l", "claude"), None);
+        reg.report_harness("l", running_report("codex", "C:/other"));
+        reg.report_harness("l", running_report("claude", "C:/work/wt"));
+        reg.report_harness("l", running_report("claude", "C:/work/wt/sub"));
+        reg.set_harness_exited("l", first);
+        assert_eq!(row(&reg, "l").current_dir.as_deref(), Some("C:/work"));
+        assert_eq!(reg.harness_dir("l", "claude").as_deref(), Some("C:/work/wt/sub"));
+        assert_eq!(reg.harness_dir("l", "codex"), None);
+        assert_eq!(reg.harness_dir("other", "claude"), None);
+        let (_, second) = reg.begin_restart("l", SessionMode::Plan).unwrap();
+        assert_eq!(reg.harness_dir("l", "claude").as_deref(), Some("C:/work/wt/sub"));
+        reg.process_started("l", second);
+        assert_eq!(reg.harness_dir("l", "claude"), None);
     }
 
     /// A tab launched as a harness runs it, under its name, until it returns to its shell; then the tab is a shell tab like

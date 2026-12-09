@@ -461,6 +461,110 @@ async fn a_restart_in_another_mode_starts_the_harness_again() {
     }
 }
 
+/// #411, Resume (b): with "Allow Marshell to Input" off the window's door refuses, and the tab restarts as before. With
+/// it on, a launched tab's leftover shell is still refused: the launch line runs no shell integration, so its shell
+/// never attests a prompt (#434's nonce), and the old rules are never typed into. The token route's Resume refuses a
+/// live tab either way.
+///
+/// The owner's ruling 17: the line goes to the folder the harness last reported, where its conversation lives, not the
+/// launch folder; once that folder is gone the Resume is refused with the reason, never typed for another folder.
+#[tokio::test]
+async fn resume_into_a_launched_tabs_leftover_shell_needs_an_attested_prompt() {
+    let f = fixture(vec![cmd()]);
+    // The stand-in gets a resume command, so the refusal is the gate's and not "no resume command".
+    let agents = f._home.path().join("agents.json");
+    let mut doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&agents).unwrap()).unwrap();
+    doc["agents"][0]["continue"] = serde_json::json!(["exit", "0"]);
+    std::fs::write(&agents, doc.to_string()).unwrap();
+    // Plan mode runs the stand-in a moment: long enough for it to report where it works, as a harness's hook does.
+    let tab = create(&f, "cmd", "plan", serde_json::json!({})).await;
+    let worked = f.work.path().join("worktree");
+    std::fs::create_dir(&worked).unwrap();
+    let worked_text = worked.to_string_lossy().into_owned();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while f.state.registry().harness_running(&tab) != Some(true) {
+        assert!(Instant::now() < deadline, "the harness never ran");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    f.state.registry().report_harness(
+        &tab,
+        marshell_core::registry::HarnessReport::Running {
+            agent: "stand-in",
+            session_id: None,
+            dir: Some(&worked_text),
+        },
+    );
+    let (_, exited) = follow(&f.state, &tab, Duration::from_secs(20)).await;
+    assert!(exited, "the harness never read as exited");
+    let typist = f.state.typist_for_tests();
+
+    let off = typist.resume_live(&tab).await;
+    let body = serde_json::json!({ "cols": 80, "rows": 24 });
+    let token_resume = f
+        .app
+        .clone()
+        .oneshot(api("POST", &format!("/v1/sessions/{tab}/resume"), Some(body)))
+        .await
+        .unwrap()
+        .status();
+    typist.set_allow_input(true).unwrap();
+    let line = f.state.resume_line_for_tests(&tab).await;
+    let on = typist.resume_live(&tab).await;
+    std::fs::remove_dir(&worked).unwrap();
+    let gone = typist.resume_live(&tab).await;
+    let still_exited = f.state.registry().harness_running(&tab);
+    // Off again, the window restarts the tab as before.
+    typist.set_allow_input(false).unwrap();
+    let body = serde_json::json!({ "mode": "plan", "cols": 80, "rows": 24 });
+    let restart = f
+        .app
+        .clone()
+        .oneshot(api("POST", &format!("/v1/sessions/{tab}/restart"), Some(body)))
+        .await
+        .unwrap()
+        .status();
+    let restarted = f.state.registry().harness_running(&tab);
+    stop(&f.state, &tab);
+    assert_eq!(off, Err(marshell_core::server::TypingRefusal::Off));
+    assert_eq!(token_resume, StatusCode::CONFLICT);
+    let line = line.unwrap();
+    assert!(line.starts_with(&format!("cd /d \"{worked_text}\" && ")), "{line}");
+    assert_eq!(on, Err(marshell_core::server::TypingRefusal::NotAtPrompt));
+    assert_eq!(
+        gone,
+        Err(marshell_core::server::TypingRefusal::Folder(format!(
+            "Its folder no longer exists: {worked_text}"
+        )))
+    );
+    assert_eq!(still_exited, Some(false), "a refused Resume started nothing");
+    assert_eq!(restart, StatusCode::OK);
+    assert_eq!(restarted, Some(true));
+}
+
+/// #411, the owner's ruling 17: a harness that never reported where it worked leaves no folder its conversation is
+/// known to live in, so Resume into its shell is refused, never typed for the launch folder.
+#[tokio::test]
+async fn resume_into_a_shell_whose_harness_never_reported_its_folder_is_refused() {
+    let f = fixture(vec![cmd()]);
+    let agents = f._home.path().join("agents.json");
+    let mut doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&agents).unwrap()).unwrap();
+    doc["agents"][0]["continue"] = serde_json::json!(["exit", "0"]);
+    std::fs::write(&agents, doc.to_string()).unwrap();
+    let tab = create(&f, "cmd", "manual", serde_json::json!({})).await;
+    let (_, exited) = follow(&f.state, &tab, Duration::from_secs(20)).await;
+    assert!(exited, "the harness never read as exited");
+    let typist = f.state.typist_for_tests();
+    typist.set_allow_input(true).unwrap();
+    let line = f.state.resume_line_for_tests(&tab).await;
+    let resumed = typist.resume_live(&tab).await;
+    stop(&f.state, &tab);
+    assert!(
+        matches!(line, Err(marshell_core::server::TypingRefusal::Folder(_))),
+        "{line:?}"
+    );
+    assert_eq!(resumed, line.map(|_| ()));
+}
+
 #[tokio::test]
 async fn a_plain_shell_has_no_harness_to_follow() {
     let f = fixture(vec![cmd()]);

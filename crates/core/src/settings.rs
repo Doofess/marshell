@@ -60,6 +60,24 @@ struct FileDoc {
     /// Read only, to migrate an older file; never written.
     #[serde(default, skip_serializing)]
     sound_off: bool,
+    /// "Allow Marshell to Input" (ADR 0007). Only a JSON `true` turns it on: anything else, a missing value included,
+    /// reads as off without taking the rest of the file with it.
+    #[serde(default, deserialize_with = "lenient_true")]
+    allow_input: bool,
+}
+
+/// True only for a JSON `true`.
+fn lenient_true<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    if !value.is_boolean() {
+        tracing::warn!("settings file has an invalid allow_input, so it reads as off");
+    }
+    Ok(value == serde_json::Value::Bool(true))
+}
+
+/// Whether "Allow Marshell to Input" is on: only `Some(true)` is.
+pub fn allows_input(s: &Settings) -> bool {
+    s.allow_input == Some(true)
 }
 
 /// The browser block, one field at a time: a value of the wrong type reads as its default, and only the field's
@@ -299,6 +317,8 @@ pub fn load(home: &Path) -> Settings {
         browser: doc.browser,
         files,
         changes: doc.changes,
+        // None when off, so a file without it loads as the defaults do.
+        allow_input: doc.allow_input.then_some(true),
     }
 }
 
@@ -353,6 +373,7 @@ pub fn save(home: &Path, s: &Settings) -> anyhow::Result<()> {
             wrap_default_on: true,
             changes: s.changes.clone(),
             sound_off: false,
+            allow_input: allows_input(s),
         },
     )
 }
@@ -869,6 +890,34 @@ mod tests {
             save(home.path(), &s).unwrap();
             assert_eq!(load(home.path()).close_to_tray, close_to_tray);
         }
+    }
+
+    /// "Allow Marshell to Input" (ADR 0007, #411): off in a new home and in a file from before it, kept on once saved on.
+    #[test]
+    fn allow_input_is_off_until_saved_on() {
+        let home = tempfile::tempdir().unwrap();
+        assert!(!allows_input(&load(home.path())));
+        write_settings(home.path(), r#"{"version":1,"onboarded":true}"#);
+        assert!(!allows_input(&load(home.path())));
+        let on = Settings {
+            allow_input: Some(true),
+            ..Settings::default()
+        };
+        save(home.path(), &on).unwrap();
+        assert!(allows_input(&load(home.path())));
+        for off in [Some(false), None] {
+            let s = Settings {
+                allow_input: off,
+                ..Settings::default()
+            };
+            save(home.path(), &s).unwrap();
+            assert!(!allows_input(&load(home.path())));
+        }
+        // A value that isn't `true` is off, and the rest of the file is kept.
+        write_settings(home.path(), r#"{"version":1,"onboarded":true,"allow_input":"yes"}"#);
+        let s = load(home.path());
+        assert!(!allows_input(&s));
+        assert!(s.onboarded);
     }
 
     #[test]

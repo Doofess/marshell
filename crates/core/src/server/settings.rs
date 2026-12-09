@@ -55,11 +55,11 @@ pub async fn put(
 ) -> Result<Json<Settings>, (StatusCode, String)> {
     crate::settings::validate(&settings).map_err(|msg| (StatusCode::BAD_REQUEST, msg))?;
     let state = st.clone();
-    let to_save = settings.clone();
+    let mut to_save = settings;
     // Saving touches the disk: keep it off the async worker threads. The settings lock is held from
     // before the file is written until the copy in memory is replaced, so two saves at once happen
     // one after the other and the file and the memory always hold the same settings.
-    let refused = tokio::task::spawn_blocking(move || {
+    let saved = tokio::task::spawn_blocking(move || {
         // A folder that is already the backup folder isn't asked again here: an unplugged drive must not stop
         // the theme from saving. Every copy checks the folder anyway. The check reads the disk and can hang on a
         // network drive, so it runs before the settings lock is taken, which other requests wait for.
@@ -75,7 +75,7 @@ pub async fn put(
             if let Err(refusal) =
                 crate::history::storage::backup::check_folder(&state.0.home, std::path::Path::new(dir))
             {
-                return anyhow::Ok(Some(refusal.message().to_owned()));
+                return anyhow::Ok(Err(refusal.message().to_owned()));
             }
         }
         // A new default folder must be there already: nothing is made for a path that arrives in a request.
@@ -83,16 +83,19 @@ pub async fn put(
             && saved_default.as_ref() != Some(dir)
             && !std::path::Path::new(dir).is_dir()
         {
-            return anyhow::Ok(Some(crate::settings::FOLDER_MISSING.to_owned()));
+            return anyhow::Ok(Err(crate::settings::FOLDER_MISSING.to_owned()));
         }
         let back_to_builtin = saved_default.is_some() && to_save.default_folder.is_none();
         let mut current = state.0.settings.lock().unwrap();
+        // "Allow Marshell to Input" changes only through Marshell's own window (`typing::Typist`, ADR 0007): whoever
+        // holds the token keeps the saved value. Read under the lock the window's change takes too.
+        to_save.allow_input = current.allow_input;
         let backup_changed = current.history_backup_dir != to_save.history_backup_dir;
         crate::settings::save(&state.0.home, &to_save)?;
         let import = to_save.history_import;
         let limits_changed = current.history_limit_gb != to_save.history_limit_gb
             || current.history_limit_days != to_save.history_limit_days;
-        *current = to_save;
+        *current = to_save.clone();
         if let Some(importer) = state.0.importer.get() {
             importer.set_on(import);
         }
@@ -115,15 +118,13 @@ pub async fn put(
             }
             state.set_default_folder_usable(made.is_ok());
         }
-        anyhow::Ok(None)
+        anyhow::Ok(Ok(to_save))
     })
     .await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
-    if let Some(message) = refused {
-        return Err((StatusCode::BAD_REQUEST, message));
-    }
-    Ok(Json(settings))
+    // What was saved: the body, with the saved "Allow Marshell to Input".
+    saved.map(Json).map_err(|message| (StatusCode::BAD_REQUEST, message))
 }
 
 /// Windows Terminal's settings files, for the theme import. Read-only; on other platforms,
@@ -232,5 +233,26 @@ mod tests {
         assert_eq!(saved.appearance.theme, AppTheme::Dark);
         assert_eq!(saved.default_folder.as_deref(), Some(dir.as_str()));
         assert!(!gone.exists());
+    }
+
+    /// ADR 0007: whoever holds the token can't turn "Allow Marshell to Input" on, nor off, through the token route. The
+    /// saved value stands in memory, in the file and in the answer, and the rest of the body is saved.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn put_keeps_the_saved_allow_input_whatever_the_body_says() {
+        let home = tempfile::tempdir().unwrap();
+        let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new());
+        for (saved, asked) in [(None, Some(true)), (Some(true), Some(false)), (Some(true), None)] {
+            st.0.settings.lock().unwrap().allow_input = saved;
+            let mut settings = Settings {
+                allow_input: asked,
+                ..Settings::default()
+            };
+            settings.appearance.theme = AppTheme::Dark;
+            let Json(answer) = put(State(st.clone()), Json(settings)).await.unwrap();
+            assert_eq!(answer.allow_input, saved);
+            assert_eq!(answer.appearance.theme, AppTheme::Dark);
+            assert_eq!(st.0.settings.lock().unwrap().allow_input, saved);
+            assert_eq!(crate::settings::load(home.path()).allow_input, saved);
+        }
     }
 }

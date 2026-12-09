@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// Runs once with the exit code when the process ends.
 pub type ExitCallback = Box<dyn FnOnce(i32) + Send>;
@@ -69,6 +69,95 @@ impl std::fmt::Debug for SpawnNonce {
     // Never in a log or a panic message: the value is the whole of the check.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("SpawnNonce(..)")
+    }
+}
+
+/// What the guarded write (`Session::write_at_prompt`) reads of a session, under the lock it writes under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PromptReading {
+    /// The last change of what the shell is doing was an attested A (#434's nonce). False for any other state, and for
+    /// a tab whose shell has never attested its marks (the old rules).
+    pub at_prompt: bool,
+    /// When the core read the shell's first attested mark (`Mark::Attested`). None before it.
+    pub attested_at: Option<SystemTime>,
+    /// When the core read the shell's latest attested A, or its first attested mark until one comes: the clocks are
+    /// anchored anew at each (#411, fix round 3, finding 2). None before the first attested mark.
+    pub anchored_at: Option<SystemTime>,
+    /// The system clock when this reading was taken: with `since_anchored`, it tells whether the clock was set since
+    /// `anchored_at`, which would move every start time against it.
+    pub read_at: SystemTime,
+    /// How long since `attested_at`, on the monotonic clock.
+    pub since_attested: Option<Duration>,
+    /// How long since `anchored_at`, on the monotonic clock.
+    pub since_anchored: Option<Duration>,
+    /// The earliest the first attested mark read on the clock as set at any attested A since (`attested_at` until one
+    /// comes): a clock set back that an A saw keeps it early after the clock is set right (#411, fix round 3, review).
+    pub first_earliest: Option<SystemTime>,
+    /// The shell asked for bracketed paste (DECSET 2004) after its latest attested A, and the screen still has it on
+    /// (`Osc133Scanner::paste_since_prompt`).
+    pub bracketed: bool,
+    pub exited: bool,
+    pub frozen: bool,
+    /// A WSL tab, whose Linux processes Windows can't see.
+    pub wsl: bool,
+}
+
+/// The shell's processes as the guarded write reads them (`Session::shell_tree`, #411).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShellTree {
+    /// The shell's own program file name: the session's root process.
+    pub root_exe: String,
+    /// When the shell's own process started, `None` where that can't be read.
+    pub root_started: Option<SystemTime>,
+    /// Every process the shell started and every process those started, the shell left out.
+    pub processes: Vec<TreeProcess>,
+    /// How many processes on the shell's console aren't in `processes` (one whose parent exited drops out of the tree,
+    /// and still reads the console), or `None` when the shell's console can't be told. Processes that can't be opened
+    /// can't be placed and aren't counted.
+    pub others_on_console: Option<usize>,
+}
+
+/// One process of a `ShellTree`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TreeProcess {
+    pub pid: u32,
+    /// The process that started it, in the tree or the shell itself.
+    pub parent: u32,
+    /// Its program file name.
+    pub exe: String,
+    /// When it started, `None` where that can't be read.
+    pub started: Option<SystemTime>,
+}
+
+/// Whether a line typed since the shell's last attested C may still be at its prompt or waiting in the console's input
+/// (#411): the guarded write refuses while one may, since its Enter would run that text with its own, or its paste would
+/// follow a typed-ahead line into whatever that line starts.
+#[derive(Debug, Default)]
+struct TypedSince {
+    /// Lines typed and ended with Enter (`\r` or `\n` after other input), across writes, that the shell hasn't yet
+    /// said it ran: each attested C takes one off. An Enter on an empty line counts nothing, as it runs nothing.
+    lines: usize,
+    /// Input that counts as typed (`Session::write_input`) came after the last Enter: a line still being typed.
+    tail: bool,
+}
+
+impl TypedSince {
+    /// Counts what a write puts on the line.
+    fn add(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            if matches!(byte, b'\r' | b'\n') {
+                if self.tail {
+                    self.lines += 1;
+                    self.tail = false;
+                }
+            } else {
+                self.tail = true;
+            }
+        }
+    }
+
+    fn pending(&self) -> bool {
+        self.lines > 0 || self.tail
     }
 }
 
@@ -251,6 +340,15 @@ struct CommandTrack {
     /// The shell has sent its first mark with the tab's nonce (`Mark::Attested`, #434): from then on its marks are
     /// attested. Until then a tab with a nonce keeps the rules of one without.
     attested: bool,
+    /// When the core read the shell's first attested mark (#411): what started before it is the shell's own start.
+    attested_at: Option<SystemTime>,
+    /// `attested_at` on the monotonic clock, read with it.
+    attested_mono: Option<Instant>,
+    /// When the core read the shell's latest attested A, or its first attested mark until one comes, on both clocks
+    /// (#411, fix round 3, finding 2): a clock set since an earlier one refuses only until the shell's next prompt.
+    anchored_at: Option<(SystemTime, Instant)>,
+    /// The earliest the first attested mark read on the clock as set at any attested A (`PromptReading::first_earliest`).
+    first_earliest: Option<SystemTime>,
 }
 
 impl CommandTrack {
@@ -301,12 +399,17 @@ pub struct Session {
     notify: tokio::sync::Notify,
     /// Input goes through a channel to a writer thread, so async code never blocks on the pty.
     input: mpsc::Sender<Vec<u8>>,
+    /// What was typed since the shell last ran a command (#411). Held while a write is sent (`write_input`), so the
+    /// guarded write's check and its paste can't fall either side of a keystroke. Taken after `command`, never before.
+    typed: Mutex<TypedSince>,
     /// The pty's control, local or through the elevated helper. Taken out when the session ends.
     control: Mutex<Option<Arc<dyn PtyControl>>>,
     pid: Option<u32>,
     /// The session runs through the elevated helper: it takes no input from the API, cannot be paused, and is
     /// ended by closing its pipes, never by `taskkill`.
     elevated: bool,
+    /// A WSL tab (its nonce goes in through `WSLENV`): Windows sees `wsl.exe`, never the Linux processes behind it.
+    wsl: bool,
     /// Set when the child has exited, so a late kill cannot hit a reused pid.
     exited: Arc<AtomicBool>,
     /// Taken and called once when the child exits.
@@ -378,6 +481,7 @@ impl Session {
             elevated,
         } = parts;
         let (input_tx, input_rx) = mpsc::channel::<Vec<u8>>();
+        let wsl = spec.nonce.as_ref().is_some_and(|nonce| nonce.wslenv.is_some());
         let recorder = spec.record.take().and_then(|(path, shell)| {
             let header = CastHeader {
                 cols: size.cols,
@@ -414,9 +518,11 @@ impl Session {
             space: Condvar::new(),
             notify: tokio::sync::Notify::new(),
             input: input_tx,
+            typed: Mutex::new(TypedSince::default()),
             control: Mutex::new(Some(Arc::from(control))),
             pid,
             elevated,
+            wsl,
             exited: Arc::new(AtomicBool::new(false)),
             exit_callback: Mutex::new(spec.on_exit.take()),
             mark_callback: spec.on_mark.take(),
@@ -616,6 +722,12 @@ impl Session {
                     }
                 }
                 Mark::Executed => {
+                    // An attested C: the shell took one line typed with Enter (#411), the oldest. Never a plain C, which
+                    // anyone can print.
+                    if track.attested {
+                        let mut typed = self.typed.lock().unwrap();
+                        typed.lines = typed.lines.saturating_sub(1);
+                    }
                     track.running = true;
                     track.ever_executed = true;
                     track.epoch += 1;
@@ -630,6 +742,20 @@ impl Session {
                     track.line_watch_epoch = None;
                     if *mark == Mark::PromptStart {
                         track.state = ShellState::Prompt;
+                        // Only an attested A: a plain one comes before the shell attests, or from anyone after.
+                        if track.attested {
+                            let now = (SystemTime::now(), Instant::now());
+                            track.anchored_at = Some(now);
+                            // The first mark on the clock as it is set now; kept at its earliest, so a clock set back
+                            // and right again still counts.
+                            let first_now = track
+                                .attested_mono
+                                .and_then(|mono| now.0.checked_sub(now.1.saturating_duration_since(mono)));
+                            track.first_earliest = match (track.first_earliest, first_now) {
+                                (Some(kept), Some(now)) => Some(kept.min(now)),
+                                (kept, now) => kept.or(now),
+                            };
+                        }
                     }
                 }
                 Mark::CommandStart => {}
@@ -637,6 +763,11 @@ impl Session {
                 // forgotten, a reading taken before is stale, and only an attested C counts as a command run.
                 Mark::Attested => {
                     track.attested = true;
+                    let now = (SystemTime::now(), Instant::now());
+                    track.attested_at = Some(now.0);
+                    track.attested_mono = Some(now.1);
+                    track.anchored_at = Some(now);
+                    track.first_earliest = Some(now.0);
                     track.state = ShellState::Unknown;
                     track.ever_executed = false;
                     track.epoch += 1;
@@ -761,13 +892,98 @@ impl Session {
         }
     }
 
+    /// Every write to the terminal comes here: keys from the window, the token routes, the guarded write. Anything but a
+    /// reply to a query the shell or ConPTY sent (`reports::is_query_reply`: a cursor position or status report, device
+    /// attributes) counts as typed (`TypedSince`), set before the bytes go and under the lock the guarded write checks it
+    /// under. A focus or mouse report counts too: readline never asks for one, and it lands on readline's line.
     pub fn write_input(&self, bytes: Vec<u8>) {
+        let mut typed = self.typed.lock().unwrap();
+        if !crate::server::reports::is_query_reply(&bytes) {
+            typed.add(&bytes);
+        }
         let _ = self.input.send(bytes);
+        drop(typed);
+    }
+
+    /// Types `text` and presses Enter, only if `check` passes on the shell's prompt as read now (#411, ADR 0007): the
+    /// text as one bracketed paste, then Enter (`\r`) as a write of its own. The reading, `check` and both writes run
+    /// under the lock the shell's marks are folded under, so no mark that comes meanwhile is taken before the write.
+    ///
+    /// `check` may read the process list (`shell_tree`), which takes no lock of this session's, and must not
+    /// take any other lock or wait: the reader thread waits for it. `text` must hold no control character (the caller
+    /// checks), so it can't end the paste early.
+    ///
+    /// Once `check` passes, anything typed since the shell's last attested C (`TypedSince`, this write's own earlier
+    /// line too) refuses with `typed()`: it may still be on the line. That is read under the lock every write is sent
+    /// under, and the paste and Enter go before it is let go, so no keystroke lands between them.
+    pub fn write_at_prompt<E>(
+        &self,
+        check: impl FnOnce(&PromptReading) -> Result<(), E>,
+        typed: impl FnOnce() -> E,
+        text: &str,
+    ) -> Result<(), E> {
+        let track = self.command.lock().unwrap();
+        // The output lock after the command lock: nothing takes them the other way round (`ingest` drops the output
+        // lock before it folds the marks).
+        let mono = Instant::now();
+        let reading = PromptReading {
+            at_prompt: track.attested && track.state == ShellState::Prompt,
+            attested_at: track.attested_at,
+            anchored_at: track.anchored_at.map(|(at, _)| at),
+            read_at: SystemTime::now(),
+            // Both from one reading of the monotonic clock, so their difference is the time from the first mark to the
+            // anchor exactly.
+            since_attested: track.attested_mono.map(|at| mono.saturating_duration_since(at)),
+            since_anchored: track.anchored_at.map(|(_, at)| mono.saturating_duration_since(at)),
+            first_earliest: track.first_earliest,
+            bracketed: self.paste_since_prompt(),
+            exited: self.exited.load(Ordering::SeqCst),
+            frozen: self.is_frozen(),
+            wsl: self.wsl,
+        };
+        check(&reading)?;
+        let mut since = self.typed.lock().unwrap();
+        if since.pending() {
+            return Err(typed());
+        }
+        let mut paste = b"\x1b[200~".to_vec();
+        paste.extend_from_slice(text.as_bytes());
+        paste.extend_from_slice(b"\x1b[201~");
+        // Sent as `write_input` sends, under the lock it already holds: one line, typed until the shell's C.
+        since.lines += 1;
+        let _ = self.input.send(paste);
+        let _ = self.input.send(b"\r".to_vec());
+        drop(since);
+        drop(track);
+        Ok(())
+    }
+
+    /// The shell's program and every process it started, and every process those started, each with its parent and when
+    /// it started (`None` where that can't be read). `None` when the tree can't be read whole (a process that can't be
+    /// queried, the shell gone, or off Windows). Blocking; takes no lock of this session's.
+    pub fn shell_tree(&self) -> Option<ShellTree> {
+        #[cfg(windows)]
+        {
+            let pid = self.pid.filter(|_| !self.exited.load(Ordering::SeqCst))?;
+            super::proctree::shell_tree(pid)
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
     }
 
     /// Whether the program in the session asked for bracketed paste (DECSET 2004).
     pub fn bracketed_paste(&self) -> bool {
         self.output.lock().unwrap().screen.screen().bracketed_paste()
+    }
+
+    /// Whether the shell asked for bracketed paste since its latest attested A, in the order the bytes came
+    /// (`Osc133Scanner::paste_since_prompt`), and the screen still has it on (#411). A mode left on from before the
+    /// prompt is stale, and a form of the sequence the scanner doesn't read can only make this false.
+    fn paste_since_prompt(&self) -> bool {
+        let out = self.output.lock().unwrap();
+        out.marks.paste_since_prompt() && out.screen.screen().bracketed_paste()
     }
 
     /// Copies the last rendered rows as plain text while holding the output lock.
@@ -1336,9 +1552,11 @@ mod tests {
             space: Condvar::new(),
             notify: tokio::sync::Notify::new(),
             input: mpsc::channel().0,
+            typed: Mutex::new(TypedSince::default()),
             control: Mutex::new(None),
             pid: None,
             elevated: false,
+            wsl: false,
             exited: Arc::new(AtomicBool::new(false)),
             exit_callback: Mutex::new(None),
             mark_callback: None,
@@ -1405,6 +1623,235 @@ mod tests {
         // A tab without one has no attested state.
         let plain = bare(&dir.path().join("p.cast"), None, None);
         assert_eq!(plain.shell_state(), None);
+    }
+
+    /// #411: the guarded write sees the shell's prompt only when the last state change was an attested A, with when the
+    /// core read the shell's first attested mark; it writes nothing when the check refuses, and otherwise the text as
+    /// one bracketed paste and Enter as a write of its own.
+    #[test]
+    fn a_write_at_the_prompt_needs_an_attested_a_and_sends_a_paste_then_enter() {
+        const NONCE: &str = "0123456789abcdef0123456789abcdef";
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = bare_with(&dir.path().join("n.cast"), None, None, Some(NONCE));
+        let (tx, rx) = mpsc::channel();
+        s.input = tx;
+        let seen = |s: &Session| {
+            let mut reading = None;
+            let _ = s.write_at_prompt(
+                |r: &PromptReading| {
+                    reading = Some(*r);
+                    Err(())
+                },
+                || (),
+                "x",
+            );
+            reading.unwrap()
+        };
+        // Plain marks: the old rules, no attested prompt.
+        s.ingest(b"\x1b]133;D;0\x1b\\\x1b]133;A\x1b\\$ ");
+        assert!(!seen(&s).at_prompt);
+        let before = std::time::SystemTime::now();
+        s.ingest(format!("\x1b]633;D;0;{NONCE}\x1b\\\x1b]633;A;{NONCE}\x1b\\\x1b[?2004h$ ").as_bytes());
+        let reading = seen(&s);
+        assert!(reading.at_prompt);
+        assert!(reading.attested_at.is_some_and(|at| at >= before));
+        assert!(reading.bracketed);
+        assert!(rx.try_recv().is_err(), "a refused check wrote");
+        // A D alone leaves the prompt; an attested C ends it, and only the next attested A brings it back.
+        s.ingest(format!("\x1b]633;D;0;{NONCE}\x1b\\").as_bytes());
+        assert!(seen(&s).at_prompt);
+        s.ingest(format!("\x1b]633;C;{NONCE}\x1b\\").as_bytes());
+        assert!(!seen(&s).at_prompt);
+        // The first attested mark (the D) anchors the clocks, and the attested A after it anew; until the next attested
+        // A they stay there.
+        assert!(reading.anchored_at.is_some_and(|at| Some(at) >= reading.attested_at));
+        std::thread::sleep(Duration::from_millis(30));
+        s.ingest(b"\x1b]133;A\x1b\\remote$ ");
+        assert!(!seen(&s).at_prompt);
+        assert_eq!(seen(&s).anchored_at, reading.anchored_at, "a plain A anchors nothing");
+        let before_a = std::time::SystemTime::now();
+        s.ingest(format!("\x1b]633;D;0;{NONCE}\x1b\\\x1b]633;A;{NONCE}\x1b\\$ ").as_bytes());
+        let again = seen(&s);
+        assert!(again.at_prompt);
+        // The first attested mark's time stays the one the core first read, and the clocks are anchored anew at each
+        // attested A (fix round 3, finding 2): a clock set since is read against the latest prompt.
+        assert_eq!(again.attested_at, reading.attested_at);
+        assert!(again.anchored_at.is_some_and(|at| at >= before_a));
+        assert!(again.since_anchored < again.since_attested);
+        // With the clock not set, the first mark read at each attested A is the first reading, give or take a tick.
+        let (first, earliest) = (again.attested_at.unwrap(), again.first_earliest.unwrap());
+        let apart = first
+            .duration_since(earliest)
+            .or_else(|e| Ok::<_, ()>(e.duration()))
+            .unwrap();
+        assert!(apart < Duration::from_millis(100), "{apart:?}");
+        s.write_at_prompt(|_: &PromptReading| Ok::<(), ()>(()), || (), "cd 'C:\\x'")
+            .unwrap();
+        assert_eq!(rx.try_recv().unwrap(), b"\x1b[200~cd 'C:\\x'\x1b[201~".to_vec());
+        assert_eq!(rx.try_recv().unwrap(), b"\r".to_vec());
+        assert!(rx.try_recv().is_err());
+    }
+
+    /// #411, fix round 2, finding 1: bracketed paste counts only when the shell asked for it after its latest attested
+    /// A, as readline does each time it reads a line. A mode left on by a harness that was killed, or by a printed
+    /// `ESC[?2004h`, before that A is stale: PSReadLine never asks for it, and would take the paste's keys as typed.
+    #[test]
+    fn bracketed_paste_counts_only_when_asked_for_since_the_latest_attested_prompt() {
+        const NONCE: &str = "0123456789abcdef0123456789abcdef";
+        let dir = tempfile::tempdir().unwrap();
+        let s = bare_with(&dir.path().join("n.cast"), None, None, Some(NONCE));
+        let bracketed = |s: &Session| {
+            let mut seen = None;
+            let _ = s.write_at_prompt(
+                |r: &PromptReading| {
+                    seen = Some(r.bracketed);
+                    Err(())
+                },
+                || (),
+                "x",
+            );
+            seen.unwrap()
+        };
+        let mark = |s: &Session, m: &str| s.ingest(format!("\x1b]633;{m};{NONCE}\x1b\\").as_bytes());
+        // Asked for after the A, in the same chunk as it and in a later one.
+        s.ingest(format!("\x1b]633;D;0;{NONCE}\x1b\\\x1b]633;A;{NONCE}\x1b\\\x1b[?2004h$ ").as_bytes());
+        assert!(bracketed(&s));
+        mark(&s, "C");
+        mark(&s, "D;0");
+        mark(&s, "A");
+        s.ingest(b"\x1b[?1;2004h");
+        assert!(bracketed(&s));
+        // Left on from before the latest A: the screen still says so, the shell never asked again.
+        s.ingest(b"\x1b[?2004h");
+        mark(&s, "C");
+        mark(&s, "D;0");
+        mark(&s, "A");
+        assert!(s.bracketed_paste(), "the screen keeps the mode");
+        assert!(!bracketed(&s));
+        // Before the A in the same chunk.
+        s.ingest(format!("\x1b[?2004h\x1b]633;D;0;{NONCE}\x1b\\\x1b]633;A;{NONCE}\x1b\\$ ").as_bytes());
+        assert!(!bracketed(&s));
+        // Turned off since, split across two reads.
+        s.ingest(b"\x1b[?2004h");
+        assert!(bracketed(&s));
+        s.ingest(b"\x1b[?20");
+        s.ingest(b"04l");
+        assert!(!bracketed(&s));
+    }
+
+    /// #411, review finding 1: whatever was typed since the shell's last attested C may still be on its line, where
+    /// Marshell's Enter would run it, so the guarded write refuses until the shell runs a line again. Only an attested C
+    /// after an Enter clears it: not a redraw (an A), not a plain C, and not a C read after more was typed past the
+    /// Enter, which waits on the next prompt's line. A reply to the shell's or ConPTY's own query is no typing.
+    #[test]
+    fn text_typed_since_the_shells_last_command_holds_the_guarded_write() {
+        const NONCE: &str = "0123456789abcdef0123456789abcdef";
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = bare_with(&dir.path().join("n.cast"), None, None, Some(NONCE));
+        let (tx, rx) = mpsc::channel();
+        s.input = tx;
+        let mark = |s: &Session, marks: &[&str]| {
+            for m in marks {
+                s.ingest(format!("\x1b]633;{m};{NONCE}\x1b\\").as_bytes());
+            }
+        };
+        let write = |s: &Session| {
+            let wrote = s.write_at_prompt(|_: &PromptReading| Ok::<(), &str>(()), || "typed", "cd x");
+            while rx.try_recv().is_ok() {}
+            wrote
+        };
+        s.ingest(b"\x1b[?2004h");
+        mark(&s, &["D;0", "A"]);
+        s.write_input(b"\x1b[1;1R\x1b[?1;2c\x1b[>0;276;0c\x1b[0n".to_vec());
+        assert_eq!(write(&s), Ok(()));
+        // Its own line, until the shell runs it.
+        assert_eq!(write(&s), Err("typed"));
+        mark(&s, &["C", "D;0", "A"]);
+        assert_eq!(write(&s), Ok(()));
+        mark(&s, &["C", "D;0", "A"]);
+        // The person's half-typed line survives a redraw and a C anyone can print.
+        s.write_input(b"rm -rf ".to_vec());
+        assert_eq!(write(&s), Err("typed"));
+        mark(&s, &["D;0", "A"]);
+        s.ingest(b"\x1b]133;C\x1b\\");
+        assert_eq!(write(&s), Err("typed"));
+        s.write_input(b"\r".to_vec());
+        mark(&s, &["C", "D;0", "A"]);
+        assert_eq!(write(&s), Ok(()));
+        mark(&s, &["C", "D;0", "A"]);
+        // Typed ahead past the Enter before its C was read: on the next prompt's line.
+        s.write_input(b"ls\r".to_vec());
+        s.write_input(b"rm -rf ".to_vec());
+        mark(&s, &["C", "D;0", "A"]);
+        assert_eq!(write(&s), Err("typed"));
+    }
+
+    /// #411, fix round 2, finding 3: only a reply to a query the shell or ConPTY sent (a cursor position or status
+    /// report, device attributes) leaves the line alone. Any other report the terminal sends (focus, the mouse, a colour
+    /// or mode reply) reaches readline's line when readline never asked for it, so it counts as typed.
+    #[test]
+    fn a_report_nobody_at_the_prompt_asked_for_counts_as_typed() {
+        const NONCE: &str = "0123456789abcdef0123456789abcdef";
+        for report in [
+            &b"\x1b[I"[..],
+            b"\x1b[O",
+            b"\x1b[<35;10;5M",
+            b"\x1b[<64;10;5M",
+            b"\x1b[<0;10;5m",
+            b"\x1b]11;rgb:1e1e/1e1e/1e1e\x07",
+            b"\x1b[?2004;1$y",
+            b"\x1b[1;1R\x1b[I",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let s = bare_with(&dir.path().join("n.cast"), None, None, Some(NONCE));
+            s.ingest(format!("\x1b]633;D;0;{NONCE}\x1b\\\x1b]633;A;{NONCE}\x1b\\").as_bytes());
+            s.write_input(report.to_vec());
+            assert_eq!(
+                s.write_at_prompt(|_: &PromptReading| Ok::<(), &str>(()), || "typed", "cd x"),
+                Err("typed"),
+                "{report:?}"
+            );
+        }
+    }
+
+    /// #411, fix round 2, finding 2: each line typed waits for an attested C of its own. Two lines typed ahead, in one
+    /// write or key by key, are not run by the first one's C: the second may still be waiting in the console's input,
+    /// where Marshell's paste would follow it into whatever it starts.
+    #[test]
+    fn each_line_typed_ahead_waits_for_a_c_of_its_own() {
+        const NONCE: &str = "0123456789abcdef0123456789abcdef";
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = bare_with(&dir.path().join("n.cast"), None, None, Some(NONCE));
+        let (tx, rx) = mpsc::channel();
+        s.input = tx;
+        let ran_one = |s: &Session| {
+            for m in ["C", "D;0", "A"] {
+                s.ingest(format!("\x1b]633;{m};{NONCE}\x1b\\").as_bytes());
+            }
+        };
+        let write = |s: &Session| {
+            let wrote = s.write_at_prompt(|_: &PromptReading| Ok::<(), &str>(()), || "typed", "cd x");
+            while rx.try_recv().is_ok() {}
+            wrote
+        };
+        s.ingest(format!("\x1b]633;D;0;{NONCE}\x1b\\\x1b]633;A;{NONCE}\x1b\\").as_bytes());
+        assert_eq!(write(&s), Ok(()));
+        ran_one(&s);
+        // Two lines in one write.
+        s.write_input(b"ls\rssh box\r".to_vec());
+        ran_one(&s);
+        assert_eq!(write(&s), Err("typed"));
+        ran_one(&s);
+        assert_eq!(write(&s), Ok(()));
+        ran_one(&s);
+        // Two lines key by key, an empty Enter and a line ending `\r\n` between them, which run nothing.
+        for key in [&b"l"[..], b"s", b"\r", b"\r", b"s", b"sh box", b"\r\n"] {
+            s.write_input(key.to_vec());
+        }
+        ran_one(&s);
+        assert_eq!(write(&s), Err("typed"));
+        ran_one(&s);
+        assert_eq!(write(&s), Ok(()));
     }
 
     /// Review finding 1 of #434: a tab given a nonce whose shell never attests (its integration didn't load) keeps

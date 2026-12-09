@@ -127,7 +127,16 @@ pub struct Osc133Scanner {
     ran: bool,
     /// The code of an attested D, which the attested A that follows reports: `Some(None)` for a D with no code.
     ended: Option<Option<i32>>,
+    /// The parameter and intermediate bytes of the CSI sequence being read, `None` outside one. Only DECSET and DECRST
+    /// of mode 2004 are read from it (`paste_since_prompt`).
+    csi: Option<Vec<u8>>,
+    /// The program asked for bracketed paste (`ESC[?2004h`) since the latest attested A or C, and hasn't turned it off
+    /// since (#411): readline asks for it each time it starts reading a line, just after its prompt.
+    paste: bool,
 }
+
+/// A CSI sequence's parameters and intermediates are a few bytes; one longer than this is no mode change of ours.
+const MAX_CSI: usize = 32;
 
 impl Osc133Scanner {
     /// A scanner for a tab whose shell attests its own marks with `nonce` (the owner's ruling of 2026-12-09, #434).
@@ -156,6 +165,33 @@ impl Osc133Scanner {
         self.ran
     }
 
+    /// Whether the program asked for bracketed paste (DECSET 2004) after the shell's latest attested A, in the order
+    /// the bytes came, and hasn't turned it off since (#411). False before the first attested A and after an attested
+    /// C. A mode left on from before the A (a harness that was killed, a printed `ESC[?2004h`) doesn't count: PSReadLine
+    /// never asks for it. Only `ESC[?…2004…h` and `l` are read, so a form it misses can only leave this false.
+    pub fn paste_since_prompt(&self) -> bool {
+        self.paste
+    }
+
+    /// A CSI sequence ended with `last`: DECSET or DECRST naming mode 2004 sets or clears `paste`.
+    fn finish_csi(&mut self, last: u8) {
+        let Some(body) = self.csi.take() else {
+            return;
+        };
+        let on = match last {
+            b'h' => true,
+            b'l' => false,
+            _ => return,
+        };
+        let Some(params) = body.strip_prefix(b"?") else {
+            return;
+        };
+        // Only at the shell's attested prompt: before its first A, and after a C, nothing counts.
+        if params.split(|&b| b == b';').any(|p| p == b"2004") {
+            self.paste = on && self.state == ShellState::Prompt;
+        }
+    }
+
     pub fn scan(&mut self, bytes: &[u8]) -> Vec<Mark> {
         let mut marks = Vec::new();
         for &byte in bytes {
@@ -163,7 +199,28 @@ impl Osc133Scanner {
                 self.string = None;
                 self.escaped = false;
                 self.body = OscBody::default();
+                self.csi = None;
                 continue;
+            }
+            if let Some(body) = &mut self.csi {
+                match byte {
+                    0x20..=0x3f => {
+                        if body.len() < MAX_CSI {
+                            body.push(byte);
+                        } else {
+                            // Too long to be ours: read on to its end, where no `?` leads it.
+                            body[0] = b'!';
+                        }
+                        continue;
+                    }
+                    0x40..=0x7e => {
+                        self.finish_csi(byte);
+                        continue;
+                    }
+                    // ESC aborts the sequence; any other control acts as it would outside one.
+                    0x1b => self.csi = None,
+                    _ => {}
+                }
             }
             if self.escaped {
                 self.escaped = false;
@@ -185,6 +242,7 @@ impl Osc133Scanner {
                 match byte {
                     b']' => self.string = Some(StringKind::Osc),
                     b'P' | b'_' | b'^' | b'X' => self.string = Some(StringKind::Other),
+                    b'[' => self.csi = Some(Vec::new()),
                     0x1b => self.escaped = true,
                     0x07 => marks.push(Mark::Bell),
                     _ => {}
@@ -243,6 +301,7 @@ impl Osc133Scanner {
         if start == START_ATTESTED_PROMPT {
             if carry == nonce {
                 self.state = ShellState::Prompt;
+                self.paste = false;
                 if let Some(code) = self.ended.take() {
                     marks.push(Mark::Finished(code));
                 }
@@ -251,6 +310,7 @@ impl Osc133Scanner {
         } else if start == START_ATTESTED_RUN {
             if carry == nonce {
                 self.state = ShellState::Run;
+                self.paste = false;
                 self.ran = true;
                 self.ended = None;
                 marks.push(Mark::Executed);

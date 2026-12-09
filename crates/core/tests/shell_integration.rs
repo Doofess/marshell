@@ -641,6 +641,83 @@ fn bash_reports_prompt_running_and_exit() {
     exit_code_cycle(sh, "false\r", 1);
 }
 
+/// A core with "Allow Marshell to Input" on and `sh`, started from `profile`, as its tab `t`, with a row as every tab
+/// has (#411). The gate reads the tab's family from its profile.
+#[cfg(windows)]
+fn typing_state(sh: &Shell, profile: Profile, home: &Path) -> marshell_core::server::AppState {
+    let id = profile.id.clone();
+    let st = marshell_core::server::AppState::new("t".into(), 1, Vec::new(), home.to_path_buf(), vec![profile]);
+    st.typist_for_tests().set_allow_input(true).unwrap();
+    st.registry().reserve(
+        "t",
+        marshell_core::registry::Relaunch {
+            profile_id: id,
+            agent: None,
+            cwd: home.to_string_lossy().into_owned(),
+            mode: None,
+            name: "Test".into(),
+            preset: None,
+            elevated: false,
+        },
+    );
+    st.insert_session(sh.session.clone());
+    st
+}
+
+/// #411: the guarded write ("Allow Marshell to Input") types into Git Bash at its own attested prompt, and the shell runs
+/// the pasted line, at its first prompt and at a later one. Git Bash's `bin\bash.exe` starts the real bash as its child a
+/// moment before the first prompt: that process is the shell's own start, never one run since a prompt. Windows only:
+/// elsewhere the gate can't read the shell's processes, so it refuses.
+#[cfg(windows)]
+#[test]
+fn bash_runs_a_line_typed_at_its_attested_prompt() {
+    let Some(bash) = bash() else {
+        return skipped("bash");
+    };
+    let mut sh = Shell::start(profile(&bash, ShellFamily::Posix), |_| {});
+    let home = tempfile::tempdir().unwrap();
+    let st = typing_state(&sh, profile(&bash, ShellFamily::Posix), home.path());
+    let feature = marshell_protocol::api::InputFeature::ResumeHarness;
+    for (line, out) in [
+        ("echo first-$((400+11))", "first-411"),
+        ("echo marker-$((400+11))", "marker-411"),
+    ] {
+        sh.expect(Mark::PromptStart);
+        // Readline asks for bracketed paste once it reads the line, just after the prompt.
+        let deadline = Instant::now() + TIMEOUT;
+        while !sh.session.bracketed_paste() {
+            assert!(Instant::now() < deadline, "no bracketed paste: {}", sh.text());
+            sh.read_some();
+        }
+        assert_eq!(st.type_line_for_tests("t", feature, line), Ok(()), "{line}");
+        sh.expect_text(out);
+    }
+}
+
+/// #411, fix round 2, finding 3: a focus report Git Bash's readline never asked for lands on its line, so after one the
+/// guarded write refuses as it would after a key. Windows only, as above.
+#[cfg(windows)]
+#[test]
+fn bash_counts_a_focus_report_at_its_prompt_as_typed() {
+    let Some(bash) = bash() else {
+        return skipped("bash");
+    };
+    let mut sh = Shell::start(profile(&bash, ShellFamily::Posix), |_| {});
+    let home = tempfile::tempdir().unwrap();
+    let st = typing_state(&sh, profile(&bash, ShellFamily::Posix), home.path());
+    sh.expect(Mark::PromptStart);
+    let deadline = Instant::now() + TIMEOUT;
+    while !sh.session.bracketed_paste() {
+        assert!(Instant::now() < deadline, "no bracketed paste: {}", sh.text());
+        sh.read_some();
+    }
+    sh.session.write_input(b"\x1b[I".to_vec());
+    assert_eq!(
+        st.type_line_for_tests("t", marshell_protocol::api::InputFeature::ResumeHarness, "echo x"),
+        Err(marshell_core::server::TypingRefusal::Typed)
+    );
+}
+
 #[test]
 fn zsh_reports_prompt_running_and_exit() {
     if !command_on_path("zsh") {

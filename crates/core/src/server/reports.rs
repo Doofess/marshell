@@ -17,6 +17,38 @@ pub fn is_passive_report(input: &[u8]) -> bool {
     true
 }
 
+/// True when every byte of `input` is a reply to a query a shell or ConPTY sends: a cursor position or status report
+/// (DSR) or device attributes (DA). Unlike `is_passive_report`, a focus or mouse report, or a reply to a colour, mode or
+/// keyboard query, is false: readline never asks for those, and one that reaches its line is typed there (#411).
+pub fn is_query_reply(input: &[u8]) -> bool {
+    let mut rest = input;
+    while !rest.is_empty() {
+        match query_reply_len(rest) {
+            Some(n) => rest = &rest[n..],
+            None => return false,
+        }
+    }
+    true
+}
+
+/// The length of the DSR or DA reply at the start of `input`: `ESC [ <digits and ;> R|n`, `ESC [ ? … R|n`, or
+/// `ESC [ ?|> … c`. `None` for anything else.
+fn query_reply_len(input: &[u8]) -> Option<usize> {
+    if !input.starts_with(b"\x1b[") {
+        return None;
+    }
+    let prefix = input.get(2).copied().filter(|b| matches!(b, b'?' | b'>'));
+    let mut i = 2 + usize::from(prefix.is_some());
+    while matches!(input.get(i)?, b'0'..=b'9' | b';') {
+        i += 1;
+    }
+    let ok = matches!(
+        (prefix, input[i]),
+        (None | Some(b'?'), b'R' | b'n') | (Some(b'?' | b'>'), b'c')
+    );
+    ok.then_some(i + 1)
+}
+
 /// The length of the passive report at the start of `input`, or `None` when it starts with anything else.
 fn passive_len(input: &[u8]) -> Option<usize> {
     if input.first() != Some(&ESC) {
@@ -179,5 +211,41 @@ mod tests {
         assert!(!is_passive_report(b"\x1b[M "));
         assert!(!is_passive_report(b"\x1b]11;rgb:1e1e"));
         assert!(!is_passive_report(b"\x1bP1$r0m"));
+    }
+
+    /// #411: only a reply to a query the shell or ConPTY sends is no typing at the shell's prompt.
+    #[test]
+    fn only_cursor_status_and_device_replies_are_query_replies() {
+        use super::is_query_reply;
+        for reply in [
+            &b"\x1b[12;40R"[..],
+            b"\x1b[?12;40R",
+            b"\x1b[0n",
+            b"\x1b[?1;2c",
+            b"\x1b[>0;276;0c",
+            b"\x1b[1;1R\x1b[?1;2c",
+            b"",
+        ] {
+            assert!(is_query_reply(reply), "{reply:?}");
+        }
+        for other in [
+            &b"\x1b[I"[..],
+            b"\x1b[O",
+            b"\x1b[<35;10;5M",
+            b"\x1b[<0;10;5m",
+            b"\x1b[MC*%",
+            b"\x1b[8;30;120t",
+            b"\x1b[?2004;1$y",
+            b"\x1b[?0u",
+            b"\x1b]11;rgb:1e1e/1e1e/1e1e\x07",
+            b"\x1bP1$r0m\x1b\\",
+            b"\x1b[1;1R\x1b[I",
+            b"\x1b[1;1Rx",
+            b"\x1b[1;1",
+            b"\x1b[1c",
+            b"x",
+        ] {
+            assert!(!is_query_reply(other), "{other:?}");
+        }
     }
 }

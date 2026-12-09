@@ -35,7 +35,7 @@ mod profiles;
 mod projects;
 mod pty_ws;
 mod references;
-mod reports;
+pub(crate) mod reports;
 mod save;
 mod screenshots;
 mod scripts;
@@ -45,7 +45,10 @@ mod settings;
 mod shell_panel;
 mod tasks;
 mod tree;
+mod typing;
 mod view;
+
+pub use typing::{Refusal as TypingRefusal, Typist};
 
 pub(crate) use files::existing_file as local_file;
 // The Changes panel's `gitbox` reads refs and runs git with these.
@@ -272,6 +275,9 @@ struct Inner {
     tab_path: fn() -> Option<std::ffi::OsString>,
     /// The program name the foreground watcher takes for `ssh`. Tests swap it for a stand-in's.
     ssh_program: String,
+    /// A test's stand-in shell's program name, which the guarded write takes as a POSIX shell's beside
+    /// `typing::POSIX_SHELLS`. `None` outside tests.
+    test_shell: Option<String>,
     /// Asks a WSL distro (`None`: the default one) for its own host name. Tests swap it.
     wsl_host: fn(Option<&str>) -> Option<String>,
     /// Opens "Open in system terminal"'s console (`outside::open_console`). Tests swap it, so none opens a window.
@@ -318,6 +324,9 @@ struct Inner {
     done_settle: Duration,
     /// What `marshell open` asked for and the app has not answered yet.
     opens: opens::Opens,
+    /// Each line Marshell typed into a tab (`typing::type_line`), for the tab's notice on `/v1/events`. A broadcast, so
+    /// two writes close together each reach the window.
+    typed: tokio::sync::broadcast::Sender<marshell_protocol::api::TypedNotice>,
     /// How long the open route waits for the app's answer.
     open_wait: Duration,
     /// Previews and applies changes to the CLIs' config files.
@@ -518,6 +527,7 @@ impl AppState {
             agent_path: None,
             tab_path: crate::profiles::detect::tab_path,
             ssh_program: "ssh".into(),
+            test_shell: None,
             wsl_host: crate::wsl::distro_host,
             open_console: crate::outside::open_console,
             consoles: crate::outside::Consoles::default(),
@@ -539,6 +549,7 @@ impl AppState {
             subagent_wait: DEFAULT_SUBAGENT_WAIT,
             done_settle: DEFAULT_DONE_SETTLE,
             opens: opens::Opens::default(),
+            typed: tokio::sync::broadcast::channel(32).0,
             open_wait: opens::DEFAULT_WAIT,
             config,
             history,
@@ -595,6 +606,32 @@ impl AppState {
     #[doc(hidden)]
     pub fn trusted_for_tests(&self) -> Trusted {
         Trusted(self.clone())
+    }
+    /// The window's own door to typing (see `Typist`). The supervisor hands it out; this is for tests.
+    #[doc(hidden)]
+    pub fn typist_for_tests(&self) -> Typist {
+        Typist::new(self.clone())
+    }
+    /// `typing::type_line`, for tests of the gate on any line and feature. Production never calls this: the window's
+    /// door (`Typist`) types only what the core builds.
+    #[doc(hidden)]
+    pub fn type_line_for_tests(
+        &self,
+        tab: &str,
+        feature: marshell_protocol::api::InputFeature,
+        line: &str,
+    ) -> Result<(), TypingRefusal> {
+        typing::type_line(self, tab, feature, line)
+    }
+    /// The line Resume (b) would type into `tab` (`Typist::resume_live`), without typing it, for tests of where it goes.
+    #[doc(hidden)]
+    pub async fn resume_line_for_tests(&self, tab: &str) -> Result<String, TypingRefusal> {
+        let info = self.registry().row(tab).ok_or(TypingRefusal::NoTerminal)?;
+        typing::resume_line(self, &info).await
+    }
+    /// The lines Marshell types into tabs from now on (`typing::type_line`), for `/v1/events`.
+    pub fn typed_notices(&self) -> tokio::sync::broadcast::Receiver<marshell_protocol::api::TypedNotice> {
+        self.0.typed.subscribe()
     }
     /// Names where the focus route sends a tab, in place of answering 503. Call it before the state is cloned.
     pub fn with_focus(mut self, sink: FocusSink) -> Self {
@@ -715,6 +752,15 @@ impl AppState {
         Arc::get_mut(&mut self.0)
             .expect("with_ssh runs before the state is shared")
             .ssh_program = program.to_string();
+        self
+    }
+    /// Names a test's stand-in shell (a stand-in's name, never a real shell's), which the guarded write then takes as a
+    /// POSIX shell's program (`typing::POSIX_SHELLS`). For tests only. Call it before the state is cloned.
+    #[doc(hidden)]
+    pub fn with_test_shell(mut self, program: &str) -> Self {
+        Arc::get_mut(&mut self.0)
+            .expect("with_test_shell runs before the state is shared")
+            .test_shell = Some(program.to_string());
         self
     }
     /// Swaps how a WSL distro is asked for its own host name. Call it before the state is cloned.

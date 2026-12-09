@@ -1,5 +1,6 @@
 //! Windows process tree helpers over Toolhelp: who a session's processes are, and what runs in front.
 
+use super::{ShellTree, TreeProcess};
 use crate::profiles::detect::program_name;
 use std::collections::HashMap;
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, FILETIME, HANDLE, INVALID_HANDLE_VALUE};
@@ -127,7 +128,50 @@ impl Processes {
     }
 }
 
+/// `root`'s program and every process it started, and every process those started (`descendants`, `root` left out),
+/// each with its parent and when it started, read in the same query that placed it in the tree. `None` when the tree
+/// can't be read whole. Blocking.
+pub(super) fn shell_tree(root: u32) -> Option<ShellTree> {
+    let procs = processes()?;
+    let tree = tree_in(&procs, root)?;
+    let root_exe = procs.iter().find(|(pid, _, _)| *pid == root)?.2.clone();
+    let root_started = tree.get(&root).and_then(|born| system_time(*born));
+    // A process whose parent has exited (`cmd /c start /b ssh box`) drops out of the tree but still reads the console.
+    // One that can't be opened can't be placed, and counts as on another console: a system process would otherwise
+    // refuse every write.
+    let others_on_console = console_host(root).map(|host| {
+        procs
+            .iter()
+            .filter(|(pid, _, _)| *pid != root && *pid != host && !tree.contains_key(pid))
+            .filter(|(pid, _, _)| console_host(*pid) == Some(host))
+            .count()
+    });
+    let processes = procs
+        .into_iter()
+        .filter(|(pid, _, _)| *pid != root)
+        .filter_map(|(pid, parent, exe)| {
+            tree.get(&pid).map(|born| TreeProcess {
+                pid,
+                parent,
+                exe,
+                started: system_time(*born),
+            })
+        })
+        .collect();
+    Some(ShellTree {
+        root_exe,
+        root_started,
+        processes,
+        others_on_console,
+    })
+}
+
 fn descendants_in(procs: &[(u32, u32, String)], root: u32) -> Option<Vec<u32>> {
+    Some(tree_in(procs, root)?.into_keys().collect())
+}
+
+/// `descendants_in`, each pid with its creation time.
+fn tree_in(procs: &[(u32, u32, String)], root: u32) -> Option<HashMap<u32, u64>> {
     let mut tree: HashMap<u32, u64> = HashMap::from([(root, creation_time(root).ok()??)]);
     loop {
         let mut grew = false;
@@ -146,7 +190,7 @@ fn descendants_in(procs: &[(u32, u32, String)], root: u32) -> Option<Vec<u32>> {
             }
         }
         if !grew {
-            return Some(tree.into_keys().collect());
+            return Some(tree);
         }
     }
 }
@@ -436,6 +480,41 @@ mod tests {
         // This test run started within the hour.
         assert!(now.duration_since(started).unwrap() < std::time::Duration::from_secs(3600));
         assert_eq!(started_at(u32::MAX - 1), None);
+    }
+
+    /// #411: a process this one starts is among its descendants, with its parent and its start on the system clock; the
+    /// root is not, but its program is named.
+    #[test]
+    fn shell_tree_lists_each_child_with_its_parent_and_start() {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let before = std::time::SystemTime::now();
+        // A child that starts none of its own: killing it leaves no orphan whose parent pid a later process could reuse,
+        // which `console_host_tells_a_process_on_another_console` would take for its own child's.
+        let mut child = std::process::Command::new("ping.exe")
+            .args(["-n", "4", "127.0.0.1"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let me = std::process::id();
+        let tree = shell_tree(me).expect("this process's tree");
+        let _ = child.kill();
+        let _ = child.wait();
+        let exe = std::env::current_exe().unwrap();
+        assert!(
+            tree.root_exe
+                .eq_ignore_ascii_case(&exe.file_name().unwrap().to_string_lossy())
+        );
+        assert!(tree.processes.iter().all(|p| p.pid != me));
+        let found = tree.processes.iter().find(|p| p.pid == child.id()).expect("the child");
+        assert_eq!(found.exe.to_lowercase(), "ping.exe");
+        assert_eq!(found.parent, me);
+        // Windows may stamp a start at its timer's tick, a little before it really began.
+        let started = found.started.expect("the child's start");
+        assert!(started + std::time::Duration::from_millis(100) >= before);
     }
 
     /// A program started on a console of its own (here a hidden one, `CREATE_NO_WINDOW`, so no window opens; a

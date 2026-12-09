@@ -65,4 +65,10 @@ files: FilesSettings,
 /**
  * The Changes panel's settings.
  */
-changes: ChangesSettings, };
+changes: ChangesSettings, 
+/**
+ * "Allow Marshell to Input" (ADR 0007): `Some(true)` lets Marshell type a line and press Enter in a plain shell at
+ * its own prompt, for the features on the core's allow list (`InputFeature`). None or false is off, the default.
+ * Only Marshell's own window changes it: `PUT /v1/settings` keeps the saved value whatever its body says.
+ */
+allow_input?: boolean, };
