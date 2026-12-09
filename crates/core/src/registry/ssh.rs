@@ -32,6 +32,10 @@ pub(super) struct SshTrack {
     unplaced: Option<(String, String)>,
     /// The tab's own host name was asked for (`Registry::report_remote`): it is asked once.
     host_asked: bool,
+    /// In a tab whose shell attests its directory (#434): the newest other report while no `ssh` showed, and when it
+    /// came. Since the shell's last attested prompt; the remote directory of the `ssh` the row next shows, when it came
+    /// after that `ssh` started (`Entry::ssh_starts`). Never the tab's.
+    hint: Option<(Instant, String)>,
 }
 
 /// A directory report waiting for the watcher's reading.
@@ -121,14 +125,24 @@ impl Entry {
     /// the row changed.
     fn take_attested_dir(&mut self, dir: &str) -> bool {
         self.ssh.unplaced = None;
+        // What came before the shell's prompt was no later `ssh`'s.
+        self.ssh.hint = None;
         self.dir_generation = Some(self.generation);
         self.follow_shell(dir)
     }
 
     /// Any other report in a tab whose shell attests its directory (#434): a program's, the remote directory of the `ssh`
-    /// the row shows, else nobody's. True when the row changed.
+    /// the row shows. With none shown, kept as the `hint` for the one the watcher may see next (a remote shell can report
+    /// before the first sighting). Never the tab's directory, and never held for a reading. True when the row changed.
     fn take_unattested(&mut self, report: RemoteReport) -> bool {
-        report.directory.is_some_and(|dir| self.remote_directory(&dir))
+        let Some(dir) = report.directory else {
+            return false;
+        };
+        if self.info.ssh.is_none() {
+            self.ssh.hint = Some((Instant::now(), dir));
+            return false;
+        }
+        self.remote_directory(&dir)
     }
 
     fn hold(&mut self, directory: &str, local: bool) {
@@ -180,7 +194,14 @@ impl Entry {
         }
         self.ssh.process = Some((pid, argv.to_vec()));
         let mut changed = started.is_some_and(|started| self.place_before(started));
-        let directory = self.ssh.held.drain(..).next_back().map(|held| held.directory);
+        // A tab that attests its directory holds nothing; its hint from after the start is the remote shell's.
+        let hint = self
+            .ssh
+            .hint
+            .take()
+            .filter(|(at, _)| started.is_none_or(|started| *at >= started))
+            .map(|(_, dir)| dir);
+        let directory = self.ssh.held.drain(..).next_back().map(|held| held.directory).or(hint);
         let next = Some(SshInfo { target, directory });
         changed |= self.info.ssh != next;
         self.info.ssh = next;
@@ -209,6 +230,7 @@ impl Entry {
         self.ssh.process = None;
         self.ssh.held.clear();
         self.ssh.unplaced = None;
+        self.ssh.hint = None;
         self.info.ssh.take().is_some()
     }
 }
@@ -725,6 +747,39 @@ mod tests {
         assert_eq!(row(&reg).ssh, ssh(None, Some(r"C:\Users\gee")));
         assert_eq!(dir(&reg), "C:/work");
         reg.ssh_gone("a", generation, moment());
+        assert_eq!(dir(&reg), "C:/work");
+    }
+
+    /// #434, as #409's "before the first sighting": a remote shell can report before the watcher first sees its `ssh`.
+    /// In a tab whose shell attests its directory, the newest such report from after the `ssh` started is its remote
+    /// directory once the row shows it; one from before it started, or from before the shell's attested prompt, is not.
+    #[test]
+    fn an_unattested_report_before_the_first_sighting_is_the_ssh_rows() {
+        let reg = watched();
+        let generation = reg.reserve("a", relaunch());
+        let started = moment();
+        reg.report_unattested("a", generation, remote(RemoteSource::FileUri, Some("box"), "/home/gee"));
+        reg.report_unattested("a", generation, remote(RemoteSource::Context, Some("box"), "/srv/app"));
+        assert_eq!(row(&reg).ssh, None);
+        assert!(!reg.ssh_watch("a").holds);
+        reg.ssh_seen("a", generation, 7, &argv("ssh box"), None, Some(started));
+        assert_eq!(row(&reg).ssh, ssh(None, Some("/srv/app")));
+        assert_eq!(dir(&reg), "C:/work");
+        reg.ssh_gone("a", generation, moment());
+
+        // A report from before this `ssh` started was another program's.
+        reg.report_unattested("a", generation, remote(RemoteSource::FileUri, Some("old"), "/old"));
+        let started = moment();
+        reg.ssh_seen("a", generation, 8, &argv("ssh box"), None, Some(started));
+        assert_eq!(row(&reg).ssh, ssh(None, None));
+        reg.ssh_gone("a", generation, moment());
+
+        // The shell's attested prompt came between: what came before it was no `ssh`'s.
+        let started = moment();
+        reg.report_unattested("a", generation, remote(RemoteSource::FileUri, Some("old"), "/old"));
+        reg.report_attested_dir("a", generation, "C:/work");
+        reg.ssh_seen("a", generation, 9, &argv("ssh box"), None, Some(started));
+        assert_eq!(row(&reg).ssh, ssh(None, None));
         assert_eq!(dir(&reg), "C:/work");
     }
 

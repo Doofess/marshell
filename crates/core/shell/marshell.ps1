@@ -7,7 +7,8 @@
 
 # First: the nonce Marshell gave this tab goes into a global, and out of the environment, so no program this shell starts
 # inherits it. Only marks that carry it (OSC 633) are this shell's own. Anything that runs PowerShell code here can still
-# read the global, as in VS Code: it guards against output, not against code.
+# read the global, as in VS Code: it guards against output, not against code. Your profile ran before this, so a program it
+# started had the variable: a known limit (#434).
 if ($null -ne $env:MARSHELL_NONCE) {
     $global:__MarshellNonce = $env:MARSHELL_NONCE
     $env:MARSHELL_NONCE = $null

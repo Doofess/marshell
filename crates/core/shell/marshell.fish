@@ -4,7 +4,8 @@
 # show whether a command is running and how the last one ended.
 
 # First: the nonce Marshell gave this tab goes into a global no child inherits, and out of the environment. Only marks
-# that carry it (OSC 633) are this shell's own. WSL hands it over on fd 9.
+# that carry it (OSC 633) are this shell's own. WSL hands it over on fd 9. Your config ran before this, so what it started
+# had the variable (under WSL, the descriptor), and fish can't close fd 9 for itself: a known limit (#434).
 if set -q MARSHELL_NONCE_FD
     read -g __marshell_nonce </dev/fd/9
     set -e MARSHELL_NONCE_FD

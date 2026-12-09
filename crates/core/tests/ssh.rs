@@ -443,6 +443,28 @@ async fn an_ssh_in_front_of_an_attesting_shell_keeps_the_tab_running_whatever_it
     stop(&st, &tab);
 }
 
+/// #434, as #409's "before the first sighting": the remote side can print before the watcher first sees the `ssh` (here
+/// at once). Its folder report is still the row's remote directory once the row shows the `ssh`, and never the tab's.
+#[tokio::test]
+async fn a_remote_report_before_the_first_sighting_in_an_attesting_shell_is_the_ssh_rows() {
+    let scratch = scratch();
+    let Some(st) = git_bash_tab(&scratch, &pretend_prompt(), 6000, None) else {
+        return;
+    };
+    let app = router(st.clone());
+    let tab = open(&app, scratch.folder.path()).await;
+    until_shell(&st, &tab, ShellState::Prompt).await;
+    let (_, before) = listed(&app, &tab).await;
+    type_line(&st, &tab, &format!("./{SSH}.exe -p 2200 me@box.example\r"));
+    let dir = &before["current_dir"];
+    until_row_in(&app, &tab, dir, "the remote folder", |r| {
+        r["ssh"]["directory"] == "/home/gee"
+    })
+    .await;
+    assert_eq!(st.session(&tab).unwrap().shell_state(), Some(ShellState::Run));
+    stop(&st, &tab);
+}
+
 /// The rule (#434): an `ssh` put in the background (`ssh box &`) is alive in the tab's chain, but the shell attests its
 /// prompt, so no `ssh` is in front: the row never shows it, and what it prints later moves nothing.
 #[tokio::test]
