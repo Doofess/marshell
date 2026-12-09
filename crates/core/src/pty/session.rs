@@ -86,6 +86,18 @@ pub struct PromptReading {
     pub frozen: bool,
 }
 
+/// Whether a line typed since the shell's last attested C may still be at its prompt (#411): the guarded write refuses
+/// while one may, since its Enter would run that text with its own.
+#[derive(Debug, Default)]
+struct TypedSince {
+    /// Something other than a report the terminal sends by itself (`reports::is_passive_report`: focus, a reply to a
+    /// query, mouse motion) was written since the shell's last attested C, or since the session started.
+    pending: bool,
+    /// The last such write ended with Enter (`\r` or `\n`). Only then does an attested C clear `pending`: a write after
+    /// the Enter that ran the command, read before its C reached the core, is typed ahead onto the next prompt's line.
+    ends_with_enter: bool,
+}
+
 /// What `Session::start` needs of a pty, wherever it lives: the local ConPTY or the elevated helper's pipes.
 pub struct PtyParts {
     pub reader: Box<dyn Read + Send>,
@@ -320,6 +332,9 @@ pub struct Session {
     notify: tokio::sync::Notify,
     /// Input goes through a channel to a writer thread, so async code never blocks on the pty.
     input: mpsc::Sender<Vec<u8>>,
+    /// What was typed since the shell last ran a command (#411). Held while a write is sent (`write_input`), so the
+    /// guarded write's check and its paste can't fall either side of a keystroke. Taken after `command`, never before.
+    typed: Mutex<TypedSince>,
     /// The pty's control, local or through the elevated helper. Taken out when the session ends.
     control: Mutex<Option<Arc<dyn PtyControl>>>,
     pid: Option<u32>,
@@ -433,6 +448,7 @@ impl Session {
             space: Condvar::new(),
             notify: tokio::sync::Notify::new(),
             input: input_tx,
+            typed: Mutex::new(TypedSince::default()),
             control: Mutex::new(Some(Arc::from(control))),
             pid,
             elevated,
@@ -635,6 +651,14 @@ impl Session {
                     }
                 }
                 Mark::Executed => {
+                    // An attested C: the shell took the line that ended with the last Enter typed (#411). Never a plain
+                    // C, which anyone can print.
+                    if track.attested {
+                        let mut typed = self.typed.lock().unwrap();
+                        if typed.ends_with_enter {
+                            typed.pending = false;
+                        }
+                    }
                     track.running = true;
                     track.ever_executed = true;
                     track.epoch += 1;
@@ -784,8 +808,17 @@ impl Session {
         }
     }
 
+    /// Every write to the terminal comes here: keys from the window, the token routes, the guarded write. Anything but a
+    /// report the terminal sends by itself counts as typed (`TypedSince`), set before the bytes go and under the lock
+    /// the guarded write checks it under.
     pub fn write_input(&self, bytes: Vec<u8>) {
+        let mut typed = self.typed.lock().unwrap();
+        if !crate::server::reports::is_passive_report(&bytes) {
+            typed.pending = true;
+            typed.ends_with_enter = matches!(bytes.last(), Some(b'\r' | b'\n'));
+        }
         let _ = self.input.send(bytes);
+        drop(typed);
     }
 
     /// Types `text` and presses Enter, only if `check` passes on the shell's prompt as read now (#411, ADR 0007): the
@@ -795,7 +828,16 @@ impl Session {
     /// `check` may read the process list (`descendants_started`), which takes no lock of this session's, and must not
     /// take any other lock or wait: the reader thread waits for it. `text` must hold no control character (the caller
     /// checks), so it can't end the paste early.
-    pub fn write_at_prompt<E>(&self, check: impl FnOnce(&PromptReading) -> Result<(), E>, text: &str) -> Result<(), E> {
+    ///
+    /// Once `check` passes, anything typed since the shell's last attested C (`TypedSince`, this write's own earlier
+    /// line too) refuses with `typed()`: it may still be on the line. That is read under the lock every write is sent
+    /// under, and the paste and Enter go before it is let go, so no keystroke lands between them.
+    pub fn write_at_prompt<E>(
+        &self,
+        check: impl FnOnce(&PromptReading) -> Result<(), E>,
+        typed: impl FnOnce() -> E,
+        text: &str,
+    ) -> Result<(), E> {
         let track = self.command.lock().unwrap();
         // The output lock after the command lock: nothing takes them the other way round (`ingest` drops the output
         // lock before it folds the marks).
@@ -809,11 +851,19 @@ impl Session {
             frozen: self.is_frozen(),
         };
         check(&reading)?;
+        let mut since = self.typed.lock().unwrap();
+        if since.pending {
+            return Err(typed());
+        }
         let mut paste = b"\x1b[200~".to_vec();
         paste.extend_from_slice(text.as_bytes());
         paste.extend_from_slice(b"\x1b[201~");
-        self.write_input(paste);
-        self.write_input(b"\r".to_vec());
+        // Sent as `write_input` sends, under the lock it already holds: the line is typed until the shell's C.
+        since.pending = true;
+        since.ends_with_enter = true;
+        let _ = self.input.send(paste);
+        let _ = self.input.send(b"\r".to_vec());
+        drop(since);
         drop(track);
         Ok(())
     }
@@ -1404,6 +1454,7 @@ mod tests {
             space: Condvar::new(),
             notify: tokio::sync::Notify::new(),
             input: mpsc::channel().0,
+            typed: Mutex::new(TypedSince::default()),
             control: Mutex::new(None),
             pid: None,
             elevated: false,
@@ -1492,6 +1543,7 @@ mod tests {
                     reading = Some(*r);
                     Err(())
                 },
+                || (),
                 "x",
             );
             reading.unwrap()
@@ -1514,11 +1566,58 @@ mod tests {
         assert_eq!(seen(&s).prompt_at, None);
         s.ingest(format!("\x1b]633;D;0;{NONCE}\x1b\\\x1b]633;A;{NONCE}\x1b\\$ ").as_bytes());
         assert!(seen(&s).prompt_at.is_some());
-        s.write_at_prompt(|_: &PromptReading| Ok::<(), ()>(()), "cd 'C:\\x'")
+        s.write_at_prompt(|_: &PromptReading| Ok::<(), ()>(()), || (), "cd 'C:\\x'")
             .unwrap();
         assert_eq!(rx.try_recv().unwrap(), b"\x1b[200~cd 'C:\\x'\x1b[201~".to_vec());
         assert_eq!(rx.try_recv().unwrap(), b"\r".to_vec());
         assert!(rx.try_recv().is_err());
+    }
+
+    /// #411, review finding 1: whatever was typed since the shell's last attested C may still be on its line, where
+    /// Marshell's Enter would run it, so the guarded write refuses until the shell runs a line again. Only an attested C
+    /// after an Enter clears it: not a redraw (an A), not a plain C, and not a C read after more was typed past the
+    /// Enter, which waits on the next prompt's line. A report the terminal sends by itself is no typing.
+    #[test]
+    fn text_typed_since_the_shells_last_command_holds_the_guarded_write() {
+        const NONCE: &str = "0123456789abcdef0123456789abcdef";
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = bare_with(&dir.path().join("n.cast"), None, None, Some(NONCE));
+        let (tx, rx) = mpsc::channel();
+        s.input = tx;
+        let mark = |s: &Session, marks: &[&str]| {
+            for m in marks {
+                s.ingest(format!("\x1b]633;{m};{NONCE}\x1b\\").as_bytes());
+            }
+        };
+        let write = |s: &Session| {
+            let wrote = s.write_at_prompt(|_: &PromptReading| Ok::<(), &str>(()), || "typed", "cd x");
+            while rx.try_recv().is_ok() {}
+            wrote
+        };
+        s.ingest(b"\x1b[?2004h");
+        mark(&s, &["D;0", "A"]);
+        s.write_input(b"\x1b[I\x1b[1;1R\x1b[<35;10;5M".to_vec());
+        assert_eq!(write(&s), Ok(()));
+        // Its own line, until the shell runs it.
+        assert_eq!(write(&s), Err("typed"));
+        mark(&s, &["C", "D;0", "A"]);
+        assert_eq!(write(&s), Ok(()));
+        mark(&s, &["C", "D;0", "A"]);
+        // The person's half-typed line survives a redraw and a C anyone can print.
+        s.write_input(b"rm -rf ".to_vec());
+        assert_eq!(write(&s), Err("typed"));
+        mark(&s, &["D;0", "A"]);
+        s.ingest(b"\x1b]133;C\x1b\\");
+        assert_eq!(write(&s), Err("typed"));
+        s.write_input(b"\r".to_vec());
+        mark(&s, &["C", "D;0", "A"]);
+        assert_eq!(write(&s), Ok(()));
+        mark(&s, &["C", "D;0", "A"]);
+        // Typed ahead past the Enter before its C was read: on the next prompt's line.
+        s.write_input(b"ls\r".to_vec());
+        s.write_input(b"rm -rf ".to_vec());
+        mark(&s, &["C", "D;0", "A"]);
+        assert_eq!(write(&s), Err("typed"));
     }
 
     /// Review finding 1 of #434: a tab given a nonce whose shell never attests (its integration didn't load) keeps

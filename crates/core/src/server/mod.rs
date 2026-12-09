@@ -35,7 +35,7 @@ mod profiles;
 mod projects;
 mod pty_ws;
 mod references;
-mod reports;
+pub(crate) mod reports;
 mod save;
 mod screenshots;
 mod scripts;

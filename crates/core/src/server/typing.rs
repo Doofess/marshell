@@ -58,6 +58,9 @@ pub enum Refusal {
     NotAtPrompt,
     /// The program didn't ask for bracketed paste.
     NoPaste,
+    /// Something was typed into the terminal since the shell last ran a command (its last attested C): it may still be
+    /// on the line, and Marshell's Enter would run it.
+    Typed,
     /// The shell's processes can't be read.
     Unreadable,
     /// A program the shell started since its prompt still runs.
@@ -87,6 +90,7 @@ impl Refusal {
             Refusal::Harness => "A harness runs in the terminal.".into(),
             Refusal::NotAtPrompt => "The shell isn't at its prompt.".into(),
             Refusal::NoPaste => "The shell doesn't take a bracketed paste.".into(),
+            Refusal::Typed => "Text typed in the terminal hasn't run yet.".into(),
             Refusal::Unreadable => "Marshell can't tell what runs in the terminal.".into(),
             Refusal::Started => "A program runs in the terminal.".into(),
             Refusal::Ssh => "An ssh runs in the terminal.".into(),
@@ -251,6 +255,7 @@ fn write(st: &AppState, session: &Session, line: &str) -> Result<(), Refusal> {
                 interactive_ssh(p, &is_ssh, &crate::pty::process_argv)
             })
         },
+        || Refusal::Typed,
         line,
     )
 }

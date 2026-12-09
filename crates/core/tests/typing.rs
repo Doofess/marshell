@@ -179,6 +179,55 @@ fn a_shell_at_its_attested_prompt_gets_the_line_as_a_paste_then_enter() {
     );
 }
 
+/// Review finding 1: a line that already holds text (a token holder's `/input`, or the person's own half-typed
+/// command) would run with Marshell's Enter. Nothing typed since the shell's last attested C may be left on the line.
+#[tokio::test]
+async fn text_typed_at_the_prompt_since_the_last_command_is_refused() {
+    let tab = tokio::task::spawn_blocking(tab).await.unwrap();
+    let app = router(tab.st.clone());
+    let res = app
+        .clone()
+        .oneshot(api("POST", "/v1/sessions/t1/input", serde_json::json!({ "text": "x" })))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    assert_eq!(tab.typed(1), b"x");
+    let st = tab.st.clone();
+    let refused = tokio::task::spawn_blocking(move || st.type_line_for_tests("t1", InputFeature::ShellPanelCd, LINE))
+        .await
+        .unwrap();
+    assert_eq!(refused, Err(TypingRefusal::Typed));
+    assert_eq!(tab.typed_after(Duration::from_millis(300)), b"x");
+}
+
+/// Marshell's own line counts too: until the shell's attested C says it ran, a second line would join it.
+#[test]
+fn a_second_line_before_the_shell_runs_the_first_is_refused() {
+    let tab = tab();
+    assert_eq!(
+        tab.st.type_line_for_tests("t1", InputFeature::ShellPanelCd, LINE),
+        Ok(())
+    );
+    assert_eq!(
+        tab.st.type_line_for_tests("t1", InputFeature::ResumeHarness, LINE),
+        Err(TypingRefusal::Typed)
+    );
+    let want = format!("\x1b[200~{LINE}\x1b[201~\r").into_bytes();
+    assert_eq!(tab.typed_after(Duration::from_millis(300)), want);
+}
+
+/// A focus report or a reply to a query comes from the terminal, not the person: it leaves the line as it was.
+#[tokio::test]
+async fn a_report_the_terminal_sends_by_itself_does_not_block() {
+    let tab = tokio::task::spawn_blocking(tab).await.unwrap();
+    tab.session.write_input(b"\x1b[I\x1b[1;1R".to_vec());
+    let st = tab.st.clone();
+    let typed = tokio::task::spawn_blocking(move || st.type_line_for_tests("t1", InputFeature::ShellPanelCd, LINE))
+        .await
+        .unwrap();
+    assert_eq!(typed, Ok(()));
+}
+
 #[test]
 fn nothing_is_typed_with_the_toggle_off() {
     let tab = tab();
