@@ -593,7 +593,16 @@ pub(super) async fn folder_refusal(st: &AppState, profile_id: Option<&str>, fold
             why: Why::NotHere,
         });
     match place {
-        Place::Open { .. } => None,
+        // The tab starts in `folder` as it was reported, so the place opens only when it is that folder: a Git Bash or
+        // Linux spelling that maps to another one is not where the tab would start.
+        Place::Open { dir, .. } if dir == std::path::Path::new(folder) => None,
+        Place::Open { .. } => Some(
+            Place::Unopenable {
+                shown: folder.to_string(),
+                why: Why::NotHere,
+            }
+            .sentence("Resume"),
+        ),
         Place::Unopenable {
             why: Why::Gone | Why::GoneWithLaunch,
             ..

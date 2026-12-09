@@ -465,7 +465,7 @@ async fn resume_of_a_wsl_session_without_its_distros_profile_is_refused() {
 async fn resume_never_opens_a_network_or_relative_folder_a_hook_reported() {
     let gone = tempfile::tempdir().unwrap().path().join("gone");
     let gone = gone.to_string_lossy().into_owned();
-    let cases = [
+    let mut cases = vec![
         (
             "src".to_string(),
             "Marshell can't tell where src is on this PC, so Resume can't open it.".to_string(),
@@ -488,6 +488,15 @@ async fn resume_never_opens_a_network_or_relative_folder_a_hook_reported() {
         ),
         (gone.clone(), format!("Its folder no longer exists: {gone}")),
     ];
+    // A Git Bash spelling names a folder that exists (`C:\Windows`), but the tab would start in the text as it was
+    // reported, which is not that folder: it is refused, as it was before (Windows read it as `\c\Windows` on the
+    // current drive).
+    if cfg!(windows) {
+        cases.push((
+            "/c/Windows".into(),
+            "Marshell can't tell where /c/Windows is on this PC, so Resume can't open it.".into(),
+        ));
+    }
     for (cwd, reason) in cases {
         let env = env();
         let claude_dir = tempfile::tempdir().unwrap();
