@@ -169,7 +169,7 @@ fn a_shell_at_its_attested_prompt_gets_the_line_as_a_paste_then_enter() {
     let tab = tab();
     let mut notices = tab.st.typed_notices();
     assert_eq!(
-        tab.st.type_line_for_tests("t1", InputFeature::ShellPanelCd, LINE),
+        tab.st.type_line_for_tests("t1", InputFeature::ResumeHarness, LINE),
         Ok(())
     );
     let want = format!("\x1b[200~{LINE}\x1b[201~\r").into_bytes();
@@ -178,7 +178,7 @@ fn a_shell_at_its_attested_prompt_gets_the_line_as_a_paste_then_enter() {
         notices.try_recv().unwrap(),
         TypedNotice {
             tab_id: "t1".into(),
-            feature: InputFeature::ShellPanelCd,
+            feature: InputFeature::ResumeHarness,
             line: LINE.into(),
         }
     );
@@ -198,7 +198,7 @@ async fn text_typed_at_the_prompt_since_the_last_command_is_refused() {
     assert_eq!(res.status(), StatusCode::NO_CONTENT);
     assert_eq!(tab.typed(1), b"x");
     let st = tab.st.clone();
-    let refused = tokio::task::spawn_blocking(move || st.type_line_for_tests("t1", InputFeature::ShellPanelCd, LINE))
+    let refused = tokio::task::spawn_blocking(move || st.type_line_for_tests("t1", InputFeature::ResumeHarness, LINE))
         .await
         .unwrap();
     assert_eq!(refused, Err(TypingRefusal::Typed));
@@ -210,7 +210,7 @@ async fn text_typed_at_the_prompt_since_the_last_command_is_refused() {
 fn a_second_line_before_the_shell_runs_the_first_is_refused() {
     let tab = tab();
     assert_eq!(
-        tab.st.type_line_for_tests("t1", InputFeature::ShellPanelCd, LINE),
+        tab.st.type_line_for_tests("t1", InputFeature::ResumeHarness, LINE),
         Ok(())
     );
     assert_eq!(
@@ -227,7 +227,7 @@ async fn a_report_the_terminal_sends_by_itself_does_not_block() {
     let tab = tokio::task::spawn_blocking(tab).await.unwrap();
     tab.session.write_input(b"\x1b[I\x1b[1;1R".to_vec());
     let st = tab.st.clone();
-    let typed = tokio::task::spawn_blocking(move || st.type_line_for_tests("t1", InputFeature::ShellPanelCd, LINE))
+    let typed = tokio::task::spawn_blocking(move || st.type_line_for_tests("t1", InputFeature::ResumeHarness, LINE))
         .await
         .unwrap();
     assert_eq!(typed, Ok(()));
@@ -241,7 +241,7 @@ fn a_shell_without_bracketed_paste_is_refused() {
     let tab = tab_with(|_| vec!["plain".to_string()], false);
     assert!(!tab.session.bracketed_paste());
     assert_eq!(
-        tab.st.type_line_for_tests("t1", InputFeature::ShellPanelCd, LINE),
+        tab.st.type_line_for_tests("t1", InputFeature::ResumeHarness, LINE),
         Err(TypingRefusal::NoPaste)
     );
     assert_eq!(tab.typed_after(Duration::from_millis(300)), b"");
@@ -272,7 +272,7 @@ fn a_program_started_after_the_prompt_is_refused() {
     // The program is in the tree before the check reads it.
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(
-        tab.st.type_line_for_tests("t1", InputFeature::ShellPanelCd, LINE),
+        tab.st.type_line_for_tests("t1", InputFeature::ResumeHarness, LINE),
         Err(TypingRefusal::Started)
     );
     assert_eq!(tab.typed_after(Duration::from_millis(300)), b"");
@@ -292,7 +292,7 @@ fn a_program_started_before_the_prompt_that_still_runs_is_refused() {
         false,
     );
     assert_eq!(
-        tab.st.type_line_for_tests("t1", InputFeature::ShellPanelCd, LINE),
+        tab.st.type_line_for_tests("t1", InputFeature::ResumeHarness, LINE),
         Err(TypingRefusal::Started)
     );
     assert_eq!(tab.typed_after(Duration::from_millis(300)), b"");
@@ -312,7 +312,7 @@ fn an_interactive_ssh_in_the_background_is_refused() {
         false,
     );
     assert_eq!(
-        tab.st.type_line_for_tests("t1", InputFeature::ShellPanelCd, LINE),
+        tab.st.type_line_for_tests("t1", InputFeature::ResumeHarness, LINE),
         Err(TypingRefusal::Ssh)
     );
     assert_eq!(tab.typed_after(Duration::from_millis(300)), b"");
@@ -324,7 +324,7 @@ fn an_interactive_ssh_in_the_background_is_refused() {
 fn a_wsl_tab_is_refused() {
     let tab = tab_spawned(|_| Vec::new(), false, Some("MARSHELL_NONCE/u"));
     assert_eq!(
-        tab.st.type_line_for_tests("t1", InputFeature::ShellPanelCd, LINE),
+        tab.st.type_line_for_tests("t1", InputFeature::ResumeHarness, LINE),
         Err(TypingRefusal::Unreadable)
     );
     assert_eq!(tab.typed_after(Duration::from_millis(300)), b"");
@@ -351,7 +351,7 @@ fn a_program_left_on_the_console_by_a_parent_that_exited_is_refused() {
         false,
     );
     assert_eq!(
-        tab.st.type_line_for_tests("t1", InputFeature::ShellPanelCd, LINE),
+        tab.st.type_line_for_tests("t1", InputFeature::ResumeHarness, LINE),
         Err(TypingRefusal::Unreadable)
     );
     assert_eq!(tab.typed_after(Duration::from_millis(300)), b"");
@@ -361,7 +361,7 @@ fn a_program_left_on_the_console_by_a_parent_that_exited_is_refused() {
 fn an_administrator_tab_is_refused() {
     let tab = tab_with(|_| Vec::new(), true);
     assert_eq!(
-        tab.st.type_line_for_tests("t1", InputFeature::ShellPanelCd, LINE),
+        tab.st.type_line_for_tests("t1", InputFeature::ResumeHarness, LINE),
         Err(TypingRefusal::Elevated)
     );
     assert_eq!(tab.typed_after(Duration::from_millis(300)), b"");
@@ -376,7 +376,7 @@ fn a_held_tab_is_refused() {
         .holds()
         .open(Some("t1".into()), "claude".into(), serde_json::json!({}));
     assert_eq!(
-        tab.st.type_line_for_tests("t1", InputFeature::ShellPanelCd, LINE),
+        tab.st.type_line_for_tests("t1", InputFeature::ResumeHarness, LINE),
         Err(TypingRefusal::Held)
     );
     assert_eq!(tab.typed_after(Duration::from_millis(300)), b"");
@@ -390,7 +390,7 @@ fn a_line_with_a_control_character_is_refused() {
     let tab = tab();
     for line in ["echo a\r", "echo a\x1b[201~; calc"] {
         assert_eq!(
-            tab.st.type_line_for_tests("t1", InputFeature::ShellPanelCd, line),
+            tab.st.type_line_for_tests("t1", InputFeature::ResumeHarness, line),
             Err(TypingRefusal::Text)
         );
     }
@@ -420,7 +420,7 @@ async fn the_token_routes_never_press_enter_with_the_toggle_on() {
     let res = app.clone().oneshot(api("PUT", "/v1/settings", settings)).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK);
     assert_eq!(
-        tab.st.type_line_for_tests("t1", InputFeature::ShellPanelCd, LINE),
+        tab.st.type_line_for_tests("t1", InputFeature::ResumeHarness, LINE),
         Err(TypingRefusal::Off)
     );
 }

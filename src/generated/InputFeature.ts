@@ -4,4 +4,4 @@
  * A feature that may type into a tab when "Allow Marshell to Input" is on (ADR 0007). The core's allow list holds each
  * one by name; a new feature needs its own entry and the owner's word.
  */
-export type InputFeature = "shell_panel_cd" | "resume_harness";
+export type InputFeature = "resume_harness";

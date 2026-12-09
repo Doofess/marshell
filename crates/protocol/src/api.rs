@@ -2262,8 +2262,6 @@ pub struct Settings {
 #[serde(rename_all = "snake_case")]
 #[ts(export)]
 pub enum InputFeature {
-    /// The shell panel follows its tab with `cd`.
-    ShellPanelCd,
     /// Resume on a live tab whose harness exited types the resume command at the shell's prompt.
     ResumeHarness,
 }

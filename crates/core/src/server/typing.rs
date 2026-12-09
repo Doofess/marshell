@@ -28,7 +28,8 @@ use marshell_protocol::api::{InputFeature, LiveState, SessionInfo, SessionState,
 use std::time::{Duration, SystemTime};
 
 /// The features that may type, each by name (ADR 0007): a new one needs its own entry and the owner's word.
-pub(crate) const ALLOW_LIST: &[InputFeature] = &[InputFeature::ShellPanelCd, InputFeature::ResumeHarness];
+/// The shell panel's `cd` was dropped by the owner on 2026-12-09.
+pub(crate) const ALLOW_LIST: &[InputFeature] = &[InputFeature::ResumeHarness];
 
 /// The longest line typed, in chars: a resume command or a `cd` with a long folder fits.
 const MAX_CHARS: usize = 4000;
@@ -122,7 +123,7 @@ fn check_request(on: bool, feature: InputFeature, line: &str) -> Result<(), Refu
     Ok(())
 }
 
-/// What Marshell knows of the tab: its row (none for the shell panel's shell) and whether something waits on the
+/// What Marshell knows of the tab: its row (none for a terminal off the list) and whether something waits on the
 /// person. `held` is a held permission request, a pending question or permission, or a harness's own prompt.
 fn check_tab(elevated: bool, row: Option<&SessionInfo>, harness_running: bool, held: bool) -> Result<(), Refusal> {
     if elevated {
@@ -280,8 +281,8 @@ fn interactive_ssh(
 }
 
 /// Types `line` into `tab` and presses Enter for `feature`, if every check holds (the module's list). Blocking: it
-/// reads the process list and command lines. The shell panel's shell (feature (a), #412) and Resume (b) come here; the
-/// window reaches it only through `Typist`.
+/// reads the process list and command lines. Resume (b) comes here (`Typist::resume_live`); the window reaches it only
+/// through `Typist`.
 pub(crate) fn type_line(st: &AppState, tab: &str, feature: InputFeature, line: &str) -> Result<(), Refusal> {
     let on = crate::settings::allows_input(&st.0.settings.lock().unwrap());
     check_request(on, feature, line)?;
@@ -511,9 +512,10 @@ mod tests {
         }
     }
 
+    /// The owner dropped the shell panel's `cd` on 2026-12-09: Resume alone types.
     #[test]
-    fn the_allow_list_holds_the_panels_cd_and_resume() {
-        assert_eq!(ALLOW_LIST, [InputFeature::ShellPanelCd, InputFeature::ResumeHarness]);
+    fn the_allow_list_holds_resume_alone() {
+        assert_eq!(ALLOW_LIST, [InputFeature::ResumeHarness]);
         for feature in ALLOW_LIST {
             assert_eq!(check_request(true, *feature, LINE), Ok(()));
         }

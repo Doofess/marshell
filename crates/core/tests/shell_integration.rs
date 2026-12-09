@@ -656,7 +656,7 @@ fn bash_runs_a_line_typed_at_its_attested_prompt() {
     let st = marshell_core::server::AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new());
     st.typist_for_tests().set_allow_input(true).unwrap();
     st.insert_session(sh.session.clone());
-    let feature = marshell_protocol::api::InputFeature::ShellPanelCd;
+    let feature = marshell_protocol::api::InputFeature::ResumeHarness;
     for (line, out) in [
         ("echo first-$((400+11))", "first-411"),
         ("echo marker-$((400+11))", "marker-411"),
