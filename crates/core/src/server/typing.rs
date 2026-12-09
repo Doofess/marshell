@@ -33,8 +33,7 @@ const MAX_CHARS: usize = 4000;
 /// it. The shell prints the A before the core reads it (later still while the window is behind on the output), and
 /// Windows may stamp a start a timer tick early, so a process started just after the A can carry a time before the
 /// core's. In doubt the write is refused: a program started in the second before the prompt that still runs (a GUI app)
-/// blocks until the next prompt. It never reaches back past the moment the core read the shell's first attested mark:
-/// a process started before that is part of the shell's own start.
+/// blocks until the next prompt. Only the shell's own start is exempt (`own_start`).
 pub(crate) const STARTED_MARGIN: Duration = Duration::from_secs(1);
 
 /// Why Marshell didn't type. Each is a sentence the window can show.
@@ -139,19 +138,45 @@ fn check_tab(elevated: bool, row: Option<&SessionInfo>, harness_running: bool, h
 }
 
 /// One process of the shell's tree, as the check reads it.
+#[derive(Clone)]
 pub(crate) struct Process {
     pub pid: u32,
+    /// The process that started it.
+    pub parent: u32,
     /// Its program, as `detect::program_name` names it.
     pub program: String,
     pub started: Option<SystemTime>,
 }
 
-/// The shell's own checks, on what `Session::write_at_prompt` read under its lock. `tree`: every process the shell
-/// started and those started, `None` when it can't be read whole. `interactive_ssh(process)`: whether it is an `ssh` that
-/// opens a remote shell, `None` when that can't be told.
+/// The shell's tree, as the check reads it (`Session::shell_tree`).
+pub(crate) struct Tree {
+    /// The shell's own process.
+    pub root: u32,
+    /// The shell's program, as `detect::program_name` names it.
+    pub root_program: String,
+    /// Every process the shell started and those started.
+    pub processes: Vec<Process>,
+}
+
+/// Whether `p` is part of the shell's own start, which the margin never counts: Git Bash's `bin\bash.exe` starts the
+/// real shell, `usr\bin\bash.exe`, a moment before its first prompt, whose D, P and A come in one write (`marshell.bash`),
+/// so its first attested mark is read with that A. Only the shell's direct child that runs the shell's own program and
+/// started before the core read the shell's first attested mark: never a program run from one of its prompts, which
+/// starts after that mark, nor one its child started.
+fn own_start(reading: &PromptReading, tree: &Tree, p: &Process) -> bool {
+    p.parent == tree.root
+        && p.program == tree.root_program
+        && reading
+            .attested_at
+            .is_some_and(|first| p.started.is_some_and(|started| started < first))
+}
+
+/// The shell's own checks, on what `Session::write_at_prompt` read under its lock. `tree`: the shell's tree, `None` when
+/// it can't be read whole. `interactive_ssh(process)`: whether it is an `ssh` that opens a remote shell, `None` when that
+/// can't be told.
 fn check_shell(
     reading: &PromptReading,
-    tree: Option<&[Process]>,
+    tree: Option<&Tree>,
     interactive_ssh: &dyn Fn(&Process) -> Option<bool>,
 ) -> Result<(), Refusal> {
     if reading.exited {
@@ -174,16 +199,15 @@ fn check_shell(
     let Some(tree) = tree else {
         return Err(Refusal::Unreadable);
     };
-    // The margin doesn't reach back past the shell's first attested mark: what started before it is the shell's own
-    // start (Git Bash's launcher starts the real bash), never a program run from one of its prompts.
     let since = prompt_at.checked_sub(STARTED_MARGIN).ok_or(Refusal::Unreadable)?;
-    let since = reading
-        .attested_at
-        .map_or(since, |first| since.max(first.min(prompt_at)));
-    if tree.iter().any(|p| p.started.is_none_or(|started| started >= since)) {
+    if tree
+        .processes
+        .iter()
+        .any(|p| !own_start(reading, tree, p) && p.started.is_none_or(|started| started >= since))
+    {
         return Err(Refusal::Started);
     }
-    if tree.iter().any(|p| interactive_ssh(p) != Some(false)) {
+    if tree.processes.iter().any(|p| interactive_ssh(p) != Some(false)) {
         return Err(Refusal::Ssh);
     }
     Ok(())
@@ -247,16 +271,22 @@ fn write(st: &AppState, session: &Session, line: &str) -> Result<(), Refusal> {
     let is_ssh = move |name: &str| name == ssh_program;
     session.write_at_prompt(
         |reading| {
-            let tree: Option<Vec<Process>> = session.descendants_started().map(|tree| {
-                tree.into_iter()
-                    .map(|(pid, exe, started)| Process {
-                        pid,
-                        program: crate::profiles::detect::program_name(&exe),
-                        started,
+            let program = crate::profiles::detect::program_name;
+            let tree = session.pid().zip(session.shell_tree()).map(|(root, tree)| Tree {
+                root,
+                root_program: program(&tree.root_exe),
+                processes: tree
+                    .processes
+                    .into_iter()
+                    .map(|p| Process {
+                        pid: p.pid,
+                        parent: p.parent,
+                        program: program(&p.exe),
+                        started: p.started,
                     })
-                    .collect()
+                    .collect(),
             });
-            check_shell(reading, tree.as_deref(), &|p| {
+            check_shell(reading, tree.as_ref(), &|p| {
                 interactive_ssh(p, &is_ssh, &crate::pty::process_argv)
             })
         },
@@ -331,11 +361,25 @@ mod tests {
         }
     }
 
+    /// The shell's own process in these tests.
+    const ROOT: u32 = 1;
+
+    /// A child of the shell (`ROOT`).
     fn process(pid: u32, program: &str, started: Option<SystemTime>) -> Process {
         Process {
             pid,
+            parent: ROOT,
             program: program.into(),
             started,
+        }
+    }
+
+    /// A pwsh shell whose tree is `processes`.
+    fn shell_of(processes: &[Process]) -> Tree {
+        Tree {
+            root: ROOT,
+            root_program: "pwsh".into(),
+            processes: processes.to_vec(),
         }
     }
 
@@ -455,12 +499,15 @@ mod tests {
             frozen: true,
             ..reading(Some(at(10)))
         };
-        assert_eq!(check_shell(&frozen, Some(&[]), &no_ssh), Err(Refusal::Paused));
+        assert_eq!(
+            check_shell(&frozen, Some(&shell_of(&[])), &no_ssh),
+            Err(Refusal::Paused)
+        );
         let exited = PromptReading {
             exited: true,
             ..reading(Some(at(10)))
         };
-        assert_eq!(check_shell(&exited, Some(&[]), &no_ssh), Err(Refusal::Ended));
+        assert_eq!(check_shell(&exited, Some(&shell_of(&[])), &no_ssh), Err(Refusal::Ended));
     }
 
     #[test]
@@ -472,7 +519,10 @@ mod tests {
         );
         // A GUI program started well before the prompt doesn't block.
         let tree = [process(7, "notepad", Some(at(1)))];
-        assert_eq!(check_shell(&reading(Some(at(10))), Some(&tree), &no_ssh), Ok(()));
+        assert_eq!(
+            check_shell(&reading(Some(at(10))), Some(&shell_of(&tree)), &no_ssh),
+            Ok(())
+        );
     }
 
     /// The reading has a prompt only when the last state change was an attested A (`Session::write_at_prompt`): a tab
@@ -480,7 +530,7 @@ mod tests {
     #[test]
     fn a_shell_that_isnt_at_its_attested_prompt_is_refused() {
         assert_eq!(
-            check_shell(&reading(None), Some(&[]), &no_ssh),
+            check_shell(&reading(None), Some(&shell_of(&[])), &no_ssh),
             Err(Refusal::NotAtPrompt)
         );
     }
@@ -491,7 +541,10 @@ mod tests {
             bracketed: false,
             ..reading(Some(at(10)))
         };
-        assert_eq!(check_shell(&plain, Some(&[]), &no_ssh), Err(Refusal::NoPaste));
+        assert_eq!(
+            check_shell(&plain, Some(&shell_of(&[])), &no_ssh),
+            Err(Refusal::NoPaste)
+        );
     }
 
     /// A lost C leaves the attested prompt while a program runs: a process started after the A (within the margin
@@ -502,26 +555,55 @@ mod tests {
         for started in [Some(at(11)), Some(at(10)), Some(at(10) - STARTED_MARGIN / 2), None] {
             let tree = [process(7, "python", Some(at(1))), process(8, "python", started)];
             assert_eq!(
-                check_shell(&prompt, Some(&tree), &no_ssh),
+                check_shell(&prompt, Some(&shell_of(&tree)), &no_ssh),
                 Err(Refusal::Started),
                 "{started:?}"
             );
         }
     }
 
-    /// Git Bash's `bin\bash.exe` starts the real shell as its child, a moment before that shell's first prompt. A
-    /// process started before the shell first attested a mark is part of the shell's own start, so the margin doesn't
-    /// reach back past it; one started after it, within the margin, still refuses.
+    /// Git Bash's `bin\bash.exe` starts the real shell (`usr\bin\bash.exe`) as its child, a moment before that shell's
+    /// first prompt, and the shell prints its first D, P and A in one write (`marshell.bash`), so its first attested mark
+    /// is read with the prompt's A. That child alone is the shell's own start: the shell's direct child, the shell's
+    /// own program, started before the first attested mark. Review finding 3: everything else keeps the full margin.
     #[test]
-    fn a_process_of_the_shells_own_start_does_not_block_its_first_prompt() {
+    fn only_the_shells_own_start_is_exempt_at_its_first_prompt() {
         let first = PromptReading {
-            attested_at: Some(at(10) - STARTED_MARGIN / 4),
+            attested_at: Some(at(10)),
             ..reading(Some(at(10)))
         };
-        let shell = [process(8, "bash", Some(at(10) - STARTED_MARGIN / 2))];
-        assert_eq!(check_shell(&first, Some(&shell), &no_ssh), Ok(()));
-        let since = [process(9, "python", Some(at(10) - STARTED_MARGIN / 8))];
-        assert_eq!(check_shell(&first, Some(&since), &no_ssh), Err(Refusal::Started));
+        let bash = |processes: &[Process]| Tree {
+            root: ROOT,
+            root_program: "bash".into(),
+            processes: processes.to_vec(),
+        };
+        let own = process(8, "bash", Some(at(10) - STARTED_MARGIN / 2));
+        assert_eq!(check_shell(&first, Some(&bash(&[own.clone()])), &no_ssh), Ok(()));
+        let refused = [
+            // Another program, in the second before the first prompt or just after its A.
+            process(9, "python", Some(at(10) - STARTED_MARGIN / 8)),
+            process(9, "python", Some(at(10) + Duration::from_millis(1))),
+            // The shell's program, but started by the shell's child, not by the shell.
+            Process {
+                parent: 8,
+                ..process(9, "bash", Some(at(10) - STARTED_MARGIN / 8))
+            },
+            // The shell's own program and child, but started after the first attested mark.
+            process(9, "bash", Some(at(10) + Duration::from_millis(1))),
+        ];
+        for p in refused {
+            let started = p.started;
+            assert_eq!(
+                check_shell(&first, Some(&bash(&[own.clone(), p])), &no_ssh),
+                Err(Refusal::Started),
+                "{started:?}"
+            );
+        }
+        // A pwsh tab has no such child: a bash it starts keeps the margin.
+        assert_eq!(
+            check_shell(&first, Some(&shell_of(&[own])), &no_ssh),
+            Err(Refusal::Started)
+        );
     }
 
     /// Review finding 2: a WSL tab's tree is only `wsl.exe` to Windows, however empty it looks.
@@ -531,7 +613,10 @@ mod tests {
             wsl: true,
             ..reading(Some(at(10)))
         };
-        assert_eq!(check_shell(&wsl, Some(&[]), &no_ssh), Err(Refusal::Unreadable));
+        assert_eq!(
+            check_shell(&wsl, Some(&shell_of(&[])), &no_ssh),
+            Err(Refusal::Unreadable)
+        );
     }
 
     #[test]
@@ -561,14 +646,17 @@ mod tests {
         let is_ssh = |name: &str| name == "ssh";
         let ssh = |p: &Process| interactive_ssh(p, &is_ssh, &argv);
         assert_eq!(
-            check_shell(&reading(Some(at(10))), Some(&tree), &ssh),
+            check_shell(&reading(Some(at(10))), Some(&shell_of(&tree)), &ssh),
             Err(Refusal::Ssh)
         );
         assert_eq!(
-            check_shell(&reading(Some(at(10))), Some(&tree[1..]), &ssh),
+            check_shell(&reading(Some(at(10))), Some(&shell_of(&tree[1..])), &ssh),
             Err(Refusal::Ssh)
         );
-        assert_eq!(check_shell(&reading(Some(at(10))), Some(&tree[1..2]), &ssh), Ok(()));
+        assert_eq!(
+            check_shell(&reading(Some(at(10))), Some(&shell_of(&tree[1..2])), &ssh),
+            Ok(())
+        );
         // `git push`'s ssh runs a command: no remote shell.
         let git = |_: u32| Some(vec!["ssh".to_string(), "git@host".into(), "git-receive-pack".into()]);
         assert_eq!(interactive_ssh(&tree[0], &is_ssh, &git), Some(false));
@@ -576,7 +664,7 @@ mod tests {
         assert_eq!(interactive_ssh(&tree[0], &is_ssh, &unread), None);
         assert_eq!(interactive_ssh(&tree[2], &is_ssh, &unread), None);
         assert_eq!(
-            check_shell(&reading(Some(at(10))), Some(&tree[..1]), &|p: &Process| {
+            check_shell(&reading(Some(at(10))), Some(&shell_of(&tree[..1])), &|p: &Process| {
                 interactive_ssh(p, &is_ssh, &unread)
             }),
             Err(Refusal::Ssh)

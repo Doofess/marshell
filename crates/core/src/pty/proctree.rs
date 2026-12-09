@@ -1,5 +1,6 @@
 //! Windows process tree helpers over Toolhelp: who a session's processes are, and what runs in front.
 
+use super::{ShellTree, TreeProcess};
 use crate::profiles::detect::program_name;
 use std::collections::HashMap;
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, FILETIME, HANDLE, INVALID_HANDLE_VALUE};
@@ -127,19 +128,26 @@ impl Processes {
     }
 }
 
-/// Every process `root` started, and every process those started (`descendants`, `root` left out), as
-/// `(pid, exe file name, when it started)`, each start read in the same query that placed it in the tree. `None` when the
-/// tree can't be read whole. Blocking.
-pub(super) fn descendants_started(root: u32) -> Option<Vec<(u32, String, Option<std::time::SystemTime>)>> {
+/// `root`'s program and every process it started, and every process those started (`descendants`, `root` left out),
+/// each with its parent and when it started, read in the same query that placed it in the tree. `None` when the tree
+/// can't be read whole. Blocking.
+pub(super) fn shell_tree(root: u32) -> Option<ShellTree> {
     let procs = processes()?;
     let tree = tree_in(&procs, root)?;
-    Some(
-        procs
-            .into_iter()
-            .filter(|(pid, _, _)| *pid != root)
-            .filter_map(|(pid, _, exe)| tree.get(&pid).map(|born| (pid, exe, system_time(*born))))
-            .collect(),
-    )
+    let root_exe = procs.iter().find(|(pid, _, _)| *pid == root)?.2.clone();
+    let processes = procs
+        .into_iter()
+        .filter(|(pid, _, _)| *pid != root)
+        .filter_map(|(pid, parent, exe)| {
+            tree.get(&pid).map(|born| TreeProcess {
+                pid,
+                parent,
+                exe,
+                started: system_time(*born),
+            })
+        })
+        .collect();
+    Some(ShellTree { root_exe, processes })
 }
 
 fn descendants_in(procs: &[(u32, u32, String)], root: u32) -> Option<Vec<u32>> {
@@ -458,9 +466,10 @@ mod tests {
         assert_eq!(started_at(u32::MAX - 1), None);
     }
 
-    /// #411: a process this one starts is among its descendants, with its start on the system clock; the root is not.
+    /// #411: a process this one starts is among its descendants, with its parent and its start on the system clock; the
+    /// root is not, but its program is named.
     #[test]
-    fn descendants_started_lists_each_child_with_its_start() {
+    fn shell_tree_lists_each_child_with_its_parent_and_start() {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let before = std::time::SystemTime::now();
@@ -470,14 +479,20 @@ mod tests {
             .spawn()
             .unwrap();
         let me = std::process::id();
-        let tree = descendants_started(me).expect("this process's tree");
+        let tree = shell_tree(me).expect("this process's tree");
         let _ = child.kill();
         let _ = child.wait();
-        assert!(tree.iter().all(|(pid, _, _)| *pid != me));
-        let (_, name, started) = tree.iter().find(|(pid, _, _)| *pid == child.id()).expect("the child");
-        assert_eq!(name.to_lowercase(), "cmd.exe");
+        let exe = std::env::current_exe().unwrap();
+        assert!(
+            tree.root_exe
+                .eq_ignore_ascii_case(&exe.file_name().unwrap().to_string_lossy())
+        );
+        assert!(tree.processes.iter().all(|p| p.pid != me));
+        let found = tree.processes.iter().find(|p| p.pid == child.id()).expect("the child");
+        assert_eq!(found.exe.to_lowercase(), "cmd.exe");
+        assert_eq!(found.parent, me);
         // Windows may stamp a start at its timer's tick, a little before it really began.
-        let started = started.expect("the child's start");
+        let started = found.started.expect("the child's start");
         assert!(started + std::time::Duration::from_millis(100) >= before);
     }
 

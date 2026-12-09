@@ -88,6 +88,27 @@ pub struct PromptReading {
     pub wsl: bool,
 }
 
+/// The shell's processes as the guarded write reads them (`Session::shell_tree`, #411).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShellTree {
+    /// The shell's own program file name: the session's root process.
+    pub root_exe: String,
+    /// Every process the shell started and every process those started, the shell left out.
+    pub processes: Vec<TreeProcess>,
+}
+
+/// One process of a `ShellTree`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TreeProcess {
+    pub pid: u32,
+    /// The process that started it, in the tree or the shell itself.
+    pub parent: u32,
+    /// Its program file name.
+    pub exe: String,
+    /// When it started, `None` where that can't be read.
+    pub started: Option<SystemTime>,
+}
+
 /// Whether a line typed since the shell's last attested C may still be at its prompt (#411): the guarded write refuses
 /// while one may, since its Enter would run that text with its own.
 #[derive(Debug, Default)]
@@ -831,7 +852,7 @@ impl Session {
     /// text as one bracketed paste, then Enter (`\r`) as a write of its own. The reading, `check` and both writes run
     /// under the lock the shell's marks are folded under, so no mark that comes meanwhile is taken before the write.
     ///
-    /// `check` may read the process list (`descendants_started`), which takes no lock of this session's, and must not
+    /// `check` may read the process list (`shell_tree`), which takes no lock of this session's, and must not
     /// take any other lock or wait: the reader thread waits for it. `text` must hold no control character (the caller
     /// checks), so it can't end the paste early.
     ///
@@ -875,14 +896,14 @@ impl Session {
         Ok(())
     }
 
-    /// Every process the shell started, and every process those started, with when each started (`None` where it can't
-    /// be read): the shell itself left out. `None` when the tree can't be read whole (a process that can't be queried,
-    /// the shell gone, or off Windows). Blocking; takes no lock of this session's.
-    pub fn descendants_started(&self) -> Option<Vec<(u32, String, Option<SystemTime>)>> {
+    /// The shell's program and every process it started, and every process those started, each with its parent and when
+    /// it started (`None` where that can't be read). `None` when the tree can't be read whole (a process that can't be
+    /// queried, the shell gone, or off Windows). Blocking; takes no lock of this session's.
+    pub fn shell_tree(&self) -> Option<ShellTree> {
         #[cfg(windows)]
         {
             let pid = self.pid.filter(|_| !self.exited.load(Ordering::SeqCst))?;
-            super::proctree::descendants_started(pid)
+            super::proctree::shell_tree(pid)
         }
         #[cfg(not(windows))]
         {
