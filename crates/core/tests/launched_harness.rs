@@ -461,6 +461,55 @@ async fn a_restart_in_another_mode_starts_the_harness_again() {
     }
 }
 
+/// #411, Resume (b): with "Allow Marshell to Input" off the window's door refuses, and the tab restarts as before. With
+/// it on, a launched tab's leftover shell is still refused: the launch line runs no shell integration, so its shell
+/// never attests a prompt (#434's nonce), and the old rules are never typed into. The token route's Resume refuses a
+/// live tab either way.
+#[tokio::test]
+async fn resume_into_a_launched_tabs_leftover_shell_needs_an_attested_prompt() {
+    let f = fixture(vec![cmd()]);
+    // The stand-in gets a resume command, so the refusal is the gate's and not "no resume command".
+    let agents = f._home.path().join("agents.json");
+    let mut doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&agents).unwrap()).unwrap();
+    doc["agents"][0]["continue"] = serde_json::json!(["exit", "0"]);
+    std::fs::write(&agents, doc.to_string()).unwrap();
+    let tab = create(&f, "cmd", "manual", serde_json::json!({})).await;
+    let (_, exited) = follow(&f.state, &tab, Duration::from_secs(20)).await;
+    assert!(exited, "the harness never read as exited");
+    let typist = f.state.typist_for_tests();
+
+    let off = typist.resume_live(&tab).await;
+    let body = serde_json::json!({ "cols": 80, "rows": 24 });
+    let token_resume = f
+        .app
+        .clone()
+        .oneshot(api("POST", &format!("/v1/sessions/{tab}/resume"), Some(body)))
+        .await
+        .unwrap()
+        .status();
+    typist.set_allow_input(true).unwrap();
+    let on = typist.resume_live(&tab).await;
+    let still_exited = f.state.registry().harness_running(&tab);
+    // Off again, the window restarts the tab as before.
+    typist.set_allow_input(false).unwrap();
+    let body = serde_json::json!({ "mode": "plan", "cols": 80, "rows": 24 });
+    let restart = f
+        .app
+        .clone()
+        .oneshot(api("POST", &format!("/v1/sessions/{tab}/restart"), Some(body)))
+        .await
+        .unwrap()
+        .status();
+    let restarted = f.state.registry().harness_running(&tab);
+    stop(&f.state, &tab);
+    assert_eq!(off, Err(marshell_core::server::TypingRefusal::Off));
+    assert_eq!(token_resume, StatusCode::CONFLICT);
+    assert_eq!(on, Err(marshell_core::server::TypingRefusal::NotAtPrompt));
+    assert_eq!(still_exited, Some(false), "a refused Resume started nothing");
+    assert_eq!(restart, StatusCode::OK);
+    assert_eq!(restarted, Some(true));
+}
+
 #[tokio::test]
 async fn a_plain_shell_has_no_harness_to_follow() {
     let f = fixture(vec![cmd()]);

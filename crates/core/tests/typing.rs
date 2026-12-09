@@ -1,0 +1,300 @@
+//! "Allow Marshell to Input" (ADR 0007, #411): Marshell types a line and presses Enter only at a plain shell's own
+//! attested prompt, with the toggle on, for a listed feature, and never through a token route.
+//!
+//! The shell is a stand-in: the fake agent's `attested-prompt` mode prints the attested D and A marks with the tab's
+//! nonce, asks for bracketed paste and logs every byte typed to it. Windows only: the gate reads the shell's process
+//! tree, which it can read only there (elsewhere it refuses).
+#![cfg(windows)]
+
+mod common;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use marshell_core::pty::{Pull, Session, ShellState, SpawnNonce, SpawnSpec};
+use marshell_core::server::{AppState, TypingRefusal, router};
+use marshell_protocol::api::{InputFeature, TypedNotice};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tower::ServiceExt;
+
+const NONCE: &str = "0123456789abcdef0123456789abcdef";
+/// The `ssh` stand-in's name, and the program name the gate is told is `ssh`: never `ssh.exe`.
+const SSH: &str = "ssh-marshell-test";
+const LINE: &str = "cd 'C:\\a b'";
+
+struct Tab {
+    st: AppState,
+    session: Arc<Session>,
+    typed: PathBuf,
+    _home: tempfile::TempDir,
+    _folder: tempfile::TempDir,
+}
+
+impl Drop for Tab {
+    fn drop(&mut self) {
+        // Stops the stand-in and what it started, by the session's own process tree.
+        self.session.force_kill();
+    }
+}
+
+impl Tab {
+    /// What reached the shell's input after `wait`.
+    fn typed_after(&self, wait: Duration) -> Vec<u8> {
+        std::thread::sleep(wait);
+        std::fs::read(&self.typed).unwrap_or_default()
+    }
+
+    /// Waits until the file holds `len` bytes, for up to five seconds.
+    fn typed(&self, len: usize) -> Vec<u8> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let got = std::fs::read(&self.typed).unwrap_or_default();
+            if got.len() >= len || Instant::now() > deadline {
+                return got;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+/// A tab running the stand-in shell, at its attested prompt, with `extra` after its nonce (`before` or `after` and a
+/// program to start). `elevated` marks it an administrator tab. The toggle is on.
+fn tab_with(extra: impl FnOnce(&Path) -> Vec<String>, elevated: bool) -> Tab {
+    common::tie_children_to_test();
+    let home = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::copy(
+        env!("CARGO_BIN_EXE_fake-agent"),
+        folder.path().join(format!("{SSH}.exe")),
+    )
+    .unwrap();
+    let st = AppState::new(
+        common::TOKEN.into(),
+        common::PORT,
+        vec![common::ORIGIN.into()],
+        home.path().to_path_buf(),
+        Vec::new(),
+    )
+    .with_ssh(SSH);
+    st.typist_for_tests().set_allow_input(true).unwrap();
+    let typed = folder.path().join("typed.log");
+    let mut argv = vec![
+        env!("CARGO_BIN_EXE_fake-agent").to_string(),
+        "attested-prompt".into(),
+        typed.to_string_lossy().into_owned(),
+        NONCE.into(),
+    ];
+    argv.extend(extra(folder.path()));
+    let spec = SpawnSpec {
+        argv,
+        cwd: Some(folder.path().to_path_buf()),
+        env: Vec::new(),
+        env_remove: vec![],
+        env_strip: None,
+        cols: 80,
+        rows: 24,
+        on_exit: None,
+        on_mark: None,
+        record: None,
+        classify: None,
+        initial_command: None,
+        nonce: Some(SpawnNonce {
+            value: NONCE.into(),
+            wslenv: None,
+        }),
+    };
+    let session = if elevated {
+        Session::spawn_marked_elevated_for_tests("t1".into(), spec).unwrap()
+    } else {
+        Session::spawn("t1".into(), spec).unwrap()
+    };
+    session.attach();
+    st.insert_session(session.clone());
+    let tab = Tab {
+        st,
+        session,
+        typed,
+        _home: home,
+        _folder: folder,
+    };
+    // The prompt is read, and the stand-in reads its input.
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut cursor = 0;
+    let mut text = String::new();
+    loop {
+        if let Pull::Data { seq, bytes } = tab.session.pull(cursor, 64 * 1024) {
+            cursor = seq + bytes.len() as u64;
+            tab.session.ack(cursor);
+            text.push_str(&String::from_utf8_lossy(&bytes));
+        }
+        if text.contains("prompt-ready") && tab.session.shell_state() == Some(ShellState::Prompt) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the stand-in never came to its prompt: {text:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    tab
+}
+
+fn tab() -> Tab {
+    tab_with(|_| Vec::new(), false)
+}
+
+fn sleeper() -> Vec<String> {
+    vec![env!("CARGO_BIN_EXE_fake-agent").into(), "sleep".into()]
+}
+
+fn api(method: &str, path: &str, body: serde_json::Value) -> Request<Body> {
+    Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::HOST, format!("127.0.0.1:{}", common::PORT))
+        .header(header::AUTHORIZATION, format!("Bearer {}", common::TOKEN))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+
+#[test]
+fn a_shell_at_its_attested_prompt_gets_the_line_as_a_paste_then_enter() {
+    let tab = tab();
+    let mut notices = tab.st.typed_notices();
+    assert_eq!(
+        tab.st.type_line_for_tests("t1", InputFeature::ShellPanelCd, LINE),
+        Ok(())
+    );
+    let want = format!("\x1b[200~{LINE}\x1b[201~\r").into_bytes();
+    assert_eq!(tab.typed(want.len()), want);
+    assert_eq!(
+        notices.try_recv().unwrap(),
+        TypedNotice {
+            tab_id: "t1".into(),
+            feature: InputFeature::ShellPanelCd,
+            line: LINE.into(),
+        }
+    );
+}
+
+#[test]
+fn nothing_is_typed_with_the_toggle_off() {
+    let tab = tab();
+    tab.st.typist_for_tests().set_allow_input(false).unwrap();
+    assert_eq!(
+        tab.st.type_line_for_tests("t1", InputFeature::ResumeHarness, LINE),
+        Err(TypingRefusal::Off)
+    );
+    assert_eq!(tab.typed_after(Duration::from_millis(300)), b"");
+}
+
+/// A lost C: the shell stays at its attested prompt while a program it started since runs.
+#[test]
+fn a_program_started_after_the_prompt_is_refused() {
+    let tab = tab_with(
+        |_| {
+            let mut extra = vec!["after".to_string()];
+            extra.extend(sleeper());
+            extra
+        },
+        false,
+    );
+    // The program is in the tree before the check reads it.
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(
+        tab.st.type_line_for_tests("t1", InputFeature::ShellPanelCd, LINE),
+        Err(TypingRefusal::Started)
+    );
+    assert_eq!(tab.typed_after(Duration::from_millis(300)), b"");
+}
+
+/// A program started well before the prompt (a GUI app left running) doesn't block.
+#[test]
+fn a_program_started_before_the_prompt_does_not_block() {
+    let tab = tab_with(
+        |_| {
+            let mut extra = vec!["before".to_string()];
+            extra.extend(sleeper());
+            extra
+        },
+        false,
+    );
+    assert_eq!(
+        tab.st.type_line_for_tests("t1", InputFeature::ShellPanelCd, LINE),
+        Ok(())
+    );
+    let want = format!("\x1b[200~{LINE}\x1b[201~\r").into_bytes();
+    assert_eq!(tab.typed(want.len()), want);
+}
+
+/// An interactive `ssh` started in the background before the prompt reads the same console input.
+#[test]
+fn an_interactive_ssh_in_the_background_is_refused() {
+    let tab = tab_with(
+        |folder| {
+            vec![
+                "before".to_string(),
+                folder.join(format!("{SSH}.exe")).to_string_lossy().into_owned(),
+                "me@box.example".into(),
+            ]
+        },
+        false,
+    );
+    assert_eq!(
+        tab.st.type_line_for_tests("t1", InputFeature::ShellPanelCd, LINE),
+        Err(TypingRefusal::Ssh)
+    );
+    assert_eq!(tab.typed_after(Duration::from_millis(300)), b"");
+}
+
+#[test]
+fn an_administrator_tab_is_refused() {
+    let tab = tab_with(|_| Vec::new(), true);
+    assert_eq!(
+        tab.st.type_line_for_tests("t1", InputFeature::ShellPanelCd, LINE),
+        Err(TypingRefusal::Elevated)
+    );
+    assert_eq!(tab.typed_after(Duration::from_millis(300)), b"");
+}
+
+#[test]
+fn a_line_with_a_control_character_is_refused() {
+    let tab = tab();
+    for line in ["echo a\r", "echo a\x1b[201~; calc"] {
+        assert_eq!(
+            tab.st.type_line_for_tests("t1", InputFeature::ShellPanelCd, line),
+            Err(TypingRefusal::Text)
+        );
+    }
+    assert_eq!(tab.typed_after(Duration::from_millis(300)), b"");
+}
+
+/// ADR 0007: with the toggle on, whoever holds the token still can't press Enter, nor turn the toggle on through the
+/// settings route: `/input` and `/fill` (which the CLI and the skill call) refuse a line break as before.
+#[tokio::test]
+async fn the_token_routes_never_press_enter_with_the_toggle_on() {
+    let tab = tokio::task::spawn_blocking(tab).await.unwrap();
+    let app = router(tab.st.clone());
+    for (path, body) in [
+        ("/v1/sessions/t1/input", serde_json::json!({ "text": "x\r" })),
+        ("/v1/sessions/t1/input", serde_json::json!({ "text": "x\n" })),
+        ("/v1/sessions/t1/input", serde_json::json!({ "text": "x\u{1b}[13u" })),
+        ("/v1/sessions/t1/fill", serde_json::json!({ "text": "x\r" })),
+    ] {
+        let res = app.clone().oneshot(api("POST", path, body.clone())).await.unwrap();
+        assert!(res.status().is_client_error(), "{path} {body}: {}", res.status());
+    }
+    assert_eq!(tab.typed_after(Duration::from_millis(300)), b"");
+    // The settings route keeps the saved toggle: off stays off.
+    tab.st.typist_for_tests().set_allow_input(false).unwrap();
+    let mut settings = serde_json::to_value(marshell_protocol::api::Settings::default()).unwrap();
+    settings["allow_input"] = serde_json::Value::Bool(true);
+    let res = app.clone().oneshot(api("PUT", "/v1/settings", settings)).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        tab.st.type_line_for_tests("t1", InputFeature::ShellPanelCd, LINE),
+        Err(TypingRefusal::Off)
+    );
+}

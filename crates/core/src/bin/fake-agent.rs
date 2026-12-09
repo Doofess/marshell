@@ -23,6 +23,10 @@
 //!                                  the names end at a "-c" word, where a launch line starts
 //!   fake-agent capture-input <f>   read stdin raw, turn bracketed paste on (2004h), append every byte read to <f>
 //!   fake-agent capture-input-plain <f>  like capture-input, but never turns bracketed paste on; prints "plain-ready"
+//!   fake-agent attested-prompt <f> <nonce> [before|after <program> <args>]  stand in for a shell at its own prompt
+//!                                  (#411): read stdin raw, turn bracketed paste on, print the attested D and A marks
+//!                                  with <nonce>, print "prompt-ready", append every byte read to <f>. With "before",
+//!                                  first start <program> and wait 2 s; with "after", start it just after the A
 //!   ssh-marshell-test <ssh args>   a copy under that name stands in for `ssh` (see `fake_ssh`)
 //!   fake-agent hidden <program> <args>  run <program> on a console of its own with no window (Windows'
 //!                                  CREATE_NO_WINDOW), as `Start-Process` runs one in another window; wait for it
@@ -426,6 +430,46 @@ fn main() {
             } else {
                 write!(out, "[?2004h").unwrap();
             }
+            out.flush().unwrap();
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&args[1])
+                .unwrap();
+            let mut buf = [0u8; 256];
+            let mut stdin = std::io::stdin().lock();
+            while let Ok(n) = stdin.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                file.write_all(&buf[..n]).unwrap();
+                file.flush().unwrap();
+            }
+        }
+        Some("attested-prompt") => {
+            raw_stdin();
+            let nonce = &args[2];
+            let start = || {
+                #[allow(clippy::zombie_processes)] // the test stops it by its pid, with the session's tree
+                let child = std::process::Command::new(&args[4])
+                    .args(&args[5..])
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                    .unwrap();
+                child.id()
+            };
+            if args.get(3).map(String::as_str) == Some("before") {
+                start();
+                std::thread::sleep(std::time::Duration::from_secs(2));
+            }
+            write!(out, "\x1b[?2004h\x1b]633;D;0;{nonce}\x1b\\\x1b]633;A;{nonce}\x1b\\$ ").unwrap();
+            out.flush().unwrap();
+            if args.get(3).map(String::as_str) == Some("after") {
+                start();
+            }
+            write!(out, "prompt-ready").unwrap();
             out.flush().unwrap();
             let mut file = std::fs::OpenOptions::new()
                 .create(true)

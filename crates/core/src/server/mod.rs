@@ -608,8 +608,19 @@ impl AppState {
     pub fn typist_for_tests(&self) -> Typist {
         Typist::new(self.clone())
     }
+    /// `typing::type_line`, for tests of the gate on any line and feature. Production never calls this: the window's
+    /// door (`Typist`) types only what the core builds.
+    #[doc(hidden)]
+    pub fn type_line_for_tests(
+        &self,
+        tab: &str,
+        feature: marshell_protocol::api::InputFeature,
+        line: &str,
+    ) -> Result<(), TypingRefusal> {
+        typing::type_line(self, tab, feature, line)
+    }
     /// The lines Marshell types into tabs from now on (`typing::type_line`), for `/v1/events`.
-    pub(crate) fn typed_notices(&self) -> tokio::sync::broadcast::Receiver<marshell_protocol::api::TypedNotice> {
+    pub fn typed_notices(&self) -> tokio::sync::broadcast::Receiver<marshell_protocol::api::TypedNotice> {
         self.0.typed.subscribe()
     }
     /// Names where the focus route sends a tab, in place of answering 503. Call it before the state is cloned.
