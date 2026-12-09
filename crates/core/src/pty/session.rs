@@ -2,7 +2,7 @@ use super::buffer::{MAX_UNACKED, OutputBuffer, SCROLLBACK_BYTES, peek_rows};
 use super::dsr::{DSR_REPLY, DsrFilter};
 use super::elevated::{self, HostLauncher, PtyControl};
 use super::freeze::{self, FreezeError, Frozen};
-use super::osc133::{Mark, Osc133Scanner};
+use super::osc133::{Mark, Osc133Scanner, ShellState};
 use super::record::{CastHeader, Osc633Strip, Recorder};
 use crate::secrets;
 use crate::watch::Watch;
@@ -49,6 +49,9 @@ pub struct SpawnSpec {
     pub classify: Option<Classifier>,
     /// A command the shell was started with, classified at spawn and dropped at the first prompt mark.
     pub initial_command: Option<String>,
+    /// The nonce the shell's integration script attests its own marks with (#434), when it was given one: then only
+    /// those marks say what the shell is doing and where it is (`Osc133Scanner::with_nonce`).
+    pub nonce: Option<String>,
 }
 
 /// What `Session::start` needs of a pty, wherever it lives: the local ConPTY or the elevated helper's pipes.
@@ -209,6 +212,9 @@ struct CommandTrack {
     /// The epoch the command line set `watch` at. A C mark moves it up with the epoch, so the foreground's later
     /// reading of the same command does not replace it.
     line_watch_epoch: Option<u64>,
+    /// What the marks say the shell is doing: an A puts it at its prompt, a C runs a command. Only a tab whose marks
+    /// are attested (`Session::shell_state`) reads it.
+    state: ShellState,
 }
 
 impl CommandTrack {
@@ -249,9 +255,12 @@ fn shown_command_line(text: &str) -> Option<String> {
 pub struct Session {
     id: String,
     command: Mutex<CommandTrack>,
-    /// The folder the shell last reported on this PC (OSC 9;9, or OSC 7 with this PC's host).
+    /// The folder the shell last reported on this PC (OSC 9;9, or OSC 7 with this PC's host; in a tab with a nonce,
+    /// only its attested `633;P;Cwd`).
     cwd: Mutex<Option<PathBuf>>,
     output: Mutex<Output>,
+    /// The shell attests its own marks with a nonce (`SpawnSpec::nonce`).
+    attested: bool,
     /// The reader thread waits here while the client is more than MAX_UNACKED behind.
     space: Condvar,
     /// Wakes the async WebSocket task when there is something new to pull.
@@ -349,6 +358,7 @@ impl Session {
                 .ok()
         });
 
+        let attested = spec.nonce.is_some();
         let session = Arc::new(Session {
             id: id.clone(),
             command: Mutex::new(CommandTrack::starting(
@@ -356,11 +366,12 @@ impl Session {
                 spec.initial_command.as_deref(),
             )),
             cwd: Mutex::new(None),
+            attested,
             output: Mutex::new(Output {
                 buf: OutputBuffer::new(SCROLLBACK_BYTES),
                 screen: vt100::Parser::new(size.rows, size.cols, 0),
                 dsr: DsrFilter::default(),
-                marks: Osc133Scanner::default(),
+                marks: Osc133Scanner::with_nonce(spec.nonce.take()),
                 attached: false,
                 generation: 0,
                 acked: 0,
@@ -577,6 +588,7 @@ impl Session {
                     track.ever_executed = true;
                     track.epoch += 1;
                     track.line_watch_epoch = track.line_watch_epoch.map(|_| track.epoch);
+                    track.state = ShellState::Run;
                 }
                 Mark::Finished(_) | Mark::PromptStart => {
                     track.running = false;
@@ -584,6 +596,9 @@ impl Session {
                     track.epoch += 1;
                     track.watch = Watch::default();
                     track.line_watch_epoch = None;
+                    if *mark == Mark::PromptStart {
+                        track.state = ShellState::Prompt;
+                    }
                 }
                 Mark::CommandStart => {}
                 // A remote shell's directory is not this PC's: it never becomes the current one.
@@ -637,6 +652,12 @@ impl Session {
     /// True between the shell's C mark and the next D or A mark.
     pub fn command_running(&self) -> bool {
         self.command.lock().unwrap().running
+    }
+
+    /// What the shell's attested marks say it is doing (#434), for a tab whose shell attests them with a nonce; `None`
+    /// for any other (cmd, a shell without integration, a harness's tab), whose marks anyone can print.
+    pub fn shell_state(&self) -> Option<ShellState> {
+        self.attested.then(|| self.command.lock().unwrap().state)
     }
 
     /// True once the shell has sent a C mark. A shell that never does has no integration.
@@ -1025,6 +1046,7 @@ mod tests {
             record: None,
             classify: None,
             initial_command: None,
+            nonce: None,
         }
     }
 
@@ -1122,6 +1144,7 @@ mod tests {
             record: Some((path.clone(), None)),
             classify: None,
             initial_command: None,
+            nonce: None,
         };
         let session = Session::spawn("t-end".into(), spec).unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -1163,6 +1186,7 @@ mod tests {
             record: None,
             classify: None,
             initial_command: None,
+            nonce: None,
         };
         if std::env::var_os("MARSHELL_TEST_LIVE_CHILD").is_some() {
             // The child: output, then a query cut short, which the filter holds as its carry.
@@ -1184,6 +1208,16 @@ mod tests {
 
     /// A session over no pty, so a test can hand `ingest` chunks of its own choosing.
     fn bare(path: &std::path::Path, classify: Option<Classifier>, initial: Option<&str>) -> Session {
+        bare_with(path, classify, initial, None)
+    }
+
+    /// `bare`, for a tab whose shell attests its marks with `nonce`.
+    fn bare_with(
+        path: &std::path::Path,
+        classify: Option<Classifier>,
+        initial: Option<&str>,
+        nonce: Option<&str>,
+    ) -> Session {
         let header = CastHeader {
             cols: 80,
             rows: 24,
@@ -1198,7 +1232,7 @@ mod tests {
                 buf: OutputBuffer::new(SCROLLBACK_BYTES),
                 screen: vt100::Parser::new(24, 80, 0),
                 dsr: DsrFilter::default(),
-                marks: Osc133Scanner::default(),
+                marks: Osc133Scanner::with_nonce(nonce.map(str::to_string)),
                 attached: false,
                 generation: 0,
                 acked: 0,
@@ -1206,6 +1240,7 @@ mod tests {
                 reader_done: false,
                 startup_dsr_answered: true,
             }),
+            attested: nonce.is_some(),
             space: Condvar::new(),
             notify: tokio::sync::Notify::new(),
             input: mpsc::channel().0,
@@ -1246,6 +1281,37 @@ mod tests {
             }
         }
         (output, markers)
+    }
+
+    /// #434: in a tab with a nonce, only the shell's own attested marks move what it is doing and where it is. A remote
+    /// shell's plain prompt marks, a directory report and a mark with another nonce leave it running where it was.
+    #[test]
+    fn a_nonce_tab_follows_only_its_shells_attested_marks() {
+        const NONCE: &str = "0123456789abcdef0123456789abcdef";
+        let dir = tempfile::tempdir().unwrap();
+        let s = bare_with(&dir.path().join("n.cast"), None, None, Some(NONCE));
+        assert_eq!(s.shell_state(), Some(ShellState::Unknown));
+        assert!(!s.command_running());
+        s.ingest(format!("\x1b]633;C;{NONCE}\x1b\\").as_bytes());
+        assert!(s.command_running());
+        assert_eq!(s.shell_state(), Some(ShellState::Run));
+        s.ingest(
+            b"\x1b]133;D;0\x1b\\\x1b]133;A\x1b\\\x1b]7;file://localhost/home/gee\x07\x1b]9;9;C:\\gee\x07\
+              \x1b]633;A;deadbeef\x1b\\remote$ ",
+        );
+        assert!(s.command_running());
+        assert_eq!(s.shell_state(), Some(ShellState::Run));
+        assert_eq!(s.current_cwd(), None);
+        // The D alone ends nothing; the A after it does.
+        s.ingest(format!("\x1b]633;D;0;{NONCE}\x1b\\\x1b]633;P;Cwd=/C:/work;{NONCE}\x1b\\").as_bytes());
+        assert!(s.command_running());
+        assert_eq!(s.current_cwd(), Some(std::path::PathBuf::from("C:/work")));
+        s.ingest(format!("\x1b]633;A;{NONCE}\x1b\\").as_bytes());
+        assert!(!s.command_running());
+        assert_eq!(s.shell_state(), Some(ShellState::Prompt));
+        // A tab without one has no attested state.
+        let plain = bare(&dir.path().join("p.cast"), None, None);
+        assert_eq!(plain.shell_state(), None);
     }
 
     const E_GH_AUTH_TOKEN: &[u8] = b"\x1b]633;E;gh auth token\x1b\\";

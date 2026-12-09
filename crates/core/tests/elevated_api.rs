@@ -61,6 +61,7 @@ fn spec(mode: &str) -> SpawnSpec {
         record: None,
         classify: None,
         initial_command: None,
+        nonce: None,
     }
 }
 

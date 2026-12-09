@@ -35,6 +35,9 @@ struct Shell {
     cursor: u64,
     /// How many marks the test has already matched.
     seen: usize,
+    /// The nonce this start's script attests the shell's marks with (none for cmd). The session's scanner is built
+    /// with it, as Marshell's is, so every mark a test sees from a scripted shell is an attested one.
+    nonce: Option<String>,
     _home: tempfile::TempDir,
 }
 
@@ -60,6 +63,11 @@ impl Shell {
             ("ZDOTDIR".to_string(), home_str),
         ];
         env.extend(applied.env);
+        // Last, as Marshell sets it.
+        let nonce = applied.nonce.map(|nonce| {
+            env.extend(nonce.env);
+            nonce.value
+        });
         let marks = Arc::new(Mutex::new(Vec::new()));
         let sink = marks.clone();
         let spec = SpawnSpec {
@@ -75,6 +83,7 @@ impl Shell {
             record: None,
             classify: None,
             initial_command: None,
+            nonce: nonce.clone(),
         };
         let session = Session::spawn("t".into(), spec).unwrap();
         session.attach();
@@ -85,6 +94,7 @@ impl Shell {
             output: Vec::new(),
             cursor: 0,
             seen: 0,
+            nonce,
             _home: home,
         }
     }
@@ -278,11 +288,13 @@ fn exit_3() -> &'static str {
     }
 }
 
-/// The body of the first `OSC 633;E` in the terminal output: the command line as the shell escaped it.
-fn command_line_body(text: &str) -> Option<&str> {
+/// The body of the first `OSC 633;E` in the terminal output: the command line as the shell escaped it, without the
+/// `;<nonce>` that ends it (an escaped line holds no `;`).
+fn command_line_body<'a>(text: &'a str, nonce: &str) -> Option<&'a str> {
     const START: &str = "\x1b]633;E;";
     let rest = &text[text.find(START)? + START.len()..];
-    Some(&rest[..rest.find("\x1b\\")?])
+    let body = &rest[..rest.find("\x1b\\")?];
+    body.strip_suffix(nonce)?.strip_suffix(';')
 }
 
 #[test]
@@ -296,7 +308,7 @@ fn pwsh_reports_only_the_first_line_of_a_long_command_capped_at_200_chars() {
         sh.expect(Mark::Executed);
         sh.settle();
         let text = sh.text();
-        let body = command_line_body(&text).unwrap_or_else(|| panic!("{name}: no 633;E in {text}"));
+        let body = command_line_body(&text, &nonce_of(&sh)).unwrap_or_else(|| panic!("{name}: no 633;E in {text}"));
         assert!(body.starts_with("\"aaa"), "{name}: {body}");
         assert!(body.chars().count() <= 200, "{name}: {} chars", body.chars().count());
         assert!(!body.contains("second"), "{name}: the second line leaked: {body}");
@@ -762,6 +774,182 @@ fn bash_keeps_the_last_argument() {
         sh.type_line("echo one two >/dev/null; echo \"U=$_\"\r");
         sh.expect_text("U=two");
     }
+}
+
+/// The nonce this shell's script attests its marks with.
+fn nonce_of(sh: &Shell) -> String {
+    sh.nonce.clone().expect("a scripted shell has a nonce")
+}
+
+/// A POSIX shell line that prints `n=` and how many of its environment's entries are `MARSHELL_NONCE` or hold the
+/// nonce: the typed line never holds `n=0`, so only the shell's answer can match.
+fn posix_nonce_count(nonce: &str) -> String {
+    format!("echo \"n=$(env | grep -c -e ^MARSHELL_NONCE= -e {nonce})\"\r")
+}
+
+/// #434: each shell's script takes the nonce out of its environment before anything else runs, so nothing the shell
+/// starts inherits it; its marks still carry it (every mark these tests see is attested).
+#[test]
+fn each_shell_clears_its_nonce_from_the_environment() {
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, "");
+        sh.expect(Mark::PromptStart);
+        let nonce = nonce_of(&sh);
+        sh.type_line(&format!(
+            "'n=' + @(Get-ChildItem env: | Where-Object {{ $_.Name -eq 'MARSHELL_NONCE' -or $_.Value -like '*{nonce}*' }}).Count\r"
+        ));
+        sh.expect_text("n=0");
+        sh.expect(Mark::Executed);
+        sh.expect(Mark::PromptStart);
+    }
+    let mut posix: Vec<(String, String)> = Vec::new();
+    if let Some(bash) = bash() {
+        posix.push((bash, posix_nonce_count("{}")));
+    } else {
+        skipped("bash");
+    }
+    for name in ["zsh", "fish"] {
+        if command_on_path(name) {
+            // fish's command substitution is `(…)`.
+            let line = if name == "fish" {
+                "echo n=(env | grep -c -e ^MARSHELL_NONCE= -e {})\r".to_string()
+            } else {
+                posix_nonce_count("{}")
+            };
+            posix.push((name.to_string(), line));
+        } else {
+            skipped(name);
+        }
+    }
+    for (shell, line) in posix {
+        let mut sh = Shell::start(profile(&shell, ShellFamily::Posix), |_| {});
+        sh.expect(Mark::PromptStart);
+        let nonce = nonce_of(&sh);
+        sh.type_line(&line.replace("{}", &nonce));
+        sh.expect_text("n=0");
+        sh.expect(Mark::PromptStart);
+    }
+}
+
+/// Review amendment (a): with an rc that exports `PS1`, a nested `bash -i` inherits the prompt Marshell's script put
+/// together, which must not hold the nonce: its prompts attest nothing, so the tab stays running the nested shell, and
+/// nothing it starts has the nonce in its environment.
+#[test]
+fn a_nested_bash_under_an_exported_ps1_attests_nothing() {
+    // The nested bash keeps the prompt it inherits, Marshell's marks and all.
+    let Some(mut sh) = bash_with_rc("case \"$PS1\" in *133*) ;; *) export PS1='nested$ ' ;; esac\n") else {
+        return;
+    };
+    sh.expect(Mark::PromptStart);
+    let nonce = nonce_of(&sh);
+    sh.type_line("bash -i\r");
+    sh.expect(Mark::Executed);
+    let from = sh.output.len();
+    let seen = sh.marks.lock().unwrap().len();
+    sh.type_line(&posix_nonce_count(&nonce));
+    sh.expect_text("n=0");
+    sh.type_line("true\r");
+    sh.settle();
+    let nested = String::from_utf8_lossy(&sh.output[from..]).into_owned();
+    assert!(
+        !nested.contains("\x1b]633;A;"),
+        "the nested bash attested a prompt: {nested:?}"
+    );
+    let after: Vec<Mark> = sh.marks.lock().unwrap()[seen..].to_vec();
+    assert!(
+        !after.iter().any(|m| matches!(m, Mark::PromptStart | Mark::Finished(_))),
+        "{after:?}\noutput: {nested}"
+    );
+    assert!(sh.session.command_running());
+    sh.type_line("exit\r");
+    sh.expect(Mark::PromptStart);
+}
+
+/// A theme that puts its own `133;A` in `PS1` (oh-my-posh's `shell_integration`) leaves Marshell's plain mark out, and
+/// never the attested one.
+#[test]
+fn a_theme_prompt_mark_in_ps1_still_lets_the_shell_attest() {
+    let Some(sh) = bash_with_rc("PS1='\\[\\e]133;A\\e\\\\\\]themed$ '\n") else {
+        return;
+    };
+    exit_code_cycle(sh, "false\r", 1);
+    if command_on_path("zsh") {
+        let sh = Shell::start(profile("zsh", ShellFamily::Posix), |home| {
+            std::fs::write(home.join(".zshrc"), "PS1=$'%{\\e]133;A\\e\\\\%}themed%# '\n").unwrap();
+        });
+        exit_code_cycle(sh, "false\r", 1);
+    } else {
+        skipped("zsh");
+    }
+}
+
+/// A theme's own `133;C` in `PS0` must not leave the attested C out: the tab would sit at its prompt while a command
+/// runs.
+#[test]
+fn a_theme_command_mark_in_ps0_still_lets_the_shell_attest() {
+    let Some(sh) = bash_with_rc("PS0='\\e]133;C\\e\\\\'\n") else {
+        return;
+    };
+    exit_code_cycle(sh, "false\r", 1);
+    // A PS0 that starts with an expansion (Ubuntu's own does) still expands after ours, whose last `\` would
+    // otherwise escape its `$`.
+    let Some(mut sh) = bash_with_rc("x=ps0; PS0='<${x}-ran>'\n") else {
+        return;
+    };
+    sh.expect(Mark::PromptStart);
+    sh.type_line("false\r");
+    sh.expect(Mark::Executed);
+    sh.expect(Mark::Finished(Some(1)));
+    sh.expect_text("<ps0-ran>");
+}
+
+/// What a WSL distro's `/bin/sh` and the default user's bash do with the nonce (review 4.3): the dispatcher takes it out
+/// of the environment and hands it to the script on fd 9, so the shell's `/proc/$$/environ` never holds it, and
+/// `WSLENV` keeps the person's own entries before `MARSHELL_NONCE/u`. It runs the default distro, with `HOME` in a temp
+/// folder so no rc of the person's loads, and only when `MARSHELL_TEST_WSL=1` asks: it starts the distro's VM.
+#[cfg(windows)]
+#[test]
+fn wsl_hands_the_nonce_over_and_keeps_it_out_of_the_shells_environ() {
+    if std::env::var_os("MARSHELL_TEST_WSL").is_none_or(|v| v != "1") {
+        return skipped("WSL (set MARSHELL_TEST_WSL=1)");
+    }
+    let mut wsl = profile("wsl.exe", ShellFamily::Wsl);
+    wsl.env.push(("WSLENV".into(), "MARSHELL_TEST_KEEP/u".into()));
+    let mut sh = Shell::start_with(
+        wsl,
+        |_| {},
+        |argv, home| {
+            // `/mnt/<drive>/…`: the temp home as the distro sees it.
+            let win = home.to_string_lossy().replace('\\', "/");
+            let (drive, rest) = win.split_once(":/").unwrap();
+            let linux = format!("/mnt/{}/{rest}", drive.to_lowercase());
+            let sh_at = argv.iter().position(|a| a == "/bin/sh").unwrap();
+            argv.splice(
+                sh_at..sh_at,
+                [
+                    "/usr/bin/env".to_string(),
+                    format!("HOME={linux}"),
+                    "SHELL=/bin/bash".into(),
+                ],
+            );
+        },
+    );
+    // An attested prompt: the script got the nonce on fd 9.
+    sh.expect(Mark::PromptStart);
+    let nonce = nonce_of(&sh);
+    sh.type_line(&format!(
+        // `MARSHELL_NONCE_FD=9`, the flag, is there: `/proc/$$/environ` is the environment at exec, before the
+        // script unsets it.
+        "echo \"n=$(tr '\\0' '\\n' </proc/$$/environ | grep -c -e ^MARSHELL_NONCE= -e {nonce})\"\r"
+    ));
+    sh.expect_text("n=0");
+    sh.type_line("echo \"w=$WSLENV.\"\r");
+    sh.expect_text("w=MARSHELL_TEST_KEEP/u:MARSHELL_NONCE/u.");
+    // The descriptor is closed, so nothing the shell starts inherits it.
+    sh.type_line("[ -e /proc/$$/fd/9 ] || echo \"fd=$((4+5))-closed\"\r");
+    sh.expect_text("fd=9-closed");
+    sh.type_line(&posix_nonce_count(&nonce));
+    sh.expect_text("n=0");
 }
 
 #[test]

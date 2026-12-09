@@ -242,6 +242,7 @@ mod tests {
             record: None,
             classify: None,
             initial_command: None,
+            nonce: None,
         }
     }
 

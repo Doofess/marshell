@@ -3,6 +3,17 @@
 # It marks each prompt and command (OSC 133) and reports the folder (OSC 7), so Marshell can
 # show whether a command is running and how the last one ended.
 
+# First: the nonce Marshell gave this tab goes into a global no child inherits, and out of the environment. Only marks
+# that carry it (OSC 633) are this shell's own. WSL hands it over on fd 9. Your config ran before this, so what it started
+# had the variable (under WSL, the descriptor), and fish can't close fd 9 for itself: a known limit (#434).
+if set -q MARSHELL_NONCE_FD
+    read -g __marshell_nonce </dev/fd/9
+    set -e MARSHELL_NONCE_FD
+else if set -q MARSHELL_NONCE
+    set -g __marshell_nonce $MARSHELL_NONCE
+end
+set -e MARSHELL_NONCE
+
 if not set -q MARSHELL_SHELL_INTEGRATION
     set -g MARSHELL_SHELL_INTEGRATION 1
     set -g __marshell_status ''
@@ -13,18 +24,28 @@ if not set -q MARSHELL_SHELL_INTEGRATION
 
     function __marshell_preexec --on-event fish_preexec
         printf '\e]133;C\e\\'
+        if test -n "$__marshell_nonce"
+            printf '\e]633;C;%s\e\\' $__marshell_nonce
+        end
     end
 
+    # With a nonce the attested marks go first (D, the folder, A), so the plain folder report after them comes at the
+    # attested prompt, where Marshell drops it.
     function __marshell_prompt --on-event fish_prompt
+        # The path percent-encoded as UTF-8, so Marshell reads it back exactly and a folder name can't end the
+        # sequence early.
+        set -l url (string escape --style=url $PWD)
+        if test -n "$__marshell_nonce"
+            printf '\e]633;D;%s;%s\e\\\e]633;P;Cwd=%s;%s\e\\\e]633;A;%s\e\\' \
+                "$__marshell_status" $__marshell_nonce $url $__marshell_nonce $__marshell_nonce
+        end
         if test -n "$__marshell_status"
             printf '\e]133;D;%s\e\\' $__marshell_status
         else
             printf '\e]133;D\e\\'
         end
         set -g __marshell_status ''
-        # The path percent-encoded as UTF-8, so Marshell reads it back exactly and a folder name can't end the
-        # sequence early.
-        printf '\e]7;file://%s%s\e\\' $hostname (string escape --style=url $PWD)
+        printf '\e]7;file://%s%s\e\\' $hostname $url
         printf '\e]133;A\e\\'
     end
 end
