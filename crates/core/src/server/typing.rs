@@ -16,7 +16,8 @@
 //!   shares its console; its processes can be read (never in a WSL tab); and the system clock wasn't set since;
 //! - nothing was typed into the terminal since the shell last ran a command (its last attested C), Marshell's own line
 //!   included: it may still be on the line, and the Enter would run it;
-//! - the program asked for bracketed paste.
+//! - the program asked for bracketed paste. A shell that didn't (PowerShell under ConPTY) is refused: plain typed keys
+//!   can still be rewritten or read as commands at its prompt (a profile's printable-key handler, Vi command mode).
 //!
 //! The shell's checks and both writes run under one lock (`Session::write_at_prompt`). The text goes as a bracketed
 //! paste and Enter as a write of its own. Each write logs a line and pushes `TypedNotice` for the tab's notice.

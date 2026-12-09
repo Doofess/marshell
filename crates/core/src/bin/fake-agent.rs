@@ -23,11 +23,12 @@
 //!                                  the names end at a "-c" word, where a launch line starts
 //!   fake-agent capture-input <f>   read stdin raw, turn bracketed paste on (2004h), append every byte read to <f>
 //!   fake-agent capture-input-plain <f>  like capture-input, but never turns bracketed paste on; prints "plain-ready"
-//!   fake-agent attested-prompt <f> <nonce> [before|after <program> <args>]  stand in for a shell at its own prompt
-//!                                  (#411): read stdin raw, turn bracketed paste on, print the attested D and A marks
-//!                                  with <nonce>, print "prompt-ready", append every byte read to <f>. With "before",
-//!                                  first start <program> and wait 2 s; with "after", print a second prompt 1.5 s
-//!                                  later and start it just after that A
+//!   fake-agent attested-prompt <f> <nonce> [before|after <program> <args> | plain]  stand in for a shell at its own
+//!                                  prompt (#411): read stdin raw, turn bracketed paste on, print the attested D and A
+//!                                  marks with <nonce>, print "prompt-ready", append every byte read to <f>. With
+//!                                  "before", first start <program> and wait 2 s; with "after", print a second prompt
+//!                                  1.5 s later and start it just after that A; with "plain", never turn bracketed
+//!                                  paste on, as PowerShell under ConPTY doesn't
 //!   ssh-marshell-test <ssh args>   a copy under that name stands in for `ssh` (see `fake_ssh`)
 //!   fake-agent hidden <program> <args>  run <program> on a console of its own with no window (Windows'
 //!                                  CREATE_NO_WINDOW), as `Start-Process` runs one in another window; wait for it
@@ -465,7 +466,10 @@ fn main() {
                 start();
                 std::thread::sleep(std::time::Duration::from_secs(2));
             }
-            write!(out, "\x1b[?2004h\x1b]633;D;0;{nonce}\x1b\\\x1b]633;A;{nonce}\x1b\\$ ").unwrap();
+            if args.get(3).map(String::as_str) != Some("plain") {
+                write!(out, "\x1b[?2004h").unwrap();
+            }
+            write!(out, "\x1b]633;D;0;{nonce}\x1b\\\x1b]633;A;{nonce}\x1b\\$ ").unwrap();
             out.flush().unwrap();
             if args.get(3).map(String::as_str) == Some("after") {
                 // A later prompt, as after a command whose C mark was lost, then the program it left running.

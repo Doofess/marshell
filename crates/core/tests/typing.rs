@@ -233,6 +233,20 @@ async fn a_report_the_terminal_sends_by_itself_does_not_block() {
     assert_eq!(typed, Ok(()));
 }
 
+/// A shell that never asks for bracketed paste (PowerShell under ConPTY) is refused: plain typed keys can still be
+/// rewritten or read as commands at its prompt (a profile's printable-key handler, Vi command mode). The owner's ruling
+/// 14, which would type a plain line there, is held until a state-query design (2026-12-09).
+#[test]
+fn a_shell_without_bracketed_paste_is_refused() {
+    let tab = tab_with(|_| vec!["plain".to_string()], false);
+    assert!(!tab.session.bracketed_paste());
+    assert_eq!(
+        tab.st.type_line_for_tests("t1", InputFeature::ShellPanelCd, LINE),
+        Err(TypingRefusal::NoPaste)
+    );
+    assert_eq!(tab.typed_after(Duration::from_millis(300)), b"");
+}
+
 #[test]
 fn nothing_is_typed_with_the_toggle_off() {
     let tab = tab();
