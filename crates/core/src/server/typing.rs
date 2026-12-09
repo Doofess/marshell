@@ -76,6 +76,9 @@ pub enum Refusal {
     NotLive,
     /// Resume has no command for the tab: the core's own reason.
     NoCommand(String),
+    /// Resume has no folder to type its line for (the owner's ruling 17): the harness never reported where it worked,
+    /// or that folder can't be gone to. The reason.
+    Folder(String),
 }
 
 impl Refusal {
@@ -100,7 +103,7 @@ impl Refusal {
             Refusal::Ssh => "An ssh runs in the terminal.".into(),
             Refusal::Starting => "It is already starting.".into(),
             Refusal::NotLive => "Its harness still runs, or its shell has ended.".into(),
-            Refusal::NoCommand(reason) => reason.clone(),
+            Refusal::NoCommand(reason) | Refusal::Folder(reason) => reason.clone(),
         }
     }
 }
@@ -390,14 +393,35 @@ impl Typist {
         }
         // A Restart or a Resume that starts the tab meanwhile would put a new process under the line.
         let _claim = st.claim_start(tab).ok_or(Refusal::Starting)?;
+        let line = resume_line(&st, &info).await?;
         let tab = tab.to_string();
-        tokio::task::spawn_blocking(move || {
-            let line = super::outside::tab_resume_line(&st, &info).map_err(Refusal::NoCommand)?;
-            type_line(&st, &tab, InputFeature::ResumeHarness, &line)
-        })
+        tokio::task::spawn_blocking(move || type_line(&st, &tab, InputFeature::ResumeHarness, &line))
+            .await
+            .map_err(|e| Refusal::NoCommand(e.to_string()))?
+    }
+}
+
+/// Why Resume (b) has no folder when the harness never reported one.
+const NO_HARNESS_DIR: &str = "Its harness never said which folder it worked in, so Marshell can't tell where its \
+                              conversation is.";
+
+/// The line Resume (b) types for the tab's conversation (`resume_live`): in the folder the tab's harness last reported,
+/// where its conversation lives (the owner's ruling 17), never the launch folder. Refused when the harness never reported
+/// one, or when that folder is gone or can't be gone to (the side pane's guard, `folder_refusal`): never another folder.
+pub(super) async fn resume_line(st: &AppState, info: &SessionInfo) -> Result<String, Refusal> {
+    let dir = info
+        .agent
+        .as_deref()
+        .and_then(|agent| st.registry().harness_dir(&info.tab_id, agent))
+        .ok_or_else(|| Refusal::Folder(NO_HARNESS_DIR.into()))?;
+    // The folder came from a hook: it goes through the side pane's guard before a line goes to it.
+    if let Some(reason) = super::history::folder_refusal(st, Some(&info.profile_id), &dir, "Resume").await {
+        return Err(Refusal::Folder(reason));
+    }
+    let (st, info) = (st.clone(), info.clone());
+    tokio::task::spawn_blocking(move || super::outside::tab_resume_line(&st, &info, &dir).map_err(Refusal::NoCommand))
         .await
         .map_err(|e| Refusal::NoCommand(e.to_string()))?
-    }
 }
 
 #[cfg(test)]

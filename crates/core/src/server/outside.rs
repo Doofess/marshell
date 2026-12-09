@@ -115,10 +115,14 @@ fn tab_plan(st: &AppState, info: &SessionInfo, purpose: Purpose) -> Result<Plan,
     })
 }
 
-/// The line "Copy resume command" copies for the tab's conversation. Resume on a live tab whose harness exited types it
-/// at the shell's prompt (`typing::Typist::resume_live`, #411). Blocking: it reads the History index.
-pub(super) fn tab_resume_line(st: &AppState, info: &SessionInfo) -> Result<String, String> {
-    let plan = tab_plan(st, info, Purpose::Copy)?;
+/// The line "Copy resume command" copies for the tab's conversation, going to `dir` first: Resume on a live tab whose
+/// harness exited types it at the shell's prompt, in the folder the harness last reported (`typing::resume_line`, #411,
+/// the owner's ruling 17). Blocking: it reads the History index.
+pub(super) fn tab_resume_line(st: &AppState, info: &SessionInfo, dir: &str) -> Result<String, String> {
+    let plan = Plan {
+        cwd: dir.to_string(),
+        ..tab_plan(st, info, Purpose::Copy)?
+    };
     command_of(st, &plan).map(|command| command.command)
 }
 

@@ -619,6 +619,12 @@ impl AppState {
     ) -> Result<(), TypingRefusal> {
         typing::type_line(self, tab, feature, line)
     }
+    /// The line Resume (b) would type into `tab` (`Typist::resume_live`), without typing it, for tests of where it goes.
+    #[doc(hidden)]
+    pub async fn resume_line_for_tests(&self, tab: &str) -> Result<String, TypingRefusal> {
+        let info = self.registry().row(tab).ok_or(TypingRefusal::NoTerminal)?;
+        typing::resume_line(self, &info).await
+    }
     /// The lines Marshell types into tabs from now on (`typing::type_line`), for `/v1/events`.
     pub fn typed_notices(&self) -> tokio::sync::broadcast::Receiver<marshell_protocol::api::TypedNotice> {
         self.0.typed.subscribe()
