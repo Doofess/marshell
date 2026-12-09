@@ -33,7 +33,8 @@ const MAX_CHARS: usize = 4000;
 /// it. The shell prints the A before the core reads it (later still while the window is behind on the output), and
 /// Windows may stamp a start a timer tick early, so a process started just after the A can carry a time before the
 /// core's. In doubt the write is refused: a program started in the second before the prompt that still runs (a GUI app)
-/// blocks until the next prompt.
+/// blocks until the next prompt. It never reaches back past the moment the core read the shell's first attested mark:
+/// a process started before that is part of the shell's own start.
 pub(crate) const STARTED_MARGIN: Duration = Duration::from_secs(1);
 
 /// Why Marshell didn't type. Each is a sentence the window can show.
@@ -164,7 +165,12 @@ fn check_shell(
     let Some(tree) = tree else {
         return Err(Refusal::Unreadable);
     };
+    // The margin doesn't reach back past the shell's first attested mark: what started before it is the shell's own
+    // start (Git Bash's launcher starts the real bash), never a program run from one of its prompts.
     let since = prompt_at.checked_sub(STARTED_MARGIN).ok_or(Refusal::Unreadable)?;
+    let since = reading
+        .attested_at
+        .map_or(since, |first| since.max(first.min(prompt_at)));
     if tree.iter().any(|p| p.started.is_none_or(|started| started >= since)) {
         return Err(Refusal::Started);
     }
@@ -307,6 +313,7 @@ mod tests {
     fn reading(prompt_at: Option<SystemTime>) -> PromptReading {
         PromptReading {
             prompt_at,
+            attested_at: Some(at(0)),
             bracketed: true,
             exited: false,
             frozen: false,
@@ -489,6 +496,21 @@ mod tests {
                 "{started:?}"
             );
         }
+    }
+
+    /// Git Bash's `bin\bash.exe` starts the real shell as its child, a moment before that shell's first prompt. A
+    /// process started before the shell first attested a mark is part of the shell's own start, so the margin doesn't
+    /// reach back past it; one started after it, within the margin, still refuses.
+    #[test]
+    fn a_process_of_the_shells_own_start_does_not_block_its_first_prompt() {
+        let first = PromptReading {
+            attested_at: Some(at(10) - STARTED_MARGIN / 4),
+            ..reading(Some(at(10)))
+        };
+        let shell = [process(8, "bash", Some(at(10) - STARTED_MARGIN / 2))];
+        assert_eq!(check_shell(&first, Some(&shell), &no_ssh), Ok(()));
+        let since = [process(9, "python", Some(at(10) - STARTED_MARGIN / 8))];
+        assert_eq!(check_shell(&first, Some(&since), &no_ssh), Err(Refusal::Started));
     }
 
     #[test]

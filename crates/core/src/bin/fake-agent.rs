@@ -26,7 +26,8 @@
 //!   fake-agent attested-prompt <f> <nonce> [before|after <program> <args>]  stand in for a shell at its own prompt
 //!                                  (#411): read stdin raw, turn bracketed paste on, print the attested D and A marks
 //!                                  with <nonce>, print "prompt-ready", append every byte read to <f>. With "before",
-//!                                  first start <program> and wait 2 s; with "after", start it just after the A
+//!                                  first start <program> and wait 2 s; with "after", print a second prompt 1.5 s
+//!                                  later and start it just after that A
 //!   ssh-marshell-test <ssh args>   a copy under that name stands in for `ssh` (see `fake_ssh`)
 //!   fake-agent hidden <program> <args>  run <program> on a console of its own with no window (Windows'
 //!                                  CREATE_NO_WINDOW), as `Start-Process` runs one in another window; wait for it
@@ -467,6 +468,10 @@ fn main() {
             write!(out, "\x1b[?2004h\x1b]633;D;0;{nonce}\x1b\\\x1b]633;A;{nonce}\x1b\\$ ").unwrap();
             out.flush().unwrap();
             if args.get(3).map(String::as_str) == Some("after") {
+                // A later prompt, as after a command whose C mark was lost, then the program it left running.
+                std::thread::sleep(std::time::Duration::from_millis(1500));
+                write!(out, "\x1b]633;D;0;{nonce}\x1b\\\x1b]633;A;{nonce}\x1b\\$ ").unwrap();
+                out.flush().unwrap();
                 start();
             }
             write!(out, "prompt-ready").unwrap();

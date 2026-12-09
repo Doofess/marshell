@@ -641,6 +641,38 @@ fn bash_reports_prompt_running_and_exit() {
     exit_code_cycle(sh, "false\r", 1);
 }
 
+/// #411: the guarded write ("Allow Marshell to Input") types into Git Bash at its own attested prompt, and the shell runs
+/// the pasted line, at its first prompt and at a later one. Git Bash's `bin\bash.exe` starts the real bash as its child a
+/// moment before the first prompt: that process is the shell's own start, never one run since a prompt. Windows only:
+/// elsewhere the gate can't read the shell's processes, so it refuses.
+#[cfg(windows)]
+#[test]
+fn bash_runs_a_line_typed_at_its_attested_prompt() {
+    let Some(bash) = bash() else {
+        return skipped("bash");
+    };
+    let mut sh = Shell::start(profile(&bash, ShellFamily::Posix), |_| {});
+    let home = tempfile::tempdir().unwrap();
+    let st = marshell_core::server::AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new());
+    st.typist_for_tests().set_allow_input(true).unwrap();
+    st.insert_session(sh.session.clone());
+    let feature = marshell_protocol::api::InputFeature::ShellPanelCd;
+    for (line, out) in [
+        ("echo first-$((400+11))", "first-411"),
+        ("echo marker-$((400+11))", "marker-411"),
+    ] {
+        sh.expect(Mark::PromptStart);
+        // Readline asks for bracketed paste once it reads the line, just after the prompt.
+        let deadline = Instant::now() + TIMEOUT;
+        while !sh.session.bracketed_paste() {
+            assert!(Instant::now() < deadline, "no bracketed paste: {}", sh.text());
+            sh.read_some();
+        }
+        assert_eq!(st.type_line_for_tests("t", feature, line), Ok(()), "{line}");
+        sh.expect_text(out);
+    }
+}
+
 #[test]
 fn zsh_reports_prompt_running_and_exit() {
     if !command_on_path("zsh") {

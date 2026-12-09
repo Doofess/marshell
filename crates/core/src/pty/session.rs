@@ -78,6 +78,8 @@ pub struct PromptReading {
     /// When the core read the shell's last attested A, if the last change of what the shell is doing was one (#434's
     /// nonce). None for any other state, and for a tab whose shell has never attested its marks (the old rules).
     pub prompt_at: Option<SystemTime>,
+    /// When the core read the shell's first attested mark (`Mark::Attested`). None before it.
+    pub attested_at: Option<SystemTime>,
     /// The program asked for bracketed paste (DECSET 2004).
     pub bracketed: bool,
     pub exited: bool,
@@ -266,6 +268,8 @@ struct CommandTrack {
     /// When the core read the A that put `state` at Prompt, on the system clock (#411). Cleared by a C and by the
     /// shell's first attested mark.
     prompt_at: Option<SystemTime>,
+    /// When the core read the shell's first attested mark (#411): what started before it is the shell's own start.
+    attested_at: Option<SystemTime>,
 }
 
 impl CommandTrack {
@@ -654,6 +658,7 @@ impl Session {
                 // forgotten, a reading taken before is stale, and only an attested C counts as a command run.
                 Mark::Attested => {
                     track.attested = true;
+                    track.attested_at = Some(SystemTime::now());
                     track.state = ShellState::Unknown;
                     track.prompt_at = None;
                     track.ever_executed = false;
@@ -798,6 +803,7 @@ impl Session {
             prompt_at: track
                 .prompt_at
                 .filter(|_| track.attested && track.state == ShellState::Prompt),
+            attested_at: track.attested_at,
             bracketed: self.bracketed_paste(),
             exited: self.exited.load(Ordering::SeqCst),
             frozen: self.is_frozen(),

@@ -259,6 +259,24 @@ fn an_administrator_tab_is_refused() {
     assert_eq!(tab.typed_after(Duration::from_millis(300)), b"");
 }
 
+/// A permission request held for the tab waits on the person: typing would answer it.
+#[test]
+fn a_held_tab_is_refused() {
+    let tab = tab();
+    let (hold, _answer) = tab
+        .st
+        .holds()
+        .open(Some("t1".into()), "claude".into(), serde_json::json!({}));
+    assert_eq!(
+        tab.st.type_line_for_tests("t1", InputFeature::ShellPanelCd, LINE),
+        Err(TypingRefusal::Held)
+    );
+    assert_eq!(tab.typed_after(Duration::from_millis(300)), b"");
+    // The refusal leaves the request held: nothing answered it.
+    assert!(tab.st.holds().has_tab("t1"));
+    drop(hold);
+}
+
 #[test]
 fn a_line_with_a_control_character_is_refused() {
     let tab = tab();
