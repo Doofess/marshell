@@ -13,7 +13,7 @@ use axum::http::{Request, StatusCode, header};
 use marshell_core::pty::{Pull, Session, ShellState, SpawnNonce, SpawnSpec};
 use marshell_core::registry::Relaunch;
 use marshell_core::server::{AppState, TypingRefusal, router};
-use marshell_protocol::api::{InputFeature, LiveState, LiveStatus, TypedNotice};
+use marshell_protocol::api::{InputFeature, LiveState, LiveStatus, Profile, ShellFamily, TypedNotice};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -60,13 +60,23 @@ impl Tab {
 }
 
 /// A tab running the stand-in shell, at its attested prompt, with `extra` after its nonce (`before` or `after` and a
-/// program to start). `elevated` marks it an administrator tab. The toggle is on.
+/// program to start). `elevated` marks it an administrator tab. The toggle is on, and the tab's profile is a POSIX
+/// shell's.
 fn tab_with(extra: impl FnOnce(&Path) -> Vec<String>, elevated: bool) -> Tab {
-    tab_spawned(extra, elevated, None)
+    tab_spawned(extra, elevated, None, Some(ShellFamily::Posix))
 }
 
-/// `tab_with`, the nonce carried into WSL by `wslenv` as a WSL tab's is (`SpawnNonce::wslenv`).
-fn tab_spawned(extra: impl FnOnce(&Path) -> Vec<String>, elevated: bool, wslenv: Option<&str>) -> Tab {
+/// The tab's profile, which names the shell's family: the stand-in's own program file is no shell's.
+const PROFILE: &str = "stand-in";
+
+/// `tab_with`, the nonce carried into WSL by `wslenv` as a WSL tab's is (`SpawnNonce::wslenv`), and the tab's profile
+/// (`PROFILE`) of `family`: none at all with `None`.
+fn tab_spawned(
+    extra: impl FnOnce(&Path) -> Vec<String>,
+    elevated: bool,
+    wslenv: Option<&str>,
+    family: Option<ShellFamily>,
+) -> Tab {
     common::tie_children_to_test();
     let home = tempfile::tempdir().unwrap();
     let folder = tempfile::tempdir().unwrap();
@@ -75,12 +85,26 @@ fn tab_spawned(extra: impl FnOnce(&Path) -> Vec<String>, elevated: bool, wslenv:
         folder.path().join(format!("{SSH}.exe")),
     )
     .unwrap();
+    let profiles = family
+        .map(|family| Profile {
+            id: PROFILE.into(),
+            name: "Stand-in".into(),
+            command: vec![env!("CARGO_BIN_EXE_fake-agent").into()],
+            family,
+            cwd: None,
+            env: Vec::new(),
+            shell_integration: true,
+            terminal_theme: None,
+            detected: true,
+        })
+        .into_iter()
+        .collect();
     let st = AppState::new(
         common::TOKEN.into(),
         common::PORT,
         vec![common::ORIGIN.into()],
         home.path().to_path_buf(),
-        Vec::new(),
+        profiles,
     )
     .with_ssh(SSH);
     st.typist_for_tests().set_allow_input(true).unwrap();
@@ -120,7 +144,7 @@ fn tab_spawned(extra: impl FnOnce(&Path) -> Vec<String>, elevated: bool, wslenv:
     st.registry().reserve(
         "t1",
         Relaunch {
-            profile_id: "stand-in".into(),
+            profile_id: PROFILE.into(),
             agent: None,
             cwd: folder.path().to_string_lossy().into_owned(),
             mode: None,
@@ -307,8 +331,8 @@ async fn a_reply_to_the_shells_own_query_does_not_block() {
 }
 
 /// A shell that never asks for bracketed paste (PowerShell under ConPTY) is refused: plain typed keys can still be
-/// rewritten or read as commands at its prompt (a profile's printable-key handler, Vi command mode). The owner's ruling
-/// 14, which would type a plain line there, is held until a state-query design (2026-12-09).
+/// rewritten or read as commands at its prompt (a profile's printable-key handler, Vi command mode). The owner withdrew
+/// ruling 14, which would have typed a plain line there, on 2026-12-09: such a shell stays refused until #450.
 #[test]
 fn a_shell_without_bracketed_paste_is_refused() {
     let tab = tab_with(|_| vec!["plain".to_string()], false);
@@ -342,6 +366,29 @@ fn bracketed_paste_left_on_from_before_the_prompt_is_refused() {
         Err(TypingRefusal::NoPaste)
     );
     assert_eq!(tab.typed_after(Duration::from_millis(300)), b"");
+}
+
+/// Fix round 3, finding 1: whoever prints `ESC[?2004h` after a PowerShell or cmd prompt's attested A (a prompt
+/// function or theme, a background job's `[Console]::Write`, a program that has since exited), the shell itself never
+/// reads a bracketed paste: a PowerShell or cmd tab is refused by its family, read from its profile, whatever the mode
+/// reading says. A tab whose profile can't be found can't be placed, and is refused too.
+#[test]
+fn a_powershell_or_cmd_tab_is_refused_whatever_its_mode_says() {
+    for (family, refusal) in [
+        (Some(ShellFamily::PowerShell), TypingRefusal::NoPaste),
+        (Some(ShellFamily::Cmd), TypingRefusal::NoPaste),
+        (None, TypingRefusal::Unreadable),
+    ] {
+        let tab = tab_spawned(|_| Vec::new(), false, None, family);
+        // The stand-in printed its attested A, then `ESC[?2004h`: the mode reading says it takes a paste.
+        assert!(tab.session.bracketed_paste(), "{family:?}");
+        assert_eq!(
+            tab.st.type_line_for_tests("t1", InputFeature::ResumeHarness, LINE),
+            Err(refusal),
+            "{family:?}"
+        );
+        assert_eq!(tab.typed_after(Duration::from_millis(300)), b"", "{family:?}");
+    }
 }
 
 #[test]
@@ -419,7 +466,12 @@ fn an_interactive_ssh_in_the_background_is_refused() {
 /// since the prompt nor an ssh can be ruled out there.
 #[test]
 fn a_wsl_tab_is_refused() {
-    let tab = tab_spawned(|_| Vec::new(), false, Some("MARSHELL_NONCE/u"));
+    let tab = tab_spawned(
+        |_| Vec::new(),
+        false,
+        Some("MARSHELL_NONCE/u"),
+        Some(ShellFamily::Posix),
+    );
     assert_eq!(
         tab.st.type_line_for_tests("t1", InputFeature::ResumeHarness, LINE),
         Err(TypingRefusal::Unreadable)

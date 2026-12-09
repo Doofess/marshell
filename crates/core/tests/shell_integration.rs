@@ -641,15 +641,17 @@ fn bash_reports_prompt_running_and_exit() {
     exit_code_cycle(sh, "false\r", 1);
 }
 
-/// A core with "Allow Marshell to Input" on and `sh` as its tab `t`, with a row as every tab has (#411).
+/// A core with "Allow Marshell to Input" on and `sh`, started from `profile`, as its tab `t`, with a row as every tab
+/// has (#411). The gate reads the tab's family from its profile.
 #[cfg(windows)]
-fn typing_state(sh: &Shell, home: &Path) -> marshell_core::server::AppState {
-    let st = marshell_core::server::AppState::new("t".into(), 1, Vec::new(), home.to_path_buf(), Vec::new());
+fn typing_state(sh: &Shell, profile: Profile, home: &Path) -> marshell_core::server::AppState {
+    let id = profile.id.clone();
+    let st = marshell_core::server::AppState::new("t".into(), 1, Vec::new(), home.to_path_buf(), vec![profile]);
     st.typist_for_tests().set_allow_input(true).unwrap();
     st.registry().reserve(
         "t",
         marshell_core::registry::Relaunch {
-            profile_id: "test".into(),
+            profile_id: id,
             agent: None,
             cwd: home.to_string_lossy().into_owned(),
             mode: None,
@@ -674,7 +676,7 @@ fn bash_runs_a_line_typed_at_its_attested_prompt() {
     };
     let mut sh = Shell::start(profile(&bash, ShellFamily::Posix), |_| {});
     let home = tempfile::tempdir().unwrap();
-    let st = typing_state(&sh, home.path());
+    let st = typing_state(&sh, profile(&bash, ShellFamily::Posix), home.path());
     let feature = marshell_protocol::api::InputFeature::ResumeHarness;
     for (line, out) in [
         ("echo first-$((400+11))", "first-411"),
@@ -702,7 +704,7 @@ fn bash_counts_a_focus_report_at_its_prompt_as_typed() {
     };
     let mut sh = Shell::start(profile(&bash, ShellFamily::Posix), |_| {});
     let home = tempfile::tempdir().unwrap();
-    let st = typing_state(&sh, home.path());
+    let st = typing_state(&sh, profile(&bash, ShellFamily::Posix), home.path());
     sh.expect(Mark::PromptStart);
     let deadline = Instant::now() + TIMEOUT;
     while !sh.session.bracketed_paste() {

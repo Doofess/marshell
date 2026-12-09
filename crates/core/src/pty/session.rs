@@ -80,11 +80,16 @@ pub struct PromptReading {
     pub at_prompt: bool,
     /// When the core read the shell's first attested mark (`Mark::Attested`). None before it.
     pub attested_at: Option<SystemTime>,
-    /// The system clock when this reading was taken: with `since_attested`, it tells whether the clock was set since the
-    /// first attested mark was read, which would move every start time against it.
+    /// When the core read the shell's latest attested A, or its first attested mark until one comes: the clocks are
+    /// anchored anew at each (#411, fix round 3, finding 2). None before the first attested mark.
+    pub anchored_at: Option<SystemTime>,
+    /// The system clock when this reading was taken: with `since_anchored`, it tells whether the clock was set since
+    /// `anchored_at`, which would move every start time against it.
     pub read_at: SystemTime,
     /// How long since `attested_at`, on the monotonic clock.
     pub since_attested: Option<Duration>,
+    /// How long since `anchored_at`, on the monotonic clock.
+    pub since_anchored: Option<Duration>,
     /// The shell asked for bracketed paste (DECSET 2004) after its latest attested A, and the screen still has it on
     /// (`Osc133Scanner::paste_since_prompt`).
     pub bracketed: bool,
@@ -334,6 +339,9 @@ struct CommandTrack {
     attested_at: Option<SystemTime>,
     /// `attested_at` on the monotonic clock, read with it.
     attested_mono: Option<Instant>,
+    /// When the core read the shell's latest attested A, or its first attested mark until one comes, on both clocks
+    /// (#411, fix round 3, finding 2): a clock set since an earlier one refuses only until the shell's next prompt.
+    anchored_at: Option<(SystemTime, Instant)>,
 }
 
 impl CommandTrack {
@@ -727,6 +735,10 @@ impl Session {
                     track.line_watch_epoch = None;
                     if *mark == Mark::PromptStart {
                         track.state = ShellState::Prompt;
+                        // Only an attested A: a plain one comes before the shell attests, or from anyone after.
+                        if track.attested {
+                            track.anchored_at = Some((SystemTime::now(), Instant::now()));
+                        }
                     }
                 }
                 Mark::CommandStart => {}
@@ -734,8 +746,10 @@ impl Session {
                 // forgotten, a reading taken before is stale, and only an attested C counts as a command run.
                 Mark::Attested => {
                     track.attested = true;
-                    track.attested_at = Some(SystemTime::now());
-                    track.attested_mono = Some(Instant::now());
+                    let now = (SystemTime::now(), Instant::now());
+                    track.attested_at = Some(now.0);
+                    track.attested_mono = Some(now.1);
+                    track.anchored_at = Some(now);
                     track.state = ShellState::Unknown;
                     track.ever_executed = false;
                     track.epoch += 1;
@@ -893,11 +907,16 @@ impl Session {
         let track = self.command.lock().unwrap();
         // The output lock after the command lock: nothing takes them the other way round (`ingest` drops the output
         // lock before it folds the marks).
+        let mono = Instant::now();
         let reading = PromptReading {
             at_prompt: track.attested && track.state == ShellState::Prompt,
             attested_at: track.attested_at,
+            anchored_at: track.anchored_at.map(|(at, _)| at),
             read_at: SystemTime::now(),
-            since_attested: track.attested_mono.map(|at| at.elapsed()),
+            // Both from one reading of the monotonic clock, so their difference is the time from the first mark to the
+            // anchor exactly.
+            since_attested: track.attested_mono.map(|at| mono.saturating_duration_since(at)),
+            since_anchored: track.anchored_at.map(|(_, at)| mono.saturating_duration_since(at)),
             bracketed: self.paste_since_prompt(),
             exited: self.exited.load(Ordering::SeqCst),
             frozen: self.is_frozen(),
@@ -1624,12 +1643,22 @@ mod tests {
         assert!(seen(&s).at_prompt);
         s.ingest(format!("\x1b]633;C;{NONCE}\x1b\\").as_bytes());
         assert!(!seen(&s).at_prompt);
+        // The first attested mark (the D) anchors the clocks, and the attested A after it anew; until the next attested
+        // A they stay there.
+        assert!(reading.anchored_at.is_some_and(|at| Some(at) >= reading.attested_at));
+        std::thread::sleep(Duration::from_millis(30));
         s.ingest(b"\x1b]133;A\x1b\\remote$ ");
         assert!(!seen(&s).at_prompt);
+        assert_eq!(seen(&s).anchored_at, reading.anchored_at, "a plain A anchors nothing");
+        let before_a = std::time::SystemTime::now();
         s.ingest(format!("\x1b]633;D;0;{NONCE}\x1b\\\x1b]633;A;{NONCE}\x1b\\$ ").as_bytes());
-        assert!(seen(&s).at_prompt);
-        // The first attested mark's time stays the one the core first read.
-        assert_eq!(seen(&s).attested_at, reading.attested_at);
+        let again = seen(&s);
+        assert!(again.at_prompt);
+        // The first attested mark's time stays the one the core first read, and the clocks are anchored anew at each
+        // attested A (fix round 3, finding 2): a clock set since is read against the latest prompt.
+        assert_eq!(again.attested_at, reading.attested_at);
+        assert!(again.anchored_at.is_some_and(|at| at >= before_a));
+        assert!(again.since_anchored < again.since_attested);
         s.write_at_prompt(|_: &PromptReading| Ok::<(), ()>(()), || (), "cd 'C:\\x'")
             .unwrap();
         assert_eq!(rx.try_recv().unwrap(), b"\x1b[200~cd 'C:\\x'\x1b[201~".to_vec());
