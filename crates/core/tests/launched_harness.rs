@@ -527,9 +527,9 @@ async fn resume_into_a_launched_tabs_leftover_shell_needs_an_attested_prompt() {
     stop(&f.state, &tab);
     assert_eq!(off, Err(marshell_core::server::TypingRefusal::Off));
     assert_eq!(token_resume, StatusCode::CONFLICT);
-    let line = line.unwrap();
-    assert!(line.starts_with(&format!("cd /d \"{worked_text}\" && ")), "{line}");
-    assert_eq!(on, Err(marshell_core::server::TypingRefusal::NotAtPrompt));
+    // #450: Command Prompt has no input keys, so Resume has no line for it.
+    assert_eq!(line, Err(marshell_core::server::TypingRefusal::NoInput(None)));
+    assert_eq!(on, Err(marshell_core::server::TypingRefusal::NoInput(None)));
     assert_eq!(
         gone,
         Err(marshell_core::server::TypingRefusal::Folder(format!(
@@ -539,6 +539,87 @@ async fn resume_into_a_launched_tabs_leftover_shell_needs_an_attested_prompt() {
     assert_eq!(still_exited, Some(false), "a refused Resume started nothing");
     assert_eq!(restart, StatusCode::OK);
     assert_eq!(restarted, Some(true));
+}
+
+/// #450, the owner-level criterion: Resume types its line into the shell a supported harness left behind, after a
+/// session in which the person typed into the harness, in Windows PowerShell 5.1 and PowerShell 7 (WSL bash comes with
+/// #450's bash stage). The harness is the stand-in, launched in a tab started with "Allow Marshell to Input" on: in Plan
+/// it reads the person's lines (`fake-agent echo`) until they type `exit`. It reports a folder whose name holds a space,
+/// a `'` and a `‘`, as a harness's hook does. Resume (`Typist::resume_live`) then builds its line and types it: its
+/// resume words run the stand-in by its absolute path as `fake-agent cwd`, which prints the folder it runs in.
+#[tokio::test]
+async fn resume_types_its_line_into_the_powershell_a_harness_left_after_the_person_typed_into_it() {
+    let shells: Vec<Profile> = integrated_shells(&std::env::temp_dir())
+        .into_iter()
+        .filter(|p| p.family == ShellFamily::PowerShell)
+        .collect();
+    assert!(!shells.is_empty(), "Windows PowerShell is always there");
+    for profile in shells {
+        let (f, _) = leftover_fixture(|home| {
+            integrated_shells(home)
+                .into_iter()
+                .filter(|p| p.id == profile.id)
+                .collect()
+        });
+        let agents = f._home.path().join("agents.json");
+        let mut doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&agents).unwrap()).unwrap();
+        doc["agents"][0]["modes"]["plan"] = serde_json::json!(["echo"]);
+        doc["agents"][0]["continue"] = serde_json::json!(["cwd"]);
+        std::fs::write(&agents, doc.to_string()).unwrap();
+        let typist = f.state.typist_for_tests();
+        typist.set_allow_input(true).unwrap();
+        let tab = create(&f, &profile.id, "plan", serde_json::json!({})).await;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while f.state.registry().harness_running(&tab) != Some(true) {
+            assert!(Instant::now() < deadline, "{}: the harness never ran", profile.id);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let worked = f.work.path().join("it's a \u{2018}dir\u{2019}");
+        std::fs::create_dir(&worked).unwrap();
+        let worked_text = worked.to_string_lossy().into_owned();
+        f.state.registry().report_harness(
+            &tab,
+            marshell_core::registry::HarnessReport::Running {
+                agent: "stand-in",
+                session_id: None,
+                dir: Some(&worked_text),
+            },
+        );
+        let session = f.state.session(&tab).unwrap();
+        session.write_input(b"hello harness\r".to_vec());
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !screen(&f.state, &tab).contains("got:hello harness") {
+            assert!(
+                Instant::now() < deadline,
+                "{}: the harness never read the person's line: {}",
+                profile.id,
+                screen(&f.state, &tab)
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        session.write_input(b"exit\r".to_vec());
+        let (_, exited) = follow(&f.state, &tab, Duration::from_secs(20)).await;
+        let prompt = leftover_prompt(&f, &profile, &tab).await;
+        // The prompt drawn and PSReadLine reading, then the window's focus moves to the Resume button and back.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        session.write_input(b"\x1b[O".to_vec());
+        session.write_input(b"\x1b[I".to_vec());
+        let resumed = typist.resume_live(&tab).await;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while resumed.is_ok() && !screen(&f.state, &tab).contains("it's a ") && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let text = screen(&f.state, &tab);
+        stop(&f.state, &tab);
+        assert!(exited, "{}: the harness never read as exited; {text:?}", profile.id);
+        assert!(prompt, "{}: no prompt after the harness; {text:?}", profile.id);
+        assert_eq!(resumed, Ok(()), "{}: {text}", profile.id);
+        assert!(
+            text.contains("it's a "),
+            "{}: Resume's line never ran in the harness's folder: {text}",
+            profile.id
+        );
+    }
 }
 
 /// #411, the owner's ruling 17: a harness that never reported where it worked leaves no folder its conversation is

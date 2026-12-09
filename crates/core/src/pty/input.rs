@@ -1,0 +1,64 @@
+//! Marshell's input keys (#450, ADR 0007): how the guarded write asks a shell at its prompt whether its line is empty and
+//! ready, has the shell put Marshell's line in, and has it run that line, each through a key only Marshell's
+//! integration binds and each answered by the shell with the tab's nonce (`Mark::InputReply`).
+//!
+//! The keys are VT input. ConPTY turns them into the console keys PSReadLine binds (Ctrl+Shift+F9 to F12); a POSIX
+//! shell's line editor binds the same sequences. Every one is answered `ESC ] 633 ; Q ; <seq> ; <state> ; <nonce> ST`,
+//! `seq` counting the shell's answers.
+
+use std::path::Path;
+
+/// Asks whether the line is empty and ready: `ready`, or `no-<reason>`.
+pub const KEY_QUERY: &[u8] = b"\x1b[20;6~";
+/// Reads and deletes the one-shot file, and inserts its line: `inserted`, or `no-<reason>`.
+pub const KEY_INSERT: &[u8] = b"\x1b[21;6~";
+/// Runs the inserted line, only if the insert armed it and the line is unchanged: `accepted`, or `no-<reason>`.
+pub const KEY_ACCEPT: &[u8] = b"\x1b[23;6~";
+/// Takes the armed line out again, only if it is unchanged: `aborted`, or `no-<reason>`.
+pub const KEY_ABORT: &[u8] = b"\x1b[24;6~";
+
+/// The answers that let the write go on, one per step.
+pub const READY: &str = "ready";
+pub const INSERTED: &str = "inserted";
+pub const ACCEPTED: &str = "accepted";
+
+/// Why the shell didn't take Marshell's line (`Session::type_at_prompt`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InputRefusal {
+    /// The shell's latest attested prompt didn't offer the keys (`MarshellInput=1`): cmd, a shell whose integration
+    /// didn't load or is older, PSReadLine missing or replaced. With the reason the shell gave, if it gave one.
+    NotOffered(Option<String>),
+    /// The offer was spent: a write at this prompt already went past its query, or timed out. Only the shell's next
+    /// attested prompt offers the keys again.
+    Spent,
+    /// The tab started without the one-shot file (the toggle was off then), so no line can reach the shell.
+    NoFile,
+    /// The shell answered with a refusal, `no-<reason>` as it said it.
+    Answer(String),
+    /// The shell didn't answer in time.
+    Timeout,
+    /// An attested A or C came between the query and the answer: the shell ran something meanwhile.
+    Moved,
+    /// The one-shot file couldn't be written.
+    Write(String),
+}
+
+/// Writes the one-shot file the insert key reads: the seq its answer will carry, then the line, UTF-8 with no BOM.
+/// Created new, readable by the user alone (0600 on unix; on Windows it inherits the home's owner-only ACL,
+/// `private::secure_home`). A file left from an earlier write is removed first.
+pub(crate) fn write_one_shot(path: &Path, seq: u64, line: &str) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        crate::store::create_private_dir(dir).map_err(std::io::Error::other)?;
+    }
+    match std::fs::remove_file(path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    crate::store::write_new_private_file(path, format!("{seq}\n{line}").as_bytes())
+}
+
+/// Removes the one-shot file, if the shell didn't: after any answer to the insert but `inserted`, and on a timeout.
+pub(crate) fn remove_one_shot(path: &Path) {
+    let _ = std::fs::remove_file(path);
+}
