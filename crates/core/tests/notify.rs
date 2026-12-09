@@ -259,6 +259,7 @@ async fn ending_the_core_kills_its_harnesses_without_a_stopped_notice() {
             record: None,
             classify: None,
             initial_command: None,
+            nonce: None,
         },
     )
     .unwrap();

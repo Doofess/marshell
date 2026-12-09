@@ -45,6 +45,54 @@ pub struct Applied {
     pub argv: Vec<String>,
     /// Set after the profile's own env, so these win.
     pub env: Vec<(String, String)>,
+    /// The nonce this start's script attests the shell's own marks with (#434), and the variables that carry it to the
+    /// script. None for cmd, which has no script to read one. Kept apart from `env`: a start that runs no script (a
+    /// script tab's shell) must not hand it on.
+    pub nonce: Option<Nonce>,
+}
+
+/// A per-start random value only the shell's own marks carry (the owner's ruling of 2026-12-09, #434), so a remote
+/// shell, a server's banner or a `cat`-ed file can't print a prompt mark that passes for the shell's. 128 bits as 32 hex
+/// characters, one per start, as the harness end mark's secret is.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Nonce {
+    pub value: String,
+    /// `MARSHELL_NONCE`, which the script reads and clears before anything else runs, and for WSL the `WSLENV` that
+    /// lets it into the distro. Set after every other variable of the start.
+    pub env: Vec<(String, String)>,
+}
+
+impl std::fmt::Debug for Nonce {
+    // Never in a log or a panic message: the value is the whole of the check.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Nonce(..)")
+    }
+}
+
+/// A new nonce, and the variables that carry it into a shell of `kind` (WSL's through `WSLENV`, after the person's own
+/// entries). None for cmd.
+fn nonce_for(kind: Kind, profile: &Profile, outer_env: &dyn Fn(&str) -> Option<String>) -> Option<Nonce> {
+    if kind == Kind::Cmd {
+        return None;
+    }
+    let name = marshell_protocol::brand::env_var("NONCE");
+    let value = crate::auth::random_hex(16);
+    let mut env = vec![(name.clone(), value.clone())];
+    if kind == Kind::Wsl {
+        // `/u`: only from Windows into the distro, never back out to a Windows program it starts.
+        let own = env_or_outer(profile, "WSLENV", true, outer_env).unwrap_or_default();
+        let own = own.trim_end_matches(':');
+        let entry = format!("{name}/u");
+        env.push((
+            "WSLENV".into(),
+            if own.is_empty() {
+                entry
+            } else {
+                format!("{own}:{entry}")
+            },
+        ));
+    }
+    Some(Nonce { value, env })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,22 +189,27 @@ fn cmd_prompt(profile: &Profile, outer_env: &dyn Fn(&str) -> Option<String>) -> 
     format!(r"$e]133;D$e\$e]133;A$e\$e]9;9;$P$e\{inner}")
 }
 
-/// A `/bin/sh` script, run inside the distro, that starts the user's shell with the matching script.
+/// A `/bin/sh` script, run inside the distro, that starts the user's shell with the matching script. Its first act
+/// takes the tab's nonce out of its environment; the shell's script then gets it on fd 9 (`MARSHELL_NONCE_FD`), so it is
+/// never in the shell's own environment, which `/proc/<pid>/environ` keeps after an `unset` (review 4.3, #434).
 fn wsl_dispatcher(dir: &Path) -> String {
     let win_dir = posix_quote(&dir.to_string_lossy());
     [
+        r#"n=${MARSHELL_NONCE-}; unset MARSHELL_NONCE"#.to_string(),
         r#"s=${SHELL:-$(getent passwd "$(id -un)" | cut -d: -f7)}; s=${s:-/bin/sh}"#.to_string(),
         format!("d=$(wslpath -u {win_dir} 2>/dev/null) || d="),
         r#"[ -n "$d" ] || exec "$s" -l"#.to_string(),
         // A bare distro can't open an agent's sign-in page: Marshell's opener stands in for the missing one.
         r#"[ -z "${BROWSER:-}" ] && ! command -v wslview >/dev/null 2>&1 && ! command -v xdg-open >/dev/null 2>&1 && export BROWSER="$d/marshell-open""#.to_string(),
         r#"case "${s##*/}" in"#.to_string(),
-        r#"bash) MARSHELL_BASH_LOGIN=1 exec "$s" --init-file "$d/marshell.bash" -i ;;"#.to_string(),
-        r#"zsh) MARSHELL_USER_ZDOTDIR="${ZDOTDIR:-}" ZDOTDIR="$d/zsh" exec "$s" -l ;;"#.to_string(),
-        r#"fish) MARSHELL_FISH_SCRIPT="$d/marshell.fish" exec "$s" -l -C 'source $MARSHELL_FISH_SCRIPT' ;;"#
+        r#"bash) MARSHELL_NONCE_FD=9 MARSHELL_BASH_LOGIN=1 exec "$s" --init-file "$d/marshell.bash" -i ;;"#.to_string(),
+        r#"zsh) MARSHELL_NONCE_FD=9 MARSHELL_USER_ZDOTDIR="${ZDOTDIR:-}" ZDOTDIR="$d/zsh" exec "$s" -l ;;"#.to_string(),
+        r#"fish) MARSHELL_NONCE_FD=9 MARSHELL_FISH_SCRIPT="$d/marshell.fish" exec "$s" -l -C 'source $MARSHELL_FISH_SCRIPT' ;;"#
             .to_string(),
-        r#"*) exec "$s" -l ;;"#.to_string(),
-        "esac".to_string(),
+        // A shell with no script of Marshell's would never read it: it gets no descriptor.
+        r#"*) exec "$s" -l 9<&- ;;"#.to_string(),
+        // The nonce, as the here-document the case reads on fd 9.
+        "esac 9<<EOF\n$n\nEOF".to_string(),
     ]
     .join("\n")
 }
@@ -199,7 +252,11 @@ fn build(kind: Kind, profile: &Profile, dir: &Path, outer_env: &dyn Fn(&str) -> 
         }
         Kind::Wsl => argv.extend(["--exec".into(), "/bin/sh".into(), "-c".into(), wsl_dispatcher(dir)]),
     }
-    Applied { argv, env }
+    Applied {
+        argv,
+        env,
+        nonce: nonce_for(kind, profile, outer_env),
+    }
 }
 
 /// The argv and env that start a plain shell session from `profile` with integration.
@@ -236,6 +293,7 @@ pub fn integrate_with_command(
             Applied {
                 argv: line_argv(profile, line.into()),
                 env: Vec::new(),
+                nonce: None,
             },
             false,
         ),
@@ -586,6 +644,79 @@ mod tests {
         assert!(info.applies && info.reason.is_none());
         assert!(info.script.unwrap().contains("133;A"));
         assert!(info.script_path.unwrap().ends_with("marshell.ps1"));
+    }
+
+    /// #434: every shell Marshell has a script for but cmd gets a nonce of its own at each start, 32 hex characters, in
+    /// `MARSHELL_NONCE` and never on the command line. cmd has no script to read one.
+    #[test]
+    fn each_start_of_a_scripted_shell_gets_its_own_nonce_in_the_environment() {
+        let name = marshell_protocol::brand::env_var("NONCE");
+        for (command, family) in [
+            (&["pwsh.exe", "-NoLogo"][..], ShellFamily::PowerShell),
+            (&[r"C:\Program Files\Git\bin\bash.exe", "-l"], ShellFamily::Posix),
+            (&["/bin/zsh", "-l"], ShellFamily::Posix),
+            (&["/usr/bin/fish"], ShellFamily::Posix),
+            (&["wsl.exe", "-d", "Ubuntu"], ShellFamily::Wsl),
+        ] {
+            let p = profile(command, family);
+            let one = integrate(&p, Path::new(DIR), &no_env).unwrap();
+            let two = integrate(&p, Path::new(DIR), &no_env).unwrap();
+            let (a, b) = (one.nonce.clone().unwrap(), two.nonce.unwrap());
+            assert_eq!(a.value.len(), 32, "{command:?}");
+            assert!(a.value.bytes().all(|c| c.is_ascii_hexdigit()), "{command:?}");
+            assert_ne!(a.value, b.value, "{command:?}");
+            assert!(a.env.contains(&(name.clone(), a.value.clone())), "{command:?}");
+            assert!(!one.argv.iter().any(|arg| arg.contains(&a.value)), "{command:?}");
+            // Kept apart from the shell's own variables, which a start without integration reuses.
+            assert!(!one.env.iter().any(|(k, _)| *k == name), "{command:?}");
+            assert!(!format!("{a:?}").contains(&a.value), "{command:?}");
+        }
+        let cmd = integrate(&profile(&["cmd.exe"], ShellFamily::Cmd), Path::new(DIR), &no_env).unwrap();
+        assert_eq!(cmd.nonce, None);
+        // PowerShell running a preset after its script attests its marks too.
+        let p = profile(&["pwsh.exe"], ShellFamily::PowerShell);
+        let (applied, _) = integrate_with_command(&p, Path::new(DIR), &no_env, "& npx vite");
+        assert!(applied.nonce.is_some());
+    }
+
+    /// Review amendment (b): WSL passes the nonce in only when `WSLENV` names it, `/u` so it goes from Windows into the
+    /// distro and never back out to a Windows program the distro starts. The person's own entries come first.
+    #[test]
+    fn wsl_adds_its_nonce_to_the_persons_own_wslenv() {
+        let wslenv = |p: &Profile, outer: &dyn Fn(&str) -> Option<String>| {
+            let applied = integrate(p, Path::new(DIR), outer).unwrap();
+            let nonce = applied.nonce.unwrap();
+            nonce.env.iter().find(|(k, _)| k == "WSLENV").map(|(_, v)| v.clone())
+        };
+        let mut p = profile(&["wsl.exe"], ShellFamily::Wsl);
+        assert_eq!(wslenv(&p, &no_env).as_deref(), Some("MARSHELL_NONCE/u"));
+        let outer = |name: &str| (name == "WSLENV").then(|| "USERPROFILE/p:GOPATH/l:".to_string());
+        assert_eq!(
+            wslenv(&p, &outer).as_deref(),
+            Some("USERPROFILE/p:GOPATH/l:MARSHELL_NONCE/u")
+        );
+        p.env.push(("WslEnv".into(), "TERM_X/u".into()));
+        assert_eq!(wslenv(&p, &outer).as_deref(), Some("TERM_X/u:MARSHELL_NONCE/u"));
+        // No other shell touches WSLENV.
+        let bash = profile(&[r"C:\Program Files\Git\bin\bash.exe"], ShellFamily::Posix);
+        assert_eq!(wslenv(&bash, &outer), None);
+    }
+
+    /// Review 4.3: the dispatcher takes the nonce out of its environment before it starts anything, and hands it to the
+    /// shell's script on fd 9, so the shell's `/proc/<pid>/environ` never holds it. Its text never holds the value.
+    #[test]
+    fn the_wsl_dispatcher_hands_the_nonce_over_on_a_file_descriptor() {
+        let d = wsl_dispatcher(Path::new(DIR));
+        let take = d.find(r#"n=${MARSHELL_NONCE-}; unset MARSHELL_NONCE"#).expect(&d);
+        assert_eq!(take, 0, "{d}");
+        assert!(d.trim_end().ends_with("esac 9<<EOF\n$n\nEOF"), "{d}");
+        for shell in ["bash) ", "zsh) ", "fish) "] {
+            let arm = &d[d.find(shell).unwrap()..];
+            let arm = &arm[..arm.find(";;").unwrap()];
+            assert!(arm.starts_with(&format!("{shell}MARSHELL_NONCE_FD=9 ")), "{arm}");
+        }
+        // A shell Marshell has no script for gets neither the flag nor the descriptor.
+        assert!(d.contains(r#"*) exec "$s" -l 9<&- ;;"#), "{d}");
     }
 
     #[test]

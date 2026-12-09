@@ -5,6 +5,14 @@
 # Your profile may turn on strict mode: the reads here don't fail under it, and each function
 # turns it off for itself only (a function's own scope), so your setting stays as it is.
 
+# First: the nonce Marshell gave this tab goes into a global, and out of the environment, so no program this shell starts
+# inherits it. Only marks that carry it (OSC 633) are this shell's own. Anything that runs PowerShell code here can still
+# read the global, as in VS Code: it guards against output, not against code.
+if ($null -ne $env:MARSHELL_NONCE) {
+    $global:__MarshellNonce = $env:MARSHELL_NONCE
+    $env:MARSHELL_NONCE = $null
+}
+
 if ((Get-Variable MARSHELL_SHELL_INTEGRATION -Scope Global -ValueOnly -ErrorAction Ignore) -eq 1) { return }
 $global:MARSHELL_SHELL_INTEGRATION = 1
 
@@ -21,9 +29,19 @@ $global:__MarshellLastError = if ($Error.Count -gt 0) { $Error[0] } else { $null
 # folder name can't end the sequence early. Only the FileSystem provider has a folder: elsewhere (HKCU:\) it says nothing.
 function global:__MarshellCwd {
     Set-StrictMode -Off
+    $path = __MarshellCwdPath
+    if ($null -eq $path) { return '' }
+    $e = [char]27
+    "$e]7;file://$([Environment]::MachineName)$path$e\"
+}
+
+# The folder as the path of OSC 7's URI, from its first /, or $null outside the FileSystem provider.
+function global:__MarshellCwdPath {
+    Set-StrictMode -Off
     $loc = $executionContext.SessionState.Path.CurrentLocation
-    if ($loc.Provider.Name -ne 'FileSystem') { return '' }
+    if ($loc.Provider.Name -ne 'FileSystem') { return $null }
     $path = New-Object Text.StringBuilder
+    [void]$path.Append('/')
     foreach ($b in [Text.Encoding]::UTF8.GetBytes($loc.ProviderPath)) {
         if (($b -ge 97 -and $b -le 122) -or ($b -ge 65 -and $b -le 90) -or ($b -ge 48 -and $b -le 58) -or
             $b -eq 45 -or $b -eq 46 -or $b -eq 95 -or $b -eq 126 -or $b -eq 47) {
@@ -32,8 +50,21 @@ function global:__MarshellCwd {
             [void]$path.Append('%').Append($b.ToString('X2'))
         }
     }
+    $path.ToString()
+}
+
+# With a nonce, the attested marks that end a command and start the prompt (D with its code, the folder, A), which go
+# before the plain ones: the plain folder report then comes at the attested prompt, where Marshell drops it. `$code` is
+# the exit code, or '' when none is known. Nothing without a nonce.
+function global:__MarshellAttestPrompt([string]$code) {
+    Set-StrictMode -Off
+    $n = $global:__MarshellNonce
+    if (-not $n) { return '' }
     $e = [char]27
-    "$e]7;file://$([Environment]::MachineName)/$($path.ToString())$e\"
+    $out = "$e]633;D;$code;$n$e\"
+    $path = __MarshellCwdPath
+    if ($null -ne $path) { $out += "$e]633;P;Cwd=$path;$n$e\" }
+    $out + "$e]633;A;$n$e\"
 }
 
 # Emits C once the user has entered a command line. PSReadLine can load after this script,
@@ -50,7 +81,7 @@ function global:__MarshellWrapReadLine {
         # runspace's and the shell isn't at its own prompt: mark nothing, and wrap nothing.
         if (-not $global:__MarshellPrompted -and -not $Host.IsRunspacePushed) {
             $e = [char]27
-            [Console]::Write("$e]133;D$e\$(__MarshellCwd)$e]133;A$e\")
+            [Console]::Write("$(__MarshellAttestPrompt '')$e]133;D$e\$(__MarshellCwd)$e]133;A$e\")
             # The command that ran before is over without a code: the next prompt reports only the ones after it.
             if ($h = Get-History -Count 1) { $global:__MarshellLastId = $h.Id }
             $global:__MarshellLastError = if ($Error.Count -gt 0) { $Error[0] } else { $null }
@@ -66,7 +97,14 @@ function global:__MarshellWrapReadLine {
             $first = ($line -split '[\r\n]', 2)[0]
             if ($first.Length -gt 200) { $first = $first.Substring(0, 200) }
             $esc = [regex]::Replace(($first -replace '\\', '\\' -replace ';', '\x3b'), '[\x00-\x1f]', { param($m) '\x{0:x2}' -f [int][char]$m.Value })
-            [Console]::Write("$([char]27)]633;E;$esc$([char]27)\$([char]27)]133;C$([char]27)\")
+            $e = [char]27
+            # With a nonce it goes last in each, VS Code's positional form, and the attested C follows the plain one.
+            $n = $global:__MarshellNonce
+            if ($n) {
+                [Console]::Write("$e]633;E;$esc;$n$e\$e]133;C$e\$e]633;C;$n$e\")
+            } else {
+                [Console]::Write("$e]633;E;$esc$e\$e]133;C$e\")
+            }
         }
         $line
     }
@@ -93,8 +131,10 @@ function global:__MarshellInstallPrompt {
             # So the code is only the native one when no new error came, never a code left over from earlier.
             $newError = $Error.Count -gt 0 -and -not [object]::ReferenceEquals($Error[0], $global:__MarshellLastError)
             $exit = if ($ok) { 0 } elseif (-not $newError -and $code -is [int] -and $code -ne 0) { $code } else { 1 }
+            $out += __MarshellAttestPrompt "$exit"
             $out += "$e]133;D;$exit$e\"
         } else {
+            $out += __MarshellAttestPrompt ''
             $out += "$e]133;D$e\"
         }
         $out += __MarshellCwd

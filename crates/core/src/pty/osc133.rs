@@ -50,6 +50,20 @@ pub enum RemoteSource {
     FileUri,
     /// OSC 3008, systemd's context: always remote, whatever host it names.
     Context,
+    /// OSC 9;9, or OSC 7 naming this PC, in a tab whose shell attests its own directory (`Osc133Scanner::with_nonce`),
+    /// while that shell runs a program: the program's report, never the tab's directory.
+    Unattested,
+}
+
+/// What a tab's shell is doing, by its own attested marks (`Osc133Scanner::with_nonce`): nothing attested yet, a
+/// command running (an attested C), or at its prompt (an attested A). A D changes nothing (the second review's
+/// amendment c).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ShellState {
+    #[default]
+    Unknown,
+    Run,
+    Prompt,
 }
 
 /// What comes before the secret in a launch line's end mark: a VS Code style property (OSC 633;P), which the terminal
@@ -65,6 +79,12 @@ const START_NOTIFY: &[u8] = b"777;notify;";
 const START_PROGRESS: &[u8] = b"9;4;";
 const START_KITTY: &[u8] = b"99;";
 const START_END: &[u8] = HARNESS_END_PREFIX.as_bytes();
+/// The shell's own marks in a tab with a nonce, in VS Code's positional form with the nonce last (#434): the prompt
+/// starts, a command starts, a command ended with its code, and the directory, percent-encoded as OSC 7's path is.
+const START_ATTESTED_PROMPT: &[u8] = b"633;A;";
+const START_ATTESTED_RUN: &[u8] = b"633;C;";
+const START_ATTESTED_DONE: &[u8] = b"633;D;";
+const START_ATTESTED_CWD: &[u8] = b"633;P;Cwd=";
 /// A mark is a few bytes; anything unterminated past this is not one of ours.
 const MAX_CARRY: usize = 128;
 /// A command line can be long, but a body past this is dropped.
@@ -91,9 +111,30 @@ pub struct Osc133Scanner {
     body: OscBody,
     /// The kitty notification whose last chunk has not come yet. At most one: a new id replaces it.
     kitty: Option<KittyPending>,
+    /// The tab's nonce (#434), when its shell runs Marshell's script: only a mark that carries it is the shell's own.
+    nonce: Option<String>,
+    /// What the attested marks say the shell is doing.
+    state: ShellState,
+    /// The code of an attested D, which the attested A that follows reports: `Some(None)` for a D with no code.
+    ended: Option<Option<i32>>,
 }
 
 impl Osc133Scanner {
+    /// A scanner for a tab whose shell attests its own marks with `nonce` (the owner's ruling of 2026-12-09, #434).
+    /// Then only an OSC 633 A, C, D, E or `P;Cwd` mark that carries it is a prompt, command or directory mark; a plain
+    /// OSC 133 mark changes nothing; and OSC 7, 9;9 and 3008 are never the local directory. `None` scans as `default`.
+    pub fn with_nonce(nonce: Option<String>) -> Self {
+        Self {
+            nonce,
+            ..Self::default()
+        }
+    }
+
+    /// What the attested marks so far say the shell is doing. Always `Unknown` without a nonce.
+    pub fn state(&self) -> ShellState {
+        self.state
+    }
+
     pub fn scan(&mut self, bytes: &[u8]) -> Vec<Mark> {
         let mut marks = Vec::new();
         for &byte in bytes {
@@ -148,9 +189,71 @@ impl Osc133Scanner {
             OscBody::Legacy { start, carry } if start == START_KITTY => {
                 marks.extend(kitty_chunk(&mut self.kitty, &carry));
             }
+            OscBody::Legacy { start, carry } if self.nonce.is_some() => self.finish_attested(start, &carry, marks),
             body => marks.extend(body.finish()),
         }
     }
+
+    /// A body in a tab with a nonce. The shell's own marks count only with it; every other kind is read as before,
+    /// except the prompt marks of OSC 133 (never the shell's own here) and the folder reports that aren't attested.
+    fn finish_attested(&mut self, start: &'static [u8], carry: &[u8], marks: &mut Vec<Mark>) {
+        let nonce = self.nonce.as_deref().unwrap_or_default().as_bytes();
+        if start == START_ATTESTED_PROMPT {
+            if carry == nonce {
+                self.state = ShellState::Prompt;
+                if let Some(code) = self.ended.take() {
+                    marks.push(Mark::Finished(code));
+                }
+                marks.push(Mark::PromptStart);
+            }
+        } else if start == START_ATTESTED_RUN {
+            if carry == nonce {
+                self.state = ShellState::Run;
+                self.ended = None;
+                marks.push(Mark::Executed);
+            }
+        } else if start == START_ATTESTED_DONE {
+            // The code is noted, not reported: only the A that follows ends the command.
+            if let Some(code) = without_nonce(carry, nonce) {
+                self.ended = Some(std::str::from_utf8(code).ok().and_then(|c| c.parse::<i32>().ok()));
+            }
+        } else if start == START_ATTESTED_CWD {
+            marks.extend(without_nonce(carry, nonce).and_then(local_path).map(Mark::Cwd));
+        } else if start == START_LINE {
+            marks.extend(without_nonce(carry, nonce).map(|line| Mark::CommandLine(unescape(line))));
+        } else if start == START {
+            // Another shell's prompt marks, or a theme's: they reach the terminal, and change nothing here.
+        } else if start == START_CWD9 || start == START_CWD7 || start == START_CONTEXT {
+            if self.state == ShellState::Prompt {
+                return;
+            }
+            let body = OscBody::Legacy {
+                start,
+                carry: carry.to_vec(),
+            };
+            marks.extend(body.finish().map(|mark| match mark {
+                Mark::Cwd(directory) => Mark::Remote(RemoteReport {
+                    source: RemoteSource::Unattested,
+                    user: None,
+                    host: None,
+                    directory: Some(directory),
+                }),
+                other => other,
+            }));
+        } else {
+            let body = OscBody::Legacy {
+                start,
+                carry: carry.to_vec(),
+            };
+            marks.extend(body.finish());
+        }
+    }
+}
+
+/// `carry` up to its last `;` when what follows it is `nonce`, as VS Code's positional form puts it.
+fn without_nonce<'a>(carry: &'a [u8], nonce: &[u8]) -> Option<&'a [u8]> {
+    let at = carry.iter().rposition(|&b| b == b';')?;
+    (&carry[at + 1..] == nonce).then_some(&carry[..at])
 }
 
 enum OscBody {
@@ -188,6 +291,10 @@ impl OscBody {
                     START_PROGRESS,
                     START_KITTY,
                     START_END,
+                    START_ATTESTED_PROMPT,
+                    START_ATTESTED_RUN,
+                    START_ATTESTED_DONE,
+                    START_ATTESTED_CWD,
                 ];
                 if let Some(start) = starts.into_iter().find(|start| *start == prefix) {
                     *self = if start == START_NOTIFY {
@@ -203,9 +310,18 @@ impl OscBody {
                 }
             }
             Self::Legacy { start, carry } => {
-                let limit = if *start == START || *start == START_PROGRESS || *start == START_END {
+                let limit = if [
+                    START,
+                    START_PROGRESS,
+                    START_END,
+                    START_ATTESTED_PROMPT,
+                    START_ATTESTED_RUN,
+                    START_ATTESTED_DONE,
+                ]
+                .contains(start)
+                {
                     MAX_CARRY
-                } else if *start == START_CWD9 || *start == START_CWD7 || *start == START_CONTEXT {
+                } else if [START_CWD9, START_CWD7, START_CONTEXT, START_ATTESTED_CWD].contains(start) {
                     MAX_DIRECTORY_BODY
                 } else {
                     MAX_LINE_BODY
@@ -248,8 +364,11 @@ impl OscBody {
                     None
                 } else if start == START_CONTEXT {
                     context_from_osc3008(&carry)
-                } else {
+                } else if start == START_CWD7 {
                     cwd_from_osc7(&carry)
+                } else {
+                    // An attested mark (`Osc133Scanner::with_nonce`) in a tab without a nonce: nobody's.
+                    None
                 };
             }
             Self::Prefix(prefix) if prefix == b"9;" => String::new(),
@@ -468,11 +587,7 @@ fn cwd_from_osc7(body: &[u8]) -> Option<Mark> {
     let after_scheme = body.strip_prefix(b"file://")?;
     let slash = after_scheme.iter().position(|&b| b == b'/')?;
     let host = percent_decode(&after_scheme[..slash])?;
-    let mut path = percent_decode(&after_scheme[slash..])?;
-    let b = path.as_bytes();
-    if (b.len() >= 3 && b[1].is_ascii_alphabetic() && b[2] == b':') || path.starts_with(r"/\\") {
-        path.remove(0);
-    }
+    let path = local_path(&after_scheme[slash..])?;
     Some(if super::this_pc::is_this_pc(&host) {
         Mark::Cwd(path)
     } else {
@@ -483,6 +598,21 @@ fn cwd_from_osc7(body: &[u8]) -> Option<Mark> {
             directory: Some(path),
         })
     })
+}
+
+/// The path of a `file://` URI, from its first `/`: OSC 7's, and an attested `633;P;Cwd=` mark's, which the scripts
+/// encode the same way. Percent-decoded strictly (`percent_decode`); a drive path (`/C:/x`, `/C:\x`) or a UNC path
+/// (`/\\server\share`) loses its leading slash, so a Windows path comes back as the shell gave it.
+fn local_path(encoded: &[u8]) -> Option<String> {
+    if encoded.first() != Some(&b'/') {
+        return None;
+    }
+    let mut path = percent_decode(encoded)?;
+    let b = path.as_bytes();
+    if (b.len() >= 3 && b[1].is_ascii_alphabetic() && b[2] == b':') || path.starts_with(r"/\\") {
+        path.remove(0);
+    }
+    Some(path)
 }
 
 /// The body of `3008;start=<id>;<key>=<value>;…` (systemd's OSC 3008 context): its `user`, `hostname` and `cwd`, each
@@ -1090,6 +1220,216 @@ mod tests {
         assert_eq!(out.len(), 1);
         let Mark::CommandLine(text) = &out[0] else { panic!() };
         assert_eq!(text.len(), 3001);
+    }
+
+    /// A tab's nonce: 128 bits as 32 hex characters, as `auth::random_hex(16)` makes it.
+    const NONCE: &str = "0123456789abcdef0123456789abcdef";
+
+    fn attested(bytes: &[u8]) -> Vec<Mark> {
+        Osc133Scanner::with_nonce(Some(NONCE.into())).scan(bytes)
+    }
+
+    /// `assert_split`, for a scanner built with the tab's nonce.
+    fn assert_split_attested(bytes: &[u8], expected: &[Mark]) {
+        for cut in 0..=bytes.len() {
+            let mut s = Osc133Scanner::with_nonce(Some(NONCE.into()));
+            let mut out = s.scan(&bytes[..cut]);
+            out.extend(s.scan(&bytes[cut..]));
+            assert_eq!(out, expected, "cut at {cut}");
+        }
+    }
+
+    /// A mark in VS Code's positional form with the tab's nonce last: `ESC ] 633 ; <body> ; <nonce> ST`.
+    fn mark(body: &str) -> String {
+        format!("\x1b]633;{body};{NONCE}\x1b\\")
+    }
+
+    /// The owner's ruling of 2026-12-09 (#434): in a tab with a nonce, each of the shell's own marks carries it, and
+    /// gives its mark. A D only records the code: the A that follows reports it, then the prompt.
+    #[test]
+    fn each_attested_mark_with_the_tabs_nonce_gives_its_mark() {
+        assert_eq!(attested(mark("A").as_bytes()), [Mark::PromptStart]);
+        assert_eq!(attested(mark("C").as_bytes()), [Mark::Executed]);
+        assert_eq!(
+            attested(format!("{}{}", mark("D;3"), mark("A")).as_bytes()),
+            [Mark::Finished(Some(3)), Mark::PromptStart]
+        );
+        assert_eq!(
+            attested(mark("E;git status\\x3b ls").as_bytes()),
+            [Mark::CommandLine("git status; ls".into())]
+        );
+        assert_eq!(
+            attested(mark("P;Cwd=/C:/a%20b").as_bytes()),
+            [Mark::Cwd("C:/a b".into())]
+        );
+        // BEL ends one as well as ST.
+        assert_eq!(attested(format!("\x1b]633;C;{NONCE}\x07").as_bytes()), [Mark::Executed]);
+    }
+
+    /// A mark whose last field is not the tab's nonce (another, none, or a cut one) gives nothing: a remote shell, a
+    /// server's banner or a `cat`-ed file can't know it.
+    #[test]
+    fn a_wrong_missing_or_truncated_nonce_gives_nothing() {
+        let other = "fedcba9876543210fedcba9876543210";
+        let short = &NONCE[..31];
+        for nonce in [other, short, "", "deadbeef"] {
+            for body in ["A", "C", "D;0", "E;ls", "P;Cwd=/home/u"] {
+                let bytes = format!("\x1b]633;{body};{nonce}\x1b\\");
+                assert!(attested(bytes.as_bytes()).is_empty(), "{bytes:?}");
+            }
+        }
+        for bytes in [
+            "\x1b]633;A\x1b\\".to_string(),
+            "\x1b]633;C\x07".to_string(),
+            "\x1b]633;E;ls\x07".to_string(),
+            "\x1b]633;P;Cwd=/home/u\x07".to_string(),
+            format!("\x1b]633;A;{NONCE}x\x07"),
+            format!("\x1b]633;A;{NONCE};x\x07"),
+            format!("\x1b]633;A;x;{NONCE}\x07"),
+            format!("\x1b]633;D;0;{NONCE}\x07\x1b]633;A;{short}\x07"),
+        ] {
+            assert!(attested(bytes.as_bytes()).is_empty(), "{bytes:?}");
+        }
+    }
+
+    #[test]
+    fn a_nonce_split_across_two_reads_is_seen_at_every_offset() {
+        assert_split_attested(format!("a{}b", mark("A")).as_bytes(), &[Mark::PromptStart]);
+        assert_split_attested(format!("{}x", mark("C")).as_bytes(), &[Mark::Executed]);
+        assert_split_attested(
+            format!("{}{}", mark("D;1"), mark("A")).as_bytes(),
+            &[Mark::Finished(Some(1)), Mark::PromptStart],
+        );
+        assert_split_attested(mark("E;ls").as_bytes(), &[Mark::CommandLine("ls".into())]);
+        assert_split_attested(mark("P;Cwd=/home/u").as_bytes(), &[Mark::Cwd("/home/u".into())]);
+    }
+
+    /// A command that never ran (an empty line) ends with an empty code.
+    #[test]
+    fn an_attested_d_with_an_empty_code_ends_with_none() {
+        assert_eq!(
+            attested(format!("{}{}", mark("D;"), mark("A")).as_bytes()),
+            [Mark::Finished(None), Mark::PromptStart]
+        );
+    }
+
+    /// CAN or SUB inside a mark ends it: neither half is a mark, and the next one is read.
+    #[test]
+    fn can_or_sub_mid_mark_drops_it() {
+        for abort in ['\x18', '\x1a'] {
+            let (head, tail) = NONCE.split_at(10);
+            let bytes = format!("\x1b]633;A;{head}{abort}{tail}\x1b\\{}", mark("C"));
+            assert_split_attested(bytes.as_bytes(), &[Mark::Executed]);
+        }
+    }
+
+    /// A plain OSC 133 mark (a remote shell's, a theme's, a nested shell's) changes nothing in a tab with a nonce. It
+    /// still reaches the terminal: the scanner only reads.
+    #[test]
+    fn a_plain_133_mark_changes_nothing_in_a_nonce_tab() {
+        assert!(attested(b"\x1b]133;A\x07\x1b]133;B\x07\x1b]133;C\x07\x1b]133;D;0\x07\x1b]133;D\x07").is_empty());
+        // Without a nonce, as before.
+        assert_eq!(scan(b"\x1b]133;A\x07"), [Mark::PromptStart]);
+    }
+
+    /// A remote shell running VS Code's integration sends its typed line with VS Code's nonce: not this tab's.
+    #[test]
+    fn a_vs_code_typed_line_with_its_own_nonce_is_dropped() {
+        assert!(attested(b"\x1b]633;E;x;4f2b1c3d-aaaa-bbbb-cccc-0123456789ab\x07").is_empty());
+        assert!(attested(b"\x1b]633;E;x\x07").is_empty());
+    }
+
+    /// Amendment (c) of the second review: only an attested A puts the shell at its prompt. A D alone says nothing,
+    /// and a C after it drops its code.
+    #[test]
+    fn an_attested_d_alone_never_sets_the_prompt() {
+        let mut s = Osc133Scanner::with_nonce(Some(NONCE.into()));
+        assert!(s.scan(mark("D;0").as_bytes()).is_empty());
+        assert_eq!(s.state(), ShellState::Unknown);
+        assert_eq!(s.scan(mark("C").as_bytes()), [Mark::Executed]);
+        assert_eq!(s.state(), ShellState::Run);
+        assert!(s.scan(mark("D;2").as_bytes()).is_empty());
+        assert_eq!(s.state(), ShellState::Run);
+        assert_eq!(s.scan(mark("C").as_bytes()), [Mark::Executed]);
+        assert_eq!(s.scan(mark("A").as_bytes()), [Mark::PromptStart]);
+        assert_eq!(s.state(), ShellState::Prompt);
+    }
+
+    /// In a tab with a nonce, OSC 7 (any host), OSC 9;9 and OSC 3008 are never the local directory: while the shell
+    /// runs a program they are the program's, a hint for the `ssh` row's remote part, and at an attested prompt they
+    /// are dropped (a background writer's).
+    #[test]
+    fn unattested_folder_reports_are_hints_while_a_program_runs_and_dropped_at_the_prompt() {
+        let hint = |dir: &str| {
+            Mark::Remote(RemoteReport {
+                source: RemoteSource::Unattested,
+                user: None,
+                host: None,
+                directory: Some(dir.into()),
+            })
+        };
+        let reports = "\x1b]7;file://localhost/home/me\x07\x1b]9;9;C:\\x\x07\x1b]7;file://box.example/srv\x07\
+                       \x1b]3008;start=1;hostname=box;cwd=/srv/app\x07";
+        let remote = [
+            hint("/home/me"),
+            hint("C:\\x"),
+            Mark::Remote(RemoteReport {
+                source: RemoteSource::FileUri,
+                user: None,
+                host: Some("box.example".into()),
+                directory: Some("/srv".into()),
+            }),
+            Mark::Remote(RemoteReport {
+                source: RemoteSource::Context,
+                user: None,
+                host: Some("box".into()),
+                directory: Some("/srv/app".into()),
+            }),
+        ];
+        let mut s = Osc133Scanner::with_nonce(Some(NONCE.into()));
+        assert_eq!(s.scan(reports.as_bytes()), remote, "before the first prompt");
+        assert_eq!(s.scan(mark("A").as_bytes()), [Mark::PromptStart]);
+        assert!(s.scan(reports.as_bytes()).is_empty(), "at the prompt");
+        assert_eq!(s.scan(mark("C").as_bytes()), [Mark::Executed]);
+        assert_eq!(s.scan(reports.as_bytes()), remote, "while a program runs");
+    }
+
+    /// The attested directory is decoded by OSC 7's own strict rules: a drive or UNC path loses its leading slash, and a
+    /// bad escape, a control character or a bidi override is no report.
+    #[test]
+    fn an_attested_directory_goes_through_the_strict_decoder() {
+        assert_eq!(
+            attested(mark("P;Cwd=/%5C%5Cserver%5Cshare%5Cx").as_bytes()),
+            [Mark::Cwd(r"\\server\share\x".into())]
+        );
+        assert_eq!(
+            attested(mark("P;Cwd=/C:%5Cwork").as_bytes()),
+            [Mark::Cwd(r"C:\work".into())]
+        );
+        for bad in ["/a%07b", "/a%1", "/a%zzb", "/a%E2%80%AEb", "/a%FFb", "a\x07b"] {
+            let out = attested(mark(&format!("P;Cwd={bad}")).as_bytes());
+            assert!(out.is_empty(), "{bad:?}: {out:?}");
+        }
+        // A `;` in a directory is percent-encoded, so the nonce is still the last field.
+        assert_eq!(attested(mark("P;Cwd=/a%3B").as_bytes()), [Mark::Cwd("/a;".into())]);
+    }
+
+    /// The harness end mark keeps its own secret check (#376): a tab with a nonce passes it on as before.
+    #[test]
+    fn a_nonce_tab_still_passes_on_a_launched_harnesss_end_mark() {
+        assert_eq!(
+            attested(b"\x1b]633;P;MarshellEnd=0f3a\x07"),
+            [Mark::HarnessEnd("0f3a".into())]
+        );
+    }
+
+    /// Without a nonce (cmd, a shell Marshell has no script for), the attested forms are ignored as every other 633 is.
+    #[test]
+    fn without_a_nonce_the_attested_forms_are_ignored() {
+        for body in ["A", "C", "D;0", "P;Cwd=/home/u"] {
+            assert!(scan(mark(body).as_bytes()).is_empty(), "{body}");
+        }
+        assert_eq!(Osc133Scanner::default().state(), ShellState::Unknown);
     }
 
     #[test]
