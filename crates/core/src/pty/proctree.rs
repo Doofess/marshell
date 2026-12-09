@@ -123,7 +123,7 @@ impl Processes {
 
     /// The first program of `foreground_chain_pids`: what `root` itself runs.
     pub(super) fn outermost(&self, root: u32) -> Option<u32> {
-        chain_in(&self.0, root)?.first().map(|(pid, _)| *pid)
+        chain_in(&self.0, root)?.first().map(|(pid, _, _)| *pid)
     }
 }
 
@@ -161,10 +161,24 @@ fn is_console_host(exe: &str) -> bool {
 /// (by the same rule as `descendants`) that is not a console host. Empty when `root` has no child.
 /// `None` if the snapshot cannot be taken or `root` is gone.
 pub(super) fn foreground_chain_pids(root: u32) -> Option<Vec<(u32, String)>> {
-    chain_in(&processes()?, root)
+    let chain = chain_in(&processes()?, root)?;
+    Some(chain.into_iter().map(|(pid, name, _)| (pid, name)).collect())
 }
 
-fn chain_in(procs: &[(u32, u32, String)], root: u32) -> Option<Vec<(u32, String)>> {
+/// `foreground_chain_pids`, each process with when it started (`started_at`), read in the same query that placed it in
+/// the chain: a pid reused since can't lend it another process's start.
+pub(super) fn foreground_chain_started(root: u32) -> Option<Vec<(u32, String, Option<std::time::SystemTime>)>> {
+    let chain = chain_in(&processes()?, root)?;
+    Some(
+        chain
+            .into_iter()
+            .map(|(pid, name, born)| (pid, name, system_time(born)))
+            .collect(),
+    )
+}
+
+/// `(pid, name, creation time)` of each process of the chain.
+fn chain_in(procs: &[(u32, u32, String)], root: u32) -> Option<Vec<(u32, String, u64)>> {
     let mut current = root;
     let mut born = creation_time(root).ok()??;
     let mut chain = Vec::new();
@@ -180,7 +194,7 @@ fn chain_in(procs: &[(u32, u32, String)], root: u32) -> Option<Vec<(u32, String)
         let Some((t, pid, exe)) = newest else {
             break;
         };
-        chain.push((pid, program_name(exe)));
+        chain.push((pid, program_name(exe), t));
         (current, born) = (pid, t);
     }
     Some(chain)
@@ -259,9 +273,14 @@ pub(super) fn command_line(pid: u32) -> Option<String> {
 /// When process `pid` started, on the clock `SystemTime::now` reads, or `None` if it is gone or cannot be queried.
 /// Windows may stamp a start at its timer's tick, so never after it really began. Blocking.
 pub(super) fn started_at(pid: u32) -> Option<std::time::SystemTime> {
+    system_time(creation_time(pid).ok()??)
+}
+
+/// A FILETIME (100 ns units since 1601-01-01) as a `SystemTime`.
+fn system_time(filetime: u64) -> Option<std::time::SystemTime> {
     // 1970-01-01 in FILETIME's 100 ns units since 1601-01-01.
     const UNIX_EPOCH: u64 = 116_444_736_000_000_000;
-    let since = creation_time(pid).ok()??.checked_sub(UNIX_EPOCH)?;
+    let since = filetime.checked_sub(UNIX_EPOCH)?;
     let span =
         std::time::Duration::from_secs(since / 10_000_000) + std::time::Duration::from_nanos(since % 10_000_000 * 100);
     std::time::SystemTime::UNIX_EPOCH.checked_add(span)
@@ -433,14 +452,14 @@ mod tests {
             .stderr(std::process::Stdio::null())
             .spawn()
             .unwrap();
-        // Its ping, once cmd has started it.
+        // Its ping, once cmd has started it and it has joined the console (a process joins it while it starts up).
         let start = std::time::Instant::now();
         let ping = loop {
             let found = processes()
                 .unwrap()
                 .into_iter()
                 .find(|(_, parent, exe)| *parent == child.id() && exe.eq_ignore_ascii_case("ping.exe"));
-            if let Some((pid, _, _)) = found {
+            if let Some((pid, _, _)) = found.filter(|(pid, _, _)| console_host(*pid).is_some()) {
                 break pid;
             }
             assert!(start.elapsed() < std::time::Duration::from_secs(10), "no ping");

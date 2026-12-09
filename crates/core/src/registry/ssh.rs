@@ -13,7 +13,7 @@ use super::{Entry, Registry};
 use crate::pty::{RemoteReport, RemoteSource};
 use marshell_protocol::api::{SessionState, SshInfo, SshTarget};
 use std::collections::VecDeque;
-use std::time::SystemTime;
+use std::time::Instant;
 
 /// More reports than come between two readings of the watcher, which a held report wakes.
 const MAX_HELD: usize = 32;
@@ -38,7 +38,7 @@ pub(super) struct SshTrack {
 #[derive(Debug)]
 struct Held {
     /// When it reached the registry: after the bytes that carried it left the process that printed them.
-    at: SystemTime,
+    at: Instant,
     directory: String,
     /// Whether it says it is this PC's (an OSC 9;9, or an OSC 7 from this PC): the shell's own when no `ssh` sent it.
     /// One from another host is nobody's then.
@@ -121,7 +121,7 @@ impl Entry {
             self.ssh.held.pop_front();
         }
         self.ssh.held.push_back(Held {
-            at: SystemTime::now(),
+            at: Instant::now(),
             directory: directory.to_string(),
             local,
         });
@@ -129,7 +129,7 @@ impl Entry {
 
     /// The newest held report that came before `until` and says it is this PC's: the shell's own directory, once a
     /// reading has placed it. Every held report before `until` is dropped. True when the row changed.
-    fn place_before(&mut self, until: SystemTime) -> bool {
+    fn place_before(&mut self, until: Instant) -> bool {
         let mut shells = None;
         while self.ssh.held.front().is_some_and(|held| held.at < until) {
             let held = self.ssh.held.pop_front().expect("a front");
@@ -159,13 +159,7 @@ impl Entry {
     /// can't be read), in front of the shell. A new one starts the row's `ssh`: the held reports from before it started
     /// are the shell's, the newest of the rest its remote shell's directory (all of them when its start is unknown).
     /// True when the row changed.
-    fn ssh_starts(
-        &mut self,
-        pid: u32,
-        argv: &[String],
-        target: Option<SshTarget>,
-        started: Option<SystemTime>,
-    ) -> bool {
+    fn ssh_starts(&mut self, pid: u32, argv: &[String], target: Option<SshTarget>, started: Option<Instant>) -> bool {
         if self.ssh.process.as_ref().is_some_and(|(p, a)| *p == pid && a == argv) {
             return false;
         }
@@ -181,7 +175,7 @@ impl Entry {
     /// A reading started at `read_from` found no `ssh` in front of the shell: the row's `ssh` goes, and what was held
     /// from before the reading was the shell's own. A report that came during it waits for the next. True when the row
     /// changed.
-    fn ssh_ends(&mut self, read_from: SystemTime) -> bool {
+    fn ssh_ends(&mut self, read_from: Instant) -> bool {
         self.ssh.process = None;
         let shown = self.info.ssh.take().is_some();
         self.place_before(read_from) | shown
@@ -190,7 +184,7 @@ impl Entry {
     /// A reading started at `read_from` couldn't read the processes at all. With no `ssh` shown, what was held from
     /// before it is the shell's own, as every report was before the watcher placed them: a tab Marshell can't see into
     /// keeps following `cd`. A shown `ssh` stays, and so does what it was given. True when the row changed.
-    fn ssh_unread(&mut self, read_from: SystemTime) -> bool {
+    fn ssh_unread(&mut self, read_from: Instant) -> bool {
         self.info.ssh.is_none() && self.place_before(read_from)
     }
 
@@ -240,7 +234,7 @@ impl Registry {
         pid: u32,
         argv: &[String],
         target: Option<SshTarget>,
-        started: Option<SystemTime>,
+        started: Option<Instant>,
     ) {
         let mut state = self.state.lock().unwrap();
         let Some(entry) = running(&mut state.open, tab_id, generation) else {
@@ -253,7 +247,7 @@ impl Registry {
 
     /// A reading of the tab's process `generation`, started at `read_from`, found no `ssh` in front of its shell (or a
     /// harness in front of it). Broadcasts on a change.
-    pub fn ssh_gone(&self, tab_id: &str, generation: u64, read_from: SystemTime) {
+    pub fn ssh_gone(&self, tab_id: &str, generation: u64, read_from: Instant) {
         let mut state = self.state.lock().unwrap();
         if let Some(entry) = running(&mut state.open, tab_id, generation)
             && entry.ssh_ends(read_from)
@@ -264,7 +258,7 @@ impl Registry {
 
     /// A reading of the tab's process `generation`, started at `read_from`, couldn't read its processes (they are gone,
     /// or can't be opened, or the platform keeps no chain): `Entry::ssh_unread`. Broadcasts on a change.
-    pub fn ssh_unread(&self, tab_id: &str, generation: u64, read_from: SystemTime) {
+    pub fn ssh_unread(&self, tab_id: &str, generation: u64, read_from: Instant) {
         let mut state = self.state.lock().unwrap();
         if let Some(entry) = running(&mut state.open, tab_id, generation)
             && entry.ssh_unread(read_from)
@@ -394,9 +388,9 @@ mod tests {
     }
 
     /// Now, a moment after whatever came before, so the order of two events is never a tie.
-    fn moment() -> SystemTime {
+    fn moment() -> Instant {
         std::thread::sleep(Duration::from_millis(3));
-        let now = SystemTime::now();
+        let now = Instant::now();
         std::thread::sleep(Duration::from_millis(3));
         now
     }
@@ -469,11 +463,12 @@ mod tests {
     fn a_report_waits_for_a_reading_to_place_it() {
         let reg = watched();
         let generation = reg.reserve("a", relaunch());
+        let started = moment();
         let before = reg.snapshot();
         reg.report_dir("a", generation, r"C:\Users\admin\proj");
         assert_eq!(reg.snapshot(), before, "nothing is applied or broadcast yet");
         assert!(reg.ssh_watch("a").holds);
-        reg.ssh_seen("a", generation, 7, &argv("ssh box"), None, Some(SystemTime::UNIX_EPOCH));
+        reg.ssh_seen("a", generation, 7, &argv("ssh box"), None, Some(started));
         assert_eq!(dir(&reg), "C:/work");
         assert_eq!(row(&reg).ssh, ssh(None, Some(r"C:\Users\admin\proj")));
         assert!(!reg.ssh_watch("a").holds);

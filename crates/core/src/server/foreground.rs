@@ -50,8 +50,8 @@ enum Target {
 /// The first `ssh` a reading found in front of a shell.
 struct FoundSsh {
     process: SshProcess,
-    /// When it started: a report that came before was not its remote shell's.
-    started: Option<SystemTime>,
+    /// When it started, on the monotonic clock (`start_instant`): a report that came before was not its remote shell's.
+    started: Option<Instant>,
 }
 
 /// What a pass learned of an `ssh` in front of a shell.
@@ -106,6 +106,12 @@ pub(super) fn spawn_watcher(state: &AppState) {
 /// can only come once `ssh` runs, so one reading after it tells.
 fn check_ssh(watch: SshWatch, checked: Option<u64>, epoch: u64) -> bool {
     watch.holds || checked != Some(epoch)
+}
+
+/// A process's start, `started` on the wall clock, on the monotonic clock: `now` and `at` are one moment on each. None
+/// when it is after `now`: the clock was set back since, and how long ago it started can't be told.
+fn start_instant(started: SystemTime, now: SystemTime, at: Instant) -> Option<Instant> {
+    at.checked_sub(now.duration_since(started).ok()?)
 }
 
 /// Whether a reading answers `check_ssh` for the epoch it was taken at: it looked at the processes, whether or not it
@@ -202,7 +208,7 @@ async fn tick(st: &AppState, pending: &mut Option<(String, u64, Instant)>, check
                 };
                 let prompt = at_prompt(session.ever_executed(), session.command_running());
                 // What came before this moment, a reading that finds no `ssh` places as the shell's.
-                let read_from = SystemTime::now();
+                let read_from = Instant::now();
                 let (reading, watch, ssh) = match look(prompt, shows_ssh, check) {
                     Look::Nothing => (Some(None), None, SshReading::NotRead),
                     Look::Whole => {
@@ -290,7 +296,7 @@ async fn tick(st: &AppState, pending: &mut Option<(String, u64, Instant)>, check
 
 /// Puts what a reading of the tab's process `generation`, started at `read_from`, found of an `ssh` in the registry,
 /// with the target its command line names.
-fn apply_ssh(st: &AppState, tab: &str, generation: u64, ssh: SshReading, read_from: SystemTime) {
+fn apply_ssh(st: &AppState, tab: &str, generation: u64, ssh: SshReading, read_from: Instant) {
     let registry = &st.0.registry;
     match ssh {
         SshReading::Found(FoundSsh { process, started }) => {
@@ -370,7 +376,11 @@ struct Read {
 /// (`is_ssh` names its program) or a `wsl`'s where it may run one, and the reported command line. `at_prompt`: the
 /// shell's marks put it at its prompt. Blocking.
 fn read(agents: &Agents, session: &Session, is_ssh: &dyn Fn(&str) -> bool, at_prompt: bool) -> Read {
-    let pids = session.foreground_chain_pids();
+    // Each process's start is read with the chain, once: a second read could meet a reused pid.
+    let timed = session.foreground_chain_started();
+    let pids: Option<Vec<(u32, String)>> = timed
+        .as_ref()
+        .map(|c| c.iter().map(|(pid, name, _)| (*pid, name.clone())).collect());
     let chain: Option<Vec<String>> = pids.as_ref().map(|c| c.iter().map(|(_, name)| name.clone()).collect());
     let deepest = pids.as_ref().and_then(|c| c.len().checked_sub(1));
     let argv = pids
@@ -407,7 +417,14 @@ fn read(agents: &Agents, session: &Session, is_ssh: &dyn Fn(&str) -> bool, at_pr
             None => argv_at(at),
         })
         .map_or(SshReading::Absent, |process| {
-            let started = crate::pty::started_at(process.pid);
+            // The tab's own program (a profile's `ssh`) isn't in the chain: its pid stays its own while the tab runs.
+            let started = match timed.iter().flatten().find(|(pid, _, _)| *pid == process.pid) {
+                Some((_, _, started)) => *started,
+                None if Some(process.pid) == root => crate::pty::started_at(process.pid),
+                None => None,
+            };
+            let (now, at) = (SystemTime::now(), Instant::now());
+            let started = started.and_then(|started| start_instant(started, now, at));
             SshReading::Found(FoundSsh { process, started })
         }),
     };
@@ -495,6 +512,19 @@ mod tests {
         assert!(!at_prompt(false, false));
         assert_eq!(look(true, false, false), Look::Nothing);
         assert_eq!(look(false, false, false), Look::Whole);
+    }
+
+    /// A process's start (a wall-clock time, as Windows keeps it) is placed on the monotonic clock once, at the reading,
+    /// by how long ago it was: the reports it is compared with carry the monotonic clock, so a clock change between a
+    /// report and the reading doesn't reorder them. A start after the reading's own wall-clock time (the clock was set
+    /// back since) can't be placed.
+    #[test]
+    fn a_process_start_is_placed_on_the_monotonic_clock_at_the_reading() {
+        let (now, at) = (SystemTime::now(), Instant::now());
+        let two = Duration::from_secs(2);
+        assert_eq!(start_instant(now - two, now, at), at.checked_sub(two));
+        assert_eq!(start_instant(now, now, at), Some(at));
+        assert_eq!(start_instant(now + two, now, at), None);
     }
 
     /// A reading that looked at the processes settles the check for its epoch, one that couldn't read them too (an
