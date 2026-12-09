@@ -3,7 +3,7 @@
 //! request carries a command line, and an id reaches one only after `sidecar_allowed` (`resume_session`, `look_up`).
 
 use super::AppState;
-use super::history::{Found, gone, look_up};
+use super::history::{Found, folder_refusal, gone, look_up};
 use super::sessions::{
     Resume, cannot_resume, cannot_start_again, check_agent_installed, launch_mode, resolve_with, resume_session,
     resume_session_blocking, start_folder,
@@ -132,14 +132,12 @@ async fn history_plan(st: &AppState, agent: &str, session_id: &str, purpose: Pur
     if let Some(preset) = preset {
         return Err(Box::new(cannot_resume(preset_refusal(&preset, purpose))));
     }
+    // The folder came from a hook: it goes through the side pane's guard before anything touches it. A copied command
+    // only names it.
     if purpose == Purpose::Open
-        && !meta.cwd.is_empty()
-        && !tokio::fs::metadata(&meta.cwd).await.is_ok_and(|m| m.is_dir())
+        && let Some(reason) = folder_refusal(st, None, &meta.cwd).await
     {
-        return Err(Box::new(cannot_resume(format!(
-            "Its folder no longer exists: {}",
-            meta.cwd
-        ))));
+        return Err(Box::new(cannot_resume(reason)));
     }
     Ok(Plan {
         agent: agent.to_string(),
