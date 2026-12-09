@@ -689,7 +689,10 @@ mod tests {
             image: Some(r"C:\Git\usr\bin\bash.exe".into()),
             ..process(8, "bash", Some(at(10) - CLOCK_MARGIN / 2))
         };
-        assert_eq!(check_shell(&first, Some(&bash(&[own.clone()])), &no_ssh), Ok(()));
+        assert_eq!(
+            check_shell(&first, Some(&bash(std::slice::from_ref(&own))), &no_ssh),
+            Ok(())
+        );
         // A second copy of the shell's own file (a profile's `Start-Process -NoNewWindow pwsh`) is no launcher's child.
         let copy = Process {
             image: Some(r"c:\git\BIN\bash.exe".into()),
@@ -702,7 +705,7 @@ mod tests {
         // Where the program files can't be read, nothing is the shell's own start.
         let unread = Tree {
             root_image: None,
-            ..bash(&[own.clone()])
+            ..bash(std::slice::from_ref(&own))
         };
         assert_eq!(check_shell(&first, Some(&unread), &no_ssh), Err(Refusal::Started));
         let refused = [
