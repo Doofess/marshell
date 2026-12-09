@@ -893,7 +893,7 @@ impl Session {
             read_at: SystemTime::now(),
             since_prompt: track.prompt_mono.map(|at| at.elapsed()),
             since_attested: track.attested_mono.map(|at| at.elapsed()),
-            bracketed: self.bracketed_paste(),
+            bracketed: self.paste_since_prompt(),
             exited: self.exited.load(Ordering::SeqCst),
             frozen: self.is_frozen(),
             wsl: self.wsl,
@@ -934,6 +934,14 @@ impl Session {
     /// Whether the program in the session asked for bracketed paste (DECSET 2004).
     pub fn bracketed_paste(&self) -> bool {
         self.output.lock().unwrap().screen.screen().bracketed_paste()
+    }
+
+    /// Whether the shell asked for bracketed paste since its latest attested A, in the order the bytes came
+    /// (`Osc133Scanner::paste_since_prompt`), and the screen still has it on (#411). A mode left on from before the
+    /// prompt is stale, and a form of the sequence the scanner doesn't read can only make this false.
+    fn paste_since_prompt(&self) -> bool {
+        let out = self.output.lock().unwrap();
+        out.marks.paste_since_prompt() && out.screen.screen().bracketed_paste()
     }
 
     /// Copies the last rendered rows as plain text while holding the output lock.
@@ -1601,7 +1609,7 @@ mod tests {
         s.ingest(b"\x1b]133;D;0\x1b\\\x1b]133;A\x1b\\$ ");
         assert_eq!(seen(&s).prompt_at, None);
         let before = std::time::SystemTime::now();
-        s.ingest(format!("\x1b[?2004h\x1b]633;D;0;{NONCE}\x1b\\\x1b]633;A;{NONCE}\x1b\\$ ").as_bytes());
+        s.ingest(format!("\x1b]633;D;0;{NONCE}\x1b\\\x1b]633;A;{NONCE}\x1b\\\x1b[?2004h$ ").as_bytes());
         let reading = seen(&s);
         assert!(reading.prompt_at.is_some_and(|at| at >= before));
         assert!(reading.bracketed);
@@ -1620,6 +1628,53 @@ mod tests {
         assert_eq!(rx.try_recv().unwrap(), b"\x1b[200~cd 'C:\\x'\x1b[201~".to_vec());
         assert_eq!(rx.try_recv().unwrap(), b"\r".to_vec());
         assert!(rx.try_recv().is_err());
+    }
+
+    /// #411, fix round 2, finding 1: bracketed paste counts only when the shell asked for it after its latest attested
+    /// A, as readline does each time it reads a line. A mode left on by a harness that was killed, or by a printed
+    /// `ESC[?2004h`, before that A is stale: PSReadLine never asks for it, and would take the paste's keys as typed.
+    #[test]
+    fn bracketed_paste_counts_only_when_asked_for_since_the_latest_attested_prompt() {
+        const NONCE: &str = "0123456789abcdef0123456789abcdef";
+        let dir = tempfile::tempdir().unwrap();
+        let s = bare_with(&dir.path().join("n.cast"), None, None, Some(NONCE));
+        let bracketed = |s: &Session| {
+            let mut seen = None;
+            let _ = s.write_at_prompt(
+                |r: &PromptReading| {
+                    seen = Some(r.bracketed);
+                    Err(())
+                },
+                || (),
+                "x",
+            );
+            seen.unwrap()
+        };
+        let mark = |s: &Session, m: &str| s.ingest(format!("\x1b]633;{m};{NONCE}\x1b\\").as_bytes());
+        // Asked for after the A, in the same chunk as it and in a later one.
+        s.ingest(format!("\x1b]633;D;0;{NONCE}\x1b\\\x1b]633;A;{NONCE}\x1b\\\x1b[?2004h$ ").as_bytes());
+        assert!(bracketed(&s));
+        mark(&s, "C");
+        mark(&s, "D;0");
+        mark(&s, "A");
+        s.ingest(b"\x1b[?1;2004h");
+        assert!(bracketed(&s));
+        // Left on from before the latest A: the screen still says so, the shell never asked again.
+        s.ingest(b"\x1b[?2004h");
+        mark(&s, "C");
+        mark(&s, "D;0");
+        mark(&s, "A");
+        assert!(s.bracketed_paste(), "the screen keeps the mode");
+        assert!(!bracketed(&s));
+        // Before the A in the same chunk.
+        s.ingest(format!("\x1b[?2004h\x1b]633;D;0;{NONCE}\x1b\\\x1b]633;A;{NONCE}\x1b\\$ ").as_bytes());
+        assert!(!bracketed(&s));
+        // Turned off since, split across two reads.
+        s.ingest(b"\x1b[?2004h");
+        assert!(bracketed(&s));
+        s.ingest(b"\x1b[?20");
+        s.ingest(b"04l");
+        assert!(!bracketed(&s));
     }
 
     /// #411, review finding 1: whatever was typed since the shell's last attested C may still be on its line, where

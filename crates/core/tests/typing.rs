@@ -247,6 +247,30 @@ fn a_shell_without_bracketed_paste_is_refused() {
     assert_eq!(tab.typed_after(Duration::from_millis(300)), b"");
 }
 
+/// Fix round 2, finding 1: bracketed paste counts only when the shell asked for it after its latest attested A. A mode
+/// a harness that ended left on (here a program that printed `ESC[?2004h` before the prompt) is no request of the
+/// shell's: PSReadLine never asks for one, and would take the paste's keys as typed.
+#[test]
+fn bracketed_paste_left_on_from_before_the_prompt_is_refused() {
+    let tab = tab_with(
+        |_| {
+            vec![
+                "loud".to_string(),
+                env!("CARGO_BIN_EXE_fake-agent").into(),
+                "print".into(),
+                "\x1b[?2004h".into(),
+            ]
+        },
+        false,
+    );
+    assert!(tab.session.bracketed_paste(), "the terminal has the mode on");
+    assert_eq!(
+        tab.st.type_line_for_tests("t1", InputFeature::ResumeHarness, LINE),
+        Err(TypingRefusal::NoPaste)
+    );
+    assert_eq!(tab.typed_after(Duration::from_millis(300)), b"");
+}
+
 #[test]
 fn nothing_is_typed_with_the_toggle_off() {
     let tab = tab();

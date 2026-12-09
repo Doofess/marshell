@@ -23,12 +23,14 @@
 //!                                  the names end at a "-c" word, where a launch line starts
 //!   fake-agent capture-input <f>   read stdin raw, turn bracketed paste on (2004h), append every byte read to <f>
 //!   fake-agent capture-input-plain <f>  like capture-input, but never turns bracketed paste on; prints "plain-ready"
-//!   fake-agent attested-prompt <f> <nonce> [before|after <program> <args> | plain]  stand in for a shell at its own
-//!                                  prompt (#411): read stdin raw, turn bracketed paste on, print the attested D and A
-//!                                  marks with <nonce>, print "prompt-ready", append every byte read to <f>. With
-//!                                  "before", first start <program> and wait 2 s; with "after", print a second prompt
-//!                                  1.5 s later and start it just after that A; with "plain", never turn bracketed
-//!                                  paste on, as PowerShell under ConPTY doesn't
+//!   fake-agent attested-prompt <f> <nonce> [before|after|loud <program> <args> | plain]  stand in for a shell at its
+//!                                  own prompt (#411): read stdin raw, print the attested D and A marks with <nonce>,
+//!                                  then turn bracketed paste on, print "prompt-ready", append every byte read to <f>.
+//!                                  With "before", first start <program> and wait 2 s; with "after", print a second
+//!                                  prompt 1.5 s later and start it just after that A; with "plain", never turn
+//!                                  bracketed paste on, as PowerShell under ConPTY doesn't; with "loud", first run
+//!                                  <program> with its output on the terminal and wait for it to end, then go on as
+//!                                  "plain"
 //!   ssh-marshell-test <ssh args>   a copy under that name stands in for `ssh` (see `fake_ssh`)
 //!   fake-agent hidden <program> <args>  run <program> on a console of its own with no window (Windows'
 //!                                  CREATE_NO_WINDOW), as `Start-Process` runs one in another window; wait for it
@@ -451,6 +453,7 @@ fn main() {
         Some("attested-prompt") => {
             raw_stdin();
             let nonce = &args[2];
+            let how = args.get(3).map(String::as_str);
             let start = || {
                 #[allow(clippy::zombie_processes)] // the test stops it by its pid, with the session's tree
                 let child = std::process::Command::new(&args[4])
@@ -462,19 +465,33 @@ fn main() {
                     .unwrap();
                 child.id()
             };
-            if args.get(3).map(String::as_str) == Some("before") {
+            if how == Some("before") {
                 start();
                 std::thread::sleep(std::time::Duration::from_secs(2));
             }
-            if args.get(3).map(String::as_str) != Some("plain") {
-                write!(out, "\x1b[?2004h").unwrap();
+            if how == Some("loud") {
+                // Its output reaches the terminal, as a harness's does; it has ended before the prompt.
+                std::process::Command::new(&args[4])
+                    .args(&args[5..])
+                    .stdin(std::process::Stdio::null())
+                    .status()
+                    .unwrap();
             }
-            write!(out, "\x1b]633;D;0;{nonce}\x1b\\\x1b]633;A;{nonce}\x1b\\$ ").unwrap();
+            // Readline asks for bracketed paste each time it reads a line, just after the prompt's A.
+            let prompt = format!(
+                "\x1b]633;D;0;{nonce}\x1b\\\x1b]633;A;{nonce}\x1b\\{}$ ",
+                if matches!(how, Some("plain" | "loud")) {
+                    ""
+                } else {
+                    "\x1b[?2004h"
+                }
+            );
+            write!(out, "{prompt}").unwrap();
             out.flush().unwrap();
-            if args.get(3).map(String::as_str) == Some("after") {
+            if how == Some("after") {
                 // A later prompt, as after a command whose C mark was lost, then the program it left running.
                 std::thread::sleep(std::time::Duration::from_millis(1500));
-                write!(out, "\x1b]633;D;0;{nonce}\x1b\\\x1b]633;A;{nonce}\x1b\\$ ").unwrap();
+                write!(out, "{prompt}").unwrap();
                 out.flush().unwrap();
                 start();
             }
