@@ -2,6 +2,17 @@
 # Each one loads your file of the same name, with ZDOTDIR set to your folder, and comes back.
 # Nothing of yours is edited.
 
+# Before anything of yours: the nonce Marshell gave this tab goes into a variable no child inherits, and out of the
+# environment. Only marks that carry it (OSC 633) are this shell's own. WSL hands it over on fd 9.
+if [[ -n ${MARSHELL_NONCE_FD-} ]]; then
+    IFS= read -r __marshell_nonce <&9
+    exec 9<&-
+    unset MARSHELL_NONCE_FD
+elif [[ -n ${MARSHELL_NONCE+x} ]]; then
+    __marshell_nonce=$MARSHELL_NONCE
+fi
+unset MARSHELL_NONCE
+
 __marshell_shim=$ZDOTDIR
 __marshell_user_set=${MARSHELL_USER_ZDOTDIR:+1}
 __marshell_user=${MARSHELL_USER_ZDOTDIR:-$HOME}

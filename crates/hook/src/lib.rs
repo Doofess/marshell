@@ -19,7 +19,7 @@ use std::io::Read;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 
-use marshell_protocol::{brand, hook::HookRole};
+use marshell_protocol::hook::HookRole;
 
 use args::Args;
 use post::PostError;
@@ -87,8 +87,7 @@ fn call(args: &Args, stdin: &mut dyn Read, env: Env, ancestors: Ancestors, home:
             fail(&format!("cannot save the recording: {e}"));
         }
     }
-    let tab = env(&brand::env_var("TAB_ID"))
-        .filter(|t| !t.is_empty())
+    let tab = post::Tab::of(env)
         // Codex's shared daemon keeps the tab id of the Codex that started it (slice 6a decision 12).
         .filter(|_| !(args.agent == "codex" && codex_daemon::runs_in_daemon(&ancestors())));
     if role == HookRole::Permission && tab.is_none() {
@@ -107,7 +106,7 @@ fn call(args: &Args, stdin: &mut dyn Read, env: Env, ancestors: Ancestors, home:
         return neutral(args);
     };
     let budget = post::budget(role);
-    match post::post(port, &token, args, tab.as_deref(), &body, budget) {
+    match post::post(port, &token, args, tab.as_ref(), &body, budget) {
         Ok((200, bytes)) if role == HookRole::Permission => {
             if permission::accepted(&args.agent, &bytes, &body, elevated) {
                 bytes

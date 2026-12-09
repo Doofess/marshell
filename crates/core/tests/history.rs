@@ -180,6 +180,70 @@ async fn hook_route_archives_on_stop() {
     assert_eq!(decoded, std::fs::read(&transcript).unwrap());
 }
 
+/// #423: after a Restart, a Stop the replaced process sent is still noted in History, but its conversation lists none of
+/// the tab's recording, which is the new process's; a Stop of the new process lists it.
+#[tokio::test]
+async fn a_stop_of_a_process_a_restart_replaced_lists_no_recording() {
+    common::tie_children_to_test();
+    let home = tempfile::tempdir().unwrap();
+    let state = AppState::new(
+        TOKEN.into(),
+        PORT,
+        vec!["http://tauri.localhost".into()],
+        home.path().to_path_buf(),
+        vec![sleeper_profile()],
+    )
+    .with_agent_check(|_| true)
+    .with_claude_version(Some("2.1.302".into()));
+    let app = router(state.clone());
+    let tab = open_tab(&app).await;
+    let recording = state
+        .session(&tab)
+        .and_then(|s| s.recording_path())
+        .and_then(|path| path.file_name().map(|name| name.to_string_lossy().into_owned()))
+        .expect("the tab records");
+    let old = state.registry().generation(&tab).unwrap();
+    let (_, new) = state.registry().begin_restart(&tab, None).unwrap();
+    let stop_of = |id: &str| {
+        let transcript = home.path().join(format!("{id}.jsonl"));
+        std::fs::write(&transcript, b"{\"a\":1}\n").unwrap();
+        let mut v: serde_json::Value = serde_json::from_str(STOP).unwrap();
+        v["session_id"] = id.into();
+        v["transcript_path"] = transcript.to_string_lossy().into();
+        serde_json::to_vec(&v).unwrap()
+    };
+    let listed = |id: &str| {
+        marshell_core::history::archive::read_meta(home.path(), "claude", id)
+            .unwrap()
+            .map(|meta| meta.recordings.into_iter().map(|link| link.file).collect::<Vec<_>>())
+    };
+    let (earlier, current) = (
+        "00000000-0000-4000-8000-0000000000e1",
+        "00000000-0000-4000-8000-0000000000e2",
+    );
+    let post = |body: Vec<u8>, generation: u64| {
+        let req = base("POST", "/v1/hook")
+            .header("x-marshell-role", "event")
+            .header("x-marshell-agent", "claude")
+            .header("x-marshell-tab", tab.as_str())
+            .header("x-marshell-generation", generation.to_string())
+            .header("x-marshell-version", "0.0.0")
+            .body(Body::from(body))
+            .unwrap();
+        app.clone().oneshot(req)
+    };
+    assert_eq!(
+        post(stop_of(earlier), old).await.unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        post(stop_of(current), new).await.unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(listed(earlier), Some(Vec::new()), "the replaced process's Stop");
+    assert_eq!(listed(current), Some(vec![recording]), "the new process's Stop");
+}
+
 #[tokio::test]
 async fn history_is_off_when_the_index_cannot_open() {
     let home = tempfile::tempdir().unwrap();

@@ -32,6 +32,16 @@ pub(super) struct SshTrack {
     unplaced: Option<(String, String)>,
     /// The tab's own host name was asked for (`Registry::report_remote`): it is asked once.
     host_asked: bool,
+    /// In a tab whose shell attests its directory (#434): the newest other report while no `ssh` showed, and when it
+    /// came. Since the shell's last attested folder or command start (`Entry::command_starts`), so in a shell that sends
+    /// an attested C never one from before the command that runs the `ssh`; in one that never does (PowerShell without
+    /// PSReadLine, bash whose DEBUG trap is someone else's), only the `ssh`'s start time rules such a one out, where it
+    /// can be read. The remote directory of the `ssh` the row next shows, when it came after that `ssh` started or its
+    /// start can't be read (`Entry::ssh_starts`). Never the tab's.
+    hint: Option<(Instant, String)>,
+    /// The folder the tab's shell last attested (#434). A report naming it is the shell's own plain one, sent after its
+    /// attested marks at each prompt, and is never a hint.
+    attested: Option<String>,
 }
 
 /// A directory report waiting for the watcher's reading.
@@ -116,6 +126,51 @@ impl Entry {
         (self.remote_directory(&directory), ask)
     }
 
+    /// A directory the tab's shell attested with its nonce (#434): the shell side's, whatever the row shows of an `ssh`.
+    /// Only the local shell knows the nonce, and it sends one at its own prompt, where no `ssh` is in front. True when
+    /// the row changed.
+    fn take_attested_dir(&mut self, dir: &str) -> bool {
+        self.ssh.unplaced = None;
+        // What came before the shell's prompt was no later `ssh`'s.
+        self.ssh.hint = None;
+        self.ssh.attested = Some(dir.to_string());
+        self.dir_generation = Some(self.generation);
+        self.follow_shell(dir)
+    }
+
+    /// The tab's shell starts a command (in a tab that attests, only its attested C gives one): an `ssh` it runs starts
+    /// after this, so what came before was not that `ssh`'s remote shell's. The first prompt isn't trusted yet, so the
+    /// shell's own plain folder report there is a hint, and the `ssh`'s start time, which would rule it out, can't
+    /// always be read (review round 2 of #434).
+    pub(super) fn command_starts(&mut self) {
+        self.ssh.hint = None;
+    }
+
+    /// Any other report in a tab whose shell attests its directory (#434): a program's, the remote directory of the `ssh`
+    /// the row shows. With none shown, kept as the `hint` for the one the watcher may see next (a remote shell can report
+    /// before the first sighting), unless it names the folder the shell attested: that is the shell's own plain report,
+    /// which a shell that never attests a command (PowerShell without PSReadLine) sends at every untrusted prompt. An
+    /// OSC 7 or OSC 3008 naming a host that isn't this PC is never the shell's own, so it stays a hint whatever folder
+    /// it names; an OSC 3008 naming this PC (the local systemd's) is the shell side's. Never the tab's directory, and
+    /// never held for a reading. True when the row changed.
+    fn take_unattested(&mut self, report: RemoteReport) -> bool {
+        let other_host = matches!(report.source, RemoteSource::FileUri | RemoteSource::Context)
+            && report
+                .host
+                .as_deref()
+                .is_some_and(|host| !crate::pty::this_pc::is_this_pc(host));
+        let Some(dir) = report.directory else {
+            return false;
+        };
+        if self.info.ssh.is_none() {
+            if other_host || self.ssh.attested.as_deref() != Some(dir.as_str()) {
+                self.ssh.hint = Some((Instant::now(), dir));
+            }
+            return false;
+        }
+        self.remote_directory(&dir)
+    }
+
     fn hold(&mut self, directory: &str, local: bool) {
         if self.ssh.held.len() == MAX_HELD {
             self.ssh.held.pop_front();
@@ -165,7 +220,14 @@ impl Entry {
         }
         self.ssh.process = Some((pid, argv.to_vec()));
         let mut changed = started.is_some_and(|started| self.place_before(started));
-        let directory = self.ssh.held.drain(..).next_back().map(|held| held.directory);
+        // A tab that attests its directory holds nothing; its hint from after the start is the remote shell's.
+        let hint = self
+            .ssh
+            .hint
+            .take()
+            .filter(|(at, _)| started.is_none_or(|started| *at >= started))
+            .map(|(_, dir)| dir);
+        let directory = self.ssh.held.drain(..).next_back().map(|held| held.directory).or(hint);
         let next = Some(SshInfo { target, directory });
         changed |= self.info.ssh != next;
         self.info.ssh = next;
@@ -194,6 +256,8 @@ impl Entry {
         self.ssh.process = None;
         self.ssh.held.clear();
         self.ssh.unplaced = None;
+        self.ssh.hint = None;
+        self.ssh.attested = None;
         self.info.ssh.take().is_some()
     }
 }
@@ -285,6 +349,54 @@ impl Registry {
             self.tx.send_replace(state.snapshot());
         }
         ask
+    }
+
+    /// The shell of the tab's process `generation` sent its first mark with the tab's nonce (`Mark::Attested`, #434):
+    /// from now on only its attested directory is the tab's, so the plain reports held for the watcher, and one waiting
+    /// for a WSL distro's host name, are dropped. Changes nothing a row shows.
+    pub fn shell_attests(&self, tab_id: &str, generation: u64) {
+        let mut state = self.state.lock().unwrap();
+        let Some(entry) = state.reported_mut(tab_id) else {
+            return;
+        };
+        if entry.generation != generation {
+            return;
+        }
+        entry.ssh.held.clear();
+        entry.ssh.unplaced = None;
+    }
+
+    /// A directory the shell of the tab's process `generation` attested with its nonce (#434): the tab's at once
+    /// (`Entry::take_attested_dir`), never held. Broadcasts when a row changed.
+    pub fn report_attested_dir(&self, tab_id: &str, generation: u64, dir: &str) {
+        let mut state = self.state.lock().unwrap();
+        let on_list = state.open.iter().any(|e| e.info.tab_id == tab_id);
+        let Some(entry) = state.reported_mut(tab_id) else {
+            return;
+        };
+        if entry.generation != generation || entry.info.state != SessionState::Running {
+            return;
+        }
+        if entry.take_attested_dir(dir) && on_list {
+            self.tx.send_replace(state.snapshot());
+        }
+    }
+
+    /// A directory report from the tab's process `generation`, whose shell attests its own (#434), that isn't attested:
+    /// only the `ssh` row's remote directory (`Entry::take_unattested`), never held. Such a tab never asks a WSL distro
+    /// for its host name: its own directory comes attested. Broadcasts when a row changed.
+    pub fn report_unattested(&self, tab_id: &str, generation: u64, report: RemoteReport) {
+        let mut state = self.state.lock().unwrap();
+        let on_list = state.open.iter().any(|e| e.info.tab_id == tab_id);
+        let Some(entry) = state.reported_mut(tab_id) else {
+            return;
+        };
+        if entry.generation != generation || entry.info.state != SessionState::Running {
+            return;
+        }
+        if entry.take_unattested(report) && on_list {
+            self.tx.send_replace(state.snapshot());
+        }
     }
 
     /// `host` is the tab's own WSL distro's host name: an OSC 7 naming it is the tab's local directory from now on,
@@ -627,6 +739,215 @@ mod tests {
         // A new process starts its own, though the pid and line are the old one's.
         reg.ssh_seen("a", third, 9, &argv("ssh box"), Some(box_target()), None);
         assert_eq!(row(&reg).ssh, ssh(Some(box_target()), None));
+    }
+
+    /// #434: a directory the tab's shell attested with its nonce is the tab's at once, on a row the watcher reads too,
+    /// and even while the row still shows an `ssh` (the shell's first prompt after it exits). Nothing waits for a reading.
+    #[test]
+    fn an_attested_directory_is_the_tabs_at_once() {
+        let reg = watched();
+        let generation = reg.reserve("a", relaunch());
+        reg.report_attested_dir("a", generation, "C:/work/app");
+        assert_eq!(dir(&reg), "C:/work/app");
+        assert!(!reg.ssh_watch("a").holds);
+        reg.ssh_seen("a", generation, 7, &argv("ssh box"), None, Some(moment()));
+        reg.report_attested_dir("a", generation, "C:/work/src");
+        assert_eq!(dir(&reg), "C:/work/src");
+        assert_eq!(row(&reg).ssh, ssh(None, None));
+        // One from a process the tab no longer runs moves nothing.
+        reg.report_attested_dir("a", generation + 1, "C:/elsewhere");
+        assert_eq!(dir(&reg), "C:/work/src");
+    }
+
+    /// #434: in a tab whose shell attests its directory, any other report (OSC 7 of any host, OSC 9;9, OSC 3008) is a
+    /// program's: the remote directory of the `ssh` the row shows, else nobody's. It never moves the tab, never waits
+    /// for a reading and never asks a WSL distro for its host name.
+    #[test]
+    fn an_unattested_report_only_feeds_the_ssh_row() {
+        let reg = watched();
+        let generation = reg.reserve("a", relaunch());
+        reg.report_unattested(
+            "a",
+            generation,
+            remote(RemoteSource::FileUri, Some("devbox"), "/home/me"),
+        );
+        reg.report_unattested("a", generation, remote(RemoteSource::Unattested, None, r"C:\Users\gee"));
+        assert_eq!(dir(&reg), "C:/work");
+        assert_eq!(row(&reg).ssh, None);
+        assert!(!reg.ssh_watch("a").holds);
+        reg.set_local_host("a", "devbox");
+        reg.report_unattested(
+            "a",
+            generation,
+            remote(RemoteSource::FileUri, Some("devbox"), "/home/me"),
+        );
+        assert_eq!(dir(&reg), "C:/work");
+        reg.ssh_seen("a", generation, 7, &argv("ssh box"), None, Some(moment()));
+        reg.report_unattested("a", generation, remote(RemoteSource::Context, Some("box"), "/srv/app"));
+        assert_eq!(row(&reg).ssh, ssh(None, Some("/srv/app")));
+        reg.report_unattested("a", generation, remote(RemoteSource::Unattested, None, r"C:\Users\gee"));
+        assert_eq!(row(&reg).ssh, ssh(None, Some(r"C:\Users\gee")));
+        assert_eq!(dir(&reg), "C:/work");
+        reg.ssh_gone("a", generation, moment());
+        assert_eq!(dir(&reg), "C:/work");
+    }
+
+    /// Review finding 1 of #434: a tab keeps #409's rules until its shell first attests a mark, so reports may be held
+    /// for the watcher by then. The switch drops them: they were plain reports, anyone's, and from now on only the
+    /// shell's attested directory is the tab's. A remote one waiting for the distro's host name goes too.
+    #[test]
+    fn the_shells_first_attested_mark_drops_the_held_reports() {
+        let reg = watched();
+        let generation = reg.reserve("a", relaunch());
+        reg.report_dir("a", generation, "C:/held");
+        reg.report_remote(
+            "a",
+            generation,
+            remote(RemoteSource::FileUri, Some("devbox"), "/home/me"),
+        );
+        assert!(reg.ssh_watch("a").holds);
+        reg.shell_attests("a", generation + 1);
+        assert!(reg.ssh_watch("a").holds, "another process's switch drops nothing");
+        reg.shell_attests("a", generation);
+        assert!(!reg.ssh_watch("a").holds);
+        // Neither the watcher's next reading nor the distro's name places them.
+        reg.ssh_seen("a", generation, 7, &argv("ssh box"), None, Some(moment()));
+        assert_eq!(row(&reg).ssh, ssh(None, None));
+        reg.ssh_gone("a", generation, moment());
+        reg.set_local_host("a", "devbox");
+        assert_eq!(dir(&reg), "C:/work");
+    }
+
+    /// #434, as #409's "before the first sighting": a remote shell can report before the watcher first sees its `ssh`.
+    /// In a tab whose shell attests its directory, the newest such report from after the `ssh` started is its remote
+    /// directory once the row shows it; one from before it started, or from before the shell's attested prompt, is not.
+    #[test]
+    fn an_unattested_report_before_the_first_sighting_is_the_ssh_rows() {
+        let reg = watched();
+        let generation = reg.reserve("a", relaunch());
+        let started = moment();
+        reg.report_unattested("a", generation, remote(RemoteSource::FileUri, Some("box"), "/home/gee"));
+        reg.report_unattested("a", generation, remote(RemoteSource::Context, Some("box"), "/srv/app"));
+        assert_eq!(row(&reg).ssh, None);
+        assert!(!reg.ssh_watch("a").holds);
+        reg.ssh_seen("a", generation, 7, &argv("ssh box"), None, Some(started));
+        assert_eq!(row(&reg).ssh, ssh(None, Some("/srv/app")));
+        assert_eq!(dir(&reg), "C:/work");
+        reg.ssh_gone("a", generation, moment());
+
+        // A report from before this `ssh` started was another program's.
+        reg.report_unattested("a", generation, remote(RemoteSource::FileUri, Some("old"), "/old"));
+        let started = moment();
+        reg.ssh_seen("a", generation, 8, &argv("ssh box"), None, Some(started));
+        assert_eq!(row(&reg).ssh, ssh(None, None));
+        reg.ssh_gone("a", generation, moment());
+
+        // The shell's attested prompt came between: what came before it was no `ssh`'s.
+        let started = moment();
+        reg.report_unattested("a", generation, remote(RemoteSource::FileUri, Some("old"), "/old"));
+        reg.report_attested_dir("a", generation, "C:/work");
+        reg.ssh_seen("a", generation, 9, &argv("ssh box"), None, Some(started));
+        assert_eq!(row(&reg).ssh, ssh(None, None));
+        assert_eq!(dir(&reg), "C:/work");
+    }
+
+    /// Review round 2 of #434, in the order real shells send it: bash, zsh, fish and PowerShell print the attested
+    /// folder and A first, then their plain folder report, which at the first prompt (not trusted before an attested
+    /// C) is a hint. Then `ssh box` runs. Nothing from before the shell's attested C is that `ssh`'s remote directory,
+    /// even where its start can't be read (a clock step-back on Windows; always on Linux and macOS).
+    #[test]
+    fn no_report_from_before_the_shells_attested_command_is_the_ssh_rows() {
+        let reg = watched();
+        let generation = reg.reserve("a", relaunch());
+        reg.report_attested_dir("a", generation, "C:/work/app");
+        reg.report_unattested("a", generation, remote(RemoteSource::Unattested, None, "C:/work/app"));
+        // A background program's, at that prompt.
+        reg.report_unattested("a", generation, remote(RemoteSource::FileUri, Some("old"), "/old"));
+        reg.mark("a", Mark::Executed, &away());
+        reg.ssh_seen("a", generation, 7, &argv("ssh box"), None, None);
+        assert_eq!(row(&reg).ssh, ssh(None, None));
+        assert_eq!(dir(&reg), "C:/work/app");
+        reg.ssh_gone("a", generation, moment());
+
+        // What comes after the C is the remote shell's, as before the first sighting.
+        reg.report_attested_dir("a", generation, "C:/work/app");
+        reg.mark("a", Mark::PromptStart, &away());
+        reg.mark("a", Mark::Executed, &away());
+        reg.report_unattested("a", generation, remote(RemoteSource::FileUri, Some("box"), "/srv/app"));
+        reg.ssh_seen("a", generation, 8, &argv("ssh box"), None, None);
+        assert_eq!(row(&reg).ssh, ssh(None, Some("/srv/app")));
+        assert_eq!(dir(&reg), "C:/work/app");
+    }
+
+    /// Review round 2 of #434: a shell that never attests a command (PowerShell without PSReadLine, as under a screen
+    /// reader) stays at an untrusted prompt, and its plain folder report after each attested one is a hint. One that
+    /// names the folder the shell attested is the shell's own, never an `ssh`'s remote directory; any other still is.
+    #[test]
+    fn a_hint_naming_the_attested_folder_is_never_the_ssh_rows() {
+        let reg = watched();
+        let generation = reg.reserve("a", relaunch());
+        reg.report_attested_dir("a", generation, r"C:\Users\me");
+        reg.report_unattested("a", generation, remote(RemoteSource::Unattested, None, r"C:\Users\me"));
+        reg.ssh_seen("a", generation, 7, &argv("ssh box"), None, None);
+        assert_eq!(row(&reg).ssh, ssh(None, None));
+        reg.ssh_gone("a", generation, moment());
+
+        reg.report_attested_dir("a", generation, r"C:\Users\me");
+        reg.report_unattested("a", generation, remote(RemoteSource::Unattested, None, r"C:\Users\me"));
+        reg.report_unattested("a", generation, remote(RemoteSource::FileUri, Some("box"), "/home/me"));
+        reg.ssh_seen("a", generation, 8, &argv("ssh box"), None, None);
+        assert_eq!(row(&reg).ssh, ssh(None, Some("/home/me")));
+        assert_eq!(dir(&reg), r"C:\Users\me");
+    }
+
+    /// Review round 3 of #434: an OSC 7 naming another host is never the local shell's own report, so it is the hint
+    /// even when its folder is spelled like the attested one (a tab in `/home/me` runs `ssh box`, whose shell is in its
+    /// own `/home/me`). The shell's own plain report, and OSC 3008 (WSL's systemd sends the local folder in it), still
+    /// aren't.
+    #[test]
+    fn another_hosts_report_naming_the_attested_folder_is_still_the_ssh_rows() {
+        let reg = watched();
+        let generation = reg.reserve("a", relaunch());
+        reg.report_attested_dir("a", generation, "/home/me");
+        reg.mark("a", Mark::PromptStart, &away());
+        reg.mark("a", Mark::Executed, &away());
+        reg.report_unattested("a", generation, remote(RemoteSource::FileUri, Some("box"), "/home/me"));
+        reg.ssh_seen("a", generation, 7, &argv("ssh box"), None, None);
+        assert_eq!(row(&reg).ssh, ssh(None, Some("/home/me")));
+        reg.ssh_gone("a", generation, moment());
+
+        for source in [RemoteSource::Unattested, RemoteSource::Context] {
+            reg.report_attested_dir("a", generation, "/home/me");
+            reg.report_unattested("a", generation, remote(source, None, "/home/me"));
+            reg.ssh_seen("a", generation, 8, &argv("ssh box"), None, None);
+            assert_eq!(row(&reg).ssh, ssh(None, None), "{source:?}");
+            reg.ssh_gone("a", generation, moment());
+        }
+    }
+
+    /// Review round 4 of #434: recent Ubuntu remotes send OSC 3008 and no OSC 7. One whose `hostname=` names another
+    /// machine is the remote's, so it stays the hint even when its `cwd` is spelled like the attested folder. One naming
+    /// this PC (the local systemd's, at every prompt) is still the shell side's and feeds nothing.
+    #[test]
+    fn another_hosts_context_naming_the_attested_folder_is_still_the_ssh_rows() {
+        let reg = watched();
+        let generation = reg.reserve("a", relaunch());
+        reg.report_attested_dir("a", generation, "/home/me");
+        reg.mark("a", Mark::PromptStart, &away());
+        reg.mark("a", Mark::Executed, &away());
+        reg.report_unattested("a", generation, remote(RemoteSource::Context, Some("box"), "/home/me"));
+        reg.ssh_seen("a", generation, 7, &argv("ssh box"), None, None);
+        assert_eq!(row(&reg).ssh, ssh(None, Some("/home/me")));
+        reg.ssh_gone("a", generation, moment());
+
+        reg.report_attested_dir("a", generation, "/home/me");
+        reg.report_unattested(
+            "a",
+            generation,
+            remote(RemoteSource::Context, Some("localhost"), "/home/me"),
+        );
+        reg.ssh_seen("a", generation, 8, &argv("ssh box"), None, None);
+        assert_eq!(row(&reg).ssh, ssh(None, None));
     }
 
     /// The owner's ruling of 2026-12-08: a WSL distro's own host name is this PC for its tab, and for no other. Only an

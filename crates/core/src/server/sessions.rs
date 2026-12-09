@@ -7,8 +7,7 @@ use crate::agents::manifest::mode_label;
 use crate::agents::presets::{self, PresetLaunch};
 use crate::auth;
 use crate::profiles::detect::{
-    Program, ResumeTarget, agent_command, build_line, default_shell, line_argv, line_argv_with_end, mode_args,
-    resume_args,
+    Program, ResumeTarget, agent_command, build_line, default_shell, line_argv, line_with_end, mode_args, resume_args,
 };
 use crate::pty::{FreezeError, Session, SpawnSpec};
 use crate::registry::{MarkRefusal, Naming, Relaunch, ResumeRefusal};
@@ -137,15 +136,23 @@ pub(super) struct Resolved {
     pub(super) cwd: Option<String>,
     /// Shell integration is on, so the output carries prompt marks.
     marks: bool,
+    /// The nonce the shell's script attests its own marks with (#434), and the variables that carry it. Only a start
+    /// that runs the script (`marks`) hands it on.
+    nonce: Option<crate::shell::Nonce>,
     /// For an agent: the argv that also writes the end mark once the agent returns to its shell, and that mark's secret.
     /// Only a session Marshell hosts runs it (`spawn_into_map`); a console outside Marshell runs the plain `argv`.
     pub(super) end: Option<EndMarked>,
 }
 
-/// A launch argv that writes the end mark (`line_argv_with_end`), and the per-launch secret the mark carries.
+/// A launch argv that writes the end mark (`line_with_end`), and the per-launch secret the mark carries. Where the
+/// shell has integration, the shell left behind once the harness returns has it too (`shell::integrate_after`, #423):
+/// `leftover` is set, `env` holds the variables it adds, and `nonce` the one its marks are attested with.
 pub(super) struct EndMarked {
     argv: Vec<String>,
     secret: String,
+    env: Vec<(String, String)>,
+    nonce: Option<crate::shell::Nonce>,
+    leftover: bool,
 }
 
 impl Resolved {
@@ -253,11 +260,29 @@ pub(super) async fn resolve_with(
                 .as_ref()
                 .map_or_else(|| p.command.clone(), |line| line_argv(&p, line.clone()));
             // A new secret for each start, so a mark a program prints, or one from an earlier process, can't pass.
+            // Where the shell has integration, the shell the harness leaves behind has it too (#423), with a new nonce.
             let end = command.as_ref().map(|line| {
                 let secret = auth::random_hex(16);
-                EndMarked {
-                    argv: line_argv_with_end(&p, line.clone(), &secret),
-                    secret,
+                let marked = line_with_end(&p, line.clone(), &secret);
+                let after =
+                    st.0.shell_dir.as_ref().and_then(|dir| {
+                        crate::shell::integrate_after(&p, dir, &|k| std::env::var(k).ok(), &marked).ok()
+                    });
+                match after {
+                    Some(applied) => EndMarked {
+                        argv: applied.argv,
+                        secret,
+                        env: applied.env,
+                        nonce: applied.nonce,
+                        leftover: true,
+                    },
+                    None => EndMarked {
+                        argv: line_argv(&p, marked),
+                        secret,
+                        env: Vec::new(),
+                        nonce: None,
+                        leftover: false,
+                    },
                 }
             });
             let mut env = p.env.clone();
@@ -271,6 +296,7 @@ pub(super) async fn resolve_with(
                 env_strip = Some(presets::strips as fn(&str) -> bool);
             }
             let mut marks = false;
+            let mut nonce = None;
             // Shell integration is for a plain shell; an agent session runs the agent instead.
             if agent.is_none()
                 && let Some(dir) = &st.0.shell_dir
@@ -280,6 +306,8 @@ pub(super) async fn resolve_with(
                 // After the profile's env, so ours win.
                 env.extend(applied.env);
                 marks = true;
+                // A new one for each start, as the end mark's secret is.
+                nonce = applied.nonce;
             }
             Ok(Resolved {
                 profile_id: p.id,
@@ -292,6 +320,7 @@ pub(super) async fn resolve_with(
                 env_strip,
                 cwd: p.cwd,
                 marks,
+                nonce,
                 end,
             })
         }
@@ -384,6 +413,7 @@ fn custom(argv: Vec<String>) -> Resolved {
         env_strip: None,
         cwd: None,
         marks: false,
+        nonce: None,
         end: None,
     }
 }
@@ -559,6 +589,7 @@ pub(super) async fn start_script(
         Ok(mut run) => {
             run.argv = argv;
             run.marks = false;
+            run.nonce = None;
             run.end = None;
             run
         }
@@ -711,17 +742,47 @@ pub(super) async fn spawn_into_map(
     env.extend([
         (brand::env_var("TAB_ID"), tab_id.to_string()),
         (brand::env_var("TERMINAL_ID"), tab_id.to_string()),
+        // Which process of the tab this is: the hooks' bridge sends it with each call, so a call from a process a Restart
+        // replaced never reaches the new one (#423). A WSL distro's bridge gets it as it gets the tab id, from the
+        // Windows environment `wsl.exe` started with.
+        (brand::env_var("TAB_GENERATION"), generation.to_string()),
         (brand::env_var("AGENT"), agent.clone()),
         ("TERM".into(), "xterm-256color".into()),
         ("COLORTERM".into(), "truecolor".into()),
     ]);
+    // An agent runs the argv that writes the end mark, and only this process's secret ends its harness. Where its shell
+    // has integration, that shell's variables and nonce come with it (#423).
+    let (argv, end_secret, end_nonce, leftover) = match run.end {
+        Some(EndMarked {
+            argv,
+            secret,
+            env: shell_env,
+            nonce,
+            leftover,
+        }) => {
+            // After the profile's env, so ours win.
+            env.extend(shell_env);
+            (argv, Some(secret), nonce, leftover)
+        }
+        None => (run.argv, None, None, false),
+    };
+    // Last, so nothing replaces it: the shell's script reads it before anything else runs and clears it (#434). Only a
+    // start that runs the script gets it.
+    // A WSL tab's entry for `WSLENV` goes on at the spawn, after the person's own value (`SpawnNonce::wslenv`).
+    let nonce = match run.nonce.filter(|_| run.marks).or(end_nonce) {
+        Some(crate::shell::Nonce {
+            value,
+            env: carry,
+            wslenv,
+        }) => {
+            env.extend(carry);
+            Some(crate::pty::SpawnNonce { value, wslenv })
+        }
+        None => None,
+    };
+    let attests = nonce.is_some();
     let registry = st.0.registry.clone();
     let exited_tab = tab_id.to_string();
-    // An agent runs the argv that writes the end mark, and only this process's secret ends its harness.
-    let (argv, end_secret) = match run.end {
-        Some(EndMarked { argv, secret }) => (argv, Some(secret)),
-        None => (run.argv, None),
-    };
     // Every session passes on terminal notifications, bells and directory reports (a shell Marshell has no script for
     // may report its own, as the session's `current_cwd` already takes); only one with shell integration has prompt
     // marks. A directory report carries this process's generation, so one the replaced process sends late moves
@@ -739,13 +800,32 @@ pub(super) async fn spawn_into_map(
         // 2026-12-08): a distro is never started just to ask.
         let wsl_distro = (run.family == ShellFamily::Wsl).then(|| crate::wsl::distro_of_argv(&argv));
         let wsl_host = st.0.wsl_host;
+        // Set at the shell's first mark with the tab's nonce (#434): from then on its directory is the attested one, and
+        // every other report a program's. Until then, as in a tab without a nonce, so a shell whose integration never
+        // loads keeps these rules.
+        let attested = std::sync::atomic::AtomicBool::new(false);
+        // The launch's end mark came: the harness has returned to its shell.
+        let returned = std::sync::atomic::AtomicBool::new(false);
         Some(Box::new(move |mark| {
             if let crate::pty::Mark::HarnessEnd(secret) = &mark {
                 // Program output can print an end mark too, but not with this launch's secret.
                 if end_secret.as_deref() == Some(secret.as_str()) {
+                    returned.store(true, std::sync::atomic::Ordering::Relaxed);
                     registry.set_harness_exited(&tab, generation);
                 }
                 return;
+            }
+            if mark == crate::pty::Mark::Attested {
+                attested.store(true, std::sync::atomic::Ordering::Relaxed);
+                registry.shell_attests(&tab, generation);
+                return;
+            }
+            if attested.load(std::sync::atomic::Ordering::Relaxed) {
+                match mark {
+                    crate::pty::Mark::Cwd(dir) => return registry.report_attested_dir(&tab, generation, &dir),
+                    crate::pty::Mark::Remote(report) => return registry.report_unattested(&tab, generation, report),
+                    _ => {}
+                }
             }
             // A directory report that waits for the watcher's next reading to place it (`registry::ssh`): read now.
             let placed = || {
@@ -772,7 +852,17 @@ pub(super) async fn spawn_into_map(
                 }
                 return;
             }
-            if !marks && !matches!(mark, crate::pty::Mark::Notify(_) | crate::pty::Mark::Bell) {
+            // A launched harness's tab whose shell has integration (#423): the prompt marks are the shell's only once the
+            // harness has returned to it, by the shell's own attested marks where it attests them, and after the end mark
+            // in cmd, which has no nonce. What the harness prints while it runs never reaches the row, as in a launch
+            // without integration.
+            let shells = leftover
+                && if attests {
+                    attested.load(std::sync::atomic::Ordering::Relaxed)
+                } else {
+                    returned.load(std::sync::atomic::Ordering::Relaxed)
+                };
+            if !marks && !shells && !matches!(mark, crate::pty::Mark::Notify(_) | crate::pty::Mark::Bell) {
                 return;
             }
             let wakes = matches!(
@@ -828,6 +918,7 @@ pub(super) async fn spawn_into_map(
         record: record.then_some((recording, shell)),
         classify: Some(classify),
         initial_command: None,
+        nonce,
     };
     let id = tab_id.to_string();
     let spawner = elevated.then(|| st.elevated_spawner());
@@ -1861,6 +1952,7 @@ mod tests {
             record: None,
             classify: None,
             initial_command: None,
+            nonce: None,
         };
         let session = Session::spawn("t-cmd-shim".into(), spec).unwrap();
         let (generation, _) = session.attach();
