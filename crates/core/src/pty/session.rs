@@ -84,6 +84,8 @@ pub struct PromptReading {
     pub bracketed: bool,
     pub exited: bool,
     pub frozen: bool,
+    /// A WSL tab, whose Linux processes Windows can't see.
+    pub wsl: bool,
 }
 
 /// Whether a line typed since the shell's last attested C may still be at its prompt (#411): the guarded write refuses
@@ -341,6 +343,8 @@ pub struct Session {
     /// The session runs through the elevated helper: it takes no input from the API, cannot be paused, and is
     /// ended by closing its pipes, never by `taskkill`.
     elevated: bool,
+    /// A WSL tab (its nonce goes in through `WSLENV`): Windows sees `wsl.exe`, never the Linux processes behind it.
+    wsl: bool,
     /// Set when the child has exited, so a late kill cannot hit a reused pid.
     exited: Arc<AtomicBool>,
     /// Taken and called once when the child exits.
@@ -412,6 +416,7 @@ impl Session {
             elevated,
         } = parts;
         let (input_tx, input_rx) = mpsc::channel::<Vec<u8>>();
+        let wsl = spec.nonce.as_ref().is_some_and(|nonce| nonce.wslenv.is_some());
         let recorder = spec.record.take().and_then(|(path, shell)| {
             let header = CastHeader {
                 cols: size.cols,
@@ -452,6 +457,7 @@ impl Session {
             control: Mutex::new(Some(Arc::from(control))),
             pid,
             elevated,
+            wsl,
             exited: Arc::new(AtomicBool::new(false)),
             exit_callback: Mutex::new(spec.on_exit.take()),
             mark_callback: spec.on_mark.take(),
@@ -849,6 +855,7 @@ impl Session {
             bracketed: self.bracketed_paste(),
             exited: self.exited.load(Ordering::SeqCst),
             frozen: self.is_frozen(),
+            wsl: self.wsl,
         };
         check(&reading)?;
         let mut since = self.typed.lock().unwrap();
@@ -1458,6 +1465,7 @@ mod tests {
             control: Mutex::new(None),
             pid: None,
             elevated: false,
+            wsl: false,
             exited: Arc::new(AtomicBool::new(false)),
             exit_callback: Mutex::new(None),
             mark_callback: None,

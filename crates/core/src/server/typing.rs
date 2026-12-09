@@ -166,6 +166,11 @@ fn check_shell(
     if !reading.bracketed {
         return Err(Refusal::NoPaste);
     }
+    // Windows sees a WSL tab's `wsl.exe`, never the Linux programs behind it: what was started since the prompt and
+    // whether an ssh runs can't be told.
+    if reading.wsl {
+        return Err(Refusal::Unreadable);
+    }
     let Some(tree) = tree else {
         return Err(Refusal::Unreadable);
     };
@@ -322,6 +327,7 @@ mod tests {
             bracketed: true,
             exited: false,
             frozen: false,
+            wsl: false,
         }
     }
 
@@ -516,6 +522,16 @@ mod tests {
         assert_eq!(check_shell(&first, Some(&shell), &no_ssh), Ok(()));
         let since = [process(9, "python", Some(at(10) - STARTED_MARGIN / 8))];
         assert_eq!(check_shell(&first, Some(&since), &no_ssh), Err(Refusal::Started));
+    }
+
+    /// Review finding 2: a WSL tab's tree is only `wsl.exe` to Windows, however empty it looks.
+    #[test]
+    fn a_wsl_tab_is_refused() {
+        let wsl = PromptReading {
+            wsl: true,
+            ..reading(Some(at(10)))
+        };
+        assert_eq!(check_shell(&wsl, Some(&[]), &no_ssh), Err(Refusal::Unreadable));
     }
 
     #[test]

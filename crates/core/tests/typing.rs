@@ -61,6 +61,11 @@ impl Tab {
 /// A tab running the stand-in shell, at its attested prompt, with `extra` after its nonce (`before` or `after` and a
 /// program to start). `elevated` marks it an administrator tab. The toggle is on.
 fn tab_with(extra: impl FnOnce(&Path) -> Vec<String>, elevated: bool) -> Tab {
+    tab_spawned(extra, elevated, None)
+}
+
+/// `tab_with`, the nonce carried into WSL by `wslenv` as a WSL tab's is (`SpawnNonce::wslenv`).
+fn tab_spawned(extra: impl FnOnce(&Path) -> Vec<String>, elevated: bool, wslenv: Option<&str>) -> Tab {
     common::tie_children_to_test();
     let home = tempfile::tempdir().unwrap();
     let folder = tempfile::tempdir().unwrap();
@@ -101,7 +106,7 @@ fn tab_with(extra: impl FnOnce(&Path) -> Vec<String>, elevated: bool) -> Tab {
         initial_command: None,
         nonce: Some(SpawnNonce {
             value: NONCE.into(),
-            wslenv: None,
+            wslenv: wslenv.map(str::to_string),
         }),
     };
     let session = if elevated {
@@ -294,6 +299,18 @@ fn an_interactive_ssh_in_the_background_is_refused() {
     assert_eq!(
         tab.st.type_line_for_tests("t1", InputFeature::ShellPanelCd, LINE),
         Err(TypingRefusal::Ssh)
+    );
+    assert_eq!(tab.typed_after(Duration::from_millis(300)), b"");
+}
+
+/// Review finding 2: Windows sees none of a WSL tab's Linux processes, only `wsl.exe`, so neither a program started
+/// since the prompt nor an ssh can be ruled out there.
+#[test]
+fn a_wsl_tab_is_refused() {
+    let tab = tab_spawned(|_| Vec::new(), false, Some("MARSHELL_NONCE/u"));
+    assert_eq!(
+        tab.st.type_line_for_tests("t1", InputFeature::ShellPanelCd, LINE),
+        Err(TypingRefusal::Unreadable)
     );
     assert_eq!(tab.typed_after(Duration::from_millis(300)), b"");
 }
