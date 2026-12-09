@@ -614,8 +614,18 @@ fn bash_never_reports_a_folder_named_with_esc_or_bel() {
             .filter(|m| matches!(m, Mark::Cwd(_) | Mark::Remote(_)))
             .cloned()
             .collect();
+        // A plain report at a prompt before any attested command is a hint, not dropped (review finding 2 of #434):
+        // it still names only the start folder.
+        let names_start = |m: &Mark| match m {
+            Mark::Cwd(dir) => *dir == start,
+            Mark::Remote(report) => {
+                report.source == marshell_core::pty::RemoteSource::Unattested
+                    && report.directory.as_deref() == Some(start.as_str())
+            }
+            _ => false,
+        };
         assert!(
-            reports.iter().all(|m| *m == Mark::Cwd(start.clone())),
+            reports.iter().all(names_start),
             "{dir:?}: {reports:?}\noutput: {}",
             sh.text()
         );
