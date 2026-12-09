@@ -108,6 +108,13 @@ fn check_ssh(watch: SshWatch, checked: Option<u64>, epoch: u64) -> bool {
     watch.holds || checked != Some(epoch)
 }
 
+/// Whether a reading answers `check_ssh` for the epoch it was taken at: it looked at the processes, whether or not it
+/// could read them. One that couldn't (an elevated tab's) placed the held reports (`Registry::ssh_unread`); reading it
+/// again before another mark would tell nothing new.
+fn settles_check(ssh: &SshReading) -> bool {
+    !matches!(ssh, SshReading::NotRead)
+}
+
 /// What a pass reads of a session's processes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Look {
@@ -241,7 +248,7 @@ async fn tick(st: &AppState, pending: &mut Option<(String, u64, Instant)>, check
         if let Target::Row { tab, generation, .. } = &target
             && epoch == session.command_epoch()
         {
-            if matches!(ssh, SshReading::Absent | SshReading::Found(_)) {
+            if settles_check(&ssh) {
                 checked.insert(tab.clone(), epoch);
             }
             apply_ssh(st, tab, *generation, ssh, read_from);
@@ -488,6 +495,15 @@ mod tests {
         assert!(!at_prompt(false, false));
         assert_eq!(look(true, false, false), Look::Nothing);
         assert_eq!(look(false, false, false), Look::Whole);
+    }
+
+    /// A reading that looked at the processes settles the check for its epoch, one that couldn't read them too (an
+    /// elevated tab's): the held reports are placed by it, so the row isn't read again every second until a mark comes.
+    #[test]
+    fn a_reading_that_could_not_read_the_processes_settles_the_check() {
+        assert!(settles_check(&SshReading::Unreadable));
+        assert!(settles_check(&SshReading::Absent));
+        assert!(!settles_check(&SshReading::NotRead));
     }
 
     /// An `ssh` whose console can't be told counts as the tab's only while a command runs: at the prompt a child is not
