@@ -120,13 +120,18 @@ fn resume_body() -> Value {
 
 /// Indexes the session `id` for tab "t1" with its transcript file in `dir`, as a SessionStart does.
 fn index_session(env: &Env, id: &str, dir: &Path) -> PathBuf {
+    index_session_in(env, id, dir, &env.work.path().to_string_lossy())
+}
+
+/// `index_session`, for a SessionStart whose body reports `cwd` as the folder.
+fn index_session_in(env: &Env, id: &str, dir: &Path, cwd: &str) -> PathBuf {
     let transcript = dir.join(format!("{id}.jsonl"));
     std::fs::write(&transcript, BASIC).unwrap();
     let body = json!({
         "hook_event_name": "SessionStart",
         "session_id": id,
         "transcript_path": transcript.to_string_lossy(),
-        "cwd": env.work.path().to_string_lossy(),
+        "cwd": cwd,
     });
     assert!(
         env.state
@@ -366,6 +371,51 @@ async fn resume_starts_claude_with_the_session_in_its_folder() {
     assert_eq!(env.state.live_session_count(), 0);
 }
 
+/// The transcript path came from a hook too: Resume looks for the file only after the links on its way pass the file
+/// guard (`links_refused`), so a folder on the way that links to `\\host\share` never makes Windows connect to that
+/// host. A link to a share would reach the network in the red run, so the link here is one the guard refuses that
+/// leads to a local folder: a chain of 45 junctions, past the guard's 40 hops, which Windows still follows. A junction
+/// needs no privilege, so the test never skips.
+#[cfg(windows)]
+#[tokio::test]
+async fn resume_never_follows_the_transcript_path_through_a_link_the_guard_refuses() {
+    let env = env();
+    let claude_dir = tempfile::tempdir().unwrap();
+    let real = claude_dir.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    let mut next = real;
+    for hop in (0..45).rev() {
+        let link = claude_dir.path().join(format!("j{hop}"));
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&next)
+            .output()
+            .is_ok_and(|o| o.status.success());
+        assert!(made, "mklink /J {}", link.display());
+        next = link;
+    }
+    let transcript = index_session(&env, ID, &next);
+    // Windows follows the chain, so without the guard the conversation would resume.
+    assert!(transcript.is_file());
+
+    let (status, text) = call(
+        &env.app,
+        req("POST", &format!("/v1/history/claude/{ID}/resume"), Some(resume_body())),
+    )
+    .await;
+    if let Some(tab) = serde_json::from_str::<Value>(&text)
+        .ok()
+        .and_then(|v| v["tab_id"].as_str().map(String::from))
+        && let Some(session) = env.state.remove_session(&tab)
+    {
+        session.force_kill();
+    }
+    assert_eq!(status, StatusCode::CONFLICT, "{text}");
+    let body: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(body["reason"], NO_CONVERSATION);
+}
+
 /// A WSL profile for `distro` that runs the printing fake agent: only `-d <distro>` in its argv makes it that distro's
 /// profile, and the print shows the rest of the line `wsl.exe` would get. No test starts a real `wsl.exe`.
 fn wsl_printer(id: &str, distro: &str) -> Profile {
@@ -450,6 +500,64 @@ async fn resume_of_a_wsl_session_without_its_distros_profile_is_refused() {
         assert_eq!(body["reason"], "No WSL profile for Fedora.", "{route}");
     }
     assert_eq!(env.state.live_session_count(), 0);
+}
+
+/// A reported folder is untrusted (ADR 0008): Resume and Fork never stat a network share, a look-alike of a WSL one or a
+/// relative folder a hook reported, and say why with the side pane's sentence, naming the button pressed (`{action}`).
+/// A folder that is gone keeps its own. The relative case comes first: before the fix it resolves against the test's
+/// own folder, where `src` exists, so the test fails there before any share is named to the disk.
+#[tokio::test]
+async fn resume_never_opens_a_network_or_relative_folder_a_hook_reported() {
+    let gone = tempfile::tempdir().unwrap().path().join("gone");
+    let gone = gone.to_string_lossy().into_owned();
+    let mut cases = vec![
+        (
+            "src".to_string(),
+            "Marshell can't tell where src is on this PC, so {action} can't open it.".to_string(),
+        ),
+        (
+            r"\\nohost.invalid\share\proj".into(),
+            r"\\nohost.invalid\share\proj is on a network share, so {action} doesn't read it.".into(),
+        ),
+        (
+            "//nohost.invalid/share/proj".into(),
+            "//nohost.invalid/share/proj is on a network share, so {action} doesn't read it.".into(),
+        ),
+        (
+            r"\\wsl.localhost.evil\Ubuntu\home".into(),
+            r"\\wsl.localhost.evil\Ubuntu\home is on a network share, so {action} doesn't read it.".into(),
+        ),
+        (
+            r"\\?\UNC\wsl.localhost\Ubuntu\home".into(),
+            r"\\?\UNC\wsl.localhost\Ubuntu\home is on a network share, so {action} doesn't read it.".into(),
+        ),
+        (gone.clone(), format!("Its folder no longer exists: {gone}")),
+    ];
+    // A Git Bash spelling names a folder that exists (`C:\Windows`), but the tab would start in the text as it was
+    // reported, which is not that folder: it is refused, as it was before (Windows read it as `\c\Windows` on the
+    // current drive).
+    if cfg!(windows) {
+        cases.push((
+            "/c/Windows".into(),
+            "Marshell can't tell where /c/Windows is on this PC, so {action} can't open it.".into(),
+        ));
+    }
+    for (cwd, reason) in cases {
+        let env = env();
+        let claude_dir = tempfile::tempdir().unwrap();
+        index_session_in(&env, ID, claude_dir.path(), &cwd);
+        for (route, action) in [("resume", "Resume"), ("fork", "Fork")] {
+            let (status, text) = call(
+                &env.app,
+                req("POST", &format!("/v1/history/claude/{ID}/{route}"), Some(resume_body())),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CONFLICT, "{route} {cwd}: {text}");
+            let body: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(body["reason"], reason.replace("{action}", action), "{route} {cwd}");
+        }
+        assert_eq!(env.state.live_session_count(), 0, "{cwd}");
+    }
 }
 
 /// "Agent ended = ended": once the tab's Claude reported SessionEnd the conversation no longer runs in it, though the

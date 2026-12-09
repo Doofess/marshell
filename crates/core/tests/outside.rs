@@ -610,6 +610,56 @@ async fn a_conversation_opened_from_history_is_held_by_its_console() {
     assert!(opened(work.path()));
 }
 
+/// A reported folder is untrusted (ADR 0008): opening a conversation outside never stats a network share, a look-alike
+/// of a WSL one or a relative folder a hook reported, says why, and opens no console. The relative case comes first:
+/// before the fix it resolves against the test's own folder, where `../../target` (the build folder) exists, so the test
+/// fails there before any share is named to the disk.
+#[tokio::test]
+async fn open_outside_never_opens_a_network_or_relative_folder_a_hook_reported() {
+    let cases = [
+        (
+            "../../target",
+            "Marshell can't tell where ../../target is on this PC, so Open in system terminal can't open it."
+                .to_string(),
+        ),
+        (
+            r"\\nohost.invalid\share\proj",
+            r"\\nohost.invalid\share\proj is on a network share, so Open in system terminal doesn't read it.".into(),
+        ),
+        (
+            r"\\wsl.localhost.evil\Ubuntu\home",
+            r"\\wsl.localhost.evil\Ubuntu\home is on a network share, so Open in system terminal doesn't read it."
+                .into(),
+        ),
+        (
+            r"\\?\UNC\nohost.invalid\share",
+            r"\\?\UNC\nohost.invalid\share is on a network share, so Open in system terminal doesn't read it.".into(),
+        ),
+    ];
+    for (cwd, expected) in cases {
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let st = state(home.path());
+        let app = router(st.clone());
+        // A conversation whose tab Marshell no longer has, reported in `cwd`.
+        note(
+            &st,
+            "claude",
+            "ghost",
+            "hist-9",
+            &work.path().join("hist-9.jsonl"),
+            Path::new(cwd),
+            true,
+        );
+        let (status, body) = post(&app, "/v1/history/claude/hist-9/open-outside").await;
+        assert_eq!(
+            (status, reason(&body)),
+            (StatusCode::CONFLICT, expected.as_str()),
+            "{cwd}"
+        );
+    }
+}
+
 /// Without an id the console is held by agent and folder: another tab of that agent in the folder is refused, one
 /// in another folder is not.
 #[tokio::test]

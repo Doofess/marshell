@@ -558,9 +558,12 @@ pub(super) async fn look_up(st: &AppState, agent: &str, session_id: &str, refuse
         if in_tab {
             return Ok(Found::RunningInATab);
         }
-        // The row lives in the Marshell home: its path is checked again before a file call.
+        // The row lives in the Marshell home: its path is checked again before a file call. The path came from a hook,
+        // so a link on its way that leads to a network share is refused before `is_file` would follow it.
+        let path = std::path::Path::new(&meta.transcript_path);
         let usable = sidecar_allowed_in(&agent, &meta.transcript_path, &meta.session_id, meta.distro.as_deref())
-            && std::path::Path::new(&meta.transcript_path).is_file();
+            && !super::links_refused(path)
+            && path.is_file();
         if !usable {
             return Ok(Found::Gone);
         }
@@ -568,6 +571,88 @@ pub(super) async fn look_up(st: &AppState, agent: &str, session_id: &str, refuse
         Ok(Found::Usable(Box::new(meta), name))
     })
     .await
+}
+
+/// Why a conversation can't start again in `folder`, the folder its hooks reported, in a tab of the profile
+/// `profile_id` (None: the default one). None when it may: the folder is empty (the tab starts in the default folder)
+/// or one the core opens. The sentence names `action`, the button the person pressed ("Resume", "Fork", "Open in
+/// system terminal").
+///
+/// A reported folder is untrusted (ADR 0008), so it goes through the check every reader of a tab's reported folder
+/// uses (`place::place_of`) before anything touches it: a network share, a look-alike of a WSL one and a relative
+/// folder are never opened, and only an installed distro's own share is. A folder that is gone keeps Resume's own
+/// sentence. Blocking work (the disk, and WSL's list of distros for a distro's share) runs off the async threads.
+pub(super) async fn folder_refusal(
+    st: &AppState,
+    profile_id: Option<&str>,
+    folder: &str,
+    action: &str,
+) -> Option<String> {
+    use super::place::{Place, Why, place_of};
+    if folder.is_empty() {
+        return None;
+    }
+    let row = folder_row(profile_id.unwrap_or_default(), folder);
+    let asker = st.clone();
+    let place = tokio::task::spawn_blocking(move || place_of(&asker, &row))
+        .await
+        // A check that could not run opens nothing.
+        .unwrap_or(Place::Unopenable {
+            shown: folder.to_string(),
+            why: Why::NotHere,
+        });
+    match place {
+        // The tab starts in `folder` as it was reported, so the place opens only when it is that folder: a Git Bash or
+        // Linux spelling that maps to another one is not where the tab would start.
+        Place::Open { dir, .. } if dir == std::path::Path::new(folder) => None,
+        Place::Open { .. } => Some(
+            Place::Unopenable {
+                shown: folder.to_string(),
+                why: Why::NotHere,
+            }
+            .sentence(action),
+        ),
+        Place::Unopenable {
+            why: Why::Gone | Why::GoneWithLaunch,
+            ..
+        } => Some(format!("Its folder no longer exists: {folder}")),
+        other => Some(other.sentence(action)),
+    }
+}
+
+/// A row for `place_of` that has reported `folder` and has no launch folder to fall back on.
+fn folder_row(profile_id: &str, folder: &str) -> marshell_protocol::api::SessionInfo {
+    use marshell_protocol::api::{CommandState, SessionInfo, SessionState};
+    SessionInfo {
+        tab_id: String::new(),
+        name: String::new(),
+        agent: None,
+        harness: None,
+        profile_id: profile_id.to_string(),
+        cwd: String::new(),
+        current_dir: Some(folder.to_string()),
+        project: String::new(),
+        subfolder: String::new(),
+        mode: None,
+        state: SessionState::Ended,
+        command: CommandState::Unknown,
+        paused: false,
+        foreground: None,
+        live: None,
+        activity: None,
+        status_note: None,
+        muted: false,
+        elevated: false,
+        attention: None,
+        stuck: None,
+        preset: None,
+        ports: Vec::new(),
+        script: None,
+        setup: None,
+        references: None,
+        turns: Default::default(),
+        ssh: None,
+    }
 }
 
 /// The id of the WSL profile that starts `distro` (its `-d` names it, whatever the case), if there is one.
@@ -627,12 +712,12 @@ async fn open_in_new_tab(
         ),
         None => None,
     };
-    // The same check the tab Resume makes before it starts anything.
+    // The same check the tab Resume makes before it starts anything, through the side pane's guard: the folder came
+    // from a hook.
     let folder = meta.cwd.clone();
-    if !folder.is_empty() && !tokio::fs::metadata(&folder).await.is_ok_and(|m| m.is_dir()) {
-        return Err(Box::new(cannot_resume(format!(
-            "Its folder no longer exists: {folder}"
-        ))));
+    let action = if fork { "Fork" } else { "Resume" };
+    if let Some(reason) = folder_refusal(&st, profile_id.as_deref(), &folder, action).await {
+        return Err(Box::new(cannot_resume(reason)));
     }
     let target = if fork {
         ResumeTarget::Fork(&meta.session_id)
