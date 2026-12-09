@@ -120,13 +120,18 @@ fn resume_body() -> Value {
 
 /// Indexes the session `id` for tab "t1" with its transcript file in `dir`, as a SessionStart does.
 fn index_session(env: &Env, id: &str, dir: &Path) -> PathBuf {
+    index_session_in(env, id, dir, &env.work.path().to_string_lossy())
+}
+
+/// `index_session`, for a SessionStart whose body reports `cwd` as the folder.
+fn index_session_in(env: &Env, id: &str, dir: &Path, cwd: &str) -> PathBuf {
     let transcript = dir.join(format!("{id}.jsonl"));
     std::fs::write(&transcript, BASIC).unwrap();
     let body = json!({
         "hook_event_name": "SessionStart",
         "session_id": id,
         "transcript_path": transcript.to_string_lossy(),
-        "cwd": env.work.path().to_string_lossy(),
+        "cwd": cwd,
     });
     assert!(
         env.state
@@ -450,6 +455,64 @@ async fn resume_of_a_wsl_session_without_its_distros_profile_is_refused() {
         assert_eq!(body["reason"], "No WSL profile for Fedora.", "{route}");
     }
     assert_eq!(env.state.live_session_count(), 0);
+}
+
+/// A reported folder is untrusted (ADR 0008): Resume and Fork never stat a network share, a look-alike of a WSL one or a
+/// relative folder a hook reported, and say why with the side pane's sentence. A folder that is gone keeps its own.
+/// The relative case comes first: before the fix it resolves against the test's own folder, where `src` exists, so
+/// the test fails there before any share is named to the disk.
+#[tokio::test]
+async fn resume_never_opens_a_network_or_relative_folder_a_hook_reported() {
+    let gone = tempfile::tempdir().unwrap().path().join("gone");
+    let gone = gone.to_string_lossy().into_owned();
+    let mut cases = vec![
+        (
+            "src".to_string(),
+            "Marshell can't tell where src is on this PC, so Resume can't open it.".to_string(),
+        ),
+        (
+            r"\\nohost.invalid\share\proj".into(),
+            r"\\nohost.invalid\share\proj is on a network share, so Resume doesn't read it.".into(),
+        ),
+        (
+            "//nohost.invalid/share/proj".into(),
+            "//nohost.invalid/share/proj is on a network share, so Resume doesn't read it.".into(),
+        ),
+        (
+            r"\\wsl.localhost.evil\Ubuntu\home".into(),
+            r"\\wsl.localhost.evil\Ubuntu\home is on a network share, so Resume doesn't read it.".into(),
+        ),
+        (
+            r"\\?\UNC\wsl.localhost\Ubuntu\home".into(),
+            r"\\?\UNC\wsl.localhost\Ubuntu\home is on a network share, so Resume doesn't read it.".into(),
+        ),
+        (gone.clone(), format!("Its folder no longer exists: {gone}")),
+    ];
+    // A Git Bash spelling names a folder that exists (`C:\Windows`), but the tab would start in the text as it was
+    // reported, which is not that folder: it is refused, as it was before (Windows read it as `\c\Windows` on the
+    // current drive).
+    if cfg!(windows) {
+        cases.push((
+            "/c/Windows".into(),
+            "Marshell can't tell where /c/Windows is on this PC, so Resume can't open it.".into(),
+        ));
+    }
+    for (cwd, reason) in cases {
+        let env = env();
+        let claude_dir = tempfile::tempdir().unwrap();
+        index_session_in(&env, ID, claude_dir.path(), &cwd);
+        for route in ["resume", "fork"] {
+            let (status, text) = call(
+                &env.app,
+                req("POST", &format!("/v1/history/claude/{ID}/{route}"), Some(resume_body())),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CONFLICT, "{route} {cwd}: {text}");
+            let body: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(body["reason"], reason.as_str(), "{route} {cwd}");
+        }
+        assert_eq!(env.state.live_session_count(), 0, "{cwd}");
+    }
 }
 
 /// "Agent ended = ended": once the tab's Claude reported SessionEnd the conversation no longer runs in it, though the
