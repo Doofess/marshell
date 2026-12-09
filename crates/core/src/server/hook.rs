@@ -6,14 +6,14 @@ use crate::agents::{antigravity, codex};
 use crate::history::recorder::schedule_copy;
 use crate::hooks::holds::Outcome;
 use crate::hooks::log::HookEventRecord;
-use crate::registry::HarnessReport;
+use crate::registry::{HarnessReport, Reporter};
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use marshell_protocol::api::{LiveState, SessionMode};
-use marshell_protocol::hook::{HEADER_AGENT, HEADER_ROLE, HEADER_TAB, HEADER_VERSION, HookRole};
+use marshell_protocol::hook::{HEADER_AGENT, HEADER_GENERATION, HEADER_ROLE, HEADER_TAB, HEADER_VERSION, HookRole};
 use serde::Deserialize;
 
 /// How long after the request arrived a note may still be answered. The bridge gives an event 400 ms for the whole
@@ -112,6 +112,31 @@ pub async fn post(
         body: json.clone(),
     };
     st.hook_log().push(rec, |tab| st.session(tab).is_some());
+    // A call from an earlier process of the tab (one a Restart replaced, sent before it and arriving after) is that
+    // process's word, never the new one's (#423): it names nothing, folds nothing and holds nothing, and only the history
+    // notes it, without the tab's recording, which is the new process's. A generation that can't be read is no current
+    // process's. A bridge that sends none (an older one) is taken as before.
+    // None: no generation sent; Some(None): one that can't be read.
+    let generation = header(&headers, HEADER_GENERATION).map(|g| g.parse::<u64>().ok());
+    let stale = tab.as_deref().zip(generation).is_some_and(|(tab, generation)| {
+        generation.is_none_or(|generation| !st.registry().is_current(tab, generation))
+    });
+    if stale {
+        if role == HookRole::Event
+            && let Some(tab) = tab.as_deref()
+            && st.registry().is_open(tab)
+        {
+            record_history_of(&st, &agent, tab, &json, at_ms, generation).await;
+        }
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    }
+    // The process the call came from, which every write below names (`Reporter`): the check above is no lock, and the
+    // fold waits before it writes, so a Restart may still come in between (#423).
+    let from = generation.flatten();
+    let by = |tab| Reporter {
+        tab_id: tab,
+        generation: from,
+    };
     // What the harness says about the tab it runs in: that its session started, runs or ended there, and the directory
     // it works in. It comes first, so the check below sees the harness it names and an event of another agent in that
     // tab is dropped.
@@ -129,9 +154,9 @@ pub async fn post(
         };
         if let Some(argv) = wsl_profile_argv(&st, tab) {
             warm_wsl_lists(&argv, || drop(crate::wsl::remembered_default_distro()));
-            st.registry().report_harness(tab, report);
+            st.registry().report_harness(by(tab), report);
         } else {
-            st.registry().report_watched_harness(tab, report);
+            st.registry().report_watched_harness(by(tab), report);
         }
         // The harness is gone from the row: nothing is left to fold into a status. A row whose harness runs on (one
         // launched as it: History's Resume opens `claude --resume ...; exec bash -l`) folds the SessionEnd, and shows
@@ -208,10 +233,10 @@ pub async fn post(
     let fold = async {
         if let Some(tab) = tab.as_deref() {
             if !left {
-                fold_live_with(&st, &agent, role, tab, &json, at_ms, held).await;
+                fold_live_with(&st, &agent, role, by(tab), &json, at_ms, held).await;
             }
             if role == HookRole::Event && st.registry().is_open(tab) {
-                record_history(&st, &agent, tab, &json, at_ms).await;
+                record_history_of(&st, &agent, tab, &json, at_ms, generation).await;
             }
         }
     };
@@ -226,7 +251,7 @@ pub async fn post(
     if let Some(tab) = note_tab {
         let (root, found) = found.unzip();
         let found = note_in_budget(found, started.elapsed(), st.context_budget());
-        st.registry().set_references(tab, found.clone());
+        st.registry().set_references(by(tab), found.clone());
         if let Some(found) = found {
             if let Some(root) = root {
                 count_note(&st, root, found.clone());
@@ -244,12 +269,19 @@ pub async fn post(
         if !crate::agents::supports_permissions(&agent) || (agent == "antigravity" && !held) {
             return Ok(StatusCode::NO_CONTENT.into_response());
         }
-        let Some(tab) = tab.filter(|t| st.registry().is_open(t)) else {
+        let Some(tab) = tab.filter(|t| holds_for(st.registry(), t, from)) else {
             return Ok(StatusCode::NO_CONTENT.into_response());
         };
         return Ok(hold_permission(&st, Some(tab), agent, json).await);
     }
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+/// Whether a permission request may wait for a card in `tab`, read once the fold is done: the tab is open and runs the
+/// process the request came from (`from`, the generation its bridge sent; None for a bridge that sends none). A request
+/// of a process a Restart replaced during the fold gets no card in the new one's row (#423).
+fn holds_for(registry: &crate::registry::Registry, tab: &str, from: Option<u64>) -> bool {
+    registry.is_open(tab) && from.is_none_or(|generation| registry.is_current(tab, generation))
 }
 
 /// What a supported harness's hook call says about the tab it came from (`Registry::report_harness`), or None for a call
@@ -279,8 +311,33 @@ fn harness_report<'a>(agent: &'a str, role: HookRole, json: &'a serde_json::Valu
             HarnessReport::Started { agent, session_id, dir }
         }
         Some("SessionEnd") => HarnessReport::Ended { agent, session_id },
+        // A main session's turn starts at the person's prompt (Antigravity: at a model call) and ends at its `Stop`, or
+        // where it was cut short (`turn_event`), so a new session between its turns is a new conversation and one in a
+        // turn runs below it (#423).
+        Some(name)
+            if role == HookRole::Event && json.get("agent_id").is_none() && turn_event(agent, name).is_some() =>
+        {
+            HarnessReport::Turn {
+                agent,
+                session_id,
+                dir,
+                starts: turn_event(agent, name) == Some(true),
+            }
+        }
         _ => HarnessReport::Running { agent, session_id, dir },
     })
+}
+
+/// Whether hook event `name` of `agent` starts a turn (true) or ends one (false), or neither (None). A turn cut short
+/// ends too, as the history's copy reads it (`history::copy_event`): Codex sends `Interrupt` and no `Stop` after one,
+/// and Claude Code's failed turn sends `StopFailure`. Antigravity is read at its `Stop` alone: nothing on record says
+/// whether an interrupted turn sends one.
+fn turn_event(agent: &str, name: &str) -> Option<bool> {
+    match (agent, name) {
+        ("claude" | "codex", "UserPromptSubmit") | ("antigravity", "PreInvocation") => Some(true),
+        (_, "Stop") | ("claude", "StopFailure") | ("codex", "Interrupt") => Some(false),
+        _ => None,
+    }
 }
 
 /// Whether the tab's shell runs in WSL, where the foreground watcher can't see its processes: by its profile's family
@@ -382,11 +439,25 @@ fn count_note(st: &AppState, root: std::path::PathBuf, note: marshell_protocol::
 }
 
 /// Notes the event in the history. The index update is short, so it is awaited; the copy it may ask for
-/// runs on its own and the response does not wait for it.
-async fn record_history(st: &AppState, agent: &str, tab: &str, body: &serde_json::Value, at_ms: u64) {
+/// runs on its own and the response does not wait for it. The conversation links the tab's recording only for a call of
+/// the process that recording is of (#423): `generation` is what the bridge sent, None when it sent none (an older
+/// bridge, taken as the current process's), `Some(None)` when it can't be read, which is no process's.
+async fn record_history_of(
+    st: &AppState,
+    agent: &str,
+    tab: &str,
+    body: &serde_json::Value,
+    at_ms: u64,
+    generation: Option<Option<u64>>,
+) {
     let history = st.history();
-    let recording = st
-        .session(tab)
+    // The session first, then the check: a Restart or a Resume moves the generation on before it takes out the old
+    // process's session (`begin_restart`, `begin_resume`), so a session read while the call's process was still current
+    // is that process's.
+    let session = st.session(tab);
+    let current = generation.is_none_or(|g| g.is_some_and(|g| st.registry().is_current(tab, g)));
+    let recording = session
+        .filter(|_| current)
         .and_then(|s| s.recording_path())
         .and_then(|path| path.file_name().map(|name| name.to_string_lossy().into_owned()));
     let (agent, tab, body) = (agent.to_string(), tab.to_string(), body.clone());
@@ -409,19 +480,21 @@ async fn record_history(st: &AppState, agent: &str, tab: &str, body: &serde_json
 /// the row gets a note saying why and keeps no status. Claude Code and Antigravity send a status line.
 #[cfg(test)]
 async fn fold_live(st: &AppState, agent: &str, role: HookRole, tab: &str, body: &serde_json::Value, at_ms: u64) {
-    fold_live_with(st, agent, role, tab, body, at_ms, false).await;
+    fold_live_with(st, agent, role, tab.into(), body, at_ms, false).await;
 }
 
-/// `fold_live`, where `held` says an Antigravity permission request waits for a card (it folds to Needs permission).
+/// `fold_live`, where `held` says an Antigravity permission request waits for a card (it folds to Needs permission),
+/// for the call of the tab's process `by` names.
 async fn fold_live_with(
     st: &AppState,
     agent: &str,
     role: HookRole,
-    tab: &str,
+    by: Reporter<'_>,
     body: &serde_json::Value,
     at_ms: u64,
     held: bool,
 ) {
+    let tab = by.tab_id;
     if !matches!(role, HookRole::Event | HookRole::Permission | HookRole::Statusline)
         || (role == HookRole::Statusline && !matches!(agent, "claude" | "antigravity"))
         // An open row, or the shell panel's shell: its turns count before it is on the list (`Registry::folds_live`).
@@ -438,7 +511,7 @@ async fn fold_live_with(
     let off = st.0.settings.lock().unwrap().status_off.iter().any(|a| a == agent);
     if off {
         st.registry()
-            .set_status_note(tab, Some(format!("Live status is off for {name}")));
+            .set_status_note(by, Some(format!("Live status is off for {name}")));
         return;
     }
     // A cold cache runs `<agent> --version` (inside the distro for a WSL tab, whose agent is not the Windows one): keep
@@ -451,38 +524,39 @@ async fn fold_live_with(
     })
     .await
     .unwrap_or((None, None));
+    // From here every write names the process the call came from (`Reporter`): a Restart may have come during the wait
+    // above, and a call of the process it replaced then writes nothing to the new one's row (#423).
     match gate(version.as_deref()) {
         Gate::Unknown(_) if version.is_none() && distro.is_some() => st.registry().set_status_note(
-            tab,
+            by,
             Some(format!("Can't read {name}'s version in {}", distro.unwrap_or_default())),
         ),
-        Gate::Unknown(note) => st.registry().set_status_note(tab, Some(note)),
+        Gate::Unknown(note) => st.registry().set_status_note(by, Some(note)),
         Gate::Known if agent == "codex" => {
             // No Done hold, subagent count or stuck check: those follow Claude Code's events.
             st.registry()
-                .update_live(tab, |prev| codex::status::fold_event(prev, body, at_ms));
+                .update_live(by, |prev| codex::status::fold_event(prev, body, at_ms));
             if let Some(mode) = codex::status::mode_of(body) {
-                st.registry().set_live_mode(tab, agent, mode);
+                st.registry().set_live_mode(by, agent, mode);
             }
-            st.registry().set_status_note(tab, None);
+            st.registry().set_status_note(by, None);
         }
         Gate::Known if agent == "antigravity" => {
             if role == HookRole::Statusline {
                 // The status line is folded first: a change to the status takes attention, so a prompt
                 // that is still showing is raised again after it.
-                st.registry().update_live(tab, |prev| {
-                    Some(antigravity::status::fold_statusline(prev, body, at_ms))
-                });
+                st.registry()
+                    .update_live(by, |prev| Some(antigravity::status::fold_statusline(prev, body, at_ms)));
                 if let Some(pending) = antigravity::status::confirmation_pending(body) {
-                    st.registry().agent_prompt(tab, pending);
+                    st.registry().agent_prompt(by, pending);
                 }
             } else {
                 // Any hook event means agy went on: its own prompt, if one was showing, is answered.
-                st.registry().agent_prompt(tab, false);
+                st.registry().agent_prompt(by, false);
                 st.registry()
-                    .update_live(tab, |prev| antigravity::status::fold_event(prev, body, at_ms, held));
+                    .update_live(by, |prev| antigravity::status::fold_event(prev, body, at_ms, held));
             }
-            st.registry().set_status_note(tab, None);
+            st.registry().set_status_note(by, None);
         }
         Gate::Known => {
             if role == HookRole::Statusline {
@@ -508,13 +582,13 @@ async fn fold_live_with(
                 .await
                 .unwrap_or(None);
                 st.registry()
-                    .update_live(tab, |prev| Some(fold_statusline_with_window(prev, body, at_ms, window)));
+                    .update_live(by, |prev| Some(fold_statusline_with_window(prev, body, at_ms, window)));
             } else {
                 // A Stop that would read Done is held for `done_settle`: a turn that resumes within it
                 // (the next event cancels the hold) never shows Done.
                 let mut done = None;
                 st.registry()
-                    .update_live(tab, |prev| match fold_event(prev, body, at_ms) {
+                    .update_live(by, |prev| match fold_event(prev, body, at_ms) {
                         Some(next) if is_stop(body) && next.state == LiveState::Done => {
                             done = Some(next);
                             None
@@ -522,36 +596,46 @@ async fn fold_live_with(
                         other => other,
                     });
                 st.registry()
-                    .stuck_event(tab, crate::agents::claude::stuck::stuck_signal(body), at_ms);
-                st.registry().update_subagents(tab, body);
+                    .stuck_event(by, crate::agents::claude::stuck::stuck_signal(body), at_ms);
+                st.registry().update_subagents(by, body);
                 // Cancels a hold from an earlier event, so it runs before this Stop's own.
-                st.registry().follow_subagent_wait(tab, body);
+                st.registry().follow_subagent_wait(by, body);
                 if let Some(done) = done {
-                    if st.registry().hold_done(tab, done.clone()) {
+                    if st.registry().hold_done(by, done.clone()) {
                         let st = st.clone();
                         let tab = tab.to_string();
+                        // The timer names the process that held the Done, so it never settles a later one's (#423).
+                        let generation = by.generation;
                         tokio::spawn(async move {
                             tokio::time::sleep(st.done_settle()).await;
-                            st.registry().settle_done(&tab);
+                            st.registry().settle_done(Reporter {
+                                tab_id: &tab,
+                                generation,
+                            });
                         });
                     } else {
                         // Not a row that holds (another agent's): show it at once, as before.
-                        st.registry().update_live(tab, |_| Some(done));
+                        st.registry().update_live(by, |_| Some(done));
                     }
                 }
-                if st.registry().awaits_subagents_end(tab) {
+                if st.registry().awaits_subagents_end(by) {
                     let st = st.clone();
                     let tab = tab.to_string();
+                    // As the Done's timer: only the wait of the process that armed it.
+                    let generation = by.generation;
                     tokio::spawn(async move {
                         tokio::time::sleep(st.subagent_wait()).await;
-                        st.registry().settle_subagent_wait(&tab);
+                        st.registry().settle_subagent_wait(Reporter {
+                            tab_id: &tab,
+                            generation,
+                        });
                     });
                 }
                 if let Some(mode) = mode_of(body) {
-                    st.registry().set_live_mode(tab, agent, mode);
+                    st.registry().set_live_mode(by, agent, mode);
                 }
             }
-            st.registry().set_status_note(tab, None);
+            st.registry().set_status_note(by, None);
         }
     }
 }
@@ -943,10 +1027,15 @@ mod tests {
         st
     }
 
-    /// Posts `agent`'s hook event `body` from tab "a".
+    /// Posts `agent`'s hook event `body` from tab "a", from a bridge that sends no process generation.
     async fn event(st: &AppState, agent: &str, body: serde_json::Value) {
+        event_from(st, agent, body, None).await;
+    }
+
+    /// Posts `agent`'s hook event `body` from tab "a", from the process `generation` names when it names one.
+    async fn event_from(st: &AppState, agent: &str, body: serde_json::Value, generation: Option<&str>) {
         use tower::ServiceExt;
-        let request = axum::http::Request::builder()
+        let mut request = axum::http::Request::builder()
             .method("POST")
             .uri("/v1/hook")
             .header(axum::http::header::HOST, "127.0.0.1:5555")
@@ -954,11 +1043,280 @@ mod tests {
             .header("x-marshell-role", "event")
             .header("x-marshell-agent", agent)
             .header("x-marshell-tab", "a")
-            .header("x-marshell-version", "0.0.0")
+            .header("x-marshell-version", "0.0.0");
+        if let Some(generation) = generation {
+            request = request.header("x-marshell-generation", generation);
+        }
+        let request = request
             .body(axum::body::Body::from(serde_json::to_vec(&body).unwrap()))
             .unwrap();
         let res = crate::server::router(st.clone()).oneshot(request).await.unwrap();
         assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    }
+
+    /// #423: a report names only the process it came from. After a Restart, a report the old process sent (its
+    /// generation, or one that can't be read) names nothing, moves no directory and folds no status, in a WSL tab, where
+    /// hooks name the harness, and in a tab the watcher reads. One from the new process, and one from a bridge that sends
+    /// no generation (an older bridge), still do.
+    #[tokio::test]
+    async fn a_report_from_an_earlier_process_names_nothing_in_the_tabs_new_one() {
+        let cases: [(&str, TabIn, &str); 2] = [
+            ("a WSL tab", |home| wsl_tab(home, None, "2.1.302"), "/home/me/a"),
+            ("a watched shell tab", windows_shell_tab, "C:/work/a"),
+        ];
+        for (case, tab, dir) in cases {
+            let home = tempfile::tempdir().unwrap();
+            let st = tab(home.path());
+            let old = st.registry().generation("a").unwrap();
+            let (_, new) = st.registry().begin_restart("a", None).unwrap();
+            st.registry().process_started("a", new);
+            shell_mark(&st, crate::pty::Mark::Executed);
+            let report = |name: &str| json!({"hook_event_name": name, "session_id": "s1", "cwd": dir});
+            for stale in [old.to_string(), "not-a-number".to_string()] {
+                for name in ["SessionStart", "UserPromptSubmit"] {
+                    event_from(&st, "claude", report(name), Some(&stale)).await;
+                }
+                let row = row_of(&st);
+                assert_eq!(row.harness, None, "{case}, {stale}");
+                assert_eq!(row.foreground, None, "{case}, {stale}");
+                assert_eq!(row.live, None, "{case}, {stale}");
+                assert_eq!(row.current_dir.as_deref(), Some("C:/work"), "{case}, {stale}");
+            }
+            event_from(&st, "claude", report("SessionStart"), Some(&new.to_string())).await;
+            event_from(&st, "claude", report("UserPromptSubmit"), Some(&new.to_string())).await;
+            let row = row_of(&st);
+            assert_eq!(row.harness.as_deref(), Some("claude"), "{case}");
+            assert_eq!(row.current_dir.as_deref(), Some(dir), "{case}");
+            assert_eq!(row.live.map(|l| l.state), Some(LiveState::Working), "{case}");
+        }
+        // A bridge that sends no generation is taken as it is today.
+        let home = tempfile::tempdir().unwrap();
+        let st = wsl_tab(home.path(), None, "2.1.302");
+        shell_mark(&st, crate::pty::Mark::Executed);
+        event(
+            &st,
+            "claude",
+            json!({"hook_event_name": "SessionStart", "session_id": "s1", "cwd": "/home/me/a"}),
+        )
+        .await;
+        assert_eq!(row_of(&st).harness.as_deref(), Some("claude"));
+    }
+
+    /// #423: the status fold waits for the harness's version before it writes, so a Restart can come between the check
+    /// that a call is the tab's current process's and the fold's writes. A call of the process the Restart replaced then
+    /// writes nothing to the new process's row: no status, no held Done, no mode, no attention, no references chip, no
+    /// harness or directory. Each harness, in a tab launched as it.
+    #[tokio::test]
+    async fn a_call_whose_process_a_restart_replaced_meanwhile_writes_nothing() {
+        let note = || {
+            Some(marshell_protocol::api::ReferenceNote {
+                names: vec!["x".into()],
+                note: "References: 'x' = /x.".into(),
+            })
+        };
+        for agent in ["claude", "codex", "antigravity"] {
+            let home = tempfile::tempdir().unwrap();
+            let st = returned_to_shell(home.path(), agent);
+            let (_, old) = st.registry().begin_restart("a", None).unwrap();
+            st.registry().process_started("a", old);
+            let (_, new) = st.registry().begin_restart("a", None).unwrap();
+            st.registry().process_started("a", new);
+            let before = row_of(&st);
+            let body = |name: &str| {
+                json!({
+                    "hook_event_name": name, "session_id": "s1", "conversationId": "s1", "invocationNum": 0,
+                    "cwd": "C:/work/old", "permission_mode": "plan", "last_assistant_message": "done",
+                })
+            };
+            let process = |generation| Reporter {
+                tab_id: "a",
+                generation: Some(generation),
+            };
+            let by = process(old);
+            for name in ["SessionStart", "UserPromptSubmit", "PreInvocation", "Stop"] {
+                fold_live_with(&st, agent, HookRole::Event, by, &body(name), 10, false).await;
+            }
+            let line = json!({"session_id": "s1", "cwd": "C:/work/old", "tool_confirmation_pending": true});
+            fold_live_with(&st, agent, HookRole::Statusline, by, &line, 20, false).await;
+            st.registry().settle_done("a");
+            let report = HarnessReport::Started {
+                agent,
+                session_id: Some("s1"),
+                dir: Some("C:/work/old"),
+            };
+            assert!(!st.registry().report_harness(by, report), "{agent}");
+            assert!(!st.registry().report_watched_harness(by, report), "{agent}");
+            st.registry().set_references(by, note());
+            let after = row_of(&st);
+            assert_eq!(after.live, None, "{agent}");
+            assert_eq!(after.attention, None, "{agent}");
+            assert_eq!(after.mode, before.mode, "{agent}");
+            assert_eq!(after.references, None, "{agent}");
+            assert_eq!(after.harness, before.harness, "{agent}");
+            assert_eq!(after.current_dir, before.current_dir, "{agent}");
+            // The new process's own call still writes.
+            for name in ["UserPromptSubmit", "PreInvocation"] {
+                fold_live_with(&st, agent, HookRole::Event, process(new), &body(name), 30, false).await;
+            }
+            assert_eq!(live_of(&st), Some(LiveState::Working), "{agent}: the new process");
+        }
+    }
+
+    /// Restarts tab "a", whose new process runs the harness it was launched as, and returns that process's reports.
+    fn restart(st: &AppState) -> Reporter<'static> {
+        let (_, generation) = st.registry().begin_restart("a", None).unwrap();
+        st.registry().process_started("a", generation);
+        Reporter {
+            tab_id: "a",
+            generation: Some(generation),
+        }
+    }
+
+    /// Folds Claude Code's hook events `bodies` from `by`, in order, as the route does.
+    async fn fold_all(st: &AppState, by: Reporter<'_>, bodies: &[serde_json::Value]) {
+        for body in bodies {
+            fold_live_with(st, "claude", HookRole::Event, by, body, 10, false).await;
+        }
+    }
+
+    /// #423: the timer a Stop's held Done waits on names the process that held it. After a Restart, the old process's
+    /// timer, firing while the new process's own Stop is held, leaves the row Working; the new process's timer settles it.
+    #[tokio::test(start_paused = true)]
+    async fn the_old_processs_done_timer_leaves_the_new_ones_held_done() {
+        const SETTLE: Duration = Duration::from_millis(1_000);
+        let home = tempfile::tempdir().unwrap();
+        let st = returned_to_shell(home.path(), "claude").with_done_settle(SETTLE);
+        let turn = [
+            json!({"hook_event_name": "UserPromptSubmit", "session_id": "s1"}),
+            json!({"hook_event_name": "Stop", "session_id": "s1", "last_assistant_message": "done"}),
+        ];
+        let old = restart(&st);
+        fold_all(&st, old, &turn).await;
+        let new = restart(&st);
+        tokio::time::sleep(SETTLE / 2).await;
+        fold_all(&st, new, &turn).await;
+        assert_eq!(live_of(&st), Some(LiveState::Working), "the new process's Stop is held");
+        tokio::time::sleep(SETTLE / 2 + Duration::from_millis(10)).await;
+        assert_eq!(live_of(&st), Some(LiveState::Working), "the old process's timer");
+        tokio::time::sleep(SETTLE).await;
+        assert_eq!(live_of(&st), Some(LiveState::Done), "the new process's timer");
+    }
+
+    /// #423: as the Done's timer, the wait for subagents' timer names the process whose wait it ends. After a Restart,
+    /// the old process's timer, firing while the new process waits for its own subagents, leaves the row waiting; the new
+    /// process's timer ends the wait.
+    #[tokio::test(start_paused = true)]
+    async fn the_old_processs_subagent_timer_leaves_the_new_ones_wait() {
+        use crate::agents::claude::status::WAITING_PHRASE;
+        const WAIT: Duration = Duration::from_millis(1_000);
+        let home = tempfile::tempdir().unwrap();
+        let st = returned_to_shell(home.path(), "claude").with_subagent_wait(WAIT);
+        let turn = [
+            json!({"hook_event_name": "UserPromptSubmit", "session_id": "s1"}),
+            json!({
+                "hook_event_name": "Stop", "session_id": "s1",
+                "background_tasks": [{ "id": "x", "type": "subagent", "status": "running" }],
+            }),
+            json!({"hook_event_name": "SubagentStop", "session_id": "s1", "agent_id": "x"}),
+        ];
+        let waiting = |st: &AppState| {
+            st.registry().snapshot().sessions[0]
+                .live
+                .as_ref()
+                .map(|l| (l.state, l.phrase.clone()))
+        };
+        let old = restart(&st);
+        fold_all(&st, old, &turn).await;
+        let new = restart(&st);
+        tokio::time::sleep(WAIT / 2).await;
+        fold_all(&st, new, &turn).await;
+        let expected = Some((LiveState::Working, WAITING_PHRASE.to_string()));
+        assert_eq!(waiting(&st), expected, "the new process waits");
+        tokio::time::sleep(WAIT / 2 + Duration::from_millis(10)).await;
+        assert_eq!(waiting(&st), expected, "the old process's timer");
+        tokio::time::sleep(WAIT).await;
+        assert_eq!(live_of(&st).unwrap(), LiveState::Done, "the new process's timer");
+    }
+
+    /// #423: a permission request whose process a Restart replaced while its fold ran waits for no card in the new
+    /// process's row; one of the new process, or from a bridge that sends no generation, still does.
+    #[test]
+    fn a_permission_request_of_a_replaced_process_holds_no_card() {
+        let home = tempfile::tempdir().unwrap();
+        let st = returned_to_shell(home.path(), "claude");
+        let old = st.registry().generation("a").unwrap();
+        assert!(holds_for(st.registry(), "a", Some(old)), "before the Restart");
+        let (_, new) = st.registry().begin_restart("a", None).unwrap();
+        assert!(!holds_for(st.registry(), "a", Some(old)), "the replaced process");
+        assert!(holds_for(st.registry(), "a", Some(new)), "the new process");
+        assert!(holds_for(st.registry(), "a", None), "a bridge that sends no generation");
+        assert!(!holds_for(st.registry(), "b", None), "a tab that isn't open");
+    }
+
+    /// #423: History's conversation links the tab's recording only for a call of the process that recording is of. A call
+    /// that was the current process's at the route's check, and whose fold a Restart overtook, is noted with no recording,
+    /// though the new process's session, which records, is in the map by then; a call of the new process lists it.
+    #[tokio::test]
+    async fn a_call_a_restart_overtook_in_the_fold_links_no_recording() {
+        const CHILD: &str = "MARSHELL_TEST_HOOK_RECORDING_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            println!("the new process");
+            return;
+        }
+        let home = tempfile::tempdir().unwrap();
+        let st = returned_to_shell(home.path(), "claude");
+        let old = st.registry().generation("a").unwrap();
+        let (_, new) = st.registry().begin_restart("a", None).unwrap();
+        // The new process, which records as a tab's process does: this test's own executable, which prints and exits.
+        // Named as a tab's recording is (`<tab>-<unix ms>.cast`), which is all History links.
+        let recording = "a-1700000000000.cast".to_string();
+        assert!(crate::history::cast::valid_recording_name(&recording));
+        let spec = crate::pty::SpawnSpec {
+            argv: vec![
+                std::env::current_exe().unwrap().to_string_lossy().into_owned(),
+                "--exact".into(),
+                "server::hook::tests::a_call_a_restart_overtook_in_the_fold_links_no_recording".into(),
+                "--nocapture".into(),
+            ],
+            cwd: Some(home.path().to_path_buf()),
+            env: vec![(CHILD.into(), "1".into())],
+            env_remove: vec![],
+            env_strip: None,
+            cols: 80,
+            rows: 24,
+            on_exit: None,
+            on_mark: None,
+            record: Some((home.path().join(&recording), None)),
+            classify: None,
+            initial_command: None,
+            nonce: None,
+        };
+        st.insert_session(crate::pty::Session::spawn("a".into(), spec).unwrap());
+        let stop_of = |id: &str| {
+            let transcript = home.path().join(format!("{id}.jsonl"));
+            std::fs::write(&transcript, b"{\"a\":1}\n").unwrap();
+            let mut body: serde_json::Value =
+                serde_json::from_str(include_str!("../../tests/fixtures/claude/2.1.302/Stop.json")).unwrap();
+            body["session_id"] = id.into();
+            body["transcript_path"] = transcript.to_string_lossy().into();
+            body
+        };
+        let listed = |id: &str| {
+            crate::history::archive::read_meta(home.path(), "claude", id)
+                .unwrap()
+                .map(|meta| meta.recordings.into_iter().map(|link| link.file).collect::<Vec<_>>())
+        };
+        let (earlier, current) = (
+            "00000000-0000-4000-8000-0000000000f1",
+            "00000000-0000-4000-8000-0000000000f2",
+        );
+        record_history_of(&st, "claude", "a", &stop_of(earlier), 10, Some(Some(old))).await;
+        record_history_of(&st, "claude", "a", &stop_of(current), 20, Some(Some(new))).await;
+        if let Some(session) = st.session("a") {
+            session.force_kill();
+        }
+        assert_eq!(listed(earlier), Some(Vec::new()), "the replaced process's call");
+        assert_eq!(listed(current), Some(vec![recording]), "the new process's call");
     }
 
     fn live_of(st: &AppState) -> Option<LiveState> {
@@ -1520,6 +1878,130 @@ mod tests {
                 "{case}: the outer one's end"
             );
         }
+    }
+
+    /// The owner's ruling of 2026-12-09 (#423): a tab runs one conversation of a harness at a time, so a new one that
+    /// starts between turns of the one the tab follows, without that one's end (Codex's `/new`, `/clear` and `/resume`;
+    /// Antigravity, which has no end hook), ends the old one and is the tab's: its directory is the tab's, its end gives
+    /// the tab back to the shell, and the old one's late word moves nothing. Claude Code ends the old one first. One
+    /// that starts in a turn runs below it (Claude Code's Bash tool running `claude -p`). Per harness, in a WSL tab, where
+    /// only hooks name the harness, and with a version Marshell has no status for (Codex 0.174.0), since the turns are
+    /// read from the hooks' own events. A turn the person interrupted ends it as a `Stop` does: Codex sends `Interrupt` and
+    /// no `Stop`, and Claude Code's failed turn sends `StopFailure`; neither then sends the old one's end.
+    #[tokio::test]
+    async fn a_new_conversation_between_turns_ends_the_old_one_and_is_the_tabs() {
+        for (agent, version, turn_end) in [
+            ("claude", "2.1.302", "Stop"),
+            ("claude", "2.1.302", "StopFailure"),
+            ("codex", "0.163.0", "Stop"),
+            ("codex", "0.163.0", "Interrupt"),
+            ("codex", "0.174.0", "Stop"),
+            ("antigravity", "1.4.7", "Stop"),
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let st = wsl_tab(home.path(), None, version);
+            shell_mark(&st, crate::pty::Mark::Executed);
+            // A turn starts, and says where `agent` works: Antigravity's first model call and its status line, the
+            // others' prompt.
+            let works = async |session: &str, cwd: &str| {
+                if agent == "antigravity" {
+                    let call =
+                        json!({"hook_event_name": "PreInvocation", "conversationId": session, "invocationNum": 0});
+                    event(&st, agent, call).await;
+                    statusline(&st, agent, json!({"session_id": session, "cwd": cwd})).await;
+                } else {
+                    let body = json!({"hook_event_name": "UserPromptSubmit", "session_id": session, "cwd": cwd});
+                    event(&st, agent, body).await;
+                }
+            };
+            let start = |session: &str, cwd: &str| match agent {
+                "antigravity" => json!({"hook_event_name": "SessionStart", "conversationId": session}),
+                _ => json!({"hook_event_name": "SessionStart", "session_id": session, "cwd": cwd}),
+            };
+            let ends = |name: &str, session: &str| match agent {
+                "antigravity" => json!({"hook_event_name": name, "conversationId": session}),
+                _ => json!({"hook_event_name": name, "session_id": session}),
+            };
+            let stop = |session: &str| ends("Stop", session);
+            event(&st, agent, start("one", "/home/me/a")).await;
+            works("one", "/home/me/a").await;
+            // In the turn: a run below it, which neither ends it nor moves the tab.
+            event(&st, agent, start("inner", "/home/me/inner")).await;
+            works("inner", "/home/me/inner").await;
+            event(&st, agent, stop("inner")).await;
+            let nested = row_of(&st);
+            assert_eq!(nested.harness.as_deref(), Some(agent), "{agent} {version}: nested");
+            assert_eq!(
+                nested.current_dir.as_deref(),
+                Some("/home/me/a"),
+                "{agent} {version}: nested"
+            );
+            event(&st, agent, ends(turn_end, "one")).await;
+            if agent == "claude" && turn_end == "Stop" {
+                event(
+                    &st,
+                    agent,
+                    json!({"hook_event_name": "SessionEnd", "session_id": "one"}),
+                )
+                .await;
+            }
+            event(&st, agent, start("two", "/home/me/b")).await;
+            works("two", "/home/me/b").await;
+            let switched = row_of(&st);
+            assert_eq!(switched.harness.as_deref(), Some(agent), "{agent} after {turn_end}");
+            assert_eq!(
+                switched.current_dir.as_deref(),
+                Some("/home/me/b"),
+                "{agent} after {turn_end}"
+            );
+            // The old one's late word (Codex sends its end at quit, if ever) moves nothing.
+            works("one", "/home/me/a").await;
+            if agent == "codex" {
+                event(
+                    &st,
+                    agent,
+                    json!({"hook_event_name": "SessionEnd", "session_id": "one"}),
+                )
+                .await;
+            }
+            let late = row_of(&st);
+            assert_eq!(late.harness.as_deref(), Some(agent), "{agent}: the old one's late word");
+            assert_eq!(
+                late.current_dir.as_deref(),
+                Some("/home/me/b"),
+                "{agent}: the old one's late word"
+            );
+            if agent != "antigravity" {
+                event(
+                    &st,
+                    agent,
+                    json!({"hook_event_name": "SessionEnd", "session_id": "two"}),
+                )
+                .await;
+                let back = row_of(&st);
+                assert_eq!(back.harness, None, "{agent}: the new one's end");
+                assert_eq!(
+                    back.current_dir.as_deref(),
+                    Some("C:/work"),
+                    "{agent}: the new one's end"
+                );
+            }
+        }
+        // In a tab launched as Codex, which still runs: the new conversation is the one the tab follows.
+        let home = tempfile::tempdir().unwrap();
+        let st = returned_to_shell(home.path(), "codex");
+        let (_, generation) = st.registry().begin_restart("a", None).unwrap();
+        st.registry().process_started("a", generation);
+        let report =
+            |name: &str, session: &str, cwd: &str| json!({"hook_event_name": name, "session_id": session, "cwd": cwd});
+        event(&st, "codex", report("SessionStart", "one", "C:/work/a")).await;
+        event(&st, "codex", report("UserPromptSubmit", "one", "C:/work/a")).await;
+        event(&st, "codex", report("Stop", "one", "C:/work/a")).await;
+        event(&st, "codex", report("SessionStart", "two", "C:/work/b")).await;
+        event(&st, "codex", report("UserPromptSubmit", "one", "C:/work/a")).await;
+        let row = row_of(&st);
+        assert_eq!(row.harness.as_deref(), Some("codex"));
+        assert_eq!(row.current_dir.as_deref(), Some("C:/work/b"));
     }
 
     /// A Codex hook body as Codex 0.163.0 sent it.

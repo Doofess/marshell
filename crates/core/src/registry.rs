@@ -124,6 +124,38 @@ pub enum Naming {
     Follows { shell: String },
 }
 
+/// The tab a harness's report is for, and which of its processes sent it (#423): the generation its hook bridge names,
+/// or None for one that names none (an older bridge), which is taken as the tab's current process's. A write a report
+/// makes compares the generation under the registry's lock, so a report of a process a Restart replaced, read before the
+/// Restart and written after it, changes nothing. A bare tab id is a report that names no process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reporter<'a> {
+    pub tab_id: &'a str,
+    pub generation: Option<u64>,
+}
+
+impl<'a> Reporter<'a> {
+    /// Whether `entry`, the tab's, runs the process this report came from.
+    fn sent(&self, entry: &Entry) -> bool {
+        self.generation.is_none_or(|g| entry.generation == g)
+    }
+}
+
+impl<'a> From<&'a str> for Reporter<'a> {
+    fn from(tab_id: &'a str) -> Self {
+        Self {
+            tab_id,
+            generation: None,
+        }
+    }
+}
+
+impl<'a> From<&'a String> for Reporter<'a> {
+    fn from(tab_id: &'a String) -> Self {
+        tab_id.as_str().into()
+    }
+}
+
 /// What a harness's own report (one of its hooks) says about the tab it came from, for `Registry::report_harness`.
 /// `agent` is a supported harness's id; `session_id` its conversation's, when the report names one; `dir` the directory it
 /// works in, exactly as it reported it, when the report names one.
@@ -146,6 +178,15 @@ pub enum HarnessReport<'a> {
     Ended {
         agent: &'a str,
         session_id: Option<&'a str>,
+    },
+    /// As `Running`, and a turn of the session started (`starts`: the person's prompt, Antigravity's first model call)
+    /// or ended (`Stop`): a new session between its turns is a new conversation, one in a turn runs below it
+    /// (`Entry::conversation_starts`).
+    Turn {
+        agent: &'a str,
+        session_id: Option<&'a str>,
+        dir: Option<&'a str>,
+        starts: bool,
     },
 }
 
@@ -283,6 +324,8 @@ struct HarnessSession {
     id: Option<String>,
     /// The directory it last reported.
     dir: Option<String>,
+    /// A turn of it has started and not ended (`HarnessReport::Turn`), by its own events.
+    in_turn: bool,
 }
 
 impl HarnessSession {
@@ -500,6 +543,7 @@ impl Entry {
                     .as_ref()
                     .and_then(|h| h.id.clone())
                     .or_else(|| session_id.map(str::to_string)),
+                in_turn: held.as_ref().is_some_and(|h| h.in_turn),
                 dir: dir.map(str::to_string).or_else(|| held.and_then(|h| h.dir)),
             });
         }
@@ -510,6 +554,7 @@ impl Entry {
                     agent: agent.to_string(),
                     id: None,
                     dir: None,
+                    in_turn: false,
                 },
             };
             self.harness_session = Some(HarnessSession {
@@ -555,6 +600,36 @@ impl Entry {
         self.ended_session = None;
         if !self.takes_reports() && self.hook_in_front(agent, session_id).is_some() {
             self.reopened = true;
+        }
+    }
+
+    /// `agent`'s session `session_id` started while the tab follows another of its sessions (`harness_session`). The owner's
+    /// ruling of 2026-12-09 (#423): a tab runs one conversation of a harness at a time, so a new one that starts between
+    /// the followed one's turns (Codex's `/new`, `/clear` or `/resume`, which send no end for the old one; Antigravity,
+    /// which has no end hook) ends the followed one, and the new one becomes the tab's (`harness_runs`). One that starts
+    /// in a turn runs below it (Claude Code's Bash tool running `claude -p`): the followed one goes on. The turns are the
+    /// followed session's own events (`HarnessReport::Turn`), so a row with no live status (a version Marshell has no
+    /// status for, or status off) tells the two apart too. Returns whether the row changed.
+    fn conversation_starts(&mut self, agent: &str, session_id: Option<&str>) -> bool {
+        let Some(followed) = self
+            .harness_session
+            .as_ref()
+            .filter(|f| f.below(agent, session_id) && !f.in_turn)
+        else {
+            return false;
+        };
+        let old = followed.id.clone();
+        self.harness_ended(agent, old.as_deref()).1
+    }
+
+    /// A turn of `agent`'s session `session_id` started (`starts`) or ended: the followed session's own, or one of a
+    /// session whose id the reports don't name, marks it in a turn or between turns. A session below it changes nothing.
+    fn turn(&mut self, agent: &str, session_id: Option<&str>, starts: bool) {
+        if let Some(followed) = self.harness_session.as_mut()
+            && followed.agent == agent
+            && (session_id.is_none() || followed.id.is_none() || followed.id.as_deref() == session_id)
+        {
+            followed.in_turn = starts;
         }
     }
 
@@ -827,17 +902,27 @@ impl State {
             .find(|e| e.info.tab_id == tab_id)
     }
 
-    /// `reported_mut`, for a harness's report: only a row that takes one (`Entry::takes_reports`).
-    fn folding_mut(&mut self, tab_id: &str) -> Option<&mut Entry> {
-        self.reported_mut(tab_id).filter(|e| e.takes_reports())
+    /// `reported_mut`, for a report of `by`'s tab: only while the tab runs the process it came from.
+    fn reported_by_mut(&mut self, by: Reporter<'_>) -> Option<&mut Entry> {
+        self.reported_mut(by.tab_id).filter(|e| by.sent(e))
     }
 
-    /// An open row that takes a harness's report (`Entry::takes_reports`).
-    fn open_folding_mut(&mut self, tab_id: &str) -> Option<&mut Entry> {
+    /// `reported_by_mut`, for a harness's report: only a row that takes one (`Entry::takes_reports`).
+    fn folding_mut(&mut self, by: Reporter<'_>) -> Option<&mut Entry> {
+        self.reported_by_mut(by).filter(|e| e.takes_reports())
+    }
+
+    /// The open row of `by`'s tab, while it runs the process the report came from.
+    fn open_by_mut(&mut self, by: Reporter<'_>) -> Option<&mut Entry> {
         self.open
             .iter_mut()
-            .find(|e| e.info.tab_id == tab_id)
-            .filter(|e| e.takes_reports())
+            .find(|e| e.info.tab_id == by.tab_id)
+            .filter(|e| by.sent(e))
+    }
+
+    /// `open_by_mut`, for a harness's report: only a row that takes one (`Entry::takes_reports`).
+    fn open_folding_mut(&mut self, by: Reporter<'_>) -> Option<&mut Entry> {
+        self.open_by_mut(by).filter(|e| e.takes_reports())
     }
 
     fn next_generation(&mut self) -> u64 {
@@ -1055,7 +1140,7 @@ impl Registry {
     /// True while an agent's report for the tab has somewhere to fold: an open row, or the shell panel's shell. Not a
     /// row whose launched harness returned to its shell while nothing runs in front (`Entry::takes_reports`).
     pub fn folds_live(&self, tab_id: &str) -> bool {
-        self.state.lock().unwrap().folding_mut(tab_id).is_some()
+        self.state.lock().unwrap().folding_mut(tab_id.into()).is_some()
     }
 
     /// Adds the saved tabs as Ended rows, in the given order, with their tab ids and their last current directories.
@@ -1391,6 +1476,18 @@ impl Registry {
             .map(|e| e.generation)
     }
 
+    /// Whether a report sent by the tab's process `generation` comes from the process the tab runs now: the open row's,
+    /// or the shell panel's shell while the tab is the panel's (#423). True for a tab with neither, which takes no report.
+    pub fn is_current(&self, tab_id: &str, generation: u64) -> bool {
+        let state = self.state.lock().unwrap();
+        state
+            .open
+            .iter()
+            .chain(state.panel.iter())
+            .find(|e| e.info.tab_id == tab_id)
+            .is_none_or(|e| e.generation == generation)
+    }
+
     /// The process was frozen or thawed. Ignored when `generation` is not the entry's current one:
     /// the row belongs to a newer process. A row that is not Running is never paused. Freezing
     /// drops the output activity, so a frozen row does not keep saying Working. Broadcasts only on
@@ -1541,9 +1638,10 @@ impl Registry {
     /// leaves the front, the shell's applies again. Broadcasts only on a change; returns whether the row changed.
     ///
     /// A report is untrusted (ADR 0008): a directory that is empty or not clean text (`osc133::is_clean`, a shell's
-    /// report's rule) is no directory, though the rest of the report stands.
-    pub fn report_harness(&self, tab_id: &str, report: HarnessReport<'_>) -> bool {
-        self.report(tab_id, report, false)
+    /// report's rule) is no directory, though the rest of the report stands. A report of a process the tab no longer runs
+    /// changes nothing (`Reporter`).
+    pub fn report_harness<'a>(&self, by: impl Into<Reporter<'a>>, report: HarnessReport<'_>) -> bool {
+        self.report(by.into(), report, false)
     }
 
     /// `report_harness` for a tab whose processes the foreground watcher reads (any tab but a WSL one). The watcher, which
@@ -1551,12 +1649,12 @@ impl Registry {
     /// watcher reads that harness or another program in front (`set_foreground`). So before the watcher's first read the
     /// harness and the directory it reports show at once, and a name with no harness behind it goes with the next
     /// program, in a cmd shell or a launched tab's shell that sends no prompt mark too.
-    pub fn report_watched_harness(&self, tab_id: &str, report: HarnessReport<'_>) -> bool {
-        self.report(tab_id, report, true)
+    pub fn report_watched_harness<'a>(&self, by: impl Into<Reporter<'a>>, report: HarnessReport<'_>) -> bool {
+        self.report(by.into(), report, true)
     }
 
     /// `report_harness`, where `watched` says whether the watcher reads the tab's processes.
-    fn report(&self, tab_id: &str, report: HarnessReport<'_>, watched: bool) -> bool {
+    fn report(&self, by: Reporter<'_>, report: HarnessReport<'_>, watched: bool) -> bool {
         fn clean(dir: Option<&str>) -> Option<&str> {
             dir.filter(|d| !d.is_empty() && crate::pty::osc133::is_clean(d))
         }
@@ -1571,19 +1669,43 @@ impl Registry {
                 session_id,
                 dir: clean(dir),
             },
+            HarnessReport::Turn {
+                agent,
+                session_id,
+                dir,
+                starts,
+            } => HarnessReport::Turn {
+                agent,
+                session_id,
+                dir: clean(dir),
+                starts,
+            },
             ended @ HarnessReport::Ended { .. } => ended,
         };
         let mut state = self.state.lock().unwrap();
-        let Some(entry) = state.open.iter_mut().find(|e| e.info.tab_id == tab_id) else {
+        let Some(entry) = state.open_by_mut(by) else {
             return false;
         };
         let changed = match report {
             HarnessReport::Started { agent, session_id, dir } => {
                 entry.session_starts(agent, session_id);
-                entry.harness_runs(agent, session_id, dir, watched)
+                // After `session_starts`, which forgets the last ended session: the one this start ends is refused from
+                // here on.
+                let ended = entry.conversation_starts(agent, session_id);
+                entry.harness_runs(agent, session_id, dir, watched) | ended
             }
             HarnessReport::Running { agent, session_id, dir } => entry.harness_runs(agent, session_id, dir, watched),
             HarnessReport::Ended { agent, session_id } => entry.harness_ended(agent, session_id).1,
+            HarnessReport::Turn {
+                agent,
+                session_id,
+                dir,
+                starts,
+            } => {
+                let changed = entry.harness_runs(agent, session_id, dir, watched);
+                entry.turn(agent, session_id, starts);
+                changed
+            }
         };
         if changed {
             self.tx.send_replace(state.snapshot());
@@ -1727,10 +1849,10 @@ impl Registry {
     /// line reports it). `true` raises a limited "Waiting for you in the terminal" on an open Running row. It does
     /// not cover a hook-raised Needs permission, and it never replaces attention that is already there. `false` takes
     /// only the attention this raised. A hook event that changes the status, and typing into the tab, take it too.
-    /// Broadcasts only on a change.
-    pub fn agent_prompt(&self, tab_id: &str, pending: bool) {
+    /// Broadcasts only on a change. A report of a process the tab no longer runs changes nothing (`Reporter`).
+    pub fn agent_prompt<'a>(&self, by: impl Into<Reporter<'a>>, pending: bool) {
         let mut state = self.state.lock().unwrap();
-        let Some(entry) = state.open_folding_mut(tab_id) else {
+        let Some(entry) = state.open_folding_mut(by.into()) else {
             return;
         };
         if entry.info.state != SessionState::Running {
@@ -1953,18 +2075,26 @@ impl Registry {
     /// Folds a report from the agent into the tab's live status: `f` gets the current one and
     /// returns the next, or None to leave it. Applied only to an open Running row, or the shell panel's shell
     /// (`State::reported_mut`). Live status replaces any output activity. A change into Done or Error is a finished
-    /// turn. Broadcasts only on a change.
-    pub fn update_live(&self, tab_id: &str, f: impl FnOnce(Option<&LiveStatus>) -> Option<LiveStatus>) {
-        self.update_live_turn(tab_id, |prev| f(prev).map(Fold::from));
+    /// turn. Broadcasts only on a change. A report of a process the tab no longer runs changes nothing (`Reporter`).
+    pub fn update_live<'a>(
+        &self,
+        by: impl Into<Reporter<'a>>,
+        f: impl FnOnce(Option<&LiveStatus>) -> Option<LiveStatus>,
+    ) {
+        self.update_live_turn(by, |prev| f(prev).map(Fold::from));
     }
 
     /// `update_live`, for a fold that can also say its event ended a turn that failed while the row shows another
     /// state (Copilot CLI's unrecoverable `errorOccurred` leaves the row Idle with the error's words). Such a turn
     /// counts once: a repeat that keeps the status's state and time is the same turn.
-    pub fn update_live_turn(&self, tab_id: &str, f: impl FnOnce(Option<&LiveStatus>) -> Option<Fold>) {
+    pub fn update_live_turn<'a>(
+        &self,
+        by: impl Into<Reporter<'a>>,
+        f: impl FnOnce(Option<&LiveStatus>) -> Option<Fold>,
+    ) {
         let view = self.view_source();
         let mut state = self.state.lock().unwrap();
-        if let Some(entry) = state.folding_mut(tab_id)
+        if let Some(entry) = state.folding_mut(by.into())
             && entry.info.state == SessionState::Running
             && !entry.runs_recognised()
             && let Some(Fold {
@@ -1983,10 +2113,11 @@ impl Registry {
         }
     }
 
-    /// Feeds a hook event, never a status line, into the session's stuck tracker.
-    pub fn stuck_event(&self, tab_id: &str, signal: StuckSignal, now_ms: u64) {
+    /// Feeds a hook event, never a status line, into the session's stuck tracker, while the tab runs the process it came
+    /// from (`Reporter`).
+    pub fn stuck_event<'a>(&self, by: impl Into<Reporter<'a>>, signal: StuckSignal, now_ms: u64) {
         let mut state = self.state.lock().unwrap();
-        if let Some(entry) = state.open_folding_mut(tab_id)
+        if let Some(entry) = state.open_folding_mut(by.into())
             && entry.info.state == SessionState::Running
         {
             let previous = entry.info.stuck.clone();
@@ -2028,12 +2159,13 @@ impl Registry {
 
     /// Follows the permission mode Claude Code reports: sets the row's mode and the mode Resume and
     /// the next launch use. Applied only to an open Running Claude row, and only on a change: the
-    /// hooks reach any row whose process tree runs `claude`, and another agent's mode isn't theirs.
-    pub fn set_live_mode(&self, tab_id: &str, agent: &str, mode: SessionMode) {
+    /// hooks reach any row whose process tree runs `claude`, and another agent's mode isn't theirs. Never from a process
+    /// the tab no longer runs (`Reporter`): a Restart's new mode stays.
+    pub fn set_live_mode<'a>(&self, by: impl Into<Reporter<'a>>, agent: &str, mode: SessionMode) {
         let mut state = self.state.lock().unwrap();
         // Claude Code's hooks carry the mode, and set only a Claude row's, while the launched Claude runs: once it has
         // returned to its shell, a Claude typed there is not what Restart starts. (Codex's `mode_of` is not applied yet.)
-        if let Some(entry) = state.open.iter_mut().find(|e| e.info.tab_id == tab_id)
+        if let Some(entry) = state.open_by_mut(by.into())
             && entry.info.state == SessionState::Running
             && agent == "claude"
             && entry.launched_running()
@@ -2050,10 +2182,11 @@ impl Registry {
     /// when it changed, sets the live status's count to the set's size (and counts a SubagentStop that took
     /// an id out in `subagents_finished`, which the main Stop and SessionEnd never raise). Applied only to an open
     /// Running row whose harness (`harness`) is Claude, or none yet (a shell where `claude` was typed, before the
-    /// watcher saw it), never another agent's. Broadcasts once per change.
-    pub fn update_subagents(&self, tab_id: &str, body: &serde_json::Value) {
+    /// watcher saw it), never another agent's, nor from a process the tab no longer runs (`Reporter`). Broadcasts once per
+    /// change.
+    pub fn update_subagents<'a>(&self, by: impl Into<Reporter<'a>>, body: &serde_json::Value) {
         let mut state = self.state.lock().unwrap();
-        if let Some(entry) = state.folding_mut(tab_id)
+        if let Some(entry) = state.folding_mut(by.into())
             && entry.info.state == SessionState::Running
             && matches!(entry.info.harness.as_deref(), None | Some("claude"))
             && crate::agents::claude::status::fold_subagents(&mut entry.running, body)
@@ -2078,12 +2211,13 @@ impl Registry {
 
     /// Follows the main turn's wait for subagents on an open Running Claude or plain-shell row.
     /// Keeps Working rows showing the wait while leaving permission and question prompts visible.
-    /// Broadcasts only when the live status changes.
-    pub fn follow_subagent_wait(&self, tab_id: &str, body: &serde_json::Value) {
+    /// Broadcasts only when the live status changes. A report of a process the tab no longer runs changes nothing
+    /// (`Reporter`).
+    pub fn follow_subagent_wait<'a>(&self, by: impl Into<Reporter<'a>>, body: &serde_json::Value) {
         use crate::agents::claude::status::{WAITING_PHRASE, running_subagents};
 
         let mut state = self.state.lock().unwrap();
-        if let Some(entry) = state.folding_mut(tab_id)
+        if let Some(entry) = state.folding_mut(by.into())
             && entry.info.state == SessionState::Running
             && matches!(entry.info.harness.as_deref(), None | Some("claude"))
         {
@@ -2117,21 +2251,23 @@ impl Registry {
     }
 
     /// Reports whether an open Running row, or the shell panel's shell, is still waiting for subagents with none left in
-    /// its running set. Reads under the state lock and changes nothing.
-    pub fn awaits_subagents_end(&self, tab_id: &str) -> bool {
+    /// its running set, while it runs the process `by` came from (`Reporter`). Reads under the state lock and changes
+    /// nothing.
+    pub fn awaits_subagents_end<'a>(&self, by: impl Into<Reporter<'a>>) -> bool {
         let mut state = self.state.lock().unwrap();
         state
-            .reported_mut(tab_id)
+            .reported_by_mut(by.into())
             .is_some_and(|entry| entry.awaits_subagents_end())
     }
 
     /// Ends the wait for subagents when none remain: sets Done and its time on an open Running
     /// row still Working and waiting. Broadcasts once and returns true on a change;
-    /// otherwise changes nothing and returns false.
-    pub fn settle_subagent_wait(&self, tab_id: &str) -> bool {
+    /// otherwise changes nothing and returns false. Only while the tab runs the process whose wait it ends (`Reporter`):
+    /// a timer the old process armed, firing after a Restart, leaves the new process's wait alone (#423).
+    pub fn settle_subagent_wait<'a>(&self, by: impl Into<Reporter<'a>>) -> bool {
         let view = self.view_source();
         let mut state = self.state.lock().unwrap();
-        if let Some(entry) = state.reported_mut(tab_id)
+        if let Some(entry) = state.reported_by_mut(by.into())
             && entry.awaits_subagents_end()
             && let Some(live) = entry.info.live.as_mut()
         {
@@ -2155,10 +2291,11 @@ impl Registry {
     /// leaves the row as it is, without a broadcast, so a turn that resumes at once never reads Done.
     /// Applied only to an open Running Claude or plain-shell row; returns true when held. The next
     /// hook event for the tab (`follow_subagent_wait` sees them all), the end of a subagent wait or a
-    /// process change drops it. A status line update does not.
-    pub fn hold_done(&self, tab_id: &str, done: LiveStatus) -> bool {
+    /// process change drops it. A status line update does not. A Stop of a process the tab no longer runs holds nothing
+    /// (`Reporter`).
+    pub fn hold_done<'a>(&self, by: impl Into<Reporter<'a>>, done: LiveStatus) -> bool {
         let mut state = self.state.lock().unwrap();
-        if let Some(entry) = state.folding_mut(tab_id)
+        if let Some(entry) = state.folding_mut(by.into())
             && entry.info.state == SessionState::Running
             && matches!(entry.info.harness.as_deref(), None | Some("claude"))
         {
@@ -2170,11 +2307,12 @@ impl Registry {
 
     /// Shows a held Done if it is still held and the row is Running: the state, phrase, time and recap
     /// of the Stop, over whatever a status line said since (or as the whole status when the row had
-    /// none). Broadcasts once; otherwise changes nothing.
-    pub fn settle_done(&self, tab_id: &str) {
+    /// none). Broadcasts once; otherwise changes nothing. Only while the tab runs the process that held it (`Reporter`):
+    /// a timer the old process armed, firing after a Restart, leaves the new process's held Done alone (#423).
+    pub fn settle_done<'a>(&self, by: impl Into<Reporter<'a>>) {
         let view = self.view_source();
         let mut state = self.state.lock().unwrap();
-        if let Some(entry) = state.reported_mut(tab_id)
+        if let Some(entry) = state.reported_by_mut(by.into())
             && let Some(done) = entry.pending_done.take()
             && entry.info.state == SessionState::Running
         {
@@ -2199,10 +2337,11 @@ impl Registry {
     }
 
     /// Sets the note the open row's latest prompt got (None: that prompt named no alias). The change is sent to
-    /// subscribers only when it differs from what the row shows.
-    pub fn set_references(&self, tab_id: &str, references: Option<ReferenceNote>) {
+    /// subscribers only when it differs from what the row shows. Never for a prompt of a process the tab no longer runs
+    /// (`Reporter`).
+    pub fn set_references<'a>(&self, by: impl Into<Reporter<'a>>, references: Option<ReferenceNote>) {
         let mut state = self.state.lock().unwrap();
-        if let Some(entry) = state.open.iter_mut().find(|e| e.info.tab_id == tab_id)
+        if let Some(entry) = state.open_by_mut(by.into())
             && entry.info.references != references
         {
             entry.info.references = references;
@@ -2212,10 +2351,11 @@ impl Registry {
 
     /// Sets why a Claude Code row has no live status (a gated version, or the switch is off), or
     /// takes the note away. A note also drops the live status, so a switch turned off mid-session
-    /// leaves no stale status. Applied only to an open Running row. Broadcasts only on a change.
-    pub fn set_status_note(&self, tab_id: &str, note: Option<String>) {
+    /// leaves no stale status. Applied only to an open Running row, while it runs the process the report came from
+    /// (`Reporter`). Broadcasts only on a change.
+    pub fn set_status_note<'a>(&self, by: impl Into<Reporter<'a>>, note: Option<String>) {
         let mut state = self.state.lock().unwrap();
-        if let Some(entry) = state.open_folding_mut(tab_id)
+        if let Some(entry) = state.open_folding_mut(by.into())
             && entry.info.state == SessionState::Running
             && (entry.info.status_note != note || (note.is_some() && entry.info.live.is_some()))
         {
@@ -5064,6 +5204,105 @@ mod tests {
         reg.mark_exited("a", generation_of(&reg, "a"), 0);
         reg.settle_done("a");
         assert_eq!(row(&reg, "a").live, None);
+    }
+
+    /// A report of the tab "a" process `generation`.
+    fn from_process(generation: u64) -> Reporter<'static> {
+        Reporter {
+            tab_id: "a",
+            generation: Some(generation),
+        }
+    }
+
+    /// #423: a hook event of a process a Restart replaced, folded after the Restart, changes nothing on the new process's
+    /// row: it holds no Done, feeds no stuck verdict, counts no subagent, and neither starts the session nor drops the
+    /// new process's held Done. The same calls from the new process do.
+    #[test]
+    fn a_replaced_processs_hook_event_changes_nothing_on_the_new_ones_row() {
+        let ev = |name: &str, id: Option<&str>| match id {
+            Some(id) => serde_json::json!({ "hook_event_name": name, "agent_id": id }),
+            None => serde_json::json!({ "hook_event_name": name }),
+        };
+        let reg = reg_working_on_a();
+        let old = generation_of(&reg, "a");
+        let (_, new) = reg.begin_restart("a", SessionMode::Plan).unwrap();
+        reg.update_live("a", |_| Some(working_on("Editing a.rs")));
+        let (old, new) = (from_process(old), from_process(new));
+
+        assert!(!reg.hold_done(old, done_with_recap("Old.")));
+        for ms in 1..=9 {
+            reg.stuck_event(old, StuckSignal::Call("pwd".into()), ms);
+        }
+        reg.update_subagents(old, &ev("SubagentStart", Some("x")));
+        reg.follow_subagent_wait(old, &ev("UserPromptSubmit", None));
+        let row_now = row(&reg, "a");
+        assert_eq!(row_now.stuck, None, "the replaced process's calls");
+        assert_eq!(row_now.live.as_ref().map(|l| l.subagents), Some(0));
+        assert!(!reg.session_started("a"));
+        reg.settle_done("a");
+        assert_eq!(row(&reg, "a").live.unwrap().state, LiveState::Working, "no Done held");
+
+        // The new process's own calls write.
+        assert!(reg.hold_done(new, done_with_recap("New.")));
+        reg.follow_subagent_wait(old, &ev("PreToolUse", None));
+        reg.settle_done("a");
+        assert_eq!(
+            row(&reg, "a").live.unwrap().recap.map(|r| r.text).as_deref(),
+            Some("New."),
+            "the replaced process's event dropped no held Done"
+        );
+        reg.update_live("a", |_| Some(working_on("Editing a.rs")));
+        for ms in 1..=9 {
+            reg.stuck_event(new, StuckSignal::Call("pwd".into()), ms);
+        }
+        reg.update_subagents(new, &ev("SubagentStart", Some("x")));
+        reg.follow_subagent_wait(new, &ev("UserPromptSubmit", None));
+        let row_now = row(&reg, "a");
+        assert_eq!(
+            row_now.stuck.map(|s| s.reason),
+            Some(marshell_protocol::api::StuckReason::Repeat)
+        );
+        assert_eq!(row_now.live.map(|l| l.subagents), Some(1));
+        assert!(reg.session_started("a"));
+    }
+
+    /// #423: the settle timers name the process whose wait they end. The old process's timer, firing after a Restart
+    /// once the new process waits in its own turn, leaves the row as it is; the new process's timer settles it. For a held
+    /// Done and for the wait for subagents.
+    #[test]
+    fn a_replaced_processs_settle_timer_leaves_the_new_ones_wait() {
+        let reg = reg_working_on_a();
+        let old = from_process(generation_of(&reg, "a"));
+        assert!(reg.hold_done(old, done_with_recap("Old.")));
+        let (_, new) = reg.begin_restart("a", SessionMode::Plan).unwrap();
+        let new = from_process(new);
+        reg.update_live("a", |_| Some(working_on("Editing b.rs")));
+        assert!(reg.hold_done(new, done_with_recap("New.")));
+        let before = row(&reg, "a");
+        reg.settle_done(old);
+        assert_eq!(row(&reg, "a"), before, "the old process's Done timer");
+        reg.settle_done(new);
+        let done = row(&reg, "a").live.unwrap();
+        assert_eq!(done.state, LiveState::Done);
+        assert_eq!(done.recap.map(|r| r.text).as_deref(), Some("New."));
+
+        let subagent_stop = serde_json::json!({ "hook_event_name": "SubagentStop", "agent_id": "x" });
+        let reg = reg_working_on_a();
+        let old = from_process(generation_of(&reg, "a"));
+        stop_with_running_subagent(&reg);
+        fold_claude_event(&reg, subagent_stop.clone());
+        assert!(reg.awaits_subagents_end(old));
+        let (_, new) = reg.begin_restart("a", SessionMode::Plan).unwrap();
+        let new = from_process(new);
+        reg.update_live("a", |_| Some(working_on("Editing b.rs")));
+        stop_with_running_subagent(&reg);
+        fold_claude_event(&reg, subagent_stop);
+        assert!(reg.awaits_subagents_end(new));
+        let before = row(&reg, "a");
+        assert!(!reg.settle_subagent_wait(old));
+        assert_eq!(row(&reg, "a"), before, "the old process's wait timer");
+        assert!(reg.settle_subagent_wait(new));
+        assert_eq!(row(&reg, "a").live.unwrap().state, LiveState::Done);
     }
 
     #[test]

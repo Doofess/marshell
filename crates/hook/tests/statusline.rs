@@ -160,6 +160,23 @@ fn a_claude_status_line_run_by_grok_or_copilot_reaches_no_core() {
     }
 }
 
+/// #423: the status line's copy names the tab's process too, as a hook's call does.
+#[test]
+fn the_status_lines_copy_names_the_tabs_process() {
+    let home = tempfile::tempdir().unwrap();
+    let fake = serve(Reply::new(204, ""));
+    write_endpoint(home.path(), fake.port, "t");
+    let dir = home.path().join("agents").join("claude");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("statusline-chain.json"), r#"{"version":1,"statusLine":null}"#).unwrap();
+    let extra = [("MARSHELL_TAB_ID", "tab1"), ("MARSHELL_TAB_GENERATION", "7")];
+    let env = env_of(home.path(), &extra);
+    run(&argv("statusline"), &mut Cursor::new(STDIN.to_vec()), &env);
+    let c = fake.captured(WAIT).expect("no request");
+    assert_eq!(c.headers["x-marshell-tab"], "tab1");
+    assert_eq!(c.headers["x-marshell-generation"], "7");
+}
+
 #[test]
 fn a_missing_chain_file_still_reaches_the_core() {
     let home = tempfile::tempdir().unwrap();
