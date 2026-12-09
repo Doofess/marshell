@@ -673,6 +673,32 @@ fn bash_runs_a_line_typed_at_its_attested_prompt() {
     }
 }
 
+/// #411, fix round 2, finding 3: a focus report Git Bash's readline never asked for lands on its line, so after one the
+/// guarded write refuses as it would after a key. Windows only, as above.
+#[cfg(windows)]
+#[test]
+fn bash_counts_a_focus_report_at_its_prompt_as_typed() {
+    let Some(bash) = bash() else {
+        return skipped("bash");
+    };
+    let mut sh = Shell::start(profile(&bash, ShellFamily::Posix), |_| {});
+    let home = tempfile::tempdir().unwrap();
+    let st = marshell_core::server::AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new());
+    st.typist_for_tests().set_allow_input(true).unwrap();
+    st.insert_session(sh.session.clone());
+    sh.expect(Mark::PromptStart);
+    let deadline = Instant::now() + TIMEOUT;
+    while !sh.session.bracketed_paste() {
+        assert!(Instant::now() < deadline, "no bracketed paste: {}", sh.text());
+        sh.read_some();
+    }
+    sh.session.write_input(b"\x1b[I".to_vec());
+    assert_eq!(
+        st.type_line_for_tests("t", marshell_protocol::api::InputFeature::ResumeHarness, "echo x"),
+        Err(marshell_core::server::TypingRefusal::Typed)
+    );
+}
+
 #[test]
 fn zsh_reports_prompt_running_and_exit() {
     if !command_on_path("zsh") {

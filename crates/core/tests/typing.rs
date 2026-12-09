@@ -221,11 +221,13 @@ fn a_second_line_before_the_shell_runs_the_first_is_refused() {
     assert_eq!(tab.typed_after(Duration::from_millis(300)), want);
 }
 
-/// A focus report or a reply to a query comes from the terminal, not the person: it leaves the line as it was.
+/// A reply to a query the shell or ConPTY sent (a cursor position, device attributes) goes to the one who asked: it
+/// leaves the line as it was. Fix round 2, finding 3: a focus or mouse report doesn't (`a_focus_report_at_the_prompt_is_typed`
+/// in `shell_integration.rs`).
 #[tokio::test]
-async fn a_report_the_terminal_sends_by_itself_does_not_block() {
+async fn a_reply_to_the_shells_own_query_does_not_block() {
     let tab = tokio::task::spawn_blocking(tab).await.unwrap();
-    tab.session.write_input(b"\x1b[I\x1b[1;1R".to_vec());
+    tab.session.write_input(b"\x1b[1;1R\x1b[?1;2c".to_vec());
     let st = tab.st.clone();
     let typed = tokio::task::spawn_blocking(move || st.type_line_for_tests("t1", InputFeature::ResumeHarness, LINE))
         .await

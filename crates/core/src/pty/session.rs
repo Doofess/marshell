@@ -871,11 +871,12 @@ impl Session {
     }
 
     /// Every write to the terminal comes here: keys from the window, the token routes, the guarded write. Anything but a
-    /// report the terminal sends by itself counts as typed (`TypedSince`), set before the bytes go and under the lock
-    /// the guarded write checks it under.
+    /// reply to a query the shell or ConPTY sent (`reports::is_query_reply`: a cursor position or status report, device
+    /// attributes) counts as typed (`TypedSince`), set before the bytes go and under the lock the guarded write checks it
+    /// under. A focus or mouse report counts too: readline never asks for one, and it lands on readline's line.
     pub fn write_input(&self, bytes: Vec<u8>) {
         let mut typed = self.typed.lock().unwrap();
-        if !crate::server::reports::is_passive_report(&bytes) {
+        if !crate::server::reports::is_query_reply(&bytes) {
             typed.add(&bytes);
         }
         let _ = self.input.send(bytes);
@@ -1696,7 +1697,7 @@ mod tests {
     /// #411, review finding 1: whatever was typed since the shell's last attested C may still be on its line, where
     /// Marshell's Enter would run it, so the guarded write refuses until the shell runs a line again. Only an attested C
     /// after an Enter clears it: not a redraw (an A), not a plain C, and not a C read after more was typed past the
-    /// Enter, which waits on the next prompt's line. A report the terminal sends by itself is no typing.
+    /// Enter, which waits on the next prompt's line. A reply to the shell's or ConPTY's own query is no typing.
     #[test]
     fn text_typed_since_the_shells_last_command_holds_the_guarded_write() {
         const NONCE: &str = "0123456789abcdef0123456789abcdef";
@@ -1716,7 +1717,7 @@ mod tests {
         };
         s.ingest(b"\x1b[?2004h");
         mark(&s, &["D;0", "A"]);
-        s.write_input(b"\x1b[I\x1b[1;1R\x1b[<35;10;5M".to_vec());
+        s.write_input(b"\x1b[1;1R\x1b[?1;2c\x1b[>0;276;0c\x1b[0n".to_vec());
         assert_eq!(write(&s), Ok(()));
         // Its own line, until the shell runs it.
         assert_eq!(write(&s), Err("typed"));
@@ -1738,6 +1739,34 @@ mod tests {
         s.write_input(b"rm -rf ".to_vec());
         mark(&s, &["C", "D;0", "A"]);
         assert_eq!(write(&s), Err("typed"));
+    }
+
+    /// #411, fix round 2, finding 3: only a reply to a query the shell or ConPTY sent (a cursor position or status
+    /// report, device attributes) leaves the line alone. Any other report the terminal sends (focus, the mouse, a colour
+    /// or mode reply) reaches readline's line when readline never asked for it, so it counts as typed.
+    #[test]
+    fn a_report_nobody_at_the_prompt_asked_for_counts_as_typed() {
+        const NONCE: &str = "0123456789abcdef0123456789abcdef";
+        for report in [
+            &b"\x1b[I"[..],
+            b"\x1b[O",
+            b"\x1b[<35;10;5M",
+            b"\x1b[<64;10;5M",
+            b"\x1b[<0;10;5m",
+            b"\x1b]11;rgb:1e1e/1e1e/1e1e\x07",
+            b"\x1b[?2004;1$y",
+            b"\x1b[1;1R\x1b[I",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let s = bare_with(&dir.path().join("n.cast"), None, None, Some(NONCE));
+            s.ingest(format!("\x1b]633;D;0;{NONCE}\x1b\\\x1b]633;A;{NONCE}\x1b\\").as_bytes());
+            s.write_input(report.to_vec());
+            assert_eq!(
+                s.write_at_prompt(|_: &PromptReading| Ok::<(), &str>(()), || "typed", "cd x"),
+                Err("typed"),
+                "{report:?}"
+            );
+        }
     }
 
     /// #411, fix round 2, finding 2: each line typed waits for an attested C of its own. Two lines typed ahead, in one
