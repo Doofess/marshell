@@ -264,9 +264,11 @@ fn a_program_started_after_the_prompt_is_refused() {
     assert_eq!(tab.typed_after(Duration::from_millis(300)), b"");
 }
 
-/// A program started well before the prompt (a GUI app left running) doesn't block.
+/// The owner's ruling 16 (2026-12-09): any program the shell started that still runs refuses, however long before the
+/// prompt it started: a REPL or a harness left in the background (`&`, `Start-Process -NoNewWindow`) competes for the
+/// console's input.
 #[test]
-fn a_program_started_before_the_prompt_does_not_block() {
+fn a_program_started_before_the_prompt_that_still_runs_is_refused() {
     let tab = tab_with(
         |_| {
             let mut extra = vec!["before".to_string()];
@@ -277,10 +279,9 @@ fn a_program_started_before_the_prompt_does_not_block() {
     );
     assert_eq!(
         tab.st.type_line_for_tests("t1", InputFeature::ShellPanelCd, LINE),
-        Ok(())
+        Err(TypingRefusal::Started)
     );
-    let want = format!("\x1b[200~{LINE}\x1b[201~\r").into_bytes();
-    assert_eq!(tab.typed(want.len()), want);
+    assert_eq!(tab.typed_after(Duration::from_millis(300)), b"");
 }
 
 /// An interactive `ssh` started in the background before the prompt reads the same console input.
