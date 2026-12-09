@@ -1362,3 +1362,42 @@ describe('the harness wording (#368)', () => {
     assert.deepEqual(said, []);
   });
 });
+
+describe('probes and the pty input rule (#444)', () => {
+  test('the probe line is in ticket-loop, marshell-reviewer and the scout, worded the same, with its reason', () => {
+    // Why: on 2026-12-09 a reviewer's probe passed a bare `a.js` to bun 1.4.2, which fetched `a.js@0.0.1` from npm and
+    // ran it on the owner's PC (the owner's ruling 10, #444). Each agent that probes carries the same line.
+    const homes = {
+      'ticket-loop': sectionOf(loopSkill(), 'Commands'),
+      'marshell-reviewer': sectionOf(readAgent('marshell-reviewer').body, 'Probe repos'),
+      scout: sectionOf(readAgent('scout').body, 'Pitfalls'),
+    };
+    const lines = Object.entries(homes).map(([name, section]) => {
+      const line = section.split('\n').find((l) => l.includes('package runner'));
+      assert.ok(line, `${name} has no probe line`);
+      return line.replace(/^- /, '');
+    });
+    assert.equal(new Set(lines).size, 1, `the probe lines differ:\n${lines.join('\n')}`);
+    const parts = ['bun', 'bunx', 'npx', 'deno', '`pnpm dlx`', 'uvx', 'pipx', 'package name', 'absolute paths to files you made yourself'];
+    for (const part of [...parts, '`--no-install`', '`--offline`', 'Why:', '2026-12-09', 'bare `a.js`', '`a.js@0.0.1`']) {
+      assert.ok(lines[0].includes(part), `the probe line lacks "${part}"`);
+    }
+  });
+
+  test("pty.md's input line follows ADR 0007 and SCOPE.md's Never", () => {
+    // Why: ADR 0007 (2026-12-08) lets Marshell press Enter from its own window behind a toggle; the old line said it
+    // never does, so a builder on the pty code would refuse the spec #400 write path.
+    const rule = readFileSync(path.join(ROOT, '.claude', 'rules', 'pty.md'), 'utf8').replace(/\r\n/g, '\n');
+    const line = rule.split('\n').find((l) => l.includes('presses Enter'));
+    assert.ok(line, 'pty.md has no input line');
+    for (const part of ['only as ADR 0007 allows', 'its own window', '"Allow Marshell to Input"', 'plain shell', 'attested prompt', 'Never send input to an agent session the user is running']) {
+      assert.ok(line.includes(part), `the line lacks "${part}"`);
+    }
+    assert.doesNotMatch(line, /never presses Enter/);
+    const adr = path.join(ROOT, 'docs', 'adr', '0007-marshell-types-into-a-shell-only-from-its-window-behind-a-toggle.md');
+    assert.ok(readFileSync(adr, 'utf8').includes('"Allow Marshell to Input"'));
+    const scope = sectionOf(readFileSync(path.join(ROOT, 'SCOPE.md'), 'utf8').replace(/\r\n/g, '\n'), 'Never');
+    assert.ok(scope.includes("Don't send input to an agent session the user is running"));
+    assert.ok(scope.includes('only as ADR 0007 allows'));
+  });
+});
