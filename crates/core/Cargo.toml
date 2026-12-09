@@ -44,6 +44,8 @@ libc = "0.2.190"
 
 [dev-dependencies]
 tempfile = "3.27.0"
+# The same tokio, with its paused clock for the hook route's timer tests (`start_paused`); tests only.
+tokio = { version = "1.53.2", features = ["test-util"] }
 tokio-tungstenite = "0.30.0"
 tower = { version = "0.5.3", features = ["util"] }
 ureq = { version = "3.4.2", features = ["json"] }
