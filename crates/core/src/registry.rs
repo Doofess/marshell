@@ -147,6 +147,15 @@ pub enum HarnessReport<'a> {
         agent: &'a str,
         session_id: Option<&'a str>,
     },
+    /// As `Running`, and a turn of the session started (`starts`: the person's prompt, Antigravity's first model call)
+    /// or ended (`Stop`): a new session between its turns is a new conversation, one in a turn runs below it
+    /// (`Entry::conversation_starts`).
+    Turn {
+        agent: &'a str,
+        session_id: Option<&'a str>,
+        dir: Option<&'a str>,
+        starts: bool,
+    },
 }
 
 /// What a CLI's status fold made of one report, for `update_live_turn`.
@@ -283,6 +292,8 @@ struct HarnessSession {
     id: Option<String>,
     /// The directory it last reported.
     dir: Option<String>,
+    /// A turn of it has started and not ended (`HarnessReport::Turn`), by its own events.
+    in_turn: bool,
 }
 
 impl HarnessSession {
@@ -500,6 +511,7 @@ impl Entry {
                     .as_ref()
                     .and_then(|h| h.id.clone())
                     .or_else(|| session_id.map(str::to_string)),
+                in_turn: held.as_ref().is_some_and(|h| h.in_turn),
                 dir: dir.map(str::to_string).or_else(|| held.and_then(|h| h.dir)),
             });
         }
@@ -510,6 +522,7 @@ impl Entry {
                     agent: agent.to_string(),
                     id: None,
                     dir: None,
+                    in_turn: false,
                 },
             };
             self.harness_session = Some(HarnessSession {
@@ -562,24 +575,30 @@ impl Entry {
     /// ruling of 2026-12-09 (#423): a tab runs one conversation of a harness at a time, so a new one that starts between
     /// the followed one's turns (Codex's `/new`, `/clear` or `/resume`, which send no end for the old one; Antigravity,
     /// which has no end hook) ends the followed one, and the new one becomes the tab's (`harness_runs`). One that starts
-    /// in a turn runs below it (Claude Code's Bash tool running `claude -p`): the followed one goes on. A row with no live
-    /// status (its harness's version unknown, or status off) can't tell the two apart, and keeps the followed one. Returns
-    /// whether the row changed.
+    /// in a turn runs below it (Claude Code's Bash tool running `claude -p`): the followed one goes on. The turns are the
+    /// followed session's own events (`HarnessReport::Turn`), so a row with no live status (a version Marshell has no
+    /// status for, or status off) tells the two apart too. Returns whether the row changed.
     fn conversation_starts(&mut self, agent: &str, session_id: Option<&str>) -> bool {
-        let Some(followed) = self.harness_session.as_ref().filter(|f| f.below(agent, session_id)) else {
+        let Some(followed) = self
+            .harness_session
+            .as_ref()
+            .filter(|f| f.below(agent, session_id) && !f.in_turn)
+        else {
             return false;
         };
-        let between_turns = self
-            .info
-            .live
-            .as_ref()
-            .is_some_and(|live| live.state != LiveState::Working)
-            && self.pending_done.is_none();
-        if !between_turns {
-            return false;
-        }
         let old = followed.id.clone();
         self.harness_ended(agent, old.as_deref()).1
+    }
+
+    /// A turn of `agent`'s session `session_id` started (`starts`) or ended: the followed session's own, or one of a
+    /// session whose id the reports don't name, marks it in a turn or between turns. A session below it changes nothing.
+    fn turn(&mut self, agent: &str, session_id: Option<&str>, starts: bool) {
+        if let Some(followed) = self.harness_session.as_mut()
+            && followed.agent == agent
+            && (session_id.is_none() || followed.id.is_none() || followed.id.as_deref() == session_id)
+        {
+            followed.in_turn = starts;
+        }
     }
 
     /// A hook of `agent` names it in front of this shell row: see `Registry::mark_hook_agent`. `watched`: the watcher
@@ -1607,6 +1626,17 @@ impl Registry {
                 session_id,
                 dir: clean(dir),
             },
+            HarnessReport::Turn {
+                agent,
+                session_id,
+                dir,
+                starts,
+            } => HarnessReport::Turn {
+                agent,
+                session_id,
+                dir: clean(dir),
+                starts,
+            },
             ended @ HarnessReport::Ended { .. } => ended,
         };
         let mut state = self.state.lock().unwrap();
@@ -1623,6 +1653,16 @@ impl Registry {
             }
             HarnessReport::Running { agent, session_id, dir } => entry.harness_runs(agent, session_id, dir, watched),
             HarnessReport::Ended { agent, session_id } => entry.harness_ended(agent, session_id).1,
+            HarnessReport::Turn {
+                agent,
+                session_id,
+                dir,
+                starts,
+            } => {
+                let changed = entry.harness_runs(agent, session_id, dir, watched);
+                entry.turn(agent, session_id, starts);
+                changed
+            }
         };
         if changed {
             self.tx.send_replace(state.snapshot());

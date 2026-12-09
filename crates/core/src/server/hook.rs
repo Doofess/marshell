@@ -114,8 +114,8 @@ pub async fn post(
     st.hook_log().push(rec, |tab| st.session(tab).is_some());
     // A call from an earlier process of the tab (one a Restart replaced, sent before it and arriving after) is that
     // process's word, never the new one's (#423): it names nothing, folds nothing and holds nothing, and only the history
-    // notes it. A generation that can't be read is no current process's. A bridge that sends none (an older one) is taken
-    // as before.
+    // notes it, without the tab's recording, which is the new process's. A generation that can't be read is no current
+    // process's. A bridge that sends none (an older one) is taken as before.
     let stale = tab
         .as_deref()
         .zip(header(&headers, HEADER_GENERATION))
@@ -129,7 +129,7 @@ pub async fn post(
             && let Some(tab) = tab.as_deref()
             && st.registry().is_open(tab)
         {
-            record_history(&st, &agent, tab, &json, at_ms).await;
+            record_history_of(&st, &agent, tab, &json, at_ms, false).await;
         }
         return Ok(StatusCode::NO_CONTENT.into_response());
     }
@@ -300,8 +300,29 @@ fn harness_report<'a>(agent: &'a str, role: HookRole, json: &'a serde_json::Valu
             HarnessReport::Started { agent, session_id, dir }
         }
         Some("SessionEnd") => HarnessReport::Ended { agent, session_id },
+        // A main session's turn starts at the person's prompt (Antigravity: at a model call) and ends at its `Stop`, so a
+        // new session between its turns is a new conversation and one in a turn runs below it (#423).
+        Some(name)
+            if role == HookRole::Event && json.get("agent_id").is_none() && turn_event(agent, name).is_some() =>
+        {
+            HarnessReport::Turn {
+                agent,
+                session_id,
+                dir,
+                starts: turn_event(agent, name) == Some(true),
+            }
+        }
         _ => HarnessReport::Running { agent, session_id, dir },
     })
+}
+
+/// Whether hook event `name` of `agent` starts a turn (true) or ends one (false), or neither (None).
+fn turn_event(agent: &str, name: &str) -> Option<bool> {
+    match (agent, name) {
+        ("claude" | "codex", "UserPromptSubmit") | ("antigravity", "PreInvocation") => Some(true),
+        (_, "Stop") => Some(false),
+        _ => None,
+    }
 }
 
 /// Whether the tab's shell runs in WSL, where the foreground watcher can't see its processes: by its profile's family
@@ -405,9 +426,16 @@ fn count_note(st: &AppState, root: std::path::PathBuf, note: marshell_protocol::
 /// Notes the event in the history. The index update is short, so it is awaited; the copy it may ask for
 /// runs on its own and the response does not wait for it.
 async fn record_history(st: &AppState, agent: &str, tab: &str, body: &serde_json::Value, at_ms: u64) {
+    record_history_of(st, agent, tab, body, at_ms, true).await;
+}
+
+/// `record_history`, where `current` says whether the call came from the tab's current process, whose recording the
+/// conversation links: a call from an earlier one links none (#423).
+async fn record_history_of(st: &AppState, agent: &str, tab: &str, body: &serde_json::Value, at_ms: u64, current: bool) {
     let history = st.history();
     let recording = st
         .session(tab)
+        .filter(|_| current)
         .and_then(|s| s.recording_path())
         .and_then(|path| path.file_name().map(|name| name.to_string_lossy().into_owned()));
     let (agent, tab, body) = (agent.to_string(), tab.to_string(), body.clone());
@@ -1603,17 +1631,28 @@ mod tests {
     /// The owner's ruling of 2026-12-09 (#423): a tab runs one conversation of a harness at a time, so a new one that
     /// starts between turns of the one the tab follows, without that one's end (Codex's `/new`, `/clear` and `/resume`;
     /// Antigravity, which has no end hook), ends the old one and is the tab's: its directory is the tab's, its end gives
-    /// the tab back to the shell, and the old one's late word moves nothing. Claude Code ends the old one first. Per
-    /// harness, in a WSL tab, where only hooks name the harness.
+    /// the tab back to the shell, and the old one's late word moves nothing. Claude Code ends the old one first. One
+    /// that starts in a turn runs below it (Claude Code's Bash tool running `claude -p`). Per harness, in a WSL tab, where
+    /// only hooks name the harness, and with a version Marshell has no status for (Codex 0.174.0), since the turns are
+    /// read from the hooks' own events.
     #[tokio::test]
     async fn a_new_conversation_between_turns_ends_the_old_one_and_is_the_tabs() {
-        for (agent, version) in [("claude", "2.1.302"), ("codex", "0.163.0"), ("antigravity", "1.4.7")] {
+        for (agent, version) in [
+            ("claude", "2.1.302"),
+            ("codex", "0.163.0"),
+            ("codex", "0.174.0"),
+            ("antigravity", "1.4.7"),
+        ] {
             let home = tempfile::tempdir().unwrap();
             let st = wsl_tab(home.path(), None, version);
             shell_mark(&st, crate::pty::Mark::Executed);
-            // What says where `agent` works: Antigravity's status line, the others' hook events.
+            // A turn starts, and says where `agent` works: Antigravity's first model call and its status line, the
+            // others' prompt.
             let works = async |session: &str, cwd: &str| {
                 if agent == "antigravity" {
+                    let call =
+                        json!({"hook_event_name": "PreInvocation", "conversationId": session, "invocationNum": 0});
+                    event(&st, agent, call).await;
                     statusline(&st, agent, json!({"session_id": session, "cwd": cwd})).await;
                 } else {
                     let body = json!({"hook_event_name": "UserPromptSubmit", "session_id": session, "cwd": cwd});
@@ -1630,6 +1669,17 @@ mod tests {
             };
             event(&st, agent, start("one", "/home/me/a")).await;
             works("one", "/home/me/a").await;
+            // In the turn: a run below it, which neither ends it nor moves the tab.
+            event(&st, agent, start("inner", "/home/me/inner")).await;
+            works("inner", "/home/me/inner").await;
+            event(&st, agent, stop("inner")).await;
+            let nested = row_of(&st);
+            assert_eq!(nested.harness.as_deref(), Some(agent), "{agent} {version}: nested");
+            assert_eq!(
+                nested.current_dir.as_deref(),
+                Some("/home/me/a"),
+                "{agent} {version}: nested"
+            );
             event(&st, agent, stop("one")).await;
             if agent == "claude" {
                 event(
