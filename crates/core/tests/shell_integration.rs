@@ -4,7 +4,7 @@
 mod common;
 
 use marshell_core::profiles::detect::{command_on_path, git_bash_path};
-use marshell_core::pty::{Mark, Pull, Session, SpawnSpec};
+use marshell_core::pty::{Mark, Pull, Session, SpawnNonce, SpawnSpec};
 use marshell_core::shell;
 use marshell_protocol::api::{Profile, ShellFamily};
 use std::path::{Path, PathBuf};
@@ -62,12 +62,18 @@ impl Shell {
             ("USERPROFILE".to_string(), home_str.clone()),
             ("ZDOTDIR".to_string(), home_str),
         ];
+        // The profile's own variables, then the integration's, as Marshell sets them.
+        env.extend(profile.env.iter().cloned());
         env.extend(applied.env);
-        // Last, as Marshell sets it.
-        let nonce = applied.nonce.map(|nonce| {
+        // Last, as Marshell sets it; a WSL tab's `WSLENV` entry goes on at the spawn.
+        let spawn_nonce = applied.nonce.map(|nonce| {
             env.extend(nonce.env);
-            nonce.value
+            SpawnNonce {
+                value: nonce.value,
+                wslenv: nonce.wslenv,
+            }
         });
+        let nonce = spawn_nonce.as_ref().map(|nonce| nonce.value.clone());
         let marks = Arc::new(Mutex::new(Vec::new()));
         let sink = marks.clone();
         let spec = SpawnSpec {
@@ -83,7 +89,7 @@ impl Shell {
             record: None,
             classify: None,
             initial_command: None,
-            nonce: nonce.clone(),
+            nonce: spawn_nonce,
         };
         let session = Session::spawn("t".into(), spec).unwrap();
         session.attach();

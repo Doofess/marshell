@@ -726,10 +726,15 @@ pub(super) async fn spawn_into_map(
     ]);
     // Last, so nothing replaces it: the shell's script reads it before anything else runs and clears it (#434). Only a
     // start that runs the script gets it.
+    // A WSL tab's entry for `WSLENV` goes on at the spawn, after the person's own value (`SpawnNonce::wslenv`).
     let nonce = match run.nonce.filter(|_| run.marks) {
-        Some(crate::shell::Nonce { value, env: carry }) => {
+        Some(crate::shell::Nonce {
+            value,
+            env: carry,
+            wslenv,
+        }) => {
             env.extend(carry);
-            Some(value)
+            Some(crate::pty::SpawnNonce { value, wslenv })
         }
         None => None,
     };

@@ -49,9 +49,27 @@ pub struct SpawnSpec {
     pub classify: Option<Classifier>,
     /// A command the shell was started with, classified at spawn and dropped at the first prompt mark.
     pub initial_command: Option<String>,
-    /// The nonce the shell's integration script attests its own marks with (#434), when it was given one: then only
-    /// those marks say what the shell is doing and where it is (`Osc133Scanner::with_nonce`).
-    pub nonce: Option<String>,
+    /// The nonce the shell's integration script attests its own marks with (#434), when it was given one: then, from
+    /// the shell's first mark that carries it, only those marks say what the shell is doing and where it is
+    /// (`Osc133Scanner::with_nonce`).
+    pub nonce: Option<SpawnNonce>,
+}
+
+/// A start's nonce (`SpawnSpec::nonce`), and what carries it into a WSL distro.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SpawnNonce {
+    pub value: String,
+    /// For a WSL tab, the entry (`MARSHELL_NONCE/u`) that goes at the end of the `WSLENV` the child really gets, after
+    /// every other step (`apply_env`): portable-pty lays the registry's `Environment` values over Marshell's own at each
+    /// spawn, so a value the person set with `setx` while Marshell runs is only known there.
+    pub wslenv: Option<String>,
+}
+
+impl std::fmt::Debug for SpawnNonce {
+    // Never in a log or a panic message: the value is the whole of the check.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SpawnNonce(..)")
+    }
 }
 
 /// What `Session::start` needs of a pty, wherever it lives: the local ConPTY or the elevated helper's pipes.
@@ -102,7 +120,8 @@ impl PtyControl for LocalControl {
 pub const HOST_TERMINAL_MARKERS: &[&str] = &["WT_SESSION", "WT_PROFILE_ID"];
 
 /// Applies the spec's environment steps to `cmd`, in this order: `HOST_TERMINAL_MARKERS` and `env_remove`, then the
-/// inherited names `env_strip` accepts, then `env` (so a profile that sets one of those names itself keeps it).
+/// inherited names `env_strip` accepts, then `env` (so a profile that sets one of those names itself keeps it), then a
+/// WSL tab's nonce entry at the end of `WSLENV` (`SpawnNonce::wslenv`).
 fn apply_env(cmd: &mut CommandBuilder, spec: &SpawnSpec) {
     for k in HOST_TERMINAL_MARKERS {
         cmd.env_remove(k);
@@ -123,6 +142,20 @@ fn apply_env(cmd: &mut CommandBuilder, spec: &SpawnSpec) {
     }
     for (k, v) in &spec.env {
         cmd.env(k, v);
+    }
+    if let Some(entry) = spec.nonce.as_ref().and_then(|nonce| nonce.wslenv.as_deref()) {
+        // The person's entries first, whichever layer brought them.
+        let own = cmd
+            .get_env("WSLENV")
+            .map(|v| v.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let own = own.trim_end_matches(':');
+        let joined = if own.is_empty() {
+            entry.to_string()
+        } else {
+            format!("{own}:{entry}")
+        };
+        cmd.env("WSLENV", joined);
     }
 }
 
@@ -370,7 +403,7 @@ impl Session {
                 buf: OutputBuffer::new(SCROLLBACK_BYTES),
                 screen: vt100::Parser::new(size.rows, size.cols, 0),
                 dsr: DsrFilter::default(),
-                marks: Osc133Scanner::with_nonce(spec.nonce.take()),
+                marks: Osc133Scanner::with_nonce(spec.nonce.take().map(|nonce| nonce.value)),
                 attached: false,
                 generation: 0,
                 acked: 0,
@@ -1112,6 +1145,56 @@ mod tests {
         assert_eq!(cmd.get_env("WT_SESSION"), None);
         assert_eq!(cmd.get_env("WT_PROFILE_ID"), None);
         assert_eq!(cmd.get_env("MARSHELL_6Y_KEEP").and_then(|v| v.to_str()), Some("z"));
+    }
+
+    /// Review finding 3 of #434: a WSL tab's nonce reaches the distro only through `WSLENV`, and portable-pty lays the
+    /// registry's `Environment` values over Marshell's own at each spawn. So the entry joins the value the child really
+    /// gets: one the person set with `setx` after Marshell started (set on the command here, as portable-pty does), or
+    /// the profile's own, which wins over both. The elevated helper gets the same (`child_env`).
+    #[test]
+    fn a_wsl_tabs_nonce_joins_the_wslenv_the_child_really_gets() {
+        let wsl = |env: Vec<(String, String)>| {
+            let mut spec = env_spec(env, vec![], None);
+            spec.nonce = Some(SpawnNonce {
+                value: "0123".into(),
+                wslenv: Some("MARSHELL_NONCE/u".into()),
+            });
+            spec
+        };
+        let wslenv = |cmd: &CommandBuilder| cmd.get_env("WSLENV").and_then(|v| v.to_str()).map(str::to_string);
+        let mut cmd = CommandBuilder::new("");
+        cmd.env("WSLENV", "FROM_SETX/p:");
+        apply_env(&mut cmd, &wsl(vec![]));
+        assert_eq!(wslenv(&cmd).as_deref(), Some("FROM_SETX/p:MARSHELL_NONCE/u"));
+
+        let mut cmd = CommandBuilder::new("");
+        cmd.env("WSLENV", "FROM_SETX/p");
+        apply_env(&mut cmd, &wsl(vec![("WSLENV".into(), "MINE/u".into())]));
+        assert_eq!(wslenv(&cmd).as_deref(), Some("MINE/u:MARSHELL_NONCE/u"));
+
+        let mut cmd = CommandBuilder::new("");
+        cmd.env_remove("WSLENV");
+        apply_env(&mut cmd, &wsl(vec![]));
+        assert_eq!(wslenv(&cmd).as_deref(), Some("MARSHELL_NONCE/u"));
+
+        let env = child_env(&wsl(vec![("WSLENV".into(), "MINE/u".into())]));
+        let got = env
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("WSLENV"))
+            .map(|(_, v)| v.as_str());
+        assert_eq!(got, Some("MINE/u:MARSHELL_NONCE/u"));
+
+        // A tab that isn't WSL keeps WSLENV as it is.
+        let mut cmd = CommandBuilder::new("");
+        cmd.env("WSLENV", "FROM_SETX/p");
+        let mut spec = env_spec(vec![], vec![], None);
+        spec.nonce = Some(SpawnNonce {
+            value: "0123".into(),
+            wslenv: None,
+        });
+        apply_env(&mut cmd, &spec);
+        assert_eq!(wslenv(&cmd).as_deref(), Some("FROM_SETX/p"));
+        assert!(!format!("{:?}", spec.nonce).contains("0123"));
     }
 
     #[test]

@@ -57,9 +57,13 @@ pub struct Applied {
 #[derive(Clone, PartialEq, Eq)]
 pub struct Nonce {
     pub value: String,
-    /// `MARSHELL_NONCE`, which the script reads and clears before anything else runs, and for WSL the `WSLENV` that
-    /// lets it into the distro. Set after every other variable of the start.
+    /// `MARSHELL_NONCE`, which the script reads and clears before anything else runs. Set after every other variable
+    /// of the start.
     pub env: Vec<(String, String)>,
+    /// For WSL, the entry that lets the variable into the distro: `MARSHELL_NONCE/u`, which the spawn puts at the end of
+    /// the `WSLENV` the child really gets (`pty::SpawnNonce::wslenv`). Not a whole `WSLENV` value: the person's own is
+    /// only known at the spawn, once portable-pty has laid the registry's over Marshell's.
+    pub wslenv: Option<String>,
 }
 
 impl std::fmt::Debug for Nonce {
@@ -69,30 +73,20 @@ impl std::fmt::Debug for Nonce {
     }
 }
 
-/// A new nonce, and the variables that carry it into a shell of `kind` (WSL's through `WSLENV`, after the person's own
-/// entries). None for cmd.
-fn nonce_for(kind: Kind, profile: &Profile, outer_env: &dyn Fn(&str) -> Option<String>) -> Option<Nonce> {
+/// A new nonce, and what carries it into a shell of `kind` (WSL's through `WSLENV` too). None for cmd.
+fn nonce_for(kind: Kind) -> Option<Nonce> {
     if kind == Kind::Cmd {
         return None;
     }
     let name = marshell_protocol::brand::env_var("NONCE");
     let value = crate::auth::random_hex(16);
-    let mut env = vec![(name.clone(), value.clone())];
-    if kind == Kind::Wsl {
-        // `/u`: only from Windows into the distro, never back out to a Windows program it starts.
-        let own = env_or_outer(profile, "WSLENV", true, outer_env).unwrap_or_default();
-        let own = own.trim_end_matches(':');
-        let entry = format!("{name}/u");
-        env.push((
-            "WSLENV".into(),
-            if own.is_empty() {
-                entry
-            } else {
-                format!("{own}:{entry}")
-            },
-        ));
-    }
-    Some(Nonce { value, env })
+    // `/u`: only from Windows into the distro, never back out to a Windows program it starts.
+    let wslenv = (kind == Kind::Wsl).then(|| format!("{name}/u"));
+    Some(Nonce {
+        env: vec![(name, value.clone())],
+        value,
+        wslenv,
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -255,7 +249,7 @@ fn build(kind: Kind, profile: &Profile, dir: &Path, outer_env: &dyn Fn(&str) -> 
     Applied {
         argv,
         env,
-        nonce: nonce_for(kind, profile, outer_env),
+        nonce: nonce_for(kind),
     }
 }
 
@@ -680,26 +674,24 @@ mod tests {
     }
 
     /// Review amendment (b): WSL passes the nonce in only when `WSLENV` names it, `/u` so it goes from Windows into the
-    /// distro and never back out to a Windows program the distro starts. The person's own entries come first.
+    /// distro and never back out to a Windows program the distro starts. Only the entry: the spawn puts it after the
+    /// person's own (review finding 3; `pty::SpawnNonce::wslenv`), since Marshell's start-time environment isn't what the
+    /// child gets. No start sets a whole `WSLENV` here.
     #[test]
-    fn wsl_adds_its_nonce_to_the_persons_own_wslenv() {
-        let wslenv = |p: &Profile, outer: &dyn Fn(&str) -> Option<String>| {
-            let applied = integrate(p, Path::new(DIR), outer).unwrap();
-            let nonce = applied.nonce.unwrap();
-            nonce.env.iter().find(|(k, _)| k == "WSLENV").map(|(_, v)| v.clone())
-        };
-        let mut p = profile(&["wsl.exe"], ShellFamily::Wsl);
-        assert_eq!(wslenv(&p, &no_env).as_deref(), Some("MARSHELL_NONCE/u"));
+    fn wsl_names_its_nonce_for_wslenv_and_sets_no_wslenv_itself() {
         let outer = |name: &str| (name == "WSLENV").then(|| "USERPROFILE/p:GOPATH/l:".to_string());
-        assert_eq!(
-            wslenv(&p, &outer).as_deref(),
-            Some("USERPROFILE/p:GOPATH/l:MARSHELL_NONCE/u")
-        );
+        let mut p = profile(&["wsl.exe"], ShellFamily::Wsl);
         p.env.push(("WslEnv".into(), "TERM_X/u".into()));
-        assert_eq!(wslenv(&p, &outer).as_deref(), Some("TERM_X/u:MARSHELL_NONCE/u"));
+        let applied = integrate(&p, Path::new(DIR), &outer).unwrap();
+        let nonce = applied.nonce.unwrap();
+        assert_eq!(nonce.wslenv.as_deref(), Some("MARSHELL_NONCE/u"));
+        let sets_wslenv = |env: &[(String, String)]| env.iter().any(|(k, _)| k.eq_ignore_ascii_case("WSLENV"));
+        assert!(!sets_wslenv(&nonce.env));
+        assert!(!sets_wslenv(&applied.env));
         // No other shell touches WSLENV.
         let bash = profile(&[r"C:\Program Files\Git\bin\bash.exe"], ShellFamily::Posix);
-        assert_eq!(wslenv(&bash, &outer), None);
+        let applied = integrate(&bash, Path::new(DIR), &outer).unwrap();
+        assert_eq!(applied.nonce.unwrap().wslenv, None);
     }
 
     /// Review 4.3: the dispatcher takes the nonce out of its environment before it starts anything, and hands it to the
