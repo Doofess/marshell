@@ -120,16 +120,36 @@ pub struct TreeProcess {
     pub started: Option<SystemTime>,
 }
 
-/// Whether a line typed since the shell's last attested C may still be at its prompt (#411): the guarded write refuses
-/// while one may, since its Enter would run that text with its own.
+/// Whether a line typed since the shell's last attested C may still be at its prompt or waiting in the console's input
+/// (#411): the guarded write refuses while one may, since its Enter would run that text with its own, or its paste would
+/// follow a typed-ahead line into whatever that line starts.
 #[derive(Debug, Default)]
 struct TypedSince {
-    /// Something other than a report the terminal sends by itself (`reports::is_passive_report`: focus, a reply to a
-    /// query, mouse motion) was written since the shell's last attested C, or since the session started.
-    pending: bool,
-    /// The last such write ended with Enter (`\r` or `\n`). Only then does an attested C clear `pending`: a write after
-    /// the Enter that ran the command, read before its C reached the core, is typed ahead onto the next prompt's line.
-    ends_with_enter: bool,
+    /// Lines typed and ended with Enter (`\r` or `\n` after other input), across writes, that the shell hasn't yet
+    /// said it ran: each attested C takes one off. An Enter on an empty line counts nothing, as it runs nothing.
+    lines: usize,
+    /// Input that counts as typed (`Session::write_input`) came after the last Enter: a line still being typed.
+    tail: bool,
+}
+
+impl TypedSince {
+    /// Counts what a write puts on the line.
+    fn add(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            if matches!(byte, b'\r' | b'\n') {
+                if self.tail {
+                    self.lines += 1;
+                    self.tail = false;
+                }
+            } else {
+                self.tail = true;
+            }
+        }
+    }
+
+    fn pending(&self) -> bool {
+        self.lines > 0 || self.tail
+    }
 }
 
 /// What `Session::start` needs of a pty, wherever it lives: the local ConPTY or the elevated helper's pipes.
@@ -693,13 +713,11 @@ impl Session {
                     }
                 }
                 Mark::Executed => {
-                    // An attested C: the shell took the line that ended with the last Enter typed (#411). Never a plain
-                    // C, which anyone can print.
+                    // An attested C: the shell took one line typed with Enter (#411), the oldest. Never a plain C, which
+                    // anyone can print.
                     if track.attested {
                         let mut typed = self.typed.lock().unwrap();
-                        if typed.ends_with_enter {
-                            typed.pending = false;
-                        }
+                        typed.lines = typed.lines.saturating_sub(1);
                     }
                     track.running = true;
                     track.ever_executed = true;
@@ -858,8 +876,7 @@ impl Session {
     pub fn write_input(&self, bytes: Vec<u8>) {
         let mut typed = self.typed.lock().unwrap();
         if !crate::server::reports::is_passive_report(&bytes) {
-            typed.pending = true;
-            typed.ends_with_enter = matches!(bytes.last(), Some(b'\r' | b'\n'));
+            typed.add(&bytes);
         }
         let _ = self.input.send(bytes);
         drop(typed);
@@ -900,15 +917,14 @@ impl Session {
         };
         check(&reading)?;
         let mut since = self.typed.lock().unwrap();
-        if since.pending {
+        if since.pending() {
             return Err(typed());
         }
         let mut paste = b"\x1b[200~".to_vec();
         paste.extend_from_slice(text.as_bytes());
         paste.extend_from_slice(b"\x1b[201~");
-        // Sent as `write_input` sends, under the lock it already holds: the line is typed until the shell's C.
-        since.pending = true;
-        since.ends_with_enter = true;
+        // Sent as `write_input` sends, under the lock it already holds: one line, typed until the shell's C.
+        since.lines += 1;
         let _ = self.input.send(paste);
         let _ = self.input.send(b"\r".to_vec());
         drop(since);
@@ -1722,6 +1738,46 @@ mod tests {
         s.write_input(b"rm -rf ".to_vec());
         mark(&s, &["C", "D;0", "A"]);
         assert_eq!(write(&s), Err("typed"));
+    }
+
+    /// #411, fix round 2, finding 2: each line typed waits for an attested C of its own. Two lines typed ahead, in one
+    /// write or key by key, are not run by the first one's C: the second may still be waiting in the console's input,
+    /// where Marshell's paste would follow it into whatever it starts.
+    #[test]
+    fn each_line_typed_ahead_waits_for_a_c_of_its_own() {
+        const NONCE: &str = "0123456789abcdef0123456789abcdef";
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = bare_with(&dir.path().join("n.cast"), None, None, Some(NONCE));
+        let (tx, rx) = mpsc::channel();
+        s.input = tx;
+        let ran_one = |s: &Session| {
+            for m in ["C", "D;0", "A"] {
+                s.ingest(format!("\x1b]633;{m};{NONCE}\x1b\\").as_bytes());
+            }
+        };
+        let write = |s: &Session| {
+            let wrote = s.write_at_prompt(|_: &PromptReading| Ok::<(), &str>(()), || "typed", "cd x");
+            while rx.try_recv().is_ok() {}
+            wrote
+        };
+        s.ingest(format!("\x1b]633;D;0;{NONCE}\x1b\\\x1b]633;A;{NONCE}\x1b\\").as_bytes());
+        assert_eq!(write(&s), Ok(()));
+        ran_one(&s);
+        // Two lines in one write.
+        s.write_input(b"ls\rssh box\r".to_vec());
+        ran_one(&s);
+        assert_eq!(write(&s), Err("typed"));
+        ran_one(&s);
+        assert_eq!(write(&s), Ok(()));
+        ran_one(&s);
+        // Two lines key by key, an empty Enter and a line ending `\r\n` between them, which run nothing.
+        for key in [&b"l"[..], b"s", b"\r", b"\r", b"s", b"sh box", b"\r\n"] {
+            s.write_input(key.to_vec());
+        }
+        ran_one(&s);
+        assert_eq!(write(&s), Err("typed"));
+        ran_one(&s);
+        assert_eq!(write(&s), Ok(()));
     }
 
     /// Review finding 1 of #434: a tab given a nonce whose shell never attests (its integration didn't load) keeps
