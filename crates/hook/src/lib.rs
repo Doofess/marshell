@@ -136,6 +136,9 @@ fn call(args: &Args, stdin: &mut dyn Read, env: Env, ancestors: Ancestors, home:
 /// - Grok Build runs Claude Code's hooks from `.claude/settings*.json`, with `GROK_HOOK_EVENT` set.
 /// - Copilot CLI runs a trusted project's `.claude/settings.json` hooks with `COPILOT_CLI` set and no `COPILOT_HOOK_DIR`
 ///   (6n1 spike Q14).
+///
+/// Inside WSL this Windows program sees a Linux variable only when `WSLENV` names it, so the entries Marshell writes in
+/// a distro's Claude Code settings add both names to it (`DISTRO_WSLENV` in the core's Claude Code hooks).
 fn runs_for_another(args: &Args, env: Env) -> bool {
     args.agent == "claude"
         && ["GROK_HOOK_EVENT", "COPILOT_CLI"]

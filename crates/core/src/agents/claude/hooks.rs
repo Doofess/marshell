@@ -85,10 +85,35 @@ fn statusline_of(bridge: &Bridge) -> String {
     match bridge.distro() {
         None => format!("\"{}\" statusline --agent {AGENT} --tag {TAG}", bridge.path()),
         Some(_) => format!(
-            "{} statusline --agent {AGENT} --tag {TAG} --no-chain",
+            "{DISTRO_SH} -c {} {} statusline --agent {AGENT} --tag {TAG} --no-chain",
+            posix_quote(DISTRO_WSLENV),
             posix_quote(&bridge.path())
         ),
     }
+}
+
+/// The shell a distro's entries run the bridge through, by its full path: it holds in every distro, whatever shell the
+/// person or Claude Code would pick.
+const DISTRO_SH: &str = "/bin/sh";
+
+/// The script `sh` runs the bridge (`$0`) with, its arguments after it: Grok Build and Copilot CLI run Claude Code's
+/// hooks with `GROK_HOOK_EVENT` or `COPILOT_CLI` set, and a variable reaches a Windows program through interop only
+/// when `WSLENV` names it (`docs/research/2026-11-06-copilot-cli.md`, WSL), so they are added to the person's own
+/// `WSLENV`, which comes first. `/w`: only from WSL into a Windows program. With them the bridge never takes another
+/// harness's call for Claude Code's (`runs_for_another` in the bridge).
+const DISTRO_WSLENV: &str = r#"WSLENV="${WSLENV:+$WSLENV:}GROK_HOOK_EVENT/w:COPILOT_CLI/w" exec "$0" "$@""#;
+
+/// Marshell's hook entry for `event` where `bridge` is: on Windows the bare bridge path (`hook_entry_at`), in a distro
+/// `sh` running it with the markers in `WSLENV` (`DISTRO_WSLENV`). Both are the exec form, so no other shell reads them.
+fn hook_entry_for(bridge: &Bridge, event: &str) -> Value {
+    let mut entry = hook_entry_at(&bridge.path(), event);
+    if bridge.distro().is_some() {
+        let mut args = vec![json!("-c"), json!(DISTRO_WSLENV), json!(bridge.path())];
+        args.extend(entry["args"].as_array().cloned().unwrap_or_default());
+        entry["command"] = json!(DISTRO_SH);
+        entry["args"] = Value::Array(args);
+    }
+    entry
 }
 
 pub fn statusline_command(home: &Path) -> String {
@@ -283,16 +308,15 @@ pub fn inspect_for(settings: &Value, chain: Option<&Value>, bridge: &Bridge) -> 
     let chain_usable = chain_usable(chain) || bridge.distro().is_some();
     let line_current = line.is_some_and(|l| l.get("command").and_then(Value::as_str) == Some(&statusline_of(bridge)));
 
-    let expected = bridge.path();
     let bridge_exists = bridge.exists();
     let exact_events = STATUS_EVENTS
         .iter()
         .filter(|event| {
             let mut ours = entries_of(settings).filter(|(e, entry)| e == *event && is_ours(entry));
+            let expected = hook_entry_for(bridge, event);
             match (ours.next(), ours.next()) {
                 (Some((_, entry)), None) => {
-                    entry["command"] == expected.as_str()
-                        && entry["args"] == json!(["event", "--agent", AGENT, "--tag", TAG])
+                    entry["command"] == expected["command"] && entry["args"] == expected["args"]
                 }
                 _ => false,
             }
@@ -300,7 +324,7 @@ pub fn inspect_for(settings: &Value, chain: Option<&Value>, bridge: &Bridge) -> 
         .count();
     let total = ours_total(settings);
     let mut permission = entries_of(settings).filter(|(event, entry)| *event == PERMISSION_EVENT && is_ours(entry));
-    let permission_exact = matches!((permission.next(), permission.next()), (Some((_, entry)), None) if *entry == hook_entry_at(&expected, PERMISSION_EVENT));
+    let permission_exact = matches!((permission.next(), permission.next()), (Some((_, entry)), None) if *entry == hook_entry_for(bridge, PERMISSION_EVENT));
 
     let install = if total == 0 && !line_ours {
         HookInstall::None
@@ -387,13 +411,12 @@ pub fn install_plan(
     }
 
     let existing = settings.get("hooks").and_then(Value::as_object);
-    let bridge_text = bridge.path();
     let events = STATUS_EVENTS
         .into_iter()
         .filter(|_| want.status)
         .chain(want.approve.then_some(PERMISSION_EVENT));
     for event in events {
-        let group = json!({ "hooks": [hook_entry_at(&bridge_text, event)] });
+        let group = json!({ "hooks": [hook_entry_for(bridge, event)] });
         if existing.is_some_and(|h| h.contains_key(event)) {
             ops.push(set(format!("/hooks/{}/-", esc(event)), &group));
         } else {
@@ -1758,22 +1781,28 @@ mod tests {
             .collect()
     }
 
+    /// What runs the bridge in a distro: `sh`, which adds Grok Build's and Copilot CLI's markers to the person's own
+    /// `WSLENV` (`/w`: from Linux into a Windows program), so the Windows bridge sees them through interop.
+    const WSLENV_SH: &str = r#"WSLENV="${WSLENV:+$WSLENV:}GROK_HOOK_EVENT/w:COPILOT_CLI/w" exec "$0" "$@""#;
+
     #[test]
     fn a_distro_plan_writes_the_linux_bridge() {
         let cs = distro_install(None, &HookPlanRequest { approve: true, ..BOTH });
         let mut entries = 0;
         for (pointer, value) in set_values(&cs) {
             if pointer == "/statusLine" {
-                // A shell string: the Linux path in single quotes, then the rest of the command.
+                // A shell string: `sh -c` with its script and the Linux path in single quotes, then the rest.
                 assert_eq!(
                     value["command"],
-                    format!("'{LINUX_BRIDGE}' statusline --agent claude --tag mshl1 --no-chain")
+                    format!(
+                        "/bin/sh -c '{WSLENV_SH}' '{LINUX_BRIDGE}' statusline --agent claude --tag mshl1 --no-chain"
+                    )
                 );
                 continue;
             }
-            // The exec form: `command` is the bare path and the arguments are apart.
+            // The exec form: `command` is `sh`, and its script, the bridge's path and the arguments are apart.
             let entry = &value[0]["hooks"][0];
-            assert_eq!(entry["command"], LINUX_BRIDGE, "{pointer}");
+            assert_eq!(entry["command"], "/bin/sh", "{pointer}");
             let role = if pointer.ends_with(PERMISSION_EVENT) {
                 "permission"
             } else {
@@ -1781,7 +1810,16 @@ mod tests {
             };
             assert_eq!(
                 entry["args"],
-                json!([role, "--agent", "claude", "--tag", "mshl1"]),
+                json!([
+                    "-c",
+                    WSLENV_SH,
+                    LINUX_BRIDGE,
+                    role,
+                    "--agent",
+                    "claude",
+                    "--tag",
+                    "mshl1"
+                ]),
                 "{pointer}"
             );
             entries += 1;
@@ -1810,8 +1848,47 @@ mod tests {
         let line = set_values(&cs).into_iter().find(|(p, _)| p == "/statusLine").unwrap();
         assert_eq!(
             line.1["command"],
-            r"'/mnt/c/Users/it'\''s/bin/marshell-hook.exe' statusline --agent claude --tag mshl1 --no-chain"
+            format!(
+                r"/bin/sh -c '{WSLENV_SH}' '/mnt/c/Users/it'\''s/bin/marshell-hook.exe' statusline --agent claude --tag mshl1 --no-chain"
+            )
         );
+    }
+
+    /// A distro whose hooks Marshell set up before they named Grok Build's and Copilot CLI's markers in `WSLENV` (the
+    /// bridge run bare) shows partial until it is set up again, and then shows installed.
+    #[cfg(windows)]
+    #[test]
+    fn a_distro_setup_without_the_wslenv_markers_is_partial_until_it_is_set_up_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("marshell-hook.exe");
+        std::fs::write(&exe, "").unwrap();
+        let linux = crate::wsl::to_linux("Ubuntu", &exe).unwrap();
+        let bridge = Bridge::Distro {
+            name: "Ubuntu".into(),
+            path: linux.clone(),
+        };
+        // The entry an earlier setup wrote: the exec form with the bare Linux path, each event's own timeout.
+        let bare = |event: &str| hook_entry_at(&linux, event);
+        let mut hooks = serde_json::Map::new();
+        for event in STATUS_EVENTS.into_iter().chain([PERMISSION_EVENT]) {
+            hooks.insert(event.into(), json!([{ "hooks": [bare(event)] }]));
+        }
+        let old_line = format!("'{linux}' statusline --agent claude --tag mshl1 --no-chain");
+        let old = json!({ "hooks": hooks, "statusLine": { "type": "command", "command": old_line } });
+        let found = inspect_for(&old, None, &bridge);
+        assert_eq!(found.install, HookInstall::Partial);
+        assert!(!found.approve_installed);
+
+        let want = HookPlanRequest { approve: true, ..BOTH };
+        let text = old.to_string();
+        // Planned for the test's settings file, which `apply_for` applies; no chain, as in a distro.
+        let cs = install_plan(&sfile(), &user_home(), Some(&text), None, None, &bridge, &want).unwrap();
+        let again = read_value(&apply_for(&cs, &Some(text))).unwrap();
+        let found = inspect_for(&again, None, &bridge);
+        assert_eq!(found.install, HookInstall::Installed);
+        assert!(found.approve_installed);
+        // Set up again, the person's settings hold Marshell's entries once each.
+        assert_eq!(ours_total(&again), STATUS_EVENTS.len() + 1);
     }
 
     #[test]
