@@ -436,7 +436,7 @@ struct Read {
     started: Started,
 }
 
-/// Reads the session's process chain, the deepest process's arguments, a `node`'s where it may be the agent, an `ssh`'s
+/// Reads the session's process chain, the deepest process's arguments, a runtime's where it may run the agent, an `ssh`'s
 /// (`is_ssh` names its program) or a `wsl`'s where it may run one, and the reported command line. `at_prompt`: the
 /// shell's marks put it at its prompt. Blocking.
 fn read(agents: &Agents, session: &Session, is_ssh: &dyn Fn(&str) -> bool, at_prompt: bool) -> Read {
@@ -462,8 +462,8 @@ fn read(agents: &Agents, session: &Session, is_ssh: &dyn Fn(&str) -> bool, at_pr
             .or_insert_with(|| pids.as_ref()?.get(at).and_then(|(pid, _)| process_argv(*pid)))
             .clone()
     };
-    // A standalone or npm Qwen Code, an npm Claude Code or another npm agent runs as `node`, which names no agent: its
-    // script, in that process's own words, does.
+    // A standalone or npm Qwen Code, an npm Claude Code or another npm agent runs as `node`, `bun` or `deno`, which name no
+    // agent: the script or package it runs, in that process's own words, does.
     let reading = foreground_of(agents, chain.as_deref(), session.command_line(), &mut argv_at);
     // A harness in front is the tab's, whatever it runs: its `ssh` is not the tab's.
     let root = session.pid();
@@ -843,6 +843,49 @@ mod tests {
         assert_eq!(fg.program, "node");
         assert_eq!(fg.command_line.as_deref(), Some("pnpm dev"));
         assert_eq!(fg.agent, None);
+    }
+
+    /// A harness bun or deno runs is named by the script or package in that runtime's own words, wherever in the chain the
+    /// runtime is: what the shell started, or below a shim or a script runner. Bun running anything else names nothing.
+    #[test]
+    fn a_harness_run_by_bun_or_deno_is_named_at_any_depth() {
+        let copilot = r"C:\w\node_modules\@github\copilot\index.js";
+        let cases: [(&[&str], Vec<String>, Option<&str>); 6] = [
+            (&["bunx"], vec!["bunx --bun @openai/codex@latest".into()], Some("codex")),
+            (
+                &["harness-shim", "bun"],
+                vec!["harness-shim".into(), format!(r#"bun "{copilot}""#)],
+                Some("copilot"),
+            ),
+            (
+                &["cmd", "deno"],
+                vec!["cmd /c harness.cmd".into(), "deno run -A npm:@openai/codex".into()],
+                Some("codex"),
+            ),
+            (
+                &["bun", "harness-bin", "node"],
+                vec![
+                    "bun run serve".into(),
+                    "harness-bin".into(),
+                    format!(r#"node "{copilot}""#),
+                ],
+                Some("copilot"),
+            ),
+            (&["bun"], vec!["bun run dev".into()], None),
+            (&["deno"], vec!["deno task dev".into()], None),
+        ];
+        for (chain, lines, agent) in cases {
+            let argv = |at: usize| {
+                lines
+                    .get(at)
+                    .map(|l| l.split(' ').map(|w| w.trim_matches('"').to_string()).collect())
+            };
+            let fg = foreground_of(&Agents::shipped(), Some(&names(chain)), Some("typed".into()), argv)
+                .unwrap()
+                .unwrap();
+            assert_eq!(fg.agent.as_deref(), agent, "{chain:?}");
+            assert_eq!(fg.program, *chain.last().unwrap(), "{chain:?}");
+        }
     }
 
     /// The reported command line is text any program can print: with no process read it names the program shown, never

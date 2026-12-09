@@ -45,6 +45,7 @@ You research one question about Marshell's platforms and tools (Tauri, WebView2,
 - A query to an outside service names a library or an API and a topic, never the owner's name, a path on this PC, Marshell's code or project details.
 - What this PC shows may differ on another machine or version: mark each finding **this PC** (with the version) or **documented** (with the URL).
 - "Not found" beats a guess: say what you searched.
+- A probe hands a package runner (bun, bunx, npx, deno, `pnpm dlx`, uvx, pipx) no word it could read as a package name: only absolute paths to files you made yourself, with `--no-install` or `--offline` where the runner takes one. Why: on 2026-12-09 bun 1.4.2 took a probe's bare `a.js` for a package, fetched `a.js@0.0.1` from npm and ran it on the owner's PC.
 - `docs/research/` already holds notes on many of these tools; read the ones on your topic first, and say where your finding changes one.
 
 ## Guards

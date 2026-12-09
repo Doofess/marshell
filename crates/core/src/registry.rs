@@ -93,12 +93,20 @@ impl Started {
     /// Whether this reading still shows what a hook's name was given over (`then`, `Entry::hook_mark_over`): the same
     /// program (by name, in any case), or still nothing in front. A reading that couldn't read the chain shows nothing
     /// new, so it keeps the name. A name given before any reading (`then` unread) is kept while nothing is read in front,
-    /// as one given over nothing is: the first program the watcher reads may be the one that took a crashed harness's
-    /// place, so it takes the name.
+    /// as one given over nothing is, and when the first reading finds the shell started `bun`, `deno` or `node`, which runs
+    /// a harness from its script or package: the owner's ruling on #422. That first reading is then what the name was given
+    /// over (`Registry::set_read_foreground`). Any other program the watcher reads may be the one that took a crashed
+    /// harness's place, so it takes the name.
     fn still_over(&self, then: &Started) -> bool {
         match (self, then) {
             (Started::Unread, _) => true,
             (Started::Nothing, Started::Nothing | Started::Unread) => true,
+            (Started::Program(now), Started::Unread) => {
+                matches!(
+                    crate::profiles::detect::program_name(now).as_str(),
+                    "bun" | "deno" | "node"
+                )
+            }
             (Started::Program(now), Started::Program(then)) => now.eq_ignore_ascii_case(then),
             _ => false,
         }
@@ -1480,6 +1488,11 @@ impl Registry {
             // What the shell started is still what the hook's name was given over, and names no agent: the watcher
             // can't see the harness that runs in it (`hook_mark_over`), so the name and what it reported stay.
             let over = named(&foreground).is_none() && started.still_over(&entry.hook_mark_over);
+            // A name given before any reading is given over what the first reading that keeps it finds: later readings
+            // keep it only over that same program (`still_over`).
+            if entry.hook_mark_watched && over && entry.hook_mark_over == Started::Unread {
+                entry.hook_mark_over = started.clone();
+            }
             if !same && (!entry.hook_mark_watched || over) {
                 return;
             }
@@ -3451,6 +3464,64 @@ mod tests {
 
     fn hook_agent(reg: &Registry, tab_id: &str) -> Option<String> {
         foreground(reg, tab_id).and_then(|f| f.agent)
+    }
+
+    /// The owner's ruling on #422 (2026-12-09): a name a hook gave a tab the watcher reads, before the watcher's first
+    /// reading, holds when that reading finds the shell started `bun`, `deno` or `node` and names no agent, as it holds on
+    /// any later reading of the same program. Another program the first reading finds still takes it: a crashed harness's
+    /// place.
+    #[test]
+    fn a_hooks_name_holds_when_the_watchers_first_reading_finds_a_runtime() {
+        let started = |program: &str| Started::Program(program.into());
+        for runtime in ["bun", "deno", "node", "bun.exe"] {
+            let reg = Registry::new();
+            reg.reserve("a", relaunch("A"));
+            let generation = generation_of(&reg, "a");
+            let report = HarnessReport::Running {
+                agent: "claude",
+                session_id: Some("s1"),
+                dir: None,
+            };
+            assert!(reg.report_watched_harness("a", report));
+            reg.set_read_foreground("a", generation, running(runtime), started(runtime));
+            let first = hook_agent(&reg, "a");
+            reg.set_read_foreground("a", generation, running("git"), started(runtime));
+            let below = hook_agent(&reg, "a");
+            reg.set_read_foreground("a", generation, running("python"), started("python"));
+            let other = hook_agent(&reg, "a");
+            assert_eq!(first.as_deref(), Some("claude"), "{runtime}");
+            assert_eq!(below.as_deref(), Some("claude"), "{runtime}");
+            assert_eq!(other, None, "{runtime}");
+        }
+        let reg = Registry::new();
+        reg.reserve("a", relaunch("A"));
+        let generation = generation_of(&reg, "a");
+        let report = HarnessReport::Running {
+            agent: "claude",
+            session_id: Some("s1"),
+            dir: None,
+        };
+        assert!(reg.report_watched_harness("a", report));
+        reg.set_read_foreground("a", generation, running("python"), started("python"));
+        assert_eq!(hook_agent(&reg, "a"), None);
+        // Only the first reading: once it read nothing, or one runtime, another runtime is another program.
+        for (first, then) in [(None, "bun"), (Some("bun"), "node")] {
+            let reg = Registry::new();
+            reg.reserve("a", relaunch("A"));
+            let generation = generation_of(&reg, "a");
+            let report = HarnessReport::Running {
+                agent: "claude",
+                session_id: Some("s1"),
+                dir: None,
+            };
+            assert!(reg.report_watched_harness("a", report));
+            let over = first.map_or(Started::Nothing, started);
+            reg.set_read_foreground("a", generation, first.and_then(running), over);
+            let kept = hook_agent(&reg, "a");
+            reg.set_read_foreground("a", generation, running(then), started(then));
+            assert_eq!(kept.as_deref(), Some("claude"), "{first:?}");
+            assert_eq!(hook_agent(&reg, "a"), None, "{first:?} then {then}");
+        }
     }
 
     #[test]
