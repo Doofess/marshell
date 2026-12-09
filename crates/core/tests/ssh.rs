@@ -269,6 +269,37 @@ async fn a_remote_report_before_the_first_sighting_never_moves_the_tab() {
     stop(&st, &tab);
 }
 
+/// The remote shell's own prompt marks put the row at its prompt, where a child is no foreground: the tab's `ssh`, on the
+/// tab's own console, stays its `ssh` reading after reading, with its target.
+#[tokio::test]
+async fn an_ssh_on_the_tabs_console_stays_while_the_remote_prompt_shows() {
+    let scratch = scratch();
+    let reports = [
+        "\x1b]133;C\x1b\\\x1b]133;D;0\x1b\\\x1b]133;A\x1b\\".to_string(),
+        remote_reports(),
+    ]
+    .concat();
+    let st = state_in(&scratch, &reports, 6000, true);
+    let app = router(st.clone());
+    let tab = open(&app, scratch.folder.path()).await;
+
+    until_row(&app, &tab, "the ssh is seen", |r| r.get("ssh").is_some()).await;
+    release(&scratch);
+    until_row(&app, &tab, "the remote directory", |r| {
+        r["ssh"]["directory"] == "/srv/app"
+    })
+    .await;
+    let typed = serde_json::json!({"user": "me", "host": "box.example", "port": 2200});
+    // Two readings of the watcher, at least, at the remote prompt.
+    let seen = Instant::now();
+    while seen.elapsed() < Duration::from_millis(2500) {
+        let (_, row) = listed(&app, &tab).await;
+        assert_eq!(row["ssh"]["target"], typed, "{row}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    stop(&st, &tab);
+}
+
 /// Round 2's Important 2: an `ssh` the tab's program started in another window (`Start-Process ssh box`; here on a
 /// hidden console, so no window opens) is its child, but not the tab's: the row never shows it.
 #[tokio::test]
