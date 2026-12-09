@@ -1315,7 +1315,8 @@ impl Resume {
 /// had this one and Claude has lost it.
 /// - A recognised harness: `Resume::Fresh`, its plain command.
 /// - No row of the tab's agent, a row that fails the id and path check, or an own agent: `Resume::Last`.
-/// - The transcript (Codex's rollout, agy's `transcript_full.jsonl`) is a file: `Resume::Session(id)`.
+/// - The transcript (Codex's rollout, agy's `transcript_full.jsonl`) is a file: `Resume::Session(id)`. A path through
+///   a link the file guard refuses counts as missing, and nothing follows it.
 /// - Claude's transcript is missing and Marshell holds an archive of it: `Err`, the conversation is lost.
 /// - Claude's transcript is missing and there is no archive: the session never wrote anything (Claude may create
 ///   the file only at the first message, after the SessionStart that indexed it), so `Resume::Fresh`.
@@ -1348,7 +1349,10 @@ pub(super) fn resume_session(st: &AppState, tab: &str, agent: Option<&str>) -> R
     if !crate::history::sidecar_allowed_in(agent, &meta.transcript_path, &meta.session_id, distro.as_deref()) {
         return Ok(Resume::Last);
     }
-    if std::path::Path::new(&meta.transcript_path).is_file() {
+    // The path came from a hook (ADR 0008): a link on its way that leads to a network share is refused before
+    // `is_file` would follow it, and the transcript then counts as missing.
+    let transcript = std::path::Path::new(&meta.transcript_path);
+    if !super::links_refused(transcript) && transcript.is_file() {
         return Ok(Resume::Session(meta.session_id));
     }
     // Marshell keeps no copy of an agy transcript either; agy writes the file from the first prompt.
@@ -2092,6 +2096,27 @@ mod tests {
         );
         // The transcript can't be read in a test and there is no archive: a fresh start, not `--continue`.
         assert_eq!(resume_session(&st, "t1", Some("claude")), Ok(Resume::Fresh));
+    }
+
+    /// The transcript path came from a hook: Resume, Restart and "Open in system terminal" look for the file only after
+    /// the links on its way pass the file guard, so a folder that links to `\\host\share` never makes Windows connect
+    /// to that host. The chain here is one the guard refuses that Windows follows to a local folder (ADR 0008).
+    #[cfg(windows)]
+    #[test]
+    fn resume_session_never_follows_the_transcript_path_through_a_link_the_guard_refuses() {
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new());
+        let transcript = crate::history::refused_link_chain(work.path()).join("abc-1.jsonl");
+        std::fs::write(&transcript, "{}\n").unwrap();
+        // Windows follows the chain, so without the guard the conversation would resume by id.
+        assert!(transcript.is_file());
+        note_session(&st, "t1", "abc-1", &transcript);
+        // Refused counts as gone: with no copy a fresh start, never `--continue`, which could pick up another one.
+        assert_eq!(resume_session(&st, "t1", Some("claude")), Ok(Resume::Fresh));
+        let meta = st.history().latest_for_tab("t1").unwrap();
+        crate::history::archive::copy_bytes(home.path(), &meta, b"{}\n").unwrap();
+        assert_eq!(resume_session(&st, "t1", Some("claude")), Err(NO_CONVERSATION));
     }
 
     #[test]
