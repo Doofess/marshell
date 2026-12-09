@@ -1400,4 +1400,14 @@ describe('probes and the pty input rule (#444)', () => {
     assert.ok(scope.includes("Don't send input to an agent session the user is running"));
     assert.ok(scope.includes('only as ADR 0007 allows'));
   });
+
+  test("marshell-reviewer judges Marshell's input by ADR 0007 and #411's gate, not by its Enter alone", () => {
+    // Why: the old checklist line said Marshell never presses Enter, so a review of spec #400's write path would flag
+    // the write ADR 0007 allows.
+    const pty = sectionOf(readAgent('marshell-reviewer').body, 'Check every area the diff touches');
+    const line = pty.split('\n').find((l) => l.includes('ADR 0007'));
+    assert.ok(line, "the reviewer's checklist doesn't name ADR 0007");
+    for (const part of ["#411's gate", 'not for pressing Enter', 'a session the user runs']) assert.ok(line.includes(part), `the line lacks "${part}"`);
+    assert.doesNotMatch(pty, /never presses Enter/);
+  });
 });

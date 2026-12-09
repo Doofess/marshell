@@ -49,7 +49,7 @@ When the lead resumes you for a fix round, within the cap in `CLAUDE.md`'s Flow,
   - children stay in the session's Job Object;
   - processes are stopped by PID, never by name;
   - test binaries never carry a real CLI's name;
-  - Marshell never presses Enter or types into a session the user runs.
+  - Marshell types into a tab only as ADR 0007 allows: judge that write by the ADR and #411's gate, not for pressing Enter; any other input to a session the user runs is a finding.
 - **Config and instruction-file writes:**
   - preview, then diff, then apply;
   - a per-path lock and `expected_hash`;
