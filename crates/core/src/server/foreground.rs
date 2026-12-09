@@ -133,31 +133,39 @@ enum Look {
     Whole,
 }
 
+/// Whether a shell that attests its marks is at a prompt the watcher may trust: an attested one, once the shell has sent
+/// an attested C (`ran`). A shell that never sends one (pwsh without PSReadLine, bash whose DEBUG trap is the person's)
+/// stays at its attested prompt while a program runs, so that prompt says nothing; the old `at_prompt` asked for a C
+/// too (review finding 2 of #434).
+fn trusted_prompt(shell: ShellState, ran: bool) -> bool {
+    shell == ShellState::Prompt && ran
+}
+
 /// The rule for a tab whose shell attests its own marks with a nonce (the owner's ruling of 2026-12-09, #434): an `ssh`
 /// is in front when an interactive one (as `ssh::first_ssh` decides) is alive in the tab's chain and the shell is not at
-/// an attested prompt: running a command, or not yet prompted. A remote shell can't put it at its prompt, since it can't
-/// know the nonce. Held reports, `Look::ForSsh` and `check_ssh` are for the other tabs (cmd, a shell whose integration
-/// didn't load, a profile whose command is `ssh`).
-fn ssh_in_front(shell: ShellState, interactive_ssh_alive: bool) -> bool {
-    interactive_ssh_alive && shell != ShellState::Prompt
+/// a trusted prompt (`trusted_prompt`): running a command, not yet prompted, or never seen to run one. A remote shell
+/// can't put it at its prompt, since it can't know the nonce. Held reports, `Look::ForSsh` and `check_ssh` are for the
+/// other tabs (cmd, a shell whose integration didn't load, a profile whose command is `ssh`).
+fn ssh_in_front(shell: ShellState, ran: bool, interactive_ssh_alive: bool) -> bool {
+    interactive_ssh_alive && !trusted_prompt(shell, ran)
 }
 
 /// What to read of a tab whose shell attests its marks: its processes only where an `ssh` could be in front by the
-/// rule. At its attested prompt the shell runs nothing in front and no `ssh` is, so nothing is read (the `at_prompt`
+/// rule. At a trusted prompt the shell runs nothing in front and no `ssh` is, so nothing is read (the `at_prompt`
 /// shortcut, trusted again).
-fn look_attested(shell: ShellState) -> Look {
-    if ssh_in_front(shell, true) {
+fn look_attested(shell: ShellState, ran: bool) -> Look {
+    if ssh_in_front(shell, ran, true) {
         Look::Whole
     } else {
         Look::Nothing
     }
 }
 
-/// Whether the session's shell is at its prompt: by its attested marks where it has them (`Session::shell_state`), else
-/// by any prompt marks (`at_prompt`).
+/// Whether the session's shell is at its prompt: by its attested marks where it has them (`Session::shell_state`, and
+/// `ever_executed`, which then counts attested C marks only), else by any prompt marks (`at_prompt`).
 fn shell_at_prompt(session: &Session) -> bool {
     match session.shell_state() {
-        Some(shell) => shell == ShellState::Prompt,
+        Some(shell) => trusted_prompt(shell, session.ever_executed()),
         None => at_prompt(session.ever_executed(), session.command_running()),
     }
 }
@@ -239,10 +247,10 @@ async fn tick(st: &AppState, pending: &mut Option<(String, u64, Instant)>, check
                 // What came before this moment, a reading that finds no `ssh` places as the shell's.
                 let read_from = Instant::now();
                 let looked = match shell {
-                    Some(shell) => look_attested(shell),
+                    Some(shell) => look_attested(shell, session.ever_executed()),
                     None => look(prompt, shows_ssh, check),
                 };
-                // At its prompt the shell runs nothing in front, by definition, and so has started nothing. At an attested
+                // At its prompt the shell runs nothing in front, by definition, and so has started nothing. At a trusted
                 // prompt no `ssh` is in front either, so a row that shows one loses it.
                 let (reading, watch, ssh, started) = match looked {
                     Look::Nothing => {
@@ -620,7 +628,16 @@ mod tests {
         // What a remote shell, a server or a nested shell prints: plain marks, VS Code's, a guessed nonce.
         let remote = "\x1b]133;D;0\x07\x1b]133;A\x07\x1b]633;A\x07\x1b]633;A;deadbeef\x07\x1b]633;D;0;deadbeef\x07";
         let first = format!("{d}{a}");
-        let cases: [(&str, String, bool, bool); 19] = [
+        let cases: [(&str, String, bool, bool); 21] = [
+            // Review finding 2: a shell that never sends an attested C (pwsh without PSReadLine, bash whose DEBUG trap is
+            // someone else's) stays at its attested prompt while a program runs, so that prompt is never trusted.
+            (
+                "Prompt, no C ever, ssh alive",
+                format!("{first}{d}{a}{remote}"),
+                true,
+                true,
+            ),
+            ("Prompt, no C ever, nothing alive", first.clone(), false, false),
             ("ssh box", format!("{first}{c}"), true, true),
             (
                 "a remote prompt, MOTD or theme marks",
@@ -709,16 +726,23 @@ mod tests {
         for (case, marks, alive, in_front) in cases {
             let mut scanner = crate::pty::osc133::Osc133Scanner::with_nonce(Some(N.into()));
             scanner.scan(marks.as_bytes());
-            let shell = scanner.state();
-            assert_eq!(ssh_in_front(shell, alive), in_front, "{case}: {shell:?}");
-            // At the attested prompt nothing is read, so nothing can be found; elsewhere the chain is read whole.
-            let read = look_attested(shell) == Look::Whole;
-            assert_eq!(read, shell != ShellState::Prompt, "{case}");
+            let (shell, ran) = (scanner.state(), scanner.ran());
+            assert_eq!(
+                ssh_in_front(shell, ran, alive),
+                in_front,
+                "{case}: {shell:?}, ran {ran}"
+            );
+            // At a trusted prompt nothing is read, so nothing can be found; elsewhere the chain is read whole.
+            let read = look_attested(shell, ran) == Look::Whole;
+            assert_eq!(read, !(shell == ShellState::Prompt && ran), "{case}");
             assert!(read || !in_front, "{case}");
         }
-        assert_eq!(look_attested(ShellState::Unknown), Look::Whole);
-        assert_eq!(look_attested(ShellState::Run), Look::Whole);
-        assert_eq!(look_attested(ShellState::Prompt), Look::Nothing);
+        for ran in [false, true] {
+            assert_eq!(look_attested(ShellState::Unknown, ran), Look::Whole);
+            assert_eq!(look_attested(ShellState::Run, ran), Look::Whole);
+        }
+        assert_eq!(look_attested(ShellState::Prompt, false), Look::Whole);
+        assert_eq!(look_attested(ShellState::Prompt, true), Look::Nothing);
     }
 
     /// A row showing an `ssh` is read whole at its prompt: the remote shell's prompt marks put it there.

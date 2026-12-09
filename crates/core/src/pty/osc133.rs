@@ -267,7 +267,8 @@ impl Osc133Scanner {
         } else if start == START {
             // Another shell's prompt marks, or a theme's: they reach the terminal, and change nothing here.
         } else if start == START_CWD9 || start == START_CWD7 || start == START_CONTEXT {
-            if self.state == ShellState::Prompt {
+            // At a prompt the shell is trusted at (`ran`), a background writer's. At one it isn't, a program's.
+            if self.state == ShellState::Prompt && self.ran {
                 return;
             }
             let body = OscBody::Legacy {
@@ -1501,9 +1502,13 @@ mod tests {
         let mut s = switched();
         assert_eq!(s.scan(reports.as_bytes()), remote, "before the first prompt");
         assert_eq!(s.scan(mark("A").as_bytes()), [Mark::PromptStart]);
-        assert!(s.scan(reports.as_bytes()).is_empty(), "at the prompt");
+        // Review finding 2: a prompt is trusted only once the shell has sent an attested C. One that never does (pwsh
+        // without PSReadLine) stays at its prompt while `ssh` runs, so what comes then is a program's.
+        assert_eq!(s.scan(reports.as_bytes()), remote, "at a prompt, no C ever");
         assert_eq!(s.scan(mark("C").as_bytes()), [Mark::Executed]);
         assert_eq!(s.scan(reports.as_bytes()), remote, "while a program runs");
+        assert_eq!(s.scan(mark("A").as_bytes()), [Mark::PromptStart]);
+        assert!(s.scan(reports.as_bytes()).is_empty(), "at a trusted prompt");
     }
 
     /// The attested directory is decoded by OSC 7's own strict rules: a drive or UNC path loses its leading slash, and a
