@@ -75,19 +75,18 @@ impl std::fmt::Debug for SpawnNonce {
 /// What the guarded write (`Session::write_at_prompt`) reads of a session, under the lock it writes under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PromptReading {
-    /// When the core read the shell's last attested A, if the last change of what the shell is doing was one (#434's
-    /// nonce). None for any other state, and for a tab whose shell has never attested its marks (the old rules).
-    pub prompt_at: Option<SystemTime>,
+    /// The last change of what the shell is doing was an attested A (#434's nonce). False for any other state, and for
+    /// a tab whose shell has never attested its marks (the old rules).
+    pub at_prompt: bool,
     /// When the core read the shell's first attested mark (`Mark::Attested`). None before it.
     pub attested_at: Option<SystemTime>,
-    /// The system clock when this reading was taken: with `since_prompt` and `since_attested`, it tells whether the
-    /// clock was set since the marks were read, which would move every start time against them.
+    /// The system clock when this reading was taken: with `since_attested`, it tells whether the clock was set since the
+    /// first attested mark was read, which would move every start time against it.
     pub read_at: SystemTime,
-    /// How long since `prompt_at`, on the monotonic clock.
-    pub since_prompt: Option<Duration>,
     /// How long since `attested_at`, on the monotonic clock.
     pub since_attested: Option<Duration>,
-    /// The program asked for bracketed paste (DECSET 2004).
+    /// The shell asked for bracketed paste (DECSET 2004) after its latest attested A, and the screen still has it on
+    /// (`Osc133Scanner::paste_since_prompt`).
     pub bracketed: bool,
     pub exited: bool,
     pub frozen: bool,
@@ -331,11 +330,6 @@ struct CommandTrack {
     /// The shell has sent its first mark with the tab's nonce (`Mark::Attested`, #434): from then on its marks are
     /// attested. Until then a tab with a nonce keeps the rules of one without.
     attested: bool,
-    /// When the core read the A that put `state` at Prompt, on the system clock (#411). Cleared by a C and by the
-    /// shell's first attested mark.
-    prompt_at: Option<SystemTime>,
-    /// `prompt_at` on the monotonic clock, read with it.
-    prompt_mono: Option<Instant>,
     /// When the core read the shell's first attested mark (#411): what started before it is the shell's own start.
     attested_at: Option<SystemTime>,
     /// `attested_at` on the monotonic clock, read with it.
@@ -724,7 +718,6 @@ impl Session {
                     track.epoch += 1;
                     track.line_watch_epoch = track.line_watch_epoch.map(|_| track.epoch);
                     track.state = ShellState::Run;
-                    track.prompt_at = None;
                 }
                 Mark::Finished(_) | Mark::PromptStart => {
                     track.running = false;
@@ -734,8 +727,6 @@ impl Session {
                     track.line_watch_epoch = None;
                     if *mark == Mark::PromptStart {
                         track.state = ShellState::Prompt;
-                        track.prompt_at = Some(SystemTime::now());
-                        track.prompt_mono = Some(Instant::now());
                     }
                 }
                 Mark::CommandStart => {}
@@ -746,7 +737,6 @@ impl Session {
                     track.attested_at = Some(SystemTime::now());
                     track.attested_mono = Some(Instant::now());
                     track.state = ShellState::Unknown;
-                    track.prompt_at = None;
                     track.ever_executed = false;
                     track.epoch += 1;
                 }
@@ -904,12 +894,9 @@ impl Session {
         // The output lock after the command lock: nothing takes them the other way round (`ingest` drops the output
         // lock before it folds the marks).
         let reading = PromptReading {
-            prompt_at: track
-                .prompt_at
-                .filter(|_| track.attested && track.state == ShellState::Prompt),
+            at_prompt: track.attested && track.state == ShellState::Prompt,
             attested_at: track.attested_at,
             read_at: SystemTime::now(),
-            since_prompt: track.prompt_mono.map(|at| at.elapsed()),
             since_attested: track.attested_mono.map(|at| at.elapsed()),
             bracketed: self.paste_since_prompt(),
             exited: self.exited.load(Ordering::SeqCst),
@@ -1601,8 +1588,8 @@ mod tests {
     }
 
     /// #411: the guarded write sees the shell's prompt only when the last state change was an attested A, with when the
-    /// core read it; it writes nothing when the check refuses, and otherwise the text as one bracketed paste and Enter
-    /// as a write of its own.
+    /// core read the shell's first attested mark; it writes nothing when the check refuses, and otherwise the text as
+    /// one bracketed paste and Enter as a write of its own.
     #[test]
     fn a_write_at_the_prompt_needs_an_attested_a_and_sends_a_paste_then_enter() {
         const NONCE: &str = "0123456789abcdef0123456789abcdef";
@@ -1624,22 +1611,25 @@ mod tests {
         };
         // Plain marks: the old rules, no attested prompt.
         s.ingest(b"\x1b]133;D;0\x1b\\\x1b]133;A\x1b\\$ ");
-        assert_eq!(seen(&s).prompt_at, None);
+        assert!(!seen(&s).at_prompt);
         let before = std::time::SystemTime::now();
         s.ingest(format!("\x1b]633;D;0;{NONCE}\x1b\\\x1b]633;A;{NONCE}\x1b\\\x1b[?2004h$ ").as_bytes());
         let reading = seen(&s);
-        assert!(reading.prompt_at.is_some_and(|at| at >= before));
+        assert!(reading.at_prompt);
+        assert!(reading.attested_at.is_some_and(|at| at >= before));
         assert!(reading.bracketed);
         assert!(rx.try_recv().is_err(), "a refused check wrote");
         // A D alone leaves the prompt; an attested C ends it, and only the next attested A brings it back.
         s.ingest(format!("\x1b]633;D;0;{NONCE}\x1b\\").as_bytes());
-        assert_eq!(seen(&s).prompt_at, reading.prompt_at);
+        assert!(seen(&s).at_prompt);
         s.ingest(format!("\x1b]633;C;{NONCE}\x1b\\").as_bytes());
-        assert_eq!(seen(&s).prompt_at, None);
+        assert!(!seen(&s).at_prompt);
         s.ingest(b"\x1b]133;A\x1b\\remote$ ");
-        assert_eq!(seen(&s).prompt_at, None);
+        assert!(!seen(&s).at_prompt);
         s.ingest(format!("\x1b]633;D;0;{NONCE}\x1b\\\x1b]633;A;{NONCE}\x1b\\$ ").as_bytes());
-        assert!(seen(&s).prompt_at.is_some());
+        assert!(seen(&s).at_prompt);
+        // The first attested mark's time stays the one the core first read.
+        assert_eq!(seen(&s).attested_at, reading.attested_at);
         s.write_at_prompt(|_: &PromptReading| Ok::<(), ()>(()), || (), "cd 'C:\\x'")
             .unwrap();
         assert_eq!(rx.try_recv().unwrap(), b"\x1b[200~cd 'C:\\x'\x1b[201~".to_vec());
