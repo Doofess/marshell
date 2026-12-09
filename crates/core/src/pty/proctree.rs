@@ -487,9 +487,14 @@ mod tests {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let before = std::time::SystemTime::now();
-        let mut child = std::process::Command::new("cmd.exe")
-            .args(["/d", "/c", "ping -n 4 127.0.0.1 >nul"])
+        // A child that starts none of its own: killing it leaves no orphan whose parent pid a later process could reuse,
+        // which `console_host_tells_a_process_on_another_console` would take for its own child's.
+        let mut child = std::process::Command::new("ping.exe")
+            .args(["-n", "4", "127.0.0.1"])
             .creation_flags(CREATE_NO_WINDOW)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .spawn()
             .unwrap();
         let me = std::process::id();
@@ -503,7 +508,7 @@ mod tests {
         );
         assert!(tree.processes.iter().all(|p| p.pid != me));
         let found = tree.processes.iter().find(|p| p.pid == child.id()).expect("the child");
-        assert_eq!(found.exe.to_lowercase(), "cmd.exe");
+        assert_eq!(found.exe.to_lowercase(), "ping.exe");
         assert_eq!(found.parent, me);
         // Windows may stamp a start at its timer's tick, a little before it really began.
         let started = found.started.expect("the child's start");
