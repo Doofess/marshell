@@ -29,6 +29,11 @@ pub enum Mark {
     /// (`ESC ] 633 ; P ; MarshellEnd=<secret> BEL|ST`), with the secret it was given. Only the session that launched
     /// it knows the secret, so only it can tell a real one from program output.
     HarnessEnd(String),
+    /// The tab's shell sent its first mark with the tab's nonce (`Osc133Scanner::with_nonce`, #434): from here on only
+    /// its attested marks say what it is doing and where it is. Before it, the tab keeps the rules of a tab without a
+    /// nonce, so a shell whose integration never loads is not locked out of them. Comes once, ahead of the marks of the
+    /// sequence that brought it.
+    Attested,
 }
 
 /// A directory report from a shell on another machine, decoded. Each part is what the remote shell sent, and only
@@ -113,16 +118,22 @@ pub struct Osc133Scanner {
     kitty: Option<KittyPending>,
     /// The tab's nonce (#434), when its shell runs Marshell's script: only a mark that carries it is the shell's own.
     nonce: Option<String>,
+    /// The shell has sent a mark with the nonce (`Mark::Attested`): from then on only attested marks count.
+    attests: bool,
     /// What the attested marks say the shell is doing.
     state: ShellState,
+    /// The shell has sent an attested C: only then is its attested prompt to be trusted, since a shell that never sends
+    /// one (pwsh without PSReadLine, bash whose DEBUG trap is someone else's) would stay at it while a program runs.
+    ran: bool,
     /// The code of an attested D, which the attested A that follows reports: `Some(None)` for a D with no code.
     ended: Option<Option<i32>>,
 }
 
 impl Osc133Scanner {
     /// A scanner for a tab whose shell attests its own marks with `nonce` (the owner's ruling of 2026-12-09, #434).
-    /// Then only an OSC 633 A, C, D, E or `P;Cwd` mark that carries it is a prompt, command or directory mark; a plain
-    /// OSC 133 mark changes nothing; and OSC 7, 9;9 and 3008 are never the local directory. `None` scans as `default`.
+    /// From the shell's first mark that carries it (`Mark::Attested`), only an OSC 633 A, C, D, E or `P;Cwd` mark that
+    /// carries it is a prompt, command or directory mark; a plain OSC 133 mark changes nothing; and OSC 7, 9;9 and 3008
+    /// are never the local directory. Until then, and with `None`, it scans as `default`.
     pub fn with_nonce(nonce: Option<String>) -> Self {
         Self {
             nonce,
@@ -130,9 +141,19 @@ impl Osc133Scanner {
         }
     }
 
-    /// What the attested marks so far say the shell is doing. Always `Unknown` without a nonce.
+    /// Whether the shell has sent a mark with the tab's nonce yet (`Mark::Attested`).
+    pub fn attests(&self) -> bool {
+        self.attests
+    }
+
+    /// What the attested marks so far say the shell is doing. Always `Unknown` until the shell attests.
     pub fn state(&self) -> ShellState {
         self.state
+    }
+
+    /// Whether the shell has sent an attested C: its attested prompt is trusted only then.
+    pub fn ran(&self) -> bool {
+        self.ran
     }
 
     pub fn scan(&mut self, bytes: &[u8]) -> Vec<Mark> {
@@ -189,13 +210,34 @@ impl Osc133Scanner {
             OscBody::Legacy { start, carry } if start == START_KITTY => {
                 marks.extend(kitty_chunk(&mut self.kitty, &carry));
             }
-            OscBody::Legacy { start, carry } if self.nonce.is_some() => self.finish_attested(start, &carry, marks),
+            OscBody::Legacy { start, carry } if self.attests || self.switches(start, &carry) => {
+                if !self.attests {
+                    self.attests = true;
+                    marks.push(Mark::Attested);
+                }
+                self.finish_attested(start, &carry, marks)
+            }
             body => marks.extend(body.finish()),
         }
     }
 
-    /// A body in a tab with a nonce. The shell's own marks count only with it; every other kind is read as before,
-    /// except the prompt marks of OSC 133 (never the shell's own here) and the folder reports that aren't attested.
+    /// Whether this body is the shell's first attested mark: an A, C, D, E or `P;Cwd` that carries the tab's nonce.
+    fn switches(&self, start: &'static [u8], carry: &[u8]) -> bool {
+        let Some(nonce) = self.nonce.as_deref().map(str::as_bytes) else {
+            return false;
+        };
+        if start == START_ATTESTED_PROMPT || start == START_ATTESTED_RUN {
+            carry == nonce
+        } else if start == START_ATTESTED_DONE || start == START_ATTESTED_CWD || start == START_LINE {
+            without_nonce(carry, nonce).is_some()
+        } else {
+            false
+        }
+    }
+
+    /// A body in a tab whose shell attests its marks. The shell's own marks count only with the nonce; every other kind
+    /// is read as before, except the prompt marks of OSC 133 (never the shell's own here) and the folder reports that
+    /// aren't attested.
     fn finish_attested(&mut self, start: &'static [u8], carry: &[u8], marks: &mut Vec<Mark>) {
         let nonce = self.nonce.as_deref().unwrap_or_default().as_bytes();
         if start == START_ATTESTED_PROMPT {
@@ -209,6 +251,7 @@ impl Osc133Scanner {
         } else if start == START_ATTESTED_RUN {
             if carry == nonce {
                 self.state = ShellState::Run;
+                self.ran = true;
                 self.ended = None;
                 marks.push(Mark::Executed);
             }
@@ -1225,14 +1268,23 @@ mod tests {
     /// A tab's nonce: 128 bits as 32 hex characters, as `auth::random_hex(16)` makes it.
     const NONCE: &str = "0123456789abcdef0123456789abcdef";
 
-    fn attested(bytes: &[u8]) -> Vec<Mark> {
-        Osc133Scanner::with_nonce(Some(NONCE.into())).scan(bytes)
+    /// A scanner built with the tab's nonce whose shell has attested already (a typed line, which changes no state), so
+    /// only the attested rules apply.
+    fn switched() -> Osc133Scanner {
+        let mut s = Osc133Scanner::with_nonce(Some(NONCE.into()));
+        let first = s.scan(mark("E;x").as_bytes());
+        assert_eq!(first, [Mark::Attested, Mark::CommandLine("x".into())]);
+        s
     }
 
-    /// `assert_split`, for a scanner built with the tab's nonce.
+    fn attested(bytes: &[u8]) -> Vec<Mark> {
+        switched().scan(bytes)
+    }
+
+    /// `assert_split`, for a scanner whose shell attests its marks (`switched`).
     fn assert_split_attested(bytes: &[u8], expected: &[Mark]) {
         for cut in 0..=bytes.len() {
-            let mut s = Osc133Scanner::with_nonce(Some(NONCE.into()));
+            let mut s = switched();
             let mut out = s.scan(&bytes[..cut]);
             out.extend(s.scan(&bytes[cut..]));
             assert_eq!(out, expected, "cut at {cut}");
@@ -1242,6 +1294,66 @@ mod tests {
     /// A mark in VS Code's positional form with the tab's nonce last: `ESC ] 633 ; <body> ; <nonce> ST`.
     fn mark(body: &str) -> String {
         format!("\x1b]633;{body};{NONCE}\x1b\\")
+    }
+
+    /// Review finding 1 of #434: a tab given a nonce whose integration never loads (WSL's `*)` arm, a failed `wslpath`,
+    /// pwsh in Constrained Language Mode) keeps today's rules. The scanner reads plain marks as before until the shell's
+    /// first attested mark, which it reports as `Attested` ahead of that mark's own; from then on only attested marks
+    /// count.
+    #[test]
+    fn a_nonce_tab_keeps_todays_rules_until_its_first_attested_mark() {
+        let plain = "\x1b]133;C\x07\x1b]133;D;0\x07\x1b]7;file://localhost/home/me\x07\x1b]133;A\x07";
+        let today = [
+            Mark::Executed,
+            Mark::Finished(Some(0)),
+            Mark::Cwd("/home/me".into()),
+            Mark::PromptStart,
+        ];
+        let mut s = Osc133Scanner::with_nonce(Some(NONCE.into()));
+        assert_eq!(s.scan(plain.as_bytes()), today);
+        // A typed line with no nonce is read as today's too.
+        assert_eq!(s.scan(b"\x1b]633;E;ls\x07"), [Mark::CommandLine("ls".into())]);
+        assert!(!s.attests());
+        assert_eq!(s.state(), ShellState::Unknown);
+        // The shell's first attested mark is its D: the switch comes first.
+        assert_eq!(s.scan(mark("D;0").as_bytes()), [Mark::Attested]);
+        assert!(s.attests());
+        // The plain prompt marks now change nothing, and the folder report is only a program's.
+        let hint = Mark::Remote(RemoteReport {
+            source: RemoteSource::Unattested,
+            user: None,
+            host: None,
+            directory: Some("/home/me".into()),
+        });
+        assert_eq!(s.scan(plain.as_bytes()), [hint]);
+        assert_eq!(
+            s.scan(mark("A").as_bytes()),
+            [Mark::Finished(Some(0)), Mark::PromptStart]
+        );
+        // Any of the attested kinds switches, and only once.
+        for first in ["A", "C", "D;", "E;ls", "P;Cwd=/home/u"] {
+            let mut s = Osc133Scanner::with_nonce(Some(NONCE.into()));
+            let out = s.scan(format!("{}{}", mark(first), mark(first)).as_bytes());
+            assert_eq!(out.first(), Some(&Mark::Attested), "{first}");
+            assert_eq!(out.iter().filter(|m| **m == Mark::Attested).count(), 1, "{first}");
+        }
+        // A wrong nonce never switches.
+        let mut s = Osc133Scanner::with_nonce(Some(NONCE.into()));
+        assert!(s.scan(b"\x1b]633;A;deadbeef\x07\x1b]633;D;0;deadbeef\x07").is_empty());
+        assert!(!s.attests());
+        // Split at every offset, the switch is seen once and before the mark that brought it.
+        let bytes = format!("\x1b]133;A\x07{}\x1b]133;A\x07", mark("A"));
+        let bytes = bytes.as_bytes();
+        for cut in 0..=bytes.len() {
+            let mut s = Osc133Scanner::with_nonce(Some(NONCE.into()));
+            let mut out = s.scan(&bytes[..cut]);
+            out.extend(s.scan(&bytes[cut..]));
+            assert_eq!(
+                out,
+                [Mark::PromptStart, Mark::Attested, Mark::PromptStart],
+                "cut at {cut}"
+            );
+        }
     }
 
     /// The owner's ruling of 2026-12-09 (#434): in a tab with a nonce, each of the shell's own marks carries it, and
@@ -1343,7 +1455,7 @@ mod tests {
     /// and a C after it drops its code.
     #[test]
     fn an_attested_d_alone_never_sets_the_prompt() {
-        let mut s = Osc133Scanner::with_nonce(Some(NONCE.into()));
+        let mut s = switched();
         assert!(s.scan(mark("D;0").as_bytes()).is_empty());
         assert_eq!(s.state(), ShellState::Unknown);
         assert_eq!(s.scan(mark("C").as_bytes()), [Mark::Executed]);
@@ -1386,7 +1498,7 @@ mod tests {
                 directory: Some("/srv/app".into()),
             }),
         ];
-        let mut s = Osc133Scanner::with_nonce(Some(NONCE.into()));
+        let mut s = switched();
         assert_eq!(s.scan(reports.as_bytes()), remote, "before the first prompt");
         assert_eq!(s.scan(mark("A").as_bytes()), [Mark::PromptStart]);
         assert!(s.scan(reports.as_bytes()).is_empty(), "at the prompt");

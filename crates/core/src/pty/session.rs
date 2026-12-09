@@ -215,6 +215,9 @@ struct CommandTrack {
     /// What the marks say the shell is doing: an A puts it at its prompt, a C runs a command. Only a tab whose marks
     /// are attested (`Session::shell_state`) reads it.
     state: ShellState,
+    /// The shell has sent its first mark with the tab's nonce (`Mark::Attested`, #434): from then on its marks are
+    /// attested. Until then a tab with a nonce keeps the rules of one without.
+    attested: bool,
 }
 
 impl CommandTrack {
@@ -255,12 +258,10 @@ fn shown_command_line(text: &str) -> Option<String> {
 pub struct Session {
     id: String,
     command: Mutex<CommandTrack>,
-    /// The folder the shell last reported on this PC (OSC 9;9, or OSC 7 with this PC's host; in a tab with a nonce,
-    /// only its attested `633;P;Cwd`).
+    /// The folder the shell last reported on this PC (OSC 9;9, or OSC 7 with this PC's host; once the shell attests its
+    /// marks, only its attested `633;P;Cwd`).
     cwd: Mutex<Option<PathBuf>>,
     output: Mutex<Output>,
-    /// The shell attests its own marks with a nonce (`SpawnSpec::nonce`).
-    attested: bool,
     /// The reader thread waits here while the client is more than MAX_UNACKED behind.
     space: Condvar,
     /// Wakes the async WebSocket task when there is something new to pull.
@@ -358,7 +359,6 @@ impl Session {
                 .ok()
         });
 
-        let attested = spec.nonce.is_some();
         let session = Arc::new(Session {
             id: id.clone(),
             command: Mutex::new(CommandTrack::starting(
@@ -366,7 +366,6 @@ impl Session {
                 spec.initial_command.as_deref(),
             )),
             cwd: Mutex::new(None),
-            attested,
             output: Mutex::new(Output {
                 buf: OutputBuffer::new(SCROLLBACK_BYTES),
                 screen: vt100::Parser::new(size.rows, size.cols, 0),
@@ -601,6 +600,14 @@ impl Session {
                     }
                 }
                 Mark::CommandStart => {}
+                // From the shell's first attested mark, only its attested marks count: what plain ones said before is
+                // forgotten, a reading taken before is stale, and only an attested C counts as a command run.
+                Mark::Attested => {
+                    track.attested = true;
+                    track.state = ShellState::Unknown;
+                    track.ever_executed = false;
+                    track.epoch += 1;
+                }
                 // A remote shell's directory is not this PC's: it never becomes the current one.
                 Mark::Notify(_) | Mark::Progress(_) | Mark::Bell | Mark::HarnessEnd(_) | Mark::Remote(_) => {}
                 Mark::Cwd(path) => *self.cwd.lock().unwrap() = Some(PathBuf::from(path)),
@@ -654,13 +661,16 @@ impl Session {
         self.command.lock().unwrap().running
     }
 
-    /// What the shell's attested marks say it is doing (#434), for a tab whose shell attests them with a nonce; `None`
-    /// for any other (cmd, a shell without integration, a harness's tab), whose marks anyone can print.
+    /// What the shell's attested marks say it is doing (#434), once it has sent one with the tab's nonce (`Mark::Attested`);
+    /// `None` before that and for any other tab (cmd, a shell whose integration didn't load, a harness's tab), whose
+    /// marks anyone can print.
     pub fn shell_state(&self) -> Option<ShellState> {
-        self.attested.then(|| self.command.lock().unwrap().state)
+        let track = self.command.lock().unwrap();
+        track.attested.then_some(track.state)
     }
 
-    /// True once the shell has sent a C mark. A shell that never does has no integration.
+    /// True once the shell has sent a C mark. A shell that never does has no integration. Once the shell attests its
+    /// marks (`shell_state`), only an attested C counts.
     pub fn ever_executed(&self) -> bool {
         self.command.lock().unwrap().ever_executed
     }
@@ -1240,7 +1250,6 @@ mod tests {
                 reader_done: false,
                 startup_dsr_answered: true,
             }),
-            attested: nonce.is_some(),
             space: Condvar::new(),
             notify: tokio::sync::Notify::new(),
             input: mpsc::channel().0,
@@ -1290,9 +1299,10 @@ mod tests {
         const NONCE: &str = "0123456789abcdef0123456789abcdef";
         let dir = tempfile::tempdir().unwrap();
         let s = bare_with(&dir.path().join("n.cast"), None, None, Some(NONCE));
-        assert_eq!(s.shell_state(), Some(ShellState::Unknown));
+        assert_eq!(s.shell_state(), None);
         assert!(!s.command_running());
         s.ingest(format!("\x1b]633;C;{NONCE}\x1b\\").as_bytes());
+        assert!(s.ever_executed());
         assert!(s.command_running());
         assert_eq!(s.shell_state(), Some(ShellState::Run));
         s.ingest(
@@ -1312,6 +1322,35 @@ mod tests {
         // A tab without one has no attested state.
         let plain = bare(&dir.path().join("p.cast"), None, None);
         assert_eq!(plain.shell_state(), None);
+    }
+
+    /// Review finding 1 of #434: a tab given a nonce whose shell never attests (its integration didn't load) keeps
+    /// today's rules: any prompt mark moves it and any folder report is its directory, and it has no attested state.
+    /// The shell's first attested mark ends that: what plain marks did before it counts for nothing after, and only an
+    /// attested C counts as having run a command.
+    #[test]
+    fn a_nonce_tab_keeps_todays_rules_until_its_shell_attests() {
+        const NONCE: &str = "0123456789abcdef0123456789abcdef";
+        let dir = tempfile::tempdir().unwrap();
+        let s = bare_with(&dir.path().join("n.cast"), None, None, Some(NONCE));
+        s.ingest(b"\x1b]133;D\x1b\\\x1b]7;file://localhost/home/me\x1b\\\x1b]133;A\x1b\\$ ");
+        assert_eq!(s.current_cwd(), Some(std::path::PathBuf::from("/home/me")));
+        assert!(!s.command_running());
+        s.ingest(b"\x1b]133;C\x1b\\");
+        assert!(s.command_running());
+        assert!(s.ever_executed());
+        assert_eq!(s.shell_state(), None);
+        let epoch = s.command_epoch();
+        // The shell attests: a reading from before is stale, and nothing it ran before counts.
+        s.ingest(format!("\x1b]633;D;0;{NONCE}\x1b\\").as_bytes());
+        assert_ne!(s.command_epoch(), epoch);
+        assert_eq!(s.shell_state(), Some(ShellState::Unknown));
+        assert!(!s.ever_executed());
+        s.ingest(format!("\x1b]633;A;{NONCE}\x1b\\\x1b]133;C\x1b\\\x1b]9;9;C:\\x\x07").as_bytes());
+        assert_eq!(s.shell_state(), Some(ShellState::Prompt));
+        assert!(!s.command_running());
+        assert!(!s.ever_executed());
+        assert_eq!(s.current_cwd(), Some(std::path::PathBuf::from("/home/me")));
     }
 
     const E_GH_AUTH_TOKEN: &[u8] = b"\x1b]633;E;gh auth token\x1b\\";

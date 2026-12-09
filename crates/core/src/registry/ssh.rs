@@ -324,6 +324,21 @@ impl Registry {
         ask
     }
 
+    /// The shell of the tab's process `generation` sent its first mark with the tab's nonce (`Mark::Attested`, #434):
+    /// from now on only its attested directory is the tab's, so the plain reports held for the watcher, and one waiting
+    /// for a WSL distro's host name, are dropped. Changes nothing a row shows.
+    pub fn shell_attests(&self, tab_id: &str, generation: u64) {
+        let mut state = self.state.lock().unwrap();
+        let Some(entry) = state.reported_mut(tab_id) else {
+            return;
+        };
+        if entry.generation != generation {
+            return;
+        }
+        entry.ssh.held.clear();
+        entry.ssh.unplaced = None;
+    }
+
     /// A directory the shell of the tab's process `generation` attested with its nonce (#434): the tab's at once
     /// (`Entry::take_attested_dir`), never held. Broadcasts when a row changed.
     pub fn report_attested_dir(&self, tab_id: &str, generation: u64, dir: &str) {
@@ -747,6 +762,32 @@ mod tests {
         assert_eq!(row(&reg).ssh, ssh(None, Some(r"C:\Users\gee")));
         assert_eq!(dir(&reg), "C:/work");
         reg.ssh_gone("a", generation, moment());
+        assert_eq!(dir(&reg), "C:/work");
+    }
+
+    /// Review finding 1 of #434: a tab keeps #409's rules until its shell first attests a mark, so reports may be held
+    /// for the watcher by then. The switch drops them: they were plain reports, anyone's, and from now on only the
+    /// shell's attested directory is the tab's. A remote one waiting for the distro's host name goes too.
+    #[test]
+    fn the_shells_first_attested_mark_drops_the_held_reports() {
+        let reg = watched();
+        let generation = reg.reserve("a", relaunch());
+        reg.report_dir("a", generation, "C:/held");
+        reg.report_remote(
+            "a",
+            generation,
+            remote(RemoteSource::FileUri, Some("devbox"), "/home/me"),
+        );
+        assert!(reg.ssh_watch("a").holds);
+        reg.shell_attests("a", generation + 1);
+        assert!(reg.ssh_watch("a").holds, "another process's switch drops nothing");
+        reg.shell_attests("a", generation);
+        assert!(!reg.ssh_watch("a").holds);
+        // Neither the watcher's next reading nor the distro's name places them.
+        reg.ssh_seen("a", generation, 7, &argv("ssh box"), None, Some(moment()));
+        assert_eq!(row(&reg).ssh, ssh(None, None));
+        reg.ssh_gone("a", generation, moment());
+        reg.set_local_host("a", "devbox");
         assert_eq!(dir(&reg), "C:/work");
     }
 

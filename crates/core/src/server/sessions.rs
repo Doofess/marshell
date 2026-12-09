@@ -757,8 +757,10 @@ pub(super) async fn spawn_into_map(
         // 2026-12-08): a distro is never started just to ask.
         let wsl_distro = (run.family == ShellFamily::Wsl).then(|| crate::wsl::distro_of_argv(&argv));
         let wsl_host = st.0.wsl_host;
-        // The shell attests its own marks (#434): its directory is the attested one, and every other report a program's.
-        let attested = nonce.is_some();
+        // Set at the shell's first mark with the tab's nonce (#434): from then on its directory is the attested one, and
+        // every other report a program's. Until then, as in a tab without a nonce, so a shell whose integration never
+        // loads keeps these rules.
+        let attested = std::sync::atomic::AtomicBool::new(false);
         Some(Box::new(move |mark| {
             if let crate::pty::Mark::HarnessEnd(secret) = &mark {
                 // Program output can print an end mark too, but not with this launch's secret.
@@ -767,7 +769,12 @@ pub(super) async fn spawn_into_map(
                 }
                 return;
             }
-            if attested {
+            if mark == crate::pty::Mark::Attested {
+                attested.store(true, std::sync::atomic::Ordering::Relaxed);
+                registry.shell_attests(&tab, generation);
+                return;
+            }
+            if attested.load(std::sync::atomic::Ordering::Relaxed) {
                 match mark {
                     crate::pty::Mark::Cwd(dir) => return registry.report_attested_dir(&tab, generation, &dir),
                     crate::pty::Mark::Remote(report) => return registry.report_unattested(&tab, generation, report),

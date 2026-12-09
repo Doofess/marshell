@@ -498,6 +498,47 @@ async fn an_ssh_in_the_background_of_an_attesting_shell_is_not_in_front() {
     stop(&st, &tab);
 }
 
+/// Review finding 1 of #434: a tab is given a nonce at spawn, but its integration may never load (WSL's `*)` arm, pwsh
+/// in Constrained Language Mode, an rc that `exec`s another shell). Such a tab keeps today's rules: the folder its shell
+/// reports with plain marks is its directory, as in a tab without a nonce. Here the rc `exec`s a bash with no
+/// integration, whose prompt sends a plain OSC 9;9 for another folder.
+#[tokio::test]
+async fn a_tab_whose_shell_never_attests_keeps_todays_rules() {
+    let scratch = scratch();
+    let Some(st) = git_bash_tab(&scratch, "", 0, None) else {
+        return;
+    };
+    let shell_home = scratch.home.path().join("shell-home");
+    let elsewhere = scratch.folder.path().join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::write(
+        shell_home.join("plain-prompt.sh"),
+        format!(
+            "printf '\\033]133;D\\007\\033]9;9;%s\\007\\033]133;A\\007' '{}'\n",
+            elsewhere.display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        shell_home.join(".bashrc"),
+        "export PROMPT_COMMAND='. \"$HOME/plain-prompt.sh\"'\nexec bash --norc --noprofile -i\n",
+    )
+    .unwrap();
+    let app = router(st.clone());
+    let tab = open(&app, scratch.folder.path()).await;
+    let start = Instant::now();
+    loop {
+        let (_, row) = listed(&app, &tab).await;
+        if row["current_dir"].as_str().is_some_and(|d| d.ends_with("elsewhere")) {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(15), "never moved: {row}");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(st.session(&tab).unwrap().shell_state(), None);
+    stop(&st, &tab);
+}
+
 /// The owner's ruling of 2026-12-08: a tab whose own program is `ssh` (a profile with the command `ssh me@box`) is an
 /// SSH tab like one whose shell runs it: the same typed target, the same remote directory, and both go when it ends.
 #[tokio::test]

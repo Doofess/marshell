@@ -1924,7 +1924,8 @@ impl Registry {
             | Mark::Notify(_)
             | Mark::Progress(_)
             | Mark::Bell
-            | Mark::HarnessEnd(_) => return,
+            | Mark::HarnessEnd(_)
+            | Mark::Attested => return,
         };
         let changed = entry.info.command != next;
         if changed {
