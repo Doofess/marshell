@@ -33,14 +33,16 @@ const OWN_TAG: &str = "--tag mshl1";
 /// `home` is `None` when there is nowhere to find a chain file, and then nothing is printed.
 /// With `no_chain` (an agent in a WSL distro, which has no chain file) the chain is neither read nor run, and
 /// Marshell's own line, which is empty, is all that prints.
-pub fn run(home: Option<&Path>, agent: &str, stdin_bytes: &[u8], env: Env, no_chain: bool) -> Vec<u8> {
+/// Without `forward` (another harness runs this agent's status line) the core gets no copy.
+pub fn run(home: Option<&Path>, agent: &str, stdin_bytes: &[u8], env: Env, no_chain: bool, forward: bool) -> Vec<u8> {
     let Some(home) = home else {
         return Vec::new();
     };
     let started = Instant::now();
     let budget = post::budget(HookRole::Statusline);
     let (done_tx, done_rx) = channel::<()>();
-    if let Some((_, port, token)) = crate::endpoint::discover(env)
+    if forward
+        && let Some((_, port, token)) = crate::endpoint::discover(env)
         && stdin_bytes.len() <= HOOK_BODY_LIMIT
     {
         let args = Args {
@@ -242,11 +244,11 @@ mod tests {
                 None => drop(std::fs::remove_file(&chain)),
             }
             assert!(
-                run(Some(home.path()), "antigravity", b"{}", &env, false).is_empty(),
+                run(Some(home.path()), "antigravity", b"{}", &env, false, true).is_empty(),
                 "{text:?}"
             );
         }
-        assert!(run(None, "antigravity", b"{}", &env, false).is_empty());
+        assert!(run(None, "antigravity", b"{}", &env, false, true).is_empty());
     }
 
     /// agy runs a status line as `cmd /c "<command>"`, so the person's own line runs under cmd, not Claude's shell.
@@ -263,7 +265,7 @@ mod tests {
         .unwrap();
         let path = std::env::var("PATH").unwrap_or_default();
         let env = move |k: &str| (k == "PATH").then(|| path.clone());
-        let out = String::from_utf8(run(Some(home.path()), "antigravity", b"{}", &env, false)).unwrap();
+        let out = String::from_utf8(run(Some(home.path()), "antigravity", b"{}", &env, false, true)).unwrap();
         assert!(out.trim_end().to_ascii_lowercase().ends_with("cmd.exe"), "{out:?}");
     }
 
