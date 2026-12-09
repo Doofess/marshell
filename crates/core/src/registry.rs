@@ -1391,6 +1391,18 @@ impl Registry {
             .map(|e| e.generation)
     }
 
+    /// Whether a report sent by the tab's process `generation` comes from the process the tab runs now: the open row's,
+    /// or the shell panel's shell while the tab is the panel's (#423). True for a tab with neither, which takes no report.
+    pub fn is_current(&self, tab_id: &str, generation: u64) -> bool {
+        let state = self.state.lock().unwrap();
+        state
+            .open
+            .iter()
+            .chain(state.panel.iter())
+            .find(|e| e.info.tab_id == tab_id)
+            .is_none_or(|e| e.generation == generation)
+    }
+
     /// The process was frozen or thawed. Ignored when `generation` is not the entry's current one:
     /// the row belongs to a newer process. A row that is not Running is never paused. Freezing
     /// drops the output activity, so a frozen row does not keep saying Working. Broadcasts only on

@@ -13,7 +13,7 @@ use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use marshell_protocol::api::{LiveState, SessionMode};
-use marshell_protocol::hook::{HEADER_AGENT, HEADER_ROLE, HEADER_TAB, HEADER_VERSION, HookRole};
+use marshell_protocol::hook::{HEADER_AGENT, HEADER_GENERATION, HEADER_ROLE, HEADER_TAB, HEADER_VERSION, HookRole};
 use serde::Deserialize;
 
 /// How long after the request arrived a note may still be answered. The bridge gives an event 400 ms for the whole
@@ -112,6 +112,27 @@ pub async fn post(
         body: json.clone(),
     };
     st.hook_log().push(rec, |tab| st.session(tab).is_some());
+    // A call from an earlier process of the tab (one a Restart replaced, sent before it and arriving after) is that
+    // process's word, never the new one's (#423): it names nothing, folds nothing and holds nothing, and only the history
+    // notes it. A generation that can't be read is no current process's. A bridge that sends none (an older one) is taken
+    // as before.
+    let stale = tab
+        .as_deref()
+        .zip(header(&headers, HEADER_GENERATION))
+        .is_some_and(|(tab, generation)| {
+            generation
+                .parse::<u64>()
+                .map_or(true, |generation| !st.registry().is_current(tab, generation))
+        });
+    if stale {
+        if role == HookRole::Event
+            && let Some(tab) = tab.as_deref()
+            && st.registry().is_open(tab)
+        {
+            record_history(&st, &agent, tab, &json, at_ms).await;
+        }
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    }
     // What the harness says about the tab it runs in: that its session started, runs or ended there, and the directory
     // it works in. It comes first, so the check below sees the harness it names and an event of another agent in that
     // tab is dropped.
@@ -943,10 +964,15 @@ mod tests {
         st
     }
 
-    /// Posts `agent`'s hook event `body` from tab "a".
+    /// Posts `agent`'s hook event `body` from tab "a", from a bridge that sends no process generation.
     async fn event(st: &AppState, agent: &str, body: serde_json::Value) {
+        event_from(st, agent, body, None).await;
+    }
+
+    /// Posts `agent`'s hook event `body` from tab "a", from the process `generation` names when it names one.
+    async fn event_from(st: &AppState, agent: &str, body: serde_json::Value, generation: Option<&str>) {
         use tower::ServiceExt;
-        let request = axum::http::Request::builder()
+        let mut request = axum::http::Request::builder()
             .method("POST")
             .uri("/v1/hook")
             .header(axum::http::header::HOST, "127.0.0.1:5555")
@@ -954,11 +980,63 @@ mod tests {
             .header("x-marshell-role", "event")
             .header("x-marshell-agent", agent)
             .header("x-marshell-tab", "a")
-            .header("x-marshell-version", "0.0.0")
+            .header("x-marshell-version", "0.0.0");
+        if let Some(generation) = generation {
+            request = request.header("x-marshell-generation", generation);
+        }
+        let request = request
             .body(axum::body::Body::from(serde_json::to_vec(&body).unwrap()))
             .unwrap();
         let res = crate::server::router(st.clone()).oneshot(request).await.unwrap();
         assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    }
+
+    /// #423: a report names only the process it came from. After a Restart, a report the old process sent (its
+    /// generation, or one that can't be read) names nothing, moves no directory and folds no status, in a WSL tab, where
+    /// hooks name the harness, and in a tab the watcher reads. One from the new process, and one from a bridge that sends
+    /// no generation (an older bridge), still do.
+    #[tokio::test]
+    async fn a_report_from_an_earlier_process_names_nothing_in_the_tabs_new_one() {
+        let cases: [(&str, TabIn, &str); 2] = [
+            ("a WSL tab", |home| wsl_tab(home, None, "2.1.302"), "/home/me/a"),
+            ("a watched shell tab", windows_shell_tab, "C:/work/a"),
+        ];
+        for (case, tab, dir) in cases {
+            let home = tempfile::tempdir().unwrap();
+            let st = tab(home.path());
+            let old = st.registry().generation("a").unwrap();
+            let (_, new) = st.registry().begin_restart("a", None).unwrap();
+            st.registry().process_started("a", new);
+            shell_mark(&st, crate::pty::Mark::Executed);
+            let report = |name: &str| json!({"hook_event_name": name, "session_id": "s1", "cwd": dir});
+            for stale in [old.to_string(), "not-a-number".to_string()] {
+                for name in ["SessionStart", "UserPromptSubmit"] {
+                    event_from(&st, "claude", report(name), Some(&stale)).await;
+                }
+                let row = row_of(&st);
+                assert_eq!(row.harness, None, "{case}, {stale}");
+                assert_eq!(row.foreground, None, "{case}, {stale}");
+                assert_eq!(row.live, None, "{case}, {stale}");
+                assert_eq!(row.current_dir.as_deref(), Some("C:/work"), "{case}, {stale}");
+            }
+            event_from(&st, "claude", report("SessionStart"), Some(&new.to_string())).await;
+            event_from(&st, "claude", report("UserPromptSubmit"), Some(&new.to_string())).await;
+            let row = row_of(&st);
+            assert_eq!(row.harness.as_deref(), Some("claude"), "{case}");
+            assert_eq!(row.current_dir.as_deref(), Some(dir), "{case}");
+            assert_eq!(row.live.map(|l| l.state), Some(LiveState::Working), "{case}");
+        }
+        // A bridge that sends no generation is taken as it is today.
+        let home = tempfile::tempdir().unwrap();
+        let st = wsl_tab(home.path(), None, "2.1.302");
+        shell_mark(&st, crate::pty::Mark::Executed);
+        event(
+            &st,
+            "claude",
+            json!({"hook_event_name": "SessionStart", "session_id": "s1", "cwd": "/home/me/a"}),
+        )
+        .await;
+        assert_eq!(row_of(&st).harness.as_deref(), Some("claude"));
     }
 
     fn live_of(st: &AppState) -> Option<LiveState> {

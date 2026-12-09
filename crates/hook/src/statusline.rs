@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
-use marshell_protocol::{brand, hook::HOOK_BODY_LIMIT, hook::HookRole};
+use marshell_protocol::{hook::HOOK_BODY_LIMIT, hook::HookRole};
 
 use crate::args::Args;
 use crate::post::{self, PostError};
@@ -52,11 +52,11 @@ pub fn run(home: Option<&Path>, agent: &str, stdin_bytes: &[u8], env: Env, no_ch
             event: None,
             no_chain: false,
         };
-        let tab = env(&brand::env_var("TAB_ID")).filter(|t| !t.is_empty());
+        let tab = post::Tab::of(env);
         let body = stdin_bytes.to_vec();
         let home: PathBuf = home.to_path_buf();
         std::thread::spawn(move || {
-            match post::post(port, &token, &args, tab.as_deref(), &body, budget) {
+            match post::post(port, &token, &args, tab.as_ref(), &body, budget) {
                 Ok((status, _)) if !(200..300).contains(&status) => {
                     log::line(&home, ROLE, &format!("the core answered {status}"));
                 }

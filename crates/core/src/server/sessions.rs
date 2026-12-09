@@ -720,6 +720,10 @@ pub(super) async fn spawn_into_map(
     env.extend([
         (brand::env_var("TAB_ID"), tab_id.to_string()),
         (brand::env_var("TERMINAL_ID"), tab_id.to_string()),
+        // Which process of the tab this is: the hooks' bridge sends it with each call, so a call from a process a Restart
+        // replaced never reaches the new one (#423). A WSL distro's bridge gets it as it gets the tab id, from the
+        // Windows environment `wsl.exe` started with.
+        (brand::env_var("TAB_GENERATION"), generation.to_string()),
         (brand::env_var("AGENT"), agent.clone()),
         ("TERM".into(), "xterm-256color".into()),
         ("COLORTERM".into(), "truecolor".into()),

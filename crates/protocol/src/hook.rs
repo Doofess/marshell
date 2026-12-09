@@ -68,6 +68,9 @@ pub const HEADER_AGENT: &str = "x-marshell-agent";
 pub const HEADER_TAB: &str = "x-marshell-tab";
 pub const HEADER_ROLE: &str = "x-marshell-role";
 pub const HEADER_VERSION: &str = "x-marshell-version";
+/// The generation of the tab's process the call came from (`MARSHELL_TAB_GENERATION`, which each start sets beside
+/// `MARSHELL_TAB_ID`), so a call an earlier process of the tab sent never reaches its new one (#423).
+pub const HEADER_GENERATION: &str = "x-marshell-generation";
 
 /// The most a bridge call may post: 1 MiB.
 pub const HOOK_BODY_LIMIT: usize = 1_048_576;
