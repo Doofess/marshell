@@ -660,6 +660,9 @@ enum Takes {
 /// names is a switch, or takes its value only after `=` (`--inspect=9229`); a runtime that rejects an unknown one runs
 /// nothing anyway.
 struct RuntimeOptions {
+    /// Whether a word of short options joins letters (`-Ac` is `-A -c`). When it doesn't (bunx), each option word is
+    /// read whole, as a long one is, and `long` lists the short ones too (`-p`).
+    joins_letters: bool,
     /// The long options that take a value when written without `=`, and how.
     long: &'static [(&'static str, Takes)],
     /// The short letters that take a value: the rest of their word (`-rhook.js`, `-r=hook.js`), or the next word when
@@ -679,6 +682,7 @@ struct RuntimeOptions {
 /// `RUN_PARAMS`), the hidden ones included, as `src/clap/streaming.rs` reads them. One declared with an optional value
 /// (`-c, --config <PATH>?`, `--inspect <STR>?`, `--inspect-wait`, `--inspect-brk`) takes it only after `=`.
 const BUN_OPTIONS: RuntimeOptions = RuntimeOptions {
+    joins_letters: true,
     long: &[
         ("--elide-lines", Takes::Next),
         ("--filter", Takes::Next),
@@ -731,17 +735,24 @@ const BUN_OPTIONS: RuntimeOptions = RuntimeOptions {
     no_script: &["-e", "--eval", "-p", "--print"],
 };
 
-/// `bunx`'s and `bun x`'s options: only `-p`/`--package` takes a value (bun 1.4.2's `src/runtime/cli/bunx_command.rs`).
+/// `bunx`'s and `bun x`'s options: only `-p`/`--package` takes a value, and each option word is matched whole, so
+/// `-p@scope/name` is a flag bunx ignores (bun 1.4.2's `src/runtime/cli/bunx_command.rs`, `parse`).
 const BUNX_OPTIONS: RuntimeOptions = RuntimeOptions {
-    long: &[("--package", Takes::Next)],
-    short: &['p'],
+    joins_letters: false,
+    long: &[("--package", Takes::Next), ("-p", Takes::Next)],
+    short: &[],
     short_optional: &[],
     letters: &[],
     no_script: &[],
 };
 
-/// Deno's short letters in `deno run` and `deno x`, its global ones included (`libs/cli_parser/src/defs.rs`).
-const DENO_LETTERS: &[char] = &[
+/// Deno's short letters in `deno run`, its global ones included (`libs/cli_parser/src/defs.rs`): those a
+/// `short_optional` letter may be followed by in one word (`parse_short_flag` looks in the subcommand's own args and the
+/// root's global ones).
+const DENO_RUN_LETTERS: &[char] = &['A', 'R', 'W', 'N', 'E', 'S', 'I', 'P', 'c', 'r', 'h', 'V', 'L', 'q'];
+
+/// Deno's short letters in `deno x`: `deno run`'s with x's own `-y` and `-p`.
+const DENO_X_LETTERS: &[char] = &[
     'A', 'R', 'W', 'N', 'E', 'S', 'I', 'P', 'c', 'r', 'h', 'V', 'L', 'q', 'y', 'p',
 ];
 
@@ -754,6 +765,7 @@ const DENO_OPTIONAL_LETTERS: &[char] = &['R', 'W', 'N', 'E', 'S', 'I', 'P', 'r',
 /// or may repeat takes it only after `=` (`--env-file`, `--reload`, `--allow-read`, `--v8-flags`, `--watch-exclude`),
 /// except `--lock`, which has no `require_equals`.
 const DENO_RUN_OPTIONS: RuntimeOptions = RuntimeOptions {
+    joins_letters: true,
     long: &[
         ("--ext", Takes::Next),
         ("--import-map", Takes::Next),
@@ -779,13 +791,14 @@ const DENO_RUN_OPTIONS: RuntimeOptions = RuntimeOptions {
     ],
     short: &['c', 'L'],
     short_optional: DENO_OPTIONAL_LETTERS,
-    letters: DENO_LETTERS,
+    letters: DENO_RUN_LETTERS,
     no_script: &[],
 };
 
 /// Deno's options in `deno x` (`X_SUBCOMMAND` in the same `defs.rs`): `deno run`'s but `--ext` and the CPU profile's,
 /// with `-p`/`--package` and `--install-alias`, whose value is optional but needs no `=`.
 const DENO_X_OPTIONS: RuntimeOptions = RuntimeOptions {
+    joins_letters: true,
     long: &[
         ("--package", Takes::Next),
         ("--install-alias", Takes::NextUnlessOption),
@@ -809,7 +822,7 @@ const DENO_X_OPTIONS: RuntimeOptions = RuntimeOptions {
     ],
     short: &['p', 'c', 'L'],
     short_optional: DENO_OPTIONAL_LETTERS,
-    letters: DENO_LETTERS,
+    letters: DENO_X_LETTERS,
     no_script: &[],
 };
 
@@ -829,7 +842,7 @@ fn operand<'a>(
         if word == "-" || !word.starts_with('-') {
             return (word != "-").then_some(word);
         }
-        if word.starts_with("--") {
+        if word.starts_with("--") || !options.joins_letters {
             let (name, inline) = word
                 .split_once('=')
                 .map_or((word, None), |(name, given)| (name, Some(given)));
@@ -3092,6 +3105,34 @@ mod tests {
         }
     }
 
+    /// On Windows `deno x` runs the package's bin in a child `deno run … file:///…` whose path, in deno's npm cache, has
+    /// no `node_modules` (`cli/tools/x.rs`, `run_js_file`): the parent's `npm:` spec names the harness.
+    #[test]
+    fn deno_xs_parent_names_the_harness_its_child_runs() {
+        let child = "deno run --allow-all file:///C:/u/AppData/Local/deno/npm/registry.npmjs.org/@openai/codex/1.2.0/bin/codex.js --full-auto";
+        assert_eq!(
+            agent_in_lines(&["deno", "deno"], &["deno x npm:@openai/codex --full-auto", child]).as_deref(),
+            Some("codex")
+        );
+    }
+
+    /// `bunx` and `bun x` read each option word whole (bun 1.4.2's `src/runtime/cli/bunx_command.rs`): only `-p`,
+    /// `--package`, `-p=<package>` and `--package=<package>` give the package, and any other word that starts with `-`
+    /// (`-p@openai/codex`) is a flag bunx ignores.
+    #[test]
+    fn bunx_reads_its_option_words_whole() {
+        for line in ["bunx -p@openai/codex harness-bin", "bun x -p@openai/codex harness-bin"] {
+            assert_eq!(agent_of_line(line), None, "{line}");
+        }
+        for line in [
+            "bunx -pvite @openai/codex",
+            "bun x -pvite @openai/codex",
+            "bunx -p=@openai/codex harness-bin",
+        ] {
+            assert_eq!(agent_of_line(line).as_deref(), Some("codex"), "{line}");
+        }
+    }
+
     /// Deno reads a word of short options (`-Ac`) letter by letter (`parse_short_flag` in deno's
     /// `libs/cli_parser/src/parse.rs` at `d196f635`): `-c` and `-L` take the rest of the word, or the next word when last;
     /// a letter whose value is optional (`-r`, `-R`, `-P`) takes the rest of the word only when the letter after it is no
@@ -3107,6 +3148,8 @@ mod tests {
             "deno x -Ac npm:@openai/codex npm:vite",
             "dx -Ac npm:@openai/codex npm:vite",
             "deno x -yp vite @openai/codex",
+            // `y` is no option of `deno run`'s, so `-r` takes `yc` as its value and `deno.json` is what runs.
+            "deno run -ryc deno.json npm:@openai/codex",
         ] {
             assert_eq!(agent_of_line(line), None, "{line}");
         }
