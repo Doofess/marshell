@@ -7,10 +7,13 @@
 
 use marshell_protocol::api::SshTarget;
 
-/// OpenSSH's options that take a value (`ssh.c`'s getopt string), attached (`-p22`) or as the next word.
+/// OpenSSH's options that take a value, attached (`-p22`) or as the next word: `ssh.c`'s getopt string,
+/// `"B:D:E:F:I:J:L:O:P:Q:R:S:W:b:c:e:i:l:m:o:p:w:"` (`V_10_6_P2`, line 705; master `0b7ebf77`, line 744).
 const WITH_VALUE: &str = "BbcDEeFIiJLlmOoPpQRSWw";
-/// Its options that take none. Any other letter is an option ssh refuses, so the line is not read further.
-const FLAGS: &str = "46AaCfGgKkMNnqsTtVvXxYy";
+/// Its options that take none, the same string's `"1246ACGKMNTVXYZafgknqstvxy"` but `1`: ssh takes `-1` only to exit
+/// on it (master `ssh.c:746-747`, `fatal`), and ignores `-2` (`:749-751`). Any other letter is an option ssh refuses,
+/// so the line is not read further.
+const FLAGS: &str = "246AaCfGgKkMNnqsTtVvXxYyZ";
 
 /// What an `ssh` command line says, read as ssh reads it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -19,7 +22,7 @@ pub(crate) struct Command {
     /// read.
     pub target: Option<SshTarget>,
     /// Whether it opens a shell on the other machine: no remote command, no tunnel, subsystem, control or query mode
-    /// (`-N`, `-W`, `-s`, `-O`, `-G`, `-V`, `-Q`), unless `-t` asks for a terminal anyway. `git push`, `scp` and
+    /// (`-N`, `-W`, `-s`, `-O`, `-G`, `-V`, `-Q`, `-Z`), unless `-t` asks for a terminal anyway. `git push`, `scp` and
     /// `rsync` run an `ssh` with a command, which is not one.
     pub interactive: bool,
 }
@@ -120,7 +123,8 @@ pub(crate) fn command_of(argv: &[String]) -> Command {
             }
             match letter {
                 't' => forced_tty = true,
-                'N' | 's' | 'G' | 'V' => no_shell = true,
+                // `-Z` lists the public keys and exits (master `ssh.c:784-786`, `:1714-1718`).
+                'N' | 's' | 'G' | 'V' | 'Z' => no_shell = true,
                 _ => {}
             }
         }
@@ -309,6 +313,9 @@ mod tests {
                 target(None, "box", None),
             ),
             ("ssh -4vA -ikey box", target(None, "box", None)),
+            // `-2` is taken and ignored, and `-Z` is a flag too (ssh.c's getopt string): neither is the destination.
+            ("ssh -2 box", target(None, "box", None)),
+            ("ssh -Z box", target(None, "box", None)),
             (
                 "ssh ssh://bob@host.lan:2200",
                 target(Some("bob"), "host.lan", Some(2200)),
@@ -398,6 +405,9 @@ mod tests {
             "ssh -tt box tmux attach",
             "ssh box -t top",
             "ssh -J jumper@bastion me@box",
+            // Round 3's Important: ssh takes `-2` and ignores it.
+            "ssh -2 box",
+            "ssh -2v box",
         ] {
             assert!(command_of(&words(line)).interactive, "{line}");
         }
@@ -415,8 +425,11 @@ mod tests {
             "ssh -Q cipher",
             "ssh",
             "ssh @box",
-            // An option ssh doesn't know ends the reading.
+            // `-Z` lists the public keys and exits.
+            "ssh -Z box",
+            // An option ssh doesn't know ends the reading, and so does `-1`, which ssh takes only to exit on.
             "ssh -% box",
+            "ssh -1 box",
         ] {
             assert!(!command_of(&words(line)).interactive, "{line}");
         }
