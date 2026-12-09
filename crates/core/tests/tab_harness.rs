@@ -513,6 +513,52 @@ async fn an_own_agent_names_only_the_tab_marshell_launched_as_it() {
     assert_eq!(shell_back["name"], "Command Prompt", "{shell_back}");
 }
 
+/// An own agent is often a supported harness's program set up another way (a preset for another model provider), so the
+/// watcher reads the launched own agent's program as that harness. It is still the own agent Marshell launched: the row
+/// keeps its harness and its name, not the supported harness's. Windows PowerShell runs the launch line's program as its
+/// own child, the first program of the chain the watcher reads (cmd puts a cmd between).
+#[tokio::test]
+async fn an_own_agent_running_a_harness_program_keeps_its_name() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    // The Codex-named copy as the own agent's command, by its full path, and no program name of its own.
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let program = dir.path().join(CODEX_COPY);
+    std::fs::copy(env!("CARGO_BIN_EXE_fake-agent"), &program).unwrap();
+    let own = serde_json::json!({
+        "id": "stand-in", "name": "Stand in", "cli": "Stand in", "mark": "copilot",
+        "commands": [program.to_string_lossy()], "exe_names": [],
+        "prompt": {"style": "flag", "flag": "--prompt"}, "continue": null,
+        "modes": {"manual": ["sleep"], "full-auto": ["sleep"]},
+    });
+    std::fs::write(
+        home.path().join("agents.json"),
+        serde_json::json!({"version": 1, "agents": [own]}).to_string(),
+    )
+    .unwrap();
+    let ps = common::family_profile(
+        "powershell",
+        vec!["powershell.exe".into(), "-NoLogo".into(), "-NoProfile".into()],
+        ShellFamily::PowerShell,
+    );
+    let st = state_in(home.path(), vec![ps]).with_agent_path(|command| Some(command.into()));
+    let app = router(st.clone());
+    let tab = open(
+        &app,
+        "powershell",
+        work.path(),
+        serde_json::json!({ "agent": "stand-in", "mode": "full-auto" }),
+    )
+    .await;
+    // A few of the watcher's readings, once a second.
+    tokio::time::sleep(Duration::from_millis(3000)).await;
+    let later = row(&app, &tab).await;
+    stop(&st, &tab);
+    remove(dir).await;
+    assert_eq!(later["harness"], "stand-in", "{later}");
+    assert_eq!(later["name"], "Stand in", "{later}");
+}
+
 /// The tab as layout.json has it, once `done` accepts it.
 async fn until_saved(home: &Path, tab: &str, what: &str, done: impl Fn(&serde_json::Value) -> bool) {
     let saved = || -> Option<serde_json::Value> {
