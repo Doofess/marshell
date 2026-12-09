@@ -1071,9 +1071,27 @@ async fn a_login_profile_that_exports_every_variable_still_keeps_the_nonce_from_
 }
 
 /// #423, end to end on Windows: a harness typed into the shell a launched harness left behind is named by its hook, and
-/// when it exits without an end hook, the shell's own prompt gives the row back to the shell.
+/// when it exits without an end hook, the shell's own prompt gives the row back to the shell. Each supported harness in
+/// turn, in the same tab, each by its own start report (Antigravity's names its conversation `conversationId`).
 #[tokio::test]
 async fn a_harness_typed_in_a_launched_tabs_shell_leaves_the_row_at_its_shells_next_prompt() {
+    let harnesses = [
+        (
+            "claude",
+            "Claude Code",
+            serde_json::json!({"hook_event_name": "SessionStart", "session_id": "typed-c"}),
+        ),
+        (
+            "codex",
+            "Codex",
+            serde_json::json!({"hook_event_name": "SessionStart", "session_id": "typed-x"}),
+        ),
+        (
+            "antigravity",
+            "Antigravity",
+            serde_json::json!({"hook_event_name": "SessionStart", "conversationId": "typed-a"}),
+        ),
+    ];
     for profile in integrated_shells(&std::env::temp_dir()) {
         let (f, _) = leftover_fixture(|home| {
             integrated_shells(home)
@@ -1096,46 +1114,61 @@ async fn a_harness_typed_in_a_launched_tabs_shell_leaves_the_row_at_its_shells_n
             _ => format!("'{}' sleep-then-exit 3\r", exe.replace('\\', "/")),
         };
         let session = f.state.session(&tab).unwrap();
-        session.write_input(line.into_bytes());
-        let start = Instant::now();
-        while !session
-            .foreground_chain()
-            .is_some_and(|c| c.iter().any(|p| p == "plain-marshell-test"))
-            && start.elapsed() < Duration::from_secs(20)
-        {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        // Its hook says Claude Code runs in the tab, from this process.
         let generation = f.state.registry().generation(&tab).unwrap().to_string();
-        let request = Request::builder()
-            .method("POST")
-            .uri("/v1/hook")
-            .header(header::HOST, format!("127.0.0.1:{PORT}"))
-            .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
-            .header("x-marshell-role", "event")
-            .header("x-marshell-agent", "claude")
-            .header("x-marshell-tab", tab.as_str())
-            .header("x-marshell-generation", generation)
-            .header("x-marshell-version", "0.0.0")
-            .body(Body::from(
-                serde_json::json!({"hook_event_name": "SessionStart", "session_id": "typed"}).to_string(),
-            ))
-            .unwrap();
-        let res = f.app.clone().oneshot(request).await.unwrap();
-        assert_eq!(res.status(), StatusCode::NO_CONTENT);
-        let named = row(&f.app, &tab).await;
-        // No end hook: only the shell's prompt after the typed harness exits can take the name.
-        let start = Instant::now();
-        let mut back = named.clone();
-        while back["harness"] == "claude" && start.elapsed() < Duration::from_secs(20) {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            back = row(&f.app, &tab).await;
+        let mut seen = Vec::new();
+        for (agent, _, start_report) in &harnesses {
+            session.write_input(line.clone().into_bytes());
+            // Until it runs and, where the row reads it (every shell but cmd, whose row reads nothing in front while it
+            // sends no command mark), the watcher has read it in front, as it has by a real harness's start report: a
+            // hook's name is given over what the watcher last read the shell start, and a later reading of another
+            // program takes it (#408).
+            let start = Instant::now();
+            while !(session
+                .foreground_chain()
+                .is_some_and(|c| c.iter().any(|p| p == "plain-marshell-test"))
+                && (profile.family == ShellFamily::Cmd
+                    || row(&f.app, &tab).await["foreground"]["program"] == "plain-marshell-test"))
+                && start.elapsed() < Duration::from_secs(20)
+            {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            // Its hook says the harness runs in the tab, from this process.
+            let request = Request::builder()
+                .method("POST")
+                .uri("/v1/hook")
+                .header(header::HOST, format!("127.0.0.1:{PORT}"))
+                .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+                .header("x-marshell-role", "event")
+                .header("x-marshell-agent", *agent)
+                .header("x-marshell-tab", tab.as_str())
+                .header("x-marshell-generation", generation.as_str())
+                .header("x-marshell-version", "0.0.0")
+                .body(Body::from(start_report.to_string()))
+                .unwrap();
+            let res = f.app.clone().oneshot(request).await.unwrap();
+            let status = res.status();
+            let named = row(&f.app, &tab).await;
+            // No end hook: only the shell's prompt after the typed harness exits can take the name.
+            let start = Instant::now();
+            let mut back = named.clone();
+            while back["harness"] == *agent && start.elapsed() < Duration::from_secs(20) {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                back = row(&f.app, &tab).await;
+            }
+            // The next one is typed at the shell's own prompt.
+            let at_prompt = leftover_prompt(&f, &profile, &tab).await;
+            seen.push((status, named, back, at_prompt));
         }
         stop(&f.state, &tab);
-        assert_eq!(named["harness"], "claude", "{}: {named}", profile.id);
-        assert_eq!(named["name"], "Claude Code", "{}: {named}", profile.id);
-        assert!(back["harness"].is_null(), "{}: {back}", profile.id);
-        assert_eq!(back["name"], profile.name.as_str(), "{}: {back}", profile.id);
+        for ((agent, name, _), (status, named, back, at_prompt)) in harnesses.iter().zip(seen) {
+            let case = format!("{}, {agent}", profile.id);
+            assert_eq!(status, StatusCode::NO_CONTENT, "{case}");
+            assert_eq!(named["harness"], *agent, "{case}: {named}");
+            assert_eq!(named["name"], *name, "{case}: {named}");
+            assert!(back["harness"].is_null(), "{case}: {back}");
+            assert_eq!(back["name"], profile.name.as_str(), "{case}: {back}");
+            assert!(at_prompt, "{case}: no prompt after it");
+        }
     }
 }
 
