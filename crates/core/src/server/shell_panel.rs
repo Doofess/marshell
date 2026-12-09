@@ -116,6 +116,7 @@ impl AppState {
             profile_id,
             subfolder: crate::projects::reported_subfolder(&current, &project),
             current_dir: Some(current),
+            ssh: None,
             cwd,
             project,
             mode: None,

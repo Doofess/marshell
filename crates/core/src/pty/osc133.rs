@@ -35,9 +35,21 @@ pub enum Mark {
 /// what it sent: OSC 7 gives a host and a directory, OSC 3008 may give a user, a host and a directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteReport {
+    /// Which sequence it came in.
+    pub source: RemoteSource,
     pub user: Option<String>,
     pub host: Option<String>,
     pub directory: Option<String>,
+}
+
+/// The sequence a remote report came in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoteSource {
+    /// OSC 7, whose host is not one of this PC's names. A WSL distro with a host name of its own sends this for its
+    /// local directory, so its tab may count that host as its own (`Registry::set_local_host`).
+    FileUri,
+    /// OSC 3008, systemd's context: always remote, whatever host it names.
+    Context,
 }
 
 /// What comes before the secret in a launch line's end mark: a VS Code style property (OSC 633;P), which the terminal
@@ -465,6 +477,7 @@ fn cwd_from_osc7(body: &[u8]) -> Option<Mark> {
         Mark::Cwd(path)
     } else {
         Mark::Remote(RemoteReport {
+            source: RemoteSource::FileUri,
             user: None,
             host: Some(host),
             directory: Some(path),
@@ -480,6 +493,7 @@ fn context_from_osc3008(body: &[u8]) -> Option<Mark> {
     let mut fields = body.split(|&b| b == b';');
     fields.next()?.strip_prefix(b"start=")?;
     let mut report = RemoteReport {
+        source: RemoteSource::Context,
         user: None,
         host: None,
         directory: None,
@@ -550,11 +564,18 @@ fn clean_text(bytes: Vec<u8>) -> Option<String> {
     is_clean(&text).then_some(text)
 }
 
-/// Whether reported text holds no control character (C0, DEL or C1) and is no longer than Windows' longest path
-/// (`MAX_DIRECTORY_UNITS`): the rule for a directory a shell reports, and for one a harness reports
-/// (`Registry::report_harness`).
+/// Whether reported text holds no control character (C0, DEL or C1), no bidi override or isolate character
+/// (`is_bidi_override`) and is no longer than Windows' longest path (`MAX_DIRECTORY_UNITS`): the rule for a directory a
+/// shell reports, and for one a harness reports (`Registry::report_harness`).
 pub fn is_clean(text: &str) -> bool {
-    !text.chars().any(char::is_control) && text.encode_utf16().count() <= MAX_DIRECTORY_UNITS
+    !text.chars().any(|c| c.is_control() || is_bidi_override(c)) && text.encode_utf16().count() <= MAX_DIRECTORY_UNITS
+}
+
+/// A bidi embedding, override or isolate character (U+202A to U+202E, U+2066 to U+2069): one in a name can make it
+/// display as another path (the owner's ruling of 2026-12-08). They are format characters, not control ones. The
+/// zero-width joiner and non-joiner are not among them: real names use them.
+fn is_bidi_override(c: char) -> bool {
+    matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 /// Undoes the shell's escaping: `\\` is a backslash and `\xHH` is the byte HH. Any other
@@ -890,6 +911,7 @@ mod tests {
                     "x".repeat(32_766)
                 ),
                 Mark::Remote(RemoteReport {
+                    source: RemoteSource::Context,
                     user: None,
                     host: None,
                     directory: Some(format!("/{}", "x".repeat(32_766))),
@@ -1094,6 +1116,46 @@ mod tests {
         assert_eq!(scan("\x1b]9;9;C:\\é 日\x07".as_bytes()), [Mark::Cwd("C:\\é 日".into())]);
     }
 
+    /// The owner's ruling of 2026-12-08: a directory holding a bidi override or isolate character (U+202A to U+202E,
+    /// U+2066 to U+2069) could display as another path, so it is no report, in every form a shell sends it. A zero-width
+    /// joiner or non-joiner stays: real names use them.
+    #[test]
+    fn a_directory_holding_a_bidi_override_or_isolate_is_no_report() {
+        for bidi in [
+            '\u{202a}', '\u{202b}', '\u{202c}', '\u{202d}', '\u{202e}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}',
+        ] {
+            let dir = format!("C:\\a{bidi}b");
+            assert!(scan(format!("\x1b]9;9;{dir}\x07").as_bytes()).is_empty(), "{bidi:?}");
+            let encoded: String = bidi.to_string().bytes().map(|b| format!("%{b:02X}")).collect();
+            assert!(
+                scan(format!("\x1b]7;file:///a{encoded}b\x07").as_bytes()).is_empty(),
+                "{bidi:?}"
+            );
+            assert!(
+                scan(format!("\x1b]7;file://far{encoded}/a\x07").as_bytes()).is_empty(),
+                "{bidi:?}"
+            );
+            assert!(
+                scan(format!("\x1b]3008;start=1;cwd=/a{bidi}b\x07").as_bytes()).is_empty(),
+                "{bidi:?}"
+            );
+            assert!(
+                scan(format!("\x1b]3008;start=1;user=a{bidi};cwd=/a\x07").as_bytes()).is_empty(),
+                "{bidi:?}"
+            );
+            assert!(!is_clean(&dir), "{bidi:?}");
+        }
+        // The characters on either side of each range are names' own.
+        for kept in ['\u{200c}', '\u{200d}', '\u{2029}', '\u{202f}', '\u{2065}', '\u{206a}'] {
+            let dir = format!("C:\\a{kept}b");
+            assert_eq!(
+                scan(format!("\x1b]9;9;{dir}\x07").as_bytes()),
+                [Mark::Cwd(dir.clone())],
+                "{kept:?}"
+            );
+        }
+    }
+
     #[test]
     fn osc_7_on_this_pc_gives_the_decoded_path() {
         assert_eq!(
@@ -1146,6 +1208,7 @@ mod tests {
         assert_eq!(
             osc3008(units - 1),
             [Mark::Remote(RemoteReport {
+                source: RemoteSource::Context,
                 user: None,
                 host: None,
                 directory: Some(format!("/{}", x(units - 1))),

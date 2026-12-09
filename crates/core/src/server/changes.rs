@@ -438,6 +438,7 @@ mod tests {
             profile_id: "p".into(),
             cwd: text.clone(),
             current_dir: None,
+            ssh: None,
             project: text,
             subfolder: String::new(),
             mode: None,
