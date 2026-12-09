@@ -420,8 +420,9 @@ async fn an_ssh_in_front_of_an_attesting_shell_keeps_the_tab_running_whatever_it
     let (_, before) = listed(&app, &tab).await;
     type_line(&st, &tab, &format!("./{SSH}.exe -p 2200 me@box.example\r"));
 
-    // The remote side prints once it has "logged in", after the row shows the `ssh`: a remote folder report that comes
-    // before that is nobody's (`report_unattested`).
+    // The remote side prints once it has "logged in", after the row shows the `ssh`, so its folder report reaches the
+    // row directly. One that came before, after the `ssh` started, would reach it too, as the hint the row takes once it
+    // shows the `ssh` (`report_unattested`); this test waits so that it checks the direct path.
     let dir = &before["current_dir"];
     until_row_in(&app, &tab, dir, "the ssh row", |r| r.get("ssh").is_some()).await;
     release(&scratch);
