@@ -57,6 +57,8 @@ pub enum Refusal {
     NotAtPrompt,
     /// The program didn't ask for bracketed paste.
     NoPaste,
+    /// The system clock was set since the shell's prompt, so start times can't be compared with it.
+    Clock,
     /// Something was typed into the terminal since the shell last ran a command (its last attested C): it may still be
     /// on the line, and Marshell's Enter would run it.
     Typed,
@@ -89,6 +91,7 @@ impl Refusal {
             Refusal::Harness => "A harness runs in the terminal.".into(),
             Refusal::NotAtPrompt => "The shell isn't at its prompt.".into(),
             Refusal::NoPaste => "The shell doesn't take a bracketed paste.".into(),
+            Refusal::Clock => "The PC's clock changed since the shell's prompt.".into(),
             Refusal::Typed => "Text typed in the terminal hasn't run yet.".into(),
             Refusal::Unreadable => "Marshell can't tell what runs in the terminal.".into(),
             Refusal::Started => "A program runs in the terminal.".into(),
@@ -191,6 +194,21 @@ fn check_shell(
     let Some(prompt_at) = reading.prompt_at else {
         return Err(Refusal::NotAtPrompt);
     };
+    // Every time compared below is on the system clock, which can be set: if it moved since the prompt or the first
+    // attested mark (it disagrees with the monotonic clock by more than the margin), a program started since could carry
+    // a start from before them.
+    let in_step = |wall_at: SystemTime, mono: Option<Duration>| {
+        let wall = reading.read_at.duration_since(wall_at).ok();
+        wall.zip(mono)
+            .is_some_and(|(wall, mono)| wall.abs_diff(mono) <= STARTED_MARGIN)
+    };
+    if !in_step(prompt_at, reading.since_prompt)
+        || reading
+            .attested_at
+            .is_some_and(|first| !in_step(first, reading.since_attested))
+    {
+        return Err(Refusal::Clock);
+    }
     if !reading.bracketed {
         return Err(Refusal::NoPaste);
     }
@@ -365,10 +383,14 @@ mod tests {
         SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000 + secs)
     }
 
+    /// Read at `at(20)`, the shell's first attested mark at `at(0)`, both clocks in step.
     fn reading(prompt_at: Option<SystemTime>) -> PromptReading {
         PromptReading {
             prompt_at,
             attested_at: Some(at(0)),
+            read_at: at(20),
+            since_prompt: prompt_at.map(|p| at(20).duration_since(p).unwrap()),
+            since_attested: Some(Duration::from_secs(20)),
             bracketed: true,
             exited: false,
             frozen: false,
@@ -586,6 +608,7 @@ mod tests {
     fn only_the_shells_own_start_is_exempt_at_its_first_prompt() {
         let first = PromptReading {
             attested_at: Some(at(10)),
+            since_attested: Some(Duration::from_secs(10)),
             ..reading(Some(at(10)))
         };
         let bash = |processes: &[Process]| Tree {
@@ -669,6 +692,53 @@ mod tests {
                 Err(Refusal::Unreadable),
                 "{others:?}"
             );
+        }
+    }
+
+    /// Review finding 6: every time the check compares is on the system clock, which can be set. If it moved since the
+    /// shell's prompt or its first attested mark (the wall clock and the monotonic one disagree by more than the
+    /// margin), a program started since could carry a start before the prompt, so the write is refused.
+    #[test]
+    fn a_clock_set_since_the_prompt_is_refused() {
+        let tree = [process(7, "notepad", Some(at(1)))];
+        let check = |r: &PromptReading| check_shell(r, Some(&shell_of(&tree)), &no_ssh);
+        let prompt = reading(Some(at(10)));
+        assert_eq!(check(&prompt), Ok(()));
+        // Within the margin: the two clocks read a moment apart.
+        let near = PromptReading {
+            since_prompt: Some(Duration::from_secs(10) + STARTED_MARGIN / 2),
+            ..prompt
+        };
+        assert_eq!(check(&near), Ok(()));
+        let set = [
+            // Set back: 10 s by the wall clock, a minute really.
+            PromptReading {
+                since_prompt: Some(Duration::from_secs(70)),
+                ..prompt
+            },
+            // Set forward.
+            PromptReading {
+                since_prompt: Some(Duration::from_secs(2)),
+                ..prompt
+            },
+            // Set back past the prompt itself.
+            PromptReading {
+                read_at: at(5),
+                ..prompt
+            },
+            // Set since the first attested mark.
+            PromptReading {
+                since_attested: Some(Duration::from_secs(80)),
+                ..prompt
+            },
+            // A monotonic time missing.
+            PromptReading {
+                since_prompt: None,
+                ..prompt
+            },
+        ];
+        for r in set {
+            assert_eq!(check(&r), Err(Refusal::Clock), "{r:?}");
         }
     }
 

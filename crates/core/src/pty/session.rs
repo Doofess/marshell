@@ -80,6 +80,13 @@ pub struct PromptReading {
     pub prompt_at: Option<SystemTime>,
     /// When the core read the shell's first attested mark (`Mark::Attested`). None before it.
     pub attested_at: Option<SystemTime>,
+    /// The system clock when this reading was taken: with `since_prompt` and `since_attested`, it tells whether the
+    /// clock was set since the marks were read, which would move every start time against them.
+    pub read_at: SystemTime,
+    /// How long since `prompt_at`, on the monotonic clock.
+    pub since_prompt: Option<Duration>,
+    /// How long since `attested_at`, on the monotonic clock.
+    pub since_attested: Option<Duration>,
     /// The program asked for bracketed paste (DECSET 2004).
     pub bracketed: bool,
     pub exited: bool,
@@ -307,8 +314,12 @@ struct CommandTrack {
     /// When the core read the A that put `state` at Prompt, on the system clock (#411). Cleared by a C and by the
     /// shell's first attested mark.
     prompt_at: Option<SystemTime>,
+    /// `prompt_at` on the monotonic clock, read with it.
+    prompt_mono: Option<Instant>,
     /// When the core read the shell's first attested mark (#411): what started before it is the shell's own start.
     attested_at: Option<SystemTime>,
+    /// `attested_at` on the monotonic clock, read with it.
+    attested_mono: Option<Instant>,
 }
 
 impl CommandTrack {
@@ -706,6 +717,7 @@ impl Session {
                     if *mark == Mark::PromptStart {
                         track.state = ShellState::Prompt;
                         track.prompt_at = Some(SystemTime::now());
+                        track.prompt_mono = Some(Instant::now());
                     }
                 }
                 Mark::CommandStart => {}
@@ -714,6 +726,7 @@ impl Session {
                 Mark::Attested => {
                     track.attested = true;
                     track.attested_at = Some(SystemTime::now());
+                    track.attested_mono = Some(Instant::now());
                     track.state = ShellState::Unknown;
                     track.prompt_at = None;
                     track.ever_executed = false;
@@ -877,6 +890,9 @@ impl Session {
                 .prompt_at
                 .filter(|_| track.attested && track.state == ShellState::Prompt),
             attested_at: track.attested_at,
+            read_at: SystemTime::now(),
+            since_prompt: track.prompt_mono.map(|at| at.elapsed()),
+            since_attested: track.attested_mono.map(|at| at.elapsed()),
             bracketed: self.bracketed_paste(),
             exited: self.exited.load(Ordering::SeqCst),
             frozen: self.is_frozen(),
