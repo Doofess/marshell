@@ -173,6 +173,22 @@ pub(crate) fn started_at(pid: u32) -> Option<std::time::SystemTime> {
     }
 }
 
+/// Whether process `pid` runs on the same console as process `root` (a tab's shell), or `None` where that can't be told
+/// (either is gone, can't be opened, or has no console). On Windows a program started in another window
+/// (`Start-Process`, a PowerShell background job) is its shell's child on a console of its own. Elsewhere the chain read
+/// is the terminal's foreground process group, on the terminal by definition: always the same. Blocking.
+pub(crate) fn same_console(root: u32, pid: u32) -> Option<bool> {
+    #[cfg(windows)]
+    {
+        Some(proctree::console_host(root)? == proctree::console_host(pid)?)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (root, pid);
+        Some(true)
+    }
+}
+
 /// The program file process `pid` runs, or `None` where it cannot be read (the process is gone, runs as another user,
 /// or the platform keeps none). Blocking.
 pub(crate) fn image_path(pid: u32) -> Option<std::path::PathBuf> {

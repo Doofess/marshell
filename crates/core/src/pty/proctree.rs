@@ -267,6 +267,39 @@ pub(super) fn started_at(pid: u32) -> Option<std::time::SystemTime> {
     std::time::SystemTime::UNIX_EPOCH.checked_add(span)
 }
 
+/// The console host (conhost or OpenConsole) of the console process `pid` is attached to, by its pid: two processes on
+/// one console have the same. `None` if it is gone, cannot be opened, or has no console. Blocking.
+///
+/// `NtQueryInformationProcess` with `ProcessConsoleHostProcess` (class 49, a `ULONG_PTR` whose two low bits are flags),
+/// which needs only `PROCESS_QUERY_LIMITED_INFORMATION`. The class is not in the Windows SDK's headers nor in
+/// windows-sys: its number and meaning are System Informer's `phnt` (`ntpsapi.h`), and its
+/// `PhGetProcessConsoleHostProcessId` reads it this way. Windows 7 on.
+pub(super) fn console_host(pid: u32) -> Option<u32> {
+    use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, PROCESSINFOCLASS};
+    const PROCESS_CONSOLE_HOST_PROCESS: PROCESSINFOCLASS = 49;
+
+    // SAFETY: the result is checked; the handle is closed by `Owned` on every path.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return None;
+    }
+    let handle = Owned(handle);
+    let mut host: usize = 0;
+    let mut returned: u32 = 0;
+    // SAFETY: `host` is a writable `usize`, the size given; `returned` is a valid u32.
+    let status = unsafe {
+        NtQueryInformationProcess(
+            handle.0,
+            PROCESS_CONSOLE_HOST_PROCESS,
+            (&raw mut host).cast(),
+            size_of::<usize>() as u32,
+            &mut returned,
+        )
+    };
+    let host = u32::try_from(host & !3).ok()?;
+    (status >= 0 && host != 0).then_some(host)
+}
+
 /// The program file process `pid` runs, or `None` if it is gone or cannot be opened. Blocking.
 pub(super) fn image_path(pid: u32) -> Option<std::path::PathBuf> {
     use std::os::windows::ffi::OsStringExt;
@@ -384,6 +417,43 @@ mod tests {
         // This test run started within the hour.
         assert!(now.duration_since(started).unwrap() < std::time::Duration::from_secs(3600));
         assert_eq!(started_at(u32::MAX - 1), None);
+    }
+
+    /// A program started on a console of its own (here a hidden one, `CREATE_NO_WINDOW`, so no window opens; a
+    /// `Start-Process` gets a visible one) is on another console than its parent's, and what it runs shares its console.
+    #[test]
+    fn console_host_tells_a_process_on_another_console() {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut child = std::process::Command::new("cmd.exe")
+            .args(["/d", "/c", "ping -n 4 127.0.0.1 >nul"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        // Its ping, once cmd has started it.
+        let start = std::time::Instant::now();
+        let ping = loop {
+            let found = processes()
+                .unwrap()
+                .into_iter()
+                .find(|(_, parent, exe)| *parent == child.id() && exe.eq_ignore_ascii_case("ping.exe"));
+            if let Some((pid, _, _)) = found {
+                break pid;
+            }
+            assert!(start.elapsed() < std::time::Duration::from_secs(10), "no ping");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        let own = console_host(child.id());
+        assert!(own.is_some());
+        assert_eq!(console_host(ping), own, "a child shares its parent's console");
+        // This test's own console, if it has one, is another.
+        assert_ne!(console_host(std::process::id()), own);
+        assert_eq!(console_host(u32::MAX - 1), None);
+        let _ = child.kill();
+        let _ = child.wait();
     }
 
     #[test]

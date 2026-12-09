@@ -172,9 +172,14 @@ pub(crate) struct SshProcess {
 /// line (`argv(at)`): an `ssh` program (`is_ssh`), or a `wsl.exe` whose command is `ssh`. Only the first counts: with
 /// `-J` the `ssh` below it is the jump host's helper. None when there is none, when the first one's command line can't be
 /// read, and when it opens no remote shell (`Command::interactive`): `git push`'s `ssh` is not a remote tab.
+///
+/// None too when that `ssh` doesn't run on the tab's own console (`on_tabs_console`, by pid): one started in another
+/// window (`Start-Process ssh box`, or a PowerShell background job's `ssh box &`) is the shell's child, and the newest,
+/// but the person types into another console, and its remote shell's reports never reach the tab.
 pub(crate) fn first_ssh(
     chain: &[(u32, String)],
     is_ssh: &dyn Fn(&str) -> bool,
+    on_tabs_console: &dyn Fn(u32) -> bool,
     mut argv: impl FnMut(usize) -> Option<Vec<String>>,
 ) -> Option<SshProcess> {
     for (at, (pid, name)) in chain.iter().enumerate() {
@@ -192,6 +197,10 @@ pub(crate) fn first_ssh(
         } else {
             continue;
         };
+        // What runs below it shares its console: nothing further down is the tab's either.
+        if !on_tabs_console(*pid) {
+            return None;
+        }
         let command = command_of(&words);
         return command.interactive.then(|| SshProcess {
             pid: *pid,
@@ -413,6 +422,11 @@ mod tests {
         }
     }
 
+    /// Every process is on the tab's own console.
+    fn tabs(_: u32) -> bool {
+        true
+    }
+
     fn chain(items: &[(u32, &str)]) -> Vec<(u32, String)> {
         items.iter().map(|(pid, name)| (*pid, name.to_string())).collect()
     }
@@ -436,6 +450,7 @@ mod tests {
         let found = first_ssh(
             &jump,
             &is_ssh,
+            &tabs,
             lines(
                 &jump,
                 &[
@@ -449,18 +464,46 @@ mod tests {
         assert_eq!(found.target, Some(target(Some("me"), "box", None)));
         // Below another program, as typed into a nested shell.
         let nested = chain(&[(5, "pwsh"), (6, "ssh")]);
-        let found = first_ssh(&nested, &is_ssh, lines(&nested, &[(5, "pwsh"), (6, "ssh box")])).unwrap();
+        let found = first_ssh(&nested, &is_ssh, &tabs, lines(&nested, &[(5, "pwsh"), (6, "ssh box")])).unwrap();
         assert_eq!(found.pid, 6);
         // `git push` runs an ssh with a command: no ssh tab, and its own children are not looked at.
         let push = chain(&[(20, "git"), (21, "ssh")]);
         let git_ssh = "ssh -o SendEnv=GIT_PROTOCOL git@github.com git-receive-pack 'x'";
-        assert_eq!(first_ssh(&push, &is_ssh, lines(&push, &[(21, git_ssh)])), None);
+        assert_eq!(first_ssh(&push, &is_ssh, &tabs, lines(&push, &[(21, git_ssh)])), None);
         // An ssh whose command line can't be read is not taken for one: nothing says what it runs.
         let hidden = chain(&[(30, "ssh")]);
-        assert_eq!(first_ssh(&hidden, &is_ssh, |_| None), None);
+        assert_eq!(first_ssh(&hidden, &is_ssh, &tabs, |_| None), None);
         // No ssh at all, and a name that only starts like it.
         let other = chain(&[(40, "ssh-agent"), (41, "node")]);
-        assert_eq!(first_ssh(&other, &is_ssh, lines(&other, &[(40, "ssh-agent -s")])), None);
+        assert_eq!(
+            first_ssh(&other, &is_ssh, &tabs, lines(&other, &[(40, "ssh-agent -s")])),
+            None
+        );
+    }
+
+    /// Round 2's Important 2: an `ssh` started in another window (`Start-Process ssh box`, or a PowerShell background
+    /// job's, `ssh box &`) is the shell's child, but not the tab's: it runs on another console. Nor is anything below it.
+    #[test]
+    fn an_ssh_on_another_console_is_not_the_tabs() {
+        let is_ssh = |name: &str| name == "ssh";
+        let started = chain(&[(6, "ssh")]);
+        let elsewhere = |pid: u32| pid != 6;
+        assert_eq!(
+            first_ssh(&started, &is_ssh, &elsewhere, lines(&started, &[(6, "ssh box")])),
+            None
+        );
+        // A background job's own pwsh runs it, on its hidden console.
+        let job = chain(&[(5, "pwsh"), (6, "ssh")]);
+        let job_console = |pid: u32| pid != 5 && pid != 6;
+        assert_eq!(
+            first_ssh(&job, &is_ssh, &job_console, lines(&job, &[(6, "ssh box")])),
+            None
+        );
+        // The same chain on the tab's console is its own.
+        assert_eq!(
+            first_ssh(&job, &is_ssh, &tabs, lines(&job, &[(6, "ssh box")])).map(|s| s.pid),
+            Some(6)
+        );
     }
 
     /// A host or user that can't be shown (a control or bidi override character) is no target, or is left out.
@@ -468,9 +511,9 @@ mod tests {
     fn a_target_that_cannot_be_shown_is_dropped() {
         let is_ssh = |name: &str| name == "ssh";
         let one = chain(&[(70, "ssh")]);
-        let found = first_ssh(&one, &is_ssh, lines(&one, &[(70, "ssh bo\u{202e}x")])).unwrap();
+        let found = first_ssh(&one, &is_ssh, &tabs, lines(&one, &[(70, "ssh bo\u{202e}x")])).unwrap();
         assert_eq!(found.target, None);
-        let found = first_ssh(&one, &is_ssh, lines(&one, &[(70, "ssh m\u{7}e@box")])).unwrap();
+        let found = first_ssh(&one, &is_ssh, &tabs, lines(&one, &[(70, "ssh m\u{7}e@box")])).unwrap();
         assert_eq!(found.target, Some(target(None, "box", None)));
     }
 
@@ -486,8 +529,8 @@ mod tests {
         ] {
             // wsl.exe starts a second wsl.exe with the same words.
             let pair = chain(&[(50, "wsl"), (51, "wsl")]);
-            let found =
-                first_ssh(&pair, &is_ssh, lines(&pair, &[(50, line), (51, line)])).unwrap_or_else(|| panic!("{line}"));
+            let found = first_ssh(&pair, &is_ssh, &tabs, lines(&pair, &[(50, line), (51, line)]))
+                .unwrap_or_else(|| panic!("{line}"));
             assert_eq!(found.pid, 50, "{line}");
             assert_eq!(found.target.map(|t| t.host), Some("box".to_string()), "{line}");
         }
@@ -500,7 +543,11 @@ mod tests {
             "wsl --bogus ssh box",
         ] {
             let one = chain(&[(60, "wsl")]);
-            assert_eq!(first_ssh(&one, &is_ssh, lines(&one, &[(60, line)])), None, "{line}");
+            assert_eq!(
+                first_ssh(&one, &is_ssh, &tabs, lines(&one, &[(60, line)])),
+                None,
+                "{line}"
+            );
         }
     }
 }

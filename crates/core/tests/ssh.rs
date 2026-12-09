@@ -269,6 +269,39 @@ async fn a_remote_report_before_the_first_sighting_never_moves_the_tab() {
     stop(&st, &tab);
 }
 
+/// Round 2's Important 2: an `ssh` the tab's program started in another window (`Start-Process ssh box`; here on a
+/// hidden console, so no window opens) is its child, but not the tab's: the row never shows it.
+#[tokio::test]
+async fn an_ssh_started_on_another_console_is_not_the_tabs() {
+    let scratch = scratch();
+    let command = [
+        env!("CARGO_BIN_EXE_fake-agent").to_string(),
+        "hidden".into(),
+        scratch.stand_in(),
+        "-p".into(),
+        "2200".into(),
+        "me@box.example".into(),
+    ]
+    .to_vec();
+    let st = state_with(&scratch, profile_running(command, &remote_reports(), 4000, None));
+    let app = router(st.clone());
+    let tab = open(&app, scratch.folder.path()).await;
+
+    let start = Instant::now();
+    while scratch.runs().is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(15), "the stand-in never ran");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    // Two readings of the watcher, at least, while it runs.
+    let seen = Instant::now();
+    while seen.elapsed() < Duration::from_millis(2500) {
+        let (_, row) = listed(&app, &tab).await;
+        assert!(row.get("ssh").is_none(), "{row}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    stop(&st, &tab);
+}
+
 /// The owner's ruling of 2026-12-08: a tab whose own program is `ssh` (a profile with the command `ssh me@box`) is an
 /// SSH tab like one whose shell runs it: the same typed target, the same remote directory, and both go when it ends.
 #[tokio::test]

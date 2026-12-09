@@ -24,6 +24,8 @@
 //!   fake-agent capture-input <f>   read stdin raw, turn bracketed paste on (2004h), append every byte read to <f>
 //!   fake-agent capture-input-plain <f>  like capture-input, but never turns bracketed paste on; prints "plain-ready"
 //!   ssh-marshell-test <ssh args>   a copy under that name stands in for `ssh` (see `fake_ssh`)
+//!   fake-agent hidden <program> <args>  run <program> on a console of its own with no window (Windows'
+//!                                  CREATE_NO_WINDOW), as `Start-Process` runs one in another window; wait for it
 //!   fake-agent mcp <mode>        an MCP server over stdio, as the Doctor's probe meets it: ok (a banner line, a
 //!                                  request to the client, two pages of tools; with FAKE_MCP_ECHO set it reports its
 //!                                  environment's names as its instructions), notools, silent, exit3, garbage,
@@ -262,6 +264,22 @@ fn main() {
     }
     match args.first().map(String::as_str) {
         Some("print") => writeln!(out, "{}", args[1..].join(" ")).unwrap(),
+        Some("hidden") => {
+            let mut program = std::process::Command::new(&args[1]);
+            program
+                .args(&args[2..])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                // No window ever opens on the desktop: the console it gets is hidden.
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                program.creation_flags(CREATE_NO_WINDOW);
+            }
+            program.status().unwrap();
+        }
         Some("echo") => {
             for line in std::io::stdin().lock().lines() {
                 let line = line.unwrap();

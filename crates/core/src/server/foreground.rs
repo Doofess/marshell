@@ -199,10 +199,10 @@ async fn tick(st: &AppState, pending: &mut Option<(String, u64, Instant)>, check
                 let (reading, watch, ssh) = match look(prompt, shows_ssh, check) {
                     Look::Nothing => (Some(None), None, SshReading::NotRead),
                     Look::Whole => {
-                        let read = read(&agents, &session, &is_ssh);
+                        let read = read(&agents, &session, &is_ssh, prompt);
                         (read.reading, read.watch, read.ssh)
                     }
-                    Look::ForSsh => match read(&agents, &session, &is_ssh) {
+                    Look::ForSsh => match read(&agents, &session, &is_ssh, prompt) {
                         read @ Read {
                             ssh: SshReading::Found(_),
                             ..
@@ -360,8 +360,9 @@ struct Read {
 }
 
 /// Reads the session's process chain, the deepest process's arguments, a `node`'s where it may be the agent, an `ssh`'s
-/// (`is_ssh` names its program) or a `wsl`'s where it may run one, and the reported command line. Blocking.
-fn read(agents: &Agents, session: &Session, is_ssh: &dyn Fn(&str) -> bool) -> Read {
+/// (`is_ssh` names its program) or a `wsl`'s where it may run one, and the reported command line. `at_prompt`: the
+/// shell's marks put it at its prompt. Blocking.
+fn read(agents: &Agents, session: &Session, is_ssh: &dyn Fn(&str) -> bool, at_prompt: bool) -> Read {
     let pids = session.foreground_chain_pids();
     let chain: Option<Vec<String>> = pids.as_ref().map(|c| c.iter().map(|(_, name)| name.clone()).collect());
     let deepest = pids.as_ref().and_then(|c| c.len().checked_sub(1));
@@ -385,10 +386,15 @@ fn read(agents: &Agents, session: &Session, is_ssh: &dyn Fn(&str) -> bool) -> Re
     let reading = foreground_of(agents, chain.as_deref(), session.command_line(), &mut argv_at);
     // A harness in front is the tab's, whatever it runs: its `ssh` is not the tab's.
     let root = session.pid();
+    // The tab's own program is on its console by definition; any other is asked.
+    let on_tabs = |pid: u32| match root {
+        Some(root) if root != pid => on_tabs_console(crate::pty::same_console(root, pid), at_prompt),
+        _ => true,
+    };
     let ssh = match (&pids, &reading) {
         (None, _) => SshReading::Unreadable,
         (Some(_), Some(Some(Foreground { agent: Some(_), .. }))) => SshReading::Absent,
-        (Some(pids), _) => first_ssh(&with_root(root, pids), is_ssh, |at| match root {
+        (Some(pids), _) => first_ssh(&with_root(root, pids), is_ssh, &on_tabs, |at| match root {
             Some(root) if at == 0 => process_argv(root),
             Some(_) => argv_at(at - 1),
             None => argv_at(at),
@@ -404,6 +410,13 @@ fn read(agents: &Agents, session: &Session, is_ssh: &dyn Fn(&str) -> bool) -> Re
         _ => watch_of_reading(argv.as_deref(), chain.as_deref()),
     };
     Read { reading, watch, ssh }
+}
+
+/// Whether a process the reading found runs on the tab's own console: `same`, whether it shares the tab's shell's
+/// console (`pty::same_console`). Where that can't be told, only while a command runs (`at_prompt` false): at the
+/// prompt a child is not the foreground, and one in another window would take the tab over.
+fn on_tabs_console(same: Option<bool>, at_prompt: bool) -> bool {
+    same.unwrap_or(!at_prompt)
 }
 
 /// The chain `first_ssh` reads: the tab's own program (`root`, named by its program file) first, then the chain in front
@@ -475,6 +488,16 @@ mod tests {
         assert!(!at_prompt(false, false));
         assert_eq!(look(true, false, false), Look::Nothing);
         assert_eq!(look(false, false, false), Look::Whole);
+    }
+
+    /// An `ssh` whose console can't be told counts as the tab's only while a command runs: at the prompt a child is not
+    /// the foreground, so one that may be in another window is not taken.
+    #[test]
+    fn an_ssh_whose_console_cannot_be_told_is_not_the_tabs_at_the_prompt() {
+        assert!(on_tabs_console(Some(true), true));
+        assert!(!on_tabs_console(Some(false), false));
+        assert!(on_tabs_console(None, false));
+        assert!(!on_tabs_console(None, true));
     }
 
     /// A row showing an `ssh` is read whole at its prompt: the remote shell's prompt marks put it there.
