@@ -577,6 +577,87 @@ async fn a_conversation_open_in_a_console_is_not_resumed_or_opened_again() {
     );
 }
 
+/// The refusal when a hook-reported transcript is reached through a link the file guard refuses.
+const LINKED_CONVERSATION: &str =
+    "Marshell won't open this conversation: its file is reached through a link to a network location.";
+
+/// A new folder under `dir` reached through a chain of 45 junctions, past the file guard's 40 hops: the guard refuses
+/// every path through it as it refuses a link to `\\host\share`, while Windows still follows it to a local folder, so
+/// a test never reaches the network. A junction needs no privilege, so the test never skips.
+#[cfg(windows)]
+fn refused_link_chain(dir: &Path) -> PathBuf {
+    let real = dir.join("real");
+    std::fs::create_dir(&real).unwrap();
+    let mut next = real;
+    for hop in (0..45).rev() {
+        let link = dir.join(format!("j{hop}"));
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&next)
+            .output()
+            .is_ok_and(|o| o.status.success());
+        assert!(made, "mklink /J {}", link.display());
+        next = link;
+    }
+    next
+}
+
+/// The transcript path came from a hook (ADR 0008). When the file guard refuses a link on its way, the tab's Resume,
+/// Restart and "Open in system terminal" refuse with the true reason, and none starts a blank conversation in its place
+/// (the owner's ruling 1 on #437). Claude's, which Marshell may hold a copy of, and Codex's, which it never does.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_conversation_reached_through_a_refused_link_is_refused_with_its_reason() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let links = tempfile::tempdir().unwrap();
+    let st = state(home.path());
+    let app = router(st.clone());
+    let chained = refused_link_chain(links.path());
+
+    for (agent, session, file) in [
+        ("claude", "sess-l1", "sess-l1.jsonl".to_string()),
+        (
+            "codex",
+            "cdx-l1",
+            "rollout-2026-01-01T00-00-00-cdx-l1.jsonl".to_string(),
+        ),
+    ] {
+        let tab = start(&app, Some(agent), work.path(), json!({})).await;
+        let transcript = chained.join(&file);
+        note(&st, agent, &tab, session, &transcript, work.path(), true);
+        // Windows follows the chain, so without the guard the conversation would resume by id.
+        assert!(transcript.is_file());
+        end_tab(&st, &tab).await;
+
+        let (status, body) = post_json(&app, &format!("/v1/sessions/{tab}/resume"), resume_body()).await;
+        assert_eq!(
+            (status, reason(&body)),
+            (StatusCode::CONFLICT, LINKED_CONVERSATION),
+            "{agent} Resume"
+        );
+        let restart = json!({"mode": "manual", "cols": 80, "rows": 24});
+        let (status, body) = post_json(&app, &format!("/v1/sessions/{tab}/restart"), restart).await;
+        assert_eq!(
+            (status, reason(&body)),
+            (StatusCode::CONFLICT, LINKED_CONVERSATION),
+            "{agent} Restart"
+        );
+        let (status, body) = post(&app, &format!("/v1/sessions/{tab}/open-outside")).await;
+        assert_eq!(
+            (status, reason(&body)),
+            (StatusCode::CONFLICT, LINKED_CONVERSATION),
+            "{agent} open"
+        );
+        assert!(!opened(work.path()), "{agent}: no console opened");
+        assert!(
+            st.session(&tab).is_some_and(|s| s.has_exited()),
+            "{agent}: the tab was not started again"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_conversation_opened_from_history_is_held_by_its_console() {
     let home = tempfile::tempdir().unwrap();

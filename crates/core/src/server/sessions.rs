@@ -1377,6 +1377,10 @@ pub(super) fn cannot_start_again(st: &AppState, info: &SessionInfo) -> Option<St
 /// The refusal when Marshell holds a copy of the tab's Claude conversation but Claude's transcript file is gone.
 pub(super) const NO_CONVERSATION: &str = "Claude Code no longer has this conversation, so it can't be resumed.";
 
+/// The refusal when the transcript path a hook reported is reached through a link the file guard refuses (ADR 0008).
+pub(super) const LINKED_CONVERSATION: &str =
+    "Marshell won't open this conversation: its file is reached through a link to a network location.";
+
 /// What a Resume or Restart starts.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Resume {
@@ -1403,11 +1407,12 @@ impl Resume {
 
 /// Which conversation a Resume or Restart of `tab` should pick up, from the sessions index: the tab's latest
 /// conversation of its own agent. It never falls back to another conversation: `Err(message)` means Marshell
-/// had this one and Claude has lost it.
+/// had this one and Claude has lost it, or won't open it.
 /// - A recognised harness: `Resume::Fresh`, its plain command.
 /// - No row of the tab's agent, a row that fails the id and path check, or an own agent: `Resume::Last`.
-/// - The transcript (Codex's rollout, agy's `transcript_full.jsonl`) is a file: `Resume::Session(id)`. A path through
-///   a link the file guard refuses counts as missing, and nothing follows it.
+/// - The transcript path passes through a link the file guard refuses: `Err(LINKED_CONVERSATION)`, and nothing
+///   follows it.
+/// - The transcript (Codex's rollout, agy's `transcript_full.jsonl`) is a file: `Resume::Session(id)`.
 /// - Claude's transcript is missing and Marshell holds an archive of it: `Err`, the conversation is lost.
 /// - Claude's transcript is missing and there is no archive: the session never wrote anything (Claude may create
 ///   the file only at the first message, after the SessionStart that indexed it), so `Resume::Fresh`.
@@ -1441,9 +1446,12 @@ pub(super) fn resume_session(st: &AppState, tab: &str, agent: Option<&str>) -> R
         return Ok(Resume::Last);
     }
     // The path came from a hook (ADR 0008): a link on its way that leads to a network share is refused before
-    // `is_file` would follow it, and the transcript then counts as missing.
+    // `is_file` would follow it. Nothing starts in its place, not even a blank conversation: the refusal says why.
     let transcript = std::path::Path::new(&meta.transcript_path);
-    if !super::links_refused(transcript) && transcript.is_file() {
+    if super::links_refused(transcript) {
+        return Err(LINKED_CONVERSATION);
+    }
+    if transcript.is_file() {
         return Ok(Resume::Session(meta.session_id));
     }
     // Marshell keeps no copy of an agy transcript either; agy writes the file from the first prompt.
@@ -2204,11 +2212,12 @@ mod tests {
         // Windows follows the chain, so without the guard the conversation would resume by id.
         assert!(transcript.is_file());
         note_session(&st, "t1", "abc-1", &transcript);
-        // Refused counts as gone: with no copy a fresh start, never `--continue`, which could pick up another one.
-        assert_eq!(resume_session(&st, "t1", Some("claude")), Ok(Resume::Fresh));
+        // Refused with its own reason, with or without a copy: never a blank conversation, and never `--continue`,
+        // which could pick up another one.
+        assert_eq!(resume_session(&st, "t1", Some("claude")), Err(LINKED_CONVERSATION));
         let meta = st.history().latest_for_tab("t1").unwrap();
         crate::history::archive::copy_bytes(home.path(), &meta, b"{}\n").unwrap();
-        assert_eq!(resume_session(&st, "t1", Some("claude")), Err(NO_CONVERSATION));
+        assert_eq!(resume_session(&st, "t1", Some("claude")), Err(LINKED_CONVERSATION));
     }
 
     #[test]
