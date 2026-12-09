@@ -550,9 +550,16 @@ fn node_script(argv: &[String]) -> Option<&str> {
 ///   or `...\qwen-code\lib\cli.js`, where the launcher's path may hold `bin\..\`).
 /// - Claude Code: the npm package's `...\@anthropic-ai\claude-code\cli.js`, which the `claude` shim runs in Git Bash or cmd.
 ///
-/// A typed `qwen` or `claude` is named by the program itself; this is for the node processes below it.
+/// A typed `qwen` or `claude` is named by the program itself; this is for the node processes below it. The watcher reads
+/// it through `agent_of_runtime`.
+#[cfg(test)]
 pub(crate) fn agent_of_node_argv(argv: &[String]) -> Option<&'static str> {
-    let parts = script_parts(node_script(argv)?);
+    agent_of_script_path(node_script(argv)?)
+}
+
+/// `agent_of_node_argv`'s rule for the script a runtime runs.
+fn agent_of_script_path(script: &str) -> Option<&'static str> {
+    let parts = script_parts(script);
     if is_qwen_script(&parts) {
         Some("qwen")
     } else if is_claude_script(&parts) {
@@ -595,12 +602,387 @@ fn is_qwen_script(parts: &[String]) -> bool {
 
 /// The agent a `node` process runs, from the script its own command line (`argv`) runs (`node_script`): Qwen Code's or
 /// Claude Code's (`agent_of_node_argv`), or a script inside an agent's npm package
-/// (`…\node_modules\@github\copilot\index.js`), which an npm install runs as `node`.
+/// (`…\node_modules\@github\copilot\index.js`), which an npm install runs as `node`. The watcher reads it through
+/// `agent_of_runtime`.
+#[cfg(test)]
 pub(crate) fn agent_of_node(agents: &Agents, argv: &[String]) -> Option<String> {
-    if let Some(agent) = agent_of_node_argv(argv) {
+    agent_of_script(agents, node_script(argv)?)
+}
+
+/// The agent a script file a runtime runs belongs to: Qwen Code's or Claude Code's (`agent_of_node_argv`), or a script
+/// inside an agent's npm package.
+fn agent_of_script(agents: &Agents, script: &str) -> Option<String> {
+    if let Some(agent) = agent_of_script_path(script) {
         return Some(agent.to_string());
     }
-    agents.agent_of_package(&package_of_script(node_script(argv)?)?)
+    agents.agent_of_package(&package_of_script(script)?)
+}
+
+/// The programs whose own command line can name the harness they run, by the script or the npm package they run
+/// (`agent_of_runtime`): node, bun and bunx (bun's `x`), deno and dx (deno's `x`).
+const SCRIPT_RUNTIMES: &[&str] = &["node", "bun", "bunx", "deno", "dx"];
+
+/// What a runtime's command line runs.
+enum Runs<'a> {
+    /// A script file, by its path.
+    Script(&'a str),
+    /// An npm package, by its name (`@scope/name`).
+    Package(String),
+}
+
+/// The npm package a package spec names: `@scope/name@1.2/bin` is `@scope/name`, with its version or tag and a bin path
+/// after it dropped.
+fn package_of_spec(spec: &str) -> Option<String> {
+    let (scope, rest) = match spec.strip_prefix('@') {
+        Some(scoped) => {
+            let (scope, rest) = scoped.split_once('/')?;
+            (Some(scope), rest)
+        }
+        None => (None, spec),
+    };
+    let name = rest.split(['@', '/']).next().filter(|name| !name.is_empty())?;
+    Some(match scope {
+        Some(scope) => format!("@{scope}/{name}"),
+        None => name.to_string(),
+    })
+}
+
+/// How a runtime's long option written without `=` takes its value.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Takes {
+    /// The next word, whatever it is (`--cwd dir`).
+    Next,
+    /// The next word unless it starts with `-`: deno's `--lock`, whose value is optional but needs no `=`.
+    NextUnlessOption,
+}
+
+/// A runtime's options, as its own parser reads them, for finding the word it runs. An option none of these lists
+/// names is a switch, or takes its value only after `=` (`--inspect=9229`); a runtime that rejects an unknown one runs
+/// nothing anyway.
+struct RuntimeOptions {
+    /// Whether a word of short options joins letters (`-Ac` is `-A -c`). When it doesn't (bunx), each option word is
+    /// read whole, as a long one is, and `long` lists the short ones too (`-p`).
+    joins_letters: bool,
+    /// The long options that take a value when written without `=`, and how.
+    long: &'static [(&'static str, Takes)],
+    /// The short letters that take a value: the rest of their word (`-rhook.js`, `-r=hook.js`), or the next word when
+    /// they end it (`-Ac deno.json`).
+    short: &'static [char],
+    /// The short letters whose value is optional: they take the rest of their word when the letter after them is none
+    /// of `letters`, and never the next word.
+    short_optional: &'static [char],
+    /// Every short letter the runtime knows, which may follow a `short_optional` letter in one word (deno). Empty for
+    /// bun, where such a letter ends its word.
+    letters: &'static [char],
+    /// The options after which nothing runs from the line: code given on it (`-e`, `--eval`).
+    no_script: &'static [&'static str],
+}
+
+/// Bun's options in `bun <file>` and `bun run`, from bun 1.4.2's `src/runtime/cli/Arguments.rs` (`AUTO_PARAMS`,
+/// `RUN_PARAMS`), the hidden ones included, as `src/clap/streaming.rs` reads them. One declared with an optional value
+/// (`-c, --config <PATH>?`, `--inspect <STR>?`, `--inspect-wait`, `--inspect-brk`) takes it only after `=`.
+const BUN_OPTIONS: RuntimeOptions = RuntimeOptions {
+    joins_letters: true,
+    long: &[
+        ("--elide-lines", Takes::Next),
+        ("--filter", Takes::Next),
+        ("--shell", Takes::Next),
+        ("--watch-kill-signal", Takes::Next),
+        ("--preload", Takes::Next),
+        ("--require", Takes::Next),
+        ("--import", Takes::Next),
+        ("--cpu-prof-name", Takes::Next),
+        ("--cpu-prof-dir", Takes::Next),
+        ("--cpu-prof-interval", Takes::Next),
+        ("--heap-prof-name", Takes::Next),
+        ("--heap-prof-dir", Takes::Next),
+        ("--heap-prof-interval", Takes::Next),
+        ("--install", Takes::Next),
+        ("--port", Takes::Next),
+        ("--origin", Takes::Next),
+        ("--conditions", Takes::Next),
+        ("--fetch-preconnect", Takes::Next),
+        ("--max-http-header-size", Takes::Next),
+        ("--dns-result-order", Takes::Next),
+        ("--redirect-warnings", Takes::Next),
+        ("--disable-warning", Takes::Next),
+        ("--title", Takes::Next),
+        ("--unhandled-rejections", Takes::Next),
+        ("--console-depth", Takes::Next),
+        ("--user-agent", Takes::Next),
+        ("--cron-title", Takes::Next),
+        ("--cron-period", Takes::Next),
+        ("--trace-event-categories", Takes::Next),
+        ("--trace-event-file-pattern", Takes::Next),
+        ("--stack-trace-limit", Takes::Next),
+        ("--main-fields", Takes::Next),
+        ("--extension-order", Takes::Next),
+        ("--tsconfig-override", Takes::Next),
+        ("--define", Takes::Next),
+        ("--drop", Takes::Next),
+        ("--feature", Takes::Next),
+        ("--loader", Takes::Next),
+        ("--jsx-factory", Takes::Next),
+        ("--jsx-fragment", Takes::Next),
+        ("--jsx-import-source", Takes::Next),
+        ("--jsx-runtime", Takes::Next),
+        ("--env-file", Takes::Next),
+        ("--cwd", Takes::Next),
+    ],
+    short: &['F', 'r', 'u', 'd', 'l', 'e', 'p'],
+    short_optional: &['c'],
+    letters: &[],
+    no_script: &["-e", "--eval", "-p", "--print"],
+};
+
+/// `bunx`'s and `bun x`'s options: only `-p`/`--package` takes a value, and each option word is matched whole, so
+/// `-p@scope/name` is a flag bunx ignores (bun 1.4.2's `src/runtime/cli/bunx_command.rs`, `parse`).
+const BUNX_OPTIONS: RuntimeOptions = RuntimeOptions {
+    joins_letters: false,
+    long: &[("--package", Takes::Next), ("-p", Takes::Next)],
+    short: &[],
+    short_optional: &[],
+    letters: &[],
+    no_script: &[],
+};
+
+/// Deno's short letters in `deno run`, its global ones included (`libs/cli_parser/src/defs.rs`): those a
+/// `short_optional` letter may be followed by in one word (`parse_short_flag` looks in the subcommand's own args and the
+/// root's global ones).
+const DENO_RUN_LETTERS: &[char] = &['A', 'R', 'W', 'N', 'E', 'S', 'I', 'P', 'c', 'r', 'h', 'V', 'L', 'q'];
+
+/// Deno's short letters in `deno x`: `deno run`'s with x's own `-y` and `-p`.
+const DENO_X_LETTERS: &[char] = &[
+    'A', 'R', 'W', 'N', 'E', 'S', 'I', 'P', 'c', 'r', 'h', 'V', 'L', 'q', 'y', 'p',
+];
+
+/// Deno's short letters whose value is optional: the permission flags, `-P`, `-r` and `-h`.
+const DENO_OPTIONAL_LETTERS: &[char] = &['R', 'W', 'N', 'E', 'S', 'I', 'P', 'r', 'h'];
+
+/// Deno's options in `deno run` and a bare `deno <specifier>`, from denoland/deno's `libs/cli_parser/src/defs.rs` at
+/// `d196f635` (`RUN_SUBCOMMAND`'s args and groups, and `GLOBAL_ARGS`), as its `parse.rs` reads them: an option whose
+/// value is required (`Exact(1)`, `OneOrMore`) takes the next word, `require_equals` or not; one whose value is optional
+/// or may repeat takes it only after `=` (`--env-file`, `--reload`, `--allow-read`, `--v8-flags`, `--watch-exclude`),
+/// except `--lock`, which has no `require_equals`.
+const DENO_RUN_OPTIONS: RuntimeOptions = RuntimeOptions {
+    joins_letters: true,
+    long: &[
+        ("--ext", Takes::Next),
+        ("--import-map", Takes::Next),
+        ("--importmap", Takes::Next),
+        ("--node-modules-linker", Takes::Next),
+        ("--linker", Takes::Next),
+        ("--config", Takes::Next),
+        ("--lock", Takes::NextUnlessOption),
+        ("--cert", Takes::Next),
+        ("--min-dep-age", Takes::Next),
+        ("--minimum-dependency-age", Takes::Next),
+        ("--inspect-publish-uid", Takes::Next),
+        ("--location", Takes::Next),
+        ("--seed", Takes::Next),
+        ("--preload", Takes::Next),
+        ("--import", Takes::Next),
+        ("--require", Takes::Next),
+        ("--conditions", Takes::Next),
+        ("--cpu-prof-dir", Takes::Next),
+        ("--cpu-prof-name", Takes::Next),
+        ("--cpu-prof-interval", Takes::Next),
+        ("--log-level", Takes::Next),
+    ],
+    short: &['c', 'L'],
+    short_optional: DENO_OPTIONAL_LETTERS,
+    letters: DENO_RUN_LETTERS,
+    no_script: &[],
+};
+
+/// Deno's options in `deno x` (`X_SUBCOMMAND` in the same `defs.rs`): `deno run`'s but `--ext` and the CPU profile's,
+/// with `-p`/`--package` and `--install-alias`, whose value is optional but needs no `=`.
+const DENO_X_OPTIONS: RuntimeOptions = RuntimeOptions {
+    joins_letters: true,
+    long: &[
+        ("--package", Takes::Next),
+        ("--install-alias", Takes::NextUnlessOption),
+        ("--import-map", Takes::Next),
+        ("--importmap", Takes::Next),
+        ("--node-modules-linker", Takes::Next),
+        ("--linker", Takes::Next),
+        ("--config", Takes::Next),
+        ("--lock", Takes::NextUnlessOption),
+        ("--cert", Takes::Next),
+        ("--min-dep-age", Takes::Next),
+        ("--minimum-dependency-age", Takes::Next),
+        ("--inspect-publish-uid", Takes::Next),
+        ("--location", Takes::Next),
+        ("--seed", Takes::Next),
+        ("--preload", Takes::Next),
+        ("--import", Takes::Next),
+        ("--require", Takes::Next),
+        ("--conditions", Takes::Next),
+        ("--log-level", Takes::Next),
+    ],
+    short: &['p', 'c', 'L'],
+    short_optional: DENO_OPTIONAL_LETTERS,
+    letters: DENO_X_LETTERS,
+    no_script: &[],
+};
+
+/// The first word of `words` that is no option of the runtime's (`options`), or None when there is none or the line
+/// runs code given on it. Each option's value goes to `value` with the option's name (`--cwd`, `-r`) as written. `--`
+/// ends the options, and stdin's `-` runs nothing from the line.
+fn operand<'a>(
+    words: &mut std::slice::Iter<'a, String>,
+    options: &RuntimeOptions,
+    mut value: impl FnMut(&str, &'a str),
+) -> Option<&'a str> {
+    while let Some(word) = words.next() {
+        let word = word.as_str();
+        if word == "--" {
+            return words.next().map(String::as_str);
+        }
+        if word == "-" || !word.starts_with('-') {
+            return (word != "-").then_some(word);
+        }
+        if word.starts_with("--") || !options.joins_letters {
+            let (name, inline) = word
+                .split_once('=')
+                .map_or((word, None), |(name, given)| (name, Some(given)));
+            if options.no_script.contains(&name) {
+                return None;
+            }
+            let takes = options
+                .long
+                .iter()
+                .find(|(long, _)| *long == name)
+                .map(|(_, takes)| *takes);
+            let given = match (inline, takes) {
+                (Some(given), _) => Some(given),
+                (None, Some(Takes::Next)) => words.next().map(String::as_str),
+                (None, Some(Takes::NextUnlessOption)) => {
+                    if words.as_slice().first().is_some_and(|next| !next.starts_with('-')) {
+                        words.next().map(String::as_str)
+                    } else {
+                        None
+                    }
+                }
+                (None, None) => None,
+            };
+            if let Some(given) = given {
+                value(name, given);
+            }
+        } else if !short_options(word, words, options, &mut value) {
+            return None;
+        }
+    }
+    None
+}
+
+/// Reads one word of short options (`-Ac`, `-rhook.js`) letter by letter, as bun's and deno's parsers do: a letter in
+/// `options.short` takes the rest of the word as its value (after an `=`, if one follows it), or the next word when it
+/// is the last letter; one in `options.short_optional` takes the rest of the word when the letter after it is none of
+/// `options.letters`, and never the next word. False when the letter that takes a value runs code given on the line
+/// (`-e`).
+fn short_options<'a>(
+    word: &'a str,
+    words: &mut std::slice::Iter<'a, String>,
+    options: &RuntimeOptions,
+    value: &mut impl FnMut(&str, &'a str),
+) -> bool {
+    let letters = &word[1..];
+    for (at, letter) in letters.char_indices() {
+        let rest = &letters[at + letter.len_utf8()..];
+        if options.short.contains(&letter) {
+            let name = format!("-{letter}");
+            if options.no_script.contains(&name.as_str()) {
+                return false;
+            }
+            let given = match rest {
+                "" => words.next().map(String::as_str),
+                rest => Some(rest.strip_prefix('=').unwrap_or(rest)),
+            };
+            if let Some(given) = given {
+                value(&name, given);
+            }
+            return true;
+        }
+        let ends_word = rest.chars().next().is_some_and(|next| !options.letters.contains(&next));
+        if options.short_optional.contains(&letter) && ends_word {
+            return true;
+        }
+    }
+    true
+}
+
+/// What a package runner's command line (`bunx`'s or `dx`'s words after the program, or `bun x`'s or `deno x`'s after
+/// the `x`) runs: the package its first word that is no option names (`spec`), or the one `-p`/`--package` names,
+/// whose first word is then the package's bin.
+fn package_runs(words: &[String], options: &RuntimeOptions, spec: fn(&str) -> Option<String>) -> Option<Runs<'static>> {
+    let mut package = None;
+    let first = operand(&mut words.iter(), options, |name, given| {
+        if matches!(name, "-p" | "--package") {
+            package = Some(given);
+        }
+    })?;
+    spec(package.unwrap_or(first)).map(Runs::Package)
+}
+
+/// What a `bun` command line (its words after the program) runs: the script path of `bun <path>` or `bun run <path>`,
+/// or the package of `bun x <package>`, read as `bunx` reads it.
+fn bun_runs(words: &[String]) -> Option<Runs<'_>> {
+    let mut words = words.iter();
+    let first = operand(&mut words, &BUN_OPTIONS, |_, _| {})?;
+    match first {
+        "run" => operand(&mut words, &BUN_OPTIONS, |_, _| {}).map(Runs::Script),
+        "x" => package_runs(words.as_slice(), &BUNX_OPTIONS, package_of_spec),
+        // Any other subcommand (`test`, `install`) is a word no script path matches.
+        script => Some(Runs::Script(script)),
+    }
+}
+
+/// The npm package a deno specifier names: `npm:@scope/name@1.2/bin` is `@scope/name`. Another scheme (`jsr:`, a URL)
+/// names none. `deno x` also takes a spec without `npm:`.
+fn package_of_deno_spec(spec: &str) -> Option<String> {
+    let spec = spec.strip_prefix("npm:").unwrap_or(spec);
+    if spec.contains(':') {
+        return None;
+    }
+    package_of_spec(spec)
+}
+
+/// What a `deno` command line (its words after the program) runs: the `npm:` package or the script of `deno run` or a
+/// bare `deno <specifier>`, or the package of `deno x`. Any other subcommand (`task`, `test`) is a word no specifier or
+/// script path matches.
+fn deno_runs(words: &[String]) -> Option<Runs<'_>> {
+    let mut words = words.iter();
+    let specifier = match operand(&mut words, &DENO_RUN_OPTIONS, |_, _| {})? {
+        "run" => operand(&mut words, &DENO_RUN_OPTIONS, |_, _| {})?,
+        "x" => return package_runs(words.as_slice(), &DENO_X_OPTIONS, package_of_deno_spec),
+        specifier => specifier,
+    };
+    match specifier.strip_prefix("npm:") {
+        Some(_) => package_of_deno_spec(specifier).map(Runs::Package),
+        None => Some(Runs::Script(specifier)),
+    }
+}
+
+/// What a runtime's command line (its words, quotes removed) runs, by its program (`SCRIPT_RUNTIMES`).
+fn runtime_runs(argv: &[String]) -> Option<Runs<'_>> {
+    match program_name(argv.first()?).as_str() {
+        "node" => node_script(argv).map(Runs::Script),
+        "bun" => bun_runs(&argv[1..]),
+        "bunx" => package_runs(&argv[1..], &BUNX_OPTIONS, package_of_spec),
+        "deno" => deno_runs(&argv[1..]),
+        "dx" => package_runs(&argv[1..], &DENO_X_OPTIONS, package_of_deno_spec),
+        _ => None,
+    }
+}
+
+/// The agent a runtime process runs (`SCRIPT_RUNTIMES`), from what its own command line (`argv`) runs: a script, named
+/// as a node's is (`agent_of_node`). Only that names it: a runtime option's value and the words after it never do.
+pub(crate) fn agent_of_runtime(agents: &Agents, argv: &[String]) -> Option<String> {
+    match runtime_runs(argv)? {
+        Runs::Script(script) => agent_of_script(agents, script),
+        Runs::Package(package) => agents.agent_of_package(&package),
+    }
 }
 
 /// The npm package a script is a file of: the folder after the path's last `node_modules`, with its scope
@@ -618,9 +1000,10 @@ fn package_of_script(script: &str) -> Option<String> {
 
 /// The agent a foreground process chain (outermost first) runs, if any: the outermost process that is one, the first
 /// agent the shell started, since an agent below it is its child (a `codex exec` its Bash tool runs). A process is an
-/// agent by its program's name, or a `node` by the script its own command line runs (`agent_of_node`), which `argv`
-/// reads for the process at that place in the chain: an npm install runs as `node`. Only what runs names an agent,
-/// never the command line a shell reports (OSC 633;E), which is text any program can print.
+/// agent by its program's name, or a runtime (`node`, `bun`, `deno`, `SCRIPT_RUNTIMES`) by the script or package its own
+/// command line runs (`agent_of_runtime`), which `argv` reads for the process at that place in the chain: an npm install
+/// runs as `node`, and bun or deno run one in themselves. Only what runs names an agent, never the command line a shell
+/// reports (OSC 633;E), which is text any program can print.
 pub fn agent_in(
     agents: &Agents,
     chain: &[String],
@@ -628,10 +1011,11 @@ pub fn agent_in(
 ) -> Option<String> {
     chain.iter().enumerate().find_map(|(at, name)| {
         agents.agent_of_exe(name).or_else(|| {
-            (name == "node")
+            SCRIPT_RUNTIMES
+                .contains(&name.as_str())
                 .then(|| argv(at))
                 .flatten()
-                .and_then(|words| agent_of_node(agents, &words))
+                .and_then(|words| agent_of_runtime(agents, &words))
         })
     })
 }
@@ -2477,6 +2861,348 @@ mod tests {
         }
         // `-` reads the script from stdin.
         assert_eq!(agent_of_node(&shipped, &words(&format!("node - {claude_js}"))), None);
+    }
+
+    /// `super::agent_in` with the shipped agents, where `lines` holds the own command line of each process of the chain.
+    fn agent_in_lines(chain: &[&str], lines: &[&str]) -> Option<String> {
+        let chain: Vec<String> = chain.iter().map(|s| s.to_string()).collect();
+        super::agent_in(&Agents::shipped(), &chain, |at| lines.get(at).map(|l| words(l)))
+    }
+
+    /// Bun runs an npm harness's script as node does when no node is on PATH: the global shim's or bunx's child is a
+    /// `bun` with the script path after it (`docs/research/2026-12-08-bun-deno-launch-shapes.md`).
+    #[test]
+    fn a_bun_that_runs_a_harness_script_names_it() {
+        let codex = r"C:\u\.bun\install\global\node_modules\@openai\codex\bin\codex.js";
+        let copilot = r"C:\u\AppData\Local\Temp\bunx-1-@github\copilot@latest\node_modules\@github\copilot\index.js";
+        let global = format!("bun \"{codex}\" --full-auto");
+        let bunx = format!(r#""C:\l\bun.exe" "{copilot}""#);
+        for (chain, lines, id) in [
+            (["harness-shim", "bun"], ["harness-shim", global.as_str()], "codex"),
+            (["shell", "bun"], ["shell", bunx.as_str()], "copilot"),
+        ] {
+            assert_eq!(agent_in_lines(&chain, &lines).as_deref(), Some(id), "{lines:?}");
+        }
+    }
+
+    /// `bun run <file>` and `bun <file>` run the file in bun itself, one process with the script's path in its own words,
+    /// after bun's options (`--bun`, `--cwd dir`, `--cwd=dir`). With node on PATH, or bun's own node stand-in
+    /// (`bun-node-<hash>\node.exe`), the child is a `node` with the script after it.
+    #[test]
+    fn a_bun_that_runs_a_harness_file_in_itself_names_it() {
+        let copilot = r"C:\w\node_modules\@github\copilot\index.js";
+        for line in [
+            format!(r"bun run {copilot} --banner"),
+            format!(r"bun {copilot}"),
+            format!(r"bun --bun run {copilot}"),
+            format!(r"bun run --bun {copilot}"),
+            format!(r"bun --cwd C:\w run {copilot}"),
+            format!(r"bun --cwd=C:\w run -r .\hook.js {copilot}"),
+            format!(r#""C:\l\bun.exe" run -- {copilot}"#),
+        ] {
+            assert_eq!(agent_in_lines(&["bun"], &[&line]).as_deref(), Some("copilot"), "{line}");
+        }
+        let shim = format!(r#"node "{copilot}" --banner"#);
+        assert_eq!(
+            agent_in_lines(&["bun", "node"], &["bun run serve", &shim]).as_deref(),
+            Some("copilot")
+        );
+    }
+
+    /// `bunx --bun <package>` runs the package in bunx itself, with no child and no script path: its spec names it, its
+    /// version or tag dropped and its scope kept, or the package `-p`/`--package` names when the word after is its bin.
+    /// `bun x` is the same.
+    #[test]
+    fn bunx_names_the_harness_package_it_runs() {
+        for (line, id) in [
+            ("bunx --bun @openai/codex", "codex"),
+            ("bunx --bun @openai/codex@latest --full-auto", "codex"),
+            (r#""C:\l\bunx.exe" --bun @github/copilot@1.2.3"#, "copilot"),
+            ("bunx --bun opencode-ai@0.9", "opencode"),
+            ("bunx --bun -p @github/copilot harness-bin", "copilot"),
+            ("bunx --package=@openai/codex harness-bin --model x", "codex"),
+            ("bunx --no-install -- @ampcode/cli", "amp"),
+        ] {
+            assert_eq!(agent_in_lines(&["bunx"], &[line]).as_deref(), Some(id), "{line}");
+        }
+        for (line, id) in [
+            ("bun x --bun @openai/codex@latest", "codex"),
+            ("bun --bun x @github/copilot", "copilot"),
+            ("bun x -p opencode-ai harness-bin", "opencode"),
+        ] {
+            assert_eq!(agent_in_lines(&["bun"], &[line]).as_deref(), Some(id), "{line}");
+        }
+    }
+
+    /// Deno runs an npm harness in its own one process, named by the `npm:` specifier it runs (version, tag and bin
+    /// dropped), after deno's options: `deno run`, `deno x`, `dx` (deno x's alias), the bare `deno <specifier>`, and the
+    /// `.cmd` shim `deno install -g` writes. With `--node-modules-dir` a script path in `node_modules` names it, as a
+    /// node's does. Documented only: deno is not installed on the PC the note was written on.
+    #[test]
+    fn deno_names_the_harness_package_it_runs() {
+        for (chain, line, id) in [
+            (&["deno"][..], "deno run -A npm:@openai/codex --full-auto", "codex"),
+            (&["deno"], "deno run -A npm:@openai/codex@1.2.0/codex", "codex"),
+            (
+                &["deno"],
+                "deno run --allow-read=. --config deno.json -r npm:@github/copilot@latest",
+                "copilot",
+            ),
+            // `--env-file` takes its file only after `=`: a bare word after it is what runs.
+            (&["deno"], "deno run --env-file npm:opencode-ai", "opencode"),
+            (&["deno"], "deno -L debug run npm:@ampcode/cli", "amp"),
+            (&["deno"], "deno npm:@openai/codex", "codex"),
+            (
+                &["cmd", "deno"],
+                r#""C:\u\.deno\bin\deno.exe" "run" "--allow-all" "--no-config" "npm:@github/copilot@1.0.1" --banner"#,
+                "copilot",
+            ),
+            (&["deno"], "deno x npm:@openai/codex@latest", "codex"),
+            (&["deno"], "deno x -A npm:@github/copilot/copilot", "copilot"),
+            (&["deno"], "deno x -p @openai/codex harness-bin", "codex"),
+            (&["deno"], "deno x --package=npm:opencode-ai harness-bin", "opencode"),
+            (&["dx"], "dx npm:@ampcode/cli@2", "amp"),
+            (
+                &["deno"],
+                r"deno run -A --node-modules-dir=auto C:\w\node_modules\@github\copilot\index.js",
+                "copilot",
+            ),
+        ] {
+            let lines = vec![line; chain.len()];
+            assert_eq!(agent_in_lines(chain, &lines).as_deref(), Some(id), "{line}");
+        }
+    }
+
+    /// Only the script or package a bun or deno runs names a harness: never a runtime option's value, a word after what
+    /// runs, a subcommand's argument, code on the line, or a package that is no harness's.
+    #[test]
+    fn bun_or_deno_names_nothing_but_the_harness_it_runs() {
+        let codex = r"C:\u\npm\node_modules\@openai\codex\bin\codex.js";
+        let lines = [
+            // An option's value.
+            format!(r"bun --preload {codex} server.ts"),
+            format!(r"bun run -r {codex} server.ts"),
+            format!(r"bun --cwd {codex} run server.ts"),
+            "deno run --preload npm:@openai/codex main.ts".into(),
+            "deno run -c npm:@openai/codex main.ts".into(),
+            "deno run --import-map npm:@openai/codex main.ts".into(),
+            "deno x --config npm:@openai/codex npm:vite".into(),
+            // A word after what runs.
+            format!(r"bun run server.ts {codex}"),
+            format!(r"bun run serve {codex}"),
+            "bunx --bun vite --config @openai/codex".into(),
+            "bunx -p vite @openai/codex".into(),
+            "deno run main.ts npm:@openai/codex".into(),
+            "deno x npm:vite @openai/codex".into(),
+            "dx npm:vite npm:@openai/codex".into(),
+            // A subcommand, code on the line, stdin.
+            format!(r"bun test {codex}"),
+            format!(r"bun -e {codex}"),
+            format!(r"bun --print={codex} {codex}"),
+            format!(r"bun run - {codex}"),
+            "bun install -g @openai/codex".into(),
+            "bun add @openai/codex".into(),
+            "deno install -g npm:@openai/codex".into(),
+            "deno task dev npm:@openai/codex".into(),
+            "deno test npm:@openai/codex".into(),
+            "deno eval npm:@openai/codex".into(),
+            // Another scheme, or a package that is no harness's.
+            "deno x jsr:@openai/codex".into(),
+            "deno run jsr:@openai/codex".into(),
+            "bunx --bun http-server".into(),
+            "bunx --bun @antfu/ni@latest".into(),
+            "bun x cowsay".into(),
+            r"bun run C:\w\node_modules\http-server\bin\http-server".into(),
+            "deno run -A npm:cowsay@1.5.0/cowthink".into(),
+            "bun run dev".into(),
+            "bun build".into(),
+            "bunx".into(),
+            "deno".into(),
+        ];
+        for line in &lines {
+            let program = program_name(&words(line)[0]);
+            assert_eq!(agent_in_lines(&[&program], &[line]), None, "{line}");
+        }
+    }
+
+    /// The agent a bun or deno line names, with the program read from its first word.
+    fn agent_of_line(line: &str) -> Option<String> {
+        let program = program_name(&words(line)[0]);
+        agent_in_lines(&[&program], &[line])
+    }
+
+    /// Bun's `-c`/`--config` and `--inspect`, `--inspect-wait` and `--inspect-brk` take their value only after `=`
+    /// (`<PATH>?`, `<STR>?` in bun 1.4.2's `src/runtime/cli/Arguments.rs`, read by `src/clap/streaming.rs` as
+    /// `OneOptional`), so the word after them is what runs.
+    #[test]
+    fn a_buns_option_whose_value_is_optional_takes_no_next_word() {
+        let codex = r"C:\w\node_modules\@openai\codex\bin\codex.js";
+        let copilot = r"C:\w\node_modules\@github\copilot\index.js";
+        for option in ["--inspect", "--inspect-wait", "--inspect-brk", "-c", "--config"] {
+            for line in [
+                format!("bun {option} server.ts {codex}"),
+                format!("bun run {option} server.ts {codex}"),
+            ] {
+                assert_eq!(agent_of_line(&line), None, "{line}");
+            }
+            for line in [
+                format!("bun {option} {copilot}"),
+                format!("bun run {option} {copilot} server.ts"),
+            ] {
+                assert_eq!(agent_of_line(&line).as_deref(), Some("copilot"), "{line}");
+            }
+            let given = format!("bun {option}=server.ts {copilot}");
+            assert_eq!(agent_of_line(&given).as_deref(), Some("copilot"), "{given}");
+        }
+    }
+
+    /// Bun's value options that its help hides (`-u`/`--origin`, the Node.js trace options) still take the next word
+    /// as their value: bun 1.4.2 declares them so that the value isn't read as what runs.
+    #[test]
+    fn a_buns_hidden_option_takes_its_value() {
+        let codex = r"C:\w\node_modules\@openai\codex\bin\codex.js";
+        for option in [
+            "-u",
+            "--origin",
+            "--trace-event-categories",
+            "--trace-event-file-pattern",
+            "--stack-trace-limit",
+        ] {
+            for line in [
+                format!("bun {option} {codex} server.ts"),
+                format!("bun run {option} {codex} server.ts"),
+            ] {
+                assert_eq!(agent_of_line(&line), None, "{line}");
+            }
+        }
+    }
+
+    /// Bun reads a word of short options (`-br`) letter by letter (`src/clap/streaming.rs`, `chainging`): a letter that
+    /// takes a value takes the rest of the word (`-rhook.js`, `-r=hook.js`), or the next word when it is the last
+    /// letter; `-c`, whose value is optional, ends the word and takes nothing; `-e` and `-p` run code given on the line.
+    #[test]
+    fn a_buns_short_options_in_one_word_take_their_values() {
+        let codex = r"C:\w\node_modules\@openai\codex\bin\codex.js";
+        let copilot = r"C:\w\node_modules\@github\copilot\index.js";
+        for line in [
+            format!("bun -br {codex} server.ts"),
+            format!("bun run -br {codex} server.ts"),
+            format!("bun -bu {codex} server.ts"),
+            format!("bun -be {copilot}"),
+            format!("bun run -bp {copilot}"),
+            // `-c` drops the `r` after it, so `server.ts` is what runs.
+            format!("bun -cr server.ts {codex}"),
+        ] {
+            assert_eq!(agent_of_line(&line), None, "{line}");
+        }
+        for line in [
+            format!("bun -rhook.js {copilot}"),
+            format!("bun run -br=hook.js {copilot}"),
+            format!("bun -bc {copilot}"),
+            format!("bun -cr {copilot}"),
+        ] {
+            assert_eq!(agent_of_line(&line).as_deref(), Some("copilot"), "{line}");
+        }
+    }
+
+    /// On Windows `deno x` runs the package's bin in a child `deno run … file:///…` whose path, in deno's npm cache, has
+    /// no `node_modules` (`cli/tools/x.rs`, `run_js_file`): the parent's `npm:` spec names the harness.
+    #[test]
+    fn deno_xs_parent_names_the_harness_its_child_runs() {
+        let child = "deno run --allow-all file:///C:/u/AppData/Local/deno/npm/registry.npmjs.org/@openai/codex/1.2.0/bin/codex.js --full-auto";
+        assert_eq!(
+            agent_in_lines(&["deno", "deno"], &["deno x npm:@openai/codex --full-auto", child]).as_deref(),
+            Some("codex")
+        );
+    }
+
+    /// `bunx` and `bun x` read each option word whole (bun 1.4.2's `src/runtime/cli/bunx_command.rs`): only `-p`,
+    /// `--package`, `-p=<package>` and `--package=<package>` give the package, and any other word that starts with `-`
+    /// (`-p@openai/codex`) is a flag bunx ignores.
+    #[test]
+    fn bunx_reads_its_option_words_whole() {
+        for line in ["bunx -p@openai/codex harness-bin", "bun x -p@openai/codex harness-bin"] {
+            assert_eq!(agent_of_line(line), None, "{line}");
+        }
+        for line in [
+            "bunx -pvite @openai/codex",
+            "bun x -pvite @openai/codex",
+            "bunx -p=@openai/codex harness-bin",
+        ] {
+            assert_eq!(agent_of_line(line).as_deref(), Some("codex"), "{line}");
+        }
+    }
+
+    /// Deno reads a word of short options (`-Ac`) letter by letter (`parse_short_flag` in deno's
+    /// `libs/cli_parser/src/parse.rs` at `d196f635`): `-c` and `-L` take the rest of the word, or the next word when last;
+    /// a letter whose value is optional (`-r`, `-R`, `-P`) takes the rest of the word only when the letter after it is no
+    /// option of deno's, and never the next word. `deno x`'s `-p` is the same as `-c`.
+    #[test]
+    fn denos_short_options_in_one_word_take_their_values() {
+        for line in [
+            "deno run -Ac npm:@openai/codex main.ts",
+            "deno run -Rc npm:@openai/codex main.ts",
+            "deno run -rc npm:@openai/codex main.ts",
+            "deno run -qL npm:@openai/codex main.ts",
+            "deno -Ac npm:@openai/codex main.ts",
+            "deno x -Ac npm:@openai/codex npm:vite",
+            "dx -Ac npm:@openai/codex npm:vite",
+            "deno x -yp vite @openai/codex",
+            // `y` is no option of `deno run`'s, so `-r` takes `yc` as its value and `deno.json` is what runs.
+            "deno run -ryc deno.json npm:@openai/codex",
+        ] {
+            assert_eq!(agent_of_line(line), None, "{line}");
+        }
+        for (line, id) in [
+            ("deno run -Ac deno.json npm:@openai/codex", "codex"),
+            ("deno run -Acdeno.json npm:@openai/codex", "codex"),
+            ("deno run -Ac=deno.json npm:@openai/codex", "codex"),
+            // `x` is no option of deno's, so `-r` takes `xc` as its value.
+            ("deno run -rxc npm:@openai/codex", "codex"),
+            ("deno run -Ar npm:@openai/codex", "codex"),
+            ("deno x -Ac deno.json npm:@github/copilot", "copilot"),
+            ("deno x -yp @openai/codex harness-bin", "codex"),
+            ("deno x -Ap=@openai/codex harness-bin", "codex"),
+        ] {
+            assert_eq!(agent_of_line(line).as_deref(), Some(id), "{line}");
+        }
+    }
+
+    /// Deno's long options take their value as deno's own definitions say (`libs/cli_parser/src/defs.rs` at
+    /// `d196f635`, read by `parse_long_flag`): one whose value is required takes the next word, aliases included; one
+    /// whose value must follow `=` (`--v8-flags`, `--watch-exclude`) takes none; `--lock`, whose value is optional,
+    /// takes the next word unless it starts with `-`.
+    #[test]
+    fn denos_long_options_take_their_values_as_deno_does() {
+        for option in [
+            "--lock",
+            "--inspect-publish-uid",
+            "--cpu-prof-dir",
+            "--cpu-prof-name",
+            "--cpu-prof-interval",
+            "--minimum-dependency-age",
+            "--importmap",
+            "--linker",
+            "--node-modules-linker",
+            "--conditions",
+        ] {
+            let line = format!("deno run {option} npm:@openai/codex main.ts");
+            assert_eq!(agent_of_line(&line), None, "{line}");
+        }
+        for (line, id) in [
+            ("deno run --v8-flags main.ts npm:@openai/codex", None),
+            ("deno run --v8-flags npm:@openai/codex", Some("codex")),
+            ("deno run --watch-exclude npm:@openai/codex", Some("codex")),
+            ("deno run --lock deno.lock npm:@openai/codex", Some("codex")),
+            ("deno run --lock -A npm:@openai/codex", Some("codex")),
+            // `-c` is no value of `--lock`'s: it takes `npm:@openai/codex` itself.
+            ("deno run --lock -c npm:@openai/codex main.ts", None),
+            ("deno run --cpu-prof-interval 100 npm:@openai/codex", Some("codex")),
+            ("deno x --lock deno.lock npm:@openai/codex", Some("codex")),
+            ("deno x --install-alias npm:@openai/codex", None),
+        ] {
+            assert_eq!(agent_of_line(line).as_deref(), id, "{line}");
+        }
     }
 
     /// Node takes `_` for `-` inside an option's name (`--input_type module`), so an option spelt with `_` takes its
