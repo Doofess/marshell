@@ -3,6 +3,12 @@
 # It marks each prompt and command (OSC 133) and reports the folder (OSC 7), so Marshell can
 # show whether a command is running and how the last one ended.
 
+# The shim's .zshenv took the tab's nonce already; this is for a start without it. Never exported.
+if [[ -n ${MARSHELL_NONCE+x} ]]; then
+    typeset -g __marshell_nonce=$MARSHELL_NONCE
+fi
+unset MARSHELL_NONCE
+
 if [[ -n ${MARSHELL_SHELL_INTEGRATION-} ]]; then
     return 0
 fi
@@ -33,15 +39,24 @@ __marshell_save_status() {
     __marshell_status=$?
 }
 
-# Last in precmd: report how the last command ended, the folder, and mark the prompt start.
+# Last in precmd: report how the last command ended, the folder, and mark the prompt start. With a nonce the attested
+# marks go first (D, the folder, A), so the plain folder report after them comes at the attested prompt, where Marshell
+# drops it (before the first command, it knows it by the folder it names). The attested A is printed here, never put in
+# PS1: a PS1 your rc exported reaches a nested zsh.
 __marshell_precmd() {
-    if [[ -n $__marshell_ran ]]; then
-        printf '\e]133;D;%s\e\\' "$__marshell_status"
+    local code=
+    [[ -n $__marshell_ran ]] && code=$__marshell_status
+    __marshell_ran=
+    __marshell_urlencode "$PWD"
+    if [[ -n ${__marshell_nonce-} ]]; then
+        printf '\e]633;D;%s;%s\e\\\e]633;P;Cwd=%s;%s\e\\\e]633;A;%s\e\\' \
+            "$code" "$__marshell_nonce" "$__marshell_url" "$__marshell_nonce" "$__marshell_nonce"
+    fi
+    if [[ -n $code ]]; then
+        printf '\e]133;D;%s\e\\' "$code"
     else
         printf '\e]133;D\e\\'
     fi
-    __marshell_ran=
-    __marshell_urlencode "$PWD"
     printf '\e]7;file://%s%s\e\\' "${HOST-}" "$__marshell_url"
     if [[ $PS1 != *'133;A'* ]]; then
         PS1=$'%{\e]133;A\e\\%}'"$PS1"
@@ -51,6 +66,7 @@ __marshell_precmd() {
 __marshell_preexec() {
     __marshell_ran=1
     printf '\e]133;C\e\\'
+    [[ -n ${__marshell_nonce-} ]] && printf '\e]633;C;%s\e\\' "$__marshell_nonce"
 }
 
 precmd_functions=(__marshell_save_status $precmd_functions __marshell_precmd)

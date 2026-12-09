@@ -14,7 +14,7 @@ use super::AppState;
 use super::shell_panel::{PANEL_GENERATION, take_and_adopt};
 use crate::agents::manifest::Agents;
 use crate::profiles::detect::{agent_in, program_of};
-use crate::pty::{Session, image_path, process_argv};
+use crate::pty::{Session, ShellState, image_path, process_argv};
 use crate::registry::{SshWatch, Started};
 use crate::ssh::{SshProcess, first_ssh};
 use crate::watch::{Watch, watch_for, watch_for_argv};
@@ -133,6 +133,43 @@ enum Look {
     Whole,
 }
 
+/// Whether a shell that attests its marks is at a prompt the watcher may trust: an attested one, once the shell has sent
+/// an attested C (`ran`). A shell that never sends one (pwsh without PSReadLine, bash whose DEBUG trap is the person's)
+/// stays at its attested prompt while a program runs, so that prompt says nothing; the old `at_prompt` asked for a C
+/// too (review finding 2 of #434).
+fn trusted_prompt(shell: ShellState, ran: bool) -> bool {
+    shell == ShellState::Prompt && ran
+}
+
+/// The rule for a tab whose shell attests its own marks with a nonce (the owner's ruling of 2026-12-09, #434): an `ssh`
+/// is in front when an interactive one (as `ssh::first_ssh` decides) is alive in the tab's chain and the shell is not at
+/// a trusted prompt (`trusted_prompt`): running a command, not yet prompted, or never seen to run one. A remote shell
+/// can't put it at its prompt, since it can't know the nonce. Held reports, `Look::ForSsh` and `check_ssh` are for the
+/// other tabs (cmd, a shell whose integration didn't load, a profile whose command is `ssh`).
+fn ssh_in_front(shell: ShellState, ran: bool, interactive_ssh_alive: bool) -> bool {
+    interactive_ssh_alive && !trusted_prompt(shell, ran)
+}
+
+/// What to read of a tab whose shell attests its marks: its processes only where an `ssh` could be in front by the
+/// rule. At a trusted prompt the shell runs nothing in front and no `ssh` is, so nothing is read (the `at_prompt`
+/// shortcut, trusted again).
+fn look_attested(shell: ShellState, ran: bool) -> Look {
+    if ssh_in_front(shell, ran, true) {
+        Look::Whole
+    } else {
+        Look::Nothing
+    }
+}
+
+/// Whether the session's shell is at its prompt: by its attested marks where it has them (`Session::shell_state`, and
+/// `ever_executed`, which then counts attested C marks only), else by any prompt marks (`at_prompt`).
+fn shell_at_prompt(session: &Session) -> bool {
+    match session.shell_state() {
+        Some(shell) => trusted_prompt(shell, session.ever_executed()),
+        None => at_prompt(session.ever_executed(), session.command_running()),
+    }
+}
+
 /// What to read of a session at its prompt (`at_prompt`) or not, that shows an `ssh` (read whole until it goes, since a
 /// remote shell's prompt marks reach the tab too) or is to be checked for one.
 fn look(at_prompt: bool, shows_ssh: bool, check_ssh: bool) -> Look {
@@ -147,9 +184,7 @@ fn look(at_prompt: bool, shows_ssh: bool, check_ssh: bool) -> Look {
 
 /// Whether this session is worth looking at now.
 fn polled(session: &Session, shows_foreground: bool) -> bool {
-    !session.has_exited()
-        && !session.is_frozen()
-        && (session.command_running() || !session.ever_executed() || shows_foreground)
+    !session.has_exited() && !session.is_frozen() && (!shell_at_prompt(session) || shows_foreground)
 }
 
 /// One pass. The registry and the sessions map are locked only while the work list is made and
@@ -163,7 +198,8 @@ async fn tick(st: &AppState, pending: &mut Option<(String, u64, Instant)>, check
         if let Some(session) = st.session(&tab) {
             // The epoch comes before the reading, so a mark that lands during it is noticed.
             let epoch = session.command_epoch();
-            let check = check_ssh(ssh, checked.get(&tab).copied(), epoch);
+            // A shell that attests its marks needs no check: a prompt mark it attests is its own (`ssh_in_front`).
+            let check = session.shell_state().is_none() && check_ssh(ssh, checked.get(&tab).copied(), epoch);
             if polled(&session, shows || ssh.shows || check) {
                 let target = Target::Row {
                     tab,
@@ -206,12 +242,24 @@ async fn tick(st: &AppState, pending: &mut Option<(String, u64, Instant)>, check
                     Target::Row { ssh, check, .. } => (ssh.shows, *check),
                     Target::Panel { .. } => (false, false),
                 };
-                let prompt = at_prompt(session.ever_executed(), session.command_running());
+                let shell = session.shell_state();
+                let prompt = shell_at_prompt(&session);
                 // What came before this moment, a reading that finds no `ssh` places as the shell's.
                 let read_from = Instant::now();
-                // At its prompt the shell runs nothing in front, by definition, and so has started nothing.
-                let (reading, watch, ssh, started) = match look(prompt, shows_ssh, check) {
-                    Look::Nothing => (Some(None), None, SshReading::NotRead, Started::Nothing),
+                let looked = match shell {
+                    Some(shell) => look_attested(shell, session.ever_executed()),
+                    None => look(prompt, shows_ssh, check),
+                };
+                // At its prompt the shell runs nothing in front, by definition, and so has started nothing. At a trusted
+                // prompt no `ssh` is in front either, so a row that shows one loses it.
+                let (reading, watch, ssh, started) = match looked {
+                    Look::Nothing => {
+                        let ssh = match shell {
+                            Some(_) => SshReading::Absent,
+                            None => SshReading::NotRead,
+                        };
+                        (Some(None), None, ssh, Started::Nothing)
+                    }
                     Look::Whole => {
                         let read = read(&agents, &session, &is_ssh, prompt);
                         (read.reading, read.watch, read.ssh, read.started)
@@ -566,6 +614,135 @@ mod tests {
         assert!(!on_tabs_console(Some(false), false));
         assert!(on_tabs_console(None, false));
         assert!(!on_tabs_console(None, true));
+    }
+
+    /// The rule's truth table (#434; the Windows rows of the second review's section 6.2). Each case gives the marks the
+    /// tab's output carries, which the tab's own scanner folds into the shell's state, and whether an interactive `ssh` is
+    /// alive in the tab's chain (`first_ssh`: the newest child at each level, a remote shell only).
+    #[test]
+    fn the_rule_follows_the_attested_state_and_a_live_interactive_ssh() {
+        const N: &str = "0123456789abcdef0123456789abcdef";
+        let a = format!("\x1b]633;A;{N}\x07");
+        let c = format!("\x1b]633;C;{N}\x07");
+        let d = format!("\x1b]633;D;0;{N}\x07");
+        // What a remote shell, a server or a nested shell prints: plain marks, VS Code's, a guessed nonce.
+        let remote = "\x1b]133;D;0\x07\x1b]133;A\x07\x1b]633;A\x07\x1b]633;A;deadbeef\x07\x1b]633;D;0;deadbeef\x07";
+        let first = format!("{d}{a}");
+        let cases: [(&str, String, bool, bool); 21] = [
+            // Review finding 2: a shell that never sends an attested C (pwsh without PSReadLine, bash whose DEBUG trap is
+            // someone else's) stays at its attested prompt while a program runs, so that prompt is never trusted.
+            (
+                "Prompt, no C ever, ssh alive",
+                format!("{first}{d}{a}{remote}"),
+                true,
+                true,
+            ),
+            ("Prompt, no C ever, nothing alive", first.clone(), false, false),
+            ("ssh box", format!("{first}{c}"), true, true),
+            (
+                "a remote prompt, MOTD or theme marks",
+                format!("{first}{c}{remote}"),
+                true,
+                true,
+            ),
+            (
+                "ssh localhost, or into WSL from pwsh",
+                format!("{first}{c}{remote}"),
+                true,
+                true,
+            ),
+            (
+                "ssh box & (MSYS ssh in Git Bash)",
+                format!("{first}{c}{d}{a}"),
+                true,
+                false,
+            ),
+            (
+                "System32 ssh.exe & in Git Bash",
+                format!("{first}{c}{d}{a}{remote}"),
+                true,
+                false,
+            ),
+            (
+                "Start-Process -NoNewWindow ssh",
+                format!("{first}{c}{d}{a}"),
+                true,
+                false,
+            ),
+            (
+                "ssh box & in PowerShell 7 (a job)",
+                format!("{first}{c}{d}{a}"),
+                true,
+                false,
+            ),
+            ("~^Z then bg", format!("{first}{c}{d}{a}{c}{d}{a}"), true, false),
+            ("fg", format!("{first}{c}{d}{a}{c}"), true, true),
+            (
+                "ssh box &, then a builtin loop, wait, read or fg %1 (known limit)",
+                format!("{first}{c}{d}{a}{c}"),
+                true,
+                true,
+            ),
+            (
+                "ssh box &, then vim (the newest child)",
+                format!("{first}{c}{d}{a}{c}"),
+                false,
+                false,
+            ),
+            (
+                "ssh -f box -N -L (not a remote shell)",
+                format!("{first}{c}"),
+                false,
+                false,
+            ),
+            (
+                "git pull, scp, sftp (not a remote shell)",
+                format!("{first}{c}"),
+                false,
+                false,
+            ),
+            (
+                "Enter-PSSession -HostName (ssh -s powershell)",
+                format!("{first}{c}"),
+                false,
+                false,
+            ),
+            (
+                "a nested bash, docker exec, wsl typed in pwsh",
+                format!("{first}{c}{remote}"),
+                false,
+                false,
+            ),
+            (
+                "a nested shell with export PS1, then ssh in it",
+                format!("{first}{c}{remote}"),
+                true,
+                true,
+            ),
+            ("the rc execs another shell", c.clone(), false, false),
+            ("before the first prompt, an ssh", String::new(), true, true),
+            ("before the first prompt, nothing", String::new(), false, false),
+        ];
+        for (case, marks, alive, in_front) in cases {
+            let mut scanner = crate::pty::osc133::Osc133Scanner::with_nonce(Some(N.into()));
+            scanner.scan(marks.as_bytes());
+            let (shell, ran) = (scanner.state(), scanner.ran());
+            assert_eq!(
+                ssh_in_front(shell, ran, alive),
+                in_front,
+                "{case}: {shell:?}, ran {ran}"
+            );
+            // At a trusted prompt nothing is read, so nothing can be found; elsewhere the chain is read whole.
+            let read = look_attested(shell, ran) == Look::Whole;
+            assert_eq!(read, !(shell == ShellState::Prompt && ran), "{case}");
+            assert!(read || !in_front, "{case}");
+        }
+        for ran in [false, true] {
+            assert_eq!(look_attested(ShellState::Unknown, ran), Look::Whole);
+            assert_eq!(look_attested(ShellState::Run, ran), Look::Whole);
+        }
+        assert_eq!(look_attested(ShellState::Prompt, false), Look::Whole);
+        assert_eq!(look_attested(ShellState::Prompt, true), Look::Nothing);
     }
 
     /// A row showing an `ssh` is read whole at its prompt: the remote shell's prompt marks put it there.
