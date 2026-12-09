@@ -80,7 +80,9 @@ fn nonce_for(kind: Kind) -> Option<Nonce> {
     }
     let name = marshell_protocol::brand::env_var("NONCE");
     let value = crate::auth::random_hex(16);
-    // `/u`: only from Windows into the distro, never back out to a Windows program it starts.
+    // `/u`: only from Windows into the distro; WSL doesn't hand it on to a Windows program the distro starts. That
+    // program still sees it, in the Windows environment `wsl.exe` started with (spike S11): a known limit the owner
+    // accepted on 2026-12-09 (#423), under "code running as the person can read the nonce".
     let wslenv = (kind == Kind::Wsl).then(|| format!("{name}/u"));
     Some(Nonce {
         env: vec![(name, value.clone())],
@@ -762,7 +764,8 @@ mod tests {
     }
 
     /// Review amendment (b): WSL passes the nonce in only when `WSLENV` names it, `/u` so it goes from Windows into the
-    /// distro and never back out to a Windows program the distro starts. Only the entry: the spawn puts it after the
+    /// distro and WSL doesn't hand it on to a Windows program the distro starts (which still sees it in `wsl.exe`'s own
+    /// environment, a known limit the owner accepted on 2026-12-09, #423). Only the entry: the spawn puts it after the
     /// person's own (review finding 3; `pty::SpawnNonce::wslenv`), since Marshell's start-time environment isn't what the
     /// child gets. No start sets a whole `WSLENV` here.
     #[test]

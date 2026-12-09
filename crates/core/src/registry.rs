@@ -2262,11 +2262,12 @@ impl Registry {
 
     /// Ends the wait for subagents when none remain: sets Done and its time on an open Running
     /// row still Working and waiting. Broadcasts once and returns true on a change;
-    /// otherwise changes nothing and returns false.
-    pub fn settle_subagent_wait(&self, tab_id: &str) -> bool {
+    /// otherwise changes nothing and returns false. Only while the tab runs the process whose wait it ends (`Reporter`):
+    /// a timer the old process armed, firing after a Restart, leaves the new process's wait alone (#423).
+    pub fn settle_subagent_wait<'a>(&self, by: impl Into<Reporter<'a>>) -> bool {
         let view = self.view_source();
         let mut state = self.state.lock().unwrap();
-        if let Some(entry) = state.reported_mut(tab_id)
+        if let Some(entry) = state.reported_by_mut(by.into())
             && entry.awaits_subagents_end()
             && let Some(live) = entry.info.live.as_mut()
         {
@@ -2306,11 +2307,12 @@ impl Registry {
 
     /// Shows a held Done if it is still held and the row is Running: the state, phrase, time and recap
     /// of the Stop, over whatever a status line said since (or as the whole status when the row had
-    /// none). Broadcasts once; otherwise changes nothing.
-    pub fn settle_done(&self, tab_id: &str) {
+    /// none). Broadcasts once; otherwise changes nothing. Only while the tab runs the process that held it (`Reporter`):
+    /// a timer the old process armed, firing after a Restart, leaves the new process's held Done alone (#423).
+    pub fn settle_done<'a>(&self, by: impl Into<Reporter<'a>>) {
         let view = self.view_source();
         let mut state = self.state.lock().unwrap();
-        if let Some(entry) = state.reported_mut(tab_id)
+        if let Some(entry) = state.reported_by_mut(by.into())
             && let Some(done) = entry.pending_done.take()
             && entry.info.state == SessionState::Running
         {
@@ -5202,6 +5204,105 @@ mod tests {
         reg.mark_exited("a", generation_of(&reg, "a"), 0);
         reg.settle_done("a");
         assert_eq!(row(&reg, "a").live, None);
+    }
+
+    /// A report of the tab "a" process `generation`.
+    fn from_process(generation: u64) -> Reporter<'static> {
+        Reporter {
+            tab_id: "a",
+            generation: Some(generation),
+        }
+    }
+
+    /// #423: a hook event of a process a Restart replaced, folded after the Restart, changes nothing on the new process's
+    /// row: it holds no Done, feeds no stuck verdict, counts no subagent, and neither starts the session nor drops the
+    /// new process's held Done. The same calls from the new process do.
+    #[test]
+    fn a_replaced_processs_hook_event_changes_nothing_on_the_new_ones_row() {
+        let ev = |name: &str, id: Option<&str>| match id {
+            Some(id) => serde_json::json!({ "hook_event_name": name, "agent_id": id }),
+            None => serde_json::json!({ "hook_event_name": name }),
+        };
+        let reg = reg_working_on_a();
+        let old = generation_of(&reg, "a");
+        let (_, new) = reg.begin_restart("a", SessionMode::Plan).unwrap();
+        reg.update_live("a", |_| Some(working_on("Editing a.rs")));
+        let (old, new) = (from_process(old), from_process(new));
+
+        assert!(!reg.hold_done(old, done_with_recap("Old.")));
+        for ms in 1..=9 {
+            reg.stuck_event(old, StuckSignal::Call("pwd".into()), ms);
+        }
+        reg.update_subagents(old, &ev("SubagentStart", Some("x")));
+        reg.follow_subagent_wait(old, &ev("UserPromptSubmit", None));
+        let row_now = row(&reg, "a");
+        assert_eq!(row_now.stuck, None, "the replaced process's calls");
+        assert_eq!(row_now.live.as_ref().map(|l| l.subagents), Some(0));
+        assert!(!reg.session_started("a"));
+        reg.settle_done("a");
+        assert_eq!(row(&reg, "a").live.unwrap().state, LiveState::Working, "no Done held");
+
+        // The new process's own calls write.
+        assert!(reg.hold_done(new, done_with_recap("New.")));
+        reg.follow_subagent_wait(old, &ev("PreToolUse", None));
+        reg.settle_done("a");
+        assert_eq!(
+            row(&reg, "a").live.unwrap().recap.map(|r| r.text).as_deref(),
+            Some("New."),
+            "the replaced process's event dropped no held Done"
+        );
+        reg.update_live("a", |_| Some(working_on("Editing a.rs")));
+        for ms in 1..=9 {
+            reg.stuck_event(new, StuckSignal::Call("pwd".into()), ms);
+        }
+        reg.update_subagents(new, &ev("SubagentStart", Some("x")));
+        reg.follow_subagent_wait(new, &ev("UserPromptSubmit", None));
+        let row_now = row(&reg, "a");
+        assert_eq!(
+            row_now.stuck.map(|s| s.reason),
+            Some(marshell_protocol::api::StuckReason::Repeat)
+        );
+        assert_eq!(row_now.live.map(|l| l.subagents), Some(1));
+        assert!(reg.session_started("a"));
+    }
+
+    /// #423: the settle timers name the process whose wait they end. The old process's timer, firing after a Restart
+    /// once the new process waits in its own turn, leaves the row as it is; the new process's timer settles it. For a held
+    /// Done and for the wait for subagents.
+    #[test]
+    fn a_replaced_processs_settle_timer_leaves_the_new_ones_wait() {
+        let reg = reg_working_on_a();
+        let old = from_process(generation_of(&reg, "a"));
+        assert!(reg.hold_done(old, done_with_recap("Old.")));
+        let (_, new) = reg.begin_restart("a", SessionMode::Plan).unwrap();
+        let new = from_process(new);
+        reg.update_live("a", |_| Some(working_on("Editing b.rs")));
+        assert!(reg.hold_done(new, done_with_recap("New.")));
+        let before = row(&reg, "a");
+        reg.settle_done(old);
+        assert_eq!(row(&reg, "a"), before, "the old process's Done timer");
+        reg.settle_done(new);
+        let done = row(&reg, "a").live.unwrap();
+        assert_eq!(done.state, LiveState::Done);
+        assert_eq!(done.recap.map(|r| r.text).as_deref(), Some("New."));
+
+        let subagent_stop = serde_json::json!({ "hook_event_name": "SubagentStop", "agent_id": "x" });
+        let reg = reg_working_on_a();
+        let old = from_process(generation_of(&reg, "a"));
+        stop_with_running_subagent(&reg);
+        fold_claude_event(&reg, subagent_stop.clone());
+        assert!(reg.awaits_subagents_end(old));
+        let (_, new) = reg.begin_restart("a", SessionMode::Plan).unwrap();
+        let new = from_process(new);
+        reg.update_live("a", |_| Some(working_on("Editing b.rs")));
+        stop_with_running_subagent(&reg);
+        fold_claude_event(&reg, subagent_stop);
+        assert!(reg.awaits_subagents_end(new));
+        let before = row(&reg, "a");
+        assert!(!reg.settle_subagent_wait(old));
+        assert_eq!(row(&reg, "a"), before, "the old process's wait timer");
+        assert!(reg.settle_subagent_wait(new));
+        assert_eq!(row(&reg, "a").live.unwrap().state, LiveState::Done);
     }
 
     #[test]

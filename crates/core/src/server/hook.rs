@@ -269,14 +269,19 @@ pub async fn post(
         if !crate::agents::supports_permissions(&agent) || (agent == "antigravity" && !held) {
             return Ok(StatusCode::NO_CONTENT.into_response());
         }
-        // A request of a process a Restart replaced during the fold gets no card in the new one's row (#423).
-        let Some(tab) = tab.filter(|t| st.registry().is_open(t) && from.is_none_or(|g| st.registry().is_current(t, g)))
-        else {
+        let Some(tab) = tab.filter(|t| holds_for(st.registry(), t, from)) else {
             return Ok(StatusCode::NO_CONTENT.into_response());
         };
         return Ok(hold_permission(&st, Some(tab), agent, json).await);
     }
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+/// Whether a permission request may wait for a card in `tab`, read once the fold is done: the tab is open and runs the
+/// process the request came from (`from`, the generation its bridge sent; None for a bridge that sends none). A request
+/// of a process a Restart replaced during the fold gets no card in the new one's row (#423).
+fn holds_for(registry: &crate::registry::Registry, tab: &str, from: Option<u64>) -> bool {
+    registry.is_open(tab) && from.is_none_or(|generation| registry.is_current(tab, generation))
 }
 
 /// What a supported harness's hook call says about the tab it came from (`Registry::report_harness`), or None for a call
@@ -599,9 +604,14 @@ async fn fold_live_with(
                     if st.registry().hold_done(by, done.clone()) {
                         let st = st.clone();
                         let tab = tab.to_string();
+                        // The timer names the process that held the Done, so it never settles a later one's (#423).
+                        let generation = by.generation;
                         tokio::spawn(async move {
                             tokio::time::sleep(st.done_settle()).await;
-                            st.registry().settle_done(&tab);
+                            st.registry().settle_done(Reporter {
+                                tab_id: &tab,
+                                generation,
+                            });
                         });
                     } else {
                         // Not a row that holds (another agent's): show it at once, as before.
@@ -611,9 +621,14 @@ async fn fold_live_with(
                 if st.registry().awaits_subagents_end(by) {
                     let st = st.clone();
                     let tab = tab.to_string();
+                    // As the Done's timer: only the wait of the process that armed it.
+                    let generation = by.generation;
                     tokio::spawn(async move {
                         tokio::time::sleep(st.subagent_wait()).await;
-                        st.registry().settle_subagent_wait(&tab);
+                        st.registry().settle_subagent_wait(Reporter {
+                            tab_id: &tab,
+                            generation,
+                        });
                     });
                 }
                 if let Some(mode) = mode_of(body) {
@@ -1145,6 +1160,87 @@ mod tests {
             }
             assert_eq!(live_of(&st), Some(LiveState::Working), "{agent}: the new process");
         }
+    }
+
+    /// #423: a permission request whose process a Restart replaced while its fold ran waits for no card in the new
+    /// process's row; one of the new process, or from a bridge that sends no generation, still does.
+    #[test]
+    fn a_permission_request_of_a_replaced_process_holds_no_card() {
+        let home = tempfile::tempdir().unwrap();
+        let st = returned_to_shell(home.path(), "claude");
+        let old = st.registry().generation("a").unwrap();
+        assert!(holds_for(st.registry(), "a", Some(old)), "before the Restart");
+        let (_, new) = st.registry().begin_restart("a", None).unwrap();
+        assert!(!holds_for(st.registry(), "a", Some(old)), "the replaced process");
+        assert!(holds_for(st.registry(), "a", Some(new)), "the new process");
+        assert!(holds_for(st.registry(), "a", None), "a bridge that sends no generation");
+        assert!(!holds_for(st.registry(), "b", None), "a tab that isn't open");
+    }
+
+    /// #423: History's conversation links the tab's recording only for a call of the process that recording is of. A call
+    /// that was the current process's at the route's check, and whose fold a Restart overtook, is noted with no recording,
+    /// though the new process's session, which records, is in the map by then; a call of the new process lists it.
+    #[tokio::test]
+    async fn a_call_a_restart_overtook_in_the_fold_links_no_recording() {
+        const CHILD: &str = "MARSHELL_TEST_HOOK_RECORDING_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            println!("the new process");
+            return;
+        }
+        let home = tempfile::tempdir().unwrap();
+        let st = returned_to_shell(home.path(), "claude");
+        let old = st.registry().generation("a").unwrap();
+        let (_, new) = st.registry().begin_restart("a", None).unwrap();
+        // The new process, which records as a tab's process does: this test's own executable, which prints and exits.
+        // Named as a tab's recording is (`<tab>-<unix ms>.cast`), which is all History links.
+        let recording = "a-1700000000000.cast".to_string();
+        assert!(crate::history::cast::valid_recording_name(&recording));
+        let spec = crate::pty::SpawnSpec {
+            argv: vec![
+                std::env::current_exe().unwrap().to_string_lossy().into_owned(),
+                "--exact".into(),
+                "server::hook::tests::a_call_a_restart_overtook_in_the_fold_links_no_recording".into(),
+                "--nocapture".into(),
+            ],
+            cwd: Some(home.path().to_path_buf()),
+            env: vec![(CHILD.into(), "1".into())],
+            env_remove: vec![],
+            env_strip: None,
+            cols: 80,
+            rows: 24,
+            on_exit: None,
+            on_mark: None,
+            record: Some((home.path().join(&recording), None)),
+            classify: None,
+            initial_command: None,
+            nonce: None,
+        };
+        st.insert_session(crate::pty::Session::spawn("a".into(), spec).unwrap());
+        let stop_of = |id: &str| {
+            let transcript = home.path().join(format!("{id}.jsonl"));
+            std::fs::write(&transcript, b"{\"a\":1}\n").unwrap();
+            let mut body: serde_json::Value =
+                serde_json::from_str(include_str!("../../tests/fixtures/claude/2.1.302/Stop.json")).unwrap();
+            body["session_id"] = id.into();
+            body["transcript_path"] = transcript.to_string_lossy().into();
+            body
+        };
+        let listed = |id: &str| {
+            crate::history::archive::read_meta(home.path(), "claude", id)
+                .unwrap()
+                .map(|meta| meta.recordings.into_iter().map(|link| link.file).collect::<Vec<_>>())
+        };
+        let (earlier, current) = (
+            "00000000-0000-4000-8000-0000000000f1",
+            "00000000-0000-4000-8000-0000000000f2",
+        );
+        record_history_of(&st, "claude", "a", &stop_of(earlier), 10, Some(Some(old))).await;
+        record_history_of(&st, "claude", "a", &stop_of(current), 20, Some(Some(new))).await;
+        if let Some(session) = st.session("a") {
+            session.force_kill();
+        }
+        assert_eq!(listed(earlier), Some(Vec::new()), "the replaced process's call");
+        assert_eq!(listed(current), Some(vec![recording]), "the new process's call");
     }
 
     fn live_of(st: &AppState) -> Option<LiveState> {
