@@ -214,19 +214,25 @@ fn check_shell(
 }
 
 /// Whether `process` is an `ssh` (`is_ssh` names its program), or a `wsl.exe` that runs one, that opens a remote shell
-/// (`ssh::first_ssh`), read from its command line (`argv`). `None` for one whose command line can't be read.
+/// (`ssh::first_ssh`), read from its command line (`argv`). `None` for one whose command line can't be read, and for a
+/// `wsl.exe` whose own command line isn't one: what it runs in the distro (`bash -c 'ssh box'`) Windows can't see.
 fn interactive_ssh(
     process: &Process,
     is_ssh: &dyn Fn(&str) -> bool,
     argv: &dyn Fn(u32) -> Option<Vec<String>>,
 ) -> Option<bool> {
-    if !is_ssh(&process.program) && process.program != "wsl" {
+    let wsl = process.program == "wsl";
+    if !is_ssh(&process.program) && !wsl {
         return Some(false);
     }
     let words = argv(process.pid)?;
     let chain = [(process.pid, process.program.clone())];
     // Any console: one in another window reads input of its own, but the check needs no exception to fail closed.
-    Some(crate::ssh::first_ssh(&chain, is_ssh, &|_| true, |_| Some(words.clone())).is_some())
+    let ssh = crate::ssh::first_ssh(&chain, is_ssh, &|_| true, |_| Some(words.clone())).is_some();
+    match (ssh, wsl) {
+        (false, true) => None,
+        _ => Some(ssh),
+    }
 }
 
 /// Types `line` into `tab` and presses Enter for `feature`, if every check holds (the module's list). Blocking: it
@@ -616,6 +622,25 @@ mod tests {
         assert_eq!(
             check_shell(&wsl, Some(&shell_of(&[])), &no_ssh),
             Err(Refusal::Unreadable)
+        );
+    }
+
+    /// Review finding 4: what a `wsl.exe` runs inside the distro can't be seen from Windows, so unless its own command
+    /// line is an interactive ssh it is unknown, never "no ssh": Git Bash's `wsl.exe -e bash -c 'ssh box' &`.
+    #[test]
+    fn a_wsl_descendant_is_an_ssh_or_unknown() {
+        let wsl = process(9, "wsl", Some(at(3)));
+        let is_ssh = |name: &str| name == "ssh";
+        let words = |line: &'static str| move |_: u32| Some(line.split(' ').map(str::to_string).collect());
+        assert_eq!(interactive_ssh(&wsl, &is_ssh, &words("wsl.exe -e ssh box")), Some(true));
+        for line in ["wsl.exe -e bash -c ssh_box", "wsl.exe", "wsl.exe -e sleep 100"] {
+            assert_eq!(interactive_ssh(&wsl, &is_ssh, &words(line)), None, "{line}");
+        }
+        assert_eq!(
+            check_shell(&reading(Some(at(10))), Some(&shell_of(&[wsl])), &|p: &Process| {
+                interactive_ssh(p, &is_ssh, &words("wsl.exe -e bash -c ssh_box"))
+            }),
+            Err(Refusal::Ssh)
         );
     }
 
