@@ -3350,6 +3350,15 @@ mod tests {
             agent_in_lines(&["deno", "deno"], &["deno x npm:@openai/codex --full-auto", child]).as_deref(),
             Some("codex")
         );
+        // The parent names it by itself, not only through the child's path in deno's npm cache.
+        assert_eq!(
+            agent_in_lines(
+                &["deno", "deno"],
+                &["deno x npm:@openai/codex --full-auto", "deno run main.ts"]
+            )
+            .as_deref(),
+            Some("codex")
+        );
     }
 
     /// On Linux and macOS `deno x` replaces itself with `deno run <permission and forwarded options> file:///…` (its
