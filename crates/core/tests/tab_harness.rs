@@ -286,8 +286,8 @@ async fn a_launched_harness_that_returns_to_its_shell_leaves_a_shell_tab() {
     assert_eq!(open_status, StatusCode::ACCEPTED);
     assert_eq!(opened_by, vec!["shell".to_string()]);
     assert_eq!(launched["harness"], "stand-in", "{launched}");
-    // An own agent has no name of its own: the row keeps its shell's, both ways.
-    assert_eq!(launched["name"], "cmd", "{launched}");
+    // Marshell launched the own agent, so the row takes its name from agents.json while it runs, and its shell's after.
+    assert_eq!(launched["name"], "Stand in", "{launched}");
     assert_eq!(back["name"], "cmd", "{back}");
     // What it was launched as stays, for Restart; the shell stays too.
     assert_eq!(back["agent"], "stand-in", "{back}");
@@ -471,6 +471,48 @@ async fn a_typed_name_is_never_replaced() {
     assert_eq!(back["name"], "billing", "{back}");
 }
 
+/// A name the person typed stays on a tab launched as an own agent too, while it runs and after it returns to its shell.
+/// And an own agent that a shell tab's shell runs, which Marshell only sees, names nothing: the row keeps its shell's
+/// name, as for any harness that has no name of its own.
+#[tokio::test]
+async fn an_own_agent_names_only_the_tab_marshell_launched_as_it() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    // Under the target folder, whose path has no space for cmd to split.
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let program = own_agent(home.path(), dir.path(), 2);
+    let typed = cmd_running("Command Prompt", format!("{} sleep-then-exit 3", text(&program)));
+    let st = state_in(home.path(), vec![cmd(), typed]).with_agent_path(|command| Some(command.into()));
+    let app = router(st.clone());
+    let named = open(
+        &app,
+        "cmd",
+        work.path(),
+        serde_json::json!({ "agent": "stand-in", "mode": "plan", "name": "billing" }),
+    )
+    .await;
+    let shell = open(&app, "Command Prompt", work.path(), serde_json::json!({})).await;
+
+    let launched = row(&app, &named).await;
+    let seen = until_row(&app, &shell, "the watcher saw the stand-in", |r| {
+        r["harness"] == "stand-in"
+    })
+    .await;
+    let back = until_row(&app, &named, "the stand-in returned to cmd", |r| r["harness"].is_null()).await;
+    let shell_back = until_row(&app, &shell, "the shell tab is a shell again", |r| {
+        r["harness"].is_null()
+    })
+    .await;
+    stop(&st, &named);
+    stop(&st, &shell);
+    remove(dir).await;
+    assert_eq!(launched["harness"], "stand-in", "{launched}");
+    assert_eq!(launched["name"], "billing", "{launched}");
+    assert_eq!(back["name"], "billing", "{back}");
+    assert_eq!(seen["name"], "Command Prompt", "{seen}");
+    assert_eq!(shell_back["name"], "Command Prompt", "{shell_back}");
+}
+
 /// The tab as layout.json has it, once `done` accepts it.
 async fn until_saved(home: &Path, tab: &str, what: &str, done: impl Fn(&serde_json::Value) -> bool) {
     let saved = || -> Option<serde_json::Value> {
@@ -534,6 +576,56 @@ async fn the_harness_running_in_a_tab_comes_back_after_the_process_was_killed() 
     assert!(resumed_status.is_success(), "{resumed_status}");
     assert!(resumed["harness"].is_null(), "{resumed}");
     assert_eq!(resumed["name"], "Command Prompt", "{resumed}");
+}
+
+/// An own agent's name is saved with its tab: a core started after this one was killed lists the tab under it, and once
+/// Resume starts the own agent again the row takes the name `agents.json` gives it.
+#[tokio::test]
+async fn an_own_agents_name_comes_back_after_the_process_was_killed() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    // Under the target folder, whose path has no space for cmd to split.
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    own_agent(home.path(), dir.path(), 60);
+    let first = state_in(home.path(), vec![cmd()]).with_agent_path(|command| Some(command.into()));
+    let app = router(first.clone());
+    let tab = open(
+        &app,
+        "cmd",
+        work.path(),
+        serde_json::json!({ "agent": "stand-in", "mode": "full-auto" }),
+    )
+    .await;
+    until_saved(home.path(), &tab, "the own agent's name", |t| {
+        t["name"] == "Stand in" && t["named"] == false && t["harness"] == "stand-in"
+    })
+    .await;
+    // The power goes: the process is killed and nothing is closed.
+    stop(&first, &tab);
+    drop(app);
+    drop(first);
+
+    let second = state_in(home.path(), vec![cmd()]).with_agent_path(|command| Some(command.into()));
+    let app = router(second.clone());
+    let restored = row(&app, &tab).await;
+    let res = app
+        .clone()
+        .oneshot(api(
+            "POST",
+            &format!("/v1/sessions/{tab}/resume"),
+            Some(serde_json::json!({ "cols": 80, "rows": 24 })),
+        ))
+        .await
+        .unwrap();
+    let resumed_status = res.status();
+    let resumed = row(&app, &tab).await;
+    stop(&second, &tab);
+    remove(dir).await;
+    assert_eq!(restored["state"]["kind"], "ended", "{restored}");
+    assert_eq!(restored["name"], "Stand in", "{restored}");
+    assert!(resumed_status.is_success(), "{resumed_status}");
+    assert_eq!(resumed["harness"], "stand-in", "{resumed}");
+    assert_eq!(resumed["name"], "Stand in", "{resumed}");
 }
 
 /// A tab closed while a harness ran under Marshell's name for it comes back, reopened, named after what runs in it

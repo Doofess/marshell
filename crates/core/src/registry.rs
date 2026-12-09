@@ -63,7 +63,8 @@ pub struct Relaunch {
 }
 
 /// The name a tab running `agent` gets when nobody named it: a supported harness's, or a recognised harness's program
-/// name (`GLOSSARY.md`). None for any other id (an own agent): such a tab keeps its shell's name.
+/// name (`GLOSSARY.md`). None for any other id (an own agent): such a tab takes the own agent's name only while the own
+/// agent Marshell launched it as runs (`Naming::Follows::own`), and keeps its shell's otherwise.
 pub fn harness_name(agent: &str) -> Option<&'static str> {
     match agent {
         "claude" => Some("Claude Code"),
@@ -112,8 +113,10 @@ pub enum Naming {
     /// sign-in's, a conversation's). It never changes by itself.
     Kept,
     /// Marshell named the row, and the name follows what runs in it: the harness's name while one runs
-    /// (`harness_name`), else `shell`, the shell profile's name.
-    Follows { shell: String },
+    /// (`harness_name`), else `shell`, the shell profile's name. `own` is the `name` in `agents.json` of the own agent the
+    /// tab was launched as, read when it was launched or restored: the row's name while that own agent runs, as launched
+    /// (the owner's ruling 3 on #400). An own agent the tab's shell runs, which Marshell only sees, names nothing.
+    Follows { shell: String, own: Option<String> },
 }
 
 /// What a harness's own report (one of its hooks) says about the tab it came from, for `Registry::report_harness`.
@@ -387,13 +390,17 @@ impl Entry {
             return false;
         }
         let harness = self.running_harness();
+        // The own agent the tab was launched as runs, not one that took its place.
+        let own_runs = self.launched_running() && harness.is_some() && harness == self.info.agent;
         let name = match &self.naming {
             Naming::Kept => None,
-            Naming::Follows { shell } => Some(
+            Naming::Follows { shell, own } => Some(
                 harness
                     .as_deref()
                     .and_then(harness_name)
-                    .map_or_else(|| shell.clone(), String::from),
+                    .map(String::from)
+                    .or_else(|| own.clone().filter(|_| own_runs))
+                    .unwrap_or_else(|| shell.clone()),
             ),
         };
         let mut changed = false;
@@ -939,6 +946,7 @@ impl Registry {
         };
         let naming = Naming::Follows {
             shell: relaunch.name.clone(),
+            own: None,
         };
         let mut entry = Entry::running(tab_id, relaunch, generation, None, None, current.as_deref(), naming);
         if let Some(panel) = panel {
@@ -969,6 +977,7 @@ impl Registry {
         let current = reported();
         let naming = Naming::Follows {
             shell: relaunch.name.clone(),
+            own: None,
         };
         state.panel = Some(Entry::running(
             tab_id,
@@ -1065,8 +1074,21 @@ impl Registry {
         relaunch_of: impl Fn(&SavedTab) -> Relaunch,
         shell_of: impl Fn(&SavedTab) -> String,
     ) {
+        self.seed_ended_with_own(tabs, relaunch_of, shell_of, |_| None);
+    }
+
+    /// `seed_ended`, where `own_of` gives the name of the own agent a tab was launched as (`Naming::Follows::own`), read
+    /// before the registry's lock is taken: the name the row takes again once Resume starts that own agent.
+    pub fn seed_ended_with_own(
+        &self,
+        tabs: &[SavedTab],
+        relaunch_of: impl Fn(&SavedTab) -> Relaunch,
+        shell_of: impl Fn(&SavedTab) -> String,
+        own_of: impl Fn(&str) -> Option<String>,
+    ) {
+        let owns: Vec<Option<String>> = tabs.iter().map(|tab| tab.agent.as_deref().and_then(&own_of)).collect();
         let mut state = self.state.lock().unwrap();
-        for tab in tabs {
+        for (tab, own) in tabs.iter().zip(owns) {
             let shell = shell_of(tab);
             let given = || {
                 let marshells = tab.agent.as_deref().and_then(harness_name).unwrap_or(&shell);
@@ -1075,7 +1097,7 @@ impl Registry {
             let naming = if tab.named.unwrap_or_else(given) {
                 Naming::Kept
             } else {
-                Naming::Follows { shell }
+                Naming::Follows { shell, own }
             };
             let harness = match &tab.harness {
                 Some(saved) => saved.clone(),
@@ -3771,7 +3793,10 @@ mod tests {
     }
 
     fn follows(shell: &str) -> Naming {
-        Naming::Follows { shell: shell.into() }
+        Naming::Follows {
+            shell: shell.into(),
+            own: None,
+        }
     }
 
     fn agent_named(agent: &str) -> Option<Foreground> {
