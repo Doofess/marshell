@@ -127,8 +127,8 @@ pub async fn post(
             HarnessReport::Ended { agent, session_id } => Some(st.registry().runs_below(tab, agent, session_id)),
             _ => None,
         };
-        if in_wsl(&st, tab) {
-            warm_wsl_lists();
+        if let Some(argv) = wsl_profile_argv(&st, tab) {
+            warm_wsl_lists(&argv, || drop(crate::wsl::remembered_default_distro()));
             st.registry().report_harness(tab, report);
         } else {
             st.registry().report_watched_harness(tab, report);
@@ -285,15 +285,15 @@ fn harness_report<'a>(agent: &'a str, role: HookRole, json: &'a serde_json::Valu
 
 /// Whether the tab's shell runs in WSL, where the foreground watcher can't see its processes: by its profile's family
 /// alone, as the side pane's place reads it (`place::place_of`). A WSL tab whose distro can't be named (no `-d`, and WSL
-/// slow to say its default) is one all the same. Asks nothing of WSL.
-fn in_wsl(st: &AppState, tab: &str) -> bool {
-    let Some(profile_id) = st.registry().profile_of_tab(tab) else {
-        return false;
-    };
+/// slow to say its default) is one all the same. Asks nothing of WSL. The argv of its WSL profile when it is one, else
+/// None.
+fn wsl_profile_argv(st: &AppState, tab: &str) -> Option<Vec<String>> {
+    let profile_id = st.registry().profile_of_tab(tab)?;
     st.profiles_snapshot()
         .profiles
-        .iter()
-        .any(|p| p.id == profile_id && matches!(p.family, marshell_protocol::api::ShellFamily::Wsl))
+        .into_iter()
+        .find(|p| p.id == profile_id && matches!(p.family, marshell_protocol::api::ShellFamily::Wsl))
+        .map(|p| p.command)
 }
 
 /// The note for the aliases `prompt` names in the project of the directory the agent works in, with paths in that
@@ -352,11 +352,15 @@ fn remembered_distro_of_tab(st: &AppState, tab: &str) -> Option<String> {
     crate::wsl::distro_of_argv(&profile.command).or_else(crate::wsl::remembered_default_distro)
 }
 
-/// Asks WSL, off the request's path, for what a WSL tab's note reads: its installed distros and its default distro, when
-/// they are missing or old. A harness's hooks report before its first prompt, so its first note finds them.
-fn warm_wsl_lists() {
+/// Asks WSL, off the request's path, for what the note of a WSL tab whose profile runs `argv` reads: its installed
+/// distros when they are missing or old, and (`warm_default`) its default distro only when the profile names no distro
+/// (`wsl::distro_of_argv`), since asking it boots the default distro. A harness's hooks report before its first prompt,
+/// so its first note finds them.
+fn warm_wsl_lists(argv: &[String], warm_default: impl FnOnce()) {
     drop(super::files::remembered_distros());
-    drop(crate::wsl::remembered_default_distro());
+    if crate::wsl::distro_of_argv(argv).is_none() {
+        warm_default();
+    }
 }
 
 /// Counts a note that goes out, for the Doctor's reference-notes items. It runs on its own blocking thread and the
@@ -1190,6 +1194,23 @@ mod tests {
         st.registry().set_read_foreground("a", generation, foreground, started);
     }
 
+    /// A WSL tab's hooks warm WSL's default distro only for a tab whose profile names no distro: asking it boots the
+    /// default distro, which a tab of another distro never needs.
+    #[test]
+    fn only_a_tab_of_the_default_distro_warms_the_default() {
+        let argv = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        for (profile, warms) in [
+            (argv(&["wsl.exe"]), true),
+            (argv(&["wsl.exe", "--cd", "~"]), true),
+            (argv(&["wsl.exe", "-d", "Ubuntu"]), false),
+            (argv(&["wsl.exe", "--distribution=Debian"]), false),
+        ] {
+            let mut warmed = false;
+            warm_wsl_lists(&profile, || warmed = true);
+            assert_eq!(warmed, warms, "{profile:?}");
+        }
+    }
+
     /// Approval cards stay refused under a hook's stand-in name, `wsl` typed in a PowerShell tab included, as the owner
     /// ruled on #408: the request passes at once, folds nothing, and Claude Code asks in its own terminal.
     #[tokio::test]
@@ -1593,9 +1614,9 @@ mod tests {
                 },
             );
         }
-        assert!(in_wsl(&st, "w"));
-        assert!(!in_wsl(&st, "p"));
-        assert!(!in_wsl(&st, "u"));
+        assert!(wsl_profile_argv(&st, "w").is_some());
+        assert!(wsl_profile_argv(&st, "p").is_none());
+        assert!(wsl_profile_argv(&st, "u").is_none());
     }
 
     /// In a WSL tab the watcher reads only Windows processes (`wsl.exe`), which name no harness: a hook's name stays.
