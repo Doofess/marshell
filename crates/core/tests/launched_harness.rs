@@ -939,7 +939,7 @@ fn leftover_fixture(profiles: impl FnOnce(&Path) -> Vec<Profile>) -> (Fixture, V
             "manual": ["exit", "0"],
             "plan": ["sleep-then-exit", LIFE],
             "auto-edit": ["osc133"],
-            "full-auto": ["env-present", "MARSHELL_NONCE"],
+            "full-auto": ["env-present", "MARSHELL_NONCE", "__marshell_n"],
             "bypass": ["catch-ctrl-c", "4"],
         },
     });
@@ -1037,6 +1037,37 @@ async fn a_launched_harness_never_gets_the_tabs_nonce() {
         assert!(text.contains("MARSHELL_NONCE=absent"), "{}: {text:?}", profile.id);
         assert!(prompt, "{}: the shell left behind never attested", profile.id);
     }
+}
+
+/// #423: a Git Bash login profile that leaves `set -a` on exports every variable set after it, and the variable that keeps
+/// the nonce past the harness is never one of them.
+#[tokio::test]
+async fn a_login_profile_that_exports_every_variable_still_keeps_the_nonce_from_the_harness() {
+    if !integrated_shells(&std::env::temp_dir())
+        .iter()
+        .any(|p| p.id == "git-bash")
+    {
+        eprintln!("skipped Git Bash: not installed");
+        return;
+    }
+    let (f, profiles) = leftover_fixture(|home| {
+        std::fs::write(home.join(".bash_profile"), "set -a\n").unwrap();
+        integrated_shells(home)
+            .into_iter()
+            .filter(|p| p.id == "git-bash")
+            .collect()
+    });
+    let tab = create(&f, "git-bash", "full-auto", serde_json::json!({})).await;
+    let start = Instant::now();
+    while !screen(&f.state, &tab).contains("__marshell_n=") && start.elapsed() < Duration::from_secs(20) {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let text = screen(&f.state, &tab);
+    let prompt = leftover_prompt(&f, &profiles[0], &tab).await;
+    stop(&f.state, &tab);
+    assert!(text.contains("MARSHELL_NONCE=absent"), "{text:?}");
+    assert!(text.contains("__marshell_n=absent"), "{text:?}");
+    assert!(prompt, "the shell left behind never attested");
 }
 
 /// #423, end to end on Windows: a harness typed into the shell a launched harness left behind is named by its hook, and

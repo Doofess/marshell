@@ -352,7 +352,8 @@ pub fn integrate_after(
             applied.argv = profile.command.clone();
             applied.argv.extend([
                 "-c".into(),
-                format!(r#"__marshell_n=${{MARSHELL_NONCE-}}; unset MARSHELL_NONCE; {line}; {shell}"#),
+                // `export -n`: a login profile that leaves `set -a` on would export the variable to the harness.
+                format!(r#"__marshell_n=${{MARSHELL_NONCE-}}; export -n __marshell_n; unset MARSHELL_NONCE; {line}; {shell}"#),
             ]);
             applied.env.clear();
         }
@@ -846,7 +847,7 @@ mod tests {
         assert_eq!(applied.argv[..3], [r"C:\Program Files\Git\bin\bash.exe", "-l", "-c"]);
         assert_eq!(
             applied.argv[3],
-            r#"__marshell_n=${MARSHELL_NONCE-}; unset MARSHELL_NONCE; tool go; printf x; export MARSHELL_NONCE="$__marshell_n" MARSHELL_BASH_LOGIN=1; exec 'C:\Program Files\Git\bin\bash.exe' --init-file 'C:/Users/O'\''Brien Home/.marshell/shell/marshell.bash' -i"#
+            r#"__marshell_n=${MARSHELL_NONCE-}; export -n __marshell_n; unset MARSHELL_NONCE; tool go; printf x; export MARSHELL_NONCE="$__marshell_n" MARSHELL_BASH_LOGIN=1; exec 'C:\Program Files\Git\bin\bash.exe' --init-file 'C:/Users/O'\''Brien Home/.marshell/shell/marshell.bash' -i"#
         );
         assert!(applied.env.is_empty(), "nothing the harness would inherit");
         assert!(applied.nonce.is_some());
