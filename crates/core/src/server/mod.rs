@@ -45,7 +45,10 @@ mod settings;
 mod shell_panel;
 mod tasks;
 mod tree;
+mod typing;
 mod view;
+
+pub use typing::{Refusal as TypingRefusal, Typist};
 
 pub(crate) use files::existing_file as local_file;
 // The Changes panel's `gitbox` reads refs and runs git with these.
@@ -318,6 +321,9 @@ struct Inner {
     done_settle: Duration,
     /// What `marshell open` asked for and the app has not answered yet.
     opens: opens::Opens,
+    /// Each line Marshell typed into a tab (`typing::type_line`), for the tab's notice on `/v1/events`. A broadcast, so
+    /// two writes close together each reach the window.
+    typed: tokio::sync::broadcast::Sender<marshell_protocol::api::TypedNotice>,
     /// How long the open route waits for the app's answer.
     open_wait: Duration,
     /// Previews and applies changes to the CLIs' config files.
@@ -539,6 +545,7 @@ impl AppState {
             subagent_wait: DEFAULT_SUBAGENT_WAIT,
             done_settle: DEFAULT_DONE_SETTLE,
             opens: opens::Opens::default(),
+            typed: tokio::sync::broadcast::channel(32).0,
             open_wait: opens::DEFAULT_WAIT,
             config,
             history,
@@ -595,6 +602,15 @@ impl AppState {
     #[doc(hidden)]
     pub fn trusted_for_tests(&self) -> Trusted {
         Trusted(self.clone())
+    }
+    /// The window's own door to typing (see `Typist`). The supervisor hands it out; this is for tests.
+    #[doc(hidden)]
+    pub fn typist_for_tests(&self) -> Typist {
+        Typist::new(self.clone())
+    }
+    /// The lines Marshell types into tabs from now on (`typing::type_line`), for `/v1/events`.
+    pub(crate) fn typed_notices(&self) -> tokio::sync::broadcast::Receiver<marshell_protocol::api::TypedNotice> {
+        self.0.typed.subscribe()
     }
     /// Names where the focus route sends a tab, in place of answering 503. Call it before the state is cloned.
     pub fn with_focus(mut self, sink: FocusSink) -> Self {

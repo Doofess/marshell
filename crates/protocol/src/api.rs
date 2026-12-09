@@ -2248,6 +2248,35 @@ pub struct Settings {
     pub files: FilesSettings,
     /// The Changes panel's settings.
     pub changes: ChangesSettings,
+    /// "Allow Marshell to Input" (ADR 0007): `Some(true)` lets Marshell type a line and press Enter in a plain shell at
+    /// its own prompt, for the features on the core's allow list (`InputFeature`). None or false is off, the default.
+    /// Only Marshell's own window changes it: `PUT /v1/settings` keeps the saved value whatever its body says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub allow_input: Option<bool>,
+}
+
+/// A feature that may type into a tab when "Allow Marshell to Input" is on (ADR 0007). The core's allow list holds each
+/// one by name; a new feature needs its own entry and the owner's word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum InputFeature {
+    /// The shell panel follows its tab with `cd`.
+    ShellPanelCd,
+    /// Resume on a live tab whose harness exited types the resume command at the shell's prompt.
+    ResumeHarness,
+}
+
+/// `{"type":"typed","data":TypedNotice}` on `/v1/events`: Marshell typed a line into a tab and pressed Enter, for the
+/// tab's notice.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct TypedNotice {
+    pub tab_id: String,
+    pub feature: InputFeature,
+    /// The line as it was typed, without the Enter.
+    pub line: String,
 }
 
 /// The Changes panel's settings, in `settings.json` under `changes`.
@@ -2328,6 +2357,7 @@ impl Default for Settings {
             browser: BrowserSettings::default(),
             files: FilesSettings::default(),
             changes: ChangesSettings::default(),
+            allow_input: None,
         }
     }
 }

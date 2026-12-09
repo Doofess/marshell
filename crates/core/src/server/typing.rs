@@ -1,0 +1,542 @@
+//! "Allow Marshell to Input" (ADR 0007, #411): the one path on which Marshell types a line into a tab and presses Enter.
+//!
+//! Only Marshell's own window reaches it, through `Typist`, which the supervisor hands to the app shell in process: no
+//! route of the token-guarded API, nor the `marshell` CLI or the skill, which call those routes, comes here. The toggle
+//! is off by default and `PUT /v1/settings` can't change it (`server::settings::put`); `Typist::set_allow_input` can.
+//!
+//! A write goes ahead only when every one of these holds, and is refused otherwise:
+//! - the toggle is on and the feature is on the allow list (`ALLOW_LIST`);
+//! - the text is one line of printable text;
+//! - the tab isn't an administrator tab, paused, ended, held (a permission request, a question or a harness's own
+//!   prompt), or running a harness;
+//! - the shell is at its own attested prompt (#434's nonce, the owner's ruling of 2026-12-09): the last change of what it
+//!   does was an attested A; no process of its tree started after that A (a lost C: no PSReadLine, a replaced
+//!   `PSConsoleHostReadLine`, a reset DEBUG trap, overwritten `preexec_functions`); and no interactive `ssh` runs
+//!   anywhere in its tree (a native `ssh.exe &` or `Start-Process -NoNewWindow ssh` reads the same console input);
+//! - the program asked for bracketed paste.
+//!
+//! The shell's checks and both writes run under one lock (`Session::write_at_prompt`). The text goes as a bracketed
+//! paste and Enter as a write of its own. Each write logs a line and pushes `TypedNotice` for the tab's notice.
+
+use super::AppState;
+use crate::pty::{PromptReading, Session};
+use marshell_protocol::api::{InputFeature, LiveState, SessionInfo, SessionState, TypedNotice};
+use std::time::{Duration, SystemTime};
+
+/// The features that may type, each by name (ADR 0007): a new one needs its own entry and the owner's word.
+pub(crate) const ALLOW_LIST: &[InputFeature] = &[InputFeature::ShellPanelCd, InputFeature::ResumeHarness];
+
+/// The longest line typed, in chars: a resume command or a `cd` with a long folder fits.
+const MAX_CHARS: usize = 4000;
+
+/// How long before the core read the shell's attested A a process may have started and still count as started before
+/// it. The shell prints the A before the core reads it (later still while the window is behind on the output), and
+/// Windows may stamp a start a timer tick early, so a process started just after the A can carry a time before the
+/// core's. In doubt the write is refused: a program started in the second before the prompt that still runs (a GUI app)
+/// blocks until the next prompt.
+pub(crate) const STARTED_MARGIN: Duration = Duration::from_secs(1);
+
+/// Why Marshell didn't type. Each is a sentence the window can show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// "Allow Marshell to Input" is off.
+    Off,
+    /// The feature isn't on the allow list.
+    NotListed,
+    /// The text is empty, holds a control character or is too long.
+    Text,
+    NoTerminal,
+    Elevated,
+    Paused,
+    Ended,
+    /// A permission request, a question or a harness's own prompt waits on the person.
+    Held,
+    /// A harness runs in the tab.
+    Harness,
+    /// The shell isn't at its own attested prompt.
+    NotAtPrompt,
+    /// The program didn't ask for bracketed paste.
+    NoPaste,
+    /// The shell's processes can't be read.
+    Unreadable,
+    /// A program the shell started since its prompt still runs.
+    Started,
+    /// An interactive `ssh` runs in the tab.
+    Ssh,
+    /// The tab is starting again.
+    Starting,
+    /// Resume (b) is for a live tab whose launched harness has exited.
+    NotLive,
+    /// Resume has no command for the tab: the core's own reason.
+    NoCommand(String),
+}
+
+impl Refusal {
+    /// The sentence the window shows.
+    pub fn text(&self) -> String {
+        match self {
+            Refusal::Off => "Allow Marshell to Input is off.".into(),
+            Refusal::NotListed => "Marshell doesn't type for this.".into(),
+            Refusal::Text => "Marshell types only one line of text.".into(),
+            Refusal::NoTerminal => "No such terminal.".into(),
+            Refusal::Elevated => "Marshell doesn't type into an administrator terminal.".into(),
+            Refusal::Paused => "The terminal is paused.".into(),
+            Refusal::Ended => "The terminal has ended.".into(),
+            Refusal::Held => "The terminal waits for your answer.".into(),
+            Refusal::Harness => "A harness runs in the terminal.".into(),
+            Refusal::NotAtPrompt => "The shell isn't at its prompt.".into(),
+            Refusal::NoPaste => "The shell doesn't take a bracketed paste.".into(),
+            Refusal::Unreadable => "Marshell can't tell what runs in the terminal.".into(),
+            Refusal::Started => "A program runs in the terminal.".into(),
+            Refusal::Ssh => "An ssh runs in the terminal.".into(),
+            Refusal::Starting => "It is already starting.".into(),
+            Refusal::NotLive => "Its harness still runs, or its shell has ended.".into(),
+            Refusal::NoCommand(reason) => reason.clone(),
+        }
+    }
+}
+
+/// The toggle, the allow list and the text: what no tab can change.
+fn check_request(on: bool, feature: InputFeature, line: &str) -> Result<(), Refusal> {
+    if !on {
+        return Err(Refusal::Off);
+    }
+    if !ALLOW_LIST.contains(&feature) {
+        return Err(Refusal::NotListed);
+    }
+    if line.trim().is_empty() || super::fill::has_control(line) || line.chars().count() > MAX_CHARS {
+        return Err(Refusal::Text);
+    }
+    Ok(())
+}
+
+/// What Marshell knows of the tab: its row (none for the shell panel's shell) and whether something waits on the
+/// person. `held` is a held permission request, a pending question or permission, or a harness's own prompt.
+fn check_tab(elevated: bool, row: Option<&SessionInfo>, harness_running: bool, held: bool) -> Result<(), Refusal> {
+    if elevated {
+        return Err(Refusal::Elevated);
+    }
+    if let Some(row) = row {
+        if row.state != SessionState::Running {
+            return Err(Refusal::Ended);
+        }
+        if row.paused {
+            return Err(Refusal::Paused);
+        }
+    }
+    if held {
+        return Err(Refusal::Held);
+    }
+    if harness_running || row.is_some_and(|row| row.harness.is_some()) {
+        return Err(Refusal::Harness);
+    }
+    Ok(())
+}
+
+/// One process of the shell's tree, as the check reads it.
+pub(crate) struct Process {
+    pub pid: u32,
+    /// Its program, as `detect::program_name` names it.
+    pub program: String,
+    pub started: Option<SystemTime>,
+}
+
+/// The shell's own checks, on what `Session::write_at_prompt` read under its lock. `tree`: every process the shell
+/// started and those started, `None` when it can't be read whole. `interactive_ssh(process)`: whether it is an `ssh` that
+/// opens a remote shell, `None` when that can't be told.
+fn check_shell(
+    reading: &PromptReading,
+    tree: Option<&[Process]>,
+    interactive_ssh: &dyn Fn(&Process) -> Option<bool>,
+) -> Result<(), Refusal> {
+    if reading.exited {
+        return Err(Refusal::Ended);
+    }
+    if reading.frozen {
+        return Err(Refusal::Paused);
+    }
+    let Some(prompt_at) = reading.prompt_at else {
+        return Err(Refusal::NotAtPrompt);
+    };
+    if !reading.bracketed {
+        return Err(Refusal::NoPaste);
+    }
+    let Some(tree) = tree else {
+        return Err(Refusal::Unreadable);
+    };
+    let since = prompt_at.checked_sub(STARTED_MARGIN).ok_or(Refusal::Unreadable)?;
+    if tree.iter().any(|p| p.started.is_none_or(|started| started >= since)) {
+        return Err(Refusal::Started);
+    }
+    if tree.iter().any(|p| interactive_ssh(p) != Some(false)) {
+        return Err(Refusal::Ssh);
+    }
+    Ok(())
+}
+
+/// Whether `process` is an `ssh` (`is_ssh` names its program), or a `wsl.exe` that runs one, that opens a remote shell
+/// (`ssh::first_ssh`), read from its command line (`argv`). `None` for one whose command line can't be read.
+fn interactive_ssh(
+    process: &Process,
+    is_ssh: &dyn Fn(&str) -> bool,
+    argv: &dyn Fn(u32) -> Option<Vec<String>>,
+) -> Option<bool> {
+    if !is_ssh(&process.program) && process.program != "wsl" {
+        return Some(false);
+    }
+    let words = argv(process.pid)?;
+    let chain = [(process.pid, process.program.clone())];
+    // Any console: one in another window reads input of its own, but the check needs no exception to fail closed.
+    Some(crate::ssh::first_ssh(&chain, is_ssh, &|_| true, |_| Some(words.clone())).is_some())
+}
+
+/// Types `line` into `tab` and presses Enter for `feature`, if every check holds (the module's list). Blocking: it
+/// reads the process list and command lines. The shell panel's shell (feature (a), #412) and Resume (b) come here; the
+/// window reaches it only through `Typist`.
+pub(crate) fn type_line(st: &AppState, tab: &str, feature: InputFeature, line: &str) -> Result<(), Refusal> {
+    let on = crate::settings::allows_input(&st.0.settings.lock().unwrap());
+    check_request(on, feature, line)?;
+    let session = st.session(tab).ok_or(Refusal::NoTerminal)?;
+    let registry = st.registry();
+    let row = registry.row(tab);
+    let held = st.holds().has_tab(tab)
+        || registry.agent_prompt_showing(tab)
+        || row
+            .as_ref()
+            .and_then(|row| row.live.as_ref())
+            .is_some_and(|live| matches!(live.state, LiveState::NeedsPermission | LiveState::NeedsQuestion));
+    check_tab(
+        session.is_elevated(),
+        row.as_ref(),
+        registry.harness_running(tab) == Some(true),
+        held,
+    )?;
+    write(st, &session, line)?;
+    tracing::info!(
+        tab,
+        ?feature,
+        "Marshell typed a line and pressed Enter (Allow Marshell to Input)"
+    );
+    // No window listening is no error: the write is done and logged.
+    let _ = st.0.typed.send(TypedNotice {
+        tab_id: tab.to_string(),
+        feature,
+        line: line.to_string(),
+    });
+    Ok(())
+}
+
+/// The shell's checks and the write, under the session's lock.
+fn write(st: &AppState, session: &Session, line: &str) -> Result<(), Refusal> {
+    let ssh_program = st.0.ssh_program.clone();
+    let is_ssh = move |name: &str| name == ssh_program;
+    session.write_at_prompt(
+        |reading| {
+            let tree: Option<Vec<Process>> = session.descendants_started().map(|tree| {
+                tree.into_iter()
+                    .map(|(pid, exe, started)| Process {
+                        pid,
+                        program: crate::profiles::detect::program_name(&exe),
+                        started,
+                    })
+                    .collect()
+            });
+            check_shell(reading, tree.as_deref(), &|p| {
+                interactive_ssh(p, &is_ssh, &crate::pty::process_argv)
+            })
+        },
+        line,
+    )
+}
+
+/// Marshell's own window's door to typing (ADR 0007). The supervisor hands it to the app shell, which reaches it in
+/// process; no route of the token-guarded API does.
+pub struct Typist(AppState);
+
+impl Typist {
+    pub(crate) fn new(state: AppState) -> Self {
+        Self(state)
+    }
+
+    /// Turns "Allow Marshell to Input" on or off, and saves it with the settings. Blocking: it writes the file.
+    pub fn set_allow_input(&self, on: bool) -> Result<(), String> {
+        let st = &self.0;
+        // Held from before the file is written until the copy in memory is replaced, as `PUT /v1/settings` holds it.
+        let mut current = st.0.settings.lock().unwrap();
+        let mut next = current.clone();
+        next.allow_input = on.then_some(true);
+        crate::settings::save(&st.0.home, &next).map_err(|e| format!("{e:#}"))?;
+        *current = next;
+        tracing::info!(on, "Allow Marshell to Input changed in Marshell's window");
+        Ok(())
+    }
+
+    /// Resume (b) on a live tab whose launched harness has exited: types the command "Copy resume command" builds at
+    /// the shell's prompt. `Refusal::Off` when the toggle is off: the window then restarts the tab as before.
+    pub async fn resume_live(&self, tab: &str) -> Result<(), Refusal> {
+        let st = self.0.clone();
+        if !crate::settings::allows_input(&st.0.settings.lock().unwrap()) {
+            return Err(Refusal::Off);
+        }
+        let info = st.registry().row(tab).ok_or(Refusal::NoTerminal)?;
+        if info.state != SessionState::Running || st.registry().harness_running(tab) != Some(false) {
+            return Err(Refusal::NotLive);
+        }
+        // A Restart or a Resume that starts the tab meanwhile would put a new process under the line.
+        let _claim = st.claim_start(tab).ok_or(Refusal::Starting)?;
+        let tab = tab.to_string();
+        tokio::task::spawn_blocking(move || {
+            let line = super::outside::tab_resume_line(&st, &info).map_err(Refusal::NoCommand)?;
+            type_line(&st, &tab, InputFeature::ResumeHarness, &line)
+        })
+        .await
+        .map_err(|e| Refusal::NoCommand(e.to_string()))?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LINE: &str = "claude --resume 0123";
+
+    fn at(secs: u64) -> SystemTime {
+        SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000 + secs)
+    }
+
+    fn reading(prompt_at: Option<SystemTime>) -> PromptReading {
+        PromptReading {
+            prompt_at,
+            bracketed: true,
+            exited: false,
+            frozen: false,
+        }
+    }
+
+    fn process(pid: u32, program: &str, started: Option<SystemTime>) -> Process {
+        Process {
+            pid,
+            program: program.into(),
+            started,
+        }
+    }
+
+    fn no_ssh(_: &Process) -> Option<bool> {
+        Some(false)
+    }
+
+    fn row(state: SessionState) -> SessionInfo {
+        SessionInfo {
+            tab_id: "t".into(),
+            name: "pwsh".into(),
+            agent: None,
+            harness: None,
+            profile_id: "p".into(),
+            cwd: "C:/x".into(),
+            current_dir: None,
+            ssh: None,
+            project: "C:/x".into(),
+            subfolder: String::new(),
+            mode: None,
+            state,
+            command: marshell_protocol::api::CommandState::Unknown,
+            paused: false,
+            foreground: None,
+            live: None,
+            activity: None,
+            status_note: None,
+            muted: false,
+            elevated: false,
+            attention: None,
+            stuck: None,
+            preset: None,
+            ports: Vec::new(),
+            script: None,
+            setup: None,
+            references: None,
+            turns: Default::default(),
+        }
+    }
+
+    #[test]
+    fn the_allow_list_holds_the_panels_cd_and_resume() {
+        assert_eq!(ALLOW_LIST, [InputFeature::ShellPanelCd, InputFeature::ResumeHarness]);
+        for feature in ALLOW_LIST {
+            assert_eq!(check_request(true, *feature, LINE), Ok(()));
+        }
+    }
+
+    #[test]
+    fn nothing_is_typed_with_the_toggle_off() {
+        for feature in ALLOW_LIST {
+            assert_eq!(check_request(false, *feature, LINE), Err(Refusal::Off));
+        }
+    }
+
+    /// The text can't press a key of its own: no line break, no Escape that would end the paste early, no C1.
+    #[test]
+    fn only_one_line_of_printable_text_is_typed() {
+        for text in [
+            "",
+            "  ",
+            "a\rb",
+            "a\nb",
+            "a\x1b[201~b",
+            "a\u{9b}b",
+            "a\tb",
+            &"x".repeat(MAX_CHARS + 1),
+        ] {
+            assert_eq!(
+                check_request(true, InputFeature::ResumeHarness, text),
+                Err(Refusal::Text),
+                "{text:?}"
+            );
+        }
+        assert_eq!(check_request(true, InputFeature::ResumeHarness, "cd 'C:\\a b'"), Ok(()));
+    }
+
+    #[test]
+    fn an_administrator_tab_is_refused() {
+        assert_eq!(check_tab(true, None, false, false), Err(Refusal::Elevated));
+        assert_eq!(
+            check_tab(true, Some(&row(SessionState::Running)), false, false),
+            Err(Refusal::Elevated)
+        );
+    }
+
+    #[test]
+    fn a_held_tab_is_refused() {
+        assert_eq!(check_tab(false, None, false, true), Err(Refusal::Held));
+        assert_eq!(
+            check_tab(false, Some(&row(SessionState::Running)), false, true),
+            Err(Refusal::Held)
+        );
+    }
+
+    #[test]
+    fn a_tab_running_a_harness_is_refused() {
+        assert_eq!(
+            check_tab(false, Some(&row(SessionState::Running)), true, false),
+            Err(Refusal::Harness)
+        );
+        let mut typed = row(SessionState::Running);
+        typed.harness = Some("claude".into());
+        assert_eq!(check_tab(false, Some(&typed), false, false), Err(Refusal::Harness));
+    }
+
+    #[test]
+    fn a_paused_or_ended_tab_is_refused() {
+        let mut paused = row(SessionState::Running);
+        paused.paused = true;
+        assert_eq!(check_tab(false, Some(&paused), false, false), Err(Refusal::Paused));
+        assert_eq!(
+            check_tab(false, Some(&row(SessionState::Ended)), false, false),
+            Err(Refusal::Ended)
+        );
+        let frozen = PromptReading {
+            frozen: true,
+            ..reading(Some(at(10)))
+        };
+        assert_eq!(check_shell(&frozen, Some(&[]), &no_ssh), Err(Refusal::Paused));
+        let exited = PromptReading {
+            exited: true,
+            ..reading(Some(at(10)))
+        };
+        assert_eq!(check_shell(&exited, Some(&[]), &no_ssh), Err(Refusal::Ended));
+    }
+
+    #[test]
+    fn a_plain_shell_at_its_attested_prompt_is_typed_into() {
+        assert_eq!(check_tab(false, None, false, false), Ok(()));
+        assert_eq!(
+            check_tab(false, Some(&row(SessionState::Running)), false, false),
+            Ok(())
+        );
+        // A GUI program started well before the prompt doesn't block.
+        let tree = [process(7, "notepad", Some(at(1)))];
+        assert_eq!(check_shell(&reading(Some(at(10))), Some(&tree), &no_ssh), Ok(()));
+    }
+
+    /// The reading has a prompt only when the last state change was an attested A (`Session::write_at_prompt`): a tab
+    /// under the old rules, one running a command and one not yet prompted are all refused.
+    #[test]
+    fn a_shell_that_isnt_at_its_attested_prompt_is_refused() {
+        assert_eq!(
+            check_shell(&reading(None), Some(&[]), &no_ssh),
+            Err(Refusal::NotAtPrompt)
+        );
+    }
+
+    #[test]
+    fn a_shell_that_didnt_ask_for_bracketed_paste_is_refused() {
+        let plain = PromptReading {
+            bracketed: false,
+            ..reading(Some(at(10)))
+        };
+        assert_eq!(check_shell(&plain, Some(&[]), &no_ssh), Err(Refusal::NoPaste));
+    }
+
+    /// A lost C leaves the attested prompt while a program runs: a process started after the A (within the margin
+    /// before it too) refuses, and so does one whose start can't be read.
+    #[test]
+    fn a_program_started_since_the_prompt_is_refused() {
+        let prompt = reading(Some(at(10)));
+        for started in [Some(at(11)), Some(at(10)), Some(at(10) - STARTED_MARGIN / 2), None] {
+            let tree = [process(7, "python", Some(at(1))), process(8, "python", started)];
+            assert_eq!(
+                check_shell(&prompt, Some(&tree), &no_ssh),
+                Err(Refusal::Started),
+                "{started:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_tree_that_cant_be_read_is_refused() {
+        assert_eq!(
+            check_shell(&reading(Some(at(10))), None, &no_ssh),
+            Err(Refusal::Unreadable)
+        );
+    }
+
+    /// Anywhere in the tree, not only the newest chain, and started long before the prompt: an `ssh` in the background
+    /// reads the same console input. One whose command line can't be read refuses too.
+    #[test]
+    fn an_interactive_ssh_anywhere_in_the_tree_is_refused() {
+        let tree = [
+            process(7, "ssh", Some(at(1))),
+            process(8, "notepad", Some(at(2))),
+            process(9, "wsl", Some(at(3))),
+        ];
+        let argv = |pid: u32| -> Option<Vec<String>> {
+            match pid {
+                7 => Some(vec!["ssh".into(), "box".into()]),
+                9 => Some(vec!["wsl.exe".into(), "-e".into(), "ssh".into(), "box".into()]),
+                _ => None,
+            }
+        };
+        let is_ssh = |name: &str| name == "ssh";
+        let ssh = |p: &Process| interactive_ssh(p, &is_ssh, &argv);
+        assert_eq!(
+            check_shell(&reading(Some(at(10))), Some(&tree), &ssh),
+            Err(Refusal::Ssh)
+        );
+        assert_eq!(
+            check_shell(&reading(Some(at(10))), Some(&tree[1..]), &ssh),
+            Err(Refusal::Ssh)
+        );
+        assert_eq!(check_shell(&reading(Some(at(10))), Some(&tree[1..2]), &ssh), Ok(()));
+        // `git push`'s ssh runs a command: no remote shell.
+        let git = |_: u32| Some(vec!["ssh".to_string(), "git@host".into(), "git-receive-pack".into()]);
+        assert_eq!(interactive_ssh(&tree[0], &is_ssh, &git), Some(false));
+        let unread = |_: u32| None;
+        assert_eq!(interactive_ssh(&tree[0], &is_ssh, &unread), None);
+        assert_eq!(interactive_ssh(&tree[2], &is_ssh, &unread), None);
+        assert_eq!(
+            check_shell(&reading(Some(at(10))), Some(&tree[..1]), &|p: &Process| {
+                interactive_ssh(p, &is_ssh, &unread)
+            }),
+            Err(Refusal::Ssh)
+        );
+    }
+}

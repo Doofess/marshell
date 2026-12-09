@@ -13,7 +13,9 @@ pub use buffer::{FLUSH_BYTES, MAX_UNACKED, SCROLLBACK_BYTES};
 pub use freeze::FreezeError;
 pub use osc133::{Mark, RemoteReport, RemoteSource, ShellState};
 pub(crate) use session::force_kill_tree;
-pub use session::{Classifier, HOST_TERMINAL_MARKERS, MarkCallback, PtyParts, Pull, Session, SpawnNonce, SpawnSpec};
+pub use session::{
+    Classifier, HOST_TERMINAL_MARKERS, MarkCallback, PromptReading, PtyParts, Pull, Session, SpawnNonce, SpawnSpec,
+};
 
 /// `root` and every process it started, for reading their memory and CPU. `None` where the platform has no way to
 /// list them or `root` is gone.

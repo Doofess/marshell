@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// Runs once with the exit code when the process ends.
 pub type ExitCallback = Box<dyn FnOnce(i32) + Send>;
@@ -70,6 +70,18 @@ impl std::fmt::Debug for SpawnNonce {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("SpawnNonce(..)")
     }
+}
+
+/// What the guarded write (`Session::write_at_prompt`) reads of a session, under the lock it writes under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PromptReading {
+    /// When the core read the shell's last attested A, if the last change of what the shell is doing was one (#434's
+    /// nonce). None for any other state, and for a tab whose shell has never attested its marks (the old rules).
+    pub prompt_at: Option<SystemTime>,
+    /// The program asked for bracketed paste (DECSET 2004).
+    pub bracketed: bool,
+    pub exited: bool,
+    pub frozen: bool,
 }
 
 /// What `Session::start` needs of a pty, wherever it lives: the local ConPTY or the elevated helper's pipes.
@@ -251,6 +263,9 @@ struct CommandTrack {
     /// The shell has sent its first mark with the tab's nonce (`Mark::Attested`, #434): from then on its marks are
     /// attested. Until then a tab with a nonce keeps the rules of one without.
     attested: bool,
+    /// When the core read the A that put `state` at Prompt, on the system clock (#411). Cleared by a C and by the
+    /// shell's first attested mark.
+    prompt_at: Option<SystemTime>,
 }
 
 impl CommandTrack {
@@ -621,6 +636,7 @@ impl Session {
                     track.epoch += 1;
                     track.line_watch_epoch = track.line_watch_epoch.map(|_| track.epoch);
                     track.state = ShellState::Run;
+                    track.prompt_at = None;
                 }
                 Mark::Finished(_) | Mark::PromptStart => {
                     track.running = false;
@@ -630,6 +646,7 @@ impl Session {
                     track.line_watch_epoch = None;
                     if *mark == Mark::PromptStart {
                         track.state = ShellState::Prompt;
+                        track.prompt_at = Some(SystemTime::now());
                     }
                 }
                 Mark::CommandStart => {}
@@ -638,6 +655,7 @@ impl Session {
                 Mark::Attested => {
                     track.attested = true;
                     track.state = ShellState::Unknown;
+                    track.prompt_at = None;
                     track.ever_executed = false;
                     track.epoch += 1;
                 }
@@ -763,6 +781,50 @@ impl Session {
 
     pub fn write_input(&self, bytes: Vec<u8>) {
         let _ = self.input.send(bytes);
+    }
+
+    /// Types `text` and presses Enter, only if `check` passes on the shell's prompt as read now (#411, ADR 0007): the
+    /// text as one bracketed paste, then Enter (`\r`) as a write of its own. The reading, `check` and both writes run
+    /// under the lock the shell's marks are folded under, so no mark that comes meanwhile is taken before the write.
+    ///
+    /// `check` may read the process list (`descendants_started`), which takes no lock of this session's, and must not
+    /// take any other lock or wait: the reader thread waits for it. `text` must hold no control character (the caller
+    /// checks), so it can't end the paste early.
+    pub fn write_at_prompt<E>(&self, check: impl FnOnce(&PromptReading) -> Result<(), E>, text: &str) -> Result<(), E> {
+        let track = self.command.lock().unwrap();
+        // The output lock after the command lock: nothing takes them the other way round (`ingest` drops the output
+        // lock before it folds the marks).
+        let reading = PromptReading {
+            prompt_at: track
+                .prompt_at
+                .filter(|_| track.attested && track.state == ShellState::Prompt),
+            bracketed: self.bracketed_paste(),
+            exited: self.exited.load(Ordering::SeqCst),
+            frozen: self.is_frozen(),
+        };
+        check(&reading)?;
+        let mut paste = b"\x1b[200~".to_vec();
+        paste.extend_from_slice(text.as_bytes());
+        paste.extend_from_slice(b"\x1b[201~");
+        self.write_input(paste);
+        self.write_input(b"\r".to_vec());
+        drop(track);
+        Ok(())
+    }
+
+    /// Every process the shell started, and every process those started, with when each started (`None` where it can't
+    /// be read): the shell itself left out. `None` when the tree can't be read whole (a process that can't be queried,
+    /// the shell gone, or off Windows). Blocking; takes no lock of this session's.
+    pub fn descendants_started(&self) -> Option<Vec<(u32, String, Option<SystemTime>)>> {
+        #[cfg(windows)]
+        {
+            let pid = self.pid.filter(|_| !self.exited.load(Ordering::SeqCst))?;
+            super::proctree::descendants_started(pid)
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
     }
 
     /// Whether the program in the session asked for bracketed paste (DECSET 2004).
@@ -1405,6 +1467,52 @@ mod tests {
         // A tab without one has no attested state.
         let plain = bare(&dir.path().join("p.cast"), None, None);
         assert_eq!(plain.shell_state(), None);
+    }
+
+    /// #411: the guarded write sees the shell's prompt only when the last state change was an attested A, with when the
+    /// core read it; it writes nothing when the check refuses, and otherwise the text as one bracketed paste and Enter
+    /// as a write of its own.
+    #[test]
+    fn a_write_at_the_prompt_needs_an_attested_a_and_sends_a_paste_then_enter() {
+        const NONCE: &str = "0123456789abcdef0123456789abcdef";
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = bare_with(&dir.path().join("n.cast"), None, None, Some(NONCE));
+        let (tx, rx) = mpsc::channel();
+        s.input = tx;
+        let seen = |s: &Session| {
+            let mut reading = None;
+            let _ = s.write_at_prompt(
+                |r: &PromptReading| {
+                    reading = Some(*r);
+                    Err(())
+                },
+                "x",
+            );
+            reading.unwrap()
+        };
+        // Plain marks: the old rules, no attested prompt.
+        s.ingest(b"\x1b]133;D;0\x1b\\\x1b]133;A\x1b\\$ ");
+        assert_eq!(seen(&s).prompt_at, None);
+        let before = std::time::SystemTime::now();
+        s.ingest(format!("\x1b[?2004h\x1b]633;D;0;{NONCE}\x1b\\\x1b]633;A;{NONCE}\x1b\\$ ").as_bytes());
+        let reading = seen(&s);
+        assert!(reading.prompt_at.is_some_and(|at| at >= before));
+        assert!(reading.bracketed);
+        assert!(rx.try_recv().is_err(), "a refused check wrote");
+        // A D alone leaves the prompt; an attested C ends it, and only the next attested A brings it back.
+        s.ingest(format!("\x1b]633;D;0;{NONCE}\x1b\\").as_bytes());
+        assert_eq!(seen(&s).prompt_at, reading.prompt_at);
+        s.ingest(format!("\x1b]633;C;{NONCE}\x1b\\").as_bytes());
+        assert_eq!(seen(&s).prompt_at, None);
+        s.ingest(b"\x1b]133;A\x1b\\remote$ ");
+        assert_eq!(seen(&s).prompt_at, None);
+        s.ingest(format!("\x1b]633;D;0;{NONCE}\x1b\\\x1b]633;A;{NONCE}\x1b\\$ ").as_bytes());
+        assert!(seen(&s).prompt_at.is_some());
+        s.write_at_prompt(|_: &PromptReading| Ok::<(), ()>(()), "cd 'C:\\x'")
+            .unwrap();
+        assert_eq!(rx.try_recv().unwrap(), b"\x1b[200~cd 'C:\\x'\x1b[201~".to_vec());
+        assert_eq!(rx.try_recv().unwrap(), b"\r".to_vec());
+        assert!(rx.try_recv().is_err());
     }
 
     /// Review finding 1 of #434: a tab given a nonce whose shell never attests (its integration didn't load) keeps
