@@ -7,7 +7,8 @@ import type { SshTarget } from "./SshTarget";
  */
 export type SshInfo = { 
 /**
- * The machine it connects to. Absent until it is known, and when neither `ssh -G` nor the command line names one.
+ * The machine it connects to, as its command line names it. Absent when the command line names none that can be
+ * shown.
  */
 target?: SshTarget, 
 /**

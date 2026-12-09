@@ -420,7 +420,8 @@ pub struct Foreground {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct SshInfo {
-    /// The machine it connects to. Absent until it is known, and when neither `ssh -G` nor the command line names one.
+    /// The machine it connects to, as its command line names it. Absent when the command line names none that can be
+    /// shown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub target: Option<SshTarget>,
@@ -431,18 +432,19 @@ pub struct SshInfo {
     pub directory: Option<String>,
 }
 
-/// Who and where an `ssh` connects to: resolved once per `ssh` process with `ssh -G`, or read from its command line when
-/// the person's SSH config has a `Match exec` (which `ssh -G` would run) or `ssh -G` can't say. The jump host of `-J` is
-/// never the target.
+/// Who and where an `ssh` connects to, as its command line says: the destination's host as typed (a host alias shows as
+/// the alias), with the user and port ssh takes from that line (`user@`, `-l`, `-p`, `ssh://user@host:port`,
+/// `-o User=`, `-o Port=`, the first of each). Marshell never runs `ssh -G` and never reads an SSH config file. The jump
+/// host of `-J` is never the target.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct SshTarget {
-    /// Absent when only the command line was read and it names no user.
+    /// Absent when the command line names no user.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub user: Option<String>,
     pub host: String,
-    /// Absent when only the command line was read and it names no port.
+    /// Absent when the command line names no port.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub port: Option<u16>,

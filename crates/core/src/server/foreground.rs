@@ -50,8 +50,6 @@ enum Target {
 /// The first `ssh` a reading found in front of a shell.
 struct FoundSsh {
     process: SshProcess,
-    /// Its program file, which `ssh -G` runs.
-    image: Option<std::path::PathBuf>,
     /// When it started: a report that came before was not its remote shell's.
     started: Option<SystemTime>,
 }
@@ -283,26 +281,13 @@ async fn tick(st: &AppState, pending: &mut Option<(String, u64, Instant)>, check
     }
 }
 
-/// Puts what a reading of the tab's process `generation`, started at `read_from`, found of an `ssh` in the registry. A
-/// new `ssh` has its target resolved once, on its own blocking task, so a slow `ssh -G` holds up no other tab; the
-/// answer counts only while that `ssh` is still the row's.
+/// Puts what a reading of the tab's process `generation`, started at `read_from`, found of an `ssh` in the registry,
+/// with the target its command line names.
 fn apply_ssh(st: &AppState, tab: &str, generation: u64, ssh: SshReading, read_from: SystemTime) {
     let registry = &st.0.registry;
     match ssh {
-        SshReading::Found(FoundSsh {
-            process,
-            image,
-            started,
-        }) => {
-            if !registry.ssh_seen(tab, generation, process.pid, &process.argv, started) {
-                return;
-            }
-            let (registry, tab) = (registry.clone(), tab.to_string());
-            let (home, program_data) = (st.0.ssh_home.clone(), st.0.ssh_program_data.clone());
-            tokio::task::spawn_blocking(move || {
-                let target = crate::ssh::resolve(&process, image.as_deref(), home.as_deref(), program_data.as_deref());
-                registry.ssh_resolved(&tab, generation, process.pid, target);
-            });
+        SshReading::Found(FoundSsh { process, started }) => {
+            registry.ssh_seen(tab, generation, process.pid, &process.argv, process.target, started);
         }
         SshReading::Absent => registry.ssh_gone(tab, generation, read_from),
         SshReading::Unreadable => registry.ssh_unread(tab, generation, read_from),
@@ -409,17 +394,8 @@ fn read(agents: &Agents, session: &Session, is_ssh: &dyn Fn(&str) -> bool) -> Re
             None => argv_at(at),
         })
         .map_or(SshReading::Absent, |process| {
-            // The program `ssh -G` will run, read now and only from an `ssh` by its name: a pid can be reused.
-            let image = (!process.wsl)
-                .then(|| image_path(process.pid))
-                .flatten()
-                .filter(|path| is_ssh(&crate::profiles::detect::program_name(&path.to_string_lossy())));
             let started = crate::pty::started_at(process.pid);
-            SshReading::Found(FoundSsh {
-                process,
-                image,
-                started,
-            })
+            SshReading::Found(FoundSsh { process, started })
         }),
     };
     let watch = match &reading {

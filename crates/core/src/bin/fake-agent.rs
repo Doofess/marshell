@@ -215,27 +215,22 @@ fn mcp_send_raw(out: &mut impl Write, text: &str) {
     let _ = out.flush();
 }
 
-/// The `ssh` stand-in, when this program runs as a copy named `ssh-marshell-test`. With `-G` it writes the HOME it was
-/// given to `g-ran`, and its arguments, one a line, to `g-args`, beside its `-F` file, or in HOME's `.ssh` with no `-F`
-/// (so a test sees whether it ran, how, and with which home), and prints what `ssh -G` prints for a target, an
-/// `identityfile` line among it. Otherwise it waits for the file `FAKE_SSH_GO` and `FAKE_SSH_WAIT_MS`, prints
-/// `FAKE_SSH_EMIT` as it is (the remote shell's reports), and stays `FAKE_SSH_FOR_MS` (60 s).
+/// The `ssh` stand-in, when this program runs as a copy named `ssh-marshell-test`. Each run, whoever starts it, adds its
+/// arguments as a line to `ssh-runs` beside it, so a test sees that nothing but the tab ran it. Then it waits for the
+/// file `FAKE_SSH_GO` and `FAKE_SSH_WAIT_MS`, prints `FAKE_SSH_EMIT` as it is (the remote shell's reports), and stays
+/// `FAKE_SSH_FOR_MS` (60 s).
 fn fake_ssh(args: &[String], out: &mut impl Write) {
-    if args.iter().any(|a| a == "-G") {
-        let home = std::env::var("HOME").unwrap_or_default();
-        let folder = match args.iter().position(|a| a == "-F").and_then(|at| args.get(at + 1)) {
-            Some(config) if config.as_str() == "none" => None,
-            Some(config) => std::path::Path::new(config).parent().map(std::path::Path::to_path_buf),
-            None => Some(std::path::Path::new(&home).join(".ssh")),
-        };
-        if let Some(folder) = folder {
-            std::fs::write(folder.join("g-ran"), &home).unwrap();
-            std::fs::write(folder.join("g-args"), args.join("\n")).unwrap();
-        }
-        let printed =
-            "user gee\nhostname 192.0.2.7\nport 2222\nidentityfile ~/.ssh/id_marshell_test\nforwardagent no\n";
-        write!(out, "{printed}").unwrap();
-        return;
+    if let Some(dir) = std::env::current_exe()
+        .ok()
+        .as_deref()
+        .and_then(std::path::Path::parent)
+    {
+        let mut runs = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("ssh-runs"))
+            .unwrap();
+        writeln!(runs, "{}", args.join(" ")).unwrap();
     }
     let ms = |name: &str, default: u64| {
         std::time::Duration::from_millis(std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default))

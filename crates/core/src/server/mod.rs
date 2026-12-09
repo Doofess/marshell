@@ -270,12 +270,8 @@ struct Inner {
     agent_path: Option<fn(&str) -> Option<PathBuf>>,
     /// The PATH a session's program is looked up on (see `detect::tab_path`). Tests swap it.
     tab_path: fn() -> Option<std::ffi::OsString>,
-    /// The program name the foreground watcher takes for `ssh`, the home whose `.ssh/config` is read before `ssh -G`
-    /// runs (`ssh::resolve`), and the ProgramData folder whose `ssh\ssh_config` Windows OpenSSH reads too
-    /// (`ssh::system_config`). Tests swap all three, so a stand-in runs and the developer's own configs are never read.
+    /// The program name the foreground watcher takes for `ssh`. Tests swap it for a stand-in's.
     ssh_program: String,
-    ssh_home: Option<PathBuf>,
-    ssh_program_data: Option<PathBuf>,
     /// Asks a WSL distro (`None`: the default one) for its own host name. Tests swap it.
     wsl_host: fn(Option<&str>) -> Option<String>,
     /// Opens "Open in system terminal"'s console (`outside::open_console`). Tests swap it, so none opens a window.
@@ -522,9 +518,6 @@ impl AppState {
             agent_path: None,
             tab_path: crate::profiles::detect::tab_path,
             ssh_program: "ssh".into(),
-            ssh_home: dirs::home_dir(),
-            // Where Windows OpenSSH looks too: `%ProgramData%`, as the `ssh -G` it runs inherits.
-            ssh_program_data: std::env::var_os("ProgramData").map(PathBuf::from),
             wsl_host: crate::wsl::distro_host,
             open_console: crate::outside::open_console,
             consoles: crate::outside::Consoles::default(),
@@ -716,14 +709,12 @@ impl AppState {
             .claude_compact_paths = Some((user_home, managed));
         self
     }
-    /// Names the program the foreground watcher takes for `ssh` (a stand-in's name, never a real CLI's), the home whose
-    /// `.ssh/config` is read for it, and the ProgramData folder whose `ssh\ssh_config` is read as its system-wide config.
-    /// Call it before the state is cloned.
-    pub fn with_ssh(mut self, program: &str, home: PathBuf, program_data: PathBuf) -> Self {
-        let inner = Arc::get_mut(&mut self.0).expect("with_ssh runs before the state is shared");
-        inner.ssh_program = program.to_string();
-        inner.ssh_home = Some(home);
-        inner.ssh_program_data = Some(program_data);
+    /// Names the program the foreground watcher takes for `ssh` (a stand-in's name, never a real CLI's). Call it before
+    /// the state is cloned.
+    pub fn with_ssh(mut self, program: &str) -> Self {
+        Arc::get_mut(&mut self.0)
+            .expect("with_ssh runs before the state is shared")
+            .ssh_program = program.to_string();
         self
     }
     /// Swaps how a WSL distro is asked for its own host name. Call it before the state is cloned.
