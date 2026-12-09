@@ -55,8 +55,9 @@ function global:__MarshellCwdPath {
 }
 
 # With a nonce, the attested marks that end a command and start the prompt (D with its code, the folder, A), which go
-# before the plain ones: the plain folder report then comes at the attested prompt, where Marshell drops it. `$code` is
-# the exit code, or '' when none is known. Nothing without a nonce.
+# before the plain ones: the plain folder report then comes at the attested prompt, where Marshell drops it (before the
+# first command, or without PSReadLine, it knows it by the folder it names). `$code` is the exit code, or '' when none is
+# known. Nothing without a nonce.
 function global:__MarshellAttestPrompt([string]$code) {
     Set-StrictMode -Off
     $n = $global:__MarshellNonce

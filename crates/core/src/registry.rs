@@ -1908,6 +1908,7 @@ impl Registry {
         }
         if matches!(mark, Mark::Executed) {
             entry.executed_seen = true;
+            entry.command_starts();
         }
         // A new command, or none: what the shell started before is not read in it.
         if command_ended || matches!(mark, Mark::Executed) {

@@ -41,7 +41,8 @@ __marshell_save_status() {
 
 # Last in precmd: report how the last command ended, the folder, and mark the prompt start. With a nonce the attested
 # marks go first (D, the folder, A), so the plain folder report after them comes at the attested prompt, where Marshell
-# drops it. The attested A is printed here, never put in PS1: a PS1 your rc exported reaches a nested zsh.
+# drops it (before the first command, it knows it by the folder it names). The attested A is printed here, never put in
+# PS1: a PS1 your rc exported reaches a nested zsh.
 __marshell_precmd() {
     local code=
     [[ -n $__marshell_ran ]] && code=$__marshell_status

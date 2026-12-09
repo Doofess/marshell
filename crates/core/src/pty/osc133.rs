@@ -1511,6 +1511,36 @@ mod tests {
         assert!(s.scan(reports.as_bytes()).is_empty(), "at a trusted prompt");
     }
 
+    /// Review round 2 of #434: a shell's first prompt, in the order `marshell.bash`'s `__marshell_prompt_end` sends it
+    /// (zsh, fish and PowerShell send the same): the attested D, folder and A, then the plain D and folder report. That
+    /// prompt isn't trusted yet, so the plain report comes out as a hint, naming the very folder the shell attested, in
+    /// the same decoded spelling: the registry tells the shell's own plain report by that (`Entry::take_unattested`).
+    #[test]
+    fn the_first_prompts_plain_folder_report_names_the_attested_folder() {
+        let mut s = Osc133Scanner::with_nonce(Some(NONCE.into()));
+        let burst = format!(
+            "{}{}{}\x1b]133;D\x1b\\\x1b]7;file://localhost/c/Users/me/My%20Proj\x1b\\",
+            mark("D;"),
+            mark("P;Cwd=/c/Users/me/My%20Proj"),
+            mark("A")
+        );
+        assert_eq!(
+            s.scan(burst.as_bytes()),
+            [
+                Mark::Attested,
+                Mark::Cwd("/c/Users/me/My Proj".into()),
+                Mark::Finished(None),
+                Mark::PromptStart,
+                Mark::Remote(RemoteReport {
+                    source: RemoteSource::Unattested,
+                    user: None,
+                    host: None,
+                    directory: Some("/c/Users/me/My Proj".into()),
+                }),
+            ]
+        );
+    }
+
     /// The attested directory is decoded by OSC 7's own strict rules: a drive or UNC path loses its leading slash, and a
     /// bad escape, a control character or a bidi override is no report.
     #[test]

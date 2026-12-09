@@ -85,7 +85,8 @@ __marshell_prompt_start() {
 
 # Last in PROMPT_COMMAND: report how the last command ended and the folder, and mark the prompt start. With a nonce the
 # attested marks go first (D, the folder, A), so the plain folder report after them comes at the attested prompt, where
-# Marshell drops it. The attested A is printed here, never put in PS1: a PS1 your rc exported reaches a nested bash.
+# Marshell drops it (before the first command, it knows it by the folder it names). The attested A is printed here, never
+# put in PS1: a PS1 your rc exported reaches a nested bash.
 # Then the plain prompt mark goes in PS1 again if something replaced PS1.
 __marshell_prompt_end() {
     local code=$?

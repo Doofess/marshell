@@ -30,7 +30,7 @@ if not set -q MARSHELL_SHELL_INTEGRATION
     end
 
     # With a nonce the attested marks go first (D, the folder, A), so the plain folder report after them comes at the
-    # attested prompt, where Marshell drops it.
+    # attested prompt, where Marshell drops it (before the first command, it knows it by the folder it names).
     function __marshell_prompt --on-event fish_prompt
         # The path percent-encoded as UTF-8, so Marshell reads it back exactly and a folder name can't end the
         # sequence early.
