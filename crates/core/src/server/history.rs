@@ -558,9 +558,12 @@ pub(super) async fn look_up(st: &AppState, agent: &str, session_id: &str, refuse
         if in_tab {
             return Ok(Found::RunningInATab);
         }
-        // The row lives in the Marshell home: its path is checked again before a file call.
+        // The row lives in the Marshell home: its path is checked again before a file call. The path came from a hook,
+        // so a link on its way that leads to a network share is refused before `is_file` would follow it.
+        let path = std::path::Path::new(&meta.transcript_path);
         let usable = sidecar_allowed_in(&agent, &meta.transcript_path, &meta.session_id, meta.distro.as_deref())
-            && std::path::Path::new(&meta.transcript_path).is_file();
+            && !super::links_refused(path)
+            && path.is_file();
         if !usable {
             return Ok(Found::Gone);
         }
@@ -572,13 +575,19 @@ pub(super) async fn look_up(st: &AppState, agent: &str, session_id: &str, refuse
 
 /// Why a conversation can't start again in `folder`, the folder its hooks reported, in a tab of the profile
 /// `profile_id` (None: the default one). None when it may: the folder is empty (the tab starts in the default folder)
-/// or one the core opens.
+/// or one the core opens. The sentence names `action`, the button the person pressed ("Resume", "Fork", "Open in
+/// system terminal").
 ///
 /// A reported folder is untrusted (ADR 0008), so it goes through the check every reader of a tab's reported folder
 /// uses (`place::place_of`) before anything touches it: a network share, a look-alike of a WSL one and a relative
 /// folder are never opened, and only an installed distro's own share is. A folder that is gone keeps Resume's own
 /// sentence. Blocking work (the disk, and WSL's list of distros for a distro's share) runs off the async threads.
-pub(super) async fn folder_refusal(st: &AppState, profile_id: Option<&str>, folder: &str) -> Option<String> {
+pub(super) async fn folder_refusal(
+    st: &AppState,
+    profile_id: Option<&str>,
+    folder: &str,
+    action: &str,
+) -> Option<String> {
     use super::place::{Place, Why, place_of};
     if folder.is_empty() {
         return None;
@@ -601,13 +610,13 @@ pub(super) async fn folder_refusal(st: &AppState, profile_id: Option<&str>, fold
                 shown: folder.to_string(),
                 why: Why::NotHere,
             }
-            .sentence("Resume"),
+            .sentence(action),
         ),
         Place::Unopenable {
             why: Why::Gone | Why::GoneWithLaunch,
             ..
         } => Some(format!("Its folder no longer exists: {folder}")),
-        other => Some(other.sentence("Resume")),
+        other => Some(other.sentence(action)),
     }
 }
 
@@ -642,6 +651,7 @@ fn folder_row(profile_id: &str, folder: &str) -> marshell_protocol::api::Session
         setup: None,
         references: None,
         turns: Default::default(),
+        ssh: None,
     }
 }
 
@@ -705,7 +715,8 @@ async fn open_in_new_tab(
     // The same check the tab Resume makes before it starts anything, through the side pane's guard: the folder came
     // from a hook.
     let folder = meta.cwd.clone();
-    if let Some(reason) = folder_refusal(&st, profile_id.as_deref(), &folder).await {
+    let action = if fork { "Fork" } else { "Resume" };
+    if let Some(reason) = folder_refusal(&st, profile_id.as_deref(), &folder, action).await {
         return Err(Box::new(cannot_resume(reason)));
     }
     let target = if fork {

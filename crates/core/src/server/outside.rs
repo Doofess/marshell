@@ -135,7 +135,7 @@ async fn history_plan(st: &AppState, agent: &str, session_id: &str, purpose: Pur
     // The folder came from a hook: it goes through the side pane's guard before anything touches it. A copied command
     // only names it.
     if purpose == Purpose::Open
-        && let Some(reason) = folder_refusal(st, None, &meta.cwd).await
+        && let Some(reason) = folder_refusal(st, None, &meta.cwd, "Open in system terminal").await
     {
         return Err(Box::new(cannot_resume(reason)));
     }

@@ -619,19 +619,21 @@ async fn open_outside_never_opens_a_network_or_relative_folder_a_hook_reported()
     let cases = [
         (
             "../../target",
-            "Marshell can't tell where ../../target is on this PC, so Resume can't open it.".to_string(),
+            "Marshell can't tell where ../../target is on this PC, so Open in system terminal can't open it."
+                .to_string(),
         ),
         (
             r"\\nohost.invalid\share\proj",
-            r"\\nohost.invalid\share\proj is on a network share, so Resume doesn't read it.".into(),
+            r"\\nohost.invalid\share\proj is on a network share, so Open in system terminal doesn't read it.".into(),
         ),
         (
             r"\\wsl.localhost.evil\Ubuntu\home",
-            r"\\wsl.localhost.evil\Ubuntu\home is on a network share, so Resume doesn't read it.".into(),
+            r"\\wsl.localhost.evil\Ubuntu\home is on a network share, so Open in system terminal doesn't read it."
+                .into(),
         ),
         (
             r"\\?\UNC\nohost.invalid\share",
-            r"\\?\UNC\nohost.invalid\share is on a network share, so Resume doesn't read it.".into(),
+            r"\\?\UNC\nohost.invalid\share is on a network share, so Open in system terminal doesn't read it.".into(),
         ),
     ];
     for (cwd, expected) in cases {
