@@ -1600,6 +1600,100 @@ mod tests {
         }
     }
 
+    /// The owner's ruling of 2026-12-09 (#423): a tab runs one conversation of a harness at a time, so a new one that
+    /// starts between turns of the one the tab follows, without that one's end (Codex's `/new`, `/clear` and `/resume`;
+    /// Antigravity, which has no end hook), ends the old one and is the tab's: its directory is the tab's, its end gives
+    /// the tab back to the shell, and the old one's late word moves nothing. Claude Code ends the old one first. Per
+    /// harness, in a WSL tab, where only hooks name the harness.
+    #[tokio::test]
+    async fn a_new_conversation_between_turns_ends_the_old_one_and_is_the_tabs() {
+        for (agent, version) in [("claude", "2.1.302"), ("codex", "0.163.0"), ("antigravity", "1.4.7")] {
+            let home = tempfile::tempdir().unwrap();
+            let st = wsl_tab(home.path(), None, version);
+            shell_mark(&st, crate::pty::Mark::Executed);
+            // What says where `agent` works: Antigravity's status line, the others' hook events.
+            let works = async |session: &str, cwd: &str| {
+                if agent == "antigravity" {
+                    statusline(&st, agent, json!({"session_id": session, "cwd": cwd})).await;
+                } else {
+                    let body = json!({"hook_event_name": "UserPromptSubmit", "session_id": session, "cwd": cwd});
+                    event(&st, agent, body).await;
+                }
+            };
+            let start = |session: &str, cwd: &str| match agent {
+                "antigravity" => json!({"hook_event_name": "SessionStart", "conversationId": session}),
+                _ => json!({"hook_event_name": "SessionStart", "session_id": session, "cwd": cwd}),
+            };
+            let stop = |session: &str| match agent {
+                "antigravity" => json!({"hook_event_name": "Stop", "conversationId": session}),
+                _ => json!({"hook_event_name": "Stop", "session_id": session}),
+            };
+            event(&st, agent, start("one", "/home/me/a")).await;
+            works("one", "/home/me/a").await;
+            event(&st, agent, stop("one")).await;
+            if agent == "claude" {
+                event(
+                    &st,
+                    agent,
+                    json!({"hook_event_name": "SessionEnd", "session_id": "one"}),
+                )
+                .await;
+            }
+            event(&st, agent, start("two", "/home/me/b")).await;
+            works("two", "/home/me/b").await;
+            let switched = row_of(&st);
+            assert_eq!(switched.harness.as_deref(), Some(agent), "{agent}");
+            assert_eq!(switched.current_dir.as_deref(), Some("/home/me/b"), "{agent}");
+            // The old one's late word (Codex sends its end at quit, if ever) moves nothing.
+            works("one", "/home/me/a").await;
+            if agent == "codex" {
+                event(
+                    &st,
+                    agent,
+                    json!({"hook_event_name": "SessionEnd", "session_id": "one"}),
+                )
+                .await;
+            }
+            let late = row_of(&st);
+            assert_eq!(late.harness.as_deref(), Some(agent), "{agent}: the old one's late word");
+            assert_eq!(
+                late.current_dir.as_deref(),
+                Some("/home/me/b"),
+                "{agent}: the old one's late word"
+            );
+            if agent != "antigravity" {
+                event(
+                    &st,
+                    agent,
+                    json!({"hook_event_name": "SessionEnd", "session_id": "two"}),
+                )
+                .await;
+                let back = row_of(&st);
+                assert_eq!(back.harness, None, "{agent}: the new one's end");
+                assert_eq!(
+                    back.current_dir.as_deref(),
+                    Some("C:/work"),
+                    "{agent}: the new one's end"
+                );
+            }
+        }
+        // In a tab launched as Codex, which still runs: the new conversation is the one the tab follows.
+        let home = tempfile::tempdir().unwrap();
+        let st = returned_to_shell(home.path(), "codex");
+        let (_, generation) = st.registry().begin_restart("a", None).unwrap();
+        st.registry().process_started("a", generation);
+        let report =
+            |name: &str, session: &str, cwd: &str| json!({"hook_event_name": name, "session_id": session, "cwd": cwd});
+        event(&st, "codex", report("SessionStart", "one", "C:/work/a")).await;
+        event(&st, "codex", report("UserPromptSubmit", "one", "C:/work/a")).await;
+        event(&st, "codex", report("Stop", "one", "C:/work/a")).await;
+        event(&st, "codex", report("SessionStart", "two", "C:/work/b")).await;
+        event(&st, "codex", report("UserPromptSubmit", "one", "C:/work/a")).await;
+        let row = row_of(&st);
+        assert_eq!(row.harness.as_deref(), Some("codex"));
+        assert_eq!(row.current_dir.as_deref(), Some("C:/work/b"));
+    }
+
     /// A Codex hook body as Codex 0.163.0 sent it.
     fn codex_hook(name: &str) -> serde_json::Value {
         let text = match name {

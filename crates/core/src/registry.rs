@@ -558,6 +558,30 @@ impl Entry {
         }
     }
 
+    /// `agent`'s session `session_id` started while the tab follows another of its sessions (`harness_session`). The owner's
+    /// ruling of 2026-12-09 (#423): a tab runs one conversation of a harness at a time, so a new one that starts between
+    /// the followed one's turns (Codex's `/new`, `/clear` or `/resume`, which send no end for the old one; Antigravity,
+    /// which has no end hook) ends the followed one, and the new one becomes the tab's (`harness_runs`). One that starts
+    /// in a turn runs below it (Claude Code's Bash tool running `claude -p`): the followed one goes on. A row with no live
+    /// status (its harness's version unknown, or status off) can't tell the two apart, and keeps the followed one. Returns
+    /// whether the row changed.
+    fn conversation_starts(&mut self, agent: &str, session_id: Option<&str>) -> bool {
+        let Some(followed) = self.harness_session.as_ref().filter(|f| f.below(agent, session_id)) else {
+            return false;
+        };
+        let between_turns = self
+            .info
+            .live
+            .as_ref()
+            .is_some_and(|live| live.state != LiveState::Working)
+            && self.pending_done.is_none();
+        if !between_turns {
+            return false;
+        }
+        let old = followed.id.clone();
+        self.harness_ended(agent, old.as_deref()).1
+    }
+
     /// A hook of `agent` names it in front of this shell row: see `Registry::mark_hook_agent`. `watched`: the watcher
     /// reads this tab's processes, so its next reading has the say (`hook_mark_watched`). True when the row changed.
     fn mark_hook(&mut self, agent: &str, session_id: Option<&str>, watched: bool) -> bool {
@@ -1592,7 +1616,10 @@ impl Registry {
         let changed = match report {
             HarnessReport::Started { agent, session_id, dir } => {
                 entry.session_starts(agent, session_id);
-                entry.harness_runs(agent, session_id, dir, watched)
+                // After `session_starts`, which forgets the last ended session: the one this start ends is refused from
+                // here on.
+                let ended = entry.conversation_starts(agent, session_id);
+                entry.harness_runs(agent, session_id, dir, watched) | ended
             }
             HarnessReport::Running { agent, session_id, dir } => entry.harness_runs(agent, session_id, dir, watched),
             HarnessReport::Ended { agent, session_id } => entry.harness_ended(agent, session_id).1,
