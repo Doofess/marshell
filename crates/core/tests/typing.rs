@@ -315,6 +315,33 @@ fn a_wsl_tab_is_refused() {
     assert_eq!(tab.typed_after(Duration::from_millis(300)), b"");
 }
 
+/// Review finding 5: a program whose parent has exited (`cmd /c start /b ssh box`, `(ssh.exe box &)`) drops out of the
+/// shell's tree, but still reads the tab's console: any process on that console outside the tree refuses.
+#[test]
+fn a_program_left_on_the_console_by_a_parent_that_exited_is_refused() {
+    let tab = tab_with(
+        |_| {
+            let mut extra = vec![
+                "before".to_string(),
+                "cmd.exe".into(),
+                "/d".into(),
+                "/c".into(),
+                "start".into(),
+                String::new(),
+                "/b".into(),
+            ];
+            extra.extend(sleeper());
+            extra
+        },
+        false,
+    );
+    assert_eq!(
+        tab.st.type_line_for_tests("t1", InputFeature::ShellPanelCd, LINE),
+        Err(TypingRefusal::Unreadable)
+    );
+    assert_eq!(tab.typed_after(Duration::from_millis(300)), b"");
+}
+
 #[test]
 fn an_administrator_tab_is_refused() {
     let tab = tab_with(|_| Vec::new(), true);

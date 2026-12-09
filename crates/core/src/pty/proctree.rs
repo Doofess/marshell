@@ -135,6 +135,16 @@ pub(super) fn shell_tree(root: u32) -> Option<ShellTree> {
     let procs = processes()?;
     let tree = tree_in(&procs, root)?;
     let root_exe = procs.iter().find(|(pid, _, _)| *pid == root)?.2.clone();
+    // A process whose parent has exited (`cmd /c start /b ssh box`) drops out of the tree but still reads the console.
+    // One that can't be opened can't be placed, and counts as on another console: a system process would otherwise
+    // refuse every write.
+    let others_on_console = console_host(root).map(|host| {
+        procs
+            .iter()
+            .filter(|(pid, _, _)| *pid != root && *pid != host && !tree.contains_key(pid))
+            .filter(|(pid, _, _)| console_host(*pid) == Some(host))
+            .count()
+    });
     let processes = procs
         .into_iter()
         .filter(|(pid, _, _)| *pid != root)
@@ -147,7 +157,11 @@ pub(super) fn shell_tree(root: u32) -> Option<ShellTree> {
             })
         })
         .collect();
-    Some(ShellTree { root_exe, processes })
+    Some(ShellTree {
+        root_exe,
+        processes,
+        others_on_console,
+    })
 }
 
 fn descendants_in(procs: &[(u32, u32, String)], root: u32) -> Option<Vec<u32>> {

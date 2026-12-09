@@ -95,6 +95,10 @@ pub struct ShellTree {
     pub root_exe: String,
     /// Every process the shell started and every process those started, the shell left out.
     pub processes: Vec<TreeProcess>,
+    /// How many processes on the shell's console aren't in `processes` (one whose parent exited drops out of the tree,
+    /// and still reads the console), or `None` when the shell's console can't be told. Processes that can't be opened
+    /// can't be placed and aren't counted.
+    pub others_on_console: Option<usize>,
 }
 
 /// One process of a `ShellTree`.

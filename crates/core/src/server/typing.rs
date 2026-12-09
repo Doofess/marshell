@@ -156,6 +156,9 @@ pub(crate) struct Tree {
     pub root_program: String,
     /// Every process the shell started and those started.
     pub processes: Vec<Process>,
+    /// How many other processes share the shell's console (`ShellTree::others_on_console`), `None` when that can't be
+    /// told.
+    pub others_on_console: Option<usize>,
 }
 
 /// Whether `p` is part of the shell's own start, which the margin never counts: Git Bash's `bin\bash.exe` starts the
@@ -199,6 +202,11 @@ fn check_shell(
     let Some(tree) = tree else {
         return Err(Refusal::Unreadable);
     };
+    // A process on the shell's console that the tree lost (its parent exited) reads the same input, and what it is
+    // and when it started can't be placed: any refuses, and so does a console that can't be told.
+    if tree.others_on_console != Some(0) {
+        return Err(Refusal::Unreadable);
+    }
     let since = prompt_at.checked_sub(STARTED_MARGIN).ok_or(Refusal::Unreadable)?;
     if tree
         .processes
@@ -291,6 +299,7 @@ fn write(st: &AppState, session: &Session, line: &str) -> Result<(), Refusal> {
                         started: p.started,
                     })
                     .collect(),
+                others_on_console: tree.others_on_console,
             });
             check_shell(reading, tree.as_ref(), &|p| {
                 interactive_ssh(p, &is_ssh, &crate::pty::process_argv)
@@ -386,6 +395,7 @@ mod tests {
             root: ROOT,
             root_program: "pwsh".into(),
             processes: processes.to_vec(),
+            others_on_console: Some(0),
         }
     }
 
@@ -582,6 +592,7 @@ mod tests {
             root: ROOT,
             root_program: "bash".into(),
             processes: processes.to_vec(),
+            others_on_console: Some(0),
         };
         let own = process(8, "bash", Some(at(10) - STARTED_MARGIN / 2));
         assert_eq!(check_shell(&first, Some(&bash(&[own.clone()])), &no_ssh), Ok(()));
@@ -642,6 +653,23 @@ mod tests {
             }),
             Err(Refusal::Ssh)
         );
+    }
+
+    /// Review finding 5: a process on the shell's console that its tree lost (its parent exited) refuses, and so does a
+    /// console that can't be told.
+    #[test]
+    fn a_process_on_the_console_outside_the_tree_is_refused() {
+        for others in [Some(1), None] {
+            let tree = Tree {
+                others_on_console: others,
+                ..shell_of(&[])
+            };
+            assert_eq!(
+                check_shell(&reading(Some(at(10))), Some(&tree), &no_ssh),
+                Err(Refusal::Unreadable),
+                "{others:?}"
+            );
+        }
     }
 
     #[test]
