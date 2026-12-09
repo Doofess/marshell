@@ -550,7 +550,9 @@ fn node_script(argv: &[String]) -> Option<&str> {
 ///   or `...\qwen-code\lib\cli.js`, where the launcher's path may hold `bin\..\`).
 /// - Claude Code: the npm package's `...\@anthropic-ai\claude-code\cli.js`, which the `claude` shim runs in Git Bash or cmd.
 ///
-/// A typed `qwen` or `claude` is named by the program itself; this is for the node processes below it.
+/// A typed `qwen` or `claude` is named by the program itself; this is for the node processes below it. The watcher reads
+/// it through `agent_of_runtime`.
+#[cfg(test)]
 pub(crate) fn agent_of_node_argv(argv: &[String]) -> Option<&'static str> {
     agent_of_script_path(node_script(argv)?)
 }
@@ -600,7 +602,9 @@ fn is_qwen_script(parts: &[String]) -> bool {
 
 /// The agent a `node` process runs, from the script its own command line (`argv`) runs (`node_script`): Qwen Code's or
 /// Claude Code's (`agent_of_node_argv`), or a script inside an agent's npm package
-/// (`…\node_modules\@github\copilot\index.js`), which an npm install runs as `node`.
+/// (`…\node_modules\@github\copilot\index.js`), which an npm install runs as `node`. The watcher reads it through
+/// `agent_of_runtime`.
+#[cfg(test)]
 pub(crate) fn agent_of_node(agents: &Agents, argv: &[String]) -> Option<String> {
     agent_of_script(agents, node_script(argv)?)
 }
