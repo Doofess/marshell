@@ -42,11 +42,10 @@ fn query_reply_len(input: &[u8]) -> Option<usize> {
     while matches!(input.get(i)?, b'0'..=b'9' | b';') {
         i += 1;
     }
-    let ok = match (prefix, input[i]) {
-        (None | Some(b'?'), b'R' | b'n') => true,
-        (Some(b'?' | b'>'), b'c') => true,
-        _ => false,
-    };
+    let ok = matches!(
+        (prefix, input[i]),
+        (None | Some(b'?'), b'R' | b'n') | (Some(b'?' | b'>'), b'c')
+    );
     ok.then_some(i + 1)
 }
 
