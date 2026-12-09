@@ -275,6 +275,9 @@ struct Inner {
     tab_path: fn() -> Option<std::ffi::OsString>,
     /// The program name the foreground watcher takes for `ssh`. Tests swap it for a stand-in's.
     ssh_program: String,
+    /// A test's stand-in shell's program name, which the guarded write takes as a POSIX shell's beside
+    /// `typing::POSIX_SHELLS`. `None` outside tests.
+    test_shell: Option<String>,
     /// Asks a WSL distro (`None`: the default one) for its own host name. Tests swap it.
     wsl_host: fn(Option<&str>) -> Option<String>,
     /// Opens "Open in system terminal"'s console (`outside::open_console`). Tests swap it, so none opens a window.
@@ -524,6 +527,7 @@ impl AppState {
             agent_path: None,
             tab_path: crate::profiles::detect::tab_path,
             ssh_program: "ssh".into(),
+            test_shell: None,
             wsl_host: crate::wsl::distro_host,
             open_console: crate::outside::open_console,
             consoles: crate::outside::Consoles::default(),
@@ -748,6 +752,15 @@ impl AppState {
         Arc::get_mut(&mut self.0)
             .expect("with_ssh runs before the state is shared")
             .ssh_program = program.to_string();
+        self
+    }
+    /// Names a test's stand-in shell (a stand-in's name, never a real shell's), which the guarded write then takes as a
+    /// POSIX shell's program (`typing::POSIX_SHELLS`). For tests only. Call it before the state is cloned.
+    #[doc(hidden)]
+    pub fn with_test_shell(mut self, program: &str) -> Self {
+        Arc::get_mut(&mut self.0)
+            .expect("with_test_shell runs before the state is shared")
+            .test_shell = Some(program.to_string());
         self
     }
     /// Swaps how a WSL distro is asked for its own host name. Call it before the state is cloned.

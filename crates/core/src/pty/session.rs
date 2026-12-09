@@ -90,6 +90,9 @@ pub struct PromptReading {
     pub since_attested: Option<Duration>,
     /// How long since `anchored_at`, on the monotonic clock.
     pub since_anchored: Option<Duration>,
+    /// The earliest the first attested mark read on the clock as set at any attested A since (`attested_at` until one
+    /// comes): a clock set back that an A saw keeps it early after the clock is set right (#411, fix round 3, review).
+    pub first_earliest: Option<SystemTime>,
     /// The shell asked for bracketed paste (DECSET 2004) after its latest attested A, and the screen still has it on
     /// (`Osc133Scanner::paste_since_prompt`).
     pub bracketed: bool,
@@ -104,6 +107,8 @@ pub struct PromptReading {
 pub struct ShellTree {
     /// The shell's own program file name: the session's root process.
     pub root_exe: String,
+    /// When the shell's own process started, `None` where that can't be read.
+    pub root_started: Option<SystemTime>,
     /// Every process the shell started and every process those started, the shell left out.
     pub processes: Vec<TreeProcess>,
     /// How many processes on the shell's console aren't in `processes` (one whose parent exited drops out of the tree,
@@ -342,6 +347,8 @@ struct CommandTrack {
     /// When the core read the shell's latest attested A, or its first attested mark until one comes, on both clocks
     /// (#411, fix round 3, finding 2): a clock set since an earlier one refuses only until the shell's next prompt.
     anchored_at: Option<(SystemTime, Instant)>,
+    /// The earliest the first attested mark read on the clock as set at any attested A (`PromptReading::first_earliest`).
+    first_earliest: Option<SystemTime>,
 }
 
 impl CommandTrack {
@@ -737,7 +744,17 @@ impl Session {
                         track.state = ShellState::Prompt;
                         // Only an attested A: a plain one comes before the shell attests, or from anyone after.
                         if track.attested {
-                            track.anchored_at = Some((SystemTime::now(), Instant::now()));
+                            let now = (SystemTime::now(), Instant::now());
+                            track.anchored_at = Some(now);
+                            // The first mark on the clock as it is set now; kept at its earliest, so a clock set back
+                            // and right again still counts.
+                            let first_now = track
+                                .attested_mono
+                                .and_then(|mono| now.0.checked_sub(now.1.saturating_duration_since(mono)));
+                            track.first_earliest = match (track.first_earliest, first_now) {
+                                (Some(kept), Some(now)) => Some(kept.min(now)),
+                                (kept, now) => kept.or(now),
+                            };
                         }
                     }
                 }
@@ -750,6 +767,7 @@ impl Session {
                     track.attested_at = Some(now.0);
                     track.attested_mono = Some(now.1);
                     track.anchored_at = Some(now);
+                    track.first_earliest = Some(now.0);
                     track.state = ShellState::Unknown;
                     track.ever_executed = false;
                     track.epoch += 1;
@@ -917,6 +935,7 @@ impl Session {
             // anchor exactly.
             since_attested: track.attested_mono.map(|at| mono.saturating_duration_since(at)),
             since_anchored: track.anchored_at.map(|(_, at)| mono.saturating_duration_since(at)),
+            first_earliest: track.first_earliest,
             bracketed: self.paste_since_prompt(),
             exited: self.exited.load(Ordering::SeqCst),
             frozen: self.is_frozen(),
@@ -1659,6 +1678,13 @@ mod tests {
         assert_eq!(again.attested_at, reading.attested_at);
         assert!(again.anchored_at.is_some_and(|at| at >= before_a));
         assert!(again.since_anchored < again.since_attested);
+        // With the clock not set, the first mark read at each attested A is the first reading, give or take a tick.
+        let (first, earliest) = (again.attested_at.unwrap(), again.first_earliest.unwrap());
+        let apart = first
+            .duration_since(earliest)
+            .or_else(|e| Ok::<_, ()>(e.duration()))
+            .unwrap();
+        assert!(apart < Duration::from_millis(100), "{apart:?}");
         s.write_at_prompt(|_: &PromptReading| Ok::<(), ()>(()), || (), "cd 'C:\\x'")
             .unwrap();
         assert_eq!(rx.try_recv().unwrap(), b"\x1b[200~cd 'C:\\x'\x1b[201~".to_vec());

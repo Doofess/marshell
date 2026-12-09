@@ -186,6 +186,8 @@ pub(crate) struct Tree {
     pub root_program: String,
     /// The shell's program file's full path, `None` where it can't be read.
     pub root_image: Option<String>,
+    /// When the shell's own process started, `None` where that can't be read.
+    pub root_started: Option<SystemTime>,
     /// Every process the shell started and those started.
     pub processes: Vec<Process>,
     /// How many other processes share the shell's console (`ShellTree::others_on_console`), `None` when that can't be
@@ -205,10 +207,15 @@ pub(crate) struct Tree {
 /// `CLOCK_MARGIN`), a program run since could carry a start from before the mark, so nothing is the shell's own start
 /// and its launcher's child refuses as any program does, until the shell's next prompt anchors them anew. The mark a
 /// start is compared with stays the first one, never the latest A, which would take in programs run from earlier
-/// prompts; it is read both as first read and on the clock as set at the anchor, and a start must come before both. A
-/// clock set forward since the mark then restores the exemption at the next prompt. One set back by more than the own
-/// start led the mark refuses for the tab's life: a program started after it carries as early a start, and time alone
-/// can't tell the two apart. It is the only time the check compares since the owner's ruling 16.
+/// prompts; it is read as first read, on the clock as set at the anchor and at its earliest on the clock as set at any
+/// attested A since (`PromptReading::first_earliest`, so a clock set back that an A saw still counts once set right),
+/// and a start must come before all three. A start must also come no earlier than the shell's own (fix round 3,
+/// review): no child starts before its parent, so an earlier one was stamped on a clock set back since, whether or not an
+/// A saw it. A clock set forward since the mark then restores the exemption at the next prompt. One set back by more
+/// than the own start led the mark refuses for the tab's life: a program started after it carries as early a start,
+/// and time alone can't tell the two apart. Left open: a clock set back that no attested A saw, by less than the
+/// shell's start led its first mark, and set right again. It is the only time the check compares since the owner's
+/// ruling 16.
 fn own_start(reading: &PromptReading, tree: &Tree) -> Option<u32> {
     let anchored = reading.anchored_at?;
     let since_anchored = reading.since_anchored?;
@@ -219,12 +226,14 @@ fn own_start(reading: &PromptReading, tree: &Tree) -> Option<u32> {
     // The first mark on the clock as it was set at the anchor: a clock set since the mark moves it by as much.
     let first_read = reading.attested_at?;
     let first_now = anchored.checked_sub(reading.since_attested?.checked_sub(since_anchored)?)?;
-    // Within the margin the two are one time read a moment apart: the first reading, which no tick trims.
-    let first = if first_now + CLOCK_MARGIN < first_read {
-        first_now
+    let earliest = reading.first_earliest?.min(first_now);
+    // Within the margin the readings are one time read a moment apart: the first reading, which no tick trims.
+    let first = if earliest + CLOCK_MARGIN < first_read {
+        earliest
     } else {
         first_read
     };
+    let root_started = tree.root_started?;
     let root_image = tree.root_image.as_deref()?;
     let mut own = tree.processes.iter().filter(|p| {
         p.parent == tree.root
@@ -232,15 +241,18 @@ fn own_start(reading: &PromptReading, tree: &Tree) -> Option<u32> {
             && p.image
                 .as_deref()
                 .is_some_and(|image| !image.eq_ignore_ascii_case(root_image))
-            && p.started.is_some_and(|started| started < first)
+            && p.started
+                .is_some_and(|started| started < first && started >= root_started)
     });
     let pid = own.next()?.pid;
     own.next().is_none().then_some(pid)
 }
 
-/// The shell programs that never read a bracketed paste, by the name `detect::program_name` gives their program file:
-/// PowerShell 7 (and its preview's alias), Windows PowerShell and cmd. Fix round 3, finding 1.
-const NO_PASTE_PROGRAMS: &[&str] = &["pwsh", "pwsh-preview", "powershell", "cmd"];
+/// The shells whose program file may run a tab Marshell types into, by the name `detect::program_name` gives it: the
+/// POSIX shells Marshell's integration loads into (`shell::kind`), Git Bash's and MSYS2's `bash.exe` among them. An
+/// allow-list (fix round 3, review): any other program, PowerShell and cmd included, is refused. `sh` has no script of
+/// Marshell's, so it never reaches an attested prompt.
+pub(crate) const POSIX_SHELLS: &[&str] = &["bash", "zsh", "fish"];
 
 /// The tab's shell family, from its profile (`profile_id`, the row's), as the profiles are now. `None` when no profile
 /// has that id (removed since the tab started): the family can't be read.
@@ -250,11 +262,13 @@ fn profile_family(st: &AppState, profile_id: &str) -> Option<ShellFamily> {
 }
 
 /// The shell's own checks, on what `Session::write_at_prompt` read under its lock. `family`: the tab's profile's shell
-/// family (`profile_family`). `tree`: the shell's tree, `None` when it can't be read whole. `interactive_ssh(process)`:
-/// whether it is an `ssh` that opens a remote shell, `None` when that can't be told.
+/// family (`profile_family`). `shells`: the program names a shell may run as (`POSIX_SHELLS`). `tree`: the shell's
+/// tree, `None` when it can't be read whole. `interactive_ssh(process)`: whether it is an `ssh` that opens a remote
+/// shell, `None` when that can't be told.
 fn check_shell(
     reading: &PromptReading,
     family: Option<ShellFamily>,
+    shells: &[&str],
     tree: Option<&Tree>,
     interactive_ssh: &dyn Fn(&Process) -> Option<bool>,
 ) -> Result<(), Refusal> {
@@ -287,11 +301,12 @@ fn check_shell(
     let Some(tree) = tree else {
         return Err(Refusal::Unreadable);
     };
-    // The shell's own program file: a profile edited since the tab started may name another family.
+    // The shell's own program file: a profile edited since the tab started may name another family. Only a POSIX shell
+    // of the integration's passes; PowerShell, cmd and any other program are refused.
     if tree.root_program.is_empty() {
         return Err(Refusal::Unreadable);
     }
-    if NO_PASTE_PROGRAMS.contains(&tree.root_program.as_str()) {
+    if !shells.contains(&tree.root_program.as_str()) {
         return Err(Refusal::NoPaste);
     }
     // A process on the shell's console that the tree lost (its parent exited) reads the same input, and what it is
@@ -371,6 +386,9 @@ pub(crate) fn type_line(st: &AppState, tab: &str, feature: InputFeature, line: &
 fn write(st: &AppState, session: &Session, family: Option<ShellFamily>, line: &str) -> Result<(), Refusal> {
     let ssh_program = st.0.ssh_program.clone();
     let is_ssh = move |name: &str| name == ssh_program;
+    // A test's stand-in shell joins the list by its own name, never a real shell's (`AppState::with_test_shell`).
+    let mut shells = POSIX_SHELLS.to_vec();
+    shells.extend(st.0.test_shell.as_deref());
     session.write_at_prompt(
         |reading| {
             let program = crate::profiles::detect::program_name;
@@ -380,6 +398,7 @@ fn write(st: &AppState, session: &Session, family: Option<ShellFamily>, line: &s
                 Tree {
                     root,
                     root_image: image(root),
+                    root_started: tree.root_started,
                     processes: tree
                         .processes
                         .into_iter()
@@ -401,7 +420,7 @@ fn write(st: &AppState, session: &Session, family: Option<ShellFamily>, line: &s
                     others_on_console: tree.others_on_console,
                 }
             });
-            check_shell(reading, family, tree.as_ref(), &|p| {
+            check_shell(reading, family, &shells, tree.as_ref(), &|p| {
                 interactive_ssh(p, &is_ssh, &crate::pty::process_argv)
             })
         },
@@ -496,6 +515,7 @@ mod tests {
             read_at: at(20),
             since_attested: Some(Duration::from_secs(20)),
             since_anchored: Some(Duration::from_secs(20)),
+            first_earliest: Some(at(0)),
             bracketed: true,
             exited: false,
             frozen: false,
@@ -523,6 +543,7 @@ mod tests {
             root: ROOT,
             root_program: "zsh".into(),
             root_image: Some("C:/x/zsh.exe".into()),
+            root_started: Some(at(0) - Duration::from_secs(1)),
             processes: processes.to_vec(),
             others_on_console: Some(0),
         }
@@ -534,7 +555,7 @@ mod tests {
         tree: Option<&Tree>,
         interactive_ssh: &dyn Fn(&Process) -> Option<bool>,
     ) -> Result<(), Refusal> {
-        super::check_shell(reading, Some(ShellFamily::Posix), tree, interactive_ssh)
+        super::check_shell(reading, Some(ShellFamily::Posix), POSIX_SHELLS, tree, interactive_ssh)
     }
 
     fn no_ssh(_: &Process) -> Option<bool> {
@@ -732,14 +753,14 @@ mod tests {
         let tree = shell_of(&[]);
         for family in [ShellFamily::PowerShell, ShellFamily::Cmd] {
             assert_eq!(
-                super::check_shell(&prompt, Some(family), Some(&tree), &no_ssh),
+                super::check_shell(&prompt, Some(family), POSIX_SHELLS, Some(&tree), &no_ssh),
                 Err(Refusal::NoPaste),
                 "{family:?}"
             );
         }
         for family in [Some(ShellFamily::Wsl), None] {
             assert_eq!(
-                super::check_shell(&prompt, family, Some(&tree), &no_ssh),
+                super::check_shell(&prompt, family, POSIX_SHELLS, Some(&tree), &no_ssh),
                 Err(Refusal::Unreadable),
                 "{family:?}"
             );
@@ -762,6 +783,34 @@ mod tests {
             ..shell_of(&[])
         };
         assert_eq!(check_shell(&prompt, Some(&unnamed), &no_ssh), Err(Refusal::Unreadable));
+    }
+
+    /// Fix round 3, review: the shell's program file is checked against the POSIX shells Marshell's integration loads
+    /// into, never a list of shells to refuse: any other name (a shell with no script of Marshell's, or a link named one
+    /// thing whose target reports another) is refused, whatever the profile says.
+    #[test]
+    fn a_program_file_that_isnt_a_posix_shell_of_the_integration_is_refused() {
+        let prompt = reading(true);
+        for program in ["nu", "elvish", "xonsh", "fake-agent"] {
+            let tree = Tree {
+                root_program: program.into(),
+                root_image: Some(format!("C:/x/{program}.exe")),
+                ..shell_of(&[])
+            };
+            assert_eq!(
+                check_shell(&prompt, Some(&tree), &no_ssh),
+                Err(Refusal::NoPaste),
+                "{program}"
+            );
+        }
+        for program in ["bash", "zsh", "fish"] {
+            let tree = Tree {
+                root_program: program.into(),
+                root_image: Some(format!("C:/x/{program}.exe")),
+                ..shell_of(&[])
+            };
+            assert_eq!(check_shell(&prompt, Some(&tree), &no_ssh), Ok(()), "{program}");
+        }
     }
 
     /// A lost C leaves the attested prompt while a program runs: a process started after the A (within the margin
@@ -791,6 +840,7 @@ mod tests {
             root: ROOT,
             root_program: "bash".into(),
             root_image: Some(r"C:\Git\bin\bash.exe".into()),
+            root_started: Some(at(9)),
             processes: processes.to_vec(),
             others_on_console: Some(0),
         };
@@ -935,16 +985,18 @@ mod tests {
             anchored_at: Some(at(10)),
             since_attested: Some(Duration::from_secs(10)),
             since_anchored: Some(Duration::from_secs(10)),
+            first_earliest: Some(at(10)),
             ..reading(true)
         }
     }
 
-    /// Git Bash: the launcher `bin\bash.exe`, and `processes` its children.
+    /// Git Bash: the launcher `bin\bash.exe`, started at 9, and `processes` its children.
     fn git_bash(processes: &[Process]) -> Tree {
         Tree {
             root: ROOT,
             root_program: "bash".into(),
             root_image: Some(r"C:\Git\bin\bash.exe".into()),
+            root_started: Some(at(9)),
             processes: processes.to_vec(),
             others_on_console: Some(0),
         }
@@ -1062,6 +1114,68 @@ mod tests {
             check_shell(&next, Some(&git_bash(&[since])), &no_ssh),
             Err(Refusal::Started)
         );
+    }
+
+    /// Fix round 3, review item 1: a clock set back, then set forward past where it was before the shell's next attested
+    /// A, leaves the first mark read at that A later than first read. A second bash from another file, started by a
+    /// plain MSYS2 bash while the clock was set back, carries a start from before the first mark, and before the shell's
+    /// own start too, which no child of it can: it is no own start.
+    #[test]
+    fn a_start_from_before_the_shell_itself_is_never_its_own_start() {
+        let back = Duration::from_secs(100);
+        // Really: the shell started at 9, its first attested mark at 10, the clock set 100 s back at 12, the second
+        // bash started at 13, the clock set 200 s forward at 15, the next attested A at 18, read at 20.
+        let next = PromptReading {
+            anchored_at: Some(at(118)),
+            read_at: at(120),
+            since_attested: Some(Duration::from_secs(10)),
+            since_anchored: Some(Duration::from_secs(2)),
+            ..first_prompt()
+        };
+        let msys = Tree {
+            root_image: Some(r"C:\msys64\usr\bin\bash.exe".into()),
+            root_started: Some(at(9)),
+            ..git_bash(&[Process {
+                image: Some(r"C:\Git\bin\bash.exe".into()),
+                ..process(9, "bash", Some(at(13) - back))
+            }])
+        };
+        assert_eq!(check_shell(&next, Some(&msys), &no_ssh), Err(Refusal::Started));
+        // A start that can't be placed after the shell's is no own start either.
+        let unknown = Tree {
+            root_started: None,
+            ..git_bash(&[own()])
+        };
+        assert_eq!(
+            check_shell(&first_prompt(), Some(&unknown), &no_ssh),
+            Err(Refusal::Started)
+        );
+    }
+
+    /// Fix round 3, review item 1: the first mark as read at each attested A is kept at its earliest. A clock set back,
+    /// seen at an A, then set right again before the next one, still makes a start from while it was back early.
+    #[test]
+    fn a_clock_set_back_and_right_again_still_voids_a_start_made_while_it_was_back() {
+        // Really: the first mark at 10, the clock set 3 s back at 12, an attested A at 12.5 (the first mark read there
+        // at 7), a second bash from another file started at 12.8 (its start 9.8), the clock set right at 15, the next
+        // attested A at 18, read at 20.
+        let next = PromptReading {
+            anchored_at: Some(at(18)),
+            read_at: at(20),
+            since_attested: Some(Duration::from_secs(10)),
+            since_anchored: Some(Duration::from_secs(2)),
+            first_earliest: Some(at(7)),
+            ..first_prompt()
+        };
+        let msys = Tree {
+            root_image: Some(r"C:\msys64\usr\bin\bash.exe".into()),
+            root_started: Some(at(9)),
+            ..git_bash(&[Process {
+                image: Some(r"C:\Git\bin\bash.exe".into()),
+                ..process(9, "bash", Some(at(9) + Duration::from_millis(800)))
+            }])
+        };
+        assert_eq!(check_shell(&next, Some(&msys), &no_ssh), Err(Refusal::Started));
     }
 
     /// Anchoring the clocks at each attested A never moves the mark a start is compared with: a direct child of the

@@ -22,6 +22,9 @@ use tower::ServiceExt;
 const NONCE: &str = "0123456789abcdef0123456789abcdef";
 /// The `ssh` stand-in's name, and the program name the gate is told is `ssh`: never `ssh.exe`.
 const SSH: &str = "ssh-marshell-test";
+/// The stand-in shell's program name, which the gate is told is a POSIX shell's (`AppState::with_test_shell`): never
+/// `bash.exe`. The gate takes only a POSIX shell of the integration's program file.
+const SHELL: &str = "shell-marshell-test";
 const LINE: &str = "cd 'C:\\a b'";
 
 struct Tab {
@@ -85,11 +88,13 @@ fn tab_spawned(
         folder.path().join(format!("{SSH}.exe")),
     )
     .unwrap();
+    let shell = folder.path().join(format!("{SHELL}.exe"));
+    std::fs::copy(env!("CARGO_BIN_EXE_fake-agent"), &shell).unwrap();
     let profiles = family
         .map(|family| Profile {
             id: PROFILE.into(),
             name: "Stand-in".into(),
-            command: vec![env!("CARGO_BIN_EXE_fake-agent").into()],
+            command: vec![shell.to_string_lossy().into_owned()],
             family,
             cwd: None,
             env: Vec::new(),
@@ -106,11 +111,12 @@ fn tab_spawned(
         home.path().to_path_buf(),
         profiles,
     )
-    .with_ssh(SSH);
+    .with_ssh(SSH)
+    .with_test_shell(SHELL);
     st.typist_for_tests().set_allow_input(true).unwrap();
     let typed = folder.path().join("typed.log");
     let mut argv = vec![
-        env!("CARGO_BIN_EXE_fake-agent").to_string(),
+        shell.to_string_lossy().into_owned(),
         "attested-prompt".into(),
         typed.to_string_lossy().into_owned(),
         NONCE.into(),

@@ -135,6 +135,7 @@ pub(super) fn shell_tree(root: u32) -> Option<ShellTree> {
     let procs = processes()?;
     let tree = tree_in(&procs, root)?;
     let root_exe = procs.iter().find(|(pid, _, _)| *pid == root)?.2.clone();
+    let root_started = tree.get(&root).and_then(|born| system_time(*born));
     // A process whose parent has exited (`cmd /c start /b ssh box`) drops out of the tree but still reads the console.
     // One that can't be opened can't be placed, and counts as on another console: a system process would otherwise
     // refuse every write.
@@ -159,6 +160,7 @@ pub(super) fn shell_tree(root: u32) -> Option<ShellTree> {
         .collect();
     Some(ShellTree {
         root_exe,
+        root_started,
         processes,
         others_on_console,
     })
