@@ -1174,6 +1174,142 @@ mod tests {
         st.registry().set_foreground("a", generation, foreground);
     }
 
+    /// The foreground watcher's reading of tab "a"'s process chain, outermost first: the row shows the deepest process,
+    /// and the outermost is what the shell started. An empty chain is nothing in front.
+    fn watcher_reads_chain(st: &AppState, chain: &[&str], agent: Option<&str>) {
+        let generation = st.registry().generation("a").unwrap();
+        let foreground = chain.last().map(|program| marshell_protocol::api::Foreground {
+            program: (*program).into(),
+            command_line: None,
+            agent: agent.map(str::to_string),
+        });
+        let started = match chain.first() {
+            Some(program) => crate::registry::Started::Program((*program).into()),
+            None => crate::registry::Started::Nothing,
+        };
+        st.registry().set_read_foreground("a", generation, foreground, started);
+    }
+
+    /// Approval cards stay refused under a hook's stand-in name, `wsl` typed in a PowerShell tab included, as the owner
+    /// ruled on #408: the request passes at once, folds nothing, and Claude Code asks in its own terminal.
+    #[tokio::test]
+    async fn a_permission_request_under_a_hooks_stand_in_name_asks_in_its_own_terminal() {
+        use tower::ServiceExt;
+        let home = tempfile::tempdir().unwrap();
+        let st = windows_shell_tab(home.path());
+        shell_mark(&st, crate::pty::Mark::Executed);
+        watcher_reads_chain(&st, &["wsl.exe"], None);
+        event(
+            &st,
+            "claude",
+            json!({"hook_event_name": "UserPromptSubmit", "session_id": "s1"}),
+        )
+        .await;
+        watcher_reads_chain(&st, &["wsl.exe", "wslhost.exe"], None);
+        let body = json!({
+            "hook_event_name": "PermissionRequest",
+            "session_id": "s1",
+            "tool_name": "Bash",
+            "tool_input": {"command": "rm -rf /tmp/x"},
+        });
+        let request = axum::http::Request::builder()
+            .method("POST")
+            .uri("/v1/hook")
+            .header(axum::http::header::HOST, "127.0.0.1:5555")
+            .header(axum::http::header::AUTHORIZATION, "Bearer test-token")
+            .header("x-marshell-role", "permission")
+            .header("x-marshell-agent", "claude")
+            .header("x-marshell-tab", "a")
+            .header("x-marshell-version", "0.0.0")
+            .body(axum::body::Body::from(serde_json::to_vec(&body).unwrap()))
+            .unwrap();
+        let answer = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            crate::server::router(st.clone()).oneshot(request),
+        )
+        .await
+        .expect("answered at once, not held for a card")
+        .unwrap();
+        assert_eq!(row_of(&st).harness.as_deref(), Some("claude"));
+        assert_eq!(answer.status(), StatusCode::NO_CONTENT);
+        assert_eq!(live_of(&st), Some(LiveState::Working));
+    }
+
+    /// A reading that couldn't read the chain names the row's program from the typed line alone: it is never what a
+    /// hook's name is given over, so the name stays over what the watcher last read the shell start (`wsl.exe`), and
+    /// such a reading takes nothing from it.
+    #[tokio::test]
+    async fn a_hooks_name_is_never_given_over_a_program_from_the_typed_line() {
+        let home = tempfile::tempdir().unwrap();
+        let st = windows_shell_tab(home.path());
+        shell_mark(&st, crate::pty::Mark::Executed);
+        watcher_reads_chain(&st, &["wsl.exe"], None);
+        let generation = st.registry().generation("a").unwrap();
+        let typed = || {
+            Some(marshell_protocol::api::Foreground {
+                program: "python".into(),
+                command_line: Some("python x.py".into()),
+                agent: None,
+            })
+        };
+        st.registry()
+            .set_read_foreground("a", generation, typed(), crate::registry::Started::Unread);
+        event(
+            &st,
+            "claude",
+            json!({"hook_event_name": "UserPromptSubmit", "session_id": "s1"}),
+        )
+        .await;
+        st.registry()
+            .set_read_foreground("a", generation, typed(), crate::registry::Started::Unread);
+        let typed_again = row_of(&st);
+        watcher_reads_chain(&st, &["wsl.exe", "wslhost.exe"], None);
+        let read = row_of(&st);
+        assert_eq!(typed_again.harness.as_deref(), Some("claude"));
+        assert_eq!(read.harness.as_deref(), Some("claude"));
+    }
+
+    /// A hook's name stays while what the shell started stays in front, whatever runs below it: a `bun` that runs the
+    /// harness, or `wsl` typed in a PowerShell tab, starts tool children (`bash`, `git`, an MCP server, `wslhost`, the
+    /// bridge itself through interop) that come and go as the deepest process. Another program the shell starts still
+    /// takes the name.
+    #[tokio::test]
+    async fn a_hooks_name_stays_while_what_the_shell_started_stays_in_front_whatever_runs_below_it() {
+        for (started, below) in [("bun.exe", "bash.exe"), ("wsl.exe", "wslhost.exe")] {
+            let home = tempfile::tempdir().unwrap();
+            let st = windows_shell_tab(home.path());
+            shell_mark(&st, crate::pty::Mark::Executed);
+            watcher_reads_chain(&st, &[started], None);
+            event(
+                &st,
+                "claude",
+                json!({"hook_event_name": "UserPromptSubmit", "session_id": "s1", "cwd": "C:/work/tree"}),
+            )
+            .await;
+            let named = row_of(&st);
+            watcher_reads_chain(&st, &[started, below], None);
+            let below_it = row_of(&st);
+            watcher_reads_chain(&st, &[started, "git.exe"], None);
+            watcher_reads_chain(&st, &[started, "marshell-hook.exe"], None);
+            watcher_reads_chain(&st, &[started], None);
+            let kept = row_of(&st);
+            watcher_reads_chain(&st, &["python.exe"], None);
+            let gone = row_of(&st);
+            assert_eq!(named.harness.as_deref(), Some("claude"), "{started}");
+            assert_eq!(below_it.harness.as_deref(), Some("claude"), "{started} over {below}");
+            assert_eq!(
+                below_it.current_dir.as_deref(),
+                Some("C:/work/tree"),
+                "{started} over {below}"
+            );
+            assert_eq!(below_it.live, named.live, "{started} over {below}");
+            assert_eq!(kept.harness.as_deref(), Some("claude"), "{started}");
+            assert_eq!(kept.live, named.live, "{started}");
+            assert_eq!(gone.harness, None, "{started}");
+            assert_eq!(gone.live, None, "{started}");
+        }
+    }
+
     /// The watcher names a tab's harness wherever it can, and a supported harness's hooks name it before the watcher's
     /// first read: a harness started in another folder (`codex -C C:\dev\x`, or `Set-Location x; claude`) shows that
     /// folder from its start report on, and keeps it once the watcher names it. Its session's end puts the shell's

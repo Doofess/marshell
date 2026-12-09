@@ -14,6 +14,7 @@ use super::shell_panel::{PANEL_GENERATION, take_and_adopt};
 use crate::agents::manifest::Agents;
 use crate::profiles::detect::{agent_in, program_of};
 use crate::pty::{Session, process_argv};
+use crate::registry::Started;
 use crate::watch::{Watch, watch_for, watch_for_argv};
 use marshell_protocol::api::Foreground;
 use std::sync::Arc;
@@ -105,13 +106,16 @@ async fn tick(st: &AppState, pending: &mut Option<(String, u64, Instant)>) {
             .map(|(target, session, epoch)| {
                 let prompt = at_prompt(session.ever_executed(), session.command_running());
                 let mut watch = None;
+                // At its prompt the shell runs nothing in front, by definition.
+                let mut started = Started::Nothing;
                 let reading = reading_for(prompt, || {
-                    let (reading, read_watch) = read(&agents, &session);
+                    let (reading, read_watch, read_started) = read(&agents, &session);
                     watch = read_watch;
+                    started = read_started;
                     reading
                 });
                 // The session comes back for its epoch at apply time.
-                (target, session, epoch, reading, watch)
+                (target, session, epoch, reading, watch, started)
             })
             .collect::<Vec<_>>();
         // `None` when the chain cannot be read: the row keeps what it had.
@@ -136,7 +140,7 @@ async fn tick(st: &AppState, pending: &mut Option<(String, u64, Instant)>) {
     }
     // The panel's agent in this pass, if any: the tab, the epoch it was read at and what it runs.
     let mut panel_agent: Option<(String, u64, Foreground)> = None;
-    for (target, session, epoch, reading, watch) in readings {
+    for (target, session, epoch, reading, watch, started) in readings {
         // `None`: the program could not be named, or a C, D or A mark came while it was being
         // read. Either way leave the row as it is: the marks, and the next pass, have the say.
         let Some(foreground) = fresh(epoch, session.command_epoch(), reading) else {
@@ -147,7 +151,7 @@ async fn tick(st: &AppState, pending: &mut Option<(String, u64, Instant)>) {
             session.set_watch(epoch, watch);
         }
         match target {
-            Target::Row { tab, generation } => st.0.registry.set_foreground(&tab, generation, foreground),
+            Target::Row { tab, generation } => st.0.registry.set_read_foreground(&tab, generation, foreground, started),
             Target::Panel { tab } => {
                 if let Some(foreground) = foreground
                     && foreground.agent.is_some()
@@ -233,10 +237,21 @@ fn seen_twice(pending: &mut Option<(String, u64, Instant)>, tab: &str, epoch: u6
     }
 }
 
+/// What the shell itself started, by the process chain (outermost first) alone: its first program, nothing when the chain
+/// is empty, and unread when it couldn't be read. Whatever the typed line says, it is never taken for what runs.
+fn started_of(chain: Option<&[String]>) -> Started {
+    match chain {
+        None => Started::Unread,
+        Some(chain) => chain
+            .first()
+            .map_or(Started::Nothing, |first| Started::Program(first.clone())),
+    }
+}
+
 /// Reads the session's process chain, the deepest process's arguments, a `node`'s where it may be the agent, and the
 /// reported command line. Blocking. The watch is what the processes say the command is; `None` when they could not be
-/// read, so the watch stays as it was.
-fn read(agents: &Agents, session: &Session) -> (Reading, Option<Watch>) {
+/// read, so the watch stays as it was. The last is what the shell started (`started_of`).
+fn read(agents: &Agents, session: &Session) -> (Reading, Option<Watch>, Started) {
     let pids = session.foreground_chain_pids();
     let chain: Option<Vec<String>> = pids.as_ref().map(|c| c.iter().map(|(_, name)| name.clone()).collect());
     let deepest = pids.as_ref().and_then(|c| c.len().checked_sub(1));
@@ -258,7 +273,7 @@ fn read(agents: &Agents, session: &Session) -> (Reading, Option<Watch>) {
         Some(None) if chain.is_some() => Some(Watch::default()),
         _ => watch_of_reading(argv.as_deref(), chain.as_deref()),
     };
-    (reading, watch)
+    (reading, watch, started_of(chain.as_deref()))
 }
 
 /// The watch for what the foreground processes run: the deepest process's words when they could be read, else the
@@ -409,6 +424,18 @@ mod tests {
                 assert_eq!(fg.agent, None, "{line}");
             }
         }
+    }
+
+    /// What the shell started is the chain's first program, whatever runs below it; a chain that couldn't be read is
+    /// unread, though the typed line still names the program the row shows.
+    #[test]
+    fn what_the_shell_started_comes_from_the_chain_alone() {
+        let chain = names(&["wsl.exe", "wslhost.exe"]);
+        assert_eq!(started_of(Some(chain.as_slice())), Started::Program("wsl.exe".into()));
+        assert_eq!(started_of(Some(&[][..])), Started::Nothing);
+        assert_eq!(started_of(None), Started::Unread);
+        let typed = foreground_of(&Agents::shipped(), None, Some("bun run x".into()), unread);
+        assert_eq!(typed.flatten().map(|f| f.program).as_deref(), Some("bun"));
     }
 
     #[test]

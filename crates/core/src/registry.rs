@@ -70,6 +70,38 @@ pub fn harness_name(agent: &str) -> Option<&'static str> {
     }
 }
 
+/// What a shell tab's shell itself started, as the foreground watcher read it: the outermost program of the process
+/// chain in front of the shell. The row shows the deepest one (`Foreground::program`), which a harness's tool children
+/// (`git`, an MCP server, `wslhost`, the bridge through interop) change all the time; this one stays while the program the
+/// person ran does.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Started {
+    /// Not read: no reading of the chain since the command began, or one that couldn't read the chain, whose program
+    /// came from the typed line alone. The typed line is never taken for what runs.
+    #[default]
+    Unread,
+    /// The chain was read and nothing runs in front of the shell.
+    Nothing,
+    /// The chain's outermost program, as the process list names it.
+    Program(String),
+}
+
+impl Started {
+    /// Whether this reading still shows what a hook's name was given over (`then`, `Entry::hook_mark_over`): the same
+    /// program (by name, in any case), or still nothing in front. A reading that couldn't read the chain shows nothing
+    /// new, so it keeps the name. A name given before any reading (`then` unread) is kept while nothing is read in front,
+    /// as one given over nothing is: the first program the watcher reads may be the one that took a crashed harness's
+    /// place, so it takes the name.
+    fn still_over(&self, then: &Started) -> bool {
+        match (self, then) {
+            (Started::Unread, _) => true,
+            (Started::Nothing, Started::Nothing | Started::Unread) => true,
+            (Started::Program(now), Started::Program(then)) => now.eq_ignore_ascii_case(then),
+            _ => false,
+        }
+    }
+}
+
 /// How a row is named.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Naming {
@@ -193,11 +225,14 @@ pub struct Entry {
     /// takes it over, or another program than the one it was given over (`hook_mark_over`), which takes it away. Read
     /// only while `foreground_from_hooks`. Not serialized.
     hook_mark_watched: bool,
-    /// The program the watcher read in front when a hook named the `foreground` on a tab it reads (`hook_mark_watched`),
-    /// None when it read nothing there: `wsl.exe` typed in a PowerShell tab, a `bun` that runs the harness, a cmd that
-    /// started it in the background. While the watcher reads that same program, and no agent, the hook's name stays
-    /// (`set_foreground`). Not serialized.
-    hook_mark_over: Option<String>,
+    /// What the shell had started, as the watcher last read it, when a hook named the `foreground` on a tab it reads
+    /// (`hook_mark_watched`): `wsl.exe` typed in a PowerShell tab, a `bun` that runs the harness, nothing in a cmd that
+    /// started it in the background, or unread. While the watcher reads the shell's same program, whatever runs below it,
+    /// and no agent, the hook's name stays (`Started::still_over`). Not serialized.
+    hook_mark_over: Started,
+    /// What the shell started in the running command, as the watcher last read its process chain (`set_read_foreground`).
+    /// Unread again at each command's start and end, and in a new process. Not serialized.
+    started: Started,
     /// This process (generation) has sent an Executed mark at least once, so its prompt state can be trusted: a shell
     /// that skips the DEBUG trap (the person has one already) never sends one, and stays at Prompt while an agent runs.
     /// Reset by a restart or resume. Not serialized.
@@ -304,7 +339,8 @@ impl Entry {
             listen_pending: Vec::new(),
             foreground_from_hooks: false,
             hook_mark_watched: false,
-            hook_mark_over: None,
+            hook_mark_over: Started::Unread,
+            started: Started::Unread,
             executed_seen: false,
             ended_session: None,
             turn_state: Default::default(),
@@ -529,8 +565,10 @@ impl Entry {
             return false;
         }
         // What stood in front until now is the watcher's reading: a hook's mark of another agent refuses this one
-        // (`hook_in_front`), and one of this agent returned above.
-        self.hook_mark_over = self.info.foreground.as_ref().map(|f| f.program.clone());
+        // (`hook_in_front`), and one of this agent returned above. The name is given over what the shell started, as the
+        // watcher last read its chain, never over the program the row shows (the chain's deepest, which the harness's
+        // tool children change) nor one taken from the typed line.
+        self.hook_mark_over = self.started.clone();
         self.foreground_from_hooks = true;
         self.hook_mark_watched = watched;
         if self.info.foreground == foreground {
@@ -1086,7 +1124,8 @@ impl Registry {
                 listen_pending: Vec::new(),
                 foreground_from_hooks: false,
                 hook_mark_watched: false,
-                hook_mark_over: None,
+                hook_mark_over: Started::Unread,
+                started: Started::Unread,
                 executed_seen: false,
                 ended_session: None,
                 turn_state: Default::default(),
@@ -1150,6 +1189,7 @@ impl Registry {
         entry.info.paused = false;
         entry.info.foreground = None;
         entry.foreground_from_hooks = false;
+        entry.started = Started::Unread;
         entry.executed_seen = false;
         entry.ended_session = None;
         entry.clear_live();
@@ -1195,6 +1235,7 @@ impl Registry {
         entry.info.paused = false;
         entry.info.foreground = None;
         entry.foreground_from_hooks = false;
+        entry.started = Started::Unread;
         entry.executed_seen = false;
         entry.ended_session = None;
         entry.clear_live();
@@ -1362,6 +1403,18 @@ impl Registry {
     /// with no end report (a crash, then `python` in cmd) leaves no name behind. Hook and watcher may name the agent in either order and come to the same row. Broadcasts only on a
     /// change.
     pub fn set_foreground(&self, tab_id: &str, generation: u64, foreground: Option<Foreground>) {
+        // A foreground given whole is the shell's own child: the program it shows is the one the shell started.
+        let started = match &foreground {
+            Some(f) => Started::Program(f.program.clone()),
+            None => Started::Nothing,
+        };
+        self.set_read_foreground(tab_id, generation, foreground, started);
+    }
+
+    /// `set_foreground` for the foreground watcher's reading, with what the shell itself `started` (the chain's outermost
+    /// program, `Started`). A hook's name given over a program stays while the shell's started program stays the same,
+    /// whatever runs below it; a reading that couldn't read the chain (`Started::Unread`) takes nothing from it.
+    pub fn set_read_foreground(&self, tab_id: &str, generation: u64, foreground: Option<Foreground>, started: Started) {
         let mut state = self.state.lock().unwrap();
         let Some(entry) = state
             .open
@@ -1377,17 +1430,16 @@ impl Registry {
         {
             return;
         }
+        // A reading that couldn't read the chain says nothing of what the shell started: the last one that could stands.
+        if started != Started::Unread {
+            entry.started = started.clone();
+        }
         if entry.foreground_from_hooks {
             let named = |f: &Option<Foreground>| f.as_ref().and_then(|f| f.agent.clone());
             let same = named(&foreground).is_some() && named(&foreground) == named(&entry.info.foreground);
-            // The program the hook's name was given over is still the one in front, and names no agent: the watcher
+            // What the shell started is still what the hook's name was given over, and names no agent: the watcher
             // can't see the harness that runs in it (`hook_mark_over`), so the name and what it reported stay.
-            let over = named(&foreground).is_none()
-                && match (&foreground, &entry.hook_mark_over) {
-                    (None, None) => true,
-                    (Some(now), Some(then)) => now.program.eq_ignore_ascii_case(then),
-                    _ => false,
-                };
+            let over = named(&foreground).is_none() && started.still_over(&entry.hook_mark_over);
             if !same && (!entry.hook_mark_watched || over) {
                 return;
             }
@@ -1838,6 +1890,10 @@ impl Registry {
         }
         if matches!(mark, Mark::Executed) {
             entry.executed_seen = true;
+        }
+        // A new command, or none: what the shell started before is not read in it.
+        if command_ended || matches!(mark, Mark::Executed) {
+            entry.started = Started::Unread;
         }
         let next = match mark {
             Mark::Executed => CommandState::Running,
