@@ -7,7 +7,7 @@ pub mod osc133;
 mod proctree;
 pub mod record;
 mod session;
-mod this_pc;
+pub(crate) mod this_pc;
 
 pub use buffer::{FLUSH_BYTES, MAX_UNACKED, SCROLLBACK_BYTES};
 pub use freeze::FreezeError;

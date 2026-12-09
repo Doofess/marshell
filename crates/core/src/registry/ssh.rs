@@ -150,10 +150,15 @@ impl Entry {
     /// the row shows. With none shown, kept as the `hint` for the one the watcher may see next (a remote shell can report
     /// before the first sighting), unless it names the folder the shell attested: that is the shell's own plain report,
     /// which a shell that never attests a command (PowerShell without PSReadLine) sends at every untrusted prompt. An
-    /// OSC 7 naming another host is never the shell's own, so it stays a hint whatever folder it names. Never the tab's
-    /// directory, and never held for a reading. True when the row changed.
+    /// OSC 7 or OSC 3008 naming a host that isn't this PC is never the shell's own, so it stays a hint whatever folder
+    /// it names; an OSC 3008 naming this PC (the local systemd's) is the shell side's. Never the tab's directory, and
+    /// never held for a reading. True when the row changed.
     fn take_unattested(&mut self, report: RemoteReport) -> bool {
-        let other_host = report.source == RemoteSource::FileUri && report.host.is_some();
+        let other_host = matches!(report.source, RemoteSource::FileUri | RemoteSource::Context)
+            && report
+                .host
+                .as_deref()
+                .is_some_and(|host| !crate::pty::this_pc::is_this_pc(host));
         let Some(dir) = report.directory else {
             return false;
         };
@@ -918,6 +923,31 @@ mod tests {
             assert_eq!(row(&reg).ssh, ssh(None, None), "{source:?}");
             reg.ssh_gone("a", generation, moment());
         }
+    }
+
+    /// Review round 4 of #434: recent Ubuntu remotes send OSC 3008 and no OSC 7. One whose `hostname=` names another
+    /// machine is the remote's, so it stays the hint even when its `cwd` is spelled like the attested folder. One naming
+    /// this PC (the local systemd's, at every prompt) is still the shell side's and feeds nothing.
+    #[test]
+    fn another_hosts_context_naming_the_attested_folder_is_still_the_ssh_rows() {
+        let reg = watched();
+        let generation = reg.reserve("a", relaunch());
+        reg.report_attested_dir("a", generation, "/home/me");
+        reg.mark("a", Mark::PromptStart, &away());
+        reg.mark("a", Mark::Executed, &away());
+        reg.report_unattested("a", generation, remote(RemoteSource::Context, Some("box"), "/home/me"));
+        reg.ssh_seen("a", generation, 7, &argv("ssh box"), None, None);
+        assert_eq!(row(&reg).ssh, ssh(None, Some("/home/me")));
+        reg.ssh_gone("a", generation, moment());
+
+        reg.report_attested_dir("a", generation, "/home/me");
+        reg.report_unattested(
+            "a",
+            generation,
+            remote(RemoteSource::Context, Some("localhost"), "/home/me"),
+        );
+        reg.ssh_seen("a", generation, 8, &argv("ssh box"), None, None);
+        assert_eq!(row(&reg).ssh, ssh(None, None));
     }
 
     /// The owner's ruling of 2026-12-08: a WSL distro's own host name is this PC for its tab, and for no other. Only an
