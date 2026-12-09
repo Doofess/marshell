@@ -641,6 +641,27 @@ fn bash_reports_prompt_running_and_exit() {
     exit_code_cycle(sh, "false\r", 1);
 }
 
+/// A core with "Allow Marshell to Input" on and `sh` as its tab `t`, with a row as every tab has (#411).
+#[cfg(windows)]
+fn typing_state(sh: &Shell, home: &Path) -> marshell_core::server::AppState {
+    let st = marshell_core::server::AppState::new("t".into(), 1, Vec::new(), home.to_path_buf(), Vec::new());
+    st.typist_for_tests().set_allow_input(true).unwrap();
+    st.registry().reserve(
+        "t",
+        marshell_core::registry::Relaunch {
+            profile_id: "test".into(),
+            agent: None,
+            cwd: home.to_string_lossy().into_owned(),
+            mode: None,
+            name: "Test".into(),
+            preset: None,
+            elevated: false,
+        },
+    );
+    st.insert_session(sh.session.clone());
+    st
+}
+
 /// #411: the guarded write ("Allow Marshell to Input") types into Git Bash at its own attested prompt, and the shell runs
 /// the pasted line, at its first prompt and at a later one. Git Bash's `bin\bash.exe` starts the real bash as its child a
 /// moment before the first prompt: that process is the shell's own start, never one run since a prompt. Windows only:
@@ -653,9 +674,7 @@ fn bash_runs_a_line_typed_at_its_attested_prompt() {
     };
     let mut sh = Shell::start(profile(&bash, ShellFamily::Posix), |_| {});
     let home = tempfile::tempdir().unwrap();
-    let st = marshell_core::server::AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new());
-    st.typist_for_tests().set_allow_input(true).unwrap();
-    st.insert_session(sh.session.clone());
+    let st = typing_state(&sh, home.path());
     let feature = marshell_protocol::api::InputFeature::ResumeHarness;
     for (line, out) in [
         ("echo first-$((400+11))", "first-411"),
@@ -683,9 +702,7 @@ fn bash_counts_a_focus_report_at_its_prompt_as_typed() {
     };
     let mut sh = Shell::start(profile(&bash, ShellFamily::Posix), |_| {});
     let home = tempfile::tempdir().unwrap();
-    let st = marshell_core::server::AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new());
-    st.typist_for_tests().set_allow_input(true).unwrap();
-    st.insert_session(sh.session.clone());
+    let st = typing_state(&sh, home.path());
     sh.expect(Mark::PromptStart);
     let deadline = Instant::now() + TIMEOUT;
     while !sh.session.bracketed_paste() {

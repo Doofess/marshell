@@ -7,8 +7,8 @@
 //! A write goes ahead only when every one of these holds, and is refused otherwise:
 //! - the toggle is on and the feature is on the allow list (`ALLOW_LIST`);
 //! - the text is one line of printable text;
-//! - the tab isn't an administrator tab, paused, ended, held (a permission request, a question or a harness's own
-//!   prompt), or running a harness;
+//! - the terminal is a tab with a row (never the shell panel's), and isn't an administrator tab, paused, ended, held (a
+//!   permission request, a question or a harness's own prompt), or running a harness;
 //! - the shell is at its own attested prompt (#434's nonce, the owner's ruling of 2026-12-09): the last change of what it
 //!   does was an attested A; no process the shell started still runs but its own start (the owner's ruling 16: a lost
 //!   C leaves a program run since at the prompt, and one left in the background, an `ssh.exe &` or a
@@ -123,27 +123,40 @@ fn check_request(on: bool, feature: InputFeature, line: &str) -> Result<(), Refu
     Ok(())
 }
 
-/// What Marshell knows of the tab: its row (none for a terminal off the list) and whether something waits on the
-/// person. `held` is a held permission request, a pending question or permission, or a harness's own prompt.
+/// What Marshell knows of the tab: its row and whether something waits on the person (`held`). A terminal with no row
+/// (the shell panel's) is refused: the panel's `cd`, its only user, was dropped by the owner on 2026-12-09, and every
+/// check below needs the row.
 fn check_tab(elevated: bool, row: Option<&SessionInfo>, harness_running: bool, held: bool) -> Result<(), Refusal> {
+    let Some(row) = row else {
+        return Err(Refusal::NoTerminal);
+    };
     if elevated {
         return Err(Refusal::Elevated);
     }
-    if let Some(row) = row {
-        if row.state != SessionState::Running {
-            return Err(Refusal::Ended);
-        }
-        if row.paused {
-            return Err(Refusal::Paused);
-        }
+    if row.state != SessionState::Running {
+        return Err(Refusal::Ended);
+    }
+    if row.paused {
+        return Err(Refusal::Paused);
     }
     if held {
         return Err(Refusal::Held);
     }
-    if harness_running || row.is_some_and(|row| row.harness.is_some()) {
+    if harness_running || row.harness.is_some() {
         return Err(Refusal::Harness);
     }
     Ok(())
+}
+
+/// Whether something in the tab waits on the person, where typing would answer it: a permission request Marshell
+/// holds, a harness's own prompt its status line reported (`Registry::agent_prompt_showing`), or a pending permission
+/// or question on the row's live status.
+fn held(st: &AppState, tab: &str, row: Option<&SessionInfo>) -> bool {
+    st.holds().has_tab(tab)
+        || st.registry().agent_prompt_showing(tab)
+        || row
+            .and_then(|row| row.live.as_ref())
+            .is_some_and(|live| matches!(live.state, LiveState::NeedsPermission | LiveState::NeedsQuestion))
 }
 
 /// One process of the shell's tree, as the check reads it.
@@ -283,17 +296,11 @@ pub(crate) fn type_line(st: &AppState, tab: &str, feature: InputFeature, line: &
     let session = st.session(tab).ok_or(Refusal::NoTerminal)?;
     let registry = st.registry();
     let row = registry.row(tab);
-    let held = st.holds().has_tab(tab)
-        || registry.agent_prompt_showing(tab)
-        || row
-            .as_ref()
-            .and_then(|row| row.live.as_ref())
-            .is_some_and(|live| matches!(live.state, LiveState::NeedsPermission | LiveState::NeedsQuestion));
     check_tab(
         session.is_elevated(),
         row.as_ref(),
         registry.harness_running(tab) == Some(true),
-        held,
+        held(st, tab, row.as_ref()),
     )?;
     write(st, &session, line)?;
     tracing::info!(
@@ -543,9 +550,21 @@ mod tests {
         assert_eq!(check_request(true, InputFeature::ResumeHarness, "cd 'C:\\a b'"), Ok(()));
     }
 
+    /// Fix round 2, finding 5: a terminal off the list (the shell panel's) was typed into only for the panel's `cd`,
+    /// which the owner dropped. Resume types into a tab, so one with no row is no terminal to type into.
+    #[test]
+    fn a_tab_with_no_row_is_refused() {
+        for (elevated, harness, held) in [(false, false, false), (true, true, true)] {
+            assert_eq!(
+                check_tab(elevated, None, harness, held),
+                Err(Refusal::NoTerminal),
+                "{elevated} {harness} {held}"
+            );
+        }
+    }
+
     #[test]
     fn an_administrator_tab_is_refused() {
-        assert_eq!(check_tab(true, None, false, false), Err(Refusal::Elevated));
         assert_eq!(
             check_tab(true, Some(&row(SessionState::Running)), false, false),
             Err(Refusal::Elevated)
@@ -554,7 +573,6 @@ mod tests {
 
     #[test]
     fn a_held_tab_is_refused() {
-        assert_eq!(check_tab(false, None, false, true), Err(Refusal::Held));
         assert_eq!(
             check_tab(false, Some(&row(SessionState::Running)), false, true),
             Err(Refusal::Held)
@@ -598,7 +616,6 @@ mod tests {
 
     #[test]
     fn a_plain_shell_at_its_attested_prompt_is_typed_into() {
-        assert_eq!(check_tab(false, None, false, false), Ok(()));
         assert_eq!(
             check_tab(false, Some(&row(SessionState::Running)), false, false),
             Ok(())

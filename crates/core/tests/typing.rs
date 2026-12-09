@@ -11,8 +11,9 @@ mod common;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use marshell_core::pty::{Pull, Session, ShellState, SpawnNonce, SpawnSpec};
+use marshell_core::registry::Relaunch;
 use marshell_core::server::{AppState, TypingRefusal, router};
-use marshell_protocol::api::{InputFeature, TypedNotice};
+use marshell_protocol::api::{InputFeature, LiveState, LiveStatus, TypedNotice};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -115,6 +116,19 @@ fn tab_spawned(extra: impl FnOnce(&Path) -> Vec<String>, elevated: bool, wslenv:
         Session::spawn("t1".into(), spec).unwrap()
     };
     session.attach();
+    // A row, as every tab has: the gate refuses a terminal without one, and reads its state, pause, harness and holds.
+    st.registry().reserve(
+        "t1",
+        Relaunch {
+            profile_id: "stand-in".into(),
+            agent: None,
+            cwd: folder.path().to_string_lossy().into_owned(),
+            mode: None,
+            name: "Shell".into(),
+            preset: None,
+            elevated,
+        },
+    );
     st.insert_session(session.clone());
     let tab = Tab {
         st,
@@ -182,6 +196,63 @@ fn a_shell_at_its_attested_prompt_gets_the_line_as_a_paste_then_enter() {
             line: LINE.into(),
         }
     );
+}
+
+/// Collects what a `tracing` subscriber writes, as `diagnostics.rs` does.
+#[derive(Clone, Default)]
+struct Capture(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Capture {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Capture {
+    type Writer = Self;
+
+    fn make_writer(&'a self) -> Self {
+        self.clone()
+    }
+}
+
+/// Fix round 2, finding 6: each write logs a line naming the tab and the feature, beside its event. Never the typed line:
+/// it holds a folder, and a log carries no user name.
+#[test]
+fn each_write_logs_a_line_without_the_typed_text() {
+    // A process-wide subscriber that drops everything, so a log call's cached "disabled" answer from another test's
+    // thread can't hide the line from this thread's own (`diagnostics.rs`, `keep_log_calls_enabled`).
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let global = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(std::io::sink)
+            .finish();
+        let _ = tracing::subscriber::set_global_default(global);
+    });
+    let tab = tab();
+    let capture = Capture::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .without_time()
+        .with_max_level(tracing::Level::DEBUG)
+        .with_writer(capture.clone())
+        .finish();
+    let _subscriber = tracing::subscriber::set_default(subscriber);
+    assert_eq!(
+        tab.st.type_line_for_tests("t1", InputFeature::ResumeHarness, LINE),
+        Ok(())
+    );
+    let text = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
+    let lines: Vec<&str> = text.lines().filter(|l| l.contains("Marshell typed a line")).collect();
+    assert_eq!(lines.len(), 1, "{text}");
+    assert!(lines[0].contains("t1") && lines[0].contains("ResumeHarness"), "{text}");
+    assert!(!text.contains("a b"), "{text}");
 }
 
 /// Review finding 1: a line that already holds text (a token holder's `/input`, or the person's own half-typed
@@ -409,6 +480,59 @@ fn a_held_tab_is_refused() {
     // The refusal leaves the request held: nothing answered it.
     assert!(tab.st.holds().has_tab("t1"));
     drop(hold);
+}
+
+/// Fix round 2, finding 5: a harness's own prompt its status line reported, and a permission or question pending on the
+/// row's live status, wait on the person as a held request does: typing would answer them.
+#[test]
+fn a_tab_whose_harness_waits_on_the_person_is_refused() {
+    let tab = tab();
+    tab.st.registry().agent_prompt("t1", true);
+    assert!(tab.st.registry().agent_prompt_showing("t1"));
+    assert_eq!(
+        tab.st.type_line_for_tests("t1", InputFeature::ResumeHarness, LINE),
+        Err(TypingRefusal::Held)
+    );
+    tab.st.registry().agent_prompt("t1", false);
+    for state in [LiveState::NeedsPermission, LiveState::NeedsQuestion] {
+        tab.st.registry().update_live("t1", |_| {
+            Some(LiveStatus {
+                state,
+                phrase: String::new(),
+                since_ms: 1,
+                recap: None,
+                model: None,
+                effort: None,
+                context_pct: None,
+                five_hour_pct: None,
+                five_hour_resets_at: None,
+                seven_day_pct: None,
+                subagents: 0,
+                subagents_finished: 0,
+            })
+        });
+        assert_eq!(tab.st.registry().row("t1").unwrap().live.unwrap().state, state);
+        assert_eq!(
+            tab.st.type_line_for_tests("t1", InputFeature::ResumeHarness, LINE),
+            Err(TypingRefusal::Held),
+            "{state:?}"
+        );
+    }
+    assert_eq!(tab.typed_after(Duration::from_millis(300)), b"");
+}
+
+/// Fix round 2, finding 5: a terminal with no row (the shell panel's) is no tab to type into.
+#[test]
+fn a_terminal_without_a_row_is_refused() {
+    let tab = tab();
+    tab.st.registry().close("t1");
+    assert!(tab.st.registry().row("t1").is_none());
+    assert!(tab.st.session("t1").is_some());
+    assert_eq!(
+        tab.st.type_line_for_tests("t1", InputFeature::ResumeHarness, LINE),
+        Err(TypingRefusal::NoTerminal)
+    );
+    assert_eq!(tab.typed_after(Duration::from_millis(300)), b"");
 }
 
 #[test]
