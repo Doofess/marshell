@@ -1162,6 +1162,82 @@ mod tests {
         }
     }
 
+    /// Restarts tab "a", whose new process runs the harness it was launched as, and returns that process's reports.
+    fn restart(st: &AppState) -> Reporter<'static> {
+        let (_, generation) = st.registry().begin_restart("a", None).unwrap();
+        st.registry().process_started("a", generation);
+        Reporter {
+            tab_id: "a",
+            generation: Some(generation),
+        }
+    }
+
+    /// Folds Claude Code's hook events `bodies` from `by`, in order, as the route does.
+    async fn fold_all(st: &AppState, by: Reporter<'_>, bodies: &[serde_json::Value]) {
+        for body in bodies {
+            fold_live_with(st, "claude", HookRole::Event, by, body, 10, false).await;
+        }
+    }
+
+    /// #423: the timer a Stop's held Done waits on names the process that held it. After a Restart, the old process's
+    /// timer, firing while the new process's own Stop is held, leaves the row Working; the new process's timer settles it.
+    #[tokio::test(start_paused = true)]
+    async fn the_old_processs_done_timer_leaves_the_new_ones_held_done() {
+        const SETTLE: Duration = Duration::from_millis(1_000);
+        let home = tempfile::tempdir().unwrap();
+        let st = returned_to_shell(home.path(), "claude").with_done_settle(SETTLE);
+        let turn = [
+            json!({"hook_event_name": "UserPromptSubmit", "session_id": "s1"}),
+            json!({"hook_event_name": "Stop", "session_id": "s1", "last_assistant_message": "done"}),
+        ];
+        let old = restart(&st);
+        fold_all(&st, old, &turn).await;
+        let new = restart(&st);
+        tokio::time::sleep(SETTLE / 2).await;
+        fold_all(&st, new, &turn).await;
+        assert_eq!(live_of(&st), Some(LiveState::Working), "the new process's Stop is held");
+        tokio::time::sleep(SETTLE / 2 + Duration::from_millis(10)).await;
+        assert_eq!(live_of(&st), Some(LiveState::Working), "the old process's timer");
+        tokio::time::sleep(SETTLE).await;
+        assert_eq!(live_of(&st), Some(LiveState::Done), "the new process's timer");
+    }
+
+    /// #423: as the Done's timer, the wait for subagents' timer names the process whose wait it ends. After a Restart,
+    /// the old process's timer, firing while the new process waits for its own subagents, leaves the row waiting; the new
+    /// process's timer ends the wait.
+    #[tokio::test(start_paused = true)]
+    async fn the_old_processs_subagent_timer_leaves_the_new_ones_wait() {
+        use crate::agents::claude::status::WAITING_PHRASE;
+        const WAIT: Duration = Duration::from_millis(1_000);
+        let home = tempfile::tempdir().unwrap();
+        let st = returned_to_shell(home.path(), "claude").with_subagent_wait(WAIT);
+        let turn = [
+            json!({"hook_event_name": "UserPromptSubmit", "session_id": "s1"}),
+            json!({
+                "hook_event_name": "Stop", "session_id": "s1",
+                "background_tasks": [{ "id": "x", "type": "subagent", "status": "running" }],
+            }),
+            json!({"hook_event_name": "SubagentStop", "session_id": "s1", "agent_id": "x"}),
+        ];
+        let waiting = |st: &AppState| {
+            st.registry().snapshot().sessions[0]
+                .live
+                .as_ref()
+                .map(|l| (l.state, l.phrase.clone()))
+        };
+        let old = restart(&st);
+        fold_all(&st, old, &turn).await;
+        let new = restart(&st);
+        tokio::time::sleep(WAIT / 2).await;
+        fold_all(&st, new, &turn).await;
+        let expected = Some((LiveState::Working, WAITING_PHRASE.to_string()));
+        assert_eq!(waiting(&st), expected, "the new process waits");
+        tokio::time::sleep(WAIT / 2 + Duration::from_millis(10)).await;
+        assert_eq!(waiting(&st), expected, "the old process's timer");
+        tokio::time::sleep(WAIT).await;
+        assert_eq!(live_of(&st).unwrap(), LiveState::Done, "the new process's timer");
+    }
+
     /// #423: a permission request whose process a Restart replaced while its fold ran waits for no card in the new
     /// process's row; one of the new process, or from a bridge that sends no generation, still does.
     #[test]
