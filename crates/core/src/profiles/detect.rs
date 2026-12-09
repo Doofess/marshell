@@ -1,5 +1,6 @@
 use crate::agents::manifest::{Agents, PromptStyle};
 use marshell_protocol::api::{Profile, SessionMode, ShellFamily};
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 /// The shell a new tab runs when the request names none.
@@ -624,8 +625,8 @@ const SCRIPT_RUNTIMES: &[&str] = &["node", "bun", "bunx", "deno", "dx"];
 
 /// What a runtime's command line runs.
 enum Runs<'a> {
-    /// A script file, by its path.
-    Script(&'a str),
+    /// A script file, by its path: as the line spells it, or decoded from a `file:` URL (`local_file`).
+    Script(Cow<'a, str>),
     /// An npm package, by its name (`@scope/name`).
     Package(String),
 }
@@ -1018,11 +1019,11 @@ fn bun_runs(all: &[String]) -> Option<Runs<'_>> {
                 "run" => operand(&mut words, &BUN_OPTIONS, |_, _| {})?,
                 script => script,
             };
-            Some(Runs::Script(script))
+            Some(Runs::Script(Cow::Borrowed(script)))
         }
         Some(subcommand) if BUN_SUBCOMMANDS.contains(&subcommand) => None,
         // A `run` or an `x` here is a file name, as is any other word, which no script path matches unless it is one.
-        _ => operand(&mut words, &BUN_OPTIONS, |_, _| {}).map(Runs::Script),
+        _ => operand(&mut words, &BUN_OPTIONS, |_, _| {}).map(|script| Runs::Script(Cow::Borrowed(script))),
     }
 }
 
@@ -1167,24 +1168,28 @@ fn deno_runs<'a>(all: &'a [String]) -> Option<Runs<'a>> {
         return package_of_deno_spec(first).map(Runs::Package);
     }
     let path = local_file(first)?;
-    // A script in a `node_modules` (`--node-modules-dir`) is named as a node's is, and one in deno's npm cache by its
-    // folder there: whichever package folder is nearest the file, so a cache under a `node_modules` names the cached
-    // package and a `node_modules` inside a cached package names its own.
-    let parts = script_parts(path);
-    let in_node_modules = node_modules_package(&parts).map(|(at, _)| at);
+    // A script in a `node_modules` (`--node-modules-dir`) is named as a node's is. One in deno's npm cache is named by its
+    // folder there, unless a `node_modules` package holds the file: a package's own cache-shaped folders (its fixtures)
+    // are the package's. The folder after a `node_modules` is no package's when it starts with `.` or `_`
+    // (`DENO_DIR=/w/node_modules/.cache/deno`): npm names and scopes can't (npm/cli's `package-json.md`, "name": "The
+    // names of scoped packages can begin with a dot or an underscore. This is not permitted without a scope", and
+    // `scope.md`: a scope has "no leading dots or underscores").
+    let parts = script_parts(&path);
+    let in_package = node_modules_package(&parts).is_some_and(|package| !package.starts_with(['.', '_']));
     match deno_cache_package(&parts) {
-        Some((at, package)) if in_node_modules.is_none_or(|nearer| at > nearer) => Some(Runs::Package(package)),
+        Some(package) if !in_package => Some(Runs::Package(package)),
         _ => Some(Runs::Script(path)),
     }
 }
 
-/// The path of the file a deno specifier names on this PC: a plain path as it is, or a `file:` URL's path (`///C:/w`,
-/// `///home/u`, whose parts `script_parts` reads). None for a URL of any other scheme (`https:`, `jsr:`, `data:`), a
-/// module deno fetches or builds, and for one with a `%` in it, which deno decodes (`%2e%2e` is `..`), so its folders
-/// may not be the file's. A drive letter (`C:`) is no scheme.
-fn local_file(specifier: &str) -> Option<&str> {
-    let path = match specifier.split_once(':') {
-        Some((scheme, path)) if scheme.eq_ignore_ascii_case("file") => path,
+/// The path of the file a deno specifier names on this PC: a plain path as it is, `%` included, or a `file:` URL's path
+/// (`///C:/w`, `///home/u`, whose parts `script_parts` reads), its `%XX` decoded as deno's URL parser decodes them
+/// (`%2e%2e` is `..`, `jos%C3%A9` is `josé`). None for a URL of any other scheme (`https:`, `jsr:`, `data:`), a module
+/// deno fetches or builds, and for a `file:` URL whose decoded folder holds a separator (`%2F`), which is no folder of
+/// the file's. A drive letter (`C:`) is no scheme.
+fn local_file(specifier: &str) -> Option<Cow<'_, str>> {
+    match specifier.split_once(':') {
+        Some((scheme, path)) if scheme.eq_ignore_ascii_case("file") => file_url_path(path),
         Some((scheme, _))
             if scheme.len() > 1
                 && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
@@ -1192,18 +1197,55 @@ fn local_file(specifier: &str) -> Option<&str> {
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')) =>
         {
-            return None;
+            None
         }
-        _ => specifier,
-    };
-    (!path.contains('%')).then_some(path)
+        _ => Some(Cow::Borrowed(specifier)),
+    }
 }
 
-/// The npm package a file in deno's npm cache belongs to, from its path's parts (`script_parts`), with where its folder
-/// starts: `<DENO_DIR>/npm/<registry host>/[@scope/]<name>/<version>/<file…>` (`deno_cache_dir`'s `npm.rs`), whose
-/// version folder starts with a digit (`1.2.0`, `1.2.0_1`). `deno x` runs a package's bin from there, on Linux and macOS
-/// in place of itself (`cli/tools/x.rs`, `run_js_file`). The first `npm` folder that fits is the cache's.
-fn deno_cache_package(parts: &[String]) -> Option<(usize, String)> {
+/// A `file:` URL's path with each `%XX` decoded, as the WHATWG URL parser deno uses does: lossy to UTF-8, and a `%` not
+/// followed by two hex digits kept as it is. None when a decoded folder holds `/` or `\`.
+fn file_url_path(path: &str) -> Option<Cow<'_, str>> {
+    if !path.contains('%') {
+        return Some(Cow::Borrowed(path));
+    }
+    let mut decoded = Vec::with_capacity(path.len());
+    for (at, folder) in path.split(['/', '\\']).enumerate() {
+        if at > 0 {
+            decoded.push(b'/');
+        }
+        let bytes = folder.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            let hex = |b: u8| char::from(b).to_digit(16);
+            match (
+                bytes[i],
+                bytes.get(i + 1).and_then(|b| hex(*b)),
+                bytes.get(i + 2).and_then(|b| hex(*b)),
+            ) {
+                (b'%', Some(high), Some(low)) => {
+                    let byte = (high * 16 + low) as u8;
+                    if matches!(byte, b'/' | b'\\') {
+                        return None;
+                    }
+                    decoded.push(byte);
+                    i += 3;
+                }
+                (byte, ..) => {
+                    decoded.push(byte);
+                    i += 1;
+                }
+            }
+        }
+    }
+    Some(Cow::Owned(String::from_utf8_lossy(&decoded).into_owned()))
+}
+
+/// The npm package a file in deno's npm cache belongs to, from its path's parts (`script_parts`):
+/// `<DENO_DIR>/npm/<registry host>/[@scope/]<name>/<version>/<file…>` (`deno_cache_dir`'s `npm.rs`), whose version
+/// folder starts with a digit (`1.2.0`, `1.2.0_1`). `deno x` runs a package's bin from there, on Linux and macOS in
+/// place of itself (`cli/tools/x.rs`, `run_js_file`). The first `npm` folder that fits is the cache's.
+fn deno_cache_package(parts: &[String]) -> Option<String> {
     parts
         .iter()
         .enumerate()
@@ -1215,7 +1257,7 @@ fn deno_cache_package(parts: &[String]) -> Option<(usize, String)> {
                 [] => return None,
             };
             match rest {
-                [version, _, ..] if version.starts_with(|c: char| c.is_ascii_digit()) => Some((at + 2, package)),
+                [version, _, ..] if version.starts_with(|c: char| c.is_ascii_digit()) => Some(package),
                 _ => None,
             }
         })
@@ -1224,7 +1266,7 @@ fn deno_cache_package(parts: &[String]) -> Option<(usize, String)> {
 /// What a runtime's command line (its words, quotes removed) runs, by its program (`SCRIPT_RUNTIMES`).
 fn runtime_runs(argv: &[String]) -> Option<Runs<'_>> {
     match program_name(argv.first()?).as_str() {
-        "node" => node_script(argv).map(Runs::Script),
+        "node" => node_script(argv).map(|script| Runs::Script(Cow::Borrowed(script))),
         "bun" => bun_runs(&argv[1..]),
         "bunx" => bunx_runs(argv),
         "deno" => deno_runs(&argv[1..]),
@@ -1237,7 +1279,7 @@ fn runtime_runs(argv: &[String]) -> Option<Runs<'_>> {
 /// as a node's is (`agent_of_node`). Only that names it: a runtime option's value and the words after it never do.
 pub(crate) fn agent_of_runtime(agents: &Agents, argv: &[String]) -> Option<String> {
     match runtime_runs(argv)? {
-        Runs::Script(script) => agent_of_script(agents, script),
+        Runs::Script(script) => agent_of_script(agents, &script),
         Runs::Package(package) => agents.agent_of_package(&package),
     }
 }
@@ -1245,17 +1287,17 @@ pub(crate) fn agent_of_runtime(agents: &Agents, argv: &[String]) -> Option<Strin
 /// The npm package a script is a file of: the folder after the path's last `node_modules`, with its scope
 /// (`@scope/name`) when it has one.
 fn package_of_script(script: &str) -> Option<String> {
-    node_modules_package(&script_parts(script)).map(|(_, package)| package)
+    node_modules_package(&script_parts(script))
 }
 
-/// `package_of_script`'s package in a script's parts, with where its folder starts.
-fn node_modules_package(parts: &[String]) -> Option<(usize, String)> {
+/// `package_of_script`'s package, from a script's parts (`script_parts`).
+fn node_modules_package(parts: &[String]) -> Option<String> {
     let at = parts.iter().rposition(|part| part == "node_modules")?;
     let name = parts.get(at + 1)?;
     if name.starts_with('@') {
-        Some((at + 1, format!("{name}/{}", parts.get(at + 2)?)))
+        Some(format!("{name}/{}", parts.get(at + 2)?))
     } else {
-        Some((at + 1, name.clone()))
+        Some(name.clone())
     }
 }
 
@@ -3442,8 +3484,9 @@ mod tests {
     }
 
     /// Deno's path rules (`node_modules`, its npm cache) read only a file on this PC: a plain path or a `file:` URL.
-    /// A remote module's URL names nothing, whatever folders it holds, and so does a path with a `%` in it, since deno
-    /// decodes `%2e%2e` to `..` and runs another file than the one the folders spell.
+    /// A remote module's URL names nothing, whatever folders it holds. A `file:` URL's `%XX` are decoded before its
+    /// folders are read, as deno's URL parser does, so `%2e%2e` is `..`; a plain path's `%` is a `%`, so its folders
+    /// named `%2e%2e` are folders.
     #[test]
     fn deno_names_a_harness_only_from_a_local_file() {
         for line in [
@@ -3452,34 +3495,59 @@ mod tests {
             "deno run -A http://localhost:8000/node_modules/@anthropic-ai/claude-code/cli.js",
             "deno run -A file:///w/npm/r/@openai/codex/1.0/%2e%2e/%2e%2e/%2e%2e/%2e%2e/%2e%2e/main.js",
             "deno run -A file:///w/node_modules/@openai/codex/%2e%2e/%2e%2e/%2e%2e/main.js",
-            "deno run -A /w/node_modules/@openai/codex/%2e%2e/%2e%2e/%2e%2e/main.js",
+            "deno run -A file:///w/node_modules/@openai/codex/%2E%2E/%2E%2E/main.js",
         ] {
             assert_eq!(agent_of_line(line), None, "{line}");
         }
-        for line in [
-            "deno run -A FILE:///home/u/.cache/deno/npm/registry.npmjs.org/@openai/codex/0.80.0/bin/codex.js",
-            "deno run -A file:///w/node_modules/@openai/codex/bin/codex.js",
-            r"deno run -A C:\w\node_modules\@openai\codex\bin\codex.js",
+        for (line, id) in [
+            (
+                "deno run -A FILE:///home/u/.cache/deno/npm/registry.npmjs.org/@openai/codex/0.80.0/bin/codex.js",
+                "codex",
+            ),
+            ("deno run -A file:///w/node_modules/@openai/codex/bin/codex.js", "codex"),
+            (r"deno run -A C:\w\node_modules\@openai\codex\bin\codex.js", "codex"),
+            (
+                "deno run -A file:///home/jos%C3%A9/.cache/deno/npm/registry.npmjs.org/@openai/codex/0.80.0/bin/codex.js",
+                "codex",
+            ),
+            (
+                "deno run -A file:///C:/Users/Home%20Office/AppData/Local/deno/npm/registry.npmjs.org/@openai/codex/0.80.0/bin/codex.js",
+                "codex",
+            ),
+            (
+                "deno run -A file:///w/node_modules/%40openai/codex/bin/codex.js",
+                "codex",
+            ),
+            (
+                "deno run -A /w/node_modules/@openai/codex/%2e%2e/%2e%2e/%2e%2e/main.js",
+                "codex",
+            ),
+            (
+                r"deno run -A C:\proj\100%\node_modules\@github\copilot\index.js",
+                "copilot",
+            ),
         ] {
-            assert_eq!(agent_of_line(line).as_deref(), Some("codex"), "{line}");
+            assert_eq!(agent_of_line(line).as_deref(), Some(id), "{line}");
         }
     }
 
-    /// A file's package is the one whose folder is nearest it: deno's npm cache under a `node_modules`
-    /// (`DENO_DIR=/w/node_modules/.cache/deno`) names the cached package, and a `node_modules` inside a cached package or
-    /// a project under a folder shaped like the cache names its own.
+    /// Deno's npm cache under a `node_modules` (`DENO_DIR=/w/node_modules/.cache/deno`) names the cached package: the
+    /// folder after that `node_modules` starts with `.` or `_`, so no npm package's can be it. Any other `node_modules`
+    /// folder is a package's, and names the file, cache-shaped folders inside it (a package's fixtures) included.
     #[test]
-    fn deno_names_the_package_whose_folder_is_nearest_the_file() {
+    fn deno_names_the_cached_package_only_where_no_node_modules_package_holds_the_file() {
         for line in [
             "deno run -A file:///w/node_modules/.cache/deno/npm/registry.npmjs.org/@openai/codex/0.80.0/bin/codex.js",
             r"deno run -A C:\w\node_modules\.cache\deno\npm\registry.npmjs.org\@openai\codex\0.80.0\bin\codex.js",
+            "deno run -A /w/node_modules/_cache/deno/npm/registry.npmjs.org/@openai/codex/0.80.0/bin/codex.js",
             "deno run -A /c/npm/registry.npmjs.org/vite/1.0.0/node_modules/@openai/codex/bin/codex.js",
         ] {
             assert_eq!(agent_of_line(line).as_deref(), Some("codex"), "{line}");
         }
         for line in [
             "deno run -A /x/npm/h/@openai/codex/1.0/proj/node_modules/vite/bin/vite.js",
-            "deno run -A /w/node_modules/@openai/codex/deno/npm/registry.npmjs.org/vite/1.0.0/bin/vite.js",
+            "deno run -A /w/node_modules/vite/fixtures/npm/h/@openai/codex/1.0/x.js",
+            "deno run -A /w/node_modules/@vitejs/plugin/fixtures/npm/h/@openai/codex/1.0/x.js",
         ] {
             assert_eq!(agent_of_line(line), None, "{line}");
         }
