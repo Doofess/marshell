@@ -521,6 +521,20 @@ fn a_tab_whose_harness_waits_on_the_person_is_refused() {
     assert_eq!(tab.typed_after(Duration::from_millis(300)), b"");
 }
 
+/// Fix round 2, finding 5: with a row, its state is read: a paused tab is refused.
+#[test]
+fn a_paused_tab_is_refused() {
+    let tab = tab();
+    let registry = tab.st.registry();
+    registry.set_paused("t1", registry.generation("t1").unwrap(), true);
+    assert!(registry.row("t1").unwrap().paused);
+    assert_eq!(
+        tab.st.type_line_for_tests("t1", InputFeature::ResumeHarness, LINE),
+        Err(TypingRefusal::Paused)
+    );
+    assert_eq!(tab.typed_after(Duration::from_millis(300)), b"");
+}
+
 /// Fix round 2, finding 5: a terminal with no row (the shell panel's) is no tab to type into.
 #[test]
 fn a_terminal_without_a_row_is_refused() {
