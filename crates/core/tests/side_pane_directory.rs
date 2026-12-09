@@ -397,7 +397,11 @@ async fn a_git_bash_tab_follows_cd_through_its_drive() {
     let st = state_in(home.path(), vec![profile("bash", &["emit", &reports])]);
     let app = router(st.clone());
     let tab = open(&app, "bash", &launch).await;
-    until_row(&app, &tab, "the report is folded", |r| !r["attention"].is_null()).await;
+    // A report waits for the foreground watcher's next reading to place it (`registry::ssh`).
+    until_row(&app, &tab, "the report is folded", |r| {
+        r["current_dir"] == msys.as_str()
+    })
+    .await;
 
     assert_eq!(files_root(&app, &tab).await, Ok(canon(&repo)));
     assert_eq!(parsed(&tree_reply(&app, &tab).await.1)["shown"], msys.as_str());
@@ -416,7 +420,7 @@ async fn a_path_with_no_form_on_this_pc_is_unopenable_with_a_sentence_in_files_a
     let st = state_in(home.path(), vec![profile("bash", &["emit", &reports])]);
     let app = router(st.clone());
     let tab = open(&app, "bash", &launch).await;
-    until_row(&app, &tab, "the report is folded", |r| !r["attention"].is_null()).await;
+    until_row(&app, &tab, "the report is folded", |r| r["current_dir"] == "/usr/bin").await;
 
     let (status, body) = files_reply(&app, &tab).await;
     assert_eq!(
@@ -480,7 +484,7 @@ async fn a_reported_network_folder_is_refused_by_files_and_changes_alike() {
         let st = state_in(home.path(), vec![profile("reporter", &["emit", &reports])]);
         let app = router(st.clone());
         let tab = open(&app, "reporter", &launch).await;
-        let info = until_row(&app, &tab, "the report is folded", |r| !r["attention"].is_null()).await;
+        let info = until_row(&app, &tab, "the report is folded", |r| r["current_dir"] == share).await;
         assert_eq!(info["current_dir"], share, "{info}");
 
         assert_eq!(files_root(&app, &tab).await, Err(StatusCode::NOT_FOUND), "{share}");
@@ -510,7 +514,10 @@ async fn a_wsl_tabs_mnt_directory_opens_through_its_drive() {
     );
     let app = router(st.clone());
     let tab = open(&app, "wsl", &launch).await;
-    until_row(&app, &tab, "the report is folded", |r| !r["attention"].is_null()).await;
+    until_row(&app, &tab, "the report is folded", |r| {
+        r["current_dir"] == linux.as_str()
+    })
+    .await;
 
     assert_eq!(files_root(&app, &tab).await, Ok(canon(&repo)));
     assert_eq!(tree_root(&app, &tab).await, Ok(canon(&repo)));

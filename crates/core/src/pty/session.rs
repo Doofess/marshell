@@ -924,6 +924,21 @@ impl Session {
         }
     }
 
+    /// `foreground_chain_pids`, each process with when it started, read with the chain itself (`None` where that isn't
+    /// read: off Windows). Blocking.
+    pub fn foreground_chain_started(&self) -> Option<Vec<(u32, String, Option<std::time::SystemTime>)>> {
+        #[cfg(windows)]
+        {
+            let pid = self.pid.filter(|_| !self.exited.load(Ordering::SeqCst))?;
+            super::proctree::foreground_chain_started(pid)
+        }
+        #[cfg(not(windows))]
+        {
+            let chain = self.foreground_chain_pids()?;
+            Some(chain.into_iter().map(|(pid, name)| (pid, name, None)).collect())
+        }
+    }
+
     /// The programs running in front of the shell, outermost first, as `detect::program_name` names them.
     /// Empty when the shell has no child. `None` when this cannot be read.
     pub fn foreground_chain(&self) -> Option<Vec<String>> {

@@ -30,6 +30,7 @@ pub mod secrets;
 pub mod server;
 pub mod settings;
 pub mod shell;
+pub mod ssh;
 pub mod store;
 pub mod stuck;
 pub mod supervisor;

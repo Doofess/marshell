@@ -813,6 +813,7 @@ mod tests {
             profile_id: "p".into(),
             cwd: String::new(),
             current_dir: None,
+            ssh: None,
             project: "C:/work/app".into(),
             subfolder: String::new(),
             mode: None,

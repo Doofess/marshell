@@ -1,6 +1,6 @@
 mod common;
 
-use marshell_core::pty::{FreezeError, MAX_UNACKED, Mark, Pull, RemoteReport, Session, SpawnSpec};
+use marshell_core::pty::{FreezeError, MAX_UNACKED, Mark, Pull, RemoteReport, RemoteSource, Session, SpawnSpec};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -413,8 +413,9 @@ fn a_long_unicode_path_is_still_reported() {
     assert_eq!(cwd, Some(format!(r"C:\{name}").into()));
 }
 
-fn remote(user: Option<&str>, host: Option<&str>, directory: Option<&str>) -> Mark {
+fn remote(source: RemoteSource, user: Option<&str>, host: Option<&str>, directory: Option<&str>) -> Mark {
     Mark::Remote(RemoteReport {
+        source,
         user: user.map(Into::into),
         host: host.map(Into::into),
         directory: directory.map(Into::into),
@@ -446,10 +447,16 @@ fn a_report_from_another_machine_is_remote_and_never_the_current_directory() {
         got,
         [
             Mark::Cwd(r"C:\work".into()),
-            remote(None, Some("build-box"), Some("/home/me/a b")),
-            remote(Some("me"), Some("build-box"), Some(r"/srv/a;b\c")),
-            remote(Some("me"), Some("localhost"), Some("/srv")),
-            remote(None, None, Some("/tmp/%20")),
+            // Each says which sequence it came in: a WSL distro's own host name makes only an OSC 7 local.
+            remote(RemoteSource::FileUri, None, Some("build-box"), Some("/home/me/a b")),
+            remote(
+                RemoteSource::Context,
+                Some("me"),
+                Some("build-box"),
+                Some(r"/srv/a;b\c")
+            ),
+            remote(RemoteSource::Context, Some("me"), Some("localhost"), Some("/srv")),
+            remote(RemoteSource::Context, None, None, Some("/tmp/%20")),
             last,
         ]
     );

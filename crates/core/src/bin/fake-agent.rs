@@ -23,7 +23,10 @@
 //!                                  the names end at a "-c" word, where a launch line starts
 //!   fake-agent capture-input <f>   read stdin raw, turn bracketed paste on (2004h), append every byte read to <f>
 //!   fake-agent capture-input-plain <f>  like capture-input, but never turns bracketed paste on; prints "plain-ready"
-//!   fake-agent mcp <mode>         an MCP server over stdio, as the Doctor's probe meets it: ok (a banner line, a
+//!   ssh-marshell-test <ssh args>   a copy under that name stands in for `ssh` (see `fake_ssh`)
+//!   fake-agent hidden <program> <args>  run <program> on a console of its own with no window (Windows'
+//!                                  CREATE_NO_WINDOW), as `Start-Process` runs one in another window; wait for it
+//!   fake-agent mcp <mode>        an MCP server over stdio, as the Doctor's probe meets it: ok (a banner line, a
 //!                                  request to the client, two pages of tools; with FAKE_MCP_ECHO set it reports its
 //!                                  environment's names as its instructions), notools, silent, exit3, garbage,
 //!                                  refuse, flood (20 MiB of non-JSON lines), grandchild (after `initialize`, starts
@@ -214,11 +217,69 @@ fn mcp_send_raw(out: &mut impl Write, text: &str) {
     let _ = out.flush();
 }
 
+/// The `ssh` stand-in, when this program runs as a copy named `ssh-marshell-test`. Each run, whoever starts it, adds its
+/// arguments as a line to `ssh-runs` beside it, so a test sees that nothing but the tab ran it. Then it waits for the
+/// file `FAKE_SSH_GO` and `FAKE_SSH_WAIT_MS`, prints `FAKE_SSH_EMIT` as it is (the remote shell's reports), and stays
+/// `FAKE_SSH_FOR_MS` (60 s).
+fn fake_ssh(args: &[String], out: &mut impl Write) {
+    if let Some(dir) = std::env::current_exe()
+        .ok()
+        .as_deref()
+        .and_then(std::path::Path::parent)
+    {
+        let mut runs = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("ssh-runs"))
+            .unwrap();
+        writeln!(runs, "{}", args.join(" ")).unwrap();
+    }
+    let ms = |name: &str, default: u64| {
+        std::time::Duration::from_millis(std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default))
+    };
+    // A remote shell takes a moment to log in before it reports anything: until the file `FAKE_SSH_GO` names exists
+    // (at most 30 s), else `FAKE_SSH_WAIT_MS`.
+    if let Some(go) = std::env::var_os("FAKE_SSH_GO") {
+        let start = std::time::Instant::now();
+        while !std::path::Path::new(&go).exists() && start.elapsed() < std::time::Duration::from_secs(30) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+    std::thread::sleep(ms("FAKE_SSH_WAIT_MS", 0));
+    write!(out, "{}", std::env::var("FAKE_SSH_EMIT").unwrap_or_default()).unwrap();
+    out.flush().unwrap();
+    std::thread::sleep(ms("FAKE_SSH_FOR_MS", 60_000));
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut out = std::io::stdout().lock();
+    let me = std::env::current_exe().ok();
+    if me
+        .as_deref()
+        .and_then(|p| p.file_stem())
+        .is_some_and(|stem| stem == "ssh-marshell-test")
+    {
+        return fake_ssh(&args, &mut out);
+    }
     match args.first().map(String::as_str) {
         Some("print") => writeln!(out, "{}", args[1..].join(" ")).unwrap(),
+        Some("hidden") => {
+            let mut program = std::process::Command::new(&args[1]);
+            program
+                .args(&args[2..])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                // No window ever opens on the desktop: the console it gets is hidden.
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                program.creation_flags(CREATE_NO_WINDOW);
+            }
+            program.status().unwrap();
+        }
         Some("echo") => {
             for line in std::io::stdin().lock().lines() {
                 let line = line.unwrap();

@@ -2,7 +2,10 @@
 //! The UI never invents any of these; it reads them from `snapshot()` or
 //! follows `subscribe()`.
 
+mod ssh;
 mod turns;
+
+pub use ssh::SshWatch;
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, RwLock};
@@ -258,6 +261,8 @@ pub struct Entry {
     /// row's (`displaced_by`): it becomes the followed session, its directory with it, once the row names its harness.
     /// Gone with that session's end, a new process or the launched harness's return to its shell. Not serialized.
     displacing_session: Option<HarnessSession>,
+    /// The `ssh` in front of the shell and the reports around it, beside the row's `ssh`. Not serialized.
+    ssh: ssh::SshTrack,
 }
 
 /// The session of the row's harness whose reports move the tab (`Entry::harness_session`): the first one that reported
@@ -301,6 +306,7 @@ impl Entry {
                 profile_id: relaunch.profile_id.clone(),
                 cwd: relaunch.cwd.clone(),
                 current_dir: None,
+                ssh: None,
                 subfolder: String::new(),
                 project: crate::projects::project_of(&relaunch.cwd),
                 mode: relaunch.mode,
@@ -349,6 +355,7 @@ impl Entry {
             shell_dir: String::new(),
             harness_session: None,
             displacing_session: None,
+            ssh: Default::default(),
         };
         entry.follow_shell(&current);
         entry.follow_harness();
@@ -841,6 +848,8 @@ pub struct Registry {
     /// Read when a turn finishes, to see it at once on a tab on screen. Called under the state lock: it must take no
     /// lock that a holder of a `watch::Ref` or of a view source waits on while it wants the state lock.
     view: RwLock<ViewSource>,
+    /// A foreground watcher reads the rows for an `ssh`, so a directory report waits for its reading (`registry::ssh`).
+    places_reports: std::sync::atomic::AtomicBool,
 }
 
 impl Default for Registry {
@@ -868,6 +877,7 @@ impl Registry {
             state: Mutex::new(state),
             tx,
             view: RwLock::new(nothing_seen),
+            places_reports: Default::default(),
         }
     }
 
@@ -979,9 +989,12 @@ impl Registry {
     }
 
     /// A directory the tab's process `generation` reported: the tab's current directory from now on (the shell panel's
-    /// shell's too). A report from a process the tab no longer runs (one a Restart or Resume replaced) moves nothing.
-    /// Broadcasts when a row changed.
+    /// shell's too), unless an `ssh` runs in front of its shell, whose remote shell it then came from. Where the
+    /// foreground watcher reads the row, the report waits for its next reading to say which (`registry::ssh`). A report
+    /// from a process the tab no longer runs (one a Restart or Resume replaced) moves nothing. Broadcasts when a row
+    /// changed.
     pub fn report_dir(&self, tab_id: &str, generation: u64, dir: &str) {
+        let places = self.places_reports.load(std::sync::atomic::Ordering::Relaxed);
         let mut state = self.state.lock().unwrap();
         let on_list = state.open.iter().any(|e| e.info.tab_id == tab_id);
         let Some(entry) = state.reported_mut(tab_id) else {
@@ -990,8 +1003,8 @@ impl Registry {
         if entry.generation != generation || entry.info.state != SessionState::Running {
             return;
         }
-        entry.dir_generation = Some(generation);
-        if entry.follow_shell(dir) && on_list {
+        let hold = places && on_list && entry.read_for_ssh();
+        if entry.take_dir_report(dir, hold) && on_list {
             self.tx.send_replace(state.snapshot());
         }
     }
@@ -1086,6 +1099,7 @@ impl Registry {
                     profile_id: tab.profile_id.clone(),
                     cwd: tab.cwd.clone(),
                     current_dir: None,
+                    ssh: None,
                     subfolder: String::new(),
                     project,
                     mode,
@@ -1134,6 +1148,7 @@ impl Registry {
                 shell_dir: String::new(),
                 harness_session: None,
                 displacing_session: None,
+                ssh: Default::default(),
             };
             // The tab comes back where it was, not where it started.
             entry.follow_shell(tab.current_dir.as_deref().unwrap_or(&tab.cwd));
@@ -1190,6 +1205,7 @@ impl Registry {
         entry.info.foreground = None;
         entry.foreground_from_hooks = false;
         entry.started = Started::Unread;
+        entry.drop_ssh();
         entry.executed_seen = false;
         entry.ended_session = None;
         entry.clear_live();
@@ -1236,6 +1252,7 @@ impl Registry {
         entry.info.foreground = None;
         entry.foreground_from_hooks = false;
         entry.started = Started::Unread;
+        entry.drop_ssh();
         entry.executed_seen = false;
         entry.ended_session = None;
         entry.clear_live();
@@ -1307,6 +1324,7 @@ impl Registry {
             entry.info.paused = false;
             entry.info.foreground = None;
             entry.foreground_from_hooks = false;
+            entry.drop_ssh();
             entry.clear_live();
             self.tx.send_replace(state.snapshot());
         }

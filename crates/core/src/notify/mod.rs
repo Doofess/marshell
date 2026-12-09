@@ -129,6 +129,7 @@ mod tests {
                 profile_id: "p".into(),
                 cwd: String::new(),
                 current_dir: None,
+                ssh: None,
                 project: String::new(),
                 subfolder: String::new(),
                 mode: None,
