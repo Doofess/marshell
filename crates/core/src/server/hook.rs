@@ -300,8 +300,9 @@ fn harness_report<'a>(agent: &'a str, role: HookRole, json: &'a serde_json::Valu
             HarnessReport::Started { agent, session_id, dir }
         }
         Some("SessionEnd") => HarnessReport::Ended { agent, session_id },
-        // A main session's turn starts at the person's prompt (Antigravity: at a model call) and ends at its `Stop`, so a
-        // new session between its turns is a new conversation and one in a turn runs below it (#423).
+        // A main session's turn starts at the person's prompt (Antigravity: at a model call) and ends at its `Stop`, or
+        // where it was cut short (`turn_event`), so a new session between its turns is a new conversation and one in a
+        // turn runs below it (#423).
         Some(name)
             if role == HookRole::Event && json.get("agent_id").is_none() && turn_event(agent, name).is_some() =>
         {
@@ -316,11 +317,14 @@ fn harness_report<'a>(agent: &'a str, role: HookRole, json: &'a serde_json::Valu
     })
 }
 
-/// Whether hook event `name` of `agent` starts a turn (true) or ends one (false), or neither (None).
+/// Whether hook event `name` of `agent` starts a turn (true) or ends one (false), or neither (None). A turn cut short
+/// ends too, as the history's copy reads it (`history::copy_event`): Codex sends `Interrupt` and no `Stop` after one,
+/// and Claude Code's failed turn sends `StopFailure`. Antigravity is read at its `Stop` alone: nothing on record says
+/// whether an interrupted turn sends one.
 fn turn_event(agent: &str, name: &str) -> Option<bool> {
     match (agent, name) {
         ("claude" | "codex", "UserPromptSubmit") | ("antigravity", "PreInvocation") => Some(true),
-        (_, "Stop") => Some(false),
+        (_, "Stop") | ("claude", "StopFailure") | ("codex", "Interrupt") => Some(false),
         _ => None,
     }
 }
@@ -1634,14 +1638,17 @@ mod tests {
     /// the tab back to the shell, and the old one's late word moves nothing. Claude Code ends the old one first. One
     /// that starts in a turn runs below it (Claude Code's Bash tool running `claude -p`). Per harness, in a WSL tab, where
     /// only hooks name the harness, and with a version Marshell has no status for (Codex 0.174.0), since the turns are
-    /// read from the hooks' own events.
+    /// read from the hooks' own events. A turn the person interrupted ends it as a `Stop` does: Codex sends `Interrupt` and
+    /// no `Stop`, and Claude Code's failed turn sends `StopFailure`; neither then sends the old one's end.
     #[tokio::test]
     async fn a_new_conversation_between_turns_ends_the_old_one_and_is_the_tabs() {
-        for (agent, version) in [
-            ("claude", "2.1.302"),
-            ("codex", "0.163.0"),
-            ("codex", "0.174.0"),
-            ("antigravity", "1.4.7"),
+        for (agent, version, turn_end) in [
+            ("claude", "2.1.302", "Stop"),
+            ("claude", "2.1.302", "StopFailure"),
+            ("codex", "0.163.0", "Stop"),
+            ("codex", "0.163.0", "Interrupt"),
+            ("codex", "0.174.0", "Stop"),
+            ("antigravity", "1.4.7", "Stop"),
         ] {
             let home = tempfile::tempdir().unwrap();
             let st = wsl_tab(home.path(), None, version);
@@ -1663,10 +1670,11 @@ mod tests {
                 "antigravity" => json!({"hook_event_name": "SessionStart", "conversationId": session}),
                 _ => json!({"hook_event_name": "SessionStart", "session_id": session, "cwd": cwd}),
             };
-            let stop = |session: &str| match agent {
-                "antigravity" => json!({"hook_event_name": "Stop", "conversationId": session}),
-                _ => json!({"hook_event_name": "Stop", "session_id": session}),
+            let ends = |name: &str, session: &str| match agent {
+                "antigravity" => json!({"hook_event_name": name, "conversationId": session}),
+                _ => json!({"hook_event_name": name, "session_id": session}),
             };
+            let stop = |session: &str| ends("Stop", session);
             event(&st, agent, start("one", "/home/me/a")).await;
             works("one", "/home/me/a").await;
             // In the turn: a run below it, which neither ends it nor moves the tab.
@@ -1680,8 +1688,8 @@ mod tests {
                 Some("/home/me/a"),
                 "{agent} {version}: nested"
             );
-            event(&st, agent, stop("one")).await;
-            if agent == "claude" {
+            event(&st, agent, ends(turn_end, "one")).await;
+            if agent == "claude" && turn_end == "Stop" {
                 event(
                     &st,
                     agent,
@@ -1692,8 +1700,12 @@ mod tests {
             event(&st, agent, start("two", "/home/me/b")).await;
             works("two", "/home/me/b").await;
             let switched = row_of(&st);
-            assert_eq!(switched.harness.as_deref(), Some(agent), "{agent}");
-            assert_eq!(switched.current_dir.as_deref(), Some("/home/me/b"), "{agent}");
+            assert_eq!(switched.harness.as_deref(), Some(agent), "{agent} after {turn_end}");
+            assert_eq!(
+                switched.current_dir.as_deref(),
+                Some("/home/me/b"),
+                "{agent} after {turn_end}"
+            );
             // The old one's late word (Codex sends its end at quit, if ever) moves nothing.
             works("one", "/home/me/a").await;
             if agent == "codex" {
