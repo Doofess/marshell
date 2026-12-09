@@ -183,6 +183,10 @@ fn cmd_prompt(profile: &Profile, outer_env: &dyn Fn(&str) -> Option<String>) -> 
     format!(r"$e]133;D$e\$e]133;A$e\$e]9;9;$P$e\{inner}")
 }
 
+/// The dispatcher's line that sets `BROWSER` to Marshell's opener when the distro has no opener of its own: a bare distro
+/// can't open an agent's sign-in page. Reads `$d`, the script folder as the distro sees it.
+const WSL_BROWSER: &str = r#"[ -z "${BROWSER:-}" ] && ! command -v wslview >/dev/null 2>&1 && ! command -v xdg-open >/dev/null 2>&1 && export BROWSER="$d/marshell-open""#;
+
 /// A `/bin/sh` script, run inside the distro, that starts the user's shell with the matching script. Its first act
 /// takes the tab's nonce out of its environment; the shell's script then gets it on fd 9 (`MARSHELL_NONCE_FD`), so it is
 /// never in the shell's own environment, which `/proc/<pid>/environ` keeps after an `unset` (review 4.3, #434).
@@ -194,7 +198,7 @@ fn wsl_dispatcher(dir: &Path) -> String {
         format!("d=$(wslpath -u {win_dir} 2>/dev/null) || d="),
         r#"[ -n "$d" ] || exec "$s" -l"#.to_string(),
         // A bare distro can't open an agent's sign-in page: Marshell's opener stands in for the missing one.
-        r#"[ -z "${BROWSER:-}" ] && ! command -v wslview >/dev/null 2>&1 && ! command -v xdg-open >/dev/null 2>&1 && export BROWSER="$d/marshell-open""#.to_string(),
+        WSL_BROWSER.to_string(),
         r#"case "${s##*/}" in"#.to_string(),
         r#"bash) MARSHELL_NONCE_FD=9 MARSHELL_BASH_LOGIN=1 exec "$s" --init-file "$d/marshell.bash" -i ;;"#.to_string(),
         r#"zsh) MARSHELL_NONCE_FD=9 MARSHELL_USER_ZDOTDIR="${ZDOTDIR:-}" ZDOTDIR="$d/zsh" exec "$s" -l ;;"#.to_string(),
@@ -292,6 +296,89 @@ pub fn integrate_with_command(
             false,
         ),
     }
+}
+
+/// The reason a launch in zsh or fish runs its harness without integration after it.
+const NOT_AFTER: &str = "Marshell starts this shell with its integration only as a plain shell, not after a harness.";
+
+/// The argv and env that run `line`, a launched harness's line that already ends in its end mark
+/// (`detect::line_with_end`), in `profile`'s shell, and leave that shell with integration once the harness returns
+/// (#423, the owner's ruling on #411's question 13): the shell left behind marks its own prompts, with the tab's nonce
+/// where it has a script, as a plain shell tab's does. The harness never gets the nonce: each shell takes it out of the
+/// environment before the line runs.
+///
+/// - PowerShell loads the script, then runs the line (as `integrate_with_command`); the script reads and clears the nonce
+///   first. Known limit, as a plain tab's: the person's profile runs before it.
+/// - cmd runs the line after `/k` with Marshell's `PROMPT`; it has no nonce.
+/// - Bash moves the nonce into a variable no child gets, runs the line, then becomes the shell the launch left before
+///   (Git Bash's own, else `$SHELL`) with Marshell's script when that is a bash. Known limit, as a plain tab's: a login
+///   bash's profile runs before the line, with the nonce in the environment.
+/// - WSL: `/bin/sh` takes the nonce out of the environment and hands it to the login bash that runs the line on fd 9,
+///   which the line runs without; that bash then becomes bash with Marshell's script, which reads it there. The bash is
+///   the one the launch left before, whatever the person's `$SHELL`. A failed `wslpath` leaves that bash unintegrated.
+///   Known limit: the login bash's profile runs before the line with fd 9 open.
+/// - zsh and fish: Err, and the launch runs as it did (`line_argv`).
+///
+/// Err is the reason it can't, as `integrate`'s.
+pub fn integrate_after(
+    profile: &Profile,
+    dir: &Path,
+    outer_env: &dyn Fn(&str) -> Option<String>,
+    line: &str,
+) -> Result<Applied, String> {
+    let kind = kind(profile)?;
+    let mut applied = build(kind, profile, dir, outer_env);
+    match kind {
+        Kind::PowerShell => {
+            if let Some(command) = applied.argv.last_mut() {
+                command.push_str("; ");
+                command.push_str(line);
+            }
+        }
+        Kind::Cmd => applied.argv.extend(["/k".into(), line.into()]),
+        Kind::Bash => {
+            let script = posix_quote(&format!("{}/marshell.bash", slashed(dir)));
+            let shell = if profile.id == "git-bash" {
+                let bash = profile.command.first().map(String::as_str).unwrap_or("bash");
+                format!(
+                    r#"export MARSHELL_NONCE="$__marshell_n" MARSHELL_BASH_LOGIN=1; exec {} --init-file {script} -i"#,
+                    posix_quote(bash)
+                )
+            } else {
+                format!(
+                    r#"case "${{SHELL##*/}}" in bash) export MARSHELL_NONCE="$__marshell_n" MARSHELL_BASH_LOGIN=1; exec "$SHELL" --init-file {script} -i ;; *) exec "$SHELL" -l ;; esac"#
+                )
+            };
+            applied.argv = profile.command.clone();
+            applied.argv.extend([
+                "-c".into(),
+                format!(r#"__marshell_n=${{MARSHELL_NONCE-}}; unset MARSHELL_NONCE; {line}; {shell}"#),
+            ]);
+            applied.env.clear();
+        }
+        Kind::Wsl => {
+            let win_dir = posix_quote(&dir.to_string_lossy());
+            let inner = [
+                format!("{{ {line}; }} 9<&-"),
+                format!("d=$(wslpath -u {win_dir} 2>/dev/null) || d="),
+                r#"[ -n "$d" ] || exec bash -l 9<&-"#.to_string(),
+                WSL_BROWSER.to_string(),
+                r#"export MARSHELL_NONCE_FD=9 MARSHELL_BASH_LOGIN=1; exec bash --init-file "$d/marshell.bash" -i"#
+                    .to_string(),
+            ]
+            .join("\n");
+            let outer = format!(
+                "n=${{MARSHELL_NONCE-}}; unset MARSHELL_NONCE\nexec bash -lc {} 9<<EOF\n$n\nEOF",
+                posix_quote(&inner)
+            );
+            applied.argv = profile.command.clone();
+            applied
+                .argv
+                .extend(["--exec".into(), "/bin/sh".into(), "-c".into(), outer]);
+        }
+        Kind::Zsh | Kind::Fish => return Err(NOT_AFTER.into()),
+    }
+    Ok(applied)
 }
 
 /// What integration does for `profile`, for the profile page. `dir` is None when install failed.
@@ -709,6 +796,94 @@ mod tests {
         }
         // A shell Marshell has no script for gets neither the flag nor the descriptor.
         assert!(d.contains(r#"*) exec "$s" -l 9<&- ;;"#), "{d}");
+    }
+
+    /// #423: a launch in WSL runs its line in a login bash, as before, then that bash becomes bash with Marshell's script.
+    /// The nonce never reaches the line: `/bin/sh` takes it out of the environment first and hands it over on fd 9, which
+    /// the line runs without. A failed `wslpath` leaves today's plain `bash -l`.
+    #[test]
+    fn a_wsl_launch_hands_the_nonce_past_its_harness_to_the_shell_left_behind() {
+        let p = profile(&["wsl.exe", "-d", "Ubuntu"], ShellFamily::Wsl);
+        let applied = integrate_after(&p, Path::new(DIR), &no_env, "claude 'it'\\''s'; printf x").unwrap();
+        assert_eq!(
+            applied.argv[..6],
+            ["wsl.exe", "-d", "Ubuntu", "--exec", "/bin/sh", "-c"]
+        );
+        assert_eq!(applied.argv.len(), 7);
+        let outer = &applied.argv[6];
+        assert!(
+            outer.starts_with("n=${MARSHELL_NONCE-}; unset MARSHELL_NONCE\nexec bash -lc '"),
+            "{outer}"
+        );
+        assert!(outer.ends_with(" 9<<EOF\n$n\nEOF"), "{outer}");
+        assert!(applied.nonce.as_ref().is_some_and(|n| n.wslenv.is_some()));
+        assert!(applied.env.is_empty());
+        // The bash script, as `/bin/sh` passes it on.
+        let quoted = &outer[outer.find("bash -lc ").unwrap() + 9..outer.rfind(" 9<<EOF").unwrap()];
+        let inner = quoted[1..quoted.len() - 1].replace(r"'\''", "'");
+        let lines: Vec<&str> = inner.lines().collect();
+        assert_eq!(lines[0], "{ claude 'it'\\''s'; printf x; } 9<&-");
+        assert!(
+            lines[1].starts_with(r"d=$(wslpath -u 'C:\Users\O'\''Brien Home"),
+            "{inner}"
+        );
+        assert_eq!(lines[2], r#"[ -n "$d" ] || exec bash -l 9<&-"#);
+        assert_eq!(lines[3], WSL_BROWSER);
+        assert_eq!(
+            lines[4],
+            r#"export MARSHELL_NONCE_FD=9 MARSHELL_BASH_LOGIN=1; exec bash --init-file "$d/marshell.bash" -i"#
+        );
+    }
+
+    /// #423: Git Bash runs the line where it did, with the nonce out of the environment first, then becomes itself with
+    /// Marshell's script; another bash becomes `$SHELL` as before, with the script only when that is a bash. PowerShell
+    /// runs the line after its script, and cmd after `/k` with Marshell's `PROMPT`. zsh and fish run the line as before.
+    #[test]
+    fn each_shell_runs_a_launch_then_stays_with_its_integration() {
+        let mut git = profile(&[r"C:\Program Files\Git\bin\bash.exe", "-l"], ShellFamily::Posix);
+        git.id = "git-bash".into();
+        let applied = integrate_after(&git, Path::new(DIR), &no_env, "tool go; printf x").unwrap();
+        assert_eq!(applied.argv[..3], [r"C:\Program Files\Git\bin\bash.exe", "-l", "-c"]);
+        assert_eq!(
+            applied.argv[3],
+            r#"__marshell_n=${MARSHELL_NONCE-}; unset MARSHELL_NONCE; tool go; printf x; export MARSHELL_NONCE="$__marshell_n" MARSHELL_BASH_LOGIN=1; exec 'C:\Program Files\Git\bin\bash.exe' --init-file 'C:/Users/O'\''Brien Home/.marshell/shell/marshell.bash' -i"#
+        );
+        assert!(applied.env.is_empty(), "nothing the harness would inherit");
+        assert!(applied.nonce.is_some());
+        let other = profile(&["C:/msys64/usr/bin/bash.exe"], ShellFamily::Posix);
+        let applied = integrate_after(&other, Path::new("/s"), &no_env, "tool").unwrap();
+        assert!(
+            applied.argv[2].ends_with(
+                r#"case "${SHELL##*/}" in bash) export MARSHELL_NONCE="$__marshell_n" MARSHELL_BASH_LOGIN=1; exec "$SHELL" --init-file '/s/marshell.bash' -i ;; *) exec "$SHELL" -l ;; esac"#
+            ),
+            "{}",
+            applied.argv[2]
+        );
+
+        let pwsh = profile(&["pwsh.exe", "-NoLogo"], ShellFamily::PowerShell);
+        let applied = integrate_after(&pwsh, Path::new(DIR), &no_env, "try { & tool } finally { x }").unwrap();
+        assert_eq!(applied.argv[..4], ["pwsh.exe", "-NoLogo", "-NoExit", "-Command"]);
+        let last = applied.argv.last().unwrap();
+        assert!(last.starts_with(". ([scriptblock]::Create("), "{last}");
+        assert!(last.ends_with("); try { & tool } finally { x }"), "{last}");
+        assert!(applied.nonce.is_some());
+
+        let cmd = profile(&["cmd.exe"], ShellFamily::Cmd);
+        let applied = integrate_after(&cmd, Path::new(DIR), &no_env, "tool & x").unwrap();
+        assert_eq!(applied.argv, ["cmd.exe", "/k", "tool & x"]);
+        assert!(env_value(&applied, "PROMPT").unwrap().contains("]133;"));
+        assert_eq!(applied.nonce, None);
+
+        for p in [
+            profile(&["/bin/zsh", "-l"], ShellFamily::Posix),
+            profile(&["/usr/bin/fish"], ShellFamily::Posix),
+        ] {
+            assert!(integrate_after(&p, Path::new(DIR), &no_env, "tool").is_err());
+        }
+        // A profile Marshell integrates in no way runs the launch as before too.
+        let mut off = profile(&["pwsh.exe"], ShellFamily::PowerShell);
+        off.shell_integration = false;
+        assert!(integrate_after(&off, Path::new(DIR), &no_env, "tool").is_err());
     }
 
     #[test]

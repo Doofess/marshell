@@ -1727,10 +1727,19 @@ pub(crate) fn line_argv(profile: &Profile, mut line: String) -> Vec<String> {
 /// OSC the terminal ignores, so nothing shows. `secret` is hex, so no shell needs it quoted. Each shell makes the escape
 /// itself at run time, so the argv holds no control byte: a program that prints its shell's command line (a process
 /// listing) prints no working mark.
+/// A launch whose shell has integration runs `shell::integrate_after` instead; one without runs this, as `line_argv`
+/// of `line_with_end`.
+#[cfg(test)]
 pub(crate) fn line_argv_with_end(profile: &Profile, line: String, secret: &str) -> Vec<String> {
+    line_argv(profile, line_with_end(profile, line, secret))
+}
+
+/// `line`, then the end mark with `secret`, as one line of `profile`'s shell: what `line_argv_with_end` runs, and what a
+/// launch whose shell has integration runs before that shell takes over (`shell::integrate_after`).
+pub(crate) fn line_with_end(profile: &Profile, line: String, secret: &str) -> String {
     debug_assert!(secret.chars().all(|c| c.is_ascii_hexdigit()), "the secret is hex");
     let mark = format!("{}{secret}", crate::pty::osc133::HARNESS_END_PREFIX);
-    let line = match profile.family {
+    match profile.family {
         // `[char]27`: Windows PowerShell 5 has no `e escape. Single quotes only, so nothing needs escaping in the argv.
         ShellFamily::PowerShell => {
             format!("try {{ {line} }} finally {{ [Console]::Write([char]27 + ']{mark}' + [char]7) }}")
@@ -1749,8 +1758,7 @@ pub(crate) fn line_argv_with_end(profile: &Profile, line: String, secret: &str) 
             format!("{cmd} /d /c {line} & {cmd} /d /k prompt $E]{mark}$E\\$E[A<nul")
         }
         ShellFamily::Posix | ShellFamily::Wsl => format!(r"{line}; printf '\033]{mark}\007'"),
-    };
-    line_argv(profile, line)
+    }
 }
 
 /// One argument of a launch preset, as it goes into the command line.
