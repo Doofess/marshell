@@ -211,6 +211,9 @@ pub struct DistroTarget {
     pub bridge: String,
 }
 
+/// A WSL tab's distro and where it mounts the Windows drives, or the sentence that says why there is no root.
+type MountRoot = (String, Result<String, String>);
+
 /// Reads a distro's `/etc/wsl.conf` through its share. Tests swap it, so none reads a real distro.
 type WslConfReader = fn(&str) -> std::io::Result<String>;
 
@@ -431,7 +434,7 @@ struct Inner {
     /// Where each WSL tab's distro mounts the Windows drives, read once per tab: the tab, its distro and the mount root,
     /// or the sentence that says why there is none (a share that didn't answer is remembered too, so the next request
     /// doesn't wait again).
-    wsl_mount_roots: Mutex<HashMap<String, (String, Result<String, String>)>>,
+    wsl_mount_roots: Mutex<HashMap<String, MountRoot>>,
     /// The default WSL distro's name, for a tab whose profile names none. Tests swap it, so none asks `wsl.exe`.
     default_distro: fn() -> Option<String>,
     /// Whether a drive letter names a mapped network drive (`GetDriveTypeW`). Tests swap it, so none needs a real one.
