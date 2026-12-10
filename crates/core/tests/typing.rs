@@ -1,9 +1,11 @@
-//! "Allow Marshell to Input" (ADR 0007, #411): Marshell types a line and presses Enter only at a plain shell's own
-//! attested prompt, with the toggle on, for a listed feature, and never through a token route.
+//! "Allow Marshell to Input" (ADR 0007, #411, #450): Marshell types a line and runs it only at a plain shell's own
+//! attested prompt that offers Marshell's input keys, with the toggle on, for a listed feature, and never through a token
+//! route.
 //!
-//! The shell is a stand-in: the fake agent's `attested-prompt` mode prints the attested D and A marks with the tab's
-//! nonce, asks for bracketed paste and logs every byte typed to it. Windows only: the gate reads the shell's process
-//! tree, which it can read only there (elsewhere it refuses).
+//! The shell is a stand-in: the fake agent's `attested-prompt` mode prints the attested D mark, the offer and the A with
+//! the tab's nonce, answers Marshell's input keys as Marshell's script does, and logs every other byte typed to it and
+//! each line it runs. Windows only: the gate reads the shell's process tree, which it can read only there (elsewhere it
+//! refuses).
 #![cfg(windows)]
 
 mod common;
@@ -22,8 +24,8 @@ use tower::ServiceExt;
 const NONCE: &str = "0123456789abcdef0123456789abcdef";
 /// The `ssh` stand-in's name, and the program name the gate is told is `ssh`: never `ssh.exe`.
 const SSH: &str = "ssh-marshell-test";
-/// The stand-in shell's program name, which the gate is told is a POSIX shell's (`AppState::with_test_shell`): never
-/// `bash.exe`. The gate takes only a POSIX shell of the integration's program file.
+/// The stand-in shell's program name, which the gate is told is an integrated shell's (`AppState::with_test_shell`):
+/// never `bash.exe` or `pwsh.exe`. The gate takes only a shell of the integration's program file.
 const SHELL: &str = "shell-marshell-test";
 const LINE: &str = "cd 'C:\\a b'";
 
@@ -80,6 +82,17 @@ fn tab_spawned(
     wslenv: Option<&str>,
     family: Option<ShellFamily>,
 ) -> Tab {
+    tab_answering_within(extra, elevated, wslenv, family, None)
+}
+
+/// `tab_spawned`, and with `answer_timeout` the shell has that long to answer each input key, not the core's own time.
+fn tab_answering_within(
+    extra: impl FnOnce(&Path) -> Vec<String>,
+    elevated: bool,
+    wslenv: Option<&str>,
+    family: Option<ShellFamily>,
+    answer_timeout: Option<Duration>,
+) -> Tab {
     common::tie_children_to_test();
     let home = tempfile::tempdir().unwrap();
     let folder = tempfile::tempdir().unwrap();
@@ -113,6 +126,10 @@ fn tab_spawned(
     )
     .with_ssh(SSH)
     .with_test_shell(SHELL);
+    let st = match answer_timeout {
+        Some(timeout) => st.with_answer_timeout(timeout),
+        None => st,
+    };
     st.typist_for_tests().set_allow_input(true).unwrap();
     let typed = folder.path().join("typed.log");
     let mut argv = vec![
@@ -122,10 +139,12 @@ fn tab_spawned(
         NONCE.into(),
     ];
     argv.extend(extra(folder.path()));
+    // The one-shot file under the scratch home's `run`, as the core names one for a tab started with the toggle on.
+    let input_file = home.path().join("run").join("input-t1");
     let spec = SpawnSpec {
         argv,
         cwd: Some(folder.path().to_path_buf()),
-        env: Vec::new(),
+        env: vec![("MARSHELL_INPUT_FILE".into(), input_file.to_string_lossy().into_owned())],
         env_remove: vec![],
         env_strip: None,
         cols: 80,
@@ -138,6 +157,7 @@ fn tab_spawned(
         nonce: Some(SpawnNonce {
             value: NONCE.into(),
             wslenv: wslenv.map(str::to_string),
+            input_file: Some(input_file),
         }),
     };
     let session = if elevated {
@@ -208,16 +228,23 @@ fn api(method: &str, path: &str, body: serde_json::Value) -> Request<Body> {
         .unwrap()
 }
 
+/// What the stand-in logs when it runs `LINE`.
+fn ran() -> Vec<u8> {
+    format!("ran:{LINE}\n").into_bytes()
+}
+
+/// #450: the shell answers ready, takes the line from the one-shot file through its own editor, and runs it on
+/// Marshell's accept key; the file is gone once read.
 #[test]
-fn a_shell_at_its_attested_prompt_gets_the_line_as_a_paste_then_enter() {
+fn a_shell_at_its_attested_prompt_takes_the_line_through_its_input_keys() {
     let tab = tab();
     let mut notices = tab.st.typed_notices();
     assert_eq!(
         tab.st.type_line_for_tests("t1", InputFeature::ResumeHarness, LINE),
         Ok(())
     );
-    let want = format!("\x1b[200~{LINE}\x1b[201~\r").into_bytes();
-    assert_eq!(tab.typed(want.len()), want);
+    assert_eq!(tab.typed(ran().len()), ran());
+    assert!(!tab._home.path().join("run").join("input-t1").exists());
     assert_eq!(
         notices.try_recv().unwrap(),
         TypedNotice {
@@ -255,25 +282,8 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Capture {
 /// it holds a folder, and a log carries no user name.
 #[test]
 fn each_write_logs_a_line_without_the_typed_text() {
-    // A process-wide subscriber that drops everything, so a log call's cached "disabled" answer from another test's
-    // thread can't hide the line from this thread's own (`diagnostics.rs`, `keep_log_calls_enabled`).
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        let global = tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::DEBUG)
-            .with_writer(std::io::sink)
-            .finish();
-        let _ = tracing::subscriber::set_global_default(global);
-    });
     let tab = tab();
-    let capture = Capture::default();
-    let subscriber = tracing_subscriber::fmt()
-        .with_ansi(false)
-        .without_time()
-        .with_max_level(tracing::Level::DEBUG)
-        .with_writer(capture.clone())
-        .finish();
-    let _subscriber = tracing::subscriber::set_default(subscriber);
+    let (capture, _subscriber) = capture_logs();
     assert_eq!(
         tab.st.type_line_for_tests("t1", InputFeature::ResumeHarness, LINE),
         Ok(())
@@ -285,8 +295,90 @@ fn each_write_logs_a_line_without_the_typed_text() {
     assert!(!text.contains("a b"), "{text}");
 }
 
-/// Review finding 1: a line that already holds text (a token holder's `/input`, or the person's own half-typed
-/// command) would run with Marshell's Enter. Nothing typed since the shell's last attested C may be left on the line.
+/// What this thread logs from now until the guard drops.
+fn capture_logs() -> (Capture, tracing::subscriber::DefaultGuard) {
+    // A process-wide subscriber that drops everything, so a log call's cached "disabled" answer from another test's
+    // thread can't hide the line from this thread's own (`diagnostics.rs`, `keep_log_calls_enabled`).
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let global = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(std::io::sink)
+            .finish();
+        let _ = tracing::subscriber::set_global_default(global);
+    });
+    let capture = Capture::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .without_time()
+        .with_max_level(tracing::Level::DEBUG)
+        .with_writer(capture.clone())
+        .finish();
+    (capture, tracing::subscriber::set_default(subscriber))
+}
+
+/// The owner's ruling 5 (2026-12-10, review Important 1): the shell ran Marshell's line on the accept key and never
+/// answered it. The write says the line may have run, and is logged and noticed all the same; no abort key follows the
+/// accept, so nothing of Marshell's reaches what that line started.
+#[test]
+fn an_unanswered_accept_may_have_run_and_is_still_logged_and_noticed() {
+    let tab = tab_answering_within(
+        |_| vec!["accept-silent".to_string()],
+        false,
+        None,
+        Some(ShellFamily::Posix),
+        Some(Duration::from_millis(1500)),
+    );
+    let mut notices = tab.st.typed_notices();
+    let (capture, _subscriber) = capture_logs();
+    assert_eq!(
+        tab.st.type_line_for_tests("t1", InputFeature::ResumeHarness, LINE),
+        Err(TypingRefusal::MayHaveRun)
+    );
+    assert_eq!(
+        TypingRefusal::MayHaveRun.text(),
+        "The shell didn't answer; the line may have run."
+    );
+    assert_eq!(notices.try_recv().unwrap().line, LINE);
+    let text = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
+    assert!(text.contains("may have run") && text.contains("t1"), "{text}");
+    // The stand-in logs `abort` for an abort key: none came.
+    assert_eq!(tab.typed_after(Duration::from_millis(500)), ran());
+}
+
+/// Review round 3, Minor 1: the shell draws its prompt again between Marshell's insert and its accept (a clock prompt's
+/// `InvokePrompt`). An accept it then answers `accepted` ran the line: done, logged and noticed. One it refuses, other than
+/// for a changed line, can't say where Marshell's line went: it may have run, and is logged and noticed all the same,
+/// never "the shell isn't at its prompt" with nothing in the log. No abort key follows either.
+#[test]
+fn an_accept_after_the_prompt_was_drawn_again_is_logged_and_noticed() {
+    for (state, want) in [("accepted", Ok(())), ("no-armed", Err(TypingRefusal::PromptMoved))] {
+        let tab = tab_answering_within(
+            |_| vec!["accept-redrawn".to_string(), state.to_string()],
+            false,
+            None,
+            Some(ShellFamily::Posix),
+            None,
+        );
+        let mut notices = tab.st.typed_notices();
+        let (capture, _subscriber) = capture_logs();
+        assert_eq!(
+            tab.st.type_line_for_tests("t1", InputFeature::ResumeHarness, LINE),
+            want,
+            "{state}"
+        );
+        assert_eq!(notices.try_recv().unwrap().line, LINE, "{state}");
+        let text = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
+        let logged = if state == "accepted" { "ran it" } else { "may have run" };
+        assert!(text.contains(logged) && text.contains("t1"), "{state}: {text}");
+        // The stand-in logs `abort` for an abort key: none came.
+        let typed = tab.typed_after(Duration::from_millis(500));
+        assert!(!String::from_utf8_lossy(&typed).contains("abort"), "{state}: {typed:?}");
+    }
+}
+
+/// Review finding 1 of #411: a line that already holds text (a token holder's `/input`, or the person's own half-typed
+/// command) would run with Marshell's line. The shell's own answer says so (`no-buffer`), and nothing goes in.
 #[tokio::test]
 async fn text_typed_at_the_prompt_since_the_last_command_is_refused() {
     let tab = tokio::task::spawn_blocking(tab).await.unwrap();
@@ -306,25 +398,46 @@ async fn text_typed_at_the_prompt_since_the_last_command_is_refused() {
     assert_eq!(tab.typed_after(Duration::from_millis(300)), b"x");
 }
 
-/// Marshell's own line counts too: until the shell's attested C says it ran, a second line would join it.
+/// Marshell's own line counts too: until the shell's next attested prompt says it ran, a second line would join it. The
+/// refusal says it is Marshell's line (review Minor 6), not text the person typed.
 #[test]
 fn a_second_line_before_the_shell_runs_the_first_is_refused() {
-    let tab = tab();
+    let tab = tab_with(|_| vec!["no-run".to_string()], false);
     assert_eq!(
         tab.st.type_line_for_tests("t1", InputFeature::ResumeHarness, LINE),
         Ok(())
     );
     assert_eq!(
         tab.st.type_line_for_tests("t1", InputFeature::ResumeHarness, LINE),
-        Err(TypingRefusal::Typed)
+        Err(TypingRefusal::Pending)
     );
-    let want = format!("\x1b[200~{LINE}\x1b[201~\r").into_bytes();
-    assert_eq!(tab.typed_after(Duration::from_millis(300)), want);
+    assert_eq!(tab.typed_after(Duration::from_millis(300)), ran());
+}
+
+/// Once the shell ran Marshell's line and came back to its prompt, the next line goes in: the offer belongs to each
+/// prompt, and #411's typed-since flag, which refused until the shell exited, is gone.
+#[test]
+fn the_next_prompt_takes_the_next_line() {
+    let tab = tab();
+    for n in 1..=2 {
+        assert_eq!(
+            tab.st.type_line_for_tests("t1", InputFeature::ResumeHarness, LINE),
+            Ok(()),
+            "{n}"
+        );
+        let want = ran().repeat(n);
+        assert_eq!(tab.typed(want.len()), want);
+        // The stand-in's next prompt is read before the next write.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while tab.session.shell_state() != Some(ShellState::Prompt) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
 }
 
 /// A reply to a query the shell or ConPTY sent (a cursor position, device attributes) goes to the one who asked: it
-/// leaves the line as it was. Fix round 2, finding 3: a focus or mouse report doesn't (`a_focus_report_at_the_prompt_is_typed`
-/// in `shell_integration.rs`).
+/// leaves the line as it was, and is never held behind Marshell's keys.
 #[tokio::test]
 async fn a_reply_to_the_shells_own_query_does_not_block() {
     let tab = tokio::task::spawn_blocking(tab).await.unwrap();
@@ -336,64 +449,30 @@ async fn a_reply_to_the_shells_own_query_does_not_block() {
     assert_eq!(typed, Ok(()));
 }
 
-/// A shell that never asks for bracketed paste (PowerShell under ConPTY) is refused: plain typed keys can still be
-/// rewritten or read as commands at its prompt (a profile's printable-key handler, Vi command mode). The owner withdrew
-/// ruling 14, which would have typed a plain line there, on 2026-12-09: such a shell stays refused until #450.
+/// #450: a shell whose prompt doesn't offer Marshell's input keys (cmd, a shell whose integration lost its binding)
+/// gets no key at all: an unbound key would leave junk on its line.
 #[test]
-fn a_shell_without_bracketed_paste_is_refused() {
-    let tab = tab_with(|_| vec!["plain".to_string()], false);
-    assert!(!tab.session.bracketed_paste());
+fn a_shell_whose_prompt_offers_no_keys_gets_none() {
+    let tab = tab_with(|_| vec!["unoffered".to_string()], false);
     assert_eq!(
         tab.st.type_line_for_tests("t1", InputFeature::ResumeHarness, LINE),
-        Err(TypingRefusal::NoPaste)
+        Err(TypingRefusal::NoInput(None))
     );
     assert_eq!(tab.typed_after(Duration::from_millis(300)), b"");
 }
 
-/// Fix round 2, finding 1: bracketed paste counts only when the shell asked for it after its latest attested A. A mode
-/// a harness that ended left on (here a program that printed `ESC[?2004h` before the prompt) is no request of the
-/// shell's: PSReadLine never asks for one, and would take the paste's keys as typed.
+/// #450: a shell's program file must be one Marshell's integration loads into, whatever its profile's family: a tab
+/// whose profile can't be found, or names PowerShell or cmd, is judged by its program and its own answer alone.
 #[test]
-fn bracketed_paste_left_on_from_before_the_prompt_is_refused() {
-    let tab = tab_with(
-        |_| {
-            vec![
-                "loud".to_string(),
-                env!("CARGO_BIN_EXE_fake-agent").into(),
-                "print".into(),
-                "\x1b[?2004h".into(),
-            ]
-        },
-        false,
-    );
-    assert!(tab.session.bracketed_paste(), "the terminal has the mode on");
-    assert_eq!(
-        tab.st.type_line_for_tests("t1", InputFeature::ResumeHarness, LINE),
-        Err(TypingRefusal::NoPaste)
-    );
-    assert_eq!(tab.typed_after(Duration::from_millis(300)), b"");
-}
-
-/// Fix round 3, finding 1: whoever prints `ESC[?2004h` after a PowerShell or cmd prompt's attested A (a prompt
-/// function or theme, a background job's `[Console]::Write`, a program that has since exited), the shell itself never
-/// reads a bracketed paste: a PowerShell or cmd tab is refused by its family, read from its profile, whatever the mode
-/// reading says. A tab whose profile can't be found can't be placed, and is refused too.
-#[test]
-fn a_powershell_or_cmd_tab_is_refused_whatever_its_mode_says() {
-    for (family, refusal) in [
-        (Some(ShellFamily::PowerShell), TypingRefusal::NoPaste),
-        (Some(ShellFamily::Cmd), TypingRefusal::NoPaste),
-        (None, TypingRefusal::Unreadable),
-    ] {
+fn a_tab_is_judged_by_its_program_and_its_answer_not_its_profile() {
+    for family in [Some(ShellFamily::PowerShell), Some(ShellFamily::Cmd), None] {
         let tab = tab_spawned(|_| Vec::new(), false, None, family);
-        // The stand-in printed its attested A, then `ESC[?2004h`: the mode reading says it takes a paste.
-        assert!(tab.session.bracketed_paste(), "{family:?}");
         assert_eq!(
             tab.st.type_line_for_tests("t1", InputFeature::ResumeHarness, LINE),
-            Err(refusal),
+            Ok(()),
             "{family:?}"
         );
-        assert_eq!(tab.typed_after(Duration::from_millis(300)), b"", "{family:?}");
+        assert_eq!(tab.typed(ran().len()), ran(), "{family:?}");
     }
 }
 

@@ -776,7 +776,17 @@ pub(super) async fn spawn_into_map(
             wslenv,
         }) => {
             env.extend(carry);
-            Some(crate::pty::SpawnNonce { value, wslenv })
+            let allows = crate::settings::allows_input(&st.0.settings.lock().unwrap());
+            let input_file = gets_input_file(run.family, wslenv.is_some(), allows, elevated)
+                .then(|| crate::paths::input_file(&st.0.home, &auth::random_hex(16)));
+            if let Some(file) = &input_file {
+                env.push((brand::env_var("INPUT_FILE"), file.to_string_lossy().into_owned()));
+            }
+            Some(crate::pty::SpawnNonce {
+                value,
+                wslenv,
+                input_file,
+            })
         }
         None => None,
     };
@@ -813,6 +823,10 @@ pub(super) async fn spawn_into_map(
                     returned.store(true, std::sync::atomic::Ordering::Relaxed);
                     registry.set_harness_exited(&tab, generation);
                 }
+                return;
+            }
+            // An answer to Marshell's input keys (#450) is the guarded write's alone (`Session::type_at_prompt`).
+            if matches!(mark, crate::pty::Mark::InputReply { .. }) {
                 return;
             }
             if mark == crate::pty::Mark::Attested {
@@ -965,6 +979,16 @@ fn spawn_failure(error: &anyhow::Error) -> ApiError {
 /// The mode a session starts in. A recognised harness has none, whatever was asked or saved (an old launcher saved
 /// one); an agent that runs as administrator always starts in Manual, whatever was asked (slice 6j2 decision 2); a
 /// shell has none; an ordinary start keeps what was asked.
+/// Whether a tab's shell gets the one-shot file Marshell's typed line comes in (#450, `MARSHELL_INPUT_FILE`): only while
+/// "Allow Marshell to Input" is on at the start (`allows`), so a person who never turns it on keeps Ctrl+Shift+F9 to F12.
+/// Only PowerShell's script reads and clears it for now, as it does the nonce: a shell whose script doesn't would hand the
+/// path to every program it starts. Never in WSL, and never in an administrator tab (review Minor 8): Marshell never
+/// types there (`typing::check_tab`), so the elevated shell gets no path into a folder a medium-integrity process can
+/// write, and binds no key.
+fn gets_input_file(family: ShellFamily, wsl: bool, allows: bool, elevated: bool) -> bool {
+    family == ShellFamily::PowerShell && !wsl && allows && !elevated
+}
+
 pub(super) fn launch_mode(elevated: bool, agent: Option<&str>, requested: Option<SessionMode>) -> Option<SessionMode> {
     if recognised(agent).is_some() {
         None
@@ -1751,6 +1775,23 @@ pub async fn focus(State(st): State<AppState>, Path(tab): Path<String>) -> Respo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #450: only a PowerShell tab, not in WSL, started with "Allow Marshell to Input" on gets the one-shot file; an
+    /// administrator tab never does (review Minor 8): Marshell never types there, so its shell gets no path to read a
+    /// line from and keeps the person's Ctrl+Shift+F9 to F12 free.
+    #[test]
+    fn only_a_plain_powershell_tab_started_with_the_toggle_on_gets_the_input_file() {
+        assert!(gets_input_file(ShellFamily::PowerShell, false, true, false));
+        assert!(!gets_input_file(ShellFamily::PowerShell, false, true, true), "elevated");
+        assert!(
+            !gets_input_file(ShellFamily::PowerShell, false, false, false),
+            "toggle off"
+        );
+        assert!(!gets_input_file(ShellFamily::PowerShell, true, true, false), "WSL");
+        for family in [ShellFamily::Cmd, ShellFamily::Posix, ShellFamily::Wsl] {
+            assert!(!gets_input_file(family, false, true, false), "{family:?}");
+        }
+    }
 
     #[test]
     fn start_folder_order() {

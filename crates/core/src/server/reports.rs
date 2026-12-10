@@ -31,6 +31,25 @@ pub fn is_query_reply(input: &[u8]) -> bool {
     true
 }
 
+/// True when `input` is a query reply (`is_query_reply`) that is also a key: `ESC [ 1 ; <m> R` with a modifier `m` of
+/// 2 or more is Shift, Alt or Ctrl with F3 as xterm.js sends it, and reads the same as a cursor report at row 1. #450
+/// holds it as a key while Marshell types (`Session::write_input`); a report at row 1, column 1 is no key.
+pub fn may_be_a_key(input: &[u8]) -> bool {
+    let mut rest = input;
+    while let Some(n) = query_reply_len(rest) {
+        let piece = &rest[..n];
+        if let Some(modifier) = piece.strip_prefix(b"\x1b[1;").and_then(|m| m.strip_suffix(b"R"))
+            && !modifier.is_empty()
+            && modifier.iter().all(u8::is_ascii_digit)
+            && std::str::from_utf8(modifier).ok().and_then(|m| m.parse::<u32>().ok()) != Some(1)
+        {
+            return true;
+        }
+        rest = &rest[n..];
+    }
+    false
+}
+
 /// The length of the DSR or DA reply at the start of `input`: `ESC [ <digits and ;> R|n`, `ESC [ ? … R|n`, or
 /// `ESC [ ?|> … c`. `None` for anything else.
 fn query_reply_len(input: &[u8]) -> Option<usize> {
@@ -130,7 +149,19 @@ fn passive_mouse(button: u8, sgr: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_passive_report;
+    use super::{is_passive_report, may_be_a_key};
+
+    /// #450's review Minor 5: Shift, Alt or Ctrl with F3 reads as a cursor report at row 1 (the ConPTY note), anywhere
+    /// in a run of replies; a report at row 1, column 1, or on another row, is no key.
+    #[test]
+    fn a_modified_f3_may_be_a_key() {
+        for key in [&b"\x1b[1;2R"[..], b"\x1b[1;5R", b"\x1b[1;16R", b"\x1b[5;7R\x1b[1;3R"] {
+            assert!(may_be_a_key(key), "{key:?}");
+        }
+        for reply in [&b"\x1b[1;1R"[..], b"\x1b[5;7R", b"\x1b[0n", b"\x1b[?1;2c", b"abc"] {
+            assert!(!may_be_a_key(reply), "{reply:?}");
+        }
+    }
 
     #[test]
     fn focus_reports_are_passive() {
