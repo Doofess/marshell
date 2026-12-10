@@ -1667,10 +1667,13 @@ mod tests {
                 report("Stop", none.clone()),
             ],
             "antigravity" => {
-                let pending: serde_json::Value = serde_json::from_str(include_str!(
+                let mut pending: serde_json::Value = serde_json::from_str(include_str!(
                     "../../tests/fixtures/antigravity/statusline/1.4.7/pending.json"
                 ))
                 .unwrap();
+                // Its status line names the conversation its hooks do.
+                pending["session_id"] = session.into();
+                pending["conversation_id"] = session.into();
                 vec![
                     report("SessionStart", none.clone()),
                     report("PreInvocation", json!({"invocationNum": 0})),
@@ -1742,6 +1745,42 @@ mod tests {
     #[tokio::test]
     async fn antigravity_in_the_background_of_a_shell_at_its_prompt_never_drives_its_row() {
         a_background_run_at_the_prompt_leaves_the_row("antigravity").await;
+    }
+
+    /// #478: a background run whose report the row refused at the shell's prompt stays out of it when the next command
+    /// starts. Before the watcher's first reading of that command a hook can't be told from one in front, and a name it
+    /// gave there would hold over the runtime the reading finds (`npm test` runs as `node`, the owner's ruling on #422).
+    async fn a_background_run_stays_out_when_the_next_command_starts(agent: &str) {
+        use crate::pty::Mark;
+        let home = tempfile::tempdir().unwrap();
+        let st = settling_shell_tab(home.path());
+        shell_mark(&st, Mark::Executed);
+        shell_mark(&st, Mark::Finished(Some(0)));
+        post_run(&st, agent, vec![a_prompt(agent, "bg")]).await;
+        shell_mark(&st, Mark::Executed);
+        let before = row_of(&st);
+        post_run(&st, agent, a_whole_run(agent, "bg")).await;
+        unchanged(&st, &before, &format!("{agent}, before the watcher reads the command"));
+        watcher_reads_chain(&st, &["node.exe"], None);
+        let read = row_of(&st);
+        assert_eq!(read.harness, None, "{agent}");
+        assert_eq!(read.live, None, "{agent}");
+        assert_eq!(read.attention, None, "{agent}");
+    }
+
+    #[tokio::test]
+    async fn claude_code_in_the_background_stays_out_when_the_next_command_starts() {
+        a_background_run_stays_out_when_the_next_command_starts("claude").await;
+    }
+
+    #[tokio::test]
+    async fn codex_in_the_background_stays_out_when_the_next_command_starts() {
+        a_background_run_stays_out_when_the_next_command_starts("codex").await;
+    }
+
+    #[tokio::test]
+    async fn antigravity_in_the_background_stays_out_when_the_next_command_starts() {
+        a_background_run_stays_out_when_the_next_command_starts("antigravity").await;
     }
 
     /// The start of a turn of `agent`'s session `session`: the person's prompt (Antigravity: its first model call).

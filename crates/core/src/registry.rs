@@ -44,6 +44,10 @@ const MAX_PORTS: usize = 8;
 /// How many closed sessions we remember for Reopen.
 const MAX_CLOSED: usize = 10;
 
+/// How many sessions a row remembers as run behind its shell (`Entry::behind_sessions`): a loop that starts harnesses in
+/// the background keeps no more than this.
+const BEHIND_SESSIONS: usize = 32;
+
 /// What we need to start the same session again.
 #[derive(Debug, Clone)]
 pub struct Relaunch {
@@ -300,6 +304,11 @@ pub struct Entry {
     /// The session id of the last SessionEnd a hook reported for this process: a hook of that session that arrives
     /// later (a status line) must not mark the row again. Reset by a restart or resume. Not serialized.
     ended_session: Option<String>,
+    /// The sessions whose hooks `hook_in_front` refused as behind the shell in this process (`hook_behind`): run in the
+    /// background, at its trusted prompt or where only the watcher can tell. A hook of one never names the row from then
+    /// on (#478), not in the moment a later command starts before the watcher has read it; the watcher still can. At most
+    /// `BEHIND_SESSIONS`, newest last. Reset by a restart or resume. Not serialized.
+    behind_sessions: VecDeque<String>,
     /// Beside `info.turns`: when the last turn finished. Reset with the turns by a restart or resume. Not serialized.
     turn_state: turns::TurnState,
     /// The process (generation) that put `info.current_dir` where it is, by a report or by starting: None while it is
@@ -412,6 +421,7 @@ impl Entry {
             started: Started::Unread,
             executed_seen: false,
             ended_session: None,
+            behind_sessions: VecDeque::new(),
             turn_state: Default::default(),
             dir_generation: None,
             naming,
@@ -594,7 +604,9 @@ impl Entry {
     /// watcher has read nothing else in front of (`other_program_read`). Where it can't (another program in front, as
     /// `npm test` while `claude -p … &` reports; a shell that sends no Executed mark, cmd or one whose integration is off)
     /// only the watcher's own reading names the harness, and its reports land from then on. A WSL tab's watcher reads
-    /// no Linux process, so there the hooks alone name it, as before.
+    /// no Linux process, so there the hooks alone name it, as before. A session a hook was refused for that way runs
+    /// behind the shell (`behind_sessions`, which `mark_hook` keeps): its hooks are refused from then on, in a later
+    /// command too, where before the watcher's first reading nothing else could tell it from one in front.
     fn hook_in_front(&self, agent: &str, session_id: Option<&str>, watched: bool) -> Option<&'static str> {
         // The program names of the supported harnesses (`ADAPTER_EXES` in the manifest).
         let program = crate::profiles::detect::agent_command(agent)
@@ -605,15 +617,23 @@ impl Entry {
             .as_ref()
             .and_then(|f| f.agent.as_deref())
             .is_some_and(|a| a != agent);
-        let cant_tell = watched && (!self.executed_seen || self.other_program_read(program));
         let refused = self.info.state != SessionState::Running
             || self.info.paused
             || self.launched_running()
-            || (self.executed_seen && matches!(self.info.command, CommandState::Prompt { .. }))
             || (session_id.is_some() && self.ended_session.as_deref() == session_id)
+            || session_id.is_some_and(|id| self.behind_sessions.iter().any(|b| b == id))
             || other_agent
-            || cant_tell;
+            || self.hook_behind(program, watched);
         (!refused).then_some(program)
+    }
+
+    /// A hook of the harness whose program is `program` can't stand for it in front of the shell, as `hook_in_front`
+    /// says: the shell is at its trusted prompt, or, on a watched tab, only the watcher can tell. The session of such a
+    /// hook runs behind the shell, as far as Marshell can know (`behind_sessions`).
+    fn hook_behind(&self, program: &str, watched: bool) -> bool {
+        let at_prompt = self.executed_seen && matches!(self.info.command, CommandState::Prompt { .. });
+        let cant_tell = watched && (!self.executed_seen || self.other_program_read(program));
+        at_prompt || cant_tell
     }
 
     /// The watcher has read another program than `harness` (a harness's program name) in front of the shell in its
@@ -683,6 +703,7 @@ impl Entry {
     /// reads this tab's processes, so its next reading has the say (`hook_mark_watched`). True when the row changed.
     fn mark_hook(&mut self, agent: &str, session_id: Option<&str>, watched: bool) -> bool {
         let Some(program) = self.hook_in_front(agent, session_id, watched) else {
+            self.note_behind(agent, session_id, watched);
             return false;
         };
         // The watcher already sees it in front: the watcher, which also sees it leave, keeps the say.
@@ -713,6 +734,29 @@ impl Entry {
         self.info.foreground = foreground;
         self.follow_harness();
         true
+    }
+
+    /// A hook of `agent`'s session `session_id` was refused: where that was because it runs behind the shell
+    /// (`hook_behind`), on a Running, unpaused shell row, the session is remembered as such (`behind_sessions`). A
+    /// session the row's harness already is, by the watcher's reading, is not: it runs in front.
+    fn note_behind(&mut self, agent: &str, session_id: Option<&str>, watched: bool) {
+        let Some(id) = session_id else {
+            return;
+        };
+        let Some(program) = crate::profiles::detect::agent_command(agent) else {
+            return;
+        };
+        let behind = self.info.state == SessionState::Running
+            && !self.info.paused
+            && !self.launched_running()
+            && self.info.harness.as_deref() != Some(agent)
+            && self.hook_behind(program, watched);
+        if behind && !self.behind_sessions.iter().any(|b| b == id) {
+            if self.behind_sessions.len() == BEHIND_SESSIONS {
+                self.behind_sessions.pop_front();
+            }
+            self.behind_sessions.push_back(id.to_string());
+        }
     }
 
     /// `agent`'s session `session_id` ended: a hook of it can't name the row again, the foreground its hooks set goes
@@ -1309,6 +1353,7 @@ impl Registry {
                 started: Started::Unread,
                 executed_seen: false,
                 ended_session: None,
+                behind_sessions: VecDeque::new(),
                 turn_state: Default::default(),
                 dir_generation: None,
                 naming,
@@ -1376,6 +1421,7 @@ impl Registry {
         entry.drop_ssh();
         entry.executed_seen = false;
         entry.ended_session = None;
+        entry.behind_sessions.clear();
         entry.clear_live();
         // The new shell starts in the launch directory, but the old current directory stays until it has started
         // (`process_started`): a start that fails leaves the tab, and layout.json, where it was. So does the harness
@@ -1423,6 +1469,7 @@ impl Registry {
         entry.drop_ssh();
         entry.executed_seen = false;
         entry.ended_session = None;
+        entry.behind_sessions.clear();
         entry.clear_live();
         // As in `begin_resume`: the current directory and the harness stay until the new process has started.
         entry.generation = generation;
@@ -3875,6 +3922,25 @@ mod tests {
         reg.clear_hook_agent("a", "claude", Some("s3"));
         reg.begin_restart("a", SessionMode::Plan).unwrap();
         assert!(reg.mark_hook_agent("a", "claude", Some("s3")));
+    }
+
+    /// #478: a session whose hook was refused at the shell's trusted prompt runs behind the shell: in a WSL tab too, its
+    /// hooks name nothing in a later command, while a new session's do. A new process forgets it.
+    #[test]
+    fn a_session_refused_at_the_prompt_names_nothing_in_a_later_command() {
+        let reg = Registry::new();
+        reg.reserve("a", relaunch("A"));
+        reg.mark("a", Mark::Executed, &away());
+        reg.mark("a", Mark::PromptStart, &away());
+        assert!(!reg.mark_hook_agent("a", "claude", Some("bg")));
+        reg.mark("a", Mark::Executed, &away());
+        assert!(!reg.mark_hook_agent("a", "claude", Some("bg")));
+        assert_eq!(foreground(&reg, "a"), None);
+        assert!(reg.mark_hook_agent("a", "claude", Some("s2")));
+        reg.clear_hook_agent("a", "claude", Some("s2"));
+        reg.begin_restart("a", SessionMode::Plan).unwrap();
+        reg.mark("a", Mark::Executed, &away());
+        assert!(reg.mark_hook_agent("a", "claude", Some("bg")));
     }
 
     #[test]
