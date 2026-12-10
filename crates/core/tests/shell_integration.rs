@@ -826,6 +826,24 @@ fn zsh_reports_prompt_running_and_exit() {
     exit_code_cycle(sh, "false\r", 1);
 }
 
+/// #458: fish's attested marks arrive whole, so its tab reaches the attested prompt and hears how a command ended, and
+/// the nonce never reaches the screen as text.
+#[test]
+fn fish_reports_prompt_running_and_exit() {
+    if !command_on_path("fish") {
+        return skipped("fish");
+    }
+    let mut sh = Shell::start(profile("fish", ShellFamily::Posix), |_| {});
+    sh.expect(Mark::PromptStart);
+    sh.type_line("false\r");
+    sh.expect(Mark::Executed);
+    sh.expect(Mark::Finished(Some(1)));
+    sh.expect(Mark::PromptStart);
+    let nonce = nonce_of(&sh);
+    let screen = sh.session.peek(30);
+    assert!(screen.iter().all(|line| !line.contains(&nonce)), "{screen:#?}");
+}
+
 #[test]
 fn cmd_reports_prompts() {
     if !cfg!(windows) {
