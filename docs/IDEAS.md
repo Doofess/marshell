@@ -33,6 +33,11 @@ How to add one: put it at the top of Inbox, newest first. A date is optional.
 
 - 2026-10-10 **Plan coach: learn from each week of usage.** The app records activity per vendor, week by week, and helps the user get more out of their AI subscription. Example: I worked the whole week on one project and finished the week with only 60% of the weekly allowance used, so I could have used stronger models or higher effort throughout. The app learns that and applies it the next week. It looks at many parameters (model, effort, time of day, project, session length, context size, how close each week ends to the limit, resets) and gets better every week.
 
+- 2026-12-10 **Self-improvement in Marshell, synced across harnesses.** The owner's claude-setup repo keeps SIM records: each says what problem the model hit, what happened and how it was resolved. The owner wants that as a Marshell feature of its own, and wants the records shared across the harnesses, not kept per vendor. Open: where the records live, how a harness reads them, and how it stays inside the multi-harness rules in `AGENTS.md`.
+- 2026-12-10 **Which tool vendors each harness is connected to.** The auth view would also show the links between an AI vendor and the tool vendors it reaches. Example: Claude Code connected to a Vercel account shows up there. Same for every supported harness. Open: where each harness records such a link, and whether it can be read without touching credentials.
+- 2026-12-10 **"Input History" on right-click.** Right-click a session or subagent and choose "Input History" to see every input sent to it. It opens as a pop-out window in the app. Open: the window's place in the layout, and how inputs of a subagent are told apart.
+- 2026-12-10 **Update Marshell while tabs keep running.** How updates work is still to be designed. The owner needs it to let a person update while sessions are running. Open: how the running tabs survive the app's restart.
+
 ## Parked
 
 Looked at, liked, not now. Say why in a few words so future us remembers.
