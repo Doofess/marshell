@@ -625,7 +625,7 @@ async fn an_elevated_launch_reports_its_end_the_same_way() {
 #[tokio::test]
 async fn ctrl_c_in_the_harness_still_reads_as_exited() {
     // Ctrl+C reaches every program on the console, the shell too. The stand-in dies of it; the shell stays.
-    allow_ctrl_c_in_children();
+    common::allow_ctrl_c_in_children();
     let mut results = Vec::new();
     for profile in shells() {
         let f = fixture(vec![profile.clone()]);
@@ -682,7 +682,7 @@ async fn ctrl_c_in_the_harness_still_reads_as_exited() {
 async fn a_harness_that_catches_ctrl_c_still_runs_until_it_exits() {
     // A harness takes Ctrl+C itself (to stop a turn) and runs on. The shell sees the Ctrl+C too, and must neither write
     // the end mark then nor drop it once the harness does exit.
-    allow_ctrl_c_in_children();
+    common::allow_ctrl_c_in_children();
     let mut results = Vec::new();
     for profile in shells() {
         let f = fixture(vec![profile.clone()]);
@@ -751,7 +751,7 @@ fn fixture_through_a_batch_file(profiles: Vec<Profile>) -> Fixture {
 async fn ctrl_c_at_cmds_terminate_batch_job_prompt_still_reads_as_exited() {
     // The stand-in dies of Ctrl+C under a batch file, and cmd asks whether to end the batch job. Whatever the person
     // answers, the harness has ended, and the value says so.
-    allow_ctrl_c_in_children();
+    common::allow_ctrl_c_in_children();
     let mut results = Vec::new();
     for answer in ["Y", "N"] {
         let f = fixture_through_a_batch_file(vec![cmd()]);
@@ -820,16 +820,6 @@ async fn cmd_launches_whatever_comspec_says() {
     assert!(running_seen, "the stand-in never ran; screen {text:?}");
     assert!(exited, "the value never said exited; screen {text:?}");
     assert!(!text.contains("not recognized"), "{text:?}");
-}
-
-/// A process started in a new process group ignores Ctrl+C, and so do its children: a test run under such a parent
-/// (a wrapper that starts cargo) would see no Ctrl+C in its shells. The app is started without one.
-fn allow_ctrl_c_in_children() {
-    unsafe extern "system" {
-        fn SetConsoleCtrlHandler(handler: *const std::ffi::c_void, add: i32) -> i32;
-    }
-    // SAFETY: a null handler with FALSE only clears this process's ignore-Ctrl+C flag, which children inherit.
-    unsafe { SetConsoleCtrlHandler(std::ptr::null(), 0) };
 }
 
 #[tokio::test]
