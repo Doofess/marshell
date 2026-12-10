@@ -29,16 +29,17 @@ pub(crate) fn automount_root(conf: &str) -> String {
         let line = line.trim();
         if let Some(section) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
             in_automount = section.trim().eq_ignore_ascii_case("automount");
-        } else if in_automount && let Some((key, value)) = line.split_once('=') {
-            if key.trim().eq_ignore_ascii_case("root") {
-                // A `#` after a space starts a comment; the value may be quoted.
-                let value = value.split(" #").next().unwrap_or_default().trim();
-                let value = value
-                    .strip_prefix('"')
-                    .and_then(|v| v.strip_suffix('"'))
-                    .unwrap_or(value);
-                root = Some(value.trim().to_string());
-            }
+        } else if in_automount
+            && let Some((key, value)) = line.split_once('=')
+            && key.trim().eq_ignore_ascii_case("root")
+        {
+            // A `#` after a space starts a comment; the value may be quoted.
+            let value = value.split(" #").next().unwrap_or_default().trim();
+            let value = value
+                .strip_prefix('"')
+                .and_then(|v| v.strip_suffix('"'))
+                .unwrap_or(value);
+            root = Some(value.trim().to_string());
         }
     }
     let usable = |root: &str| root.starts_with('/') && !root.split('/').any(|part| part == "..");
