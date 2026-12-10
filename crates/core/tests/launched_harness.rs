@@ -38,12 +38,25 @@ fn stand_in_dir() -> tempfile::TempDir {
 /// can go.
 struct StandInReaper {
     exe: PathBuf,
+    /// The exe's file name, lowercase: what `pids_named` narrows by.
+    name: String,
 }
 
 impl StandInReaper {
     fn new(exe: &Path) -> Self {
         Self {
             exe: std::fs::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf()),
+            name: exe
+                .file_name()
+                .map(|n| n.to_string_lossy().to_lowercase())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Stops each process whose image is the stand-in at its path, now. Never panics.
+    fn stop(&self) {
+        for pid in pids_named(&self.name) {
+            stop_if_image_is(pid, &self.exe);
         }
     }
 }
@@ -51,9 +64,7 @@ impl StandInReaper {
 impl Drop for StandInReaper {
     fn drop(&mut self) {
         // Never panics: a panic here, during an unwind, would abort the whole test binary.
-        for pid in pids_named(&STAND_IN.to_lowercase()) {
-            stop_if_image_is(pid, &self.exe);
-        }
+        self.stop();
     }
 }
 
@@ -757,12 +768,17 @@ async fn ctrl_c_at_cmds_terminate_batch_job_prompt_still_reads_as_exited() {
         let f = fixture_through_a_batch_file(vec![cmd()]);
         let tab = create(&f, "cmd", "full-auto", serde_json::json!({})).await;
         let session = f.state.session(&tab).unwrap();
+        let stand_in_runs = || {
+            session
+                .foreground_chain()
+                .is_some_and(|c| c.iter().any(|p| p == "stand-in-marshell-test"))
+        };
         let start = Instant::now();
-        while !session
-            .foreground_chain()
-            .is_some_and(|c| c.iter().any(|p| p == "stand-in-marshell-test"))
-            && start.elapsed() < Duration::from_secs(20)
-        {
+        while !stand_in_runs() {
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "{answer}: the stand-in never started"
+            );
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         let asked = || screen(&f.state, &tab).contains("Terminate batch job");
@@ -773,30 +789,49 @@ async fn ctrl_c_at_cmds_terminate_batch_job_prompt_still_reads_as_exited() {
             while !asked() && start.elapsed() < Duration::from_secs(3) {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
-            if asked() {
+            // Another Ctrl+C only while the stand-in still runs: one at cmd's question would answer it (#438).
+            if asked() || !stand_in_runs() {
                 break;
             }
+        }
+        // Ctrl+C has ended the stand-in: wait for cmd's question itself, however slowly the screen comes.
+        let start = Instant::now();
+        while !asked() && start.elapsed() < Duration::from_secs(10) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
         let was_asked = asked();
         // As a person does: the letter, then Enter.
         session.write_input(format!("{answer}\r").into_bytes());
         let (_, exited) = follow(&f.state, &tab, Duration::from_secs(10)).await;
-        let chain = session.foreground_chain();
+        // The mark comes only once the batch, and so the stand-in, has returned: the stand-in is gone already.
+        let at_mark = session.foreground_chain();
+        let stand_in_at_mark = at_mark
+            .as_ref()
+            .is_some_and(|c| c.iter().any(|p| p == "stand-in-marshell-test"));
+        // The mark is the prompt of the launch line's second cmd, drawn before it reads `nul` and ends: what runs below
+        // the shell is read once that cmd has gone (#438).
+        let mut chain = at_mark;
+        let start = Instant::now();
+        while exited && chain != Some(Vec::new()) && start.elapsed() < Duration::from_secs(10) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            chain = session.foreground_chain();
+        }
         let alive = !session.has_exited();
         let text = screen(&f.state, &tab);
         stop(&f.state, &tab);
-        results.push((answer, was_asked, alive, chain, exited, text));
+        results.push((answer, was_asked, alive, chain, exited, text, stand_in_at_mark));
     }
-    for (answer, was_asked, alive, chain, exited, text) in &results {
+    for (answer, was_asked, alive, chain, exited, text, stand_in_at_mark) in &results {
         assert!(
             was_asked,
             "{answer}: cmd never asked to end the batch job; screen {text:?}"
         );
         assert!(alive, "{answer}: the shell ended with the harness; {results:?}");
+        assert!(!stand_in_at_mark, "{answer}: the stand-in outlived Ctrl+C; {results:?}");
         assert_eq!(
             chain,
             &Some(Vec::new()),
-            "{answer}: the stand-in outlived Ctrl+C; {results:?}"
+            "{answer}: something still runs below the shell; {results:?}"
         );
         assert!(
             exited,
@@ -1197,15 +1232,18 @@ async fn a_harness_typed_in_a_launched_tabs_shell_leaves_the_row_at_its_shells_n
         let (_, exited) = follow(&f.state, &tab, Duration::from_secs(20)).await;
         assert!(exited, "{}: the launched harness never exited", profile.id);
         assert!(leftover_prompt(&f, &profile, &tab).await, "{}: no prompt", profile.id);
-        // A program the tab knows as no agent, standing in for the typed harness, which only its hook names. It ends
-        // by itself after three seconds.
+        // A program the tab knows as no agent, standing in for the typed harness, which only its hook names. It runs
+        // until the test stops it by its PID, after its hook: a life of its own (three seconds) could end before a
+        // hook that came late under load, and then no later prompt took the name back (#438).
         let plain = f._dir.path().join("plain-marshell-test.exe");
         std::fs::copy(env!("CARGO_BIN_EXE_fake-agent"), &plain).unwrap();
+        // Dropped before `f`, so on an unwind too the program is stopped before its folder goes.
+        let plain_reaper = StandInReaper::new(&plain);
         let exe = plain.to_string_lossy().into_owned();
         let line = match profile.family {
-            ShellFamily::Cmd => format!("{exe} sleep-then-exit 3\r"),
-            ShellFamily::PowerShell => format!("& '{exe}' sleep-then-exit 3\r"),
-            _ => format!("'{}' sleep-then-exit 3\r", exe.replace('\\', "/")),
+            ShellFamily::Cmd => format!("{exe} sleep\r"),
+            ShellFamily::PowerShell => format!("& '{exe}' sleep\r"),
+            _ => format!("'{}' sleep\r", exe.replace('\\', "/")),
         };
         let session = f.state.session(&tab).unwrap();
         let generation = f.state.registry().generation(&tab).unwrap().to_string();
@@ -1217,13 +1255,20 @@ async fn a_harness_typed_in_a_launched_tabs_shell_leaves_the_row_at_its_shells_n
             // hook's name is given over what the watcher last read the shell start, and a later reading of another
             // program takes it (#408).
             let start = Instant::now();
-            while !(session
-                .foreground_chain()
-                .is_some_and(|c| c.iter().any(|p| p == "plain-marshell-test"))
-                && (profile.family == ShellFamily::Cmd
-                    || row(&f.app, &tab).await["foreground"]["program"] == "plain-marshell-test"))
-                && start.elapsed() < Duration::from_secs(20)
-            {
+            loop {
+                let in_front = session
+                    .foreground_chain()
+                    .is_some_and(|c| c.iter().any(|p| p == "plain-marshell-test"))
+                    && (profile.family == ShellFamily::Cmd
+                        || row(&f.app, &tab).await["foreground"]["program"] == "plain-marshell-test");
+                if in_front {
+                    break;
+                }
+                assert!(
+                    start.elapsed() < Duration::from_secs(20),
+                    "{}, {agent}: the typed program never read as in front",
+                    profile.id
+                );
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
             // Its hook says the harness runs in the tab, from this process.
@@ -1242,6 +1287,8 @@ async fn a_harness_typed_in_a_launched_tabs_shell_leaves_the_row_at_its_shells_n
             let res = f.app.clone().oneshot(request).await.unwrap();
             let status = res.status();
             let named = row(&f.app, &tab).await;
+            // Now, and not before its hook, the typed harness ends: with no end hook, as one that crashed.
+            plain_reaper.stop();
             // No end hook: only the shell's prompt after the typed harness exits can take the name.
             let start = Instant::now();
             let mut back = named.clone();
