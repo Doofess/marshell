@@ -625,10 +625,14 @@ impl Session {
         // The marks are folded before the chunk is recorded: a command line in this chunk can make the rest of it
         // secret, and the foreground may already have said so before it.
         let secret_before = self.secret_label();
-        let secret_started = self.track_command(&marks);
+        // The shell's own start is pinned before its first attested marks are folded: reading the process list takes a
+        // while, and nothing reads the shell as at its attested prompt until then, while the row, which the callback
+        // below moves, never lags the session's own state by that long (a launched harness's leftover shell read as at
+        // its prompt with its row still unknown).
         if marks.contains(&Mark::Attested) {
             self.pin_own_start();
         }
+        let secret_started = self.track_command(&marks);
         let hide = secret_before.or(secret_started);
         self.notify.notify_one();
         // The recording gets what the terminal got, after the lock is dropped, but never a secret command's output.

@@ -555,12 +555,24 @@ async fn resume_types_its_line_into_the_powershell_a_harness_left_after_the_pers
         .collect();
     assert!(!shells.is_empty(), "Windows PowerShell is always there");
     for profile in shells {
+        // PSReadLine keeps its history under APPDATA (pwsh 7) or USERPROFILE (Windows PowerShell 5.1): both point into
+        // the temp folder, so the lines this test runs never join the developer's own history (review Minor 9).
         let (f, _) = leftover_fixture(|home| {
             integrated_shells(home)
                 .into_iter()
                 .filter(|p| p.id == profile.id)
+                .map(|mut p| {
+                    let roaming = home.join("AppData").join("Roaming");
+                    p.env.push(("APPDATA".into(), roaming.to_string_lossy().into_owned()));
+                    p.env.push(("USERPROFILE".into(), home.to_string_lossy().into_owned()));
+                    p
+                })
                 .collect()
         });
+        let history = f
+            .work
+            .path()
+            .join(r"AppData\Roaming\Microsoft\Windows\PowerShell\PSReadLine\ConsoleHost_history.txt");
         let agents = f._home.path().join("agents.json");
         let mut doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&agents).unwrap()).unwrap();
         doc["agents"][0]["modes"]["plan"] = serde_json::json!(["echo"]);
@@ -609,6 +621,14 @@ async fn resume_types_its_line_into_the_powershell_a_harness_left_after_the_pers
         while resumed.is_ok() && !screen(&f.state, &tab).contains("it's a ") && Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let in_history = loop {
+            let found = std::fs::read_to_string(&history).is_ok_and(|text| text.contains("Set-Location -LiteralPath"));
+            if found || resumed.is_err() || Instant::now() > deadline {
+                break found;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
         let text = screen(&f.state, &tab);
         stop(&f.state, &tab);
         assert!(exited, "{}: the harness never read as exited; {text:?}", profile.id);
@@ -618,6 +638,12 @@ async fn resume_types_its_line_into_the_powershell_a_harness_left_after_the_pers
             text.contains("it's a "),
             "{}: Resume's line never ran in the harness's folder: {text}",
             profile.id
+        );
+        assert!(
+            in_history,
+            "{}: Resume's line isn't in the temp history {}",
+            profile.id,
+            history.display()
         );
     }
 }
