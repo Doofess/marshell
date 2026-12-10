@@ -294,7 +294,7 @@ pub(crate) enum LinkRefusal {
 /// Whether a target `refused` or the Windows allow-list turned away is written as a network path: a UNC path
 /// (`\\h\s`, `//h/s`), or a device or NT path (`\\?\`, `\\.\`, `\??\`, `\DosDevices\`, `\GLOBAL??\`, `\Device\`,
 /// `\GLOBALROOT\`, `\Sessions\`) that names `UNC`, `Mup` or a network redirector. A volume GUID, a pipe, a disk
-/// device and a plain rooted path are not. It reads the text only, and it only picks the sentence the user gets: the
+/// device and a plain rooted path, even `\unc\x`, are not. It reads the text only, and it only picks the sentence the user gets: the
 /// walk refuses either way.
 fn reads_as_network(text: &str) -> bool {
     let sep = |c: char| c == '/' || c == '\\';
@@ -303,11 +303,13 @@ fn reads_as_network(text: &str) -> bool {
         return false;
     }
     let mut parts = text.split(sep).filter(|p| !p.is_empty()).peekable();
+    let mut device = false;
     if chars.next().is_some_and(sep) {
         // `\\?\` and `\\.\` lead to a device; any other `\\x` is a server.
         if parts.next_if(|p| matches!(*p, "?" | ".")).is_none() {
             return true;
         }
+        device = true;
     }
     let network = |p: &str| {
         matches!(
@@ -324,9 +326,11 @@ fn reads_as_network(text: &str) -> bool {
     // Only the part right after the root names counts, never one further down: `\Device\HarddiskVolume3\mup\x` is a
     // local folder called `mup`. The root names can stack (`\GLOBALROOT\Device\Mup`, `\DosDevices\Global\UNC`), and
     // `\Sessions\<id>\DosDevices\<logon id>\UNC` puts an id after two of them, which are skipped with them.
+    // A network name first in a rooted path with no device prefix (`\unc\x`, `\mup\x`) is a folder on the drive, as
+    // Windows reads it: only after `\\?\` or `\\.\` does it name the network.
     let Some(first) = parts.next() else { return false };
     if network(first) {
-        return true;
+        return device;
     }
     let mut part = first;
     let mut in_session = false;
@@ -2421,6 +2425,24 @@ mod tests {
             r"\Sessions\0\DosDevices\00000000-00000000\C:\unc\x",
             r"\Sessions\0\Windows\mup",
             "/Device/HarddiskVolume3/mup/x",
+        ] {
+            assert_eq!(reason_of(target), Some(LinkRefusal::Other), "{target:?}");
+        }
+    }
+
+    /// A rooted local folder whose first part is a network name is a folder on the drive, as Windows reads it, so the
+    /// user isn't told it leads to the network (#441). Windows refuses it all the same.
+    #[cfg(windows)]
+    #[test]
+    fn a_rooted_local_folder_with_a_network_name_is_refused_as_other() {
+        for target in [
+            r"\unc\x",
+            r"\UNC\x",
+            r"\mup\x",
+            r"\LanmanRedirector\x",
+            r"\;x\y",
+            "/unc/x",
+            "/mup",
         ] {
             assert_eq!(reason_of(target), Some(LinkRefusal::Other), "{target:?}");
         }
