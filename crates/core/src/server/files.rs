@@ -282,32 +282,129 @@ pub(super) fn strip_verbatim(path: &std::path::Path) -> Option<String> {
 /// The most links one path may pass through before it is refused as a loop.
 const MAX_LINK_HOPS: usize = 40;
 
-/// A link target as text for `refused`. Windows writes a junction's or a symlink's local target as
-/// `\??\C:\x` or `\\?\C:\x`, which are not network paths, so those lose the prefix. The UNC forms
-/// keep theirs and stay refused.
-fn link_target_text(target: &std::path::Path) -> Option<String> {
-    let text = target.to_str()?;
+/// Why the link walk refused a path, for a caller that tells the user: the path leads through a link to a network
+/// location, or it is refused for any other reason (too many links or a loop, a link that can't be read, a target
+/// that isn't text, a volume GUID, an empty or rooted target, a reserved name).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LinkRefusal {
+    Network,
+    Other,
+}
+
+/// Whether a target `refused` or the Windows allow-list turned away is written as a network path: a UNC path
+/// (`\\h\s`, `//h/s`), or a device or NT path (`\\?\`, `\\.\`, `\??\`, `\DosDevices\`, `\GLOBAL??\`, `\Device\`,
+/// `\GLOBALROOT\`, `\Sessions\`) that names `UNC`, `Mup` or a network redirector. A volume GUID, a pipe, a disk
+/// device and a plain rooted path, even `\unc\x`, are not, and neither is a path that starts with one `/`
+/// (`/Device/Mup/h/s`): an NT path has no `/` separator. It reads the text only, and it only picks the sentence the user gets: the
+/// walk refuses either way.
+fn reads_as_network(text: &str) -> bool {
+    let sep = |c: char| c == '/' || c == '\\';
+    let mut chars = text.chars();
+    if !chars.next().is_some_and(sep) {
+        return false;
+    }
+    // One `/` first is no NT path, which has no such separator, and no UNC path (that takes two). Windows reads it
+    // as a folder on the drive, so `/Device/Mup/h/s` is not a network location.
+    if text.starts_with('/') && !text.starts_with("//") {
+        return false;
+    }
+    let mut parts = text.split(sep).filter(|p| !p.is_empty()).peekable();
+    let mut device = false;
+    if chars.next().is_some_and(sep) {
+        // `\\?\` and `\\.\` lead to a device; any other `\\x` is a server.
+        if parts.next_if(|p| matches!(*p, "?" | ".")).is_none() {
+            return true;
+        }
+        device = true;
+    }
+    let network = |p: &str| {
+        matches!(
+            p.to_ascii_lowercase().as_str(),
+            "unc" | "mup" | "lanmanredirector" | "webdavredirector" | "rdpdr"
+        ) || p.starts_with(';')
+    };
+    let root = |p: &str| {
+        matches!(
+            p.to_ascii_lowercase().as_str(),
+            "??" | "dosdevices" | "global??" | "global" | "globalroot" | "device"
+        )
+    };
+    // Only the part right after the root names counts, never one further down: `\Device\HarddiskVolume3\mup\x` is a
+    // local folder called `mup`. The root names can stack (`\GLOBALROOT\Device\Mup`, `\DosDevices\Global\UNC`), and
+    // `\Sessions\<id>\DosDevices\<logon id>\UNC` puts an id after two of them, which are skipped with them.
+    // A network name first in a rooted path with no device prefix (`\unc\x`, `\mup\x`) is a folder on the drive, as
+    // Windows reads it: only after `\\?\` or `\\.\` does it name the network.
+    let Some(first) = parts.next() else { return false };
+    if network(first) {
+        return device;
+    }
+    let mut part = first;
+    let mut in_session = false;
+    loop {
+        let lower = part.to_ascii_lowercase();
+        if lower == "sessions" {
+            in_session = true;
+            parts.next();
+        } else if lower == "dosdevices" && in_session {
+            in_session = false;
+            parts.next();
+        } else if !(in_session || root(part)) {
+            return network(part);
+        } else if in_session {
+            // Only `\Sessions\<id>\DosDevices` continues a session path.
+            return false;
+        }
+        match parts.next() {
+            Some(next) => part = next,
+            None => return false,
+        }
+    }
+}
+
+/// A link target as text for `refused`, or why it is turned away before that. Windows writes a junction's or a
+/// symlink's local target as `\??\C:\x` or `\\?\C:\x`, which are not network paths, so those lose the prefix. The UNC
+/// forms keep theirs and stay refused.
+///
+/// On Windows only a drive path (`C:\x`, `C:/x`) or a relative one goes on. An empty target and one that starts with
+/// `\` or `/` are refused. Reason: a link's stored target is an NT object path, so `\DosDevices\UNC\h\s`,
+/// `\GLOBAL??\UNC\h\s`, `\Device\Mup\h\s` and `\Device\LanmanRedirector\h\s` are all the share `\\h\s`, and Windows
+/// follows a local symlink to them by default and sends the user's credentials. `read_link` rewrites only a leading
+/// `\??\` and drops the relative flag, so a target that starts with `\` or `/` can't be read as local. Only a drive
+/// path or a relative path can (`docs/research/2026-12-09-link-target-allow-list-441.md`). A list of the first
+/// parts of NT paths would miss the roots it doesn't name, and their names ignore case. Off Windows a `/x` target
+/// is ordinary and a `\` is a filename character, so there only `refused` reads it.
+fn link_target_text(target: &std::path::Path) -> Result<String, LinkRefusal> {
+    let mut text = target.to_str().ok_or(LinkRefusal::Other)?;
     for prefix in [r"\??\", r"\\?\"] {
         if let Some(rest) = text.strip_prefix(prefix) {
             let b = rest.as_bytes();
             let drive = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/');
             if drive {
-                return Some(rest.to_string());
+                text = rest;
+                break;
             }
         }
     }
-    Some(text.to_string())
+    #[cfg(windows)]
+    if text.is_empty() || text.starts_with(['\\', '/']) {
+        return Err(if reads_as_network(text) {
+            LinkRefusal::Network
+        } else {
+            LinkRefusal::Other
+        });
+    }
+    Ok(text.to_string())
 }
 
-/// Whether following `path` would pass through a link whose target is refused, or through more than
-/// `MAX_LINK_HOPS` links. It walks the components from the root and asks `read` about each folder
-/// or file reached: `Some(target)` for a link, `None` for anything else. A missing path is not a
+/// Why following `path` would pass through a link whose target is refused, or through more than
+/// `MAX_LINK_HOPS` links; `None` when it wouldn't. It walks the components from the root and asks `read` about each
+/// folder or file reached: `Some(target)` for a link, `None` for anything else. A missing path is not a
 /// link; any other error refuses. Nothing is asked past a refused target, and `read` must not follow
 /// links itself.
 fn links_refused_with(
     path: &std::path::Path,
     read: &impl Fn(&std::path::Path) -> std::io::Result<Option<PathBuf>>,
-) -> bool {
+) -> Option<LinkRefusal> {
     use std::collections::VecDeque;
     use std::ffi::OsString;
     use std::path::Component;
@@ -354,11 +451,22 @@ fn links_refused_with(
                     {
                         continue;
                     }
-                    Err(_) => return true,
+                    Err(_) => return Some(LinkRefusal::Other),
                 };
                 hops += 1;
-                if hops > MAX_LINK_HOPS || link_target_text(&target).is_none_or(|t| refused(&t)) {
-                    return true;
+                if hops > MAX_LINK_HOPS {
+                    return Some(LinkRefusal::Other);
+                }
+                match link_target_text(&target) {
+                    Ok(text) if refused(&text) => {
+                        return Some(if reads_as_network(&text) {
+                            LinkRefusal::Network
+                        } else {
+                            LinkRefusal::Other
+                        });
+                    }
+                    Ok(_) => {}
+                    Err(why) => return Some(why),
                 }
                 // The target replaces the link: a relative one starts in the folder holding it.
                 current.pop();
@@ -368,12 +476,12 @@ fn links_refused_with(
             }
         }
     }
-    false
+    None
 }
 
 /// `links_refused_with` against the disk: `symlink_metadata` never follows, and a Windows junction
-/// counts as a link. A link `read_link` can't read is an error, so the path is refused.
-pub(crate) fn links_refused(path: &std::path::Path) -> bool {
+/// counts as a link. A link `read_link` can't read is an error, so the path is refused. `Some` says why.
+pub(crate) fn link_refusal(path: &std::path::Path) -> Option<LinkRefusal> {
     links_refused_with(path, &|p| {
         if std::fs::symlink_metadata(p)?.file_type().is_symlink() {
             std::fs::read_link(p).map(Some)
@@ -381,6 +489,11 @@ pub(crate) fn links_refused(path: &std::path::Path) -> bool {
             Ok(None)
         }
     })
+}
+
+/// Whether `link_refusal` refuses the path, for the callers that don't say why.
+pub(crate) fn links_refused(path: &std::path::Path) -> bool {
+    link_refusal(path).is_some()
 }
 
 pub(super) fn home_dir() -> Option<PathBuf> {
@@ -2036,6 +2149,7 @@ mod tests {
                 self.asked.borrow_mut().push(p.to_path_buf());
                 Ok(self.table.iter().find(|(l, _)| l == p).map(|(_, t)| t.clone()))
             })
+            .is_some()
         }
     }
 
@@ -2121,6 +2235,271 @@ mod tests {
         }
     }
 
+    /// The link `base()/link` with each target in turn: whether the walk refuses the link itself.
+    fn target_refused(target: &str) -> bool {
+        let link = base().join("link");
+        Links::new(&[(&link, target)]).refused(&link)
+    }
+
+    /// The targets of `docs/research/2026-12-09-link-target-allow-list-441.md`, cases 1 to 18: every one is an NT
+    /// object path or a rooted or empty text, which `read_link` hands back as it was stored. Each is refused on its
+    /// text, so no link to a host is ever made.
+    #[cfg(windows)]
+    #[test]
+    fn a_link_target_in_windows_internal_device_form_is_refused() {
+        for target in [
+            r"\DosDevices\UNC\192.0.2.1\share",
+            r"\DosDevices\Global\UNC\192.0.2.1\share",
+            r"\GLOBAL??\UNC\192.0.2.1\share",
+            r"\Global??\UNC\192.0.2.1\share",
+            r"\Device\Mup\192.0.2.1\share",
+            r"\device\mup\192.0.2.1\share",
+            r"\Device\Mup\;LanmanRedirector\192.0.2.1\share",
+            r"\Device\LanmanRedirector\192.0.2.1\share",
+            r"\Device\WebDavRedirector\192.0.2.1\share",
+            r"\GLOBALROOT\Device\Mup\192.0.2.1\share",
+            r"\Sessions\0\DosDevices\00000000-00000000\UNC\192.0.2.1\share",
+            r"\RPC Control\x",
+            r"\Device\HarddiskVolume3\x",
+            r"\x",
+            "/Device/Mup/192.0.2.1/share",
+            "/x",
+            "",
+            r"\DosDevices\C:\x",
+        ] {
+            assert!(target_refused(target), "{target:?}");
+        }
+    }
+
+    /// Cases 19 to 29: the targets refused before this rule, which stay refused.
+    #[test]
+    fn a_link_target_refused_before_stays_refused() {
+        for target in [
+            r"\??\UNC\192.0.2.1\share",
+            r"\\192.0.2.1\share",
+            "//192.0.2.1/share",
+            r"\\?\UNC\192.0.2.1\share",
+            r"\\?\unc\192.0.2.1\share",
+            r"\\.\UNC\192.0.2.1\share",
+            r"\\?\GLOBALROOT\Device\Mup\192.0.2.1\share",
+            r"\\.\GLOBALROOT\Device\Mup\192.0.2.1\share",
+            r"\\?\Volume{26a21bda-a627-11d7-9931-806e6f6e6963}\x",
+            r"\\wsl.localhost\Ubuntu\x",
+            "x\0y",
+        ] {
+            assert!(target_refused(target), "{target:?}");
+        }
+    }
+
+    /// Cases 29 (the Windows name rules) and 30 to 35: a drive path, in any of the forms Windows stores it in, and a
+    /// relative path keep today's result.
+    #[cfg(windows)]
+    #[test]
+    fn a_drive_or_relative_link_target_is_still_allowed() {
+        for target in [
+            r"\??\C:\scratch\t",
+            r"\\?\C:\scratch\t",
+            r"C:\scratch\t",
+            "C:/scratch/t",
+            r"..\t",
+            r".\t",
+            "t",
+            r"sub\t",
+            "../t",
+        ] {
+            assert!(!target_refused(target), "{target:?}");
+        }
+        // A drive path Rust leaves verbatim because it is over 260 characters.
+        let long = format!(r"\\?\C:\{}", ["long"; 80].join(r"\"));
+        assert!(long.len() > 260);
+        assert!(!target_refused(&long));
+        for target in [r"C:x", r"C:\x:stream", r"C:\CON"] {
+            assert!(target_refused(target), "{target:?}");
+        }
+        // Climbing to the drive root and down again stays on the drive.
+        assert!(!target_refused(r"..\..\..\..\t"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_chain_of_allowed_links_is_followed_and_a_bad_link_on_it_refuses() {
+        let (proj, b) = (base().join("proj"), base().join("b"));
+        let a = proj.join("a");
+        // Relative link, then a drive link, then a plain folder: three hops, all fine.
+        let folder = base().join("folder");
+        let ok = Links::new(&[(&a, r"..\b"), (&b, folder.to_str().unwrap())]);
+        assert!(!ok.refused(&a.join("x")));
+        assert!(ok.asked.borrow().contains(&folder.join("x")));
+        // Case 36: the relative link leads to a link whose target is an NT network path.
+        let bad = Links::new(&[(&a, r"..\b"), (&b, r"\Device\Mup\192.0.2.1\share")]);
+        assert!(bad.refused(&a.join("x")));
+        // Case 37: a drive link, and below it a link to a `\GLOBAL??` target.
+        let (a, y) = (base().join("a"), base().join("x").join("y"));
+        let deep = Links::new(&[(&a, r"C:\x"), (&y, r"\GLOBAL??\UNC\192.0.2.1\share")]);
+        assert!(deep.refused(&a.join("y").join("z")));
+    }
+
+    /// The reason a link is refused, for the caller that tells the user why. A target read as a network path is
+    /// `Network`; anything else is `Other`.
+    fn reason_of(target: &str) -> Option<LinkRefusal> {
+        let link = base().join("link");
+        links_refused_with(&link, &|p: &std::path::Path| {
+            Ok((p == link).then(|| PathBuf::from(target)))
+        })
+    }
+
+    #[test]
+    fn a_link_to_a_network_path_is_refused_as_network() {
+        for target in [
+            r"\\192.0.2.1\share",
+            "//192.0.2.1/share",
+            r"\\?\UNC\192.0.2.1\share",
+            r"\\?\unc\192.0.2.1\share",
+            r"\\.\UNC\192.0.2.1\share",
+            r"\\?\GLOBALROOT\Device\Mup\192.0.2.1\share",
+            r"\\.\GLOBALROOT\Device\Mup\192.0.2.1\share",
+            r"\??\UNC\192.0.2.1\share",
+            r"\\wsl.localhost\Ubuntu\x",
+        ] {
+            assert_eq!(reason_of(target), Some(LinkRefusal::Network), "{target:?}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_link_in_an_nt_network_form_is_refused_as_network() {
+        for target in [
+            r"\DosDevices\UNC\192.0.2.1\share",
+            r"\DosDevices\Global\UNC\192.0.2.1\share",
+            r"\GLOBAL??\UNC\192.0.2.1\share",
+            r"\Global??\UNC\192.0.2.1\share",
+            r"\Device\Mup\192.0.2.1\share",
+            r"\device\mup\192.0.2.1\share",
+            r"\Device\Mup\;LanmanRedirector\192.0.2.1\share",
+            r"\Device\LanmanRedirector\192.0.2.1\share",
+            r"\Device\WebDavRedirector\192.0.2.1\share",
+            r"\GLOBALROOT\Device\Mup\192.0.2.1\share",
+            r"\Sessions\0\DosDevices\00000000-00000000\UNC\192.0.2.1\share",
+        ] {
+            assert_eq!(reason_of(target), Some(LinkRefusal::Network), "{target:?}");
+        }
+    }
+
+    /// An NT path has no `/` separator, so a target that starts with one `/` can't be an absolute NT path, and as a
+    /// root-relative link it is a folder on the drive: it is refused as `Other`, never as a network path (#441).
+    #[cfg(windows)]
+    #[test]
+    fn a_slash_written_nt_target_is_refused_as_other() {
+        for target in [
+            "/Device/Mup/192.0.2.1/share",
+            "/GLOBAL??/UNC/192.0.2.1/share",
+            "/DosDevices/UNC/192.0.2.1/share",
+            "/GLOBALROOT/Device/Mup/192.0.2.1/share",
+        ] {
+            assert_eq!(reason_of(target), Some(LinkRefusal::Other), "{target:?}");
+        }
+    }
+
+    #[test]
+    fn any_other_refused_link_is_refused_as_other() {
+        // A volume GUID is local, and a device path that is no share is no network path.
+        for target in [
+            r"\\?\Volume{26a21bda-a627-11d7-9931-806e6f6e6963}\x",
+            r"\??\Volume{26a21bda-a627-11d7-9931-806e6f6e6963}\x",
+            r"\\.\pipe\x",
+            "x\0y",
+        ] {
+            assert_eq!(reason_of(target), Some(LinkRefusal::Other), "{target:?}");
+        }
+        assert_eq!(reason_of("sibling"), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_rooted_empty_or_unreadable_windows_target_is_refused_as_other() {
+        for target in [
+            "",
+            r"\x",
+            "/x",
+            r"\foo\mup",
+            r"\RPC Control\x",
+            r"\Device\HarddiskVolume3\x",
+            r"\DosDevices\C:\x",
+            r"C:x",
+            r"C:\CON",
+        ] {
+            assert_eq!(reason_of(target), Some(LinkRefusal::Other), "{target:?}");
+        }
+    }
+
+    /// A network name only counts right after the NT root names, never further down the path: a folder or file called
+    /// `mup` or `UNC` below a local device is no share, so the user isn't told it leads to the network (#441).
+    #[cfg(windows)]
+    #[test]
+    fn a_network_name_deeper_in_a_local_nt_path_is_refused_as_other() {
+        for target in [
+            r"\DosDevices\C:\unc\x",
+            r"\Device\HarddiskVolume3\mup\x",
+            r"\Device\HarddiskVolume3\UNC",
+            r"\GLOBALROOT\Device\HarddiskVolume3\LanmanRedirector",
+            r"\Sessions\0\DosDevices\00000000-00000000\C:\unc\x",
+            r"\Sessions\0\Windows\mup",
+            "/Device/HarddiskVolume3/mup/x",
+        ] {
+            assert_eq!(reason_of(target), Some(LinkRefusal::Other), "{target:?}");
+        }
+    }
+
+    /// A rooted local folder whose first part is a network name is a folder on the drive, as Windows reads it, so the
+    /// user isn't told it leads to the network (#441). Windows refuses it all the same.
+    #[cfg(windows)]
+    #[test]
+    fn a_rooted_local_folder_with_a_network_name_is_refused_as_other() {
+        for target in [
+            r"\unc\x",
+            r"\UNC\x",
+            r"\mup\x",
+            r"\LanmanRedirector\x",
+            r"\;x\y",
+            "/unc/x",
+            "/mup",
+        ] {
+            assert_eq!(reason_of(target), Some(LinkRefusal::Other), "{target:?}");
+        }
+    }
+
+    #[test]
+    fn a_loop_too_many_links_an_unreadable_link_and_a_target_that_is_not_text_are_refused_as_other() {
+        let (a, b) = (base().join("a"), base().join("b"));
+        let looped = [(a.clone(), b.clone()), (b.clone(), a.clone())];
+        let read = |p: &std::path::Path| Ok(looped.iter().find(|(l, _)| l == p).map(|(_, t)| t.clone()));
+        assert_eq!(links_refused_with(&a, &read), Some(LinkRefusal::Other));
+        let denied = |_: &std::path::Path| Err(std::io::ErrorKind::PermissionDenied.into());
+        assert_eq!(links_refused_with(&a, &denied), Some(LinkRefusal::Other));
+        #[cfg(windows)]
+        let not_text = {
+            use std::os::windows::ffi::OsStringExt;
+            PathBuf::from(std::ffi::OsString::from_wide(&[0x61, 0xD800, 0x62]))
+        };
+        #[cfg(unix)]
+        let not_text = {
+            use std::os::unix::ffi::OsStrExt;
+            PathBuf::from(std::ffi::OsStr::from_bytes(&[0x61, 0xFF, 0x62]))
+        };
+        let link = base().join("link");
+        let read = |p: &std::path::Path| Ok((p == link).then(|| not_text.clone()));
+        assert_eq!(links_refused_with(&link, &read), Some(LinkRefusal::Other));
+    }
+
+    /// Cases 38 to 40: off Windows a `/x` target is an ordinary absolute path and a `\` is a filename character.
+    #[cfg(not(windows))]
+    #[test]
+    fn off_windows_a_rooted_target_is_ordinary_and_a_double_slash_is_not() {
+        assert!(!target_refused("/home/u/x"));
+        assert!(!target_refused(r"\Device\Mup\h\s"));
+        assert!(target_refused("//h/s"));
+    }
+
     #[test]
     fn link_loops_and_long_chains_are_refused() {
         let (a, b) = (base().join("a"), base().join("b"));
@@ -2139,9 +2518,9 @@ mod tests {
     fn a_reader_error_other_than_missing_refuses_and_missing_is_fine() {
         let p = base().join("a").join("b");
         let missing = |_: &std::path::Path| Err(std::io::ErrorKind::NotFound.into());
-        assert!(!links_refused_with(&p, &missing));
+        assert_eq!(links_refused_with(&p, &missing), None);
         let denied = |_: &std::path::Path| Err(std::io::ErrorKind::PermissionDenied.into());
-        assert!(links_refused_with(&p, &denied));
+        assert!(links_refused_with(&p, &denied).is_some());
     }
 
     #[test]
