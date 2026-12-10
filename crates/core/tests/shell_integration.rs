@@ -160,6 +160,48 @@ impl Shell {
         }
     }
 
+    /// Waits for the next end mark after the ones already seen, whatever its code, and returns the code. Unlike
+    /// `expect`, it never steps over an end mark with the wrong code.
+    fn next_finished(&mut self) -> Option<i32> {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            {
+                let marks = self.marks.lock().unwrap();
+                if let Some(i) = marks[self.seen..].iter().position(|m| matches!(m, Mark::Finished(_))) {
+                    let Mark::Finished(code) = marks[self.seen + i] else {
+                        unreachable!()
+                    };
+                    self.seen += i + 1;
+                    return code;
+                }
+            }
+            assert!(
+                Instant::now() < deadline,
+                "no end mark after {:?}\noutput: {}",
+                &self.marks.lock().unwrap()[..self.seen],
+                self.text()
+            );
+            self.read_some();
+        }
+    }
+
+    /// Whether an end mark comes after the ones already seen within `wait`. Sees nothing past it.
+    fn end_mark_within(&mut self, wait: Duration) -> bool {
+        let deadline = Instant::now() + wait;
+        loop {
+            if self.marks.lock().unwrap()[self.seen..]
+                .iter()
+                .any(|m| matches!(m, Mark::Finished(_)))
+            {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            self.read_some();
+        }
+    }
+
     fn expect_text(&mut self, want: &str) {
         let deadline = Instant::now() + TIMEOUT;
         while !self.text().contains(want) {
@@ -354,6 +396,63 @@ fn pwsh_failed_cmdlet_after_native_exit_reports_1() {
         sh.expect(Mark::Finished(Some(3)));
         sh.type_line("Get-Item ./no-such-marshell-file\r");
         sh.expect(Mark::Finished(Some(1)));
+    }
+}
+
+/// #459: a cmdlet that fails under `-ErrorAction Ignore` records no error, and `$LASTEXITCODE` still holds the earlier
+/// native command's code. The cmdlet's own failure is 1, never that code.
+#[test]
+fn pwsh_ignored_cmdlet_error_after_native_exit_reports_1() {
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, "");
+        sh.expect(Mark::PromptStart);
+        sh.type_line(exit_3());
+        assert_eq!(sh.next_finished(), Some(3), "{name}");
+        sh.expect(Mark::PromptStart);
+        sh.type_line("Get-Item ./no-such-marshell-file -ErrorAction Ignore\r");
+        sh.expect(Mark::Executed);
+        assert_eq!(sh.next_finished(), Some(1), "{name}: {}", sh.text());
+    }
+}
+
+/// #459: a cmdlet stopped by Ctrl+C records no error either. Its end is 1, never the earlier native code.
+#[test]
+fn pwsh_cmdlet_stopped_by_ctrl_c_after_native_exit_reports_1() {
+    common::allow_ctrl_c_in_children();
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, "");
+        sh.expect(Mark::PromptStart);
+        sh.type_line(exit_3());
+        assert_eq!(sh.next_finished(), Some(3), "{name}");
+        sh.expect(Mark::PromptStart);
+        // Longer than the test's timeout, so only the Ctrl+C can end it in time.
+        sh.type_line("Start-Sleep 60\r");
+        sh.expect(Mark::Executed);
+        // As a person would: once it has started, and again if the first one came too soon to reach it.
+        for _ in 0..3 {
+            sh.settle();
+            sh.session.write_input(b"\x03".to_vec());
+            if sh.end_mark_within(Duration::from_secs(3)) {
+                break;
+            }
+        }
+        assert_eq!(sh.next_finished(), Some(1), "{name}: {}", sh.text());
+    }
+}
+
+/// #459: the same native code twice in a row leaves `$LASTEXITCODE` at the same value, and the second run still
+/// reports it: what counts is that a native command ran, not that the value changed.
+#[test]
+fn pwsh_same_native_exit_twice_reports_it_both_times() {
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, "");
+        sh.expect(Mark::PromptStart);
+        sh.type_line(exit_3());
+        assert_eq!(sh.next_finished(), Some(3), "{name}");
+        sh.expect(Mark::PromptStart);
+        sh.type_line(exit_3());
+        sh.expect(Mark::Executed);
+        assert_eq!(sh.next_finished(), Some(3), "{name}: {}", sh.text());
     }
 }
 

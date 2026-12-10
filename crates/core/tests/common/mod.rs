@@ -7,6 +7,20 @@ pub fn tie_children_to_test() {
     INIT.call_once(|| marshell_core::job::tie_children_to_app().expect("could not tie children to the test process"));
 }
 
+/// A process started in a new process group ignores Ctrl+C, and so do its children: a test run under such a parent
+/// (a wrapper that starts cargo) would see no Ctrl+C in its shells. The app is started without one.
+#[allow(dead_code)]
+pub fn allow_ctrl_c_in_children() {
+    #[cfg(windows)]
+    {
+        unsafe extern "system" {
+            fn SetConsoleCtrlHandler(handler: *const std::ffi::c_void, add: i32) -> i32;
+        }
+        // SAFETY: a null handler with FALSE only clears this process's ignore-Ctrl+C flag, which children inherit.
+        unsafe { SetConsoleCtrlHandler(std::ptr::null(), 0) };
+    }
+}
+
 #[allow(dead_code)]
 pub const TOKEN: &str = "test-token";
 #[allow(dead_code)]
