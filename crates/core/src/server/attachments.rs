@@ -64,12 +64,17 @@ pub(crate) fn automount_root(conf: &str) -> Result<String, String> {
 }
 
 /// How a file reference is written for one tab: a path the program in the tab can open.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(crate) enum RefTarget {
     /// Any tab but a WSL one: the Windows path as it is.
     Windows,
-    /// A WSL tab: the path as its distro sees it, a Windows drive under `mount_root`.
-    Distro { name: String, mount_root: String },
+    /// A WSL tab: the path as its distro sees it, a Windows drive under `mount_root`. A file on a drive that
+    /// `drive_is_remote` says is a network drive is skipped.
+    Distro {
+        name: String,
+        mount_root: String,
+        drive_is_remote: fn(char) -> bool,
+    },
     /// A WSL tab for which no file can be written: its distro can't be named, or its drive mount root can't be read or
     /// can't be typed. The sentence says which.
     Refused(String),
@@ -90,17 +95,21 @@ impl RefTarget {
     pub(crate) fn path(&self, path: &std::path::Path) -> Result<std::path::PathBuf, String> {
         let typed = self.distro_path(path)?;
         // What is typed into a WSL prompt holds no control character and no `"`, whatever the path was.
-        if self != &RefTarget::Windows && typed.to_string_lossy().chars().any(|c| c.is_control() || c == '"') {
+        if !matches!(self, RefTarget::Windows) && typed.to_string_lossy().chars().any(|c| c.is_control() || c == '"') {
             return Err(format!("{} can't be typed into a terminal.", path.display()));
         }
         Ok(typed)
     }
 
     fn distro_path(&self, path: &std::path::Path) -> Result<std::path::PathBuf, String> {
-        let (name, mount_root) = match self {
+        let (name, mount_root, drive_is_remote) = match self {
             RefTarget::Windows => return Ok(path.to_path_buf()),
             RefTarget::Refused(why) => return Err(why.clone()),
-            RefTarget::Distro { name, mount_root } => (name, mount_root),
+            RefTarget::Distro {
+                name,
+                mount_root,
+                drive_is_remote,
+            } => (name, mount_root, drive_is_remote),
         };
         let shown = path.display();
         let text = path.to_string_lossy();
@@ -111,13 +120,22 @@ impl RefTarget {
         };
         let plain = std::path::Path::new(&plain);
         if let Some(linux) = crate::wsl::to_linux(name, plain) {
-            // The distro's own files keep their path; a drive goes under the mount root, which `to_linux` spelt `/mnt`.
-            return Ok(if crate::wsl::under_distro(name, plain) {
-                linux
-            } else {
-                format!("{mount_root}{}", &linux[DEFAULT_MOUNT_ROOT.len()..])
+            // The distro's own files keep their path.
+            if crate::wsl::under_distro(name, plain) {
+                return Ok(linux.into());
             }
-            .into());
+            // A drive goes under the mount root, which `to_linux` spelt `/mnt`, unless it is a network drive.
+            let letter = linux[DEFAULT_MOUNT_ROOT.len() + 1..]
+                .chars()
+                .next()
+                .unwrap_or_default()
+                .to_ascii_uppercase();
+            if drive_is_remote(letter) {
+                return Err(format!(
+                    "{shown} is on the network drive {letter}:, which {name} can't open."
+                ));
+            }
+            return Ok(format!("{mount_root}{}", &linux[DEFAULT_MOUNT_ROOT.len()..]).into());
         }
         Err(match crate::wsl::share_distro(&plain.to_string_lossy()) {
             Some(other) if !other.eq_ignore_ascii_case(name) => {
@@ -132,6 +150,23 @@ impl RefTarget {
     }
 }
 
+/// Whether a drive letter names a network drive (a mapped `Z:`), by the drive's type alone: that reads no share, so a
+/// drive whose share is offline answers at once. False off Windows.
+#[cfg(windows)]
+pub(crate) fn drive_is_remote(letter: char) -> bool {
+    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+    // DRIVE_REMOTE, from winbase.h.
+    const DRIVE_REMOTE: u32 = 4;
+    let root: Vec<u16> = format!("{letter}:\\").encode_utf16().chain([0]).collect();
+    // SAFETY: `root` is a NUL-terminated UTF-16 string that outlives the call.
+    unsafe { GetDriveTypeW(root.as_ptr()) == DRIVE_REMOTE }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn drive_is_remote(_letter: char) -> bool {
+    false
+}
+
 /// How the tab's references are written (`RefTarget`). Blocks: a WSL tab with no distro in its profile asks `wsl.exe`
 /// for the default one, and its drive mount root is read once from the distro's share. So async callers go through
 /// `spawn_blocking`.
@@ -143,7 +178,11 @@ pub(crate) fn ref_target(st: &AppState, tab: &str) -> RefTarget {
                 .into(),
         ),
         Some(Some(name)) => match st.wsl_mount_root(tab, &name) {
-            Ok(mount_root) => RefTarget::Distro { name, mount_root },
+            Ok(mount_root) => RefTarget::Distro {
+                name,
+                mount_root,
+                drive_is_remote: st.drive_is_remote_fn(),
+            },
             Err(why) => RefTarget::Refused(why),
         },
     }
@@ -498,7 +537,32 @@ mod tests {
         RefTarget::Distro {
             name: "Ubuntu".into(),
             mount_root: root.into(),
+            drive_is_remote: |_| false,
         }
+    }
+
+    /// A file on a mapped network drive (`Z:`) is skipped with a reason, not typed as `/mnt/z/...`; a local or removable
+    /// drive is typed as before, and the distro's own files and the other skips don't ask about drives.
+    #[test]
+    fn a_wsl_tab_skips_a_file_on_a_network_drive() {
+        let target = RefTarget::Distro {
+            name: "Ubuntu".into(),
+            mount_root: "/mnt".into(),
+            drive_is_remote: |letter| letter == 'Z',
+        };
+        for path in [r"Z:\work\a.txt", r"z:\work\a.txt", r"\\?\Z:\work\a.txt", r"Z:\"] {
+            assert_eq!(
+                typed_as(&target, path).unwrap_err(),
+                format!("{path} is on the network drive Z:, which Ubuntu can't open.")
+            );
+        }
+        assert_eq!(typed_as(&target, r"C:\work\a.txt").as_deref(), Ok("/mnt/c/work/a.txt"));
+        assert_eq!(
+            typed_as(&target, r"\\wsl.localhost\Ubuntu\home\me").as_deref(),
+            Ok("/home/me")
+        );
+        // A Windows tab types the path as it is, whatever the drive.
+        assert!(typed_as(&RefTarget::Windows, r"Z:\work\a.txt").is_ok());
     }
 
     fn typed_as(target: &RefTarget, path: &str) -> Result<String, String> {

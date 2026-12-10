@@ -434,6 +434,8 @@ struct Inner {
     wsl_mount_roots: Mutex<HashMap<String, (String, Result<String, String>)>>,
     /// The default WSL distro's name, for a tab whose profile names none. Tests swap it, so none asks `wsl.exe`.
     default_distro: fn() -> Option<String>,
+    /// Whether a drive letter names a mapped network drive (`GetDriveTypeW`). Tests swap it, so none needs a real one.
+    drive_is_remote: fn(char) -> bool,
     /// The distros that are running now, which the Doctor asks only when a distro holds Marshell's hooks. Tests swap it,
     /// so none runs `wsl.exe`.
     running_distros: fn() -> Vec<String>,
@@ -626,6 +628,7 @@ impl AppState {
             wsl_conf: read_wsl_conf,
             wsl_mount_roots: Mutex::new(HashMap::new()),
             default_distro: crate::wsl::default_distro,
+            drive_is_remote: attachments::drive_is_remote,
             running_distros: running_distros_of_wsl,
             sampler: Mutex::new(crate::diagnostics::perf::Sampler::new()),
             previews: crate::diagnostics::export::Previews::default(),
@@ -958,6 +961,17 @@ impl AppState {
             .expect("with_wsl_conf runs before the state is shared")
             .wsl_conf = read;
         self
+    }
+    /// Swaps how a drive letter is told to be a network drive, so a test needs no real mapped drive. Call it before the
+    /// state is cloned.
+    pub fn with_drive_is_remote(mut self, is_remote: fn(char) -> bool) -> Self {
+        Arc::get_mut(&mut self.0)
+            .expect("with_drive_is_remote runs before the state is shared")
+            .drive_is_remote = is_remote;
+        self
+    }
+    pub(crate) fn drive_is_remote_fn(&self) -> fn(char) -> bool {
+        self.0.drive_is_remote
     }
     /// Swaps how the default WSL distro is named, so a test never asks `wsl.exe`. Call it before the state is cloned.
     pub fn with_default_distro(mut self, lookup: fn() -> Option<String>) -> Self {

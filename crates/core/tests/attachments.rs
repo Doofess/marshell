@@ -359,15 +359,17 @@ fn windir_conf(_distro: &str) -> std::io::Result<String> {
 /// A WSL tab whose program is `capture-input`: the router, the tab and the file its input lands in. The profile
 /// names its distro (`-d Ubuntu`) and `wsl.conf` is read through `conf`, so no test asks `wsl.exe`.
 async fn wsl_tab(s: &Setup, conf: fn(&str) -> std::io::Result<String>) -> (axum::Router, String, std::path::PathBuf) {
-    wsl_tab_of(s, conf, &["-d", "Ubuntu"]).await
+    wsl_tab_of(s, conf, &["-d", "Ubuntu"], |_| false).await
 }
 
-/// `wsl_tab` with `more` after the program's own arguments. A profile that names no distro (`more` empty) has the
-/// default distro looked up, which here finds none, and the distro's own host name is never asked: no test asks `wsl.exe`.
+/// `wsl_tab` with `more` after the program's own arguments, and `remote` telling which drives are network drives. A
+/// profile that names no distro (`more` empty) has the default distro looked up, which here finds none, and the distro's
+/// own host name is never asked: no test asks `wsl.exe`, and none needs a real mapped drive.
 async fn wsl_tab_of(
     s: &Setup,
     conf: fn(&str) -> std::io::Result<String>,
     more: &[&str],
+    remote: fn(char) -> bool,
 ) -> (axum::Router, String, std::path::PathBuf) {
     let log = s.dir.path().join("typed.log");
     let mut command = vec![
@@ -385,6 +387,7 @@ async fn wsl_tab_of(
     )
     .with_wsl_conf(conf)
     .with_default_distro(|| None)
+    .with_drive_is_remote(remote)
     .with_wsl_host(|_| None);
     let app = router(state.clone());
     let body = serde_json::json!({
@@ -520,7 +523,7 @@ const NO_DISTRO: &str = "Marshell can't tell which WSL distro this terminal runs
 #[tokio::test]
 async fn a_drop_into_a_wsl_tab_with_no_distro_is_refused_once() {
     let s = setup();
-    let (app, tab, log) = wsl_tab_of(&s, windir_conf, &[]).await;
+    let (app, tab, log) = wsl_tab_of(&s, windir_conf, &[], |_| false).await;
     let a = file_in(s.dir.path(), "a.txt");
     let b = file_in(s.dir.path(), "b.txt");
     let res = paste_paths(&app, &tab, &[a, b]).await;
@@ -534,7 +537,7 @@ async fn a_drop_into_a_wsl_tab_with_no_distro_is_refused_once() {
 #[tokio::test]
 async fn a_region_for_a_wsl_tab_with_no_distro_is_refused_and_nothing_is_saved() {
     let s = setup();
-    let (app, tab, _log) = wsl_tab_of(&s, windir_conf, &[]).await;
+    let (app, tab, _log) = wsl_tab_of(&s, windir_conf, &[], |_| false).await;
     let res = post_png(&app, &tab, png_body(b"rest")).await;
     assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(body_text(res).await, NO_DISTRO);
@@ -586,6 +589,29 @@ async fn an_unreadable_wsl_conf_refuses_with_its_reason_and_is_read_once() {
         );
     }
     assert_eq!(READS.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+/// A file on a mapped network drive is skipped with its reason, not typed as `/mnt/<drive>/...` (the owner's ruling on
+/// #467). The drive check is faked: every drive is a network drive here, so the test needs no real mapped one.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_file_on_a_network_drive_is_skipped_in_a_wsl_tab() {
+    let s = setup();
+    let (app, tab, log) = wsl_tab_of(&s, windir_conf, &["-d", "Ubuntu"], |_| true).await;
+    let a = file_in(s.dir.path(), "a.txt");
+    let letter = a[..1].to_uppercase();
+    let res = paste_paths(&app, &tab, std::slice::from_ref(&a)).await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body_text(res).await,
+        format!("{a} is on the network drive {letter}:, which Ubuntu can't open.")
+    );
+    // A region's folder is on that drive too: nothing is saved.
+    let res = post_png(&app, &tab, png_body(b"rest")).await;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(!s._home.path().join("attachments").exists());
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(std::fs::read(&log).unwrap_or_default().is_empty());
 }
 
 /// A file without `[automount] root` means `/mnt`, as a missing one does.
