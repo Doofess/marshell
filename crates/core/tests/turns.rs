@@ -695,8 +695,19 @@ async fn a_subagent_wait_in_the_panel_when_it_is_adopted_counts_in_its_row() {
         ] }),
     )
     .await;
-    // Adopted while the main turn waits for two subagents: the row goes on waiting for both.
+    // Adopted while the main turn waits for two subagents: the row goes on waiting for both. A row takes Claude Code's
+    // reports once Claude Code is its foreground harness, here by the watcher's reading of the adopted shell (#478).
     let adopted = adopt_panel(&app).await;
+    let generation = st.registry().generation(&adopted).unwrap();
+    st.registry().set_foreground(
+        &adopted,
+        generation,
+        Some(marshell_protocol::api::Foreground {
+            program: "claude".into(),
+            command_line: None,
+            agent: Some("claude".into()),
+        }),
+    );
     claude(&app, &adopted, subagent("SubagentStop", "a")).await;
     // Well past the 200 ms wait: with `b` still running, nothing has finished.
     tokio::time::sleep(Duration::from_millis(600)).await;

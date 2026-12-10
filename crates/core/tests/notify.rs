@@ -160,6 +160,63 @@ async fn stop_failure_raises_the_error_banner() {
     notifier.abort();
 }
 
+/// #478, the owner's rule 1 of 2026-12-10: Claude Code started in the background of a shell tab at its prompt
+/// (`claude -p … &`) raises no notice: neither the error banner of its failed turn, a Needs you for its permission
+/// prompt, nor its Done.
+#[tokio::test]
+async fn a_harness_in_the_background_of_a_shell_at_its_prompt_raises_no_notice() {
+    let (app, st, got, notifier) = core();
+    st.registry().reserve(
+        "bg",
+        marshell_core::registry::Relaunch {
+            elevated: false,
+            profile_id: "none".into(),
+            agent: None,
+            cwd: String::new(),
+            mode: None,
+            name: "bg".into(),
+            preset: None,
+        },
+    );
+    let away = UiView {
+        window_focused: false,
+        visible_tabs: Vec::new(),
+        main_tab: None,
+    };
+    st.registry().mark("bg", marshell_core::pty::Mark::Executed, &away);
+    st.registry()
+        .mark("bg", marshell_core::pty::Mark::Finished(Some(0)), &away);
+    put_view(&app, false).await;
+    // Let the notifier take its first look, which only records.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let failed = std::fs::read_to_string(format!(
+        "{}/tests/fixtures/claude/2.1.309/StopFailure.json",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap();
+    for body in [
+        serde_json::json!({"hook_event_name": "UserPromptSubmit", "session_id": "bg"}),
+        serde_json::json!({"hook_event_name": "Notification", "session_id": "bg", "notification_type": "permission_prompt"}),
+        serde_json::json!({"hook_event_name": "Stop", "session_id": "bg"}),
+        serde_json::from_str(&failed).unwrap(),
+    ] {
+        let req = base("POST", "/v1/hook")
+            .header("x-marshell-role", "event")
+            .header("x-marshell-agent", "claude")
+            .header("x-marshell-version", "0.0.0")
+            .header("x-marshell-tab", "bg")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        assert_eq!(send(&app, req).await, StatusCode::NO_CONTENT);
+    }
+    let seen = wait_for(&got, 1, Duration::from_secs(2)).await;
+    let row = st.registry().row("bg").unwrap();
+    notifier.abort();
+    assert!(seen.is_empty(), "got {seen:?}");
+    assert_eq!(row.live, None);
+    assert_eq!(row.attention, None);
+}
+
 /// A row that runs a recognised harness, as a launch of one makes it, and the generation of its process.
 fn reserve_recognised(st: &AppState, tab: &str) -> u64 {
     st.registry().reserve(
