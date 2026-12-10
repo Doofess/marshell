@@ -24,7 +24,7 @@ Marshell wants to hold a `marshell send` into a Grok Build tab until its permiss
    - "Followup message" answer: no hook found.
 3. **Hooks alone can't give "card gone" reliably.** They give a sound upper bound only: a card exists only while a tool call is in flight (`PreToolUse` to its `PostToolUse`, `PostToolUseFailure` or `PermissionDenied`, same `toolUseId`). That window is far longer than the card for any slow tool. [V for the order, I for the use]
 4. **Other cards the digits reach fire no hook.** The question card (1-9), the cancel-turn panel (1-4), the feedback modal (1-3) and the MCP elicitation card do not raise `permission_prompt`. Plan approval and diff review do. [V]
-5. **The terminal title is a better "showing and gone" signal than any hook, for the permission card only.** While a permission request is queued, Grok sets the title to include `⚠ Action Required`, and it drops when the queue empties. Marshell reads titles from the PTY already. [V in the mirror; default on; the user can turn it off]
+5. **The terminal title is a better "showing and gone" signal than any hook, for the permission card only.** While a permission request is queued, Grok sets the title to include `⚠ Action Required`, and it drops when the queue empties. Marshell does **not** read the title today: its terminal view registers only an OSC 133 handler (`src/features/terminal/promptMarks.ts:25`) and no `onTitleChange` appears in `src/` (grep); it would be new work, and whether ConPTY passes crossterm's `SetTitle` through unchanged is not checked [I]. [V in the mirror that Grok sets it; default on; the user can turn it off]
 
 ## 1. Which settings file Grok reads hooks from
 
@@ -64,12 +64,12 @@ Source: `xai-grok-shell/src/session/acp_session_impl/tool_calls.rs`, unless name
 | Allow once, always, edits for session | `Allow` | none at the answer. `PostToolUse` (or `PostToolUseFailure`) after the tool finishes | `:1983`, `:1144-1190` |
 | Deny, deny-always | `Reject` | `PermissionDenied` at once (`toolUseId`, `toolName`, `toolInput`); the loop is `PermissionReject`, and the turn ends with `StopCancelled` reason `permission_rejected` | `:1928-1952`; `turn_end_hooks.rs:133`; docs "a declined permission prompt" (`10-hooks.md:104`) |
 | Policy deny | `PolicyDeny` | `PermissionDenied`, no turn end (`ToolLoop::Continue`) | `:1941-1943` |
-| Ctrl+C on the card (`PermissionCancel`) | `Cancelled` | **no `PermissionDenied`**; turn ends with `StopCancelled` reason `permission_cancelled` | `:1955-1963`; `turn_end_hooks.rs:134` |
+| Ctrl+C on the card (`PermissionCancel`) | `Cancelled` | **no `PermissionDenied`**; turn ends with `StopCancelled` reason `permission_cancelled` | `:1955-1963`; `turn_end_hooks.rs:134`; the pager sends `RequestPermissionOutcome::Cancelled` (`xai-grok-pager/src/app/dispatch/permissions.rs:237-257`); that this becomes `PromptOutcome::Cancelled` in the shell is [I] |
 | Followup message typed on the card | `FollowupMessage` | **no hook found** (`ToolLoop::FollowupMessage`, not a turn end); the model gets the message | `:1964-1974`; I that nothing fires |
 | Esc on the options | not an answer: `EscStep::ParkFocus` | **none**; the card stays drawn and pending, keyboard goes to the scrollback, `Tab` or `Space` returns | `xai-grok-pager/src/app/agent_view/key_owner.rs:175-180, 247`; keys at `interactions.rs:30-35` |
 | Turn interrupted while the card shows | requester closed → `Cancelled` | `StopCancelled` `user_interrupt` or `permission_cancelled`; the 1.0.70 docs say an interrupt fires `StopCancelled` and that "`Esc` never cancels a running turn" (`10-hooks.md:569`) | `manager/mod.rs:1369-1371`; V-doc |
 
-   Esc ends nothing: the card is pending, and the keyboard is in the scrollback, so a digit probably does not pick an option [I: `key_owner_when_parked` drops the card from the ranking, `key_owner.rs:~120`]; but nothing in a hook says the card is parked. The hook-side view is unchanged: still no answer. [V]
+   Esc ends nothing: the card is pending, and the keyboard is in the scrollback, so a digit probably does not pick an option [I: `key_owner_when_parked` drops the card from the ranking, `key_owner.rs:125`]; but nothing in a hook says the card is parked. The hook-side view is unchanged: still no answer. [V]
 5. Any answer in the permission queue also removes the card by non-user means, with no hook: the session closing a tool call (`xai-grok-pager/src/app/agent_view/interactions.rs:1058-1112`, `dismiss_resolved_interaction`, `permission_queue.remove`). [V]
 
 ## 4. What else marks the card, besides hooks
@@ -108,12 +108,13 @@ All in the pager (the TUI), which Marshell reads through the PTY.
 
 **What can't be known from hooks**: whether a card is on screen right now; which of the card's options was chosen (only deny shows); whether it is parked; whether a question or cancel-turn card is up; anything for a tab whose hooks did not load (untrusted folder, `/import-claude` marker, hooks disabled, `GROK_HOOK_EVENT` marker lost).
 
-**The better signal from the PTY**: the title's `⚠ Action Required` item gives "permission queue non-empty" and "empty again" with the card's own timing, no hooks, on all three platforms. It misses the other cards, is off if the user changed the title items, and blinks when Grok thinks the window is unfocused. [V]
+**The better signal from the PTY**: the title's `⚠ Action Required` item gives "permission queue non-empty" and "empty again" with the queue's own timing, no hooks, on all three platforms [V that Grok sets it from the queue on every tick: `update_notifications` runs each loop pass and each throttled draw, `app_view.rs:5413`, `event_loop.rs:2314, 2919`; I that the byte reaches Marshell on ConPTY]. It misses the other cards, is off if the user changed the title items, blinks when Grok thinks the window is unfocused, and needs Marshell to start reading titles. [V]
 
 ## Where this changes earlier notes
 
 - `crates/core/src/server/hook.rs:166` comment ("Grok Build runs Claude Code's hooks too"): true for discovery (`discovery.rs:370-375`), with the marker and trust caveats in section 1.
-- `2026-12-10-recognised-side-pane-428.md` (owner's note, in OneDrive): the digit claim at `interactions.rs:91` is confirmed in the mirror; the paste claim at `input.rs:779-795` is confirmed for the non-Windows path.
+- `2026-12-10-recognised-side-pane-428.md` (owner's note, in OneDrive): the digit claim at `interactions.rs:91` is confirmed in the mirror, with two narrowings. A digit past the last option does nothing (`interactions.rs:91-98`: `options.get(idx)` else `Changed`). A non-digit text key typed while the cursor is on a "reject once" row moves focus to the followup text box and is inserted there (`interactions.rs:168-176`); on any other row it is ignored. So text that starts with a letter does not pick an option, and the first digit of a send does, then the card is gone and the rest goes to the prompt. The paste claim at `input.rs:779-795` is confirmed for the non-Windows path.
+- `crates/core/src/agents/claude/hooks.rs:92, 1812` ("Grok Build has no `args`"): the 1.0.70 docs say Grok reads `type`, `command`, `args`, `url`, `timeout` and `env` from a handler (`10-hooks.md:239`, V-doc), so a later build reads `args`. The mirror's own runner reads `inv.args` for the Windows shell path only (`command.rs:178`); I did not check whether the mirror reads a handler's `args` field. Marshell's one-string `command` is safe either way.
 
 ## Not found, and what I searched
 
