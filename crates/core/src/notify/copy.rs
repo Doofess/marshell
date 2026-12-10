@@ -1,11 +1,11 @@
 //! The words of a banner, ported from `src/features/notifications/banner.ts`. A command that a person
-//! must look at is never in a banner: a risky one reads "Needs a careful look." and one that does not
-//! fit on a line is not shown.
+//! must look at is never in a banner: a risky request reads "Needs a careful look.", and a row phrase
+//! names no command (#460).
 
 use super::{Banner, BannerAction};
 use marshell_protocol::api::SessionInfo;
 
-/// The longest permission phrase a banner shows; longer, or with a line break, it says it does not fit.
+/// The longest permission phrase a banner shows; longer, or with a line break, it is cut with "…".
 const PHRASE_MAX: usize = 160;
 
 /// A folder as the webview's `folderKey` (sidebar/labels.ts) keys it: either separator, no case, no trailing
@@ -24,6 +24,9 @@ pub struct Who {
     /// The terminal's folder below its project, when another terminal of the project has the same name in a
     /// different folder; empty otherwise (and at the project's own folder).
     pub folder: String,
+    /// The harness whose status the row shows: the one running in the tab now, else the one it was launched as. None for
+    /// a plain shell.
+    pub harness: Option<String>,
 }
 
 impl Who {
@@ -39,6 +42,7 @@ impl Who {
             name: info.name.clone(),
             project: project.to_string(),
             folder: String::new(),
+            harness: info.harness.clone().or_else(|| info.agent.clone()),
         }
     }
 
@@ -102,14 +106,23 @@ pub fn needs_you(who: &Who, phrase: &str, risky: bool) -> Banner {
     if risky {
         return who.banner(title, "Needs a careful look.".into(), BannerAction::Review);
     }
-    let body = if phrase.chars().count() > PHRASE_MAX || phrase.contains(['\r', '\n']) {
-        "Wants to run a command that does not fit here.".to_string()
-    } else if phrase.is_empty() {
+    let body = if phrase.is_empty() {
         "Needs you".to_string()
     } else {
-        phrase.to_string()
+        fit_phrase(phrase)
     };
     who.banner(title, body, BannerAction::Open)
+}
+
+/// `phrase` on one line of at most `PHRASE_MAX` characters: cut with "…" at its first line break, or where it runs
+/// past the end (the owner's ruling on #460: a long server name is cut).
+fn fit_phrase(phrase: &str) -> String {
+    let line = phrase.split(['\r', '\n']).next().unwrap_or("");
+    if line.len() == phrase.len() && line.chars().count() <= PHRASE_MAX {
+        return line.to_string();
+    }
+    let kept: String = line.chars().take(PHRASE_MAX - 1).collect();
+    format!("{kept}…")
 }
 
 /// A finished turn; `recap` is what the agent last said.
@@ -120,10 +133,15 @@ pub fn done(who: &Who, recap: Option<&str>) -> Banner {
     who.banner(format!("{} is done", who.name), line.to_string(), BannerAction::Open)
 }
 
-/// A session that stopped on an error; `phrase` is why.
+/// A session that stopped on an error; `phrase` is why, the row's line. A line Marshell wrote for the row's harness
+/// reads in sentence case inside the sentence; the harness's own text stays as it is.
 pub fn error(who: &Who, phrase: &str) -> Banner {
     let why = phrase.trim().trim_end_matches('.');
-    let why = if why.is_empty() { "an error" } else { why };
+    let why = if why.is_empty() {
+        "an error"
+    } else {
+        crate::agents::phrase_in_sentence(who.harness.as_deref(), why)
+    };
     who.banner(
         format!("{} stopped", who.name),
         format!("Stopped: {why}."),
@@ -196,6 +214,7 @@ mod tests {
             name: name.into(),
             project: project.into(),
             folder: String::new(),
+            harness: None,
         }
     }
 
@@ -304,9 +323,10 @@ mod tests {
 
     #[test]
     fn a_permission_request_shows_the_row_phrase() {
-        let b = needs_you(&api(), "Wants to run `npm test`", false);
+        // A row phrase standing alone keeps its Title Case (the owner's ruling on #460).
+        let b = needs_you(&api(), "Wants to Run Bash", false);
         assert_eq!(b.title, "api-server needs you");
-        assert_eq!(b.body, "Wants to run `npm test`");
+        assert_eq!(b.body, "Wants to Run Bash");
         assert_eq!(b.meta, "my-app · api-server");
         assert_eq!(b.action, BannerAction::Open);
         assert_eq!(b.tab_id.as_deref(), Some("t3"));
@@ -314,31 +334,40 @@ mod tests {
 
     #[test]
     fn a_question_says_so() {
-        assert_eq!(needs_you(&api(), "Has a question", false).body, "Has a question");
+        assert_eq!(needs_you(&api(), "Has a Question", false).body, "Has a Question");
     }
 
     #[test]
     fn a_risky_request_never_shows_its_command() {
-        let b = needs_you(&api(), "Wants to run `rm -rf node_modules`", true);
+        let b = needs_you(&api(), "Wants to Run Bash", true);
         assert_eq!(b.body, "Needs a careful look.");
         assert_eq!(b.action, BannerAction::Review);
-        assert!(!format!("{} {} {}", b.title, b.body, b.meta).contains("rm -rf"));
+        assert!(!format!("{} {} {}", b.title, b.body, b.meta).contains("Wants to"));
     }
 
+    // The owner's ruling on #460: a server name too long for the banner is cut with "…", and the banner no longer says
+    // a command doesn't fit. A configured MCP server's name is the one part of a phrase that can run long.
     #[test]
-    fn a_permission_phrase_that_does_not_fit_is_not_shown() {
-        let fits = format!("Wants to run `{}`", "x".repeat(160 - "Wants to run ``".len()));
+    fn a_permission_phrase_that_does_not_fit_is_cut() {
+        let fits = format!("Wants to Use {}", "é".repeat(160 - "Wants to Use ".len()));
         assert_eq!(fits.chars().count(), 160);
         assert_eq!(needs_you(&api(), &fits, false).body, fits);
         let long = format!("{fits}x");
+        let cut = format!("Wants to Use {}…", "é".repeat(159 - "Wants to Use ".len()));
+        assert_eq!(cut.chars().count(), 160);
+        assert_eq!(needs_you(&api(), &long, false).body, cut);
+        // A name with a line break is cut at the break, so the banner stays one line.
         assert_eq!(
-            needs_you(&api(), &long, false).body,
-            "Wants to run a command that does not fit here."
+            needs_you(&api(), "Wants to Use my\nserver", false).body,
+            "Wants to Use my…"
         );
         assert_eq!(
-            needs_you(&api(), "Wants to run `cd app\nrm file`", false).body,
-            "Wants to run a command that does not fit here."
+            needs_you(&api(), "Wants to Use my\r\nserver", false).body,
+            "Wants to Use my…"
         );
+        for b in [needs_you(&api(), &long, false), needs_you(&api(), "a\nb", false)] {
+            assert!(!b.body.contains("does not fit"), "{}", b.body);
+        }
     }
 
     #[test]
@@ -356,13 +385,78 @@ mod tests {
         assert_eq!(done(&api(), Some("  \n ")).body, "Done");
     }
 
+    /// `api()` running Claude Code, whose error lines are Marshell's own.
+    fn claude_api() -> Who {
+        Who {
+            harness: Some("claude".into()),
+            ..api()
+        }
+    }
+
     #[test]
     fn an_error_says_what_stopped_it() {
-        let b = error(&api(), "rate limit reached");
+        let b = error(&claude_api(), "Rate Limit Reached");
         assert_eq!(b.title, "api-server stopped");
         assert_eq!(b.body, "Stopped: rate limit reached.");
         assert_eq!(error(&api(), "").body, "Stopped: an error.");
         assert_eq!(error(&api(), "out of credit.").body, "Stopped: out of credit.");
+    }
+
+    // The owner's ruling on #460: a row phrase inside a sentence takes sentence case, names keep their capitals, and
+    // text the harness wrote itself is never recased.
+    #[test]
+    fn a_row_phrase_inside_the_sentence_is_in_sentence_case() {
+        for (phrase, body) in [
+            ("Sign-In Failed", "Stopped: sign-in failed."),
+            ("Claude Is Overloaded", "Stopped: Claude is overloaded."),
+            ("Organization Not Allowed", "Stopped: organization not allowed."),
+            ("Account on Hold", "Stopped: account on hold."),
+            ("Billing Problem", "Stopped: billing problem."),
+            ("Invalid Request", "Stopped: invalid request."),
+            ("Model Not Found", "Stopped: model not found."),
+            ("Server Error", "Stopped: server error."),
+            ("Reply Hit the Output Limit", "Stopped: reply hit the output limit."),
+            ("Cloud Sign-In Failed", "Stopped: cloud sign-in failed."),
+            ("API Error", "Stopped: API error."),
+        ] {
+            assert_eq!(error(&claude_api(), phrase).body, body, "{phrase}");
+        }
+        assert_eq!(
+            error(&claude_api(), "API Error: Something New").body,
+            "Stopped: API Error: Something New."
+        );
+        assert_eq!(error(&claude_api(), "Quota Exceeded").body, "Stopped: Quota Exceeded.");
+    }
+
+    // Review of #460: only the lines Marshell wrote for Claude Code's errors are recased. Antigravity's `error` is its own
+    // text, even when it reads like one of them.
+    #[test]
+    fn only_a_claude_code_row_is_recased() {
+        let tab = |harness: &str| {
+            let mut i = info("C:/w/my-app");
+            i.harness = Some(harness.into());
+            Who::of(&i)
+        };
+        assert_eq!(
+            error(&tab("antigravity"), "Server Error").body,
+            "Stopped: Server Error."
+        );
+        assert_eq!(error(&tab("codex"), "Server Error").body, "Stopped: Server Error.");
+        assert_eq!(error(&tab("claude"), "Server Error").body, "Stopped: server error.");
+        // A tab launched as Claude Code with no harness reported yet is Claude Code's.
+        let mut launched = info("C:/w/my-app");
+        launched.agent = Some("claude".into());
+        assert_eq!(
+            error(&Who::of(&launched), "Server Error").body,
+            "Stopped: server error."
+        );
+        // The harness running now wins over the one launched: Antigravity typed into a Claude Code tab's shell after
+        // Claude Code returned there writes its own text.
+        launched.harness = Some("antigravity".into());
+        assert_eq!(
+            error(&Who::of(&launched), "Server Error").body,
+            "Stopped: Server Error."
+        );
     }
 
     #[test]
@@ -450,9 +544,9 @@ mod tests {
     #[test]
     fn no_line_cheers() {
         let all = [
-            needs_you(&api(), "Has a question", false),
+            needs_you(&api(), "Has a Question", false),
             done(&api(), None),
-            error(&api(), "rate limit reached"),
+            error(&api(), "Rate Limit Reached"),
             stopped(&api()),
             escalation(&api(), 1, true, false),
         ];

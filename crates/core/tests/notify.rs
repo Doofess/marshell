@@ -115,7 +115,8 @@ async fn a_request_in_a_background_window_asks_for_a_banner_a_sound_and_a_flash(
     assert_eq!(seen.len(), 1, "got {seen:?}");
     let banner = seen[0].banner.as_ref().expect("a banner");
     assert_eq!(banner.title, "t1 needs you");
-    assert_eq!(banner.body, "Wants to run `npm test`");
+    // The banner says the row's phrase, which names the tool, never the command (#460).
+    assert_eq!(banner.body, "Wants to Run Bash");
     assert_eq!(banner.tab_id.as_deref(), Some("t1"));
     assert_eq!(seen[0].sound, Some(SoundKind::NeedsYou));
     assert!(seen[0].flash);
@@ -154,7 +155,8 @@ async fn stop_failure_raises_the_error_banner() {
     assert_eq!(seen[0].sound, Some(SoundKind::Error));
     let banner = seen[0].banner.as_ref().expect("a banner");
     assert_eq!(banner.title, "t1 stopped");
-    assert_eq!(banner.body, "Stopped: Sign-in failed.");
+    // The row's "Sign-In Failed" reads in sentence case inside the banner's sentence (the owner's ruling on #460).
+    assert_eq!(banner.body, "Stopped: sign-in failed.");
     notifier.abort();
 }
 

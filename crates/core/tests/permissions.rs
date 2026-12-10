@@ -718,14 +718,16 @@ async fn decision_sets_working_thinking() {
         let (app, st) = app(Duration::from_secs(30));
         let hook = spawn_hook(&app, Some("t1"), bash_request());
         let rid = rid_of(&wait_one(&app).await);
-        assert_eq!(live_of(&st, "t1").state, LiveState::NeedsPermission, "{behavior}");
+        let asking = live_of(&st, "t1");
+        assert_eq!(asking.state, LiveState::NeedsPermission, "{behavior}");
+        assert!(asking.detail.is_some(), "{behavior}: the request's command");
         let body = format!(r#"{{"behavior":"{behavior}"}}"#);
         let (status, _) = post_to(&app, &format!("/v1/permissions/{rid}/decision"), &body).await;
         assert_eq!(status, StatusCode::NO_CONTENT);
         let after = live_of(&st, "t1");
         assert_eq!(
-            (after.state, after.phrase.as_str()),
-            (LiveState::Working, "Thinking"),
+            (after.state, after.phrase.as_str(), after.detail),
+            (LiveState::Working, "Thinking", None),
             "{behavior}"
         );
         assert_eq!(hook.await.unwrap().0, StatusCode::OK);
@@ -1013,7 +1015,11 @@ async fn an_antigravity_risky_request_in_bypass_waits_for_the_card() {
     assert_eq!(views[0].always_rule, None);
     let live = live_of(&st, "a1");
     assert_eq!(live.state, LiveState::NeedsPermission);
-    assert!(live.phrase.contains(RISKY), "{}", live.phrase);
+    // The row names no command; the lane reads it from `detail`.
+    assert_eq!(
+        (live.phrase.as_str(), live.detail.as_deref()),
+        ("Wants to Run Command", Some(RISKY))
+    );
     decide(&app, &rid_of(&entry), r#"{"behavior":"deny"}"#).await;
     assert_eq!(hook.await.unwrap().0, StatusCode::OK);
 }

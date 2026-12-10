@@ -557,6 +557,7 @@ fn a_tab_whose_harness_waits_on_the_person_is_refused() {
             Some(LiveStatus {
                 state,
                 phrase: String::new(),
+                detail: None,
                 since_ms: 1,
                 recap: None,
                 model: None,

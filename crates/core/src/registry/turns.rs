@@ -106,6 +106,7 @@ mod tests {
         LiveStatus {
             state,
             phrase: String::new(),
+            detail: None,
             since_ms,
             recap: None,
             model: None,

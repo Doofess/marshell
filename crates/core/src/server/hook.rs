@@ -1,6 +1,6 @@
 use super::AppState;
 use crate::agents::claude::compact;
-use crate::agents::claude::status::{fold_event, fold_statusline_with_window, mode_of};
+use crate::agents::claude::status::{fold_event_with, fold_statusline_with_window, mode_of};
 use crate::agents::common::Gate;
 use crate::agents::{antigravity, codex};
 use crate::history::recorder::schedule_copy;
@@ -514,16 +514,41 @@ async fn fold_live_with(
             .set_status_note(by, Some(format!("Live status is off for {name}")));
         return;
     }
+    // A Claude Code MCP tool's server is named as configured: its files are read in the same blocking call, before the
+    // registry's lock, so the fold waits on no other call and holds no other lock.
+    let mcp = (agent == "claude")
+        .then(|| crate::agents::claude::status::mcp_tool_of(body))
+        .flatten()
+        .map(|tool| {
+            let project = body
+                .get("cwd")
+                .and_then(serde_json::Value::as_str)
+                .filter(|path| !super::files::refused(path))
+                .map(std::path::PathBuf::from)
+                .filter(|path| path.is_absolute());
+            (tool.to_string(), project)
+        });
     // A cold cache runs `<agent> --version` (inside the distro for a WSL tab, whose agent is not the Windows one): keep
     // that, and the distro lookup, off the async workers.
     let (asker, tab_id) = (st.clone(), tab.to_string());
     let which = agent.to_string();
-    let (version, distro) = tokio::task::spawn_blocking(move || match asker.wsl_distro_of_tab(&tab_id) {
-        Some(distro) => (asker.agent_version_in(&distro, &which), Some(distro)),
-        None => (asker.agent_version(&which, asker.agent_exe_of(&which).as_deref()), None),
+    let (version, distro, server) = tokio::task::spawn_blocking(move || match asker.wsl_distro_of_tab(&tab_id) {
+        // A WSL tab's Claude Code reads its servers inside the distro, which Marshell doesn't: its MCP tools use a tool.
+        Some(distro) => (asker.agent_version_in(&distro, &which), Some(distro), None),
+        None => {
+            let server = mcp.and_then(|(tool, project)| {
+                let roots = super::doctor_ext::windows_roots(&asker)?;
+                asker.0.mcp_names.name(&roots, project.as_deref(), &tool)
+            });
+            (
+                asker.agent_version(&which, asker.agent_exe_of(&which).as_deref()),
+                None,
+                server,
+            )
+        }
     })
     .await
-    .unwrap_or((None, None));
+    .unwrap_or((None, None, None));
     // From here every write names the process the call came from (`Reporter`): a Restart may have come during the wait
     // above, and a call of the process it replaced then writes nothing to the new one's row (#423).
     match gate(version.as_deref()) {
@@ -588,7 +613,7 @@ async fn fold_live_with(
                 // (the next event cancels the hold) never shows Done.
                 let mut done = None;
                 st.registry()
-                    .update_live(by, |prev| match fold_event(prev, body, at_ms) {
+                    .update_live(by, |prev| match fold_event_with(prev, body, at_ms, server.as_deref()) {
                         Some(next) if is_stop(body) && next.state == LiveState::Done => {
                             done = Some(next);
                             None
@@ -722,6 +747,168 @@ mod tests {
             note_in_budget(Some(note()), Duration::from_millis(500), Duration::from_secs(30)),
             Some(note())
         );
+    }
+
+    // Review of #460: the row named an MCP tool's server by the tool name's middle ("Using plugin_gh_github",
+    // "Using claude_ai_Gmail", "Using My_Server"). It names the server as configured, or none when it isn't found.
+    #[tokio::test]
+    async fn an_mcp_tool_names_its_server_as_configured_or_uses_a_tool() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = dir.path().join("user");
+        let cache = dir.path().join("plugcache");
+        let put = |path: &std::path::Path, value: serde_json::Value| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, value.to_string()).unwrap();
+        };
+        put(
+            &user.join(".claude.json"),
+            json!({"mcpServers": {"My Server": {"command": "x"}}}),
+        );
+        put(
+            &user.join(".claude").join("settings.json"),
+            json!({"enabledPlugins": {"gh@mk": true}}),
+        );
+        put(
+            &user.join(".claude").join("plugins").join("installed_plugins.json"),
+            json!({"plugins": {"gh@mk": [{"installPath": cache.to_string_lossy()}]}}),
+        );
+        put(
+            &cache.join(".mcp.json"),
+            json!({"mcpServers": {"github": {"command": "p"}}}),
+        );
+        // The project is a folder of the test's own, so no lookup reads a real one.
+        let work = dir.path().join("work");
+        put(
+            &work.join(".mcp.json"),
+            json!({"mcpServers": {"proj docs": {"command": "d"}}}),
+        );
+        let cwd = work.to_string_lossy().into_owned();
+        let st = AppState::new("test-token".into(), 5555, vec![], dir.path().join("home"), vec![])
+            .with_claude_version(Some("2.1.302".into()))
+            .with_ext_home(user.clone());
+        st.registry().reserve(
+            "a",
+            crate::registry::Relaunch {
+                elevated: false,
+                profile_id: "test".into(),
+                agent: Some("claude".into()),
+                cwd: cwd.clone(),
+                mode: None,
+                name: "A".into(),
+                preset: None,
+            },
+        );
+        let phrase = |st: &AppState| {
+            st.registry().snapshot().sessions[0]
+                .live
+                .as_ref()
+                .map(|l| l.phrase.clone())
+        };
+        for (event, tool, want) in [
+            ("PreToolUse", "mcp__plugin_gh_github__create_issue", "Using github"),
+            ("PreToolUse", "mcp__My_Server__search", "Using My Server"),
+            ("PreToolUse", "mcp__proj_docs__search", "Using proj docs"),
+            ("PreToolUse", "mcp__claude_ai_Gmail__search", "Using a Tool"),
+            (
+                "PermissionRequest",
+                "mcp__plugin_gh_github__create_issue",
+                "Wants to Use github",
+            ),
+            (
+                "PermissionRequest",
+                "mcp__claude_ai_Gmail__search",
+                "Wants to Use a Tool",
+            ),
+        ] {
+            let body = json!({"hook_event_name": event, "tool_name": tool, "tool_input": {}, "cwd": cwd});
+            let role = if event == "PermissionRequest" {
+                HookRole::Permission
+            } else {
+                HookRole::Event
+            };
+            fold_live(&st, "claude", role, "a", &body, 10).await;
+            assert_eq!(phrase(&st).as_deref(), Some(want), "{event} {tool}");
+        }
+    }
+
+    /// A Claude Code tab "a" on `profile`, whose user servers are `servers` (the `mcpServers` and `projects` of
+    /// `~/.claude.json`), and the phrase after one `PreToolUse` of `tool` from `cwd`.
+    async fn mcp_phrase(
+        profiles: Vec<marshell_protocol::api::Profile>,
+        profile_id: &str,
+        claude_json: serde_json::Value,
+        tool: &str,
+        cwd: &str,
+    ) -> Option<String> {
+        let dir = tempfile::tempdir().unwrap();
+        let user = dir.path().join("user");
+        std::fs::create_dir_all(&user).unwrap();
+        std::fs::write(user.join(".claude.json"), claude_json.to_string()).unwrap();
+        let st = AppState::new("test-token".into(), 5555, vec![], dir.path().join("home"), profiles)
+            .with_claude_version(Some("2.1.302".into()))
+            .with_wsl_version(Some("2.1.302".into()))
+            .with_ext_home(user);
+        st.registry().reserve(
+            "a",
+            crate::registry::Relaunch {
+                elevated: false,
+                profile_id: profile_id.into(),
+                agent: Some("claude".into()),
+                cwd: dir.path().to_string_lossy().into_owned(),
+                mode: None,
+                name: "A".into(),
+                preset: None,
+            },
+        );
+        let body = json!({"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": {}, "cwd": cwd});
+        fold_live(&st, "claude", HookRole::Event, "a", &body, 10).await;
+        st.registry().snapshot().sessions[0]
+            .live
+            .as_ref()
+            .map(|l| l.phrase.clone())
+    }
+
+    // Review of #460: a UNC `cwd` never reaches the file system (`files::refused`), so the project's servers aren't
+    // looked for there: its MCP tools use a tool, even when `~/.claude.json` names a server for that share.
+    #[tokio::test]
+    async fn an_mcp_tool_called_from_a_unc_folder_uses_a_tool() {
+        let claude_json = json!({"projects": {"//192.0.2.1/share": {"mcpServers": {"share docs": {"command": "x"}}}}});
+        let phrase = mcp_phrase(
+            vec![],
+            "test",
+            claude_json,
+            "mcp__share_docs__search",
+            r"\\192.0.2.1\share",
+        )
+        .await;
+        assert_eq!(phrase.as_deref(), Some("Using a Tool"));
+    }
+
+    // Review of #460: a WSL tab's Claude Code reads its servers inside the distro, which Marshell doesn't, so the
+    // Windows servers aren't looked up for it: its MCP tools use a tool, even one a Windows server shares a name with.
+    #[tokio::test]
+    async fn an_mcp_tool_in_a_wsl_tab_uses_a_tool() {
+        let profile = marshell_protocol::api::Profile {
+            id: "wsl-ubuntu".into(),
+            name: "Ubuntu".into(),
+            command: vec!["wsl.exe".into(), "-d".into(), "Ubuntu".into()],
+            family: marshell_protocol::api::ShellFamily::Wsl,
+            cwd: None,
+            env: Vec::new(),
+            shell_integration: true,
+            terminal_theme: None,
+            detected: true,
+        };
+        let claude_json = json!({"mcpServers": {"win docs": {"command": "x"}}});
+        let phrase = mcp_phrase(
+            vec![profile],
+            "wsl-ubuntu",
+            claude_json,
+            "mcp__win_docs__search",
+            "/home/me/work",
+        )
+        .await;
+        assert_eq!(phrase.as_deref(), Some("Using a Tool"));
     }
 
     #[tokio::test]
