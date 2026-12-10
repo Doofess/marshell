@@ -214,11 +214,37 @@ pub struct DistroTarget {
 /// Reads a distro's `/etc/wsl.conf` through its share. Tests swap it, so none reads a real distro.
 type WslConfReader = fn(&str) -> std::io::Result<String>;
 
+/// The most of a `wsl.conf` that is read. The file is the distro's own, and it may be a link to something that never ends
+/// (`/dev/zero`).
+const WSL_CONF_CAP: u64 = 64 * 1024;
+
+/// How long a distro's share may take to give its `wsl.conf`, as `wsl::LIST_TIMEOUT` bounds the other WSL calls.
+const WSL_CONF_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// At most `WSL_CONF_CAP` bytes of `reader`, as text.
+fn read_conf_capped(reader: impl std::io::Read) -> std::io::Result<String> {
+    use std::io::Read as _;
+    let mut bytes = Vec::new();
+    reader.take(WSL_CONF_CAP).read_to_end(&mut bytes)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 /// A distro's `/etc/wsl.conf`, through `\\wsl.localhost\<distro>\etc\wsl.conf`. It starts the distro if it is stopped.
 fn read_wsl_conf(distro: &str) -> std::io::Result<String> {
     let path = crate::wsl::to_windows(distro, "/etc/wsl.conf")
         .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
-    Ok(String::from_utf8_lossy(&std::fs::read(path)?).into_owned())
+    read_conf_capped(std::fs::File::open(path)?)
+}
+
+/// `read(distro)` on a thread of its own, for up to `timeout`: a share that doesn't answer is `TimedOut`, and its thread is
+/// left to finish by itself.
+fn read_conf_within(read: WslConfReader, distro: &str, timeout: Duration) -> std::io::Result<String> {
+    let (send, receive) = std::sync::mpsc::channel();
+    let distro = distro.to_string();
+    std::thread::spawn(move || drop(send.send(read(&distro))));
+    receive
+        .recv_timeout(timeout)
+        .unwrap_or_else(|_| Err(std::io::ErrorKind::TimedOut.into()))
 }
 
 /// How long `wsl.exe --list --running` may take.
@@ -402,8 +428,12 @@ struct Inner {
     distro_which: Option<DistroWhich>,
     /// How a distro's `/etc/wsl.conf` is read. Tests swap it.
     wsl_conf: WslConfReader,
-    /// Where each WSL tab's distro mounts the Windows drives, read once per tab: the tab, its distro and the mount root.
-    wsl_mount_roots: Mutex<HashMap<String, (String, String)>>,
+    /// Where each WSL tab's distro mounts the Windows drives, read once per tab: the tab, its distro and the mount root,
+    /// or the sentence that says why there is none (a share that didn't answer is remembered too, so the next request
+    /// doesn't wait again).
+    wsl_mount_roots: Mutex<HashMap<String, (String, Result<String, String>)>>,
+    /// The default WSL distro's name, for a tab whose profile names none. Tests swap it, so none asks `wsl.exe`.
+    default_distro: fn() -> Option<String>,
     /// The distros that are running now, which the Doctor asks only when a distro holds Marshell's hooks. Tests swap it,
     /// so none runs `wsl.exe`.
     running_distros: fn() -> Vec<String>,
@@ -595,6 +625,7 @@ impl AppState {
             distro_which: None,
             wsl_conf: read_wsl_conf,
             wsl_mount_roots: Mutex::new(HashMap::new()),
+            default_distro: crate::wsl::default_distro,
             running_distros: running_distros_of_wsl,
             sampler: Mutex::new(crate::diagnostics::perf::Sampler::new()),
             previews: crate::diagnostics::export::Previews::default(),
@@ -926,6 +957,13 @@ impl AppState {
         Arc::get_mut(&mut self.0)
             .expect("with_wsl_conf runs before the state is shared")
             .wsl_conf = read;
+        self
+    }
+    /// Swaps how the default WSL distro is named, so a test never asks `wsl.exe`. Call it before the state is cloned.
+    pub fn with_default_distro(mut self, lookup: fn() -> Option<String>) -> Self {
+        Arc::get_mut(&mut self.0)
+            .expect("with_default_distro runs before the state is shared")
+            .default_distro = lookup;
         self
     }
     /// Pins the list of running distros, so a test never runs `wsl.exe`. Call it before the state is cloned.
@@ -1370,12 +1408,13 @@ impl AppState {
         if !matches!(profile.family, marshell_protocol::api::ShellFamily::Wsl) {
             return None;
         }
-        Some(crate::wsl::distro_of_argv(&profile.command).or_else(crate::wsl::default_distro))
+        Some(crate::wsl::distro_of_argv(&profile.command).or_else(self.0.default_distro))
     }
     /// Where the WSL tab's distro mounts the Windows drives, from its `wsl.conf` (`attachments::automount_root`), read
-    /// once per tab and distro. `/mnt` when the file is missing or can't be read; only a missing file is remembered, so a
-    /// share that didn't answer is asked again. Blocks on the share.
-    pub(crate) fn wsl_mount_root(&self, tab: &str, distro: &str) -> String {
+    /// once per tab and distro, in at most 8 seconds. `/mnt` when the file is missing or sets no root. A file that can't
+    /// be read (the share didn't answer in time, or failed) or sets a root that can't be typed is not "unset": the answer
+    /// is the sentence that says so, remembered like a root so the next request doesn't wait again. Blocks on the share.
+    pub(crate) fn wsl_mount_root(&self, tab: &str, distro: &str) -> Result<String, String> {
         let remembered = self.0.wsl_mount_roots.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((name, root)) = remembered.get(tab)
             && name == distro
@@ -1383,10 +1422,12 @@ impl AppState {
             return root.clone();
         }
         drop(remembered);
-        let root = match (self.0.wsl_conf)(distro) {
+        let root = match read_conf_within(self.0.wsl_conf, distro, WSL_CONF_TIMEOUT) {
             Ok(conf) => attachments::automount_root(&conf),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => attachments::automount_root(""),
-            Err(_) => return attachments::automount_root(""),
+            Err(_) => Err(format!(
+                "Marshell couldn't read {distro}'s wsl.conf, so it can't tell where {distro} mounts the Windows drives."
+            )),
         };
         self.0
             .wsl_mount_roots
@@ -2370,5 +2411,34 @@ mod tests {
         assert_eq!(st.wsl_distro_of_tab("b"), None);
         assert_eq!(st.wsl_distro_of_tab("c"), None);
         assert_eq!(st.wsl_distro_of_tab("missing"), None);
+    }
+
+    /// A `wsl.conf` that is a link to `/dev/zero` never ends: only the first 64 KiB is read.
+    #[test]
+    fn a_wsl_conf_is_read_up_to_its_cap() {
+        let text = read_conf_capped(std::io::repeat(b'a')).unwrap();
+        assert_eq!(text.len() as u64, WSL_CONF_CAP);
+        assert_eq!(
+            read_conf_capped(&b"[automount]\nroot = /w\n"[..]).unwrap(),
+            "[automount]\nroot = /w\n"
+        );
+    }
+
+    /// A share that doesn't answer is `TimedOut` after the timeout, not a wait for the share.
+    #[test]
+    fn a_share_that_does_not_answer_times_out() {
+        let hangs: WslConfReader = |_| {
+            std::thread::sleep(Duration::from_secs(30));
+            Ok(String::new())
+        };
+        let started = std::time::Instant::now();
+        let err = read_conf_within(hangs, "Ubuntu", Duration::from_millis(50)).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let quick: WslConfReader = |distro| Ok(format!("{distro}'s conf"));
+        assert_eq!(
+            read_conf_within(quick, "Ubuntu", Duration::from_secs(5)).unwrap(),
+            "Ubuntu's conf"
+        );
     }
 }

@@ -323,6 +323,9 @@ pub async fn comments(
     if let Some(why) = comments_refused(&req.text) {
         return (StatusCode::BAD_REQUEST, why).into_response();
     }
+    // How the tab sees files is worked out first, which may wait on a distro's share: none waits between the readiness
+    // check and the typing.
+    let target = ref_target_of(&st, &tab).await;
     let agent = match agent_ready(&st, &tab, &row, &session).await {
         Ok(agent) => agent,
         Err(reason) => return cannot_resume(reason),
@@ -341,7 +344,6 @@ pub async fn comments(
     }
     let folder = paths::attachments_dir(st.home()).join(&tab);
     // The line names the file as the tab's program opens it; where it can't open the folder, nothing is written.
-    let target = ref_target_of(&st, &tab).await;
     if let Err(why) = target.path(&folder) {
         return (StatusCode::UNPROCESSABLE_ENTITY, why).into_response();
     }

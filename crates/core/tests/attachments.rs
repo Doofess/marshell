@@ -359,14 +359,23 @@ fn windir_conf(_distro: &str) -> std::io::Result<String> {
 /// A WSL tab whose program is `capture-input`: the router, the tab and the file its input lands in. The profile
 /// names its distro (`-d Ubuntu`) and `wsl.conf` is read through `conf`, so no test asks `wsl.exe`.
 async fn wsl_tab(s: &Setup, conf: fn(&str) -> std::io::Result<String>) -> (axum::Router, String, std::path::PathBuf) {
+    wsl_tab_of(s, conf, &["-d", "Ubuntu"]).await
+}
+
+/// `wsl_tab` with `more` after the program's own arguments. A profile that names no distro (`more` empty) has the
+/// default distro looked up, which here finds none, and the distro's own host name is never asked: no test asks `wsl.exe`.
+async fn wsl_tab_of(
+    s: &Setup,
+    conf: fn(&str) -> std::io::Result<String>,
+    more: &[&str],
+) -> (axum::Router, String, std::path::PathBuf) {
     let log = s.dir.path().join("typed.log");
-    let command = vec![
+    let mut command = vec![
         env!("CARGO_BIN_EXE_fake-agent").into(),
         "capture-input".into(),
         log.to_string_lossy().into_owned(),
-        "-d".into(),
-        "Ubuntu".into(),
     ];
+    command.extend(more.iter().map(|m| m.to_string()));
     let state = AppState::new(
         TOKEN.into(),
         PORT,
@@ -374,7 +383,9 @@ async fn wsl_tab(s: &Setup, conf: fn(&str) -> std::io::Result<String>) -> (axum:
         s._home.path().to_path_buf(),
         vec![common::family_profile("wsl", command, ShellFamily::Wsl)],
     )
-    .with_wsl_conf(conf);
+    .with_wsl_conf(conf)
+    .with_default_distro(|| None)
+    .with_wsl_host(|_| None);
     let app = router(state.clone());
     let body = serde_json::json!({
         "cols": 80, "rows": 24, "profile_id": "wsl", "cwd": s.dir.path().to_string_lossy(), "agent": null,
@@ -500,4 +511,89 @@ async fn a_drop_of_only_files_the_distro_cant_open_types_nothing_and_says_why() 
     );
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     assert!(std::fs::read(&log).unwrap_or_default().is_empty());
+}
+
+const NO_DISTRO: &str = "Marshell can't tell which WSL distro this terminal runs, so it can't write a file's path the way the terminal sees it.";
+
+/// A WSL tab whose distro can't be named refuses a drop once, as a whole, not once per file.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_drop_into_a_wsl_tab_with_no_distro_is_refused_once() {
+    let s = setup();
+    let (app, tab, log) = wsl_tab_of(&s, windir_conf, &[]).await;
+    let a = file_in(s.dir.path(), "a.txt");
+    let b = file_in(s.dir.path(), "b.txt");
+    let res = paste_paths(&app, &tab, &[a, b]).await;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body_text(res).await, NO_DISTRO);
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(std::fs::read(&log).unwrap_or_default().is_empty());
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_region_for_a_wsl_tab_with_no_distro_is_refused_and_nothing_is_saved() {
+    let s = setup();
+    let (app, tab, _log) = wsl_tab_of(&s, windir_conf, &[]).await;
+    let res = post_png(&app, &tab, png_body(b"rest")).await;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body_text(res).await, NO_DISTRO);
+    assert!(!s._home.path().join("attachments").exists());
+}
+
+/// A mount root with a tab, an escape, a quote or a `$` in it would reach the prompt: refused with the reason.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_mount_root_that_cant_be_typed_refuses_every_route() {
+    let s = setup();
+    let (app, tab, log) = wsl_tab(&s, |_| {
+        Ok("[automount]\nroot = /windir\t# drives here\x1b[201~$(id)\n".into())
+    })
+    .await;
+    let a = file_in(s.dir.path(), "a.txt");
+    for res in [
+        post_png(&app, &tab, png_body(b"rest")).await,
+        paste_paths(&app, &tab, &[a]).await,
+    ] {
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(
+            body_text(res)
+                .await
+                .starts_with("Marshell can't use the drive mount root")
+        );
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(std::fs::read(&log).unwrap_or_default().is_empty());
+}
+
+/// A `wsl.conf` that can't be read is not "unset": the tab is refused with the reason, and the share is not asked again.
+#[cfg(windows)]
+#[tokio::test]
+async fn an_unreadable_wsl_conf_refuses_with_its_reason_and_is_read_once() {
+    static READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let s = setup();
+    let (app, tab, _log) = wsl_tab(&s, |_| {
+        READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Err(std::io::ErrorKind::PermissionDenied.into())
+    })
+    .await;
+    for _ in 0..2 {
+        let res = post_png(&app, &tab, png_body(b"rest")).await;
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            body_text(res).await,
+            "Marshell couldn't read Ubuntu's wsl.conf, so it can't tell where Ubuntu mounts the Windows drives."
+        );
+    }
+    assert_eq!(READS.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+/// A file without `[automount] root` means `/mnt`, as a missing one does.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_wsl_conf_without_a_root_mounts_drives_under_mnt() {
+    let s = setup();
+    let (app, tab, _log) = wsl_tab(&s, |_| Ok("[boot]\nsystemd = true\n".into())).await;
+    let out = saved(post_png(&app, &tab, png_body(b"rest")).await).await;
+    assert_eq!(out.reference, format!("\"{}\"", under("/mnt", &out.path)));
 }

@@ -21,8 +21,12 @@ const PNG_SIGNATURE: [u8; 8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
 const DEFAULT_MOUNT_ROOT: &str = "/mnt";
 
 /// The folder a distro mounts the Windows drives under, from the text of its `/etc/wsl.conf` (`[automount] root`), without
-/// a trailing `/`. `/mnt` when the file sets none or sets one that is no absolute path. The tree's own root is "".
-pub(crate) fn automount_root(conf: &str) -> String {
+/// a trailing `/`. `/mnt` when the file sets none (or an empty one). The tree's own root is "".
+///
+/// The root is typed into the tab's prompt, so one that isn't an absolute path of letters, digits, spaces and `. _ - /`
+/// (no `..`) is refused with the reason, never guessed as `/mnt`: a tab, an escape, a quote, `$` or a backtick in it
+/// would end a paste, close a quote or run something (ADR 0001, the fill route's rule for text typed into a prompt).
+pub(crate) fn automount_root(conf: &str) -> Result<String, String> {
     let mut in_automount = false;
     let mut root = None;
     for line in conf.lines() {
@@ -42,10 +46,20 @@ pub(crate) fn automount_root(conf: &str) -> String {
             root = Some(value.trim().to_string());
         }
     }
-    let usable = |root: &str| root.starts_with('/') && !root.split('/').any(|part| part == "..");
+    let usable = |root: &str| {
+        root.starts_with('/')
+            && !root.split('/').any(|part| part == "..")
+            && root
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/' | ' '))
+    };
     match root {
-        Some(root) if usable(&root) => root.trim_end_matches('/').to_string(),
-        _ => DEFAULT_MOUNT_ROOT.to_string(),
+        None => Ok(DEFAULT_MOUNT_ROOT.to_string()),
+        Some(root) if root.is_empty() => Ok(DEFAULT_MOUNT_ROOT.to_string()),
+        Some(root) if usable(&root) => Ok(root.trim_end_matches('/').to_string()),
+        Some(root) => Err(format!(
+            "Marshell can't use the drive mount root {root:?} in the distro's wsl.conf: it may hold only an absolute path of letters, digits, spaces and . _ - /."
+        )),
     }
 }
 
@@ -56,23 +70,36 @@ pub(crate) enum RefTarget {
     Windows,
     /// A WSL tab: the path as its distro sees it, a Windows drive under `mount_root`.
     Distro { name: String, mount_root: String },
-    /// A WSL tab whose distro Marshell can't name.
-    Unnamed,
+    /// A WSL tab for which no file can be written: its distro can't be named, or its drive mount root can't be read or
+    /// can't be typed. The sentence says which.
+    Refused(String),
 }
 
 impl RefTarget {
+    /// The sentence that says why no file can be written for this tab, when none can.
+    pub(crate) fn refusal(&self) -> Option<&str> {
+        match self {
+            RefTarget::Refused(why) => Some(why),
+            _ => None,
+        }
+    }
+
     /// `path` as the tab's program opens it, or in one plain sentence why it can't: a network share, another distro's
     /// file and a path that isn't a full Windows path are never typed, since the program would find nothing there.
     /// Reads the text only.
     pub(crate) fn path(&self, path: &std::path::Path) -> Result<std::path::PathBuf, String> {
+        let typed = self.distro_path(path)?;
+        // What is typed into a WSL prompt holds no control character and no `"`, whatever the path was.
+        if self != &RefTarget::Windows && typed.to_string_lossy().chars().any(|c| c.is_control() || c == '"') {
+            return Err(format!("{} can't be typed into a terminal.", path.display()));
+        }
+        Ok(typed)
+    }
+
+    fn distro_path(&self, path: &std::path::Path) -> Result<std::path::PathBuf, String> {
         let (name, mount_root) = match self {
             RefTarget::Windows => return Ok(path.to_path_buf()),
-            RefTarget::Unnamed => {
-                return Err(format!(
-                    "Marshell can't tell which WSL distro this terminal runs, so it can't write {} the way the terminal sees it.",
-                    path.display()
-                ));
-            }
+            RefTarget::Refused(why) => return Err(why.clone()),
             RefTarget::Distro { name, mount_root } => (name, mount_root),
         };
         let shown = path.display();
@@ -111,11 +138,14 @@ impl RefTarget {
 pub(crate) fn ref_target(st: &AppState, tab: &str) -> RefTarget {
     match st.wsl_tab(tab) {
         None => RefTarget::Windows,
-        Some(None) => RefTarget::Unnamed,
-        Some(Some(name)) => {
-            let mount_root = st.wsl_mount_root(tab, &name);
-            RefTarget::Distro { name, mount_root }
-        }
+        Some(None) => RefTarget::Refused(
+            "Marshell can't tell which WSL distro this terminal runs, so it can't write a file's path the way the terminal sees it."
+                .into(),
+        ),
+        Some(Some(name)) => match st.wsl_mount_root(tab, &name) {
+            Ok(mount_root) => RefTarget::Distro { name, mount_root },
+            Err(why) => RefTarget::Refused(why),
+        },
     }
 }
 
@@ -124,7 +154,7 @@ pub(crate) async fn ref_target_of(st: &AppState, tab: &str) -> RefTarget {
     let (st, tab) = (st.clone(), tab.to_string());
     tokio::task::spawn_blocking(move || ref_target(&st, &tab))
         .await
-        .unwrap_or(RefTarget::Unnamed)
+        .unwrap_or_else(|_| RefTarget::Refused("Marshell couldn't work out how this terminal sees files.".into()))
 }
 
 /// The agent the session runs now: its harness (`SessionInfo::harness`), the one it was launched as until that returns
@@ -306,6 +336,10 @@ pub async fn paste_paths(
     }
     // What the tab's program can't open is skipped with its reason, before anything touches it: a share is never asked.
     let target = ref_target_of(&st, &tab).await;
+    // A tab no path can be written for says so once, not once per file.
+    if let Some(why) = target.refusal() {
+        return (StatusCode::UNPROCESSABLE_ENTITY, why.to_string()).into_response();
+    }
     let mut typed_paths = Vec::new();
     let mut skipped = Vec::new();
     for path in &req.paths {
@@ -401,22 +435,63 @@ mod tests {
 
     #[test]
     fn the_automount_root_comes_from_wsl_conf_and_is_mnt_when_unset() {
-        assert_eq!(automount_root("[automount]\nroot = /windir/\n"), "/windir");
-        assert_eq!(automount_root("[automount]\r\nroot=/mnt/host\r\n"), "/mnt/host");
+        let root = |conf: &str| automount_root(conf).unwrap();
+        assert_eq!(root("[automount]\nroot = /windir/\n"), "/windir");
+        assert_eq!(root("[automount]\r\nroot=/mnt/host\r\n"), "/mnt/host");
+        assert_eq!(root("[automount]\nroot = /my drives/c_d-1.x\n"), "/my drives/c_d-1.x");
         // Case, spaces, comments and quotes do not matter; a later line wins.
         assert_eq!(
-            automount_root("# note\n[ AutoMount ]\n  ROOT = \"/win\"  # drives\nroot = /drives\n"),
+            root("# note\n[ AutoMount ]\n  ROOT = \"/win\"  # drives\nroot = /drives\n"),
             "/drives"
         );
         // The root of the whole tree makes a drive `/c`.
-        assert_eq!(automount_root("[automount]\nroot = /\n"), "");
-        // Nothing set, another section's `root`, or a root that is no absolute path: /mnt.
-        assert_eq!(automount_root(""), "/mnt");
-        assert_eq!(automount_root("[boot]\nsystemd = true\n"), "/mnt");
-        assert_eq!(automount_root("[user]\nroot = /x\n"), "/mnt");
-        assert_eq!(automount_root("[automount]\nroot = drives\n"), "/mnt");
-        assert_eq!(automount_root("[automount]\nroot = /a/../b\n"), "/mnt");
-        assert_eq!(automount_root("[automount]\nroot =\n"), "/mnt");
+        assert_eq!(root("[automount]\nroot = /\n"), "");
+        // Nothing set (or set empty), or another section's `root`: /mnt.
+        assert_eq!(root(""), "/mnt");
+        assert_eq!(root("[boot]\nsystemd = true\n"), "/mnt");
+        assert_eq!(root("[user]\nroot = /x\n"), "/mnt");
+        assert_eq!(root("[automount]\nroot =\n"), "/mnt");
+    }
+
+    /// The root is typed into the prompt, so one that could end a paste, close a quote or run something is refused, not
+    /// replaced by `/mnt` (the reviewer's finding on #467).
+    #[test]
+    fn a_mount_root_that_cant_be_typed_safely_is_refused_with_the_reason() {
+        for root in [
+            "/windir\t# drives here",
+            "/win\x1b[201~dir",
+            "/win\x03dir",
+            "/win\rdir",
+            "/win\"dir",
+            "/win$HOME",
+            "/win`id`",
+            "/win'dir",
+            "/win;dir",
+            "/win!dir",
+            "/win\u{85}dir",
+            "drives",
+            "/a/../b",
+        ] {
+            let why = automount_root(&format!("[automount]\nroot = {root}\n")).unwrap_err();
+            assert!(
+                why.starts_with("Marshell can't use the drive mount root"),
+                "{root:?} gave {why:?}"
+            );
+            // The sentence itself holds no raw control character, so it can be shown anywhere.
+            assert!(!why.chars().any(char::is_control), "{why:?}");
+        }
+    }
+
+    #[test]
+    fn a_wsl_tab_never_types_a_control_character_or_a_quote() {
+        for path in ["C:\\a\\b\nc.txt", "C:\\a\\b\x1b[201~.txt", "C:\\a\\b\"c.txt"] {
+            assert_eq!(
+                typed_as(&ubuntu("/mnt"), path).unwrap_err(),
+                format!("{path} can't be typed into a terminal.")
+            );
+        }
+        // A Windows tab is unchanged.
+        assert!(typed_as(&RefTarget::Windows, "C:\\a\\b\nc.txt").is_ok());
     }
 
     fn ubuntu(root: &str) -> RefTarget {
@@ -491,10 +566,10 @@ mod tests {
             skipped(r"x\y.txt"),
             r"x\y.txt isn't a full Windows path, so Ubuntu can't open it."
         );
-        assert_eq!(
-            typed_as(&RefTarget::Unnamed, r"C:\x").unwrap_err(),
-            r"Marshell can't tell which WSL distro this terminal runs, so it can't write C:\x the way the terminal sees it."
-        );
+        let refused = RefTarget::Refused("No.".into());
+        assert_eq!(typed_as(&refused, r"C:\x").unwrap_err(), "No.");
+        assert_eq!(refused.refusal(), Some("No."));
+        assert_eq!(ubuntu("/mnt").refusal(), None);
     }
 
     #[test]

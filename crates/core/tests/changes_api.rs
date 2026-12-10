@@ -380,17 +380,23 @@ async fn tree_marks_are_empty_outside_git() {
 /// `typed.log` in `dir`. Claude's version and settings are pinned to scratch values, so no test runs a real `claude`.
 /// With `agent` set the row is that agent's. Waits until the program takes input.
 async fn agent_session(dir: &Path, agent: Option<&str>, mode: &str) -> (AppState, axum::Router, String, PathBuf) {
-    agent_session_in(dir, agent, mode, ShellFamily::Posix, &[]).await
+    agent_session_in(dir, agent, mode, ShellFamily::Posix, &[], windir_conf).await
+}
+
+/// A distro that mounts the Windows drives under `/windir`.
+fn windir_conf(_distro: &str) -> std::io::Result<String> {
+    Ok("[automount]\nroot = /windir\n".into())
 }
 
 /// `agent_session` for a shell of `family`, with `more` after the program's own arguments (a WSL tab's `-d Ubuntu`).
-/// A distro's `wsl.conf` reads as one that mounts the drives under `/windir`, so no test reads a real distro.
+/// A distro's `wsl.conf` is read through `conf`, so no test reads a real distro.
 async fn agent_session_in(
     dir: &Path,
     agent: Option<&str>,
     mode: &str,
     family: ShellFamily,
     more: &[&str],
+    conf: fn(&str) -> std::io::Result<String>,
 ) -> (AppState, axum::Router, String, PathBuf) {
     let log = dir.join("typed.log");
     let home = dir.join("home");
@@ -407,7 +413,7 @@ async fn agent_session_in(
         home.clone(),
         vec![common::family_profile("capture", command, family)],
     )
-    .with_wsl_conf(|_| Ok("[automount]\nroot = /windir\n".into()))
+    .with_wsl_conf(conf)
     .with_claude_version(Some("2.1.302".into()))
     .with_claude_compact_paths(home.join("user"), Vec::new())
     .with_claude_settings(home.join("claude-settings.json"))
@@ -553,6 +559,7 @@ async fn comments_by_file_name_the_file_as_a_wsl_tabs_distro_sees_it() {
         "capture-input-plain",
         ShellFamily::Wsl,
         &["-d", "Ubuntu"],
+        windir_conf,
     )
     .await;
     let res = comments(&app, &tab, "a\nb").await;
@@ -564,6 +571,55 @@ async fn comments_by_file_name_the_file_as_a_wsl_tabs_distro_sees_it() {
     let want = format!("Read my review comments in \"{linux}\"");
     let bytes = common::typed(&log, want.len()).await;
     assert_eq!(String::from_utf8_lossy(&bytes), want);
+}
+
+/// The share is read before the readiness check, so no read sits between that check and the typing (#467): a tab that
+/// is not ready, here one with no agent, has had its `wsl.conf` read by the time the 409 comes.
+#[cfg(windows)]
+#[tokio::test]
+async fn the_comments_route_reads_the_share_before_it_checks_the_agent_is_ready() {
+    static READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let tmp = tempfile::tempdir().unwrap();
+    let (_state, app, tab, _log) = agent_session_in(
+        tmp.path(),
+        None,
+        "capture-input-plain",
+        ShellFamily::Wsl,
+        &["-d", "Ubuntu"],
+        |distro| {
+            READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            windir_conf(distro)
+        },
+    )
+    .await;
+    let res = comments(&app, &tab, "a\nb").await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    assert_eq!(READS.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+/// A mount root that can't be typed is refused with its reason, and nothing is written or typed.
+#[cfg(windows)]
+#[tokio::test]
+async fn comments_by_file_are_refused_for_a_mount_root_that_cant_be_typed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_state, app, tab, log) = agent_session_in(
+        tmp.path(),
+        Some("claude"),
+        "capture-input-plain",
+        ShellFamily::Wsl,
+        &["-d", "Ubuntu"],
+        |_| Ok("[automount]\nroot = /windir\t# drives here\n".into()),
+    )
+    .await;
+    let res = comments(&app, &tab, "a\nb").await;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        String::from_utf8_lossy(&axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap())
+            .starts_with("Marshell can't use the drive mount root")
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(std::fs::read(&log).unwrap_or_default().is_empty());
+    assert!(!tmp.path().join("home/attachments").exists());
 }
 
 #[tokio::test]
