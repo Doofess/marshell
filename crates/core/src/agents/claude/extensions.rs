@@ -418,8 +418,18 @@ fn name_among(servers: &[(String, String)], tool: &str) -> Option<String> {
 }
 
 /// Which files a server list was read from: Claude Code's folder, `~/.claude.json`, the user settings, and the project
-/// folder as `norm` writes it.
+/// folder as `folder_key` writes it.
 type McpKey = (PathBuf, PathBuf, PathBuf, Option<String>);
+
+/// Whether two project folders that differ only in case are one folder: on Windows only.
+const FOLD_CASE: bool = cfg!(windows);
+
+/// A project folder as the server lists are keyed by it: as `norm` writes it where case doesn't count, else the path
+/// as given, so two folders of a case-sensitive file system keep their own lists.
+fn folder_key(project: &Path, fold_case: bool) -> String {
+    let path = project.to_string_lossy();
+    if fold_case { norm(&path) } else { path.into_owned() }
+}
 
 /// At most this many lists are kept. The project is the tool call's `cwd`, so a session that moves through many
 /// subfolders adds one each; past this the lists are dropped and read again as they are asked for.
@@ -445,7 +455,7 @@ impl McpNames {
             roots.claude_dir.clone(),
             roots.claude_json.clone(),
             roots.claude_settings.clone(),
-            project.map(|p| norm(&p.to_string_lossy())),
+            project.map(|p| folder_key(p, FOLD_CASE)),
         );
         let kept = self.0.lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned();
         if let Some(list) = kept
@@ -1364,6 +1374,40 @@ mod tests {
         assert_eq!(names.name(&r, Some(&proj), "mcp__late__t").as_deref(), Some("late"));
         std::fs::remove_file(proj.join(".mcp.json")).unwrap();
         assert_eq!(names.name(&r, Some(&proj), "mcp__late__t"), None);
+    }
+
+    // Review of #460: on Windows two folders that differ only in case are one folder, but elsewhere they are two, each
+    // with its own servers. The key folds case only on Windows, and elsewhere is the path as given.
+    #[test]
+    fn a_folders_case_counts_only_off_windows() {
+        let (upper, lower) = (Path::new("/x/Proj"), Path::new("/x/proj"));
+        assert_ne!(folder_key(upper, false), folder_key(lower, false));
+        assert_eq!(folder_key(upper, false), "/x/Proj");
+        assert_eq!(
+            folder_key(Path::new(r"C:\X\Proj\"), true),
+            folder_key(Path::new("c:/x/proj"), true)
+        );
+        assert_eq!(FOLD_CASE, cfg!(windows));
+    }
+
+    // Off Windows, folders that differ only in case keep their own servers.
+    #[cfg(not(windows))]
+    #[test]
+    fn folders_that_differ_in_case_keep_their_own_servers_off_windows() {
+        let h = fake_home("mcp-cache-case");
+        let r = roots(&h);
+        let (upper, lower) = (h.join("Proj"), h.join("proj"));
+        put(
+            &upper.join(".mcp.json"),
+            &json!({"mcpServers": {"upper": {"command": "x"}}}).to_string(),
+        );
+        put(
+            &lower.join(".mcp.json"),
+            &json!({"mcpServers": {"lower": {"command": "x"}}}).to_string(),
+        );
+        let names = McpNames::default();
+        assert_eq!(names.name(&r, Some(&upper), "mcp__upper__t").as_deref(), Some("upper"));
+        assert_eq!(names.name(&r, Some(&lower), "mcp__lower__t").as_deref(), Some("lower"));
     }
 
     // Each project folder keeps its own servers: a second project's call reads that project's files.

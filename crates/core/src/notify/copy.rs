@@ -24,6 +24,9 @@ pub struct Who {
     /// The terminal's folder below its project, when another terminal of the project has the same name in a
     /// different folder; empty otherwise (and at the project's own folder).
     pub folder: String,
+    /// The harness whose status the row shows: the one running in the tab now, else the one it was launched as. None for
+    /// a plain shell.
+    pub harness: Option<String>,
 }
 
 impl Who {
@@ -39,6 +42,7 @@ impl Who {
             name: info.name.clone(),
             project: project.to_string(),
             folder: String::new(),
+            harness: info.harness.clone().or_else(|| info.agent.clone()),
         }
     }
 
@@ -129,14 +133,14 @@ pub fn done(who: &Who, recap: Option<&str>) -> Banner {
     who.banner(format!("{} is done", who.name), line.to_string(), BannerAction::Open)
 }
 
-/// A session that stopped on an error; `phrase` is why, the row's line, which reads in sentence case inside the
-/// sentence.
+/// A session that stopped on an error; `phrase` is why, the row's line. A line Marshell wrote for the row's harness
+/// reads in sentence case inside the sentence; the harness's own text stays as it is.
 pub fn error(who: &Who, phrase: &str) -> Banner {
     let why = phrase.trim().trim_end_matches('.');
     let why = if why.is_empty() {
         "an error"
     } else {
-        crate::agents::phrase_in_sentence(why)
+        crate::agents::phrase_in_sentence(who.harness.as_deref(), why)
     };
     who.banner(
         format!("{} stopped", who.name),
@@ -210,6 +214,7 @@ mod tests {
             name: name.into(),
             project: project.into(),
             folder: String::new(),
+            harness: None,
         }
     }
 
@@ -380,9 +385,17 @@ mod tests {
         assert_eq!(done(&api(), Some("  \n ")).body, "Done");
     }
 
+    /// `api()` running Claude Code, whose error lines are Marshell's own.
+    fn claude_api() -> Who {
+        Who {
+            harness: Some("claude".into()),
+            ..api()
+        }
+    }
+
     #[test]
     fn an_error_says_what_stopped_it() {
-        let b = error(&api(), "Rate Limit Reached");
+        let b = error(&claude_api(), "Rate Limit Reached");
         assert_eq!(b.title, "api-server stopped");
         assert_eq!(b.body, "Stopped: rate limit reached.");
         assert_eq!(error(&api(), "").body, "Stopped: an error.");
@@ -406,13 +419,37 @@ mod tests {
             ("Cloud Sign-In Failed", "Stopped: cloud sign-in failed."),
             ("API Error", "Stopped: API error."),
         ] {
-            assert_eq!(error(&api(), phrase).body, body, "{phrase}");
+            assert_eq!(error(&claude_api(), phrase).body, body, "{phrase}");
         }
         assert_eq!(
-            error(&api(), "API Error: Something New").body,
+            error(&claude_api(), "API Error: Something New").body,
             "Stopped: API Error: Something New."
         );
-        assert_eq!(error(&api(), "Quota Exceeded").body, "Stopped: Quota Exceeded.");
+        assert_eq!(error(&claude_api(), "Quota Exceeded").body, "Stopped: Quota Exceeded.");
+    }
+
+    // Review of #460: only the lines Marshell wrote for Claude Code's errors are recased. Antigravity's `error` is its own
+    // text, even when it reads like one of them.
+    #[test]
+    fn only_a_claude_code_row_is_recased() {
+        let tab = |harness: &str| {
+            let mut i = info("C:/w/my-app");
+            i.harness = Some(harness.into());
+            Who::of(&i)
+        };
+        assert_eq!(
+            error(&tab("antigravity"), "Server Error").body,
+            "Stopped: Server Error."
+        );
+        assert_eq!(error(&tab("codex"), "Server Error").body, "Stopped: Server Error.");
+        assert_eq!(error(&tab("claude"), "Server Error").body, "Stopped: server error.");
+        // A tab launched as Claude Code with no harness reported yet is Claude Code's.
+        let mut launched = info("C:/w/my-app");
+        launched.agent = Some("claude".into());
+        assert_eq!(
+            error(&Who::of(&launched), "Server Error").body,
+            "Stopped: server error."
+        );
     }
 
     #[test]

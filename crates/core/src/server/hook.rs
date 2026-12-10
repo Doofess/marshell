@@ -776,6 +776,13 @@ mod tests {
             &cache.join(".mcp.json"),
             json!({"mcpServers": {"github": {"command": "p"}}}),
         );
+        // The project is a folder of the test's own, so no lookup reads a real one.
+        let work = dir.path().join("work");
+        put(
+            &work.join(".mcp.json"),
+            json!({"mcpServers": {"proj docs": {"command": "d"}}}),
+        );
+        let cwd = work.to_string_lossy().into_owned();
         let st = AppState::new("test-token".into(), 5555, vec![], dir.path().join("home"), vec![])
             .with_claude_version(Some("2.1.302".into()))
             .with_ext_home(user.clone());
@@ -785,7 +792,7 @@ mod tests {
                 elevated: false,
                 profile_id: "test".into(),
                 agent: Some("claude".into()),
-                cwd: "C:/work".into(),
+                cwd: cwd.clone(),
                 mode: None,
                 name: "A".into(),
                 preset: None,
@@ -800,6 +807,7 @@ mod tests {
         for (event, tool, want) in [
             ("PreToolUse", "mcp__plugin_gh_github__create_issue", "Using github"),
             ("PreToolUse", "mcp__My_Server__search", "Using My Server"),
+            ("PreToolUse", "mcp__proj_docs__search", "Using proj docs"),
             ("PreToolUse", "mcp__claude_ai_Gmail__search", "Using a Tool"),
             (
                 "PermissionRequest",
@@ -812,7 +820,7 @@ mod tests {
                 "Wants to Use a Tool",
             ),
         ] {
-            let body = json!({"hook_event_name": event, "tool_name": tool, "tool_input": {}, "cwd": "C:/work"});
+            let body = json!({"hook_event_name": event, "tool_name": tool, "tool_input": {}, "cwd": cwd});
             let role = if event == "PermissionRequest" {
                 HookRole::Permission
             } else {
@@ -821,6 +829,86 @@ mod tests {
             fold_live(&st, "claude", role, "a", &body, 10).await;
             assert_eq!(phrase(&st).as_deref(), Some(want), "{event} {tool}");
         }
+    }
+
+    /// A Claude Code tab "a" on `profile`, whose user servers are `servers` (the `mcpServers` and `projects` of
+    /// `~/.claude.json`), and the phrase after one `PreToolUse` of `tool` from `cwd`.
+    async fn mcp_phrase(
+        profiles: Vec<marshell_protocol::api::Profile>,
+        profile_id: &str,
+        claude_json: serde_json::Value,
+        tool: &str,
+        cwd: &str,
+    ) -> Option<String> {
+        let dir = tempfile::tempdir().unwrap();
+        let user = dir.path().join("user");
+        std::fs::create_dir_all(&user).unwrap();
+        std::fs::write(user.join(".claude.json"), claude_json.to_string()).unwrap();
+        let st = AppState::new("test-token".into(), 5555, vec![], dir.path().join("home"), profiles)
+            .with_claude_version(Some("2.1.302".into()))
+            .with_wsl_version(Some("2.1.302".into()))
+            .with_ext_home(user);
+        st.registry().reserve(
+            "a",
+            crate::registry::Relaunch {
+                elevated: false,
+                profile_id: profile_id.into(),
+                agent: Some("claude".into()),
+                cwd: dir.path().to_string_lossy().into_owned(),
+                mode: None,
+                name: "A".into(),
+                preset: None,
+            },
+        );
+        let body = json!({"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": {}, "cwd": cwd});
+        fold_live(&st, "claude", HookRole::Event, "a", &body, 10).await;
+        st.registry().snapshot().sessions[0]
+            .live
+            .as_ref()
+            .map(|l| l.phrase.clone())
+    }
+
+    // Review of #460: a UNC `cwd` never reaches the file system (`files::refused`), so the project's servers aren't
+    // looked for there: its MCP tools use a tool, even when `~/.claude.json` names a server for that share.
+    #[tokio::test]
+    async fn an_mcp_tool_called_from_a_unc_folder_uses_a_tool() {
+        let claude_json = json!({"projects": {"//192.0.2.1/share": {"mcpServers": {"share docs": {"command": "x"}}}}});
+        let phrase = mcp_phrase(
+            vec![],
+            "test",
+            claude_json,
+            "mcp__share_docs__search",
+            r"\\192.0.2.1\share",
+        )
+        .await;
+        assert_eq!(phrase.as_deref(), Some("Using a Tool"));
+    }
+
+    // Review of #460: a WSL tab's Claude Code reads its servers inside the distro, which Marshell doesn't, so the
+    // Windows servers aren't looked up for it: its MCP tools use a tool, even one a Windows server shares a name with.
+    #[tokio::test]
+    async fn an_mcp_tool_in_a_wsl_tab_uses_a_tool() {
+        let profile = marshell_protocol::api::Profile {
+            id: "wsl-ubuntu".into(),
+            name: "Ubuntu".into(),
+            command: vec!["wsl.exe".into(), "-d".into(), "Ubuntu".into()],
+            family: marshell_protocol::api::ShellFamily::Wsl,
+            cwd: None,
+            env: Vec::new(),
+            shell_integration: true,
+            terminal_theme: None,
+            detected: true,
+        };
+        let claude_json = json!({"mcpServers": {"win docs": {"command": "x"}}});
+        let phrase = mcp_phrase(
+            vec![profile],
+            "wsl-ubuntu",
+            claude_json,
+            "mcp__win_docs__search",
+            "/home/me/work",
+        )
+        .await;
+        assert_eq!(phrase.as_deref(), Some("Using a Tool"));
     }
 
     #[tokio::test]

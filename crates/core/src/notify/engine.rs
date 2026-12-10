@@ -111,6 +111,7 @@ impl Tab {
                 name: String::new(),
                 project: String::new(),
                 folder: String::new(),
+                harness: None,
             },
             muted: false,
             live: None,
