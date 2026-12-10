@@ -552,6 +552,44 @@ async fn resume_into_a_launched_tabs_leftover_shell_needs_an_attested_prompt() {
     assert_eq!(restarted, Some(true));
 }
 
+/// #450, review Minor 2 of the stage 1 fix round: a Command Prompt tab is refused as Command Prompt (the owner's ruling
+/// 4) before the harness's program is looked up, so a program Marshell's PATH lacks (one an AutoRun script put on the
+/// shell's own PATH) never shows "isn't on PATH", which would say fixing PATH lets Marshell type.
+#[tokio::test]
+async fn resume_in_command_prompt_says_command_prompt_before_the_programs_path() {
+    let f = fixture(vec![cmd()]);
+    let agents = f._home.path().join("agents.json");
+    let mut doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&agents).unwrap()).unwrap();
+    doc["agents"][0]["continue"] = serde_json::json!(["exit", "0"]);
+    std::fs::write(&agents, doc.to_string()).unwrap();
+    let tab = create(&f, "cmd", "plan", serde_json::json!({})).await;
+    let worked = f.work.path().join("worktree");
+    std::fs::create_dir(&worked).unwrap();
+    let worked_text = worked.to_string_lossy().into_owned();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while f.state.registry().harness_running(&tab) != Some(true) {
+        assert!(Instant::now() < deadline, "the harness never ran");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    f.state.registry().report_harness(
+        &tab,
+        marshell_core::registry::HarnessReport::Running {
+            agent: "stand-in",
+            session_id: None,
+            dir: Some(&worked_text),
+        },
+    );
+    let (_, exited) = follow(&f.state, &tab, Duration::from_secs(20)).await;
+    // Once it has exited, the harness's command becomes a bare word on no PATH: a name no real program uses.
+    doc["agents"][0]["commands"] = serde_json::json!(["marshell-absent-450"]);
+    std::fs::write(&agents, doc.to_string()).unwrap();
+    f.state.typist_for_tests().set_allow_input(true).unwrap();
+    let line = f.state.resume_line_for_tests(&tab).await;
+    stop(&f.state, &tab);
+    assert!(exited, "the harness never read as exited");
+    assert_eq!(line, Err(marshell_core::server::TypingRefusal::CommandPrompt));
+}
+
 /// #450, the owner-level criterion: Resume types its line into the shell a supported harness left behind, after a
 /// session in which the person typed into the harness, in Windows PowerShell 5.1 and PowerShell 7 (WSL bash comes with
 /// #450's bash stage). The harness is the stand-in, launched in a tab started with "Allow Marshell to Input" on: in Plan

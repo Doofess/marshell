@@ -94,9 +94,9 @@ pub struct PromptReading {
 
 /// The one process of the shell's tree that is the shell's own start (#411, pinned by #450): Git Bash's `bin\bash.exe`
 /// starts the real shell, `usr\bin\bash.exe`, a moment before its first prompt. Read once, when the core reads the
-/// shell's first attested mark, which comes before any line the shell runs from a prompt: the shell's only direct child
-/// that runs another program file of the shell's own name. Matched later by its pid and its creation time together, so a
-/// program started since, a reused pid or a clock set since can't pass for it.
+/// shell's first attested mark, which comes before any line the shell runs from a prompt: the launcher's only direct
+/// child that runs its own install's `usr\bin\bash.exe`. No other shell has one. Matched later by its pid and its
+/// creation time together, so a program started since, a reused pid or a clock set since can't pass for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OwnStart {
     pub pid: u32,
@@ -1102,16 +1102,17 @@ impl Session {
         }
     }
 
-    /// Pins the shell's own start (`OwnStart`) when the core reads the shell's first attested mark: the shell's only
-    /// direct child that runs another program file of the shell's own name, read now, before any line the shell runs
-    /// from a prompt. Nothing is pinned where the tree or its creation times can't be read, so nothing is exempt there.
+    /// Pins the shell's own start (`OwnStart`) when the core reads the shell's first attested mark: where the shell is
+    /// Git Bash's launcher, its only direct child that runs the same install's `usr\bin\bash.exe` (`own_start_in`), read
+    /// now, before any line the shell runs from a prompt. Nothing is pinned for any other shell, nor where the tree or
+    /// its creation times can't be read, so nothing is exempt there.
     /// Blocking: it reads the process list, under no lock of this session's.
     fn pin_own_start(&self) {
         self.pin_own_start_with(|| self.find_own_start());
     }
 
     /// `pin_own_start` with the tree read by `find`, which runs at the first attested mark alone: a later one finds
-    /// the shell's own children (a background `pwsh` of another install, started from a prompt), never its start. A
+    /// the shell's own children (a background `bash` started from a prompt), never its start. A
     /// write that reads the tab between the two steps finds nothing pinned, and refuses.
     fn pin_own_start_with(&self, find: impl FnOnce() -> Option<OwnStart>) {
         {
@@ -1129,26 +1130,8 @@ impl Session {
     fn find_own_start(&self) -> Option<OwnStart> {
         let root = self.pid?;
         let tree = self.shell_tree()?;
-        let program = crate::profiles::detect::program_name;
-        let root_program = program(&tree.root_exe);
         let root_image = super::image_path(root)?;
-        let mut own = tree.processes.iter().filter(|p| {
-            p.parent == root
-                && program(&p.exe) == root_program
-                && super::image_path(p.pid).is_some_and(|image| {
-                    !image
-                        .to_string_lossy()
-                        .eq_ignore_ascii_case(&root_image.to_string_lossy())
-                })
-        });
-        let found = own.next()?;
-        if own.next().is_some() {
-            return None;
-        }
-        Some(OwnStart {
-            pid: found.pid,
-            started: found.started?,
-        })
+        own_start_in(root, &root_image, &tree, super::image_path)
     }
 
     /// The shell's program and every process it started, and every process those started, each with its parent and when
@@ -1415,6 +1398,48 @@ impl Session {
     pub fn foreground_argv(&self) -> Option<Vec<String>> {
         argv_of(&self.foreground_chain_pids()?)
     }
+}
+
+/// The shell's own start in `tree` (`OwnStart`), where the shell `root` runs `root_image`, with each process's program
+/// file read by `image_of`: Git Bash's launcher alone has one (review Minor 1 of #450's stage 1 fix round), so any
+/// other shell, PowerShell among them, pins nothing and a child of its own name still refuses (the owner's ruling 16).
+/// It is the only direct child that runs `usr\bin\bash.exe` of the launcher's own install (`starts_git_bash`).
+fn own_start_in(
+    root: u32,
+    root_image: &Path,
+    tree: &ShellTree,
+    image_of: impl Fn(u32) -> Option<PathBuf>,
+) -> Option<OwnStart> {
+    git_bash_install(root_image)?;
+    let program = crate::profiles::detect::program_name;
+    let mut own = tree.processes.iter().filter(|p| {
+        p.parent == root
+            && program(&p.exe) == "bash"
+            && image_of(p.pid).is_some_and(|image| starts_git_bash(root_image, &image))
+    });
+    let found = own.next()?;
+    if own.next().is_some() {
+        return None;
+    }
+    Some(OwnStart {
+        pid: found.pid,
+        started: found.started?,
+    })
+}
+
+/// The install folder of Git Bash's launcher, `<install>\bin\bash.exe`, lowercased, or `None` for any other program.
+fn git_bash_install(image: &Path) -> Option<String> {
+    let image = image.to_string_lossy().replace('/', "\\").to_lowercase();
+    image
+        .strip_suffix(r"\bin\bash.exe")
+        .filter(|install| !install.is_empty())
+        .map(String::from)
+}
+
+/// Whether `child` is the shell Git Bash's launcher `root` starts: `usr\bin\bash.exe` of the same install, case aside.
+fn starts_git_bash(root: &Path, child: &Path) -> bool {
+    let child = child.to_string_lossy().replace('/', "\\").to_lowercase();
+    git_bash_install(root).is_some_and(|install| child == format!(r"{install}\usr\bin\bash.exe"))
 }
 
 fn names_of(chain: &[(u32, String)]) -> Vec<String> {
@@ -2036,6 +2061,69 @@ mod tests {
         s.pin_own_start_with(|| Some(first));
         s.pin_own_start_with(|| panic!("read again"));
         assert_eq!(s.command.lock().unwrap().own_start, Some(first));
+    }
+
+    /// #450, review Minor 1 of the stage 1 fix round: only Git Bash's launcher has an own start, its `bin\bash.exe`
+    /// starting `usr\bin\bash.exe` of the same install. A pwsh whose profile started a pwsh of another install, or a
+    /// bash that started another install's bash, pins nothing, so that child refuses a write for as long as it runs
+    /// (the owner's ruling 16).
+    #[test]
+    fn only_git_bashs_launcher_pins_its_own_start() {
+        const ROOT: u32 = 1;
+        let tree = |root_exe: &str, child_exe: &str| ShellTree {
+            root_exe: root_exe.into(),
+            root_started: None,
+            processes: vec![TreeProcess {
+                pid: 8,
+                parent: ROOT,
+                exe: child_exe.into(),
+                started: Some(SystemTime::UNIX_EPOCH),
+            }],
+            others_on_console: Some(0),
+        };
+        let pin = |root: &str, child: &str| {
+            let (root, child) = (PathBuf::from(root), PathBuf::from(child));
+            let image = |pid| (pid == 8).then(|| child.clone());
+            let names = tree(
+                &root.file_name().unwrap().to_string_lossy(),
+                &child.file_name().unwrap().to_string_lossy(),
+            );
+            own_start_in(ROOT, &root, &names, image)
+        };
+        let own = Some(OwnStart {
+            pid: 8,
+            started: SystemTime::UNIX_EPOCH,
+        });
+        assert_eq!(
+            pin(
+                r"C:\Program Files\Git\bin\bash.exe",
+                r"C:\Program Files\Git\usr\bin\bash.exe"
+            ),
+            own
+        );
+        assert_eq!(
+            pin(r"D:\tools\git\BIN\Bash.EXE", r"d:\Tools\Git\usr\bin\bash.exe"),
+            own,
+            "case is no difference"
+        );
+        for (root, child) in [
+            (
+                r"C:\Program Files\PowerShell\7\pwsh.exe",
+                r"C:\Program Files\WindowsApps\Microsoft.PowerShell_7.5.0.0_x64__8wekyb3d8bbwe\pwsh.exe",
+            ),
+            (
+                r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+                r"C:\Windows\SysWOW64\WindowsPowerShell\v1.0\powershell.exe",
+            ),
+            (r"C:\msys64\usr\bin\bash.exe", r"C:\Program Files\Git\bin\bash.exe"),
+            (r"C:\Program Files\Git\bin\bash.exe", r"D:\other\Git\usr\bin\bash.exe"),
+            (
+                r"C:\Program Files\Git\bin\bash.exe",
+                r"C:\Program Files\Git\bin\bash.exe",
+            ),
+        ] {
+            assert_eq!(pin(root, child), None, "{root} -> {child}");
+        }
     }
 
     /// A tab started while "Allow Marshell to Input" was off got no one-shot file: no key goes, and the refusal names the

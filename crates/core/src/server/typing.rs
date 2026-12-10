@@ -10,7 +10,8 @@
 //! - the terminal is a tab with a row (never the shell panel's), and isn't an administrator tab, paused, ended, held (a
 //!   permission request, a question or a harness's own prompt), or running a harness;
 //! - the shell is at its own attested prompt (#434's nonce): the last change of what it does was an attested A; no
-//!   process the shell started still runs but its own start, pinned by its pid and creation time (`OwnStart`; the owner's
+//!   process the shell started still runs but its own start, which only Git Bash's launcher has, pinned by its pid and
+//!   creation time (`OwnStart`; the owner's
 //!   ruling 16: a lost C leaves a program run since at the prompt, and one left in the background, an `ssh.exe &` or a
 //!   `Start-Process -NoNewWindow` REPL, reads the same console input); no process its tree lost (its parent exited)
 //!   shares its console; and its processes can be read (never in a WSL tab, until #450's bash stage);
@@ -519,6 +520,11 @@ pub(super) async fn resume_line(st: &AppState, info: &SessionInfo) -> Result<Str
         doc.profiles.iter().find(|p| p.id == info.profile_id).map(|p| p.family)
     }
     .ok_or(Refusal::NoInput(None))?;
+    // Review Minor 2: a shell Marshell can't type into says so (rulings 3 and 4) before the harness's program is looked
+    // up, so its refusal is never "isn't on PATH", which would say a PATH fix lets Marshell type.
+    if let Some(refusal) = family_refusal(family) {
+        return Err(refusal);
+    }
     let (st, info) = (st.clone(), info.clone());
     tokio::task::spawn_blocking(move || {
         let (word, words) = super::outside::tab_resume_words(&st, &info).map_err(Refusal::NoCommand)?;
@@ -549,21 +555,28 @@ fn absolute_program(word: &str) -> Result<PathBuf, Refusal> {
 /// gone. Only PowerShell takes Marshell's line for now: bash, zsh and fish offer no keys until #450's later stages.
 pub(crate) fn typed_line(family: ShellFamily, dir: &str, program: &Path, words: &[String]) -> Result<String, Refusal> {
     use crate::profiles::detect::powershell_quote;
+    if let Some(refusal) = family_refusal(family) {
+        return Err(refusal);
+    }
+    let mut line = format!(
+        "Microsoft.PowerShell.Management\\Set-Location -LiteralPath {} -ErrorAction Stop; & {}",
+        powershell_quote(dir),
+        powershell_quote(&program.to_string_lossy())
+    );
+    for word in words {
+        line.push(' ');
+        line.push_str(&powershell_quote(word));
+    }
+    Ok(line)
+}
+
+/// Why Marshell has no line for a shell of `family`, each in its own words: Command Prompt never gets one (the owner's
+/// ruling 4), and bash, zsh and fish not until #450's later stages (ruling 3). `None` for PowerShell.
+fn family_refusal(family: ShellFamily) -> Option<Refusal> {
     match family {
-        ShellFamily::PowerShell => {
-            let mut line = format!(
-                "Microsoft.PowerShell.Management\\Set-Location -LiteralPath {} -ErrorAction Stop; & {}",
-                powershell_quote(dir),
-                powershell_quote(&program.to_string_lossy())
-            );
-            for word in words {
-                line.push(' ');
-                line.push_str(&powershell_quote(word));
-            }
-            Ok(line)
-        }
-        ShellFamily::Cmd => Err(Refusal::CommandPrompt),
-        ShellFamily::Posix | ShellFamily::Wsl => Err(Refusal::NotYet),
+        ShellFamily::PowerShell => None,
+        ShellFamily::Cmd => Some(Refusal::CommandPrompt),
+        ShellFamily::Posix | ShellFamily::Wsl => Some(Refusal::NotYet),
     }
 }
 

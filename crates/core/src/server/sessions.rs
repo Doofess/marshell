@@ -976,9 +976,6 @@ fn spawn_failure(error: &anyhow::Error) -> ApiError {
     }
 }
 
-/// The mode a session starts in. A recognised harness has none, whatever was asked or saved (an old launcher saved
-/// one); an agent that runs as administrator always starts in Manual, whatever was asked (slice 6j2 decision 2); a
-/// shell has none; an ordinary start keeps what was asked.
 /// Whether a tab's shell gets the one-shot file Marshell's typed line comes in (#450, `MARSHELL_INPUT_FILE`): only while
 /// "Allow Marshell to Input" is on at the start (`allows`), so a person who never turns it on keeps Ctrl+Shift+F9 to F12.
 /// Only PowerShell's script reads and clears it for now, as it does the nonce: a shell whose script doesn't would hand the
@@ -989,6 +986,9 @@ fn gets_input_file(family: ShellFamily, wsl: bool, allows: bool, elevated: bool)
     family == ShellFamily::PowerShell && !wsl && allows && !elevated
 }
 
+/// The mode a session starts in. A recognised harness has none, whatever was asked or saved (an old launcher saved
+/// one); an agent that runs as administrator always starts in Manual, whatever was asked (slice 6j2 decision 2); a
+/// shell has none; an ordinary start keeps what was asked.
 pub(super) fn launch_mode(elevated: bool, agent: Option<&str>, requested: Option<SessionMode>) -> Option<SessionMode> {
     if recognised(agent).is_some() {
         None
