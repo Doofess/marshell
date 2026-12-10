@@ -450,6 +450,13 @@ mod tests {
             error(&Who::of(&launched), "Server Error").body,
             "Stopped: server error."
         );
+        // The harness running now wins over the one launched: Antigravity typed into a Claude Code tab's shell after
+        // Claude Code returned there writes its own text.
+        launched.harness = Some("antigravity".into());
+        assert_eq!(
+            error(&Who::of(&launched), "Server Error").body,
+            "Stopped: Server Error."
+        );
     }
 
     #[test]

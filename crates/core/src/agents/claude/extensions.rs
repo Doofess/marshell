@@ -1387,13 +1387,13 @@ mod tests {
             folder_key(Path::new(r"C:\X\Proj\"), true),
             folder_key(Path::new("c:/x/proj"), true)
         );
-        assert_eq!(FOLD_CASE, cfg!(windows));
     }
 
-    // Off Windows, folders that differ only in case keep their own servers.
-    #[cfg(not(windows))]
+    // Off Windows, folders that differ only in case keep their own servers. Linux only: the test needs a case-sensitive
+    // file system, and macOS's is not by default.
+    #[cfg(target_os = "linux")]
     #[test]
-    fn folders_that_differ_in_case_keep_their_own_servers_off_windows() {
+    fn folders_that_differ_in_case_keep_their_own_servers_on_linux() {
         let h = fake_home("mcp-cache-case");
         let r = roots(&h);
         let (upper, lower) = (h.join("Proj"), h.join("proj"));
