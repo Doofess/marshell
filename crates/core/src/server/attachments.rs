@@ -10,10 +10,121 @@ use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use marshell_protocol::api::{AttachmentSaved, PastePathsRequest, PasteRequest, SessionInfo, ShellFamily};
+use marshell_protocol::api::{
+    AttachmentSaved, PastePathsRequest, PastePathsSkipped, PasteRequest, SessionInfo, ShellFamily, SkippedPath,
+};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const PNG_SIGNATURE: [u8; 8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+
+/// Where a distro mounts the Windows drives when its `wsl.conf` says nothing.
+const DEFAULT_MOUNT_ROOT: &str = "/mnt";
+
+/// The folder a distro mounts the Windows drives under, from the text of its `/etc/wsl.conf` (`[automount] root`), without
+/// a trailing `/`. `/mnt` when the file sets none or sets one that is no absolute path. The tree's own root is "".
+pub(crate) fn automount_root(conf: &str) -> String {
+    let mut in_automount = false;
+    let mut root = None;
+    for line in conf.lines() {
+        let line = line.trim();
+        if let Some(section) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            in_automount = section.trim().eq_ignore_ascii_case("automount");
+        } else if in_automount && let Some((key, value)) = line.split_once('=') {
+            if key.trim().eq_ignore_ascii_case("root") {
+                // A `#` after a space starts a comment; the value may be quoted.
+                let value = value.split(" #").next().unwrap_or_default().trim();
+                let value = value
+                    .strip_prefix('"')
+                    .and_then(|v| v.strip_suffix('"'))
+                    .unwrap_or(value);
+                root = Some(value.trim().to_string());
+            }
+        }
+    }
+    let usable = |root: &str| root.starts_with('/') && !root.split('/').any(|part| part == "..");
+    match root {
+        Some(root) if usable(&root) => root.trim_end_matches('/').to_string(),
+        _ => DEFAULT_MOUNT_ROOT.to_string(),
+    }
+}
+
+/// How a file reference is written for one tab: a path the program in the tab can open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RefTarget {
+    /// Any tab but a WSL one: the Windows path as it is.
+    Windows,
+    /// A WSL tab: the path as its distro sees it, a Windows drive under `mount_root`.
+    Distro { name: String, mount_root: String },
+    /// A WSL tab whose distro Marshell can't name.
+    Unnamed,
+}
+
+impl RefTarget {
+    /// `path` as the tab's program opens it, or in one plain sentence why it can't: a network share, another distro's
+    /// file and a path that isn't a full Windows path are never typed, since the program would find nothing there.
+    /// Reads the text only.
+    pub(crate) fn path(&self, path: &std::path::Path) -> Result<std::path::PathBuf, String> {
+        let (name, mount_root) = match self {
+            RefTarget::Windows => return Ok(path.to_path_buf()),
+            RefTarget::Unnamed => {
+                return Err(format!(
+                    "Marshell can't tell which WSL distro this terminal runs, so it can't write {} the way the terminal sees it.",
+                    path.display()
+                ));
+            }
+            RefTarget::Distro { name, mount_root } => (name, mount_root),
+        };
+        let shown = path.display();
+        let text = path.to_string_lossy();
+        // The `\\?\` forms name the same files as the plain ones.
+        let plain = match text.strip_prefix(r"\\?\UNC\") {
+            Some(rest) => format!(r"\\{rest}"),
+            None => text.strip_prefix(r"\\?\").unwrap_or(&text).to_string(),
+        };
+        let plain = std::path::Path::new(&plain);
+        if let Some(linux) = crate::wsl::to_linux(name, plain) {
+            // The distro's own files keep their path; a drive goes under the mount root, which `to_linux` spelt `/mnt`.
+            return Ok(if crate::wsl::under_distro(name, plain) {
+                linux
+            } else {
+                format!("{mount_root}{}", &linux[DEFAULT_MOUNT_ROOT.len()..])
+            }
+            .into());
+        }
+        Err(match crate::wsl::share_distro(&plain.to_string_lossy()) {
+            Some(other) if !other.eq_ignore_ascii_case(name) => {
+                format!("{shown} is in the WSL distro {other}, which {name} can't open.")
+            }
+            Some(_) => format!("{shown} isn't a full Windows path, so {name} can't open it."),
+            None if plain.to_string_lossy().starts_with(r"\\") || plain.to_string_lossy().starts_with("//") => {
+                format!("{shown} is on a network share, which {name} can't open.")
+            }
+            None => format!("{shown} isn't a full Windows path, so {name} can't open it."),
+        })
+    }
+}
+
+/// How the tab's references are written (`RefTarget`). Blocks: a WSL tab with no distro in its profile asks `wsl.exe`
+/// for the default one, and its drive mount root is read once from the distro's share. So async callers go through
+/// `spawn_blocking`.
+pub(crate) fn ref_target(st: &AppState, tab: &str) -> RefTarget {
+    match st.wsl_tab(tab) {
+        None => RefTarget::Windows,
+        Some(None) => RefTarget::Unnamed,
+        Some(Some(name)) => {
+            let mount_root = st.wsl_mount_root(tab, &name);
+            RefTarget::Distro { name, mount_root }
+        }
+    }
+}
+
+/// `ref_target` off the async threads.
+pub(crate) async fn ref_target_of(st: &AppState, tab: &str) -> RefTarget {
+    let (st, tab) = (st.clone(), tab.to_string());
+    tokio::task::spawn_blocking(move || ref_target(&st, &tab))
+        .await
+        .unwrap_or(RefTarget::Unnamed)
+}
 
 /// The agent the session runs now: its harness (`SessionInfo::harness`), the one it was launched as until that returns
 /// to its shell, else the one in front of its shell. A tab whose launched agent returned to its shell is a plain shell.
@@ -42,6 +153,11 @@ pub async fn save(State(st): State<AppState>, Path(tab): Path<String>, body: Byt
         .find(|s| s.tab_id == tab)
         .and_then(effective_agent);
     let dir = paths::attachments_dir(st.home()).join(&tab);
+    // The reference is what the tab's program can open. Where it can't open the folder, nothing is saved.
+    let target = ref_target_of(&st, &tab).await;
+    if let Err(why) = target.path(&dir) {
+        return (StatusCode::UNPROCESSABLE_ENTITY, why).into_response();
+    }
     let saved = tokio::task::spawn_blocking(move || save_png(&dir, &body)).await;
     match saved {
         Ok(Ok(path)) => {
@@ -49,7 +165,10 @@ pub async fn save(State(st): State<AppState>, Path(tab): Path<String>, body: Byt
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            let reference = attachment_ref(agent.as_deref(), &path);
+            let reference = match target.path(&path) {
+                Ok(typed) => attachment_ref(agent.as_deref(), &typed),
+                Err(why) => return (StatusCode::UNPROCESSABLE_ENTITY, why).into_response(),
+            };
             Json(AttachmentSaved {
                 name,
                 path: path.to_string_lossy().into_owned(),
@@ -134,7 +253,11 @@ pub async fn paste(State(st): State<AppState>, Path(tab): Path<String>, Json(req
         .iter()
         .find(|s| s.tab_id == tab)
         .and_then(effective_agent);
-    let reference = attachment_ref(agent.as_deref(), &path);
+    let typed = match ref_target_of(&st, &tab).await.path(&path) {
+        Ok(typed) => typed,
+        Err(why) => return (StatusCode::UNPROCESSABLE_ENTITY, why).into_response(),
+    };
+    let reference = attachment_ref(agent.as_deref(), &typed);
     let comment = format!(" {}", req.text);
     let parts: Vec<&str> = if req.text.is_empty() {
         vec![&reference]
@@ -180,19 +303,35 @@ pub async fn paste_paths(
     if let Some(bad) = req.paths.iter().find(|p| !pasteable(p)) {
         return (StatusCode::BAD_REQUEST, format!("{bad} can't be pasted.")).into_response();
     }
+    // What the tab's program can't open is skipped with its reason, before anything touches it: a share is never asked.
+    let target = ref_target_of(&st, &tab).await;
+    let mut typed_paths = Vec::new();
+    let mut skipped = Vec::new();
+    for path in &req.paths {
+        match target.path(std::path::Path::new(path)) {
+            Ok(typed) => typed_paths.push((path.clone(), typed)),
+            Err(reason) => skipped.push(SkippedPath {
+                path: path.clone(),
+                reason,
+            }),
+        }
+    }
+    if typed_paths.is_empty() {
+        let why = skipped.iter().map(|s| s.reason.as_str()).collect::<Vec<_>>().join(" ");
+        return (StatusCode::BAD_REQUEST, why).into_response();
+    }
     // A stat on a slow share can block, so it stays off the async threads.
-    let paths = req.paths.clone();
-    let all_exist = tokio::task::spawn_blocking(move || paths.iter().all(|p| std::fs::metadata(p).is_ok())).await;
+    let exist: Vec<std::path::PathBuf> = typed_paths.iter().map(|(sent, _)| sent.into()).collect();
+    let all_exist = tokio::task::spawn_blocking(move || exist.iter().all(|p| std::fs::metadata(p).is_ok())).await;
     if !all_exist.unwrap_or(false) {
         return (StatusCode::BAD_REQUEST, "That path doesn't exist.").into_response();
     }
     let info = st.registry().snapshot().sessions.into_iter().find(|s| s.tab_id == tab);
     let agent = info.as_ref().and_then(effective_agent);
     let family = shell_family(&st, info.as_ref().map(|i| i.profile_id.as_str()));
-    let references: Vec<String> = req
-        .paths
+    let references: Vec<String> = typed_paths
         .iter()
-        .map(|p| dropped_path_ref(agent.as_deref(), family, std::path::Path::new(p)))
+        .map(|(_, typed)| dropped_path_ref(agent.as_deref(), family, typed))
         .collect();
     // Each path is its own paste, and a space follows each one, so the next drop stays apart.
     let mut pieces: Vec<&str> = Vec::with_capacity(references.len() * 2);
@@ -202,7 +341,11 @@ pub async fn paste_paths(
     }
     st.holds().release_tab(&tab);
     session.write_input(paste_pieces(&pieces, session.bracketed_paste()));
-    StatusCode::NO_CONTENT.into_response()
+    if skipped.is_empty() {
+        StatusCode::NO_CONTENT.into_response()
+    } else {
+        Json(PastePathsSkipped { skipped }).into_response()
+    }
 }
 
 /// The shell family of the session's profile. A session with no known profile runs the default shell.
@@ -253,6 +396,104 @@ mod tests {
             b"\x1b[200~\"a.png\"\x1b[201~\x1b[200~ x.pdf, page 1: hi\x1b[201~".to_vec()
         );
         assert_eq!(paste_pieces(&["\"a.png\"", " hi"], false), b"\"a.png\" hi".to_vec());
+    }
+
+    #[test]
+    fn the_automount_root_comes_from_wsl_conf_and_is_mnt_when_unset() {
+        assert_eq!(automount_root("[automount]\nroot = /windir/\n"), "/windir");
+        assert_eq!(automount_root("[automount]\r\nroot=/mnt/host\r\n"), "/mnt/host");
+        // Case, spaces, comments and quotes do not matter; a later line wins.
+        assert_eq!(
+            automount_root("# note\n[ AutoMount ]\n  ROOT = \"/win\"  # drives\nroot = /drives\n"),
+            "/drives"
+        );
+        // The root of the whole tree makes a drive `/c`.
+        assert_eq!(automount_root("[automount]\nroot = /\n"), "");
+        // Nothing set, another section's `root`, or a root that is no absolute path: /mnt.
+        assert_eq!(automount_root(""), "/mnt");
+        assert_eq!(automount_root("[boot]\nsystemd = true\n"), "/mnt");
+        assert_eq!(automount_root("[user]\nroot = /x\n"), "/mnt");
+        assert_eq!(automount_root("[automount]\nroot = drives\n"), "/mnt");
+        assert_eq!(automount_root("[automount]\nroot = /a/../b\n"), "/mnt");
+        assert_eq!(automount_root("[automount]\nroot =\n"), "/mnt");
+    }
+
+    fn ubuntu(root: &str) -> RefTarget {
+        RefTarget::Distro {
+            name: "Ubuntu".into(),
+            mount_root: root.into(),
+        }
+    }
+
+    fn typed_as(target: &RefTarget, path: &str) -> Result<String, String> {
+        target
+            .path(std::path::Path::new(path))
+            .map(|p| p.to_string_lossy().into_owned())
+    }
+
+    #[test]
+    fn a_windows_tab_types_every_path_as_it_is() {
+        for path in [
+            r"C:\Users\me\a.png",
+            r"\\server\share\x",
+            r"\\wsl.localhost\Ubuntu\home\me",
+        ] {
+            assert_eq!(typed_as(&RefTarget::Windows, path).as_deref(), Ok(path));
+        }
+    }
+
+    #[test]
+    fn a_wsl_tab_types_a_windows_file_under_its_mount_root() {
+        assert_eq!(
+            typed_as(&ubuntu("/mnt"), r"C:\Users\me\.marshell\a.png").as_deref(),
+            Ok("/mnt/c/Users/me/.marshell/a.png")
+        );
+        assert_eq!(
+            typed_as(&ubuntu("/windir"), r"D:\x y\b.txt").as_deref(),
+            Ok("/windir/d/x y/b.txt")
+        );
+        assert_eq!(typed_as(&ubuntu(""), r"C:\x").as_deref(), Ok("/c/x"));
+        assert_eq!(typed_as(&ubuntu("/mnt"), r"\\?\C:\x\y").as_deref(), Ok("/mnt/c/x/y"));
+    }
+
+    #[test]
+    fn a_wsl_tab_types_its_own_distros_file_as_the_distro_sees_it() {
+        for root in ["/mnt", "/windir"] {
+            assert_eq!(
+                typed_as(&ubuntu(root), r"\\wsl.localhost\Ubuntu\home\me\a.txt").as_deref(),
+                Ok("/home/me/a.txt")
+            );
+        }
+        // A file of the distro under its own `/mnt/c` is not a Windows drive, whatever the root says.
+        assert_eq!(
+            typed_as(&ubuntu("/windir"), r"\\wsl$\Ubuntu\mnt\c\x").as_deref(),
+            Ok("/mnt/c/x")
+        );
+    }
+
+    #[test]
+    fn a_wsl_tab_skips_a_file_its_distro_cant_open_and_says_why() {
+        let skipped = |path: &str| typed_as(&ubuntu("/mnt"), path).unwrap_err();
+        assert_eq!(
+            skipped(r"\\server\share\x.txt"),
+            r"\\server\share\x.txt is on a network share, which Ubuntu can't open."
+        );
+        assert_eq!(
+            skipped(r"\\wsl.localhost\Debian\home\me\a.txt"),
+            r"\\wsl.localhost\Debian\home\me\a.txt is in the WSL distro Debian, which Ubuntu can't open."
+        );
+        assert_eq!(
+            skipped(r"\\?\UNC\server\share\x"),
+            r"\\?\UNC\server\share\x is on a network share, which Ubuntu can't open."
+        );
+        assert_eq!(
+            skipped(r"x\y.txt"),
+            r"x\y.txt isn't a full Windows path, so Ubuntu can't open it."
+        );
+        assert_eq!(
+            typed_as(&RefTarget::Unnamed, r"C:\x").unwrap_err(),
+            r"Marshell can't tell which WSL distro this terminal runs, so it can't write C:\x the way the terminal sees it."
+        );
     }
 
     #[test]

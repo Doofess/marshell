@@ -1174,6 +1174,26 @@ pub struct PastePathsRequest {
     pub paths: Vec<String>,
 }
 
+/// POST /v1/sessions/{tab}/paste-paths reply (200) when some of the paths were left out and the others were typed. The
+/// reply is 204 when every path was typed. A WSL tab can't open a file on a network share or in another distro, so those
+/// are never typed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PastePathsSkipped {
+    /// The paths that were not typed, in the order they came, each with the reason.
+    pub skipped: Vec<SkippedPath>,
+}
+
+/// One path a paste left out, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SkippedPath {
+    /// The path as it was sent.
+    pub path: String,
+    /// One plain sentence: why the terminal can't open it.
+    pub reason: String,
+}
+
 /// GET /v1/sessions/{tab}/files reply: the files of the session's project, for quick open.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]

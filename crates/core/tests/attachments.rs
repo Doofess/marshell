@@ -348,3 +348,156 @@ async fn refuses_paths_for_an_unknown_tab() {
     let res = paste_paths(&s.app, "nope", &[s.dir.path().to_string_lossy().into_owned()]).await;
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
 }
+
+// ---- A WSL tab: the references name the distro's paths (#467) ----
+
+/// A distro that mounts the Windows drives under `/windir`.
+fn windir_conf(_distro: &str) -> std::io::Result<String> {
+    Ok("[boot]\nsystemd = true\n[automount]\nroot = /windir/\n".into())
+}
+
+/// A WSL tab whose program is `capture-input`: the router, the tab and the file its input lands in. The profile
+/// names its distro (`-d Ubuntu`) and `wsl.conf` is read through `conf`, so no test asks `wsl.exe`.
+async fn wsl_tab(s: &Setup, conf: fn(&str) -> std::io::Result<String>) -> (axum::Router, String, std::path::PathBuf) {
+    let log = s.dir.path().join("typed.log");
+    let command = vec![
+        env!("CARGO_BIN_EXE_fake-agent").into(),
+        "capture-input".into(),
+        log.to_string_lossy().into_owned(),
+        "-d".into(),
+        "Ubuntu".into(),
+    ];
+    let state = AppState::new(
+        TOKEN.into(),
+        PORT,
+        vec![ORIGIN.into()],
+        s._home.path().to_path_buf(),
+        vec![common::family_profile("wsl", command, ShellFamily::Wsl)],
+    )
+    .with_wsl_conf(conf);
+    let app = router(state.clone());
+    let body = serde_json::json!({
+        "cols": 80, "rows": 24, "profile_id": "wsl", "cwd": s.dir.path().to_string_lossy(), "agent": null,
+    });
+    let res = call(&app, "POST", "/v1/sessions", Some(body)).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(res.into_body(), 1024 * 1024).await.unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let tab = json["tab_id"].as_str().unwrap().to_string();
+    let session = state.session(&tab).unwrap();
+    for _ in 0..200 {
+        if session.bracketed_paste() {
+            return (app, tab, log);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("the program never turned bracketed paste on");
+}
+
+/// `windows` (a path on a drive) as a distro that mounts drives under `root` sees it.
+#[cfg(windows)]
+fn under(root: &str, windows: &str) -> String {
+    let (drive, rest) = windows.split_at(2);
+    format!("{root}/{}{}", drive[..1].to_lowercase(), rest.replace('\\', "/"))
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_dropped_file_is_typed_into_a_wsl_tab_as_the_distro_sees_it() {
+    let s = setup();
+    let (app, tab, log) = wsl_tab(&s, windir_conf).await;
+    let a = file_in(s.dir.path(), "my file.txt");
+    let res = paste_paths(&app, &tab, std::slice::from_ref(&a)).await;
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    let want = format!("\x1b[200~\"{}\"\x1b[201~\x1b[200~ \x1b[201~", under("/windir", &a));
+    let got = common::typed(&log, want.len()).await;
+    assert_eq!(String::from_utf8_lossy(&got), want);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_region_is_saved_with_a_reference_in_the_distros_path_and_pasted_with_it() {
+    let s = setup();
+    let (app, tab, log) = wsl_tab(&s, windir_conf).await;
+    let out = saved(post_png(&app, &tab, png_body(b"rest")).await).await;
+    // The file is where Windows has it; what the agent is told is where the distro has it.
+    assert!(Path::new(&out.path).exists());
+    assert_eq!(out.reference, format!("\"{}\"", under("/windir", &out.path)));
+    let res = paste(&app, &tab, &out.name, "x.pdf, page 1").await;
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    let want = format!("\x1b[200~{}\x1b[201~\x1b[200~ x.pdf, page 1\x1b[201~", out.reference);
+    let got = common::typed(&log, want.len()).await;
+    assert_eq!(String::from_utf8_lossy(&got), want);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_wsl_tab_without_a_wsl_conf_mounts_drives_under_mnt() {
+    let s = setup();
+    let (app, tab, _log) = wsl_tab(&s, |_| Err(std::io::ErrorKind::NotFound.into())).await;
+    let out = saved(post_png(&app, &tab, png_body(b"rest")).await).await;
+    assert_eq!(out.reference, format!("\"{}\"", under("/mnt", &out.path)));
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_wsl_tab_reads_its_wsl_conf_once() {
+    static READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let s = setup();
+    let (app, tab, _log) = wsl_tab(&s, |distro| {
+        assert_eq!(distro, "Ubuntu");
+        READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        windir_conf(distro)
+    })
+    .await;
+    for _ in 0..3 {
+        saved(post_png(&app, &tab, png_body(b"rest")).await).await;
+    }
+    assert_eq!(READS.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_file_the_distro_cant_open_is_skipped_with_its_reason_and_the_rest_is_typed() {
+    let s = setup();
+    let (app, tab, log) = wsl_tab(&s, windir_conf).await;
+    let ok = file_in(s.dir.path(), "ok.txt");
+    let other = r"\\wsl.localhost\Debian\home\me\a.txt".to_string();
+    let net = r"\\server\share\b.txt".to_string();
+    let res = paste_paths(&app, &tab, &[other.clone(), ok.clone(), net.clone()]).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let reply: marshell_protocol::api::PastePathsSkipped = serde_json::from_str(&body_text(res).await).unwrap();
+    let skipped: Vec<(String, String)> = reply.skipped.into_iter().map(|s| (s.path, s.reason)).collect();
+    assert_eq!(
+        skipped,
+        [
+            (
+                other.clone(),
+                format!("{other} is in the WSL distro Debian, which Ubuntu can't open.")
+            ),
+            (
+                net.clone(),
+                format!("{net} is on a network share, which Ubuntu can't open.")
+            ),
+        ]
+    );
+    let want = format!("\x1b[200~\"{}\"\x1b[201~\x1b[200~ \x1b[201~", under("/windir", &ok));
+    let got = common::typed(&log, want.len()).await;
+    assert_eq!(String::from_utf8_lossy(&got), want);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_drop_of_only_files_the_distro_cant_open_types_nothing_and_says_why() {
+    let s = setup();
+    let (app, tab, log) = wsl_tab(&s, windir_conf).await;
+    let net = r"\\server\share\b.txt".to_string();
+    let res = paste_paths(&app, &tab, std::slice::from_ref(&net)).await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body_text(res).await,
+        format!("{net} is on a network share, which Ubuntu can't open.")
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(std::fs::read(&log).unwrap_or_default().is_empty());
+}

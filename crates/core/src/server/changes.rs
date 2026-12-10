@@ -6,7 +6,7 @@
 //! before any git runs; an installed WSL distro's folder is no network folder here (ADR 0008).
 
 use super::AppState;
-use super::attachments::{effective_agent, paste_pieces};
+use super::attachments::{effective_agent, paste_pieces, ref_target_of};
 use super::files::{Root, checkout_above, checkout_of, off_limits, row_of};
 use super::fill::{Busy, NotReady, busy};
 use super::place::{Place, Why, place_of};
@@ -340,12 +340,21 @@ pub async fn comments(
         .into_response();
     }
     let folder = paths::attachments_dir(st.home()).join(&tab);
+    // The line names the file as the tab's program opens it; where it can't open the folder, nothing is written.
+    let target = ref_target_of(&st, &tab).await;
+    if let Err(why) = target.path(&folder) {
+        return (StatusCode::UNPROCESSABLE_ENTITY, why).into_response();
+    }
     let text = req.text;
     let written = tokio::task::spawn_blocking(move || write_comments(&folder, &text)).await;
     let Ok(Ok(path)) = written else {
         return (StatusCode::INTERNAL_SERVER_ERROR, "Couldn't save the comments.").into_response();
     };
-    let line = format!("Read my review comments in {}", attachment_ref(Some(&agent), &path));
+    let typed = match target.path(&path) {
+        Ok(typed) => typed,
+        Err(why) => return (StatusCode::UNPROCESSABLE_ENTITY, why).into_response(),
+    };
+    let line = format!("Read my review comments in {}", attachment_ref(Some(&agent), &typed));
     type_in(&st, &tab, &session, paste_pieces(&[&line], bracketed));
     Json(CommentsReply {
         form: CommentsForm::File,

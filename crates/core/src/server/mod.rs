@@ -211,6 +211,16 @@ pub struct DistroTarget {
     pub bridge: String,
 }
 
+/// Reads a distro's `/etc/wsl.conf` through its share. Tests swap it, so none reads a real distro.
+type WslConfReader = fn(&str) -> std::io::Result<String>;
+
+/// A distro's `/etc/wsl.conf`, through `\\wsl.localhost\<distro>\etc\wsl.conf`. It starts the distro if it is stopped.
+fn read_wsl_conf(distro: &str) -> std::io::Result<String> {
+    let path = crate::wsl::to_windows(distro, "/etc/wsl.conf")
+        .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+    Ok(String::from_utf8_lossy(&std::fs::read(path)?).into_owned())
+}
+
 /// How long `wsl.exe --list --running` may take.
 const RUNNING_LIST_TIMEOUT: Duration = Duration::from_secs(8);
 
@@ -390,6 +400,10 @@ struct Inner {
     /// Which of the words a WSL distro's own PATH has, as a test pins it, in place of asking `wsl.exe`. Returns None for
     /// a distro that doesn't answer.
     distro_which: Option<DistroWhich>,
+    /// How a distro's `/etc/wsl.conf` is read. Tests swap it.
+    wsl_conf: WslConfReader,
+    /// Where each WSL tab's distro mounts the Windows drives, read once per tab: the tab, its distro and the mount root.
+    wsl_mount_roots: Mutex<HashMap<String, (String, String)>>,
     /// The distros that are running now, which the Doctor asks only when a distro holds Marshell's hooks. Tests swap it,
     /// so none runs `wsl.exe`.
     running_distros: fn() -> Vec<String>,
@@ -579,6 +593,8 @@ impl AppState {
             wsl_versions: Mutex::new(HashMap::new()),
             distro_target: None,
             distro_which: None,
+            wsl_conf: read_wsl_conf,
+            wsl_mount_roots: Mutex::new(HashMap::new()),
             running_distros: running_distros_of_wsl,
             sampler: Mutex::new(crate::diagnostics::perf::Sampler::new()),
             previews: crate::diagnostics::export::Previews::default(),
@@ -902,6 +918,14 @@ impl AppState {
         Arc::get_mut(&mut self.0)
             .expect("with_distro_which runs before the state is shared")
             .distro_which = Some(which);
+        self
+    }
+    /// Swaps how a distro's `/etc/wsl.conf` is read, so a test never reads a real distro's share. Call it before the state
+    /// is cloned.
+    pub fn with_wsl_conf(mut self, read: fn(&str) -> std::io::Result<String>) -> Self {
+        Arc::get_mut(&mut self.0)
+            .expect("with_wsl_conf runs before the state is shared")
+            .wsl_conf = read;
         self
     }
     /// Pins the list of running distros, so a test never runs `wsl.exe`. Call it before the state is cloned.
@@ -1332,6 +1356,11 @@ impl AppState {
     }
     /// The WSL distro the tab's shell runs in. None for a tab of any other profile, or an unknown tab.
     pub fn wsl_distro_of_tab(&self, tab: &str) -> Option<String> {
+        self.wsl_tab(tab).flatten()
+    }
+    /// None for a tab of any other profile, or an unknown tab. For a WSL tab, its distro from the profile, else the
+    /// default one (`wsl_distro_of_tab`), which is None when WSL won't say. Never a shell's mark (#432).
+    pub(crate) fn wsl_tab(&self, tab: &str) -> Option<Option<String>> {
         let profile_id = self.registry().profile_of_tab(tab)?;
         let profile = self
             .profiles_snapshot()
@@ -1341,7 +1370,30 @@ impl AppState {
         if !matches!(profile.family, marshell_protocol::api::ShellFamily::Wsl) {
             return None;
         }
-        crate::wsl::distro_of_argv(&profile.command).or_else(crate::wsl::default_distro)
+        Some(crate::wsl::distro_of_argv(&profile.command).or_else(crate::wsl::default_distro))
+    }
+    /// Where the WSL tab's distro mounts the Windows drives, from its `wsl.conf` (`attachments::automount_root`), read
+    /// once per tab and distro. `/mnt` when the file is missing or can't be read; only a missing file is remembered, so a
+    /// share that didn't answer is asked again. Blocks on the share.
+    pub(crate) fn wsl_mount_root(&self, tab: &str, distro: &str) -> String {
+        let remembered = self.0.wsl_mount_roots.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((name, root)) = remembered.get(tab)
+            && name == distro
+        {
+            return root.clone();
+        }
+        drop(remembered);
+        let root = match (self.0.wsl_conf)(distro) {
+            Ok(conf) => attachments::automount_root(&conf),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => attachments::automount_root(""),
+            Err(_) => return attachments::automount_root(""),
+        };
+        self.0
+            .wsl_mount_roots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(tab.to_string(), (distro.to_string(), root.clone()));
+        root
     }
     pub fn insert_session(&self, session: Arc<crate::pty::Session>) {
         self.0

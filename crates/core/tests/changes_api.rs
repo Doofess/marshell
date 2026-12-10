@@ -380,20 +380,34 @@ async fn tree_marks_are_empty_outside_git() {
 /// `typed.log` in `dir`. Claude's version and settings are pinned to scratch values, so no test runs a real `claude`.
 /// With `agent` set the row is that agent's. Waits until the program takes input.
 async fn agent_session(dir: &Path, agent: Option<&str>, mode: &str) -> (AppState, axum::Router, String, PathBuf) {
+    agent_session_in(dir, agent, mode, ShellFamily::Posix, &[]).await
+}
+
+/// `agent_session` for a shell of `family`, with `more` after the program's own arguments (a WSL tab's `-d Ubuntu`).
+/// A distro's `wsl.conf` reads as one that mounts the drives under `/windir`, so no test reads a real distro.
+async fn agent_session_in(
+    dir: &Path,
+    agent: Option<&str>,
+    mode: &str,
+    family: ShellFamily,
+    more: &[&str],
+) -> (AppState, axum::Router, String, PathBuf) {
     let log = dir.join("typed.log");
     let home = dir.join("home");
-    let command = vec![
+    let mut command = vec![
         env!("CARGO_BIN_EXE_fake-agent").into(),
         mode.into(),
         log.to_string_lossy().into_owned(),
     ];
+    command.extend(more.iter().map(|s| s.to_string()));
     let state = AppState::new(
         TOKEN.into(),
         PORT,
         vec![ORIGIN.into()],
         home.clone(),
-        vec![common::family_profile("capture", command, ShellFamily::Posix)],
+        vec![common::family_profile("capture", command, family)],
     )
+    .with_wsl_conf(|_| Ok("[automount]\nroot = /windir\n".into()))
     .with_claude_version(Some("2.1.302".into()))
     .with_claude_compact_paths(home.join("user"), Vec::new())
     .with_claude_settings(home.join("claude-settings.json"))
@@ -525,6 +539,31 @@ async fn comments_go_by_file_when_bracketed_paste_is_off() {
     let bytes = common::typed(&log, want.len()).await;
     assert_eq!(bytes, want.as_bytes());
     assert!(!bytes.contains(&b'\r') && !bytes.contains(&b'\n') && !bytes.contains(&0x1b));
+}
+
+/// In a WSL tab the line that points at the comments file names it as the distro sees it (#467); the reply keeps the
+/// path Windows has it at.
+#[cfg(windows)]
+#[tokio::test]
+async fn comments_by_file_name_the_file_as_a_wsl_tabs_distro_sees_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_state, app, tab, log) = agent_session_in(
+        tmp.path(),
+        Some("claude"),
+        "capture-input-plain",
+        ShellFamily::Wsl,
+        &["-d", "Ubuntu"],
+    )
+    .await;
+    let res = comments(&app, &tab, "a\nb").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let path = json_of(res).await["path"].as_str().unwrap().to_string();
+    assert!(Path::new(&path).is_file(), "{path}");
+    let (drive, rest) = path.split_at(2);
+    let linux = format!("/windir/{}{}", drive[..1].to_lowercase(), rest.replace('\\', "/"));
+    let want = format!("Read my review comments in \"{linux}\"");
+    let bytes = common::typed(&log, want.len()).await;
+    assert_eq!(String::from_utf8_lossy(&bytes), want);
 }
 
 #[tokio::test]
