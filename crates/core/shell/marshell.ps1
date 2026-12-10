@@ -101,6 +101,7 @@ function global:__MarshellAttestPrompt([string]$code) {
 $global:__MarshellInputSeq = 0
 $global:__MarshellInputArmed = $null
 $global:__MarshellOwnReadLine = $null
+$global:__MarshellInReadLine = $false
 
 # Numbers one answer and attests it.
 function global:__MarshellInputReply([string]$state) {
@@ -238,13 +239,15 @@ function global:__MarshellInputAbort {
 }
 
 # Run at every attested prompt, before its A. It binds the keys again, so they are Marshell's whenever the property says
-# so (a later Set-PSReadLineOption -EditMode resets every binding), drops any armed line, and returns the properties.
+# so (a later Set-PSReadLineOption -EditMode resets every binding), drops any armed line at a new prompt, and returns
+# the properties. A prompt drawn again inside the same ReadLine keeps the armed line, which is still on that line: the
+# accept or abort key that follows deals with it (review round 3, Minor 1). Dropped there, it would stay on the prompt.
 # A chord bound to anything but Marshell's own handler, in any table, is left as it is, and the prompt offers no keys.
 # Nothing without the one-shot file: the toggle was off when the tab started.
 function global:__MarshellInputPrompt {
     Set-StrictMode -Off
     if (-not $global:__MarshellInputFile) { return '' }
-    $global:__MarshellInputArmed = $null
+    if (-not $global:__MarshellInReadLine) { $global:__MarshellInputArmed = $null }
     $n = $global:__MarshellNonce
     $e = [char]27
     __MarshellWrapReadLine
@@ -333,7 +336,14 @@ function global:__MarshellWrapReadLine {
             __MarshellInstallPrompt
         }
         $global:__MarshellPrompted = $false
-        $line = & $global:__MarshellReadLine
+        # #450: a prompt drawn while this runs (InvokePrompt, a clock prompt on OnIdle) is the same line's, and keeps
+        # Marshell's armed line (`__MarshellInputPrompt`).
+        $global:__MarshellInReadLine = $true
+        try {
+            $line = & $global:__MarshellReadLine
+        } finally {
+            $global:__MarshellInReadLine = $false
+        }
         # After ReadLine: a native command a key handler ran while the person typed isn't this command's.
         $global:__MarshellExitBefore = $global:LASTEXITCODE
         if ($line -and $line.Trim()) {

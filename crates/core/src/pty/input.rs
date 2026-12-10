@@ -22,6 +22,8 @@ pub const KEY_ABORT: &[u8] = b"\x1b[24;6~";
 pub const READY: &str = "ready";
 pub const INSERTED: &str = "inserted";
 pub const ACCEPTED: &str = "accepted";
+/// The accept key's refusal when the armed line changed: the handler took the line out, so it didn't run.
+pub const CHANGED: &str = "no-changed";
 
 /// Why the shell didn't take Marshell's line (`Session::type_at_prompt`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,7 +43,12 @@ pub enum InputRefusal {
     /// The shell didn't answer the accept key in time (the owner's ruling 5, 2026-12-10). The key may still be in the
     /// console's queue, so the line may have run, or run later; no abort key followed it.
     AcceptUnanswered,
-    /// An attested A or C came between the query and the answer: the shell ran something meanwhile.
+    /// The shell answered the accept key with this refusal after an attested A or C (review round 3, Minor 1), other
+    /// than `no-changed`: its prompt was drawn again or a line ran since the insert, and the answer can't say where
+    /// Marshell's line went, so it may have run. No abort key followed it.
+    AcceptMoved(String),
+    /// An attested A or C came between the query and its answer, or the insert and its answer: the shell ran something
+    /// meanwhile, or drew its prompt again. The accept's answer counts at any epoch (`AcceptMoved`).
     Moved,
     /// The one-shot file couldn't be written.
     Write(String),
@@ -52,7 +59,8 @@ pub enum InputRefusal {
 pub enum Spent {
     /// Its query got no answer, so the shell's seq isn't known: nothing was typed.
     Unanswered,
-    /// Its line ran, or may have: the shell accepted it, or didn't answer the accept key. Its next prompt follows.
+    /// Its line ran, or may have: the shell accepted it, didn't answer the accept key, or refused it after its prompt
+    /// moved (`InputRefusal::AcceptMoved`). Its next prompt follows.
     Used,
     /// Its insert key went, but the line didn't run: the shell refused the insert or didn't answer it (the abort key
     /// followed), or refused the accept key and took the line out itself. No next prompt comes on its own, and after

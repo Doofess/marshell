@@ -23,7 +23,8 @@
 //!                                  the names end at a "-c" word, where a launch line starts
 //!   fake-agent capture-input <f>   read stdin raw, turn bracketed paste on (2004h), append every byte read to <f>
 //!   fake-agent capture-input-plain <f>  like capture-input, but never turns bracketed paste on; prints "plain-ready"
-//!   fake-agent attested-prompt <f> <nonce> [before|after|loud <program> <args> | unoffered | no-run | accept-silent]
+//!   fake-agent attested-prompt <f> <nonce> [before|after|loud <program> <args> | unoffered | no-run | accept-silent |
+//!                                  accept-redrawn <state>]
 //!                                  stand in for a
 //!                                  shell at its own prompt (#411, #450): read stdin raw, print the attested D mark, the
 //!                                  offer of Marshell's input keys and the attested A with <nonce>, print
@@ -34,7 +35,9 @@
 //!                                  it just after that A; with "loud", first run <program> with its output on the
 //!                                  terminal and wait for it to end; with "unoffered", offer no keys; with "no-run",
 //!                                  log an accepted line but print nothing after it; with "accept-silent", run the
-//!                                  line on the accept key without answering it, and log an abort key as "abort"
+//!                                  line on the accept key without answering it, and log an abort key as "abort"; with
+//!                                  "accept-redrawn", draw the prompt again on the accept key, then answer <state>
+//!                                  (running the line on "accepted"), and log an abort key as "abort"
 //!   ssh-marshell-test <ssh args>   a copy under that name stands in for `ssh` (see `fake_ssh`)
 //!   fake-agent hidden <program> <args>  run <program> on a console of its own with no window (Windows'
 //!                                  CREATE_NO_WINDOW), as `Start-Process` runs one in another window; wait for it
@@ -58,6 +61,10 @@ struct InputShell {
     /// `accept-silent`: the accept key runs the armed line without answering, as a shell whose answer is lost, and an
     /// abort key is logged as `abort`.
     silent_accept: bool,
+    /// `accept-redrawn <state>`: the accept key first draws the prompt again (an attested D with no code and the A, as
+    /// PowerShell's `InvokePrompt` does inside one line editor), then answers `<state>`: `accepted` runs the armed line,
+    /// any other answer leaves the line as it is. An abort key is logged as `abort`.
+    redrawn_accept: Option<String>,
     /// The one-shot file (`MARSHELL_INPUT_FILE`).
     file: Option<std::path::PathBuf>,
     /// The answers' seq, the last one sent.
@@ -133,6 +140,15 @@ impl InputShell {
                     _ => self.reply(out, "no-file"),
                 }
             }
+            Self::ACCEPT if self.redrawn_accept.is_some() => {
+                self.prompt(out, "D;");
+                let state = self.redrawn_accept.clone().unwrap_or_default();
+                let armed = self.armed.take();
+                self.reply(out, &state);
+                if state == "accepted" && armed.as_deref() == Some(self.line.as_str()) {
+                    self.run(out, log);
+                }
+            }
             Self::ACCEPT => match self.armed.take() {
                 Some(armed) if armed == self.line => {
                     if self.silent_accept {
@@ -151,7 +167,7 @@ impl InputShell {
                 }
                 None => self.reply(out, "no-armed"),
             },
-            Self::ABORT if self.silent_accept => {
+            Self::ABORT if self.silent_accept || self.redrawn_accept.is_some() => {
                 writeln!(log, "abort").unwrap();
                 log.flush().unwrap();
             }
@@ -640,6 +656,7 @@ fn main() {
                 offered: how != Some("unoffered"),
                 runs: how != Some("no-run"),
                 silent_accept: how == Some("accept-silent"),
+                redrawn_accept: args.get(4).filter(|_| how == Some("accept-redrawn")).cloned(),
                 file: std::env::var_os("MARSHELL_INPUT_FILE").map(std::path::PathBuf::from),
                 ..InputShell::default()
             };

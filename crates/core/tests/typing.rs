@@ -346,6 +346,37 @@ fn an_unanswered_accept_may_have_run_and_is_still_logged_and_noticed() {
     assert_eq!(tab.typed_after(Duration::from_millis(500)), ran());
 }
 
+/// Review round 3, Minor 1: the shell draws its prompt again between Marshell's insert and its accept (a clock prompt's
+/// `InvokePrompt`). An accept it then answers `accepted` ran the line: done, logged and noticed. One it refuses, other than
+/// for a changed line, can't say where Marshell's line went: it may have run, and is logged and noticed all the same,
+/// never "the shell isn't at its prompt" with nothing in the log. No abort key follows either.
+#[test]
+fn an_accept_after_the_prompt_was_drawn_again_is_logged_and_noticed() {
+    for (state, want) in [("accepted", Ok(())), ("no-armed", Err(TypingRefusal::PromptMoved))] {
+        let tab = tab_answering_within(
+            |_| vec!["accept-redrawn".to_string(), state.to_string()],
+            false,
+            None,
+            Some(ShellFamily::Posix),
+            None,
+        );
+        let mut notices = tab.st.typed_notices();
+        let (capture, _subscriber) = capture_logs();
+        assert_eq!(
+            tab.st.type_line_for_tests("t1", InputFeature::ResumeHarness, LINE),
+            want,
+            "{state}"
+        );
+        assert_eq!(notices.try_recv().unwrap().line, LINE, "{state}");
+        let text = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
+        let logged = if state == "accepted" { "ran it" } else { "may have run" };
+        assert!(text.contains(logged) && text.contains("t1"), "{state}: {text}");
+        // The stand-in logs `abort` for an abort key: none came.
+        let typed = tab.typed_after(Duration::from_millis(500));
+        assert!(!String::from_utf8_lossy(&typed).contains("abort"), "{state}: {typed:?}");
+    }
+}
+
 /// Review finding 1 of #411: a line that already holds text (a token holder's `/input`, or the person's own half-typed
 /// command) would run with Marshell's line. The shell's own answer says so (`no-buffer`), and nothing goes in.
 #[tokio::test]

@@ -1454,6 +1454,53 @@ fn powershells_accept_key_runs_only_the_armed_line_unchanged() {
     }
 }
 
+/// Review round 3, Minor 1: a prompt drawn again inside the same ReadLine (`InvokePrompt`, as a profile's clock prompt
+/// does on `OnIdle`) between Marshell's insert and its accept or abort keeps the armed line: the accept runs it, and the
+/// abort takes it out. Dropping it there left Marshell's line on the prompt for the person's held keys to join. The
+/// redraw is bound to Ctrl+Shift+F8 here, so it comes exactly between the keys.
+#[cfg(windows)]
+#[test]
+fn powershell_keeps_the_armed_line_when_its_prompt_is_drawn_again() {
+    const INSERT: &[u8] = b"\x1b[21;6~";
+    const ACCEPT: &[u8] = b"\x1b[23;6~";
+    const ABORT: &[u8] = b"\x1b[24;6~";
+    const REDRAW: &[u8] = b"\x1b[19;6~";
+    let reply = |seq: u64, state: &str| Mark::InputReply {
+        seq,
+        state: state.into(),
+    };
+    let redraw = "Set-PSReadLineKeyHandler -Chord 'Ctrl+Shift+F8' \
+                  -ScriptBlock { [Microsoft.PowerShell.PSConsoleReadLine]::InvokePrompt() }\n";
+    for name in powershells() {
+        let (mut sh, _st, _home) = input_pwsh(name, redraw, None);
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        let file = sh.input_file();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        // Insert, the prompt drawn again, then abort: the line is taken out.
+        let (line, out) = marker_line("aborted");
+        std::fs::write(&file, format!("1\n{line}")).unwrap();
+        sh.session.write_input(INSERT.to_vec());
+        sh.expect(reply(1, "inserted"));
+        sh.session.write_input(REDRAW.to_vec());
+        sh.expect(Mark::PromptStart);
+        sh.session.write_input(ABORT.to_vec());
+        sh.expect(reply(2, "aborted"));
+        // Insert, the prompt drawn again, then accept: the line runs.
+        let (line, ran) = marker_line("redrawn");
+        std::fs::write(&file, format!("3\n{line}")).unwrap();
+        sh.session.write_input(INSERT.to_vec());
+        sh.expect(reply(3, "inserted"));
+        sh.session.write_input(REDRAW.to_vec());
+        sh.expect(Mark::PromptStart);
+        sh.session.write_input(ACCEPT.to_vec());
+        sh.expect(reply(4, "accepted"));
+        sh.expect_text(&ran);
+        sh.settle();
+        assert!(!sh.text().contains(&out), "{name}: {}", sh.text());
+    }
+}
+
 #[test]
 fn zsh_reports_prompt_running_and_exit() {
     if !command_on_path("zsh") {

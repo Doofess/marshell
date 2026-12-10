@@ -932,11 +932,12 @@ impl Session {
     /// 3. The one-shot file gets the line, and the insert key goes: `inserted`, from the shell's own editor API.
     /// 4. The accept key goes: `accepted`, from a handler that runs only the line it armed, unchanged.
     ///
-    /// Any other answer, a late one (an older seq), one after an attested A or C, or none within `timeout` refuses; after
-    /// a refused or unanswered insert the abort key follows and the file is removed, but never after the accept key
-    /// (`insert_and_accept`). The person's held input then goes, in order. Once the query goes unanswered or the insert
-    /// key went, the offer is spent until the shell's next attested A (`Spent`), so a second write never joins the first;
-    /// why it is spent says whether Marshell's line ran, or may have, and so whether its next prompt follows.
+    /// Any other answer, a late one (an older seq), a query's or insert's after an attested A or C, or none within
+    /// `timeout` refuses; after a refused or unanswered insert the abort key follows and the file is removed, but never
+    /// after the accept key, whose answer counts after a prompt drawn again (`insert_and_accept`). The person's held
+    /// input then goes, in order. Once the query goes unanswered or the insert key went, the offer is spent until the
+    /// shell's next attested A (`Spent`), so a second write never joins the first; why it is spent says whether
+    /// Marshell's line ran, or may have, and so whether its next prompt follows.
     ///
     /// `check` may read the process list (`shell_tree`), which takes no lock of this session's, and must not take any
     /// other lock or wait: the reader thread waits for it. `line` must hold no control character (the caller checks).
@@ -982,8 +983,8 @@ impl Session {
         drop(track);
         let (result, spent) = self.transact(seq, epoch, &file, line, timeout);
         *self.answers.lock().unwrap() = None;
-        if let Some(why) = spent {
-            self.command.lock().unwrap().input_spent = Some((epoch, why));
+        if let Some(spent) = spent {
+            self.command.lock().unwrap().input_spent = Some(spent);
         }
         // The person's input, in order, under the lock every write is sent under.
         let mut held = self.held.lock().unwrap();
@@ -999,7 +1000,8 @@ impl Session {
     /// longer known (`Spent::Unanswered`); or the insert key went, and the line ran or may have (`Spent::Used`) or didn't
     /// (`Spent::NotRun`: the insert refused or unanswered, or the accept refused). A query the shell answered with a
     /// refusal spends nothing: its answer moved the seq on (`Osc133Scanner::input_offer`), and the person may clear the
-    /// line and try again at the same prompt.
+    /// line and try again at the same prompt. The offer is spent at the epoch of the last answer the write took: a prompt
+    /// drawn again before the accept's answer (`Spent` at its own epoch) is the one the line ran from, or may have.
     fn transact(
         &self,
         seq: u64,
@@ -1007,66 +1009,91 @@ impl Session {
         file: &Path,
         line: &str,
         timeout: Duration,
-    ) -> (Result<(), InputRefusal>, Option<Spent>) {
+    ) -> (Result<(), InputRefusal>, Option<(u64, Spent)>) {
         match self.answer(seq + 1, epoch, input::READY, timeout) {
             Ok(()) => {}
             Err(InputRefusal::Answer(state)) => return (Err(InputRefusal::Answer(state)), None),
-            Err(other) => return (Err(other), Some(Spent::Unanswered)),
+            Err(other) => return (Err(other), Some((epoch, Spent::Unanswered))),
         }
         // Nothing typed, and the shell's seq is known: a file Marshell couldn't write spends nothing.
         if let Err(e) = input::write_one_shot(file, seq + 2, line) {
             return (Err(InputRefusal::Write(e.to_string())), None);
         }
-        let result = self.insert_and_accept(seq, epoch, file, timeout);
+        let (result, at) = self.insert_and_accept(seq, epoch, file, timeout);
         let why = match result {
-            Ok(()) | Err(InputRefusal::AcceptUnanswered) => Spent::Used,
+            Ok(()) | Err(InputRefusal::AcceptUnanswered | InputRefusal::AcceptMoved(_)) => Spent::Used,
             Err(_) => Spent::NotRun,
         };
-        (result, Some(why))
+        (result, Some((at, why)))
     }
 
-    /// Steps 3 and 4 of `type_at_prompt`, once the file holds the line.
+    /// Steps 3 and 4 of `type_at_prompt`, once the file holds the line, with the epoch of the last answer taken.
     ///
     /// The abort key follows only a refused or unanswered insert: it takes Marshell's line out again if the shell armed
     /// it late and it is still unchanged, and otherwise does nothing. Once the accept key went, no abort follows (the
     /// owner's ruling 5, 2026-12-10): an accept the shell refused cleaned its own line, and one it didn't answer may
     /// still be in the console's queue and run the line, so an abort would go to whatever that line starts.
-    fn insert_and_accept(&self, seq: u64, epoch: u64, file: &Path, timeout: Duration) -> Result<(), InputRefusal> {
+    ///
+    /// The accept's answer counts at whatever epoch it comes (review round 3, Minor 1). Inside one line editor, with
+    /// the person's keys held, only a prompt drawn again (`InvokePrompt`) moves the epoch, and the script keeps the
+    /// armed line across it: `accepted` is the handler's word that it ran the armed line unchanged, and `no-changed`
+    /// that it took the line out. Any other answer after the epoch moved can't say where the line went, so it may have
+    /// run (`AcceptMoved`), logged with its notice as an unanswered accept is.
+    fn insert_and_accept(
+        &self,
+        seq: u64,
+        epoch: u64,
+        file: &Path,
+        timeout: Duration,
+    ) -> (Result<(), InputRefusal>, u64) {
         let _ = self.input.send(input::KEY_INSERT.to_vec());
         if let Err(refused) = self.answer(seq + 2, epoch, input::INSERTED, timeout) {
             // The shell reads and deletes it first, whatever it answers; one it never read stays unless removed here.
             input::remove_one_shot(file);
             let _ = self.input.send(input::KEY_ABORT.to_vec());
-            return Err(refused);
+            return (Err(refused), epoch);
         }
         let _ = self.input.send(input::KEY_ACCEPT.to_vec());
-        self.answer(seq + 3, epoch, input::ACCEPTED, timeout)
+        let Some(answer) = self.wait_answer(seq + 3, timeout, true) else {
+            return (Err(InputRefusal::AcceptUnanswered), epoch);
+        };
+        let result = match answer.state.as_str() {
+            input::ACCEPTED => Ok(()),
+            _ if answer.epoch == epoch || answer.state == input::CHANGED => Err(InputRefusal::Answer(answer.state)),
+            _ => Err(InputRefusal::AcceptMoved(answer.state)),
+        };
+        (result, answer.epoch)
     }
 
-    /// Waits for the shell's answer numbered `seq`: `want` at `epoch` lets the write go on. An answer with another seq
-    /// is a late one, from a write that gave up waiting, and is passed over. No answer within `timeout` of time awake
-    /// (`input::awake`: a wait the PC slept through counts as one slice) refuses; an accept key's missing answer is
-    /// `AcceptUnanswered`, and is still listened for (`late_accept`), decided under the lock the answers come in under,
-    /// so it is heard however soon it comes.
+    /// Waits for the shell's answer numbered `seq`: `want` at `epoch` lets the write go on, and an answer after an
+    /// attested A or C is `Moved`. No answer refuses (`wait_answer`).
     fn answer(&self, seq: u64, epoch: u64, want: &str, timeout: Duration) -> Result<(), InputRefusal> {
+        let answer = self.wait_answer(seq, timeout, false).ok_or(InputRefusal::Timeout)?;
+        if answer.epoch != epoch {
+            return Err(InputRefusal::Moved);
+        }
+        if answer.state != want {
+            return Err(InputRefusal::Answer(answer.state));
+        }
+        Ok(())
+    }
+
+    /// The shell's answer numbered `seq`, or `None` when none came. An answer with another seq is a late one, from a
+    /// write that gave up waiting, and is passed over. No answer within `timeout` of time awake (`input::awake`: a wait
+    /// the PC slept through counts as one slice) is `None`; an accept key's (`accept`) is still listened for
+    /// (`late_accept`), decided under the lock the answers come in under, so it is heard however soon it comes.
+    fn wait_answer(&self, seq: u64, timeout: Duration, accept: bool) -> Option<InputAnswer> {
         let mut left = timeout;
         let mut answers = self.answers.lock().unwrap();
         loop {
             if let Some(answer) = answers.iter().flatten().find(|a| a.seq == seq) {
-                if answer.epoch != epoch {
-                    return Err(InputRefusal::Moved);
-                }
-                if answer.state != want {
-                    return Err(InputRefusal::Answer(answer.state.clone()));
-                }
-                return Ok(());
+                return Some(answer.clone());
             }
             if left.is_zero() || self.exited.load(Ordering::SeqCst) {
-                if want == input::ACCEPTED {
+                if accept {
                     *self.late_accept.lock().unwrap() = Some(seq);
-                    return Err(InputRefusal::AcceptUnanswered);
                 }
-                return Err(InputRefusal::Timeout);
+                return None;
             }
             let slice = left.min(input::ANSWER_SLICE);
             let before = Instant::now();
@@ -1821,6 +1848,9 @@ mod tests {
         Silent,
         /// An attested C, D and A before its answer.
         RanFirst,
+        /// The prompt drawn again inside the same line editor (`InvokePrompt`) before its answer, in this state: an
+        /// attested D with no code and an offering A, with no C.
+        RedrawFirst(&'static str),
     }
 
     /// A bare session over a test thread that plays the shell's line editor: it reads the keys Marshell writes, logs
@@ -1878,6 +1908,19 @@ mod tests {
                         Answer::RanFirst => {
                             shell.ingest(format!("{}{}{}", attested("C"), attested("D;0"), attested("A")).as_bytes());
                             reply(seq, usual)
+                        }
+                        Answer::RedrawFirst(state) => {
+                            shell.ingest(
+                                format!(
+                                    "{}{}{}{}",
+                                    attested("D;"),
+                                    attested("P;MarshellInput=1"),
+                                    attested(&format!("P;MarshellInputSeq={}", seq - 1)),
+                                    attested("A")
+                                )
+                                .as_bytes(),
+                            );
+                            reply(seq, state)
                         }
                     }
                 }
@@ -2129,6 +2172,37 @@ mod tests {
         assert_eq!(*sh.session.late_accept.lock().unwrap(), Some(7));
         sh.session.ingest(attested("Q;7;accepted").as_bytes());
         assert_eq!(*sh.session.late_accept.lock().unwrap(), None, "heard");
+    }
+
+    /// Review round 3, Minor 1: a prompt drawn again between the insert and the accept (a clock prompt's `InvokePrompt`)
+    /// moves the epoch, but the line is the same line, and the shell's attested `accepted` says it ran: the write is
+    /// done, and its offer is spent at the prompt the redraw drew, so a second write waits for the next one.
+    #[test]
+    fn an_accept_after_the_prompt_was_drawn_again_ran_the_line() {
+        let sh = Shell::start(Some(4), with(input::KEY_ACCEPT, Answer::RedrawFirst("accepted")));
+        assert_eq!(sh.write("cd x"), Ok(()));
+        let sent = sh.log(0).len();
+        assert_eq!(sh.write("cd y"), Err(InputRefusal::Spent(Spent::Used)));
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(sh.log(0).len(), sent, "no key went: {:?}", sh.log(0));
+    }
+
+    /// Review round 3, Minor 1: after the prompt was drawn again, an accept that says it took the changed line out
+    /// still didn't run it; any other refusal can't say where Marshell's line went, so it may have run (never "the shell
+    /// isn't at its prompt"), and the offer is spent as by a line that ran. No abort key follows either.
+    #[test]
+    fn a_refused_accept_after_the_prompt_was_drawn_again_may_have_run() {
+        let sh = Shell::start(Some(4), with(input::KEY_ACCEPT, Answer::RedrawFirst("no-changed")));
+        assert_eq!(sh.write("cd x"), Err(InputRefusal::Answer("no-changed".into())));
+        assert_eq!(sh.write("cd y"), Err(InputRefusal::Spent(Spent::NotRun)));
+
+        let sh = Shell::start(Some(4), with(input::KEY_ACCEPT, Answer::RedrawFirst("no-armed")));
+        assert_eq!(sh.write("cd x"), Err(InputRefusal::AcceptMoved("no-armed".into())));
+        assert_eq!(sh.write("cd y"), Err(InputRefusal::Spent(Spent::Used)));
+        std::thread::sleep(Duration::from_millis(200));
+        let keys = keys_sent(&sh, 3);
+        assert_eq!(keys.last().unwrap().as_slice(), input::KEY_ACCEPT, "{keys:?}");
+        assert_eq!(*sh.session.late_accept.lock().unwrap(), None, "it answered");
     }
 
     /// Review round 2, Minor 3: the late accept's log line is written with none of the session's locks held, since the

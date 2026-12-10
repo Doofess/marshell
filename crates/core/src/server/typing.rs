@@ -86,6 +86,10 @@ pub enum Refusal {
     /// The shell didn't answer Marshell's accept key: the line may have run (the owner's ruling 5, 2026-12-10). The
     /// write is still logged and its notice sent.
     MayHaveRun,
+    /// The shell refused Marshell's accept key after its prompt was drawn again or a line ran since the insert, for a
+    /// reason that can't say where Marshell's line went: it may have run (review round 3, Minor 1). Logged and noticed
+    /// as `MayHaveRun` is.
+    PromptMoved,
     /// Marshell couldn't write the file its line goes in.
     File,
     /// The shell's processes can't be read.
@@ -144,6 +148,7 @@ impl Refusal {
             }
             Refusal::NoAnswer =>"The shell didn't answer.".into(),
             Refusal::MayHaveRun => "The shell didn't answer; the line may have run.".into(),
+            Refusal::PromptMoved => "The shell's prompt changed before it answered; the line may have run.".into(),
             Refusal::File => "Marshell couldn't write its line for the shell.".into(),
             Refusal::Unreadable => "Marshell can't tell what runs in the terminal.".into(),
             Refusal::Started => "A program runs in the terminal.".into(),
@@ -166,6 +171,7 @@ impl Refusal {
             InputRefusal::Answer(state) => Refusal::NotReady(state),
             InputRefusal::Timeout => Refusal::NoAnswer,
             InputRefusal::AcceptUnanswered => Refusal::MayHaveRun,
+            InputRefusal::AcceptMoved(_) => Refusal::PromptMoved,
             InputRefusal::Moved => Refusal::NotAtPrompt,
             InputRefusal::Write(_) => Refusal::File,
         }
@@ -394,6 +400,13 @@ pub(crate) fn type_line(st: &AppState, tab: &str, feature: InputFeature, line: &
             ?feature,
             "Marshell typed a line; the shell didn't answer its accept key, so the line may have run (Allow Marshell to \
              Input)"
+        ),
+        // Review round 3, Minor 1: the same for an accept refused after the prompt moved.
+        Err(Refusal::PromptMoved) => tracing::info!(
+            tab,
+            ?feature,
+            "Marshell typed a line; the shell's prompt changed before it answered its accept key, so the line may have \
+             run (Allow Marshell to Input)"
         ),
         Err(_) => return result,
     }
@@ -1077,6 +1090,7 @@ mod tests {
             ),
             (InputRefusal::Timeout, Refusal::NoAnswer),
             (InputRefusal::AcceptUnanswered, Refusal::MayHaveRun),
+            (InputRefusal::AcceptMoved("no-armed".into()), Refusal::PromptMoved),
             (InputRefusal::Moved, Refusal::NotAtPrompt),
             (InputRefusal::NoFile, Refusal::StartedOff),
             (InputRefusal::Write("x".into()), Refusal::File),
@@ -1110,6 +1124,11 @@ mod tests {
         assert_eq!(
             Refusal::MayHaveRun.text(),
             "The shell didn't answer; the line may have run."
+        );
+        // Review round 3, Minor 1: an accept refused after the prompt moved may have run the line too.
+        assert_eq!(
+            Refusal::PromptMoved.text(),
+            "The shell's prompt changed before it answered; the line may have run."
         );
     }
 }
