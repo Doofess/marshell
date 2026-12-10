@@ -456,6 +456,54 @@ fn pwsh_same_native_exit_twice_reports_it_both_times() {
     }
 }
 
+/// #459: the person's own prompt still sees the real `$LASTEXITCODE` and `$?` after Marshell reports a cmdlet's
+/// failure, at the next prompt too. Like starship or oh-my-posh, the prompt reads them first and then runs a native
+/// command of its own, which Marshell undoes. Each prompt names the history id of the command before it, so the
+/// assertion is about the prompt after the ignored error, never the one after `exit 3`. `$?` is read first, as any
+/// statement (the `Get-History` too) resets it, and the names are braced because `$code:ok` reads as a drive's variable.
+#[test]
+fn pwsh_user_prompt_sees_the_real_exit_code_after_a_reported_cmdlet_failure() {
+    let native = if cfg!(windows) {
+        "cmd /c exit 0"
+    } else {
+        "sh -c 'exit 0'"
+    };
+    let body = format!(
+        "function prompt {{ $ok = $global:?; $code = $LASTEXITCODE; \
+         $t = \"h$((Get-History -Count 1).Id):code=${{code}}:ok=${{ok}}> \"; $null = {native}; $t }}\n"
+    );
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, &body);
+        sh.expect(Mark::PromptStart);
+        sh.type_line(exit_3());
+        assert_eq!(sh.next_finished(), Some(3), "{name}");
+        sh.expect(Mark::PromptStart);
+        sh.type_line("Get-Item ./no-such-marshell-file -ErrorAction Ignore\r");
+        assert_eq!(sh.next_finished(), Some(1), "{name}: {}", sh.text());
+        // History id 1 is the line that loads Marshell's script, 2 is `exit 3`, and 3 is the ignored error.
+        sh.expect_text("h3:code=3:ok=False");
+    }
+}
+
+/// #459: without PSReadLine the wrapper that snapshots `$LASTEXITCODE` before a command never runs (and no C mark
+/// comes), so the prompt's own snapshot keeps an ignored cmdlet error after a native exit at 1, never the stale code.
+#[test]
+fn pwsh_without_psreadline_reports_no_stale_exit_code() {
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, "Remove-Module PSReadLine\n");
+        sh.expect(Mark::PromptStart);
+        sh.type_line("\"rl=$(Test-Path Function:\\PSConsoleHostReadLine)\"\r");
+        assert_eq!(sh.next_finished(), Some(0), "{name}: {}", sh.text());
+        sh.expect_text("rl=False");
+        sh.expect(Mark::PromptStart);
+        sh.type_line(exit_3());
+        assert_eq!(sh.next_finished(), Some(3), "{name}: {}", sh.text());
+        sh.expect(Mark::PromptStart);
+        sh.type_line("Get-Item ./no-such-marshell-file -ErrorAction Ignore\r");
+        assert_eq!(sh.next_finished(), Some(1), "{name}: {}", sh.text());
+    }
+}
+
 #[test]
 fn pwsh_reports_its_folder_after_cd() {
     for name in powershells() {
