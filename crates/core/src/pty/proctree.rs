@@ -522,9 +522,20 @@ mod tests {
     #[test]
     fn console_host_tells_a_process_on_another_console() {
         use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::{PROCESS_TERMINATE, TerminateProcess};
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        /// Ends the process it holds a handle to when dropped, on an unwind too. While held, the handle keeps the
+        /// process's pid from going to another one.
+        struct Ends(Owned);
+        impl Drop for Ends {
+            fn drop(&mut self) {
+                // SAFETY: the handle was opened with PROCESS_TERMINATE.
+                unsafe { TerminateProcess(self.0.0, 1) };
+            }
+        }
+        // A ping that runs until the test ends it, so it is still there for each read below (#438).
         let mut child = std::process::Command::new("cmd.exe")
-            .args(["/d", "/c", "ping -n 4 127.0.0.1 >nul"])
+            .args(["/d", "/c", "ping -n 30 127.0.0.1 >nul"])
             .creation_flags(CREATE_NO_WINDOW)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
@@ -532,26 +543,37 @@ mod tests {
             .spawn()
             .unwrap();
         // Its ping, once cmd has started it and it has joined the console (a process joins it while it starts up).
+        // Found among the processes cmd started (`tree`), which leaves out one that only names cmd's pid as its parent
+        // because an earlier process had it: an orphan of another test's, on another console (#438).
         let start = std::time::Instant::now();
-        let ping = loop {
-            let found = processes()
-                .unwrap()
-                .into_iter()
-                .find(|(_, parent, exe)| *parent == child.id() && exe.eq_ignore_ascii_case("ping.exe"));
-            if let Some((pid, _, _)) = found.filter(|(pid, _, _)| console_host(*pid).is_some()) {
-                break pid;
+        let (ping, ends) = loop {
+            let found = Processes::read()
+                .and_then(|p| p.tree(child.id()))
+                .and_then(|tree| tree.into_iter().find(|(_, exe)| exe.eq_ignore_ascii_case("ping.exe")));
+            if let Some((pid, _)) = found {
+                // SAFETY: the result is checked; `Owned` closes it.
+                let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE, 0, pid) };
+                if !handle.is_null() {
+                    let held = Owned(handle);
+                    if console_host(pid).is_some() {
+                        break (pid, Ends(held));
+                    }
+                }
             }
             assert!(start.elapsed() < std::time::Duration::from_secs(10), "no ping");
             std::thread::sleep(std::time::Duration::from_millis(20));
         };
         let own = console_host(child.id());
-        assert!(own.is_some());
-        assert_eq!(console_host(ping), own, "a child shares its parent's console");
-        // This test's own console, if it has one, is another.
-        assert_ne!(console_host(std::process::id()), own);
-        assert_eq!(console_host(u32::MAX - 1), None);
+        let ping_host = console_host(ping);
+        let mine = console_host(std::process::id());
+        drop(ends);
         let _ = child.kill();
         let _ = child.wait();
+        assert!(own.is_some());
+        assert_eq!(ping_host, own, "a child shares its parent's console");
+        // This test's own console, if it has one, is another.
+        assert_ne!(mine, own);
+        assert_eq!(console_host(u32::MAX - 1), None);
     }
 
     #[test]

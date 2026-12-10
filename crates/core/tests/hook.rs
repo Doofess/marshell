@@ -1713,15 +1713,25 @@ fn wsl_reporter(folder: &str) -> marshell_protocol::api::Profile {
     }
 }
 
-/// A WSL tab whose shell reports `folder`, once it has.
+/// A WSL tab whose shell reports `folder`, once its row has taken it. The note reads the row's directory
+/// (`hook::note_folder`), and the row takes a shell's report only at the foreground watcher's next reading
+/// (`Registry::report_dir`'s hold), a moment after the session has it: so the wait is on the row (#438).
 async fn wsl_tab_reporting(st: &AppState, app: &axum::Router, folder: &str) -> String {
     let tab = start_shell(app, "wsl-reporter").await;
     assert_eq!(st.wsl_distro_of_tab(&tab).as_deref(), Some(DISTRO));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while st.session(&tab).and_then(|s| s.current_cwd()).is_none() {
+    loop {
+        let reported = st
+            .session(&tab)
+            .and_then(|s| s.current_cwd())
+            .map(|p| p.to_string_lossy().into_owned());
+        let taken = row(st, &tab).current_dir;
+        if reported.is_some() && taken == reported {
+            break;
+        }
         assert!(
             std::time::Instant::now() < deadline,
-            "the shell never reported {folder}"
+            "the row never took the folder the shell reported ({folder}): session {reported:?}, row {taken:?}"
         );
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
