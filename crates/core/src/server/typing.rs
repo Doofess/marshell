@@ -186,7 +186,8 @@ fn reason_text(reason: &str) -> String {
                 .into()
         }
         "no-file" => "The shell couldn't read Marshell's line.".into(),
-        "no-armed" | "no-changed" => {
+        "no-armed" => "The shell lost Marshell's line before it could run it.".into(),
+        "no-changed" => {
             "Marshell's line changed in the shell before it ran, so Marshell took it out and didn't run it.".into()
         }
         "no-text" => "The shell refused Marshell's line: it isn't one line of text.".into(),
