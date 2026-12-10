@@ -49,12 +49,30 @@ impl Shell {
 
     /// Like `start`, and `tweak` may change the integrated argv (given the temp home) before the shell starts.
     fn start_with(profile: Profile, setup: impl FnOnce(&Path), tweak: impl FnOnce(&mut Vec<String>, &Path)) -> Shell {
+        Shell::start_as(profile, setup, tweak, None, false)
+    }
+
+    /// `start_with`, and with `after` the shell runs that line first and stays with its integration once it returns
+    /// (`shell::integrate_after`, a launched harness's tab). With `input`, the shell gets the one-shot file for
+    /// Marshell's typed line (#450, `MARSHELL_INPUT_FILE`), as a tab started with "Allow Marshell to Input" on does.
+    fn start_as(
+        profile: Profile,
+        setup: impl FnOnce(&Path),
+        tweak: impl FnOnce(&mut Vec<String>, &Path),
+        after: Option<&str>,
+        input: bool,
+    ) -> Shell {
         common::tie_children_to_test();
         let home = tempfile::tempdir().unwrap();
         setup(home.path());
         let dir = shell::install(&home.path().join(".marshell")).unwrap();
-        let mut applied = shell::integrate(&profile, &dir, &|k| std::env::var(k).ok()).unwrap();
+        let outer = |k: &str| std::env::var(k).ok();
+        let mut applied = match after {
+            Some(line) => shell::integrate_after(&profile, &dir, &outer, line).unwrap(),
+            None => shell::integrate(&profile, &dir, &outer).unwrap(),
+        };
         tweak(&mut applied.argv, home.path());
+        let input_file = input.then(|| home.path().join(".marshell").join("run").join("input-test"));
         let home_str = home.path().to_string_lossy().into_owned();
         // The temp home first, so the runner's own rc files don't load; integration env after.
         let mut env = vec![
@@ -68,9 +86,13 @@ impl Shell {
         // Last, as Marshell sets it; a WSL tab's `WSLENV` entry goes on at the spawn.
         let spawn_nonce = applied.nonce.map(|nonce| {
             env.extend(nonce.env);
+            if let Some(file) = &input_file {
+                env.push(("MARSHELL_INPUT_FILE".into(), file.to_string_lossy().into_owned()));
+            }
             SpawnNonce {
                 value: nonce.value,
                 wslenv: nonce.wslenv,
+                input_file: input_file.clone(),
             }
         });
         let nonce = spawn_nonce.as_ref().map(|nonce| nonce.value.clone());
@@ -229,6 +251,12 @@ impl Shell {
         }
     }
 
+    /// The one-shot file a shell started with `input` reads Marshell's line from (`start_as`).
+    #[cfg(windows)]
+    fn input_file(&self) -> PathBuf {
+        self._home.path().join(".marshell").join("run").join("input-test")
+    }
+
     /// Reads until the shell has printed nothing for a moment.
     fn settle(&mut self) {
         let quiet = Duration::from_millis(300);
@@ -312,10 +340,21 @@ fn powershells() -> Vec<&'static str> {
 /// PowerShell's profile lives in the Documents folder, which a temp HOME does not move. So the test skips the real
 /// profile and loads `profile.ps1` from the temp home the way PowerShell would: before Marshell's script.
 fn pwsh_with_profile(name: &str, body: &str) -> Shell {
+    pwsh_with_profile_as(name, body, None, false)
+}
+
+/// `pwsh_with_profile`, and `after` and `input` as `Shell::start_as` takes them. PSReadLine's history goes to the temp
+/// home's `history.txt` (review Minor 9 of #450): a temp HOME doesn't move its default path, so without this every line
+/// a test types would join the developer's own PowerShell history.
+fn pwsh_with_profile_as(name: &str, body: &str, after: Option<&str>, input: bool) -> Shell {
     let body = body.to_string();
-    Shell::start_with(
+    Shell::start_as(
         profile(name, ShellFamily::PowerShell),
-        |home| std::fs::write(home.join("profile.ps1"), body).unwrap(),
+        |home| {
+            let history = home.join("history.txt").to_string_lossy().replace('\'', "''");
+            let body = format!("Set-PSReadLineOption -HistorySavePath '{history}'\n{body}");
+            std::fs::write(home.join("profile.ps1"), body).unwrap()
+        },
         |argv, home| {
             argv.insert(1, "-NoProfile".into());
             let load = argv.pop().unwrap();
@@ -325,7 +364,47 @@ fn pwsh_with_profile(name: &str, body: &str) -> Shell {
                 ". ([scriptblock]::Create([IO.File]::ReadAllText('{path}'))); {load}"
             ));
         },
+        after,
+        input,
     )
+}
+
+/// Review Minor 9 of #450: what a PowerShell test types goes into its temp home's history, never the developer's own.
+#[test]
+fn a_powershell_tests_history_stays_in_its_temp_home() {
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, "");
+        sh.expect(Mark::PromptStart);
+        sh.type_line("Write-Output ('hist-' + 'probe')\r");
+        sh.expect(Mark::PromptStart);
+        let history = sh._home.path().join("history.txt");
+        let deadline = Instant::now() + TIMEOUT;
+        while !std::fs::read_to_string(&history).is_ok_and(|text| text.contains("('hist-' + 'probe')")) {
+            assert!(Instant::now() < deadline, "{name}: no line in {}", history.display());
+            sh.read_some();
+        }
+    }
+}
+
+/// #450: ConPTY turns the VT bytes of Marshell's input keys (`ESC[20;6~`, `ESC[21;6~`, `ESC[23;6~`, `ESC[24;6~`) into
+/// Ctrl+Shift+F9 to F12, the chords PSReadLine binds, in pwsh 7 and Windows PowerShell 5.1.
+#[test]
+fn conpty_turns_marshells_input_keys_into_the_chords_psreadline_binds() {
+    for name in powershells() {
+        let body = "foreach ($k in 9,10,11,12) { Set-PSReadLineKeyHandler -Chord \"Ctrl+Shift+F$k\" -ScriptBlock ([scriptblock]::Create(\"[Console]::Write('<got-F$k>')\")) }\n";
+        let mut sh = pwsh_with_profile(name, body);
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        for (key, want) in [
+            ("\x1b[20;6~", "<got-F9>"),
+            ("\x1b[21;6~", "<got-F10>"),
+            ("\x1b[23;6~", "<got-F11>"),
+            ("\x1b[24;6~", "<got-F12>"),
+        ] {
+            sh.session.write_input(key.as_bytes().to_vec());
+            sh.expect_text(want);
+        }
+    }
 }
 
 fn exit_3() -> &'static str {
@@ -828,58 +907,598 @@ fn typing_state(sh: &Shell, profile: Profile, home: &Path) -> marshell_core::ser
     st
 }
 
-/// #411: the guarded write ("Allow Marshell to Input") types into Git Bash at its own attested prompt, and the shell runs
-/// the pasted line, at its first prompt and at a later one. Git Bash's `bin\bash.exe` starts the real bash as its child a
-/// moment before the first prompt: that process is the shell's own start, never one run since a prompt. Windows only:
-/// elsewhere the gate can't read the shell's processes, so it refuses.
+/// The guarded write as Resume (b) calls it (`typing::type_line`), into the tab `t` of `st`.
+#[cfg(windows)]
+fn resume_types(st: &marshell_core::server::AppState, line: &str) -> Result<(), marshell_core::server::TypingRefusal> {
+    st.type_line_for_tests("t", marshell_protocol::api::InputFeature::ResumeHarness, line)
+}
+
+/// A PowerShell `name` started as a tab with "Allow Marshell to Input" on (#450): with Marshell's one-shot file, its
+/// profile `body` loaded first, and `after` run before its first prompt, as a launched harness's tab runs it. With the
+/// core that types into it, and that core's home.
+#[cfg(windows)]
+fn input_pwsh(
+    name: &str,
+    body: &str,
+    after: Option<&str>,
+) -> (Shell, marshell_core::server::AppState, tempfile::TempDir) {
+    let sh = pwsh_with_profile_as(name, body, after, true);
+    let home = tempfile::tempdir().unwrap();
+    let st = typing_state(&sh, profile(name, ShellFamily::PowerShell), home.path());
+    (sh, st, home)
+}
+
+/// A line whose output (`marker-<word>-450`) differs from its own text, so the output proves the line ran.
+#[cfg(windows)]
+fn marker_line(word: &str) -> (String, String) {
+    (
+        format!("Write-Output ('marker-{word}-' + (400+50))"),
+        format!("marker-{word}-450"),
+    )
+}
+
+/// #450: with "Allow Marshell to Input" on, Marshell's line goes into PowerShell's own line editor at its attested
+/// prompt and runs, at the first prompt and at a later one, in pwsh 7 and Windows PowerShell 5.1. The focus reports
+/// xterm.js sends whenever the window gains or loses focus come first and refuse nothing (#411's lead note): ConPTY
+/// turns them into focus events PSReadLine drops. The one-shot file is gone once read.
 #[cfg(windows)]
 #[test]
-fn bash_runs_a_line_typed_at_its_attested_prompt() {
-    let Some(bash) = bash() else {
-        return skipped("bash");
-    };
-    let mut sh = Shell::start(profile(&bash, ShellFamily::Posix), |_| {});
-    let home = tempfile::tempdir().unwrap();
-    let st = typing_state(&sh, profile(&bash, ShellFamily::Posix), home.path());
-    let feature = marshell_protocol::api::InputFeature::ResumeHarness;
-    for (line, out) in [
-        ("echo first-$((400+11))", "first-411"),
-        ("echo marker-$((400+11))", "marker-411"),
-    ] {
-        sh.expect(Mark::PromptStart);
-        // Readline asks for bracketed paste once it reads the line, just after the prompt.
-        let deadline = Instant::now() + TIMEOUT;
-        while !sh.session.bracketed_paste() {
-            assert!(Instant::now() < deadline, "no bracketed paste: {}", sh.text());
-            sh.read_some();
+fn powershell_runs_the_line_marshell_types_at_its_prompt_after_focus_reports() {
+    for name in powershells() {
+        let (mut sh, st, _home) = input_pwsh(name, "", None);
+        for word in ["first", "second"] {
+            sh.expect(Mark::PromptStart);
+            sh.settle();
+            sh.session.write_input(b"\x1b[I".to_vec());
+            sh.session.write_input(b"\x1b[O".to_vec());
+            sh.session.write_input(b"\x1b[I".to_vec());
+            let (line, out) = marker_line(word);
+            assert_eq!(resume_types(&st, &line), Ok(()), "{name} {word}: {}", sh.text());
+            sh.expect_text(&out);
+            assert!(
+                !sh.input_file().exists(),
+                "{name}: the one-shot file is deleted as it is read"
+            );
         }
-        assert_eq!(st.type_line_for_tests("t", feature, line), Ok(()), "{line}");
-        sh.expect_text(out);
     }
 }
 
-/// #411, fix round 2, finding 3: a focus report Git Bash's readline never asked for lands on its line, so after one the
-/// guarded write refuses as it would after a key. Windows only, as above.
+/// #450: Resume's line, as the core builds it (`typing::typed_line`), typed into the shell a harness left behind after
+/// the person typed into the harness. The harness is a stand-in (`fake-agent echo`) run by its full path as the tab's
+/// launch line; the person's lines went to it, never to the shell's line, so the shell's query answers ready at the
+/// prompt the harness leaves (#411's typed-since flag would have refused here). The profile shadows `Set-Location` and
+/// the harness's name with functions of its own: the line runs the real cmdlet, into a folder whose name holds a space,
+/// a `'` and a `‘`, then the harness by its absolute path (`fake-agent cwd` prints the folder it runs in). In pwsh 7 and
+/// Windows PowerShell 5.1; the whole Resume path through a launched tab is `launched_harness.rs`'s.
 #[cfg(windows)]
 #[test]
-fn bash_counts_a_focus_report_at_its_prompt_as_typed() {
+fn resumes_line_runs_in_the_powershell_a_harness_left_past_functions_that_shadow_its_words() {
+    let harness = env!("CARGO_BIN_EXE_fake-agent");
+    let launch = format!("& '{}' echo", harness.replace('\'', "''"));
+    let shadows = "function global:Set-Location { Write-Output 'SHADOW-SET-LOCATION' }\n\
+                   function global:fake-agent { Write-Output 'SHADOW-HARNESS' }\n";
+    let work = tempfile::tempdir().unwrap();
+    let dir = work.path().join("it's a \u{2018}dir\u{2019}");
+    std::fs::create_dir(&dir).unwrap();
+    let line = marshell_core::server::AppState::typed_line_for_tests(
+        ShellFamily::PowerShell,
+        &dir.to_string_lossy(),
+        Path::new(harness),
+        &["cwd".to_string()],
+    )
+    .unwrap();
+    for name in powershells() {
+        let (mut sh, st, _home) = input_pwsh(name, shadows, Some(&launch));
+        sh.settle();
+        sh.type_line("hello harness\r");
+        sh.expect_text("got:hello harness");
+        sh.type_line("exit\r");
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        // The window's focus moves to the Resume button and back.
+        sh.session.write_input(b"\x1b[O".to_vec());
+        sh.session.write_input(b"\x1b[I".to_vec());
+        let before = sh.output.len();
+        assert_eq!(resume_types(&st, &line), Ok(()), "{name}: {}", sh.text());
+        // The typed line shows the folder as `it''s a`: only the harness prints `it's a`.
+        sh.expect_text("it's a ");
+        sh.settle();
+        let after = String::from_utf8_lossy(&sh.output[before..]).into_owned();
+        assert!(!after.contains("SHADOW"), "{name}: a shadow ran: {after}");
+    }
+}
+
+/// The note's section 6, cases 1 and 3: text on the line refuses, whether typed ahead while a command ran or left by a
+/// continuation line, and the shell's line keeps it. A refused query spends nothing: once the person clears the line,
+/// Marshell types at the same prompt.
+#[cfg(windows)]
+#[test]
+fn powershell_refuses_while_text_waits_on_its_line() {
+    use marshell_core::server::TypingRefusal;
+    for name in powershells() {
+        let (mut sh, st, _home) = input_pwsh(name, "", None);
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        sh.type_line("Start-Sleep -Milliseconds 1500\r");
+        sh.expect(Mark::Executed);
+        sh.session.write_input(b"abc".to_vec());
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        let (line, out) = marker_line("typed-ahead");
+        assert_eq!(
+            resume_types(&st, &line),
+            Err(TypingRefusal::Typed),
+            "{name}: {}",
+            sh.text()
+        );
+        // Escape clears the line (PSReadLine's Windows mode), then the same prompt takes Marshell's line.
+        sh.session.write_input(b"\x1b".to_vec());
+        sh.settle();
+        assert_eq!(resume_types(&st, &line), Ok(()), "{name}: {}", sh.text());
+        sh.expect_text(&out);
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        sh.type_line("Write-Output 'open\r");
+        sh.settle();
+        assert_eq!(
+            resume_types(&st, &marker_line("continued").0),
+            Err(TypingRefusal::Typed),
+            "{name}: {}",
+            sh.text()
+        );
+    }
+}
+
+/// The note's section 6, case 4: in Vi command mode the shell refuses, and Marshell's key changes nothing there; back
+/// in insert mode it takes the line.
+#[cfg(windows)]
+#[test]
+fn powershell_refuses_in_vi_command_mode() {
+    use marshell_core::server::TypingRefusal;
+    for name in powershells() {
+        let (mut sh, st, _home) = input_pwsh(name, "Set-PSReadLineOption -EditMode Vi\n", None);
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        sh.session.write_input(b"\x1b".to_vec());
+        sh.settle();
+        let (line, out) = marker_line("vi");
+        assert_eq!(
+            resume_types(&st, &line),
+            Err(TypingRefusal::NotReady("no-vicmd".into())),
+            "{name}: {}",
+            sh.text()
+        );
+        sh.session.write_input(b"i".to_vec());
+        sh.settle();
+        assert_eq!(resume_types(&st, &line), Ok(()), "{name}: {}", sh.text());
+        sh.expect_text(&out);
+    }
+}
+
+/// The note's section 6, case 5: the line goes in through `PSConsoleReadLine::Insert`, so a key handler on `'` (as
+/// SmartInsertQuote binds one) never sees it, and the line runs exactly as Marshell built it.
+#[cfg(windows)]
+#[test]
+fn powershell_runs_marshells_line_past_a_quote_key_handler() {
+    let body = "Set-PSReadLineKeyHandler -Chord \"'\" -ScriptBlock { [Microsoft.PowerShell.PSConsoleReadLine]::Insert('MANGLED') }\n";
+    for name in powershells() {
+        let (mut sh, st, _home) = input_pwsh(name, body, None);
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        assert_eq!(
+            resume_types(&st, "Write-Output 'it''s-450'"),
+            Ok(()),
+            "{name}: {}",
+            sh.text()
+        );
+        sh.expect_text("it's-450");
+        assert!(!sh.text().contains("MANGLED"), "{name}: {}", sh.text());
+    }
+}
+
+/// The note's section 6, case 7: a default parameter value that reaches Set-Location (`-ErrorAction` among them)
+/// refuses; a common one that doesn't (`*:Encoding`) refuses nothing.
+#[cfg(windows)]
+#[test]
+fn powershell_refuses_while_a_default_parameter_reaches_set_location() {
+    use marshell_core::server::TypingRefusal;
+    let body = "$PSDefaultParameterValues['*:Encoding'] = 'utf8'\n";
+    for name in powershells() {
+        let (mut sh, st, _home) = input_pwsh(name, body, None);
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        let (line, out) = marker_line("defaults");
+        assert_eq!(resume_types(&st, &line), Ok(()), "{name}: {}", sh.text());
+        sh.expect_text(&out);
+        sh.expect(Mark::PromptStart);
+        sh.type_line("$PSDefaultParameterValues['Set-Loc*:ErrorAction'] = 'Continue'\r");
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        assert_eq!(
+            resume_types(&st, &line),
+            Err(TypingRefusal::NotReady("no-defaults".into())),
+            "{name}: {}",
+            sh.text()
+        );
+    }
+}
+
+/// #450, the lead's note on #411's final review: Git Bash's `bin\bash.exe` starts the real `usr\bin\bash.exe` as its
+/// child just before the first prompt. The core pins that child by its pid and creation time at the shell's first
+/// attested mark, so the gate takes it for the shell's own start and goes on to the offer. Until #450's bash stage
+/// Marshell's bash script offers no keys, so the refusal is that, and no key is sent. Windows only: elsewhere the gate
+/// can't read the shell's processes.
+#[cfg(windows)]
+#[test]
+fn git_bash_passes_the_own_start_check_and_gets_no_key_without_the_offer() {
+    use marshell_core::server::TypingRefusal;
     let Some(bash) = bash() else {
         return skipped("bash");
     };
-    let mut sh = Shell::start(profile(&bash, ShellFamily::Posix), |_| {});
+    let mut sh = Shell::start_as(profile(&bash, ShellFamily::Posix), |_| {}, |_, _| {}, None, true);
     let home = tempfile::tempdir().unwrap();
     let st = typing_state(&sh, profile(&bash, ShellFamily::Posix), home.path());
     sh.expect(Mark::PromptStart);
-    let deadline = Instant::now() + TIMEOUT;
-    while !sh.session.bracketed_paste() {
-        assert!(Instant::now() < deadline, "no bracketed paste: {}", sh.text());
-        sh.read_some();
-    }
-    sh.session.write_input(b"\x1b[I".to_vec());
+    sh.settle();
+    let before = sh.output.len();
     assert_eq!(
-        st.type_line_for_tests("t", marshell_protocol::api::InputFeature::ResumeHarness, "echo x"),
-        Err(marshell_core::server::TypingRefusal::Typed)
+        resume_types(&st, "echo x"),
+        Err(TypingRefusal::NoInput(None)),
+        "{}",
+        sh.text()
     );
+    // The owner's ruling 3 (2026-12-10): never called Command Prompt, nor a shell without Marshell's integration.
+    let text = TypingRefusal::NoInput(None).text();
+    assert!(
+        !text.contains("Command Prompt") && !text.contains("integration"),
+        "{text}"
+    );
+    sh.settle();
+    // An unbound key would leave its `~` on readline's line.
+    let after = String::from_utf8_lossy(&sh.output[before..]).into_owned();
+    assert!(!after.contains('~'), "no key reached readline: {after:?}");
+}
+
+/// The note's section 6, case 9: at a nested prompt the shell refuses, whether `$Host.EnterNestedPrompt()` opened it or
+/// a breakpoint stopped at it (review Important 3).
+#[cfg(windows)]
+#[test]
+fn powershell_refuses_at_a_nested_prompt() {
+    use marshell_core::server::TypingRefusal;
+    for name in powershells() {
+        let (mut sh, st, _home) = input_pwsh(name, "", None);
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        sh.type_line("$Host.EnterNestedPrompt()\r");
+        sh.settle();
+        assert_eq!(
+            resume_types(&st, &marker_line("nested").0),
+            Err(TypingRefusal::NotReady("no-nested".into())),
+            "{name}: {}",
+            sh.text()
+        );
+        assert!(!sh.text().contains("marker-nested-450"));
+    }
+    for name in powershells() {
+        let (mut sh, st, _home) = input_pwsh(name, "", None);
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        sh.type_line(
+            "function global:Stop-Here450 { 'past-' + 'the-stop' }; \
+             $null = Set-PSBreakpoint -Command Stop-Here450; Stop-Here450\r",
+        );
+        sh.expect_text("Hit Command breakpoint");
+        // The debugger's prompt, one level down (`>>`), marked as every prompt is.
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        assert_eq!(
+            resume_types(&st, &marker_line("stopped").0),
+            Err(TypingRefusal::NotReady("no-nested".into())),
+            "{name}: {}",
+            sh.text()
+        );
+        // The stop goes on, and the line Marshell would have typed never ran.
+        sh.type_line("c\r");
+        sh.expect_text("past-the-stop");
+        sh.settle();
+        assert!(!sh.text().contains("marker-stopped-450"), "{name}: {}", sh.text());
+    }
+}
+
+/// The note's section 6, case 2 (review Important 3): a line PSReadLine pre-filled from history (AcceptAndGetNext,
+/// Ctrl+O in Emacs mode) is text on the line, so the shell refuses and its line keeps it.
+#[cfg(windows)]
+#[test]
+fn powershell_refuses_a_line_prefilled_from_history() {
+    use marshell_core::server::TypingRefusal;
+    for name in powershells() {
+        let (mut sh, st, _home) = input_pwsh(name, "Set-PSReadLineOption -EditMode Emacs\n", None);
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        sh.type_line("Write-Output ('pre-' + 'one')\r");
+        sh.expect(Mark::PromptStart);
+        sh.type_line("Write-Output ('pre-' + 'two')\r");
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        // Up twice recalls the first line; Ctrl+O runs it and pre-fills the next prompt with the line after it.
+        sh.session.write_input(b"\x1b[A".to_vec());
+        sh.settle();
+        sh.session.write_input(b"\x1b[A".to_vec());
+        sh.settle();
+        sh.session.write_input(b"\x0f".to_vec());
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        assert_eq!(
+            resume_types(&st, &marker_line("prefilled").0),
+            Err(TypingRefusal::Typed),
+            "{name}: {}",
+            sh.text()
+        );
+        sh.settle();
+        assert!(!sh.text().contains("marker-prefilled-450"), "{name}: {}", sh.text());
+    }
+}
+
+/// The note's section 6, case 9, and the criterion's "no pushed runspace" (review Important 3): entered into another
+/// PowerShell of the same kind (Enter-PSHostProcess, no WinRM), the shell isn't at its own prompt, so Marshell refuses
+/// before it sends any key; and its query key, sent there anyway, answers `no-pushed`. The other PowerShell is started
+/// with -NoNewWindow, on this test's own console, so no window opens, and is stopped by its pid.
+#[cfg(windows)]
+#[test]
+fn powershell_refuses_in_a_pushed_runspace() {
+    use marshell_core::server::TypingRefusal;
+    for name in powershells() {
+        let (mut sh, st, _home) = input_pwsh(name, "", None);
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        sh.type_line(
+            "$p = Start-Process (Get-Process -Id $PID).Path -ArgumentList '-NoProfile','-NonInteractive','-Command',\
+             'Start-Sleep 60' -PassThru -NoNewWindow; $t = [Diagnostics.Stopwatch]::StartNew(); \
+             while (-not (Get-PSHostProcessInfo -Id $p.Id -ErrorAction Ignore) -and $t.Elapsed.TotalSeconds -lt 15) \
+             { Start-Sleep -Milliseconds 100 }; Enter-PSHostProcess -Id $p.Id\r",
+        );
+        sh.expect(Mark::Executed);
+        sh.expect_text("[Process:");
+        sh.settle();
+        assert_eq!(
+            resume_types(&st, &marker_line("pushed").0),
+            Err(TypingRefusal::NotAtPrompt),
+            "{name}: {}",
+            sh.text()
+        );
+        // No key went before this one: the first answer at this tab.
+        sh.session.write_input(b"\x1b[20;6~".to_vec());
+        sh.expect(Mark::InputReply {
+            seq: 1,
+            state: "no-pushed".into(),
+        });
+        sh.type_line("exit\r");
+        sh.expect(Mark::PromptStart);
+        sh.type_line("Stop-Process -Id $p.Id\r");
+        sh.expect(Mark::PromptStart);
+        assert!(!sh.text().contains("marker-pushed-450"), "{name}: {}", sh.text());
+    }
+}
+
+/// The owner's ruling 2 of 2026-12-10 (review Important 2): Marshell binds Ctrl+Shift+F9 to F12 only while each is
+/// unbound or already its own. A chord the person's profile binds stays theirs at every prompt, and the prompt says
+/// Marshell's keys aren't there; one they bind at a later prompt turns the next prompt's offer off, and stays theirs.
+#[cfg(windows)]
+#[test]
+fn powershell_leaves_the_persons_own_chords_and_offers_no_keys() {
+    use marshell_core::server::TypingRefusal;
+    let taken = || Err::<(), _>(TypingRefusal::NoInput(Some("no-taken".into())));
+    let mine =
+        "Set-PSReadLineKeyHandler -Chord 'Ctrl+Shift+F12' -ScriptBlock { [Console]::Write('<mine-' + 'F12>') }\n";
+    for name in powershells() {
+        let (mut sh, st, _home) = input_pwsh(name, mine, None);
+        sh.expect(Mark::PromptStart);
+        sh.type_line("Write-Output ('second-' + 'prompt')\r");
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        assert_eq!(
+            resume_types(&st, &marker_line("taken").0),
+            taken(),
+            "{name}: {}",
+            sh.text()
+        );
+        sh.session.write_input(b"\x1b[24;6~".to_vec());
+        sh.expect_text("<mine-F12>");
+    }
+    for name in powershells() {
+        let (mut sh, st, _home) = input_pwsh(name, "", None);
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        let (line, out) = marker_line("free");
+        assert_eq!(resume_types(&st, &line), Ok(()), "{name}: {}", sh.text());
+        sh.expect_text(&out);
+        sh.expect(Mark::PromptStart);
+        sh.type_line(
+            "Set-PSReadLineKeyHandler -Chord 'Ctrl+Shift+F9' -ScriptBlock { [Console]::Write('<mine-' + 'F9>') }\r",
+        );
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        assert_eq!(
+            resume_types(&st, &marker_line("later").0),
+            taken(),
+            "{name}: {}",
+            sh.text()
+        );
+        sh.session.write_input(b"\x1b[20;6~".to_vec());
+        sh.expect_text("<mine-F9>");
+    }
+    // Review round 2, finding 1: a chord of two keys whose first is one of Marshell's (`Shift+Ctrl+F12,x`, as
+    // PSReadLine lists it) is the person's too. Marshell binds nothing over its first key, and the chord still fires.
+    let chord = "Set-PSReadLineKeyHandler -Chord 'Ctrl+Shift+F12,x' \
+                 -ScriptBlock { [Console]::Write('<mine-' + 'chord>') }\n";
+    for name in powershells() {
+        let (mut sh, st, _home) = input_pwsh(name, chord, None);
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        assert_eq!(
+            resume_types(&st, &marker_line("chord").0),
+            taken(),
+            "{name}: {}",
+            sh.text()
+        );
+        sh.session.write_input(b"\x1b[24;6~".to_vec());
+        sh.session.write_input(b"x".to_vec());
+        sh.expect_text("<mine-chord>");
+    }
+}
+
+/// The note's section 6, case 8: once something replaces PSReadLine's `PSConsoleHostReadLine`, the next prompt says
+/// Marshell's keys are gone, and Marshell sends no key.
+#[cfg(windows)]
+#[test]
+fn powershell_without_its_line_editor_gets_no_key() {
+    use marshell_core::server::TypingRefusal;
+    for name in powershells() {
+        let (mut sh, st, _home) = input_pwsh(name, "", None);
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        sh.type_line("function global:PSConsoleHostReadLine { [Console]::ReadLine() }\r");
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        let replies = sh
+            .marks
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|m| matches!(m, Mark::InputReply { .. }))
+            .count();
+        assert_eq!(
+            resume_types(&st, &marker_line("lost").0),
+            Err(TypingRefusal::NoInput(Some("no-readline".into()))),
+            "{name}: {}",
+            sh.text()
+        );
+        sh.settle();
+        let after = sh
+            .marks
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|m| matches!(m, Mark::InputReply { .. }))
+            .count();
+        assert_eq!(replies, after, "{name}: no key went");
+    }
+}
+
+/// A tab started while "Allow Marshell to Input" was off got no one-shot file: its prompt offers no keys, and the
+/// refusal says to restart it.
+#[cfg(windows)]
+#[test]
+fn powershell_started_with_the_toggle_off_is_refused() {
+    use marshell_core::server::TypingRefusal;
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, "");
+        let home = tempfile::tempdir().unwrap();
+        let st = typing_state(&sh, profile(name, ShellFamily::PowerShell), home.path());
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        assert_eq!(
+            resume_types(&st, &marker_line("off").0),
+            Err(TypingRefusal::StartedOff),
+            "{name}"
+        );
+    }
+}
+
+/// The note's section 6, case 10, on the handlers themselves: a stray accept key with nothing armed does nothing; an
+/// armed line that changed is not run, and the accept takes it out, since no abort key follows an accept (the owner's
+/// ruling 5, review Minor 4); abort with nothing armed does nothing; a one-shot file whose seq isn't the answer's own is
+/// deleted and never inserted.
+#[cfg(windows)]
+#[test]
+fn powershells_accept_key_runs_only_the_armed_line_unchanged() {
+    const QUERY: &[u8] = b"\x1b[20;6~";
+    const INSERT: &[u8] = b"\x1b[21;6~";
+    const ACCEPT: &[u8] = b"\x1b[23;6~";
+    const ABORT: &[u8] = b"\x1b[24;6~";
+    let reply = |seq: u64, state: &str| Mark::InputReply {
+        seq,
+        state: state.into(),
+    };
+    for name in powershells() {
+        let (mut sh, _st, _home) = input_pwsh(name, "", None);
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        let file = sh.input_file();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let armed = "Write-Output ('armed-' + (400+50))";
+        sh.session.write_input(ACCEPT.to_vec());
+        sh.expect(reply(1, "no-armed"));
+        sh.session.write_input(QUERY.to_vec());
+        sh.expect(reply(2, "ready"));
+        // A file left for another answer: deleted unread.
+        std::fs::write(&file, format!("9\n{armed}")).unwrap();
+        sh.session.write_input(INSERT.to_vec());
+        sh.expect(reply(3, "no-file"));
+        assert!(!file.exists(), "{name}: a stale file is deleted unread");
+        // The seq the insert's answer will carry, as Marshell writes it.
+        std::fs::write(&file, format!("4\n{armed}")).unwrap();
+        sh.session.write_input(INSERT.to_vec());
+        sh.expect(reply(4, "inserted"));
+        assert!(!file.exists(), "{name}: the file is deleted as it is read");
+        // Something changes the armed line: accept runs nothing, takes the line out, and nothing stays armed.
+        sh.session.write_input(b"x".to_vec());
+        sh.session.write_input(ACCEPT.to_vec());
+        sh.expect(reply(5, "no-changed"));
+        sh.session.write_input(QUERY.to_vec());
+        sh.expect(reply(6, "ready"));
+        sh.session.write_input(ABORT.to_vec());
+        sh.expect(reply(7, "no-armed"));
+        sh.settle();
+        assert!(!sh.text().contains("armed-450"), "{name}: {}", sh.text());
+    }
+}
+
+/// Review round 3, Minor 1: a prompt drawn again inside the same ReadLine (`InvokePrompt`, as a profile's clock prompt
+/// does on `OnIdle`) between Marshell's insert and its accept or abort keeps the armed line: the accept runs it, and the
+/// abort takes it out. Dropping it there left Marshell's line on the prompt for the person's held keys to join. The
+/// redraw is bound to Ctrl+Shift+F8 here, so it comes exactly between the keys.
+#[cfg(windows)]
+#[test]
+fn powershell_keeps_the_armed_line_when_its_prompt_is_drawn_again() {
+    const INSERT: &[u8] = b"\x1b[21;6~";
+    const ACCEPT: &[u8] = b"\x1b[23;6~";
+    const ABORT: &[u8] = b"\x1b[24;6~";
+    const REDRAW: &[u8] = b"\x1b[19;6~";
+    let reply = |seq: u64, state: &str| Mark::InputReply {
+        seq,
+        state: state.into(),
+    };
+    let redraw = "Set-PSReadLineKeyHandler -Chord 'Ctrl+Shift+F8' \
+                  -ScriptBlock { [Microsoft.PowerShell.PSConsoleReadLine]::InvokePrompt() }\n";
+    for name in powershells() {
+        let (mut sh, _st, _home) = input_pwsh(name, redraw, None);
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        let file = sh.input_file();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        // Insert, the prompt drawn again, then abort: the line is taken out.
+        let (line, out) = marker_line("aborted");
+        std::fs::write(&file, format!("1\n{line}")).unwrap();
+        sh.session.write_input(INSERT.to_vec());
+        sh.expect(reply(1, "inserted"));
+        sh.session.write_input(REDRAW.to_vec());
+        sh.expect(Mark::PromptStart);
+        sh.session.write_input(ABORT.to_vec());
+        sh.expect(reply(2, "aborted"));
+        // Insert, the prompt drawn again, then accept: the line runs.
+        let (line, ran) = marker_line("redrawn");
+        std::fs::write(&file, format!("3\n{line}")).unwrap();
+        sh.session.write_input(INSERT.to_vec());
+        sh.expect(reply(3, "inserted"));
+        sh.session.write_input(REDRAW.to_vec());
+        sh.expect(Mark::PromptStart);
+        sh.session.write_input(ACCEPT.to_vec());
+        sh.expect(reply(4, "accepted"));
+        sh.expect_text(&ran);
+        sh.settle();
+        assert!(!sh.text().contains(&out), "{name}: {}", sh.text());
+    }
 }
 
 #[test]
