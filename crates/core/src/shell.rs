@@ -907,6 +907,128 @@ mod tests {
         }
     }
 
+    fn script(name: &str) -> &'static str {
+        FILES.iter().find(|(file, _)| *file == name).unwrap().1
+    }
+
+    /// Each `printf '<format>'` in a fish script, by line number, as fish hands the format to printf: in fish's single
+    /// quotes only `\\` and `\'` are escapes, and every other backslash stays (fish's documentation, "Quotes"). No fish
+    /// is needed, so this runs where CI does.
+    fn fish_printf_formats(text: &str) -> Vec<(usize, String)> {
+        let mut found = Vec::new();
+        for (i, line) in text.lines().enumerate() {
+            let Some(at) = line.find("printf '") else {
+                continue;
+            };
+            let mut chars = line[at + "printf '".len()..].chars();
+            let mut format = String::new();
+            loop {
+                match chars.next() {
+                    Some('\'') => break,
+                    Some('\\') => match chars.next() {
+                        Some(c @ ('\\' | '\'')) => format.push(c),
+                        Some(c) => {
+                            format.push('\\');
+                            format.push(c);
+                        }
+                        None => panic!("line {}: a backslash ends the line inside the quotes", i + 1),
+                    },
+                    Some(c) => format.push(c),
+                    None => panic!("line {}: no closing quote", i + 1),
+                }
+            }
+            found.push((i + 1, format));
+        }
+        found
+    }
+
+    /// What printf writes for `format`, each `%s` filled from `args` in turn. Only the escapes the scripts mean to use
+    /// are read (`\e`, `\a`, `\\`, `%s`, `%%`): any other backslash, a lone one at the end included, is an error, so no
+    /// format leans on what a printf does with an escape it doesn't know.
+    fn printf(format: &str, args: &[&str]) -> Result<Vec<u8>, String> {
+        let mut out = Vec::new();
+        let mut args = args.iter();
+        let mut chars = format.chars();
+        while let Some(c) = chars.next() {
+            match c {
+                '\\' => match chars.next() {
+                    Some('e') => out.push(0x1b),
+                    Some('a') => out.push(0x07),
+                    Some('\\') => out.push(b'\\'),
+                    Some(other) => return Err(format!("printf reads `\\{other}`, which no mark means")),
+                    None => return Err("a lone backslash ends the format".into()),
+                },
+                '%' => match chars.next() {
+                    Some('s') => out.extend(args.next().ok_or("more %s than arguments")?.as_bytes()),
+                    Some('%') => out.push(b'%'),
+                    other => return Err(format!("printf reads `%{}`", other.unwrap_or(' '))),
+                },
+                c => out.extend(c.to_string().as_bytes()),
+            }
+        }
+        Ok(out)
+    }
+
+    /// `bytes` as whole OSC sequences (`ESC ] body ESC \`) one after another, or the first byte outside one: a byte
+    /// there reaches the screen as text.
+    fn whole_oscs(mut bytes: &[u8]) -> Result<(), String> {
+        let mut at = 0;
+        while !bytes.is_empty() {
+            let body = bytes
+                .strip_prefix(b"\x1b]")
+                .ok_or_else(|| format!("text at byte {at}: {:?}", String::from_utf8_lossy(bytes)))?;
+            let end = body
+                .iter()
+                .position(|&b| b == 0x1b || b == 0x07)
+                .ok_or("an unended sequence")?;
+            let rest = body[end..]
+                .strip_prefix(b"\x1b\\")
+                .ok_or_else(|| format!("a sequence ended without ST at byte {}", at + 2 + end))?;
+            at += bytes.len() - rest.len();
+            bytes = rest;
+        }
+        Ok(())
+    }
+
+    /// #458: every mark the fish script prints arrives as one whole OSC sequence, so nothing it carries (the nonce
+    /// included) reaches the screen, the scrollback or the recording as text.
+    #[test]
+    fn fish_prints_each_mark_as_one_whole_sequence() {
+        let formats = fish_printf_formats(script("marshell.fish"));
+        assert!(formats.iter().any(|(_, f)| f.contains("]633;A;")), "{formats:?}");
+        let broken: Vec<String> = formats
+            .iter()
+            .filter_map(|(line, format)| {
+                let whole = printf(format, &["x"; 8]).and_then(|bytes| whole_oscs(&bytes));
+                whole.err().map(|e| format!("marshell.fish:{line}: {e}"))
+            })
+            .collect();
+        assert!(broken.is_empty(), "{broken:#?}");
+    }
+
+    /// #458: the attested marks fish prints at its prompt (D, the folder, A) carry the nonce where the scanner reads it,
+    /// so a fish tab reaches its attested prompt with the last command's exit code and its folder.
+    #[test]
+    fn fish_attests_its_prompt_with_the_nonce() {
+        let nonce = "0123456789abcdef0123456789abcdef";
+        let formats = fish_printf_formats(script("marshell.fish"));
+        let (line, format) = formats.iter().find(|(_, f)| f.contains("]633;A;")).unwrap();
+        let bytes = printf(format, &["1", nonce, "/tmp/a%20b", nonce, nonce])
+            .unwrap_or_else(|e| panic!("marshell.fish:{line}: {e}"));
+        let mut scanner = crate::pty::osc133::Osc133Scanner::with_nonce(Some(nonce.into()));
+        assert_eq!(
+            scanner.scan(&bytes),
+            [
+                crate::pty::Mark::Attested,
+                crate::pty::Mark::Cwd("/tmp/a b".into()),
+                crate::pty::Mark::Finished(Some(1)),
+                crate::pty::Mark::PromptStart,
+            ],
+            "marshell.fish:{line}: {:?}",
+            String::from_utf8_lossy(&bytes)
+        );
+    }
+
     #[test]
     fn install_writes_once() {
         let home = tempfile::tempdir().unwrap();

@@ -14,6 +14,9 @@ else if set -q MARSHELL_NONCE
 end
 set -e MARSHELL_NONCE
 
+# Each mark ends with ST, which printf writes for `\e\\`. In fish's single quotes `\\` is one backslash, so the formats
+# below double it (`\e\\\\`) where bash's and zsh's don't: with one, a mark followed by another prints `e]` and the rest
+# as text, the nonce with it (#458).
 if not set -q MARSHELL_SHELL_INTEGRATION
     set -g MARSHELL_SHELL_INTEGRATION 1
     set -g __marshell_status ''
@@ -23,9 +26,9 @@ if not set -q MARSHELL_SHELL_INTEGRATION
     end
 
     function __marshell_preexec --on-event fish_preexec
-        printf '\e]133;C\e\\'
+        printf '\e]133;C\e\\\\'
         if test -n "$__marshell_nonce"
-            printf '\e]633;C;%s\e\\' $__marshell_nonce
+            printf '\e]633;C;%s\e\\\\' $__marshell_nonce
         end
     end
 
@@ -36,16 +39,16 @@ if not set -q MARSHELL_SHELL_INTEGRATION
         # sequence early.
         set -l url (string escape --style=url $PWD)
         if test -n "$__marshell_nonce"
-            printf '\e]633;D;%s;%s\e\\\e]633;P;Cwd=%s;%s\e\\\e]633;A;%s\e\\' \
+            printf '\e]633;D;%s;%s\e\\\\\e]633;P;Cwd=%s;%s\e\\\\\e]633;A;%s\e\\\\' \
                 "$__marshell_status" $__marshell_nonce $url $__marshell_nonce $__marshell_nonce
         end
         if test -n "$__marshell_status"
-            printf '\e]133;D;%s\e\\' $__marshell_status
+            printf '\e]133;D;%s\e\\\\' $__marshell_status
         else
-            printf '\e]133;D\e\\'
+            printf '\e]133;D\e\\\\'
         end
         set -g __marshell_status ''
-        printf '\e]7;file://%s%s\e\\' $hostname $url
-        printf '\e]133;A\e\\'
+        printf '\e]7;file://%s%s\e\\\\' $hostname $url
+        printf '\e]133;A\e\\\\'
     end
 end
