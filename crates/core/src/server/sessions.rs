@@ -776,7 +776,21 @@ pub(super) async fn spawn_into_map(
             wslenv,
         }) => {
             env.extend(carry);
-            Some(crate::pty::SpawnNonce { value, wslenv })
+            // #450: the one-shot file Marshell's line comes in, only while "Allow Marshell to Input" is on at the start,
+            // so a person who never turns it on keeps Ctrl+Shift+F9 to F12. Only PowerShell's script reads and clears it
+            // for now, as it does the nonce: a shell whose script doesn't would hand the path to every program it starts.
+            let input_file = (run.family == ShellFamily::PowerShell
+                && wslenv.is_none()
+                && crate::settings::allows_input(&st.0.settings.lock().unwrap()))
+            .then(|| crate::paths::input_file(&st.0.home, &auth::random_hex(16)));
+            if let Some(file) = &input_file {
+                env.push((brand::env_var("INPUT_FILE"), file.to_string_lossy().into_owned()));
+            }
+            Some(crate::pty::SpawnNonce {
+                value,
+                wslenv,
+                input_file,
+            })
         }
         None => None,
     };
@@ -813,6 +827,10 @@ pub(super) async fn spawn_into_map(
                     returned.store(true, std::sync::atomic::Ordering::Relaxed);
                     registry.set_harness_exited(&tab, generation);
                 }
+                return;
+            }
+            // An answer to Marshell's input keys (#450) is the guarded write's alone (`Session::type_at_prompt`).
+            if matches!(mark, crate::pty::Mark::InputReply { .. }) {
                 return;
             }
             if mark == crate::pty::Mark::Attested {

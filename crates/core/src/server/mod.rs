@@ -623,6 +623,17 @@ impl AppState {
     ) -> Result<(), TypingRefusal> {
         typing::type_line(self, tab, feature, line)
     }
+    /// `typing::typed_line`: the line Resume (b) types for a shell of `family`, built from its parts, for tests that run
+    /// it in a real shell.
+    #[doc(hidden)]
+    pub fn typed_line_for_tests(
+        family: marshell_protocol::api::ShellFamily,
+        dir: &str,
+        program: &std::path::Path,
+        words: &[String],
+    ) -> Result<String, TypingRefusal> {
+        typing::typed_line(family, dir, program, words)
+    }
     /// The line Resume (b) would type into `tab` (`Typist::resume_live`), without typing it, for tests of where it goes.
     #[doc(hidden)]
     pub async fn resume_line_for_tests(&self, tab: &str) -> Result<String, TypingRefusal> {

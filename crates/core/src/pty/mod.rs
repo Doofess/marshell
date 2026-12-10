@@ -2,6 +2,7 @@ pub mod buffer;
 pub mod dsr;
 pub mod elevated;
 mod freeze;
+pub mod input;
 pub mod osc133;
 #[cfg(windows)]
 mod proctree;
@@ -11,11 +12,12 @@ pub(crate) mod this_pc;
 
 pub use buffer::{FLUSH_BYTES, MAX_UNACKED, SCROLLBACK_BYTES};
 pub use freeze::FreezeError;
+pub use input::InputRefusal;
 pub use osc133::{Mark, RemoteReport, RemoteSource, ShellState};
 pub(crate) use session::force_kill_tree;
 pub use session::{
-    Classifier, HOST_TERMINAL_MARKERS, MarkCallback, PromptReading, PtyParts, Pull, Session, ShellTree, SpawnNonce,
-    SpawnSpec, TreeProcess,
+    Classifier, HOST_TERMINAL_MARKERS, MarkCallback, OwnStart, PromptReading, PtyParts, Pull, Session, ShellTree,
+    SpawnNonce, SpawnSpec, TreeProcess,
 };
 
 /// `root` and every process it started, for reading their memory and CPU. `None` where the platform has no way to
