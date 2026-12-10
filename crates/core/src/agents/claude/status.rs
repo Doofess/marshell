@@ -1,6 +1,6 @@
 //! Folds Claude Code's hook events and status line into a session's live status.
 
-use crate::agents::common::{DETAIL_MAX, WORKING, blank, mcp_server, wants};
+use crate::agents::common::{DETAIL_MAX, WORKING, blank, is_mcp_tool, wants};
 use marshell_protocol::api::{LiveState, LiveStatus, Recap, SessionMode};
 use serde_json::Value;
 
@@ -100,8 +100,8 @@ fn str_at<'a>(body: &'a Value, pointer: &str) -> Option<&'a str> {
 }
 
 /// What a tool is doing, as line 2 says it: Claude Code's own tool name for a shell, never the command, and no
-/// file name.
-fn tool_phrase(body: &Value) -> String {
+/// file name. `server` is the configured name of the MCP server the tool belongs to, when it was found.
+fn tool_phrase(body: &Value, server: Option<&str>) -> String {
     let tool = str_at(body, "/tool_name").unwrap_or_default();
     let phrase = match tool {
         "Bash" | "PowerShell" => return format!("Running {tool}"),
@@ -111,12 +111,23 @@ fn tool_phrase(body: &Value) -> String {
         "WebFetch" => "Fetching Web Page",
         "WebSearch" => "Searching the Web",
         "Task" | "Agent" => "Running Subagent",
-        _ => match mcp_server(tool) {
+        // The tool's name holds the server's name with characters lost, so it is never shown.
+        _ if is_mcp_tool(tool) => match server {
             Some(server) => return format!("Using {server}"),
-            None => WORKING,
+            None => "Using a Tool",
         },
+        _ => WORKING,
     };
     phrase.to_string()
+}
+
+/// The MCP tool a tool call or a permission request names, whose server the fold wants by its configured name. None for
+/// any other event or tool.
+pub fn mcp_tool_of(body: &Value) -> Option<&str> {
+    match body.get("hook_event_name").and_then(Value::as_str)? {
+        "PreToolUse" | "PermissionRequest" => str_at(body, "/tool_name").filter(|tool| is_mcp_tool(tool)),
+        _ => None,
+    }
 }
 
 /// The command a shell tool runs or the file a file tool works on: the `detail` the row leaves out.
@@ -129,31 +140,68 @@ fn tool_detail(body: &Value) -> Option<String> {
     str_at(body, field).map(|text| first_line(text, DETAIL_MAX))
 }
 
+/// Our line for each known `StopFailure` `error`: as the row says it, in Title Case, and as it reads inside a sentence
+/// ("Stopped: sign-in failed."), where a name keeps its capitals.
+const ERROR_LINES: [(&str, &str, &str); 11] = [
+    ("rate_limit", "Rate Limit Reached", "rate limit reached"),
+    ("overloaded", "Claude Is Overloaded", "Claude is overloaded"),
+    ("authentication_failed", "Sign-In Failed", "sign-in failed"),
+    (
+        "oauth_org_not_allowed",
+        "Organization Not Allowed",
+        "organization not allowed",
+    ),
+    ("account_on_hold", "Account on Hold", "account on hold"),
+    ("billing_error", "Billing Problem", "billing problem"),
+    ("invalid_request", "Invalid Request", "invalid request"),
+    ("model_not_found", "Model Not Found", "model not found"),
+    ("server_error", "Server Error", "server error"),
+    (
+        "max_output_tokens",
+        "Reply Hit the Output Limit",
+        "reply hit the output limit",
+    ),
+    ("cloud_credential_error", "Cloud Sign-In Failed", "cloud sign-in failed"),
+];
+
+/// Our line for an unknown `error` that came with no text of Claude's, and the same inside a sentence.
+const API_ERROR: (&str, &str) = ("API Error", "API error");
+
 /// Why a turn failed, as the row says it: our line for a known `error`, else Claude's own text.
 pub(crate) fn error_phrase(body: &Value) -> String {
-    let line = match str_at(body, "/error") {
-        Some("rate_limit") => "Rate Limit Reached",
-        Some("overloaded") => "Claude Is Overloaded",
-        Some("authentication_failed") => "Sign-In Failed",
-        Some("oauth_org_not_allowed") => "Organization Not Allowed",
-        Some("account_on_hold") => "Account on Hold",
-        Some("billing_error") => "Billing Problem",
-        Some("invalid_request") => "Invalid Request",
-        Some("model_not_found") => "Model Not Found",
-        Some("server_error") => "Server Error",
-        Some("max_output_tokens") => "Reply Hit the Output Limit",
-        Some("cloud_credential_error") => "Cloud Sign-In Failed",
-        _ => {
-            return str_at(body, "/last_assistant_message")
-                .map(|text| first_line(text, 120))
-                .unwrap_or_else(|| "API Error".to_string());
-        }
-    };
-    line.to_string()
+    let error = str_at(body, "/error");
+    match ERROR_LINES.iter().find(|(name, _, _)| Some(*name) == error) {
+        Some((_, line, _)) => line.to_string(),
+        None => str_at(body, "/last_assistant_message")
+            .map(|text| first_line(text, 120))
+            .unwrap_or_else(|| API_ERROR.0.to_string()),
+    }
 }
 
-/// The status after one hook event. None for an event that says nothing about status.
+/// One of our error lines as it reads inside a sentence; None for any other text, Claude's own included, which is never
+/// recased.
+pub(crate) fn error_in_sentence(phrase: &str) -> Option<&'static str> {
+    ERROR_LINES
+        .iter()
+        .map(|(_, line, sentence)| (*line, *sentence))
+        .chain([API_ERROR])
+        .find_map(|(line, sentence)| (line == phrase).then_some(sentence))
+}
+
+/// The status after one hook event, with no MCP server's name known: an MCP tool reads "Using a Tool". None for an
+/// event that says nothing about status.
 pub fn fold_event(prev: Option<&LiveStatus>, body: &Value, now_ms: u64) -> Option<LiveStatus> {
+    fold_event_with(prev, body, now_ms, None)
+}
+
+/// `fold_event`, where `server` is the configured name of the MCP server the body's tool belongs to
+/// (`extensions::mcp_server_name`), looked up before the fold: the fold runs under the registry's lock.
+pub fn fold_event_with(
+    prev: Option<&LiveStatus>,
+    body: &Value,
+    now_ms: u64,
+    server: Option<&str>,
+) -> Option<LiveStatus> {
     let mut next = prev.cloned().unwrap_or_else(|| blank(now_ms));
     // The detail goes with the tool phrase it belongs to: kept while that phrase is, gone with it.
     let kept = next.detail.clone();
@@ -163,13 +211,17 @@ pub fn fold_event(prev: Option<&LiveStatus>, body: &Value, now_ms: u64) -> Optio
         "PreToolUse" if str_at(body, "/tool_name") == Some("AskUserQuestion") => {
             (LiveState::NeedsQuestion, "Has a Question".to_string(), None)
         }
-        "PreToolUse" => (LiveState::Working, tool_phrase(body), tool_detail(body)),
+        "PreToolUse" => (LiveState::Working, tool_phrase(body, server), tool_detail(body)),
         // A question or a permission ends with the tool's result: the question's phrase no longer holds.
         "PostToolUse" | "PostToolBatch" => match next.state {
             LiveState::NeedsPermission | LiveState::NeedsQuestion => (LiveState::Working, "Thinking".to_string(), None),
             _ => (LiveState::Working, next.phrase.clone(), kept),
         },
-        "PermissionRequest" => (LiveState::NeedsPermission, wants(&tool_phrase(body)), tool_detail(body)),
+        "PermissionRequest" => (
+            LiveState::NeedsPermission,
+            wants(&tool_phrase(body, server)),
+            tool_detail(body),
+        ),
         "Notification" => match body.get("notification_type").and_then(Value::as_str) {
             // Claude sends this a minute after every Stop, so a finished turn stays Done. A turn that
             // is still marked busy was interrupted, and Claude sends no Stop for that.
@@ -426,12 +478,41 @@ mod tests {
         }
     }
 
+    /// `fold`, with the configured name of the MCP server the body's tool belongs to.
+    fn fold_mcp(prev: Option<&LiveStatus>, body: &Value, server: Option<&str>) -> LiveStatus {
+        fold_event_with(prev, body, 1_000, server).expect("a status event")
+    }
+
+    // The row names the server as it is configured, never the tool name's mangled middle.
     #[test]
     fn an_mcp_tool_names_its_server_as_configured() {
         let mcp = pre_tool("mcp__context7__query-docs", json!({}));
-        assert_eq!(fold(None, &mcp).phrase, "Using context7");
-        let mcp = pre_tool("mcp__microsoft-learn__microsoft_docs_search", json!({}));
-        assert_eq!(fold(None, &mcp).phrase, "Using microsoft-learn");
+        assert_eq!(fold_mcp(None, &mcp, Some("context7")).phrase, "Using context7");
+        let plugin = pre_tool("mcp__plugin_gh_github__create_issue", json!({}));
+        assert_eq!(fold_mcp(None, &plugin, Some("github")).phrase, "Using github");
+        let spaced = pre_tool("mcp__My_Server__search", json!({}));
+        assert_eq!(fold_mcp(None, &spaced, Some("My Server")).phrase, "Using My Server");
+    }
+
+    // A server that wasn't found (a claude.ai connector is in no file) is never named from the tool's name.
+    #[test]
+    fn an_mcp_tool_whose_server_is_not_found_uses_a_tool() {
+        for tool in [
+            "mcp__claude_ai_Gmail__search",
+            "mcp__plugin_gh_github__create_issue",
+            "mcp__My_Server__search",
+            "mcp__context7__query-docs",
+        ] {
+            let body = pre_tool(tool, json!({}));
+            assert_eq!(fold_mcp(None, &body, None).phrase, "Using a Tool", "{tool}");
+            assert_eq!(fold(None, &body).phrase, "Using a Tool", "{tool}");
+        }
+        let asked =
+            json!({"hook_event_name":"PermissionRequest","tool_name":"mcp__claude_ai_Gmail__search","tool_input":{}});
+        assert_eq!(fold_mcp(None, &asked, None).phrase, "Wants to Use a Tool");
+        let asked =
+            json!({"hook_event_name":"PermissionRequest","tool_name":"mcp__plugin_gh_github__x","tool_input":{}});
+        assert_eq!(fold_mcp(None, &asked, Some("github")).phrase, "Wants to Use github");
     }
 
     #[test]
@@ -476,7 +557,10 @@ mod tests {
         assert_eq!(asks("WebFetch"), "Wants to Fetch Web Page");
         assert_eq!(asks("WebSearch"), "Wants to Search the Web");
         assert_eq!(asks("Task"), "Wants to Run Subagent");
-        assert_eq!(asks("mcp__context7__query-docs"), "Wants to Use context7");
+        assert_eq!(asks("mcp__context7__query-docs"), "Wants to Use a Tool");
+        let mcp =
+            json!({"hook_event_name":"PermissionRequest","tool_name":"mcp__context7__query-docs","tool_input":{}});
+        assert_eq!(fold_mcp(None, &mcp, Some("context7")).phrase, "Wants to Use context7");
         assert_eq!(asks("SomethingNew"), "Wants to Use a Tool");
     }
 
@@ -559,7 +643,9 @@ mod tests {
         assert_eq!(asks(pre_tool("WebFetch", json!({}))), "Wants to Fetch Web Page");
         assert_eq!(asks(pre_tool("WebSearch", json!({}))), "Wants to Search the Web");
         assert_eq!(asks(pre_tool("Task", json!({}))), "Wants to Run Subagent");
-        assert_eq!(asks(pre_tool("mcp__docs__search", json!({}))), "Wants to Use docs");
+        let docs = fold_mcp(None, &pre_tool("mcp__docs__search", json!({})), Some("docs"));
+        assert_eq!(fold(Some(&docs), &n).phrase, "Wants to Use docs");
+        assert_eq!(asks(pre_tool("mcp__docs__search", json!({}))), "Wants to Use a Tool");
         assert_eq!(asks(pre_tool("SomethingNew", json!({}))), "Wants to Use a Tool");
         let prompt = json!({"hook_event_name":"UserPromptSubmit"});
         assert_eq!(asks(prompt), "Wants to Use a Tool");

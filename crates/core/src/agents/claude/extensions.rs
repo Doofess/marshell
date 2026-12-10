@@ -345,8 +345,35 @@ fn skill_switch(file: &Path, name: &str) -> Result<Switch, NoSwitch> {
     })
 }
 
+/// The name an MCP tool's server is configured under, among the user's servers, the turned-on plugins' and `project`'s:
+/// the one whose `mcp__<server>__` prefix the tool's name starts with. Claude Code's tool names lose characters (a
+/// space or a `.` becomes `_`), so None when no server has the prefix or servers of more than one name do: a guess
+/// could name the wrong one. A claude.ai connector is in no file, so it is never found.
+pub fn mcp_server_name(roots: &ExtRoots, project: Option<&Path>, tool: &str) -> Option<String> {
+    let projects: Vec<PathBuf> = project.map(Path::to_path_buf).into_iter().collect();
+    // Servers only: a status fold waits on this, and the skill folders are many files.
+    let inv = read(roots, &projects, &|_| CommandState::NotChecked, false);
+    let mut names = inv
+        .servers
+        .iter()
+        .filter(|s| matches!(&s.used_as, UsedAs::ToolPrefix(prefix) if tool.starts_with(prefix.as_str())))
+        .map(|s| s.name.as_str());
+    let first = names.next()?;
+    names.all(|name| name == first).then(|| first.to_string())
+}
+
 /// `command` judges a stdio server's command. `projects` are the folders to read project files in.
 pub fn inventory(roots: &ExtRoots, projects: &[PathBuf], command: &dyn Fn(&str) -> CommandState) -> Inventory {
+    read(roots, projects, command, true)
+}
+
+/// `inventory`, with the skills read only when `with_skills` says so.
+fn read(
+    roots: &ExtRoots,
+    projects: &[PathBuf],
+    command: &dyn Fn(&str) -> CommandState,
+    with_skills: bool,
+) -> Inventory {
     let mut files = Files::default();
     let mut servers = Vec::new();
     let mut skills = Vec::new();
@@ -384,15 +411,17 @@ pub fn inventory(roots: &ExtRoots, projects: &[PathBuf], command: &dyn Fn(&str) 
     );
 
     // User-level skills.
-    skills_in(
-        &roots.claude_dir.join("skills"),
-        &Origin::User,
-        None,
-        std::slice::from_ref(&user_settings),
-        &|n| skill_switch(&roots.claude_settings, n),
-        &mut skills,
-        &mut listed,
-    );
+    if with_skills {
+        skills_in(
+            &roots.claude_dir.join("skills"),
+            &Origin::User,
+            None,
+            std::slice::from_ref(&user_settings),
+            &|n| skill_switch(&roots.claude_settings, n),
+            &mut skills,
+            &mut listed,
+        );
+    }
 
     // Plugins that are turned on.
     let enabled: Vec<String> = user_settings
@@ -434,15 +463,17 @@ pub fn inventory(roots: &ExtRoots, projects: &[PathBuf], command: &dyn Fn(&str) 
                 &mut servers,
             );
             let plugin = key.split('@').next().unwrap_or(&key).to_string();
-            skills_in(
-                &install.join("skills"),
-                &Origin::Plugin(key.clone()),
-                Some(&plugin),
-                std::slice::from_ref(&user_settings),
-                &|_| Err(NoSwitch::Plugin(key.clone())),
-                &mut skills,
-                &mut listed,
-            );
+            if with_skills {
+                skills_in(
+                    &install.join("skills"),
+                    &Origin::Plugin(key.clone()),
+                    Some(&plugin),
+                    std::slice::from_ref(&user_settings),
+                    &|_| Err(NoSwitch::Plugin(key.clone())),
+                    &mut skills,
+                    &mut listed,
+                );
+            }
         }
     }
 
@@ -539,15 +570,17 @@ pub fn inventory(roots: &ExtRoots, projects: &[PathBuf], command: &dyn Fn(&str) 
         );
 
         // Project skills.
-        skills_in(
-            &project.join(".claude").join("skills"),
-            &Origin::Project(project.clone()),
-            None,
-            &[local, shared, user_settings.clone()],
-            &|n| skill_switch(&local_file, n),
-            &mut skills,
-            &mut listed,
-        );
+        if with_skills {
+            skills_in(
+                &project.join(".claude").join("skills"),
+                &Origin::Project(project.clone()),
+                None,
+                &[local, shared, user_settings.clone()],
+                &|n| skill_switch(&local_file, n),
+                &mut skills,
+                &mut listed,
+            );
+        }
     }
 
     Inventory {
@@ -1045,5 +1078,93 @@ mod tests {
         r2.claude_tool_search = Some("false".into());
         let inv = inventory(&r2, &[], &found);
         assert!(matches!(server(&inv, "usr").cost.listing, Listing::Full { .. }));
+    }
+
+    // Claude Code turns a space in a server's name into `_` in its tools' names: the row names the server as configured.
+    #[test]
+    fn an_mcp_tool_finds_its_server_named_with_a_space() {
+        let h = fake_home("mcp-name-space");
+        let r = roots(&h);
+        put(
+            &r.claude_json,
+            &json!({"mcpServers": {"My Server": {"command": "x"}, "context7": {"command": "y"}}}).to_string(),
+        );
+        assert_eq!(
+            mcp_server_name(&r, None, "mcp__My_Server__search").as_deref(),
+            Some("My Server")
+        );
+        assert_eq!(
+            mcp_server_name(&r, None, "mcp__context7__query-docs").as_deref(),
+            Some("context7")
+        );
+    }
+
+    // A plugin's server is `mcp__plugin_<plugin>_<server>__<tool>` (research 2026-11-06-mcp-and-skills.md): the row
+    // names the server as its plugin configures it.
+    #[test]
+    fn an_mcp_tool_finds_its_plugins_server() {
+        let h = fake_home("mcp-name-plugin");
+        let r = roots(&h);
+        let cache = h.join("plugcache");
+        put(
+            &r.claude_settings,
+            &json!({"enabledPlugins": {"gh@mk": true}}).to_string(),
+        );
+        put(
+            &r.claude_dir.join("plugins").join("installed_plugins.json"),
+            &json!({"plugins": {"gh@mk": [{"installPath": cache.to_string_lossy()}]}}).to_string(),
+        );
+        put(
+            &cache.join(".mcp.json"),
+            &json!({"mcpServers": {"github": {"command": "p"}}}).to_string(),
+        );
+        assert_eq!(
+            mcp_server_name(&r, None, "mcp__plugin_gh_github__create_issue").as_deref(),
+            Some("github")
+        );
+    }
+
+    #[test]
+    fn an_mcp_tool_finds_its_projects_server() {
+        let h = fake_home("mcp-name-project");
+        let r = roots(&h);
+        let proj = h.join("proj");
+        put(
+            &proj.join(".mcp.json"),
+            &json!({"mcpServers": {"docs.site": {"command": "d"}}}).to_string(),
+        );
+        assert_eq!(
+            mcp_server_name(&r, Some(&proj), "mcp__docs_site__search").as_deref(),
+            Some("docs.site")
+        );
+        assert_eq!(mcp_server_name(&r, None, "mcp__docs_site__search"), None);
+    }
+
+    // A claude.ai connector (`mcp__claude_ai_<Name>__…`) is in no config file (research 2026-11-06-usage-and-measure.md).
+    #[test]
+    fn a_connector_or_an_unknown_server_is_not_found() {
+        let h = fake_home("mcp-name-none");
+        let r = roots(&h);
+        put(
+            &r.claude_json,
+            &json!({"mcpServers": {"context7": {"command": "y"}}}).to_string(),
+        );
+        assert_eq!(mcp_server_name(&r, None, "mcp__claude_ai_Gmail__search"), None);
+        assert_eq!(mcp_server_name(&r, None, "mcp__gone__x"), None);
+        assert_eq!(mcp_server_name(&r, None, "Bash"), None);
+    }
+
+    // Two names that Claude Code turns into one: which server ran isn't known, so neither is named.
+    #[test]
+    fn servers_whose_tool_names_collide_are_not_named() {
+        let h = fake_home("mcp-name-collide");
+        let r = roots(&h);
+        put(
+            &r.claude_json,
+            &json!({"mcpServers": {"My Server": {"command": "x"}, "My.Server": {"command": "y"}, "a": {"command": "a"}, "a__b": {"command": "b"}}}).to_string(),
+        );
+        assert_eq!(mcp_server_name(&r, None, "mcp__My_Server__search"), None);
+        assert_eq!(mcp_server_name(&r, None, "mcp__a__b__x"), None);
+        assert_eq!(mcp_server_name(&r, None, "mcp__a__tool").as_deref(), Some("a"));
     }
 }

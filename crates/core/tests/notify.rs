@@ -155,7 +155,8 @@ async fn stop_failure_raises_the_error_banner() {
     assert_eq!(seen[0].sound, Some(SoundKind::Error));
     let banner = seen[0].banner.as_ref().expect("a banner");
     assert_eq!(banner.title, "t1 stopped");
-    assert_eq!(banner.body, "Stopped: Sign-In Failed.");
+    // The row's "Sign-In Failed" reads in sentence case inside the banner's sentence (the owner's ruling on #460).
+    assert_eq!(banner.body, "Stopped: sign-in failed.");
     notifier.abort();
 }
 

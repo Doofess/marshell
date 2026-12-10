@@ -363,10 +363,12 @@ pub(crate) const WORKING: &str = "Working";
 /// How many characters of a command's first line, or a file, a status's `detail` keeps.
 pub(crate) const DETAIL_MAX: usize = 200;
 
-/// The server an MCP tool belongs to, as the harness names it: `<server>` in `mcp__<server>__<tool>`.
-pub(crate) fn mcp_server(tool: &str) -> Option<&str> {
-    let (server, _) = tool.strip_prefix("mcp__")?.split_once("__")?;
-    (!server.trim().is_empty()).then_some(server)
+/// Whether a tool is an MCP server's, `mcp__<server>__<tool>` with a server part. That part is the server's name with
+/// characters lost, so it is never shown: the configured name is looked up.
+pub(crate) fn is_mcp_tool(tool: &str) -> bool {
+    tool.strip_prefix("mcp__")
+        .and_then(|rest| rest.split_once("__"))
+        .is_some_and(|(server, _)| !server.trim().is_empty())
 }
 
 /// A tool phrase turned into what a permission asks, "Running Bash" into "Wants to Run Bash". A phrase that

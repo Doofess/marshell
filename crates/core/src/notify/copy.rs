@@ -120,10 +120,15 @@ pub fn done(who: &Who, recap: Option<&str>) -> Banner {
     who.banner(format!("{} is done", who.name), line.to_string(), BannerAction::Open)
 }
 
-/// A session that stopped on an error; `phrase` is why.
+/// A session that stopped on an error; `phrase` is why, the row's line, which reads in sentence case inside the
+/// sentence.
 pub fn error(who: &Who, phrase: &str) -> Banner {
     let why = phrase.trim().trim_end_matches('.');
-    let why = if why.is_empty() { "an error" } else { why };
+    let why = if why.is_empty() {
+        "an error"
+    } else {
+        crate::agents::phrase_in_sentence(why)
+    };
     who.banner(
         format!("{} stopped", who.name),
         format!("Stopped: {why}."),
@@ -304,9 +309,10 @@ mod tests {
 
     #[test]
     fn a_permission_request_shows_the_row_phrase() {
-        let b = needs_you(&api(), "Wants to run `npm test`", false);
+        // A row phrase standing alone keeps its Title Case (the owner's ruling on #460).
+        let b = needs_you(&api(), "Wants to Run Bash", false);
         assert_eq!(b.title, "api-server needs you");
-        assert_eq!(b.body, "Wants to run `npm test`");
+        assert_eq!(b.body, "Wants to Run Bash");
         assert_eq!(b.meta, "my-app · api-server");
         assert_eq!(b.action, BannerAction::Open);
         assert_eq!(b.tab_id.as_deref(), Some("t3"));
@@ -314,20 +320,21 @@ mod tests {
 
     #[test]
     fn a_question_says_so() {
-        assert_eq!(needs_you(&api(), "Has a question", false).body, "Has a question");
+        assert_eq!(needs_you(&api(), "Has a Question", false).body, "Has a Question");
     }
 
     #[test]
     fn a_risky_request_never_shows_its_command() {
-        let b = needs_you(&api(), "Wants to run `rm -rf node_modules`", true);
+        let b = needs_you(&api(), "Wants to Run Bash", true);
         assert_eq!(b.body, "Needs a careful look.");
         assert_eq!(b.action, BannerAction::Review);
-        assert!(!format!("{} {} {}", b.title, b.body, b.meta).contains("rm -rf"));
+        assert!(!format!("{} {} {}", b.title, b.body, b.meta).contains("Wants to"));
     }
 
     #[test]
     fn a_permission_phrase_that_does_not_fit_is_not_shown() {
-        let fits = format!("Wants to run `{}`", "x".repeat(160 - "Wants to run ``".len()));
+        // A configured MCP server's name is the one part of a phrase that can run long.
+        let fits = format!("Wants to Use {}", "x".repeat(160 - "Wants to Use ".len()));
         assert_eq!(fits.chars().count(), 160);
         assert_eq!(needs_you(&api(), &fits, false).body, fits);
         let long = format!("{fits}x");
@@ -336,7 +343,7 @@ mod tests {
             "Wants to run a command that does not fit here."
         );
         assert_eq!(
-            needs_you(&api(), "Wants to run `cd app\nrm file`", false).body,
+            needs_you(&api(), "Wants to Use my\nserver", false).body,
             "Wants to run a command that does not fit here."
         );
     }
@@ -358,11 +365,37 @@ mod tests {
 
     #[test]
     fn an_error_says_what_stopped_it() {
-        let b = error(&api(), "rate limit reached");
+        let b = error(&api(), "Rate Limit Reached");
         assert_eq!(b.title, "api-server stopped");
         assert_eq!(b.body, "Stopped: rate limit reached.");
         assert_eq!(error(&api(), "").body, "Stopped: an error.");
         assert_eq!(error(&api(), "out of credit.").body, "Stopped: out of credit.");
+    }
+
+    // The owner's ruling on #460: a row phrase inside a sentence takes sentence case, names keep their capitals, and
+    // text the harness wrote itself is never recased.
+    #[test]
+    fn a_row_phrase_inside_the_sentence_is_in_sentence_case() {
+        for (phrase, body) in [
+            ("Sign-In Failed", "Stopped: sign-in failed."),
+            ("Claude Is Overloaded", "Stopped: Claude is overloaded."),
+            ("Organization Not Allowed", "Stopped: organization not allowed."),
+            ("Account on Hold", "Stopped: account on hold."),
+            ("Billing Problem", "Stopped: billing problem."),
+            ("Invalid Request", "Stopped: invalid request."),
+            ("Model Not Found", "Stopped: model not found."),
+            ("Server Error", "Stopped: server error."),
+            ("Reply Hit the Output Limit", "Stopped: reply hit the output limit."),
+            ("Cloud Sign-In Failed", "Stopped: cloud sign-in failed."),
+            ("API Error", "Stopped: API error."),
+        ] {
+            assert_eq!(error(&api(), phrase).body, body, "{phrase}");
+        }
+        assert_eq!(
+            error(&api(), "API Error: Something New").body,
+            "Stopped: API Error: Something New."
+        );
+        assert_eq!(error(&api(), "Quota Exceeded").body, "Stopped: Quota Exceeded.");
     }
 
     #[test]
@@ -450,9 +483,9 @@ mod tests {
     #[test]
     fn no_line_cheers() {
         let all = [
-            needs_you(&api(), "Has a question", false),
+            needs_you(&api(), "Has a Question", false),
             done(&api(), None),
-            error(&api(), "rate limit reached"),
+            error(&api(), "Rate Limit Reached"),
             stopped(&api()),
             escalation(&api(), 1, true, false),
         ];

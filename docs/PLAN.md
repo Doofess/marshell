@@ -361,7 +361,7 @@ Pause all looping animation when the window is hidden.
 ### Microcopy
 
 **Tone rules:**
-- Full sentences (announcements, help text, dialog messages) in sentence case, with the subject first.
+- Full sentences (announcements, help text, dialog messages) in sentence case, with the subject first. A row phrase inside a sentence takes sentence case too, a name keeping its capitals: "Stopped: sign-in failed."
 - Titles, buttons and row phrases in Title Case. Short words stay lowercase unless first: a, an, the, and, or, for, to, of, in, on, at, with ("Waiting for You", "Searching the Web").
 - Text the harness writes itself (a recap, a stop reason) is shown as it is, never recased.
 - A row phrase names the tool, never the command or the file: "Running Bash", "Editing File". The side pane and the permission lane show the detail.
