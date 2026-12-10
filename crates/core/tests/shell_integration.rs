@@ -485,6 +485,23 @@ fn pwsh_user_prompt_sees_the_real_exit_code_after_a_reported_cmdlet_failure() {
     }
 }
 
+/// Windows PowerShell 5.1 sets `$?` to false when a native command's stderr is redirected with `2>&1` and it writes
+/// there, even when it exits 0 (`$LASTEXITCODE` 0), so the prompt reports 1 for a command that succeeded. PowerShell 7
+/// reports 0. Seen on 5.1.26100.10068 with this script and with the one before #459.
+#[test]
+#[ignore = "#459: known, unfixed; the owner decides whether Windows PowerShell 5.1 should report 0 here"]
+fn pwsh_native_success_with_redirected_stderr_reports_0() {
+    if !cfg!(windows) {
+        return;
+    }
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, "");
+        sh.expect(Mark::PromptStart);
+        sh.type_line("cmd /c \"echo x 1>&2 & exit 0\" 2>&1\r");
+        assert_eq!(sh.next_finished(), Some(0), "{name}: {}", sh.text());
+    }
+}
+
 /// #459: without PSReadLine the wrapper that snapshots `$LASTEXITCODE` before a command never runs (and no C mark
 /// comes), so the prompt's own snapshot keeps an ignored cmdlet error after a native exit at 1, never the stale code.
 #[test]
