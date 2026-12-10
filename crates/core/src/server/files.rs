@@ -294,12 +294,18 @@ pub(crate) enum LinkRefusal {
 /// Whether a target `refused` or the Windows allow-list turned away is written as a network path: a UNC path
 /// (`\\h\s`, `//h/s`), or a device or NT path (`\\?\`, `\\.\`, `\??\`, `\DosDevices\`, `\GLOBAL??\`, `\Device\`,
 /// `\GLOBALROOT\`, `\Sessions\`) that names `UNC`, `Mup` or a network redirector. A volume GUID, a pipe, a disk
-/// device and a plain rooted path, even `\unc\x`, are not. It reads the text only, and it only picks the sentence the user gets: the
+/// device and a plain rooted path, even `\unc\x`, are not, and neither is a path that starts with one `/`
+/// (`/Device/Mup/h/s`): an NT path has no `/` separator. It reads the text only, and it only picks the sentence the user gets: the
 /// walk refuses either way.
 fn reads_as_network(text: &str) -> bool {
     let sep = |c: char| c == '/' || c == '\\';
     let mut chars = text.chars();
     if !chars.next().is_some_and(sep) {
+        return false;
+    }
+    // One `/` first is no NT path, which has no such separator, and no UNC path (that takes two). Windows reads it
+    // as a folder on the drive, so `/Device/Mup/h/s` is not a network location.
+    if text.starts_with('/') && !text.starts_with("//") {
         return false;
     }
     let mut parts = text.split(sep).filter(|p| !p.is_empty()).peekable();
@@ -2374,9 +2380,23 @@ mod tests {
             r"\Device\WebDavRedirector\192.0.2.1\share",
             r"\GLOBALROOT\Device\Mup\192.0.2.1\share",
             r"\Sessions\0\DosDevices\00000000-00000000\UNC\192.0.2.1\share",
-            "/Device/Mup/192.0.2.1/share",
         ] {
             assert_eq!(reason_of(target), Some(LinkRefusal::Network), "{target:?}");
+        }
+    }
+
+    /// An NT path has no `/` separator, so a target that starts with one `/` can't be an absolute NT path, and as a
+    /// root-relative link it is a folder on the drive: it is refused as `Other`, never as a network path (#441).
+    #[cfg(windows)]
+    #[test]
+    fn a_slash_written_nt_target_is_refused_as_other() {
+        for target in [
+            "/Device/Mup/192.0.2.1/share",
+            "/GLOBAL??/UNC/192.0.2.1/share",
+            "/DosDevices/UNC/192.0.2.1/share",
+            "/GLOBALROOT/Device/Mup/192.0.2.1/share",
+        ] {
+            assert_eq!(reason_of(target), Some(LinkRefusal::Other), "{target:?}");
         }
     }
 
