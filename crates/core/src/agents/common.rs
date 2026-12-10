@@ -357,11 +357,44 @@ pub fn is_ours(entry: &Value) -> bool {
     in_args || in_command
 }
 
+/// The row's phrase for a tool it has no phrase for.
+pub(crate) const WORKING: &str = "Working";
+
+/// How many characters of a command's first line, or a file, a status's `detail` keeps.
+pub(crate) const DETAIL_MAX: usize = 200;
+
+/// The server an MCP tool belongs to, as the harness names it: `<server>` in `mcp__<server>__<tool>`.
+pub(crate) fn mcp_server(tool: &str) -> Option<&str> {
+    let (server, _) = tool.strip_prefix("mcp__")?.split_once("__")?;
+    (!server.trim().is_empty()).then_some(server)
+}
+
+/// A tool phrase turned into what a permission asks, "Running Bash" into "Wants to Run Bash". A phrase that
+/// names no tool asks to use one.
+pub(crate) fn wants(phrase: &str) -> String {
+    const VERBS: [(&str, &str); 6] = [
+        ("Running ", "Run "),
+        ("Editing ", "Edit "),
+        ("Reading ", "Read "),
+        ("Searching ", "Search "),
+        ("Fetching ", "Fetch "),
+        ("Using ", "Use "),
+    ];
+    if phrase.starts_with("Wants to ") {
+        return phrase.to_string();
+    }
+    VERBS
+        .iter()
+        .find_map(|(seen, verb)| Some(format!("Wants to {verb}{}", phrase.strip_prefix(seen)?)))
+        .unwrap_or_else(|| "Wants to Use a Tool".to_string())
+}
+
 /// The status a session has before anything is known.
 pub(crate) fn blank(now_ms: u64) -> LiveStatus {
     LiveStatus {
         state: LiveState::Idle,
         phrase: String::new(),
+        detail: None,
         since_ms: now_ms,
         recap: None,
         model: None,

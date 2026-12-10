@@ -419,6 +419,7 @@ mod tests {
             let live = |state, since_ms| LiveStatus {
                 state,
                 phrase: String::new(),
+                detail: None,
                 since_ms,
                 recap: None,
                 model: None,

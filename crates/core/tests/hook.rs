@@ -473,7 +473,7 @@ async fn finish_background_subagent(app: &axum::Router, st: &AppState, tab: &str
     }
     let waiting = row(st, tab).live.unwrap();
     assert_eq!(waiting.state, LiveState::Working);
-    assert_eq!(waiting.phrase, "Waiting for subagents");
+    assert_eq!(waiting.phrase, "Waiting for Subagents");
     assert_eq!(waiting.subagents, 1);
     assert_eq!(
         status(
@@ -490,7 +490,7 @@ async fn finish_background_subagent(app: &axum::Router, st: &AppState, tab: &str
     );
     let waiting = row(st, tab).live.unwrap();
     assert_eq!(waiting.state, LiveState::Working);
-    assert_eq!(waiting.phrase, "Waiting for subagents");
+    assert_eq!(waiting.phrase, "Waiting for Subagents");
     assert_eq!(
         status(
             app,
@@ -506,7 +506,7 @@ async fn finish_background_subagent(app: &axum::Router, st: &AppState, tab: &str
     );
     let waiting = row(st, tab).live.unwrap();
     assert_eq!(waiting.state, LiveState::Working);
-    assert_eq!(waiting.phrase, "Waiting for subagents");
+    assert_eq!(waiting.phrase, "Waiting for Subagents");
     assert_eq!(waiting.subagents, 0);
 }
 

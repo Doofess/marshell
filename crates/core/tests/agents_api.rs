@@ -1193,8 +1193,8 @@ async fn an_antigravity_event_folds_into_its_tab() {
     let row = agy_row(&st);
     let live = row.live.expect("the row has a live status");
     assert_eq!(
-        (live.state, live.phrase.as_str()),
-        (LiveState::Working, "Running `echo hello-6d`")
+        (live.state, live.phrase.as_str(), live.detail.as_deref()),
+        (LiveState::Working, "Running Command", Some("echo hello-6d"))
     );
     assert_eq!(row.status_note, None);
 
@@ -1205,7 +1205,7 @@ async fn an_antigravity_event_folds_into_its_tab() {
     assert_eq!(live.context_pct, Some(1));
     assert_eq!(
         (live.state, live.phrase.as_str()),
-        (LiveState::Working, "Running `echo hello-6d`")
+        (LiveState::Working, "Running Command")
     );
 
     // A turn ends.
@@ -1269,10 +1269,10 @@ async fn an_antigravity_status_line_with_pending_raises_needs_you() {
 
     agy_post(&app, "statusline", None, agy_statusline("pending")).await;
     let attention = agy_row(&st).attention.expect("agy's own prompt raises attention");
-    assert_eq!(attention.message.as_deref(), Some("Waiting for you in the terminal"));
+    assert_eq!(attention.message.as_deref(), Some("Waiting for You in the Terminal"));
     assert!(attention.limited);
     // The status the hooks set is still there.
-    assert_eq!(agy_row(&st).live.unwrap().phrase, "Running `echo hello-6d`");
+    assert_eq!(agy_row(&st).live.unwrap().phrase, "Running Command");
 
     // The same status line again keeps it, and so does one that changes the context.
     agy_post(&app, "statusline", None, agy_statusline("pending")).await;

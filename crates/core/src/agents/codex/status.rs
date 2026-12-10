@@ -1,6 +1,6 @@
 //! Folds Codex CLI's hook events into a session's live status.
 
-use crate::agents::common::blank;
+use crate::agents::common::{DETAIL_MAX, WORKING, blank, wants};
 use marshell_protocol::api::{LiveState, LiveStatus, Recap, SessionMode};
 use serde_json::Value;
 
@@ -60,58 +60,45 @@ pub(crate) fn patch_files(patch: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-/// The file `apply_patch` touches first, cut to fit a row.
-fn patched_file(body: &Value) -> Option<String> {
-    first_patch_file(str_at(body, "/tool_input/command")?).map(|path| first_line(path, 60))
-}
-
-fn tool_name(body: &Value) -> &str {
-    str_at(body, "/tool_name").unwrap_or("a tool")
-}
-
-/// What a tool is doing, as line 2 says it.
+/// What a tool is doing, as line 2 says it, with no command or file name. Codex calls its shell tool `Bash` on
+/// Windows too, where it runs PowerShell, and reports no shell, so the row names none.
 fn tool_phrase(body: &Value) -> String {
-    match tool_name(body) {
-        "Bash" => match str_at(body, "/tool_input/command") {
-            Some(command) => format!("Running `{}`", first_line(command, 60)),
-            None => "Using `Bash`".to_string(),
-        },
-        "apply_patch" => match patched_file(body) {
-            Some(file) => format!("Editing `{file}`"),
-            None => "Editing files".to_string(),
-        },
-        tool => format!("Using `{}`", first_line(tool, 60)),
+    match str_at(body, "/tool_name") {
+        Some("Bash") => "Running Command",
+        Some("apply_patch") => "Editing File",
+        _ => WORKING,
     }
+    .to_string()
 }
 
-/// What a permission request asks for.
-fn permission_phrase(body: &Value) -> String {
-    let tool = tool_name(body);
-    match (tool, str_at(body, "/tool_input/command")) {
-        ("Bash", Some(command)) => format!("Wants to run `{}`", first_line(command, 60)),
-        // The patch is the command of apply_patch: the row names its file, not the patch.
-        ("apply_patch", _) => match patched_file(body) {
-            Some(file) => format!("Wants to edit `{file}`"),
-            None => "Wants to edit files".to_string(),
-        },
-        _ => format!("Wants to use `{}`", first_line(tool, 60)),
-    }
+/// The command the shell runs, or the file `apply_patch` touches first (its command is the patch): the `detail`
+/// the row leaves out.
+fn tool_detail(body: &Value) -> Option<String> {
+    let command = str_at(body, "/tool_input/command")?;
+    let text = match str_at(body, "/tool_name")? {
+        "Bash" => command,
+        "apply_patch" => first_patch_file(command)?,
+        _ => return None,
+    };
+    Some(first_line(text, DETAIL_MAX))
 }
 
 /// The status after one hook event. None for an event that says nothing about status. Any event can
 /// be the first (`SessionStart` comes with the first prompt), so `prev` may be None for all of them.
 pub fn fold_event(prev: Option<&LiveStatus>, body: &Value, now_ms: u64) -> Option<LiveStatus> {
     let mut next = prev.cloned().unwrap_or_else(|| blank(now_ms));
-    let (state, phrase) = match body.get("hook_event_name").and_then(Value::as_str)? {
-        "SessionStart" => (LiveState::Idle, String::new()),
-        "UserPromptSubmit" => (LiveState::Working, "Thinking".to_string()),
+    // The detail goes with the tool phrase it belongs to: kept while that phrase is, gone with it.
+    let kept = next.detail.clone();
+    let (state, phrase, detail) = match body.get("hook_event_name").and_then(Value::as_str)? {
+        "SessionStart" => (LiveState::Idle, String::new(), None),
+        "UserPromptSubmit" => (LiveState::Working, "Thinking".to_string(), None),
         // A retried command sends this twice: the second changes nothing.
-        "PreToolUse" => (LiveState::Working, tool_phrase(body)),
-        "PermissionRequest" => (LiveState::NeedsPermission, permission_phrase(body)),
+        "PreToolUse" => (LiveState::Working, tool_phrase(body), tool_detail(body)),
+        "PermissionRequest" => (LiveState::NeedsPermission, wants(&tool_phrase(body)), tool_detail(body)),
         // A denied request has no PostToolUse: its Stop ends the turn.
         "PostToolUse" => match next.state {
-            LiveState::Working if !next.phrase.is_empty() => (LiveState::Working, next.phrase.clone()),
-            _ => (LiveState::Working, "Thinking".to_string()),
+            LiveState::Working if !next.phrase.is_empty() => (LiveState::Working, next.phrase.clone(), kept),
+            _ => (LiveState::Working, "Thinking".to_string(), None),
         },
         "Stop" => {
             // `last_assistant_message` is null when the turn ended without a reply: an earlier
@@ -120,11 +107,11 @@ pub fn fold_event(prev: Option<&LiveStatus>, body: &Value, now_ms: u64) -> Optio
                 text: first_line(text, 200),
                 at_ms: now_ms,
             });
-            (LiveState::Done, "Done".to_string())
+            (LiveState::Done, "Done".to_string(), None)
         }
         // Codex sends no Stop after an interrupt.
-        "Interrupt" => (LiveState::Idle, String::new()),
-        "SessionEnd" => (LiveState::Ended, "Ended".to_string()),
+        "Interrupt" => (LiveState::Idle, String::new(), None),
+        "SessionEnd" => (LiveState::Ended, "Ended".to_string(), None),
         _ => return None,
     };
     if prev.is_some() && state != next.state {
@@ -132,6 +119,7 @@ pub fn fold_event(prev: Option<&LiveStatus>, body: &Value, now_ms: u64) -> Optio
     }
     next.state = state;
     next.phrase = phrase;
+    next.detail = detail;
     Some(next)
 }
 
@@ -173,74 +161,79 @@ mod tests {
         );
     }
 
+    // Codex names its shell tool `Bash` on Windows too, where it ran PowerShell (docs/research/2026-10-24-codex-hooks.md),
+    // and reports no shell: the row says Command, never a guessed shell, and never the command.
     #[test]
-    fn shell_tool_is_running_its_command() {
+    fn shell_tool_is_running_a_command_never_its_text() {
         assert_eq!(
             phrase_of(&fixture!("PreToolUse-shell")),
-            (LiveState::Working, "Running `Set-Content out.txt hi`".to_string())
+            (LiveState::Working, "Running Command".to_string())
         );
-        let long = json!({"hook_event_name": "PreToolUse", "tool_name": "Bash",
-            "tool_input": {"command": format!("first line\nsecond\n{}", "x".repeat(100))}});
-        assert_eq!(phrase_of(&long).1, "Running `first line`");
-        let wide = json!({"hook_event_name": "PreToolUse", "tool_name": "Bash",
-            "tool_input": {"command": "y".repeat(100)}});
-        assert_eq!(phrase_of(&wide).1, format!("Running `{}…`", "y".repeat(60)));
+        let bare = json!({"hook_event_name": "PreToolUse", "tool_name": "Bash"});
+        assert_eq!(phrase_of(&bare).1, "Running Command");
     }
 
     #[test]
-    fn apply_patch_is_editing_its_file() {
+    fn apply_patch_is_editing_a_file_never_its_name() {
         assert_eq!(
             phrase_of(&fixture!("PreToolUse-apply_patch")),
-            (LiveState::Working, "Editing `notes.md`".to_string())
+            (LiveState::Working, "Editing File".to_string())
         );
-        for (line, file) in [
-            ("*** Update File: src/a.rs", "src/a.rs"),
-            ("*** Delete File: old.txt", "old.txt"),
-        ] {
-            let body = json!({"hook_event_name": "PreToolUse", "tool_name": "apply_patch",
-                "tool_input": {"command": format!("*** Begin Patch\n{line}\n-x\n*** End Patch")}});
-            assert_eq!(phrase_of(&body).1, format!("Editing `{file}`"));
-        }
-        let two = json!({"hook_event_name": "PreToolUse", "tool_name": "apply_patch",
-            "tool_input": {"command": "*** Begin Patch\n*** Add File: one\n+a\n*** Update File: two\n*** End Patch"}});
-        assert_eq!(phrase_of(&two).1, "Editing `one`");
-    }
-
-    #[test]
-    fn apply_patch_without_a_file_line_is_editing_files() {
         for command in [
+            json!("*** Begin Patch\n*** Update File: src/a.rs\n-x\n*** End Patch"),
             json!("*** Begin Patch\n*** End Patch"),
-            json!("*** Add File:   \n"),
             Value::Null,
         ] {
             let body = json!({"hook_event_name": "PreToolUse", "tool_name": "apply_patch",
                 "tool_input": {"command": command}});
-            assert_eq!(phrase_of(&body), (LiveState::Working, "Editing files".to_string()));
+            assert_eq!(phrase_of(&body), (LiveState::Working, "Editing File".to_string()));
         }
     }
 
+    // The row leaves the command and the file out; `detail` keeps them for the permission lane.
     #[test]
-    fn another_tool_is_using_it() {
-        let body = json!({"hook_event_name": "PreToolUse", "tool_name": "mcp__docs__search", "tool_input": {}});
-        assert_eq!(phrase_of(&body).1, "Using `mcp__docs__search`");
+    fn the_command_or_file_goes_in_detail_never_the_phrase() {
+        let shell = fold(None, &fixture!("PreToolUse-shell"), 1);
+        assert_eq!(shell.detail.as_deref(), Some("Set-Content out.txt hi"));
+        let asked = fold(None, &fixture!("PermissionRequest-shell"), 1);
+        assert_eq!(asked.detail.as_deref(), Some("Set-Content out.txt hi"));
+        assert!(!asked.phrase.contains("Set-Content"), "{}", asked.phrase);
+        // The patch is the command of apply_patch: detail names its first file, not the patch.
+        let patch = fold(None, &fixture!("PermissionRequest-apply_patch"), 1);
+        assert_eq!(patch.detail.as_deref(), Some("notes.md"));
+        let empty = json!({"hook_event_name": "PreToolUse", "tool_name": "apply_patch",
+            "tool_input": {"command": "*** Begin Patch\n*** End Patch"}});
+        assert_eq!(fold(None, &empty, 1).detail, None);
+        let other = json!({"hook_event_name": "PreToolUse", "tool_name": "web_search", "tool_input": {"command": "x"}});
+        assert_eq!(fold(None, &other, 1).detail, None);
+        assert_eq!(fold(Some(&shell), &fixture!("PostToolUse"), 2).detail, shell.detail);
+        assert_eq!(fold(Some(&asked), &fixture!("PostToolUse"), 2).detail, None);
+        assert_eq!(fold(Some(&shell), &fixture!("Stop"), 2).detail, None);
+    }
+
+    // No live check recorded the tool name Codex gives an MCP tool (docs/research/2026-10-24-codex-hooks.md), so no
+    // server is read out of it.
+    #[test]
+    fn another_tool_is_working() {
+        for tool in ["mcp__docs__search", "web_search"] {
+            let body = json!({"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": {}});
+            assert_eq!(phrase_of(&body).1, "Working", "{tool}");
+        }
+        assert_eq!(phrase_of(&json!({"hook_event_name": "PreToolUse"})).1, "Working");
     }
 
     #[test]
     fn permission_request_needs_permission() {
         assert_eq!(
             phrase_of(&fixture!("PermissionRequest-shell")),
-            (
-                LiveState::NeedsPermission,
-                "Wants to run `Set-Content out.txt hi`".to_string()
-            )
+            (LiveState::NeedsPermission, "Wants to Run Command".to_string())
         );
-        // The patch is the command of apply_patch: the row names the file, not the patch.
         assert_eq!(
             phrase_of(&fixture!("PermissionRequest-apply_patch")),
-            (LiveState::NeedsPermission, "Wants to edit `notes.md`".to_string())
+            (LiveState::NeedsPermission, "Wants to Edit File".to_string())
         );
         let other = json!({"hook_event_name": "PermissionRequest", "tool_name": "mcp__docs__search"});
-        assert_eq!(phrase_of(&other).1, "Wants to use `mcp__docs__search`");
+        assert_eq!(phrase_of(&other).1, "Wants to Use a Tool");
     }
 
     #[test]
@@ -255,7 +248,7 @@ mod tests {
     fn post_tool_keeps_the_running_phrase() {
         let running = fold(None, &fixture!("PreToolUse-shell"), 10);
         let after = fold(Some(&running), &fixture!("PostToolUse"), 20);
-        assert_eq!(after.phrase, "Running `Set-Content out.txt hi`");
+        assert_eq!(after.phrase, "Running Command");
         assert_eq!(after.since_ms, 10);
         // With nothing before it, there is no phrase to keep.
         assert_eq!(

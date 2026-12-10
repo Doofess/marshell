@@ -790,6 +790,7 @@ mod tests {
         LiveStatus {
             state,
             phrase: phrase.into(),
+            detail: None,
             since_ms,
             recap: None,
             model: None,

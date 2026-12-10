@@ -1,11 +1,11 @@
 //! Folds Claude Code's hook events and status line into a session's live status.
 
-use crate::agents::common::blank;
+use crate::agents::common::{DETAIL_MAX, WORKING, blank, mcp_server, wants};
 use marshell_protocol::api::{LiveState, LiveStatus, Recap, SessionMode};
 use serde_json::Value;
 
 /// The main turn has stopped while background subagents are still running.
-pub const WAITING_PHRASE: &str = "Waiting for subagents";
+pub const WAITING_PHRASE: &str = "Waiting for Subagents";
 
 /// A ring's colour band.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,69 +99,54 @@ fn str_at<'a>(body: &'a Value, pointer: &str) -> Option<&'a str> {
         .filter(|s| !s.trim().is_empty())
 }
 
-/// What a tool is doing, as line 2 says it.
+/// What a tool is doing, as line 2 says it: Claude Code's own tool name for a shell, never the command, and no
+/// file name.
 fn tool_phrase(body: &Value) -> String {
-    let tool = str_at(body, "/tool_name").unwrap_or("a tool");
-    let (verb, field) = match tool {
-        "Bash" | "PowerShell" => ("Running", "/tool_input/command"),
-        "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => ("Editing", "/tool_input/file_path"),
-        "Read" => ("Reading", "/tool_input/file_path"),
-        _ => ("", ""),
+    let tool = str_at(body, "/tool_name").unwrap_or_default();
+    let phrase = match tool {
+        "Bash" | "PowerShell" => return format!("Running {tool}"),
+        "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => "Editing File",
+        "Read" => "Reading File",
+        "Grep" | "Glob" => "Searching Files",
+        "WebFetch" => "Fetching Web Page",
+        "WebSearch" => "Searching the Web",
+        "Task" | "Agent" => "Running Subagent",
+        _ => match mcp_server(tool) {
+            Some(server) => return format!("Using {server}"),
+            None => WORKING,
+        },
     };
-    match str_at(body, field).filter(|_| !verb.is_empty()) {
-        Some(target) => format!("{verb} `{}`", first_line(target, 60)),
-        None => format!("Using `{}`", first_line(tool, 60)),
-    }
+    phrase.to_string()
 }
 
-/// What a permission request asks for.
-fn permission_phrase(body: &Value) -> String {
-    match str_at(body, "/tool_input/command") {
-        Some(cmd) => format!("Wants to run `{}`", first_line(cmd, 60)),
-        None => format!(
-            "Wants to use `{}`",
-            first_line(str_at(body, "/tool_name").unwrap_or("a tool"), 60)
-        ),
-    }
-}
-
-/// A tool phrase turned into what a permission prompt asks, "Running `x`" into "Wants to run `x`".
-fn wants_phrase(phrase: &str) -> String {
-    const VERBS: [(&str, &str); 4] = [
-        ("Running ", "Wants to run "),
-        ("Editing ", "Wants to edit "),
-        ("Reading ", "Wants to read "),
-        ("Using ", "Wants to use "),
-    ];
-    if phrase.starts_with("Wants to") {
-        return phrase.to_string();
-    }
-    for (seen, wants) in VERBS {
-        if let Some(target) = phrase.strip_prefix(seen) {
-            return format!("{wants}{target}");
-        }
-    }
-    "Wants to use a tool".to_string()
+/// The command a shell tool runs or the file a file tool works on: the `detail` the row leaves out.
+fn tool_detail(body: &Value) -> Option<String> {
+    let field = match str_at(body, "/tool_name")? {
+        "Bash" | "PowerShell" => "/tool_input/command",
+        "Edit" | "Write" | "MultiEdit" | "NotebookEdit" | "Read" => "/tool_input/file_path",
+        _ => return None,
+    };
+    str_at(body, field).map(|text| first_line(text, DETAIL_MAX))
 }
 
 /// Why a turn failed, as the row says it: our line for a known `error`, else Claude's own text.
 pub(crate) fn error_phrase(body: &Value) -> String {
     let line = match str_at(body, "/error") {
-        Some("rate_limit") => "Rate limit reached",
-        Some("overloaded") => "Claude is overloaded",
-        Some("authentication_failed") => "Sign-in failed",
-        Some("oauth_org_not_allowed") => "Organization not allowed",
-        Some("account_on_hold") => "Account on hold",
-        Some("billing_error") => "Billing problem",
-        Some("invalid_request") => "Invalid request",
-        Some("model_not_found") => "Model not found",
-        Some("server_error") => "Server error",
-        Some("max_output_tokens") => "Reply hit the output limit",
-        Some("cloud_credential_error") => "Cloud sign-in failed",
+        Some("rate_limit") => "Rate Limit Reached",
+        Some("overloaded") => "Claude Is Overloaded",
+        Some("authentication_failed") => "Sign-In Failed",
+        Some("oauth_org_not_allowed") => "Organization Not Allowed",
+        Some("account_on_hold") => "Account on Hold",
+        Some("billing_error") => "Billing Problem",
+        Some("invalid_request") => "Invalid Request",
+        Some("model_not_found") => "Model Not Found",
+        Some("server_error") => "Server Error",
+        Some("max_output_tokens") => "Reply Hit the Output Limit",
+        Some("cloud_credential_error") => "Cloud Sign-In Failed",
         _ => {
             return str_at(body, "/last_assistant_message")
                 .map(|text| first_line(text, 120))
-                .unwrap_or_else(|| "API error".to_string());
+                .unwrap_or_else(|| "API Error".to_string());
         }
     };
     line.to_string()
@@ -170,32 +155,34 @@ pub(crate) fn error_phrase(body: &Value) -> String {
 /// The status after one hook event. None for an event that says nothing about status.
 pub fn fold_event(prev: Option<&LiveStatus>, body: &Value, now_ms: u64) -> Option<LiveStatus> {
     let mut next = prev.cloned().unwrap_or_else(|| blank(now_ms));
-    let (state, phrase) = match body.get("hook_event_name").and_then(Value::as_str)? {
-        "SessionStart" => (LiveState::Idle, String::new()),
-        "UserPromptSubmit" => (LiveState::Working, "Thinking".to_string()),
+    // The detail goes with the tool phrase it belongs to: kept while that phrase is, gone with it.
+    let kept = next.detail.clone();
+    let (state, phrase, detail) = match body.get("hook_event_name").and_then(Value::as_str)? {
+        "SessionStart" => (LiveState::Idle, String::new(), None),
+        "UserPromptSubmit" => (LiveState::Working, "Thinking".to_string(), None),
         "PreToolUse" if str_at(body, "/tool_name") == Some("AskUserQuestion") => {
-            (LiveState::NeedsQuestion, "Has a question".to_string())
+            (LiveState::NeedsQuestion, "Has a Question".to_string(), None)
         }
-        "PreToolUse" => (LiveState::Working, tool_phrase(body)),
+        "PreToolUse" => (LiveState::Working, tool_phrase(body), tool_detail(body)),
         // A question or a permission ends with the tool's result: the question's phrase no longer holds.
         "PostToolUse" | "PostToolBatch" => match next.state {
-            LiveState::NeedsPermission | LiveState::NeedsQuestion => (LiveState::Working, "Thinking".to_string()),
-            _ => (LiveState::Working, next.phrase.clone()),
+            LiveState::NeedsPermission | LiveState::NeedsQuestion => (LiveState::Working, "Thinking".to_string(), None),
+            _ => (LiveState::Working, next.phrase.clone(), kept),
         },
-        "PermissionRequest" => (LiveState::NeedsPermission, permission_phrase(body)),
+        "PermissionRequest" => (LiveState::NeedsPermission, wants(&tool_phrase(body)), tool_detail(body)),
         "Notification" => match body.get("notification_type").and_then(Value::as_str) {
             // Claude sends this a minute after every Stop, so a finished turn stays Done. A turn that
             // is still marked busy was interrupted, and Claude sends no Stop for that.
             Some("idle_prompt") => match next.state {
                 LiveState::Done | LiveState::Error | LiveState::Idle | LiveState::Ended => {
-                    (next.state, next.phrase.clone())
+                    (next.state, next.phrase.clone(), kept)
                 }
                 // The turn is over but its subagents still run.
-                LiveState::Working if next.phrase == WAITING_PHRASE => (next.state, next.phrase.clone()),
-                _ => (LiveState::Idle, String::new()),
+                LiveState::Working if next.phrase == WAITING_PHRASE => (next.state, next.phrase.clone(), kept),
+                _ => (LiveState::Idle, String::new(), None),
             },
-            Some("permission_prompt") => (LiveState::NeedsPermission, wants_phrase(&next.phrase)),
-            _ => (next.state, next.phrase.clone()),
+            Some("permission_prompt") => (LiveState::NeedsPermission, wants(&next.phrase), kept),
+            _ => (next.state, next.phrase.clone(), kept),
         },
         "Stop" => {
             if let Some(text) = str_at(body, "/last_assistant_message") {
@@ -205,14 +192,14 @@ pub fn fold_event(prev: Option<&LiveStatus>, body: &Value, now_ms: u64) -> Optio
                 });
             }
             if running_subagents(body).next().is_some() {
-                (LiveState::Working, WAITING_PHRASE.to_string())
+                (LiveState::Working, WAITING_PHRASE.to_string(), None)
             } else {
-                (LiveState::Done, "Done".to_string())
+                (LiveState::Done, "Done".to_string(), None)
             }
         }
         // A turn that ended on an API error: Claude sends this in place of Stop. The recap stays.
-        "StopFailure" => (LiveState::Error, error_phrase(body)),
-        "SessionEnd" => (LiveState::Ended, "Ended".to_string()),
+        "StopFailure" => (LiveState::Error, error_phrase(body), None),
+        "SessionEnd" => (LiveState::Ended, "Ended".to_string(), None),
         _ => return None,
     };
     if prev.is_some() && state != next.state {
@@ -220,6 +207,7 @@ pub fn fold_event(prev: Option<&LiveStatus>, body: &Value, now_ms: u64) -> Optio
     }
     next.state = state;
     next.phrase = phrase;
+    next.detail = detail;
     Some(next)
 }
 
@@ -365,37 +353,93 @@ mod tests {
         assert_eq!(s.phrase, "Thinking");
     }
 
+    fn pre_tool(tool: &str, input: Value) -> Value {
+        json!({"hook_event_name":"PreToolUse","tool_name":tool,"tool_input":input})
+    }
+
     #[test]
-    fn a_bash_tool_names_its_command() {
+    fn a_shell_tool_names_the_tool_never_its_command() {
         let s = fold(None, &fixture!("PreToolUse"));
         assert_eq!(s.state, LiveState::Working);
-        assert_eq!(s.phrase, "Running `echo marshell-spike-s10`");
+        assert_eq!(s.phrase, "Running Bash");
+        let ps = pre_tool("PowerShell", json!({"command":"Get-ChildItem"}));
+        assert_eq!(fold(None, &ps).phrase, "Running PowerShell");
+        // Without its input it is still the same tool.
+        assert_eq!(fold(None, &pre_tool("Bash", json!({}))).phrase, "Running Bash");
     }
 
     #[test]
-    fn file_tools_name_their_file() {
-        let edit = json!({"hook_event_name":"PreToolUse","tool_name":"Edit","tool_input":{"file_path":"src/auth.ts"}});
-        assert_eq!(fold(None, &edit).phrase, "Editing `src/auth.ts`");
-        let read = json!({"hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{"file_path":"a.rs"}});
-        assert_eq!(fold(None, &read).phrase, "Reading `a.rs`");
-        let other = json!({"hook_event_name":"PreToolUse","tool_name":"WebFetch","tool_input":{}});
-        assert_eq!(fold(None, &other).phrase, "Using `WebFetch`");
+    fn file_tools_say_file_never_its_name() {
+        for tool in ["Edit", "Write", "MultiEdit", "NotebookEdit"] {
+            let edit = pre_tool(tool, json!({"file_path":"src/auth.ts"}));
+            assert_eq!(fold(None, &edit).phrase, "Editing File", "{tool}");
+        }
+        let read = pre_tool("Read", json!({"file_path":"a.rs"}));
+        assert_eq!(fold(None, &read).phrase, "Reading File");
+        assert_eq!(fold(None, &pre_tool("Read", json!({}))).phrase, "Reading File");
     }
 
+    // The row leaves the command and the file out; `detail` keeps them for the permission lane.
     #[test]
-    fn a_tool_without_its_input_falls_back_to_its_name() {
-        let s = fold(None, &json!({"hook_event_name":"PreToolUse","tool_name":"Bash"}));
-        assert_eq!(s.phrase, "Using `Bash`");
-    }
-
-    #[test]
-    fn a_long_command_keeps_its_first_line_and_60_chars() {
-        let cmd = format!("{}\nsecond", "x".repeat(80));
-        let s = fold(
-            None,
-            &json!({"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":cmd}}),
+    fn the_command_or_file_goes_in_detail_never_the_phrase() {
+        let pre = fold(None, &fixture!("PreToolUse"));
+        assert_eq!(pre.detail.as_deref(), Some("echo marshell-spike-s10"));
+        assert!(!pre.phrase.contains("marshell-spike"), "{}", pre.phrase);
+        let cmd = format!("{}\nsecond", "x".repeat(250));
+        let long = fold(None, &pre_tool("PowerShell", json!({ "command": cmd })));
+        assert_eq!(long.detail, Some(format!("{}…", "x".repeat(200))));
+        let edit = fold(None, &pre_tool("Edit", json!({"file_path":"src/auth.ts"})));
+        assert_eq!(edit.detail.as_deref(), Some("src/auth.ts"));
+        assert_eq!(
+            fold(None, &pre_tool("Read", json!({"file_path":"a.rs"})))
+                .detail
+                .as_deref(),
+            Some("a.rs")
         );
-        assert_eq!(s.phrase, format!("Running `{}…`", "x".repeat(60)));
+        assert_eq!(
+            fold(None, &pre_tool("WebFetch", json!({"url":"https://x"}))).detail,
+            None
+        );
+        // A permission asks about the same command, and keeps it until the phrase moves on.
+        let asked = fold(None, &fixture!("PermissionRequest"));
+        assert_eq!(asked.detail.as_deref(), Some("python -c \"print(4242)\""));
+        let n = json!({"hook_event_name":"Notification","notification_type":"permission_prompt"});
+        assert_eq!(fold(Some(&pre), &n).detail, pre.detail);
+        let post = json!({"hook_event_name":"PostToolUse","tool_name":"Bash"});
+        assert_eq!(fold(Some(&pre), &post).detail, pre.detail);
+        assert_eq!(fold(Some(&fold(Some(&pre), &n)), &post).detail, None);
+        assert_eq!(fold(Some(&pre), &fixture!("Stop")).detail, None);
+        assert_eq!(fold(Some(&pre), &fixture!("UserPromptSubmit")).detail, None);
+    }
+
+    #[test]
+    fn the_other_known_tools_have_their_own_phrase() {
+        for (tool, phrase) in [
+            ("Grep", "Searching Files"),
+            ("Glob", "Searching Files"),
+            ("WebFetch", "Fetching Web Page"),
+            ("WebSearch", "Searching the Web"),
+            ("Task", "Running Subagent"),
+            ("Agent", "Running Subagent"),
+        ] {
+            assert_eq!(fold(None, &pre_tool(tool, json!({}))).phrase, phrase, "{tool}");
+        }
+    }
+
+    #[test]
+    fn an_mcp_tool_names_its_server_as_configured() {
+        let mcp = pre_tool("mcp__context7__query-docs", json!({}));
+        assert_eq!(fold(None, &mcp).phrase, "Using context7");
+        let mcp = pre_tool("mcp__microsoft-learn__microsoft_docs_search", json!({}));
+        assert_eq!(fold(None, &mcp).phrase, "Using microsoft-learn");
+    }
+
+    #[test]
+    fn an_unknown_tool_is_working() {
+        for tool in ["SomethingNew", "mcp__", "mcp____x"] {
+            assert_eq!(fold(None, &pre_tool(tool, json!({}))).phrase, "Working", "{tool}");
+        }
+        assert_eq!(fold(None, &json!({"hook_event_name":"PreToolUse"})).phrase, "Working");
     }
 
     #[test]
@@ -420,9 +464,20 @@ mod tests {
     fn a_permission_request_needs_you() {
         let s = fold(None, &fixture!("PermissionRequest"));
         assert_eq!(s.state, LiveState::NeedsPermission);
-        assert_eq!(s.phrase, "Wants to run `python -c \"print(4242)\"`");
-        let other = json!({"hook_event_name":"PermissionRequest","tool_name":"Write","tool_input":{}});
-        assert_eq!(fold(None, &other).phrase, "Wants to use `Write`");
+        assert_eq!(s.phrase, "Wants to Run Bash");
+        let asks = |tool: &str| {
+            let body = json!({"hook_event_name":"PermissionRequest","tool_name":tool,"tool_input":{}});
+            fold(None, &body).phrase
+        };
+        assert_eq!(asks("PowerShell"), "Wants to Run PowerShell");
+        assert_eq!(asks("Write"), "Wants to Edit File");
+        assert_eq!(asks("Read"), "Wants to Read File");
+        assert_eq!(asks("Glob"), "Wants to Search Files");
+        assert_eq!(asks("WebFetch"), "Wants to Fetch Web Page");
+        assert_eq!(asks("WebSearch"), "Wants to Search the Web");
+        assert_eq!(asks("Task"), "Wants to Run Subagent");
+        assert_eq!(asks("mcp__context7__query-docs"), "Wants to Use context7");
+        assert_eq!(asks("SomethingNew"), "Wants to Use a Tool");
     }
 
     #[test]
@@ -481,22 +536,34 @@ mod tests {
         let n = json!({"hook_event_name":"Notification","notification_type":"permission_prompt","message":"x"});
         let s = fold(Some(&pre), &n);
         assert_eq!(s.state, LiveState::NeedsPermission);
-        assert_eq!(s.phrase, "Wants to run `npm test`");
+        assert_eq!(s.phrase, "Wants to Run Bash");
     }
 
     #[test]
     fn a_permission_prompt_says_what_it_wants_to_edit_read_or_use() {
         let n = json!({"hook_event_name":"Notification","notification_type":"permission_prompt"});
         let asks = |tool: Value| fold(Some(&fold(None, &tool)), &n).phrase;
-        let edit = json!({"hook_event_name":"PreToolUse","tool_name":"Edit","tool_input":{"file_path":"src/auth.ts"}});
-        assert_eq!(asks(edit), "Wants to edit `src/auth.ts`");
-        let read = json!({"hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{"file_path":"a.rs"}});
-        assert_eq!(asks(read), "Wants to read `a.rs`");
-        let other = json!({"hook_event_name":"PreToolUse","tool_name":"WebFetch","tool_input":{}});
-        assert_eq!(asks(other), "Wants to use `WebFetch`");
+        assert_eq!(
+            asks(pre_tool("PowerShell", json!({"command":"ls"}))),
+            "Wants to Run PowerShell"
+        );
+        assert_eq!(
+            asks(pre_tool("Edit", json!({"file_path":"src/auth.ts"}))),
+            "Wants to Edit File"
+        );
+        assert_eq!(
+            asks(pre_tool("Read", json!({"file_path":"a.rs"}))),
+            "Wants to Read File"
+        );
+        assert_eq!(asks(pre_tool("Grep", json!({}))), "Wants to Search Files");
+        assert_eq!(asks(pre_tool("WebFetch", json!({}))), "Wants to Fetch Web Page");
+        assert_eq!(asks(pre_tool("WebSearch", json!({}))), "Wants to Search the Web");
+        assert_eq!(asks(pre_tool("Task", json!({}))), "Wants to Run Subagent");
+        assert_eq!(asks(pre_tool("mcp__docs__search", json!({}))), "Wants to Use docs");
+        assert_eq!(asks(pre_tool("SomethingNew", json!({}))), "Wants to Use a Tool");
         let prompt = json!({"hook_event_name":"UserPromptSubmit"});
-        assert_eq!(asks(prompt), "Wants to use a tool");
-        assert_eq!(fold(None, &n).phrase, "Wants to use a tool");
+        assert_eq!(asks(prompt), "Wants to Use a Tool");
+        assert_eq!(fold(None, &n).phrase, "Wants to Use a Tool");
     }
 
     #[test]
@@ -527,7 +594,7 @@ mod tests {
         let q = json!({"hook_event_name":"PreToolUse","tool_name":"AskUserQuestion","tool_input":{"questions":[]}});
         let s = fold(None, &q);
         assert_eq!(s.state, LiveState::NeedsQuestion);
-        assert_eq!(s.phrase, "Has a question");
+        assert_eq!(s.phrase, "Has a Question");
     }
 
     #[test]
@@ -686,7 +753,7 @@ mod tests {
         let done = fold_event(None, &fixture!("Stop"), 1_000).unwrap();
         let s = fold_event(Some(&done), &fixture_309!("StopFailure"), 5_000).unwrap();
         assert_eq!(s.state, LiveState::Error);
-        assert_eq!(s.phrase, "Sign-in failed");
+        assert_eq!(s.phrase, "Sign-In Failed");
         assert_eq!(s.since_ms, 5_000);
         assert_eq!(s.recap, done.recap);
     }
@@ -694,17 +761,17 @@ mod tests {
     #[test]
     fn stop_failure_has_a_line_for_every_known_error() {
         for (error, line) in [
-            ("rate_limit", "Rate limit reached"),
-            ("overloaded", "Claude is overloaded"),
-            ("authentication_failed", "Sign-in failed"),
-            ("oauth_org_not_allowed", "Organization not allowed"),
-            ("account_on_hold", "Account on hold"),
-            ("billing_error", "Billing problem"),
-            ("invalid_request", "Invalid request"),
-            ("model_not_found", "Model not found"),
-            ("server_error", "Server error"),
-            ("max_output_tokens", "Reply hit the output limit"),
-            ("cloud_credential_error", "Cloud sign-in failed"),
+            ("rate_limit", "Rate Limit Reached"),
+            ("overloaded", "Claude Is Overloaded"),
+            ("authentication_failed", "Sign-In Failed"),
+            ("oauth_org_not_allowed", "Organization Not Allowed"),
+            ("account_on_hold", "Account on Hold"),
+            ("billing_error", "Billing Problem"),
+            ("invalid_request", "Invalid Request"),
+            ("model_not_found", "Model Not Found"),
+            ("server_error", "Server Error"),
+            ("max_output_tokens", "Reply Hit the Output Limit"),
+            ("cloud_credential_error", "Cloud Sign-In Failed"),
         ] {
             let body = json!({"hook_event_name":"StopFailure","error":error,"last_assistant_message":"ignored"});
             assert_eq!(fold(None, &body).phrase, line, "{error}");
@@ -723,9 +790,14 @@ more"});
     #[test]
     fn stop_failure_with_no_text_says_api_error() {
         let body = json!({"hook_event_name":"StopFailure","error":"unknown"});
-        assert_eq!(fold(None, &body).phrase, "API error");
+        assert_eq!(fold(None, &body).phrase, "API Error");
         let empty = json!({"hook_event_name":"StopFailure","error":"unknown","last_assistant_message":"  "});
-        assert_eq!(fold(None, &empty).phrase, "API error");
+        assert_eq!(fold(None, &empty).phrase, "API Error");
+    }
+
+    #[test]
+    fn marshells_own_phrases_are_in_title_case() {
+        assert_eq!(WAITING_PHRASE, "Waiting for Subagents");
     }
 
     #[test]
