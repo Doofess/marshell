@@ -36,8 +36,15 @@ The name a tab is shown by: its project and its own name, as in "billing · clau
 _Avoid_: terminal label
 
 **Shell tab**:
-Any tab that isn't running a harness, whether a bare shell or another program such as `npm run dev` or `ssh`.
+Any tab that isn't running a harness, whether a bare shell or another program such as `npm run dev` or `ssh`. Its opposite is a session tab.
 _Avoid_: plain terminal, manual CLI, plain shell
+
+**Session tab**:
+Any tab running a supported or recognised harness. Its opposite is a shell tab.
+_Avoid_: harness tab, agent tab
+
+**Command**:
+One line a shell runs in a shell tab, from the Enter that starts it to the shell's next prompt. Not a harness's tool call.
 
 **Launch directory**:
 The directory a tab opened in. It never changes.
@@ -231,9 +238,9 @@ In an AI agent system, a Turn is a single execution cycle in which the model is 
 One run of a harness's work, from a prompt to the harness's own report that it finished as Done or Error. The code, the local API and `docs/PLAN.md` still call it a turn (`Turns`, `count_turn`, `turns.rs`).
 _Avoid_: turn
 
-**Unread**:
-A tab with a finished cycle the user hasn't seen at its last line.
-_Avoid_: unseen, Done unseen
+**Unread tab**:
+A tab with something finished that the user hasn't seen at its last line: a cycle in a session tab, or a long command in a shell tab.
+_Avoid_: unseen, Done unseen, unread on its own
 
 ### Configuration and instructions
 
