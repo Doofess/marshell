@@ -295,8 +295,9 @@ pub(crate) enum LinkRefusal {
 /// (`\\h\s`, `//h/s`), or a device or NT path (`\\?\`, `\\.\`, `\??\`, `\DosDevices\`, `\GLOBAL??\`, `\Device\`,
 /// `\GLOBALROOT\`, `\Sessions\`) that names `UNC`, `Mup` or a network redirector. A volume GUID, a pipe, a disk
 /// device and a plain rooted path, even `\unc\x`, are not, and neither is a path that starts with one `/`
-/// (`/Device/Mup/h/s`): an NT path has no `/` separator. It reads the text only, and it only picks the sentence the user gets: the
-/// walk refuses either way.
+/// (`/Device/Mup/h/s`) or a `\` or `\\?\` path with a `/` inside it (`\Device/Mup/h/s`, `\\?\UNC/h/s`): an NT path
+/// has no `/` separator. It reads the text only, and it only picks the sentence the user gets: the walk refuses
+/// either way.
 fn reads_as_network(text: &str) -> bool {
     let sep = |c: char| c == '/' || c == '\\';
     let mut chars = text.chars();
@@ -306,6 +307,12 @@ fn reads_as_network(text: &str) -> bool {
     // One `/` first is no NT path, which has no such separator, and no UNC path (that takes two). Windows reads it
     // as a folder on the drive, so `/Device/Mup/h/s` is not a network location.
     if text.starts_with('/') && !text.starts_with("//") {
+        return false;
+    }
+    // An NT path led by one `\` or by `\\?\` has no `/` inside it either (`\Device/Mup/h/s`, `\\?\UNC/h/s`). A UNC
+    // path (`\\h\s/x`, `//h/s`) takes a `/` as a separator and stays a network path.
+    let one_backslash = text.starts_with('\\') && !text[1..].starts_with(sep);
+    if (one_backslash || text.starts_with(r"\\?\")) && text.contains('/') {
         return false;
     }
     let mut parts = text.split(sep).filter(|p| !p.is_empty()).peekable();
@@ -2360,6 +2367,10 @@ mod tests {
             r"\\.\GLOBALROOT\Device\Mup\192.0.2.1\share",
             r"\??\UNC\192.0.2.1\share",
             r"\\wsl.localhost\Ubuntu\x",
+            // A UNC path is no NT path, so a `/` inside it changes nothing.
+            r"\\192.0.2.1\share/x",
+            "//192.0.2.1/share/x",
+            r"//192.0.2.1\share",
         ] {
             assert_eq!(reason_of(target), Some(LinkRefusal::Network), "{target:?}");
         }
@@ -2386,7 +2397,8 @@ mod tests {
     }
 
     /// An NT path has no `/` separator, so a target that starts with one `/` can't be an absolute NT path, and as a
-    /// root-relative link it is a folder on the drive: it is refused as `Other`, never as a network path (#441).
+    /// root-relative link it is a folder on the drive; a `\` or `\\?\` path with a `/` inside it is no NT path either
+    /// (the owner's ruling of 2026-12-10). Each is refused as `Other`, never as a network path (#441).
     #[cfg(windows)]
     #[test]
     fn a_slash_written_nt_target_is_refused_as_other() {
@@ -2395,6 +2407,14 @@ mod tests {
             "/GLOBAL??/UNC/192.0.2.1/share",
             "/DosDevices/UNC/192.0.2.1/share",
             "/GLOBALROOT/Device/Mup/192.0.2.1/share",
+            r"\Device/Mup/192.0.2.1/share",
+            r"\Device\Mup/192.0.2.1\share",
+            r"\DosDevices\UNC/192.0.2.1\share",
+            r"\GLOBAL??/UNC\192.0.2.1\share",
+            r"\GLOBALROOT\Device/Mup\192.0.2.1\share",
+            r"\\?\UNC/192.0.2.1/share",
+            r"\\?\UNC\192.0.2.1/share",
+            r"\\?\GLOBALROOT\Device\Mup/192.0.2.1\share",
         ] {
             assert_eq!(reason_of(target), Some(LinkRefusal::Other), "{target:?}");
         }
