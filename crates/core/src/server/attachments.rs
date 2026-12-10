@@ -171,13 +171,23 @@ pub(crate) fn drive_is_remote(_letter: char) -> bool {
 /// for the default one, and its drive mount root is read once from the distro's share. So async callers go through
 /// `spawn_blocking`.
 pub(crate) fn ref_target(st: &AppState, tab: &str) -> RefTarget {
-    match st.wsl_tab(tab) {
-        None => RefTarget::Windows,
-        Some(None) => RefTarget::Refused(
+    let Some(profile) = st.wsl_profile(tab) else {
+        return RefTarget::Windows;
+    };
+    // Reading a distro's share starts the distro if it is stopped, and one whose program has exited may be: Marshell
+    // never starts a distro just to ask (the owner's ruling of 2026-12-08). Nothing of WSL is asked for such a tab.
+    if st.session(tab).is_none_or(|session| session.has_exited()) {
+        return RefTarget::Refused(
+            "This terminal's program has exited, and Marshell never starts a WSL distro just to ask where it mounts the drives."
+                .into(),
+        );
+    }
+    match st.wsl_distro_of(&profile) {
+        None => RefTarget::Refused(
             "Marshell can't tell which WSL distro this terminal runs, so it can't write a file's path the way the terminal sees it."
                 .into(),
         ),
-        Some(Some(name)) => match st.wsl_mount_root(tab, &name) {
+        Some(name) => match st.wsl_mount_root(tab, &name) {
             Ok(mount_root) => RefTarget::Distro {
                 name,
                 mount_root,
@@ -194,6 +204,23 @@ pub(crate) async fn ref_target_of(st: &AppState, tab: &str) -> RefTarget {
     tokio::task::spawn_blocking(move || ref_target(&st, &tab))
         .await
         .unwrap_or_else(|_| RefTarget::Refused("Marshell couldn't work out how this terminal sees files.".into()))
+}
+
+/// `target.path` of each of `paths`, off the async threads: telling a drive's type is a call to Windows, and a mapped
+/// drive that was disconnected may make it wait.
+pub(crate) async fn typed_paths(
+    target: &RefTarget,
+    paths: Vec<std::path::PathBuf>,
+) -> Vec<Result<std::path::PathBuf, String>> {
+    let (target, count) = (target.clone(), paths.len());
+    tokio::task::spawn_blocking(move || paths.iter().map(|path| target.path(path)).collect())
+        .await
+        .unwrap_or_else(|_| vec![Err("Marshell couldn't work out how this terminal sees files.".to_string()); count])
+}
+
+/// `typed_paths` of one path.
+pub(crate) async fn typed_path(target: &RefTarget, path: std::path::PathBuf) -> Result<std::path::PathBuf, String> {
+    typed_paths(target, vec![path]).await.remove(0)
 }
 
 /// The agent the session runs now: its harness (`SessionInfo::harness`), the one it was launched as until that returns
@@ -225,7 +252,7 @@ pub async fn save(State(st): State<AppState>, Path(tab): Path<String>, body: Byt
     let dir = paths::attachments_dir(st.home()).join(&tab);
     // The reference is what the tab's program can open. Where it can't open the folder, nothing is saved.
     let target = ref_target_of(&st, &tab).await;
-    if let Err(why) = target.path(&dir) {
+    if let Err(why) = typed_path(&target, dir.clone()).await {
         return (StatusCode::UNPROCESSABLE_ENTITY, why).into_response();
     }
     let saved = tokio::task::spawn_blocking(move || save_png(&dir, &body)).await;
@@ -235,7 +262,7 @@ pub async fn save(State(st): State<AppState>, Path(tab): Path<String>, body: Byt
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            let reference = match target.path(&path) {
+            let reference = match typed_path(&target, path.clone()).await {
                 Ok(typed) => attachment_ref(agent.as_deref(), &typed),
                 Err(why) => return (StatusCode::UNPROCESSABLE_ENTITY, why).into_response(),
             };
@@ -323,7 +350,8 @@ pub async fn paste(State(st): State<AppState>, Path(tab): Path<String>, Json(req
         .iter()
         .find(|s| s.tab_id == tab)
         .and_then(effective_agent);
-    let typed = match ref_target_of(&st, &tab).await.path(&path) {
+    let target = ref_target_of(&st, &tab).await;
+    let typed = match typed_path(&target, path).await {
         Ok(typed) => typed,
         Err(why) => return (StatusCode::UNPROCESSABLE_ENTITY, why).into_response(),
     };
@@ -379,23 +407,24 @@ pub async fn paste_paths(
     if let Some(why) = target.refusal() {
         return (StatusCode::UNPROCESSABLE_ENTITY, why.to_string()).into_response();
     }
-    let mut typed_paths = Vec::new();
+    let mut to_type = Vec::new();
     let mut skipped = Vec::new();
-    for path in &req.paths {
-        match target.path(std::path::Path::new(path)) {
-            Ok(typed) => typed_paths.push((path.clone(), typed)),
+    let asked: Vec<std::path::PathBuf> = req.paths.iter().map(std::path::PathBuf::from).collect();
+    for (path, answer) in req.paths.iter().zip(typed_paths(&target, asked).await) {
+        match answer {
+            Ok(typed) => to_type.push((path.clone(), typed)),
             Err(reason) => skipped.push(SkippedPath {
                 path: path.clone(),
                 reason,
             }),
         }
     }
-    if typed_paths.is_empty() {
+    if to_type.is_empty() {
         let why = skipped.iter().map(|s| s.reason.as_str()).collect::<Vec<_>>().join(" ");
         return (StatusCode::BAD_REQUEST, why).into_response();
     }
     // A stat on a slow share can block, so it stays off the async threads.
-    let exist: Vec<std::path::PathBuf> = typed_paths.iter().map(|(sent, _)| sent.into()).collect();
+    let exist: Vec<std::path::PathBuf> = to_type.iter().map(|(sent, _)| sent.into()).collect();
     let all_exist = tokio::task::spawn_blocking(move || exist.iter().all(|p| std::fs::metadata(p).is_ok())).await;
     if !all_exist.unwrap_or(false) {
         return (StatusCode::BAD_REQUEST, "That path doesn't exist.").into_response();
@@ -403,7 +432,7 @@ pub async fn paste_paths(
     let info = st.registry().snapshot().sessions.into_iter().find(|s| s.tab_id == tab);
     let agent = info.as_ref().and_then(effective_agent);
     let family = shell_family(&st, info.as_ref().map(|i| i.profile_id.as_str()));
-    let references: Vec<String> = typed_paths
+    let references: Vec<String> = to_type
         .iter()
         .map(|(_, typed)| dropped_path_ref(agent.as_deref(), family, typed))
         .collect();

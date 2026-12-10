@@ -597,6 +597,39 @@ async fn the_comments_route_reads_the_share_before_it_checks_the_agent_is_ready(
     assert_eq!(READS.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
 
+/// A tab whose program has exited has its `wsl.conf` read by no route: the read starts a stopped distro, and a distro
+/// is never started just to ask (the owner's ruling of 2026-12-08).
+#[cfg(windows)]
+#[tokio::test]
+async fn the_comments_route_never_reads_the_share_of_a_tab_whose_program_has_exited() {
+    static READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let tmp = tempfile::tempdir().unwrap();
+    let (state, app, tab, log) = agent_session_in(
+        tmp.path(),
+        Some("claude"),
+        "capture-input-plain",
+        ShellFamily::Wsl,
+        &["-d", "Ubuntu"],
+        |distro| {
+            READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            windir_conf(distro)
+        },
+    )
+    .await;
+    let session = state.session(&tab).unwrap();
+    session.kill();
+    let started = Instant::now();
+    while !session.has_exited() {
+        assert!(started.elapsed() < Duration::from_secs(30), "the program never exited");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let res = comments(&app, &tab, "a\nb").await;
+    assert_ne!(res.status(), StatusCode::OK);
+    assert_eq!(READS.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert!(std::fs::read(&log).unwrap_or_default().is_empty());
+    assert!(!tmp.path().join("home/attachments").exists());
+}
+
 /// A mount root that can't be typed is refused with its reason, and nothing is written or typed.
 #[cfg(windows)]
 #[tokio::test]

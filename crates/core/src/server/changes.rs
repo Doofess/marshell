@@ -6,7 +6,7 @@
 //! before any git runs; an installed WSL distro's folder is no network folder here (ADR 0008).
 
 use super::AppState;
-use super::attachments::{effective_agent, paste_pieces, ref_target_of};
+use super::attachments::{effective_agent, paste_pieces, ref_target_of, typed_path};
 use super::files::{Root, checkout_above, checkout_of, off_limits, row_of};
 use super::fill::{Busy, NotReady, busy};
 use super::place::{Place, Why, place_of};
@@ -344,7 +344,7 @@ pub async fn comments(
     }
     let folder = paths::attachments_dir(st.home()).join(&tab);
     // The line names the file as the tab's program opens it; where it can't open the folder, nothing is written.
-    if let Err(why) = target.path(&folder) {
+    if let Err(why) = typed_path(&target, folder.clone()).await {
         return (StatusCode::UNPROCESSABLE_ENTITY, why).into_response();
     }
     let text = req.text;
@@ -352,7 +352,7 @@ pub async fn comments(
     let Ok(Ok(path)) = written else {
         return (StatusCode::INTERNAL_SERVER_ERROR, "Couldn't save the comments.").into_response();
     };
-    let typed = match target.path(&path) {
+    let typed = match typed_path(&target, path.clone()).await {
         Ok(typed) => typed,
         Err(why) => return (StatusCode::UNPROCESSABLE_ENTITY, why).into_response(),
     };

@@ -433,6 +433,8 @@ struct Inner {
     distro_which: Option<DistroWhich>,
     /// How a distro's `/etc/wsl.conf` is read. Tests swap it.
     wsl_conf: WslConfReader,
+    /// How long that read may take. Tests shorten it.
+    wsl_conf_timeout: Duration,
     /// Where each WSL tab's distro mounts the Windows drives, read once per tab: the tab, its distro and the mount root,
     /// or the sentence that says why there is none (a share that didn't answer is remembered too, so the next request
     /// doesn't wait again).
@@ -632,6 +634,7 @@ impl AppState {
             distro_target: None,
             distro_which: None,
             wsl_conf: read_wsl_conf,
+            wsl_conf_timeout: WSL_CONF_TIMEOUT,
             wsl_mount_roots: Mutex::new(HashMap::new()),
             default_distro: crate::wsl::default_distro,
             drive_is_remote: attachments::drive_is_remote,
@@ -986,6 +989,14 @@ impl AppState {
         Arc::get_mut(&mut self.0)
             .expect("with_wsl_conf runs before the state is shared")
             .wsl_conf = read;
+        self
+    }
+    /// Shortens how long a distro's `wsl.conf` may take to read, so a test with a reader that hangs needn't wait the full
+    /// time. Call it before the state is cloned.
+    pub fn with_wsl_conf_timeout(mut self, timeout: Duration) -> Self {
+        Arc::get_mut(&mut self.0)
+            .expect("with_wsl_conf_timeout runs before the state is shared")
+            .wsl_conf_timeout = timeout;
         self
     }
     /// Swaps how a drive letter is told to be a network drive, so a test needs no real mapped drive. Call it before the
@@ -1439,16 +1450,22 @@ impl AppState {
     /// None for a tab of any other profile, or an unknown tab. For a WSL tab, its distro from the profile, else the
     /// default one (`wsl_distro_of_tab`), which is None when WSL won't say. Never a shell's mark (#432).
     pub(crate) fn wsl_tab(&self, tab: &str) -> Option<Option<String>> {
+        let profile = self.wsl_profile(tab)?;
+        Some(self.wsl_distro_of(&profile))
+    }
+    /// The tab's profile when it is a WSL one, else None. Asks nothing of WSL.
+    pub(crate) fn wsl_profile(&self, tab: &str) -> Option<Profile> {
         let profile_id = self.registry().profile_of_tab(tab)?;
-        let profile = self
-            .profiles_snapshot()
+        self.profiles_snapshot()
             .profiles
             .into_iter()
-            .find(|p| p.id == profile_id)?;
-        if !matches!(profile.family, marshell_protocol::api::ShellFamily::Wsl) {
-            return None;
-        }
-        Some(crate::wsl::distro_of_argv(&profile.command).or_else(self.0.default_distro))
+            .find(|p| p.id == profile_id)
+            .filter(|p| matches!(p.family, marshell_protocol::api::ShellFamily::Wsl))
+    }
+    /// A WSL profile's distro: the one its command names, else the default one, which may ask `wsl.exe`. Never a
+    /// shell's mark (#432).
+    pub(crate) fn wsl_distro_of(&self, profile: &Profile) -> Option<String> {
+        crate::wsl::distro_of_argv(&profile.command).or_else(self.0.default_distro)
     }
     /// Where the WSL tab's distro mounts the Windows drives, from its `wsl.conf` (`attachments::automount_root`), read
     /// once per tab and distro, in at most 8 seconds. `/mnt` when the file is missing or sets no root. A file that can't
@@ -1462,7 +1479,7 @@ impl AppState {
             return root.clone();
         }
         drop(remembered);
-        let root = match read_conf_within(self.0.wsl_conf, distro, WSL_CONF_TIMEOUT) {
+        let root = match read_conf_within(self.0.wsl_conf, distro, self.0.wsl_conf_timeout) {
             Ok(conf) => attachments::automount_root(&conf),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => attachments::automount_root(""),
             Err(_) => Err(format!(
@@ -1502,6 +1519,12 @@ impl AppState {
     /// requests and hook events go too.
     pub fn remove_session(&self, tab: &str) -> Option<Arc<crate::pty::Session>> {
         let removed = self.0.sessions.lock().unwrap().remove(tab);
+        // Restart, Resume and a close all end here. A person who fixed `wsl.conf` meanwhile gets it read again.
+        self.0
+            .wsl_mount_roots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(tab);
         self.holds().release_tab(tab);
         self.hook_log().forget_tab(tab);
         removed
@@ -2462,6 +2485,44 @@ mod tests {
             read_conf_capped(&b"[automount]\nroot = /w\n"[..]).unwrap(),
             "[automount]\nroot = /w\n"
         );
+    }
+
+    /// A person who fixes `wsl.conf` and restarts the tab (Restart, Resume and close all go through `remove_session`)
+    /// gets the new file read, whether the old answer was a root or a refusal.
+    #[test]
+    fn a_tabs_mount_root_is_read_again_once_its_session_is_removed() {
+        static READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let home = tempfile::tempdir().unwrap();
+        let st = AppState::new("t".into(), 1, vec![], home.path().into(), vec![]).with_wsl_conf(|_| {
+            match READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+                0 => Err(std::io::ErrorKind::PermissionDenied.into()),
+                _ => Ok("[automount]\nroot = /windir\n".into()),
+            }
+        });
+        assert!(st.wsl_mount_root("a", "Ubuntu").is_err());
+        assert!(st.wsl_mount_root("a", "Ubuntu").is_err());
+        assert_eq!(READS.load(std::sync::atomic::Ordering::SeqCst), 1);
+        // Another tab's answer is its own and stays.
+        assert_eq!(st.wsl_mount_root("b", "Ubuntu").unwrap(), "/windir");
+        assert!(st.remove_session("a").is_none());
+        assert_eq!(st.wsl_mount_root("a", "Ubuntu").unwrap(), "/windir");
+        assert_eq!(st.wsl_mount_root("b", "Ubuntu").unwrap(), "/windir");
+        assert_eq!(READS.load(std::sync::atomic::Ordering::SeqCst), 3);
+    }
+
+    /// The wait on a share is the state's own, so a test can shorten it: a reader that hangs is refused at that time.
+    #[test]
+    fn the_wait_on_a_share_is_the_states_timeout() {
+        let home = tempfile::tempdir().unwrap();
+        let st = AppState::new("t".into(), 1, vec![], home.path().into(), vec![])
+            .with_wsl_conf(|_| {
+                std::thread::sleep(Duration::from_secs(30));
+                Ok(String::new())
+            })
+            .with_wsl_conf_timeout(Duration::from_millis(50));
+        let started = std::time::Instant::now();
+        assert!(st.wsl_mount_root("a", "Ubuntu").is_err());
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     /// A share that doesn't answer is `TimedOut` after the timeout, not a wait for the share.

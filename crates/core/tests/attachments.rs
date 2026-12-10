@@ -371,6 +371,18 @@ async fn wsl_tab_of(
     more: &[&str],
     remote: fn(char) -> bool,
 ) -> (axum::Router, String, std::path::PathBuf) {
+    let (_state, app, tab, log) = wsl_tab_in(s, conf, more, remote, std::time::Duration::from_secs(8)).await;
+    (app, tab, log)
+}
+
+/// `wsl_tab_of` that also gives the state, and takes how long a `wsl.conf` read may take.
+async fn wsl_tab_in(
+    s: &Setup,
+    conf: fn(&str) -> std::io::Result<String>,
+    more: &[&str],
+    remote: fn(char) -> bool,
+    conf_timeout: std::time::Duration,
+) -> (AppState, axum::Router, String, std::path::PathBuf) {
     let log = s.dir.path().join("typed.log");
     let mut command = vec![
         env!("CARGO_BIN_EXE_fake-agent").into(),
@@ -386,6 +398,7 @@ async fn wsl_tab_of(
         vec![common::family_profile("wsl", command, ShellFamily::Wsl)],
     )
     .with_wsl_conf(conf)
+    .with_wsl_conf_timeout(conf_timeout)
     .with_default_distro(|| None)
     .with_drive_is_remote(remote)
     .with_wsl_host(|_| None);
@@ -401,7 +414,7 @@ async fn wsl_tab_of(
     let session = state.session(&tab).unwrap();
     for _ in 0..200 {
         if session.bracketed_paste() {
-            return (app, tab, log);
+            return (state, app, tab, log);
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
@@ -612,6 +625,108 @@ async fn a_file_on_a_network_drive_is_skipped_in_a_wsl_tab() {
     assert!(!s._home.path().join("attachments").exists());
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     assert!(std::fs::read(&log).unwrap_or_default().is_empty());
+}
+
+/// A share that never answers is refused at the state's timeout, once, not after the share's own time.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_wsl_conf_that_never_answers_is_refused_at_the_timeout() {
+    static READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let s = setup();
+    let (_state, app, tab, _log) = wsl_tab_in(
+        &s,
+        |distro| {
+            READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_secs(6));
+            windir_conf(distro)
+        },
+        &["-d", "Ubuntu"],
+        |_| false,
+        std::time::Duration::from_millis(100),
+    )
+    .await;
+    let started = std::time::Instant::now();
+    for _ in 0..2 {
+        let res = post_png(&app, &tab, png_body(b"rest")).await;
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            body_text(res).await,
+            "Marshell couldn't read Ubuntu's wsl.conf, so it can't tell where Ubuntu mounts the Windows drives."
+        );
+    }
+    assert!(started.elapsed() < std::time::Duration::from_secs(4));
+    assert_eq!(READS.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+/// What a tab typed may need Windows to say what a drive is, and a drive that was disconnected may make that wait: it
+/// never happens on an async thread. `Handle::block_on` panics in async code and runs on a blocking thread.
+#[cfg(windows)]
+#[tokio::test]
+async fn the_drive_check_runs_off_the_async_threads() {
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static ON_ASYNC: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    fn remote(_: char) -> bool {
+        CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if std::panic::catch_unwind(|| tokio::runtime::Handle::current().block_on(async {})).is_err() {
+            ON_ASYNC.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        false
+    }
+    let s = setup();
+    let (app, tab, _log) = wsl_tab_of(&s, windir_conf, &["-d", "Ubuntu"], remote).await;
+    let a = file_in(s.dir.path(), "a.txt");
+    assert_eq!(
+        paste_paths(&app, &tab, std::slice::from_ref(&a)).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    let out = saved(post_png(&app, &tab, png_body(b"rest")).await).await;
+    assert_eq!(paste(&app, &tab, &out.name, "x").await.status(), StatusCode::NO_CONTENT);
+    assert!(CALLS.load(std::sync::atomic::Ordering::SeqCst) >= 4);
+    assert_eq!(ON_ASYNC.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+const EXITED: &str = "This terminal's program has exited, and Marshell never starts a WSL distro just to ask where it mounts the drives.";
+
+/// Reading `wsl.conf` through the share starts a stopped distro, and a tab whose program has exited may have stopped its
+/// distro: such a tab is refused with the reason, and the share is never read (the owner's ruling of 2026-12-08).
+#[cfg(windows)]
+#[tokio::test]
+async fn a_wsl_tab_whose_program_has_exited_is_refused_and_its_wsl_conf_is_not_read() {
+    static READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let s = setup();
+    let (state, app, tab, _log) = wsl_tab_in(
+        &s,
+        |distro| {
+            READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            windir_conf(distro)
+        },
+        &["-d", "Ubuntu"],
+        |_| false,
+        std::time::Duration::from_secs(8),
+    )
+    .await;
+    let session = state.session(&tab).unwrap();
+    session.kill();
+    for _ in 0..200 {
+        if session.has_exited() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(session.has_exited());
+    let dir = s._home.path().join("attachments").join(&tab);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("1.png"), b"x").unwrap();
+    let a = file_in(s.dir.path(), "a.txt");
+    for res in [
+        post_png(&app, &tab, png_body(b"rest")).await,
+        paste(&app, &tab, "1.png", "x").await,
+        paste_paths(&app, &tab, &[a]).await,
+    ] {
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body_text(res).await, EXITED);
+    }
+    assert_eq!(READS.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
 
 /// A file without `[automount] root` means `/mnt`, as a missing one does.
