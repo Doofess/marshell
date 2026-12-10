@@ -363,8 +363,15 @@ pub struct Recap {
 #[ts(export)]
 pub struct LiveStatus {
     pub state: LiveState,
-    /// Line 2 of the row, e.g. "Running `npm test`". Empty when there is nothing to say.
+    /// Line 2 of the row, in Title Case, e.g. "Running Bash" or "Editing File". It names the tool, never the command
+    /// or the file. Empty when there is nothing to say.
     pub phrase: String,
+    /// What the tool in `phrase` works on, which the row leaves out: a command's first line, or the file being edited
+    /// or read, cut at 200 characters. For the permission lane, which shows the command. Absent when `phrase` names no
+    /// tool or the harness sent no such input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub detail: Option<String>,
     /// When `state` last changed.
     #[ts(type = "number")]
     pub since_ms: u64,

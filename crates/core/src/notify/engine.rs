@@ -111,6 +111,7 @@ impl Tab {
                 name: String::new(),
                 project: String::new(),
                 folder: String::new(),
+                harness: None,
             },
             muted: false,
             live: None,
@@ -790,6 +791,7 @@ mod tests {
         LiveStatus {
             state,
             phrase: phrase.into(),
+            detail: None,
             since_ms,
             recap: None,
             model: None,
@@ -844,12 +846,12 @@ mod tests {
     fn perm(number: u32, since: u64) -> SessionInfo {
         row(
             number,
-            Some(live(LiveState::NeedsPermission, "Wants to run `npm test`", since)),
+            Some(live(LiveState::NeedsPermission, "Wants to Run Bash", since)),
         )
     }
 
     fn question(number: u32, since: u64) -> SessionInfo {
-        row(number, Some(live(LiveState::NeedsQuestion, "Has a question", since)))
+        row(number, Some(live(LiveState::NeedsQuestion, "Has a Question", since)))
     }
 
     fn attention(number: u32, since_ms: u64, message: Option<&str>) -> SessionInfo {
@@ -992,7 +994,7 @@ mod tests {
         let req = only(h.obs(1.0, vec![perm(1, 5)], &[hold(1, "r1", None)]));
         let b = banner(&req);
         assert_eq!(b.title, "s1 needs you");
-        assert_eq!(b.body, "Wants to run `npm test`");
+        assert_eq!(b.body, "Wants to Run Bash");
         assert_eq!(b.meta, "app · s1");
         assert_eq!(b.action, BannerAction::Open);
         assert_eq!(b.tab_id.as_deref(), Some("t1"));
@@ -1033,7 +1035,7 @@ mod tests {
         let mut h = H::new();
         h.obs(0.0, vec![idle(1)], &[]);
         let req = only(h.obs(1.0, vec![question(1, 5)], &[]));
-        assert_eq!(banner(&req).body, "Has a question");
+        assert_eq!(banner(&req).body, "Has a Question");
         assert_eq!(req.sound, Some(SoundKind::NeedsYou));
     }
 
@@ -1179,7 +1181,7 @@ mod tests {
         h.obs(0.0, vec![idle(1)], &[]);
         assert_eq!(h.obs(1.0, vec![perm(1, 5)], &[hold(1, "r1", None)]).len(), 1);
         let req = only(h.obs(10.0, vec![question(1, 6)], &[]));
-        assert_eq!(banner(&req).body, "Has a question");
+        assert_eq!(banner(&req).body, "Has a Question");
     }
 
     #[test]
@@ -1317,7 +1319,8 @@ mod tests {
     fn an_error_is_an_event_with_its_own_sound() {
         let mut h = H::new();
         h.obs(0.0, vec![working(1, 1)], &[]);
-        let failed = row(1, Some(live(LiveState::Error, "rate limit reached", 5)));
+        // The row's Title Case line reads in sentence case inside the banner's sentence (the owner's ruling on #460).
+        let failed = row(1, Some(live(LiveState::Error, "Rate Limit Reached", 5)));
         let req = only(h.obs(1.0, vec![failed.clone()], &[]));
         assert_eq!(banner(&req).title, "s1 stopped");
         assert_eq!(banner(&req).body, "Stopped: rate limit reached.");
@@ -1719,7 +1722,7 @@ mod tests {
         assert!(h.obs(1.0, vec![perm(1, 5)], &[]).is_empty());
         assert!(h.tick(1.4).is_empty());
         let req = only(h.tick(1.6));
-        assert_eq!(banner(&req).body, "Wants to run `npm test`");
+        assert_eq!(banner(&req).body, "Wants to Run Bash");
         assert!(h.tick(2.0).is_empty());
     }
 

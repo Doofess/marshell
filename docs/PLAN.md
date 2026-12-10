@@ -115,7 +115,7 @@ Stories are fed by `fake-agent` scenario scripts, so the same 5-agent run drives
 5. Are unknown values left out of rows and the status strip (the context ring, usage line, model, effort and subagent count simply do not appear) and shown as an en dash in tables and forms (Departures, doctor, settings), with nothing guessed?
 6. Is every state covered: empty, loading (over 150 ms only), error, offline core?
 7. Does every motion have a reduced-motion version and use tokens only?
-8. Is the copy clean: sentence case, no "successfully", no "Oops", undo path named?
+8. Is the copy clean: Title Case for titles, buttons and row phrases, sentence case for full sentences, no "successfully", no "Oops", undo path named?
 9. Are the latency budgets met?
 10. Does the axe check pass in Storybook?
 
@@ -176,7 +176,7 @@ Stories are fed by `fake-agent` scenario scripts, so the same 5-agent run drives
 - 6 px gap, then project · branch (12, secondary)
 - flexible space, then the right cluster: caution 12, mute 12, the **status glyph** 16, wait time or age (11, tabular), context ring 16
 - 12 px right padding
-- a second line: the **model** (12/500, e.g. "Opus 5.5", left out when the CLI does not report one) · the live status phrase in 12 px secondary, e.g. "Editing src/auth.ts · 2 subagents"
+- a second line: the **model** (12/500, e.g. "Opus 5.5", left out when the CLI does not report one) · the live status phrase in 12 px secondary, e.g. "Editing File · 2 subagents". The phrase names the tool, never the command or the file, which the side pane shows
 
 **Truncation order:**
 1. The branch truncates first, in the middle (`feat/au…-flow`).
@@ -194,9 +194,9 @@ The full text is in the tooltip and the screen-reader label.
 | State | Glyph | Motion (reduced-motion) | Text (line 2 / screen reader) | Row treatment |
 |---|---|---|---|---|
 | Idle | Hollow circle | — | "Idle" | — |
-| Working | The vendor mark itself moves, one loop per vendor, signed off in phase 0 (Claude's pixel critter walks: its legs step in alternate pairs while the body bobs a pixel; Codex turns steadily; Antigravity swims up like a jellyfish, the bell squeezing and the tentacles trailing; Copilot stays still while parts of its face flash dark, each on its own tempo; Cursor's cube stays still while the pointer cut out of it slides in, clicks and slides back; opencode steps; Amp's main arrow stays while the two secondary arrows are fired away one after another and slide back; Grok and Qwen turn back slowly; DeepSeek swims; own agents blink only the underscore, hard on and off); no glyph in the cluster | Mark stays still; the phrase and screen-reader label carry the state | "Running npm test" | — |
-| Needs you: permission | Filled rounded-square badge in the vendor's colour with a padlock (locked until you decide); "?" for a question | One bounce | "Wants to run `npm test`" | 12% tint in the vendor's colour, reason line in full-contrast text, wait timer |
-| Needs you: question | Badge in the vendor's colour with "?" | One bounce | "Has a question" | Same |
+| Working | The vendor mark itself moves, one loop per vendor, signed off in phase 0 (Claude's pixel critter walks: its legs step in alternate pairs while the body bobs a pixel; Codex turns steadily; Antigravity swims up like a jellyfish, the bell squeezing and the tentacles trailing; Copilot stays still while parts of its face flash dark, each on its own tempo; Cursor's cube stays still while the pointer cut out of it slides in, clicks and slides back; opencode steps; Amp's main arrow stays while the two secondary arrows are fired away one after another and slide back; Grok and Qwen turn back slowly; DeepSeek swims; own agents blink only the underscore, hard on and off); no glyph in the cluster | Mark stays still; the phrase and screen-reader label carry the state | "Running Bash" | — |
+| Needs you: permission | Filled rounded-square badge in the vendor's colour with a padlock (locked until you decide); "?" for a question | One bounce | "Wants to Run Bash" | 12% tint in the vendor's colour, reason line in full-contrast text, wait timer |
+| Needs you: question | Badge in the vendor's colour with "?" | One bounce | "Has a Question" | Same |
 | Done, unseen | Check in the vendor's colour, drawn in 200 ms | Draw once | "Done · edited 4 files" | Name at 600 weight, plus a 6 px unread dot |
 | Done, seen | Thinner check in the vendor's colour | — | "Done 12m ago" | Normal |
 | Error | Filled disc in the vendor's colour with a cut-out ✕ | One flash | "Stopped: rate limit" | 12% tint in the vendor's colour, reason line in full-contrast text |
@@ -361,7 +361,10 @@ Pause all looping animation when the window is hidden.
 ### Microcopy
 
 **Tone rules:**
-- Sentence case, with the subject first.
+- Full sentences (announcements, help text, dialog messages) in sentence case, with the subject first. A row phrase inside a sentence takes sentence case too, a name keeping its capitals: "Stopped: sign-in failed."
+- Titles, buttons and row phrases in Title Case. Short words stay lowercase unless first: a, an, the, and, or, for, to, of, in, on, at, with ("Waiting for You", "Searching the Web").
+- Text the harness writes itself (a recap, a stop reason) is shown as it is, never recased.
+- A row phrase names the tool, never the command or the file: "Running Bash", "Editing File". The side pane and the permission lane show the detail.
 - Use the agent's name, not "the AI".
 - Use concrete numbers.
 - Say what changes and where to undo it.
@@ -370,7 +373,7 @@ Pause all looping animation when the window is hidden.
 **Examples:**
 - "No terminals yet. Start one with Ctrl+Shift+T."
 - "All clear"
-- "Wants to run `npm test`"
+- "Wants to Run Bash"
 - "api-server has waited 1 min to run a command"
 - "3 terminals need you"
 - "Stopped: rate limit reached. Resets at 3:40 pm."

@@ -1868,7 +1868,7 @@ impl Registry {
     }
 
     /// Whether the agent shows its own prompt that only the person can answer in the terminal (Antigravity's status
-    /// line reports it). `true` raises a limited "Waiting for you in the terminal" on an open Running row. It does
+    /// line reports it). `true` raises a limited "Waiting for You in the Terminal" on an open Running row. It does
     /// not cover a hook-raised Needs permission, and it never replaces attention that is already there. `false` takes
     /// only the attention this raised. A hook event that changes the status, and typing into the tab, take it too.
     /// Broadcasts only on a change. A report of a process the tab no longer runs changes nothing (`Reporter`).
@@ -1888,7 +1888,7 @@ impl Registry {
                 .is_some_and(|live| live.state == LiveState::NeedsPermission);
             if needs_permission
                 || entry.info.attention.is_some()
-                || !entry.note_attention(Some("Waiting for you in the terminal".to_string()))
+                || !entry.note_attention(Some("Waiting for You in the Terminal".to_string()))
             {
                 false
             } else {
@@ -2268,6 +2268,7 @@ impl Registry {
                 && live.phrase != WAITING_PHRASE
             {
                 live.phrase = WAITING_PHRASE.to_string();
+                live.detail = None;
                 self.tx.send_replace(state.snapshot());
             }
         }
@@ -2297,6 +2298,7 @@ impl Registry {
             let prev = turns::key(Some(live));
             live.state = LiveState::Done;
             live.phrase = "Done".to_string();
+            live.detail = None;
             live.since_ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_millis() as u64);
@@ -2343,6 +2345,7 @@ impl Registry {
             if let Some(live) = entry.info.live.as_mut() {
                 live.state = done.state;
                 live.phrase = done.phrase;
+                live.detail = done.detail;
                 live.since_ms = done.since_ms;
                 if done.recap.is_some() {
                     live.recap = done.recap;
@@ -4303,6 +4306,7 @@ mod tests {
         LiveStatus {
             state,
             phrase: String::new(),
+            detail: None,
             since_ms: 1,
             recap: None,
             model: None,
@@ -4436,7 +4440,7 @@ mod tests {
         rx.borrow_and_update();
         reg.agent_prompt("a", true);
         let attention = row(&reg, "a").attention.expect("attention");
-        assert_eq!(attention.message.as_deref(), Some("Waiting for you in the terminal"));
+        assert_eq!(attention.message.as_deref(), Some("Waiting for You in the Terminal"));
         assert!(attention.limited);
         assert!(rx.has_changed().unwrap());
         // The same status line again changes nothing, and keeps the time it first came.
@@ -4861,6 +4865,36 @@ mod tests {
         assert_eq!(row(&reg, "a").live.unwrap().state, LiveState::Done);
     }
 
+    // The wait's phrase names no tool, so a subagent's command does not stay behind it as the row's detail.
+    #[test]
+    fn the_wait_and_its_end_carry_no_tools_detail() {
+        use crate::agents::claude::status::WAITING_PHRASE;
+        let reg = Registry::new();
+        reg.reserve("a", relaunch("A"));
+        stop_with_running_subagent(&reg);
+        fold_claude_event(
+            &reg,
+            serde_json::json!({
+                "hook_event_name": "PreToolUse", "agent_id": "x", "tool_name": "Bash",
+                "tool_input": { "command": "npm test" }
+            }),
+        );
+        let waiting = row(&reg, "a").live.unwrap();
+        assert_eq!((waiting.phrase.as_str(), waiting.detail), (WAITING_PHRASE, None));
+
+        let mut running = live(LiveState::Working);
+        running.phrase = WAITING_PHRASE.to_string();
+        running.detail = Some("npm test".to_string());
+        reg.update_live("a", |_| Some(running.clone()));
+        fold_claude_event(
+            &reg,
+            serde_json::json!({ "hook_event_name": "SubagentStop", "agent_id": "x" }),
+        );
+        assert!(reg.settle_subagent_wait("a"));
+        let done = row(&reg, "a").live.unwrap();
+        assert_eq!((done.phrase.as_str(), done.detail), ("Done", None));
+    }
+
     #[test]
     fn a_resumed_turn_ends_the_wait() {
         let reg = Registry::new();
@@ -5166,6 +5200,21 @@ mod tests {
         // Settling again changes nothing.
         reg.settle_done("a");
         assert!(!rx.has_changed().unwrap());
+    }
+
+    // A settled Done takes the Stop's detail (none) with its phrase, so the last tool's file does not stay behind.
+    #[test]
+    fn a_settled_done_drops_the_tools_detail() {
+        let reg = Registry::new();
+        reg.reserve("a", relaunch("A"));
+        let mut editing = working_on("Editing File");
+        editing.detail = Some("a.rs".to_string());
+        reg.update_live("a", |_| Some(editing.clone()));
+        assert!(reg.hold_done("a", done_with_recap("All done.")));
+        assert_eq!(row(&reg, "a").live.unwrap().detail.as_deref(), Some("a.rs"));
+        reg.settle_done("a");
+        let done = row(&reg, "a").live.unwrap();
+        assert_eq!((done.phrase.as_str(), done.detail), ("Done", None));
     }
 
     #[test]
