@@ -1403,6 +1403,16 @@ async fn a_request_from_a_wsl_tab_marked_by_the_agents_hook_is_held() {
         )
         .with_claude_version(Some("2.1.302".into()))
         .with_codex_version(Some("0.163.0".into()))
+        // The hold waits for the live-status fold, which asks the distro's own CLI for its version
+        // (`agent_version_in`): pinned to each agent's, so no real `wsl.exe` boots a distro and the card isn't behind
+        // its 8 s timeout (#438).
+        .with_wsl_version(Some(
+            match agent {
+                "codex" => "0.163.0",
+                _ => "2.1.302",
+            }
+            .into(),
+        ))
         .with_agent_path(|_| None)
         .with_permission_hold(Duration::from_secs(30));
         st.registry().reserve(
