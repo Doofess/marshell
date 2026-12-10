@@ -182,6 +182,48 @@ impl Shell {
         }
     }
 
+    /// Waits for the next end mark after the ones already seen, whatever its code, and returns the code. Unlike
+    /// `expect`, it never steps over an end mark with the wrong code.
+    fn next_finished(&mut self) -> Option<i32> {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            {
+                let marks = self.marks.lock().unwrap();
+                if let Some(i) = marks[self.seen..].iter().position(|m| matches!(m, Mark::Finished(_))) {
+                    let Mark::Finished(code) = marks[self.seen + i] else {
+                        unreachable!()
+                    };
+                    self.seen += i + 1;
+                    return code;
+                }
+            }
+            assert!(
+                Instant::now() < deadline,
+                "no end mark after {:?}\noutput: {}",
+                &self.marks.lock().unwrap()[..self.seen],
+                self.text()
+            );
+            self.read_some();
+        }
+    }
+
+    /// Whether an end mark comes after the ones already seen within `wait`. Sees nothing past it.
+    fn end_mark_within(&mut self, wait: Duration) -> bool {
+        let deadline = Instant::now() + wait;
+        loop {
+            if self.marks.lock().unwrap()[self.seen..]
+                .iter()
+                .any(|m| matches!(m, Mark::Finished(_)))
+            {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            self.read_some();
+        }
+    }
+
     fn expect_text(&mut self, want: &str) {
         let deadline = Instant::now() + TIMEOUT;
         while !self.text().contains(want) {
@@ -433,6 +475,128 @@ fn pwsh_failed_cmdlet_after_native_exit_reports_1() {
         sh.expect(Mark::Finished(Some(3)));
         sh.type_line("Get-Item ./no-such-marshell-file\r");
         sh.expect(Mark::Finished(Some(1)));
+    }
+}
+
+/// #459: a cmdlet that fails under `-ErrorAction Ignore` records no error, and `$LASTEXITCODE` still holds the earlier
+/// native command's code. The cmdlet's own failure is 1, never that code.
+#[test]
+fn pwsh_ignored_cmdlet_error_after_native_exit_reports_1() {
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, "");
+        sh.expect(Mark::PromptStart);
+        sh.type_line(exit_3());
+        assert_eq!(sh.next_finished(), Some(3), "{name}");
+        sh.expect(Mark::PromptStart);
+        sh.type_line("Get-Item ./no-such-marshell-file -ErrorAction Ignore\r");
+        sh.expect(Mark::Executed);
+        assert_eq!(sh.next_finished(), Some(1), "{name}: {}", sh.text());
+    }
+}
+
+/// #459: a cmdlet stopped by Ctrl+C records no error either. Its end is 1, never the earlier native code.
+#[test]
+fn pwsh_cmdlet_stopped_by_ctrl_c_after_native_exit_reports_1() {
+    common::allow_ctrl_c_in_children();
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, "");
+        sh.expect(Mark::PromptStart);
+        sh.type_line(exit_3());
+        assert_eq!(sh.next_finished(), Some(3), "{name}");
+        sh.expect(Mark::PromptStart);
+        // Longer than the test's timeout, so only the Ctrl+C can end it in time.
+        sh.type_line("Start-Sleep 60\r");
+        sh.expect(Mark::Executed);
+        // As a person would: once it has started, and again if the first one came too soon to reach it.
+        for _ in 0..3 {
+            sh.settle();
+            sh.session.write_input(b"\x03".to_vec());
+            if sh.end_mark_within(Duration::from_secs(3)) {
+                break;
+            }
+        }
+        assert_eq!(sh.next_finished(), Some(1), "{name}: {}", sh.text());
+    }
+}
+
+/// #459: the same native code twice in a row leaves `$LASTEXITCODE` at the same value, and the second run still
+/// reports it: what counts is that a native command ran, not that the value changed.
+#[test]
+fn pwsh_same_native_exit_twice_reports_it_both_times() {
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, "");
+        sh.expect(Mark::PromptStart);
+        sh.type_line(exit_3());
+        assert_eq!(sh.next_finished(), Some(3), "{name}");
+        sh.expect(Mark::PromptStart);
+        sh.type_line(exit_3());
+        sh.expect(Mark::Executed);
+        assert_eq!(sh.next_finished(), Some(3), "{name}: {}", sh.text());
+    }
+}
+
+/// #459: the person's own prompt still sees the real `$LASTEXITCODE` and `$?` after Marshell reports a cmdlet's
+/// failure, at the next prompt too. Like starship or oh-my-posh, the prompt reads them first and then runs a native
+/// command of its own, which Marshell undoes. Each prompt names the history id of the command before it, so the
+/// assertion is about the prompt after the ignored error, never the one after `exit 3`. `$?` is read first, as any
+/// statement (the `Get-History` too) resets it, and the names are braced because `$code:ok` reads as a drive's variable.
+#[test]
+fn pwsh_user_prompt_sees_the_real_exit_code_after_a_reported_cmdlet_failure() {
+    let native = if cfg!(windows) {
+        "cmd /c exit 0"
+    } else {
+        "sh -c 'exit 0'"
+    };
+    let body = format!(
+        "function prompt {{ $ok = $global:?; $code = $LASTEXITCODE; \
+         $t = \"h$((Get-History -Count 1).Id):code=${{code}}:ok=${{ok}}> \"; $null = {native}; $t }}\n"
+    );
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, &body);
+        sh.expect(Mark::PromptStart);
+        sh.type_line(exit_3());
+        assert_eq!(sh.next_finished(), Some(3), "{name}");
+        sh.expect(Mark::PromptStart);
+        sh.type_line("Get-Item ./no-such-marshell-file -ErrorAction Ignore\r");
+        assert_eq!(sh.next_finished(), Some(1), "{name}: {}", sh.text());
+        // History id 1 is the line that loads Marshell's script, 2 is `exit 3`, and 3 is the ignored error.
+        sh.expect_text("h3:code=3:ok=False");
+    }
+}
+
+/// Windows PowerShell 5.1 sets `$?` to false when a native command's stderr is redirected with `2>&1` and it writes
+/// there, even when it exits 0 (`$LASTEXITCODE` 0), so the prompt reports 1 for a command that succeeded. PowerShell 7
+/// reports 0. Seen on 5.1.26100.10068 with this script and with the one before #459.
+#[test]
+#[ignore = "#459: known, unfixed; the owner decides whether Windows PowerShell 5.1 should report 0 here"]
+fn pwsh_native_success_with_redirected_stderr_reports_0() {
+    if !cfg!(windows) {
+        return;
+    }
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, "");
+        sh.expect(Mark::PromptStart);
+        sh.type_line("cmd /c \"echo x 1>&2 & exit 0\" 2>&1\r");
+        assert_eq!(sh.next_finished(), Some(0), "{name}: {}", sh.text());
+    }
+}
+
+/// #459: without PSReadLine the wrapper that snapshots `$LASTEXITCODE` before a command never runs (and no C mark
+/// comes), so the prompt's own snapshot keeps an ignored cmdlet error after a native exit at 1, never the stale code.
+#[test]
+fn pwsh_without_psreadline_reports_no_stale_exit_code() {
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, "Remove-Module PSReadLine\n");
+        sh.expect(Mark::PromptStart);
+        sh.type_line("\"rl=$(Test-Path Function:\\PSConsoleHostReadLine)\"\r");
+        assert_eq!(sh.next_finished(), Some(0), "{name}: {}", sh.text());
+        sh.expect_text("rl=False");
+        sh.expect(Mark::PromptStart);
+        sh.type_line(exit_3());
+        assert_eq!(sh.next_finished(), Some(3), "{name}: {}", sh.text());
+        sh.expect(Mark::PromptStart);
+        sh.type_line("Get-Item ./no-such-marshell-file -ErrorAction Ignore\r");
+        assert_eq!(sh.next_finished(), Some(1), "{name}: {}", sh.text());
     }
 }
 

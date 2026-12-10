@@ -30,6 +30,13 @@ $global:__MarshellReadLine = $null
 $global:__MarshellLastId = -1
 if ($h = Get-History -Count 1) { $global:__MarshellLastId = $h.Id }
 $global:__MarshellLastError = if ($Error.Count -gt 0) { $Error[0] } else { $null }
+# The $LASTEXITCODE object from before the command runs. A native command stores a new one each time it exits, even
+# with the same code, and nothing else does (unless the command sets it): so a different object means one ran during
+# this command, and its code is this command's. Read through Get-Variable, which a strict-mode profile doesn't fail on.
+$global:__MarshellExitBefore = $null
+if (Get-Variable LASTEXITCODE -Scope Global -ErrorAction Ignore) {
+    $global:__MarshellExitBefore = (Get-Variable LASTEXITCODE -Scope Global).Value
+}
 
 # The folder as OSC 7: file://<this PC>/<the path as UTF-8, percent-encoded>. Every byte but a letter, a digit and
 # - . _ ~ / : is encoded, the backslashes too, so Marshell reads the path back exactly as PowerShell has it, and a
@@ -325,6 +332,8 @@ function global:__MarshellWrapReadLine {
         }
         $global:__MarshellPrompted = $false
         $line = & $global:__MarshellReadLine
+        # After ReadLine: a native command a key handler ran while the person typed isn't this command's.
+        $global:__MarshellExitBefore = $global:LASTEXITCODE
         if ($line -and $line.Trim()) {
             # Report the typed line first, cut to its first line and 200 chars (all Marshell shows):
             # the rest would only put a pasted script or a secret in the terminal stream and recording.
@@ -366,9 +375,12 @@ function global:__MarshellInstallPrompt {
         if ($h -and $h.Id -ne $global:__MarshellLastId) {
             $global:__MarshellLastId = $h.Id
             # A failed cmdlet adds to $Error; a native command that exits non-zero doesn't, and sets $LASTEXITCODE.
-            # So the code is only the native one when no new error came, never a code left over from earlier.
+            # So the code is only the native one when a native command ran during this command and no new error came,
+            # never a code left over from earlier: a cmdlet under -ErrorAction Ignore, or stopped by Ctrl+C, fails with
+            # no new error and leaves $LASTEXITCODE as it was.
             $newError = $Error.Count -gt 0 -and -not [object]::ReferenceEquals($Error[0], $global:__MarshellLastError)
-            $exit = if ($ok) { 0 } elseif (-not $newError -and $code -is [int] -and $code -ne 0) { $code } else { 1 }
+            $ranNative = -not [object]::ReferenceEquals($code, $global:__MarshellExitBefore)
+            $exit = if ($ok) { 0 } elseif ($ranNative -and -not $newError -and $code -is [int] -and $code -ne 0) { $code } else { 1 }
             $out += __MarshellAttestPrompt "$exit"
             $out += "$e]133;D;$exit$e\"
         } else {
@@ -387,6 +399,8 @@ function global:__MarshellInstallPrompt {
         $text = & $inner
         if ($null -ne $code) { $global:LASTEXITCODE = $code }
         $global:__MarshellLastError = if ($Error.Count -gt 0) { $Error[0] } else { $null }
+        # Also here, for a shell without PSReadLine, where the wrapper never runs.
+        $global:__MarshellExitBefore = $global:LASTEXITCODE
         $out + ($text -join '')
     }
     $global:__MarshellOwnPrompt = $function:prompt
