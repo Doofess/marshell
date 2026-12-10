@@ -23,7 +23,8 @@
 //!                                  the names end at a "-c" word, where a launch line starts
 //!   fake-agent capture-input <f>   read stdin raw, turn bracketed paste on (2004h), append every byte read to <f>
 //!   fake-agent capture-input-plain <f>  like capture-input, but never turns bracketed paste on; prints "plain-ready"
-//!   fake-agent attested-prompt <f> <nonce> [before|after|loud <program> <args> | unoffered | no-run]  stand in for a
+//!   fake-agent attested-prompt <f> <nonce> [before|after|loud <program> <args> | unoffered | no-run | accept-silent]
+//!                                  stand in for a
 //!                                  shell at its own prompt (#411, #450): read stdin raw, print the attested D mark, the
 //!                                  offer of Marshell's input keys and the attested A with <nonce>, print
 //!                                  "prompt-ready", and answer the input keys as Marshell's script does, reading the
@@ -32,7 +33,8 @@
 //!                                  <program> and wait 2 s; with "after", print a second prompt 1.5 s later and start
 //!                                  it just after that A; with "loud", first run <program> with its output on the
 //!                                  terminal and wait for it to end; with "unoffered", offer no keys; with "no-run",
-//!                                  log an accepted line but print nothing after it
+//!                                  log an accepted line but print nothing after it; with "accept-silent", run the
+//!                                  line on the accept key without answering it, and log an abort key as "abort"
 //!   ssh-marshell-test <ssh args>   a copy under that name stands in for `ssh` (see `fake_ssh`)
 //!   fake-agent hidden <program> <args>  run <program> on a console of its own with no window (Windows'
 //!                                  CREATE_NO_WINDOW), as `Start-Process` runs one in another window; wait for it
@@ -53,6 +55,9 @@ struct InputShell {
     offered: bool,
     /// Whether an accepted line runs and a new prompt follows (`no-run`: neither, as a shell slow to report).
     runs: bool,
+    /// `accept-silent`: the accept key runs the armed line without answering, as a shell whose answer is lost, and an
+    /// abort key is logged as `abort`.
+    silent_accept: bool,
     /// The one-shot file (`MARSHELL_INPUT_FILE`).
     file: Option<std::path::PathBuf>,
     /// The answers' seq, the last one sent.
@@ -130,12 +135,26 @@ impl InputShell {
             }
             Self::ACCEPT => match self.armed.take() {
                 Some(armed) if armed == self.line => {
-                    self.reply(out, "accepted");
+                    if self.silent_accept {
+                        // The answer's seq is used all the same: it was lost, not never sent.
+                        self.seq += 1;
+                    } else {
+                        self.reply(out, "accepted");
+                    }
                     self.run(out, log);
                 }
-                Some(_) => self.reply(out, "no-changed"),
+                // Nothing of the person's is on the line (Marshell holds their keys): the changed line goes, as the
+                // script's accept takes it out, since no abort follows an accept.
+                Some(_) => {
+                    self.line.clear();
+                    self.reply(out, "no-changed");
+                }
                 None => self.reply(out, "no-armed"),
             },
+            Self::ABORT if self.silent_accept => {
+                writeln!(log, "abort").unwrap();
+                log.flush().unwrap();
+            }
             Self::ABORT => match self.armed.take() {
                 Some(armed) if armed == self.line => {
                     self.line.clear();
@@ -620,6 +639,7 @@ fn main() {
                 nonce: nonce.clone(),
                 offered: how != Some("unoffered"),
                 runs: how != Some("no-run"),
+                silent_accept: how == Some("accept-silent"),
                 file: std::env::var_os("MARSHELL_INPUT_FILE").map(std::path::PathBuf::from),
                 ..InputShell::default()
             };

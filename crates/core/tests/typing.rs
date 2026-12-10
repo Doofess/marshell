@@ -82,6 +82,17 @@ fn tab_spawned(
     wslenv: Option<&str>,
     family: Option<ShellFamily>,
 ) -> Tab {
+    tab_answering_within(extra, elevated, wslenv, family, None)
+}
+
+/// `tab_spawned`, and with `answer_timeout` the shell has that long to answer each input key, not the core's own time.
+fn tab_answering_within(
+    extra: impl FnOnce(&Path) -> Vec<String>,
+    elevated: bool,
+    wslenv: Option<&str>,
+    family: Option<ShellFamily>,
+    answer_timeout: Option<Duration>,
+) -> Tab {
     common::tie_children_to_test();
     let home = tempfile::tempdir().unwrap();
     let folder = tempfile::tempdir().unwrap();
@@ -115,6 +126,10 @@ fn tab_spawned(
     )
     .with_ssh(SSH)
     .with_test_shell(SHELL);
+    let st = match answer_timeout {
+        Some(timeout) => st.with_answer_timeout(timeout),
+        None => st,
+    };
     st.typist_for_tests().set_allow_input(true).unwrap();
     let typed = folder.path().join("typed.log");
     let mut argv = vec![
@@ -267,6 +282,21 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Capture {
 /// it holds a folder, and a log carries no user name.
 #[test]
 fn each_write_logs_a_line_without_the_typed_text() {
+    let tab = tab();
+    let (capture, _subscriber) = capture_logs();
+    assert_eq!(
+        tab.st.type_line_for_tests("t1", InputFeature::ResumeHarness, LINE),
+        Ok(())
+    );
+    let text = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
+    let lines: Vec<&str> = text.lines().filter(|l| l.contains("Marshell typed a line")).collect();
+    assert_eq!(lines.len(), 1, "{text}");
+    assert!(lines[0].contains("t1") && lines[0].contains("ResumeHarness"), "{text}");
+    assert!(!text.contains("a b"), "{text}");
+}
+
+/// What this thread logs from now until the guard drops.
+fn capture_logs() -> (Capture, tracing::subscriber::DefaultGuard) {
     // A process-wide subscriber that drops everything, so a log call's cached "disabled" answer from another test's
     // thread can't hide the line from this thread's own (`diagnostics.rs`, `keep_log_calls_enabled`).
     static ONCE: std::sync::Once = std::sync::Once::new();
@@ -277,7 +307,6 @@ fn each_write_logs_a_line_without_the_typed_text() {
             .finish();
         let _ = tracing::subscriber::set_global_default(global);
     });
-    let tab = tab();
     let capture = Capture::default();
     let subscriber = tracing_subscriber::fmt()
         .with_ansi(false)
@@ -285,16 +314,36 @@ fn each_write_logs_a_line_without_the_typed_text() {
         .with_max_level(tracing::Level::DEBUG)
         .with_writer(capture.clone())
         .finish();
-    let _subscriber = tracing::subscriber::set_default(subscriber);
+    (capture, tracing::subscriber::set_default(subscriber))
+}
+
+/// The owner's ruling 5 (2026-12-10, review Important 1): the shell ran Marshell's line on the accept key and never
+/// answered it. The write says the line may have run, and is logged and noticed all the same; no abort key follows the
+/// accept, so nothing of Marshell's reaches what that line started.
+#[test]
+fn an_unanswered_accept_may_have_run_and_is_still_logged_and_noticed() {
+    let tab = tab_answering_within(
+        |_| vec!["accept-silent".to_string()],
+        false,
+        None,
+        Some(ShellFamily::Posix),
+        Some(Duration::from_millis(1500)),
+    );
+    let mut notices = tab.st.typed_notices();
+    let (capture, _subscriber) = capture_logs();
     assert_eq!(
         tab.st.type_line_for_tests("t1", InputFeature::ResumeHarness, LINE),
-        Ok(())
+        Err(TypingRefusal::MayHaveRun)
     );
+    assert_eq!(
+        TypingRefusal::MayHaveRun.text(),
+        "The shell didn't answer; the line may have run."
+    );
+    assert_eq!(notices.try_recv().unwrap().line, LINE);
     let text = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
-    let lines: Vec<&str> = text.lines().filter(|l| l.contains("Marshell typed a line")).collect();
-    assert_eq!(lines.len(), 1, "{text}");
-    assert!(lines[0].contains("t1") && lines[0].contains("ResumeHarness"), "{text}");
-    assert!(!text.contains("a b"), "{text}");
+    assert!(text.contains("may have run") && text.contains("t1"), "{text}");
+    // The stand-in logs `abort` for an abort key: none came.
+    assert_eq!(tab.typed_after(Duration::from_millis(500)), ran());
 }
 
 /// Review finding 1 of #411: a line that already holds text (a token holder's `/input`, or the person's own half-typed
@@ -318,7 +367,8 @@ async fn text_typed_at_the_prompt_since_the_last_command_is_refused() {
     assert_eq!(tab.typed_after(Duration::from_millis(300)), b"x");
 }
 
-/// Marshell's own line counts too: until the shell's next attested prompt says it ran, a second line would join it.
+/// Marshell's own line counts too: until the shell's next attested prompt says it ran, a second line would join it. The
+/// refusal says it is Marshell's line (review Minor 6), not text the person typed.
 #[test]
 fn a_second_line_before_the_shell_runs_the_first_is_refused() {
     let tab = tab_with(|_| vec!["no-run".to_string()], false);
@@ -328,7 +378,7 @@ fn a_second_line_before_the_shell_runs_the_first_is_refused() {
     );
     assert_eq!(
         tab.st.type_line_for_tests("t1", InputFeature::ResumeHarness, LINE),
-        Err(TypingRefusal::Typed)
+        Err(TypingRefusal::Pending)
     );
     assert_eq!(tab.typed_after(Duration::from_millis(300)), ran());
 }

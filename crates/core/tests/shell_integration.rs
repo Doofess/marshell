@@ -301,12 +301,18 @@ fn pwsh_with_profile(name: &str, body: &str) -> Shell {
     pwsh_with_profile_as(name, body, None, false)
 }
 
-/// `pwsh_with_profile`, and `after` and `input` as `Shell::start_as` takes them.
+/// `pwsh_with_profile`, and `after` and `input` as `Shell::start_as` takes them. PSReadLine's history goes to the temp
+/// home's `history.txt` (review Minor 9 of #450): a temp HOME doesn't move its default path, so without this every line
+/// a test types would join the developer's own PowerShell history.
 fn pwsh_with_profile_as(name: &str, body: &str, after: Option<&str>, input: bool) -> Shell {
     let body = body.to_string();
     Shell::start_as(
         profile(name, ShellFamily::PowerShell),
-        |home| std::fs::write(home.join("profile.ps1"), body).unwrap(),
+        |home| {
+            let history = home.join("history.txt").to_string_lossy().replace('\'', "''");
+            let body = format!("Set-PSReadLineOption -HistorySavePath '{history}'\n{body}");
+            std::fs::write(home.join("profile.ps1"), body).unwrap()
+        },
         |argv, home| {
             argv.insert(1, "-NoProfile".into());
             let load = argv.pop().unwrap();
@@ -319,6 +325,23 @@ fn pwsh_with_profile_as(name: &str, body: &str, after: Option<&str>, input: bool
         after,
         input,
     )
+}
+
+/// Review Minor 9 of #450: what a PowerShell test types goes into its temp home's history, never the developer's own.
+#[test]
+fn a_powershell_tests_history_stays_in_its_temp_home() {
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, "");
+        sh.expect(Mark::PromptStart);
+        sh.type_line("Write-Output ('hist-' + 'probe')\r");
+        sh.expect(Mark::PromptStart);
+        let history = sh._home.path().join("history.txt");
+        let deadline = Instant::now() + TIMEOUT;
+        while !std::fs::read_to_string(&history).is_ok_and(|text| text.contains("('hist-' + 'probe')")) {
+            assert!(Instant::now() < deadline, "{name}: no line in {}", history.display());
+            sh.read_some();
+        }
+    }
 }
 
 /// #450: ConPTY turns the VT bytes of Marshell's input keys (`ESC[20;6~`, `ESC[21;6~`, `ESC[23;6~`, `ESC[24;6~`) into
@@ -960,14 +983,20 @@ fn git_bash_passes_the_own_start_check_and_gets_no_key_without_the_offer() {
         "{}",
         sh.text()
     );
+    // The owner's ruling 3 (2026-12-10): never called Command Prompt, nor a shell without Marshell's integration.
+    let text = TypingRefusal::NoInput(None).text();
+    assert!(
+        !text.contains("Command Prompt") && !text.contains("integration"),
+        "{text}"
+    );
     sh.settle();
     // An unbound key would leave its `~` on readline's line.
     let after = String::from_utf8_lossy(&sh.output[before..]).into_owned();
     assert!(!after.contains('~'), "no key reached readline: {after:?}");
 }
 
-/// The note's section 6, case 9: at a nested prompt (`$Host.EnterNestedPrompt()`, as a breakpoint stops at) the shell
-/// refuses.
+/// The note's section 6, case 9: at a nested prompt the shell refuses, whether `$Host.EnterNestedPrompt()` opened it or
+/// a breakpoint stopped at it (review Important 3).
 #[cfg(windows)]
 #[test]
 fn powershell_refuses_at_a_nested_prompt() {
@@ -985,6 +1014,154 @@ fn powershell_refuses_at_a_nested_prompt() {
             sh.text()
         );
         assert!(!sh.text().contains("marker-nested-450"));
+    }
+    for name in powershells() {
+        let (mut sh, st, _home) = input_pwsh(name, "", None);
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        sh.type_line(
+            "function global:Stop-Here450 { 'past-' + 'the-stop' }; \
+             $null = Set-PSBreakpoint -Command Stop-Here450; Stop-Here450\r",
+        );
+        sh.expect_text("Hit Command breakpoint");
+        // The debugger's prompt, one level down (`>>`), marked as every prompt is.
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        assert_eq!(
+            resume_types(&st, &marker_line("stopped").0),
+            Err(TypingRefusal::NotReady("no-nested".into())),
+            "{name}: {}",
+            sh.text()
+        );
+        // The stop goes on, and the line Marshell would have typed never ran.
+        sh.type_line("c\r");
+        sh.expect_text("past-the-stop");
+        sh.settle();
+        assert!(!sh.text().contains("marker-stopped-450"), "{name}: {}", sh.text());
+    }
+}
+
+/// The note's section 6, case 2 (review Important 3): a line PSReadLine pre-filled from history (AcceptAndGetNext,
+/// Ctrl+O in Emacs mode) is text on the line, so the shell refuses and its line keeps it.
+#[cfg(windows)]
+#[test]
+fn powershell_refuses_a_line_prefilled_from_history() {
+    use marshell_core::server::TypingRefusal;
+    for name in powershells() {
+        let (mut sh, st, _home) = input_pwsh(name, "Set-PSReadLineOption -EditMode Emacs\n", None);
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        sh.type_line("Write-Output ('pre-' + 'one')\r");
+        sh.expect(Mark::PromptStart);
+        sh.type_line("Write-Output ('pre-' + 'two')\r");
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        // Up twice recalls the first line; Ctrl+O runs it and pre-fills the next prompt with the line after it.
+        sh.session.write_input(b"\x1b[A".to_vec());
+        sh.settle();
+        sh.session.write_input(b"\x1b[A".to_vec());
+        sh.settle();
+        sh.session.write_input(b"\x0f".to_vec());
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        assert_eq!(
+            resume_types(&st, &marker_line("prefilled").0),
+            Err(TypingRefusal::Typed),
+            "{name}: {}",
+            sh.text()
+        );
+        sh.settle();
+        assert!(!sh.text().contains("marker-prefilled-450"), "{name}: {}", sh.text());
+    }
+}
+
+/// The note's section 6, case 9, and the criterion's "no pushed runspace" (review Important 3): entered into another
+/// PowerShell of the same kind (Enter-PSHostProcess, no WinRM), the shell isn't at its own prompt, so Marshell refuses
+/// before it sends any key; and its query key, sent there anyway, answers `no-pushed`. The other PowerShell is started
+/// with -NoNewWindow, on this test's own console, so no window opens, and is stopped by its pid.
+#[cfg(windows)]
+#[test]
+fn powershell_refuses_in_a_pushed_runspace() {
+    use marshell_core::server::TypingRefusal;
+    for name in powershells() {
+        let (mut sh, st, _home) = input_pwsh(name, "", None);
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        sh.type_line(
+            "$p = Start-Process (Get-Process -Id $PID).Path -ArgumentList '-NoProfile','-NonInteractive','-Command',\
+             'Start-Sleep 60' -PassThru -NoNewWindow; $t = [Diagnostics.Stopwatch]::StartNew(); \
+             while (-not (Get-PSHostProcessInfo -Id $p.Id -ErrorAction Ignore) -and $t.Elapsed.TotalSeconds -lt 15) \
+             { Start-Sleep -Milliseconds 100 }; Enter-PSHostProcess -Id $p.Id\r",
+        );
+        sh.expect(Mark::Executed);
+        sh.expect_text("[Process:");
+        sh.settle();
+        assert_eq!(
+            resume_types(&st, &marker_line("pushed").0),
+            Err(TypingRefusal::NotAtPrompt),
+            "{name}: {}",
+            sh.text()
+        );
+        // No key went before this one: the first answer at this tab.
+        sh.session.write_input(b"\x1b[20;6~".to_vec());
+        sh.expect(Mark::InputReply {
+            seq: 1,
+            state: "no-pushed".into(),
+        });
+        sh.type_line("exit\r");
+        sh.expect(Mark::PromptStart);
+        sh.type_line("Stop-Process -Id $p.Id\r");
+        sh.expect(Mark::PromptStart);
+        assert!(!sh.text().contains("marker-pushed-450"), "{name}: {}", sh.text());
+    }
+}
+
+/// The owner's ruling 2 of 2026-12-10 (review Important 2): Marshell binds Ctrl+Shift+F9 to F12 only while each is
+/// unbound or already its own. A chord the person's profile binds stays theirs at every prompt, and the prompt says
+/// Marshell's keys aren't there; one they bind at a later prompt turns the next prompt's offer off, and stays theirs.
+#[cfg(windows)]
+#[test]
+fn powershell_leaves_the_persons_own_chords_and_offers_no_keys() {
+    use marshell_core::server::TypingRefusal;
+    let taken = || Err::<(), _>(TypingRefusal::NoInput(Some("no-taken".into())));
+    let mine =
+        "Set-PSReadLineKeyHandler -Chord 'Ctrl+Shift+F12' -ScriptBlock { [Console]::Write('<mine-' + 'F12>') }\n";
+    for name in powershells() {
+        let (mut sh, st, _home) = input_pwsh(name, mine, None);
+        sh.expect(Mark::PromptStart);
+        sh.type_line("Write-Output ('second-' + 'prompt')\r");
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        assert_eq!(
+            resume_types(&st, &marker_line("taken").0),
+            taken(),
+            "{name}: {}",
+            sh.text()
+        );
+        sh.session.write_input(b"\x1b[24;6~".to_vec());
+        sh.expect_text("<mine-F12>");
+    }
+    for name in powershells() {
+        let (mut sh, st, _home) = input_pwsh(name, "", None);
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        let (line, out) = marker_line("free");
+        assert_eq!(resume_types(&st, &line), Ok(()), "{name}: {}", sh.text());
+        sh.expect_text(&out);
+        sh.expect(Mark::PromptStart);
+        sh.type_line(
+            "Set-PSReadLineKeyHandler -Chord 'Ctrl+Shift+F9' -ScriptBlock { [Console]::Write('<mine-' + 'F9>') }\r",
+        );
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        assert_eq!(
+            resume_types(&st, &marker_line("later").0),
+            taken(),
+            "{name}: {}",
+            sh.text()
+        );
+        sh.session.write_input(b"\x1b[20;6~".to_vec());
+        sh.expect_text("<mine-F9>");
     }
 }
 
@@ -1047,8 +1224,9 @@ fn powershell_started_with_the_toggle_off_is_refused() {
 }
 
 /// The note's section 6, case 10, on the handlers themselves: a stray accept key with nothing armed does nothing; an
-/// armed line the person changed is not run; abort with nothing armed does nothing; a one-shot file whose seq isn't the
-/// answer's own is deleted and never inserted.
+/// armed line that changed is not run, and the accept takes it out, since no abort key follows an accept (the owner's
+/// ruling 5, review Minor 4); abort with nothing armed does nothing; a one-shot file whose seq isn't the answer's own is
+/// deleted and never inserted.
 #[cfg(windows)]
 #[test]
 fn powershells_accept_key_runs_only_the_armed_line_unchanged() {
@@ -1081,12 +1259,14 @@ fn powershells_accept_key_runs_only_the_armed_line_unchanged() {
         sh.session.write_input(INSERT.to_vec());
         sh.expect(reply(4, "inserted"));
         assert!(!file.exists(), "{name}: the file is deleted as it is read");
-        // The person changes the armed line: accept runs nothing, and nothing stays armed.
+        // Something changes the armed line: accept runs nothing, takes the line out, and nothing stays armed.
         sh.session.write_input(b"x".to_vec());
         sh.session.write_input(ACCEPT.to_vec());
         sh.expect(reply(5, "no-changed"));
+        sh.session.write_input(QUERY.to_vec());
+        sh.expect(reply(6, "ready"));
         sh.session.write_input(ABORT.to_vec());
-        sh.expect(reply(6, "no-armed"));
+        sh.expect(reply(7, "no-armed"));
         sh.settle();
         assert!(!sh.text().contains("armed-450"), "{name}: {}", sh.text());
     }

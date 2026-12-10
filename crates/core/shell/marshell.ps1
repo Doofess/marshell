@@ -89,7 +89,8 @@ function global:__MarshellAttestPrompt([string]$code) {
 #   Ctrl+Shift+F12  abort   takes the armed line out again, if unchanged: aborted, or no-<reason>
 # The line is never typed key by key: it goes in through PSConsoleReadLine::Insert, so no handler of yours on ' " ( {
 # sees it. The file holds two lines: the seq the insert's answer will carry, then the line.
-# A key you bound to Ctrl+Shift+F9 to F12 yourself is taken back at each prompt while the toggle was on at the start.
+# Marshell binds Ctrl+Shift+F9 to F12 only while each is unbound or already its own. A key you bound to one of them
+# yourself stays yours: the prompt then says Marshell's keys aren't there, and Marshell doesn't type.
 $global:__MarshellInputSeq = 0
 $global:__MarshellInputArmed = $null
 $global:__MarshellOwnReadLine = $null
@@ -194,6 +195,9 @@ function global:__MarshellInputAccept {
         if ($null -eq $armed) {
             __MarshellInputReply 'no-armed'
         } elseif ($line -cne $armed) {
+            # No abort key follows an accept, so the changed line goes here, never to run. Nothing on it is yours:
+            # Marshell holds your keys while it types, and its query found the line empty.
+            [Microsoft.PowerShell.PSConsoleReadLine]::Delete(0, $line.Length)
             __MarshellInputReply 'no-changed'
         } else {
             # The answer first: AcceptLine ends ReadLine, and the wrapper then reports the line (E) and C.
@@ -228,6 +232,7 @@ function global:__MarshellInputAbort {
 
 # Run at every attested prompt, before its A. It binds the keys again, so they are Marshell's whenever the property says
 # so (a later Set-PSReadLineOption -EditMode resets every binding), drops any armed line, and returns the properties.
+# A chord bound to anything but Marshell's own handler, in any table, is left as it is, and the prompt offers no keys.
 # Nothing without the one-shot file: the toggle was off when the tab started.
 function global:__MarshellInputPrompt {
     Set-StrictMode -Off
@@ -247,6 +252,13 @@ function global:__MarshellInputPrompt {
         $why = 'no-readline'
     } elseif ($Host.IsRunspacePushed) {
         $why = 'no-pushed'
+    }
+    if (-not $why) {
+        try {
+            $why = __MarshellInputTaken
+        } catch {
+            $why = 'no-bind'
+        }
     }
     if (-not $why) {
         try {
@@ -275,6 +287,20 @@ function global:__MarshellInputPrompt {
         return "$e]633;P;MarshellInput=0;$n$e\$e]633;P;MarshellInputWhy=$why;$n$e\"
     }
     "$e]633;P;MarshellInput=1;$n$e\$e]633;P;MarshellInputSeq=$($global:__MarshellInputSeq);$n$e\"
+}
+
+# 'no-taken' when Ctrl+Shift+F9 to F12 is bound to anything but Marshell's own handlers, in any table (Vi command mode's
+# keys read `<Shift+Ctrl+F9>`), or '' when each is unbound or Marshell's. The owner's ruling 2 (2026-12-10): Marshell
+# never takes back your keys. -Bound, since Windows PowerShell 5.1's PSReadLine 2.0 has no -Chord.
+function global:__MarshellInputTaken {
+    Set-StrictMode -Off
+    foreach ($h in @(Get-PSReadLineKeyHandler -Bound)) {
+        $parts = ([string]$h.Key).Trim('<', '>') -split '\+'
+        $chord = $parts.Count -eq 3 -and $parts -contains 'Shift' -and $parts -contains 'Ctrl' -and
+            @($parts | Where-Object { $_ -in 'F9', 'F10', 'F11', 'F12' }).Count -eq 1
+        if ($chord -and -not ([string]$h.Function).StartsWith('MarshellInput')) { return 'no-taken' }
+    }
+    ''
 }
 
 # Emits C once the user has entered a command line. PSReadLine can load after this script,

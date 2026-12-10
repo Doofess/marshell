@@ -25,7 +25,7 @@
 //! The person's input is held for the whole write. Each write logs a line and pushes `TypedNotice` for the tab's notice.
 
 use super::AppState;
-use crate::pty::{InputRefusal, OwnStart, PromptReading, Session};
+use crate::pty::{InputRefusal, OwnStart, PromptReading, Session, Spent};
 use marshell_protocol::api::{InputFeature, LiveState, SessionInfo, SessionState, ShellFamily, TypedNotice};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -40,7 +40,7 @@ const MAX_CHARS: usize = 4000;
 /// How long the shell has to answer each input key. A shell at its prompt answers in milliseconds, but a busy PC (a full
 /// test run measured it) or the first run of a PowerShell handler can take a second or more; one busy in a handler, or
 /// gone, doesn't answer, and the write is refused. The person's keys wait meanwhile.
-const ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Why Marshell didn't type. Each is a sentence the window can show.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,14 +64,25 @@ pub enum Refusal {
     /// The shell doesn't offer Marshell's input keys (#450): cmd, a program Marshell has no script for, or a shell whose
     /// integration didn't load or lost its binding, with the reason it gave, if any.
     NoInput(Option<String>),
+    /// Command Prompt has no input keys (the owner's ruling 4, 2026-12-10).
+    CommandPrompt,
+    /// bash, zsh and fish take no line yet: #450's later stages (the owner's ruling 3, 2026-12-10).
+    NotYet,
     /// The tab started while "Allow Marshell to Input" was off, so its shell was given no file for Marshell's line.
     StartedOff,
-    /// Text is on the shell's line, or Marshell's own line hasn't run yet.
+    /// Text is on the shell's line.
     Typed,
+    /// Marshell's own line at this prompt hasn't finished: a second write would join it.
+    Pending,
+    /// The shell didn't answer an earlier write at this prompt, so its keys can't be trusted until its next prompt.
+    Unanswered,
     /// The shell answered that its line isn't ready, for this reason (`no-vicmd`, `no-nested`).
     NotReady(String),
     /// The shell didn't answer Marshell's key.
     NoAnswer,
+    /// The shell didn't answer Marshell's accept key: the line may have run (the owner's ruling 5, 2026-12-10). The
+    /// write is still logged and its notice sent.
+    MayHaveRun,
     /// Marshell couldn't write the file its line goes in.
     File,
     /// The shell's processes can't be read.
@@ -105,17 +116,27 @@ impl Refusal {
             Refusal::Held => "The terminal waits for your answer.".into(),
             Refusal::Harness => "A harness runs in the terminal.".into(),
             Refusal::NotAtPrompt => "The shell isn't at its prompt.".into(),
-            Refusal::NoInput(None) => {
-                "This shell can't take a line from Marshell: Command Prompt and shells without Marshell's integration \
-                 can't."
-                    .into()
-            }
+            Refusal::NoInput(None) => "This shell doesn't offer Marshell a way to type its line.".into(),
             Refusal::NoInput(Some(reason)) | Refusal::NotReady(reason) => reason_text(reason),
+            Refusal::CommandPrompt => {
+                "Command Prompt has no safe way to take Marshell's line, so Marshell doesn't type there.".into()
+            }
+            Refusal::NotYet => "Marshell can't type into bash, zsh or fish yet, only into PowerShell.".into(),
             Refusal::StartedOff => {
                 "This terminal started before Allow Marshell to Input was on. Restart it to let Marshell type.".into()
             }
             Refusal::Typed => "Text typed in the terminal hasn't run yet.".into(),
+            Refusal::Pending => {
+                "Marshell's line at this prompt hasn't finished. Wait for the shell's next prompt, then try again."
+                    .into()
+            }
+            Refusal::Unanswered => {
+                "The shell didn't answer Marshell at this prompt. Press Enter in the terminal for a \
+                                    new prompt, then try again."
+                    .into()
+            }
             Refusal::NoAnswer => "The shell didn't answer.".into(),
+            Refusal::MayHaveRun => "The shell didn't answer; the line may have run.".into(),
             Refusal::File => "Marshell couldn't write its line for the shell.".into(),
             Refusal::Unreadable => "Marshell can't tell what runs in the terminal.".into(),
             Refusal::Started => "A program runs in the terminal.".into(),
@@ -131,11 +152,12 @@ impl Refusal {
         match refusal {
             InputRefusal::NotOffered(why) => Refusal::NoInput(why),
             InputRefusal::NoFile => Refusal::StartedOff,
-            // Marshell's own line is in and hasn't run, or the person's is on the line: either would join this one.
-            InputRefusal::Spent => Refusal::Typed,
+            InputRefusal::Spent(Spent::Unanswered) => Refusal::Unanswered,
+            InputRefusal::Spent(Spent::Used) => Refusal::Pending,
             InputRefusal::Answer(state) if state == "no-buffer" => Refusal::Typed,
             InputRefusal::Answer(state) => Refusal::NotReady(state),
             InputRefusal::Timeout => Refusal::NoAnswer,
+            InputRefusal::AcceptUnanswered => Refusal::MayHaveRun,
             InputRefusal::Moved => Refusal::NotAtPrompt,
             InputRefusal::Write(_) => Refusal::File,
         }
@@ -158,6 +180,16 @@ fn reason_text(reason: &str) -> String {
         "no-bash3" => "This bash is older than 4.0, which has no way to take Marshell's line.".into(),
         "no-zle" => "This zsh has no line editor running.".into(),
         "no-error" => "Marshell's key handler failed in the shell.".into(),
+        "no-taken" => {
+            "Your PowerShell binds one of Ctrl+Shift+F9 to F12 itself, and Marshell needs those keys to type. \
+                       Marshell leaves your keys as they are."
+                .into()
+        }
+        "no-file" => "The shell couldn't read Marshell's line.".into(),
+        "no-armed" | "no-changed" => {
+            "Marshell's line changed in the shell before it ran, so Marshell took it out and didn't run it.".into()
+        }
+        "no-text" => "The shell refused Marshell's line: it isn't one line of text.".into(),
         other => format!("The shell can't take Marshell's line now ({other})."),
     }
 }
@@ -279,6 +311,9 @@ fn check_shell(
     if tree.root_program.is_empty() {
         return Err(Refusal::Unreadable);
     }
+    if tree.root_program == "cmd" {
+        return Err(Refusal::CommandPrompt);
+    }
     if !shells.contains(&tree.root_program.as_str()) {
         return Err(Refusal::NoInput(None));
     }
@@ -336,19 +371,30 @@ pub(crate) fn type_line(st: &AppState, tab: &str, feature: InputFeature, line: &
         registry.harness_running(tab) == Some(true),
         held(st, tab, row.as_ref()),
     )?;
-    write(st, &session, line)?;
-    tracing::info!(
-        tab,
-        ?feature,
-        "Marshell typed a line and ran it (Allow Marshell to Input)"
-    );
+    let result = write(st, &session, line);
+    match &result {
+        Ok(()) => tracing::info!(
+            tab,
+            ?feature,
+            "Marshell typed a line and ran it (Allow Marshell to Input)"
+        ),
+        // The owner's ruling 5 (2026-12-10): the accept key went and got no answer, so the line may have run. It is
+        // logged and its notice sent all the same, so a line that ran is never invisible (ADR 0007, "Always visible").
+        Err(Refusal::MayHaveRun) => tracing::info!(
+            tab,
+            ?feature,
+            "Marshell typed a line; the shell didn't answer its accept key, so the line may have run (Allow Marshell to \
+             Input)"
+        ),
+        Err(_) => return result,
+    }
     // No window listening is no error: the write is done and logged.
     let _ = st.0.typed.send(TypedNotice {
         tab_id: tab.to_string(),
         feature,
         line: line.to_string(),
     });
-    Ok(())
+    result
 }
 
 /// The shell's checks and the write, through the shell's input keys (`Session::type_at_prompt`).
@@ -382,7 +428,7 @@ fn write(st: &AppState, session: &Session, line: &str) -> Result<(), Refusal> {
         },
         Refusal::from_input,
         line,
-        ANSWER_TIMEOUT,
+        st.0.answer_timeout,
     )
 }
 
@@ -494,7 +540,8 @@ pub(crate) fn typed_line(family: ShellFamily, dir: &str, program: &Path, words: 
             }
             Ok(line)
         }
-        ShellFamily::Cmd | ShellFamily::Posix | ShellFamily::Wsl => Err(Refusal::NoInput(None)),
+        ShellFamily::Cmd => Err(Refusal::CommandPrompt),
+        ShellFamily::Posix | ShellFamily::Wsl => Err(Refusal::NotYet),
     }
 }
 
@@ -731,7 +778,8 @@ mod tests {
     #[test]
     fn a_program_file_that_isnt_an_integrated_shell_is_refused() {
         let prompt = reading(true);
-        for program in ["cmd", "nu", "elvish", "xonsh", "pwsh-preview", "fake-agent"] {
+        // cmd is refused as itself (`a_command_prompt_tab_is_refused_as_command_prompt`).
+        for program in ["nu", "elvish", "xonsh", "pwsh-preview", "fake-agent"] {
             let tree = Tree {
                 root_program: program.into(),
                 ..shell_of(&[])
@@ -934,15 +982,62 @@ mod tests {
         assert!(!super::super::fill::has_control(&line));
     }
 
-    /// Until #450's bash, zsh and fish stages, only PowerShell gets a line; cmd never does.
+    /// Until #450's bash, zsh and fish stages, only PowerShell gets a line; Command Prompt never does (the owner's rulings
+    /// 3 and 4 of 2026-12-10). Each says why in its own words: Git Bash is never called Command Prompt, nor a shell
+    /// without Marshell's integration.
     #[test]
     fn only_powershell_gets_a_resume_line_for_now() {
-        for family in [ShellFamily::Cmd, ShellFamily::Posix, ShellFamily::Wsl] {
-            assert_eq!(
-                typed_line(family, "C:\\x", Path::new("C:\\h.exe"), &[]),
-                Err(Refusal::NoInput(None)),
-                "{family:?}"
+        let line = |family| typed_line(family, "C:\\x", Path::new("C:\\h.exe"), &[]);
+        assert_eq!(line(ShellFamily::Cmd), Err(Refusal::CommandPrompt));
+        for family in [ShellFamily::Posix, ShellFamily::Wsl] {
+            assert_eq!(line(family), Err(Refusal::NotYet), "{family:?}");
+        }
+        assert!(Refusal::CommandPrompt.text().contains("Command Prompt"));
+        for refusal in [Refusal::NotYet, Refusal::NoInput(None)] {
+            let text = refusal.text();
+            assert!(
+                !text.contains("Command Prompt") && !text.contains("integration"),
+                "{text}"
             );
+        }
+        assert!(Refusal::NotYet.text().contains("bash"));
+    }
+
+    /// Ruling 4: a Command Prompt tab is refused as Command Prompt, by its program, whatever its profile says.
+    #[test]
+    fn a_command_prompt_tab_is_refused_as_command_prompt() {
+        let tree = Tree {
+            root_program: "cmd".into(),
+            ..shell_of(&[])
+        };
+        assert_eq!(
+            check_shell(&reading(true), Some(&tree), &no_ssh),
+            Err(Refusal::CommandPrompt)
+        );
+    }
+
+    /// Review Minor 7: every answer and reason Marshell's PowerShell script can give has a sentence of its own, so no raw
+    /// `no-<code>` reaches the window (#415, #416).
+    #[test]
+    fn every_reason_marshells_powershell_script_gives_has_its_own_sentence() {
+        let script = include_str!("../../shell/marshell.ps1");
+        // Every `'no-<code>'` literal: the script's comments hold apostrophes too, so each is read from its own quote.
+        let mut codes: Vec<&str> = script
+            .match_indices("'no-")
+            .filter_map(|(at, _)| {
+                let word = script[at + 1..].split('\'').next()?;
+                let rest = &word[3..];
+                (!rest.is_empty() && rest.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')).then_some(word)
+            })
+            .collect();
+        codes.sort();
+        codes.dedup();
+        for code in ["no-buffer", "no-file", "no-armed", "no-changed", "no-text", "no-taken"] {
+            assert!(codes.contains(&code), "{code} in {codes:?}");
+        }
+        for code in codes {
+            let text = reason_text(code);
+            assert!(!text.contains(code), "{code}: {text}");
         }
     }
 
@@ -963,13 +1058,15 @@ mod tests {
     fn each_input_refusal_has_its_sentence() {
         let cases = [
             (InputRefusal::NotOffered(None), Refusal::NoInput(None)),
-            (InputRefusal::Spent, Refusal::Typed),
+            (InputRefusal::Spent(Spent::Unanswered), Refusal::Unanswered),
+            (InputRefusal::Spent(Spent::Used), Refusal::Pending),
             (InputRefusal::Answer("no-buffer".into()), Refusal::Typed),
             (
                 InputRefusal::Answer("no-vicmd".into()),
                 Refusal::NotReady("no-vicmd".into()),
             ),
             (InputRefusal::Timeout, Refusal::NoAnswer),
+            (InputRefusal::AcceptUnanswered, Refusal::MayHaveRun),
             (InputRefusal::Moved, Refusal::NotAtPrompt),
             (InputRefusal::NoFile, Refusal::StartedOff),
             (InputRefusal::Write("x".into()), Refusal::File),
@@ -983,7 +1080,20 @@ mod tests {
                 .text()
                 .contains("PSReadLine")
         );
-        assert!(Refusal::NoInput(None).text().contains("Command Prompt"));
         assert!(Refusal::NotReady("no-other".into()).text().contains("no-other"));
+        // Review Minor 6: a prompt whose offer a query with no answer spent says nothing was typed, and how to get a new
+        // prompt; one whose offer Marshell's own line spent says that line hasn't finished.
+        let unanswered = Refusal::Unanswered.text();
+        assert!(
+            unanswered.contains("didn't answer") && unanswered.contains("new prompt"),
+            "{unanswered}"
+        );
+        assert!(!unanswered.contains("typed"), "{unanswered}");
+        assert!(Refusal::Pending.text().contains("Marshell's line"));
+        // Ruling 5: an accept with no answer may have run the line.
+        assert_eq!(
+            Refusal::MayHaveRun.text(),
+            "The shell didn't answer; the line may have run."
+        );
     }
 }

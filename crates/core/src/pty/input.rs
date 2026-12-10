@@ -7,6 +7,7 @@
 //! `seq` counting the shell's answers.
 
 use std::path::Path;
+use std::time::Duration;
 
 /// Asks whether the line is empty and ready: `ready`, or `no-<reason>`.
 pub const KEY_QUERY: &[u8] = b"\x1b[20;6~";
@@ -28,19 +29,43 @@ pub enum InputRefusal {
     /// The shell's latest attested prompt didn't offer the keys (`MarshellInput=1`): cmd, a shell whose integration
     /// didn't load or is older, PSReadLine missing or replaced. With the reason the shell gave, if it gave one.
     NotOffered(Option<String>),
-    /// The offer was spent: a write at this prompt already went past its query, or timed out. Only the shell's next
-    /// attested prompt offers the keys again.
-    Spent,
+    /// The offer was spent by an earlier write at this prompt, for this reason. Only the shell's next attested prompt
+    /// offers the keys again.
+    Spent(Spent),
     /// The tab started without the one-shot file (the toggle was off then), so no line can reach the shell.
     NoFile,
     /// The shell answered with a refusal, `no-<reason>` as it said it.
     Answer(String),
-    /// The shell didn't answer in time.
+    /// The shell didn't answer its query or its insert key in time. Nothing ran: the abort key followed an insert.
     Timeout,
+    /// The shell didn't answer the accept key in time (the owner's ruling 5, 2026-12-10). The key may still be in the
+    /// console's queue, so the line may have run, or run later; no abort key followed it.
+    AcceptUnanswered,
     /// An attested A or C came between the query and the answer: the shell ran something meanwhile.
     Moved,
     /// The one-shot file couldn't be written.
     Write(String),
+}
+
+/// Why an earlier write spent the prompt's offer of the input keys (`InputRefusal::Spent`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Spent {
+    /// Its query got no answer, so the shell's seq isn't known: nothing was typed.
+    Unanswered,
+    /// Its insert key went: Marshell's line went in, ran, or may still be on the line.
+    Used,
+}
+
+/// How long one wait for the shell's answer lasts at most (`Session::answer`), so a wait the PC slept through counts as
+/// no more than this.
+pub(crate) const ANSWER_SLICE: Duration = Duration::from_millis(100);
+
+/// How much of one wait for the shell's answer counts against its time: what passed, but never more than the slice it
+/// asked for. `Instant` counts the time the PC slept on Windows, not on Linux (the ConPTY note), so a lid closed while
+/// Marshell waits would otherwise use the whole time up at once, and on a PC so busy a waiting thread doesn't run for
+/// seconds, the same: a wait that overran its slice counts as the slice.
+pub(crate) fn awake(waited: Duration, slice: Duration) -> Duration {
+    waited.min(slice)
 }
 
 /// Writes the one-shot file the insert key reads: the seq its answer will carry, then the line, UTF-8 with no BOM.
@@ -61,4 +86,19 @@ pub(crate) fn write_one_shot(path: &Path, seq: u64, line: &str) -> std::io::Resu
 /// Removes the one-shot file, if the shell didn't: after any answer to the insert but `inserted`, and on a timeout.
 pub(crate) fn remove_one_shot(path: &Path) {
     let _ = std::fs::remove_file(path);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The ConPTY note: `Instant` counts sleep on Windows. An hour the PC slept through one wait counts as that wait's
+    /// slice; a wait that ended early counts as what it took.
+    #[test]
+    fn a_wait_the_pc_slept_through_counts_as_its_slice() {
+        let slice = Duration::from_millis(100);
+        assert_eq!(awake(Duration::from_secs(3600), slice), slice);
+        assert_eq!(awake(Duration::from_millis(101), slice), slice);
+        assert_eq!(awake(Duration::from_millis(30), slice), Duration::from_millis(30));
+    }
 }

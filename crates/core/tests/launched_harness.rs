@@ -527,9 +527,9 @@ async fn resume_into_a_launched_tabs_leftover_shell_needs_an_attested_prompt() {
     stop(&f.state, &tab);
     assert_eq!(off, Err(marshell_core::server::TypingRefusal::Off));
     assert_eq!(token_resume, StatusCode::CONFLICT);
-    // #450: Command Prompt has no input keys, so Resume has no line for it.
-    assert_eq!(line, Err(marshell_core::server::TypingRefusal::NoInput(None)));
-    assert_eq!(on, Err(marshell_core::server::TypingRefusal::NoInput(None)));
+    // #450: Command Prompt has no input keys, so Resume has no line for it, and says so by name (the owner's ruling 4).
+    assert_eq!(line, Err(marshell_core::server::TypingRefusal::CommandPrompt));
+    assert_eq!(on, Err(marshell_core::server::TypingRefusal::CommandPrompt));
     assert_eq!(
         gone,
         Err(marshell_core::server::TypingRefusal::Folder(format!(
