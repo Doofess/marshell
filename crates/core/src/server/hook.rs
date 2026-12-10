@@ -133,11 +133,15 @@ pub async fn post(
     // The process the call came from, which every write below names (`Reporter`): the check above is no lock, and the
     // fold waits before it writes, so a Restart may still come in between (#423).
     let from = generation.flatten();
-    // And the harness it came from: a report changes the row's status only while that harness is the row's (#478).
+    // And the harness and its session it came from: a report changes the row's status only while that harness is the
+    // row's, and of it only the session the tab follows (#478, the owner's rulings 1 and 6). Owned, since the body
+    // changes below.
+    let session = session_of(&agent, &json).map(str::to_string);
     let by = |tab| Reporter {
         tab_id: tab,
         generation: from,
         agent: Some(agent.as_str()),
+        session: session.as_deref(),
     };
     // What the harness says about the tab it runs in: that its session started, runs or ended there, and the directory
     // it works in. It comes first, so the check below sees the harness it names and an event of another agent in that
@@ -187,10 +191,14 @@ pub async fn post(
     // A request waits for a card only in an open tab that runs the requesting agent: an agent started from a plain
     // shell tab inherits the tab's id (Antigravity's IDE reads the same hooks.json), and a tab the foreground
     // watcher hasn't seen it in yet isn't one to hold for, though a hook's name stands in for it on the row meanwhile
-    // (`Registry::holding_agent`). Anything else passes before it folds anything, so the agent asks in its own terminal.
+    // (`Registry::holding_agent`). Nor does one of a second session of that harness, which runs below the one the tab
+    // follows (its Bash tool's `claude -p`, #478's ruling 6): the row is not its. Anything else passes before it folds
+    // anything, so the agent asks in its own terminal.
     if role == HookRole::Permission
         && !tab.as_deref().is_some_and(|t| {
-            st.registry().is_open(t) && st.registry().holding_agent(t).as_deref() == Some(agent.as_str())
+            st.registry().is_open(t)
+                && st.registry().holding_agent(t).as_deref() == Some(agent.as_str())
+                && !st.registry().runs_below(t, &agent, session.as_deref())
         })
     {
         return Ok(StatusCode::NO_CONTENT.into_response());
@@ -303,10 +311,7 @@ fn harness_report<'a>(agent: &'a str, role: HookRole, json: &'a serde_json::Valu
     if event != Some("SessionEnd") && !matches!(role, HookRole::Event | HookRole::Permission | HookRole::Statusline) {
         return None;
     }
-    let session_id = match agent {
-        "antigravity" => text("conversationId").or_else(|| text("session_id")),
-        _ => text("session_id"),
-    };
+    let session_id = session_of(agent, json);
     let dir = text("cwd");
     Some(match event {
         Some("SessionStart") if role == HookRole::Event && json.get("agent_id").is_none() => {
@@ -328,6 +333,17 @@ fn harness_report<'a>(agent: &'a str, role: HookRole, json: &'a serde_json::Valu
         }
         _ => HarnessReport::Running { agent, session_id, dir },
     })
+}
+
+/// The session a hook call of `agent` came from: the body's `session_id`, which Antigravity's hook events name
+/// `conversationId` (its status line says `session_id`, the same id). Each supported harness names one; a subagent's
+/// events carry its parent's (Claude Code's and Codex's, `docs/research/codex-cli.md`). None where the body names none.
+fn session_of<'a>(agent: &str, json: &'a serde_json::Value) -> Option<&'a str> {
+    let text = |key: &str| json.get(key).and_then(serde_json::Value::as_str);
+    match agent {
+        "antigravity" => text("conversationId").or_else(|| text("session_id")),
+        _ => text("session_id"),
+    }
 }
 
 /// Whether hook event `name` of `agent` starts a turn (true) or ends one (false), or neither (None). A turn cut short
@@ -640,6 +656,7 @@ async fn fold_live_with(
                                 tab_id: &tab,
                                 generation,
                                 agent: None,
+                                session: None,
                             });
                         });
                     } else {
@@ -658,6 +675,7 @@ async fn fold_live_with(
                             tab_id: &tab,
                             generation,
                             agent: None,
+                            session: None,
                         });
                     });
                 }
@@ -1075,6 +1093,43 @@ mod tests {
         (code, String::from_utf8_lossy(&bytes).into_owned())
     }
 
+    /// Posts a prompt of Claude Code's session `session` in tab "a" and returns the answer's status.
+    async fn prompt_of(st: &AppState, session: &str, text: &str) -> StatusCode {
+        use tower::ServiceExt;
+        let body = json!({"hook_event_name": "UserPromptSubmit", "session_id": session, "prompt": text});
+        let request = axum::http::Request::builder()
+            .method("POST")
+            .uri("/v1/hook")
+            .header(axum::http::header::HOST, "127.0.0.1:5555")
+            .header(axum::http::header::AUTHORIZATION, "Bearer test-token")
+            .header("x-marshell-role", "event")
+            .header("x-marshell-agent", "claude")
+            .header("x-marshell-tab", "a")
+            .header("x-marshell-version", "0.0.0")
+            .body(axum::body::Body::from(serde_json::to_vec(&body).unwrap()))
+            .unwrap();
+        crate::server::router(st.clone())
+            .oneshot(request)
+            .await
+            .unwrap()
+            .status()
+    }
+
+    /// #478, the owner's ruling 6: the note chip on the row is the prompt of the session that drives it. A prompt of a
+    /// second session of the harness (the `claude -p` its Bash tool runs) neither sets nor clears it.
+    #[tokio::test]
+    async fn a_second_sessions_prompt_leaves_the_rows_note_chip() {
+        let c = counted(Duration::from_secs(30));
+        let chip = || c.st.registry().snapshot().sessions[0].references.clone();
+        assert_eq!(prompt_of(&c.st, "front", "fix the login button").await, StatusCode::OK);
+        let set = chip();
+        assert!(set.is_some(), "the front session's prompt sets it");
+        prompt_of(&c.st, "inner", "list the files").await;
+        assert_eq!(chip(), set, "a second session's prompt that names nothing");
+        prompt_of(&c.st, "front", "list the files").await;
+        assert_eq!(chip(), None, "the front session's next prompt");
+    }
+
     fn now_ms() -> u64 {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1324,6 +1379,7 @@ mod tests {
                 tab_id: "a",
                 generation: Some(generation),
                 agent: Some(agent),
+                session: Some("s1"),
             };
             let by = process(old);
             for name in ["SessionStart", "UserPromptSubmit", "PreInvocation", "Stop"] {
@@ -1363,6 +1419,7 @@ mod tests {
             tab_id: "a",
             generation: Some(generation),
             agent: Some("claude"),
+            session: None,
         }
     }
 
@@ -1870,6 +1927,185 @@ mod tests {
             assert_eq!(read.harness.as_deref(), Some(agent), "{agent}");
             assert_eq!(read.live.map(|l| l.state), Some(LiveState::Working), "{agent}");
         }
+    }
+
+    /// The end of a turn of `agent`'s session `session`.
+    fn a_stop(agent: &str, session: &str) -> (&'static str, serde_json::Value) {
+        match agent {
+            "antigravity" => (
+                "event",
+                json!({"hook_event_name": "Stop", "conversationId": session, "error": ""}),
+            ),
+            _ => ("event", json!({"hook_event_name": "Stop", "session_id": session})),
+        }
+    }
+
+    /// #478, the owner's ruling 6 of 2026-12-10: only the session that named the row's harness drives the row. A second
+    /// session of the same harness in the same tab (Claude Code running `claude -p` through its own Bash tool, Codex
+    /// running `codex exec` through its shell tool, Antigravity running `agy -p` through `run_command`) starts in the
+    /// front session's turn and changes nothing on the row: no phrase, no Needs you, no Done, no error, no note, so no
+    /// notification. The front session goes on driving it. On a shell tab whose watcher named the harness, and on one a
+    /// hook of the front session named before the watcher's first reading.
+    #[tokio::test]
+    async fn a_second_session_of_the_rows_harness_changes_nothing_on_the_row() {
+        use crate::pty::Mark;
+        for agent in ["claude", "codex", "antigravity"] {
+            for named_by_watcher in [true, false] {
+                let case = format!("{agent}, named by the watcher: {named_by_watcher}");
+                let home = tempfile::tempdir().unwrap();
+                let st = settling_shell_tab(home.path());
+                shell_mark(&st, Mark::Executed);
+                if named_by_watcher {
+                    watcher_sees(&st, Some(agent));
+                }
+                post_run(&st, agent, vec![a_prompt(agent, "front")]).await;
+                let before = row_of(&st);
+                assert_eq!(before.harness.as_deref(), Some(agent), "{case}");
+                assert_eq!(
+                    before.live.as_ref().map(|l| l.state),
+                    Some(LiveState::Working),
+                    "{case}"
+                );
+                post_run(&st, agent, a_whole_run(agent, "inner")).await;
+                assert_eq!(row_of(&st), before, "{case}: the second session's run");
+                post_run(&st, agent, vec![a_stop(agent, "front")]).await;
+                assert_eq!(live_of(&st), Some(LiveState::Done), "{case}: the front session's Stop");
+            }
+        }
+    }
+
+    /// #478, the owner's ruling 6: a new conversation in front takes the row over (`/clear`, which ends the old session
+    /// first in Claude Code and doesn't in Codex; Codex's `/new`; Antigravity's new conversation, which has no end hook).
+    /// From its start the new session drives the row, and the old one's late word (a turn Codex finishes after `/new`,
+    /// a status line already on its way) changes nothing on it. On a shell tab whose watcher named the harness, and on
+    /// one a hook named.
+    #[tokio::test]
+    async fn a_new_conversation_in_front_takes_the_row_over_and_the_old_ones_late_word_changes_nothing() {
+        use crate::pty::Mark;
+        for agent in ["claude", "codex", "antigravity"] {
+            for named_by_watcher in [true, false] {
+                let case = format!("{agent}, named by the watcher: {named_by_watcher}");
+                let home = tempfile::tempdir().unwrap();
+                let st = settling_shell_tab(home.path());
+                shell_mark(&st, Mark::Executed);
+                if named_by_watcher {
+                    watcher_sees(&st, Some(agent));
+                }
+                post_run(&st, agent, vec![a_prompt(agent, "old"), a_stop(agent, "old")]).await;
+                assert_eq!(live_of(&st), Some(LiveState::Done), "{case}: the old one's turn");
+                if agent == "claude" {
+                    let end = json!({"hook_event_name": "SessionEnd", "session_id": "old", "reason": "clear"});
+                    post_run(&st, agent, vec![("event", end)]).await;
+                }
+                let start = match agent {
+                    "antigravity" => json!({"hook_event_name": "SessionStart", "conversationId": "new"}),
+                    _ => json!({"hook_event_name": "SessionStart", "session_id": "new", "source": "clear"}),
+                };
+                post_run(&st, agent, vec![("event", start), a_prompt(agent, "new")]).await;
+                let taken = row_of(&st);
+                assert_eq!(taken.harness.as_deref(), Some(agent), "{case}");
+                assert_eq!(
+                    taken.live.as_ref().map(|l| l.state),
+                    Some(LiveState::Working),
+                    "{case}: the new one's prompt"
+                );
+                // The old one's late word: everything its run sends but its start.
+                post_run(&st, agent, a_whole_run(agent, "old").split_off(1)).await;
+                assert_eq!(row_of(&st), taken, "{case}: the old one's late word");
+                post_run(&st, agent, vec![a_stop(agent, "new")]).await;
+                assert_eq!(live_of(&st), Some(LiveState::Done), "{case}: the new one's Stop");
+            }
+        }
+    }
+
+    /// #478, the owner's ruling 6: the harness's own subagents report its session, so they still count on the row, while
+    /// a subagent of a second session (one the `claude -p` its Bash tool runs starts) counts nowhere. A report that names
+    /// no session is taken by its harness alone, as before the ruling.
+    #[tokio::test]
+    async fn the_front_sessions_subagents_count_and_a_second_sessions_dont() {
+        use crate::pty::Mark;
+        let home = tempfile::tempdir().unwrap();
+        let st = settling_shell_tab(home.path());
+        shell_mark(&st, Mark::Executed);
+        watcher_sees(&st, Some("claude"));
+        let subagent = |session: &str, id: &str| {
+            let body = json!({"hook_event_name": "SubagentStart", "session_id": session, "agent_id": id, "agent_type": "Explore"});
+            ("event", body)
+        };
+        post_run(&st, "claude", vec![a_prompt("claude", "front")]).await;
+        post_run(&st, "claude", a_whole_run("claude", "inner")[..2].to_vec()).await;
+        post_run(&st, "claude", vec![subagent("front", "a1"), subagent("inner", "b1")]).await;
+        let counted = row_of(&st).live.expect("a live status");
+        assert_eq!(counted.subagents, 1, "the front session's subagent alone");
+        assert_eq!(counted.state, LiveState::Working);
+        let unnamed =
+            json!({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "cargo build"}});
+        post_run(&st, "claude", vec![("event", unnamed)]).await;
+        let phrase = row_of(&st).live.map(|l| l.phrase);
+        assert_ne!(
+            phrase.as_deref(),
+            Some(counted.phrase.as_str()),
+            "a report that names no session"
+        );
+    }
+
+    /// Posts `agent`'s permission request `body` from tab "a" and returns its answer, which must come within 5 s.
+    async fn permission_request(st: &AppState, agent: &str, body: serde_json::Value) -> Response {
+        use tower::ServiceExt;
+        let request = axum::http::Request::builder()
+            .method("POST")
+            .uri("/v1/hook")
+            .header(axum::http::header::HOST, "127.0.0.1:5555")
+            .header(axum::http::header::AUTHORIZATION, "Bearer test-token")
+            .header("x-marshell-role", "permission")
+            .header("x-marshell-agent", agent)
+            .header("x-marshell-tab", "a")
+            .header("x-marshell-version", "0.0.0")
+            .body(axum::body::Body::from(serde_json::to_vec(&body).unwrap()))
+            .unwrap();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            crate::server::router(st.clone()).oneshot(request),
+        )
+        .await
+        .expect("answered at once, not held for a card")
+        .unwrap()
+    }
+
+    /// #478, the owner's ruling 6: in a tab launched as Claude Code, a `claude -p` its Bash tool runs is a second session
+    /// of the row's harness. Its permission mode is not the row's (nor what Resume starts), and its permission request
+    /// waits for no card on the row: it asks in its own way, and the row neither reads Needs permission nor holds one.
+    #[tokio::test]
+    async fn a_second_session_in_a_launched_tab_sets_no_mode_and_holds_no_card() {
+        let home = tempfile::tempdir().unwrap();
+        let st = returned_to_shell(home.path(), "claude");
+        let (_, generation) = st.registry().begin_restart("a", None).unwrap();
+        st.registry().process_started("a", generation);
+        let report = |name: &str, session: &str, mode: &str| json!({"hook_event_name": name, "session_id": session, "cwd": "C:/work", "permission_mode": mode});
+        event(&st, "claude", report("SessionStart", "front", "plan")).await;
+        event(&st, "claude", report("UserPromptSubmit", "front", "plan")).await;
+        let before = row_of(&st);
+        assert_eq!(before.mode, Some(SessionMode::Plan));
+        assert_eq!(before.live.as_ref().map(|l| l.state), Some(LiveState::Working));
+        event(&st, "claude", report("SessionStart", "inner", "bypassPermissions")).await;
+        event(&st, "claude", report("UserPromptSubmit", "inner", "bypassPermissions")).await;
+        let mut request = report("PermissionRequest", "inner", "bypassPermissions");
+        request["tool_name"] = "Bash".into();
+        request["tool_input"] = json!({"command": "rm -rf /tmp/x"});
+        let answer = permission_request(&st, "claude", request).await;
+        assert_eq!(answer.status(), StatusCode::NO_CONTENT);
+        assert!(st.holds().pending().is_empty(), "no card for the second session");
+        assert_eq!(row_of(&st), before);
+        // The write checks again under the registry's lock, as every write of the fold does: the fold's first check
+        // holds no lock, and the followed session may change before the write.
+        let inner = Reporter {
+            tab_id: "a",
+            generation: Some(generation),
+            agent: Some("claude"),
+            session: Some("inner"),
+        };
+        st.registry().set_live_mode(inner, "claude", SessionMode::Bypass);
+        assert_eq!(row_of(&st).mode, Some(SessionMode::Plan), "the mode, written directly");
     }
 
     /// A state whose tab "a" runs in the WSL distro Ubuntu, where the foreground watcher can't see its processes, from the

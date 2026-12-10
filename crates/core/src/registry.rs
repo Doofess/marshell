@@ -137,11 +137,17 @@ pub enum Naming {
 /// status, attention or notices only while that harness is the row's (`Entry::takes_reports_of`). None for a write that
 /// is no harness's report (an answer to a card, the timer that shows a Done the fold held) or a bare tab id, which leaves
 /// that check to its caller.
+///
+/// `session` is the session of `agent` the report came from, when it names one (the owner's ruling 6 of 2026-12-10, on
+/// #478): only the session the tab follows for its harness (`Entry::harness_session`) drives the row. A second session
+/// of that harness in the tab (Claude Code's Bash tool running `claude -p`) runs below it and changes nothing on the row.
+/// None where the report names no session, which leaves the harness's check alone; read only beside `agent`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Reporter<'a> {
     pub tab_id: &'a str,
     pub generation: Option<u64>,
     pub agent: Option<&'a str>,
+    pub session: Option<&'a str>,
 }
 
 impl<'a> Reporter<'a> {
@@ -157,6 +163,7 @@ impl<'a> From<&'a str> for Reporter<'a> {
             tab_id,
             generation: None,
             agent: None,
+            session: None,
         }
     }
 }
@@ -337,7 +344,8 @@ pub struct Entry {
 
 /// The session of the row's harness whose reports move the tab (`Entry::harness_session`): the first one that reported
 /// while its harness was the row's, until it ends or its harness leaves. Another session of that harness meanwhile runs
-/// below it (Claude Code's Bash tool running `claude -p`), and neither moves the tab nor ends its harness.
+/// below it (Claude Code's Bash tool running `claude -p`), and neither moves the tab nor ends its harness, nor, since the
+/// owner's ruling 6 of 2026-12-10 (#478), changes anything else on the row (`Entry::takes_reports_of`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct HarnessSession {
     agent: String,
@@ -886,8 +894,16 @@ impl Entry {
     /// front, or one whose hook named it while it was in front (`hook_in_front`, which waits for the watcher's reading
     /// where it can't tell). A harness started in the background of the tab (`claude -p … &` at the prompt, or behind
     /// another program) is none of them, so what it reports lands nowhere.
-    fn takes_reports_of(&self, agent: Option<&str>) -> bool {
-        self.takes_reports() && agent.is_none_or(|agent| self.info.harness.as_deref() == Some(agent))
+    ///
+    /// `session`: the session of `agent` the report came from (None: it names none). The owner's ruling 6 of 2026-12-10:
+    /// of the row's harness only the session the tab follows (`harness_session`) drives it. Another session of that
+    /// harness runs below it (`runs_below`): Claude Code's Bash tool running `claude -p`, which starts in the followed
+    /// session's turn, changes nothing on the row. A new conversation in front takes the followed session's place
+    /// (`conversation_starts`, or the old one's end: `/clear`, `/resume`) before its first report folds, and a subagent
+    /// reports its parent's session, so both drive it. A report that names no session is taken by its harness alone.
+    fn takes_reports_of(&self, agent: Option<&str>, session: Option<&str>) -> bool {
+        self.takes_reports()
+            && agent.is_none_or(|agent| self.info.harness.as_deref() == Some(agent) && !self.runs_below(agent, session))
     }
 
     /// Takes away the agent a hook named: the foreground, and the status that agent reported. False when no hook
@@ -1013,7 +1029,8 @@ impl State {
     fn folding_mut(&mut self, by: Reporter<'_>) -> Option<&mut Entry> {
         let on_list = self.open.iter().any(|e| e.info.tab_id == by.tab_id);
         let agent = by.agent.filter(|_| on_list);
-        self.reported_by_mut(by).filter(|e| e.takes_reports_of(agent))
+        self.reported_by_mut(by)
+            .filter(|e| e.takes_reports_of(agent, by.session))
     }
 
     /// The open row of `by`'s tab, while it runs the process the report came from.
@@ -1026,7 +1043,8 @@ impl State {
 
     /// `open_by_mut`, for a harness's report: only a row that takes one from `by`'s harness (`Entry::takes_reports_of`).
     fn open_folding_mut(&mut self, by: Reporter<'_>) -> Option<&mut Entry> {
-        self.open_by_mut(by).filter(|e| e.takes_reports_of(by.agent))
+        self.open_by_mut(by)
+            .filter(|e| e.takes_reports_of(by.agent, by.session))
     }
 
     fn next_generation(&mut self) -> u64 {
@@ -2288,12 +2306,14 @@ impl Registry {
     /// Follows the permission mode Claude Code reports: sets the row's mode and the mode Resume and
     /// the next launch use. Applied only to an open Running Claude row, and only on a change: the
     /// hooks reach any row whose process tree runs `claude`, and another agent's mode isn't theirs. Never from a process
-    /// the tab no longer runs (`Reporter`): a Restart's new mode stays.
+    /// the tab no longer runs (`Reporter`): a Restart's new mode stays. Nor from a second session of the harness, which
+    /// runs below the one the tab follows (`Entry::takes_reports_of`): the `claude -p` its Bash tool runs has a mode of
+    /// its own (#478, the owner's ruling 6).
     pub fn set_live_mode<'a>(&self, by: impl Into<Reporter<'a>>, agent: &str, mode: SessionMode) {
         let mut state = self.state.lock().unwrap();
         // Claude Code's hooks carry the mode, and set only a Claude row's, while the launched Claude runs: once it has
         // returned to its shell, a Claude typed there is not what Restart starts. (Codex's `mode_of` is not applied yet.)
-        if let Some(entry) = state.open_by_mut(by.into())
+        if let Some(entry) = state.open_folding_mut(by.into())
             && entry.info.state == SessionState::Running
             && agent == "claude"
             && entry.launched_running()
@@ -2312,7 +2332,9 @@ impl Registry {
     /// Running row whose harness (`harness`) is Claude, never another agent's, nor from a process the tab no longer runs
     /// (`Reporter`). A row with no harness takes it only from a write that names none, and the shell panel's shell, which
     /// nothing names a harness for: since #478 a Claude typed into a shell reaches its row only once a hook named it in
-    /// front, or the watcher did (`Entry::takes_reports_of`). Broadcasts once per change.
+    /// front, or the watcher did (`Entry::takes_reports_of`). Of Claude's sessions only the one the tab follows counts:
+    /// its own subagents report its session id, and a second session's (the `claude -p` its Bash tool runs) count
+    /// nowhere (#478, the owner's ruling 6). Broadcasts once per change.
     pub fn update_subagents<'a>(&self, by: impl Into<Reporter<'a>>, body: &serde_json::Value) {
         let mut state = self.state.lock().unwrap();
         if let Some(entry) = state.folding_mut(by.into())
@@ -2421,8 +2443,8 @@ impl Registry {
 
     /// Holds a finished turn back: keeps `done` (state, phrase, time and recap) for `settle_done` and
     /// leaves the row as it is, without a broadcast, so a turn that resumes at once never reads Done.
-    /// Applied only to an open Running Claude row (a plain-shell row only as `update_subagents` says); returns true when
-    /// held. The next
+    /// Applied only to an open Running Claude row (a plain-shell row only as `update_subagents` says), for a Stop of the
+    /// session the tab follows; returns true when held. The next
     /// hook event for the tab (`follow_subagent_wait` sees them all), the end of a subagent wait or a
     /// process change drops it. A status line update does not. A Stop of a process the tab no longer runs holds nothing
     /// (`Reporter`).
@@ -2472,10 +2494,11 @@ impl Registry {
 
     /// Sets the note the open row's latest prompt got (None: that prompt named no alias). The change is sent to
     /// subscribers only when it differs from what the row shows. Never for a prompt of a process the tab no longer runs
-    /// (`Reporter`).
+    /// (`Reporter`), nor for one of a second session of the row's harness, which runs below the one the tab follows
+    /// (`Entry::takes_reports_of`; #478, the owner's ruling 6).
     pub fn set_references<'a>(&self, by: impl Into<Reporter<'a>>, references: Option<ReferenceNote>) {
         let mut state = self.state.lock().unwrap();
-        if let Some(entry) = state.open_by_mut(by.into())
+        if let Some(entry) = state.open_folding_mut(by.into())
             && entry.info.references != references
         {
             entry.info.references = references;
@@ -5476,6 +5499,7 @@ mod tests {
             tab_id: "a",
             generation: Some(generation),
             agent: None,
+            session: None,
         }
     }
 
