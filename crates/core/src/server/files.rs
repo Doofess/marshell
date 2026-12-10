@@ -318,11 +318,37 @@ fn reads_as_network(text: &str) -> bool {
     let root = |p: &str| {
         matches!(
             p.to_ascii_lowercase().as_str(),
-            "??" | "dosdevices" | "global??" | "global" | "globalroot" | "device" | "sessions"
+            "??" | "dosdevices" | "global??" | "global" | "globalroot" | "device"
         )
     };
+    // Only the part right after the root names counts, never one further down: `\Device\HarddiskVolume3\mup\x` is a
+    // local folder called `mup`. The root names can stack (`\GLOBALROOT\Device\Mup`, `\DosDevices\Global\UNC`), and
+    // `\Sessions\<id>\DosDevices\<logon id>\UNC` puts an id after two of them, which are skipped with them.
     let Some(first) = parts.next() else { return false };
-    (root(first) || network(first)) && (network(first) || parts.any(network))
+    if network(first) {
+        return true;
+    }
+    let mut part = first;
+    let mut in_session = false;
+    loop {
+        let lower = part.to_ascii_lowercase();
+        if lower == "sessions" {
+            in_session = true;
+            parts.next();
+        } else if lower == "dosdevices" && in_session {
+            in_session = false;
+            parts.next();
+        } else if !(in_session || root(part)) {
+            return network(part);
+        } else if in_session {
+            // Only `\Sessions\<id>\DosDevices` continues a session path.
+            return false;
+        }
+        match parts.next() {
+            Some(next) => part = next,
+            None => return false,
+        }
+    }
 }
 
 /// A link target as text for `refused`, or why it is turned away before that. Windows writes a junction's or a
@@ -2377,6 +2403,24 @@ mod tests {
             r"\DosDevices\C:\x",
             r"C:x",
             r"C:\CON",
+        ] {
+            assert_eq!(reason_of(target), Some(LinkRefusal::Other), "{target:?}");
+        }
+    }
+
+    /// A network name only counts right after the NT root names, never further down the path: a folder or file called
+    /// `mup` or `UNC` below a local device is no share, so the user isn't told it leads to the network (#441).
+    #[cfg(windows)]
+    #[test]
+    fn a_network_name_deeper_in_a_local_nt_path_is_refused_as_other() {
+        for target in [
+            r"\DosDevices\C:\unc\x",
+            r"\Device\HarddiskVolume3\mup\x",
+            r"\Device\HarddiskVolume3\UNC",
+            r"\GLOBALROOT\Device\HarddiskVolume3\LanmanRedirector",
+            r"\Sessions\0\DosDevices\00000000-00000000\C:\unc\x",
+            r"\Sessions\0\Windows\mup",
+            "/Device/HarddiskVolume3/mup/x",
         ] {
             assert_eq!(reason_of(target), Some(LinkRefusal::Other), "{target:?}");
         }

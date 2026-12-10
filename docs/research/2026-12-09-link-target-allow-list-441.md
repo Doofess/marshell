@@ -101,8 +101,8 @@ Apply these to the text `read_link` returns, on Windows only. A target is allowe
 **Refused: everything else, including:**
 - **any text starting with `\\` or `//`** (already refused): UNC, `\\?\…`, `\\.\…`, `\\?\GLOBALROOT\…`, `\\?\UNC\…`, `\\?\Volume{…}` (but see below);
 - **any text starting with a single `\`** (new). This covers every NT-namespace spelling at once (`\??\`, `\DosDevices\`, `\GLOBAL??\`, `\Global??\`, `\Device\…`, `\GLOBALROOT\…`, `\RPC Control\…`, `\BaseNamedObjects\…`, `\Sessions\…`) and a rooted `\foo`. A first-component list ("DosDevices, GLOBAL??, Device, ??") is weaker: the object manager has more roots (`\GLOBALROOT`, `\RPC Control`, `\Sessions\0\DosDevices\<luid>`) and its names are case-insensitive [I], so a list invites the bypass #441 is fixing.
-  - **Cost:** none for ordinary links [I]. A link made with `CreateSymbolicLinkW`, `mklink` or git gets a `\??\X:\…` substitute when absolute (so Rust returns `X:\…` or `\\?\X:\…`), or a relative text when relative. A bare rooted `\foo` is stored as the absolute `\??\C:\foo` [I] (kernelbase converts non-relative Win32 paths with `RtlDosPathNameToNtPathName`, not documented).
-  - **Why it isn't safe to read `\foo` as `C:\foo`:** `read_link` drops the relative flag [V], so the guard can't tell whether `\foo` is relative or an NT path. How the kernel resolves a *relative-flagged* substitute that begins with `\` is undocumented [I], and refusing removes the question.
+  - **Cost:** none for links with a drive or a relative target [I]. A link made with `CreateSymbolicLinkW`, `mklink` or git gets a `\??\X:\…` substitute when absolute (so Rust returns `X:\…` or `\\?\X:\…`), or a relative text when relative. **Correction (owner's rulings 46 and 52, 2026-12-10):** a root-relative target `\foo`, made with `mklink`, is *not* stored as the absolute `\??\C:\foo`. Windows stores it as a relative-flagged link whose text is `\foo`, and reads it from the root of the drive the path is on (`CreateSymbolicLinkW`, "root relative"; the Project note `2026-12-09-raw-link-reader-441.md`). `read_link` drops the flag, so the guard refuses these ordinary `mklink` links. That is **a known limit for #400**, named in the PR. Telling them from NT paths takes a reader of the raw reparse data, which is the follow-up #454.
+  - **Why it isn't safe to read `\foo` as `C:\foo`:** `read_link` drops the relative flag [V], so the guard can't tell whether `\foo` is relative or an NT path. A relative-flagged `\foo` is read from the root of the drive the path is on, and an NT path such as `\Device\Mup\h\s` is not, so refusing both is the price of not reading the flag (#454).
 - **any text starting with a single `/`** (new, Windows only). An NT path has no `/` separator, so an absolute `/Device/Mup/…` would fail to resolve [I]. A WSL-made symlink with an absolute Linux target is an `IO_REPARSE_TAG_LX_SYMLINK`, which `read_link` already can't read [V] (std's tag match), so nothing ordinary is lost. Today `/x` is read as `C:\x`; refusing it fails closed. This is a small change of behaviour, so name it in the PR.
 - **an empty target** (new). Today the walk pops to the link's parent folder and continues, so an empty target is treated as "the folder holding the link". What the kernel does with an empty SubstituteName is [I] (most likely an error). Refuse it.
 - **text that isn't UTF-8** (already refused: `to_str()` is None).
@@ -204,8 +204,8 @@ All tests are on target text through `links_refused_with` with a fake `read` (as
 | 40 | Target `//h/s` refused (today's result) |
 
 **Optional, needs a machine with Developer Mode or admin; never a real host.** With a real link made through `CreateSymbolicLinkW` to `\??\C:\…`, a relative target and a rooted `\foo`, read back with `read_link`:
-- check that the texts are `C:\…`, the relative text and `C:\foo` (confirming the [I] claim that a rooted Win32 target is stored absolute);
-- check that the guard allows all three.
+- check that the texts are `C:\…` and the relative text, and that the rooted `\foo` comes back as `\foo` (the correction under "Cost" above: it is relative-flagged, not stored absolute);
+- check that the guard allows the first two and refuses the rooted one, the known limit (#454).
 
 Don't make a link to `\Device\Mup\…`, even to a TEST-NET address: following it starts an SMB connection attempt.
 
