@@ -214,6 +214,15 @@ pub struct DistroTarget {
 /// A WSL tab's distro and where it mounts the Windows drives, or the sentence that says why there is no root.
 type MountRoot = (String, Result<String, String>);
 
+/// One tab's mount-root cache. `epoch` counts the tab's removals (`remove_session`), so a read that began in an earlier
+/// epoch is told apart when it finishes and stores nothing. Why a counter and not the session: a tab may be asked before
+/// it has a session at all.
+#[derive(Default)]
+struct TabMountRoot {
+    epoch: u64,
+    remembered: Option<MountRoot>,
+}
+
 /// Reads a distro's `/etc/wsl.conf` through its share. Tests swap it, so none reads a real distro.
 type WslConfReader = fn(&str) -> std::io::Result<String>;
 
@@ -438,7 +447,7 @@ struct Inner {
     /// Where each WSL tab's distro mounts the Windows drives, read once per tab: the tab, its distro and the mount root,
     /// or the sentence that says why there is none (a share that didn't answer is remembered too, so the next request
     /// doesn't wait again).
-    wsl_mount_roots: Mutex<HashMap<String, MountRoot>>,
+    wsl_mount_roots: Mutex<HashMap<String, TabMountRoot>>,
     /// The default WSL distro's name, for a tab whose profile names none. Tests swap it, so none asks `wsl.exe`.
     default_distro: fn() -> Option<String>,
     /// Whether a drive letter names a mapped network drive (`GetDriveTypeW`). Tests swap it, so none needs a real one.
@@ -1472,13 +1481,17 @@ impl AppState {
     /// be read (the share didn't answer in time, or failed) or sets a root that can't be typed is not "unset": the answer
     /// is the sentence that says so, remembered like a root so the next request doesn't wait again. Blocks on the share.
     pub(crate) fn wsl_mount_root(&self, tab: &str, distro: &str) -> Result<String, String> {
-        let remembered = self.0.wsl_mount_roots.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((name, root)) = remembered.get(tab)
-            && name == distro
-        {
-            return root.clone();
-        }
-        drop(remembered);
+        let epoch = {
+            let mut roots = self.0.wsl_mount_roots.lock().unwrap_or_else(|e| e.into_inner());
+            // The entry is made before the read, so a `remove_session` during it finds it and moves its epoch on.
+            let entry = roots.entry(tab.to_string()).or_default();
+            if let Some((name, root)) = &entry.remembered
+                && name == distro
+            {
+                return root.clone();
+            }
+            entry.epoch
+        };
         let root = match read_conf_within(self.0.wsl_conf, distro, self.0.wsl_conf_timeout) {
             Ok(conf) => attachments::automount_root(&conf),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => attachments::automount_root(""),
@@ -1486,11 +1499,18 @@ impl AppState {
                 "Marshell couldn't read {distro}'s wsl.conf, so it can't tell where {distro} mounts the Windows drives."
             )),
         };
-        self.0
+        // Stored only if the tab wasn't removed while the share was read: the answer belongs to the tab it was asked for,
+        // and a restarted one reads again. The caller that asked still gets its own answer. No lock is held over the read.
+        if let Some(entry) = self
+            .0
             .wsl_mount_roots
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(tab.to_string(), (distro.to_string(), root.clone()));
+            .get_mut(tab)
+            && entry.epoch == epoch
+        {
+            entry.remembered = Some((distro.to_string(), root.clone()));
+        }
         root
     }
     pub fn insert_session(&self, session: Arc<crate::pty::Session>) {
@@ -1519,12 +1539,18 @@ impl AppState {
     /// requests and hook events go too.
     pub fn remove_session(&self, tab: &str) -> Option<Arc<crate::pty::Session>> {
         let removed = self.0.sessions.lock().unwrap().remove(tab);
-        // Restart, Resume and a close all end here. A person who fixed `wsl.conf` meanwhile gets it read again.
-        self.0
+        // Restart, Resume and a close all end here. A person who fixed `wsl.conf` meanwhile gets it read again, and a
+        // read still waiting on the share stores nothing (its epoch is behind). The entry stays, only to count removals.
+        if let Some(entry) = self
+            .0
             .wsl_mount_roots
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .remove(tab);
+            .get_mut(tab)
+        {
+            entry.epoch += 1;
+            entry.remembered = None;
+        }
         self.holds().release_tab(tab);
         self.hook_log().forget_tab(tab);
         removed
@@ -2508,6 +2534,40 @@ mod tests {
         assert_eq!(st.wsl_mount_root("a", "Ubuntu").unwrap(), "/windir");
         assert_eq!(st.wsl_mount_root("b", "Ubuntu").unwrap(), "/windir");
         assert_eq!(READS.load(std::sync::atomic::Ordering::SeqCst), 3);
+    }
+
+    /// A read that started before the session was removed must not refill the cache with its old answer: a hung share,
+    /// a Restart during the wait, and the restarted tab would be refused from the old timeout.
+    #[test]
+    fn a_read_that_began_before_the_session_was_removed_does_not_refill_the_cache() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Barrier};
+        static READS: AtomicUsize = AtomicUsize::new(0);
+        static STARTED: Barrier = Barrier::new(2);
+        static RELEASE: Barrier = Barrier::new(2);
+        let home = tempfile::tempdir().unwrap();
+        let st = AppState::new("t".into(), 1, vec![], home.path().into(), vec![]).with_wsl_conf(|_| {
+            match READS.fetch_add(1, Ordering::SeqCst) {
+                0 => {
+                    STARTED.wait();
+                    RELEASE.wait();
+                    Err(std::io::ErrorKind::PermissionDenied.into())
+                }
+                _ => Ok("[automount]\nroot = /windir\n".into()),
+            }
+        });
+        let st = Arc::new(st);
+        let first = {
+            let st = st.clone();
+            std::thread::spawn(move || st.wsl_mount_root("a", "Ubuntu"))
+        };
+        STARTED.wait();
+        assert!(st.remove_session("a").is_none());
+        RELEASE.wait();
+        // The caller that asked before the removal still gets the answer its read gave.
+        assert!(first.join().unwrap().is_err());
+        assert_eq!(st.wsl_mount_root("a", "Ubuntu").unwrap(), "/windir");
+        assert_eq!(READS.load(Ordering::SeqCst), 2);
     }
 
     /// The wait on a share is the state's own, so a test can shorten it: a reader that hangs is refused at that time.
