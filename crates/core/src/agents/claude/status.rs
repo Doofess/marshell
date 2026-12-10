@@ -195,7 +195,7 @@ pub fn fold_event(prev: Option<&LiveStatus>, body: &Value, now_ms: u64) -> Optio
 }
 
 /// `fold_event`, where `server` is the configured name of the MCP server the body's tool belongs to
-/// (`extensions::mcp_server_name`), looked up before the fold: the fold runs under the registry's lock.
+/// (`extensions::McpNames::name`), looked up before the fold: the fold runs under the registry's lock.
 pub fn fold_event_with(
     prev: Option<&LiveStatus>,
     body: &Value,

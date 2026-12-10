@@ -1,11 +1,11 @@
 //! The words of a banner, ported from `src/features/notifications/banner.ts`. A command that a person
-//! must look at is never in a banner: a risky one reads "Needs a careful look." and one that does not
-//! fit on a line is not shown.
+//! must look at is never in a banner: a risky request reads "Needs a careful look.", and a row phrase
+//! names no command (#460).
 
 use super::{Banner, BannerAction};
 use marshell_protocol::api::SessionInfo;
 
-/// The longest permission phrase a banner shows; longer, or with a line break, it says it does not fit.
+/// The longest permission phrase a banner shows; longer, or with a line break, it is cut with "…".
 const PHRASE_MAX: usize = 160;
 
 /// A folder as the webview's `folderKey` (sidebar/labels.ts) keys it: either separator, no case, no trailing
@@ -102,14 +102,23 @@ pub fn needs_you(who: &Who, phrase: &str, risky: bool) -> Banner {
     if risky {
         return who.banner(title, "Needs a careful look.".into(), BannerAction::Review);
     }
-    let body = if phrase.chars().count() > PHRASE_MAX || phrase.contains(['\r', '\n']) {
-        "Wants to run a command that does not fit here.".to_string()
-    } else if phrase.is_empty() {
+    let body = if phrase.is_empty() {
         "Needs you".to_string()
     } else {
-        phrase.to_string()
+        fit_phrase(phrase)
     };
     who.banner(title, body, BannerAction::Open)
+}
+
+/// `phrase` on one line of at most `PHRASE_MAX` characters: cut with "…" at its first line break, or where it runs
+/// past the end (the owner's ruling on #460: a long server name is cut).
+fn fit_phrase(phrase: &str) -> String {
+    let line = phrase.split(['\r', '\n']).next().unwrap_or("");
+    if line.len() == phrase.len() && line.chars().count() <= PHRASE_MAX {
+        return line.to_string();
+    }
+    let kept: String = line.chars().take(PHRASE_MAX - 1).collect();
+    format!("{kept}…")
 }
 
 /// A finished turn; `recap` is what the agent last said.
@@ -331,21 +340,29 @@ mod tests {
         assert!(!format!("{} {} {}", b.title, b.body, b.meta).contains("Wants to"));
     }
 
+    // The owner's ruling on #460: a server name too long for the banner is cut with "…", and the banner no longer says
+    // a command doesn't fit. A configured MCP server's name is the one part of a phrase that can run long.
     #[test]
-    fn a_permission_phrase_that_does_not_fit_is_not_shown() {
-        // A configured MCP server's name is the one part of a phrase that can run long.
-        let fits = format!("Wants to Use {}", "x".repeat(160 - "Wants to Use ".len()));
+    fn a_permission_phrase_that_does_not_fit_is_cut() {
+        let fits = format!("Wants to Use {}", "é".repeat(160 - "Wants to Use ".len()));
         assert_eq!(fits.chars().count(), 160);
         assert_eq!(needs_you(&api(), &fits, false).body, fits);
         let long = format!("{fits}x");
-        assert_eq!(
-            needs_you(&api(), &long, false).body,
-            "Wants to run a command that does not fit here."
-        );
+        let cut = format!("Wants to Use {}…", "é".repeat(159 - "Wants to Use ".len()));
+        assert_eq!(cut.chars().count(), 160);
+        assert_eq!(needs_you(&api(), &long, false).body, cut);
+        // A name with a line break is cut at the break, so the banner stays one line.
         assert_eq!(
             needs_you(&api(), "Wants to Use my\nserver", false).body,
-            "Wants to run a command that does not fit here."
+            "Wants to Use my…"
         );
+        assert_eq!(
+            needs_you(&api(), "Wants to Use my\r\nserver", false).body,
+            "Wants to Use my…"
+        );
+        for b in [needs_you(&api(), &long, false), needs_you(&api(), "a\nb", false)] {
+            assert!(!b.body.contains("does not fit"), "{}", b.body);
+        }
     }
 
     #[test]

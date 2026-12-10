@@ -302,6 +302,9 @@ struct Inner {
     own_agents_write: Mutex<()>,
     /// `--version` of the manifest agents' programs, for telling a program from another with the same name.
     agent_versions: Arc<crate::agents::identify::VersionCache>,
+    /// Claude Code's MCP servers' names, for an MCP tool's row; read again only when one of their files changes. Its
+    /// lock is a leaf (see `McpNames`).
+    mcp_names: crate::agents::claude::extensions::McpNames,
     /// The Changes panel's checks and reads, one slot per checkout.
     changes: Arc<crate::changes::ChangesCache>,
     /// What GitHub said about each checkout's branch, and the state the pull request bar keeps.
@@ -538,6 +541,7 @@ impl AppState {
             own_agents: crate::agents::own::OwnCache::default(),
             own_agents_write: Mutex::new(()),
             agent_versions: Arc::new(crate::agents::identify::VersionCache::default()),
+            mcp_names: crate::agents::claude::extensions::McpNames::default(),
             changes: Arc::new(crate::changes::ChangesCache::new()),
             github: Arc::new(crate::github::GithubState::default()),
             push_config: Vec::new(),

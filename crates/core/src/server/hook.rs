@@ -538,7 +538,7 @@ async fn fold_live_with(
         None => {
             let server = mcp.and_then(|(tool, project)| {
                 let roots = super::doctor_ext::windows_roots(&asker)?;
-                crate::agents::claude::extensions::mcp_server_name(&roots, project.as_deref(), &tool)
+                asker.0.mcp_names.name(&roots, project.as_deref(), &tool)
             });
             (
                 asker.agent_version(&which, asker.agent_exe_of(&which).as_deref()),
