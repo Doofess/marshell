@@ -128,10 +128,16 @@ pub enum Naming {
 /// or None for one that names none (an older bridge), which is taken as the tab's current process's. A write a report
 /// makes compares the generation under the registry's lock, so a report of a process a Restart replaced, read before the
 /// Restart and written after it, changes nothing. A bare tab id is a report that names no process.
+///
+/// `agent` is the harness whose hook sent the report (#478, the owner's rules of 2026-12-10): it changes an open row's
+/// status, attention or notices only while that harness is the row's (`Entry::takes_reports_of`). None for a write that
+/// is no harness's report (an answer to a card, the timer that shows a Done the fold held) or a bare tab id, which leaves
+/// that check to its caller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Reporter<'a> {
     pub tab_id: &'a str,
     pub generation: Option<u64>,
+    pub agent: Option<&'a str>,
 }
 
 impl<'a> Reporter<'a> {
@@ -146,6 +152,7 @@ impl<'a> From<&'a str> for Reporter<'a> {
         Self {
             tab_id,
             generation: None,
+            agent: None,
         }
     }
 }
@@ -278,9 +285,10 @@ pub struct Entry {
     /// only while `foreground_from_hooks`. Not serialized.
     hook_mark_watched: bool,
     /// What the shell had started, as the watcher last read it, when a hook named the `foreground` on a tab it reads
-    /// (`hook_mark_watched`): `wsl.exe` typed in a PowerShell tab, a `bun` that runs the harness, nothing in a cmd that
-    /// started it in the background, or unread. While the watcher reads the shell's same program, whatever runs below it,
-    /// and no agent, the hook's name stays (`Started::still_over`). Not serialized.
+    /// (`hook_mark_watched`): `wsl.exe` typed in a PowerShell tab, or unread (a `bun` that runs the harness, read after
+    /// the hook named it, is then taken as what it was given over). Since #478 a hook names a harness on such a tab
+    /// only where it can tell it is in front (`Entry::hook_in_front`). While the watcher reads the shell's same program,
+    /// whatever runs below it, and no agent, the hook's name stays (`Started::still_over`). Not serialized.
     hook_mark_over: Started,
     /// What the shell started in the running command, as the watcher last read its process chain (`set_read_foreground`).
     /// Unread again at each command's start and end, and in a new process. Not serialized.
@@ -580,7 +588,14 @@ impl Entry {
     /// unpaused row whose launched harness doesn't run, whose shell is not at its prompt (once this process has sent an
     /// Executed mark, so its prompt state can be trusted: a background `claude -p … &` or a `/clear` after `/exit`
     /// reports from there), whose foreground names no other agent, and not for a session that ended here.
-    fn hook_in_front(&self, agent: &str, session_id: Option<&str>) -> Option<&'static str> {
+    ///
+    /// On a tab whose processes the watcher reads (`watched`), the owner's rule 2 of 2026-12-10 (#478): a hook stands for
+    /// its harness in front only where it can tell, in a shell that has sent an Executed mark and whose command the
+    /// watcher has read nothing else in front of (`other_program_read`). Where it can't (another program in front, as
+    /// `npm test` while `claude -p … &` reports; a shell that sends no Executed mark, cmd or one whose integration is off)
+    /// only the watcher's own reading names the harness, and its reports land from then on. A WSL tab's watcher reads
+    /// no Linux process, so there the hooks alone name it, as before.
+    fn hook_in_front(&self, agent: &str, session_id: Option<&str>, watched: bool) -> Option<&'static str> {
         // The program names of the supported harnesses (`ADAPTER_EXES` in the manifest).
         let program = crate::profiles::detect::agent_command(agent)
             .filter(|_| crate::agents::recognised::get(agent).is_none())?;
@@ -590,23 +605,46 @@ impl Entry {
             .as_ref()
             .and_then(|f| f.agent.as_deref())
             .is_some_and(|a| a != agent);
+        let cant_tell = watched && (!self.executed_seen || self.other_program_read(program));
         let refused = self.info.state != SessionState::Running
             || self.info.paused
             || self.launched_running()
             || (self.executed_seen && matches!(self.info.command, CommandState::Prompt { .. }))
             || (session_id.is_some() && self.ended_session.as_deref() == session_id)
-            || other_agent;
+            || other_agent
+            || cant_tell;
         (!refused).then_some(program)
+    }
+
+    /// The watcher has read another program than `harness` (a harness's program name) in front of the shell in its
+    /// running command, or nothing there: what the shell started (`started`), else, where it couldn't read the chain,
+    /// what the row shows from the typed line. `wsl.exe` is never one, since a harness inside it is one the watcher can't
+    /// see: a hook names it there, as the owner ruled on #408
+    /// (`a_hooks_name_stays_while_the_program_it_was_given_over_stays_in_front`).
+    fn other_program_read(&self, harness: &str) -> bool {
+        let other = |program: &str| {
+            let name = crate::profiles::detect::program_name(program);
+            name != "wsl" && !name.eq_ignore_ascii_case(harness)
+        };
+        match &self.started {
+            Started::Unread => self
+                .info
+                .foreground
+                .as_ref()
+                .is_some_and(|f| f.agent.is_none() && other(&f.program)),
+            Started::Nothing => true,
+            Started::Program(program) => other(program),
+        }
     }
 
     /// `agent`'s session `session_id` started in this tab (its own start report). A session that ended here may run
     /// again under its own id (`claude --resume`). On a row whose launched harness has returned to its shell, which
     /// takes no report (`takes_reports`), the start is never the late word of the harness that left: where a hook may
     /// stand for `agent` in front of the shell (`hook_in_front`), the row takes this harness's reports from now on,
-    /// before the watcher names it. Changes nothing the row shows.
-    fn session_starts(&mut self, agent: &str, session_id: Option<&str>) {
+    /// before the watcher names it. `watched`: the watcher reads the tab's processes. Changes nothing the row shows.
+    fn session_starts(&mut self, agent: &str, session_id: Option<&str>, watched: bool) {
         self.ended_session = None;
-        if !self.takes_reports() && self.hook_in_front(agent, session_id).is_some() {
+        if !self.takes_reports() && self.hook_in_front(agent, session_id, watched).is_some() {
             self.reopened = true;
         }
     }
@@ -644,7 +682,7 @@ impl Entry {
     /// A hook of `agent` names it in front of this shell row: see `Registry::mark_hook_agent`. `watched`: the watcher
     /// reads this tab's processes, so its next reading has the say (`hook_mark_watched`). True when the row changed.
     fn mark_hook(&mut self, agent: &str, session_id: Option<&str>, watched: bool) -> bool {
-        let Some(program) = self.hook_in_front(agent, session_id) else {
+        let Some(program) = self.hook_in_front(agent, session_id, watched) else {
             return false;
         };
         // The watcher already sees it in front: the watcher, which also sees it leave, keeps the say.
@@ -798,6 +836,16 @@ impl Entry {
         !(self.info.agent.is_some() && self.harness_exited && self.info.harness.is_none() && !self.reopened)
     }
 
+    /// `takes_reports`, for a report of `agent` (None: one that names no harness). The owner's rules of 2026-12-10
+    /// (#478): a harness's report changes the row's live status, attention or notices only while it is the tab's
+    /// foreground harness, the row's `harness`: the one it was launched as while that runs, the one the watcher reads in
+    /// front, or one whose hook named it while it was in front (`hook_in_front`, which waits for the watcher's reading
+    /// where it can't tell). A harness started in the background of the tab (`claude -p … &` at the prompt, or behind
+    /// another program) is none of them, so what it reports lands nowhere.
+    fn takes_reports_of(&self, agent: Option<&str>) -> bool {
+        self.takes_reports() && agent.is_none_or(|agent| self.info.harness.as_deref() == Some(agent))
+    }
+
     /// Takes away the agent a hook named: the foreground, and the status that agent reported. False when no hook
     /// had named one.
     fn drop_hook_agent(&mut self) -> bool {
@@ -915,9 +963,13 @@ impl State {
         self.reported_mut(by.tab_id).filter(|e| by.sent(e))
     }
 
-    /// `reported_by_mut`, for a harness's report: only a row that takes one (`Entry::takes_reports`).
+    /// `reported_by_mut`, for a harness's report: only a row that takes one from `by`'s harness
+    /// (`Entry::takes_reports_of`). The shell panel's shell is no row, and nothing names its harness (neither the watcher
+    /// nor a hook reads it): it takes any report its row would, as before #478.
     fn folding_mut(&mut self, by: Reporter<'_>) -> Option<&mut Entry> {
-        self.reported_by_mut(by).filter(|e| e.takes_reports())
+        let on_list = self.open.iter().any(|e| e.info.tab_id == by.tab_id);
+        let agent = by.agent.filter(|_| on_list);
+        self.reported_by_mut(by).filter(|e| e.takes_reports_of(agent))
     }
 
     /// The open row of `by`'s tab, while it runs the process the report came from.
@@ -928,9 +980,9 @@ impl State {
             .filter(|e| by.sent(e))
     }
 
-    /// `open_by_mut`, for a harness's report: only a row that takes one (`Entry::takes_reports`).
+    /// `open_by_mut`, for a harness's report: only a row that takes one from `by`'s harness (`Entry::takes_reports_of`).
     fn open_folding_mut(&mut self, by: Reporter<'_>) -> Option<&mut Entry> {
-        self.open_by_mut(by).filter(|e| e.takes_reports())
+        self.open_by_mut(by).filter(|e| e.takes_reports_of(by.agent))
     }
 
     fn next_generation(&mut self) -> u64 {
@@ -1159,9 +1211,10 @@ impl Registry {
     }
 
     /// True while an agent's report for the tab has somewhere to fold: an open row, or the shell panel's shell. Not a
-    /// row whose launched harness returned to its shell while nothing runs in front (`Entry::takes_reports`).
-    pub fn folds_live(&self, tab_id: &str) -> bool {
-        self.state.lock().unwrap().folding_mut(tab_id.into()).is_some()
+    /// row whose launched harness returned to its shell while nothing runs in front, nor one whose foreground harness
+    /// is not `by`'s (`Entry::takes_reports_of`). Each write of the fold checks again under the lock.
+    pub fn folds_live<'a>(&self, by: impl Into<Reporter<'a>>) -> bool {
+        self.state.lock().unwrap().folding_mut(by.into()).is_some()
     }
 
     /// Adds the saved tabs as Ended rows, in the given order, with their tab ids and their last current directories.
@@ -1537,13 +1590,16 @@ impl Registry {
     /// keeps what it showed) and whose `generation` is current: a result computed before a restart belongs to the old
     /// process.
     /// A program is refused while the row's shell is at its prompt: nothing runs in its foreground,
-    /// and a reading that lost a race with the D mark, or a GUI child left behind, must not stick.
+    /// and a reading that lost a race with the D mark, or a GUI child left behind, must not stick. The prompt says so only
+    /// once this process has sent an Executed mark, as `hook_in_front` reads it: a shell that never does (one whose
+    /// DEBUG trap is the person's) stays at its prompt while a harness runs, and only the watcher's reading names a
+    /// harness there (#478, the owner's rule 2 of 2026-12-10).
     ///
     /// A foreground a hook named where the watcher can't see (`mark_hook_agent`, a WSL tab) is left alone, but for a
     /// reading that sees that same agent: then the watcher sees this tab's processes, so it takes the foreground over,
     /// and its next reading without the agent clears it. One a hook named where the watcher sees
     /// (`report_watched_harness`) stands in while the watcher reads the program it was given over (`hook_mark_over`:
-    /// `wsl.exe`, a `bun`, nothing in a cmd that started the harness in the background), which takes neither it nor
+    /// `wsl.exe`, or a `bun` its first reading found), which takes neither it nor
     /// what the harness reported. A reading of that agent takes it over; any other replaces it, so a harness that quit
     /// with no end report (a crash, then `python` in cmd) leaves no name behind. Hook and watcher may name the agent in either order and come to the same row. Broadcasts only on a
     /// change.
@@ -1571,7 +1627,9 @@ impl Registry {
         if entry.info.state != SessionState::Running
             || entry.launched_running()
             || entry.info.paused
-            || (foreground.is_some() && matches!(entry.info.command, CommandState::Prompt { .. }))
+            || (foreground.is_some()
+                && entry.executed_seen
+                && matches!(entry.info.command, CommandState::Prompt { .. }))
         {
             return;
         }
@@ -1633,7 +1691,7 @@ impl Registry {
     pub fn session_started_in(&self, tab_id: &str, agent: &str, session_id: Option<&str>) {
         let mut state = self.state.lock().unwrap();
         if let Some(entry) = state.open.iter_mut().find(|e| e.info.tab_id == tab_id) {
-            entry.session_starts(agent, session_id);
+            entry.session_starts(agent, session_id, false);
         }
     }
 
@@ -1710,7 +1768,7 @@ impl Registry {
         };
         let changed = match report {
             HarnessReport::Started { agent, session_id, dir } => {
-                entry.session_starts(agent, session_id);
+                entry.session_starts(agent, session_id, watched);
                 // After `session_starts`, which forgets the last ended session: the one this start ends is refused from
                 // here on.
                 let ended = entry.conversation_starts(agent, session_id);
@@ -2203,9 +2261,10 @@ impl Registry {
     /// Follows the subagents the agent reports: folds the hook body into the tab's running set and,
     /// when it changed, sets the live status's count to the set's size (and counts a SubagentStop that took
     /// an id out in `subagents_finished`, which the main Stop and SessionEnd never raise). Applied only to an open
-    /// Running row whose harness (`harness`) is Claude, or none yet (a shell where `claude` was typed, before the
-    /// watcher saw it), never another agent's, nor from a process the tab no longer runs (`Reporter`). Broadcasts once per
-    /// change.
+    /// Running row whose harness (`harness`) is Claude, never another agent's, nor from a process the tab no longer runs
+    /// (`Reporter`). A row with no harness takes it only from a write that names none, and the shell panel's shell, which
+    /// nothing names a harness for: since #478 a Claude typed into a shell reaches its row only once a hook named it in
+    /// front, or the watcher did (`Entry::takes_reports_of`). Broadcasts once per change.
     pub fn update_subagents<'a>(&self, by: impl Into<Reporter<'a>>, body: &serde_json::Value) {
         let mut state = self.state.lock().unwrap();
         if let Some(entry) = state.folding_mut(by.into())
@@ -2231,7 +2290,8 @@ impl Registry {
         }
     }
 
-    /// Follows the main turn's wait for subagents on an open Running Claude or plain-shell row.
+    /// Follows the main turn's wait for subagents on an open Running Claude row (a plain-shell row only as
+    /// `update_subagents` says).
     /// Keeps Working rows showing the wait while leaving permission and question prompts visible.
     /// Broadcasts only when the live status changes. A report of a process the tab no longer runs changes nothing
     /// (`Reporter`).
@@ -2313,7 +2373,8 @@ impl Registry {
 
     /// Holds a finished turn back: keeps `done` (state, phrase, time and recap) for `settle_done` and
     /// leaves the row as it is, without a broadcast, so a turn that resumes at once never reads Done.
-    /// Applied only to an open Running Claude or plain-shell row; returns true when held. The next
+    /// Applied only to an open Running Claude row (a plain-shell row only as `update_subagents` says); returns true when
+    /// held. The next
     /// hook event for the tab (`follow_subagent_wait` sees them all), the end of a subagent wait or a
     /// process change drops it. A status line update does not. A Stop of a process the tab no longer runs holds nothing
     /// (`Reporter`).
@@ -3612,13 +3673,14 @@ mod tests {
     /// The owner's ruling on #422 (2026-12-09): a name a hook gave a tab the watcher reads, before the watcher's first
     /// reading, holds when that reading finds the shell started `bun`, `deno` or `node` and names no agent, as it holds on
     /// any later reading of the same program. Another program the first reading finds still takes it: a crashed harness's
-    /// place.
+    /// place. Each shell reports its commands: where one doesn't, no hook names the harness (#478).
     #[test]
     fn a_hooks_name_holds_when_the_watchers_first_reading_finds_a_runtime() {
         let started = |program: &str| Started::Program(program.into());
         for runtime in ["bun", "deno", "node", "bun.exe"] {
             let reg = Registry::new();
             reg.reserve("a", relaunch("A"));
+            reg.mark("a", Mark::Executed, &away());
             let generation = generation_of(&reg, "a");
             let report = HarnessReport::Running {
                 agent: "claude",
@@ -3638,6 +3700,7 @@ mod tests {
         }
         let reg = Registry::new();
         reg.reserve("a", relaunch("A"));
+        reg.mark("a", Mark::Executed, &away());
         let generation = generation_of(&reg, "a");
         let report = HarnessReport::Running {
             agent: "claude",
@@ -3651,6 +3714,7 @@ mod tests {
         for (first, then) in [(None, "bun"), (Some("bun"), "node")] {
             let reg = Registry::new();
             reg.reserve("a", relaunch("A"));
+            reg.mark("a", Mark::Executed, &away());
             let generation = generation_of(&reg, "a");
             let report = HarnessReport::Running {
                 agent: "claude",
@@ -3664,6 +3728,42 @@ mod tests {
             reg.set_read_foreground("a", generation, running(then), started(then));
             assert_eq!(kept.as_deref(), Some("claude"), "{first:?}");
             assert_eq!(hook_agent(&reg, "a"), None, "{first:?} then {then}");
+        }
+    }
+
+    /// #478, the owner's rule 2 of 2026-12-10: on a tab the watcher reads, a hook names its harness only where it can
+    /// tell that harness is in front: not over another program the watcher read in front, even from the typed line, nor
+    /// over nothing in front. A reading of the harness's own program from the typed line (the chain unread) is no other
+    /// program, and `wsl.exe` hides its harness from the watcher, so a hook names it there.
+    #[test]
+    fn a_hook_names_its_harness_on_a_watched_tab_only_where_it_can_tell_it_is_in_front() {
+        let typed = |program: &str| {
+            Some(Foreground {
+                program: program.into(),
+                command_line: Some(format!("{program} x")),
+                agent: None,
+            })
+        };
+        let cases: [(&str, Option<Foreground>, Started, bool); 5] = [
+            ("node read", running("node"), Started::Program("node".into()), false),
+            ("nothing read", None, Started::Nothing, false),
+            ("npm from the typed line", typed("npm"), Started::Unread, false),
+            ("claude from the typed line", typed("claude"), Started::Unread, true),
+            ("wsl read", running("wsl"), Started::Program("wsl.exe".into()), true),
+        ];
+        for (case, foreground, started, names) in cases {
+            let reg = Registry::new();
+            reg.reserve("a", relaunch("A"));
+            reg.mark("a", Mark::Executed, &away());
+            reg.set_read_foreground("a", generation_of(&reg, "a"), foreground, started);
+            let report = HarnessReport::Running {
+                agent: "claude",
+                session_id: Some("s1"),
+                dir: None,
+            };
+            reg.report_watched_harness("a", report);
+            assert_eq!(hook_agent(&reg, "a").is_some(), names, "{case}");
+            assert_eq!(reg.effective_agent("a").is_some(), names, "{case}");
         }
     }
 
@@ -5308,6 +5408,7 @@ mod tests {
         Reporter {
             tab_id: "a",
             generation: Some(generation),
+            agent: None,
         }
     }
 

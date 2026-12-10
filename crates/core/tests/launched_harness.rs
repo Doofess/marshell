@@ -1199,25 +1199,25 @@ async fn a_login_profile_that_exports_every_variable_still_keeps_the_nonce_from_
     assert!(prompt, "the shell left behind never attested");
 }
 
-/// #423, end to end on Windows: a harness typed into the shell a launched harness left behind is named by its hook, and
-/// when it exits without an end hook, the shell's own prompt gives the row back to the shell. Each supported harness in
-/// turn, in the same tab, each by its own start report (Antigravity's names its conversation `conversationId`).
+/// #423 and #478, end to end on Windows: in the shell a launched harness left behind, a harness's hook names the row only
+/// where it can tell that harness runs in front (the owner's rule 2 of 2026-12-10). Where the watcher has read another
+/// program in front (a stand-in it names no agent for), and in cmd, which sends no Executed mark, the hook names nothing
+/// and folds nothing: the row waits for the watcher's own reading. When the program exits, the shell's own prompt leaves
+/// the row the shell's. Each supported harness in turn, in the same tab, each by its own start report (Antigravity's
+/// names its conversation `conversationId`).
 #[tokio::test]
 async fn a_harness_typed_in_a_launched_tabs_shell_leaves_the_row_at_its_shells_next_prompt() {
     let harnesses = [
         (
             "claude",
-            "Claude Code",
             serde_json::json!({"hook_event_name": "SessionStart", "session_id": "typed-c"}),
         ),
         (
             "codex",
-            "Codex",
             serde_json::json!({"hook_event_name": "SessionStart", "session_id": "typed-x"}),
         ),
         (
             "antigravity",
-            "Antigravity",
             serde_json::json!({"hook_event_name": "SessionStart", "conversationId": "typed-a"}),
         ),
     ];
@@ -1248,12 +1248,11 @@ async fn a_harness_typed_in_a_launched_tabs_shell_leaves_the_row_at_its_shells_n
         let session = f.state.session(&tab).unwrap();
         let generation = f.state.registry().generation(&tab).unwrap().to_string();
         let mut seen = Vec::new();
-        for (agent, _, start_report) in &harnesses {
+        for (agent, start_report) in &harnesses {
             session.write_input(line.clone().into_bytes());
             // Until it runs and, where the row reads it (every shell but cmd, whose row reads nothing in front while it
-            // sends no command mark), the watcher has read it in front, as it has by a real harness's start report: a
-            // hook's name is given over what the watcher last read the shell start, and a later reading of another
-            // program takes it (#408).
+            // sends no command mark), the watcher has read it in front: the hook that comes after can't tell its harness
+            // is the program in front, which the watcher names no agent for (#478).
             let start = Instant::now();
             loop {
                 let in_front = session
@@ -1301,11 +1300,12 @@ async fn a_harness_typed_in_a_launched_tabs_shell_leaves_the_row_at_its_shells_n
             seen.push((status, named, back, at_prompt));
         }
         stop(&f.state, &tab);
-        for ((agent, name, _), (status, named, back, at_prompt)) in harnesses.iter().zip(seen) {
+        for ((agent, _), (status, named, back, at_prompt)) in harnesses.iter().zip(seen) {
             let case = format!("{}, {agent}", profile.id);
             assert_eq!(status, StatusCode::NO_CONTENT, "{case}");
-            assert_eq!(named["harness"], *agent, "{case}: {named}");
-            assert_eq!(named["name"], *name, "{case}: {named}");
+            assert!(named["harness"].is_null(), "{case}: {named}");
+            assert_eq!(named["name"], profile.name.as_str(), "{case}: {named}");
+            assert!(named["live"].is_null(), "{case}: {named}");
             assert!(back["harness"].is_null(), "{case}: {back}");
             assert_eq!(back["name"], profile.name.as_str(), "{case}: {back}");
             assert!(at_prompt, "{case}: no prompt after it");
