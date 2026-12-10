@@ -710,6 +710,8 @@ impl Session {
             })
             .collect();
         let mut started = None;
+        // The states of late accept answers, logged after the locks drop.
+        let mut late_answers = Vec::new();
         let mut track = self.command.lock().unwrap();
         for (mark, watch) in marks.iter().zip(watches) {
             match mark {
@@ -753,18 +755,14 @@ impl Session {
                 // at: one that comes after an attested A or C than the write began at is no answer of this prompt's.
                 // Kept only while a write waits: an answer no write asked for goes nowhere, but the late answer to an
                 // accept key whose write gave up waiting (the owner's ruling 5) is logged, so the log tells whether the
-                // line ran.
+                // line ran. It is logged once every lock is dropped: the log's writer does file I/O.
                 Mark::InputReply { seq, state } => {
                     // The answers' lock first, then the late one's, as `answer` takes them.
                     let mut answers = self.answers.lock().unwrap();
                     let mut late = self.late_accept.lock().unwrap();
                     if *late == Some(*seq) {
                         *late = None;
-                        tracing::info!(
-                            tab = self.id.as_str(),
-                            state = state.as_str(),
-                            "The shell answered Marshell's accept key late (Allow Marshell to Input)"
-                        );
+                        late_answers.push(state.clone());
                     }
                     drop(late);
                     if let Some(answers) = answers.as_mut() {
@@ -780,6 +778,14 @@ impl Session {
                 Mark::Notify(_) | Mark::Progress(_) | Mark::Bell | Mark::HarnessEnd(_) | Mark::Remote(_) => {}
                 Mark::Cwd(path) => *self.cwd.lock().unwrap() = Some(PathBuf::from(path)),
             }
+        }
+        drop(track);
+        for state in late_answers {
+            tracing::info!(
+                tab = self.id.as_str(),
+                state = state.as_str(),
+                "The shell answered Marshell's accept key late (Allow Marshell to Input)"
+            );
         }
         started
     }
@@ -929,7 +935,8 @@ impl Session {
     /// Any other answer, a late one (an older seq), one after an attested A or C, or none within `timeout` refuses; after
     /// a refused or unanswered insert the abort key follows and the file is removed, but never after the accept key
     /// (`insert_and_accept`). The person's held input then goes, in order. Once the query goes unanswered or the insert
-    /// key went, the offer is spent until the shell's next attested A (`Spent`), so a second write never joins the first.
+    /// key went, the offer is spent until the shell's next attested A (`Spent`), so a second write never joins the first;
+    /// why it is spent says whether Marshell's line ran, or may have, and so whether its next prompt follows.
     ///
     /// `check` may read the process list (`shell_tree`), which takes no lock of this session's, and must not take any
     /// other lock or wait: the reader thread waits for it. `line` must hold no control character (the caller checks).
@@ -989,7 +996,8 @@ impl Session {
 
     /// Steps 2 to 4 of `type_at_prompt`, once the query key went with the shell's last seq `seq` at `epoch`. With it, why
     /// the prompt's offer is spent, if it is: the query got no answer, or another than its own, so the shell's seq is no
-    /// longer known (`Spent::Unanswered`); or the insert key went (`Spent::Used`). A query the shell answered with a
+    /// longer known (`Spent::Unanswered`); or the insert key went, and the line ran or may have (`Spent::Used`) or didn't
+    /// (`Spent::NotRun`: the insert refused or unanswered, or the accept refused). A query the shell answered with a
     /// refusal spends nothing: its answer moved the seq on (`Osc133Scanner::input_offer`), and the person may clear the
     /// line and try again at the same prompt.
     fn transact(
@@ -1009,7 +1017,12 @@ impl Session {
         if let Err(e) = input::write_one_shot(file, seq + 2, line) {
             return (Err(InputRefusal::Write(e.to_string())), None);
         }
-        (self.insert_and_accept(seq, epoch, file, timeout), Some(Spent::Used))
+        let result = self.insert_and_accept(seq, epoch, file, timeout);
+        let why = match result {
+            Ok(()) | Err(InputRefusal::AcceptUnanswered) => Spent::Used,
+            Err(_) => Spent::NotRun,
+        };
+        (result, Some(why))
     }
 
     /// Steps 3 and 4 of `type_at_prompt`, once the file holds the line.
@@ -2075,7 +2088,8 @@ mod tests {
     }
 
     /// An insert the shell refuses, or doesn't answer, sends the abort key and leaves no file behind: a late insert
-    /// queued ahead of the abort is taken out again. Either spends the offer.
+    /// queued ahead of the abort is taken out again. Either spends the offer, and says Marshell's line didn't run
+    /// (review round 2, Minor 2): no next prompt comes on its own, so a second write isn't told to wait for one.
     #[test]
     fn a_refused_insert_aborts_and_leaves_no_file() {
         for how in [Answer::State("no-file"), Answer::Silent] {
@@ -2085,7 +2099,7 @@ mod tests {
             let keys = keys_sent(&sh, 3);
             assert_eq!(keys.last().unwrap().as_slice(), input::KEY_ABORT, "{keys:?}");
             assert!(!sh.file_left());
-            assert!(matches!(sh.write("cd x"), Err(InputRefusal::Spent(_))));
+            assert_eq!(sh.write("cd x"), Err(InputRefusal::Spent(Spent::NotRun)));
         }
     }
 
@@ -2100,6 +2114,8 @@ mod tests {
         std::thread::sleep(Duration::from_millis(200));
         let keys = keys_sent(&sh, 3);
         assert_eq!(keys.last().unwrap().as_slice(), input::KEY_ACCEPT, "{keys:?}");
+        // Review round 2, Minor 2: the script took the line out, so it didn't run and no next prompt comes on its own.
+        assert_eq!(sh.write("cd x"), Err(InputRefusal::Spent(Spent::NotRun)));
 
         let sh = Shell::start(Some(4), with(input::KEY_ACCEPT, Answer::Silent));
         assert_eq!(sh.write("cd x"), Err(InputRefusal::AcceptUnanswered));
@@ -2107,10 +2123,51 @@ mod tests {
         let keys = keys_sent(&sh, 3);
         assert_eq!(keys.last().unwrap().as_slice(), input::KEY_ACCEPT, "{keys:?}");
         assert!(!sh.file_left());
+        // The line may have run: its next prompt may still come.
+        assert_eq!(sh.write("cd y"), Err(InputRefusal::Spent(Spent::Used)));
         // The late answer, numbered as the accept's (after the offer's 4: ready 5, inserted 6), is still heard.
         assert_eq!(*sh.session.late_accept.lock().unwrap(), Some(7));
         sh.session.ingest(attested("Q;7;accepted").as_bytes());
         assert_eq!(*sh.session.late_accept.lock().unwrap(), None, "heard");
+    }
+
+    /// Review round 2, Minor 3: the late accept's log line is written with none of the session's locks held, since the
+    /// log's writer does file I/O (and may rotate the file), and the reader thread would hold the tab's output and
+    /// every reading of its command state for that long.
+    #[test]
+    fn the_late_accept_is_logged_with_no_lock_held() {
+        // A process-wide subscriber that drops everything, so a log call's cached "disabled" answer from another test's
+        // thread can't hide the line from this thread's own (as `tests/diagnostics.rs` keeps them enabled).
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let global = tracing_subscriber::fmt()
+                .with_max_level(tracing::Level::DEBUG)
+                .with_writer(std::io::sink)
+                .finish();
+            let _ = tracing::subscriber::set_global_default(global);
+        });
+        let sh = Shell::start(Some(4), with(input::KEY_ACCEPT, Answer::Silent));
+        assert_eq!(sh.write("cd x"), Err(InputRefusal::AcceptUnanswered));
+        // Each line the log's writer got, and whether every lock of the session's was free as it was written.
+        let writes: Arc<Mutex<Vec<bool>>> = Arc::default();
+        let (session, seen) = (sh.session.clone(), writes.clone());
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(move || {
+                let free = session.command.try_lock().is_ok()
+                    && session.answers.try_lock().is_ok()
+                    && session.late_accept.try_lock().is_ok()
+                    && session.output.try_lock().is_ok();
+                seen.lock().unwrap().push(free);
+                std::io::sink()
+            })
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            sh.session.ingest(attested("Q;7;accepted").as_bytes());
+        });
+        assert_eq!(*sh.session.late_accept.lock().unwrap(), None, "heard");
+        assert_eq!(*writes.lock().unwrap(), [true], "one line, with no lock held");
     }
 
     /// Marshell's own line counts as the person's would: once it is in, a second write waits for the shell's next

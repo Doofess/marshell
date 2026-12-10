@@ -1327,6 +1327,24 @@ fn powershell_leaves_the_persons_own_chords_and_offers_no_keys() {
         sh.session.write_input(b"\x1b[20;6~".to_vec());
         sh.expect_text("<mine-F9>");
     }
+    // Review round 2, finding 1: a chord of two keys whose first is one of Marshell's (`Shift+Ctrl+F12,x`, as
+    // PSReadLine lists it) is the person's too. Marshell binds nothing over its first key, and the chord still fires.
+    let chord = "Set-PSReadLineKeyHandler -Chord 'Ctrl+Shift+F12,x' \
+                 -ScriptBlock { [Console]::Write('<mine-' + 'chord>') }\n";
+    for name in powershells() {
+        let (mut sh, st, _home) = input_pwsh(name, chord, None);
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        assert_eq!(
+            resume_types(&st, &marker_line("chord").0),
+            taken(),
+            "{name}: {}",
+            sh.text()
+        );
+        sh.session.write_input(b"\x1b[24;6~".to_vec());
+        sh.session.write_input(b"x".to_vec());
+        sh.expect_text("<mine-chord>");
+    }
 }
 
 /// The note's section 6, case 8: once something replaces PSReadLine's `PSConsoleHostReadLine`, the next prompt says

@@ -52,8 +52,12 @@ pub enum InputRefusal {
 pub enum Spent {
     /// Its query got no answer, so the shell's seq isn't known: nothing was typed.
     Unanswered,
-    /// Its insert key went: Marshell's line went in, ran, or may still be on the line.
+    /// Its line ran, or may have: the shell accepted it, or didn't answer the accept key. Its next prompt follows.
     Used,
+    /// Its insert key went, but the line didn't run: the shell refused the insert or didn't answer it (the abort key
+    /// followed), or refused the accept key and took the line out itself. No next prompt comes on its own, and after
+    /// the abort key the shell's seq isn't known (review round 2, Minor 2).
+    NotRun,
 }
 
 /// How long one wait for the shell's answer lasts at most (`Session::answer`), so a wait the PC slept through counts as

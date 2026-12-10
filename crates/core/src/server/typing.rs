@@ -76,6 +76,9 @@ pub enum Refusal {
     Pending,
     /// The shell didn't answer an earlier write at this prompt, so its keys can't be trusted until its next prompt.
     Unanswered,
+    /// Marshell's own line at this prompt didn't run (its insert or accept was refused, or its insert went unanswered),
+    /// and its keys can't be trusted until the shell's next prompt, which doesn't come on its own.
+    NotRun,
     /// The shell answered that its line isn't ready, for this reason (`no-vicmd`, `no-nested`).
     NotReady(String),
     /// The shell didn't answer Marshell's key.
@@ -135,7 +138,11 @@ impl Refusal {
                                     new prompt, then try again."
                     .into()
             }
-            Refusal::NoAnswer => "The shell didn't answer.".into(),
+            Refusal::NotRun => {
+                "Marshell's line didn't run at this prompt. Press Enter in the terminal for a new prompt, then try again."
+                    .into()
+            }
+            Refusal::NoAnswer =>"The shell didn't answer.".into(),
             Refusal::MayHaveRun => "The shell didn't answer; the line may have run.".into(),
             Refusal::File => "Marshell couldn't write its line for the shell.".into(),
             Refusal::Unreadable => "Marshell can't tell what runs in the terminal.".into(),
@@ -154,6 +161,7 @@ impl Refusal {
             InputRefusal::NoFile => Refusal::StartedOff,
             InputRefusal::Spent(Spent::Unanswered) => Refusal::Unanswered,
             InputRefusal::Spent(Spent::Used) => Refusal::Pending,
+            InputRefusal::Spent(Spent::NotRun) => Refusal::NotRun,
             InputRefusal::Answer(state) if state == "no-buffer" => Refusal::Typed,
             InputRefusal::Answer(state) => Refusal::NotReady(state),
             InputRefusal::Timeout => Refusal::NoAnswer,
@@ -1061,6 +1069,7 @@ mod tests {
             (InputRefusal::NotOffered(None), Refusal::NoInput(None)),
             (InputRefusal::Spent(Spent::Unanswered), Refusal::Unanswered),
             (InputRefusal::Spent(Spent::Used), Refusal::Pending),
+            (InputRefusal::Spent(Spent::NotRun), Refusal::NotRun),
             (InputRefusal::Answer("no-buffer".into()), Refusal::Typed),
             (
                 InputRefusal::Answer("no-vicmd".into()),
@@ -1091,6 +1100,12 @@ mod tests {
         );
         assert!(!unanswered.contains("typed"), "{unanswered}");
         assert!(Refusal::Pending.text().contains("Marshell's line"));
+        // Review round 2, Minor 2: a prompt whose offer Marshell's refused or unanswered insert, or refused accept,
+        // spent says the line didn't run, and how to get a new prompt; never to wait for one, which won't come.
+        assert_eq!(
+            Refusal::NotRun.text(),
+            "Marshell's line didn't run at this prompt. Press Enter in the terminal for a new prompt, then try again."
+        );
         // Ruling 5: an accept with no answer may have run the line.
         assert_eq!(
             Refusal::MayHaveRun.text(),

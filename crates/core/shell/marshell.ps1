@@ -297,12 +297,14 @@ function global:__MarshellInputPrompt {
 }
 
 # 'no-taken' when Ctrl+Shift+F9 to F12 is bound to anything but Marshell's own handlers, in any table (Vi command mode's
-# keys read `<Shift+Ctrl+F9>`), or '' when each is unbound or Marshell's. The owner's ruling 2 (2026-12-10): Marshell
-# never takes back your keys. -Bound, since Windows PowerShell 5.1's PSReadLine 2.0 has no -Chord.
+# keys read `<Shift+Ctrl+F9>`), or starts a chord of the person's (`Shift+Ctrl+F12,x`: binding the key alone would
+# replace the chord's first-key dispatcher), or '' when each is unbound or Marshell's. The owner's ruling 2
+# (2026-12-10): Marshell never takes back your keys. -Bound, since Windows PowerShell 5.1's PSReadLine 2.0 has no -Chord.
 function global:__MarshellInputTaken {
     Set-StrictMode -Off
     foreach ($h in @(Get-PSReadLineKeyHandler -Bound)) {
-        $parts = ([string]$h.Key).Trim('<', '>') -split '\+'
+        # A chord's first key alone: a key after it lives in the chord's own table, which Marshell's bind leaves alone.
+        $parts = ([string]$h.Key).Split(',')[0].Trim().Trim('<', '>') -split '\+'
         $chord = $parts.Count -eq 3 -and $parts -contains 'Shift' -and $parts -contains 'Ctrl' -and
             @($parts | Where-Object { $_ -in 'F9', 'F10', 'F11', 'F12' }).Count -eq 1
         if ($chord -and -not ([string]$h.Function).StartsWith('MarshellInput')) { return 'no-taken' }
