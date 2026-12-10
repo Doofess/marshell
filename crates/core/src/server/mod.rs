@@ -317,6 +317,8 @@ struct Inner {
     /// A test's stand-in shell's program name, which the guarded write takes as a POSIX shell's beside
     /// `typing::POSIX_SHELLS`. `None` outside tests.
     test_shell: Option<String>,
+    /// How long the shell has to answer each of Marshell's input keys (`typing::ANSWER_TIMEOUT`). Tests shorten it.
+    answer_timeout: std::time::Duration,
     /// Asks a WSL distro (`None`: the default one) for its own host name. Tests swap it.
     wsl_host: fn(Option<&str>) -> Option<String>,
     /// Opens "Open in system terminal"'s console (`outside::open_console`). Tests swap it, so none opens a window.
@@ -580,6 +582,7 @@ impl AppState {
             tab_path: crate::profiles::detect::tab_path,
             ssh_program: "ssh".into(),
             test_shell: None,
+            answer_timeout: typing::ANSWER_TIMEOUT,
             wsl_host: crate::wsl::distro_host,
             open_console: crate::outside::open_console,
             consoles: crate::outside::Consoles::default(),
@@ -679,6 +682,17 @@ impl AppState {
         line: &str,
     ) -> Result<(), TypingRefusal> {
         typing::type_line(self, tab, feature, line)
+    }
+    /// `typing::typed_line`: the line Resume (b) types for a shell of `family`, built from its parts, for tests that run
+    /// it in a real shell.
+    #[doc(hidden)]
+    pub fn typed_line_for_tests(
+        family: marshell_protocol::api::ShellFamily,
+        dir: &str,
+        program: &std::path::Path,
+        words: &[String],
+    ) -> Result<String, TypingRefusal> {
+        typing::typed_line(family, dir, program, words)
     }
     /// The line Resume (b) would type into `tab` (`Typist::resume_live`), without typing it, for tests of where it goes.
     #[doc(hidden)]
@@ -818,6 +832,15 @@ impl AppState {
         Arc::get_mut(&mut self.0)
             .expect("with_test_shell runs before the state is shared")
             .test_shell = Some(program.to_string());
+        self
+    }
+    /// Shortens how long the shell has to answer each of Marshell's input keys, so a test of a missing answer doesn't
+    /// wait the full time. For tests only. Call it before the state is cloned.
+    #[doc(hidden)]
+    pub fn with_answer_timeout(mut self, timeout: std::time::Duration) -> Self {
+        Arc::get_mut(&mut self.0)
+            .expect("with_answer_timeout runs before the state is shared")
+            .answer_timeout = timeout;
         self
     }
     /// Swaps how a WSL distro is asked for its own host name. Call it before the state is cloned.

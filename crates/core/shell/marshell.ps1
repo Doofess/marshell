@@ -13,6 +13,12 @@ if ($null -ne $env:MARSHELL_NONCE) {
     $global:__MarshellNonce = $env:MARSHELL_NONCE
     $env:MARSHELL_NONCE = $null
 }
+# #450: the one-shot file Marshell's typed line comes in, given only while "Allow Marshell to Input" is on. Out of the
+# environment as well, so no program this shell starts learns it.
+if ($null -ne $env:MARSHELL_INPUT_FILE) {
+    $global:__MarshellInputFile = $env:MARSHELL_INPUT_FILE
+    $env:MARSHELL_INPUT_FILE = $null
+}
 
 if ((Get-Variable MARSHELL_SHELL_INTEGRATION -Scope Global -ValueOnly -ErrorAction Ignore) -eq 1) { return }
 $global:MARSHELL_SHELL_INTEGRATION = 1
@@ -73,7 +79,240 @@ function global:__MarshellAttestPrompt([string]$code) {
     $out = "$e]633;D;$code;$n$e\"
     $path = __MarshellCwdPath
     if ($null -ne $path) { $out += "$e]633;P;Cwd=$path;$n$e\" }
+    # #450: what this prompt says of Marshell's input keys goes before its A, so it is this prompt's.
+    $out += __MarshellInputPrompt
     $out + "$e]633;A;$n$e\"
+}
+
+# ---- #450: Marshell's input keys ----
+# With "Allow Marshell to Input" on, Marshell asks PSReadLine, through keys only it sends, whether the line is empty and
+# ready, then has PSReadLine put Marshell's line in and run it. PSReadLine runs key handlers in input order, so an answer
+# counts every key typed before its key. Each answer is numbered and attested with the nonce:
+#   ESC ] 633 ; Q ; <seq> ; <state> ; <nonce> ST
+# The keys (ConPTY turns Marshell's VT bytes into these console keys):
+#   Ctrl+Shift+F9   query   ready, or no-<reason>
+#   Ctrl+Shift+F10  insert  reads and deletes the one-shot file, and inserts its line: inserted, or no-<reason>
+#   Ctrl+Shift+F11  accept  runs the line only if the insert armed it and it is unchanged: accepted, or no-<reason>
+#   Ctrl+Shift+F12  abort   takes the armed line out again, if unchanged: aborted, or no-<reason>
+# The line is never typed key by key: it goes in through PSConsoleReadLine::Insert, so no handler of yours on ' " ( {
+# sees it. The file holds two lines: the seq the insert's answer will carry, then the line.
+# Marshell binds Ctrl+Shift+F9 to F12 only while each is unbound or already its own. A key you bound to one of them
+# yourself stays yours: the prompt then says Marshell's keys aren't there, and Marshell doesn't type.
+$global:__MarshellInputSeq = 0
+$global:__MarshellInputArmed = $null
+$global:__MarshellOwnReadLine = $null
+$global:__MarshellInReadLine = $false
+
+# Numbers one answer and attests it.
+function global:__MarshellInputReply([string]$state) {
+    Set-StrictMode -Off
+    $global:__MarshellInputSeq++
+    $e = [char]27
+    [Console]::Write("$e]633;Q;$($global:__MarshellInputSeq);$state;$($global:__MarshellNonce)$e\")
+}
+
+# Why the line isn't ready for Marshell's, or '' when it is: an empty line with the cursor at 0 (a continuation line, an
+# open menu or search, and keys typed ahead all leave text in it), not Vi command mode, not a nested prompt (a debugger
+# stop runs `prompt` too), not a pushed runspace (the line would run in the other one), and no default parameter value
+# that reaches Set-Location. Keys read but not yet handled have no public API: Marshell holds the person's input instead.
+function global:__MarshellInputRefusal {
+    Set-StrictMode -Off
+    $line = $null
+    $cursor = $null
+    [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$line, [ref]$cursor)
+    if ($line.Length -ne 0 -or $cursor -ne 0) { return 'no-buffer' }
+    if ([Microsoft.PowerShell.PSConsoleReadLine]::InViCommandMode()) { return 'no-vicmd' }
+    if ($global:NestedPromptLevel -ne 0) { return 'no-nested' }
+    if ($Host.IsRunspacePushed) { return 'no-pushed' }
+    # Only an entry that names Set-Location and one of its parameters: a common `*:Encoding` doesn't reach it.
+    $names = $null
+    foreach ($k in @($global:PSDefaultParameterValues.Keys)) {
+        $cmd, $param = ([string]$k -split ':', 2)
+        if (-not $param) { continue }
+        if ('Set-Location' -like $cmd -or 'Microsoft.PowerShell.Management\Set-Location' -like $cmd) {
+            if ($null -eq $names) {
+                $names = foreach ($p in (Get-Command Microsoft.PowerShell.Management\Set-Location).Parameters.Values) {
+                    $p.Name
+                    $p.Aliases
+                }
+            }
+            foreach ($name in $names) { if ($name -like $param.Trim()) { return 'no-defaults' } }
+        }
+    }
+    ''
+}
+
+# Each handler catches everything: a handler that throws makes PSReadLine re-prompt and put the old line back.
+function global:__MarshellInputQuery {
+    Set-StrictMode -Off
+    try {
+        $why = __MarshellInputRefusal
+        __MarshellInputReply $(if ($why) { $why } else { 'ready' })
+    } catch {
+        __MarshellInputReply 'no-error'
+    }
+}
+
+# Reads and deletes the one-shot file first, whatever happens next, so a line is never used twice, and takes it only
+# when its seq is the one this answer carries, so a stale file is never used.
+function global:__MarshellInputInsert {
+    Set-StrictMode -Off
+    try {
+        $global:__MarshellInputArmed = $null
+        $text = $null
+        $path = $global:__MarshellInputFile
+        if ($path -and [IO.File]::Exists($path)) {
+            try {
+                $text = [IO.File]::ReadAllText($path, (New-Object Text.UTF8Encoding $false))
+            } finally {
+                [IO.File]::Delete($path)
+            }
+        }
+        $parts = if ($null -ne $text) { $text -split "`r?`n", 3 } else { @() }
+        if ($parts.Count -ne 2 -or $parts[0] -ne [string]($global:__MarshellInputSeq + 1)) {
+            __MarshellInputReply 'no-file'
+            return
+        }
+        $line = $parts[1]
+        $why = __MarshellInputRefusal
+        if ($why) {
+            __MarshellInputReply $why
+        } elseif (-not $line -or $line -match '[\x00-\x1f\x7f-\x9f]') {
+            __MarshellInputReply 'no-text'
+        } else {
+            [Microsoft.PowerShell.PSConsoleReadLine]::Insert($line)
+            $global:__MarshellInputArmed = $line
+            __MarshellInputReply 'inserted'
+        }
+    } catch {
+        $global:__MarshellInputArmed = $null
+        __MarshellInputReply 'no-error'
+    }
+}
+
+# Runs the line only when the insert armed it and the line is still exactly that. AcceptLine is called directly, so no
+# binding of Enter (yours or a module's) is in the way.
+function global:__MarshellInputAccept {
+    Set-StrictMode -Off
+    try {
+        $armed = $global:__MarshellInputArmed
+        $global:__MarshellInputArmed = $null
+        $line = $null
+        $cursor = $null
+        [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$line, [ref]$cursor)
+        if ($null -eq $armed) {
+            __MarshellInputReply 'no-armed'
+        } elseif ($line -cne $armed) {
+            # No abort key follows an accept, so the changed line goes here, never to run. Nothing on it is yours:
+            # Marshell holds your keys while it types, and its query found the line empty.
+            [Microsoft.PowerShell.PSConsoleReadLine]::Delete(0, $line.Length)
+            __MarshellInputReply 'no-changed'
+        } else {
+            # The answer first: AcceptLine ends ReadLine, and the wrapper then reports the line (E) and C.
+            __MarshellInputReply 'accepted'
+            [Microsoft.PowerShell.PSConsoleReadLine]::AcceptLine()
+        }
+    } catch {
+        __MarshellInputReply 'no-error'
+    }
+}
+
+function global:__MarshellInputAbort {
+    Set-StrictMode -Off
+    try {
+        $armed = $global:__MarshellInputArmed
+        $global:__MarshellInputArmed = $null
+        $line = $null
+        $cursor = $null
+        [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$line, [ref]$cursor)
+        if ($null -eq $armed) {
+            __MarshellInputReply 'no-armed'
+        } elseif ($line -cne $armed) {
+            __MarshellInputReply 'no-changed'
+        } else {
+            [Microsoft.PowerShell.PSConsoleReadLine]::Delete(0, $line.Length)
+            __MarshellInputReply 'aborted'
+        }
+    } catch {
+        __MarshellInputReply 'no-error'
+    }
+}
+
+# Run at every attested prompt, before its A. It binds the keys again, so they are Marshell's whenever the property says
+# so (a later Set-PSReadLineOption -EditMode resets every binding), drops any armed line at a new prompt, and returns
+# the properties. A prompt drawn again inside the same ReadLine keeps the armed line, which is still on that line: the
+# accept or abort key that follows deals with it (review round 3, Minor 1). Dropped there, it would stay on the prompt.
+# A chord bound to anything but Marshell's own handler, in any table, is left as it is, and the prompt offers no keys.
+# Nothing without the one-shot file: the toggle was off when the tab started.
+function global:__MarshellInputPrompt {
+    Set-StrictMode -Off
+    if (-not $global:__MarshellInputFile) { return '' }
+    if (-not $global:__MarshellInReadLine) { $global:__MarshellInputArmed = $null }
+    $n = $global:__MarshellNonce
+    $e = [char]27
+    __MarshellWrapReadLine
+    $why = ''
+    if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') {
+        $why = 'no-language'
+    } elseif (-not (Get-Module PSReadLine)) {
+        $why = 'no-psreadline'
+    } elseif (-not $global:__MarshellOwnReadLine -or
+              -not [object]::ReferenceEquals($function:PSConsoleHostReadLine, $global:__MarshellOwnReadLine)) {
+        # Something replaced PSConsoleHostReadLine after the integration wrapped it: PSReadLine may not read the keys.
+        $why = 'no-readline'
+    } elseif ($Host.IsRunspacePushed) {
+        $why = 'no-pushed'
+    }
+    if (-not $why) {
+        try {
+            $why = __MarshellInputTaken
+        } catch {
+            $why = 'no-bind'
+        }
+    }
+    if (-not $why) {
+        try {
+            Set-PSReadLineKeyHandler -Chord 'Ctrl+Shift+F9' -BriefDescription MarshellInputQuery `
+                -Description "Marshell's input query (#450)" -ScriptBlock { __MarshellInputQuery }
+            Set-PSReadLineKeyHandler -Chord 'Ctrl+Shift+F10' -BriefDescription MarshellInputInsert `
+                -Description "Marshell's input insert (#450)" -ScriptBlock { __MarshellInputInsert }
+            Set-PSReadLineKeyHandler -Chord 'Ctrl+Shift+F11' -BriefDescription MarshellInputAccept `
+                -Description "Marshell's input accept (#450)" -ScriptBlock { __MarshellInputAccept }
+            Set-PSReadLineKeyHandler -Chord 'Ctrl+Shift+F12' -BriefDescription MarshellInputAbort `
+                -Description "Marshell's input abort (#450)" -ScriptBlock { __MarshellInputAbort }
+            # In Vi mode the lines above bind the insert-mode table only. In command mode each key answers no-vicmd and
+            # changes nothing: unbound, it would only be dropped, and Marshell would wait for its time to run out.
+            if ((Get-PSReadLineOption).EditMode -eq 'Vi') {
+                foreach ($chord in 'Ctrl+Shift+F9', 'Ctrl+Shift+F10', 'Ctrl+Shift+F11', 'Ctrl+Shift+F12') {
+                    Set-PSReadLineKeyHandler -Chord $chord -ViMode Command -BriefDescription MarshellInputViCommand `
+                        -Description "Marshell's input keys in Vi command mode (#450)" `
+                        -ScriptBlock { __MarshellInputReply 'no-vicmd' }
+                }
+            }
+        } catch {
+            $why = 'no-bind'
+        }
+    }
+    if ($why) {
+        return "$e]633;P;MarshellInput=0;$n$e\$e]633;P;MarshellInputWhy=$why;$n$e\"
+    }
+    "$e]633;P;MarshellInput=1;$n$e\$e]633;P;MarshellInputSeq=$($global:__MarshellInputSeq);$n$e\"
+}
+
+# 'no-taken' when Ctrl+Shift+F9 to F12 is bound to anything but Marshell's own handlers, in any table (Vi command mode's
+# keys read `<Shift+Ctrl+F9>`), or starts a chord of the person's (`Shift+Ctrl+F12,x`: binding the key alone would
+# replace the chord's first-key dispatcher), or '' when each is unbound or Marshell's. The owner's ruling 2
+# (2026-12-10): Marshell never takes back your keys. -Bound, since Windows PowerShell 5.1's PSReadLine 2.0 has no -Chord.
+function global:__MarshellInputTaken {
+    Set-StrictMode -Off
+    foreach ($h in @(Get-PSReadLineKeyHandler -Bound)) {
+        # A chord's first key alone: a key after it lives in the chord's own table, which Marshell's bind leaves alone.
+        $parts = ([string]$h.Key).Split(',')[0].Trim().Trim('<', '>') -split '\+'
+        $chord = $parts.Count -eq 3 -and $parts -contains 'Shift' -and $parts -contains 'Ctrl' -and
+            @($parts | Where-Object { $_ -in 'F9', 'F10', 'F11', 'F12' }).Count -eq 1
+        if ($chord -and -not ([string]$h.Function).StartsWith('MarshellInput')) { return 'no-taken' }
+    }
+    ''
 }
 
 # Emits C once the user has entered a command line. PSReadLine can load after this script,
@@ -97,7 +336,14 @@ function global:__MarshellWrapReadLine {
             __MarshellInstallPrompt
         }
         $global:__MarshellPrompted = $false
-        $line = & $global:__MarshellReadLine
+        # #450: a prompt drawn while this runs (InvokePrompt, a clock prompt on OnIdle) is the same line's, and keeps
+        # Marshell's armed line (`__MarshellInputPrompt`).
+        $global:__MarshellInReadLine = $true
+        try {
+            $line = & $global:__MarshellReadLine
+        } finally {
+            $global:__MarshellInReadLine = $false
+        }
         # After ReadLine: a native command a key handler ran while the person typed isn't this command's.
         $global:__MarshellExitBefore = $global:LASTEXITCODE
         if ($line -and $line.Trim()) {
@@ -119,6 +365,8 @@ function global:__MarshellWrapReadLine {
         }
         $line
     }
+    # #450: what PSConsoleHostReadLine is while it is still ours, so a prompt can tell when something replaced it.
+    $global:__MarshellOwnReadLine = $function:PSConsoleHostReadLine
 }
 
 # Wraps the prompt there is now (yours, a theme's, or PowerShell's own), which ours calls for the text. A prompt that

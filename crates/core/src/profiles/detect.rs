@@ -1694,6 +1694,22 @@ pub fn resume_line(
     build_line(profile, agents, agent, program, None, &extra, mode, false)
 }
 
+/// The words `resume_line` puts after the agent's program, in its order: the resume arguments for `target`, then the
+/// flags of `mode`. Never `--no-daemon`. Unquoted: Resume on a live tab quotes each for its shell (`typing`, #450).
+pub fn resume_words(
+    agents: &Agents,
+    agent: &str,
+    mode: Option<SessionMode>,
+    target: Option<ResumeTarget>,
+) -> Result<Vec<String>, String> {
+    if !agents.is_known(agent) {
+        return Err(format!("Unknown agent: {agent}."));
+    }
+    let mut words = target.map_or_else(Vec::new, |t| resume_args(agents, agent, t));
+    words.extend(mode.and_then(|m| mode_args(agents, agent, m)).unwrap_or_default());
+    Ok(words)
+}
+
 /// The argv that runs `line` in `profile`'s shell, the way an agent session does: PowerShell stays open after it,
 /// `cmd /k` stays open, and a POSIX shell runs it and then replaces itself with a login shell. No integration.
 pub(crate) fn line_argv(profile: &Profile, mut line: String) -> Vec<String> {
@@ -2499,6 +2515,28 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    /// #450: the words Resume on a live tab quotes for its shell are the ones "Copy resume command" puts after the
+    /// program, in the same order, for each supported harness, with and without a mode and a target.
+    #[test]
+    fn resume_words_are_the_copied_lines_words() {
+        let agents = Agents::shipped();
+        let bash = profile("bash", &["bash"], ShellFamily::Posix);
+        for agent in ["claude", "codex", "antigravity"] {
+            for mode in [None, Some(SessionMode::Plan)] {
+                for target in [None, Some(ResumeTarget::Session("abc-1")), Some(ResumeTarget::Last)] {
+                    let Ok(line) = resume_line(&bash, &agents, agent, Program::Name("h"), mode, target) else {
+                        continue;
+                    };
+                    let words = resume_words(&agents, agent, mode, target).unwrap();
+                    let mut want = vec!["h".to_string()];
+                    want.extend(words);
+                    assert_eq!(line, want.join(" "), "{agent} {mode:?} {target:?}");
+                }
+            }
+        }
+        assert!(resume_words(&agents, "nobody-known", None, None).is_err());
     }
 
     #[test]

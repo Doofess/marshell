@@ -136,6 +136,12 @@ pub fn endpoint_file(home: &Path) -> PathBuf {
     home.join("run").join("endpoint.json")
 }
 
+/// `<home>/run/input-<name>`: the one-shot file Marshell's typed line reaches a shell in (#450). `name` is new for each
+/// start, so one tab's file is never another's.
+pub fn input_file(home: &Path, name: &str) -> PathBuf {
+    home.join("run").join(format!("input-{name}"))
+}
+
 /// `<home>/settings.json`: how the app looks (theme, terminal colours and font).
 pub fn settings_file(home: &Path) -> PathBuf {
     home.join("settings.json")

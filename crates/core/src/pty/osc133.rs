@@ -34,6 +34,24 @@ pub enum Mark {
     /// nonce, so a shell whose integration never loads is not locked out of them. Comes once, ahead of the marks of the
     /// sequence that brought it.
     Attested,
+    /// The shell's answer to one of Marshell's input keys (#450): `ESC ] 633 ; Q ; <seq> ; <state> ; <nonce> ST`, with
+    /// the tab's nonce, from a shell that attests its marks. `seq` numbers the shell's answers, so a late one is never
+    /// taken for the next.
+    InputReply {
+        seq: u64,
+        state: String,
+    },
+}
+
+/// What an attested prompt said of Marshell's input keys (#450), in the properties before its A.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct InputOffer {
+    /// `MarshellInput=1`: the shell's binding is Marshell's.
+    ready: bool,
+    /// `MarshellInputSeq=<n>`: the last seq the shell answered with, so its next answer is `n + 1`.
+    seq: Option<u64>,
+    /// `MarshellInputWhy=<reason>`, with `MarshellInput=0`: why the keys aren't there.
+    why: Option<String>,
 }
 
 /// A directory report from a shell on another machine, decoded. Each part is what the remote shell sent, and only
@@ -90,6 +108,13 @@ const START_ATTESTED_PROMPT: &[u8] = b"633;A;";
 const START_ATTESTED_RUN: &[u8] = b"633;C;";
 const START_ATTESTED_DONE: &[u8] = b"633;D;";
 const START_ATTESTED_CWD: &[u8] = b"633;P;Cwd=";
+/// What the shell's next prompt says of Marshell's input keys (#450), and its answer to one of them.
+const START_INPUT: &[u8] = b"633;P;MarshellInput=";
+const START_INPUT_SEQ: &[u8] = b"633;P;MarshellInputSeq=";
+const START_INPUT_WHY: &[u8] = b"633;P;MarshellInputWhy=";
+const START_INPUT_REPLY: &[u8] = b"633;Q;";
+/// The longest state an input reply or reason carries: a word such as `no-buffer`.
+const MAX_INPUT_WORD: usize = 32;
 /// A mark is a few bytes; anything unterminated past this is not one of ours.
 const MAX_CARRY: usize = 128;
 /// A command line can be long, but a body past this is dropped.
@@ -133,6 +158,10 @@ pub struct Osc133Scanner {
     /// The program asked for bracketed paste (`ESC[?2004h`) since the latest attested A or C, and hasn't turned it off
     /// since (#411): readline asks for it each time it starts reading a line, just after its prompt.
     paste: bool,
+    /// The input properties read since the last attested A or C, which the next attested A takes (#450).
+    input_next: InputOffer,
+    /// What the latest attested A said of the input keys; cleared by an attested C.
+    input: InputOffer,
 }
 
 /// A CSI sequence's parameters and intermediates are a few bytes; one longer than this is no mode change of ours.
@@ -171,6 +200,23 @@ impl Osc133Scanner {
     /// never asks for it. Only `ESC[?…2004…h` and `l` are read, so a form it misses can only leave this false.
     pub fn paste_since_prompt(&self) -> bool {
         self.paste
+    }
+
+    /// The seq the shell last answered with, when its latest attested A offered Marshell's input keys
+    /// (`MarshellInput=1`, #450) and no attested C came since: its next answer must carry one more. `None` otherwise.
+    pub fn input_offer(&self) -> Option<u64> {
+        if self.state != ShellState::Prompt || !self.input.ready {
+            return None;
+        }
+        self.input.seq
+    }
+
+    /// Why the latest attested prompt said the input keys aren't there (`MarshellInputWhy`), as the shell said it.
+    pub fn input_refused(&self) -> Option<&str> {
+        if self.state != ShellState::Prompt || self.input.ready {
+            return None;
+        }
+        self.input.why.as_deref()
     }
 
     /// A CSI sequence ended with `last`: DECSET or DECRST naming mode 2004 sets or clears `paste`.
@@ -302,6 +348,8 @@ impl Osc133Scanner {
             if carry == nonce {
                 self.state = ShellState::Prompt;
                 self.paste = false;
+                // The properties since the last A or C are this prompt's; an A without them offers nothing.
+                self.input = std::mem::take(&mut self.input_next);
                 if let Some(code) = self.ended.take() {
                     marks.push(Mark::Finished(code));
                 }
@@ -313,8 +361,42 @@ impl Osc133Scanner {
                 self.paste = false;
                 self.ran = true;
                 self.ended = None;
+                self.input = InputOffer::default();
+                self.input_next = InputOffer::default();
                 marks.push(Mark::Executed);
             }
+        } else if start == START_INPUT || start == START_INPUT_SEQ || start == START_INPUT_WHY {
+            // #450: what the shell's next prompt says of Marshell's input keys. A malformed one leaves no offer.
+            let Some(value) = without_nonce(carry, nonce).and_then(|v| std::str::from_utf8(v).ok()) else {
+                return;
+            };
+            let next = &mut self.input_next;
+            if start == START_INPUT {
+                next.ready = value == "1";
+            } else if start == START_INPUT_SEQ {
+                next.seq = value.parse().ok();
+            } else if is_input_word(value) {
+                next.why = Some(value.to_string());
+            }
+        } else if start == START_INPUT_REPLY {
+            // #450: `<seq>;<state>;<nonce>`.
+            let Some((seq, state)) = without_nonce(carry, nonce)
+                .and_then(|v| std::str::from_utf8(v).ok())
+                .and_then(|v| v.split_once(';'))
+            else {
+                return;
+            };
+            let (Ok(seq), true) = (seq.parse::<u64>(), is_input_word(state)) else {
+                return;
+            };
+            // Every answer moves the seq on: a later query's answer carries more.
+            if self.input.seq.is_some_and(|last| last < seq) {
+                self.input.seq = Some(seq);
+            }
+            marks.push(Mark::InputReply {
+                seq,
+                state: state.to_string(),
+            });
         } else if start == START_ATTESTED_DONE {
             // The code is noted, not reported: only the A that follows ends the command.
             if let Some(code) = without_nonce(carry, nonce) {
@@ -352,6 +434,15 @@ impl Osc133Scanner {
             marks.extend(body.finish());
         }
     }
+}
+
+/// A state or reason in an input reply or property (#450): a short word of lower-case letters, digits and `-`.
+fn is_input_word(word: &str) -> bool {
+    !word.is_empty()
+        && word.len() <= MAX_INPUT_WORD
+        && word
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 /// `carry` up to its last `;` when what follows it is `nonce`, as VS Code's positional form puts it.
@@ -399,6 +490,10 @@ impl OscBody {
                     START_ATTESTED_RUN,
                     START_ATTESTED_DONE,
                     START_ATTESTED_CWD,
+                    START_INPUT,
+                    START_INPUT_SEQ,
+                    START_INPUT_WHY,
+                    START_INPUT_REPLY,
                 ];
                 if let Some(start) = starts.into_iter().find(|start| *start == prefix) {
                     *self = if start == START_NOTIFY {
@@ -421,6 +516,10 @@ impl OscBody {
                     START_ATTESTED_PROMPT,
                     START_ATTESTED_RUN,
                     START_ATTESTED_DONE,
+                    START_INPUT,
+                    START_INPUT_SEQ,
+                    START_INPUT_WHY,
+                    START_INPUT_REPLY,
                 ]
                 .contains(start)
                 {
@@ -1775,5 +1874,98 @@ mod tests {
         long.push(0x07);
         assert!(s.scan(&long).is_empty());
         assert_eq!(s.scan(b"\x1b]9;9;ok\x07"), [Mark::Cwd("ok".into())]);
+    }
+
+    /// A prompt that offers Marshell's input keys (#450): the attested properties before its A.
+    fn offering(seq: u64) -> String {
+        format!(
+            "{}{}{}",
+            mark("P;MarshellInput=1"),
+            mark(&format!("P;MarshellInputSeq={seq}")),
+            mark("A")
+        )
+    }
+
+    /// #450: a prompt offers the input keys only when the shell's binding is there, said with the tab's nonce in the
+    /// properties before its attested A. The offer belongs to that prompt: an attested C, or an A without it, ends it.
+    #[test]
+    fn the_input_offer_belongs_to_the_attested_prompt_that_carried_it() {
+        let mut s = switched();
+        assert_eq!(s.input_offer(), None);
+        assert_eq!(s.scan(offering(4).as_bytes()), [Mark::PromptStart]);
+        assert_eq!(s.input_offer(), Some(4));
+        // A command ends it, and the next prompt without the properties offers nothing.
+        s.scan(mark("C").as_bytes());
+        assert_eq!(s.input_offer(), None);
+        s.scan(mark("A").as_bytes());
+        assert_eq!(s.input_offer(), None);
+        s.scan(offering(7).as_bytes());
+        assert_eq!(s.input_offer(), Some(7));
+        s.scan(mark("A").as_bytes());
+        assert_eq!(s.input_offer(), None);
+        // A shell that says its binding isn't there offers nothing, and says why.
+        s.scan(
+            format!(
+                "{}{}{}",
+                mark("P;MarshellInput=0"),
+                mark("P;MarshellInputWhy=no-psreadline"),
+                mark("A")
+            )
+            .as_bytes(),
+        );
+        assert_eq!(s.input_offer(), None);
+        assert_eq!(s.input_refused(), Some("no-psreadline"));
+        s.scan(offering(1).as_bytes());
+        assert_eq!(s.input_refused(), None);
+    }
+
+    /// The properties count only with the tab's nonce, and only from a shell that attests: a program can't offer them.
+    #[test]
+    fn an_input_offer_without_the_nonce_is_nobodys() {
+        let mut s = switched();
+        let forged = format!(
+            "\x1b]633;P;MarshellInput=1\x1b\\\x1b]633;P;MarshellInput=1;deadbeef\x1b\\\x1b]633;P;MarshellInputSeq=2;x\x1b\\{}",
+            mark("A")
+        );
+        s.scan(forged.as_bytes());
+        assert_eq!(s.input_offer(), None);
+        // A tab whose shell hasn't attested yet takes none either, nor one without a nonce at all.
+        let mut s = Osc133Scanner::with_nonce(Some(NONCE.into()));
+        assert!(s.scan(mark("P;MarshellInput=1").as_bytes()).is_empty());
+        assert!(!s.attests());
+        let mut plain = Osc133Scanner::default();
+        assert!(plain.scan(offering(2).as_bytes()).is_empty());
+        assert_eq!(plain.input_offer(), None);
+    }
+
+    /// The shell's answer to an input key: `633;Q;<seq>;<state>;<nonce>`, at every cut. A reply without the nonce, or
+    /// one whose seq isn't a number, is nobody's. Every answer moves the seq the next one must beat.
+    #[test]
+    fn an_attested_input_reply_gives_its_seq_and_state() {
+        let reply = |seq: u64, state: &str| Mark::InputReply {
+            seq,
+            state: state.into(),
+        };
+        let bytes = format!("{}x{}", offering(4), mark("Q;5;ready"));
+        assert_split_attested(bytes.as_bytes(), &[Mark::PromptStart, reply(5, "ready")]);
+        let mut s = switched();
+        s.scan(offering(4).as_bytes());
+        assert_eq!(s.scan(mark("Q;5;no-buffer").as_bytes()), [reply(5, "no-buffer")]);
+        assert_eq!(s.input_offer(), Some(5));
+        // An older seq never moves it back.
+        assert_eq!(s.scan(mark("Q;3;ready").as_bytes()), [reply(3, "ready")]);
+        assert_eq!(s.input_offer(), Some(5));
+        for forged in [
+            "\x1b]633;Q;6;ready\x1b\\".to_string(),
+            "\x1b]633;Q;6;ready;deadbeef\x1b\\".to_string(),
+            mark("Q;x;ready"),
+            mark("Q;6"),
+            mark("Q;6;rea\x07dy"),
+        ] {
+            assert!(s.scan(forged.as_bytes()).is_empty(), "{forged:?}");
+        }
+        assert_eq!(s.input_offer(), Some(5));
+        // Without a nonce at all, a reply is ignored as every other 633 is.
+        assert!(Osc133Scanner::default().scan(mark("Q;1;ready").as_bytes()).is_empty());
     }
 }
