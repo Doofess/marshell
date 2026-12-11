@@ -4,13 +4,16 @@ import { displayPath, nameAndFolder, separatorFor, signedInTo } from "./displayP
 
 describe("signedInTo", () => {
   const reply = (kind: GithubReply["kind"]) => ({ kind }) as GithubReply;
-  it("is true once GitHub answered for the person's account", () => {
-    expect(signedInTo(reply("ready"))).toBe(true);
-    expect(signedInTo(reply("default_branch"))).toBe(true);
+  // Signed in means signed in through gh, not GitHub being reachable: each kind that comes from a signed-in gh counts, so the slash never flips while GitHub is down.
+  it.each(["ready", "default_branch", "unreachable", "not_found", "rate_limited"] as const)("is true for %s, which comes from a signed-in gh", (kind) => {
+    expect(signedInTo(reply(kind))).toBe(true);
   });
-  it("is false with no answer, no gh, a sign-in to do, or the setting off", () => {
+  it.each(["no_gh", "signed_out"] as const)("is false for %s: gh is missing or signed out", (kind) => {
+    expect(signedInTo(reply(kind))).toBe(false);
+  });
+  it.each(["off", "none"] as const)("is false for %s, which says nothing, and for no reply", (kind) => {
+    expect(signedInTo(reply(kind))).toBe(false);
     expect(signedInTo(null)).toBe(false);
-    for (const kind of ["off", "none", "no_gh", "signed_out"] as const) expect(signedInTo(reply(kind)), kind).toBe(false);
   });
 });
 

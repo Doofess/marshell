@@ -1,12 +1,22 @@
 import type { GithubReply } from "../../generated/GithubReply";
 
 /**
- * Whether the person is signed in to GitHub, as far as the pull request bar's reply says: GitHub answered for the account
- * (`ready`, or `default_branch`). With no reply, the setting off, no `gh` or a sign-in still to do, it is false. A reply that
- * only says GitHub could not be reached, or the repository was not found, says nothing either way, so it counts as not signed in.
+ * Whether the person is signed in to GitHub through `gh`, as the pull request bar's reply says. Every kind but four comes from a
+ * signed-in `gh` (`ready`, `default_branch`, and `unreachable`, `not_found` and `rate_limited`, which only say what GitHub then
+ * answered), so the slash never flips while GitHub is down. `no_gh` and `signed_out` mean not signed in; `off` and `none`, and no
+ * reply, say nothing, so they count as not.
  */
 export function signedInTo(reply: GithubReply | null): boolean {
-  return reply?.kind === "ready" || reply?.kind === "default_branch";
+  switch (reply?.kind) {
+    case "ready":
+    case "default_branch":
+    case "unreachable":
+    case "not_found":
+    case "rate_limited":
+      return true;
+    default:
+      return false;
+  }
 }
 
 /**
