@@ -2,14 +2,15 @@ import type { Meta, StoryObj } from "@storybook/react-vite";
 import { useState } from "react";
 import { ContextRing } from "../ContextRing/ContextRing";
 import { ThemePair } from "../../design/ThemePair";
-import { AUX_LABELS, GLYPHS, type AuxKind, type GlyphKind } from "./glyphs";
+import { AUX_LABELS, GLYPHS, drawsGlyph, type AuxKind, type DrawnKind, type GlyphKind } from "./glyphs";
 import { AuxGlyph, StatusGlyph } from "./StatusGlyph";
 import "../../design/specimen.css";
 
 const meta: Meta = { title: "Components/Status glyphs" };
 export default meta;
 
-const kinds = Object.keys(GLYPHS) as GlyphKind[];
+/** Idle draws no glyph (#495, ruled 2026-12-11): its words alone say it, so the set lists the kinds that have a shape. */
+const kinds = (Object.keys(GLYPHS) as GlyphKind[]).filter(drawsGlyph);
 
 export const Set: StoryObj = {
   render: () => (
@@ -64,7 +65,7 @@ export const MotionReplay: StoryObj = {
           Replay
         </button>
         <div key={n} style={{ display: "flex", gap: "var(--space-6)", marginBlockStart: "var(--space-3)", alignItems: "center" }}>
-          {(["working", "needs-permission", "needs-question", "done-unseen", "error"] as GlyphKind[]).map((k) => (
+          {(["working", "needs-permission", "needs-question", "done-unseen", "error"] as DrawnKind[]).map((k) => (
             <figure key={k} style={{ margin: 0, display: "grid", justifyItems: "center", gap: "var(--space-1)" }}>
               <StatusGlyph kind={k} />
               <figcaption style={{ fontSize: "var(--text-11)", color: "var(--text-3)" }}>{GLYPHS[k].label}</figcaption>

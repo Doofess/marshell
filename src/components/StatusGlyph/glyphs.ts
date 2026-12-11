@@ -11,6 +11,10 @@ export type GlyphKind =
   | "ended"
   | "limited"
   | "paused";
+/** The glyphs that are drawn: every status but Idle, whose hollow circle the owner removed on 2026-12-11 (#495). Idle keeps its words in `GLYPHS`. */
+export type DrawnKind = Exclude<GlyphKind, "idle">;
+/** Whether a status draws a glyph. An idle tab and a recognised harness's row ("none") draw none; the words still say Idle. */
+export const drawsGlyph = (status: GlyphKind | "none"): status is DrawnKind => status !== "idle" && status !== "none";
 export type AuxKind = "muted" | "elevated" | "caution";
 export type Motion = "pulse" | "bounce" | "draw" | "flash" | null;
 export type GlyphSpec = { label: string; motion: Motion; reduced: string | null };
