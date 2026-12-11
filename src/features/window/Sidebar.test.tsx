@@ -161,13 +161,13 @@ describe("Sidebar: the shell panel", () => {
   const withShell = (p: Partial<Parameters<typeof Sidebar>[0]> = {}) => html({ height: 880, shell: { cwd: "my-app" }, ...p });
   it("is not shown unless asked for, and then the grid has no extra row", () => {
     const h = html();
-    expect(h).not.toContain('aria-label="Shell"');
+    expect(h).not.toContain('aria-label="Sidebar Shell"');
     expect(h).not.toContain("data-shell");
   });
   it("sits between the session list and the footer", () => {
     const h = withShell();
-    expect(h.indexOf('role="listbox"')).toBeLessThan(h.indexOf('aria-label="Shell"'));
-    expect(h.indexOf('aria-label="Shell"')).toBeLessThan(h.indexOf("sidebar__footer"));
+    expect(h.indexOf('role="listbox"')).toBeLessThan(h.indexOf('aria-label="Sidebar Shell"'));
+    expect(h.indexOf('aria-label="Sidebar Shell"')).toBeLessThan(h.indexOf("sidebar__footer"));
     expect(h).toContain("data-shell");
   });
   it("gets exactly the height the layout gives it, so nothing in the sidebar is clipped", () => {

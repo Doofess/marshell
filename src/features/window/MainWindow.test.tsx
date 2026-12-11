@@ -196,9 +196,9 @@ describe("MainWindow: the shell panel in the sidebar", () => {
   const tall = { width: 1180, height: 880 } as const;
   it("is in the expanded sidebar by default, under the session list and above the footer", () => {
     const h = html(tall);
-    expect(h).toContain('aria-label="Shell"');
-    expect(h.indexOf('role="listbox"')).toBeLessThan(h.indexOf('aria-label="Shell"'));
-    expect(h.indexOf('aria-label="Shell"')).toBeLessThan(h.indexOf("sidebar__footer"));
+    expect(h).toContain('aria-label="Sidebar Shell"');
+    expect(h.indexOf('role="listbox"')).toBeLessThan(h.indexOf('aria-label="Sidebar Shell"'));
+    expect(h.indexOf('aria-label="Sidebar Shell"')).toBeLessThan(h.indexOf("sidebar__footer"));
   });
   it("is plain PowerShell on Windows, in the focused session's folder", () => {
     const sh = shellOf(html(tall));
@@ -217,18 +217,18 @@ describe("MainWindow: the shell panel in the sidebar", () => {
     expect(shellOf(html({ ...tall, os: "linux" }))).toContain("bash");
   });
   it("is not in the rail or in focus mode, where there is no room for it", () => {
-    expect(html({ layout: "rail" })).not.toContain('aria-label="Shell"');
-    expect(html({ layout: "focus", sidebarPref: "focus" })).not.toContain('aria-label="Shell"');
-    expect(html({ width: 940 })).not.toContain('aria-label="Shell"');
+    expect(html({ layout: "rail" })).not.toContain('aria-label="Sidebar Shell"');
+    expect(html({ layout: "focus", sidebarPref: "focus" })).not.toContain('aria-label="Sidebar Shell"');
+    expect(html({ width: 940 })).not.toContain('aria-label="Sidebar Shell"');
   });
   it("can be left out", () => {
-    expect(html({ ...tall, shell: false })).not.toContain('aria-label="Shell"');
+    expect(html({ ...tall, shell: false })).not.toContain('aria-label="Sidebar Shell"');
   });
   it("shows only its header when the user hid it", () => {
     const sh = shellOf(html({ ...tall, shellCollapsed: true }));
     expect(sh).toContain('data-collapsed="true"');
     expect(sh).not.toContain("scripted-terminal");
-    expect(sh).toContain('aria-label="Shell panel"');
+    expect(sh).toContain('aria-label="Sidebar Shell"');
   });
   it("hides itself in a window too short to leave the list two rows, when the lane takes its 40%", () => {
     const many = Array.from({ length: 12 }, (_, i) => ({ ...SCENARIO_REQUESTS[0]!, id: `r${i}`, waitingMs: 1000 + i }));
@@ -261,7 +261,7 @@ describe("MainWindow: the shell panel in the sidebar", () => {
     const live = { terminal: <div data-testid="live" /> };
     for (const p of [{ layout: "rail" as const }, { layout: "focus" as const, sidebarPref: "focus" as const }, { sidebarPref: "rail" as const }, { width: 940 }]) {
       const h = html({ ...tall, ...p, shell: live });
-      expect(h).not.toContain('aria-label="Shell"');
+      expect(h).not.toContain('aria-label="Sidebar Shell"');
       expect(h).not.toContain('data-testid="live"');
     }
   });
