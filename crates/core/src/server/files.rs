@@ -153,13 +153,13 @@ const INSTALLED_MEMORY: Duration = Duration::from_secs(5);
 /// Empty off Windows, and when `wsl.exe` is missing, fails or is too slow (it is then ended, so a hung WSL service
 /// doesn't leave one process behind per poll), so then no share opens.
 pub(crate) fn installed_distros() -> Vec<String> {
-    installed_distros_by(Instant::now() + LIST_WAIT).unwrap_or_default()
+    remembered(&INSTALLED, &Instant::now, None, ask_installed).unwrap_or_default()
 }
 
 /// `installed_distros`, or None when WSL's list is unknown: `wsl.exe -l -q` is missing, failed, or didn't answer by
 /// `deadline` (5 seconds at most). For a caller that tells an unknown list from no distro (#437's `follow`).
 pub(crate) fn installed_distros_by(deadline: Instant) -> Option<Vec<String>> {
-    remembered(&INSTALLED, &Instant::now, deadline, ask_installed)
+    remembered(&INSTALLED, &Instant::now, Some(deadline), ask_installed)
 }
 
 /// How long `wsl.exe -l -q` may take.
@@ -242,11 +242,11 @@ fn listed(output: Option<(i32, Vec<u8>)>) -> Listing {
 /// - An unknown list is stored as unknown, never as an empty one (#437's follow-up round), so `follow` still tells it
 ///   from "not installed" while the 5 seconds keep a hung WSL from being asked on every poll.
 /// - An unknown from an ask cut short by `deadline` isn't stored: it says nothing of WSL. With no time left, nothing is
-///   asked.
+///   asked. No deadline is the whole `LIST_WAIT`.
 fn remembered(
     cache: &Mutex<Option<(Instant, Listing)>>,
     now: &dyn Fn() -> Instant,
-    deadline: Instant,
+    deadline: Option<Instant>,
     fetch: impl FnOnce(Duration) -> Listing,
 ) -> Listing {
     if let Some((at, list)) = cache.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
@@ -254,7 +254,9 @@ fn remembered(
     {
         return list.clone();
     }
-    let wait = deadline.saturating_duration_since(now()).min(LIST_WAIT);
+    let wait = deadline.map_or(LIST_WAIT, |deadline| {
+        deadline.saturating_duration_since(now()).min(LIST_WAIT)
+    });
     if wait.is_zero() {
         return None;
     }
@@ -2238,7 +2240,7 @@ mod tests {
             asked.set(asked.get() + 1);
             Some(vec![format!("Ubuntu{}", asked.get())])
         };
-        let far = start + Duration::from_secs(60);
+        let far = Some(start + Duration::from_secs(60));
         let listed = |name: &str| Some(vec![name.to_string()]);
         assert_eq!(remembered(&cache, &|| start, far, fetch), listed("Ubuntu1"));
         let later = |secs| move || start + Duration::from_secs(secs);
@@ -2256,7 +2258,7 @@ mod tests {
     #[test]
     fn a_failed_distro_list_is_remembered_as_unknown_not_as_no_distro() {
         let start = Instant::now();
-        let far = start + Duration::from_secs(60);
+        let far = Some(start + Duration::from_secs(60));
         let later = |secs| move || start + Duration::from_secs(secs);
         let waits = std::cell::RefCell::new(Vec::new());
         let fails = |wait| {
@@ -2279,13 +2281,28 @@ mod tests {
         // An ask with 2 seconds left waits 2 seconds, and its failure isn't remembered.
         waits.borrow_mut().clear();
         let cache = Mutex::new(None);
-        let near = start + Duration::from_secs(2);
+        let near = Some(start + Duration::from_secs(2));
         assert_eq!(remembered(&cache, &|| start, near, fails), None);
         assert_eq!(
             remembered(&cache, &later(1), far, answers),
             Some(vec!["Ubuntu".to_string()])
         );
         assert_eq!(*waits.borrow(), [Duration::from_secs(2), LIST_WAIT]);
+    }
+
+    /// The side pane's own list (`installed_distros`) has the whole wait, on the real clock: its failure is remembered
+    /// too, so a hung WSL isn't asked again on every tree poll.
+    #[test]
+    fn the_side_panes_failed_distro_list_is_remembered() {
+        let cache = Mutex::new(None);
+        let asked = std::cell::Cell::new(0);
+        let fails = |_| {
+            asked.set(asked.get() + 1);
+            None
+        };
+        assert_eq!(remembered(&cache, &Instant::now, None, fails), None);
+        assert_eq!(remembered(&cache, &Instant::now, None, fails), None);
+        assert_eq!(asked.get(), 1);
     }
 
     /// A reader with a time budget (the reference note) gets the list WSL last gave, whatever its age, and never waits

@@ -1415,16 +1415,17 @@ mod tests {
     /// table and each `readlink` hop share it, and once it is spent the next question isn't asked: the distro is `Late`.
     #[test]
     fn every_question_shares_one_budget() {
-        fn past_the_budget() {
-            std::thread::sleep(Duration::from_millis(80));
+        // Each slow fake answers just after the deadline it was given, so the budget is spent however loaded the PC.
+        fn past(deadline: Instant) {
+            std::thread::sleep(deadline.saturating_duration_since(Instant::now()) + Duration::from_millis(10));
         }
-        let budget = Duration::from_millis(40);
+        let budget = Duration::from_secs(1);
         let late = |distro: &str| Err(Unfollowed::Late { distro: distro.into() });
         let path = share("/home/me/.claude/abc-1.jsonl");
         // An installed list that took the whole budget leaves none for the mount table.
         let mut slow_list = links();
-        slow_list.ask.installed = |_| {
-            past_the_budget();
+        slow_list.ask.installed = |deadline| {
+            past(deadline);
             installed()
         };
         assert_eq!(
@@ -1436,7 +1437,7 @@ mod tests {
         let mut slow_table = links();
         slow_table.ask.mounts = |distro, deadline| {
             let answer = mounts(distro, deadline);
-            past_the_budget();
+            past(deadline);
             answer
         };
         assert_eq!(
@@ -1447,7 +1448,7 @@ mod tests {
         // A budget already spent asks nothing at all, not even the installed list.
         ASKED.with_borrow_mut(Vec::clear);
         let spent = Instant::now();
-        past_the_budget();
+        past(spent);
         let lowercase = PathBuf::from(r"\\wsl.localhost\ubuntu\home\me\.claude\abc-1.jsonl");
         assert_eq!(
             super::follow(&lowercase, &never_listed(), spent, Caller::Click),
