@@ -3149,6 +3149,7 @@ export function LiveApp() {
       {review && (
         <ReviewSheet
           task={review.task}
+          tabId={review.tabId}
           changes={review.changes}
           agentName={reviewAgentName(infos.find((i) => i.tab_id === review.tabId))}
           api={reviewApi(review.endpoint, review.task.id)}

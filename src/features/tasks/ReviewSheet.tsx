@@ -2,10 +2,13 @@ import { useEffect, useEffectEvent, useId, useMemo, useReducer, useRef, useState
 import { DiffView } from "../../components/DiffView/DiffView";
 import { EmptyState } from "../../components/EmptyState/EmptyState";
 import { Page } from "../../components/Page/Page";
+import type { GithubReply } from "../../generated/GithubReply";
 import type { Task } from "../../generated/Task";
 import type { TaskChanges } from "../../generated/TaskChanges";
 import { useDialogFocus } from "../../lib/useDialogFocus";
 import { useCoverPage } from "../browser/pageCover";
+import { displayPath, separatorFor, signedInTo } from "../changes/displayPath";
+import { readReply } from "./reviewSlash";
 import type { MergePlan } from "../../generated/MergePlan";
 import type { RemovePlan } from "../../generated/RemovePlan";
 import { CommandList } from "./CommandList";
@@ -56,15 +59,15 @@ function subtitleOf(task: Task, changes: TaskChanges): string {
   return parts.join(" · ");
 }
 
-/** The right side of the changes step: the selected file's diff, or one sentence on why there is none to draw. */
-function FileDiff({ path, section, label }: { path: string; section: string | undefined; label: string }) {
+/** The right side of the changes step: the selected file's diff, or one sentence on why there is none to draw. `sep` writes the shown path only; the label keeps git's form. */
+function FileDiff({ path, section, label, sep }: { path: string; section: string | undefined; label: string; sep: string }) {
   // A section with no hunk (a rename with no edits, an empty new file) has nothing for the diff view to draw.
   const note = section === undefined ? "none" : (sectionNote(section) ?? (/^@@/m.test(section) ? null : "none"));
   if (section !== undefined && note === null) return <DiffView diff={section} label={label} expanded />;
   return (
     <div className="review__note">
       <p className="review__note-path" dir="auto">
-        {path}
+        {displayPath(path, sep)}
       </p>
       <p className="review__note-text">
         {note === "binary" ? "This is a binary file, so there is nothing to preview." : note === "large" ? "This file is too large to preview." : "There is no diff to show for this file."}
@@ -74,7 +77,7 @@ function FileDiff({ path, section, label }: { path: string; section: string | un
 }
 
 /** The changes step: the files beside the diff of the one chosen. */
-function ChangesStep({ changes, selected, dispatch }: { changes: TaskChanges; selected: number; dispatch: Dispatch<ReviewAction> }) {
+function ChangesStep({ changes, selected, dispatch, sep }: { changes: TaskChanges; selected: number; dispatch: Dispatch<ReviewAction>; sep: string }) {
   const base = useId();
   const list = useRef<HTMLDivElement>(null);
   const sections = useMemo(() => splitDiff(changes.diff), [changes.diff]);
@@ -103,13 +106,13 @@ function ChangesStep({ changes, selected, dispatch }: { changes: TaskChanges; se
             <div key={f.path} id={optionId(i)} role="option" aria-selected={i === index} className="review__file" data-selected={i === index || undefined} onClick={() => dispatch({ type: "select", index: i, count })}>
               <span className="review__status">{statusWord(f.status)}</span>
               <span className="review__path" dir="auto">
-                {f.path}
+                {displayPath(f.path, sep)}
               </span>
             </div>
           ))}
         </div>
         <div className="review__diff">
-          <FileDiff path={file.path} section={sections.find((s) => s.path === file.path)?.diff} label={`Changes to ${file.path}`} />
+          <FileDiff path={file.path} section={sections.find((s) => s.path === file.path)?.diff} label={`Changes to ${file.path}`} sep={sep} />
         </div>
       </div>
     </div>
@@ -252,6 +255,8 @@ export type ReviewViewProps = {
   conflictFiles?: string[];
   /** The display name of the task's running agent, or null when it has none: "Ask <name> to fix them" is shown only with a name. */
   agentName?: string | null;
+  /** The separator the changed files' paths are shown with (`separatorFor`). Shown only: the conflict prompt and the diff's label keep git's `/`. */
+  sep?: "/" | "\\";
   /** Gets the conflict prompt into the agent's prompt line; the sheet closes after it. */
   onAskAgent?: (text: string) => void;
   onClose?: () => void;
@@ -261,7 +266,7 @@ export type ReviewViewProps = {
  * The sheet drawn for a state: pure, so it renders in a test and in Storybook. Each step has its own buttons; while the core
  * works (merging, removing) they stay where they are but do nothing, and the sheet cannot be closed.
  */
-export function ReviewView({ task, changes, state, dispatch, merge = NO_MERGE, remove = NO_REMOVE, conflictFiles = [], agentName = null, onAskAgent, onClose }: ReviewViewProps) {
+export function ReviewView({ task, changes, state, dispatch, merge = NO_MERGE, remove = NO_REMOVE, conflictFiles = [], agentName = null, sep = "/", onAskAgent, onClose }: ReviewViewProps) {
   const { step } = state;
   const busy = isBusy(step);
   // aria-disabled, never `disabled`: the button that was pressed keeps focus while the core works or the commands load.
@@ -292,7 +297,7 @@ export function ReviewView({ task, changes, state, dispatch, merge = NO_MERGE, r
         )}
       </>
     );
-    body = <ChangesStep changes={changes} selected={state.selected} dispatch={dispatch} />;
+    body = <ChangesStep changes={changes} selected={state.selected} dispatch={dispatch} sep={sep} />;
   } else if (step === "merge" || step === "merging") {
     title = `Merge ${task.branch} into ${task.base_branch}`;
     subtitle = undefined;
@@ -358,6 +363,8 @@ export function ReviewView({ task, changes, state, dispatch, merge = NO_MERGE, r
 
 export type ReviewSheetProps = {
   task: Task;
+  /** The tab the task was opened from: the sheet asks the core what GitHub says about it, to write paths with git's `/` when the person is signed in. */
+  tabId: string;
   changes: TaskChanges;
   /** The display name of the task's running agent session, or null when it has none (a shell, or an agent that has exited). */
   agentName: string | null;
@@ -379,7 +386,7 @@ export type ReviewSheetProps = {
  * the current one: Merge and Remove are aria-disabled while a refetch is waiting or out. The core refuses if the task changed
  * after the plan was drawn; that reason is shown and the plan is asked for again.
  */
-export function ReviewSheet({ task, changes, agentName, api, onClose, onDone, onAskAgent }: ReviewSheetProps) {
+export function ReviewSheet({ task, tabId, changes, agentName, api, onClose, onDone, onAskAgent }: ReviewSheetProps) {
   const [state, dispatch] = useReducer(reviewReducer, task.folder_missing, initialReview);
   const { step } = state;
   const busy = isBusy(step);
@@ -405,6 +412,17 @@ export function ReviewSheet({ task, changes, agentName, api, onClose, onDone, on
       mounted.current = false;
     };
   }, []);
+
+  // What GitHub says about the tab, asked once when the sheet opens. Until it answers, or if it can't, the person counts as not signed in.
+  const [github, setGithub] = useState<GithubReply | null>(null);
+  useEffect(() => {
+    let live = true;
+    void readReply(tabId).then((r) => live && setGithub(r));
+    return () => {
+      live = false;
+    };
+  }, [tabId]);
+  const sep = separatorFor({ signedIn: signedInTo(github), folder: task.path });
 
   const send = (action: ReviewAction) => {
     if (action.type === "open") setRun(runOpened);
@@ -535,6 +553,7 @@ export function ReviewSheet({ task, changes, agentName, api, onClose, onDone, on
         remove={remove}
         conflictFiles={conflicts}
         agentName={agentName}
+        sep={sep}
         onAskAgent={onAskAgent}
         onClose={close}
       />
