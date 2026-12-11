@@ -68,7 +68,9 @@ fn own_agent_hooks(
 
 /// The harness, supported or recognised, the own agent `agent`'s program is (a preset that runs `grok`): the program word
 /// its process starts with, by the program names the harness tables give (`Agents::agent_of_exe`), as `own_agent_hooks`
-/// reads it. The delivery seam judges the own agent by it (#464). None for any other id.
+/// reads it, else by the recognised table's commands: Cursor CLI's Windows command `agent` names no program it runs as,
+/// and may be Grok Build's program (`docs/research/2026-12-07-recognised-official-install.md`, finding 3). The delivery
+/// seam judges the own agent by it (#464). None for any other id.
 fn own_agent_program(
     agents: &crate::agents::manifest::Agents,
     agent: &str,
@@ -78,7 +80,15 @@ fn own_agent_program(
         return None;
     }
     let (word, _) = program?;
-    crate::agents::manifest::Agents::shipped().agent_of_exe(&crate::profiles::detect::program_name(word))
+    let name = crate::profiles::detect::program_name(word);
+    crate::agents::manifest::Agents::shipped()
+        .agent_of_exe(&name)
+        .or_else(|| {
+            crate::agents::recognised::RECOGNISED
+                .iter()
+                .find(|r| r.commands.contains(&name.as_str()))
+                .map(|r| r.id.to_string())
+        })
 }
 
 /// The recognised harness `agent` names, if it does. One starts with its plain command: no mode, first prompt or resume.

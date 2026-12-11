@@ -846,7 +846,9 @@ async fn send_to_grok_or_cursor_on_windows_answers_copy_and_types_nothing() {
 
 /// #464: an own agent is judged by the program it runs, as #420 maps one to its harness. One whose program is Grok
 /// Build's is Grok Build's for `fill` and `/input` (refused) and, on Windows itself, for `send` (copied); one whose
-/// program is Qwen Code's is refused by `fill` and still typed into by `send`.
+/// program is Qwen Code's is refused by `fill` and still typed into by `send`. Cursor CLI's Windows command is `agent`,
+/// which no running program is named by (its `exe_names` hold only `cursor-agent`) and which may be Grok Build's
+/// program: an own agent whose command is `agent` is Cursor CLI's by the recognised table's commands.
 #[tokio::test]
 async fn an_own_agent_is_judged_by_the_harness_its_program_is() {
     let tmp = tempfile::tempdir().unwrap();
@@ -858,9 +860,14 @@ async fn an_own_agent_is_judged_by_the_harness_its_program_is() {
             "prompt": {"style": "flag", "flag": "--prompt"}, "continue": null, "modes": {},
         })
     };
+    let agents = [
+        own("my-grok", "grok"),
+        own("my-qwen", "qwen"),
+        own("my-cursor", "agent"),
+    ];
     std::fs::write(
         home.join("agents.json"),
-        serde_json::json!({"version": 1, "agents": [own("my-grok", "grok"), own("my-qwen", "qwen")]}).to_string(),
+        serde_json::json!({"version": 1, "agents": agents}).to_string(),
     )
     .unwrap();
     let st = agent_state(&home);
@@ -873,6 +880,18 @@ async fn an_own_agent_is_judged_by_the_harness_its_program_is() {
             send_answer(&app, &grok, "1", false).await,
             (StatusCode::OK, r#"{"paste_into":"Grok Build"}"#.into())
         );
+    }
+
+    let cursor = start_agent(&app, "my-cursor", tmp.path()).await;
+    types_nothing_into(&app, &st, &cursor, "my-cursor", "Cursor CLI").await;
+    if cfg!(windows) {
+        assert_eq!(
+            send_answer(&app, &cursor, "1", false).await,
+            (StatusCode::OK, r#"{"paste_into":"Cursor CLI"}"#.into())
+        );
+    }
+    if let Some(session) = st.remove_session(&cursor) {
+        session.force_kill();
     }
 
     let qwen = start_agent(&app, "my-qwen", tmp.path()).await;
