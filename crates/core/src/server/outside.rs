@@ -566,4 +566,115 @@ mod tests {
         }
         assert_eq!(fake::asked("commander"), 0);
     }
+
+    /// The sentence a conversation reached through a link to a network location is refused with (ruling 43 on #437).
+    const TO_NETWORK: &str =
+        "Marshell won't open this conversation: its file is reached through a link to a network location.";
+
+    /// An Ended Claude tab `t1` whose conversation ran in the fake distro, where `user`'s `~/.claude` is a Linux link to
+    /// a folder on a CIFS mount. No agent counts as installed, so a start a refusal missed still starts nothing.
+    fn ended_tab_on_a_share(user: &str) -> (AppState, tempfile::TempDir, tempfile::TempDir) {
+        use crate::history::follow::fake;
+        use marshell_protocol::api::{LayoutDoc, SavedTab};
+        fake::link_to_share(user);
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let tab = SavedTab {
+            tab_id: "t1".into(),
+            name: "Claude Code".into(),
+            agent: Some("claude".into()),
+            profile_id: "ps".into(),
+            cwd: work.path().to_string_lossy().into_owned(),
+            current_dir: None,
+            mode: None,
+            muted: false,
+            elevated: false,
+            preset: None,
+            harness: None,
+            named: None,
+        };
+        let layout = LayoutDoc {
+            tabs: vec![tab],
+            ..Default::default()
+        };
+        crate::layout::save(home.path(), &layout).unwrap();
+        let st = AppState::new(
+            "t".into(),
+            1,
+            Vec::new(),
+            home.path().to_path_buf(),
+            vec![profile("ps", ShellFamily::PowerShell, &["pwsh.exe"])],
+        )
+        .with_agent_check(|_| false)
+        .with_agent_path(|_| None)
+        .with_links(fake::links());
+        let body = serde_json::json!({
+            "hook_event_name": "SessionStart",
+            "session_id": "abc-1",
+            "transcript_path": fake::transcript(user, "abc-1"),
+            "cwd": format!("/home/{user}/proj"),
+        });
+        st.history()
+            .note_event("claude", "t1", None, &body, 1, Some(fake::DISTRO));
+        (st, home, work)
+    }
+
+    /// The review's Important 2 on `d13f2709`, with rulings 3 and 5 of 2026-12-11 on #437: Resume starts the distro
+    /// anyway, so it asks it where a Linux link on the transcript's way leads, and a link to a network mount is refused
+    /// with the network sentence. A Resume that stopped asking would start the conversation by id instead.
+    #[tokio::test]
+    async fn resume_asks_the_distro_and_refuses_a_link_to_a_network_mount() {
+        use crate::history::follow::fake;
+        let (st, _home, _work) = ended_tab_on_a_share("resume-route");
+        let req = crate::server::sessions::ResumeRequest { cols: 80, rows: 24 };
+        let refusal = match crate::server::sessions::resume_as(&st, "t1".into(), req, false).await {
+            Ok(_) => panic!("Resume started the tab"),
+            Err(refusal) => refusal.into_text(),
+        };
+        assert_eq!(refusal, TO_NETWORK);
+        assert_eq!(fake::asked("resume-route"), 1);
+    }
+
+    /// The same for Restart, which continues the conversation as Resume does.
+    #[tokio::test]
+    async fn restart_asks_the_distro_and_refuses_a_link_to_a_network_mount() {
+        use crate::history::follow::fake;
+        let (st, _home, _work) = ended_tab_on_a_share("restart-route");
+        let req = marshell_protocol::api::RestartRequest {
+            mode: SessionMode::Manual,
+            cols: 80,
+            rows: 24,
+        };
+        let refusal = match crate::server::sessions::restart_as(&st, "t1".into(), req, false).await {
+            Ok(_) => panic!("Restart started the tab"),
+            Err(refusal) => refusal.into_text(),
+        };
+        assert_eq!(refusal, TO_NETWORK);
+        assert_eq!(fake::asked("restart-route"), 1);
+    }
+
+    /// The same for "Open in system terminal", which starts the distro in a console.
+    #[tokio::test]
+    async fn open_outside_asks_the_distro_and_refuses_a_link_to_a_network_mount() {
+        use crate::history::follow::fake;
+        let (st, _home, _work) = ended_tab_on_a_share("open-route");
+        let resp = tab_open_outside(State(st.clone()), Path("t1".into())).await;
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["reason"], TO_NETWORK);
+        assert_eq!(fake::asked("open-route"), 1);
+    }
+
+    /// The same for the words Resume types on a live tab whose harness exited (`typing::resume_line`): its distro runs
+    /// already, so it asks it.
+    #[test]
+    fn the_typed_resume_line_asks_the_distro_and_refuses_a_link_to_a_network_mount() {
+        use crate::history::follow::fake;
+        let (st, _home, _work) = ended_tab_on_a_share("typed-route");
+        let info = st.registry().row("t1").unwrap();
+        assert_eq!(tab_resume_words(&st, &info), Err(TO_NETWORK.to_string()));
+        assert_eq!(fake::asked("typed-route"), 1);
+    }
 }

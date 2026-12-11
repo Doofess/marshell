@@ -652,7 +652,7 @@ impl AppState {
             wsl_mount_roots: Mutex::new(HashMap::new()),
             default_distro: crate::wsl::default_distro,
             drive_is_remote: attachments::drive_is_remote,
-            links: crate::history::follow::Links::REAL,
+            links: crate::history::follow::Links::DEFAULT,
             running_distros: running_distros_of_wsl,
             sampler: Mutex::new(crate::diagnostics::perf::Sampler::new()),
             previews: crate::diagnostics::export::Previews::default(),

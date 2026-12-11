@@ -1426,10 +1426,11 @@ fn linked_conversation(why: &super::files::LinkRefusal) -> &'static str {
     }
 }
 
-/// Whether `resume_session` may ask a WSL distro where a Linux link on the transcript's way leads (the owner's ruling 3
-/// of 2026-12-11 on #437). Resume, Restart and "Open in system terminal" start the distro anyway, so they ask it right
-/// before. Anything that only shows or copies a command never does: it takes the conversation behind such a link as
-/// there and shows the by-id command Resume will run (the owner's ruling of 2026-12-11, keeping #415's "the bar shows
+/// Whether `resume_session` may ask a WSL distro about the transcript's path: where a Linux link on its way leads, and
+/// what the file is mounted on (the owner's ruling 3 of 2026-12-11 on #437). Resume, Restart and "Open in system
+/// terminal" start the distro anyway, so they ask it right before. Anything that only shows or copies a command never
+/// does, and reads nothing on the distro's share: it takes a WSL conversation as there and shows the by-id command
+/// Resume will run (the owner's ruling of 2026-12-11, keeping #415's "the bar shows
 /// exactly what Resume runs"). Every other refusal of the file guard stands either way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Ask {
@@ -1503,17 +1504,17 @@ pub(super) fn resume_session(st: &AppState, ask: Ask, tab: &str, agent: Option<&
     }
     // The path came from a hook (ADR 0008): a link on its way that leads to a network share is refused before
     // `is_file` would follow it. Nothing starts in its place, not even a blank conversation: the refusal says why.
-    // A WSL distro's Linux link on the way is followed where its distro says it leads, when `ask` lets it be asked,
-    // and the file is looked for there. Unasked, the conversation is taken as there: the command shown is the by-id one
-    // Resume will run, and Resume's own check refuses at the click if the link then fails.
+    // A WSL path is checked by asking its distro, when `ask` lets it be asked: where a Linux link on the way leads, and
+    // what the file itself is mounted on (ruling 3 of 2026-12-11 on #437), and the file is looked for there. Unasked,
+    // nothing on the share is read, not even whether the file is there, and the conversation is taken as there: the
+    // command shown is the by-id one Resume will run, and Resume's own check refuses at the click if the path then fails.
+    use crate::history::follow::Unfollowed;
     let may_ask = |_: &str| ask == Ask::Distro;
     let transcript =
         match crate::history::follow::follow(std::path::Path::new(&meta.transcript_path), &st.links(), &may_ask) {
             Ok(transcript) => transcript,
-            Err(super::files::LinkRefusal::LinuxLink { .. }) if ask == Ask::Never => {
-                return Ok(Resume::Session(meta.session_id));
-            }
-            Err(why) => return Err(linked_conversation(&why)),
+            Err(Unfollowed::Unasked { .. }) => return Ok(Resume::Session(meta.session_id)),
+            Err(Unfollowed::Refused(why)) => return Err(linked_conversation(&why)),
         };
     if transcript.is_file() {
         return Ok(Resume::Session(meta.session_id));
@@ -2268,8 +2269,18 @@ mod tests {
     /// row fell back to `--continue` and could resume another conversation in the same folder.
     #[test]
     fn resume_session_accepts_a_wsl_row() {
+        use crate::history::follow::{DistroAsk, Links};
         let home = tempfile::tempdir().unwrap();
-        let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new());
+        // WSL lists no such distro, so nothing serves its share and no distro is asked about the file's mount.
+        let not_installed = Links {
+            ask: DistroAsk {
+                installed: Vec::new,
+                ..Links::DEFAULT.ask
+            },
+            ..Links::DEFAULT
+        };
+        let st =
+            AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new()).with_links(not_installed);
         let body = serde_json::json!({
             "hook_event_name": "SessionStart",
             "session_id": "abc-1",

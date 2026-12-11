@@ -176,7 +176,7 @@ impl History {
             settle: Mutex::new(SETTLE),
             hurry: AtomicBool::new(false),
             casts: CastCache::default(),
-            links: super::follow::Links::REAL,
+            links: super::follow::Links::DEFAULT,
             running_distros: crate::wsl::running_recent,
         }
     }
@@ -932,12 +932,14 @@ impl History {
             return Ok(None);
         }
         let reported = Path::new(&meta.transcript_path);
-        let source = super::follow::follow(reported, &self.links, &is_running).map_err(|why| {
-            anyhow::anyhow!(
+        let source = match super::follow::follow(reported, &self.links, &is_running) {
+            Ok(source) => source,
+            Err(super::follow::Unfollowed::Unasked { .. }) => return Ok(None),
+            Err(super::follow::Unfollowed::Refused(why)) => anyhow::bail!(
                 "{} passes through a link Marshell won't follow ({why:?})",
                 reported.display()
-            )
-        })?;
+            ),
+        };
         archive::copy_from(&self.home, meta, &source).map(Some)
     }
 
@@ -2308,7 +2310,7 @@ mod tests {
             std::fs::write(dir.join("b.jsonl.zst"), b"").unwrap();
         }
         // The pass's own walk, the file guard's, asking no distro.
-        let real = |p: &Path| super::super::follow::follow(p, &super::super::follow::Links::REAL, &|_| false).ok();
+        let real = |p: &Path| super::super::follow::follow(p, &super::super::follow::Links::DEFAULT, &|_| false).ok();
         // In a plain folder both are found; Windows follows the chain, so without the guard they would be there too.
         assert_eq!(
             pass_source("claude", &plain.path().join("a.jsonl"), &real),
