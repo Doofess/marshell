@@ -862,6 +862,9 @@ describe("LiveApp: the Files panel's wiring", () => {
   it("pastes a tree's path the way a drop on a terminal does", () => {
     expect(source).toContain("return pasteInto(target.tabId, paths);");
     expect(source).toContain("onPaste={(path) => void pasteInto(owner.tabId!, [path])}");
+    // A WSL tab can skip files: only the typed ones are counted, and each skipped one says why (#467).
+    expect(source).toContain("skipped = (await pastePaths(ep, tabId, paths))?.skipped ?? [];");
+    expect(source).toContain("announce(pasteNotice(paths, skipped, delivery.name));");
     // The path bar starts a file under the home folder at `~` (6r-2 decision 7).
     expect(source).toContain("home={home}");
   });

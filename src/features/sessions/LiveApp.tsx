@@ -31,6 +31,8 @@ import { copyRecordingPath } from "./recording";
 import { addFailure, clipboardText, deliveryFor, noticeFor, type Delivery } from "../regions/deliver";
 import { regionText } from "../regions/region";
 import { pasteAttachment, pastePaths, saveAttachment } from "../regions/regionsApi";
+import { pasteNotice } from "../regions/pasteNotice";
+import type { SkippedPath } from "../../generated/SkippedPath";
 import { toPng } from "../regions/imagePaste";
 import { CAPTURE_CANCELLED_NOTICE, CAPTURE_WAIT_NOTICE, cancelCapture, captureFailure, captureRefusal, captureScreenRegion, readClipboardImage, watchFocusCancel } from "../capture/capture";
 import { deliveryTo, type DropTarget } from "../drop/dropTarget";
@@ -1434,12 +1436,14 @@ export function LiveApp() {
     const delivery = ep ? deliveryTo(tabId, stateRef.current.rows, panelIdRef.current) : null;
     if (!ep || !delivery) return announce("No terminal to add it to.");
     if (delivery.refused !== undefined) return announce(delivery.refused);
+    let skipped: SkippedPath[] = [];
     try {
-      await pastePaths(ep, tabId, paths);
+      // A WSL tab can't open some files; the core types the rest and answers which it left out and why.
+      skipped = (await pastePaths(ep, tabId, paths))?.skipped ?? [];
     } catch (e) {
       return announce(`Couldn't paste the path: ${addFailure(e)}`);
     }
-    announce(paths.length === 1 ? `Pasted ${lastSegment(paths[0] ?? "")} into ${delivery.name}.` : `Pasted ${paths.length} paths into ${delivery.name}.`);
+    announce(pasteNotice(paths, skipped, delivery.name));
     focusDelivered(tabId, delivery);
   };
   const focusDelivered = (tabId: string, delivery: { name: string; panel?: true }) => {

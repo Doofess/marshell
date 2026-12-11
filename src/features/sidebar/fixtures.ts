@@ -91,7 +91,7 @@ export const FIXTURES: RowModel[] = [
     branch: "feat/v2-schema",
     agent: "generic",
     status: "stuck",
-    phrase: "Same command 9× in 4 min",
+    phrase: "Same Command 9× in 4 Min",
     contextPct: 88,
   },
   { id: "paused", name: "migration", project: "my-app", projectKey: "my-app", branch: "main", agent: "claude", status: "paused", phrase: "" },
@@ -103,7 +103,7 @@ export const FIXTURES: RowModel[] = [
     branch: "develop",
     agent: "codex",
     status: "limited",
-    phrase: "Status limited · set up",
+    phrase: "Status Limited · Set Up",
   },
   {
     id: "muted",
