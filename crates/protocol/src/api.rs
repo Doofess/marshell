@@ -1003,8 +1003,8 @@ pub struct InputRequest {
     pub text: String,
 }
 
-/// POST /v1/sessions/{tab}/fill body: text for the session's prompt line. Like `InputRequest`, it never presses
-/// Enter, and it refuses every control character, so the text can't submit itself.
+/// POST /v1/sessions/{tab}/fill and /send body: text for the session's prompt line. Like `InputRequest`, it never
+/// presses Enter, and it refuses every control character, so the text can't submit itself.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct FillRequest {

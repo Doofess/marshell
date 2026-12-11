@@ -1,7 +1,8 @@
-//! `POST /v1/sessions/{tab}/fill`: puts text on a session's prompt line, for the `marshell` CLI. Like `/input` it
-//! never presses Enter (SCOPE.md "Never") and refuses every control character. Unlike `/input` it caps the text
-//! at 4000 characters, and with `wait` it holds the text back until the agent is ready for it. It never types into a
-//! recognised harness, whose menus Marshell can't see (`delivery`).
+//! `POST /v1/sessions/{tab}/fill` and `/send`: put text on a session's prompt line. Like `/input` they never press
+//! Enter (SCOPE.md "Never") and refuse every control character. Unlike `/input` they cap the text at 4000 characters,
+//! and with `wait` they hold the text back until the agent is ready for it. `fill` never types into a recognised
+//! harness, whose menus Marshell can't see (`delivery`). `send` is the `marshell` CLI's, for what the person sends: it
+//! types into one, but where the seam says copy (`sent_delivery`) it answers where to paste instead.
 
 use super::AppState;
 use super::delivery::{Delivery, class, delivery, harness_in_front, platform_of, sent_delivery};
