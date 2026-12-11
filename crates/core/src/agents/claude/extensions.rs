@@ -1321,6 +1321,29 @@ mod tests {
         (r, proj)
     }
 
+    /// The paths each list `names` keeps was stamped with, beside whether that list is keyed by a project.
+    /// `Files::json` stamps every file it is asked about before it reads it, so a path here was read or looked for.
+    fn stamped(names: &McpNames) -> Vec<(bool, PathBuf)> {
+        let lists = names.0.lock().unwrap();
+        lists
+            .iter()
+            .flat_map(|(key, list)| list.stamps.iter().map(|(path, _)| (key.3.is_some(), path.clone())))
+            .collect()
+    }
+
+    /// Asserts that the lists `names` keeps under no project hold a stamp, and that none of them is of a path in `proj`.
+    fn read_nothing_in(names: &McpNames, proj: &Path) {
+        let without: Vec<PathBuf> = stamped(names)
+            .into_iter()
+            .filter(|(keyed, _)| !keyed)
+            .map(|(_, path)| path)
+            .collect();
+        assert!(!without.is_empty(), "no list was kept under no project");
+        for path in without {
+            assert!(!path.starts_with(proj), "{} was read or stamped", path.display());
+        }
+    }
+
     // #502: a hook's `cwd` that leads through a link to a network location (a junction to `\\host\share`, or a link to
     // a mapped network drive) is never read: Windows would connect to the host and send the person's credentials
     // (ADR 0008). Once the file guard's walk refuses, the names are those found without the project, the user's own
@@ -1343,6 +1366,9 @@ mod tests {
             Some("usr")
         );
         assert!(asked.get() > 0, "the walk was never asked");
+        // No file in the folder was read or stamped, and no list was kept under it.
+        read_nothing_in(&names, &proj);
+        assert!(stamped(&names).iter().all(|(keyed, _)| !keyed));
         // The same folder, when the walk lets it through, is read.
         assert_eq!(
             McpNames::default()
@@ -1368,6 +1394,8 @@ mod tests {
             names.name_with(&r, Some(&proj), "mcp__docs_site__search", &|_| true),
             None
         );
+        // The refused call read under no project: no file in the folder was read or stamped for it.
+        read_nothing_in(&names, &proj);
     }
 
     // #502: the walk is asked about each file the project is read from, so a link on the way to any one of them (a
@@ -1380,12 +1408,15 @@ mod tests {
             proj.join(".claude").join("settings.json"),
             proj.join(".mcp.json"),
         ] {
+            let names = McpNames::default();
             assert_eq!(
-                McpNames::default().name_with(&r, Some(&proj), "mcp__docs_site__search", &|path| path == file),
+                names.name_with(&r, Some(&proj), "mcp__docs_site__search", &|path| path == file),
                 None,
                 "{} was not walked",
                 file.display()
             );
+            read_nothing_in(&names, &proj);
+            assert!(stamped(&names).iter().all(|(keyed, _)| !keyed));
         }
     }
 
