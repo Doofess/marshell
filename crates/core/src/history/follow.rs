@@ -82,6 +82,22 @@ pub(crate) const SHORT_WAIT: Duration = Duration::from_secs(8);
 /// boot, and a click refused too soon only makes the person click again.
 pub(crate) const CLICK_WAIT: Duration = Duration::from_secs(30);
 
+/// The most `wsl.exe -l --running` may take, as for the other WSL calls (`wsl::LIST_TIMEOUT`).
+pub(crate) const RUNNING_LIST_WAIT: Duration = Duration::from_secs(8);
+
+/// The WSL distros that run now (`wsl.exe -l --running`, which starts none), asked afresh, within the time left until
+/// `deadline` and at most `RUNNING_LIST_WAIT`. Empty when no time is left, and then `wsl.exe` isn't started (the lead's
+/// follow-up round on #437: a quiet caller's running-list checks share its deadline).
+pub(crate) fn running_by(deadline: Instant) -> Vec<String> {
+    let wait = deadline
+        .saturating_duration_since(Instant::now())
+        .min(RUNNING_LIST_WAIT);
+    if wait.is_zero() {
+        return Vec::new();
+    }
+    crate::wsl::list_running(wait)
+}
+
 /// Runs `args` in `distro` with no shell (`--exec`), through the bounded runner, which ends `wsl.exe` at `deadline` or
 /// when it prints more than `max_bytes`. A deadline already past is `Late`, and `wsl.exe` isn't started.
 fn ask_distro(distro: &str, args: &[&str], deadline: Instant, max_bytes: usize) -> Answer {
@@ -185,8 +201,9 @@ pub(crate) enum Caller<'a> {
     /// installed list is unknown it asks the distro directly (#437's follow-up round).
     Click,
     /// What starts nothing (background work, the shown command): it reads and asks only when this says so right before
-    /// each, and nothing while the installed list is unknown, as for a stopped distro.
-    Quiet(&'a dyn Fn(&str) -> bool),
+    /// each, and nothing while the installed list is unknown, as for a stopped distro. The check is told when it must
+    /// have answered (`running_by`).
+    Quiet(&'a dyn Fn(&str, Instant) -> bool),
 }
 
 /// The path `path` leads to once each Linux link on its way is followed and each WSL path is placed by what its distro
@@ -311,10 +328,13 @@ struct Asker<'a> {
 }
 
 impl Asker<'_> {
+    /// Whether `distro`'s share may be read and the distro asked now: only before the deadline (the reviewer's
+    /// Important on `22ccc67c`, #437), and for a quiet caller only when its check, told that same deadline, says so.
     fn may(&self, distro: &str) -> Result<(), Unfollowed> {
+        self.in_time(distro)?;
         match self.caller {
             Caller::Click => Ok(()),
-            Caller::Quiet(may_ask) if may_ask(distro) => Ok(()),
+            Caller::Quiet(may_ask) if may_ask(distro, self.deadline) => Ok(()),
             Caller::Quiet(_) => Err(Self::unasked(distro)),
         }
     }
@@ -443,9 +463,11 @@ impl Asker<'_> {
     }
 }
 
-/// A name WSL could list as a distro's: ASCII letters, digits, `.`, `_` and `-`, and not starting with `-`, so it never
-/// reads as an option of `wsl.exe`. Reason: while the installed list is unknown the path's own spelling is passed to
-/// `wsl.exe -d`, and the path came from a hook.
+/// A name WSL could list as a distro's: ASCII letters, digits, `.`, `_` and `-`, WSL's own rule for a name it installs
+/// or imports (`^[a-zA-Z0-9._-]{1,256}$`, `LxssUserSessionImpl::s_ValidateDistroName` in microsoft/WSL's
+/// `src/windows/service/exe/LxssUserSession.cpp`, commit f39f5134), and not starting with `-`, so it never reads as an
+/// option of `wsl.exe`. Reason: while the installed list is unknown the path's own spelling is passed to `wsl.exe -d`,
+/// and the path came from a hook.
 fn listable_name(name: &str) -> bool {
     !name.is_empty()
         && !name.starts_with('-')
@@ -973,7 +995,12 @@ mod tests {
     /// `super::follow` for work that asks a distro only when `may_ask` says so, its questions waiting `CLICK_WAIT` in
     /// all. A test of the wait calls `super::follow`; a click's own answers are `click`'s.
     fn follow(path: &Path, links: &Links, may_ask: &dyn Fn(&str) -> bool) -> Result<PathBuf, Unfollowed> {
-        super::follow(path, links, Instant::now() + CLICK_WAIT, Caller::Quiet(may_ask))
+        super::follow(
+            path,
+            links,
+            Instant::now() + CLICK_WAIT,
+            Caller::Quiet(&|distro, _| may_ask(distro)),
+        )
     }
 
     /// `super::follow` as a click asks.
@@ -1433,7 +1460,7 @@ mod tests {
             late("Ubuntu")
         );
         assert!(asked().is_empty(), "{:?}", asked());
-        // A mount table that took it leaves none for the link.
+        // A mount table that took it leaves none for the link, nor for reading the share.
         let mut slow_table = links();
         slow_table.ask.mounts = |distro, deadline| {
             let answer = mounts(distro, deadline);
@@ -1444,7 +1471,7 @@ mod tests {
             super::follow(&path, &slow_table, Instant::now() + budget, Caller::Click),
             late("Ubuntu")
         );
-        assert_eq!(asked(), ["mountinfo Ubuntu", "walk /home/me/.claude/abc-1.jsonl"]);
+        assert_eq!(asked(), ["mountinfo Ubuntu"]);
         // A budget already spent asks nothing at all, not even the installed list.
         ASKED.with_borrow_mut(Vec::clear);
         let spent = Instant::now();
@@ -1453,6 +1480,55 @@ mod tests {
         assert_eq!(
             super::follow(&lowercase, &never_listed(), spent, Caller::Click),
             late("ubuntu")
+        );
+        assert!(asked().is_empty(), "{:?}", asked());
+    }
+
+    /// The reviewer's Important on `22ccc67c` (#437): a quiet caller's own check, whether the distro runs (`wsl.exe -l
+    /// --running`), is a question too. Each is told the one deadline `follow` was, so the running list waits only the
+    /// time left.
+    #[test]
+    fn a_quiet_check_is_told_the_one_deadline() {
+        thread_local! {
+            static TOLD: RefCell<Vec<Instant>> = const { RefCell::new(Vec::new()) };
+        }
+        let runs = |_: &str, by: Instant| {
+            TOLD.with_borrow_mut(|told| told.push(by));
+            true
+        };
+        let deadline = Instant::now() + SHORT_WAIT;
+        let got = super::follow(
+            &share("/home/me/.claude/abc-1.jsonl"),
+            &links(),
+            deadline,
+            Caller::Quiet(&runs),
+        );
+        assert_eq!(got, Ok(share("/home/me/dotfiles/claude/abc-1.jsonl")));
+        let told = TOLD.with_borrow(Clone::clone);
+        assert!(told.len() >= 4, "{told:?}");
+        assert!(told.iter().all(|by| *by == deadline), "{deadline:?}: {told:?}");
+    }
+
+    /// The same: once the deadline has passed, a quiet caller's check isn't made at all, and the distro is `Late`.
+    #[test]
+    fn a_quiet_check_is_never_made_past_the_deadline() {
+        let mut slow_list = links();
+        slow_list.ask.installed = |deadline| {
+            std::thread::sleep(deadline.saturating_duration_since(Instant::now()) + Duration::from_millis(10));
+            installed()
+        };
+        let never = |_: &str, _: Instant| -> bool { panic!("the running list was asked past the deadline") };
+        let got = super::follow(
+            &share("/home/me/.claude/abc-1.jsonl"),
+            &slow_list,
+            Instant::now() + Duration::from_millis(200),
+            Caller::Quiet(&never),
+        );
+        assert_eq!(
+            got,
+            Err(Unfollowed::Late {
+                distro: "Ubuntu".into()
+            })
         );
         assert!(asked().is_empty(), "{:?}", asked());
     }

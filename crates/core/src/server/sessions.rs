@@ -1589,8 +1589,9 @@ pub(super) fn resume_session(st: &AppState, ask: Ask, tab: &str, agent: Option<&
     // the conversation is taken as there: the command shown is the by-id one Resume will run, and Resume's own check
     // refuses at the click if the path then fails.
     use crate::history::follow::{Caller, Unfollowed};
-    let runs = |distro: &str| {
-        (st.0.running_distros)()
+    // Listed within the time the check has left (#437's follow-up round).
+    let runs = |distro: &str, by: std::time::Instant| {
+        st.running_until(by)
             .iter()
             .any(|name| name.eq_ignore_ascii_case(distro))
     };
@@ -2486,6 +2487,49 @@ mod tests {
             resume_session(&st, Ask::Distro, "t1", Some("claude")),
             Err("Marshell won't open this conversation: NoSuchDistro6k didn't answer in time. Try again.".into())
         );
+    }
+
+    /// The reviewer's Important on `22ccc67c` (#437): what only shows the command lists the running distros within its
+    /// own short wait. Every running-list check it makes is told the one deadline, `SHORT_WAIT` from the start.
+    #[test]
+    fn the_shown_command_lists_running_distros_within_its_one_deadline() {
+        use crate::history::follow::{SHORT_WAIT, fake};
+        use std::time::Instant;
+        thread_local! {
+            static TOLD: std::cell::RefCell<Vec<Instant>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let dotfiles = work.path().join("dotfiles").join("claude");
+        let file = dotfiles.join("projects").join("-home-shown-proj").join("abc-1.jsonl");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "{}\n").unwrap();
+        fake::link_to("shown", &dotfiles);
+        let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new())
+            .with_links(fake::links())
+            .with_running_by(|by| {
+                TOLD.with_borrow_mut(|told| told.push(by));
+                vec![fake::DISTRO.into()]
+            });
+        let body = serde_json::json!({
+            "hook_event_name": "SessionStart",
+            "session_id": "abc-1",
+            "transcript_path": fake::transcript("shown", "abc-1"),
+            "cwd": "/home/shown/proj",
+        });
+        st.history()
+            .note_event("claude", "t1", None, &body, 1, Some(fake::DISTRO));
+        let start = Instant::now();
+        assert_eq!(
+            resume_session(&st, Ask::IfRunning, "t1", Some("claude")),
+            Ok(Resume::Session("abc-1".into()))
+        );
+        let end = Instant::now();
+        assert_eq!(fake::asked("shown"), 1);
+        let told = TOLD.with_borrow(Clone::clone);
+        assert!(told.len() >= 4, "{told:?}");
+        assert!(told.iter().all(|by| *by == told[0]), "{told:?}");
+        assert!(start + SHORT_WAIT <= told[0] && told[0] <= end + SHORT_WAIT, "{told:?}");
     }
 
     /// Ruling 3 of issuecomment-7624903659 on #437: a transcript stored straight on a network location, with no link on
