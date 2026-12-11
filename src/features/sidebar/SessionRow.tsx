@@ -1,5 +1,6 @@
 import { AgentMark } from "../../components/AgentMark/AgentMark";
 import { AuxGlyph, StatusGlyph } from "../../components/StatusGlyph/StatusGlyph";
+import { drawsGlyph } from "../../components/StatusGlyph/glyphs";
 import { ContextRing } from "../../components/ContextRing/ContextRing";
 import type { PointerEventHandler } from "react";
 import { RenameBox } from "./RenameBox";
@@ -176,7 +177,7 @@ export function SessionRow({
           {caution && <AuxGlyph kind="caution" label={caution} />}
           {row.muted && <AuxGlyph kind="muted" />}
           {/* A working session shows as its vendor mark moving, so it needs no glyph. */}
-          {row.status !== "working" && row.status !== "none" && <StatusGlyph kind={row.status} muted={row.muted} marked={row.marked} />}
+          {row.status !== "working" && drawsGlyph(row.status) && <StatusGlyph kind={row.status} muted={row.muted} marked={row.marked} />}
           {time !== undefined && <> <span className="session-row__time">{formatAge(time)}</span></>}
           <ContextRing pct={row.contextPct} />
         </span>

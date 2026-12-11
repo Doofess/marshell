@@ -86,3 +86,13 @@ describe("AllSessionsMenu: a recognised harness has no status", () => {
     expect(h).not.toMatch(/Grok, /);
   });
 });
+
+describe("AllSessionsMenu: an idle tab draws no status glyph (#495)", () => {
+  it("keeps the glyph's column empty so the names line up, and its name still says Idle", () => {
+    const row = { id: "r1", name: "api", project: "my-app", projectKey: "my-app", agent: "claude", status: "idle", phrase: "Idle" } as const;
+    const h = renderToStaticMarkup(<AllSessionsMenu rows={[row]} />);
+    expect(h).not.toContain("status-glyph");
+    expect(h).toContain("all-sessions__no-status");
+    expect(h).toContain("Claude, Idle.");
+  });
+});

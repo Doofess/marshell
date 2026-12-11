@@ -1,19 +1,26 @@
 import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { AUX_LABELS, GLYPHS, type AuxKind, type GlyphKind } from "./glyphs";
+import { AUX_LABELS, GLYPHS, drawsGlyph, type AuxKind, type DrawnKind, type GlyphKind } from "./glyphs";
 import { AuxGlyph, StatusGlyph } from "./StatusGlyph";
 
-const kinds = Object.keys(GLYPHS) as GlyphKind[];
+const all = Object.keys(GLYPHS) as GlyphKind[];
+const kinds = all.filter(drawsGlyph) as DrawnKind[];
 
 describe("glyph registry", () => {
+  it("draws no glyph for Idle (the owner removed the hollow circle on 2026-12-11) or for a row with no status, and a glyph for every other state", () => {
+    expect(drawsGlyph("idle")).toBe(false);
+    expect(drawsGlyph("none")).toBe(false);
+    expect(all.filter((k) => !drawsGlyph(k))).toEqual(["idle"]);
+    expect(GLYPHS.idle.label).toBe("Idle");
+  });
   it("covers the ten row states and the manual CLI's still \"running\"", () => {
-    expect(kinds.sort()).toEqual(
+    expect([...all].sort()).toEqual(
       ["done-seen", "done-unseen", "ended", "error", "idle", "limited", "needs-permission", "needs-question", "paused", "running", "stuck", "working"],
     );
   });
   it("every motion has a reduced form", () => {
-    for (const k of kinds) {
+    for (const k of all) {
       const g = GLYPHS[k];
       if (g.motion) expect(g.reduced, k).toBeTruthy();
     }
@@ -21,10 +28,10 @@ describe("glyph registry", () => {
   it("says Done for both checks and never \"unseen\": the word is unread, and it is the row's, not the glyph's", () => {
     expect(GLYPHS["done-unseen"].label).toBe("Done");
     expect(GLYPHS["done-seen"].label).toBe("Done");
-    for (const k of kinds) expect(`${GLYPHS[k].label} ${GLYPHS[k].reduced ?? ""}`, k).not.toMatch(/unseen/i);
+    for (const k of all) expect(`${GLYPHS[k].label} ${GLYPHS[k].reduced ?? ""}`, k).not.toMatch(/unseen/i);
   });
   it("labels are sentence case words, not empty", () => {
-    for (const k of kinds) expect(GLYPHS[k].label, k).toMatch(/^[A-Z][a-z ,:]+$/);
+    for (const k of all) expect(GLYPHS[k].label, k).toMatch(/^[A-Z][a-z ,:]+$/);
   });
 });
 
@@ -56,8 +63,8 @@ describe("StatusGlyph", () => {
     expect(renderToStaticMarkup(<StatusGlyph kind="done-unseen" />)).not.toContain("data-muted");
   });
   it("sizes to 12 or 16", () => {
-    expect(renderToStaticMarkup(<StatusGlyph kind="idle" size={12} />)).toContain('width="12"');
-    expect(renderToStaticMarkup(<StatusGlyph kind="idle" />)).toContain('width="16"');
+    expect(renderToStaticMarkup(<StatusGlyph kind="paused" size={12} />)).toContain('width="12"');
+    expect(renderToStaticMarkup(<StatusGlyph kind="paused" />)).toContain('width="16"');
   });
 });
 
