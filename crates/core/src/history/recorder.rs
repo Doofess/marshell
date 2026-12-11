@@ -138,8 +138,19 @@ pub struct History {
     /// How a transcript path a hook reported is checked and followed through a WSL distro's Linux links (#437). Tests
     /// swap it, so none asks a real distro.
     links: super::follow::Links,
-    /// The WSL distros that run now, for the copy a turn's end asks for. Tests swap it, so none runs `wsl.exe`.
+    /// The WSL distros that run now, for the copy a turn's end asks for: listed afresh each time (`running_now`). Tests
+    /// swap it, so none runs `wsl.exe`.
     running_distros: fn() -> Vec<String>,
+}
+
+/// How long listing the running distros may take, as for the other WSL calls.
+const RUNNING_LIST_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// The WSL distros that run now, asked of `wsl.exe -l --running` each time, which starts none. Never a remembered list
+/// (`wsl::running_recent`): background work checks right before it reads a distro's share or asks it anything (the
+/// owner's ruling 4 of 2026-12-11 on #437).
+fn running_now() -> Vec<String> {
+    crate::wsl::list_running(RUNNING_LIST_TIMEOUT)
 }
 
 impl History {
@@ -177,7 +188,7 @@ impl History {
             hurry: AtomicBool::new(false),
             casts: CastCache::default(),
             links: super::follow::Links::DEFAULT,
-            running_distros: crate::wsl::running_recent,
+            running_distros: running_now,
         }
     }
 
@@ -889,9 +900,11 @@ impl History {
             if meta.distro.as_deref().is_some_and(|distro| !is_running(distro)) {
                 continue;
             }
-            // A Linux link on the way is followed by asking its distro only while that distro runs (the owner's
-            // ruling 4 of 2026-12-11 on #437): a stopped one is skipped, and the next pass tries again.
-            let follow = |path: &Path| super::follow::follow(path, &self.links, &is_running).ok();
+            // Its share is read, and its distro asked about a Linux link on the way or its file's mount, only while
+            // the distro runs, listed again right before each (the owner's ruling 4 of 2026-12-11 on #437), never from
+            // the list above: a distro that stopped since is skipped, and the next pass tries again.
+            let runs_now = |distro: &str| running_distros().iter().any(|name| name.eq_ignore_ascii_case(distro));
+            let follow = |path: &Path| super::follow::follow(path, &self.links, &runs_now).ok();
             let Some(source) = pass_source(&agent, Path::new(&meta.transcript_path), &follow) else {
                 continue;
             };
@@ -916,23 +929,22 @@ impl History {
     }
 
     /// The copy a hook asks for: `meta`'s transcript, read where a Linux link on its way leads. A WSL conversation whose
-    /// distro doesn't run now is skipped (`Ok(None)`): reading its share would start it, and a distro is asked about a
-    /// link only while it runs (the owner's ruling 4 of 2026-12-11 on #437). The next hook's copy tries again. A link
+    /// distro doesn't run now is skipped (`Ok(None)`): reading its share would start it, and a distro is asked about its
+    /// path only while it runs (the owner's ruling 4 of 2026-12-11 on #437). The next hook's copy tries again. A link
     /// the file guard refuses is an error, and the file is never opened.
     fn copy_hooked(&self, meta: &SessionMeta) -> anyhow::Result<Option<PathBuf>> {
-        // Listed once, and only when a distro is named: by the conversation, or by a Linux link on its way.
-        let running: std::cell::OnceCell<Vec<String>> = std::cell::OnceCell::new();
-        let is_running = |distro: &str| {
-            running
-                .get_or_init(self.running_distros)
+        // Listed again right before each read of the share and each question to the distro, never remembered (ruling
+        // 4), and only when a distro is named: by the conversation, or by its path.
+        let runs_now = |distro: &str| {
+            (self.running_distros)()
                 .iter()
                 .any(|name| name.eq_ignore_ascii_case(distro))
         };
-        if meta.distro.as_deref().is_some_and(|distro| !is_running(distro)) {
+        if meta.distro.as_deref().is_some_and(|distro| !runs_now(distro)) {
             return Ok(None);
         }
         let reported = Path::new(&meta.transcript_path);
-        let source = match super::follow::follow(reported, &self.links, &is_running) {
+        let source = match super::follow::follow(reported, &self.links, &runs_now) {
             Ok(source) => source,
             Err(super::follow::Unfollowed::Unasked { .. }) => return Ok(None),
             Err(super::follow::Unfollowed::Refused(why)) => anyhow::bail!(
@@ -2257,6 +2269,61 @@ mod tests {
                 .unwrap(),
             CLAUDE_CHAT
         );
+    }
+
+    /// Ruling 4 of 2026-12-11 on #437: the archive pass checks that a distro runs right before each question it asks it
+    /// (and before it reads its share), never from the list it took for the pass. A distro that stopped since is asked
+    /// nothing, and the next pass tries again.
+    #[test]
+    fn the_pass_never_asks_a_distro_that_stopped_since_it_was_listed() {
+        use crate::history::follow::fake;
+        let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let history = History::open(home.path()).with_links(fake::links());
+        ran_through_a_linux_link(&history, "stopper", &work.path().join("dotfiles"));
+        let listed = std::cell::Cell::new(0);
+        let runs_once = || {
+            listed.set(listed.get() + 1);
+            if listed.get() == 1 {
+                vec![fake::DISTRO.to_string()]
+            } else {
+                Vec::new()
+            }
+        };
+        assert_eq!(history.copy_uncopied(&runs_once), 0);
+        assert_eq!(fake::asked("stopper"), 0);
+        assert!(!archive_file(home.path(), "claude", ID).exists());
+    }
+
+    /// Whether the fake distro of `a_turn_end_copy_never_asks_a_distro_that_stopped_since_it_was_listed` has been
+    /// listed running once already.
+    static LISTED_ONCE: AtomicBool = AtomicBool::new(false);
+
+    fn running_once() -> Vec<String> {
+        if LISTED_ONCE.swap(true, Ordering::SeqCst) {
+            Vec::new()
+        } else {
+            vec![crate::history::follow::fake::DISTRO.to_string()]
+        }
+    }
+
+    /// Ruling 4 for the copy a turn's end asks for: the distro is listed again right before each question, not once per
+    /// copy.
+    #[tokio::test]
+    async fn a_turn_end_copy_never_asks_a_distro_that_stopped_since_it_was_listed() {
+        use crate::history::follow::fake;
+        let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let history = Arc::new(
+            History::open(home.path())
+                .with_links(fake::links())
+                .with_running_distros(running_once),
+        );
+        history.set_settle(Duration::from_millis(10));
+        ran_through_a_linux_link(&history, "stopped-hooker", &work.path().join("dotfiles"));
+        schedule_copy(history.clone(), history.get("claude", ID).unwrap().unwrap());
+        idle(&history).await;
+        assert!(LISTED_ONCE.load(Ordering::SeqCst));
+        assert_eq!(fake::asked("stopped-hooker"), 0);
+        assert!(!archive_file(home.path(), "claude", ID).exists());
     }
 
     #[test]
