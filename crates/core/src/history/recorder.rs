@@ -868,9 +868,11 @@ impl History {
     }
 
     /// Copies every conversation that ran in a Marshell tab and has no copy, when its transcript is still there.
-    /// `running_distros` lists the WSL distros that run now; it is asked at most once, and only when a conversation
-    /// from a distro is waiting, and before any file call on that conversation's transcript path (a call on a
-    /// stopped distro's share starts the distro). Returns how many copies were made. Blocking.
+    /// `running_distros` lists the WSL distros that run now. It is asked once to pick which distro conversations to try
+    /// this pass, only when one is waiting, before any file call on its transcript path (a call on a stopped distro's
+    /// share starts the distro); and again right before each read of a distro's share and each question to a distro
+    /// (`follow::follow`), never from that first list (ruling 4 of 2026-12-11 on #437). Returns how many copies were
+    /// made. Blocking.
     pub fn copy_uncopied(&self, running_distros: &dyn Fn() -> Vec<String>) -> usize {
         if !self.is_on() {
             return 0;
