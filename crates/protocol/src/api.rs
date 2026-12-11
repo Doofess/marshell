@@ -2423,6 +2423,14 @@ pub struct ShellPanelResponse {
     pub tab_id: String,
     /// The folder the panel's shell started in.
     pub cwd: String,
+    /// The profile the panel's shell runs, the same on a reattach to a running shell. Absent from an older core.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub profile_id: Option<String>,
+    /// That profile's display name, such as "PowerShell 7".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub profile_name: Option<String>,
 }
 
 /// Where the file tree sits beside the open file.

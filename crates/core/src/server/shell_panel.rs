@@ -33,6 +33,16 @@ pub(super) struct PanelShell {
 
 impl PanelShell {
     /// How the shell runs: a plain shell of its profile, in the folder it started in.
+    /// What `open` answers: the shell's id, its folder and the profile it runs.
+    fn answer(&self) -> ShellPanelResponse {
+        ShellPanelResponse {
+            tab_id: self.tab_id.clone(),
+            cwd: self.cwd.clone(),
+            profile_id: Some(self.profile_id.clone()),
+            profile_name: Some(self.name.clone()),
+        }
+    }
+
     fn relaunch(&self) -> Relaunch {
         Relaunch {
             elevated: false,
@@ -57,12 +67,13 @@ fn is_alive(st: &AppState, tab_id: &str) -> bool {
     st.session(tab_id).is_some_and(|s| !s.has_exited())
 }
 
-/// The id and the folder of the panel shell if it is alive. A stored shell that has exited is forgotten.
-fn alive_panel(st: &AppState) -> Option<(String, String)> {
+/// The answer for the panel shell if it is alive. A stored shell that has exited is forgotten.
+fn alive_panel(st: &AppState) -> Option<ShellPanelResponse> {
     let mut panel = st.0.shell_panel.lock().unwrap();
-    let (tab_id, cwd) = panel.as_ref().map(|p| (p.tab_id.clone(), p.cwd.clone()))?;
+    let answer = panel.as_ref().map(PanelShell::answer)?;
+    let tab_id = answer.tab_id.clone();
     if is_alive(st, &tab_id) {
-        return Some((tab_id, cwd));
+        return Some(answer);
     }
     *panel = None;
     // Its turns went with the process; the exit callback has normally dropped them already.
@@ -172,8 +183,8 @@ pub async fn open(
     State(st): State<AppState>,
     Json(req): Json<ShellPanelRequest>,
 ) -> Result<Json<ShellPanelResponse>, ApiError> {
-    if let Some((tab_id, cwd)) = alive_panel(&st) {
-        return Ok(Json(ShellPanelResponse { tab_id, cwd }));
+    if let Some(answer) = alive_panel(&st) {
+        return Ok(Json(answer));
     }
     let run = resolve(&st, None, None, None, None, None, None).await?;
     // An empty folder is no folder, as it is for the start folder below.
@@ -193,7 +204,6 @@ pub async fn open(
         cwd: cwd.clone(),
         project,
     };
-    let started_in = cwd.clone();
     spawn_into_map(
         &st,
         &tab_id,
@@ -210,21 +220,18 @@ pub async fn open(
     .await?;
     // Two requests can both start a shell; the first to store its id wins.
     let mut panel = st.0.shell_panel.lock().unwrap();
-    if let Some((other, other_cwd)) = panel.as_ref().map(|p| (p.tab_id.clone(), p.cwd.clone())) {
-        if is_alive(&st, &other) {
+    if let Some(other) = panel.as_ref().map(PanelShell::answer) {
+        if is_alive(&st, &other.tab_id) {
             drop(panel);
             if let Some(extra) = st.remove_session(&tab_id) {
                 discard_recording(&st, Some(extra.clone()));
                 extra.kill();
             }
-            return Ok(Json(ShellPanelResponse {
-                tab_id: other,
-                cwd: other_cwd,
-            }));
+            return Ok(Json(other));
         }
         // The stored one has exited: ours replaces it, and the finished process leaves the map.
-        st.0.registry.drop_panel(&other);
-        discard_recording(&st, st.remove_session(&other));
+        st.0.registry.drop_panel(&other.tab_id);
+        discard_recording(&st, st.remove_session(&other.tab_id));
     }
     // Under the panel's lock, as adopting is: its agent's reports fold, its current directory follows the shell and its
     // turns count from now, off the list. A report the shell sent before is read here.
@@ -233,11 +240,9 @@ pub async fn open(
         .open_panel(&tab_id, shell.relaunch(), PANEL_GENERATION, || {
             reported_dir(session.as_deref())
         });
+    let answer = shell.answer();
     *panel = Some(shell);
-    Ok(Json(ShellPanelResponse {
-        tab_id,
-        cwd: started_in,
-    }))
+    Ok(Json(answer))
 }
 
 /// Turns the panel shell into a tab at the end of the list, still running. The panel is free again.
