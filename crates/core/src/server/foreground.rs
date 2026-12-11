@@ -516,6 +516,19 @@ fn read(agents: &Agents, session: &Session, is_ssh: &dyn Fn(&str) -> bool, at_pr
     }
 }
 
+/// The harness in front of the session's shell now, named from one read of its process chain as `read` names one
+/// (`agent_in`, with a runtime's own words): `Some(None)` none, `None` the chain couldn't be read. The default
+/// `ForegroundReader`, which a write to a shell tab is judged by right before it is made (#464). Unlike a pass, it reads
+/// at the shell's prompt too: a prompt mark may lag the program the person just started, and a harness found there only
+/// costs a refusal. Blocking.
+pub(super) fn harness_in_front_now(agents: &Agents, session: &Session) -> Option<Option<String>> {
+    let pids = session.foreground_chain_pids()?;
+    let chain: Vec<String> = pids.iter().map(|(_, name)| name.clone()).collect();
+    Some(agent_in(agents, &chain, |at| {
+        pids.get(at).and_then(|(pid, _)| process_argv(*pid))
+    }))
+}
+
 /// Whether a process the reading found runs on the tab's own console: `same`, whether it shares the tab's shell's
 /// console (`pty::same_console`). Where that can't be told, only while a command runs (`at_prompt` false): at the
 /// prompt a child is not the foreground, and one in another window would take the tab over.

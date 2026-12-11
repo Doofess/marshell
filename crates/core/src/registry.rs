@@ -1363,6 +1363,17 @@ impl Registry {
         }
     }
 
+    /// Whether the open tab was launched as a harness that still runs in front: it has not returned to its shell. False
+    /// for a shell tab, the Sidebar Shell's (it has no open row) and an unknown tab.
+    pub fn launched_in_front(&self, tab_id: &str) -> bool {
+        let state = self.state.lock().unwrap();
+        state
+            .open
+            .iter()
+            .find(|e| e.info.tab_id == tab_id)
+            .is_some_and(Entry::launched_running)
+    }
+
     /// The harness the program of the launched own agent the open tab runs in front is (`set_own_program`), or None: for
     /// any other tab, and for this one once its own agent returned to its shell or another agent took its place.
     pub fn own_program_in_front(&self, tab_id: &str) -> Option<String> {

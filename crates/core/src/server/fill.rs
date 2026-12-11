@@ -5,7 +5,7 @@
 //! types into one, but where the seam says copy (`sent_delivery`) it answers where to paste instead.
 
 use super::AppState;
-use super::delivery::{Delivery, class, delivery, harness_in_front, platform_of, sent_delivery};
+use super::delivery::{Delivery, class, delivery, harness_in_front, harness_read_now, platform_of, sent_delivery};
 use super::sessions::cannot_resume;
 use axum::Json;
 use axum::extract::{Path, State};
@@ -266,7 +266,7 @@ async fn put_on_line(
             return cannot_resume("waiting");
         }
         if !req.wait {
-            return write(&st, &tab, &session, req.text);
+            return write_unless_gated(&st, &tab, session, req.text, gate).await;
         }
         let now = Instant::now();
         let (end, _) = session.counters();
@@ -276,13 +276,29 @@ async fn put_on_line(
         };
         seen = Some((end, changed));
         if !waiting && ready(hooked, started, end, now - changed) {
-            return write(&st, &tab, &session, req.text);
+            return write_unless_gated(&st, &tab, session, req.text, gate).await;
         }
         if now >= deadline {
             return cannot_resume("not_ready");
         }
         tokio::time::sleep(POLL).await;
     }
+}
+
+/// Types the text into the session, unless `gate` answers for the harness a fresh read of the tab's processes finds in
+/// front (`harness_read_now`): the row's reading may be up to a second old.
+async fn write_unless_gated(
+    st: &AppState,
+    tab: &str,
+    session: std::sync::Arc<crate::pty::Session>,
+    text: String,
+    gate: fn(&AppState, &str, Option<&str>) -> Option<Response>,
+) -> Response {
+    let fresh = harness_read_now(st, tab, session.clone()).await;
+    if let Some(answer) = gate(st, tab, fresh.as_deref()) {
+        return answer;
+    }
+    write(st, tab, &session, text)
 }
 
 /// Types the text into the session. Unlike `/input` it never releases a held permission card: it is only called

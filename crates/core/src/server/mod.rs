@@ -195,6 +195,10 @@ fn reread_view_source(inner: &Inner) {
 /// Runs `<exe> <args>` and returns its exit code and output; `None` when it can't start or times out.
 pub type StatusRunner = fn(&Path, &[&str]) -> Option<(i32, String)>;
 
+/// Reads which harness runs in front of a session's shell now, from its processes, as the foreground watcher names one:
+/// `Some(None)` none, `None` the processes couldn't be read. Blocking. Tests swap it (`with_foreground_reader`).
+pub type ForegroundReader = fn(&crate::agents::manifest::Agents, &crate::pty::Session) -> Option<Option<String>>;
+
 /// Shared server state. Cloning is cheap (one `Arc`).
 #[derive(Clone)]
 pub struct AppState(Arc<Inner>);
@@ -326,6 +330,8 @@ struct Inner {
     tab_path: fn() -> Option<std::ffi::OsString>,
     /// The program name the foreground watcher takes for `ssh`. Tests swap it for a stand-in's.
     ssh_program: String,
+    /// The fresh reading a write to a shell tab is judged by right before it is made (`delivery::harness_read_now`).
+    foreground_reader: ForegroundReader,
     /// A test's stand-in shell's program name, which the guarded write takes as a POSIX shell's beside
     /// `typing::POSIX_SHELLS`. `None` outside tests.
     test_shell: Option<String>,
@@ -605,6 +611,7 @@ impl AppState {
             agent_path: None,
             tab_path: crate::profiles::detect::tab_path,
             ssh_program: "ssh".into(),
+            foreground_reader: foreground::harness_in_front_now,
             test_shell: None,
             answer_timeout: typing::ANSWER_TIMEOUT,
             wsl_host: crate::wsl::distro_host,
@@ -850,6 +857,14 @@ impl AppState {
         Arc::get_mut(&mut self.0)
             .expect("with_ssh runs before the state is shared")
             .ssh_program = program.to_string();
+        self
+    }
+    /// Replaces the fresh reading of which harness runs in front of a tab, so a test names one without running it.
+    /// Call it before the state is cloned.
+    pub fn with_foreground_reader(mut self, read: ForegroundReader) -> Self {
+        Arc::get_mut(&mut self.0)
+            .expect("with_foreground_reader runs before the state is shared")
+            .foreground_reader = read;
         self
     }
     /// Names a test's stand-in shell (a stand-in's name, never a real shell's), which the guarded write then takes as a

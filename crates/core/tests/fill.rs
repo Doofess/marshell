@@ -781,6 +781,82 @@ fn fill_never_types_into_a_recognised_harness_run_in_front_of_a_shell() {
     });
 }
 
+/// Types `text` into `tab` through `/input`: the status and the body.
+async fn input_answer(app: &axum::Router, tab: &str, text: &str) -> (StatusCode, String) {
+    let body = Some(serde_json::json!({ "text": text }));
+    let res = app
+        .clone()
+        .oneshot(api("POST", &format!("/v1/sessions/{tab}/input"), body))
+        .await
+        .unwrap();
+    let status = res.status();
+    (status, body_of(res).await)
+}
+
+/// A fresh reading of a tab's processes that finds Grok Build in front, as one would right after the person typed `grok`
+/// into the tab's shell, before the watcher's next reading.
+fn grok_read_now(_: &marshell_core::agents::manifest::Agents, _: &Session) -> Option<Option<String>> {
+    Some(Some("grok".into()))
+}
+
+/// #464, the lead's ruling: the watcher reads a shell tab once a second, so a request within that second of the person
+/// typing `grok` finds no harness in the row. Right before it writes, a route reads the tab's processes again and judges
+/// by that reading too: `fill` and `/input` refuse, and `send` copies on Windows. The Sidebar Shell's tab has no row at
+/// all, and `/input` judges it by the fresh reading alone. Built outside a runtime, where no watcher runs, so the row's
+/// reading stays empty.
+#[test]
+fn a_harness_the_watcher_has_not_read_yet_is_judged_by_a_fresh_reading() {
+    let tmp = tempfile::tempdir().unwrap();
+    let st = state(&tmp.path().join("home")).with_foreground_reader(grok_read_now);
+    let app = router(st.clone());
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let refused = recognised_refusal("Grok Build");
+        let shell = start(&app, "echoer", tmp.path()).await;
+        let session = st.session(&shell).unwrap();
+        assert_eq!(st.registry().row(&shell).unwrap().harness, None);
+        for wait in [false, true] {
+            assert_eq!(fill_answer(&app, &shell, "1", wait).await, refused, "wait {wait}");
+        }
+        assert_eq!(input_answer(&app, &shell, "1").await, refused, "/input");
+        if cfg!(windows) {
+            assert_eq!(
+                send_answer(&app, &shell, "1", false).await,
+                (StatusCode::OK, r#"{"paste_into":"Grok Build"}"#.into())
+            );
+        }
+        session.write_input(b"\r".to_vec());
+        assert!(output_has(&session, "got:", Duration::from_secs(10)));
+        assert!(
+            !output_has(&session, "got:1", Duration::from_millis(300)),
+            "the text was typed"
+        );
+
+        let body = serde_json::json!({ "cols": 80, "rows": 24, "cwd": tmp.path().to_string_lossy() });
+        let res = app
+            .clone()
+            .oneshot(api("POST", "/v1/shell-panel", Some(body)))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let panel: serde_json::Value = serde_json::from_str(&body_of(res).await).unwrap();
+        let panel = panel["tab_id"].as_str().unwrap().to_string();
+        assert!(st.registry().row(&panel).is_none());
+        let panel_session = st.session(&panel).unwrap();
+        assert_eq!(input_answer(&app, &panel, "1").await, refused, "the Sidebar Shell");
+        panel_session.write_input(b"\r".to_vec());
+        assert!(output_has(&panel_session, "got:", Duration::from_secs(10)));
+        assert!(
+            !output_has(&panel_session, "got:1", Duration::from_millis(300)),
+            "the text was typed into the Sidebar Shell"
+        );
+        for tab in [shell, panel] {
+            if let Some(session) = st.remove_session(&tab) {
+                session.force_kill();
+            }
+        }
+    });
+}
+
 /// Sends `text` to `tab` as `marshell send` does: the status and the body.
 async fn send_answer(app: &axum::Router, tab: &str, text: &str, wait: bool) -> (StatusCode, String) {
     let req = api("POST", &format!("/v1/sessions/{tab}/send"), fill_body(text, wait));

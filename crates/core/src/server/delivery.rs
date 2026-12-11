@@ -8,7 +8,9 @@
 
 use super::AppState;
 use crate::agents::recognised;
+use crate::pty::Session;
 use marshell_protocol::api::SessionInfo;
+use std::sync::Arc;
 
 /// Which table a tab's harness is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,6 +39,23 @@ pub(crate) fn harness_in_front(st: &AppState, row: &SessionInfo) -> Option<Strin
     st.registry()
         .own_program_in_front(&row.tab_id)
         .or_else(|| row.harness.clone())
+}
+
+/// The harness a fresh read of `tab`'s processes finds in front of its shell (`ForegroundReader`), read right before a
+/// write to it: the watcher reads a shell tab once a second, so a request within a second of the person typing `grok`
+/// would find none in the row (#464). Judged beside `harness_in_front`, never in its place: either naming a harness the
+/// seam copies to is enough. None for a tab launched as a harness that still runs in front, which the row names, and when
+/// the processes couldn't be read.
+pub(crate) async fn harness_read_now(st: &AppState, tab: &str, session: Arc<Session>) -> Option<String> {
+    if st.registry().launched_in_front(tab) {
+        return None;
+    }
+    let (agents, read) = (st.agents(), st.0.foreground_reader);
+    tokio::task::spawn_blocking(move || read(&agents, &session))
+        .await
+        .ok()
+        .flatten()
+        .flatten()
 }
 
 /// The class of `harness`, the id of the harness running in the tab now (`harness_in_front`), None while only the shell

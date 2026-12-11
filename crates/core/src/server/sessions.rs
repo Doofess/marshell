@@ -1341,12 +1341,17 @@ pub async fn input(State(st): State<AppState>, Path(tab): Path<String>, Json(req
         return (StatusCode::BAD_REQUEST, super::fill::TEXT_REFUSED).into_response();
     }
     // A recognised harness's menus are out of Marshell's sight, and one may take the text as its answer (#464), as for
-    // `fill`. Before the held card is released below.
+    // `fill`: the one the row names, and the one a fresh read of the tab's processes finds, since the row's reading may
+    // be a second old and the Sidebar Shell's tab has no row. Before the held card is released below.
     let harness = st
         .registry()
         .row(&tab)
         .and_then(|row| super::delivery::harness_in_front(&st, &row));
     if let Some(line) = super::fill::copy_only(harness.as_deref()) {
+        return cannot_resume(line);
+    }
+    let fresh = super::delivery::harness_read_now(&st, &tab, session.clone()).await;
+    if let Some(line) = super::fill::copy_only(fresh.as_deref()) {
         return cannot_resume(line);
     }
     // Typed text answers in the terminal, the same as a key in the pane.
