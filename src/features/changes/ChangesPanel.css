@@ -70,11 +70,14 @@
   background: var(--fill);
 }
 
-/* A file's header: twisty, path, status letter, counts. */
+/* A file's title row: twisty, name with its folder dimmed after it, counts. It is a heading, so it stands 1.5 times a diff row tall. */
 .changes__file-head {
+  --changes-head: calc(1.5 * var(--changes-row));
   display: flex;
   align-items: center;
   gap: var(--space-2);
+  min-block-size: var(--changes-head);
+  line-height: var(--changes-head);
   padding-inline: var(--space-2) var(--space-3);
   background: var(--fill);
   color: var(--text-1);
@@ -103,10 +106,27 @@
   white-space: nowrap;
   text-align: start;
 }
-.changes__status {
-  flex: none;
-  color: var(--text-2);
-  font-family: var(--font-mono);
+.changes__name {
+  font-weight: 600;
+}
+.changes__file-head[data-status="added"] .changes__name,
+.changes__file-head[data-status="untracked"] .changes__name {
+  color: var(--code-token-inserted);
+}
+.changes__file-head[data-status="deleted"] .changes__name {
+  color: var(--code-token-deleted);
+}
+.changes__file-head[data-status="renamed"] .changes__name {
+  color: var(--code-token-changed);
+}
+.changes__dir {
+  margin-inline-start: var(--space-2);
+  color: var(--text-3);
+  font-weight: 400;
+}
+/* What happened to the file, in words, for forced colours: the name's colour is lost there. */
+.changes__word {
+  display: none;
 }
 .changes__counts {
   flex: none;
@@ -115,6 +135,13 @@
   color: var(--text-2);
   font-size: var(--text-12);
   font-variant-numeric: tabular-nums;
+}
+/* The sign keeps the meaning without the colour, so forced colours is as readable. */
+.changes__added {
+  color: var(--code-token-inserted);
+}
+.changes__removed {
+  color: var(--code-token-deleted);
 }
 
 /* A diff row: line number, sign, code. The sign column is always there. */
@@ -141,6 +168,23 @@
 .changes__row[data-kind="hunk"] {
   background: var(--fill-strong);
   color: var(--text-2);
+}
+/* A bar on the left edge of an added row (green) and a removed one (red), on top of the tints. A hunk's header, a comment and an
+   unchanged row have none. The row is already positioned (SelectedMark), and the bar takes no room. */
+.changes__row[data-kind="add"]::before,
+.changes__row[data-kind="del"]::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  inline-size: 3px;
+  pointer-events: none;
+}
+.changes__row[data-kind="add"]::before {
+  background: var(--ok);
+}
+.changes__row[data-kind="del"]::before {
+  background: var(--error);
 }
 .changes__no {
   color: var(--text-3);
@@ -448,6 +492,28 @@
   .changes__sign,
   .changes__no {
     color: CanvasText;
+  }
+  /* The title row keeps its own colours too, so each colour of the name and the counts is set back to the system's text. The
+     sign says added or removed, and a word after the name says new, deleted or renamed, so no meaning rests on a colour. The
+     edge bar goes: the row's sign is its cue. */
+  .changes__name,
+  .changes__dir,
+  .changes__word,
+  .changes__added,
+  .changes__removed,
+  .changes__file-head[data-status="added"] .changes__name,
+  .changes__file-head[data-status="untracked"] .changes__name,
+  .changes__file-head[data-status="deleted"] .changes__name,
+  .changes__file-head[data-status="renamed"] .changes__name {
+    color: CanvasText;
+  }
+  .changes__word {
+    display: inline;
+    margin-inline-start: var(--space-2);
+  }
+  .changes__row[data-kind="add"]::before,
+  .changes__row[data-kind="del"]::before {
+    display: none;
   }
   .changes__box,
   .changes__send {

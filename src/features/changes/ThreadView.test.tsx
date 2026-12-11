@@ -61,6 +61,13 @@ describe("ThreadView", () => {
     expect(draw(thread({ file: true, start: null, end: null, rows: [] }), { placed: null })).toContain("a.txt");
     expect(draw(thread())).not.toContain("a.txt");
   });
+  it("writes the place's path with the separator it is given, and git's slash without one", () => {
+    const deep = (over: Partial<ReviewThread> = {}) => thread({ path: "src/app/a.txt", ...over });
+    const at = (t: ReviewThread, sep?: string) => renderToStaticMarkup(<ThreadView thread={t} placed={null} state={plain} agent={null} html={html} sep={sep} />);
+    expect(at(deep(), "\\")).toContain("src\\app\\a.txt:2 (changed since)");
+    expect(at(deep({ file: true, start: null, end: null, rows: [] }), "\\")).toContain("src\\app\\a.txt · ");
+    expect(at(deep())).toContain("src/app/a.txt:2 (changed since)");
+  });
   it("draws the code a message quotes when the thread is not placed or its rows changed, and not when the diff shows them", () => {
     const rows = [
       { kind: "context", text: "alpha" },
