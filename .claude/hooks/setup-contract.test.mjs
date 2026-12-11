@@ -557,6 +557,50 @@ describe('the scout, live checker, merger, test runner and reviewer (#261)', () 
     assert.match(keys.description, /live checker/i);
   });
 
+  test("the merger empties the merged worktree's cargo target, found by git worktree list, and says why (SIM 0030)", () => {
+    // Why: each worktree keeps its own target, and 33 of them filled drive C on 2026-12-11 (SIM 0030).
+    const { body } = agents.merger;
+    const step = body.split('\n').find((line) => line.includes('**Clean**'));
+    assert.ok(step && /Why: .*shared one breaks tests.*SIM 0030/.test(step), "the Clean step and its one-line reason");
+    // A branch sent back (an abort or a keep reset) keeps its target: its builder is resumed there to rebuild.
+    assert.match(step, /only when step 3 left its merge commit: after an abort or a keep reset, go straight to Report/);
+    // git worktree list prints `locked` after the branch of an agent's worktree, so the match can't anchor at the end.
+    assert.ok(body.includes('the line with `[<branch>]`'));
+    assert.ok(body.includes('`git worktree list`'));
+    assert.ok(body.includes('`cargo clean --manifest-path "<path>/Cargo.toml"`'));
+    assert.match(body, /"Removed[^\n]*error/);
+    // Why: cargo clean deletes what it can around a locked file, so the live checker's running dev app breaks.
+    // No lead step cleans it early, so its target stays until marshell-ship removes the worktree (#493, round 3).
+    assert.match(body, /skip this step[^\n]*live checker's branch[^\n]*dev app[^\n]*target stays until the PR merges and `marshell-ship` removes the worktree/);
+    // The live checker's branch is known by the brief, or by a merge that brings only its note (#493, round 2).
+    assert.match(agents.merger.keys.description, /say when it is the live checker's branch/);
+    assert.ok(body.includes('the brief names or whose merge (`git diff --name-only HEAD^1 HEAD`) brings only `docs/research/` files'));
+    // A cleaned target lacks conpty.dll, which only a marshell-app build puts beside marshell-host.exe (#439's note).
+    const conpty = readAgent('core-builder').body.split('\n').find((line) => line.includes('pnpm fetch:conpty'));
+    // A resumed builder can't tell whether the merger cleaned its worktree, so the pitfall checks the file (#493, round 3).
+    assert.match(conpty, /Before the host tests, if `target\\debug\\conpty\.dll` is missing[^\n]*`pnpm fetch:conpty` and `cargo build -p marshell-app -j 4` first/);
+    assert.match(body, /locked file[^\n]*never retry or stop a process/i);
+    assert.match(claudeMd(), /Builder worktrees stay until the PR merges\.\*\*[^\n]*the merger empties only each merged one's cargo target/);
+  });
+
+  test("the merger's hooks let its clean step through, and the cargo lock takes the clean", () => {
+    const run = (hook, args, command) =>
+      spawnSync(process.execPath, [path.join(ROOT, '.claude', 'hooks', hook), ...args], {
+        input: JSON.stringify({ tool_name: 'Bash', tool_input: { command }, cwd: os.tmpdir() }),
+        encoding: 'utf8',
+      });
+    const clean = 'cargo clean --manifest-path "C:/dev/Airport/.claude/worktrees/agent-x/Cargo.toml"';
+    for (const command of ['git worktree list', 'git diff --name-only HEAD^1 HEAD', clean]) {
+      for (const [hook, args] of [['git-guard.mjs', ['merger']], ['guard-shell.mjs', []]]) {
+        const r = run(hook, args, command);
+        assert.equal(r.status, 0, `${hook}: ${command}`);
+        assert.doesNotMatch(r.stdout, /"permissionDecision":"(deny|ask)"/, `${hook}: ${command}`);
+      }
+    }
+    const routed = JSON.parse(run('route-cargo.mjs', [], clean).stdout).hookSpecificOutput.updatedInput.command;
+    assert.match(routed, /cargo-lock\.mjs' cargo clean --manifest-path/);
+  });
+
   test("the wired guard script refuses the merger's worktree removal", () => {
     const r = spawnSync(process.execPath, [path.join(ROOT, '.claude', 'hooks', 'git-guard.mjs'), 'merger'], {
       input: JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'git worktree remove ../x' }, cwd: os.tmpdir() }),
