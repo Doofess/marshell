@@ -39,7 +39,7 @@ pub fn report(
             Err(why) => {
                 let _ = writeln!(
                     err,
-                    "Marshell doesn't type into {paste_into} on Windows, and couldn't copy the text: {why}"
+                    "Marshell doesn't type into {paste_into} on Windows, and nothing was copied: {why}"
                 );
                 1
             }
@@ -153,8 +153,8 @@ mod tests {
         );
         assert_eq!(*copied.borrow(), ["fix 1"]);
 
-        // A clipboard that can't be written: nothing was typed or copied, which is a failure.
-        let refused = |_: &str| Err("The clipboard is in use by another program.".to_string());
+        // A clipboard that can't be written: nothing was typed or copied, which is a failure, and the run says so.
+        let refused = |_: &str| Err("another program is holding the clipboard.".to_string());
         let sent = Ok(Sent::Copy {
             paste_into: "Grok Build".into(),
         });
@@ -163,8 +163,8 @@ mod tests {
             (
                 1,
                 String::new(),
-                "Marshell doesn't type into Grok Build on Windows, and couldn't copy the text: The clipboard is in use \
-                 by another program.\n"
+                "Marshell doesn't type into Grok Build on Windows, and nothing was copied: another program is holding \
+                 the clipboard.\n"
                     .into()
             )
         );
