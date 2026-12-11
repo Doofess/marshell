@@ -741,6 +741,80 @@ async fn fill_never_types_into_a_tab_launched_as_a_recognised_harness() {
     }
 }
 
+/// #508: the side pane's `paste` and `paste-paths` follow the same rule as `fill`: nothing is typed into a tab launched as
+/// a recognised harness, whose row names it, and a tab launched as a supported one is typed into as before.
+#[tokio::test]
+async fn paste_and_paste_paths_never_type_into_a_tab_launched_as_a_recognised_harness() {
+    let tmp = tempfile::tempdir().unwrap();
+    let st = agent_state(&tmp.path().join("home"));
+    let app = router(st.clone());
+    let file = tmp.path().join("dropped one.txt");
+    std::fs::write(&file, b"x").unwrap();
+    let file = file.to_string_lossy().into_owned();
+    let mut png = vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+    png.extend_from_slice(b"rest");
+
+    // Saves a PNG for `tab`, then pastes it and the dropped file: the two answers.
+    let paste_both = |tab: String| {
+        let (app, png, file) = (app.clone(), png.clone(), file.clone());
+        async move {
+            let save = Request::builder()
+                .method("POST")
+                .uri(format!("/v1/sessions/{tab}/attachments"))
+                .header(header::HOST, format!("127.0.0.1:{PORT}"))
+                .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+                .header(header::CONTENT_TYPE, "image/png")
+                .body(Body::from(png))
+                .unwrap();
+            let saved: serde_json::Value =
+                serde_json::from_str(&body_of(app.clone().oneshot(save).await.unwrap()).await).unwrap();
+            let name = saved["name"].as_str().unwrap().to_string();
+            let mut answers = Vec::new();
+            for (route, body) in [
+                ("paste", serde_json::json!({ "attachment": name, "text": "1" })),
+                ("paste-paths", serde_json::json!({ "paths": [file] })),
+            ] {
+                let res = app
+                    .clone()
+                    .oneshot(api("POST", &format!("/v1/sessions/{tab}/{route}"), Some(body)))
+                    .await
+                    .unwrap();
+                let status = res.status();
+                answers.push((status, body_of(res).await));
+            }
+            answers
+        }
+    };
+
+    let qwen = start_agent(&app, "qwen", tmp.path()).await;
+    let session = st.session(&qwen).unwrap();
+    tokio::time::sleep(Duration::from_millis(1600)).await;
+    assert_eq!(st.registry().row(&qwen).unwrap().harness.as_deref(), Some("qwen"));
+    let refused = recognised_refusal("Qwen Code");
+    assert_eq!(paste_both(qwen.clone()).await, vec![refused.clone(), refused]);
+    session.write_input(b"\r".to_vec());
+    assert!(output_has(&session, "got:", Duration::from_secs(10)));
+    assert!(
+        !output_has(&session, "got:\"", Duration::from_millis(300)),
+        "a paste was typed"
+    );
+
+    let codex = start_agent(&app, "codex", tmp.path()).await;
+    let session = st.session(&codex).unwrap();
+    let answers = paste_both(codex.clone()).await;
+    assert!(
+        answers.iter().all(|(status, _)| *status == StatusCode::NO_CONTENT),
+        "{answers:?}"
+    );
+    session.write_input(b"\r".to_vec());
+    assert!(output_has(&session, "dropped one.txt", Duration::from_secs(10)));
+    for tab in [qwen, codex] {
+        if let Some(session) = st.remove_session(&tab) {
+            session.force_kill();
+        }
+    }
+}
+
 /// #464, the owner's rule: the copy rule holds whenever the tab's foreground program is a recognised harness, typed
 /// into a shell tab too. Only the foreground watcher names one there (a hook can't), and it would take a forged
 /// reading back within a second or two, so the router is built outside any runtime, where it starts no watcher.

@@ -4,6 +4,7 @@ use super::AppState;
 use super::files::IMAGE_CAP;
 use super::sessions::cannot_resume;
 use crate::profiles::detect::{attachment_ref, dropped_path_ref};
+use crate::pty::Session;
 use crate::{paths, store};
 use axum::Json;
 use axum::body::Bytes;
@@ -13,6 +14,7 @@ use axum::response::{IntoResponse, Response};
 use marshell_protocol::api::{
     AttachmentSaved, PastePathsRequest, PastePathsSkipped, PasteRequest, SessionInfo, ShellFamily, SkippedPath,
 };
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const PNG_SIGNATURE: [u8; 8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
@@ -306,6 +308,22 @@ pub(crate) fn paste_pieces(pieces: &[&str], bracketed: bool) -> Vec<u8> {
     out
 }
 
+/// The refusal of a paste into a tab whose harness in front the delivery seam copies to rather than types into (#508): a
+/// recognised harness's menus are out of Marshell's sight, and one may take the paste as its answer (#464). The one the
+/// row names, and the one a fresh read of the tab's processes finds, since the row's reading may be a second old. Asked
+/// right before the write, after every slow lookup, and before the held card is released: that is an answer too.
+async fn refuse_recognised(st: &AppState, tab: &str, session: &Arc<Session>) -> Option<Response> {
+    let in_front = st
+        .registry()
+        .row(tab)
+        .and_then(|row| super::delivery::harness_in_front(st, &row));
+    let fresh = super::delivery::harness_read_now(st, tab, session.clone()).await;
+    [in_front, fresh]
+        .iter()
+        .find_map(|harness| super::fill::copy_only(harness.as_deref()))
+        .map(cannot_resume)
+}
+
 /// `<digits>.png` or `<digits>-<digits>.png`: the names `save_png` makes.
 fn is_attachment_name(name: &str) -> bool {
     let Some(stem) = name.strip_suffix(".png") else {
@@ -362,6 +380,9 @@ pub async fn paste(State(st): State<AppState>, Path(tab): Path<String>, Json(req
     } else {
         vec![&reference, &comment]
     };
+    if let Some(refused) = refuse_recognised(&st, &tab, &session).await {
+        return refused;
+    }
     // A paste answers in the terminal, the same as a key in the pane.
     st.holds().release_tab(&tab);
     session.write_input(paste_pieces(&parts, session.bracketed_paste()));
@@ -441,6 +462,9 @@ pub async fn paste_paths(
     for reference in &references {
         pieces.push(reference);
         pieces.push(" ");
+    }
+    if let Some(refused) = refuse_recognised(&st, &tab, &session).await {
+        return refused;
     }
     st.holds().release_tab(&tab);
     session.write_input(paste_pieces(&pieces, session.bracketed_paste()));
