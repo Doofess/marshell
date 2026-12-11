@@ -865,18 +865,7 @@ impl History {
                     continue;
                 }
             }
-            let path = Path::new(&meta.transcript_path);
-            let source = if path.is_file() {
-                path.to_path_buf()
-            } else if agent == "codex" {
-                let mut zst = path.as_os_str().to_owned();
-                zst.push(".zst");
-                let zst = PathBuf::from(zst);
-                if !zst.is_file() {
-                    continue;
-                }
-                zst
-            } else {
+            let Some(source) = pass_source(&agent, Path::new(&meta.transcript_path)) else {
                 continue;
             };
             let bytes = match archive::read_source(&source) {
@@ -935,6 +924,24 @@ impl History {
             std::thread::sleep(Duration::from_millis(25));
         }
     }
+}
+
+/// The file the archive pass copies for `agent`'s conversation whose hook reported `transcript`: that file, or for
+/// Codex a rollout compressed where it lay (`<transcript>.zst`). None when neither is a file. The path came from a hook
+/// (ADR 0008): a link on its way that leads to a network share is refused before `is_file` would follow it, and that
+/// file then counts as missing.
+fn pass_source(agent: &str, transcript: &Path) -> Option<PathBuf> {
+    let local_file = |path: &Path| !crate::server::links_refused(path) && path.is_file();
+    if local_file(transcript) {
+        return Some(transcript.to_path_buf());
+    }
+    if agent != "codex" {
+        return None;
+    }
+    let mut zst = transcript.as_os_str().to_owned();
+    zst.push(".zst");
+    let zst = PathBuf::from(zst);
+    local_file(&zst).then_some(zst)
 }
 
 /// Copies on a blocking thread after the settle time, one copy at a time per session; a request during the wait or
@@ -2142,6 +2149,44 @@ mod tests {
                 .unwrap(),
             CODEX_TUI
         );
+    }
+
+    /// The archive pass runs with no click on paths hooks reported: it looks for the transcript, or a Codex rollout's
+    /// `.zst`, only after the links on its way pass the file guard, so a folder that links to `\\host\share` never makes
+    /// Windows connect to that host (ADR 0008). The chain here is one the guard refuses that Windows follows to a local
+    /// folder. The source choice is asked directly: `read_source` refuses the same path too, so a pass that made no
+    /// copy could not show which check stopped it.
+    #[cfg(windows)]
+    #[test]
+    fn the_pass_never_looks_for_a_transcript_through_a_link_the_guard_refuses() {
+        let (plain, chained) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let refused = crate::history::refused_link_chain(chained.path());
+        for dir in [plain.path(), refused.as_path()] {
+            std::fs::write(dir.join("a.jsonl"), CLAUDE_CHAT).unwrap();
+            std::fs::write(dir.join("b.jsonl.zst"), b"").unwrap();
+        }
+        // In a plain folder both are found; Windows follows the chain, so without the guard they would be there too.
+        assert_eq!(
+            pass_source("claude", &plain.path().join("a.jsonl")),
+            Some(plain.path().join("a.jsonl"))
+        );
+        assert_eq!(
+            pass_source("codex", &plain.path().join("b.jsonl")),
+            Some(plain.path().join("b.jsonl.zst"))
+        );
+        assert!(refused.join("a.jsonl").is_file() && refused.join("b.jsonl.zst").is_file());
+        assert_eq!(pass_source("claude", &refused.join("a.jsonl")), None);
+        assert_eq!(pass_source("codex", &refused.join("b.jsonl")), None);
+
+        let (home, src) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let history = History::open(home.path());
+        let path = linked(&history, "claude", src.path(), ID, CLAUDE_CHAT);
+        let mut meta = history.get("claude", ID).unwrap().unwrap();
+        meta.transcript_path = refused.join(path.file_name().unwrap()).to_string_lossy().into_owned();
+        std::fs::write(&meta.transcript_path, CLAUDE_CHAT).unwrap();
+        crate::history::archive::write_meta(home.path(), &meta).unwrap();
+        assert_eq!(history.copy_uncopied(&no_distro_waits), 0);
+        assert!(!archive_file(home.path(), "claude", ID).exists());
     }
 
     #[test]

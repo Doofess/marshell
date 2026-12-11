@@ -179,9 +179,17 @@ pub fn read_source(source: &Path) -> anyhow::Result<Vec<u8>> {
     read_source_capped(source, MAX_DECODED_BYTES)
 }
 
-/// `read_source` with a different cap.
+/// `read_source` with a different cap. A source path through a link the file guard refuses is an error, and the file
+/// is never opened.
 pub fn read_source_capped(source: &Path, cap: u64) -> anyhow::Result<Vec<u8>> {
     use std::io::Read;
+    // The path came from a hook or a scan (ADR 0008): a link on its way that leads to a network share is refused before
+    // `open` would follow it. A plain error, with no system code, so the importer records the file and doesn't retry.
+    anyhow::ensure!(
+        !crate::server::links_refused(source),
+        "{} passes through a link that leads off this PC",
+        source.display()
+    );
     let reading = || format!("reading {}", source.display());
     let file = std::fs::File::open(source).with_context(reading)?;
     let mut bytes = Vec::new();
@@ -348,6 +356,25 @@ mod tests {
         );
         let (_, sidecar) = archive_paths(home.path(), "claude", "s1");
         assert_eq!(store::read::<SessionMeta>(&sidecar).unwrap(), Some(m));
+    }
+
+    /// A Stop hook copies the transcript at the path the hook reported, with no click: the file is opened only after
+    /// the links on its way pass the file guard, so a folder that links to `\\host\share` never makes Windows connect
+    /// to that host (ADR 0008). The chain here is one the guard refuses that Windows follows to a local folder. The
+    /// importer's and the archive pass's reads go through the same `read_source`.
+    #[cfg(windows)]
+    #[test]
+    fn a_copy_never_opens_the_transcript_through_a_link_the_guard_refuses() {
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let src = crate::history::refused_link_chain(work.path()).join("s1.jsonl");
+        std::fs::write(&src, b"{\"a\":1}\n").unwrap();
+        // Windows follows the chain, so without the guard the copy would be made.
+        assert!(src.is_file());
+        assert!(read_source(&src).is_err());
+        assert!(copy_transcript(home.path(), &meta("s1", &src)).is_err());
+        let (archive, sidecar) = archive_paths(home.path(), "claude", "s1");
+        assert!(!archive.exists() && !sidecar.exists());
     }
 
     fn link(file: &str, first_ms: u64, last_ms: u64) -> RecordingLink {
