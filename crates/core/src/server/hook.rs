@@ -570,7 +570,8 @@ async fn fold_live_with(
         return;
     }
     // A Claude Code MCP tool's server is named as configured: its files are read in the same blocking call, before the
-    // registry's lock, so the fold waits on no other call and holds no other lock.
+    // registry's lock, so the fold waits on no other call and holds no other lock. The `cwd` is checked as text here, and
+    // `McpNames::name` walks its links with the file guard before it reads or stamps a file in it (#502, ADR 0008).
     let mcp = (agent == "claude")
         .then(|| crate::agents::claude::status::mcp_tool_of(body))
         .flatten()

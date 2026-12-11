@@ -408,6 +408,29 @@ impl McpList {
     }
 }
 
+/// The files `read` opens in a project folder for its servers: `.claude/settings.local.json`, `.claude/settings.json`
+/// and `.mcp.json`.
+fn project_files(project: &Path) -> [PathBuf; 3] {
+    let claude = project.join(".claude");
+    [
+        claude.join("settings.local.json"),
+        claude.join("settings.json"),
+        project.join(".mcp.json"),
+    ]
+}
+
+/// Whether the server lists may read `project`'s files: a full path the file guard's text check lets through, and no
+/// link on the way to any of them that `links_refused` refuses (one to a network location among them). The text is
+/// checked first, since the walk itself would touch a network path.
+fn project_readable(project: &Path, links_refused: &dyn Fn(&Path) -> bool) -> bool {
+    let local = |path: &Path| path.to_str().is_some_and(|text| !crate::server::refused(text));
+    project.is_absolute()
+        && local(project)
+        && project_files(project)
+            .iter()
+            .all(|file| local(file) && !links_refused(file))
+}
+
 fn name_among(servers: &[(String, String)], tool: &str) -> Option<String> {
     let mut names = servers
         .iter()
@@ -451,6 +474,22 @@ impl McpNames {
     /// characters (a space or a `.` becomes `_`), so None when no server has the prefix or servers of more than one name
     /// do: a guess could name the wrong one. A claude.ai connector is in no file, so it is never found.
     pub fn name(&self, roots: &ExtRoots, project: Option<&Path>, tool: &str) -> Option<String> {
+        self.name_with(roots, project, tool, &crate::server::links_refused)
+    }
+
+    /// `name`, where `links_refused` is the file guard's walk: whether following a path would pass through a link it
+    /// refuses.
+    fn name_with(
+        &self,
+        roots: &ExtRoots,
+        project: Option<&Path>,
+        tool: &str,
+        links_refused: &dyn Fn(&Path) -> bool,
+    ) -> Option<String> {
+        // The project is the hook's `cwd`, which is untrusted (ADR 0008): a folder the guard refuses is never read, nor
+        // a kept list's files stamped (a stamp follows links as a read does), so this runs before the lookup. Its names
+        // are then those of no project, as for a `cwd` refused as text (#502).
+        let project = project.filter(|project| project_readable(project, links_refused));
         let key = (
             roots.claude_dir.clone(),
             roots.claude_json.clone(),
@@ -638,11 +677,10 @@ fn read(
             );
         }
 
-        // Project scope: `<p>/.mcp.json`.
-        let local_file = project.join(".claude").join("settings.local.json");
+        // Project scope: `<p>/.mcp.json`. `project_files` is also the list `McpNames` checks before it reads them.
+        let [local_file, shared_file, mcp] = project_files(project);
         let local = files.json(&local_file);
-        let shared = files.json(&project.join(".claude").join("settings.json"));
-        let mcp = project.join(".mcp.json");
+        let shared = files.json(&shared_file);
         let mcp_json = files.json(&mcp);
         let mut disabled: Vec<String> = Vec::new();
         for s in [&local, &shared, &user_settings].into_iter().flatten() {
@@ -1265,6 +1303,121 @@ mod tests {
             Some("docs.site")
         );
         assert_eq!(mcp_server_name(&r, None, "mcp__docs_site__search"), None);
+    }
+
+    /// A project folder with its own server, `docs.site`, beside a user-level one, `usr`.
+    fn project_with_a_server(name: &str) -> (ExtRoots, PathBuf) {
+        let h = fake_home(name);
+        let r = roots(&h);
+        put(
+            &r.claude_json,
+            &json!({"mcpServers": {"usr": {"command": "u"}}}).to_string(),
+        );
+        let proj = h.join("proj");
+        put(
+            &proj.join(".mcp.json"),
+            &json!({"mcpServers": {"docs.site": {"command": "d"}}}).to_string(),
+        );
+        (r, proj)
+    }
+
+    /// The paths each list `names` keeps was stamped with, beside whether that list is keyed by a project.
+    /// `Files::json` stamps every file it is asked about before it reads it, so a path here was read or looked for.
+    fn stamped(names: &McpNames) -> Vec<(bool, PathBuf)> {
+        let lists = names.0.lock().unwrap();
+        lists
+            .iter()
+            .flat_map(|(key, list)| list.stamps.iter().map(|(path, _)| (key.3.is_some(), path.clone())))
+            .collect()
+    }
+
+    /// Asserts that the lists `names` keeps under no project hold a stamp, and that none of them is of a path in `proj`.
+    fn read_nothing_in(names: &McpNames, proj: &Path) {
+        let without: Vec<PathBuf> = stamped(names)
+            .into_iter()
+            .filter(|(keyed, _)| !keyed)
+            .map(|(_, path)| path)
+            .collect();
+        assert!(!without.is_empty(), "no list was kept under no project");
+        for path in without {
+            assert!(!path.starts_with(proj), "{} was read or stamped", path.display());
+        }
+    }
+
+    // #502: a hook's `cwd` that leads through a link to a network location (a junction to `\\host\share`, or a link to
+    // a mapped network drive) is never read: Windows would connect to the host and send the person's credentials
+    // (ADR 0008). Once the file guard's walk refuses, the names are those found without the project, the user's own
+    // servers still among them.
+    #[test]
+    fn a_project_behind_a_refused_link_is_never_read() {
+        let (r, proj) = project_with_a_server("mcp-name-refused-link");
+        let asked = std::cell::Cell::new(0);
+        let refuse = |_: &Path| {
+            asked.set(asked.get() + 1);
+            true
+        };
+        let names = McpNames::default();
+        assert_eq!(
+            names.name_with(&r, Some(&proj), "mcp__docs_site__search", &refuse),
+            None
+        );
+        assert_eq!(
+            names.name_with(&r, Some(&proj), "mcp__usr__t", &refuse).as_deref(),
+            Some("usr")
+        );
+        assert!(asked.get() > 0, "the walk was never asked");
+        // No file in the folder was read or stamped, and no list was kept under it.
+        read_nothing_in(&names, &proj);
+        assert!(stamped(&names).iter().all(|(keyed, _)| !keyed));
+        // The same folder, when the walk lets it through, is read.
+        assert_eq!(
+            McpNames::default()
+                .name_with(&r, Some(&proj), "mcp__docs_site__search", &|_| false)
+                .as_deref(),
+            Some("docs.site")
+        );
+    }
+
+    // #502: a list kept from when the folder was local is not asked about its files once the folder leads off this PC,
+    // since asking a file's stamp follows links as a read does.
+    #[test]
+    fn a_kept_list_is_not_used_once_its_folder_is_refused() {
+        let (r, proj) = project_with_a_server("mcp-name-refused-later");
+        let names = McpNames::default();
+        assert_eq!(
+            names
+                .name_with(&r, Some(&proj), "mcp__docs_site__search", &|_| false)
+                .as_deref(),
+            Some("docs.site")
+        );
+        assert_eq!(
+            names.name_with(&r, Some(&proj), "mcp__docs_site__search", &|_| true),
+            None
+        );
+        // The refused call read under no project: no file in the folder was read or stamped for it.
+        read_nothing_in(&names, &proj);
+    }
+
+    // #502: the walk is asked about each file the project is read from, so a link on the way to any one of them (a
+    // `.claude` junction, a `.mcp.json` linked to a share) is enough to read none.
+    #[test]
+    fn one_refused_file_keeps_the_whole_project_unread() {
+        let (r, proj) = project_with_a_server("mcp-name-refused-file");
+        for file in [
+            proj.join(".claude").join("settings.local.json"),
+            proj.join(".claude").join("settings.json"),
+            proj.join(".mcp.json"),
+        ] {
+            let names = McpNames::default();
+            assert_eq!(
+                names.name_with(&r, Some(&proj), "mcp__docs_site__search", &|path| path == file),
+                None,
+                "{} was not walked",
+                file.display()
+            );
+            read_nothing_in(&names, &proj);
+            assert!(stamped(&names).iter().all(|(keyed, _)| !keyed));
+        }
     }
 
     // A claude.ai connector (`mcp__claude_ai_<Name>__…`) is in no config file (research 2026-11-06-usage-and-measure.md).
