@@ -200,14 +200,15 @@ pub enum HarnessReport<'a> {
     },
     /// As `Running`, and a turn of the session started (`starts`: the person's prompt, Antigravity's first model call)
     /// or ended (`Stop`): a new session between its turns is a new conversation, one in a turn runs below it
-    /// (`Entry::conversation_starts`). `prompt`: a person's prompt starts it (Claude Code's and Codex's
-    /// `UserPromptSubmit`, Antigravity's first model call of a prompt), not a later model call of the same prompt.
+    /// (`Entry::conversation_starts`). `resumes`: the turn's start may be the first sign that its conversation runs
+    /// again, for a harness whose resume sends no start that says so (Antigravity's `--conversation`; its first model
+    /// call of a person's prompt). False for the others, whose start says it (`Start::Resumed`).
     Turn {
         agent: &'a str,
         session_id: Option<&'a str>,
         dir: Option<&'a str>,
         starts: bool,
-        prompt: bool,
+        resumes: bool,
     },
 }
 
@@ -684,10 +685,11 @@ impl Entry {
         !self.foreground_from_hooks && self.info.foreground.as_ref().and_then(|f| f.agent.as_deref()) == Some(agent)
     }
 
-    /// `agent`'s session `session_id` says it runs again: its start says it was resumed (`Start::Resumed`), or a person's
-    /// prompt starts a turn of it (`HarnessReport::Turn`'s `prompt`; Antigravity's `--conversation` sends no start). A
-    /// background run sends its one prompt as it starts, and a later start of it says no resume (`compact`), so neither
-    /// says this of a session refused at the trusted prompt (`Behind::Prompt`) while it runs on. Such a session is
+    /// `agent`'s session `session_id` says it runs again: its start says it was resumed (`Start::Resumed`: Claude Code,
+    /// Codex), or, for a harness whose resume sends no start (Antigravity's `--conversation`), the first model call of a
+    /// person's prompt starts a turn of it (`HarnessReport::Turn`'s `resumes`). A background run's later start says no
+    /// resume (`compact`), and a background Antigravity run sends its one prompt as it starts, so neither says this of a
+    /// session refused at the trusted prompt (`Behind::Prompt`) while it runs on. Such a session is
     /// resumed in front (the owner's ruling 6 of 2026-12-10, #478) where the watcher's own reading names `agent` in front,
     /// or a hook of it may stand in front of the shell but for that refusal and the session's end (`hook_in_front_now`;
     /// a resume runs an ended session again, as `session_starts` says): in a tab whose processes the watcher can't read
@@ -1967,13 +1969,13 @@ impl Registry {
                 session_id,
                 dir,
                 starts,
-                prompt,
+                resumes,
             } => HarnessReport::Turn {
                 agent,
                 session_id,
                 dir: clean(dir),
                 starts,
-                prompt,
+                resumes,
             },
             ended @ HarnessReport::Ended { .. } => ended,
         };
@@ -2004,9 +2006,9 @@ impl Registry {
                 session_id,
                 dir,
                 starts,
-                prompt,
+                resumes,
             } => {
-                if prompt {
+                if resumes {
                     entry.resumes(agent, session_id, watched);
                 }
                 let changed = entry.harness_runs(agent, session_id, dir, watched);

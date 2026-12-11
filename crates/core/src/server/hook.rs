@@ -339,7 +339,11 @@ fn harness_report<'a>(agent: &'a str, role: HookRole, json: &'a serde_json::Valu
                 session_id,
                 dir,
                 starts: turn_event(agent, name) == Some(true),
-                prompt: starts_prompt(agent, json),
+                // Antigravity's `--conversation` resumes with no start (`docs/research/2026-10-26-antigravity-hooks.md`,
+                // A8), so its first model call of a prompt is the first word of a resumed conversation. Claude Code's and
+                // Codex's starts say `resume`, and their prompts aren't read so: a background `claude -p` with
+                // `--input-format stream-json` sends several (#478).
+                resumes: agent == "antigravity" && starts_prompt(agent, json),
             }
         }
         _ => HarnessReport::Running { agent, session_id, dir },
@@ -1872,8 +1876,9 @@ mod tests {
     /// background, and stays out of the row once the watcher names its harness in front. When another run of that
     /// harness starts in front, what the background one reports (its prompt, Needs you, Done, an error, its folder)
     /// changes nothing, though it comes before the front one's first report; the front one then drives the row. A
-    /// background run sends its start and its one prompt at once, at the prompt; the rest of its run comes later: its
-    /// later model calls, and a `compact` start where its harness sends one.
+    /// background run sends its start and its first prompt at once, at the prompt; the rest of its run comes later: its
+    /// later model calls, and, where its harness sends them, a `compact` start and a later prompt (`claude -p` with
+    /// `--input-format stream-json` takes several).
     async fn a_background_run_stays_out_once_the_watcher_names_its_harness(agent: &str) {
         use crate::pty::Mark;
         let home = tempfile::tempdir().unwrap();
@@ -1894,6 +1899,9 @@ mod tests {
             }
         };
         rest.insert(0, ("event", later));
+        if agent != "antigravity" {
+            rest.insert(1, a_prompt(agent, "bg"));
+        }
         post_run(&st, agent, rest).await;
         assert_eq!(row_of(&st), before, "{agent}: the background run's reports");
         post_run(&st, agent, vec![a_start(agent, "front"), a_prompt(agent, "front")]).await;
@@ -1904,6 +1912,28 @@ mod tests {
         );
         post_run(&st, agent, vec![a_stop(agent, "front")]).await;
         assert_eq!(live_of(&st), Some(LiveState::Done), "{agent}: the front run's Stop");
+    }
+
+    /// #478, the review of `ecd9a127` (its first finding): a permission request of a session refused at the shell's
+    /// trusted prompt waits for no card on the row once the watcher names its harness in front, and the row doesn't read
+    /// Needs permission: the background run asks in its own way.
+    #[tokio::test]
+    async fn a_background_sessions_permission_request_holds_no_card_once_the_watcher_names_its_harness() {
+        use crate::pty::Mark;
+        let home = tempfile::tempdir().unwrap();
+        let st = settling_shell_tab(home.path());
+        shell_mark(&st, Mark::Executed);
+        shell_mark(&st, Mark::Finished(Some(0)));
+        post_run(&st, "claude", a_whole_run("claude", "bg")[..2].to_vec()).await;
+        shell_mark(&st, Mark::Executed);
+        watcher_sees(&st, Some("claude"));
+        let before = row_of(&st);
+        let request = json!({"hook_event_name": "PermissionRequest", "session_id": "bg", "cwd": "C:/work/bg",
+            "tool_name": "Bash", "tool_input": {"command": "rm -rf /tmp/x"}});
+        let answer = permission_request(&st, "claude", request).await;
+        assert_eq!(answer.status(), StatusCode::NO_CONTENT);
+        assert!(st.holds().pending().is_empty(), "no card for the background session");
+        assert_eq!(row_of(&st), before);
     }
 
     #[tokio::test]
