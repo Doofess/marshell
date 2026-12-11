@@ -13,8 +13,8 @@ pub(crate) struct DistroAsk {
     pub installed: fn() -> Vec<String>,
     /// What `readlink -f -- <path>` printed in the distro; None when it failed or was too slow.
     pub readlink: fn(&str, &str) -> Option<String>,
-    /// What `findmnt --json --list -o TARGET,FSTYPE,SOURCE,OPTIONS` printed in the distro: its whole mount table, so a
-    /// path that doesn't exist yet is placed too. None when it failed or was too slow.
+    /// The distro's `/proc/self/mountinfo`: its whole mount table, so a path that doesn't exist yet is placed too. None
+    /// when reading it failed or was too slow.
     pub mounts: fn(&str) -> Option<String>,
 }
 
@@ -71,11 +71,10 @@ fn readlink_in(distro: &str, path: &str) -> Option<String> {
     ask_distro(distro, &["readlink", "-f", "--", path])
 }
 
+/// The distro's `/proc/self/mountinfo`, which every distro has, read by `cat` with no shell (ruling 4 of 2026-12-11,
+/// issuecomment-7624903659 on #437).
 fn mounts_in(distro: &str) -> Option<String> {
-    ask_distro(
-        distro,
-        &["findmnt", "--json", "--list", "-o", "TARGET,FSTYPE,SOURCE,OPTIONS"],
-    )
+    ask_distro(distro, &["cat", "/proc/self/mountinfo"])
 }
 
 /// Why `follow` stopped short of a path it can vouch for.
@@ -99,9 +98,10 @@ impl From<LinkRefusal> for Unfollowed {
 const MAX_LINUX_LINKS: usize = 8;
 
 /// The mount types of a distro's own disk: the only ones read as they are, under its share (the owner's ruling 2 of
-/// 2026-12-11 on #437, an allow list). A drive mount of a local drive letter is read as the Windows path behind it;
-/// anything else is a network location, or an answer Marshell can't read.
-const OWN_DISK: [&str; 5] = ["ext4", "btrfs", "xfs", "overlay", "tmpfs"];
+/// 2026-12-11 on #437, an allow list). WSL 1's root is `lxfs`, or `wslfs` on later builds (ruling 4 of
+/// issuecomment-7624903659). A drive mount of a local drive letter is read as the Windows path behind it; anything else
+/// is a network location, or an answer Marshell can't read.
+const OWN_DISK: [&str; 7] = ["ext4", "btrfs", "xfs", "overlay", "tmpfs", "lxfs", "wslfs"];
 
 /// The path `path` leads to once each Linux link on its way is followed and each WSL path is placed by what its distro
 /// has mounted there, or why it can't be. Blocking.
@@ -113,7 +113,7 @@ const OWN_DISK: [&str; 5] = ["ext4", "btrfs", "xfs", "overlay", "tmpfs"];
 /// - A Linux link the guard stops at is followed where the distro says (`readlink -f`); the distro must be installed,
 ///   and the installed list's own spelling goes to `wsl.exe -d`, never the path's.
 /// - Every Linux path reached, a link's target and the file's own path alike (ruling 3), is placed by the distro's
-///   mount table (`findmnt`, asked once): its own disk stays under its share and the guard walks it again; a drive
+///   mount table (`/proc/self/mountinfo`, asked once): its own disk stays under its share and the guard walks it again; a drive
 ///   mount of a local letter goes on as the Windows path behind it, wherever the distro mounts it; a share, a mapped
 ///   drive, CIFS, NFS and any other type refuse as `Network`.
 /// - A distro that fails, is too slow or answers oddly, and a chain past `MAX_LINUX_LINKS`, refuse as `Other`.
@@ -290,9 +290,9 @@ fn names_a_share(text: &str) -> bool {
 }
 
 fn mount_kind(mount: &Mount) -> MountKind {
-    let source = mount.source.as_deref().unwrap_or_default();
+    let source = mount.source.as_str();
     // drvfs over 9P writes its options as one `aname=drvfs;path=C:\;...` option among the comma-separated ones.
-    let options: Vec<&str> = mount.options.as_deref().unwrap_or_default().split([',', ';']).collect();
+    let options: Vec<&str> = mount.options.split([',', ';']).collect();
     let path_option = options.iter().find_map(|option| option.strip_prefix("path="));
     if names_a_share(source) || path_option.is_some_and(names_a_share) {
         return MountKind::Network;
@@ -301,24 +301,32 @@ fn mount_kind(mount: &Mount) -> MountKind {
     if OWN_DISK.contains(&fstype) {
         return MountKind::OwnDisk;
     }
-    let drive_mount = fstype == "drvfs" || (fstype == "9p" && options.contains(&"aname=drvfs"));
+    // WSL mounts a drive as drvfs (WSL 1), 9P or virtiofs; a virtiofs one's source is the share's tag, which names no
+    // drive, so it is read only when its source or `path=` does.
+    let drive_mount = fstype == "drvfs" || fstype == "virtiofs" || (fstype == "9p" && options.contains(&"aname=drvfs"));
     if !drive_mount {
         // CIFS, NFS, sshfs, rclone, davfs, a 9P server, and any type Marshell doesn't know (ruling 2).
-        return if fstype.is_empty() || fstype.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return if fstype.chars().any(|c| c.is_whitespace() || c.is_control()) {
             MountKind::Odd
         } else {
             MountKind::Network
         };
     }
     let from_source = drive_base(source);
-    // WSL 2 names the drive in `path=`, and its source is that drive or the word `drvfs`; WSL 1's has no `path=`.
+    // WSL 2 names the drive in `path=`, and its source is that drive or, over virtio 9P, a tag (`drvfs`, `drvfsa`);
+    // WSL 1's has no `path=`. A source drive that disagrees with `path=` is an answer Marshell can't read.
     let drive = match path_option {
-        Some(path) => drive_base(path).filter(|drive| from_source.as_ref() == Some(drive) || source == "drvfs"),
+        Some(path) => drive_base(path).filter(|drive| from_source.as_ref().is_none_or(|from| from == drive)),
         None => from_source,
     };
-    match drive {
-        Some((letter, base)) => MountKind::Drive { letter, base },
-        None => MountKind::Odd,
+    // A bound folder of the drive (`mount --bind /mnt/c/Users ~/win`) shows that folder as its root.
+    let root = linux_names(&mount.root).filter(|names| names.iter().all(|name| plain_name(name)));
+    match (drive, root) {
+        (Some((letter, mut base)), Some(root)) => {
+            base.extend(root.into_iter().map(String::from));
+            MountKind::Drive { letter, base }
+        }
+        _ => MountKind::Odd,
     }
 }
 
@@ -339,29 +347,90 @@ fn drive_base(text: &str) -> Option<(char, Vec<String>)> {
     names.iter().all(|name| plain_name(name)).then_some((letter, names))
 }
 
-/// One row of a distro's mount table, as `findmnt --json --list` names its columns. A column findmnt adds, or a nested
-/// `children` list (a findmnt that ignored `--list`), fails the parse: a mount Marshell didn't read could be a network
-/// one below the path.
-#[derive(Debug, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
+/// One line of a distro's `/proc/self/mountinfo`: the folder of its filesystem it shows (`root`, `/` but for a bound
+/// folder), where, its type, its source and the filesystem's own options.
+#[derive(Debug)]
 struct Mount {
+    root: String,
     target: String,
     fstype: String,
-    source: Option<String>,
-    options: Option<String>,
+    source: String,
+    options: String,
 }
 
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct MountTable {
-    filesystems: Vec<Mount>,
-}
-
-/// The mounts `answer` lists. None for anything but findmnt's JSON with exactly the four columns asked for.
+/// The mounts `answer` lists, one per line of `/proc/self/mountinfo`. None when any line is odd: a mount Marshell
+/// didn't read could be a network one below the path.
 fn mount_table(answer: &str) -> Option<Vec<Mount>> {
-    serde_json::from_str::<MountTable>(answer)
-        .ok()
-        .map(|table| table.filesystems)
+    answer.lines().map(mount_line).collect()
+}
+
+/// One line of `/proc/self/mountinfo` (proc(5)): `id parent major:minor root target options [optional fields] -
+/// fstype source super-options`. Read strictly: the ids are numbers, the target is absolute, each escape in the root,
+/// target, type and source is the kernel's three octal digits (`\040` a space, `\134` a `\`), and the type and the
+/// options aren't empty. The super options come last and are the filesystem's own text, which 9P prints unescaped
+/// (`path=C:\`), so they are kept as they are, spaces included. No control character anywhere.
+fn mount_line(line: &str) -> Option<Mount> {
+    // U+FFFD: bytes that weren't UTF-8, which the answer's decoding replaced, so the name isn't the mount's own.
+    if line.chars().any(|c| c.is_control() || c == char::REPLACEMENT_CHARACTER) {
+        return None;
+    }
+    let number = |field: &str| !field.is_empty() && field.bytes().all(|b| b.is_ascii_digit());
+    let mut fields = line.split(' ');
+    let (id, parent, device) = (fields.next()?, fields.next()?, fields.next()?);
+    let (major, minor) = device.split_once(':')?;
+    if !(number(id) && number(parent) && number(major) && number(minor)) {
+        return None;
+    }
+    let root = unescape(fields.next()?).filter(|root| !root.is_empty())?;
+    let target = unescape(fields.next()?).filter(|target| target.starts_with('/'))?;
+    if fields.next()?.is_empty() {
+        return None;
+    }
+    // The optional fields (`shared:1`, `master:2`, `unbindable`), up to the `-` that ends them.
+    loop {
+        match fields.next()? {
+            "-" => break,
+            "" => return None,
+            _ => {}
+        }
+    }
+    let fstype = unescape(fields.next()?).filter(|fstype| !fstype.is_empty())?;
+    // A source can be empty (`mount -t tmpfs '' /x`), which the kernel prints as nothing between two spaces.
+    let source = unescape(fields.next()?)?;
+    let options = fields.collect::<Vec<_>>().join(" ");
+    if options.is_empty() {
+        return None;
+    }
+    Some(Mount {
+        root,
+        target,
+        fstype,
+        source,
+        options,
+    })
+}
+
+/// `field` with each of the kernel's octal escapes (`\040`) read back. None for a `\` that starts no such escape, or
+/// bytes that aren't UTF-8.
+fn unescape(field: &str) -> Option<String> {
+    let bytes = field.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] != b'\\' {
+            out.push(bytes[at]);
+            at += 1;
+            continue;
+        }
+        let digits = bytes.get(at + 1..at + 4)?;
+        if !digits.iter().all(|d| (b'0'..=b'7').contains(d)) {
+            return None;
+        }
+        let value = digits.iter().fold(0u32, |value, d| value * 8 + u32::from(d - b'0'));
+        out.push(u8::try_from(value).ok()?);
+        at += 4;
+    }
+    String::from_utf8(out).ok()
 }
 
 /// The names of an absolute Linux path, empty ones dropped. None for a relative path.
@@ -474,24 +543,22 @@ pub(crate) mod fake {
     /// The fake distro's mount table: its own disk at `/`, each Windows drive at `/mnt/<drive>` as WSL 2 mounts it,
     /// and the CIFS mounts `link_to_share` added.
     fn mounts(_: &str) -> Option<String> {
-        let mut rows = vec![serde_json::json!({
-            "target": "/", "fstype": "ext4", "source": "/dev/sdc", "options": "rw,relatime"
-        })];
-        for drive in 'a'..='z' {
+        let mut lines =
+            vec!["61 66 8:32 / / rw,relatime shared:1 - ext4 /dev/sdc rw,discard,errors=remount-ro".to_string()];
+        for (at, drive) in ('a'..='z').enumerate() {
             let upper = drive.to_ascii_uppercase();
-            rows.push(serde_json::json!({
-                "target": format!("/mnt/{drive}"),
-                "fstype": "9p",
-                "source": format!("{upper}:\\"),
-                "options": format!("rw,noatime,aname=drvfs;path={upper}:\\;uid=1000;gid=1000"),
-            }));
+            lines.push(format!(
+                r"{id} 61 0:{id} / /mnt/{drive} rw,noatime shared:{id} - 9p {upper}:\134 rw,dirsync,aname=drvfs;path={upper}:\;uid=1000;gid=1000;symlinkroot=/mnt/,mmap,access=client,msize=65536,trans=fd,rfd=5,wfd=5",
+                id = 70 + at
+            ));
         }
-        for (target, share) in SHARES.lock().unwrap().iter() {
-            rows.push(serde_json::json!({
-                "target": target, "fstype": "cifs", "source": share, "options": "rw,relatime"
-            }));
+        for (at, (target, share)) in SHARES.lock().unwrap().iter().enumerate() {
+            lines.push(format!(
+                "{id} 61 0:{id} / {target} rw,relatime shared:{id} - cifs {share} rw,vers=3.1.1,cache=strict",
+                id = 200 + at
+            ));
         }
-        Some(serde_json::json!({ "filesystems": rows }).to_string())
+        Some(lines.iter().map(|line| format!("{line}\n")).collect())
     }
 
     /// The fake distro, which answers.
@@ -561,17 +628,22 @@ mod tests {
         Some(format!("{target}\n"))
     }
 
-    /// A row of a fake mount table.
-    fn row(target: &str, fstype: &str, source: &str, options: &str) -> serde_json::Value {
-        serde_json::json!({ "target": target, "fstype": fstype, "source": source, "options": options })
+    /// A line of a fake `/proc/self/mountinfo`, its target and source escaped as the kernel escapes them.
+    fn row(target: &str, fstype: &str, source: &str, options: &str) -> String {
+        let escape = |text: &str| text.replace('\\', r"\134").replace(' ', r"\040");
+        format!(
+            "1 1 0:1 / {} rw,relatime - {fstype} {} {options}",
+            escape(target),
+            escape(source)
+        )
     }
 
-    fn table(rows: Vec<serde_json::Value>) -> Option<String> {
-        Some(serde_json::json!({ "filesystems": rows }).to_string())
+    fn table(rows: Vec<String>) -> Option<String> {
+        Some(rows.iter().map(|row| format!("{row}\n")).collect())
     }
 
     /// The distro's own disk at `/`, and the drives `C:` and `Z:` where WSL 2 mounts them.
-    fn disk_and_drives() -> Vec<serde_json::Value> {
+    fn disk_and_drives() -> Vec<String> {
         vec![
             row("/", "ext4", "/dev/sdc", "rw,relatime"),
             row("/mnt/c", "9p", r"C:\", r"rw,noatime,aname=drvfs;path=C:\;uid=1000"),
@@ -581,7 +653,7 @@ mod tests {
 
     /// The usual table, with a CIFS mount at `/srv/nas`.
     fn mounts(distro: &str) -> Option<String> {
-        ask(format!("findmnt {distro}"));
+        ask(format!("mountinfo {distro}"));
         let mut rows = disk_and_drives();
         rows.push(row("/srv/nas", "cifs", "//nas/share", "rw"));
         table(rows)
@@ -654,7 +726,7 @@ mod tests {
         let got = follow(&share("/home/me/.claude/projects/p/abc-1.jsonl"), &links(), &always);
         assert_eq!(got, Ok(share("/home/me/dotfiles/claude/projects/p/abc-1.jsonl")));
         // The installed list's spelling goes to `-d`, never the path's.
-        assert_eq!(asked(), ["readlink Ubuntu /home/me/.claude", "findmnt Ubuntu"]);
+        assert_eq!(asked(), ["readlink Ubuntu /home/me/.claude", "mountinfo Ubuntu"]);
     }
 
     #[test]
@@ -734,20 +806,29 @@ mod tests {
             follow(&share("/home/me/.claude/abc-1.jsonl"), &no_mounts, &always),
             refused(LinkRefusal::Other)
         );
-        // Not findmnt's JSON, a column more than asked for, and a tree findmnt nested though `--list` was given.
+        // One odd line beside a good one refuses the whole table: a mount Marshell didn't read could be a network one.
+        fn beside_the_disk(odd: &str) -> Option<String> {
+            table(vec![row("/", "ext4", "/dev/sdc", "rw"), odd.to_string()])
+        }
         let mut odd_tables = links();
         for answer in [
+            // Not mountinfo at all.
             |_: &str| Some("ext4\n".to_string()),
-            |_: &str| {
-                table(vec![serde_json::json!({
-                    "target": "/", "fstype": "ext4", "source": "/dev/sdc", "options": "rw", "label": "x"
-                })])
-            },
-            |_: &str| {
-                table(vec![serde_json::json!({
-                    "target": "/", "fstype": "ext4", "source": "/dev/sdc", "options": "rw", "children": []
-                })])
-            },
+            // No `-` after the optional fields.
+            |_: &str| beside_the_disk("2 1 0:2 / /srv rw shared:2 cifs //nas/s rw"),
+            // Nothing after the source.
+            |_: &str| beside_the_disk("2 1 0:2 / /srv rw - cifs //nas/s"),
+            // A `\` that starts no octal escape, in the source and in the target.
+            |_: &str| beside_the_disk(r"2 1 0:2 / /srv rw - 9p C:\ rw,aname=drvfs;path=C:\"),
+            |_: &str| beside_the_disk(r"2 1 0:2 / /srv\x rw - ext4 /dev/sdd rw"),
+            // An id that isn't a number, a device with no `:`, a relative target, an empty type.
+            |_: &str| beside_the_disk("x 1 0:2 / /srv rw - ext4 /dev/sdd rw"),
+            |_: &str| beside_the_disk("2 1 02 / /srv rw - ext4 /dev/sdd rw"),
+            |_: &str| beside_the_disk("2 1 0:2 / srv rw - ext4 /dev/sdd rw"),
+            |_: &str| beside_the_disk("2 1 0:2 / /srv rw -  /dev/sdd rw"),
+            // Two spaces among the optional fields, and a control character.
+            |_: &str| beside_the_disk("2 1 0:2 / /srv rw  - ext4 /dev/sdd rw"),
+            |_: &str| beside_the_disk("2 1 0:2 / /srv rw - ext4 /dev/sdd rw\u{7}"),
         ] {
             odd_tables.ask.mounts = answer;
             assert_eq!(
@@ -755,6 +836,12 @@ mod tests {
                 refused(LinkRefusal::Other)
             );
         }
+        // The same table without the odd line is read.
+        odd_tables.ask.mounts = |_| table(vec![row("/", "ext4", "/dev/sdc", "rw")]);
+        assert_eq!(
+            follow(&share("/home/me/.claude/abc-1.jsonl"), &odd_tables, &always),
+            Ok(share("/home/me/dotfiles/claude/abc-1.jsonl"))
+        );
     }
 
     #[test]
@@ -766,7 +853,7 @@ mod tests {
     /// Mounts a distro may hold beside its own disk, for the allow list (ruling 2 of 2026-12-11 on #437, the review's
     /// Important 1).
     fn wide_mounts(distro: &str) -> Option<String> {
-        ask(format!("findmnt {distro}"));
+        ask(format!("mountinfo {distro}"));
         let mut rows = disk_and_drives();
         rows.extend([
             row("/srv/nas", "cifs", "//nas/share", "rw"),
@@ -905,7 +992,7 @@ mod tests {
     #[test]
     fn a_drive_mount_root_other_than_mnt_is_honoured() {
         fn root_mounts(distro: &str) -> Option<String> {
-            ask(format!("findmnt {distro}"));
+            ask(format!("mountinfo {distro}"));
             table(vec![
                 row("/", "ext4", "/dev/sdc", "rw"),
                 row("/c", "9p", r"C:\", r"rw,aname=drvfs;path=C:\"),
@@ -965,7 +1052,7 @@ mod tests {
         ASKED.with_borrow_mut(Vec::clear);
         let plain = share("/home/me/work/abc-1.jsonl");
         assert_eq!(follow(&plain, &links(), &always), Ok(plain));
-        assert_eq!(asked(), ["findmnt Ubuntu"]);
+        assert_eq!(asked(), ["mountinfo Ubuntu"]);
     }
 
     /// A transcript stored straight on a mapped network drive (a WSL tab's `/mnt/z`, kept as `Z:\...`) is a network
@@ -996,7 +1083,7 @@ mod tests {
     }
 
     /// Ruling 4 of 2026-12-11 on #437: whether the distro may be asked is asked right before each question, never once
-    /// for many: before its share is read, before `readlink`, and before `findmnt`. A distro that stopped meanwhile is
+    /// for many: before its share is read, before `readlink`, and before its mount table. A distro that stopped meanwhile is
     /// asked nothing more.
     #[test]
     fn may_ask_is_asked_right_before_each_question() {
@@ -1013,7 +1100,7 @@ mod tests {
                 "may ask Ubuntu",
                 "readlink Ubuntu /home/me/.claude",
                 "may ask Ubuntu",
-                "findmnt Ubuntu",
+                "mountinfo Ubuntu",
                 "may ask Ubuntu",
             ]
         );
@@ -1026,6 +1113,142 @@ mod tests {
         let got = follow(&share("/home/me/.claude/projects/p/abc-1.jsonl"), &links(), &stops);
         assert!(matches!(got, Err(Unfollowed::Unasked { .. })), "{got:?}");
         assert_eq!(asked(), ["readlink Ubuntu /home/me/.claude"]);
+    }
+
+    /// Mount tables as WSL writes `/proc/self/mountinfo` (ruling 4 of 2026-12-11, issuecomment-7624903659 on #437): the
+    /// kernel escapes a `\` or a space in a source or a mount point (`\134`, `\040`); 9p prints its options as they are.
+    fn mountinfo(lines: &[&str]) -> Option<String> {
+        Some(lines.iter().map(|line| format!("{line}\n")).collect())
+    }
+
+    /// WSL 2: its own disk, `C:` over 9P on a socket, `Z:` over virtio 9P (a tag, not a letter, as its source), a
+    /// share mounted through drvfs, CIFS, NFS at a folder whose name holds a space, and a folder of `C:` bound
+    /// elsewhere (its root is the folder).
+    fn wsl2_mountinfo(distro: &str) -> Option<String> {
+        ask(format!("mountinfo {distro}"));
+        mountinfo(&[
+            r"61 66 8:32 / / rw,relatime shared:1 - ext4 /dev/sdc rw,discard,errors=remount-ro,data=ordered",
+            r"66 61 0:36 / /proc rw,nosuid,nodev,noexec,noatime shared:13 - proc proc rw",
+            r"67 66 0:4 net:[4026531840] /run/netns/x rw shared:14 - nsfs nsfs rw",
+            r"70 61 0:52 / /mnt/c rw,noatime shared:30 - 9p C:\134 rw,dirsync,aname=drvfs;path=C:\;uid=1000;gid=1000;symlinkroot=/mnt/,mmap,access=client,msize=65536,trans=fd,rfd=5,wfd=5",
+            r"71 61 0:53 / /mnt/z rw,noatime shared:31 master:2 - 9p drvfs rw,dirsync,aname=drvfs;path=Z:\;uid=1000;gid=1000;symlinkroot=/mnt/,mmap,access=client,msize=262144,trans=virtio",
+            r"80 61 0:60 / /home/me/unc rw,relatime shared:40 - 9p \134\134nas\134share rw,aname=drvfs;path=UNC\nas\share;uid=1000;gid=1000;symlinkroot=/mnt/,mmap,access=client,msize=65536,trans=fd,rfd=7,wfd=7",
+            r"81 61 0:61 / /srv/nas rw,relatime shared:41 - cifs //nas/share rw,vers=3.1.1,cache=strict,username=me,uid=0,noforceuid,gid=0,noforcegid,addr=192.0.2.1,file_mode=0755,dir_mode=0755",
+            r"82 61 0:62 / /home/me/my\040nas rw,relatime - nfs4 nas:/export rw,vers=4.2,addr=192.0.2.2",
+            r"83 61 0:52 /Users /home/me/win rw,noatime shared:30 - 9p C:\134 rw,dirsync,aname=drvfs;path=C:\;uid=1000;gid=1000",
+        ])
+    }
+
+    /// The table is `/proc/self/mountinfo`, read strictly: its optional fields up to the `-`, and its escapes.
+    #[test]
+    fn the_mount_table_is_read_from_mountinfo() {
+        let wsl2 = Links {
+            ask: DistroAsk {
+                mounts: wsl2_mountinfo,
+                ..fake_ask()
+            },
+            drive_is_remote: local_drives,
+            ..links()
+        };
+        let own = share("/home/me/work/abc-1.jsonl");
+        assert_eq!(follow(&own, &wsl2, &always), Ok(own));
+        for (linux, windows) in [
+            ("/mnt/c/Users/me/abc-1.jsonl", r"C:\Users\me\abc-1.jsonl"),
+            ("/mnt/z/x/abc-1.jsonl", r"Z:\x\abc-1.jsonl"),
+            // A bound folder of a drive: its root is the folder, so `win/me` is `C:\Users\me`.
+            ("/home/me/win/me/abc-1.jsonl", r"C:\Users\me\abc-1.jsonl"),
+        ] {
+            assert_eq!(
+                follow(&share(linux), &wsl2, &always),
+                Ok(PathBuf::from(windows)),
+                "{linux}"
+            );
+        }
+        for linux in [
+            "/home/me/unc/abc-1.jsonl",
+            "/srv/nas/abc-1.jsonl",
+            // `\040` is a space: the NFS mount is at `/home/me/my nas`.
+            "/home/me/my nas/abc-1.jsonl",
+        ] {
+            assert_eq!(
+                follow(&share(linux), &wsl2, &always),
+                refused(LinkRefusal::Network),
+                "{linux}"
+            );
+        }
+        assert_eq!(asked().iter().filter(|q| q.starts_with("mountinfo")).count(), 7);
+    }
+
+    /// Ruling 4 of issuecomment-7624903659 on #437: no new limits for WSL 1. Its root is `lxfs` (`wslfs` on later
+    /// builds), the distro's own disk, and its drives are `drvfs` with no `path=`.
+    #[test]
+    fn a_wsl1_root_is_the_distros_own_disk() {
+        fn lxfs(distro: &str) -> Option<String> {
+            ask(format!("mountinfo {distro}"));
+            mountinfo(&[
+                r"2 0 0:2 / / rw,noatime - lxfs rootfs rw",
+                r"7 2 0:7 / /mnt/c rw,noatime - drvfs C:\134 rw,uid=1000,gid=1000,case=off",
+            ])
+        }
+        fn wslfs(distro: &str) -> Option<String> {
+            ask(format!("mountinfo {distro}"));
+            mountinfo(&[
+                r"2 0 0:2 / / rw,noatime - wslfs rootfs rw",
+                r"7 2 0:7 / /mnt/c rw,noatime - drvfs C:\134 rw,uid=1000,gid=1000,case=off",
+            ])
+        }
+        for mounts in [lxfs as fn(&str) -> Option<String>, wslfs] {
+            let wsl1 = Links {
+                ask: DistroAsk { mounts, ..fake_ask() },
+                ..links()
+            };
+            let own = share("/home/me/work/abc-1.jsonl");
+            assert_eq!(follow(&own, &wsl1, &always), Ok(own));
+            assert_eq!(
+                follow(&share("/mnt/c/x/abc-1.jsonl"), &wsl1, &always),
+                Ok(PathBuf::from(r"C:\x\abc-1.jsonl"))
+            );
+        }
+    }
+
+    /// Ruling 4 of issuecomment-7624903659 on #437: a drive mount over virtiofs is treated like one over 9P: followed
+    /// only to a local drive letter. WSL mounts a virtiofs share by a tag the service makes up (a GUID), which names no
+    /// drive, so such a mount is one Marshell can't read, never a network location.
+    #[test]
+    fn a_virtiofs_drive_mount_is_followed_only_to_a_local_drive() {
+        fn virtiofs(distro: &str) -> Option<String> {
+            ask(format!("mountinfo {distro}"));
+            mountinfo(&[
+                r"61 66 8:32 / / rw,relatime shared:1 - ext4 /dev/sdc rw,discard,errors=remount-ro",
+                r"70 61 0:52 / /mnt/c rw,noatime shared:30 - virtiofs C:\134 rw",
+                r"71 61 0:53 / /mnt/z rw,noatime shared:31 - virtiofs Z:\134 rw",
+                r"72 61 0:54 / /mnt/d rw,noatime shared:32 - virtiofs 5f9b0c8e-0e5b-4f9a-9b1e-2f7c3a1d4e6f rw",
+                r"73 61 0:55 / /home/me/unc rw,noatime - virtiofs \134\134nas\134share rw",
+            ])
+        }
+        let links = Links {
+            ask: DistroAsk {
+                mounts: virtiofs,
+                ..fake_ask()
+            },
+            drive_is_remote: z_is_mapped,
+            ..links()
+        };
+        assert_eq!(
+            follow(&share("/mnt/c/x/abc-1.jsonl"), &links, &always),
+            Ok(PathBuf::from(r"C:\x\abc-1.jsonl"))
+        );
+        for linux in ["/mnt/z/x/abc-1.jsonl", "/home/me/unc/abc-1.jsonl"] {
+            assert_eq!(
+                follow(&share(linux), &links, &always),
+                refused(LinkRefusal::Network),
+                "{linux}"
+            );
+        }
+        assert_eq!(
+            follow(&share("/mnt/d/x/abc-1.jsonl"), &links, &always),
+            refused(LinkRefusal::Other)
+        );
     }
 
     #[test]
