@@ -41,6 +41,6 @@ export function deliveryTo(
   rows: readonly RowModel[],
   panelTabId: string | undefined,
 ): { name: string; panel: true; refused?: undefined } | ReturnType<typeof dropDelivery> {
-  if (tabId === panelTabId) return { name: "the shell panel", panel: true };
+  if (tabId === panelTabId) return { name: "the Sidebar Shell", panel: true };
   return dropDelivery(rows.find((r) => r.id === tabId) ?? null);
 }
