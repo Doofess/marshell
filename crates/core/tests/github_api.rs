@@ -2327,9 +2327,9 @@ const OPEN_TEXT: &str = "Open a pull request on GitHub for the branch feat/login
 const SWITCH_TEXT: &str = "Pull request #7 is merged. Switch this checkout to main and pull it: run `git switch main`, then `git pull`. If there are uncommitted changes, ask me first.";
 
 #[tokio::test]
-async fn ask_types_the_same_bytes_for_all_five_agents_with_no_enter() {
+async fn ask_types_the_same_bytes_for_the_three_supported_agents_with_no_enter() {
     let mut seen = Vec::new();
-    for agent in ["claude", "codex", "copilot", "qwen", "antigravity"] {
+    for agent in ["claude", "codex", "antigravity"] {
         let rig = Rig::new();
         let (_state, app, tab, log) = ask_ready(&rig, Some(agent)).await;
         let mut want = String::new();
@@ -2355,6 +2355,29 @@ async fn ask_types_the_same_bytes_for_all_five_agents_with_no_enter() {
         seen.windows(2).all(|pair| pair[0] == pair[1]),
         "the CLIs got different bytes"
     );
+}
+
+/// #508: a recognised harness's menus are out of Marshell's sight, and one may take typed text as its answer (#464), so
+/// a request is typed into none: it is refused with the seam's sentence, and with `copy` the text is still answered.
+#[tokio::test]
+async fn ask_never_types_into_a_tab_launched_as_a_recognised_harness() {
+    for (agent, cli) in [("copilot", "Copilot CLI"), ("qwen", "Qwen Code")] {
+        let rig = Rig::new();
+        let (_state, app, tab, log) = ask_ready(&rig, Some(agent)).await;
+        let reason = format!("Marshell can't tell when it is safe to type into {cli}, so it types nothing there.");
+        let (status, answer) = ask(&app, &tab, fix_check(false)).await;
+        assert_eq!(
+            (status, &answer),
+            (StatusCode::CONFLICT, &json!({ "reason": reason })),
+            "{agent}"
+        );
+        assert_eq!(common::typed(&log, 1).await, b"", "{agent}: the request was typed");
+        let (status, answer) = ask(&app, &tab, fix_check(true)).await;
+        assert_eq!(
+            (status, &answer),
+            (StatusCode::OK, &json!({"form": "copy", "text": fix_text()}))
+        );
+    }
 }
 
 #[tokio::test]

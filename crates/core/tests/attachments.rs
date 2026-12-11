@@ -4,9 +4,11 @@ mod common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
+use marshell_core::pty::Session;
 use marshell_core::server::{AppState, router};
 use marshell_protocol::api::{AttachmentSaved, Profile, ShellFamily};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tower::ServiceExt;
 
 const TOKEN: &str = "test-token";
@@ -206,6 +208,74 @@ async fn paste_to_an_unknown_tab_is_refused() {
     let s = setup();
     let res = paste(&s.app, "nope", "1.png", "hi").await;
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
+}
+
+/// Whether the fresh reading below finds Grok Build in front of the tab's shell, as one does right after the person
+/// typed `grok`, before the watcher's next reading. Each route's test has its own, since tests run side by side.
+static GROK_IN_FRONT_OF_PASTE: AtomicBool = AtomicBool::new(true);
+static GROK_IN_FRONT_OF_PATHS: AtomicBool = AtomicBool::new(true);
+
+fn grok_when_paste(_: &marshell_core::agents::manifest::Agents, _: &Session) -> Option<Option<String>> {
+    Some(GROK_IN_FRONT_OF_PASTE.load(Ordering::SeqCst).then(|| "grok".into()))
+}
+
+fn grok_when_paths(_: &marshell_core::agents::manifest::Agents, _: &Session) -> Option<Option<String>> {
+    Some(GROK_IN_FRONT_OF_PATHS.load(Ordering::SeqCst).then(|| "grok".into()))
+}
+
+/// What #464's seam answers a request to type into a recognised harness: its sentence, named by its program.
+const GROK_REFUSAL: &str = "Marshell can't tell when it is safe to type into Grok Build, so it types nothing there.";
+
+/// Whether the capturing program got no byte, after a pause long enough for a write to have reached it.
+async fn nothing_typed(log: &Path) -> bool {
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    std::fs::read(log).unwrap_or_default().is_empty()
+}
+
+/// A refusal carries its reason as `{"reason": ...}`, with 409.
+async fn refused_as_grok(res: axum::response::Response) {
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    let body: serde_json::Value = serde_json::from_str(&body_text(res).await).unwrap();
+    assert_eq!(body["reason"], GROK_REFUSAL);
+}
+
+/// #508: a tab whose shell has Grok Build in front, read fresh right before the write, is never typed into by a paste:
+/// Grok's permission card takes any digit as its answer. With Grok gone, the same request types as it always did.
+#[tokio::test]
+async fn paste_never_types_into_a_recognised_harness_a_fresh_read_finds_in_front() {
+    let s = setup();
+    GROK_IN_FRONT_OF_PASTE.store(true, Ordering::SeqCst);
+    let (app, tab, log) = common::capturing_with(s.dir.path(), s._home.path(), ShellFamily::Posix, |st| {
+        st.with_foreground_reader(grok_when_paste)
+    })
+    .await;
+    let out = saved(post_png(&app, &tab, png_body(b"rest")).await).await;
+    refused_as_grok(paste(&app, &tab, &out.name, "1").await).await;
+    assert!(nothing_typed(&log).await, "the paste reached the program");
+    // The same request with nothing recognised in front is typed, so the log and the route both work.
+    GROK_IN_FRONT_OF_PASTE.store(false, Ordering::SeqCst);
+    assert_eq!(paste(&app, &tab, &out.name, "1").await.status(), StatusCode::NO_CONTENT);
+    let typed = common::typed(&log, 1).await;
+    assert!(String::from_utf8_lossy(&typed).contains(&out.path));
+}
+
+/// #508, as above for dropped files and folders.
+#[tokio::test]
+async fn paste_paths_never_types_into_a_recognised_harness_a_fresh_read_finds_in_front() {
+    let s = setup();
+    GROK_IN_FRONT_OF_PATHS.store(true, Ordering::SeqCst);
+    let (app, tab, log) = common::capturing_with(s.dir.path(), s._home.path(), ShellFamily::Posix, |st| {
+        st.with_foreground_reader(grok_when_paths)
+    })
+    .await;
+    let a = file_in(s.dir.path(), "a.txt");
+    refused_as_grok(paste_paths(&app, &tab, std::slice::from_ref(&a)).await).await;
+    assert!(nothing_typed(&log).await, "the paths reached the program");
+    GROK_IN_FRONT_OF_PATHS.store(false, Ordering::SeqCst);
+    let res = paste_paths(&app, &tab, std::slice::from_ref(&a)).await;
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    let typed = common::typed(&log, 1).await;
+    assert!(String::from_utf8_lossy(&typed).contains(&a));
 }
 
 async fn paste_paths(app: &axum::Router, tab: &str, paths: &[String]) -> axum::response::Response {

@@ -4,9 +4,11 @@ mod common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
+use marshell_core::pty::Session;
 use marshell_core::server::{AppState, router};
 use marshell_protocol::api::ShellFamily;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tower::ServiceExt;
 
@@ -398,6 +400,20 @@ async fn agent_session_in(
     more: &[&str],
     conf: fn(&str) -> std::io::Result<String>,
 ) -> (AppState, axum::Router, String, PathBuf) {
+    let state = capture_state(dir, mode, family, more, conf);
+    let app = router(state.clone());
+    start_capture_tab(state, app, dir, agent, mode).await
+}
+
+/// The state of `agent_session_in`, before its router is built: a test swaps a reader in it, or builds the router
+/// outside any runtime, where no foreground watcher runs.
+fn capture_state(
+    dir: &Path,
+    mode: &str,
+    family: ShellFamily,
+    more: &[&str],
+    conf: fn(&str) -> std::io::Result<String>,
+) -> AppState {
     let log = dir.join("typed.log");
     let home = dir.join("home");
     let mut command = vec![
@@ -406,7 +422,7 @@ async fn agent_session_in(
         log.to_string_lossy().into_owned(),
     ];
     command.extend(more.iter().map(|s| s.to_string()));
-    let state = AppState::new(
+    AppState::new(
         TOKEN.into(),
         PORT,
         vec![ORIGIN.into()],
@@ -418,8 +434,18 @@ async fn agent_session_in(
     .with_claude_compact_paths(home.join("user"), Vec::new())
     .with_claude_settings(home.join("claude-settings.json"))
     .with_agent_check(|_| true)
-    .with_tab_path(|| None);
-    let app = router(state.clone());
+    .with_tab_path(|| None)
+}
+
+/// The tab of `agent_session_in`, started in `app`, and waits until its program takes input.
+async fn start_capture_tab(
+    state: AppState,
+    app: axum::Router,
+    dir: &Path,
+    agent: Option<&str>,
+    mode: &str,
+) -> (AppState, axum::Router, String, PathBuf) {
+    let log = dir.join("typed.log");
     let body = serde_json::json!({
         "cols": 80, "rows": 24, "profile_id": "capture", "cwd": dir.to_string_lossy(), "agent": agent,
     });
@@ -510,6 +536,122 @@ async fn review_for_a_shell_with_no_agent_is_refused() {
     assert_eq!(res.status(), StatusCode::CONFLICT);
     assert_eq!(reason_of(res).await, "no_agent");
     assert_eq!(common::typed(&log, 1).await, b"");
+}
+
+/// A fresh reading of the tab's processes that says whether Grok Build runs in front of its shell, as one does right
+/// after the person typed `grok`, before the watcher's next reading. Each test has its own flag: tests run side by side.
+macro_rules! grok_flag {
+    ($flag:ident, $reader:ident) => {
+        static $flag: AtomicBool = AtomicBool::new(true);
+
+        fn $reader(_: &marshell_core::agents::manifest::Agents, _: &Session) -> Option<Option<String>> {
+            Some($flag.load(Ordering::SeqCst).then(|| "grok".into()))
+        }
+    };
+}
+
+grok_flag!(GROK_BEFORE_REVIEW, grok_for_review);
+grok_flag!(GROK_BEFORE_COMMENTS, grok_for_comments);
+grok_flag!(GROK_BEFORE_FILE_COMMENTS, grok_for_file_comments);
+
+/// A shell tab of the capturing program whose row says Claude Code runs in front (so the agent is ready for text), with
+/// `read` as the fresh reading of its processes. Built outside any runtime, where no watcher runs that would take the
+/// forged reading back within a second or two (as in `fill.rs`). Returns the runtime the test goes on in.
+fn shell_with_claude_in_front(
+    dir: &Path,
+    mode: &str,
+    read: marshell_core::server::ForegroundReader,
+) -> (tokio::runtime::Runtime, axum::Router, String, PathBuf) {
+    let state = capture_state(dir, mode, ShellFamily::Posix, &[], windir_conf).with_foreground_reader(read);
+    let app = router(state.clone());
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (state, app, tab, log) = rt.block_on(start_capture_tab(state, app, dir, None, mode));
+    let generation = state.registry().generation(&tab).unwrap();
+    state.registry().set_foreground(
+        &tab,
+        generation,
+        Some(marshell_protocol::api::Foreground {
+            program: "claude".into(),
+            command_line: None,
+            agent: Some("claude".into()),
+        }),
+    );
+    assert_eq!(state.registry().row(&tab).unwrap().harness.as_deref(), Some("claude"));
+    (rt, app, tab, log)
+}
+
+/// What #464's seam answers a request to type into Grok Build.
+const GROK_REFUSAL: &str = "Marshell can't tell when it is safe to type into Grok Build, so it types nothing there.";
+
+/// The 409 of a request refused because a recognised harness is in front: `(status, reason)`.
+async fn refusal_of(res: axum::response::Response) -> (StatusCode, String) {
+    let status = res.status();
+    (status, reason_of(res).await)
+}
+
+/// #508: the review request is never typed into a tab with a recognised harness in front, as a fresh read of its
+/// processes finds it; with Grok Build gone, the same request types as it always did.
+#[test]
+fn review_never_types_into_a_recognised_harness_a_fresh_read_finds_in_front() {
+    let tmp = tempfile::tempdir().unwrap();
+    GROK_BEFORE_REVIEW.store(true, Ordering::SeqCst);
+    let (rt, app, tab, log) = shell_with_claude_in_front(tmp.path(), "capture-input", grok_for_review);
+    rt.block_on(async {
+        let res = review(&app, &tab, serde_json::json!({ "base": null })).await;
+        assert_eq!(refusal_of(res).await, (StatusCode::CONFLICT, GROK_REFUSAL.into()));
+        assert!(nothing_typed(&log).await, "the review request reached the program");
+        GROK_BEFORE_REVIEW.store(false, Ordering::SeqCst);
+        let res = review(&app, &tab, serde_json::json!({ "base": null })).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(common::typed(&log, 12).await, b"/code-review");
+    });
+}
+
+/// #508, as above for review comments pasted into the prompt.
+#[test]
+fn comments_never_paste_into_a_recognised_harness_a_fresh_read_finds_in_front() {
+    let tmp = tempfile::tempdir().unwrap();
+    GROK_BEFORE_COMMENTS.store(true, Ordering::SeqCst);
+    let (rt, app, tab, log) = shell_with_claude_in_front(tmp.path(), "capture-input", grok_for_comments);
+    rt.block_on(async {
+        let res = comments(&app, &tab, "1").await;
+        assert_eq!(refusal_of(res).await, (StatusCode::CONFLICT, GROK_REFUSAL.into()));
+        assert!(nothing_typed(&log).await, "the comments reached the program");
+        GROK_BEFORE_COMMENTS.store(false, Ordering::SeqCst);
+        let res = comments(&app, &tab, "1").await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(common::typed(&log, 11).await, b"\x1b[200~1\x1b[201~");
+    });
+}
+
+/// #508, as above for the comments that go by file: nothing is typed and no file is left behind.
+#[test]
+fn comments_by_file_never_type_into_a_recognised_harness_a_fresh_read_finds_in_front() {
+    let tmp = tempfile::tempdir().unwrap();
+    GROK_BEFORE_FILE_COMMENTS.store(true, Ordering::SeqCst);
+    let (rt, app, tab, log) = shell_with_claude_in_front(tmp.path(), "capture-input-plain", grok_for_file_comments);
+    rt.block_on(async {
+        let res = comments(&app, &tab, "1").await;
+        assert_eq!(refusal_of(res).await, (StatusCode::CONFLICT, GROK_REFUSAL.into()));
+        assert!(nothing_typed(&log).await, "the line reached the program");
+        assert!(!tmp.path().join("home/attachments").exists(), "a file was written");
+        GROK_BEFORE_FILE_COMMENTS.store(false, Ordering::SeqCst);
+        let res = comments(&app, &tab, "1").await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let reply = json_of(res).await;
+        assert_eq!(reply["form"], "file");
+        let want = format!(
+            "Read my review comments in \"{}\"",
+            PathBuf::from(reply["path"].as_str().unwrap()).display()
+        );
+        assert_eq!(common::typed(&log, want.len()).await, want.as_bytes());
+    });
+}
+
+/// Whether the capturing program got no byte, after a pause long enough for a write to have reached it.
+async fn nothing_typed(log: &Path) -> bool {
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    std::fs::read(log).unwrap_or_default().is_empty()
 }
 
 #[tokio::test]
