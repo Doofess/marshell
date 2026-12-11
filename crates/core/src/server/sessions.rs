@@ -66,6 +66,21 @@ fn own_agent_hooks(
     })
 }
 
+/// The harness, supported or recognised, the own agent `agent`'s program is (a preset that runs `grok`): the program word
+/// its process starts with, by the program names the harness tables give (`Agents::agent_of_exe`), as `own_agent_hooks`
+/// reads it. The delivery seam judges the own agent by it (#464). None for any other id.
+fn own_agent_program(
+    agents: &crate::agents::manifest::Agents,
+    agent: &str,
+    program: Option<&(String, Option<PathBuf>)>,
+) -> Option<String> {
+    if agent_display_name(agent).is_some() || agents.manifest(agent).is_none() {
+        return None;
+    }
+    let (word, _) = program?;
+    crate::agents::manifest::Agents::shipped().agent_of_exe(&crate::profiles::detect::program_name(word))
+}
+
 /// The recognised harness `agent` names, if it does. One starts with its plain command: no mode, first prompt or resume.
 fn recognised(agent: Option<&str>) -> Option<&'static crate::agents::recognised::Recognised> {
     agent.and_then(crate::agents::recognised::get)
@@ -743,6 +758,10 @@ async fn launch(
         .as_deref()
         .and_then(|a| own_agent_hooks(&st.agents(), a, run.program.as_ref()));
     st.0.registry.set_own_hooks(tab_id, generation, hooks);
+    let own_program = agent
+        .as_deref()
+        .and_then(|a| own_agent_program(&st.agents(), a, run.program.as_ref()));
+    st.0.registry.set_own_program(tab_id, generation, own_program);
     spawn_into_map(
         st, tab_id, generation, run, agent, cwd, size, scheme, record, elevated, true,
     )

@@ -2,7 +2,9 @@
 //! the harness tables, picks the answer, so a feature asks this seam and never which harness runs. A supported
 //! harness is typed into, as it always was: its hooks and status line say when a menu shows. A recognised harness
 //! gets a copy instead, since Marshell can't see its menus and one may take typed text as an answer (Grok Build's
-//! permission card picks an option on any digit, `docs/research/2026-12-10-grok-card-hooks.md`).
+//! permission card picks an option on any digit, `docs/research/2026-12-10-grok-card-hooks.md`). That is `delivery`, for
+//! what Marshell puts in a tab itself (`fill`, `/input`, the side pane's requests). What the person sends themselves
+//! (`marshell send`) has its own answer, `sent_delivery`, which also reads the platform.
 
 use super::AppState;
 use crate::agents::recognised;
@@ -28,16 +30,21 @@ pub(crate) enum Delivery {
     Copy,
 }
 
-/// The harness running in front in the tab: the row's `harness`. Every feature that asks this seam reads it here.
-pub(crate) fn harness_in_front(_st: &AppState, row: &SessionInfo) -> Option<String> {
-    row.harness.clone()
+/// The harness running in front in the tab, by which every feature that asks this seam judges it: the row's `harness`,
+/// launched as one or run in front of a shell, but for a launched own agent while it runs, the harness its program is
+/// (a preset that runs `grok` is Grok Build's), as #420 maps an own agent to its harness.
+pub(crate) fn harness_in_front(st: &AppState, row: &SessionInfo) -> Option<String> {
+    st.registry()
+        .own_program_in_front(&row.tab_id)
+        .or_else(|| row.harness.clone())
 }
 
-/// The class of `harness`, the id of the harness running in the tab now (`SessionInfo::harness`), None while only
-/// the shell runs.
+/// The class of `harness`, the id of the harness running in the tab now (`harness_in_front`), None while only the shell
+/// runs. The supported harnesses are those with an adapter's program (`agent_command`), the recognised ones those of
+/// the recognised table.
 pub(crate) fn class(harness: Option<&str>) -> Class {
     match harness {
-        Some("claude" | "codex" | "antigravity") => Class::Supported,
+        Some(id) if crate::profiles::detect::agent_command(id).is_some() => Class::Supported,
         Some(id) if recognised::get(id).is_some() => Class::Recognised,
         _ => Class::Other,
     }

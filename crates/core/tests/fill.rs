@@ -844,6 +844,50 @@ async fn send_to_grok_or_cursor_on_windows_answers_copy_and_types_nothing() {
     }
 }
 
+/// #464: an own agent is judged by the program it runs, as #420 maps one to its harness. One whose program is Grok
+/// Build's is Grok Build's for `fill` and `/input` (refused) and, on Windows itself, for `send` (copied); one whose
+/// program is Qwen Code's is refused by `fill` and still typed into by `send`.
+#[tokio::test]
+async fn an_own_agent_is_judged_by_the_harness_its_program_is() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let own = |id: &str, command: &str| {
+        serde_json::json!({
+            "id": id, "name": id, "cli": id, "mark": "generic", "commands": [command], "exe_names": [],
+            "prompt": {"style": "flag", "flag": "--prompt"}, "continue": null, "modes": {},
+        })
+    };
+    std::fs::write(
+        home.join("agents.json"),
+        serde_json::json!({"version": 1, "agents": [own("my-grok", "grok"), own("my-qwen", "qwen")]}).to_string(),
+    )
+    .unwrap();
+    let st = agent_state(&home);
+    let app = router(st.clone());
+
+    let grok = start_agent(&app, "my-grok", tmp.path()).await;
+    types_nothing_into(&app, &st, &grok, "my-grok", "Grok Build").await;
+    if cfg!(windows) {
+        assert_eq!(
+            send_answer(&app, &grok, "1", false).await,
+            (StatusCode::OK, r#"{"paste_into":"Grok Build"}"#.into())
+        );
+    }
+
+    let qwen = start_agent(&app, "my-qwen", tmp.path()).await;
+    types_nothing_into(&app, &st, &qwen, "my-qwen", "Qwen Code").await;
+    let session = st.session(&qwen).unwrap();
+    assert_eq!(send_answer(&app, &qwen, "hello", false).await.0, StatusCode::NO_CONTENT);
+    session.write_input(b"\r".to_vec());
+    assert!(output_has(&session, "got:hello", Duration::from_secs(10)));
+    for tab in [grok, qwen] {
+        if let Some(session) = st.remove_session(&tab) {
+            session.force_kill();
+        }
+    }
+}
+
 /// `send` keeps `fill`'s refusals and checks: the text, an unknown tab, an ended row.
 #[tokio::test]
 async fn send_keeps_fills_refusals() {
