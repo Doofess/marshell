@@ -953,6 +953,12 @@ impl History {
                 "{} passes through a link Marshell won't follow ({why:?})",
                 reported.display()
             ),
+            Err(super::follow::Unfollowed::OnNetwork) => {
+                anyhow::bail!(
+                    "{} is on a network location, which Marshell won't read",
+                    reported.display()
+                )
+            }
         };
         archive::copy_from(&self.home, meta, &source).map(Some)
     }

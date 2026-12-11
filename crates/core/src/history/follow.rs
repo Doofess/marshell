@@ -82,6 +82,9 @@ fn mounts_in(distro: &str) -> Option<String> {
 pub(crate) enum Unfollowed {
     /// The file guard refused the path, or the distro's answer did.
     Refused(LinkRefusal),
+    /// The file is on a network location, and no link on its way leads there: on a mapped network drive, or on a
+    /// network mount inside a WSL distro (ruling 3 of issuecomment-7624903659 on #437). Nothing was read there.
+    OnNetwork,
     /// The path is in a WSL distro that must be asked about it (where a Linux link on its way leads, or what its file
     /// is mounted on), and `may_ask` didn't let it be asked.
     Unasked { distro: String },
@@ -112,6 +115,7 @@ const NETWORK_TYPES: [&str; 7] = ["cifs", "smb3", "nfs", "nfs4", "fuse.sshfs", "
 /// has mounted there, or why it can't be. Blocking.
 ///
 /// - A path on a mapped network drive refuses as `Network` before anything reads it.
+/// - A network location reached with no link on the way is the file's own: `Unfollowed::OnNetwork`, not `Network`.
 /// - The file guard walks the path (`links.walk`); its refusals stand.
 /// - A path on a distro's share is read, and its distro asked, only when `may_ask` says so right before each (ruling 4:
 ///   reading the share starts a stopped distro). Unasked, nothing there is read: `Unfollowed::Unasked`.
@@ -131,10 +135,16 @@ pub(crate) fn follow(path: &Path, links: &Links, may_ask: &dyn Fn(&str) -> bool)
     };
     let mut current = path.to_path_buf();
     let mut hops = 0;
+    // A network location reached with no link on the way is the file's own (ruling 3 of issuecomment-7624903659 on
+    // #437); one reached past a Linux link is the link's. The guard's walk refuses only links.
+    let on_network = |hops: usize, why: Unfollowed| match why {
+        Unfollowed::Refused(LinkRefusal::Network) if hops == 0 => Unfollowed::OnNetwork,
+        why => why,
+    };
     loop {
         // Reading a mapped network drive at all connects to its host (ADR 0008).
         if drive_letter(&current).is_some_and(links.drive_is_remote) {
-            return Err(LinkRefusal::Network.into());
+            return Err(on_network(hops, LinkRefusal::Network.into()));
         }
         let share = current.to_str().and_then(crate::wsl::share_distro).map(str::to_string);
         if let Some(distro) = &share {
@@ -159,7 +169,7 @@ pub(crate) fn follow(path: &Path, links: &Links, may_ask: &dyn Fn(&str) -> bool)
                     return Ok(current);
                 };
                 let linux = crate::wsl::share_to_linux(&current).ok_or(LinkRefusal::Other)?;
-                let placed = asker.place(&distro, &linux)?;
+                let placed = asker.place(&distro, &linux).map_err(|why| on_network(hops, why))?;
                 // On the distro's own disk: the path stands as it was given. On a drive: the guard walks it there.
                 if placed.to_str().and_then(crate::wsl::share_distro).is_some() {
                     return Ok(current);
@@ -474,10 +484,11 @@ fn one_linux_path(answer: &str) -> Option<String> {
 }
 
 /// A fake WSL distro for the crate's tests of what follows a transcript path: `NoSuchDistro6k`, a name no real distro
-/// has, in which each `/home/<user>/.claude` is a Linux link (a dotfiles `~/.claude`) to the local folder `link_to`
-/// names, seen through `/mnt/<drive>`, or to a folder on a CIFS mount (`link_to_share`). The fake guard stops at such
-/// a link and passes every other path to the real walk, which never sees the distro's share. Each test takes its own
-/// user, so tests that run at once don't share one.
+/// has, in which a `/home/<user>/.claude` is a Linux link (a dotfiles `~/.claude`) to the local folder `link_to`
+/// names, seen through `/mnt/<drive>`, or to a folder on a CIFS mount (`link_to_share`), or a plain folder, which
+/// `home_on_share` can put on a CIFS mount. The fake guard stops at such a link, passes every other path on the share,
+/// and passes each path off it to the real walk. Its mount table is `/proc/self/mountinfo` as WSL 2 writes it. Each
+/// test takes its own user, so tests that run at once don't share one.
 #[cfg(test)]
 pub(crate) mod fake {
     use super::{DistroAsk, Links};
@@ -519,6 +530,14 @@ pub(crate) mod fake {
             .insert(format!("/srv/{user}"), format!("//nas/{user}"));
     }
 
+    /// Puts `user`'s whole home, its `~/.claude` included, on a CIFS mount of `//nas/<user>`, with no link on the way.
+    pub(crate) fn home_on_share(user: &str) {
+        SHARES
+            .lock()
+            .unwrap()
+            .insert(format!("/home/{user}"), format!("//nas/{user}"));
+    }
+
     /// How many times the distro was asked where `user`'s link leads.
     pub(crate) fn asked(user: &str) -> usize {
         ASKED.lock().unwrap().get(&link_of(user)).copied().unwrap_or(0)
@@ -534,7 +553,9 @@ pub(crate) mod fake {
             let linux = crate::wsl::share_to_linux(path)?;
             let user = linux.strip_prefix("/home/")?.split('/').next()?;
             let link = link_of(user);
-            return linux.starts_with(&format!("{link}/")).then(|| LinkRefusal::LinuxLink {
+            // Only a `~/.claude` made a link (`link_to`, `link_to_share`) is one.
+            let linked = TARGETS.lock().unwrap().contains_key(&link);
+            return (linked && linux.starts_with(&format!("{link}/"))).then(|| LinkRefusal::LinuxLink {
                 distro: DISTRO.into(),
                 path: link,
             });
@@ -726,6 +747,11 @@ mod tests {
 
     fn refused(why: LinkRefusal) -> Result<PathBuf, Unfollowed> {
         Err(Unfollowed::Refused(why))
+    }
+
+    /// A file on a network location reached through no link (ruling 3 of issuecomment-7624903659 on #437).
+    fn on_network() -> Result<PathBuf, Unfollowed> {
+        Err(Unfollowed::OnNetwork)
     }
 
     #[test]
@@ -920,6 +946,7 @@ mod tests {
     #[test]
     fn only_the_distros_own_disk_and_local_drives_are_followed() {
         let wide = wide();
+        // No link on the way: the file is on a network location.
         for linux in [
             "/home/me/unc/abc-1.jsonl",
             "/home/me/unc2/abc-1.jsonl",
@@ -933,11 +960,7 @@ mod tests {
             "/home/me/sshfs/abc-1.jsonl",
             "/home/me/davfs/abc-1.jsonl",
         ] {
-            assert_eq!(
-                follow(&share(linux), &wide, &always),
-                refused(LinkRefusal::Network),
-                "{linux}"
-            );
+            assert_eq!(follow(&share(linux), &wide, &always), on_network(), "{linux}");
         }
         for linux in [
             "/home/me/oddsrc/abc-1.jsonl",
@@ -1034,10 +1057,7 @@ mod tests {
             follow(&share("/c/Users/me/abc-1.jsonl"), &root, &always),
             Ok(PathBuf::from(r"C:\Users\me\abc-1.jsonl"))
         );
-        assert_eq!(
-            follow(&share("/z/x/abc-1.jsonl"), &root, &always),
-            refused(LinkRefusal::Network)
-        );
+        assert_eq!(follow(&share("/z/x/abc-1.jsonl"), &root, &always), on_network());
         let folder = share("/mnt/c/x/abc-1.jsonl");
         assert_eq!(follow(&folder, &root, &always), Ok(folder));
     }
@@ -1063,13 +1083,15 @@ mod tests {
             ask: DistroAsk { readlink, ..wide().ask },
             ..wide()
         };
+        // Reached through a link, the network location is the link's.
         assert_eq!(
             follow(&share("/home/me/below/projects/p/abc-1.jsonl"), &deep, &always),
             refused(LinkRefusal::Network)
         );
+        // With no link, the file itself is on one (ruling 3 of issuecomment-7624903659).
         assert_eq!(
             follow(&share("/srv/nas/claude/abc-1.jsonl"), &links(), &always),
-            refused(LinkRefusal::Network)
+            on_network()
         );
         // A plain path on the distro's own disk: the distro is asked for its mounts, once.
         ASKED.with_borrow_mut(Vec::clear);
@@ -1087,7 +1109,7 @@ mod tests {
         mapped.walk = |path| panic!("{} was read", path.display());
         assert_eq!(
             follow(Path::new(r"Z:\x\.claude\abc-1.jsonl"), &mapped, &always),
-            refused(LinkRefusal::Network)
+            on_network()
         );
     }
 
@@ -1193,11 +1215,7 @@ mod tests {
             // `\040` is a space: the NFS mount is at `/home/me/my nas`.
             "/home/me/my nas/abc-1.jsonl",
         ] {
-            assert_eq!(
-                follow(&share(linux), &wsl2, &always),
-                refused(LinkRefusal::Network),
-                "{linux}"
-            );
+            assert_eq!(follow(&share(linux), &wsl2, &always), on_network(), "{linux}");
         }
         assert_eq!(asked().iter().filter(|q| q.starts_with("mountinfo")).count(), 7);
     }
@@ -1262,11 +1280,7 @@ mod tests {
             Ok(PathBuf::from(r"C:\x\abc-1.jsonl"))
         );
         for linux in ["/mnt/z/x/abc-1.jsonl", "/home/me/unc/abc-1.jsonl"] {
-            assert_eq!(
-                follow(&share(linux), &links, &always),
-                refused(LinkRefusal::Network),
-                "{linux}"
-            );
+            assert_eq!(follow(&share(linux), &links, &always), on_network(), "{linux}");
         }
         assert_eq!(
             follow(&share("/mnt/d/x/abc-1.jsonl"), &links, &always),

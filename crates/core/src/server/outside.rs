@@ -574,9 +574,15 @@ mod tests {
     /// An Ended Claude tab `t1` whose conversation ran in the fake distro, where `user`'s `~/.claude` is a Linux link to
     /// a folder on a CIFS mount. No agent counts as installed, so a start a refusal missed still starts nothing.
     fn ended_tab_on_a_share(user: &str) -> (AppState, tempfile::TempDir, tempfile::TempDir) {
+        crate::history::follow::fake::link_to_share(user);
+        ended_tab_in_the_fake_distro(user)
+    }
+
+    /// An Ended Claude tab `t1` whose conversation ran in the fake distro, as `ended_tab_on_a_share` sets it up, with
+    /// whatever the fake distro holds for `user`.
+    fn ended_tab_in_the_fake_distro(user: &str) -> (AppState, tempfile::TempDir, tempfile::TempDir) {
         use crate::history::follow::fake;
         use marshell_protocol::api::{LayoutDoc, SavedTab};
-        fake::link_to_share(user);
         let home = tempfile::tempdir().unwrap();
         let work = tempfile::tempdir().unwrap();
         let tab = SavedTab {
@@ -676,5 +682,38 @@ mod tests {
         let info = st.registry().row("t1").unwrap();
         assert_eq!(tab_resume_words(&st, &info), Err(TO_NETWORK.to_string()));
         assert_eq!(fake::asked("typed-route"), 1);
+    }
+
+    /// Ruling 3 of issuecomment-7624903659 on #437: a conversation file stored straight on a network mount, with no
+    /// link on its way, is refused with its own sentence by Resume, Restart, "Open in system terminal" and the typed
+    /// resume line alike.
+    #[tokio::test]
+    async fn a_file_on_a_network_mount_with_no_link_is_refused_with_its_own_sentence() {
+        use crate::history::follow::fake;
+        const ON_A_SHARE: &str = "Marshell won't open this conversation: its file is on a network location.";
+        fake::home_on_share("home-on-share");
+        let (st, _home, _work) = ended_tab_in_the_fake_distro("home-on-share");
+        let req = crate::server::sessions::ResumeRequest { cols: 80, rows: 24 };
+        match crate::server::sessions::resume_as(&st, "t1".into(), req, false).await {
+            Ok(_) => panic!("Resume started the tab"),
+            Err(refusal) => assert_eq!(refusal.into_text(), ON_A_SHARE),
+        }
+        let req = marshell_protocol::api::RestartRequest {
+            mode: SessionMode::Manual,
+            cols: 80,
+            rows: 24,
+        };
+        match crate::server::sessions::restart_as(&st, "t1".into(), req, false).await {
+            Ok(_) => panic!("Restart started the tab"),
+            Err(refusal) => assert_eq!(refusal.into_text(), ON_A_SHARE),
+        }
+        let resp = tab_open_outside(State(st.clone()), Path("t1".into())).await;
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["reason"], ON_A_SHARE);
+        let info = st.registry().row("t1").unwrap();
+        assert_eq!(tab_resume_words(&st, &info), Err(ON_A_SHARE.to_string()));
+        assert_eq!(fake::asked("home-on-share"), 0);
     }
 }

@@ -1410,6 +1410,10 @@ const LINK_TO_NETWORK: &str =
 const LINK_NOT_FOLLOWED: &str =
     "Marshell won't open this conversation: its file is reached through a link Marshell can't follow safely.";
 
+/// The refusal when the transcript itself is on a network location with no link on its way: a mapped network drive,
+/// or a network mount inside a WSL distro (ruling 3 of issuecomment-7624903659 on #437).
+const ON_NETWORK: &str = "Marshell won't open this conversation: its file is on a network location.";
+
 /// The refusal when a folder or file on the way to the transcript couldn't be read, twice, and nothing says it is a
 /// link (the owner's ruling 1 of 2026-12-11 on #437).
 const FOLDER_UNREAD: &str = "Marshell won't open this conversation: a folder on the way to its file couldn't be read.";
@@ -1515,6 +1519,7 @@ pub(super) fn resume_session(st: &AppState, ask: Ask, tab: &str, agent: Option<&
             Ok(transcript) => transcript,
             Err(Unfollowed::Unasked { .. }) => return Ok(Resume::Session(meta.session_id)),
             Err(Unfollowed::Refused(why)) => return Err(linked_conversation(&why)),
+            Err(Unfollowed::OnNetwork) => return Err(ON_NETWORK),
         };
     if transcript.is_file() {
         return Ok(Resume::Session(meta.session_id));
@@ -2335,6 +2340,41 @@ mod tests {
             Ok(Resume::Session("abc-1".into()))
         );
         assert_eq!(fake::asked("resumer"), 1);
+    }
+
+    /// Ruling 3 of issuecomment-7624903659 on #437: a transcript stored straight on a network location, with no link on
+    /// its way, gets its own sentence, both in a WSL distro (its home on a CIFS mount) and on a mapped network drive.
+    /// A link to one keeps the link's sentence.
+    #[test]
+    fn resume_session_refuses_a_file_on_a_network_location_with_its_own_sentence() {
+        use crate::history::follow::fake;
+        const ON_A_SHARE: &str = "Marshell won't open this conversation: its file is on a network location.";
+        let home = tempfile::tempdir().unwrap();
+        fake::home_on_share("on-share");
+        let st =
+            AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new()).with_links(fake::links());
+        let body = serde_json::json!({
+            "hook_event_name": "SessionStart",
+            "session_id": "abc-1",
+            "transcript_path": fake::transcript("on-share", "abc-1"),
+            "cwd": "/home/on-share/proj",
+        });
+        st.history()
+            .note_event("claude", "t1", None, &body, 1, Some(fake::DISTRO));
+        assert_eq!(resume_session(&st, Ask::Distro, "t1", Some("claude")), Err(ON_A_SHARE));
+        assert_eq!(fake::asked("on-share"), 0);
+
+        // A Windows transcript on a mapped network drive: refused before anything reads it.
+        let home = tempfile::tempdir().unwrap();
+        let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new())
+            .with_drive_is_remote(|letter| letter == 'Z');
+        note_session(
+            &st,
+            "t1",
+            "abc-1",
+            std::path::Path::new(r"Z:\x\.claude\projects\p\abc-1.jsonl"),
+        );
+        assert_eq!(resume_session(&st, Ask::Distro, "t1", Some("claude")), Err(ON_A_SHARE));
     }
 
     /// The transcript path came from a hook: Resume, Restart and "Open in system terminal" look for the file only after
