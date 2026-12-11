@@ -214,6 +214,83 @@ async fn put_refuses_a_root_that_is_not_a_folder() {
     assert_eq!(body, format!("\"{missing}\" isn't a folder."));
 }
 
+/// A link at `link` to `target` spelt by its volume (`\\?\Volume{…}\…`): a local folder the file guard's walk still
+/// refuses, since no drive letter names it. It stands in for a link to a network location without one ever being
+/// made, so a test whose guard regressed follows it to this PC's own disk. False when no link can be made here.
+#[cfg(windows)]
+fn refused_local_link(link: &Path, target: &Path) -> bool {
+    let text = text(target);
+    let (drive, below) = text.split_once(r":\").unwrap();
+    let out = std::process::Command::new("mountvol")
+        .arg(format!(r"{drive}:\"))
+        .arg("/L")
+        .output()
+        .unwrap();
+    let volume = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    assert!(volume.starts_with(r"\\?\Volume{"), "{volume:?}");
+    let spelt = PathBuf::from(format!(r"{volume}{below}"));
+    std::os::windows::fs::symlink_dir(&spelt, link).is_ok()
+        || std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(&spelt)
+            .output()
+            .is_ok_and(|out| out.status.success())
+}
+
+// #504: a folder reached through a link the file guard refuses is never read to find its project: it has no
+// references, even inside a project whose references are on.
+#[cfg(windows)]
+#[tokio::test]
+async fn get_through_a_refused_link_reads_no_references() {
+    let e = env();
+    let real = e.repo.join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    let linked = e.repo.join("linked");
+    if !refused_local_link(&linked, &real) {
+        eprintln!("skipped: cannot create a link here");
+        return;
+    }
+    let (status, _, body_text) = put_refs(
+        &e.app,
+        json!({"root": text(&e.repo), "enabled": true, "aliases": [{"name": "real", "path": "real"}]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body_text}");
+
+    let (status, body, _) = get_refs(&e.app, &text(&linked)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["enabled"], false);
+    assert_eq!(body["aliases"], json!([]));
+    assert_eq!(body["root"], text(&linked));
+    // The project's own folder still reads them.
+    let (_, body, _) = get_refs(&e.app, &text(&e.repo)).await;
+    assert_eq!(body["enabled"], true);
+    std::fs::remove_dir(&linked).unwrap();
+}
+
+// #504: a root reached through a link the file guard refuses is not checked for being a folder, and its references
+// are not saved.
+#[cfg(windows)]
+#[tokio::test]
+async fn put_refuses_a_root_through_a_refused_link() {
+    let e = env();
+    let real = e.repo.join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    let linked = e.repo.join("linked");
+    if !refused_local_link(&linked, &real) {
+        eprintln!("skipped: cannot create a link here");
+        return;
+    }
+    let root = text(&linked);
+    let (status, _, body) = put_refs(&e.app, json!({"root": root, "enabled": true, "aliases": []})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body, format!("\"{root}\" isn't a folder on this PC."));
+    let (_, body, _) = get_refs(&e.app, &text(&e.repo)).await;
+    assert_eq!(body["enabled"], false);
+    std::fs::remove_dir(&linked).unwrap();
+}
+
 #[tokio::test]
 async fn relative_cwd_is_a_400() {
     let e = env();

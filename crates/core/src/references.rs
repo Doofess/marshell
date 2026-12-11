@@ -33,13 +33,68 @@ impl Versioned for RefDoc {
     const VERSION: u32 = 1;
 }
 
-fn root_text(root: &Path) -> String {
-    projects::canonical(root).to_string_lossy().into_owned()
+/// The file guard, as the references ask it before they touch a folder a program reported (ADR 0008): the project's
+/// root, the checkout and each alias's path. A test hands over a fake one.
+pub(crate) struct Guard<'a> {
+    /// The text check: a network or device path, an installed WSL distro's share excepted.
+    pub(crate) refused: &'a dyn Fn(&str) -> bool,
+    /// The walk: whether following the path would pass through a link the file guard refuses, one to a network
+    /// location among them (`server::links_refused`).
+    pub(crate) links_refused: &'a dyn Fn(&Path) -> bool,
 }
 
-/// The first 16 hex characters of the SHA-256 of the canonical root, lowercased on Windows.
-pub fn project_id(root: &Path) -> String {
-    let mut text = root_text(root);
+/// The text check for a prompt's note, which has a time budget: WSL's distros are the ones it last named
+/// (`files::remembered_distros`), so it never waits for `wsl.exe`.
+fn refused_for_note(text: &str) -> bool {
+    crate::server::files::refused_except_wsl_with(text, &crate::server::files::remembered_distros)
+}
+
+/// The text check for a request from the app, which may wait up to 5 seconds for WSL to list its distros.
+fn refused_for_request(text: &str) -> bool {
+    crate::server::files::refused_except_wsl(text)
+}
+
+impl Guard<'static> {
+    /// The file guard against the disk, for a prompt's note.
+    pub(crate) fn for_note() -> Self {
+        Guard {
+            refused: &refused_for_note,
+            links_refused: &crate::server::links_refused,
+        }
+    }
+
+    /// The file guard against the disk, for a request from the app.
+    pub(crate) fn for_request() -> Self {
+        Guard {
+            refused: &refused_for_request,
+            links_refused: &crate::server::links_refused,
+        }
+    }
+}
+
+impl Guard<'_> {
+    /// Whether `path` must not be touched. The text is checked first, since the walk itself reads each folder on the
+    /// way and a network path's first folder is on the network.
+    pub(crate) fn off_limits(&self, path: &Path) -> bool {
+        path.to_str().is_none_or(|text| (self.refused)(text)) || (self.links_refused)(path)
+    }
+}
+
+/// The root as the project's id and files keep it: canonical, links followed. None when `guard` refuses it, so nothing
+/// follows it.
+fn guarded_root_text(root: &Path, guard: &Guard) -> Option<String> {
+    (!guard.off_limits(root)).then(|| projects::canonical(root).to_string_lossy().into_owned())
+}
+
+/// `guarded_root_text` for a caller that names the root whatever the guard says (the note counter, the doctor): a
+/// refused root is kept as it is written, never followed.
+fn root_text(root: &Path) -> String {
+    guarded_root_text(root, &Guard::for_note()).unwrap_or_else(|| root.to_string_lossy().into_owned())
+}
+
+/// The first 16 hex characters of the SHA-256 of `text`, lowercased on Windows.
+fn id_of(text: &str) -> String {
+    let mut text = text.to_string();
     if cfg!(windows) {
         text = text.to_lowercase();
     }
@@ -48,19 +103,55 @@ pub fn project_id(root: &Path) -> String {
     id
 }
 
-fn file_of(home: &Path, root: &Path) -> PathBuf {
-    home.join("projects").join(project_id(root)).join(FILE_NAME)
+/// The first 16 hex characters of the SHA-256 of the canonical root, lowercased on Windows.
+pub fn project_id(root: &Path) -> String {
+    id_of(&root_text(root))
+}
+
+/// The references file of the project whose root is `text` (`guarded_root_text`).
+fn file_of(home: &Path, text: &str) -> PathBuf {
+    home.join("projects").join(id_of(text)).join(FILE_NAME)
 }
 
 /// The project's references. A missing file, or one kept for another root (a hash collision), is an empty,
-/// disabled doc.
+/// disabled doc. The root is checked by the file guard before it is followed (`Guard::for_note`).
 pub fn load(home: &Path, root: &Path) -> anyhow::Result<RefDoc> {
-    let text = root_text(root);
-    let found = store::read::<RefDoc>(&file_of(home, root))?.filter(|doc| projects::same_path(&doc.root, &text));
+    load_with(home, root, &Guard::for_note())
+}
+
+/// `load` with `guard` as the file guard. A root it refuses has no references: an empty, disabled doc, and no file is
+/// read.
+fn load_with(home: &Path, root: &Path, guard: &Guard) -> anyhow::Result<RefDoc> {
+    let Some(text) = guarded_root_text(root, guard) else {
+        return Ok(RefDoc {
+            root: root.to_string_lossy().into_owned(),
+            ..RefDoc::default()
+        });
+    };
+    let found = store::read::<RefDoc>(&file_of(home, &text))?.filter(|doc| projects::same_path(&doc.root, &text));
     Ok(found.unwrap_or_else(|| RefDoc {
         root: text,
         ..RefDoc::default()
     }))
+}
+
+/// Whether any project's references may be on: a references file under the Marshell home that is turned on, or one
+/// that can't be read (it may be). Reads the Marshell home alone, never a project's folder, so a prompt asks it before
+/// it looks for the folder's project: with references off everywhere, nothing under the folder is read.
+pub fn any_on(home: &Path) -> bool {
+    let mut entries = match std::fs::read_dir(home.join("projects")) {
+        Ok(entries) => entries,
+        Err(err) => return err.kind() != std::io::ErrorKind::NotFound,
+    };
+    entries.any(|entry| {
+        let Ok(entry) = entry else {
+            return true;
+        };
+        match store::read::<RefDoc>(&entry.path().join(FILE_NAME)) {
+            Ok(found) => found.is_some_and(|doc| doc.enabled),
+            Err(_) => true,
+        }
+    })
 }
 
 /// Whether `path` stays inside the project by its text: relative, with no `..`, drive or share prefix.
@@ -72,8 +163,15 @@ fn is_relative_inside(path: &str) -> bool {
 }
 
 /// Replaces the project's toggle and aliases. Names and paths are trimmed and `\` in a path becomes `/`. The `Err`
-/// is the sentence to show the person. A path that doesn't exist is allowed: it shows as broken.
+/// is the sentence to show the person. A path that doesn't exist is allowed: it shows as broken. The root is checked by
+/// the file guard before it is followed (`Guard::for_request`).
 pub fn save(home: &Path, update: &ReferencesUpdate) -> Result<(), String> {
+    save_with(home, update, &Guard::for_request())
+}
+
+/// `save` with `guard` as the file guard. A root it refuses is refused: its id would be its unfollowed text, under
+/// which no load would find the file.
+fn save_with(home: &Path, update: &ReferencesUpdate, guard: &Guard) -> Result<(), String> {
     if update.aliases.len() > MAX_ALIASES {
         return Err(format!("A project can have at most {MAX_ALIASES} aliases."));
     }
@@ -103,36 +201,51 @@ pub fn save(home: &Path, update: &ReferencesUpdate) -> Result<(), String> {
         });
     }
     let root = Path::new(&update.root);
+    let Some(text) = guarded_root_text(root, guard) else {
+        return Err(format!("\"{}\" isn't a folder on this PC.", update.root));
+    };
     let doc = RefDoc {
-        root: root_text(root),
+        root: text,
         enabled: update.enabled,
         aliases,
     };
-    store::write(&file_of(home, root), &doc).map_err(|e| format!("The references can't be saved: {e}"))
+    store::write(&file_of(home, &doc.root), &doc).map_err(|e| format!("The references can't be saved: {e}"))
 }
 
-/// The absolute path `path` means inside `checkout`, when it exists and stays inside (links followed).
-fn locate(checkout: &Path, path: &str) -> Option<PathBuf> {
+/// The absolute path `path` means inside `checkout`, when it exists and stays inside (links followed). The checkout
+/// and the path are each checked by `guard` before anything follows them: one it refuses is treated as missing.
+fn locate(checkout: &Path, path: &str, guard: &Guard) -> Option<PathBuf> {
     if !is_relative_inside(path) {
         return None;
     }
     let joined = checkout.join(path.replace('/', std::path::MAIN_SEPARATOR_STR));
+    // The walk of the joined path covers the checkout's own folders, which come first in it: the checkout followed
+    // below is never one the walk would refuse.
+    if guard.off_limits(&joined) {
+        return None;
+    }
     let real = std::fs::canonicalize(joined).ok()?;
     let base = std::fs::canonicalize(checkout).ok()?;
     // `canonical` drops Windows' `\\?\` prefix from the path that is shown.
     real.starts_with(&base).then(|| projects::canonical(&real))
 }
 
-/// The project's references with each alias's path checked against the project.
+/// The project's references with each alias's path checked against the project. The root and each path are checked by
+/// the file guard before they are followed (`Guard::for_request`): one it refuses shows as broken.
 pub fn info(home: &Path, root: &Path) -> anyhow::Result<ProjectReferences> {
-    let doc = load(home, root)?;
+    info_with(home, root, &Guard::for_request())
+}
+
+/// `info` with `guard` as the file guard.
+fn info_with(home: &Path, root: &Path, guard: &Guard) -> anyhow::Result<ProjectReferences> {
+    let doc = load_with(home, root, guard)?;
     let aliases = doc
         .aliases
         .iter()
         .map(|a| AliasInfo {
             name: a.name.clone(),
             path: a.path.clone(),
-            exists: locate(root, &a.path).is_some(),
+            exists: locate(root, &a.path, guard).is_some(),
         })
         .collect();
     Ok(ProjectReferences {
@@ -162,12 +275,24 @@ fn find_word(text: &[char], needle: &[char], taken: &[(usize, usize)]) -> Option
 /// case-insensitively, the longest aliases first, so a shorter alias inside a longer match is not added. The note
 /// names at most 8 aliases in prompt order, cut at a whole alias to fit 1,200 characters. `render` spells a path the
 /// way the agent reads it (a WSL agent reads Linux paths); an alias whose path it can't spell is dropped like a
-/// missing one.
+/// missing one. The checkout and each matched alias's path are checked by the file guard before they are followed
+/// (`Guard::for_note`).
 pub fn resolve(
     doc: &RefDoc,
     checkout: &Path,
     prompt: &str,
     render: &dyn Fn(&Path) -> Option<String>,
+) -> Option<ReferenceNote> {
+    resolve_with(doc, checkout, prompt, render, &Guard::for_note())
+}
+
+/// `resolve` with `guard` as the file guard.
+fn resolve_with(
+    doc: &RefDoc,
+    checkout: &Path,
+    prompt: &str,
+    render: &dyn Fn(&Path) -> Option<String>,
+    guard: &Guard,
 ) -> Option<ReferenceNote> {
     if !doc.enabled || doc.aliases.is_empty() {
         return None;
@@ -194,7 +319,7 @@ pub fn resolve(
     let found: Vec<(&Alias, String)> = hits
         .into_iter()
         .filter_map(|(_, alias)| {
-            let path = locate(checkout, &alias.path)?;
+            let path = locate(checkout, &alias.path, guard)?;
             render(&path).map(|shown| (alias, shown))
         })
         .take(MAX_NOTE_ALIASES)
@@ -246,8 +371,9 @@ impl Versioned for NoteDoc {
 /// One counter file is read, changed and written at a time in this process, so two notes sent together lose no count.
 static NOTES_LOCK: Mutex<()> = Mutex::new(());
 
-fn notes_file(home: &Path, root: &Path) -> PathBuf {
-    home.join("projects").join(project_id(root)).join(NOTES_FILE)
+/// The note counter of the project whose root is `text` (`root_text`).
+fn notes_file(home: &Path, text: &str) -> PathBuf {
+    home.join("projects").join(id_of(text)).join(NOTES_FILE)
 }
 
 /// Whether `day` is inside the window that ends on `today`: not after it, and at most `NOTE_DAYS` before it. The
@@ -261,7 +387,7 @@ fn in_window(day: u64, today: u64) -> bool {
 pub fn record_note(home: &Path, root: &Path, note: &ReferenceNote, now_ms: u64) -> anyhow::Result<()> {
     let today = now_ms / DAY_MS;
     let text = root_text(root);
-    let path = notes_file(home, root);
+    let path = notes_file(home, &text);
     // The lock covers the read and the write and is never held across an `.await`: this runs on a blocking thread.
     let _guard = NOTES_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     // A file that is missing, doesn't parse or belongs to another root is started again; `store::write` still refuses
@@ -314,7 +440,7 @@ pub struct NoteTotals {
 /// The last 30 days' totals, or None with no note in them (or no readable counter).
 pub fn note_totals(home: &Path, root: &Path, now_ms: u64) -> Option<NoteTotals> {
     let text = root_text(root);
-    let doc = store::read::<NoteDoc>(&notes_file(home, root))
+    let doc = store::read::<NoteDoc>(&notes_file(home, &text))
         .ok()??
         .filter_root(&text)?;
     let today = now_ms / DAY_MS;
@@ -575,6 +701,188 @@ mod tests {
         let shown = info(home.path(), &root).unwrap();
         assert!(!shown.aliases[0].exists, "{:?}", shown.aliases);
         // Remove the junction itself first, so cleanup never walks into the target.
+        std::fs::remove_dir(&link).unwrap();
+    }
+
+    /// The text check of `Guard::for_note` without asking WSL: a network or device path is refused.
+    fn text_refused(text: &str) -> bool {
+        crate::server::refused(text)
+    }
+
+    // #504: an alias's path is walked by the file guard before it is followed, so a link on the way to a network
+    // location (a junction to `\\host\share`) is never read or stat'ed, and the alias is dropped like a missing one.
+    #[test]
+    fn an_alias_the_walk_refuses_is_never_sent() {
+        let (_dir, root) = checkout();
+        let d = doc(true, &[("a", "src/a.rs"), ("b", "src/b.rs")]);
+        let refused = root.join("src").join("a.rs");
+        let asked = std::cell::RefCell::new(Vec::new());
+        let walk = |path: &Path| {
+            asked.borrow_mut().push(path.to_path_buf());
+            path == refused
+        };
+        let guard = Guard {
+            refused: &text_refused,
+            links_refused: &walk,
+        };
+        let got = resolve_with(&d, &root, "a and b", &plain, &guard).unwrap();
+        assert_eq!(got.names, vec!["b".to_string()]);
+        assert!(asked.borrow().contains(&refused), "{:?}", asked.borrow());
+        // The same alias, when the walk lets it through, is sent.
+        let open = Guard {
+            refused: &text_refused,
+            links_refused: &|_| false,
+        };
+        let got = resolve_with(&d, &root, "a and b", &plain, &open).unwrap();
+        assert_eq!(got.names, vec!["a".to_string(), "b".to_string()]);
+    }
+
+    // #504: a project's root behind a link the walk refuses is never followed to find its id: it has no references,
+    // even when they were saved, and turned on, while it was local.
+    #[test]
+    fn a_root_the_walk_refuses_has_no_references() {
+        let (_dir, root) = checkout();
+        let home = tempfile::tempdir().unwrap();
+        save(home.path(), &update(&root, true, vec![alias("a", "src/a.rs")])).unwrap();
+        let asked = std::cell::RefCell::new(Vec::new());
+        let walk = |path: &Path| {
+            asked.borrow_mut().push(path.to_path_buf());
+            true
+        };
+        let guard = Guard {
+            refused: &text_refused,
+            links_refused: &walk,
+        };
+        let got = load_with(home.path(), &root, &guard).unwrap();
+        assert!(!got.enabled && got.aliases.is_empty(), "{got:?}");
+        assert_eq!(*asked.borrow(), vec![root.clone()]);
+        let open = Guard {
+            refused: &text_refused,
+            links_refused: &|_| false,
+        };
+        assert!(load_with(home.path(), &root, &open).unwrap().enabled);
+    }
+
+    // #504: a root or checkout written as a network path is refused by its text, before the walk, which would itself
+    // read the share's first folder. The fake walk refuses too, so a regressed text check still reads nothing.
+    #[test]
+    fn a_network_root_or_checkout_is_refused_before_the_walk() {
+        let share = PathBuf::from(r"\\sharehost.invalid\share\p");
+        let home = tempfile::tempdir().unwrap();
+        let asked = std::cell::Cell::new(0);
+        let walk = |_: &Path| {
+            asked.set(asked.get() + 1);
+            true
+        };
+        let guard = Guard {
+            refused: &text_refused,
+            links_refused: &walk,
+        };
+        let got = load_with(home.path(), &share, &guard).unwrap();
+        assert!(!got.enabled && got.aliases.is_empty(), "{got:?}");
+        let d = doc(true, &[("a", "src/a.rs")]);
+        assert_eq!(resolve_with(&d, &share, "a", &plain, &guard), None);
+        assert_eq!(asked.get(), 0, "the walk was asked about a network path");
+    }
+
+    // #504: the app's list shows an alias whose path the walk refuses as broken, never following it.
+    #[test]
+    fn info_shows_an_alias_the_walk_refuses_as_broken() {
+        let (_dir, root) = checkout();
+        let home = tempfile::tempdir().unwrap();
+        let aliases = vec![alias("a", "src/a.rs"), alias("b", "src/b.rs")];
+        save(home.path(), &update(&root, true, aliases)).unwrap();
+        let refused = root.join("src").join("a.rs");
+        let walk = |path: &Path| path == refused;
+        let guard = Guard {
+            refused: &text_refused,
+            links_refused: &walk,
+        };
+        let got = info_with(home.path(), &root, &guard).unwrap();
+        let seen: Vec<(&str, bool)> = got.aliases.iter().map(|a| (a.name.as_str(), a.exists)).collect();
+        assert_eq!(seen, [("a", false), ("b", true)]);
+    }
+
+    // #504: a root the guard refuses is never saved: its id would be its unfollowed text, a file no load finds.
+    #[test]
+    fn a_root_the_guard_refuses_is_never_saved() {
+        let (_dir, root) = checkout();
+        let home = tempfile::tempdir().unwrap();
+        let guard = Guard {
+            refused: &text_refused,
+            links_refused: &|_| true,
+        };
+        let shown = root.to_string_lossy().into_owned();
+        assert_eq!(
+            save_with(home.path(), &update(&root, true, vec![alias("a", "src/a.rs")]), &guard),
+            Err(format!("\"{shown}\" isn't a folder on this PC."))
+        );
+        assert!(!home.path().join("projects").exists());
+    }
+
+    // #504: whether any project has its references on is read from the Marshell home alone, so a prompt with them off
+    // everywhere reads nothing under its folder.
+    #[test]
+    fn any_on_reads_the_home_alone() {
+        let (_dir, root) = checkout();
+        let (_other_dir, other) = checkout();
+        let home = tempfile::tempdir().unwrap();
+        assert!(!any_on(home.path()), "an empty home");
+        // A counter alone is no references file.
+        record_note(home.path(), &root, &note(&["a"], "n"), DAY).unwrap();
+        save(home.path(), &update(&root, false, vec![alias("a", "src/a.rs")])).unwrap();
+        assert!(!any_on(home.path()), "references saved off");
+        save(home.path(), &update(&other, true, vec![alias("a", "src/a.rs")])).unwrap();
+        assert!(any_on(home.path()), "another project's references on");
+        save(home.path(), &update(&other, false, vec![])).unwrap();
+        assert!(!any_on(home.path()), "turned off again");
+    }
+
+    // #504: a references file that can't be read may be on, so the gate lets the prompt through to `load`, which
+    // decides as it did before.
+    #[test]
+    fn a_references_file_that_cant_be_read_may_be_on() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("projects").join("0123456789abcdef");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join(FILE_NAME), "not json").unwrap();
+        assert!(any_on(home.path()));
+    }
+
+    // #504: the note and the app's list ask the real file guard. A link inside the checkout whose target is spelt by
+    // its volume (`\\?\Volume{…}\…`) is one it refuses, as it refuses a link to `\\host\share`, though this one leads
+    // back to the checkout on this PC's own disk: a regressed guard follows it there, never to a network.
+    #[cfg(windows)]
+    #[test]
+    fn a_link_the_file_guard_refuses_is_never_sent() {
+        let (_dir, root) = checkout();
+        let text = root.join("src").to_string_lossy().into_owned();
+        let (drive, below) = text.split_once(r":\").unwrap();
+        let out = std::process::Command::new("mountvol")
+            .arg(format!(r"{drive}:\"))
+            .arg("/L")
+            .output()
+            .unwrap();
+        let volume = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        assert!(volume.starts_with(r"\\?\Volume{"), "{volume:?}");
+        let link = root.join("vol");
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(format!(r"{volume}{below}"))
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stdout));
+        assert!(link.join("a.rs").exists(), "the link reaches the file");
+        let d = doc(true, &[("a", "vol/a.rs"), ("b", "src/b.rs")]);
+        let got = resolve(&d, &root, "a and b", &plain).unwrap();
+        assert_eq!(got.names, vec!["b".to_string()]);
+        let home = tempfile::tempdir().unwrap();
+        save(home.path(), &update(&root, true, d.aliases.clone())).unwrap();
+        let shown = info(home.path(), &root).unwrap();
+        let seen: Vec<(&str, bool)> = shown.aliases.iter().map(|a| (a.name.as_str(), a.exists)).collect();
+        assert_eq!(seen, [("a", false), ("b", true)]);
+        // Remove the link itself first, so cleanup never walks into the target.
         std::fs::remove_dir(&link).unwrap();
     }
 

@@ -421,13 +421,21 @@ async fn references_for(
     let prompt = prompt?;
     let (home, asker, tab) = (st.home().to_path_buf(), st.clone(), tab.to_string());
     tokio::task::spawn_blocking(move || {
+        // With references off in every project, nothing under the folder is read (#504): this reads the Marshell
+        // home alone. The project's own toggle is read before its checkout is looked for.
+        if !crate::references::any_on(&home) {
+            return None;
+        }
         let cwd = note_folder(&asker, &tab)?.to_string_lossy().into_owned();
         // The note spells the paths the way the tab's distro reads them.
         let distro = remembered_distro_of_tab(&asker, &tab);
         let root = std::path::PathBuf::from(crate::projects::project_of(&cwd));
+        let doc = crate::references::load(&home, &root).ok()?;
+        if !doc.enabled || doc.aliases.is_empty() {
+            return None;
+        }
         let checkout =
             crate::scripts::checkout_root(std::path::Path::new(&cwd)).unwrap_or_else(|| std::path::PathBuf::from(&cwd));
-        let doc = crate::references::load(&home, &root).ok()?;
         let note = match distro {
             Some(distro) => crate::references::resolve(&doc, &checkout, &prompt, &|p| crate::wsl::to_linux(&distro, p)),
             None => crate::references::resolve(&doc, &checkout, &prompt, &|p| Some(p.display().to_string())),
