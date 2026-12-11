@@ -1267,10 +1267,12 @@ mod tests {
     }
 
     /// Ruling 4 of issuecomment-7624903659 on #437: a drive mount over virtiofs is treated like one over 9P: followed
-    /// only to a local drive letter. WSL mounts a virtiofs share by a tag the service makes up (a GUID), which names no
-    /// drive, so such a mount is one Marshell can't read, never a network location.
+    /// only to a local drive letter its source or `path=` names. The letter-sourced lines here are hypothetical: WSL
+    /// mounts a virtiofs share by a tag its service makes up (a GUID, or `drvfs` with a child share;
+    /// `WslCoreVm::AddVirtioFsShare`, `MountVirtioFs` in WSL's `drvfs.cpp`), which names no drive. So a real virtiofs
+    /// drive mount is refused as one Marshell can't follow (the GUID line), never followed and never a network location.
     #[test]
-    fn a_virtiofs_drive_mount_is_followed_only_to_a_local_drive() {
+    fn a_virtiofs_mount_is_followed_only_when_it_names_a_local_drive() {
         fn virtiofs(distro: &str) -> Option<String> {
             ask(format!("mountinfo {distro}"));
             mountinfo(&[

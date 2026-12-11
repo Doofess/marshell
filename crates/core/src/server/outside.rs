@@ -730,6 +730,16 @@ mod tests {
         assert_eq!(body["reason"], ON_A_SHARE);
         let info = st.registry().row("t1").unwrap();
         assert_eq!(tab_resume_words(&st, &info), Err(ON_A_SHARE.to_string()));
+        // The resume command, its distro running (`ended_tab_in_the_fake_distro`).
+        let query = CommandQuery {
+            purpose: Some(CommandPurpose::Resume),
+            mode: None,
+        };
+        let resp = tab_resume_command(State(st.clone()), Path("t1".into()), Query(query)).await;
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["reason"], ON_A_SHARE);
         assert_eq!(fake::asked("home-on-share"), 0);
     }
 }
