@@ -2516,6 +2516,7 @@ mod tests {
 
     /// The walk of `path` over a table of links, with `remote` standing in for "is this drive a network drive": a
     /// mapped drive can't be made in a test (#497). It logs the letters it was asked about.
+    #[cfg(windows)]
     fn walk_with_remote(
         path: &std::path::Path,
         table: &[(&PathBuf, &str)],
