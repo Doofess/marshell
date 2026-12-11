@@ -185,6 +185,7 @@ pub enum HarnessReport<'a> {
         agent: &'a str,
         session_id: Option<&'a str>,
         dir: Option<&'a str>,
+        start: Start,
     },
     /// The harness runs in the tab: any report of it but its start and its end.
     Running {
@@ -199,13 +200,27 @@ pub enum HarnessReport<'a> {
     },
     /// As `Running`, and a turn of the session started (`starts`: the person's prompt, Antigravity's first model call)
     /// or ended (`Stop`): a new session between its turns is a new conversation, one in a turn runs below it
-    /// (`Entry::conversation_starts`).
+    /// (`Entry::conversation_starts`). `prompt`: a person's prompt starts it (Claude Code's and Codex's
+    /// `UserPromptSubmit`, Antigravity's first model call of a prompt), not a later model call of the same prompt.
     Turn {
         agent: &'a str,
         session_id: Option<&'a str>,
         dir: Option<&'a str>,
         starts: bool,
+        prompt: bool,
     },
+}
+
+/// How a session's start came about, where its harness says so (`HarnessReport::Started`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Start {
+    /// A new conversation, perhaps in a process that already runs (Codex's `/new` and `/clear`, Claude Code's `/clear`,
+    /// Antigravity's new conversation), or a start that says no more.
+    Conversation,
+    /// A new process of the harness (Claude Code's `startup`): never a conversation the process in front switched to.
+    Process,
+    /// An earlier conversation runs again under its own id (Claude Code's `--resume` and `-c`, Codex's `resume`).
+    Resumed,
 }
 
 /// What a CLI's status fold made of one report, for `update_live_turn`.
@@ -311,11 +326,16 @@ pub struct Entry {
     /// The session id of the last SessionEnd a hook reported for this process: a hook of that session that arrives
     /// later (a status line) must not mark the row again. Reset by a restart or resume. Not serialized.
     ended_session: Option<String>,
-    /// The sessions whose hooks `hook_in_front` refused as behind the shell in this process (`hook_behind`): run in the
-    /// background, at its trusted prompt or where only the watcher can tell. A hook of one never names the row from then
-    /// on (#478), not in the moment a later command starts before the watcher has read it; the watcher still can. At most
-    /// `BEHIND_SESSIONS`, newest last. Reset by a restart or resume. Not serialized.
-    behind_sessions: VecDeque<String>,
+    /// The sessions whose hooks `hook_in_front` refused as behind the shell in this process (`hook_behind`), each with
+    /// why: run in the background, at its trusted prompt, or where only the watcher can tell. A hook of one never names
+    /// the row from then on (#478), not in the moment a later command starts before the watcher has read it; the watcher
+    /// still can. One refused at the prompt never drives the row either (`runs_below`), unless it is resumed in front
+    /// (`resumes`). At most `BEHIND_SESSIONS`, newest last. Reset by a restart or resume. Not serialized.
+    behind_sessions: VecDeque<(String, Behind)>,
+    /// A session refused at the prompt (`Behind::Prompt`) that was resumed where only the watcher can tell it runs in
+    /// front: `agent` and the session's id, for the watcher's next reading in this command to confirm (`resumes`). Not
+    /// serialized.
+    resuming: Option<(String, String)>,
     /// Beside `info.turns`: when the last turn finished. Reset with the turns by a restart or resume. Not serialized.
     turn_state: turns::TurnState,
     /// The process (generation) that put `info.current_dir` where it is, by a report or by starting: None while it is
@@ -355,6 +375,17 @@ struct HarnessSession {
     dir: Option<String>,
     /// A turn of it has started and not ended (`HarnessReport::Turn`), by its own events.
     in_turn: bool,
+}
+
+/// Why a hook of a session was refused as behind the shell (`Entry::behind_sessions`, `Entry::hook_behind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Behind {
+    /// The shell was at its trusted prompt (`claude -p … &`): the session runs in the background, and never drives the
+    /// row, though the watcher names its harness in front later (#478, the review of `ecd9a127`).
+    Prompt,
+    /// Marshell couldn't tell (another program read in front, a shell that sends no Executed mark): its hooks name
+    /// nothing, and once the watcher names its harness in front its reports land (the owner's rule 2 of 2026-12-10).
+    CantTell,
 }
 
 impl HarnessSession {
@@ -430,6 +461,7 @@ impl Entry {
             executed_seen: false,
             ended_session: None,
             behind_sessions: VecDeque::new(),
+            resuming: None,
             turn_state: Default::default(),
             dir_generation: None,
             naming,
@@ -578,7 +610,13 @@ impl Entry {
                 dir: dir.map(str::to_string).or_else(|| held.and_then(|h| h.dir)),
             });
         }
+        // A session refused at the trusted prompt runs below too (`runs_below`), so it never becomes the one the tab
+        // follows. One refused where Marshell couldn't tell runs in front, now that the watcher names its harness (the
+        // owner's rule 2 of 2026-12-10): it is behind the shell no more.
         if !ended && !self.runs_below(agent, session_id) && self.info.harness.as_deref() == Some(agent) {
+            if let Some(id) = session_id {
+                self.forget_behind(id);
+            }
             let followed = match self.harness_session.take() {
                 Some(followed) if followed.agent == agent => followed,
                 _ => HarnessSession {
@@ -616,6 +654,13 @@ impl Entry {
     /// behind the shell (`behind_sessions`, which `mark_hook` keeps): its hooks are refused from then on, in a later
     /// command too, where before the watcher's first reading nothing else could tell it from one in front.
     fn hook_in_front(&self, agent: &str, session_id: Option<&str>, watched: bool) -> Option<&'static str> {
+        self.hook_in_front_now(agent, session_id, watched)
+            .filter(|_| !session_id.is_some_and(|id| self.behind_of(id).is_some()))
+    }
+
+    /// `hook_in_front` by the tab's state alone: whatever the session's hooks were refused as before
+    /// (`behind_sessions`).
+    fn hook_in_front_now(&self, agent: &str, session_id: Option<&str>, watched: bool) -> Option<&'static str> {
         // The program names of the supported harnesses (`ADAPTER_EXES` in the manifest).
         let program = crate::profiles::detect::agent_command(agent)
             .filter(|_| crate::agents::recognised::get(agent).is_none())?;
@@ -629,19 +674,71 @@ impl Entry {
             || self.info.paused
             || self.launched_running()
             || (session_id.is_some() && self.ended_session.as_deref() == session_id)
-            || session_id.is_some_and(|id| self.behind_sessions.iter().any(|b| b == id))
             || other_agent
-            || self.hook_behind(program, watched);
+            || self.hook_behind(program, watched).is_some();
         (!refused).then_some(program)
     }
 
-    /// A hook of the harness whose program is `program` can't stand for it in front of the shell, as `hook_in_front`
-    /// says: the shell is at its trusted prompt, or, on a watched tab, only the watcher can tell. The session of such a
-    /// hook runs behind the shell, as far as Marshell can know (`behind_sessions`).
-    fn hook_behind(&self, program: &str, watched: bool) -> bool {
+    /// The watcher's own reading names `agent` in front of the shell: not a name a hook gave.
+    fn watcher_names(&self, agent: &str) -> bool {
+        !self.foreground_from_hooks && self.info.foreground.as_ref().and_then(|f| f.agent.as_deref()) == Some(agent)
+    }
+
+    /// `agent`'s session `session_id` says it runs again: its start says it was resumed (`Start::Resumed`), or a person's
+    /// prompt starts a turn of it (`HarnessReport::Turn`'s `prompt`; Antigravity's `--conversation` sends no start). A
+    /// background run sends its one prompt as it starts, and a later start of it says no resume (`compact`), so neither
+    /// says this of a session refused at the trusted prompt (`Behind::Prompt`) while it runs on. Such a session is
+    /// resumed in front (the owner's ruling 6 of 2026-12-10, #478) where the watcher's own reading names `agent` in front,
+    /// or a hook of it may stand in front of the shell but for that refusal and the session's end (`hook_in_front_now`;
+    /// a resume runs an ended session again, as `session_starts` says): in a tab whose processes the watcher can't read
+    /// (`watched` false), or one where it reads `agent` in front already, it runs behind the shell no more. In a watched
+    /// tab whose watcher hasn't read the command yet, its next reading that names `agent` does that (`resuming`). Not
+    /// before: a later command's start is the moment a background run's hook can't be told from one in front
+    /// (`e620b19c`).
+    fn resumes(&mut self, agent: &str, session_id: Option<&str>, watched: bool) {
+        let Some(id) = session_id.filter(|id| self.behind_of(id) == Some(Behind::Prompt)) else {
+            return;
+        };
+        let read = watched && self.watcher_names(agent);
+        if !read && self.hook_in_front_now(agent, None, watched).is_none() {
+            return;
+        }
+        if !watched || read {
+            self.forget_behind(id);
+        } else {
+            self.resuming = Some((agent.to_string(), id.to_string()));
+        }
+    }
+
+    /// Why a hook of the harness whose program is `program` can't stand for it in front of the shell, as
+    /// `hook_in_front` says, or None where it can: the shell is at its trusted prompt (`Behind::Prompt`), or, on a
+    /// watched tab, only the watcher can tell (`Behind::CantTell`). The session of such a hook runs behind the shell, as
+    /// far as Marshell can know (`behind_sessions`).
+    fn hook_behind(&self, program: &str, watched: bool) -> Option<Behind> {
         let at_prompt = self.executed_seen && matches!(self.info.command, CommandState::Prompt { .. });
+        // A shell that sends no Executed mark is cmd (or one whose integration is off): there Marshell can't tell a
+        // harness started in the background (`start /b claude -p`) from one in front, so the watcher's reading decides.
+        // The owner's ruling 4 of 2026-12-11 (#478) keeps this as a known limit: #384 drops cmd as a shell.
         let cant_tell = watched && (!self.executed_seen || self.other_program_read(program));
-        at_prompt || cant_tell
+        if at_prompt {
+            Some(Behind::Prompt)
+        } else {
+            cant_tell.then_some(Behind::CantTell)
+        }
+    }
+
+    /// Why the session `id`'s hooks were refused as behind the shell, if they were (`behind_sessions`).
+    fn behind_of(&self, id: &str) -> Option<Behind> {
+        self.behind_sessions
+            .iter()
+            .find(|(behind, _)| behind == id)
+            .map(|(_, why)| *why)
+    }
+
+    /// Whether session `session_id` was refused at the shell's trusted prompt (`Behind::Prompt`): it runs in the
+    /// background, and drives nothing on the row.
+    fn behind_at_prompt(&self, session_id: Option<&str>) -> bool {
+        session_id.and_then(|id| self.behind_of(id)) == Some(Behind::Prompt)
     }
 
     /// The watcher has read another program than `harness` (a harness's program name) in front of the shell in its
@@ -684,11 +781,23 @@ impl Entry {
     /// in a turn runs below it (Claude Code's Bash tool running `claude -p`): the followed one goes on. The turns are the
     /// followed session's own events (`HarnessReport::Turn`), so a row with no live status (a version Marshell has no
     /// status for, or status off) tells the two apart too. Returns whether the row changed.
-    fn conversation_starts(&mut self, agent: &str, session_id: Option<&str>) -> bool {
+    ///
+    /// The owner's ruling 3 of 2026-12-11 (#478) overrides #423's here: the new one takes the row only where it is
+    /// accepted as in front. Not a new process of the harness (`Start::Process`: a `claude -p` the followed session's
+    /// Bash tool started in the background, whose start comes after that session's turn ended), which can't be the
+    /// conversation the process in front switched to; not a session refused at the trusted prompt (`Behind::Prompt`);
+    /// and on a shell row only where a hook of it may stand in front (`hook_in_front`) or the watcher's own reading names
+    /// its harness there, which in cmd decides (the owner's ruling 4). A launched harness that runs is the one in front.
+    fn conversation_starts(&mut self, agent: &str, session_id: Option<&str>, start: Start, watched: bool) -> bool {
+        let in_front = start != Start::Process
+            && !self.behind_at_prompt(session_id)
+            && (self.launched_running()
+                || self.watcher_names(agent)
+                || self.hook_in_front(agent, session_id, watched).is_some());
         let Some(followed) = self
             .harness_session
             .as_ref()
-            .filter(|f| f.below(agent, session_id) && !f.in_turn)
+            .filter(|f| in_front && f.below(agent, session_id) && !f.in_turn)
         else {
             return false;
         };
@@ -745,8 +854,9 @@ impl Entry {
     }
 
     /// A hook of `agent`'s session `session_id` was refused: where that was because it runs behind the shell
-    /// (`hook_behind`), on a Running, unpaused shell row, the session is remembered as such (`behind_sessions`). A
-    /// session the row's harness already is, by the watcher's reading, is not: it runs in front.
+    /// (`hook_behind`), on a Running, unpaused shell row, the session is remembered as such, with why
+    /// (`behind_sessions`). One refused where Marshell couldn't tell and then at the trusted prompt is remembered as
+    /// refused at the prompt. A session the row's harness already is, by the watcher's reading, is not: it runs in front.
     fn note_behind(&mut self, agent: &str, session_id: Option<&str>, watched: bool) {
         let Some(id) = session_id else {
             return;
@@ -754,17 +864,31 @@ impl Entry {
         let Some(program) = crate::profiles::detect::agent_command(agent) else {
             return;
         };
-        let behind = self.info.state == SessionState::Running
-            && !self.info.paused
-            && !self.launched_running()
-            && self.info.harness.as_deref() != Some(agent)
-            && self.hook_behind(program, watched);
-        if behind && !self.behind_sessions.iter().any(|b| b == id) {
-            if self.behind_sessions.len() == BEHIND_SESSIONS {
-                self.behind_sessions.pop_front();
-            }
-            self.behind_sessions.push_back(id.to_string());
+        if self.info.state != SessionState::Running
+            || self.info.paused
+            || self.launched_running()
+            || self.info.harness.as_deref() == Some(agent)
+        {
+            return;
         }
+        let Some(why) = self.hook_behind(program, watched) else {
+            return;
+        };
+        if let Some((_, known)) = self.behind_sessions.iter_mut().find(|(behind, _)| behind == id) {
+            if why == Behind::Prompt {
+                *known = why;
+            }
+            return;
+        }
+        if self.behind_sessions.len() == BEHIND_SESSIONS {
+            self.behind_sessions.pop_front();
+        }
+        self.behind_sessions.push_back((id.to_string(), why));
+    }
+
+    /// The session `id` runs behind the shell no more (`behind_sessions`): it was resumed in front, or the row follows it.
+    fn forget_behind(&mut self, id: &str) {
+        self.behind_sessions.retain(|(behind, _)| behind != id);
     }
 
     /// `agent`'s session `session_id` ended: a hook of it can't name the row again, the foreground its hooks set goes
@@ -803,11 +927,15 @@ impl Entry {
         (cleared, changed)
     }
 
-    /// Whether `agent`'s session `session_id` runs below the session the tab follows, in that session's harness.
+    /// Whether `agent`'s session `session_id` runs beside the tab's front, so that it drives nothing on the row and its end
+    /// ends only itself: below the session the tab follows, in that session's harness, or in the background, as its
+    /// hooks were refused at the shell's trusted prompt (`Behind::Prompt`; #478, the review of `ecd9a127`). The latter
+    /// holds once the watcher names its harness in front too, while the tab follows no session of it yet.
     fn runs_below(&self, agent: &str, session_id: Option<&str>) -> bool {
         self.harness_session
             .as_ref()
             .is_some_and(|followed| followed.below(agent, session_id))
+            || self.behind_at_prompt(session_id)
     }
 
     /// True for a row the output watcher fills: Running, not paused, without live status, and a harness runs in it
@@ -900,7 +1028,8 @@ impl Entry {
     /// harness runs below it (`runs_below`): Claude Code's Bash tool running `claude -p`, which starts in the followed
     /// session's turn, changes nothing on the row. A new conversation in front takes the followed session's place
     /// (`conversation_starts`, or the old one's end: `/clear`, `/resume`) before its first report folds, and a subagent
-    /// reports its parent's session, so both drive it. A report that names no session is taken by its harness alone.
+    /// reports its parent's session, so both drive it. A report that names no session is taken by its harness alone. A
+    /// session refused at the trusted prompt runs below too (`runs_below`), once the watcher names its harness as well.
     fn takes_reports_of(&self, agent: Option<&str>, session: Option<&str>) -> bool {
         self.takes_reports()
             && agent.is_none_or(|agent| self.info.harness.as_deref() == Some(agent) && !self.runs_below(agent, session))
@@ -1372,6 +1501,7 @@ impl Registry {
                 executed_seen: false,
                 ended_session: None,
                 behind_sessions: VecDeque::new(),
+                resuming: None,
                 turn_state: Default::default(),
                 dir_generation: None,
                 naming,
@@ -1440,6 +1570,7 @@ impl Registry {
         entry.executed_seen = false;
         entry.ended_session = None;
         entry.behind_sessions.clear();
+        entry.resuming = None;
         entry.clear_live();
         // The new shell starts in the launch directory, but the old current directory stays until it has started
         // (`process_started`): a start that fails leaves the tab, and layout.json, where it was. So does the harness
@@ -1488,6 +1619,7 @@ impl Registry {
         entry.executed_seen = false;
         entry.ended_session = None;
         entry.behind_sessions.clear();
+        entry.resuming = None;
         entry.clear_live();
         // As in `begin_resume`: the current directory and the harness stay until the new process has started.
         entry.generation = generation;
@@ -1702,6 +1834,16 @@ impl Registry {
         if started != Started::Unread {
             entry.started = started.clone();
         }
+        // A session resumed before this command's first reading (`Entry::resumes`) runs in front once a reading names its
+        // harness there; one that reads the chain and names no agent, or another, says it doesn't.
+        if let Some((agent, id)) = entry.resuming.take() {
+            let named = foreground.as_ref().and_then(|f| f.agent.as_deref());
+            if named == Some(agent.as_str()) {
+                entry.forget_behind(&id);
+            } else if named.is_none() && started == Started::Unread {
+                entry.resuming = Some((agent, id));
+            }
+        }
         if entry.foreground_from_hooks {
             let named = |f: &Option<Foreground>| f.as_ref().and_then(|f| f.agent.clone());
             let same = named(&foreground).is_some() && named(&foreground) == named(&entry.info.foreground);
@@ -1804,10 +1946,16 @@ impl Registry {
             dir.filter(|d| !d.is_empty() && crate::pty::osc133::is_clean(d))
         }
         let report = match report {
-            HarnessReport::Started { agent, session_id, dir } => HarnessReport::Started {
+            HarnessReport::Started {
+                agent,
+                session_id,
+                dir,
+                start,
+            } => HarnessReport::Started {
                 agent,
                 session_id,
                 dir: clean(dir),
+                start,
             },
             HarnessReport::Running { agent, session_id, dir } => HarnessReport::Running {
                 agent,
@@ -1819,11 +1967,13 @@ impl Registry {
                 session_id,
                 dir,
                 starts,
+                prompt,
             } => HarnessReport::Turn {
                 agent,
                 session_id,
                 dir: clean(dir),
                 starts,
+                prompt,
             },
             ended @ HarnessReport::Ended { .. } => ended,
         };
@@ -1832,11 +1982,19 @@ impl Registry {
             return false;
         };
         let changed = match report {
-            HarnessReport::Started { agent, session_id, dir } => {
+            HarnessReport::Started {
+                agent,
+                session_id,
+                dir,
+                start,
+            } => {
+                if start == Start::Resumed {
+                    entry.resumes(agent, session_id, watched);
+                }
                 entry.session_starts(agent, session_id, watched);
                 // After `session_starts`, which forgets the last ended session: the one this start ends is refused from
                 // here on.
-                let ended = entry.conversation_starts(agent, session_id);
+                let ended = entry.conversation_starts(agent, session_id, start, watched);
                 entry.harness_runs(agent, session_id, dir, watched) | ended
             }
             HarnessReport::Running { agent, session_id, dir } => entry.harness_runs(agent, session_id, dir, watched),
@@ -1846,7 +2004,11 @@ impl Registry {
                 session_id,
                 dir,
                 starts,
+                prompt,
             } => {
+                if prompt {
+                    entry.resumes(agent, session_id, watched);
+                }
                 let changed = entry.harness_runs(agent, session_id, dir, watched);
                 entry.turn(agent, session_id, starts);
                 changed
@@ -2190,9 +2352,11 @@ impl Registry {
             entry.executed_seen = true;
             entry.command_starts();
         }
-        // A new command, or none: what the shell started before is not read in it.
+        // A new command, or none: what the shell started before is not read in it, and a resume the watcher had still to
+        // confirm (`Entry::resumes`) was not in it.
         if command_ended || matches!(mark, Mark::Executed) {
             entry.started = Started::Unread;
+            entry.resuming = None;
         }
         let next = match mark {
             Mark::Executed => CommandState::Running,
@@ -2648,7 +2812,8 @@ impl Registry {
     }
 
     /// Whether `agent`'s session `session_id` runs below the session of that harness the open tab follows (Claude Code's
-    /// Bash tool running `claude -p`): its reports move nothing, and its end ends only itself.
+    /// Bash tool running `claude -p`), or in the background of the tab, as its hooks were refused at the shell's trusted
+    /// prompt (#478): its reports move nothing, and its end ends only itself (`Entry::runs_below`).
     pub fn runs_below(&self, tab_id: &str, agent: &str, session_id: Option<&str>) -> bool {
         let state = self.state.lock().unwrap();
         state
