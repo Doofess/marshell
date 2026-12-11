@@ -765,6 +765,13 @@ fn fill_never_types_into_a_recognised_harness_run_in_front_of_a_shell() {
         };
         in_front("grok");
         types_nothing_into(&app, &st, &shell, "grok", "Grok Build").await;
+        // What the person sends to Grok Build in front of a shell on Windows itself is copied, as to a tab launched as it.
+        if cfg!(windows) {
+            assert_eq!(
+                send_answer(&app, &shell, "1", false).await,
+                (StatusCode::OK, r#"{"paste_into":"Grok Build"}"#.into())
+            );
+        }
 
         // Codex CLI in front of the same shell is typed into.
         in_front("codex");
@@ -1044,6 +1051,98 @@ async fn send_refuses_a_paused_tab_before_it_copies() {
             session.force_kill();
         }
     }
+}
+
+/// Puts `program`, a harness, in front of `tab`'s shell, as the foreground watcher would.
+fn put_in_front(st: &AppState, tab: &str, program: &str) {
+    let generation = st.registry().generation(tab).unwrap();
+    st.registry().set_foreground(
+        tab,
+        generation,
+        Some(marshell_protocol::api::Foreground {
+            program: program.into(),
+            command_line: None,
+            agent: Some(program.into()),
+        }),
+    );
+}
+
+/// #464: `wait` judges the tab at every look, so a recognised harness that comes to the front while it holds the text
+/// back is refused, never typed into once the tab is ready. A pending answer keeps the tab not ready until then. Built
+/// outside a runtime, where no watcher takes the forged reading back.
+#[test]
+fn fill_refuses_a_recognised_harness_that_comes_to_the_front_while_wait_holds() {
+    let tmp = tempfile::tempdir().unwrap();
+    let st = state(&tmp.path().join("home"));
+    let app = router(st.clone());
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let shell = start(&app, "echoer", tmp.path()).await;
+        let session = st.session(&shell).unwrap();
+        let (pending, _answer) = st
+            .holds()
+            .open(Some(shell.clone()), "claude".into(), serde_json::json!({}));
+        let held = tokio::spawn({
+            let (app, shell) = (app.clone(), shell.clone());
+            async move { fill_answer(&app, &shell, "1", true).await }
+        });
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(!held.is_finished(), "wait didn't hold the text back");
+        put_in_front(&st, &shell, "grok");
+        let answer = tokio::time::timeout(Duration::from_secs(5), held)
+            .await
+            .expect("wait went on holding")
+            .unwrap();
+        assert_eq!(answer, recognised_refusal("Grok Build"));
+        drop(pending);
+        session.write_input(b"\r".to_vec());
+        assert!(output_has(&session, "got:", Duration::from_secs(10)));
+        assert!(
+            !output_has(&session, "got:1", Duration::from_millis(300)),
+            "the text was typed"
+        );
+        if let Some(session) = st.remove_session(&shell) {
+            session.force_kill();
+        }
+    });
+}
+
+/// The owner's ruling of 2026-12-10 on #464, at the route: in a WSL distro Grok Build's cards ignore a paste, so what the
+/// person sends to Grok Build in front of a WSL tab's shell is typed, on Windows too (`platform_of`). `fill` still
+/// refuses it there: Marshell's own requests copy for every recognised harness. Built outside a runtime, where no
+/// watcher takes the forged reading back; no WSL is asked anything.
+#[test]
+fn send_types_into_grok_in_front_of_a_wsl_tab() {
+    common::tie_children_to_test();
+    let tmp = tempfile::tempdir().unwrap();
+    let command = vec![env!("CARGO_BIN_EXE_fake-agent").into(), "echo".into()];
+    let st = AppState::new(
+        TOKEN.into(),
+        PORT,
+        vec!["http://tauri.localhost".into()],
+        tmp.path().join("home"),
+        vec![common::family_profile("wsl", command, ShellFamily::Wsl)],
+    )
+    .with_default_distro(|| None)
+    .with_wsl_host(|_| None);
+    let app = router(st.clone());
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let tab = start(&app, "wsl", tmp.path()).await;
+        let session = st.session(&tab).unwrap();
+        put_in_front(&st, &tab, "grok");
+        assert_eq!(
+            fill_answer(&app, &tab, "1", false).await,
+            recognised_refusal("Grok Build")
+        );
+        assert_eq!(
+            send_answer(&app, &tab, "hello", false).await,
+            (StatusCode::NO_CONTENT, String::new())
+        );
+        session.write_input(b"\r".to_vec());
+        assert!(output_has(&session, "got:hello", Duration::from_secs(10)));
+        if let Some(session) = st.remove_session(&tab) {
+            session.force_kill();
+        }
+    });
 }
 
 async fn start_agy(app: &axum::Router, cwd: &Path) -> String {
