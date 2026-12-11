@@ -94,14 +94,7 @@
   color: var(--text-3);
 }
 
-/* Git's marks: a letter at the end of a changed file's row, a small dot on the folders that hold changes. Neither moves the row. */
-.file-tree__mark {
-  flex: none;
-  margin-inline-start: auto;
-  color: var(--text-1);
-  font-size: var(--text-11);
-  font-weight: 600;
-}
+/* Git's mark: a small dot on the folders that hold changes. It never moves the row. A changed file has no letter and no colour here. */
 .file-tree__row[data-changes]::after {
   content: "";
   flex: none;
@@ -175,15 +168,9 @@
   .file-tree__row--note .file-tree__name {
     color: GrayText;
   }
-  .file-tree__mark {
-    color: CanvasText;
-  }
   .file-tree__row[data-changes]::after {
     background: CanvasText;
     forced-color-adjust: none;
-  }
-  .file-tree__row[aria-selected="true"] .file-tree__mark {
-    color: HighlightText;
   }
   .file-tree__row[aria-selected="true"][data-changes]::after {
     background: HighlightText;
