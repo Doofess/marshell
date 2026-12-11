@@ -283,12 +283,50 @@ pub(super) fn strip_verbatim(path: &std::path::Path) -> Option<String> {
 const MAX_LINK_HOPS: usize = 40;
 
 /// Why the link walk refused a path, for a caller that tells the user: the path leads through a link to a network
-/// location, or it is refused for any other reason (too many links or a loop, a link that can't be read, a target
-/// that isn't text, a volume GUID, an empty or rooted target, a reserved name).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// location, a folder on the way can't be read, it passes a Linux symlink of a WSL distro, or it is refused for any
+/// other reason (too many links or a loop, a link that can't be read, a target that isn't text, a volume GUID, an
+/// empty or rooted target, a reserved name, a Linux link outside a distro's share). A caller that doesn't act on
+/// the last two kinds treats them as it treats any refusal; one that does matches every variant, with no `_` arm.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum LinkRefusal {
     Network,
     Other,
+    /// A folder or file on the way couldn't be read, twice, and nothing says it is a link. It isn't a link Windows
+    /// can't read: a share that dropped the read (OS error 64 on `\\wsl.localhost`), a denied folder.
+    UnreadableFolder,
+    /// A Linux symlink of a WSL distro (`IO_REPARSE_TAG_LX_SYMLINK`), which Windows can neither read nor follow:
+    /// the distro's name and the link's own path inside it (`/home/me/.claude`), so the caller can ask the distro
+    /// where it leads.
+    LinuxLink {
+        distro: String,
+        path: String,
+    },
+}
+
+/// What the link walk found at one folder or file on the way, as `read` reports it.
+#[derive(Debug)]
+pub(crate) enum Entry {
+    /// Not a link.
+    Plain,
+    /// A link, and where it points.
+    Link(PathBuf),
+    /// A Linux symlink of a WSL distro: a link whose target Windows can't read.
+    LinuxLink,
+}
+
+/// A read of one folder or file on the way that failed. `link` says whether the entry was already known to be a
+/// link when it failed (reading its target failed), or it wasn't (looking at it failed).
+#[derive(Debug)]
+pub(crate) struct Unread {
+    error: std::io::Error,
+    link: bool,
+}
+
+#[cfg(test)]
+impl From<Option<PathBuf>> for Entry {
+    fn from(target: Option<PathBuf>) -> Self {
+        target.map_or(Entry::Plain, Entry::Link)
+    }
 }
 
 /// Whether a target `refused` or the Windows allow-list turned away is written as a network path: a UNC path
@@ -405,12 +443,12 @@ fn link_target_text(target: &std::path::Path) -> Result<String, LinkRefusal> {
 
 /// Why following `path` would pass through a link whose target is refused, or through more than
 /// `MAX_LINK_HOPS` links; `None` when it wouldn't. It walks the components from the root and asks `read` about each
-/// folder or file reached: `Some(target)` for a link, `None` for anything else. A missing path is not a
-/// link; any other error refuses. Nothing is asked past a refused target, and `read` must not follow
-/// links itself.
+/// folder or file reached: what it is (`Entry`), or why it couldn't be read. A missing path is not a link; any
+/// other failure is asked once more, and a second one refuses. Nothing is asked past a refused target, and `read`
+/// must not follow links itself.
 fn links_refused_with(
     path: &std::path::Path,
-    read: &impl Fn(&std::path::Path) -> std::io::Result<Option<PathBuf>>,
+    read: &impl Fn(&std::path::Path) -> Result<Entry, Unread>,
 ) -> Option<LinkRefusal> {
     use std::collections::VecDeque;
     use std::ffi::OsString;
@@ -447,18 +485,29 @@ fn links_refused_with(
             }
             Part::Name(name) => {
                 current.push(name);
-                let target = match read(&current) {
-                    Ok(Some(target)) => target,
-                    Ok(None) => continue,
+                // A failed read is asked once more: a share can drop one read and serve the next.
+                // The entry stays known to be a link if either read found it so.
+                let read_twice = read(&current).or_else(|first| match first.error.kind() {
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => Err(first),
+                    _ => read(&current).map_err(|second| Unread {
+                        link: first.link || second.link,
+                        ..second
+                    }),
+                });
+                let target = match read_twice {
+                    Ok(Entry::Plain) => continue,
+                    Ok(Entry::Link(target)) => target,
+                    Ok(Entry::LinuxLink) => return Some(linux_link_in_distro(&current).unwrap_or(LinkRefusal::Other)),
                     Err(e)
                         if matches!(
-                            e.kind(),
+                            e.error.kind(),
                             std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
                         ) =>
                     {
                         continue;
                     }
-                    Err(_) => return Some(LinkRefusal::Other),
+                    Err(Unread { link: true, .. }) => return Some(LinkRefusal::Other),
+                    Err(Unread { link: false, .. }) => return Some(LinkRefusal::UnreadableFolder),
                 };
                 hops += 1;
                 if hops > MAX_LINK_HOPS {
@@ -490,12 +539,97 @@ fn links_refused_with(
 /// counts as a link. A link `read_link` can't read is an error, so the path is refused. `Some` says why.
 pub(crate) fn link_refusal(path: &std::path::Path) -> Option<LinkRefusal> {
     links_refused_with(path, &|p| {
-        if std::fs::symlink_metadata(p)?.file_type().is_symlink() {
-            std::fs::read_link(p).map(Some)
-        } else {
-            Ok(None)
-        }
+        let kind = std::fs::symlink_metadata(p)
+            .map_err(|error| Unread { error, link: false })?
+            .file_type();
+        entry_of(kind.is_symlink(), || reparse_tag(p), || std::fs::read_link(p))
     })
+}
+
+/// The reparse tag of `path`, read without following it. None when it can't be read, and off Windows.
+#[cfg(windows)]
+fn reparse_tag(path: &std::path::Path) -> Option<u32> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FileAttributeTagInfo,
+        GetFileInformationByHandleEx,
+    };
+
+    // Opened through std, which prefixes a path too long for the plain form. The flags open the link itself (never
+    // its target), and no access is asked for, only the attributes below.
+    let file = std::fs::OpenOptions::new()
+        .access_mode(0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .ok()?;
+    let mut info = FILE_ATTRIBUTE_TAG_INFO {
+        FileAttributes: 0,
+        ReparseTag: 0,
+    };
+    // SAFETY: the handle is valid for as long as `file` is, and `info` is a local of the size the call is given.
+    let read = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle() as _,
+            FileAttributeTagInfo,
+            (&mut info as *mut FILE_ATTRIBUTE_TAG_INFO).cast(),
+            std::mem::size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
+        )
+    };
+    (read != 0).then_some(info.ReparseTag)
+}
+
+#[cfg(not(windows))]
+fn reparse_tag(_path: &std::path::Path) -> Option<u32> {
+    None
+}
+
+/// The reparse tag of a WSL distro's Linux symlink, `IO_REPARSE_TAG_LX_SYMLINK` (MS-FSCC 2.1.2.1).
+const IO_REPARSE_TAG_LX_SYMLINK: u32 = 0xA000_001D;
+
+/// `LinkRefusal::LinuxLink` for a Linux link at `path`, when `path` is inside a `\\wsl.localhost` or `\\wsl$`
+/// distro's share: its distro and its Linux path. None anywhere else, so a Linux link there stays a plain refusal.
+fn linux_link_in_distro(path: &std::path::Path) -> Option<LinkRefusal> {
+    let text = path.to_str()?;
+    let distro = wsl_distro(text)?;
+    // `wsl_distro` has checked the shape: two separators, the server, the distro, then the Linux path.
+    let names = || text.split(['\\', '/']).skip(3).filter(|part| !part.is_empty());
+    // Windows drops a trailing dot from a name and a trailing space from the link's own, so the text kept here may not
+    // be the name it checked. Such a path names no Linux path: the walk refuses it as it does any other.
+    // A `:` (a stream suffix such as `::$DATA`) may be read by the share as another name, so it names none either.
+    if names().any(|part| part.ends_with(['.', ' ']) || part.contains(':')) {
+        return None;
+    }
+    let rest = names().skip(1);
+    let mut linux = String::new();
+    for part in rest {
+        linux.push('/');
+        linux.push_str(part);
+    }
+    if linux.is_empty() {
+        linux.push('/');
+    }
+    Some(LinkRefusal::LinuxLink {
+        distro: distro.to_string(),
+        path: linux,
+    })
+}
+
+/// What one folder or file on the way is, from what the disk said about it: whether it is a link, its reparse tag
+/// (asked only for a link), and its target (asked only for a link that isn't a Linux one). A target that can't be
+/// read fails as a link that was known to be one.
+fn entry_of(
+    is_link: bool,
+    tag: impl FnOnce() -> Option<u32>,
+    target: impl FnOnce() -> std::io::Result<PathBuf>,
+) -> Result<Entry, Unread> {
+    if !is_link {
+        return Ok(Entry::Plain);
+    }
+    if tag() == Some(IO_REPARSE_TAG_LX_SYMLINK) {
+        return Ok(Entry::LinuxLink);
+    }
+    target().map(Entry::Link).map_err(|error| Unread { error, link: true })
 }
 
 /// Whether `link_refusal` refuses the path, for the callers that don't say why.
@@ -2154,7 +2288,7 @@ mod tests {
         fn refused(&self, path: &std::path::Path) -> bool {
             links_refused_with(path, &|p: &std::path::Path| {
                 self.asked.borrow_mut().push(p.to_path_buf());
-                Ok(self.table.iter().find(|(l, _)| l == p).map(|(_, t)| t.clone()))
+                Ok(self.table.iter().find(|(l, _)| l == p).map(|(_, t)| t.clone()).into())
             })
             .is_some()
         }
@@ -2351,7 +2485,7 @@ mod tests {
     fn reason_of(target: &str) -> Option<LinkRefusal> {
         let link = base().join("link");
         links_refused_with(&link, &|p: &std::path::Path| {
-            Ok((p == link).then(|| PathBuf::from(target)))
+            Ok((p == link).then(|| PathBuf::from(target)).into())
         })
     }
 
@@ -2492,9 +2626,9 @@ mod tests {
     fn a_loop_too_many_links_an_unreadable_link_and_a_target_that_is_not_text_are_refused_as_other() {
         let (a, b) = (base().join("a"), base().join("b"));
         let looped = [(a.clone(), b.clone()), (b.clone(), a.clone())];
-        let read = |p: &std::path::Path| Ok(looped.iter().find(|(l, _)| l == p).map(|(_, t)| t.clone()));
+        let read = |p: &std::path::Path| Ok(looped.iter().find(|(l, _)| l == p).map(|(_, t)| t.clone()).into());
         assert_eq!(links_refused_with(&a, &read), Some(LinkRefusal::Other));
-        let denied = |_: &std::path::Path| Err(std::io::ErrorKind::PermissionDenied.into());
+        let denied = |_: &std::path::Path| Err(unread(std::io::ErrorKind::PermissionDenied.into(), true));
         assert_eq!(links_refused_with(&a, &denied), Some(LinkRefusal::Other));
         #[cfg(windows)]
         let not_text = {
@@ -2507,7 +2641,7 @@ mod tests {
             PathBuf::from(std::ffi::OsStr::from_bytes(&[0x61, 0xFF, 0x62]))
         };
         let link = base().join("link");
-        let read = |p: &std::path::Path| Ok((p == link).then(|| not_text.clone()));
+        let read = |p: &std::path::Path| Ok((p == link).then(|| not_text.clone()).into());
         assert_eq!(links_refused_with(&link, &read), Some(LinkRefusal::Other));
     }
 
@@ -2537,10 +2671,242 @@ mod tests {
     #[test]
     fn a_reader_error_other_than_missing_refuses_and_missing_is_fine() {
         let p = base().join("a").join("b");
-        let missing = |_: &std::path::Path| Err(std::io::ErrorKind::NotFound.into());
+        let missing = |_: &std::path::Path| Err(unread(std::io::ErrorKind::NotFound.into(), false));
         assert_eq!(links_refused_with(&p, &missing), None);
-        let denied = |_: &std::path::Path| Err(std::io::ErrorKind::PermissionDenied.into());
+        let denied = |_: &std::path::Path| Err(unread(std::io::ErrorKind::PermissionDenied.into(), false));
         assert!(links_refused_with(&p, &denied).is_some());
+    }
+
+    /// Windows sometimes answers a read on `\\wsl.localhost` with OS error 64 (ERROR_NETNAME_DELETED) once and then
+    /// reads fine, so the walk asks again, once. The error is injected, never a real share (#490).
+    #[test]
+    fn a_read_that_fails_once_is_asked_again_and_the_walk_goes_on() {
+        let p = base().join("a").join("b");
+        let calls = std::cell::Cell::new(0);
+        let dropped_once = |_: &std::path::Path| {
+            calls.set(calls.get() + 1);
+            if calls.get() == 1 {
+                Err(unread(std::io::Error::from_raw_os_error(64), false))
+            } else {
+                Ok(Entry::Plain)
+            }
+        };
+        assert_eq!(links_refused_with(&p, &dropped_once), None);
+        // `a` twice, then `b`.
+        assert_eq!(calls.get(), 3);
+    }
+
+    #[test]
+    fn a_read_that_fails_twice_on_an_entry_not_known_to_be_a_link_is_an_unreadable_folder() {
+        let p = base().join("a").join("b");
+        let calls = std::cell::Cell::new(0);
+        let dropped = |_: &std::path::Path| {
+            calls.set(calls.get() + 1);
+            Err(unread(std::io::Error::from_raw_os_error(64), false))
+        };
+        assert_eq!(links_refused_with(&p, &dropped), Some(LinkRefusal::UnreadableFolder));
+        // One read and its one retry; nothing past the folder is asked.
+        assert_eq!(calls.get(), 2);
+    }
+
+    /// A link whose target can't be read is as it was: `Other`, not an unreadable folder (#490).
+    #[test]
+    fn a_link_whose_target_cant_be_read_is_still_refused_as_other() {
+        let p = base().join("a").join("link");
+        let unreadable = |_: &std::path::Path| Err(unread(std::io::Error::from_raw_os_error(64), true));
+        assert_eq!(links_refused_with(&p, &unreadable), Some(LinkRefusal::Other));
+    }
+
+    /// The PC can't make a Linux link without a distro, so the tag is injected (#490).
+    #[test]
+    fn a_link_tagged_as_a_linux_symlink_is_a_linux_link_and_its_target_is_never_read() {
+        let never = || -> std::io::Result<PathBuf> { panic!("a Linux link's target is not asked for") };
+        let entry = entry_of(true, || Some(IO_REPARSE_TAG_LX_SYMLINK), never);
+        assert!(matches!(entry, Ok(Entry::LinuxLink)), "{entry:?}");
+        assert_eq!(IO_REPARSE_TAG_LX_SYMLINK, 0xA000_001D);
+    }
+
+    #[test]
+    fn a_link_with_any_other_tag_is_read_and_a_plain_entry_is_never_asked_about() {
+        for tag in [None, Some(0xA000_000C), Some(0xA000_0003)] {
+            let entry = entry_of(true, || tag, || Ok(PathBuf::from("t")));
+            assert!(matches!(&entry, Ok(Entry::Link(t)) if t == "t"), "{tag:?}: {entry:?}");
+        }
+        let entry = entry_of(
+            false,
+            || panic!("a plain entry has no tag asked"),
+            || panic!("a plain entry has no target asked"),
+        );
+        assert!(matches!(entry, Ok(Entry::Plain)), "{entry:?}");
+        // A link whose target can't be read fails as a link that was known to be one.
+        let entry = entry_of(true, || None, || Err(std::io::Error::from_raw_os_error(1)));
+        assert!(matches!(entry, Err(Unread { link: true, .. })), "{entry:?}");
+    }
+
+    /// The tag reader against a temp folder only: a plain file has no reparse tag, and a missing path has none to read.
+    #[test]
+    fn the_tag_of_a_plain_file_is_none_or_zero_and_a_missing_path_has_none() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("a.txt");
+        std::fs::write(&file, "x").unwrap();
+        assert!(matches!(reparse_tag(&file), None | Some(0)));
+        assert_eq!(reparse_tag(&tmp.path().join("missing")), None);
+    }
+
+    /// A junction at `link` to `target`, made with `mklink /J` so its tag is always the mount point's.
+    #[cfg(windows)]
+    fn junction(target: &std::path::Path, link: &std::path::Path) {
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .is_ok_and(|o| o.status.success());
+        assert!(made, "mklink /J {link:?}");
+    }
+
+    /// The reader reads a real tag: a junction in a temp folder is `IO_REPARSE_TAG_MOUNT_POINT` (#490).
+    #[cfg(windows)]
+    #[test]
+    fn the_tag_of_a_junction_is_the_mount_point_tag() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (target, link) = (tmp.path().join("target"), tmp.path().join("link"));
+        std::fs::create_dir(&target).unwrap();
+        junction(&target, &link);
+        assert_eq!(reparse_tag(&link), Some(0xA000_0003));
+    }
+
+    /// A path past the old 260-character limit reads its tag too: the reader opens it through std, which prefixes it.
+    #[cfg(windows)]
+    #[test]
+    fn the_tag_of_a_junction_at_a_long_path_is_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (target, short) = (tmp.path().join("target"), tmp.path().join("short"));
+        std::fs::create_dir(&target).unwrap();
+        junction(&target, &short);
+        let mut deep = tmp.path().to_path_buf();
+        for _ in 0..6 {
+            deep.push("d".repeat(50));
+        }
+        std::fs::create_dir_all(&deep).unwrap();
+        // `cmd` can't make a link at a path this long, so the junction is made short and moved.
+        let link = deep.join("link");
+        std::fs::rename(&short, &link).unwrap();
+        assert!(link.as_os_str().len() > 300, "{}", link.as_os_str().len());
+        assert_eq!(reparse_tag(&link), Some(0xA000_0003));
+    }
+
+    /// Windows drops a trailing dot from a component, and a trailing space from the link's own name, so the text the
+    /// walk kept isn't the name Windows checked: no Linux path is named for it (#490).
+    #[test]
+    fn a_linux_link_whose_path_has_a_name_windows_would_normalise_is_not_named() {
+        for path in [
+            r"\\wsl.localhost\Ubuntu\home\me\.claude.\projects\x.jsonl",
+            r"\\wsl.localhost\Ubuntu\home\me.\link",
+            r"\\wsl.localhost\Ubuntu\home\link.",
+            r"\\wsl.localhost\Ubuntu\home\link ",
+            r"\\wsl.localhost\Ubuntu.\home\link",
+            r"\\wsl$\Ubuntu \home\link",
+        ] {
+            assert_eq!(linux_link_in_distro(std::path::Path::new(path)), None, "{path}");
+        }
+    }
+
+    /// A `:` in a name after the server (a stream suffix such as `::$DATA`) may be read by the share as another name
+    /// than the text kept here, so no Linux path is named for it either (#490).
+    #[test]
+    fn a_linux_link_whose_path_has_a_colon_is_not_named() {
+        for path in [
+            r"\\wsl.localhost\Ubuntu\home\link::$DATA",
+            r"\\wsl.localhost\Ubuntu\home\me:x\link",
+            r"\\wsl.localhost\Ubuntu:x\home\link",
+            r"\\wsl$\Ubuntu\C:\link",
+        ] {
+            assert_eq!(linux_link_in_distro(std::path::Path::new(path)), None, "{path}");
+        }
+    }
+
+    /// A link found by the first read whose retry fails before it knows that: the entry was still known to be a link.
+    #[test]
+    fn a_retry_that_fails_earlier_than_the_first_read_still_knows_the_entry_is_a_link() {
+        let p = base().join("a").join("link");
+        let calls = std::cell::Cell::new(0);
+        let read = |_: &std::path::Path| {
+            calls.set(calls.get() + 1);
+            Err(unread(
+                std::io::Error::from_raw_os_error(if calls.get() == 1 { 1 } else { 64 }),
+                calls.get() == 1,
+            ))
+        };
+        assert_eq!(links_refused_with(&p, &read), Some(LinkRefusal::Other));
+        assert_eq!(calls.get(), 2);
+    }
+
+    #[test]
+    fn a_linux_link_in_a_distros_share_names_the_distro_and_its_linux_path() {
+        for (path, distro, linux) in [
+            (r"\\wsl.localhost\Ubuntu\home\me\.claude", "Ubuntu", "/home/me/.claude"),
+            (r"\\wsl$\Debian\a", "Debian", "/a"),
+            ("//wsl.localhost/Ubuntu/home//me/link", "Ubuntu", "/home/me/link"),
+            (r"\\WSL.LOCALHOST\Ubuntu-22.04\x\y", "Ubuntu-22.04", "/x/y"),
+        ] {
+            assert_eq!(
+                linux_link_in_distro(std::path::Path::new(path)),
+                Some(LinkRefusal::LinuxLink {
+                    distro: distro.into(),
+                    path: linux.into()
+                }),
+                "{path}"
+            );
+        }
+    }
+
+    /// A Linux link outside a distro's share isn't one anyone can ask a distro about: it stays a refusal (#490).
+    #[test]
+    fn a_linux_link_outside_a_distros_share_is_not_named() {
+        for path in [
+            r"C:\x\link",
+            "/home/me/link",
+            r"\\192.0.2.1\share\link",
+            r"\\wsl.localhost.example.com\Ubuntu\home\link",
+            r"\\wsl.localhost\Ubuntu\home\..\link",
+            r"\\?\UNC\wsl.localhost\Ubuntu\home\link",
+            r"\\wsl.localhost",
+        ] {
+            assert_eq!(linux_link_in_distro(std::path::Path::new(path)), None, "{path}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_walk_stops_at_a_linux_link_in_a_distro_and_reports_it() {
+        let link = PathBuf::from(r"\\wsl.localhost\Ubuntu\home\me\.claude");
+        let asked = std::cell::RefCell::new(Vec::new());
+        let read = |p: &std::path::Path| {
+            asked.borrow_mut().push(p.to_path_buf());
+            Ok(if p == link { Entry::LinuxLink } else { Entry::Plain })
+        };
+        assert_eq!(
+            links_refused_with(&link.join("projects").join("a.jsonl"), &read),
+            Some(LinkRefusal::LinuxLink {
+                distro: "Ubuntu".into(),
+                path: "/home/me/.claude".into()
+            })
+        );
+        assert_eq!(asked.borrow().last(), Some(&link), "nothing past the link is asked");
+    }
+
+    /// The same entry outside a distro's share is refused as `Other` (#490).
+    #[test]
+    fn the_walk_refuses_a_linux_link_outside_a_distro_as_other() {
+        let link = base().join("proj").join("link");
+        let read = |p: &std::path::Path| Ok(if p == link { Entry::LinuxLink } else { Entry::Plain });
+        assert_eq!(links_refused_with(&link, &read), Some(LinkRefusal::Other));
+    }
+
+    /// A failed read, for a test's `read`: `link` says whether the entry was already known to be a link.
+    fn unread(error: std::io::Error, link: bool) -> Unread {
+        Unread { error, link }
     }
 
     #[test]
