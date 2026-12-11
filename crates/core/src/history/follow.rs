@@ -593,7 +593,8 @@ fn one_linux_path(answer: &str) -> Option<String> {
 /// has, in which a `/home/<user>/.claude` is a Linux link (a dotfiles `~/.claude`) to the local folder `link_to`
 /// names, seen through `/mnt/<drive>`, or to a folder on a CIFS mount (`link_to_share`), or a plain folder, which
 /// `home_on_share` can put on a CIFS mount. The fake guard stops at such a link, passes every other path on the share,
-/// and passes each path off it to the real walk. Its mount table is `/proc/self/mountinfo` as WSL 2 writes it. Each
+/// and passes each path off it to the real walk. Walking a path on a CIFS mount panics, since the real walk would have
+/// connected to its host: a share read before its path was placed fails the test. Its mount table is `/proc/self/mountinfo` as WSL 2 writes it. Each
 /// test takes its own user, so tests that run at once don't share one.
 #[cfg(test)]
 pub(crate) mod fake {
