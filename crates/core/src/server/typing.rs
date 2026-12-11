@@ -131,7 +131,7 @@ impl Refusal {
             }
             Refusal::NotYet => "Marshell can't type into bash, zsh or fish yet, only into PowerShell.".into(),
             Refusal::StartedOff => {
-                "This terminal started before Allow Marshell to Input was on. Restart it to let Marshell type.".into()
+                "This tab started before Allow Marshell to Input was on. Restart it to let Marshell type.".into()
             }
             Refusal::Typed => "Text typed in the terminal hasn't run yet.".into(),
             Refusal::Pending => {
@@ -139,12 +139,11 @@ impl Refusal {
                     .into()
             }
             Refusal::Unanswered => {
-                "The shell didn't answer Marshell at this prompt. Press Enter in the terminal for a \
-                                    new prompt, then try again."
+                "The shell didn't answer Marshell at this prompt. Press Enter in the tab for a new prompt, then try again."
                     .into()
             }
             Refusal::NotRun => {
-                "Marshell's line didn't run at this prompt. Press Enter in the terminal for a new prompt, then try again."
+                "Marshell's line didn't run at this prompt. Press Enter in the tab for a new prompt, then try again."
                     .into()
             }
             Refusal::NoAnswer =>"The shell didn't answer.".into(),
@@ -1131,8 +1130,13 @@ mod tests {
         // spent says the line didn't run, and how to get a new prompt; never to wait for one, which won't come.
         assert_eq!(
             Refusal::NotRun.text(),
-            "Marshell's line didn't run at this prompt. Press Enter in the terminal for a new prompt, then try again."
+            "Marshell's line didn't run at this prompt. Press Enter in the tab for a new prompt, then try again."
         );
+        // Stage 1's review, Minor 3: GLOSSARY.md's word is tab.
+        for refusal in [Refusal::StartedOff, Refusal::Unanswered, Refusal::NotRun] {
+            let text = refusal.text();
+            assert!(text.contains("tab") && !text.contains("terminal"), "{text}");
+        }
         // Ruling 5: an accept with no answer may have run the line.
         assert_eq!(
             Refusal::MayHaveRun.text(),

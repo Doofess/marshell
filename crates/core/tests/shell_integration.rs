@@ -1207,12 +1207,19 @@ fn powershell_refuses_at_a_nested_prompt() {
 
 /// The note's section 6, case 2 (review Important 3): a line PSReadLine pre-filled from history (AcceptAndGetNext,
 /// Ctrl+O in Emacs mode) is text on the line, so the shell refuses and its line keeps it.
+///
+/// AcceptAndGetNext goes on Ctrl+F5 here, not Ctrl+O (#450 stage 2): PSReadLine names a Ctrl+letter by the letter the
+/// active keyboard layout puts on that key (`Keys.cs`, `KeyInfoAsString` and `TryGetCharFromConsoleKey`), so with a
+/// Hebrew layout active Ctrl+O is `Ctrl+ם`, which nothing binds, and the test failed on the owner's PC. A function key is
+/// named by its console key before any layout is read, as Marshell's own Ctrl+Shift+F9 to F12 are.
 #[cfg(windows)]
 #[test]
 fn powershell_refuses_a_line_prefilled_from_history() {
     use marshell_core::server::TypingRefusal;
+    let body =
+        "Set-PSReadLineOption -EditMode Emacs\nSet-PSReadLineKeyHandler -Chord 'Ctrl+F5' -Function AcceptAndGetNext\n";
     for name in powershells() {
-        let (mut sh, st, _home) = input_pwsh(name, "Set-PSReadLineOption -EditMode Emacs\n", None);
+        let (mut sh, st, _home) = input_pwsh(name, body, None);
         sh.expect(Mark::PromptStart);
         sh.settle();
         sh.type_line("Write-Output ('pre-' + 'one')\r");
@@ -1220,14 +1227,18 @@ fn powershell_refuses_a_line_prefilled_from_history() {
         sh.type_line("Write-Output ('pre-' + 'two')\r");
         sh.expect(Mark::PromptStart);
         sh.settle();
-        // Up twice recalls the first line; Ctrl+O runs it and pre-fills the next prompt with the line after it.
+        // Up twice recalls the first line; AcceptAndGetNext runs it and pre-fills the next prompt with the line after it.
         sh.session.write_input(b"\x1b[A".to_vec());
         sh.settle();
         sh.session.write_input(b"\x1b[A".to_vec());
         sh.settle();
-        sh.session.write_input(b"\x0f".to_vec());
+        let before = sh.output.len();
+        sh.session.write_input(b"\x1b[15;5~".to_vec());
         sh.expect(Mark::PromptStart);
         sh.settle();
+        // The recalled line ran: the pre-fill came from AcceptAndGetNext, not from a key left on the line.
+        let ran = String::from_utf8_lossy(&sh.output[before..]).into_owned();
+        assert!(ran.contains("pre-one"), "{name}: {ran}");
         assert_eq!(
             resume_types(&st, &marker_line("prefilled").0),
             Err(TypingRefusal::Typed),
