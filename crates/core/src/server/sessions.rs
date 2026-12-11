@@ -1501,8 +1501,8 @@ pub(super) enum Ask {
 }
 
 impl Ask {
-    /// How long each question to the distro waits: a click waits for a distro it may be starting, and what only shows
-    /// a command keeps background work's short wait (ruling 2 of issuecomment-7630560519 on #437).
+    /// How long the questions to the distro wait in all: a click waits for a distro it may be starting, and what only
+    /// shows a command keeps background work's short wait (ruling 2 of issuecomment-7630560519 on #437).
     fn wait(self) -> std::time::Duration {
         match self {
             Ask::Distro => crate::history::follow::CLICK_WAIT,
@@ -1596,7 +1596,9 @@ pub(super) fn resume_session(st: &AppState, ask: Ask, tab: &str, agent: Option<&
             .any(|name| name.eq_ignore_ascii_case(distro)),
     };
     let path = std::path::Path::new(&meta.transcript_path);
-    let transcript = match crate::history::follow::follow(path, &st.links(), ask.wait(), &may_ask) {
+    // One deadline for every question this check asks: a click waits `CLICK_WAIT` in all, not per question.
+    let deadline = std::time::Instant::now() + ask.wait();
+    let transcript = match crate::history::follow::follow(path, &st.links(), deadline, &may_ask) {
         Ok(transcript) => Some(transcript),
         Err(Unfollowed::Unasked { .. }) => return Ok(Resume::Session(meta.session_id)),
         Err(Unfollowed::Refused(why)) => return Err(linked_conversation(&why).into()),
@@ -2368,7 +2370,7 @@ mod tests {
         // WSL lists no such distro, so nothing serves its share and no distro is asked about the file's mount.
         let not_installed = Links {
             ask: DistroAsk {
-                installed: Vec::new,
+                installed: |_| Vec::new(),
                 ..Links::DEFAULT.ask
             },
             ..Links::DEFAULT

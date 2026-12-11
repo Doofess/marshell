@@ -566,7 +566,7 @@ mod tests {
         use crate::history::follow::{DistroAsk, Links, fake};
         let gone = Links {
             ask: DistroAsk {
-                installed: Vec::new,
+                installed: |_| Vec::new(),
                 ..fake::stopped().ask
             },
             ..fake::stopped()

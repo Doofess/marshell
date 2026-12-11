@@ -5,7 +5,7 @@
 
 use crate::server::files::LinkRefusal;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Why a distro gave no answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,16 +20,16 @@ pub(crate) enum Silence {
 pub(crate) type Answer = Result<String, Silence>;
 
 /// How a distro is asked about a Linux link. `WSL` asks `wsl.exe`; tests swap each, so none runs it. Each question
-/// waits up to the time it is given (`CLICK_WAIT`, `SHORT_WAIT`).
+/// waits up to the deadline it is given: the one `follow` was given, shared by all its questions.
 #[derive(Clone, Copy)]
 pub(crate) struct DistroAsk {
     /// The installed distros (`wsl.exe -l -q`, which starts none).
-    pub installed: fn() -> Vec<String>,
+    pub installed: fn(Instant) -> Vec<String>,
     /// What `readlink -- <link>` (`readlink_args`) printed in the distro: the one link's own target.
-    pub readlink: fn(&str, &str, Duration) -> Answer,
+    pub readlink: fn(&str, &str, Instant) -> Answer,
     /// The distro's `/proc/self/mountinfo` (`MOUNTS_ARGS`): its whole mount table, so a path that doesn't exist yet is
     /// placed too.
-    pub mounts: fn(&str, Duration) -> Answer,
+    pub mounts: fn(&str, Instant) -> Answer,
 }
 
 /// What a path is checked with: the file guard's walk, how a drive letter is told to be a network drive, and how a
@@ -46,7 +46,7 @@ impl Links {
         walk: crate::server::files::link_refusal,
         drive_is_remote: crate::server::drive_is_remote,
         ask: DistroAsk {
-            installed: crate::server::files::installed_distros,
+            installed: |_| crate::server::files::installed_distros(),
             readlink: readlink_in,
             mounts: mounts_in,
         },
@@ -59,7 +59,7 @@ impl Links {
             walk: crate::server::files::link_refusal,
             drive_is_remote: crate::server::drive_is_remote,
             ask: DistroAsk {
-                installed: || panic!("a test asked wsl.exe for the installed distros: swap in a fake"),
+                installed: |_| panic!("a test asked wsl.exe for the installed distros: swap in a fake"),
                 readlink: |_, _, _| panic!("a test asked a distro where a link leads: swap in a fake"),
                 mounts: |_, _| panic!("a test asked a distro for its mounts: swap in a fake"),
             },
@@ -69,21 +69,27 @@ impl Links {
     };
 }
 
-/// How long background work (the archive pass, a turn's copy, the bar's shown command) waits for one answer of a
-/// running distro: as long as `wsl::LIST_TIMEOUT` gives the other WSL calls. A late one is tried again on the next
-/// pass (ruling 2 of issuecomment-7630560519 on #437).
+/// How long background work (the archive pass, a turn's copy, the bar's shown command) waits for a running distro's
+/// answers about one conversation, all of them together, the installed list and Codex's `.zst` retry included: as long
+/// as `wsl::LIST_TIMEOUT` gives the other WSL calls. A late one is tried again on the next pass (ruling 2 of
+/// issuecomment-7630560519 on #437, and the lead's follow-up round: one budget per pass, not per question).
 pub(crate) const SHORT_WAIT: Duration = Duration::from_secs(8);
 
-/// How long a Resume, Restart or "Open in system terminal" click waits for one answer of a distro it may be starting
-/// (ruling 2 of issuecomment-7630560519 on #437). Reason: a stopped distro can take longer than `SHORT_WAIT` to boot,
-/// and a click refused too soon only makes the person click again.
+/// How long a Resume, Restart or "Open in system terminal" click waits in all for a distro it may be starting: the
+/// installed list, the mount table and every `readlink` hop together (ruling 2 of issuecomment-7630560519 on #437, and
+/// the lead's follow-up round: one deadline per click). Reason: a stopped distro can take longer than `SHORT_WAIT` to
+/// boot, and a click refused too soon only makes the person click again.
 pub(crate) const CLICK_WAIT: Duration = Duration::from_secs(30);
 
-/// Runs `args` in `distro` with no shell (`--exec`), through the bounded runner, which ends `wsl.exe` when `wait` has
-/// passed or it prints more than `max_bytes`.
-fn ask_distro(distro: &str, args: &[&str], wait: Duration, max_bytes: usize) -> Answer {
+/// Runs `args` in `distro` with no shell (`--exec`), through the bounded runner, which ends `wsl.exe` at `deadline` or
+/// when it prints more than `max_bytes`. A deadline already past is `Late`, and `wsl.exe` isn't started.
+fn ask_distro(distro: &str, args: &[&str], deadline: Instant, max_bytes: usize) -> Answer {
     if !cfg!(windows) {
         return Err(Silence::Failed);
+    }
+    let wait = deadline.saturating_duration_since(Instant::now());
+    if wait.is_zero() {
+        return Err(Silence::Late);
     }
     let mut cmd = std::process::Command::new("wsl.exe");
     cmd.args(["-d", distro, "--exec"]).args(args);
@@ -110,8 +116,8 @@ fn readlink_args(link: &str) -> [&str; 3] {
     ["readlink", "--", link]
 }
 
-fn readlink_in(distro: &str, path: &str, wait: Duration) -> Answer {
-    ask_distro(distro, &readlink_args(path), wait, READLINK_CAP)
+fn readlink_in(distro: &str, path: &str, deadline: Instant) -> Answer {
+    ask_distro(distro, &readlink_args(path), deadline, READLINK_CAP)
 }
 
 /// What `mounts_in` runs in the distro, with no shell (ruling 4 of 2026-12-11, issuecomment-7624903659 on #437).
@@ -122,8 +128,8 @@ const MOUNTS_ARGS: [&str; 2] = ["cat", "/proc/self/mountinfo"];
 
 /// The distro's mount table, which every distro has, read by `cat` (`MOUNTS_ARGS`), up to `MOUNT_TABLE_CAP` (ruling 4
 /// of issuecomment-7626500036).
-fn mounts_in(distro: &str, wait: Duration) -> Answer {
-    ask_distro(distro, &MOUNTS_ARGS, wait, MOUNT_TABLE_CAP)
+fn mounts_in(distro: &str, deadline: Instant) -> Answer {
+    ask_distro(distro, &MOUNTS_ARGS, deadline, MOUNT_TABLE_CAP)
 }
 
 /// Why `follow` stopped short of a path it can vouch for.
@@ -190,20 +196,21 @@ const NETWORK_TYPES: [&str; 7] = ["cifs", "smb3", "nfs", "nfs4", "fuse.sshfs", "
 ///   The installed list's own spelling goes to `wsl.exe -d`, never the path's.
 /// - A distro that fails or answers oddly, a path that comes round again (a loop), and a chain past `MAX_LINUX_LINKS`,
 ///   refuse as `Other`.
-/// - Each question waits up to `wait` (`CLICK_WAIT` for a click, `SHORT_WAIT` for background work); a distro that
-///   hasn't answered by then is `Unfollowed::Late`.
+/// - Every question, the installed list included, shares one `deadline` (`CLICK_WAIT` from a click, `SHORT_WAIT` from
+///   background work's start on the conversation): a distro that hasn't answered by then is `Unfollowed::Late`, and
+///   once it has passed nothing more is asked.
 /// - A share path whose distro isn't installed can't be placed, so it is never read: `Unfollowed::Unserved`, asked
 ///   before `may_ask`, since listing the installed distros starts none.
 pub(crate) fn follow(
     path: &Path,
     links: &Links,
-    wait: Duration,
+    deadline: Instant,
     may_ask: &dyn Fn(&str) -> bool,
 ) -> Result<PathBuf, Unfollowed> {
     let mut asker = Asker {
         links,
         may_ask,
-        wait,
+        deadline,
         mounts: None,
     };
     let mut current = path.to_path_buf();
@@ -228,7 +235,7 @@ pub(crate) fn follow(
                 // Listing the installed distros starts none, so it comes first: a distro WSL no longer lists is
                 // `Unserved` whether or not it may be asked, and the shown command agrees with the click (the
                 // reviewer's Minor 2 on `5247c9bf`, issuecomment-7630560519 on #437).
-                let distro = asker.installed(named).ok_or(Unfollowed::Unserved)?;
+                let distro = asker.installed(named)?.ok_or(Unfollowed::Unserved)?;
                 asker.may(&distro)?;
                 let linux = crate::wsl::share_to_linux(&current).ok_or(LinkRefusal::Other)?;
                 let placed = asker.place(&distro, &linux).map_err(|why| on_network(hops, why))?;
@@ -287,8 +294,8 @@ fn drive_letter(path: &Path) -> Option<char> {
 struct Asker<'a> {
     links: &'a Links,
     may_ask: &'a dyn Fn(&str) -> bool,
-    /// How long each question waits for its answer.
-    wait: Duration,
+    /// When every question has had its answer, or the distro is late.
+    deadline: Instant,
     /// The distro's mount table, once asked: one `follow` asks for it once.
     mounts: Option<(String, Vec<Mount>)>,
 }
@@ -304,6 +311,15 @@ impl Asker<'_> {
         }
     }
 
+    /// `Late` once the deadline has passed: the next question to `distro` isn't asked.
+    fn in_time(&self, distro: &str) -> Result<(), Unfollowed> {
+        if Instant::now() < self.deadline {
+            Ok(())
+        } else {
+            Err(Self::silent(distro, Silence::Late))
+        }
+    }
+
     /// Why `distro` gave no answer: `Late`, or an answer Marshell can't follow.
     fn silent(distro: &str, why: Silence) -> Unfollowed {
         match why {
@@ -315,10 +331,11 @@ impl Asker<'_> {
     }
 
     /// The installed list's own spelling of `distro`, or None when it isn't installed. Listing starts no distro.
-    fn installed(&self, distro: &str) -> Option<String> {
-        (self.links.ask.installed)()
+    fn installed(&self, distro: &str) -> Result<Option<String>, Unfollowed> {
+        self.in_time(distro)?;
+        Ok((self.links.ask.installed)(self.deadline)
             .into_iter()
-            .find(|name| name.eq_ignore_ascii_case(distro))
+            .find(|name| name.eq_ignore_ascii_case(distro)))
     }
 
     /// The Linux path `current` names once the one link `link` on its way leads where `distro` says it does
@@ -330,7 +347,8 @@ impl Asker<'_> {
             .filter(|rest| rest.is_empty() || rest.starts_with('/'))
             .ok_or(LinkRefusal::Other)?;
         self.may(distro)?;
-        let answer = (self.links.ask.readlink)(distro, link, self.wait).map_err(|why| Self::silent(distro, why))?;
+        self.in_time(distro)?;
+        let answer = (self.links.ask.readlink)(distro, link, self.deadline).map_err(|why| Self::silent(distro, why))?;
         let target = link_target(link, &answer).ok_or(LinkRefusal::Other)?;
         let followed = format!("{}{rest}", target.trim_end_matches('/'));
         Ok(if followed.is_empty() { "/".into() } else { followed })
@@ -385,7 +403,8 @@ impl Asker<'_> {
     fn table(&mut self, distro: &str) -> Result<&[Mount], Unfollowed> {
         if !matches!(&self.mounts, Some((asked, _)) if asked == distro) {
             self.may(distro)?;
-            let answer = (self.links.ask.mounts)(distro, self.wait).map_err(|why| Self::silent(distro, why))?;
+            self.in_time(distro)?;
+            let answer = (self.links.ask.mounts)(distro, self.deadline).map_err(|why| Self::silent(distro, why))?;
             let table = Some(answer)
                 .filter(|answer| answer.len() <= MOUNT_TABLE_CAP)
                 .as_deref()
@@ -704,7 +723,7 @@ pub(crate) mod fake {
     use std::collections::BTreeMap;
     use std::path::Path;
     use std::sync::Mutex;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     pub(crate) const DISTRO: &str = "NoSuchDistro6k";
 
@@ -779,7 +798,7 @@ pub(crate) mod fake {
         crate::server::files::link_refusal(path)
     }
 
-    fn readlink(_: &str, link: &str, _: Duration) -> Answer {
+    fn readlink(_: &str, link: &str, _: Instant) -> Answer {
         *ASKED.lock().unwrap().entry(link.to_string()).or_default() += 1;
         TARGETS
             .lock()
@@ -791,7 +810,7 @@ pub(crate) mod fake {
 
     /// The fake distro's mount table: its own disk at `/`, each Windows drive at `/mnt/<drive>` as WSL 2 mounts it,
     /// and the CIFS mounts `link_to_share` added.
-    fn mounts(_: &str, _: Duration) -> Answer {
+    fn mounts(_: &str, _: Instant) -> Answer {
         let mut lines =
             vec!["61 66 8:32 / / rw,relatime shared:1 - ext4 /dev/sdc rw,discard,errors=remount-ro".to_string()];
         for (at, drive) in ('a'..='z').enumerate() {
@@ -813,22 +832,27 @@ pub(crate) mod fake {
     /// How long the slow fake distro takes to answer (`slow`): past background work's wait, within a click's.
     const SLOW_START: Duration = Duration::from_secs(20);
 
+    /// Whether an asker with `deadline` waits at least `SLOW_START` from now.
+    fn waits_for_a_slow_start(deadline: Instant) -> bool {
+        deadline.saturating_duration_since(Instant::now()) >= SLOW_START
+    }
+
     /// The fake distro while it is still starting: it answers each question only when the asker waits at least
-    /// `SLOW_START`, and is `Late` to any shorter wait.
+    /// `SLOW_START` more, and is `Late` to any nearer deadline.
     pub(crate) fn slow() -> Links {
         Links {
             ask: DistroAsk {
-                readlink: |distro, link, wait| {
-                    if wait < SLOW_START {
+                readlink: |distro, link, deadline| {
+                    if !waits_for_a_slow_start(deadline) {
                         return Err(Silence::Late);
                     }
-                    readlink(distro, link, wait)
+                    readlink(distro, link, deadline)
                 },
-                mounts: |distro, wait| {
-                    if wait < SLOW_START {
+                mounts: |distro, deadline| {
+                    if !waits_for_a_slow_start(deadline) {
                         return Err(Silence::Late);
                     }
-                    mounts(distro, wait)
+                    mounts(distro, deadline)
                 },
                 ..links().ask
             },
@@ -854,7 +878,7 @@ pub(crate) mod fake {
             walk,
             drive_is_remote: |_| false,
             ask: DistroAsk {
-                installed: || vec![DISTRO.into()],
+                installed: |_| vec![DISTRO.into()],
                 readlink,
                 mounts,
             },
@@ -873,7 +897,7 @@ pub(crate) mod fake {
                 crate::server::files::link_refusal(path)
             },
             ask: DistroAsk {
-                installed: || vec![DISTRO.into()],
+                installed: |_| vec![DISTRO.into()],
                 ..never.ask
             },
             ..never
@@ -884,7 +908,7 @@ pub(crate) mod fake {
     pub(crate) fn never_asked() -> Links {
         Links {
             ask: DistroAsk {
-                installed: || panic!("the distro was asked"),
+                installed: |_| panic!("the distro was asked"),
                 readlink: |_, _, _| panic!("the distro was asked"),
                 mounts: |_, _| panic!("the distro was asked"),
             },
@@ -911,9 +935,9 @@ mod tests {
         ASKED.with_borrow_mut(|asked| asked.push(question));
     }
 
-    /// `super::follow` as a click asks: each question waits `CLICK_WAIT`. A test of the wait calls `super::follow`.
+    /// `super::follow` as a click asks: its questions wait `CLICK_WAIT` in all. A test of the wait calls `super::follow`.
     fn follow(path: &Path, links: &Links, may_ask: &dyn Fn(&str) -> bool) -> Result<PathBuf, Unfollowed> {
-        super::follow(path, links, CLICK_WAIT, may_ask)
+        super::follow(path, links, Instant::now() + CLICK_WAIT, may_ask)
     }
 
     fn installed() -> Vec<String> {
@@ -922,7 +946,7 @@ mod tests {
 
     /// A dotfiles distro: `/home/me/.claude` is a link to `/home/me/dotfiles/claude`, `/home/me/z` to the mapped drive
     /// `/mnt/z/x`, `/home/me/c` to `/mnt/c/Users/me`, `/home/me/nas` to a CIFS mount, `/home/me/odd` answers two lines.
-    fn readlink(distro: &str, path: &str, _: Duration) -> Answer {
+    fn readlink(distro: &str, path: &str, _: Instant) -> Answer {
         ask(format!("readlink {distro} {path}"));
         let target = match path {
             "/home/me/.claude" => "/home/me/dotfiles/claude",
@@ -969,7 +993,7 @@ mod tests {
     }
 
     /// The usual table, with a CIFS mount at `/srv/nas`.
-    fn mounts(distro: &str, _: Duration) -> Answer {
+    fn mounts(distro: &str, _: Instant) -> Answer {
         ask(format!("mountinfo {distro}"));
         let mut rows = disk_and_drives();
         rows.push(row("/srv/nas", "cifs", "//nas/share", "rw"));
@@ -978,7 +1002,7 @@ mod tests {
 
     fn fake_ask() -> DistroAsk {
         DistroAsk {
-            installed,
+            installed: |_| installed(),
             readlink,
             mounts,
         }
@@ -1100,7 +1124,7 @@ mod tests {
     #[test]
     fn a_distro_that_isnt_installed_is_never_read() {
         let mut none = links();
-        none.ask.installed = Vec::new;
+        none.ask.installed = |_| Vec::new();
         let got = follow(&share("/home/me/.claude/abc-1.jsonl"), &none, &always);
         assert_eq!(got, Err(Unfollowed::Unserved));
         assert!(asked().is_empty(), "{:?}", asked());
@@ -1162,22 +1186,22 @@ mod tests {
         let mut odd_tables = links();
         for answer in [
             // Not mountinfo at all.
-            |_: &str, _: Duration| Ok("ext4\n".to_string()),
+            |_: &str, _: Instant| Ok("ext4\n".to_string()),
             // No `-` after the optional fields.
-            |_: &str, _: Duration| beside_the_disk("2 1 0:2 / /srv rw shared:2 cifs //nas/s rw"),
+            |_: &str, _: Instant| beside_the_disk("2 1 0:2 / /srv rw shared:2 cifs //nas/s rw"),
             // Nothing after the source.
-            |_: &str, _: Duration| beside_the_disk("2 1 0:2 / /srv rw - cifs //nas/s"),
+            |_: &str, _: Instant| beside_the_disk("2 1 0:2 / /srv rw - cifs //nas/s"),
             // A `\` that starts no octal escape, in the source and in the target.
-            |_: &str, _: Duration| beside_the_disk(r"2 1 0:2 / /srv rw - 9p C:\ rw,aname=drvfs;path=C:\"),
-            |_: &str, _: Duration| beside_the_disk(r"2 1 0:2 / /srv\x rw - ext4 /dev/sdd rw"),
+            |_: &str, _: Instant| beside_the_disk(r"2 1 0:2 / /srv rw - 9p C:\ rw,aname=drvfs;path=C:\"),
+            |_: &str, _: Instant| beside_the_disk(r"2 1 0:2 / /srv\x rw - ext4 /dev/sdd rw"),
             // An id that isn't a number, a device with no `:`, a relative target, an empty type.
-            |_: &str, _: Duration| beside_the_disk("x 1 0:2 / /srv rw - ext4 /dev/sdd rw"),
-            |_: &str, _: Duration| beside_the_disk("2 1 02 / /srv rw - ext4 /dev/sdd rw"),
-            |_: &str, _: Duration| beside_the_disk("2 1 0:2 / srv rw - ext4 /dev/sdd rw"),
-            |_: &str, _: Duration| beside_the_disk("2 1 0:2 / /srv rw -  /dev/sdd rw"),
+            |_: &str, _: Instant| beside_the_disk("x 1 0:2 / /srv rw - ext4 /dev/sdd rw"),
+            |_: &str, _: Instant| beside_the_disk("2 1 02 / /srv rw - ext4 /dev/sdd rw"),
+            |_: &str, _: Instant| beside_the_disk("2 1 0:2 / srv rw - ext4 /dev/sdd rw"),
+            |_: &str, _: Instant| beside_the_disk("2 1 0:2 / /srv rw -  /dev/sdd rw"),
             // Two spaces among the optional fields, and a control character.
-            |_: &str, _: Duration| beside_the_disk("2 1 0:2 / /srv rw  - ext4 /dev/sdd rw"),
-            |_: &str, _: Duration| beside_the_disk("2 1 0:2 / /srv rw - ext4 /dev/sdd rw\u{7}"),
+            |_: &str, _: Instant| beside_the_disk("2 1 0:2 / /srv rw  - ext4 /dev/sdd rw"),
+            |_: &str, _: Instant| beside_the_disk("2 1 0:2 / /srv rw - ext4 /dev/sdd rw\u{7}"),
         ] {
             odd_tables.ask.mounts = answer;
             assert_eq!(
@@ -1236,29 +1260,106 @@ mod tests {
         );
     }
 
-    /// Each question waits as long as `follow` was told: a click's `CLICK_WAIT`, or background work's `SHORT_WAIT`.
+    /// Every question is given the one deadline `follow` was (the lead's follow-up round on #437): the installed list,
+    /// the mount table and each `readlink` hop of a chain, whether a click's or background work's.
     #[test]
-    fn each_question_waits_as_long_as_it_was_told() {
+    fn every_question_is_given_the_one_deadline() {
         thread_local! {
-            static WAITS: RefCell<Vec<Duration>> = const { RefCell::new(Vec::new()) };
+            static DEADLINES: RefCell<Vec<(&'static str, Instant)>> = const { RefCell::new(Vec::new()) };
         }
-        let mut timed = links();
-        timed.ask.mounts = |distro, wait| {
-            WAITS.with_borrow_mut(|waits| waits.push(wait));
-            mounts(distro, wait)
+        fn given(question: &'static str, deadline: Instant) {
+            DEADLINES.with_borrow_mut(|given| given.push((question, deadline)));
+        }
+        let mut timed = chain_links(3);
+        timed.ask.installed = |deadline| {
+            given("installed", deadline);
+            installed()
         };
-        timed.ask.readlink = |distro, link, wait| {
-            WAITS.with_borrow_mut(|waits| waits.push(wait));
-            readlink(distro, link, wait)
+        timed.ask.mounts = |distro, deadline| {
+            given("mounts", deadline);
+            mounts(distro, deadline)
         };
-        let path = share("/home/me/.claude/abc-1.jsonl");
+        timed.ask.readlink = |distro, link, deadline| {
+            given("readlink", deadline);
+            (chain_links(3).ask.readlink)(distro, link, deadline)
+        };
+        let path = share("/home/me/h0/abc-1.jsonl");
         for wait in [CLICK_WAIT, SHORT_WAIT] {
-            WAITS.with_borrow_mut(Vec::clear);
-            assert!(super::follow(&path, &timed, wait, &always).is_ok());
-            assert_eq!(WAITS.with_borrow(Clone::clone), [wait, wait]);
+            DEADLINES.with_borrow_mut(Vec::clear);
+            let deadline = Instant::now() + wait;
+            assert_eq!(
+                super::follow(&path, &timed, deadline, &always),
+                Ok(share("/home/me/end/abc-1.jsonl"))
+            );
+            // The installed list is looked at again as each hop's path is placed; the table is asked for once.
+            assert_eq!(
+                DEADLINES.with_borrow(Clone::clone),
+                [
+                    ("installed", deadline),
+                    ("mounts", deadline),
+                    ("readlink", deadline),
+                    ("installed", deadline),
+                    ("readlink", deadline),
+                    ("installed", deadline),
+                    ("readlink", deadline),
+                    ("installed", deadline),
+                ]
+            );
         }
         assert!(SHORT_WAIT < CLICK_WAIT);
         assert_eq!(CLICK_WAIT, Duration::from_secs(30));
+    }
+
+    /// One budget per `follow`, not per question (the lead's follow-up round on #437): the installed list, the mount
+    /// table and each `readlink` hop share it, and once it is spent the next question isn't asked: the distro is `Late`.
+    #[test]
+    fn every_question_shares_one_budget() {
+        fn past_the_budget() {
+            std::thread::sleep(Duration::from_millis(80));
+        }
+        let budget = Duration::from_millis(40);
+        let late = |distro: &str| Err(Unfollowed::Late { distro: distro.into() });
+        let path = share("/home/me/.claude/abc-1.jsonl");
+        // An installed list that took the whole budget leaves none for the mount table.
+        let mut slow_list = links();
+        slow_list.ask.installed = |_| {
+            past_the_budget();
+            installed()
+        };
+        assert_eq!(
+            super::follow(&path, &slow_list, Instant::now() + budget, &always),
+            late("Ubuntu")
+        );
+        assert!(asked().is_empty(), "{:?}", asked());
+        // A mount table that took it leaves none for the link.
+        let mut slow_table = links();
+        slow_table.ask.mounts = |distro, deadline| {
+            let answer = mounts(distro, deadline);
+            past_the_budget();
+            answer
+        };
+        assert_eq!(
+            super::follow(&path, &slow_table, Instant::now() + budget, &always),
+            late("Ubuntu")
+        );
+        assert_eq!(asked(), ["mountinfo Ubuntu", "walk /home/me/.claude/abc-1.jsonl"]);
+        // A budget already spent asks nothing at all, not even the installed list.
+        ASKED.with_borrow_mut(Vec::clear);
+        let spent = Instant::now();
+        past_the_budget();
+        let lowercase = PathBuf::from(r"\\wsl.localhost\ubuntu\home\me\.claude\abc-1.jsonl");
+        assert_eq!(
+            super::follow(&lowercase, &never_listed(), spent, &always),
+            late("ubuntu")
+        );
+        assert!(asked().is_empty(), "{:?}", asked());
+    }
+
+    /// `links`, but listing the installed distros panics.
+    fn never_listed() -> Links {
+        let mut never = links();
+        never.ask.installed = |_| panic!("the installed distros were listed");
+        never
     }
 
     /// Ruling 1 of issuecomment-7630560519 on #437: a loop is refused as one Marshell can't follow, as soon as a path
@@ -1348,7 +1449,7 @@ mod tests {
     /// after a name the target gives can't be read without knowing whether that name is a link, so it is refused.
     #[test]
     fn a_relative_target_resolves_against_the_links_folder() {
-        fn readlink(distro: &str, link: &str, _: Duration) -> Answer {
+        fn readlink(distro: &str, link: &str, _: Instant) -> Answer {
             ask(format!("readlink {distro} {link}"));
             let target = match link {
                 "/home/me/.claude" => "dotfiles/claude",
@@ -1408,7 +1509,7 @@ mod tests {
     /// read and the distro is never asked about it.
     #[test]
     fn a_path_past_an_unplaced_hop_is_never_asked_about() {
-        fn readlink(distro: &str, link: &str, _: Duration) -> Answer {
+        fn readlink(distro: &str, link: &str, _: Instant) -> Answer {
             ask(format!("readlink {distro} {link}"));
             match link {
                 "/home/me/tonas" => Ok("/srv/nas/next\n".into()),
@@ -1444,7 +1545,7 @@ mod tests {
 
     /// Mounts a distro may hold beside its own disk, for the allow list (ruling 2 of 2026-12-11 on #437, the review's
     /// Important 1).
-    fn wide_mounts(distro: &str, _: Duration) -> Answer {
+    fn wide_mounts(distro: &str, _: Instant) -> Answer {
         ask(format!("mountinfo {distro}"));
         let mut rows = disk_and_drives();
         rows.extend([
@@ -1554,7 +1655,7 @@ mod tests {
     /// The same mounts reached through a Linux link: a mapped `Z:` at `/mnt/nas` was read as a folder of the distro.
     #[test]
     fn a_link_to_a_drive_mount_is_checked_by_what_is_mounted_there() {
-        fn readlink(distro: &str, path: &str, _: Duration) -> Answer {
+        fn readlink(distro: &str, path: &str, _: Instant) -> Answer {
             ask(format!("readlink {distro} {path}"));
             let target = match path {
                 "/home/me/mapped" => "/mnt/nas/x",
@@ -1596,7 +1697,7 @@ mod tests {
     /// distro's own disk.
     #[test]
     fn a_drive_mount_root_other_than_mnt_is_honoured() {
-        fn root_mounts(distro: &str, _: Duration) -> Answer {
+        fn root_mounts(distro: &str, _: Instant) -> Answer {
             ask(format!("mountinfo {distro}"));
             table(vec![
                 row("/", "ext4", "/dev/sdc", "rw"),
@@ -1626,7 +1727,7 @@ mod tests {
     /// distro's own disk asks the distro once.
     #[test]
     fn the_files_own_mount_is_checked() {
-        fn readlink(distro: &str, path: &str, _: Duration) -> Answer {
+        fn readlink(distro: &str, path: &str, _: Instant) -> Answer {
             ask(format!("readlink {distro} {path}"));
             (path == "/home/me/below")
                 .then(|| "/home/me/deep\n".to_string())
@@ -1746,7 +1847,7 @@ mod tests {
     /// WSL 2: its own disk, `C:` over 9P on a socket, `Z:` over virtio 9P (a tag, not a letter, as its source), a
     /// share mounted through drvfs, CIFS, NFS at a folder whose name holds a space, and a folder of `C:` bound
     /// elsewhere (its root is the folder).
-    fn wsl2_mountinfo(distro: &str, _: Duration) -> Answer {
+    fn wsl2_mountinfo(distro: &str, _: Instant) -> Answer {
         ask(format!("mountinfo {distro}"));
         mountinfo(&[
             r"61 66 8:32 / / rw,relatime shared:1 - ext4 /dev/sdc rw,discard,errors=remount-ro,data=ordered",
@@ -1801,21 +1902,21 @@ mod tests {
     /// builds), the distro's own disk, and its drives are `drvfs` with no `path=`.
     #[test]
     fn a_wsl1_root_is_the_distros_own_disk() {
-        fn lxfs(distro: &str, _: Duration) -> Answer {
+        fn lxfs(distro: &str, _: Instant) -> Answer {
             ask(format!("mountinfo {distro}"));
             mountinfo(&[
                 r"2 0 0:2 / / rw,noatime - lxfs rootfs rw",
                 r"7 2 0:7 / /mnt/c rw,noatime - drvfs C:\134 rw,uid=1000,gid=1000,case=off",
             ])
         }
-        fn wslfs(distro: &str, _: Duration) -> Answer {
+        fn wslfs(distro: &str, _: Instant) -> Answer {
             ask(format!("mountinfo {distro}"));
             mountinfo(&[
                 r"2 0 0:2 / / rw,noatime - wslfs rootfs rw",
                 r"7 2 0:7 / /mnt/c rw,noatime - drvfs C:\134 rw,uid=1000,gid=1000,case=off",
             ])
         }
-        for mounts in [lxfs as fn(&str, Duration) -> Answer, wslfs] {
+        for mounts in [lxfs as fn(&str, Instant) -> Answer, wslfs] {
             let wsl1 = Links {
                 ask: DistroAsk { mounts, ..fake_ask() },
                 ..links()
@@ -1836,7 +1937,7 @@ mod tests {
     /// drive mount is refused as one Marshell can't follow (the GUID line), never followed and never a network location.
     #[test]
     fn a_virtiofs_mount_is_followed_only_when_it_names_a_local_drive() {
-        fn virtiofs(distro: &str, _: Duration) -> Answer {
+        fn virtiofs(distro: &str, _: Instant) -> Answer {
             ask(format!("mountinfo {distro}"));
             mountinfo(&[
                 r"61 66 8:32 / / rw,relatime shared:1 - ext4 /dev/sdc rw,discard,errors=remount-ro",
@@ -1925,7 +2026,7 @@ mod tests {
 271 86 0:88 / /mnt/wslg/run/user/1000 rw,nosuid,nodev,relatime shared:339 - tmpfs tmpfs rw,size=606324k,nr_inodes=151581,mode=700,uid=1000,gid=1000
 "#;
 
-    fn ubuntu_mountinfo(distro: &str, _: Duration) -> Answer {
+    fn ubuntu_mountinfo(distro: &str, _: Instant) -> Answer {
         ask(format!("mountinfo {distro}"));
         Ok(UBUNTU_MOUNTINFO.to_string())
     }
@@ -1986,7 +2087,7 @@ mod tests {
     }
 
     /// The links of a distro whose mount table is `mounts`, with `Z:` a mapped network drive.
-    fn with_mounts(mounts: fn(&str, Duration) -> Answer) -> Links {
+    fn with_mounts(mounts: fn(&str, Instant) -> Answer) -> Links {
         Links {
             ask: DistroAsk { mounts, ..fake_ask() },
             drive_is_remote: z_is_mapped,
@@ -2000,7 +2101,7 @@ mod tests {
     /// one target the last made is the one read.
     #[test]
     fn a_later_mount_over_an_ancestor_hides_a_deeper_one() {
-        fn hidden(distro: &str, _: Duration) -> Answer {
+        fn hidden(distro: &str, _: Instant) -> Answer {
             ask(format!("mountinfo {distro}"));
             mountinfo(&[
                 "1 0 0:1 / / rw - ext4 /dev/sdc rw",
@@ -2043,7 +2144,7 @@ mod tests {
     /// disk mounted below one, is still reached through the share.
     #[test]
     fn every_mount_on_the_way_must_be_allowed() {
-        fn below(distro: &str, _: Duration) -> Answer {
+        fn below(distro: &str, _: Instant) -> Answer {
             ask(format!("mountinfo {distro}"));
             mountinfo(&[
                 "1 0 0:1 / / rw - ext4 /dev/sdc rw",
@@ -2078,23 +2179,23 @@ mod tests {
     fn a_mount_table_that_isnt_one_tree_is_refused() {
         for answer in [
             // No mount at `/`.
-            |_: &str, _: Duration| mountinfo(&["2 1 0:2 / /srv rw - ext4 /dev/sdd rw"]),
+            |_: &str, _: Instant| mountinfo(&["2 1 0:2 / /srv rw - ext4 /dev/sdd rw"]),
             // Two roots, neither on the other.
-            |_: &str, _: Duration| {
+            |_: &str, _: Instant| {
                 mountinfo(&[
                     "1 0 0:1 / / rw - ext4 /dev/sdc rw",
                     "2 0 0:2 / / rw - cifs //nas/root rw",
                 ])
             },
             // Two mounts with one id.
-            |_: &str, _: Duration| {
+            |_: &str, _: Instant| {
                 mountinfo(&[
                     "1 0 0:1 / / rw - ext4 /dev/sdc rw",
                     "1 1 0:2 / /home rw - ext4 /dev/sdd rw",
                 ])
             },
             // Two at `/home` on the root: which is on top can't be told.
-            |_: &str, _: Duration| {
+            |_: &str, _: Instant| {
                 mountinfo(&[
                     "1 0 0:1 / / rw - ext4 /dev/sdc rw",
                     "2 1 0:2 / /home rw - ext4 /dev/sdd rw",
@@ -2102,7 +2203,7 @@ mod tests {
                 ])
             },
             // A root made on itself.
-            |_: &str, _: Duration| mountinfo(&["1 1 0:1 / / rw - ext4 /dev/sdc rw"]),
+            |_: &str, _: Instant| mountinfo(&["1 1 0:1 / / rw - ext4 /dev/sdc rw"]),
         ] {
             let odd = with_mounts(answer);
             assert_eq!(

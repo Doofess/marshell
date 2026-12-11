@@ -906,10 +906,11 @@ impl History {
             // the distro runs, listed again right before each (the owner's ruling 4 of 2026-12-11 on #437), never from
             // the list above: a distro that stopped since is skipped, and the next pass tries again.
             let runs_now = |distro: &str| running_distros().iter().any(|name| name.eq_ignore_ascii_case(distro));
-            // Background work waits the short time for each answer; a distro that is late is tried again on the
-            // next pass (ruling 2 of issuecomment-7630560519 on #437).
-            let follow =
-                |path: &Path| super::follow::follow(path, &self.links, super::follow::SHORT_WAIT, &runs_now).ok();
+            // Background work waits the short time for this conversation's answers in all, Codex's `.zst` retry
+            // included; a distro that is late is tried again on the next pass (ruling 2 of issuecomment-7630560519
+            // on #437, and the lead's follow-up round: one budget per pass for each conversation).
+            let deadline = Instant::now() + super::follow::SHORT_WAIT;
+            let follow = |path: &Path| super::follow::follow(path, &self.links, deadline, &runs_now).ok();
             let Some(source) = pass_source(&agent, Path::new(&meta.transcript_path), &follow) else {
                 continue;
             };
@@ -949,7 +950,9 @@ impl History {
             return Ok(None);
         }
         let reported = Path::new(&meta.transcript_path);
-        let source = match super::follow::follow(reported, &self.links, super::follow::SHORT_WAIT, &runs_now) {
+        // One budget for every question this copy asks its distro (the lead's follow-up round on #437).
+        let deadline = Instant::now() + super::follow::SHORT_WAIT;
+        let source = match super::follow::follow(reported, &self.links, deadline, &runs_now) {
             Ok(source) => source,
             // A stopped distro, one WSL doesn't list (its share can't be placed), or one that didn't answer within the
             // short wait: nothing past it is read, and a later copy tries again (ruling 2 of issuecomment-7630560519).
@@ -2274,6 +2277,48 @@ mod tests {
         );
     }
 
+    /// The lead's follow-up round on #437: background work has one budget per pass for each conversation it follows,
+    /// Codex's `.zst` retry included, which runs `follow` a second time: both are given the same deadline.
+    #[test]
+    fn the_pass_gives_a_conversation_one_deadline_across_its_zst_retry() {
+        use crate::history::follow::{DistroAsk, Links, fake};
+        thread_local! {
+            static DEADLINES: std::cell::RefCell<Vec<Instant>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        let timed = Links {
+            ask: DistroAsk {
+                mounts: |distro, deadline| {
+                    DEADLINES.with_borrow_mut(|given| given.push(deadline));
+                    (fake::links().ask.mounts)(distro, deadline)
+                },
+                ..fake::links().ask
+            },
+            ..fake::links()
+        };
+        let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let history = History::open(home.path()).with_links(timed);
+        let (user, id) = ("zst-passer", PASS_CLIS[1].1);
+        let dotfiles = work.path().join("dotfiles");
+        // The rollout Codex compressed where it lay, reached through the user's `~/.claude` link.
+        let rollout = format!("rollout-2026-10-24T19-31-03-{id}.jsonl");
+        std::fs::create_dir_all(dotfiles.join("sessions")).unwrap();
+        std::fs::write(
+            dotfiles.join("sessions").join(format!("{rollout}.zst")),
+            zstd::encode_all(CODEX_TUI.as_bytes(), 3).unwrap(),
+        )
+        .unwrap();
+        fake::link_to(user, &dotfiles);
+        let mut start: Value = serde_json::from_str(CODEX_START).unwrap();
+        start["session_id"] = json!(id);
+        start["transcript_path"] = json!(format!("/home/{user}/.claude/sessions/{rollout}"));
+        start["cwd"] = json!(format!("/home/{user}/proj"));
+        history.note_event("codex", "t1", None, &start, 1000, Some(fake::DISTRO));
+        assert_eq!(history.copy_uncopied(&|| vec![fake::DISTRO.to_string()]), 1);
+        let given = DEADLINES.with_borrow(Clone::clone);
+        assert_eq!(given.len(), 2, "{given:?}");
+        assert_eq!(given[0], given[1]);
+    }
+
     /// Whether the fake distro of `a_turn_end_copy_follows_a_linux_link_only_while_its_distro_runs` runs.
     static HOOKED_DISTRO_UP: AtomicBool = AtomicBool::new(false);
 
@@ -2424,7 +2469,7 @@ mod tests {
         // The pass's own walk, the file guard's, asking no distro.
         let real = |p: &Path| {
             use super::super::follow::{Links, SHORT_WAIT, follow};
-            follow(p, &Links::DEFAULT, SHORT_WAIT, &|_| false).ok()
+            follow(p, &Links::DEFAULT, Instant::now() + SHORT_WAIT, &|_| false).ok()
         };
         // In a plain folder both are found; Windows follows the chain, so without the guard they would be there too.
         assert_eq!(
