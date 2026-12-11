@@ -4,7 +4,9 @@
 //! gets a copy instead, since Marshell can't see its menus and one may take typed text as an answer (Grok Build's
 //! permission card picks an option on any digit, `docs/research/2026-12-10-grok-card-hooks.md`).
 
+use super::AppState;
 use crate::agents::recognised;
+use marshell_protocol::api::SessionInfo;
 
 /// Which table a tab's harness is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +26,11 @@ pub(crate) enum Delivery {
     Type,
     /// Copied for the person to paste: nothing is typed.
     Copy,
+}
+
+/// The harness running in front in the tab: the row's `harness`. Every feature that asks this seam reads it here.
+pub(crate) fn harness_in_front(_st: &AppState, row: &SessionInfo) -> Option<String> {
+    row.harness.clone()
 }
 
 /// The class of `harness`, the id of the harness running in the tab now (`SessionInfo::harness`), None while only

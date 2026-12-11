@@ -4,7 +4,7 @@
 //! recognised harness, whose menus Marshell can't see (`delivery`).
 
 use super::AppState;
-use super::delivery::{Delivery, class, delivery};
+use super::delivery::{Delivery, class, delivery, harness_in_front};
 use super::sessions::cannot_resume;
 use axum::Json;
 use axum::extract::{Path, State};
@@ -46,13 +46,15 @@ pub fn check_text(text: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// The refusal for a tab whose harness the delivery seam copies to rather than types into: a recognised one, named
-/// by its program's own name. None for every other tab.
-pub(super) fn copy_only(harness: Option<&str>) -> Option<String> {
-    if delivery(class(harness)) != Delivery::Copy {
+/// The refusal of `fill` and `/input` for a tab whose harness the delivery seam copies to rather than types into: a
+/// recognised one, named by its program's own name. None for every other tab.
+pub(super) fn copy_only(st: &AppState, row: &SessionInfo) -> Option<String> {
+    let harness = harness_in_front(st, row);
+    if delivery(class(harness.as_deref())) != Delivery::Copy {
         return None;
     }
     let name = harness
+        .as_deref()
         .and_then(crate::agents::recognised::get)
         .map_or("this harness", |r| r.cli);
     Some(format!(
@@ -217,7 +219,7 @@ pub async fn fill(State(st): State<AppState>, Path(tab): Path<String>, Json(req)
         // A recognised harness's menus are out of Marshell's sight, and one may take the text as its answer (#464):
         // the seam says copy, and `fill` has nothing to copy to, so it types nothing. Read on every look, so a harness
         // started in front of the shell while `wait` holds is refused too.
-        if let Some(line) = copy_only(row.harness.as_deref()) {
+        if let Some(line) = copy_only(&st, &row) {
             return cannot_resume(line);
         }
         let Some(session) = st.session(&tab) else {

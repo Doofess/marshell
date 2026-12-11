@@ -655,11 +655,16 @@ async fn fill_answer(app: &axum::Router, tab: &str, text: &str, wait: bool) -> (
     (status, body_of(res).await)
 }
 
-/// A quiet tab whose harness is `id`, the recognised harness named `cli`, refuses a fill of a digit at once, with and
-/// without `wait`, and nothing reaches its pty.
-async fn types_nothing_into(app: &axum::Router, st: &AppState, tab: &str, id: &str, cli: &str) {
+/// The refusal `fill` and `/input` answer a tab running the recognised harness named `cli` with.
+fn recognised_refusal(cli: &str) -> (StatusCode, String) {
     let line = format!("Marshell can't tell when it is safe to type into {cli}, so it types nothing there.");
-    let refused = (StatusCode::CONFLICT, serde_json::json!({ "reason": line }).to_string());
+    (StatusCode::CONFLICT, serde_json::json!({ "reason": line }).to_string())
+}
+
+/// A quiet tab whose harness is `id`, the recognised harness named `cli`, refuses a fill of a digit at once, with and
+/// without `wait`, and the same digit through `/input`, and nothing reaches its pty.
+async fn types_nothing_into(app: &axum::Router, st: &AppState, tab: &str, id: &str, cli: &str) {
+    let refused = recognised_refusal(cli);
     let session = st.session(tab).unwrap();
     // Quiet output would make `wait` ready: it is refused at once all the same, never held for 30 s or typed.
     tokio::time::sleep(Duration::from_millis(1600)).await;
@@ -669,6 +674,14 @@ async fn types_nothing_into(app: &axum::Router, st: &AppState, tab: &str, id: &s
         assert_eq!(fill_answer(app, tab, "1", wait).await, refused, "{cli}, wait {wait}");
     }
     assert!(started.elapsed() < Duration::from_secs(5), "{cli}: held");
+    let input = api(
+        "POST",
+        &format!("/v1/sessions/{tab}/input"),
+        Some(serde_json::json!({ "text": "1" })),
+    );
+    let res = app.clone().oneshot(input).await.unwrap();
+    let status = res.status();
+    assert_eq!((status, body_of(res).await), refused, "{cli}: /input");
     // Nothing was typed: the person's Enter reaches the echo agent as an empty line.
     session.write_input(b"\r".to_vec());
     assert!(output_has(&session, "got:", Duration::from_secs(10)), "{cli}");
