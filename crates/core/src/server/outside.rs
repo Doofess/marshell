@@ -25,8 +25,9 @@ pub(super) const OPEN_IN_TERMINAL: &str = "It's open in a system terminal.";
 const NO_AGENT: &str = "A plain terminal has no resume command.";
 /// Whether `GET .../resume-command` (the copy line, and the bars' `for=resume` and `for=restart` commands) asks a WSL
 /// distro where a Linux link on the transcript's way leads. It never does: showing a command starts nothing, so it must
-/// not start a distro either (ruling 3 of 2026-12-11 on #437), and such a link is refused as one Marshell can't follow.
-/// Whether the bars should then show something else is the owner's open question; this one constant switches it.
+/// not start a distro either (ruling 3 of 2026-12-11 on #437). It answers the by-id command Resume and Restart will run,
+/// as for a local conversation (the owner's ruling of 2026-12-11), and Resume's own check refuses at the click if the
+/// link then fails.
 const COMMAND_ASKS: Ask = Ask::Never;
 const CONTROL_IN_FOLDER: &str =
     "Its folder's name holds a line break or another control character, so there is no one-line command to copy.";
@@ -489,7 +490,9 @@ mod tests {
 
     /// Ruling 3 of 2026-12-11 on #437: showing or copying a command starts nothing, so the resume command (copied, or
     /// the bars' `for=resume` and `for=restart`) never asks a WSL distro where a Linux link on the transcript's way
-    /// leads. It refuses such a link as one Marshell can't follow, and never runs `wsl.exe` to find out.
+    /// leads, and never runs `wsl.exe` to find out. The owner's ruling of 2026-12-11 on the display: it answers the
+    /// by-id command Resume and Restart will run, as for a local conversation (#415: the bar shows exactly what Resume
+    /// runs). If the link then fails at the click, Resume refuses with the true sentence.
     #[tokio::test]
     async fn the_resume_command_never_asks_a_distro_about_a_linux_link() {
         use crate::history::follow::fake;
@@ -534,6 +537,8 @@ mod tests {
             home.path().to_path_buf(),
             vec![profile("ps", ShellFamily::PowerShell, &["pwsh.exe"])],
         )
+        .with_agent_check(|_| true)
+        .with_agent_path(|command| Some(PathBuf::from(command)))
         .with_links(fake::never_asked());
         let body = serde_json::json!({
             "hook_event_name": "SessionStart",
@@ -551,18 +556,13 @@ mod tests {
             let query = CommandQuery { purpose, mode };
             let resp = tab_resume_command(State(st.clone()), Path("t1".into()), Query(query)).await;
             let status = resp.status();
-            let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-            assert_eq!(
-                (status, String::from_utf8_lossy(&body).into_owned()),
-                (
-                    StatusCode::CONFLICT,
-                    serde_json::json!({
-                        "reason": "Marshell won't open this conversation: its file is reached through a link \
-                                   Marshell can't follow safely."
-                    })
-                    .to_string()
-                ),
-            );
+            let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            let body: serde_json::Value =
+                serde_json::from_slice(&bytes).unwrap_or_else(|_| String::from_utf8_lossy(&bytes).into_owned().into());
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["form"], "by_id", "{body}");
+            let command = body["command"].as_str().unwrap();
+            assert!(command.contains("--resume abc-1"), "{command}");
         }
         assert_eq!(fake::asked("commander"), 0);
     }

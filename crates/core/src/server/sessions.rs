@@ -1415,8 +1415,8 @@ const LINK_NOT_FOLLOWED: &str =
 const FOLDER_UNREAD: &str = "Marshell won't open this conversation: a folder on the way to its file couldn't be read.";
 
 /// The sentence a Resume, Restart or "Open in system terminal" refuses with when the file guard refuses the
-/// transcript's path, by why it refused (ruling 43 on #437). A Linux link that is still one here is one Marshell
-/// didn't ask its distro about (a background read never does) or couldn't follow, so it is a link it can't follow.
+/// transcript's path, by why it refused (ruling 43 on #437). A Linux link that is still one here is one whose distro
+/// Marshell may not ask, so it is a link it can't follow.
 fn linked_conversation(why: &super::files::LinkRefusal) -> &'static str {
     use super::files::LinkRefusal;
     match why {
@@ -1428,8 +1428,9 @@ fn linked_conversation(why: &super::files::LinkRefusal) -> &'static str {
 
 /// Whether `resume_session` may ask a WSL distro where a Linux link on the transcript's way leads (the owner's ruling 3
 /// of 2026-12-11 on #437). Resume, Restart and "Open in system terminal" start the distro anyway, so they ask it right
-/// before; anything that only shows or copies a command never does, and refuses such a link as one Marshell can't
-/// follow.
+/// before. Anything that only shows or copies a command never does: it takes the conversation behind such a link as
+/// there and shows the by-id command Resume will run (the owner's ruling of 2026-12-11, keeping #415's "the bar shows
+/// exactly what Resume runs"). Every other refusal of the file guard stands either way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Ask {
     Distro,
@@ -1503,10 +1504,17 @@ pub(super) fn resume_session(st: &AppState, ask: Ask, tab: &str, agent: Option<&
     // The path came from a hook (ADR 0008): a link on its way that leads to a network share is refused before
     // `is_file` would follow it. Nothing starts in its place, not even a blank conversation: the refusal says why.
     // A WSL distro's Linux link on the way is followed where its distro says it leads, when `ask` lets it be asked,
-    // and the file is looked for there.
+    // and the file is looked for there. Unasked, the conversation is taken as there: the command shown is the by-id one
+    // Resume will run, and Resume's own check refuses at the click if the link then fails.
     let may_ask = |_: &str| ask == Ask::Distro;
-    let transcript = crate::history::follow::follow(std::path::Path::new(&meta.transcript_path), &st.links(), &may_ask)
-        .map_err(|why| linked_conversation(&why))?;
+    let transcript =
+        match crate::history::follow::follow(std::path::Path::new(&meta.transcript_path), &st.links(), &may_ask) {
+            Ok(transcript) => transcript,
+            Err(super::files::LinkRefusal::LinuxLink { .. }) if ask == Ask::Never => {
+                return Ok(Resume::Session(meta.session_id));
+            }
+            Err(why) => return Err(linked_conversation(&why)),
+        };
     if transcript.is_file() {
         return Ok(Resume::Session(meta.session_id));
     }
@@ -2284,12 +2292,11 @@ mod tests {
 
     /// Ruling 2 and 3 of 2026-12-11 on #437: a WSL tab's `~/.claude` that is a Linux link (dotfiles) resumes by id.
     /// Resume, Restart and "Open in system terminal" start the distro anyway, so they ask it where the link leads, and
-    /// the file is looked for there. Anything that may not ask refuses the link as one Marshell can't follow.
+    /// the file is looked for there. What only shows the command never asks, and takes the conversation as there: the
+    /// by-id command Resume will run (the owner's ruling of 2026-12-11 on the resume command).
     #[test]
     fn resume_session_follows_a_linux_link_its_distro_names() {
         use crate::history::follow::fake;
-        const CANT_FOLLOW: &str =
-            "Marshell won't open this conversation: its file is reached through a link Marshell can't follow safely.";
         let home = tempfile::tempdir().unwrap();
         let work = tempfile::tempdir().unwrap();
         let dotfiles = work.path().join("dotfiles").join("claude");
@@ -2307,7 +2314,10 @@ mod tests {
         });
         st.history()
             .note_event("claude", "t1", None, &body, 1, Some(fake::DISTRO));
-        assert_eq!(resume_session(&st, Ask::Never, "t1", Some("claude")), Err(CANT_FOLLOW));
+        assert_eq!(
+            resume_session(&st, Ask::Never, "t1", Some("claude")),
+            Ok(Resume::Session("abc-1".into()))
+        );
         assert_eq!(fake::asked("resumer"), 0);
         assert_eq!(
             resume_session(&st, Ask::Distro, "t1", Some("claude")),
