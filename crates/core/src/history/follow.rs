@@ -103,6 +103,11 @@ const MAX_LINUX_LINKS: usize = 8;
 /// is a network location, or an answer Marshell can't read.
 const OWN_DISK: [&str; 7] = ["ext4", "btrfs", "xfs", "overlay", "tmpfs", "lxfs", "wslfs"];
 
+/// The mount types refused as a network location: CIFS/SMB, NFS, sshfs, rclone and davfs (ruling 2 of
+/// issuecomment-7624903659 on #437). A drive mount whose source is a share is one too. Any other type is refused as one
+/// Marshell can't follow.
+const NETWORK_TYPES: [&str; 7] = ["cifs", "smb3", "nfs", "nfs4", "fuse.sshfs", "fuse.rclone", "davfs"];
+
 /// The path `path` leads to once each Linux link on its way is followed and each WSL path is placed by what its distro
 /// has mounted there, or why it can't be. Blocking.
 ///
@@ -113,9 +118,9 @@ const OWN_DISK: [&str; 7] = ["ext4", "btrfs", "xfs", "overlay", "tmpfs", "lxfs",
 /// - A Linux link the guard stops at is followed where the distro says (`readlink -f`); the distro must be installed,
 ///   and the installed list's own spelling goes to `wsl.exe -d`, never the path's.
 /// - Every Linux path reached, a link's target and the file's own path alike (ruling 3), is placed by the distro's
-///   mount table (`/proc/self/mountinfo`, asked once): its own disk stays under its share and the guard walks it again; a drive
-///   mount of a local letter goes on as the Windows path behind it, wherever the distro mounts it; a share, a mapped
-///   drive, CIFS, NFS and any other type refuse as `Network`.
+///   mount table (`/proc/self/mountinfo`, asked once): its own disk stays under its share and the guard walks it
+///   again; a drive mount of a local letter goes on as the Windows path behind it, wherever the distro mounts it; a
+///   share, a mapped drive and a known network type refuse as `Network`; any other type as `Other`.
 /// - A distro that fails, is too slow or answers oddly, and a chain past `MAX_LINUX_LINKS`, refuse as `Other`.
 /// - A share path whose distro isn't installed is returned as it is: nothing serves it, so its file reads as missing.
 pub(crate) fn follow(path: &Path, links: &Links, may_ask: &dyn Fn(&str) -> bool) -> Result<PathBuf, Unfollowed> {
@@ -276,9 +281,10 @@ enum MountKind {
     OwnDisk,
     /// A drive mount (drvfs) of a drive letter, or of a folder on one: the letter and the folder's names.
     Drive { letter: char, base: Vec<String> },
-    /// A network location: a share as the source, or any type that is neither the distro's own disk nor a drive mount.
+    /// A network location: a share as the source, or a known network type (`NETWORK_TYPES`).
     Network,
-    /// An answer Marshell can't read: a drive mount with no drive letter, or two that disagree, or a type with no name.
+    /// An answer Marshell can't read: a drive mount with no drive letter, or two that disagree, or a type it doesn't
+    /// know.
     Odd,
 }
 
@@ -305,11 +311,12 @@ fn mount_kind(mount: &Mount) -> MountKind {
     // drive, so it is read only when its source or `path=` does.
     let drive_mount = fstype == "drvfs" || fstype == "virtiofs" || (fstype == "9p" && options.contains(&"aname=drvfs"));
     if !drive_mount {
-        // CIFS, NFS, sshfs, rclone, davfs, a 9P server, and any type Marshell doesn't know (ruling 2).
-        return if fstype.chars().any(|c| c.is_whitespace() || c.is_control()) {
-            MountKind::Odd
-        } else {
+        // Only a known network type is a network location; any type Marshell doesn't know is one it can't follow
+        // (ruling 2 of issuecomment-7624903659 on #437).
+        return if NETWORK_TYPES.contains(&fstype) {
             MountKind::Network
+        } else {
+            MountKind::Odd
         };
     }
     let from_source = drive_base(source);
@@ -881,7 +888,13 @@ mod tests {
             row("/home/me/deep/projects", "cifs", "//nas/p", "rw"),
             row("/home/me/weird", "fuse.weirdfs", "weird", "rw"),
             row("/home/me/rclone", "fuse.rclone", "remote:", "rw"),
+            row("/home/me/smb3", "smb3", "//nas/s", "rw"),
+            row("/home/me/nfs", "nfs", "nas:/export", "rw"),
+            row("/home/me/nfs4", "nfs4", "nas:/export", "rw"),
+            row("/home/me/sshfs", "fuse.sshfs", "me@nas:", "rw"),
+            row("/home/me/davfs", "davfs", "https://nas/dav", "rw"),
             row("/home/me/drivers", "9p", "drivers", "ro,aname=drivers"),
+            row("/home/me/fuse", "fuse", "something", "rw"),
             row("/home/me/oddsrc", "drvfs", "somewhere", "rw"),
             row("/home/me/mismatch", "9p", r"C:\", r"rw,aname=drvfs;path=D:\"),
         ]);
@@ -901,8 +914,9 @@ mod tests {
 
     /// The Important 1 of the review of `d13f2709`: a Windows share the distro mounts through drvfs is reported as `9p`
     /// or `drvfs` and was followed, so Windows connected to its host. Only the distro's own disk and a drive mount of a
-    /// local drive letter are followed; a UNC source, a mapped drive anywhere, CIFS and any unknown type are a network
-    /// location, and a drive mount Marshell can't read is refused as one it can't follow.
+    /// local drive letter are followed. A UNC source, a mapped drive anywhere, and the known network types (CIFS/SMB,
+    /// NFS, sshfs, rclone, davfs) are a network location; any other type, and a drive mount Marshell can't read, are
+    /// refused as a link it can't follow (ruling 2 of issuecomment-7624903659).
     #[test]
     fn only_the_distros_own_disk_and_local_drives_are_followed() {
         let wide = wide();
@@ -912,9 +926,12 @@ mod tests {
             "/mnt/nas/x/abc-1.jsonl",
             "/mnt/z/x/abc-1.jsonl",
             "/srv/nas/abc-1.jsonl",
-            "/home/me/weird/abc-1.jsonl",
             "/home/me/rclone/abc-1.jsonl",
-            "/home/me/drivers/abc-1.jsonl",
+            "/home/me/smb3/abc-1.jsonl",
+            "/home/me/nfs/abc-1.jsonl",
+            "/home/me/nfs4/abc-1.jsonl",
+            "/home/me/sshfs/abc-1.jsonl",
+            "/home/me/davfs/abc-1.jsonl",
         ] {
             assert_eq!(
                 follow(&share(linux), &wide, &always),
@@ -922,7 +939,13 @@ mod tests {
                 "{linux}"
             );
         }
-        for linux in ["/home/me/oddsrc/abc-1.jsonl", "/home/me/mismatch/abc-1.jsonl"] {
+        for linux in [
+            "/home/me/oddsrc/abc-1.jsonl",
+            "/home/me/mismatch/abc-1.jsonl",
+            "/home/me/weird/abc-1.jsonl",
+            "/home/me/drivers/abc-1.jsonl",
+            "/home/me/fuse/abc-1.jsonl",
+        ] {
             assert_eq!(
                 follow(&share(linux), &wide, &always),
                 refused(LinkRefusal::Other),
