@@ -13,7 +13,7 @@ pub(crate) struct DistroAsk {
     pub installed: fn() -> Vec<String>,
     /// What `readlink -f -- <path>` printed in the distro; None when it failed or was too slow.
     pub readlink: fn(&str, &str) -> Option<String>,
-    /// The distro's `/proc/self/mountinfo`: its whole mount table, so a path that doesn't exist yet is placed too. None
+    /// The distro's `/proc/thread-self/mountinfo` (`MOUNTS_ARGS`): its whole mount table, so a path that doesn't exist yet is placed too. None
     /// when reading it failed or was too slow.
     pub mounts: fn(&str) -> Option<String>,
 }
@@ -80,10 +80,16 @@ fn readlink_in(distro: &str, path: &str) -> Option<String> {
     ask_distro(distro, &["readlink", "-f", "--", path], READLINK_CAP)
 }
 
-/// The distro's `/proc/self/mountinfo`, which every distro has, read by `cat` with no shell (ruling 4 of 2026-12-11,
-/// issuecomment-7624903659 on #437), up to `MOUNT_TABLE_CAP` (ruling 4 of issuecomment-7626500036).
+/// What `mounts_in` runs in the distro, with no shell (ruling 4 of 2026-12-11, issuecomment-7624903659 on #437).
+/// `/proc/thread-self`, not `/proc/self`. Reason: on WSL 2, `wsl.exe --exec cat /proc/self/mountinfo` failed with
+/// "cat: /proc/38641/mountinfo: No such file or directory" (kernel 6.18, 2026-12-11), which would refuse every WSL
+/// Resume, while `/proc/thread-self/mountinfo` answered. It is still the calling thread's own mount namespace.
+const MOUNTS_ARGS: [&str; 2] = ["cat", "/proc/thread-self/mountinfo"];
+
+/// The distro's mount table, which every distro has, read by `cat` (`MOUNTS_ARGS`), up to `MOUNT_TABLE_CAP` (ruling 4
+/// of issuecomment-7626500036).
 fn mounts_in(distro: &str) -> Option<String> {
-    ask_distro(distro, &["cat", "/proc/self/mountinfo"], MOUNT_TABLE_CAP)
+    ask_distro(distro, &MOUNTS_ARGS, MOUNT_TABLE_CAP)
 }
 
 /// Why `follow` stopped short of a path it can vouch for.
@@ -135,7 +141,7 @@ const NETWORK_TYPES: [&str; 7] = ["cifs", "smb3", "nfs", "nfs4", "fuse.sshfs", "
 /// - A network location reached with no link on the way is the file's own: `Unfollowed::OnNetwork`, not `Network`.
 /// - The file guard walks the path (`links.walk`); its refusals stand.
 /// - Place before reading (ruling 1 of issuecomment-7626500036 on #437): a path on a distro's share is placed by the
-///   distro's mount table (`/proc/self/mountinfo`, asked once) before the guard's walk reads anything on it. Each
+///   distro's mount table (`/proc/thread-self/mountinfo`, asked once) before the guard's walk reads anything on it. Each
 ///   folder on the way is put on the mount it really sits on, by the mount tree, and every one of those mounts must
 ///   be allowed: the distro's own disk, or a drive mount of a local letter. On a drive the path goes on as the Windows
 ///   path behind it; a share, a mapped drive and a known network type refuse as `Network`; any other type as `Other`.
@@ -1481,6 +1487,110 @@ mod tests {
             };
             assert_eq!(follow(Path::new(r"C:\x\abc-1.jsonl"), &refusing, &always), refused(why));
         }
+    }
+
+    /// A real WSL 2 mount table: Ubuntu on kernel 6.18, read on the owner's PC on 2026-12-11 with `wsl.exe -d Ubuntu
+    /// --exec cat /proc/thread-self/mountinfo`, all 40 lines, with no personal data in them. The root's parent (69)
+    /// isn't in the table, and each drive's source is escaped (`C:\134`).
+    const UBUNTU_MOUNTINFO: &str = r#"79 85 0:31 / /usr/lib/modules/6.18.58.1-microsoft-standard-WSL2 rw,nosuid,nodev,noatime - overlay none rw,lowerdir=/modules/6.18.58.1-microsoft-standard-WSL2/modules,upperdir=/lib/modules/6.18.58.1-microsoft-standard-WSL2/rw/upper,workdir=/lib/modules/6.18.58.1-microsoft-standard-WSL2/rw/work,uuid=on
+80 85 8:16 /6.18.58.1-microsoft-standard-WSL2/linux-headers /usr/src/linux-headers-6.18.58.1-microsoft-standard-WSL2 ro,relatime - ext4 /dev/sdb ro
+81 85 0:34 / /mnt/wsl rw,relatime shared:1 - tmpfs none rw
+82 85 0:36 / /usr/lib/wsl/drivers ro,nosuid,nodev,noatime - 9p drivers ro,aname=drivers;fmask=222;dmask=222,cache=0x5,access=client,msize=65536,trans=fd,rfd=8,wfd=8
+85 69 8:48 / / rw,relatime - ext4 /dev/sdd rw,discard,errors=remount-ro,data=ordered
+86 85 0:40 / /mnt/wslg rw,relatime shared:2 - tmpfs none rw
+87 86 8:48 / /mnt/wslg/distro ro,relatime shared:3 - ext4 /dev/sdd rw,discard,errors=remount-ro,data=ordered
+113 85 0:57 / /usr/lib/wsl/lib rw,nosuid,nodev,noatime - overlay none rw,lowerdir=/gpu_lib_packaged:/gpu_lib_inbox,upperdir=/gpu_lib/rw/upper,workdir=/gpu_lib/rw/work,uuid=on
+114 85 0:2 /init /init ro - rootfs rootfs rw,size=3026508k,nr_inodes=756627
+115 85 0:6 / /dev rw,nosuid,relatime shared:14 - devtmpfs none rw,size=3026508k,nr_inodes=756627,mode=755
+116 85 0:24 / /sys rw,nosuid,nodev,noexec,noatime shared:15 - sysfs sysfs rw
+117 85 0:61 / /proc rw,nosuid,nodev,noexec,noatime shared:16 - proc proc rw
+118 115 0:62 / /dev/pts rw,nosuid,noexec,noatime shared:17 - devpts devpts rw,gid=5,mode=620,ptmxmode=000
+119 85 0:63 / /run rw,nosuid,nodev shared:18 - tmpfs none rw,mode=755
+120 119 0:64 / /run/lock rw,nosuid,nodev,noexec,noatime shared:19 - tmpfs none rw
+121 119 0:65 / /run/shm rw,nosuid,nodev,noatime shared:20 - tmpfs none rw
+122 115 0:65 / /dev/shm rw,nosuid,nodev,noatime shared:20 - tmpfs none rw
+123 119 0:66 / /run/user rw,nosuid,nodev,noexec,noatime shared:21 - tmpfs none rw,mode=755
+124 117 0:35 / /proc/sys/fs/binfmt_misc rw,relatime shared:22 - binfmt_misc binfmt_misc rw
+125 116 0:25 / /sys/fs/cgroup rw,nosuid,nodev,noexec,relatime shared:23 - cgroup2 cgroup2 rw,nsdelegate
+130 86 0:42 /etc/versions.txt /mnt/wslg/versions.txt rw,relatime shared:24 - overlay none rw,lowerdir=/systemvhd,upperdir=/system/rw/upper,workdir=/system/rw/work,uuid=on
+132 86 0:42 /usr/share/doc /mnt/wslg/doc rw,relatime shared:25 - overlay none rw,lowerdir=/systemvhd,upperdir=/system/rw/upper,workdir=/system/rw/work,uuid=on
+134 85 0:40 /.X11-unix /tmp/.X11-unix ro,relatime shared:2 - tmpfs none rw
+135 85 0:70 / /mnt/a rw,noatime - 9p A:\134 rw,aname=drvfs;path=A:\;uid=1000;gid=1000;symlinkroot=/mnt/,cache=0x5,access=client,msize=65536,trans=fd,rfd=6,wfd=6
+136 85 0:71 / /mnt/c rw,noatime - 9p C:\134 rw,aname=drvfs;path=C:\;uid=1000;gid=1000;symlinkroot=/mnt/,cache=0x5,access=client,msize=65536,trans=fd,rfd=6,wfd=6
+137 123 0:40 /run/user /run/user rw,relatime shared:2 - tmpfs none rw
+138 124 0:63 /wsl/binfmt-status-lock /proc/sys/fs/binfmt_misc/status rw,nosuid,nodev shared:18 - tmpfs none rw,mode=755
+139 119 0:72 / /run/credentials/systemd-journald.service rw,nosuid,nodev,noexec,relatime,nosymfollow shared:26 - tmpfs none ro,size=1024k,nr_inodes=1024,mode=700,noswap
+140 115 0:39 / /dev/mqueue rw,nosuid,nodev,noexec,relatime shared:27 - mqueue mqueue rw
+141 116 0:13 / /sys/kernel/tracing rw,nosuid,nodev,noexec,relatime shared:28 - tracefs tracefs rw
+142 115 0:73 / /dev/hugepages rw,nosuid,nodev,relatime shared:29 - hugetlbfs hugetlbfs rw,pagesize=2M
+143 116 0:8 / /sys/kernel/debug rw,nosuid,nodev,noexec,relatime shared:30 - debugfs debugfs rw
+144 85 0:74 / /tmp rw,nosuid,nodev - tmpfs tmpfs rw,size=3031632k,nr_inodes=1048576
+145 116 0:75 / /sys/kernel/config rw,nosuid,nodev,noexec,relatime shared:31 - configfs configfs rw
+146 116 0:76 / /sys/fs/fuse/connections rw,nosuid,nodev,noexec,relatime shared:32 - fusectl fusectl rw
+148 119 0:78 / /run/credentials/systemd-resolved.service rw,nosuid,nodev,noexec,relatime,nosymfollow shared:34 - tmpfs none ro,size=1024k,nr_inodes=1024,mode=700,noswap
+164 144 0:40 /.X11-unix /tmp/.X11-unix ro,relatime shared:2 - tmpfs none rw
+196 119 0:87 / /run/credentials/getty@tty1.service rw,nosuid,nodev,noexec,relatime,nosymfollow shared:332 - tmpfs none ro,size=1024k,nr_inodes=1024,mode=700,noswap
+269 137 0:88 / /run/user/1000 rw,nosuid,nodev,relatime shared:339 - tmpfs tmpfs rw,size=606324k,nr_inodes=151581,mode=700,uid=1000,gid=1000
+271 86 0:88 / /mnt/wslg/run/user/1000 rw,nosuid,nodev,relatime shared:339 - tmpfs tmpfs rw,size=606324k,nr_inodes=151581,mode=700,uid=1000,gid=1000
+"#;
+
+    fn ubuntu_mountinfo(distro: &str) -> Option<String> {
+        ask(format!("mountinfo {distro}"));
+        Some(UBUNTU_MOUNTINFO.to_string())
+    }
+
+    /// A transcript placed by the real table: one in the home on the distro's own disk stays under its share, one under
+    /// `/mnt/c` is read as `C:\...`, a disk mounted below a tmpfs is still the distro's own, and an overlay or the
+    /// drivers' 9P share is refused as one Marshell can't follow.
+    #[test]
+    fn a_real_wsl2_mount_table_places_a_transcript() {
+        let real = Links {
+            drive_is_remote: local_drives,
+            ..with_mounts(ubuntu_mountinfo)
+        };
+        for linux in [
+            // `u`, since this module's fake walk makes `/home/me/.claude` a link.
+            "/home/u/.claude/projects/x/abc-1.jsonl",
+            "/tmp/x/abc-1.jsonl",
+            "/mnt/wslg/distro/x/abc-1.jsonl",
+        ] {
+            let path = share(linux);
+            assert_eq!(follow(&path, &real, &always), Ok(path), "{linux}");
+        }
+        for (linux, windows) in [
+            (
+                "/mnt/c/Users/me/.claude/projects/x/abc-1.jsonl",
+                r"C:\Users\me\.claude\projects\x\abc-1.jsonl",
+            ),
+            ("/mnt/a/x/abc-1.jsonl", r"A:\x\abc-1.jsonl"),
+        ] {
+            assert_eq!(
+                follow(&share(linux), &real, &always),
+                Ok(PathBuf::from(windows)),
+                "{linux}"
+            );
+        }
+        for linux in ["/usr/lib/wsl/lib/x/abc-1.jsonl", "/usr/lib/wsl/drivers/x/abc-1.jsonl"] {
+            assert_eq!(
+                follow(&share(linux), &real, &always),
+                refused(LinkRefusal::Other),
+                "{linux}"
+            );
+        }
+        // The same table with `A:` a mapped network drive: a transcript there is on a network location.
+        let mapped = Links {
+            drive_is_remote: |letter| letter == 'A',
+            ..real
+        };
+        assert_eq!(follow(&share("/mnt/a/x/abc-1.jsonl"), &mapped, &always), on_network());
+    }
+
+    /// The mount table is read from `/proc/thread-self/mountinfo`. On WSL 2, `wsl.exe -d Ubuntu --exec cat
+    /// /proc/self/mountinfo` failed on the owner's PC with "cat: /proc/38641/mountinfo: No such file or directory"
+    /// (2026-12-11), which would have refused every WSL Resume, while `/proc/thread-self/mountinfo` answered.
+    #[test]
+    fn the_mount_table_is_read_from_the_callers_own_thread() {
+        assert_eq!(MOUNTS_ARGS, ["cat", "/proc/thread-self/mountinfo"]);
     }
 
     /// The links of a distro whose mount table is `mounts`, with `Z:` a mapped network drive.
