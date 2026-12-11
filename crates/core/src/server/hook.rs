@@ -205,10 +205,17 @@ pub async fn post(
     {
         return Ok(StatusCode::NO_CONTENT.into_response());
     }
+    // A launched own agent whose program is this harness's (a preset that runs `codex`) waits for no card, whatever the
+    // harness and its mode (the owner's ruling 1 of 2026-12-11 on #420): its request folds into the row's status below,
+    // then passes, so the harness asks in its own terminal, and an Antigravity call in Bypass is neither held nor denied.
+    let own = role == HookRole::Permission
+        && tab
+            .as_deref()
+            .is_some_and(|t| st.registry().own_agent_hooks(t).as_deref() == Some(agent.as_str()));
     // Whether an Antigravity request waits for a card. Every other call passes at once (204): agy's own mode
     // decides, and it asks in its terminal where it would.
     let mut held = false;
-    if agent == "antigravity" && role == HookRole::Permission {
+    if agent == "antigravity" && role == HookRole::Permission && !own {
         let Some(tab) = tab.as_deref() else {
             return Ok(StatusCode::NO_CONTENT.into_response());
         };
@@ -273,7 +280,7 @@ pub async fn post(
     }
     if role == HookRole::Permission {
         // Without a card or an open tab, the agent must ask the person itself.
-        if !crate::agents::supports_permissions(&agent) || (agent == "antigravity" && !held) {
+        if own || !crate::agents::supports_permissions(&agent) || (agent == "antigravity" && !held) {
             return Ok(StatusCode::NO_CONTENT.into_response());
         }
         let Some(tab) = tab.filter(|t| holds_for(st.registry(), t, from)) else {
@@ -588,11 +595,12 @@ async fn fold_live_with(
                 let roots = super::doctor_ext::windows_roots(&asker)?;
                 asker.0.mcp_names.name(&roots, project.as_deref(), &tool)
             });
-            (
-                asker.agent_version(&which, asker.agent_exe_of(&which).as_deref()),
-                None,
-                server,
-            )
+            // A launched own agent's own program (a preset that runs a Codex of its own), else the harness sessions run.
+            let exe = asker
+                .registry()
+                .own_agent_program(&tab_id, &which)
+                .or_else(|| asker.agent_exe_of(&which));
+            (asker.agent_version(&which, exe.as_deref()), None, server)
         }
     })
     .await

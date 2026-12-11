@@ -1172,6 +1172,86 @@ async fn an_antigravity_hold_that_times_out_denies() {
     assert!(pending(&app).await.is_empty());
 }
 
+/// An app whose tabs were launched as the own agent "stand-in" in Bypass, each a preset that runs a supported harness's
+/// program: `oc` Claude Code's, `ox` Codex's and `oa` Antigravity's. `ma` is a plain Antigravity tab in Manual. Every
+/// version is pinned, and no harness is on PATH.
+fn own_agent_app(hold: Duration) -> (axum::Router, AppState) {
+    use marshell_core::registry::{Naming, Relaunch};
+    use marshell_protocol::api::SessionMode;
+    let home = tempfile::tempdir().unwrap().keep();
+    let st = AppState::new(
+        TOKEN.into(),
+        PORT,
+        vec!["http://tauri.localhost".into()],
+        home,
+        Vec::new(),
+    )
+    .with_claude_version(Some("2.1.302".into()))
+    .with_codex_version(Some("0.163.0".into()))
+    .with_agy_version(Some("1.4.7".into()))
+    .with_agent_path(|_| None)
+    .with_permission_hold(hold);
+    for (tab, agent, hooks, mode) in [
+        ("oc", "stand-in", Some("claude"), SessionMode::Bypass),
+        ("ox", "stand-in", Some("codex"), SessionMode::Bypass),
+        ("oa", "stand-in", Some("antigravity"), SessionMode::Bypass),
+        ("ma", "antigravity", None, SessionMode::Manual),
+    ] {
+        let relaunch = Relaunch {
+            elevated: false,
+            profile_id: "none".into(),
+            agent: Some(agent.into()),
+            cwd: AGY_CWD.into(),
+            mode: Some(mode),
+            name: tab.into(),
+            preset: None,
+        };
+        let naming = Naming::Follows {
+            shell: "cmd".into(),
+            own: hooks.map(|_| "Stand in".into()),
+        };
+        st.registry()
+            .reserve_script(tab, relaunch, None, None, naming, hooks.map(Into::into));
+    }
+    (router(st.clone()), st)
+}
+
+/// The owner's ruling 1 of 2026-12-11 on #420: a launched own agent whose program is a supported harness's waits for no
+/// card. Claude Code's and Codex's permission requests show Needs you on the row and are answered at once with nothing
+/// (204), so the harness asks in its own terminal. Antigravity's risky call in Bypass is neither held nor denied: it
+/// passes as a plain tab's call that waits for nothing does, and folds as one.
+#[tokio::test]
+async fn an_own_agents_permission_request_needs_you_and_is_answered_at_once() {
+    use marshell_protocol::api::LiveState;
+    let (app, st) = own_agent_app(Duration::from_secs(60));
+    for (tab, agent, body) in [
+        ("oc", "claude", bash_request()),
+        ("ox", "codex", codex_request("rm -rf build")),
+        ("oa", "antigravity", agy_request(RISKY)),
+    ] {
+        let hook = spawn_agent_hook(agent, &app, Some(tab), body);
+        let answer = tokio::time::timeout(Duration::from_secs(5), hook)
+            .await
+            .unwrap_or_else(|_| panic!("{tab}: held for a card"))
+            .unwrap();
+        assert_eq!(answer.0, StatusCode::NO_CONTENT, "{tab}");
+        assert!(answer.2.is_empty(), "{tab}: {:?}", String::from_utf8_lossy(&answer.2));
+        assert!(pending(&app).await.is_empty(), "{tab}");
+        assert_eq!(row_of(&st, tab).harness.as_deref(), Some("stand-in"), "{tab}");
+    }
+    assert_eq!(live_of(&st, "oc").state, LiveState::NeedsPermission);
+    assert_eq!(live_of(&st, "ox").state, LiveState::NeedsPermission);
+    // A plain Manual tab's call waits for nothing: the own agent's folds the same.
+    spawn_agent_hook("antigravity", &app, Some("ma"), agy_request(RISKY))
+        .await
+        .unwrap();
+    let (own, plain) = (live_of(&st, "oa"), live_of(&st, "ma"));
+    assert_eq!(
+        (own.state, own.phrase, own.detail),
+        (plain.state, plain.phrase, plain.detail)
+    );
+}
+
 #[tokio::test]
 async fn allow_on_an_antigravity_card_answers_ask() {
     let (app, _) = agy_app(Duration::from_secs(30), "1.4.7");

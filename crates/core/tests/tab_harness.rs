@@ -286,8 +286,8 @@ async fn a_launched_harness_that_returns_to_its_shell_leaves_a_shell_tab() {
     assert_eq!(open_status, StatusCode::ACCEPTED);
     assert_eq!(opened_by, vec!["shell".to_string()]);
     assert_eq!(launched["harness"], "stand-in", "{launched}");
-    // An own agent has no name of its own: the row keeps its shell's, both ways.
-    assert_eq!(launched["name"], "cmd", "{launched}");
+    // Marshell launched the own agent, so the row takes its name from agents.json while it runs, and its shell's after.
+    assert_eq!(launched["name"], "Stand in", "{launched}");
     assert_eq!(back["name"], "cmd", "{back}");
     // What it was launched as stays, for Restart; the shell stays too.
     assert_eq!(back["agent"], "stand-in", "{back}");
@@ -476,6 +476,197 @@ async fn a_typed_name_is_never_replaced() {
     assert_eq!(back["name"], "billing", "{back}");
 }
 
+/// A name the person typed stays on a tab launched as an own agent too, while it runs and after it returns to its shell.
+/// And an own agent that a shell tab's shell runs, which Marshell only sees, names nothing: the row keeps its shell's
+/// name, as for any harness that has no name of its own.
+#[tokio::test]
+async fn an_own_agent_names_only_the_tab_marshell_launched_as_it() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    // Under the target folder, whose path has no space for cmd to split.
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let program = own_agent(home.path(), dir.path(), 2);
+    let typed = cmd_running("Command Prompt", format!("{} sleep-then-exit 3", text(&program)));
+    let st = state_in(home.path(), vec![cmd(), typed]).with_agent_path(|command| Some(command.into()));
+    let app = router(st.clone());
+    let named = open(
+        &app,
+        "cmd",
+        work.path(),
+        serde_json::json!({ "agent": "stand-in", "mode": "plan", "name": "billing" }),
+    )
+    .await;
+    let shell = open(&app, "Command Prompt", work.path(), serde_json::json!({})).await;
+
+    let launched = row(&app, &named).await;
+    let seen = until_row(&app, &shell, "the watcher saw the stand-in", |r| {
+        r["harness"] == "stand-in"
+    })
+    .await;
+    let back = until_row(&app, &named, "the stand-in returned to cmd", |r| r["harness"].is_null()).await;
+    let shell_back = until_row(&app, &shell, "the shell tab is a shell again", |r| {
+        r["harness"].is_null()
+    })
+    .await;
+    stop(&st, &named);
+    stop(&st, &shell);
+    remove(dir).await;
+    assert_eq!(launched["harness"], "stand-in", "{launched}");
+    assert_eq!(launched["name"], "billing", "{launched}");
+    assert_eq!(back["name"], "billing", "{back}");
+    assert_eq!(seen["name"], "Command Prompt", "{seen}");
+    assert_eq!(shell_back["name"], "Command Prompt", "{shell_back}");
+}
+
+/// An own agent is often a supported harness's program set up another way (a preset for another model provider), so the
+/// watcher reads the launched own agent's program as that harness. It is still the own agent Marshell launched: the row
+/// keeps its harness and its name, not the supported harness's. Windows PowerShell runs the launch line's program as its
+/// own child, the first program of the chain the watcher reads (cmd puts a cmd between).
+#[tokio::test]
+async fn an_own_agent_running_a_harness_program_keeps_its_name() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    own_codex_agent(home.path(), dir.path());
+    let ps = common::family_profile(
+        "powershell",
+        vec!["powershell.exe".into(), "-NoLogo".into(), "-NoProfile".into()],
+        ShellFamily::PowerShell,
+    );
+    let st = state_in(home.path(), vec![ps, codex_for(2)]).with_agent_path(|command| Some(command.into()));
+    let app = router(st.clone());
+    let tab = open(
+        &app,
+        "powershell",
+        work.path(),
+        serde_json::json!({ "agent": "stand-in", "mode": "full-auto" }),
+    )
+    .await;
+    // A shell tab opened after it runs the same Codex copy for 2 s: the watcher reads both tabs in each pass, so once it
+    // has read that copy start and then end, it has read the own agent's program in front at least once.
+    let shell = open(&app, "Command Prompt", dir.path(), serde_json::json!({})).await;
+    until_row(&app, &shell, "the watcher read Codex in the shell tab", |r| {
+        r["harness"] == "codex"
+    })
+    .await;
+    until_row(&app, &shell, "the watcher read Codex end in the shell tab", |r| {
+        r["harness"].is_null()
+    })
+    .await;
+    let later = row(&app, &tab).await;
+    stop(&st, &tab);
+    stop(&st, &shell);
+    remove(dir).await;
+    assert_eq!(later["harness"], "stand-in", "{later}");
+    assert_eq!(later["name"], "Stand in", "{later}");
+}
+
+/// An own agent "Stand in" whose command is the Codex-named copy of fake-agent in `dir`, by its full path, with no
+/// program name of its own: a preset that runs Codex. Every mode runs for a minute.
+fn own_codex_agent(home: &Path, dir: &Path) {
+    let program = dir.join(CODEX_COPY);
+    std::fs::copy(env!("CARGO_BIN_EXE_fake-agent"), &program).unwrap();
+    let own = serde_json::json!({
+        "id": "stand-in", "name": "Stand in", "cli": "Stand in", "mark": "copilot",
+        "commands": [program.to_string_lossy()], "exe_names": [],
+        "prompt": {"style": "flag", "flag": "--prompt"}, "continue": null,
+        "modes": {"manual": ["sleep"], "full-auto": ["sleep"]},
+    });
+    std::fs::write(
+        home.join("agents.json"),
+        serde_json::json!({"version": 1, "agents": [own]}).to_string(),
+    )
+    .unwrap();
+}
+
+/// One of Codex's recorded hook calls (`fixtures/codex/hooks/0.163.0`), from `tab`, as its bridge sends it. `session`
+/// replaces the recorded session id.
+async fn codex_hook(app: &axum::Router, role: &str, tab: &str, body: &str, session: &str) -> StatusCode {
+    let mut json: serde_json::Value = serde_json::from_str(body).unwrap();
+    json["session_id"] = session.into();
+    let req = Request::builder()
+        .method("POST")
+        .uri("/v1/hook")
+        .header(header::HOST, format!("127.0.0.1:{PORT}"))
+        .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+        .header("x-marshell-role", role)
+        .header("x-marshell-agent", "codex")
+        .header("x-marshell-tab", tab)
+        .header("x-marshell-version", "0.0.0")
+        .body(Body::from(json.to_string()))
+        .unwrap();
+    app.clone().oneshot(req).await.unwrap().status()
+}
+
+/// The owner's ruling of 2026-12-09 on #420: an own agent whose program is a supported harness's (a preset that runs
+/// `codex`) keeps the own agent's name on its row, and keeps that harness's hook status: Working, Needs you, Done. The
+/// name and the status are separate, so a tab the person named gets the status too. Of that harness's sessions only the
+/// one the tab follows drives the row (#478): a second one, which the own agent's tool runs, changes nothing.
+#[tokio::test]
+async fn an_own_agent_running_a_harness_program_shows_that_harnesss_status() {
+    const START: &str = include_str!("fixtures/codex/hooks/0.163.0/SessionStart.json");
+    const PROMPT: &str = include_str!("fixtures/codex/hooks/0.163.0/UserPromptSubmit.json");
+    const ASKS: &str = include_str!("fixtures/codex/hooks/0.163.0/PermissionRequest-shell.json");
+    const STOP: &str = include_str!("fixtures/codex/hooks/0.163.0/Stop.json");
+    const MAIN: &str = "00000000-0000-4000-8000-000000000001";
+    const BELOW: &str = "00000000-0000-4000-8000-000000000009";
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    own_codex_agent(home.path(), dir.path());
+    let st = state_in(home.path(), vec![cmd()])
+        .with_codex_version(Some("0.163.0".into()))
+        .with_permission_hold(Duration::from_millis(300))
+        .with_agent_path(|command| Some(command.into()));
+    let app = router(st.clone());
+    let live = |tab: &str| {
+        st.registry()
+            .snapshot()
+            .sessions
+            .into_iter()
+            .find(|s| s.tab_id == tab)
+            .and_then(|s| s.live)
+            .map(|l| l.state)
+    };
+    use marshell_protocol::api::LiveState;
+    for (case, extra, name) in [
+        (
+            "named by Marshell",
+            serde_json::json!({ "agent": "stand-in", "mode": "full-auto" }),
+            "Stand in",
+        ),
+        (
+            "named by the person",
+            serde_json::json!({ "agent": "stand-in", "mode": "full-auto", "name": "billing" }),
+            "billing",
+        ),
+    ] {
+        let tab = open(&app, "cmd", work.path(), extra).await;
+        codex_hook(&app, "event", &tab, START, MAIN).await;
+        codex_hook(&app, "event", &tab, PROMPT, MAIN).await;
+        let working = live(&tab);
+        codex_hook(&app, "permission", &tab, ASKS, MAIN).await;
+        let asking = live(&tab);
+        // A second Codex session starts in the followed one's turn, as the own agent's tool would run one, and ends its
+        // own turn: the row stays as the followed session left it.
+        codex_hook(&app, "event", &tab, START, BELOW).await;
+        codex_hook(&app, "event", &tab, PROMPT, BELOW).await;
+        codex_hook(&app, "event", &tab, STOP, BELOW).await;
+        let below = live(&tab);
+        codex_hook(&app, "event", &tab, STOP, MAIN).await;
+        let done = live(&tab);
+        let after = row(&app, &tab).await;
+        stop(&st, &tab);
+        assert_eq!(working, Some(LiveState::Working), "{case}");
+        assert_eq!(asking, Some(LiveState::NeedsPermission), "{case}");
+        assert_eq!(below, Some(LiveState::NeedsPermission), "{case}");
+        assert_eq!(done, Some(LiveState::Done), "{case}");
+        assert_eq!(after["harness"], "stand-in", "{case}: {after}");
+        assert_eq!(after["name"], name, "{case}: {after}");
+    }
+    remove(dir).await;
+}
+
 /// The tab as layout.json has it, once `done` accepts it.
 async fn until_saved(home: &Path, tab: &str, what: &str, done: impl Fn(&serde_json::Value) -> bool) {
     let saved = || -> Option<serde_json::Value> {
@@ -539,6 +730,218 @@ async fn the_harness_running_in_a_tab_comes_back_after_the_process_was_killed() 
     assert!(resumed_status.is_success(), "{resumed_status}");
     assert!(resumed["harness"].is_null(), "{resumed}");
     assert_eq!(resumed["name"], "Command Prompt", "{resumed}");
+}
+
+/// An own agent's name is saved with its tab: a core started after this one was killed lists the tab under it, and once
+/// Resume starts the own agent again the row takes the name `agents.json` gives it.
+#[tokio::test]
+async fn an_own_agents_name_comes_back_after_the_process_was_killed() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    // Under the target folder, whose path has no space for cmd to split.
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    own_agent(home.path(), dir.path(), 60);
+    let first = state_in(home.path(), vec![cmd()]).with_agent_path(|command| Some(command.into()));
+    let app = router(first.clone());
+    let tab = open(
+        &app,
+        "cmd",
+        work.path(),
+        serde_json::json!({ "agent": "stand-in", "mode": "full-auto" }),
+    )
+    .await;
+    until_saved(home.path(), &tab, "the own agent's name", |t| {
+        t["name"] == "Stand in" && t["named"] == false && t["harness"] == "stand-in"
+    })
+    .await;
+    // The power goes: the process is killed and nothing is closed.
+    stop(&first, &tab);
+    drop(app);
+    drop(first);
+
+    let second = state_in(home.path(), vec![cmd()]).with_agent_path(|command| Some(command.into()));
+    let app = router(second.clone());
+    let restored = row(&app, &tab).await;
+    let res = app
+        .clone()
+        .oneshot(api(
+            "POST",
+            &format!("/v1/sessions/{tab}/resume"),
+            Some(serde_json::json!({ "cols": 80, "rows": 24 })),
+        ))
+        .await
+        .unwrap();
+    let resumed_status = res.status();
+    let resumed = row(&app, &tab).await;
+    stop(&second, &tab);
+    remove(dir).await;
+    assert_eq!(restored["state"]["kind"], "ended", "{restored}");
+    assert_eq!(restored["name"], "Stand in", "{restored}");
+    assert!(resumed_status.is_success(), "{resumed_status}");
+    assert_eq!(resumed["harness"], "stand-in", "{resumed}");
+    assert_eq!(resumed["name"], "Stand in", "{resumed}");
+}
+
+/// Only the program Marshell launched as the own agent says whose hooks speak for it, not any command `agents.json` lists:
+/// an own agent that runs a wrapper of its own, listed before `codex`, is no preset that runs Codex. A `codex exec` the
+/// wrapper runs inside it reports from the tab, and drives nothing on the row.
+#[tokio::test]
+async fn only_the_launched_program_gives_an_own_agent_its_harnesss_status() {
+    const START: &str = include_str!("fixtures/codex/hooks/0.163.0/SessionStart.json");
+    const PROMPT: &str = include_str!("fixtures/codex/hooks/0.163.0/UserPromptSubmit.json");
+    const INNER: &str = "00000000-0000-4000-8000-000000000001";
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    // The wrapper, launched first, and Codex's program after it.
+    let wrapper = dir.path().join(STAND_IN);
+    let codex = dir.path().join(CODEX_COPY);
+    std::fs::copy(env!("CARGO_BIN_EXE_fake-agent"), &wrapper).unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_fake-agent"), &codex).unwrap();
+    let own = serde_json::json!({
+        "id": "stand-in", "name": "Stand in", "cli": "Stand in", "mark": "copilot",
+        "commands": [wrapper.to_string_lossy(), codex.to_string_lossy()], "exe_names": [],
+        "prompt": {"style": "flag", "flag": "--prompt"}, "continue": null,
+        "modes": {"manual": ["sleep"], "full-auto": ["sleep"]},
+    });
+    std::fs::write(
+        home.path().join("agents.json"),
+        serde_json::json!({"version": 1, "agents": [own]}).to_string(),
+    )
+    .unwrap();
+    let st = state_in(home.path(), vec![cmd()])
+        .with_codex_version(Some("0.163.0".into()))
+        .with_agent_path(|command| Some(command.into()));
+    let app = router(st.clone());
+    let tab = open(
+        &app,
+        "cmd",
+        work.path(),
+        serde_json::json!({ "agent": "stand-in", "mode": "full-auto" }),
+    )
+    .await;
+    let before = row(&app, &tab).await;
+    codex_hook(&app, "event", &tab, START, INNER).await;
+    codex_hook(&app, "event", &tab, PROMPT, INNER).await;
+    let after = row(&app, &tab).await;
+    stop(&st, &tab);
+    remove(dir).await;
+    for (when, r) in [("before", &before), ("after", &after)] {
+        assert_eq!(r["state"]["kind"], "running", "{when}: {r}");
+        assert_eq!(r["harness"], "stand-in", "{when}: {r}");
+        assert_eq!(r["name"], "Stand in", "{when}: {r}");
+    }
+    assert!(after["live"].is_null(), "{after}");
+}
+
+/// The version that gates a launched own agent's status is its own program's, the one Marshell launched (a preset that
+/// runs a Codex of its own, by its full path), not that of a Codex on PATH, which here there is none of.
+#[tokio::test]
+async fn an_own_agents_status_is_gated_by_its_own_programs_version() {
+    const PROMPT: &str = include_str!("fixtures/codex/hooks/0.163.0/UserPromptSubmit.json");
+    const MAIN: &str = "00000000-0000-4000-8000-000000000001";
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    // A fake-agent copy that answers `--version` as Codex 0.163.0 does.
+    let program = dir.path().join("codex-versioned-marshell-test.exe");
+    std::fs::copy(env!("CARGO_BIN_EXE_fake-agent"), &program).unwrap();
+    let own = serde_json::json!({
+        "id": "stand-in", "name": "Stand in", "cli": "Stand in", "mark": "copilot",
+        "commands": [program.to_string_lossy()], "exe_names": [],
+        "prompt": {"style": "flag", "flag": "--prompt"}, "continue": null,
+        "modes": {"manual": ["sleep"], "full-auto": ["sleep"]},
+    });
+    std::fs::write(
+        home.path().join("agents.json"),
+        serde_json::json!({"version": 1, "agents": [own]}).to_string(),
+    )
+    .unwrap();
+    // As `state_in`, but with no version pinned, and only a full path is found: the bare `codex` is on no PATH, so no
+    // Codex installed here ever runs.
+    common::tie_children_to_test();
+    let st = AppState::new(TOKEN.into(), PORT, vec![ORIGIN.into()], home.path().into(), vec![cmd()])
+        .with_agent_check(|_| true)
+        .with_agent_path(|command| Path::new(command).is_absolute().then(|| command.into()));
+    let app = router(st.clone());
+    let tab = open(
+        &app,
+        "cmd",
+        work.path(),
+        serde_json::json!({ "agent": "stand-in", "mode": "full-auto" }),
+    )
+    .await;
+    codex_hook(&app, "event", &tab, PROMPT, MAIN).await;
+    let after = row(&app, &tab).await;
+    stop(&st, &tab);
+    remove(dir).await;
+    assert_eq!(after["status_note"], serde_json::Value::Null, "{after}");
+    assert_eq!(after["live"]["state"], "working", "{after}");
+}
+
+/// A tab launched as an own agent whose program is a supported harness's comes back after the process was killed, and
+/// once Resume starts the own agent again that harness's hooks give the row its status, under the own agent's name.
+#[tokio::test]
+async fn an_own_agent_running_a_harness_program_shows_its_status_after_a_restart() {
+    const PROMPT: &str = include_str!("fixtures/codex/hooks/0.163.0/UserPromptSubmit.json");
+    const STOP: &str = include_str!("fixtures/codex/hooks/0.163.0/Stop.json");
+    const MAIN: &str = "00000000-0000-4000-8000-000000000001";
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    own_codex_agent(home.path(), dir.path());
+    let first = state_in(home.path(), vec![cmd()]).with_agent_path(|command| Some(command.into()));
+    let app = router(first.clone());
+    let tab = open(
+        &app,
+        "cmd",
+        work.path(),
+        serde_json::json!({ "agent": "stand-in", "mode": "full-auto" }),
+    )
+    .await;
+    until_saved(home.path(), &tab, "the own agent's tab", |t| t["harness"] == "stand-in").await;
+    // The power goes: the process is killed and nothing is closed.
+    stop(&first, &tab);
+    drop(app);
+    drop(first);
+
+    let second = state_in(home.path(), vec![cmd()])
+        .with_codex_version(Some("0.163.0".into()))
+        .with_agent_path(|command| Some(command.into()));
+    let app = router(second.clone());
+    let res = app
+        .clone()
+        .oneshot(api(
+            "POST",
+            &format!("/v1/sessions/{tab}/resume"),
+            Some(serde_json::json!({ "cols": 80, "rows": 24 })),
+        ))
+        .await
+        .unwrap();
+    let resumed_status = res.status();
+    let live = || {
+        second
+            .registry()
+            .snapshot()
+            .sessions
+            .into_iter()
+            .find(|s| s.tab_id == tab)
+            .and_then(|s| s.live)
+            .map(|l| l.state)
+    };
+    codex_hook(&app, "event", &tab, PROMPT, MAIN).await;
+    let working = live();
+    codex_hook(&app, "event", &tab, STOP, MAIN).await;
+    let done = live();
+    let after = row(&app, &tab).await;
+    stop(&second, &tab);
+    remove(dir).await;
+    use marshell_protocol::api::LiveState;
+    assert!(resumed_status.is_success(), "{resumed_status}");
+    assert_eq!(working, Some(LiveState::Working));
+    assert_eq!(done, Some(LiveState::Done));
+    assert_eq!(after["harness"], "stand-in", "{after}");
+    assert_eq!(after["name"], "Stand in", "{after}");
 }
 
 /// A tab closed while a harness ran under Marshell's name for it comes back, reopened, named after what runs in it
