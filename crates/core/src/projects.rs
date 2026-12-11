@@ -606,6 +606,32 @@ mod tests {
         fake.asked().iter().any(|p| p.to_string_lossy().contains(text))
     }
 
+    /// A path a test names as off this PC: on the fake share `\\sharehost`, or on `H:`, the fake network drive. A fake
+    /// refuses it, so a test whose earlier check regressed still never reads it: `H:` may really be mapped here.
+    fn off_pc(path: &Path) -> bool {
+        let text = path.to_string_lossy();
+        text.contains("sharehost") || text.to_ascii_uppercase().starts_with("H:")
+    }
+
+    /// A junction at `link` whose target is gone, so following it finds nothing. Windows only: a junction needs no
+    /// privilege there.
+    #[cfg(windows)]
+    fn dangling_junction(link: &Path) {
+        let target = link.with_extension("gone");
+        fs::create_dir_all(&target).unwrap();
+        let made = std::process::Command::new("cmd")
+            .arg("/C")
+            .arg("mklink")
+            .arg("/J")
+            .arg(link)
+            .arg(&target)
+            .output()
+            .is_ok_and(|out| out.status.success());
+        assert!(made, "no junction at {}", link.display());
+        fs::remove_dir(&target).unwrap();
+        assert!(fs::symlink_metadata(link).is_ok() && !link.exists());
+    }
+
     /// `f` with the fake as the file guard.
     fn with_fake<T>(fake: &Fake, f: impl FnOnce(&Guard) -> T) -> T {
         let walk = |path: &Path| fake.walk(path);
@@ -679,7 +705,7 @@ mod tests {
             r"\\?\UNC\sharehost\share\g",
         ] {
             fs::write(work.join(".git"), format!("gitdir: {named}\n")).unwrap();
-            let fake = Fake::new(&|_| false, &[]);
+            let fake = Fake::new(&off_pc, &[]);
             assert_eq!(with_fake(&fake, |guard| repo_root_with(&work, guard)), None, "{named}");
             assert!(
                 with_fake(&fake, |guard| read_head_with(&work, guard)).is_none(),
@@ -700,14 +726,14 @@ mod tests {
                 .any(|p| p.to_string_lossy().to_ascii_uppercase().starts_with("H:"))
         };
         fs::write(work.join(".git"), "gitdir: h:/repo/.git/worktrees/wt\n").unwrap();
-        let fake = Fake::new(&|_| false, &['H']);
+        let fake = Fake::new(&off_pc, &['H']);
         assert_eq!(with_fake(&fake, |guard| repo_root_with(&work, guard)), None);
         assert!(with_fake(&fake, |guard| read_head_with(&work, guard)).is_none());
         assert!(!on_h(&fake), "{:?}", fake.asked());
 
         fs::write(work.join(".git"), format!("gitdir: {}\n", git.display())).unwrap();
         fs::write(git.join("commondir"), r"H:\repo\.git").unwrap();
-        let fake = Fake::new(&|_| false, &['H']);
+        let fake = Fake::new(&off_pc, &['H']);
         assert_eq!(with_fake(&fake, |guard| repo_root_with(&work, guard)), None);
         assert!(!on_h(&fake), "{:?}", fake.asked());
     }
@@ -718,11 +744,12 @@ mod tests {
     fn a_pointer_the_walk_refuses_is_no_checkout() {
         let (dir, work, git) = linked_worktree();
         let main = dir.path().join("main");
-        // The `gitdir:` target.
-        let refuses = |path: &Path| path.starts_with(&git);
+        // The `gitdir:` target itself, and nothing in it: HEAD and `commondir` would let the read through.
+        let refuses = |path: &Path| path == git;
         let fake = Fake::new(&refuses, &[]);
         assert_eq!(with_fake(&fake, |guard| repo_root_with(&work, guard)), None);
         assert!(with_fake(&fake, |guard| read_head_with(&work, guard)).is_none());
+        assert!(fake.asked().contains(&git), "{:?}", fake.asked());
         // The `commondir` file itself, then the folder it names.
         for refused in [git.join("commondir"), main.join(".git")] {
             let refuses = |path: &Path| path == refused;
@@ -737,7 +764,7 @@ mod tests {
         }
         // A `commondir` that names a network path: the walk is never asked about it.
         fs::write(git.join("commondir"), r"\\sharehost\share\repo\.git").unwrap();
-        let fake = Fake::new(&|_| false, &[]);
+        let fake = Fake::new(&off_pc, &[]);
         assert_eq!(with_fake(&fake, |guard| repo_root_with(&work, guard)), None);
         assert!(!asked_about(&fake, "sharehost"), "{:?}", fake.asked());
     }
@@ -768,6 +795,71 @@ mod tests {
         let fake = Fake::new(&refuses, &[]);
         assert_eq!(with_fake(&fake, |guard| repo_root_with(&deep, guard)), None);
         assert_eq!(fake.asked(), std::slice::from_ref(&deep));
+    }
+
+    // #503: a `.git` that is a link the guard refuses is judged before anything follows it. A junction whose target
+    // can't be found shows the order: were it followed first, it would look like no `.git` at all, and the climb would
+    // go on to the repository around it.
+    #[cfg(windows)]
+    #[test]
+    fn a_refused_dot_git_link_is_judged_before_it_is_followed() {
+        let outer = repo_with_head("ref: refs/heads/outer\n");
+        let inner = outer.path().join("inner");
+        fs::create_dir(&inner).unwrap();
+        let dot_git = inner.join(".git");
+        dangling_junction(&dot_git);
+        let refuses = |path: &Path| path == dot_git;
+        let fake = Fake::new(&refuses, &[]);
+        assert_eq!(with_fake(&fake, |guard| repo_root_with(&inner, guard)), None);
+        assert!(with_fake(&fake, |guard| read_head_with(&inner, guard)).is_none());
+        assert!(fake.asked().contains(&dot_git), "{:?}", fake.asked());
+    }
+
+    // #503: the same for a pointer: a `gitdir:` or `commondir` that names a link the guard refuses means no checkout,
+    // judged before the link is followed, inside a repository a fallback could find instead.
+    #[cfg(windows)]
+    #[test]
+    fn a_refused_pointer_link_is_judged_before_it_is_followed() {
+        let outer = repo_with_head("ref: refs/heads/outer\n");
+        // A `gitdir:` that names the link.
+        let work = outer.path().join("wt");
+        fs::create_dir(&work).unwrap();
+        let link = outer.path().join("gitdir-link");
+        dangling_junction(&link);
+        fs::write(work.join(".git"), format!("gitdir: {}\n", link.display())).unwrap();
+        let refuses = |path: &Path| path == link;
+        let fake = Fake::new(&refuses, &[]);
+        assert_eq!(with_fake(&fake, |guard| repo_root_with(&work, guard)), None);
+        assert!(with_fake(&fake, |guard| read_head_with(&work, guard)).is_none());
+        assert!(fake.asked().contains(&link), "{:?}", fake.asked());
+        // A `commondir` that names the link: a fallback to the worktree's own checkout would give a root.
+        let git = outer.path().join("main").join(".git").join("worktrees").join("wt");
+        fs::create_dir_all(&git).unwrap();
+        fs::write(git.join("HEAD"), "ref: refs/heads/wt-branch\n").unwrap();
+        fs::write(work.join(".git"), format!("gitdir: {}\n", git.display())).unwrap();
+        let common = outer.path().join("common-link");
+        dangling_junction(&common);
+        fs::write(git.join("commondir"), common.display().to_string()).unwrap();
+        let refuses = |path: &Path| path == common;
+        let fake = Fake::new(&refuses, &[]);
+        assert_eq!(with_fake(&fake, |guard| repo_root_with(&work, guard)), None);
+        assert!(fake.asked().contains(&common), "{:?}", fake.asked());
+    }
+
+    // #503: a submodule's `.git` file names its git folder relative to the submodule's own folder, wherever in it the
+    // folder asked about is.
+    #[test]
+    fn a_relative_gitdir_starts_at_the_checkout() {
+        let outer = repo_with_head("ref: refs/heads/outer\n");
+        let modules = outer.path().join(".git").join("modules").join("sub");
+        fs::create_dir_all(&modules).unwrap();
+        fs::write(modules.join("HEAD"), "ref: refs/heads/sub-branch\n").unwrap();
+        let sub = outer.path().join("sub");
+        let deep = sub.join("src").join("deep");
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(sub.join(".git"), "gitdir: ../.git/modules/sub\n").unwrap();
+        assert_eq!(git_branch(&deep), Some("sub-branch".into()));
+        assert_eq!(repo_root(&deep), Some(canonical(&sub)));
     }
 
     #[test]

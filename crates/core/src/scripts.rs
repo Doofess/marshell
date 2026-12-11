@@ -429,6 +429,7 @@ mod tests {
         let asked = std::cell::RefCell::new(Vec::new());
         let not_remote = |_: char| false;
         for refused in [root.join(".git"), deep.clone()] {
+            asked.borrow_mut().clear();
             let walk = |path: &Path| {
                 asked.borrow_mut().push(path.to_path_buf());
                 path == refused
