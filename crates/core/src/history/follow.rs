@@ -59,22 +59,31 @@ impl Links {
 const ASK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
 
 /// Runs `args` in `distro` with no shell (`--exec`), through the bounded runner, which ends `wsl.exe` when it is too
-/// slow. What it printed, when it exited 0.
-fn ask_distro(distro: &str, args: &[&str]) -> Option<String> {
-    let mut argv = vec!["-d", distro, "--exec"];
-    argv.extend_from_slice(args);
-    let (code, out) = crate::profiles::detect::run_wsl_capture(&argv, ASK_TIMEOUT)?;
-    (code == 0).then(|| crate::profiles::detect::decode_wsl_output(&out))
+/// slow or prints more than `max_bytes`. What it printed, when it exited 0.
+fn ask_distro(distro: &str, args: &[&str], max_bytes: usize) -> Option<String> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let mut cmd = std::process::Command::new("wsl.exe");
+    cmd.args(["-d", distro, "--exec"]).args(args);
+    match crate::agents::run_bounded_with(cmd, ASK_TIMEOUT, None, max_bytes) {
+        crate::agents::Bounded::Done(0, out, _) => Some(crate::profiles::detect::decode_wsl_output(&out)),
+        _ => None,
+    }
 }
 
+/// The most `readlink` may print. Reason: a Linux path is at most 4096 bytes (`PATH_MAX`); the rest is room for an
+/// error line.
+const READLINK_CAP: usize = 64 * 1024;
+
 fn readlink_in(distro: &str, path: &str) -> Option<String> {
-    ask_distro(distro, &["readlink", "-f", "--", path])
+    ask_distro(distro, &["readlink", "-f", "--", path], READLINK_CAP)
 }
 
 /// The distro's `/proc/self/mountinfo`, which every distro has, read by `cat` with no shell (ruling 4 of 2026-12-11,
-/// issuecomment-7624903659 on #437).
+/// issuecomment-7624903659 on #437), up to `MOUNT_TABLE_CAP` (ruling 4 of issuecomment-7626500036).
 fn mounts_in(distro: &str) -> Option<String> {
-    ask_distro(distro, &["cat", "/proc/self/mountinfo"])
+    ask_distro(distro, &["cat", "/proc/self/mountinfo"], MOUNT_TABLE_CAP)
 }
 
 /// Why `follow` stopped short of a path it can vouch for.
@@ -105,9 +114,14 @@ const MAX_LINUX_LINKS: usize = 8;
 
 /// The mount types of a distro's own disk: the only ones read as they are, under its share (the owner's ruling 2 of
 /// 2026-12-11 on #437, an allow list). WSL 1's root is `lxfs`, or `wslfs` on later builds (ruling 4 of
-/// issuecomment-7624903659). A drive mount of a local drive letter is read as the Windows path behind it; anything else
+/// issuecomment-7624903659). `overlay` isn't one: Marshell can't see what an overlay sits on (ruling 2 of
+/// issuecomment-7626500036). A drive mount of a local drive letter is read as the Windows path behind it; anything else
 /// is a network location, or an answer Marshell can't read.
-const OWN_DISK: [&str; 7] = ["ext4", "btrfs", "xfs", "overlay", "tmpfs", "lxfs", "wslfs"];
+const OWN_DISK: [&str; 6] = ["ext4", "btrfs", "xfs", "tmpfs", "lxfs", "wslfs"];
+
+/// The most of a distro's mount table Marshell reads (ruling 4 of issuecomment-7626500036 on #437). Reason: a table is
+/// a few kilobytes; one past a mebibyte is no answer Marshell can trust, and reading it would only hold memory.
+const MOUNT_TABLE_CAP: usize = 1 << 20;
 
 /// The mount types refused as a network location: CIFS/SMB, NFS, sshfs, rclone and davfs (ruling 2 of
 /// issuecomment-7624903659 on #437). A drive mount whose source is a share is one too. Any other type is refused as one
@@ -249,21 +263,34 @@ impl Asker<'_> {
         Ok(if followed.is_empty() { "/".into() } else { followed })
     }
 
-    /// Where Windows reads `linux` in `distro` from, by what is mounted there.
+    /// Where Windows reads `linux` in `distro` from, by the mounts its folders sit on (`mounts_on_the_way`). Every one
+    /// of them must be allowed: the distro's own disk, or a drive mount of a local letter. A network one anywhere on the
+    /// way refuses as `Network`; failing that, any other refuses as `Other`. The last mount says where the path is read:
+    /// under the distro's share, or as the Windows path behind a drive.
     fn place(&mut self, distro: &str, linux: &str) -> Result<PathBuf, Unfollowed> {
         let links = self.links;
-        let table = self.table(distro)?;
         let names = linux_names(linux).ok_or(LinkRefusal::Other)?;
         if names.iter().any(|name| !plain_name(name)) {
             return Err(LinkRefusal::Other.into());
         }
-        let (depth, mount) = mount_of(table, &names).ok_or(LinkRefusal::Other)?;
-        match mount_kind(mount) {
+        let table = self.table(distro)?;
+        let way = mounts_on_the_way(table, &names).ok_or(LinkRefusal::Other)?;
+        let mut kinds: Vec<(usize, MountKind)> = way.iter().map(|(depth, mount)| (*depth, mount_kind(mount))).collect();
+        let network = |kind: &MountKind| match kind {
+            MountKind::Network => true,
+            MountKind::Drive { letter, .. } => (links.drive_is_remote)(*letter),
+            MountKind::OwnDisk | MountKind::Odd => false,
+        };
+        if kinds.iter().any(|(_, kind)| network(kind)) {
+            return Err(LinkRefusal::Network.into());
+        }
+        if kinds.iter().any(|(_, kind)| *kind == MountKind::Odd) {
+            return Err(LinkRefusal::Other.into());
+        }
+        let (depth, last) = kinds.pop().ok_or(LinkRefusal::Other)?;
+        match last {
             MountKind::OwnDisk => share_path(distro, linux).ok_or(LinkRefusal::Other.into()),
             MountKind::Drive { letter, base } => {
-                if (links.drive_is_remote)(letter) {
-                    return Err(LinkRefusal::Network.into());
-                }
                 let below: Vec<&str> = base
                     .iter()
                     .map(String::as_str)
@@ -286,6 +313,7 @@ impl Asker<'_> {
         if !matches!(&self.mounts, Some((asked, _)) if asked == distro) {
             self.may(distro)?;
             let table = (self.links.ask.mounts)(distro)
+                .filter(|answer| answer.len() <= MOUNT_TABLE_CAP)
                 .as_deref()
                 .and_then(mount_table)
                 .ok_or(LinkRefusal::Other)?;
@@ -298,9 +326,13 @@ impl Asker<'_> {
     }
 }
 
-/// A name that reads as itself in a Windows path: not `.` or `..`, and no `\`, `:` or control character.
+/// A name that reads as itself in a Windows path: not `.` or `..`, no `\`, `:` or control character, and not ending in
+/// `.` or a space, which Windows drops (as `one_linux_path` refuses them in a link's target).
 fn plain_name(name: &str) -> bool {
-    name != "." && name != ".." && !name.chars().any(|c| c == '\\' || c == ':' || c.is_control())
+    name != "."
+        && name != ".."
+        && !name.ends_with(['.', ' '])
+        && !name.chars().any(|c| c == '\\' || c == ':' || c.is_control())
 }
 
 /// What a mount is, for what `follow` does with a path on it.
@@ -387,6 +419,9 @@ fn drive_base(text: &str) -> Option<(char, Vec<String>)> {
 /// folder), where, its type, its source and the filesystem's own options.
 #[derive(Debug)]
 struct Mount {
+    /// The mount's id, and the id of the mount it was made on.
+    id: u64,
+    parent: u64,
     root: String,
     target: String,
     fstype: String,
@@ -417,6 +452,7 @@ fn mount_line(line: &str) -> Option<Mount> {
     if !(number(id) && number(parent) && number(major) && number(minor)) {
         return None;
     }
+    let (id, parent) = (id.parse().ok()?, parent.parse().ok()?);
     let root = unescape(fields.next()?).filter(|root| !root.is_empty())?;
     let target = unescape(fields.next()?).filter(|target| target.starts_with('/'))?;
     if fields.next()?.is_empty() {
@@ -438,6 +474,8 @@ fn mount_line(line: &str) -> Option<Mount> {
         return None;
     }
     Some(Mount {
+        id,
+        parent,
         root,
         target,
         fstype,
@@ -475,18 +513,67 @@ fn linux_names(path: &str) -> Option<Vec<&str>> {
         .then(|| path.split('/').filter(|name| !name.is_empty()).collect())
 }
 
-/// The mount the Linux path of `names` is on, with how many of its names its target takes: the deepest one whose target
-/// holds it, and of two at one target the later, which hides the earlier. None when none holds it. The path need not
-/// exist (a conversation not written yet): only the table is read.
-fn mount_of<'a>(table: &'a [Mount], names: &[&str]) -> Option<(usize, &'a Mount)> {
-    table
+/// The mounts the folders of the Linux path `names` really sit on, from `/` down, each with how many of the names its
+/// target takes; the last is the one the path itself is on. Read from the mount tree (ruling 1 of
+/// issuecomment-7626500036 on #437), not from the targets alone: a mount over a folder is one made on the mount that
+/// folder sits on (its parent id), so a later mount over an ancestor hides a deeper one made before it, and of mounts
+/// stacked at one target the one made on top of the others is read. None when the table isn't one tree Marshell can
+/// read: two mounts share an id, `/` has no one root, or two mounts at one place are made on one parent. The path need
+/// not exist (a conversation not written yet): only the table is read.
+fn mounts_on_the_way<'a>(table: &'a [Mount], names: &[&str]) -> Option<Vec<(usize, &'a Mount)>> {
+    let mut ids: Vec<u64> = table.iter().map(|mount| mount.id).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    if ids.len() != table.len() {
+        return None;
+    }
+    // The root is the bottom of the stack at `/`: a mount there made on no other mount there.
+    let at_root = |mount: &Mount| is_at(mount, &[]);
+    let bottoms: Vec<&Mount> = table
         .iter()
-        .filter_map(|mount| {
-            let target = linux_names(&mount.target)?;
-            names.starts_with(&target).then_some((target.len(), mount))
-        })
-        // `max_by_key` keeps the last of equal keys: the mount made last at a target.
-        .max_by_key(|(depth, _)| *depth)
+        .filter(|mount| at_root(mount) && !table.iter().any(|under| under.id == mount.parent && at_root(under)))
+        .collect();
+    let [bottom] = bottoms[..] else {
+        return None;
+    };
+    let mut on = top_of(table, bottom, &[])?;
+    let mut way = vec![(0, on)];
+    for depth in 1..=names.len() {
+        let folder = &names[..depth];
+        // A folder no mount was made over sits on the mount its parent folder does.
+        if let Some(over) = made_on(table, on, folder)? {
+            on = top_of(table, over, folder)?;
+            way.push((depth, on));
+        }
+    }
+    Some(way)
+}
+
+/// The mount `table` has made on `on` at `folder`: none or one. None when there are two, since which is on top can't
+/// be told.
+fn made_on<'a>(table: &'a [Mount], on: &Mount, folder: &[&str]) -> Option<Option<&'a Mount>> {
+    let mut over = table
+        .iter()
+        .filter(|mount| mount.parent == on.id && mount.id != on.id && is_at(mount, folder));
+    let first = over.next();
+    over.next().is_none().then_some(first)
+}
+
+/// The top of the stack of mounts at `folder` that starts at `mount`: what a path there reads. None when the stack
+/// can't be read as one (`made_on`), or is longer than the table, which only a loop would make.
+fn top_of<'a>(table: &'a [Mount], mut mount: &'a Mount, folder: &[&str]) -> Option<&'a Mount> {
+    for _ in 0..=table.len() {
+        match made_on(table, mount, folder)? {
+            Some(over) => mount = over,
+            None => return Some(mount),
+        }
+    }
+    None
+}
+
+/// Whether `mount`'s target is the folder whose names are `folder` (`/` for none).
+fn is_at(mount: &Mount, folder: &[&str]) -> bool {
+    linux_names(&mount.target).is_some_and(|target| target == folder)
 }
 
 /// The one absolute Linux path `answer` holds, a trailing line end aside. None for more than one line, a relative
@@ -696,18 +783,26 @@ mod tests {
         Some(format!("{target}\n"))
     }
 
-    /// A line of a fake `/proc/self/mountinfo`, its target and source escaped as the kernel escapes them.
+    /// A line of a fake `/proc/self/mountinfo` with no ids, its target and source escaped as the kernel escapes them.
+    /// `table` numbers it.
     fn row(target: &str, fstype: &str, source: &str, options: &str) -> String {
         let escape = |text: &str| text.replace('\\', r"\134").replace(' ', r"\040");
         format!(
-            "1 1 0:1 / {} rw,relatime - {fstype} {} {options}",
+            "0:1 / {} rw,relatime - {fstype} {} {options}",
             escape(target),
             escape(source)
         )
     }
 
+    /// The table of `rows`, each given an id by its place: the first is the root, mounted from outside the table, and
+    /// every other one is mounted on it.
     fn table(rows: Vec<String>) -> Option<String> {
-        Some(rows.iter().map(|row| format!("{row}\n")).collect())
+        Some(
+            rows.iter()
+                .enumerate()
+                .map(|(at, row)| format!("{} {} {row}\n", at + 1, if at == 0 { 0 } else { 1 }))
+                .collect(),
+        )
     }
 
     /// The distro's own disk at `/`, and the drives `C:` and `Z:` where WSL 2 mounts them.
@@ -909,7 +1004,7 @@ mod tests {
         );
         // One odd line beside a good one refuses the whole table: a mount Marshell didn't read could be a network one.
         fn beside_the_disk(odd: &str) -> Option<String> {
-            table(vec![row("/", "ext4", "/dev/sdc", "rw"), odd.to_string()])
+            mountinfo(&["1 0 0:1 / / rw - ext4 /dev/sdc rw", odd])
         }
         let mut odd_tables = links();
         for answer in [
@@ -1385,5 +1480,213 @@ mod tests {
             };
             assert_eq!(follow(Path::new(r"C:\x\abc-1.jsonl"), &refusing, &always), refused(why));
         }
+    }
+
+    /// The links of a distro whose mount table is `mounts`, with `Z:` a mapped network drive.
+    fn with_mounts(mounts: fn(&str) -> Option<String>) -> Links {
+        Links {
+            ask: DistroAsk { mounts, ..fake_ask() },
+            drive_is_remote: z_is_mapped,
+            ..links()
+        }
+    }
+
+    /// The review's finding 2 on `c193962d`, under ruling 1 of issuecomment-7626500036 on #437: a path is placed by the
+    /// mount tree, not by the deepest target that holds it. A mount over a folder is made on the mount that folder sits
+    /// on (its parent id), so a later mount over an ancestor hides a deeper one made before it, and of mounts stacked at
+    /// one target the last made is the one read.
+    #[test]
+    fn a_later_mount_over_an_ancestor_hides_a_deeper_one() {
+        fn hidden(distro: &str) -> Option<String> {
+            ask(format!("mountinfo {distro}"));
+            mountinfo(&[
+                "1 0 0:1 / / rw - ext4 /dev/sdc rw",
+                // `/home/me/deep` on the disk, then a share over `/home/me`: `deep` is now a folder of the share.
+                "2 1 0:2 / /home/me/deep rw - ext4 /dev/sdd rw",
+                "3 1 0:3 / /home/me rw - cifs //nas/home rw",
+                // A share at `/srv/old`, then a tmpfs over `/srv`: the share is hidden, `old` a folder of the tmpfs.
+                "4 1 0:4 / /srv/old rw - cifs //nas/old rw",
+                "5 1 0:5 / /srv rw - tmpfs tmpfs rw",
+                // Made over `/data` once it was mounted: the second hides the first.
+                "6 1 0:6 / /data rw - ext4 /dev/sde rw",
+                "7 6 0:7 / /data rw - nfs4 nas:/data rw",
+                // A share mounted on the hidden `/srv/old` share's tree is out of reach too.
+                "8 4 0:8 / /srv/old/deeper rw - nfs nas:/deeper rw",
+                // A share made on the tmpfs over `/srv`, at `/srv/live`, is on the way.
+                "9 5 0:9 / /srv/live rw - cifs //nas/live rw",
+            ])
+        }
+        let tree = with_mounts(hidden);
+        for linux in [
+            "/home/me/deep/abc-1.jsonl",
+            "/data/abc-1.jsonl",
+            "/srv/live/abc-1.jsonl",
+        ] {
+            assert_eq!(follow(&share(linux), &tree, &always), on_network(), "{linux}");
+        }
+        for linux in ["/srv/old/abc-1.jsonl", "/srv/old/deeper/abc-1.jsonl"] {
+            let path = share(linux);
+            assert_eq!(follow(&path, &tree, &always), Ok(path), "{linux}");
+        }
+        // Nothing placed on a share was read.
+        let walked: Vec<String> = asked().into_iter().filter(|q| q.starts_with("walk")).collect();
+        assert_eq!(
+            walked,
+            ["walk /srv/old/abc-1.jsonl", "walk /srv/old/deeper/abc-1.jsonl"]
+        );
+    }
+
+    /// Every mount on the way is checked, not only the one the file is on: a distro drive mounted below a share, or a
+    /// disk mounted below one, is still reached through the share.
+    #[test]
+    fn every_mount_on_the_way_must_be_allowed() {
+        fn below(distro: &str) -> Option<String> {
+            ask(format!("mountinfo {distro}"));
+            mountinfo(&[
+                "1 0 0:1 / / rw - ext4 /dev/sdc rw",
+                "2 1 0:2 / /srv/nas rw - cifs //nas/share rw",
+                "3 2 0:3 / /srv/nas/disk rw - ext4 /dev/sdd rw",
+                r"4 2 0:4 / /srv/nas/c rw - 9p C:\134 rw,aname=drvfs;path=C:\",
+                "5 1 0:5 / /home/me/odd rw - fuse.weirdfs weird rw",
+                "6 5 0:6 / /home/me/odd/disk rw - ext4 /dev/sde rw",
+                "7 1 0:7 / /home/me/odd2 rw - fuse.weirdfs weird rw",
+                "8 7 0:8 / /home/me/odd2/nas rw - cifs //nas/x rw",
+            ])
+        }
+        let tree = with_mounts(below);
+        for linux in [
+            "/srv/nas/disk/abc-1.jsonl",
+            "/srv/nas/c/x/abc-1.jsonl",
+            // A network mount anywhere on the way names the refusal.
+            "/home/me/odd2/nas/abc-1.jsonl",
+        ] {
+            assert_eq!(follow(&share(linux), &tree, &always), on_network(), "{linux}");
+        }
+        assert_eq!(
+            follow(&share("/home/me/odd/disk/abc-1.jsonl"), &tree, &always),
+            refused(LinkRefusal::Other)
+        );
+        assert!(!asked().iter().any(|q| q.starts_with("walk")), "{:?}", asked());
+    }
+
+    /// A table Marshell can't read as one tree is refused as one it can't follow: no root, two roots, two mounts with
+    /// one id, two mounts at one place on one parent, a parent loop at a target.
+    #[test]
+    fn a_mount_table_that_isnt_one_tree_is_refused() {
+        for answer in [
+            // No mount at `/`.
+            |_: &str| mountinfo(&["2 1 0:2 / /srv rw - ext4 /dev/sdd rw"]),
+            // Two roots, neither on the other.
+            |_: &str| {
+                mountinfo(&[
+                    "1 0 0:1 / / rw - ext4 /dev/sdc rw",
+                    "2 0 0:2 / / rw - cifs //nas/root rw",
+                ])
+            },
+            // Two mounts with one id.
+            |_: &str| {
+                mountinfo(&[
+                    "1 0 0:1 / / rw - ext4 /dev/sdc rw",
+                    "1 1 0:2 / /home rw - ext4 /dev/sdd rw",
+                ])
+            },
+            // Two at `/home` on the root: which is on top can't be told.
+            |_: &str| {
+                mountinfo(&[
+                    "1 0 0:1 / / rw - ext4 /dev/sdc rw",
+                    "2 1 0:2 / /home rw - ext4 /dev/sdd rw",
+                    "3 1 0:3 / /home rw - ext4 /dev/sde rw",
+                ])
+            },
+            // A root made on itself.
+            |_: &str| mountinfo(&["1 1 0:1 / / rw - ext4 /dev/sdc rw"]),
+        ] {
+            let odd = with_mounts(answer);
+            assert_eq!(
+                follow(&share("/home/me/abc-1.jsonl"), &odd, &always),
+                refused(LinkRefusal::Other)
+            );
+        }
+        // A share stacked over the root hides the whole disk.
+        let stacked = with_mounts(|_| {
+            mountinfo(&[
+                "1 0 0:1 / / rw - ext4 /dev/sdc rw",
+                "2 1 0:2 / / rw - cifs //nas/root rw",
+            ])
+        });
+        assert_eq!(follow(&share("/home/me/abc-1.jsonl"), &stacked, &always), on_network());
+    }
+
+    /// Ruling 2 of issuecomment-7626500036 on #437: Marshell can't see what an overlay sits on, so a path on one is
+    /// refused as a link it can't follow.
+    #[test]
+    fn an_overlay_is_not_the_distros_own_disk() {
+        let overlay = with_mounts(|_| {
+            mountinfo(&[
+                "1 0 0:1 / / rw - overlay overlay rw,lowerdir=/a,upperdir=/b,workdir=/c",
+                "2 1 0:2 / /home rw - ext4 /dev/sdd rw",
+            ])
+        });
+        assert_eq!(
+            follow(&share("/srv/abc-1.jsonl"), &overlay, &always),
+            refused(LinkRefusal::Other)
+        );
+        // A disk mounted on the overlay is still reached through it.
+        assert_eq!(
+            follow(&share("/home/me/abc-1.jsonl"), &overlay, &always),
+            refused(LinkRefusal::Other)
+        );
+    }
+
+    /// The review's finding 5 on `c193962d`, under ruling 4 of issuecomment-7626500036 on #437: a name ending in `.` or
+    /// a space reads as another in a Windows path (Windows drops them), so such a path is refused before it is read, on
+    /// the distro's own disk and on a drive alike, as `one_linux_path` refuses a link's target.
+    #[test]
+    fn a_name_windows_would_read_as_another_is_refused() {
+        for linux in [
+            "/home/me/x./abc-1.jsonl",
+            "/home/me/x /abc-1.jsonl",
+            "/mnt/c/x./abc-1.jsonl",
+            "/mnt/c/x /abc-1.jsonl",
+        ] {
+            assert_eq!(
+                follow(&share(linux), &links(), &always),
+                refused(LinkRefusal::Other),
+                "{linux}"
+            );
+        }
+        assert!(!asked().iter().any(|q| q.starts_with("walk")), "{:?}", asked());
+    }
+
+    /// Ruling 4 of issuecomment-7626500036 on #437: the mount table is capped at 1 MiB. A longer answer is refused as one
+    /// Marshell can't read; one just under is read.
+    #[test]
+    fn the_mount_table_is_capped_at_one_mib() {
+        /// The usual disk and drives, with tmpfs mounts below `/run/x` up to `size` bytes, each line valid.
+        fn padded(size: usize) -> String {
+            let mut text = table(disk_and_drives()).unwrap();
+            let mut id = 100;
+            loop {
+                let line = format!("{id} 1 0:{id} / /run/x/{id:0>40} rw - tmpfs tmpfs rw\n");
+                if text.len() + line.len() > size {
+                    break;
+                }
+                text.push_str(&line);
+                id += 1;
+            }
+            text
+        }
+        let over = with_mounts(|_| {
+            let mut text = padded(1 << 20);
+            text.push_str("999999 1 0:9 / /run/y rw - tmpfs tmpfs rw\n");
+            Some(text)
+        });
+        assert_eq!(
+            follow(&share("/home/me/work/abc-1.jsonl"), &over, &always),
+            refused(LinkRefusal::Other)
+        );
+        let under = with_mounts(|_| Some(padded(1 << 20)));
+        let own = share("/home/me/work/abc-1.jsonl");
+        assert_eq!(follow(&own, &under, &always), Ok(own));
     }
 }
