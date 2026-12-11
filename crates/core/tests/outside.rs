@@ -577,9 +577,10 @@ async fn a_conversation_open_in_a_console_is_not_resumed_or_opened_again() {
     );
 }
 
-/// The refusal when a hook-reported transcript is reached through a link the file guard refuses.
-const LINKED_CONVERSATION: &str =
-    "Marshell won't open this conversation: its file is reached through a link to a network location.";
+/// The refusal when a hook-reported transcript is reached through a link the file guard refuses for anything but a
+/// network target: too many links, a loop, an unreadable link, a volume mount point (ruling 43 on #437).
+const CANT_FOLLOW_LINK: &str =
+    "Marshell won't open this conversation: its file is reached through a link Marshell can't follow safely.";
 
 /// A new folder under `dir` reached through a chain of 45 junctions, past the file guard's 40 hops: the guard refuses
 /// every path through it as it refuses a link to `\\host\share`, while Windows still follows it to a local folder, so
@@ -604,8 +605,10 @@ fn refused_link_chain(dir: &Path) -> PathBuf {
 }
 
 /// The transcript path came from a hook (ADR 0008). When the file guard refuses a link on its way, the tab's Resume,
-/// Restart and "Open in system terminal" refuse with the true reason, and none starts a blank conversation in its place
-/// (the owner's ruling 1 on #437). Claude's, which Marshell may hold a copy of, and Codex's, which it never does.
+/// Restart, "Open in system terminal" and the resume command (copied, or the bars' `for=resume` and `for=restart`)
+/// refuse with the true reason, and none starts a blank conversation in its place (the owner's rulings 1 and 43 on
+/// #437). The chain is refused for its hops, so the reason is the one for a link that isn't to a network location.
+/// Claude's, which Marshell may hold a copy of, and Codex's, which it never does.
 #[cfg(windows)]
 #[tokio::test]
 async fn a_conversation_reached_through_a_refused_link_is_refused_with_its_reason() {
@@ -631,23 +634,31 @@ async fn a_conversation_reached_through_a_refused_link_is_refused_with_its_reaso
         assert!(transcript.is_file());
         end_tab(&st, &tab).await;
 
+        for query in ["", "?for=resume", "?for=restart&mode=manual"] {
+            let (status, body) = get(&app, &format!("/v1/sessions/{tab}/resume-command{query}")).await;
+            assert_eq!(
+                (status, reason(&body)),
+                (StatusCode::CONFLICT, CANT_FOLLOW_LINK),
+                "{agent} resume-command{query}"
+            );
+        }
         let (status, body) = post_json(&app, &format!("/v1/sessions/{tab}/resume"), resume_body()).await;
         assert_eq!(
             (status, reason(&body)),
-            (StatusCode::CONFLICT, LINKED_CONVERSATION),
+            (StatusCode::CONFLICT, CANT_FOLLOW_LINK),
             "{agent} Resume"
         );
         let restart = json!({"mode": "manual", "cols": 80, "rows": 24});
         let (status, body) = post_json(&app, &format!("/v1/sessions/{tab}/restart"), restart).await;
         assert_eq!(
             (status, reason(&body)),
-            (StatusCode::CONFLICT, LINKED_CONVERSATION),
+            (StatusCode::CONFLICT, CANT_FOLLOW_LINK),
             "{agent} Restart"
         );
         let (status, body) = post(&app, &format!("/v1/sessions/{tab}/open-outside")).await;
         assert_eq!(
             (status, reason(&body)),
-            (StatusCode::CONFLICT, LINKED_CONVERSATION),
+            (StatusCode::CONFLICT, CANT_FOLLOW_LINK),
             "{agent} open"
         );
         assert!(!opened(work.path()), "{agent}: no console opened");
@@ -655,6 +666,47 @@ async fn a_conversation_reached_through_a_refused_link_is_refused_with_its_reaso
             st.session(&tab).is_some_and(|s| s.has_exited()),
             "{agent}: the tab was not started again"
         );
+    }
+}
+
+/// The guard refuses only the links it must: a transcript reached through one junction to a local folder passes it, so
+/// the resume command, copied or for the bars' Resume and Restart, still picks the conversation up by its id.
+#[cfg(windows)]
+#[tokio::test]
+async fn resume_command_follows_a_transcript_through_a_local_link() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let links = tempfile::tempdir().unwrap();
+    let st = state(home.path());
+    let app = router(st.clone());
+    let real = links.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    let link = links.path().join("linked");
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&link)
+        .arg(&real)
+        .output()
+        .is_ok_and(|o| o.status.success());
+    assert!(made, "mklink /J {}", link.display());
+
+    let tab = start(&app, Some("claude"), work.path(), json!({})).await;
+    note(
+        &st,
+        "claude",
+        &tab,
+        "sess-j1",
+        &link.join("sess-j1.jsonl"),
+        work.path(),
+        true,
+    );
+    end_tab(&st, &tab).await;
+    for query in ["", "?for=resume", "?for=restart&mode=manual"] {
+        let (status, body) = get(&app, &format!("/v1/sessions/{tab}/resume-command{query}")).await;
+        assert_eq!(status, StatusCode::OK, "resume-command{query}: {body}");
+        assert_eq!(body["form"], "by_id", "resume-command{query}");
+        let command = body["command"].as_str().unwrap();
+        assert!(command.contains("--resume sess-j1"), "{command}");
     }
 }
 

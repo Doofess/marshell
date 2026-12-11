@@ -1401,9 +1401,23 @@ pub(super) fn cannot_start_again(st: &AppState, info: &SessionInfo) -> Option<St
 /// The refusal when Marshell holds a copy of the tab's Claude conversation but Claude's transcript file is gone.
 pub(super) const NO_CONVERSATION: &str = "Claude Code no longer has this conversation, so it can't be resumed.";
 
-/// The refusal when the transcript path a hook reported is reached through a link the file guard refuses (ADR 0008).
-pub(super) const LINKED_CONVERSATION: &str =
+/// The refusal when the transcript path a hook reported is reached through a link to a network location (ADR 0008).
+const LINK_TO_NETWORK: &str =
     "Marshell won't open this conversation: its file is reached through a link to a network location.";
+
+/// The refusal when the transcript path a hook reported is reached through a link the file guard refuses for any other
+/// reason: too many links, a loop, an unreadable link, a volume mount point.
+const LINK_NOT_FOLLOWED: &str =
+    "Marshell won't open this conversation: its file is reached through a link Marshell can't follow safely.";
+
+/// The sentence a Resume, Restart or "Open in system terminal" refuses with when the file guard refuses a link on the
+/// transcript's way, by why it refused (ruling 43 on #437).
+fn linked_conversation(why: super::files::LinkRefusal) -> &'static str {
+    match why {
+        super::files::LinkRefusal::Network => LINK_TO_NETWORK,
+        super::files::LinkRefusal::Other => LINK_NOT_FOLLOWED,
+    }
+}
 
 /// What a Resume or Restart starts.
 #[derive(Debug, PartialEq, Eq)]
@@ -1434,8 +1448,8 @@ impl Resume {
 /// had this one and Claude has lost it, or won't open it.
 /// - A recognised harness: `Resume::Fresh`, its plain command.
 /// - No row of the tab's agent, a row that fails the id and path check, or an own agent: `Resume::Last`.
-/// - The transcript path passes through a link the file guard refuses: `Err(LINKED_CONVERSATION)`, and nothing
-///   follows it.
+/// - The transcript path passes through a link the file guard refuses: `Err`, its sentence by why
+///   (`linked_conversation`), and nothing follows it.
 /// - The transcript (Codex's rollout, agy's `transcript_full.jsonl`) is a file: `Resume::Session(id)`.
 /// - Claude's transcript is missing and Marshell holds an archive of it: `Err`, the conversation is lost.
 /// - Claude's transcript is missing and there is no archive: the session never wrote anything (Claude may create
@@ -1472,8 +1486,8 @@ pub(super) fn resume_session(st: &AppState, tab: &str, agent: Option<&str>) -> R
     // The path came from a hook (ADR 0008): a link on its way that leads to a network share is refused before
     // `is_file` would follow it. Nothing starts in its place, not even a blank conversation: the refusal says why.
     let transcript = std::path::Path::new(&meta.transcript_path);
-    if super::links_refused(transcript) {
-        return Err(LINKED_CONVERSATION);
+    if let Some(why) = super::files::link_refusal(transcript) {
+        return Err(linked_conversation(why));
     }
     if transcript.is_file() {
         return Ok(Resume::Session(meta.session_id));
@@ -2241,10 +2255,14 @@ mod tests {
 
     /// The transcript path came from a hook: Resume, Restart and "Open in system terminal" look for the file only after
     /// the links on its way pass the file guard, so a folder that links to `\\host\share` never makes Windows connect
-    /// to that host. The chain here is one the guard refuses that Windows follows to a local folder (ADR 0008).
+    /// to that host. The chain here is one the guard refuses that Windows follows to a local folder (ADR 0008). It is
+    /// refused for its 45 hops, not for a network target, so the sentence is the one for any other link (ruling 43 on
+    /// #437).
     #[cfg(windows)]
     #[test]
     fn resume_session_never_follows_the_transcript_path_through_a_link_the_guard_refuses() {
+        const CANT_FOLLOW: &str =
+            "Marshell won't open this conversation: its file is reached through a link Marshell can't follow safely.";
         let home = tempfile::tempdir().unwrap();
         let work = tempfile::tempdir().unwrap();
         let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new());
@@ -2255,10 +2273,25 @@ mod tests {
         note_session(&st, "t1", "abc-1", &transcript);
         // Refused with its own reason, with or without a copy: never a blank conversation, and never `--continue`,
         // which could pick up another one.
-        assert_eq!(resume_session(&st, "t1", Some("claude")), Err(LINKED_CONVERSATION));
+        assert_eq!(resume_session(&st, "t1", Some("claude")), Err(CANT_FOLLOW));
         let meta = st.history().latest_for_tab("t1").unwrap();
         crate::history::archive::copy_bytes(home.path(), &meta, b"{}\n").unwrap();
-        assert_eq!(resume_session(&st, "t1", Some("claude")), Err(LINKED_CONVERSATION));
+        assert_eq!(resume_session(&st, "t1", Some("claude")), Err(CANT_FOLLOW));
+    }
+
+    /// Ruling 43 on #437: the sentence names a network location only when the refused link leads to one. Every other
+    /// refusal (too many links, a loop, an unreadable link, a volume mount point) says Marshell can't follow it safely.
+    #[test]
+    fn a_refused_link_is_refused_with_the_sentence_for_its_reason() {
+        use super::super::files::LinkRefusal;
+        assert_eq!(
+            linked_conversation(LinkRefusal::Network),
+            "Marshell won't open this conversation: its file is reached through a link to a network location."
+        );
+        assert_eq!(
+            linked_conversation(LinkRefusal::Other),
+            "Marshell won't open this conversation: its file is reached through a link Marshell can't follow safely."
+        );
     }
 
     #[test]
