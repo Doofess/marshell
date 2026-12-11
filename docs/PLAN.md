@@ -193,7 +193,7 @@ The full text is in the tooltip and the screen-reader label.
 
 | State | Glyph | Motion (reduced-motion) | Text (line 2 / screen reader) | Row treatment |
 |---|---|---|---|---|
-| Idle | Hollow circle | — | "Idle" | — |
+| Idle | None. The owner removed the hollow circle on 2026-12-11 (#495): no tab, agent or shell, draws a glyph for Idle, in the row, the rail, the all-terminals menu or the palette. The context ring stays where its percentage is known | — | "Idle" | — |
 | Working | The vendor mark itself moves, one loop per vendor, signed off in phase 0 (Claude's pixel critter walks: its legs step in alternate pairs while the body bobs a pixel; Codex turns steadily; Antigravity swims up like a jellyfish, the bell squeezing and the tentacles trailing; Copilot stays still while parts of its face flash dark, each on its own tempo; Cursor's cube stays still while the pointer cut out of it slides in, clicks and slides back; opencode steps; Amp's main arrow stays while the two secondary arrows are fired away one after another and slide back; Grok and Qwen turn back slowly; DeepSeek swims; own agents blink only the underscore, hard on and off); no glyph in the cluster | Mark stays still; the phrase and screen-reader label carry the state | "Running Bash" | — |
 | Needs you: permission | Filled rounded-square badge in the vendor's colour with a padlock (locked until you decide); "?" for a question | One bounce | "Wants to Run Bash" | 12% tint in the vendor's colour, reason line in full-contrast text, wait timer |
 | Needs you: question | Badge in the vendor's colour with "?" | One bounce | "Has a Question" | Same |
