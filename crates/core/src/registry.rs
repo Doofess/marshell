@@ -5615,7 +5615,7 @@ mod tests {
     fn reg_working_on_a() -> Registry {
         let reg = Registry::new();
         reg.reserve("a", relaunch("A"));
-        reg.update_live("a", |_| Some(working_on("Editing a.rs")));
+        reg.update_live("a", |_| Some(working_on("Editing File")));
         reg
     }
 
@@ -5745,7 +5745,7 @@ mod tests {
 
         assert!(reg.hold_done("a", done_with_recap("All done.")));
         let held = row(&reg, "a").live.unwrap();
-        assert_eq!((held.state, held.phrase.as_str()), (LiveState::Working, "Editing a.rs"));
+        assert_eq!((held.state, held.phrase.as_str()), (LiveState::Working, "Editing File"));
         assert_eq!(held.recap, None);
         assert!(!rx.has_changed().unwrap());
 
@@ -5835,7 +5835,7 @@ mod tests {
             Some(crate::agents::claude::status::fold_statusline(prev, &body, 2_000))
         });
         let held = row(&reg, "a").live.unwrap();
-        assert_eq!((held.state, held.phrase.as_str()), (LiveState::Working, "Editing a.rs"));
+        assert_eq!((held.state, held.phrase.as_str()), (LiveState::Working, "Editing File"));
         assert_eq!(held.context_pct, Some(42));
 
         reg.settle_done("a");
@@ -5885,7 +5885,7 @@ mod tests {
         let reg = reg_working_on_a();
         let old = generation_of(&reg, "a");
         let (_, new) = reg.begin_restart("a", SessionMode::Plan).unwrap();
-        reg.update_live("a", |_| Some(working_on("Editing a.rs")));
+        reg.update_live("a", |_| Some(working_on("Editing File")));
         let (old, new) = (from_process(old), from_process(new));
 
         assert!(!reg.hold_done(old, done_with_recap("Old.")));
@@ -5910,7 +5910,7 @@ mod tests {
             Some("New."),
             "the replaced process's event dropped no held Done"
         );
-        reg.update_live("a", |_| Some(working_on("Editing a.rs")));
+        reg.update_live("a", |_| Some(working_on("Editing File")));
         for ms in 1..=9 {
             reg.stuck_event(new, StuckSignal::Call("pwd".into()), ms);
         }
@@ -5935,7 +5935,7 @@ mod tests {
         assert!(reg.hold_done(old, done_with_recap("Old.")));
         let (_, new) = reg.begin_restart("a", SessionMode::Plan).unwrap();
         let new = from_process(new);
-        reg.update_live("a", |_| Some(working_on("Editing b.rs")));
+        reg.update_live("a", |_| Some(working_on("Editing File")));
         assert!(reg.hold_done(new, done_with_recap("New.")));
         let before = row(&reg, "a");
         reg.settle_done(old);
@@ -5953,7 +5953,7 @@ mod tests {
         assert!(reg.awaits_subagents_end(old));
         let (_, new) = reg.begin_restart("a", SessionMode::Plan).unwrap();
         let new = from_process(new);
-        reg.update_live("a", |_| Some(working_on("Editing b.rs")));
+        reg.update_live("a", |_| Some(working_on("Editing File")));
         stop_with_running_subagent(&reg);
         fold_claude_event(&reg, subagent_stop);
         assert!(reg.awaits_subagents_end(new));
