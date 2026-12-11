@@ -562,6 +562,10 @@ describe('the scout, live checker, merger, test runner and reviewer (#261)', () 
     const { body } = agents.merger;
     const step = body.split('\n').find((line) => line.includes('**Clean**'));
     assert.ok(step && /Why: .*shared one breaks tests.*SIM 0030/.test(step), "the Clean step and its one-line reason");
+    // A branch sent back (an abort or a keep reset) keeps its target: its builder is resumed there to rebuild.
+    assert.match(step, /only when step 3 left its merge commit: after an abort or a keep reset, go straight to Report/);
+    // git worktree list prints `locked` after the branch of an agent's worktree, so the match can't anchor at the end.
+    assert.ok(body.includes('the line with `[<branch>]`'));
     assert.ok(body.includes('`git worktree list`'));
     assert.ok(body.includes('`cargo clean --manifest-path "<path>/Cargo.toml"`'));
     assert.match(body, /"Removed[^\n]*error/);
