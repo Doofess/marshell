@@ -446,9 +446,16 @@ fn link_target_text(target: &std::path::Path) -> Result<String, LinkRefusal> {
 /// folder or file reached: what it is (`Entry`), or why it couldn't be read. A missing path is not a link; any
 /// other failure is asked once more, and a second one refuses. Nothing is asked past a refused target, and `read`
 /// must not follow links itself.
-fn links_refused_with(
+///
+/// A target that is a drive-letter path is also refused, as `Network`, when `drive_is_remote` says its drive is a
+/// network drive (a mapped `H:`): the link leaves this PC all the same, and what is kept there is never read, resumed
+/// or archived (the owner's ruling of 2026-12-11, #497). `drive_is_remote` is asked with the drive's upper-case
+/// letter, once per link whose target is a drive path, never for a relative target and never for the drive the path
+/// itself sits on.
+fn links_refused_on(
     path: &std::path::Path,
     read: &impl Fn(&std::path::Path) -> Result<Entry, Unread>,
+    drive_is_remote: &dyn Fn(char) -> bool,
 ) -> Option<LinkRefusal> {
     use std::collections::VecDeque;
     use std::ffi::OsString;
@@ -521,7 +528,11 @@ fn links_refused_with(
                             LinkRefusal::Other
                         });
                     }
-                    Ok(_) => {}
+                    Ok(text) => {
+                        if drive_letter_of(&text).is_some_and(drive_is_remote) {
+                            return Some(LinkRefusal::Network);
+                        }
+                    }
                     Err(why) => return Some(why),
                 }
                 // The target replaces the link: a relative one starts in the folder holding it.
@@ -535,15 +546,38 @@ fn links_refused_with(
     None
 }
 
-/// `links_refused_with` against the disk: `symlink_metadata` never follows, and a Windows junction
-/// counts as a link. A link `read_link` can't read is an error, so the path is refused. `Some` says why.
+/// The upper-case drive letter a link target (as `link_target_text` leaves it) starts with: `H` for `H:\x` and `h:/x`.
+/// `None` for a relative target, a rooted one and a drive-relative one (`H:x`, which `refused` turns away).
+fn drive_letter_of(text: &str) -> Option<char> {
+    match text.as_bytes() {
+        [letter, b':', b'\\' | b'/', ..] if letter.is_ascii_alphabetic() => Some(letter.to_ascii_uppercase() as char),
+        _ => None,
+    }
+}
+
+/// `links_refused_on` against the disk: `symlink_metadata` never follows, and a Windows junction
+/// counts as a link. A link `read_link` can't read is an error, so the path is refused. A target on a network drive is
+/// refused by the drive's type (`attachments::drive_is_remote`, which reads no share). `Some` says why.
 pub(crate) fn link_refusal(path: &std::path::Path) -> Option<LinkRefusal> {
-    links_refused_with(path, &|p| {
-        let kind = std::fs::symlink_metadata(p)
-            .map_err(|error| Unread { error, link: false })?
-            .file_type();
-        entry_of(kind.is_symlink(), || reparse_tag(p), || std::fs::read_link(p))
-    })
+    links_refused_on(
+        path,
+        &|p| {
+            let kind = std::fs::symlink_metadata(p)
+                .map_err(|error| Unread { error, link: false })?
+                .file_type();
+            entry_of(kind.is_symlink(), || reparse_tag(p), || std::fs::read_link(p))
+        },
+        &super::attachments::drive_is_remote,
+    )
+}
+
+/// `links_refused_on` for a test whose links lie on no network drive: the existing tests read no drive's type.
+#[cfg(test)]
+fn links_refused_with(
+    path: &std::path::Path,
+    read: &impl Fn(&std::path::Path) -> Result<Entry, Unread>,
+) -> Option<LinkRefusal> {
+    links_refused_on(path, read, &|_| false)
 }
 
 /// The reparse tag of `path`, read without following it. None when it can't be read, and off Windows.
@@ -2478,6 +2512,106 @@ mod tests {
         let (a, y) = (base().join("a"), base().join("x").join("y"));
         let deep = Links::new(&[(&a, r"C:\x"), (&y, r"\GLOBAL??\UNC\192.0.2.1\share")]);
         assert!(deep.refused(&a.join("y").join("z")));
+    }
+
+    /// The walk of `path` over a table of links, with `remote` standing in for "is this drive a network drive": a
+    /// mapped drive can't be made in a test (#497). It logs the letters it was asked about.
+    fn walk_with_remote(
+        path: &std::path::Path,
+        table: &[(&PathBuf, &str)],
+        remote: &[char],
+    ) -> (Option<LinkRefusal>, Vec<char>) {
+        let links = Links::new(table);
+        let asked = std::cell::RefCell::new(Vec::new());
+        let is_remote = |letter: char| {
+            asked.borrow_mut().push(letter);
+            remote.contains(&letter)
+        };
+        let why = links_refused_on(
+            path,
+            &|p: &std::path::Path| Ok(links.table.iter().find(|(l, _)| l == p).map(|(_, t)| t.clone()).into()),
+            &is_remote,
+        );
+        (why, asked.into_inner())
+    }
+
+    /// The owner's ruling of 2026-12-11 (#497): a link whose target is a drive-letter path on a mapped network drive is
+    /// refused as `Network`, in each form Windows stores a drive target in, so a conversation kept there is never
+    /// resumed or archived (the ruling of 2026-12-09).
+    #[cfg(windows)]
+    #[test]
+    fn a_link_to_a_folder_on_a_remote_drive_is_refused_as_network() {
+        let link = base().join("Users").join("me").join(".claude");
+        for target in [
+            r"H:\claude",
+            "H:/claude",
+            r"h:\claude",
+            r"\??\H:\claude",
+            r"\\?\H:\claude",
+            r"H:\",
+        ] {
+            let (why, _) = walk_with_remote(&link.join("projects").join("a.jsonl"), &[(&link, target)], &['H']);
+            assert_eq!(why, Some(LinkRefusal::Network), "{target:?}");
+        }
+    }
+
+    /// The walk asks about the drive of a target and no other: not the drive the link sits on, not a relative target,
+    /// and nothing is asked past a refused target.
+    #[cfg(windows)]
+    #[test]
+    fn only_a_drive_letter_target_asks_whether_its_drive_is_remote() {
+        let link = base().join("link");
+        let (why, asked) = walk_with_remote(&link, &[(&link, r"h:\x")], &['H']);
+        assert_eq!(why, Some(LinkRefusal::Network));
+        assert_eq!(asked, ['H'], "the drive letter is asked upper-case, once");
+        for target in ["sibling", r"..\sibling", r"sub\t"] {
+            let (why, asked) = walk_with_remote(&link, &[(&link, target)], &['C', 'H']);
+            assert_eq!(why, None, "{target:?}");
+            assert!(asked.is_empty(), "{target:?} asked {asked:?}");
+        }
+        // The path itself is no link, so the drive it sits on is never asked either.
+        let (why, asked) = walk_with_remote(&base().join("a").join("b"), &[], &['C']);
+        assert_eq!((why, asked), (None, Vec::new()));
+    }
+
+    /// A link to a folder on a local drive is followed, and the rest of the path is checked there.
+    #[cfg(windows)]
+    #[test]
+    fn a_link_to_a_folder_on_a_local_drive_is_still_followed() {
+        let link = base().join("a").join("link");
+        let real = PathBuf::from(r"D:\work\real");
+        let (why, asked) = walk_with_remote(&link.join("x.txt"), &[(&link, r"D:\work\real")], &['H']);
+        assert_eq!(why, None);
+        assert_eq!(asked, ['D']);
+        // Followed: a link further along on that drive is found.
+        let inner = real.join("inner");
+        let (why, _) = walk_with_remote(
+            &link.join("inner").join("x.txt"),
+            &[(&link, r"D:\work\real"), (&inner, r"\\192.0.2.1\share")],
+            &['H'],
+        );
+        assert_eq!(why, Some(LinkRefusal::Network));
+    }
+
+    /// The same holds for a link met later in the walk and for a chain of links, however the first hops lead there.
+    #[cfg(windows)]
+    #[test]
+    fn a_remote_drive_target_further_along_or_down_a_chain_is_refused_as_network() {
+        // Met later: the first link is to a local folder, and a link inside it leads to the remote drive.
+        let (a, inner) = (base().join("a"), PathBuf::from(r"D:\real\inner"));
+        let table = [(&a, r"D:\real"), (&inner, r"H:\claude")];
+        let (why, asked) = walk_with_remote(&a.join("inner").join("x"), &table, &['H']);
+        assert_eq!(why, Some(LinkRefusal::Network));
+        assert_eq!(asked, ['D', 'H']);
+        // A chain: a relative link, then a drive link to a local folder, then one to the remote drive.
+        let (proj_a, b) = (base().join("proj").join("a"), base().join("b"));
+        let d = PathBuf::from(r"D:\d");
+        let table = [(&proj_a, r"..\b"), (&b, r"D:\d"), (&d, r"H:\claude")];
+        let (why, _) = walk_with_remote(&proj_a.join("x"), &table, &['H']);
+        assert_eq!(why, Some(LinkRefusal::Network));
+        // The same chain, with nothing remote, is followed to its end.
+        let (why, _) = walk_with_remote(&proj_a.join("x"), &table, &[]);
+        assert_eq!(why, None);
     }
 
     /// The reason a link is refused, for the caller that tells the user why. A target read as a network path is
