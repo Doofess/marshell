@@ -118,6 +118,28 @@ impl Started {
     }
 }
 
+/// What the program a launched own agent's process starts with is, when it is a supported harness's (a preset that runs
+/// `codex`): that harness, whose hooks speak for the own agent while it runs (the owner's ruling of 2026-12-09 on #420),
+/// and the program's file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnHooks {
+    /// The supported harness's id: "claude", "codex" or "antigravity".
+    pub harness: String,
+    /// The file Marshell launched, whose version gates the harness's status (not the harness on PATH). None where it
+    /// wasn't searched for (a WSL distro's program).
+    pub program: Option<std::path::PathBuf>,
+}
+
+impl From<&str> for OwnHooks {
+    /// A harness's hooks, with no file known.
+    fn from(harness: &str) -> Self {
+        Self {
+            harness: harness.to_string(),
+            program: None,
+        }
+    }
+}
+
 /// How a row is named.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Naming {
@@ -351,7 +373,7 @@ pub struct Entry {
     /// The supported harness a launched own agent's program is (a preset that runs `codex`), read from the program its
     /// process was started with (`set_own_hooks`): its hooks speak for the own agent while that runs
     /// (`reporting_harness`; the owner's ruling of 2026-12-09 on #420). None for any other tab. Not serialized.
-    own_hooks: Option<String>,
+    own_hooks: Option<OwnHooks>,
     /// Where the shell side of the tab is: the launch directory, the shell's last report, or the directory the tab was
     /// restored in. The current directory unless a running harness reported its own. Not serialized.
     shell_dir: String,
@@ -514,9 +536,14 @@ impl Entry {
     /// for it then. None for any other row, and for this one once its own agent returned to its shell or another agent
     /// took its place.
     fn own_hooks_in_front(&self) -> Option<&str> {
+        self.own_in_front().map(|own| own.harness.as_str())
+    }
+
+    /// `own_hooks`, while the own agent the row was launched as runs in front.
+    fn own_in_front(&self) -> Option<&OwnHooks> {
         let harness = self.info.harness.as_deref();
         (self.launched_running() && harness.is_some() && harness == self.info.agent.as_deref())
-            .then_some(self.own_hooks.as_deref())
+            .then_some(self.own_hooks.as_ref())
             .flatten()
     }
 
@@ -1289,7 +1316,7 @@ impl Registry {
         script: Option<ScriptKind>,
         setup: Option<SetupResult>,
         naming: Naming,
-        own_hooks: Option<String>,
+        own_hooks: Option<OwnHooks>,
     ) -> u64 {
         // One critical section: the generation and the row.
         let mut state = self.state.lock().unwrap();
@@ -1302,10 +1329,11 @@ impl Registry {
     }
 
     /// Sets what the program the open tab's process `generation` starts with says of a launched own agent: the supported
-    /// harness it is (a preset that runs `codex`), whose hooks speak for the own agent while it runs, or None. Set for
-    /// every process the tab starts, from the program it really runs, never from another command `agents.json` lists:
-    /// a wrapper listed before `codex` is no preset that runs Codex. Not in the snapshot, so nothing is broadcast.
-    pub fn set_own_hooks(&self, tab_id: &str, generation: u64, own_hooks: Option<String>) {
+    /// harness it is (a preset that runs `codex`), whose hooks speak for the own agent while it runs, and its file, or
+    /// None. Set for every process the tab starts, from the program it really runs, never from another command
+    /// `agents.json` lists: a wrapper listed before `codex` is no preset that runs Codex. Not in the snapshot, so nothing
+    /// is broadcast.
+    pub fn set_own_hooks(&self, tab_id: &str, generation: u64, own_hooks: Option<OwnHooks>) {
         let mut state = self.state.lock().unwrap();
         if let Some(entry) = state
             .open
@@ -2893,6 +2921,15 @@ impl Registry {
         let state = self.state.lock().unwrap();
         let entry = state.open.iter().find(|e| e.info.tab_id == tab_id)?;
         entry.own_hooks_in_front().map(str::to_string)
+    }
+
+    /// The file the open tab's launched own agent runs, while it runs in front and its hooks are `agent`'s (a preset that
+    /// runs a Codex of its own): the program whose version gates that harness's status there, not the harness on PATH.
+    pub fn own_agent_program(&self, tab_id: &str, agent: &str) -> Option<std::path::PathBuf> {
+        let state = self.state.lock().unwrap();
+        let entry = state.open.iter().find(|e| e.info.tab_id == tab_id)?;
+        let own = entry.own_in_front().filter(|own| own.harness == agent)?;
+        own.program.clone()
     }
 
     /// Whether `agent`'s session `session_id` runs below the session of that harness the open tab follows (Claude Code's

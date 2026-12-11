@@ -595,11 +595,12 @@ async fn fold_live_with(
                 let roots = super::doctor_ext::windows_roots(&asker)?;
                 asker.0.mcp_names.name(&roots, project.as_deref(), &tool)
             });
-            (
-                asker.agent_version(&which, asker.agent_exe_of(&which).as_deref()),
-                None,
-                server,
-            )
+            // A launched own agent's own program (a preset that runs a Codex of its own), else the harness sessions run.
+            let exe = asker
+                .registry()
+                .own_agent_program(&tab_id, &which)
+                .or_else(|| asker.agent_exe_of(&which));
+            (asker.agent_version(&which, exe.as_deref()), None, server)
         }
     })
     .await

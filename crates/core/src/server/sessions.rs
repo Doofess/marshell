@@ -10,7 +10,7 @@ use crate::profiles::detect::{
     Program, ResumeTarget, agent_command, build_line, default_shell, line_argv, line_with_end, mode_args, resume_args,
 };
 use crate::pty::{FreezeError, Session, SpawnSpec};
-use crate::registry::{MarkRefusal, Naming, Relaunch, ResumeRefusal};
+use crate::registry::{MarkRefusal, Naming, OwnHooks, Relaunch, ResumeRefusal};
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -46,15 +46,24 @@ pub(super) fn own_agent_name(agents: &crate::agents::manifest::Agents, agent: &s
 }
 
 /// The supported harness whose hooks speak for the own agent `agent` (the owner's ruling of 2026-12-09 on #420): the one
-/// `program`, the program its process starts with, is (a preset that runs `codex`). Only that program counts, never
-/// another command `agents.json` lists for it: a wrapper listed before `codex` runs `codex exec` inside it, which is no
-/// preset that runs Codex. None for any other id, which has hooks of its own or none.
-fn own_agent_hooks(agents: &crate::agents::manifest::Agents, agent: &str, program: Option<&str>) -> Option<String> {
+/// `program`, the program word its process starts with and the file found for it, is (a preset that runs `codex`), with
+/// that file, whose version gates the harness's status. Only that program counts, never another command `agents.json`
+/// lists for it: a wrapper listed before `codex` runs `codex exec` inside it, which is no preset that runs Codex. None for
+/// any other id, which has hooks of its own or none.
+fn own_agent_hooks(
+    agents: &crate::agents::manifest::Agents,
+    agent: &str,
+    program: Option<&(String, Option<PathBuf>)>,
+) -> Option<OwnHooks> {
     if agent_display_name(agent).is_some() || agents.manifest(agent).is_none() {
         return None;
     }
-    let name = crate::profiles::detect::program_name(program?);
-    crate::profiles::detect::adapter_of_exe(&name).map(String::from)
+    let (word, file) = program?;
+    let harness = crate::profiles::detect::adapter_of_exe(&crate::profiles::detect::program_name(word))?;
+    Some(OwnHooks {
+        harness: harness.to_string(),
+        program: file.clone(),
+    })
 }
 
 /// The recognised harness `agent` names, if it does. One starts with its plain command: no mode, first prompt or resume.
@@ -149,8 +158,9 @@ pub(super) struct Resolved {
     pub(super) argv: Vec<String>,
     /// The agent's command line before the shell wrapper; the restart and resume bars show `bare_command`.
     pub(super) command: Option<String>,
-    /// The program word the agent's command line starts with (`program_command`). None for a plain shell.
-    program: Option<String>,
+    /// The program word the agent's command line starts with (`program_command`), and the file the search found for it
+    /// (`program_of`). None for a plain shell.
+    program: Option<(String, Option<PathBuf>)>,
     pub(super) env: Vec<(String, String)>,
     /// Variables the child must not inherit, on top of the session markers: a preset's.
     env_remove: Vec<String>,
@@ -266,10 +276,10 @@ pub(super) async fn resolve_with(
             let launch = preset.map(|id| preset_launch(st, id, p.family)).transpose()?;
             let program = match agent {
                 None => None,
-                Some(id) => Some(program_command(st, id, p.family == ShellFamily::Wsl, &p.env).await?),
+                Some(id) => Some(program_of(st, id, p.family == ShellFamily::Wsl, &p.env).await?),
             };
             let spec = agent
-                .zip(program.as_deref())
+                .zip(program.as_ref().map(|(word, _)| word.as_str()))
                 .map(|(id, c)| (id, Program::of_command(c)));
             let command = spec
                 .map(|(id, program)| {
@@ -368,11 +378,22 @@ pub(super) async fn program_command(
     wsl: bool,
     profile_env: &[(String, String)],
 ) -> Result<String, ApiError> {
+    program_of(st, id, wsl, profile_env).await.map(|(word, _)| word)
+}
+
+/// `program_command`, and the file the search found for a manifest agent's (None where nothing was searched for: a
+/// supported harness's fixed command, or a WSL distro's).
+async fn program_of(
+    st: &AppState,
+    id: &str,
+    wsl: bool,
+    profile_env: &[(String, String)],
+) -> Result<(String, Option<PathBuf>), ApiError> {
     let Some(m) = st.agents().manifest(id).cloned() else {
-        return Ok(agent_command(id).unwrap_or(id).to_string());
+        return Ok((agent_command(id).unwrap_or(id).to_string(), None));
     };
     if wsl {
-        return Ok(m.commands.first().cloned().unwrap_or_else(|| id.to_string()));
+        return Ok((m.commands.first().cloned().unwrap_or_else(|| id.to_string()), None));
     }
     let (finder, versions) = (st.agent_finder(profile_env), st.0.agent_versions.clone());
     let name = m.name.clone();
@@ -386,12 +407,12 @@ pub(super) async fn program_command(
     let found = tokio::task::spawn_blocking(move || {
         finder
             .find(&m, &|p| versions.get(p))
-            .map(|found| finder.launch_word(&found))
+            .map(|found| (finder.launch_word(&found), Some(found.path)))
     })
     .await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     match found {
-        Ok(word) => Ok(word),
+        Ok(program) => Ok(program),
         // A command by that name exists, but in a folder the table gives to another program, so "isn't on PATH" would
         // be wrong.
         Err(Missing::Rejected { path }) => Err((
@@ -720,7 +741,7 @@ async fn launch(
     // process alone (a new tab, a Resume, a Restart, after `agents.json` changed).
     let hooks = agent
         .as_deref()
-        .and_then(|a| own_agent_hooks(&st.agents(), a, run.program.as_deref()));
+        .and_then(|a| own_agent_hooks(&st.agents(), a, run.program.as_ref()));
     st.0.registry.set_own_hooks(tab_id, generation, hooks);
     spawn_into_map(
         st, tab_id, generation, run, agent, cwd, size, scheme, record, elevated, true,

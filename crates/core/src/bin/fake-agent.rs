@@ -39,6 +39,8 @@
 //!                                  "accept-redrawn", draw the prompt again on the accept key, then answer <state>
 //!                                  (running the line on "accepted"), and log an abort key as "abort"
 //!   ssh-marshell-test <ssh args>   a copy under that name stands in for `ssh` (see `fake_ssh`)
+//!   codex-versioned-marshell-test --version  a copy under that name prints "codex-cli 0.163.0", as a preset's own
+//!                                  Codex program would; any other copy prints nothing for `--version`
 //!   fake-agent hidden <program> <args>  run <program> on a console of its own with no window (Windows'
 //!                                  CREATE_NO_WINDOW), as `Start-Process` runs one in another window; wait for it
 //!   fake-agent mcp <mode>        an MCP server over stdio, as the Doctor's probe meets it: ok (a banner line, a
@@ -443,6 +445,17 @@ fn main() {
         .is_some_and(|stem| stem == "ssh-marshell-test")
     {
         return fake_ssh(&args, &mut out);
+    }
+    // A copy under this name stands in for a preset's own Codex program, which answers `--version` as Codex does. Every
+    // other copy prints nothing for it, as tests of an unreadable version need.
+    if args == ["--version"]
+        && me
+            .as_deref()
+            .and_then(|p| p.file_stem())
+            .is_some_and(|stem| stem == "codex-versioned-marshell-test")
+    {
+        writeln!(out, "codex-cli 0.163.0").unwrap();
+        return;
     }
     match args.first().map(String::as_str) {
         Some("print") => writeln!(out, "{}", args[1..].join(" ")).unwrap(),
