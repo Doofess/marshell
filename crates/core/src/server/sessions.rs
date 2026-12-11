@@ -1635,7 +1635,7 @@ pub(super) async fn resume_session_blocking(
 ) -> Result<Resume, String> {
     let (st, tab, agent) = (st.clone(), tab.to_string(), agent.map(str::to_string));
     match tokio::task::spawn_blocking(move || resume_session(&st, ask, &tab, agent.as_deref())).await {
-        Ok(result) => result.map_err(String::from),
+        Ok(result) => result,
         Err(err) => Err(err.to_string()),
     }
 }

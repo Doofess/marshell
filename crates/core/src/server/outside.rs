@@ -114,7 +114,7 @@ fn tab_plan(st: &AppState, info: &SessionInfo, purpose: Purpose, ask: Ask) -> Re
     if let Some(reason) = no_resume(st, &agent) {
         return Err(reason);
     }
-    let resume = resume_session(st, ask, &info.tab_id, Some(&agent)).map_err(String::from)?;
+    let resume = resume_session(st, ask, &info.tab_id, Some(&agent))?;
     Ok(Plan {
         agent,
         cwd: info.cwd.clone(),
