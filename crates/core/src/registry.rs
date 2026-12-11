@@ -4678,6 +4678,80 @@ mod tests {
         assert_eq!(blank(&reg), (None, None, None, None));
     }
 
+    /// A tab launched as the own agent "stand-in", whose program is `hooks`'s (a preset that runs it), named by Marshell.
+    fn own_agent_row(reg: &Registry, hooks: &str) -> u64 {
+        let launched = Relaunch {
+            agent: Some("stand-in".into()),
+            ..relaunch("Stand in")
+        };
+        let naming = Naming::Follows {
+            shell: "PowerShell 7".into(),
+            own: Some("Stand in".into()),
+        };
+        reg.reserve_script("a", launched, None, None, naming, Some(hooks.into()))
+    }
+
+    /// A report of `agent`'s, from tab "a", naming no session.
+    fn report_of(agent: &str) -> Reporter<'_> {
+        Reporter {
+            tab_id: "a",
+            generation: None,
+            agent: Some(agent),
+            session: None,
+        }
+    }
+
+    /// The owner's rulings of 2026-12-09 and 2026-12-11 on #420: an own agent whose program is Claude Code's gets what
+    /// Claude Code's hooks give a row launched as Claude Code: its subagent count, its wait for them and its held Done,
+    /// under the own agent's harness and name.
+    #[test]
+    fn an_own_agent_running_claude_codes_program_counts_and_waits_for_its_subagents_and_holds_its_done() {
+        use crate::agents::claude::status::WAITING_PHRASE;
+        let reg = Registry::new();
+        own_agent_row(&reg, "claude");
+        let by = report_of("claude");
+        reg.update_live(by, |_| Some(live(LiveState::Working)));
+
+        reg.update_subagents(
+            by,
+            &serde_json::json!({ "hook_event_name": "SubagentStart", "agent_id": "x" }),
+        );
+        let counted = row(&reg, "a").live.map(|l| l.subagents);
+        reg.follow_subagent_wait(
+            by,
+            &serde_json::json!({
+                "hook_event_name": "Stop",
+                "background_tasks": [{ "type": "subagent", "status": "running", "id": "x" }],
+            }),
+        );
+        let waiting = row(&reg, "a").live.map(|l| l.phrase);
+        let held = reg.hold_done(by, live(LiveState::Done));
+
+        assert_eq!(harness(&reg, "a"), (Some("stand-in".into()), "Stand in".into()));
+        assert_eq!(counted, Some(1), "update_subagents");
+        assert_eq!(waiting.as_deref(), Some(WAITING_PHRASE), "follow_subagent_wait");
+        assert!(held, "hold_done");
+    }
+
+    /// An own agent whose program is Antigravity's gets the prompt Antigravity's status line says it shows in its
+    /// terminal, and a hook event that says it went on takes it away (the owner's ruling of 2026-12-11 on #420).
+    #[test]
+    fn an_own_agent_running_antigravitys_program_shows_and_drops_its_terminal_prompt() {
+        let reg = Registry::new();
+        own_agent_row(&reg, "antigravity");
+        let by = report_of("antigravity");
+        reg.update_live(by, |_| Some(live(LiveState::Working)));
+
+        reg.agent_prompt(by, true);
+        let shown = reg.agent_prompt_showing("a");
+        reg.agent_prompt(by, false);
+        let dropped = !reg.agent_prompt_showing("a");
+
+        assert_eq!(harness(&reg, "a"), (Some("stand-in".into()), "Stand in".into()));
+        assert!(shown, "agent_prompt");
+        assert!(dropped, "agent_prompt(false)");
+    }
+
     /// A harness's end takes the status it reported, whether its hooks or the watcher named it in the shell: a status
     /// left behind would still ask for permission after it left. The watcher then sees the process go.
     #[test]
