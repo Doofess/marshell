@@ -486,9 +486,13 @@ fn links_refused_with(
             Part::Name(name) => {
                 current.push(name);
                 // A failed read is asked once more: a share can drop one read and serve the next.
+                // The entry stays known to be a link if either read found it so.
                 let read_twice = read(&current).or_else(|first| match first.error.kind() {
                     std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => Err(first),
-                    _ => read(&current),
+                    _ => read(&current).map_err(|second| Unread {
+                        link: first.link || second.link,
+                        ..second
+                    }),
                 });
                 let target = match read_twice {
                     Ok(Entry::Plain) => continue,
@@ -545,42 +549,28 @@ pub(crate) fn link_refusal(path: &std::path::Path) -> Option<LinkRefusal> {
 /// The reparse tag of `path`, read without following it. None when it can't be read, and off Windows.
 #[cfg(windows)]
 fn reparse_tag(path: &std::path::Path) -> Option<u32> {
-    use std::os::windows::ffi::OsStrExt;
-    use std::os::windows::io::{FromRawHandle, OwnedHandle, RawHandle};
-    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
-        CreateFileW, FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-        FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileAttributeTagInfo,
-        GetFileInformationByHandleEx, OPEN_EXISTING,
+        FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FileAttributeTagInfo,
+        GetFileInformationByHandleEx,
     };
 
-    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
-    // SAFETY: `wide` is NUL-terminated and outlives the call; the security attributes and template are null. The
-    // flags open the link itself (never its target) and ask for its attributes only.
-    let handle = unsafe {
-        CreateFileW(
-            wide.as_ptr(),
-            FILE_READ_ATTRIBUTES,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            std::ptr::null(),
-            OPEN_EXISTING,
-            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-            std::ptr::null_mut(),
-        )
-    };
-    if handle == INVALID_HANDLE_VALUE {
-        return None;
-    }
-    // SAFETY: a valid handle nothing else owns; it is closed when `owned` drops.
-    let owned = unsafe { OwnedHandle::from_raw_handle(handle as RawHandle) };
+    // Opened through std, which prefixes a path too long for the plain form. The flags open the link itself (never
+    // its target), and no access is asked for, only the attributes below.
+    let file = std::fs::OpenOptions::new()
+        .access_mode(0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .ok()?;
     let mut info = FILE_ATTRIBUTE_TAG_INFO {
         FileAttributes: 0,
         ReparseTag: 0,
     };
-    // SAFETY: the handle is valid, and `info` is a local of the size the call is given.
+    // SAFETY: the handle is valid for as long as `file` is, and `info` is a local of the size the call is given.
     let read = unsafe {
         GetFileInformationByHandleEx(
-            std::os::windows::io::AsRawHandle::as_raw_handle(&owned) as _,
+            file.as_raw_handle() as _,
             FileAttributeTagInfo,
             (&mut info as *mut FILE_ATTRIBUTE_TAG_INFO).cast(),
             std::mem::size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
@@ -603,7 +593,13 @@ fn linux_link_in_distro(path: &std::path::Path) -> Option<LinkRefusal> {
     let text = path.to_str()?;
     let distro = wsl_distro(text)?;
     // `wsl_distro` has checked the shape: two separators, the server, the distro, then the Linux path.
-    let rest = text.split(['\\', '/']).skip(4).filter(|part| !part.is_empty());
+    let names = || text.split(['\\', '/']).skip(3).filter(|part| !part.is_empty());
+    // Windows drops a trailing dot from a name and a trailing space from the link's own, so the text kept here may not
+    // be the name it checked. Such a path names no Linux path: the walk refuses it as it does any other.
+    if names().any(|part| part.ends_with(['.', ' '])) {
+        return None;
+    }
+    let rest = names().skip(1);
     let mut linux = String::new();
     for part in rest {
         linux.push('/');
@@ -2754,6 +2750,81 @@ mod tests {
         std::fs::write(&file, "x").unwrap();
         assert!(matches!(reparse_tag(&file), None | Some(0)));
         assert_eq!(reparse_tag(&tmp.path().join("missing")), None);
+    }
+
+    /// A junction at `link` to `target`, made with `mklink /J` so its tag is always the mount point's.
+    #[cfg(windows)]
+    fn junction(target: &std::path::Path, link: &std::path::Path) {
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .is_ok_and(|o| o.status.success());
+        assert!(made, "mklink /J {link:?}");
+    }
+
+    /// The reader reads a real tag: a junction in a temp folder is `IO_REPARSE_TAG_MOUNT_POINT` (#490).
+    #[cfg(windows)]
+    #[test]
+    fn the_tag_of_a_junction_is_the_mount_point_tag() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (target, link) = (tmp.path().join("target"), tmp.path().join("link"));
+        std::fs::create_dir(&target).unwrap();
+        junction(&target, &link);
+        assert_eq!(reparse_tag(&link), Some(0xA000_0003));
+    }
+
+    /// A path past the old 260-character limit reads its tag too: the reader opens it through std, which prefixes it.
+    #[cfg(windows)]
+    #[test]
+    fn the_tag_of_a_junction_at_a_long_path_is_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (target, short) = (tmp.path().join("target"), tmp.path().join("short"));
+        std::fs::create_dir(&target).unwrap();
+        junction(&target, &short);
+        let mut deep = tmp.path().to_path_buf();
+        for _ in 0..6 {
+            deep.push("d".repeat(50));
+        }
+        std::fs::create_dir_all(&deep).unwrap();
+        // `cmd` can't make a link at a path this long, so the junction is made short and moved.
+        let link = deep.join("link");
+        std::fs::rename(&short, &link).unwrap();
+        assert!(link.as_os_str().len() > 300, "{}", link.as_os_str().len());
+        assert_eq!(reparse_tag(&link), Some(0xA000_0003));
+    }
+
+    /// Windows drops a trailing dot from a component, and a trailing space from the link's own name, so the text the
+    /// walk kept isn't the name Windows checked: no Linux path is named for it (#490).
+    #[test]
+    fn a_linux_link_whose_path_has_a_name_windows_would_normalise_is_not_named() {
+        for path in [
+            r"\\wsl.localhost\Ubuntu\home\me\.claude.\projects\x.jsonl",
+            r"\\wsl.localhost\Ubuntu\home\me.\link",
+            r"\\wsl.localhost\Ubuntu\home\link.",
+            r"\\wsl.localhost\Ubuntu\home\link ",
+            r"\\wsl.localhost\Ubuntu.\home\link",
+            r"\\wsl$\Ubuntu \home\link",
+        ] {
+            assert_eq!(linux_link_in_distro(std::path::Path::new(path)), None, "{path}");
+        }
+    }
+
+    /// A link found by the first read whose retry fails before it knows that: the entry was still known to be a link.
+    #[test]
+    fn a_retry_that_fails_earlier_than_the_first_read_still_knows_the_entry_is_a_link() {
+        let p = base().join("a").join("link");
+        let calls = std::cell::Cell::new(0);
+        let read = |_: &std::path::Path| {
+            calls.set(calls.get() + 1);
+            Err(unread(
+                std::io::Error::from_raw_os_error(if calls.get() == 1 { 1 } else { 64 }),
+                calls.get() == 1,
+            ))
+        };
+        assert_eq!(links_refused_with(&p, &read), Some(LinkRefusal::Other));
+        assert_eq!(calls.get(), 2);
     }
 
     #[test]
