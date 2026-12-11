@@ -767,7 +767,7 @@ mod tests {
         let refuses = |path: &Path| path == deep;
         let fake = Fake::new(&refuses, &[]);
         assert_eq!(with_fake(&fake, |guard| repo_root_with(&deep, guard)), None);
-        assert_eq!(fake.asked(), [deep.clone()]);
+        assert_eq!(fake.asked(), std::slice::from_ref(&deep));
     }
 
     #[test]
