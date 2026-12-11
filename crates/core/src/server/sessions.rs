@@ -2282,88 +2282,38 @@ mod tests {
         );
     }
 
-    /// A fake WSL distro for the Linux-link tests: `NoSuchDistro6k`, a name no real distro has, whose
-    /// `/home/me/.claude` is a Linux link (a dotfiles `~/.claude`). The fake guard stops at it and passes every other
-    /// path to the real walk, which never sees the distro's share.
-    mod linux_link {
-        use crate::history::follow::{DistroAsk, Links};
-        use crate::server::files::LinkRefusal;
-        use std::path::Path;
-        use std::sync::Mutex;
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
-        pub(super) const DISTRO: &str = "NoSuchDistro6k";
-        pub(super) const TRANSCRIPT: &str = "/home/me/.claude/projects/-home-me-proj/abc-1.jsonl";
-
-        /// Where the link leads, as the fake distro says: a local folder seen through `/mnt/<drive>`.
-        pub(super) static TARGET: Mutex<Option<String>> = Mutex::new(None);
-        /// How many times the fake distro was asked where the link leads.
-        pub(super) static ASKED: AtomicUsize = AtomicUsize::new(0);
-
-        fn walk(path: &Path) -> Option<LinkRefusal> {
-            if crate::wsl::share_distro(path.to_str()?).is_some() {
-                let linux = crate::wsl::share_to_linux(path)?;
-                return linux.starts_with("/home/me/.claude/").then(|| LinkRefusal::LinuxLink {
-                    distro: DISTRO.into(),
-                    path: "/home/me/.claude".into(),
-                });
-            }
-            crate::server::files::link_refusal(path)
-        }
-
-        fn readlink(_: &str, path: &str) -> Option<String> {
-            ASKED.fetch_add(1, Ordering::SeqCst);
-            (path == "/home/me/.claude").then(|| format!("{}\n", TARGET.lock().unwrap().clone().unwrap()))
-        }
-
-        pub(super) fn links() -> Links {
-            Links {
-                walk,
-                drive_is_remote: |_| false,
-                ask: DistroAsk {
-                    installed: || vec![DISTRO.into()],
-                    readlink,
-                    fstype: |_, _| Some("ext4\n".into()),
-                },
-            }
-        }
-
-        /// `folder` as the distro sees it through `/mnt/<drive>`.
-        pub(super) fn through_mnt(folder: &Path) -> String {
-            let text = folder.to_str().unwrap();
-            let (drive, rest) = text.split_once(":\\").unwrap();
-            format!("/mnt/{}/{}", drive.to_ascii_lowercase(), rest.replace('\\', "/"))
-        }
-    }
-
     /// Ruling 2 and 3 of 2026-12-11 on #437: a WSL tab's `~/.claude` that is a Linux link (dotfiles) resumes by id.
     /// Resume, Restart and "Open in system terminal" start the distro anyway, so they ask it where the link leads, and
-    /// the file is looked for there.
+    /// the file is looked for there. Anything that may not ask refuses the link as one Marshell can't follow.
     #[test]
     fn resume_session_follows_a_linux_link_its_distro_names() {
-        use std::sync::atomic::Ordering;
+        use crate::history::follow::fake;
+        const CANT_FOLLOW: &str =
+            "Marshell won't open this conversation: its file is reached through a link Marshell can't follow safely.";
         let home = tempfile::tempdir().unwrap();
         let work = tempfile::tempdir().unwrap();
         let dotfiles = work.path().join("dotfiles").join("claude");
-        let file = dotfiles.join("projects").join("-home-me-proj").join("abc-1.jsonl");
+        let file = dotfiles.join("projects").join("-home-resumer-proj").join("abc-1.jsonl");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, "{}\n").unwrap();
-        *linux_link::TARGET.lock().unwrap() = Some(linux_link::through_mnt(&dotfiles));
-        let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new())
-            .with_links(linux_link::links());
+        fake::link_to("resumer", &dotfiles);
+        let st =
+            AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new()).with_links(fake::links());
         let body = serde_json::json!({
             "hook_event_name": "SessionStart",
             "session_id": "abc-1",
-            "transcript_path": linux_link::TRANSCRIPT,
-            "cwd": "/home/me/proj",
+            "transcript_path": fake::transcript("resumer", "abc-1"),
+            "cwd": "/home/resumer/proj",
         });
         st.history()
-            .note_event("claude", "t1", None, &body, 1, Some(linux_link::DISTRO));
+            .note_event("claude", "t1", None, &body, 1, Some(fake::DISTRO));
+        assert_eq!(resume_session(&st, Ask::Never, "t1", Some("claude")), Err(CANT_FOLLOW));
+        assert_eq!(fake::asked("resumer"), 0);
         assert_eq!(
             resume_session(&st, Ask::Distro, "t1", Some("claude")),
             Ok(Resume::Session("abc-1".into()))
         );
-        assert_eq!(linux_link::ASKED.load(Ordering::SeqCst), 1);
+        assert_eq!(fake::asked("resumer"), 1);
     }
 
     /// The transcript path came from a hook: Resume, Restart and "Open in system terminal" look for the file only after

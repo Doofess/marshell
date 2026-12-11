@@ -486,4 +486,84 @@ mod tests {
             "cd '/a b' && claude"
         );
     }
+
+    /// Ruling 3 of 2026-12-11 on #437: showing or copying a command starts nothing, so the resume command (copied, or
+    /// the bars' `for=resume` and `for=restart`) never asks a WSL distro where a Linux link on the transcript's way
+    /// leads. It refuses such a link as one Marshell can't follow, and never runs `wsl.exe` to find out.
+    #[tokio::test]
+    async fn the_resume_command_never_asks_a_distro_about_a_linux_link() {
+        use crate::history::follow::fake;
+        use marshell_protocol::api::{LayoutDoc, SavedTab};
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let dotfiles = work.path().join("dotfiles");
+        std::fs::create_dir_all(dotfiles.join("projects").join("-home-commander-proj")).unwrap();
+        std::fs::write(
+            dotfiles
+                .join("projects")
+                .join("-home-commander-proj")
+                .join("abc-1.jsonl"),
+            "{}\n",
+        )
+        .unwrap();
+        fake::link_to("commander", &dotfiles);
+        // An Ended Claude tab, as the last run left it.
+        let tab = SavedTab {
+            tab_id: "t1".into(),
+            name: "Claude Code".into(),
+            agent: Some("claude".into()),
+            profile_id: "ps".into(),
+            cwd: work.path().to_string_lossy().into_owned(),
+            current_dir: None,
+            mode: None,
+            muted: false,
+            elevated: false,
+            preset: None,
+            harness: None,
+            named: None,
+        };
+        let layout = LayoutDoc {
+            tabs: vec![tab],
+            ..Default::default()
+        };
+        crate::layout::save(home.path(), &layout).unwrap();
+        let st = AppState::new(
+            "t".into(),
+            1,
+            Vec::new(),
+            home.path().to_path_buf(),
+            vec![profile("ps", ShellFamily::PowerShell, &["pwsh.exe"])],
+        )
+        .with_links(fake::never_asked());
+        let body = serde_json::json!({
+            "hook_event_name": "SessionStart",
+            "session_id": "abc-1",
+            "transcript_path": fake::transcript("commander", "abc-1"),
+            "cwd": "/home/commander/proj",
+        });
+        st.history()
+            .note_event("claude", "t1", None, &body, 1, Some(fake::DISTRO));
+        for (purpose, mode) in [
+            (None, None),
+            (Some(CommandPurpose::Resume), None),
+            (Some(CommandPurpose::Restart), Some(SessionMode::Manual)),
+        ] {
+            let query = CommandQuery { purpose, mode };
+            let resp = tab_resume_command(State(st.clone()), Path("t1".into()), Query(query)).await;
+            let status = resp.status();
+            let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            assert_eq!(
+                (status, String::from_utf8_lossy(&body).into_owned()),
+                (
+                    StatusCode::CONFLICT,
+                    serde_json::json!({
+                        "reason": "Marshell won't open this conversation: its file is reached through a link \
+                                   Marshell can't follow safely."
+                    })
+                    .to_string()
+                ),
+            );
+        }
+        assert_eq!(fake::asked("commander"), 0);
+    }
 }

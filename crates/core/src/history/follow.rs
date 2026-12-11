@@ -158,6 +158,91 @@ fn one_word(answer: &str) -> Option<String> {
     (!word.is_empty() && !word.chars().any(|c| c.is_whitespace() || c.is_control())).then(|| word.to_string())
 }
 
+/// A fake WSL distro for the crate's tests of what follows a transcript path: `NoSuchDistro6k`, a name no real distro
+/// has, in which each `/home/<user>/.claude` is a Linux link (a dotfiles `~/.claude`) to the local folder `link_to`
+/// names, seen through `/mnt/<drive>`. The fake guard stops at such a link and passes every other path to the real
+/// walk, which never sees the distro's share. Each test takes its own user, so tests that run at once don't share one.
+#[cfg(test)]
+pub(crate) mod fake {
+    use super::{DistroAsk, Links};
+    use crate::server::files::LinkRefusal;
+    use std::collections::BTreeMap;
+    use std::path::Path;
+    use std::sync::Mutex;
+
+    pub(crate) const DISTRO: &str = "NoSuchDistro6k";
+
+    /// Where each user's link leads, as the distro says, by the link's path.
+    static TARGETS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+    /// How many times the distro was asked where each link leads.
+    static ASKED: Mutex<BTreeMap<String, usize>> = Mutex::new(BTreeMap::new());
+
+    fn link_of(user: &str) -> String {
+        format!("/home/{user}/.claude")
+    }
+
+    /// Makes `user`'s `~/.claude` a link to `folder`, a local folder.
+    pub(crate) fn link_to(user: &str, folder: &Path) {
+        let text = folder.to_str().unwrap();
+        let (drive, rest) = text.split_once(":\\").unwrap();
+        let target = format!("/mnt/{}/{}", drive.to_ascii_lowercase(), rest.replace('\\', "/"));
+        TARGETS.lock().unwrap().insert(link_of(user), target);
+    }
+
+    /// How many times the distro was asked where `user`'s link leads.
+    pub(crate) fn asked(user: &str) -> usize {
+        ASKED.lock().unwrap().get(&link_of(user)).copied().unwrap_or(0)
+    }
+
+    /// The Linux path a Claude hook in the distro reports for `user`'s conversation `id`.
+    pub(crate) fn transcript(user: &str, id: &str) -> String {
+        format!("{}/projects/-home-{user}-proj/{id}.jsonl", link_of(user))
+    }
+
+    fn walk(path: &Path) -> Option<LinkRefusal> {
+        if crate::wsl::share_distro(path.to_str()?).is_some() {
+            let linux = crate::wsl::share_to_linux(path)?;
+            let user = linux.strip_prefix("/home/")?.split('/').next()?;
+            let link = link_of(user);
+            return linux.starts_with(&format!("{link}/")).then(|| LinkRefusal::LinuxLink {
+                distro: DISTRO.into(),
+                path: link,
+            });
+        }
+        crate::server::files::link_refusal(path)
+    }
+
+    fn readlink(_: &str, link: &str) -> Option<String> {
+        *ASKED.lock().unwrap().entry(link.to_string()).or_default() += 1;
+        TARGETS.lock().unwrap().get(link).map(|target| format!("{target}\n"))
+    }
+
+    /// The fake distro, which answers.
+    pub(crate) fn links() -> Links {
+        Links {
+            walk,
+            drive_is_remote: |_| false,
+            ask: DistroAsk {
+                installed: || vec![DISTRO.into()],
+                readlink,
+                fstype: |_, _| Some("ext4\n".into()),
+            },
+        }
+    }
+
+    /// The fake distro, for a test that it is never asked: asking it panics.
+    pub(crate) fn never_asked() -> Links {
+        Links {
+            ask: DistroAsk {
+                installed: || panic!("the distro was asked"),
+                readlink: |_, _| panic!("the distro was asked"),
+                fstype: |_, _| panic!("the distro was asked"),
+            },
+            ..links()
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
