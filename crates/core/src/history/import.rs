@@ -143,6 +143,25 @@ impl Importer {
         timing: Timing,
         max_source: u64,
     ) -> Arc<Importer> {
+        Self::start_walked(
+            history,
+            roots,
+            on,
+            timing,
+            max_source,
+            crate::server::files::link_refusal,
+        )
+    }
+
+    /// Like `start_capped`, with the file guard's walk of each source path given (tests swap it).
+    fn start_walked(
+        history: Arc<History>,
+        roots: ImportRoots,
+        on: bool,
+        timing: Timing,
+        max_source: u64,
+        walk: fn(&Path) -> Option<crate::server::files::LinkRefusal>,
+    ) -> Arc<Importer> {
         let (tx, rx) = std::sync::mpsc::channel();
         let shared = Arc::new(Shared {
             on: AtomicBool::new(on),
@@ -180,6 +199,7 @@ impl Importer {
             missing_logged: HashSet::new(),
             first_run,
             max_source,
+            walk,
         };
         let thread = std::thread::Builder::new()
             .name("history-import".into())
@@ -256,6 +276,14 @@ fn failed_in_the_system(err: &anyhow::Error) -> bool {
         .any(|io| io.raw_os_error().is_some())
 }
 
+/// True when the file guard refused the source because a folder on its way couldn't be read, twice: unlike a link it
+/// won't follow, that may answer on a later scan (review Important 3 on #437).
+fn folder_unread(err: &anyhow::Error) -> bool {
+    err.chain()
+        .filter_map(|cause| cause.downcast_ref::<archive::SourceRefused>())
+        .any(|refused| refused.why == crate::server::files::LinkRefusal::UnreadableFolder)
+}
+
 /// What reading a source file's text decided.
 enum Prepared {
     /// Copy it with this meta.
@@ -282,6 +310,8 @@ struct Worker {
     first_run: bool,
     /// The most a source file may be, plain or decoded; a larger one is skipped.
     max_source: u64,
+    /// The file guard's walk of a source path before it is opened.
+    walk: fn(&Path) -> Option<crate::server::files::LinkRefusal>,
 }
 
 impl Worker {
@@ -466,10 +496,11 @@ impl Worker {
             self.shared.at_gate.store(true, Ordering::SeqCst);
             drop(self.shared.gate.lock().unwrap());
         }
-        let bytes = match archive::read_source_capped(path, self.max_source) {
+        let bytes = match archive::read_source_walked(path, self.max_source, self.walk) {
             Ok(bytes) => bytes,
-            // The system could not open or read it (a lock, a vanished file): try again after the next rescan.
-            Err(err) if failed_in_the_system(&err) => {
+            // The system could not open or read it (a lock, a vanished file), or a folder on its way couldn't be read
+            // (a share that dropped the read): try again after the next rescan.
+            Err(err) if failed_in_the_system(&err) || folder_unread(&err) => {
                 tracing::warn!("history import: could not read {}: {err:#}", path.display());
                 self.retry_later(path, size);
                 return;
@@ -1337,6 +1368,67 @@ mod tests {
         wait_for("the copy after the size changed", || {
             rig.archived("claude", CLAUDE_A) == Some(smaller.clone())
         });
+        drop(importer);
+    }
+
+    /// How many times `unreadable_once` was asked.
+    static WALKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    /// The file guard's walk, but the first path it is asked about has a folder on its way that couldn't be read.
+    fn unreadable_once(path: &Path) -> Option<crate::server::files::LinkRefusal> {
+        if WALKED.fetch_add(1, Ordering::SeqCst) == 0 {
+            return Some(crate::server::files::LinkRefusal::UnreadableFolder);
+        }
+        crate::server::files::link_refusal(path)
+    }
+
+    /// The review's Important 3 on `d13f2709`: a folder on the way that couldn't be read (a share that dropped the
+    /// read) may answer on a later scan, so the file is tried again, not recorded at its size and dropped for good.
+    #[test]
+    fn a_file_behind_a_folder_that_couldnt_be_read_is_tried_again() {
+        let rig = rig();
+        write_claude(&rig, CLAUDE_A, "cli", "2026-10-20T09:00:00.000Z");
+        let importer = Importer::start_walked(
+            rig.history.clone(),
+            rig.roots(),
+            true,
+            FAST,
+            archive::MAX_DECODED_BYTES,
+            unreadable_once,
+        );
+        wait_for("the copy once the folder answered", || {
+            rig.archived("claude", CLAUDE_A).is_some()
+        });
+        assert!(WALKED.load(Ordering::SeqCst) >= 2);
+        drop(importer);
+    }
+
+    fn a_link_to_a_network_location(_: &Path) -> Option<crate::server::files::LinkRefusal> {
+        Some(crate::server::files::LinkRefusal::Network)
+    }
+
+    /// Every other refusal of the file guard is as final as an over-cap file: the file is recorded at its size and
+    /// looked at again only when its size changes.
+    #[test]
+    fn a_file_behind_a_refused_link_is_recorded_and_not_read_again() {
+        let rig = rig();
+        let path = write_claude(&rig, CLAUDE_A, "cli", "2026-10-20T09:00:00.000Z");
+        let importer = Importer::start_walked(
+            rig.history.clone(),
+            rig.roots(),
+            true,
+            FAST,
+            archive::MAX_DECODED_BYTES,
+            a_link_to_a_network_location,
+        );
+        wait_for("the refused file to be recorded", || rig.recorded(&path).is_some());
+        let recorded = rig.recorded(&path).unwrap();
+        assert_eq!(
+            (recorded.size, recorded.session_id.as_str()),
+            (std::fs::metadata(&path).unwrap().len(), "")
+        );
+        std::thread::sleep(FAST.rescan * 3);
+        assert!(rig.archived("claude", CLAUDE_A).is_none());
         drop(importer);
     }
 

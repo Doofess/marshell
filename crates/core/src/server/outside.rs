@@ -5,7 +5,7 @@
 use super::AppState;
 use super::history::{Found, folder_refusal, gone, look_up};
 use super::sessions::{
-    Resume, cannot_resume, cannot_start_again, check_agent_installed, launch_mode, resolve_with, resume_session,
+    Ask, Resume, cannot_resume, cannot_start_again, check_agent_installed, launch_mode, resolve_with, resume_session,
     resume_session_blocking, start_folder,
 };
 use crate::agents::presets;
@@ -23,6 +23,12 @@ const END_FIRST: &str = "End the terminal first.";
 /// Why a conversation can't be resumed or opened again while the console Marshell opened for it still runs.
 pub(super) const OPEN_IN_TERMINAL: &str = "It's open in a system terminal.";
 const NO_AGENT: &str = "A plain terminal has no resume command.";
+/// Whether `GET .../resume-command` (the copy line, and the bars' `for=resume` and `for=restart` commands) reads a WSL
+/// distro's share and asks the distro about the transcript's path. Showing a command starts nothing, so it must not
+/// start a distro either: it does only while the distro already runs, and then shows the true command (ruling 1 of
+/// issuecomment-7624903659 on #437). While the distro is stopped it answers the by-id command Resume and Restart will
+/// run, and Resume's own check refuses at the click if the path then fails.
+const COMMAND_ASKS: Ask = Ask::IfRunning;
 const CONTROL_IN_FOLDER: &str =
     "Its folder's name holds a line break or another control character, so there is no one-line command to copy.";
 const CONTROL_IN_COMMAND: &str =
@@ -95,7 +101,10 @@ fn one_line(family: ShellFamily, cwd: &str, line: &str) -> Result<String, &'stat
     Ok(copied)
 }
 
-fn tab_plan(st: &AppState, info: &SessionInfo, purpose: Purpose) -> Result<Plan, String> {
+/// What the tab's conversation is resumed with. `ask` says whether a WSL distro may be asked about a Linux link on the
+/// transcript's way (`resume_session`). Blocking: it reads the History index and the transcript's file entry, and may
+/// run `wsl.exe`.
+fn tab_plan(st: &AppState, info: &SessionInfo, purpose: Purpose, ask: Ask) -> Result<Plan, String> {
     if let Some(preset) = &info.preset {
         return Err(preset_refusal(preset, purpose));
     }
@@ -105,7 +114,7 @@ fn tab_plan(st: &AppState, info: &SessionInfo, purpose: Purpose) -> Result<Plan,
     if let Some(reason) = no_resume(st, &agent) {
         return Err(reason);
     }
-    let resume = resume_session(st, &info.tab_id, Some(&agent)).map_err(String::from)?;
+    let resume = resume_session(st, ask, &info.tab_id, Some(&agent))?;
     Ok(Plan {
         agent,
         cwd: info.cwd.clone(),
@@ -117,9 +126,10 @@ fn tab_plan(st: &AppState, info: &SessionInfo, purpose: Purpose) -> Result<Plan,
 
 /// The program word and the words after it of the line "Copy resume command" copies for the tab's conversation: Resume
 /// on a live tab whose harness exited quotes each for the shell and types them at its prompt (`typing::resume_line`,
-/// #411, #450). Blocking: it reads the History index.
+/// #411, #450). Blocking: it reads the History index. It is a Resume click on a live tab, whose distro runs already, so
+/// it may ask the distro about a Linux link (ruling 3 of 2026-12-11 on #437).
 pub(super) fn tab_resume_words(st: &AppState, info: &SessionInfo) -> Result<(String, Vec<String>), String> {
-    let plan = tab_plan(st, info, Purpose::Copy)?;
+    let plan = tab_plan(st, info, Purpose::Copy, Ask::Distro)?;
     let words = resume_words(&st.agents(), &plan.agent, plan.mode, plan.resume.target())?;
     Ok((program_word(st, &plan.agent), words))
 }
@@ -230,7 +240,7 @@ pub async fn tab_resume_command(
         // tab_plan reads the History index, the archive meta and the transcript: off the async workers.
         let (st, info) = (st.clone(), info.clone());
         return match tokio::task::spawn_blocking(move || {
-            tab_plan(&st, &info, Purpose::Copy).and_then(|plan| command_of(&st, &plan))
+            tab_plan(&st, &info, Purpose::Copy, COMMAND_ASKS).and_then(|plan| command_of(&st, &plan))
         })
         .await
         {
@@ -246,7 +256,7 @@ pub async fn tab_resume_command(
         CommandPurpose::Resume => launch_mode(info.elevated, info.agent.as_deref(), info.mode),
     };
     // The History index, the archive meta and the transcript are read from disk: off the async workers.
-    let session = match resume_session_blocking(&st, &tab, info.agent.as_deref()).await {
+    let session = match resume_session_blocking(&st, COMMAND_ASKS, &tab, info.agent.as_deref()).await {
         Ok(session) => session,
         Err(reason) => return cannot_resume(reason),
     };
@@ -371,9 +381,16 @@ pub async fn tab_open_outside(State(st): State<AppState>, Path(tab): Path<String
     if let Some(reason) = cannot_start_again(&st, &info) {
         return cannot_resume(reason);
     }
-    match tab_plan(&st, &info, Purpose::Open) {
-        Ok(plan) => open(&st, plan).await,
-        Err(reason) => cannot_resume(reason),
+    // It starts the distro anyway, so it may ask it about a Linux link (ruling 3 of 2026-12-11 on #437), which can run
+    // `wsl.exe`: off the async workers.
+    let planned = {
+        let (st, info) = (st.clone(), info.clone());
+        tokio::task::spawn_blocking(move || tab_plan(&st, &info, Purpose::Open, Ask::Distro)).await
+    };
+    match planned {
+        Ok(Ok(plan)) => open(&st, plan).await,
+        Ok(Err(reason)) => cannot_resume(reason),
+        Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response(),
     }
 }
 
@@ -469,5 +486,355 @@ mod tests {
             one_line(ShellFamily::Posix, "/a b", "claude").unwrap(),
             "cd '/a b' && claude"
         );
+    }
+
+    /// Ruling 1 of issuecomment-7624903659 on #437: showing or copying a command starts nothing, so while the
+    /// conversation's distro is stopped the resume command (copied, or the bars' `for=resume` and `for=restart`) never
+    /// reads its share, which would start it, and never asks it anything. It answers the by-id command Resume and
+    /// Restart will run (#415: the bar shows exactly what Resume runs); if the link then fails at the click, Resume
+    /// refuses with the true sentence. Here the link leads to a network mount, which a read would have refused.
+    #[tokio::test]
+    async fn the_resume_command_never_touches_a_stopped_distros_share() {
+        use crate::history::follow::fake;
+        use marshell_protocol::api::{LayoutDoc, SavedTab};
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        fake::link_to_share("commander");
+        // An Ended Claude tab, as the last run left it.
+        let tab = SavedTab {
+            tab_id: "t1".into(),
+            name: "Claude Code".into(),
+            agent: Some("claude".into()),
+            profile_id: "ps".into(),
+            cwd: work.path().to_string_lossy().into_owned(),
+            current_dir: None,
+            mode: None,
+            muted: false,
+            elevated: false,
+            preset: None,
+            harness: None,
+            named: None,
+        };
+        let layout = LayoutDoc {
+            tabs: vec![tab],
+            ..Default::default()
+        };
+        crate::layout::save(home.path(), &layout).unwrap();
+        let st = AppState::new(
+            "t".into(),
+            1,
+            Vec::new(),
+            home.path().to_path_buf(),
+            vec![profile("ps", ShellFamily::PowerShell, &["pwsh.exe"])],
+        )
+        .with_agent_check(|_| true)
+        .with_agent_path(|command| Some(PathBuf::from(command)))
+        .with_links(fake::stopped())
+        .with_running_distros(Vec::new);
+        let body = serde_json::json!({
+            "hook_event_name": "SessionStart",
+            "session_id": "abc-1",
+            "transcript_path": fake::transcript("commander", "abc-1"),
+            "cwd": "/home/commander/proj",
+        });
+        st.history()
+            .note_event("claude", "t1", None, &body, 1, Some(fake::DISTRO));
+        for (purpose, mode) in [
+            (None, None),
+            (Some(CommandPurpose::Resume), None),
+            (Some(CommandPurpose::Restart), Some(SessionMode::Manual)),
+        ] {
+            let query = CommandQuery { purpose, mode };
+            let resp = tab_resume_command(State(st.clone()), Path("t1".into()), Query(query)).await;
+            let status = resp.status();
+            let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            let body: serde_json::Value =
+                serde_json::from_slice(&bytes).unwrap_or_else(|_| String::from_utf8_lossy(&bytes).into_owned().into());
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["form"], "by_id", "{body}");
+            let command = body["command"].as_str().unwrap();
+            assert!(command.contains("--resume abc-1"), "{command}");
+        }
+        assert_eq!(fake::asked("commander"), 0);
+    }
+
+    /// marshell-reviewer's Minor 2 on `5247c9bf` (issuecomment-7630560519 on #437): for a stopped distro WSL no longer
+    /// lists, the resume command shows the fresh command, as the click starts fresh, not the by-id command. Listing
+    /// the installed distros starts none, so it is asked before the running list.
+    #[tokio::test]
+    async fn the_resume_command_of_a_distro_wsl_no_longer_lists_is_the_fresh_one() {
+        use crate::history::follow::{DistroAsk, Links, fake};
+        let gone = Links {
+            ask: DistroAsk {
+                installed: Vec::new,
+                ..fake::stopped().ask
+            },
+            ..fake::stopped()
+        };
+        fake::link_to_share("uninstalled");
+        let (st, _home, _work) = ended_tab_in_the_fake_distro_with("uninstalled", none_runs, gone);
+        for (name, purpose, mode) in [
+            ("copy", None, None),
+            ("resume", Some(CommandPurpose::Resume), None),
+            ("restart", Some(CommandPurpose::Restart), Some(SessionMode::Manual)),
+        ] {
+            let query = CommandQuery { purpose, mode };
+            let resp = tab_resume_command(State(st.clone()), Path("t1".into()), Query(query)).await;
+            let status = resp.status();
+            let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            let body: serde_json::Value =
+                serde_json::from_slice(&bytes).unwrap_or_else(|_| String::from_utf8_lossy(&bytes).into_owned().into());
+            assert_eq!(status, StatusCode::OK, "{name}: {body}");
+            assert_eq!(body["form"], "fresh", "{name}: {body}");
+        }
+        // The click agrees.
+        assert_eq!(
+            resume_session(&st, Ask::Distro, "t1", Some("claude")),
+            Ok(Resume::Fresh)
+        );
+        assert_eq!(fake::asked("uninstalled"), 0);
+    }
+
+    /// The sentence a conversation reached through a link to a network location is refused with (ruling 43 on #437).
+    const TO_NETWORK: &str =
+        "Marshell won't open this conversation: its file is reached through a link to a network location.";
+
+    /// The fake distro, listed as running.
+    fn distro_runs() -> Vec<String> {
+        vec![crate::history::follow::fake::DISTRO.to_string()]
+    }
+
+    /// No distro runs: only a check that asks the distro anyway (`Ask::Distro`) asks it.
+    fn none_runs() -> Vec<String> {
+        Vec::new()
+    }
+
+    /// An Ended Claude tab `t1` whose conversation ran in the fake distro, where `user`'s `~/.claude` is a Linux link to
+    /// a folder on a CIFS mount. No agent counts as installed, so a start a refusal missed still starts nothing.
+    /// `running` lists the distros that run.
+    fn ended_tab_on_a_share(
+        user: &str,
+        running: fn() -> Vec<String>,
+    ) -> (AppState, tempfile::TempDir, tempfile::TempDir) {
+        crate::history::follow::fake::link_to_share(user);
+        ended_tab_in_the_fake_distro(user, running)
+    }
+
+    /// An Ended Claude tab `t1` whose conversation ran in the fake distro, as `ended_tab_on_a_share` sets it up, with
+    /// whatever the fake distro holds for `user`.
+    fn ended_tab_in_the_fake_distro(
+        user: &str,
+        running: fn() -> Vec<String>,
+    ) -> (AppState, tempfile::TempDir, tempfile::TempDir) {
+        ended_tab_in_the_fake_distro_with(user, running, crate::history::follow::fake::links())
+    }
+
+    /// `ended_tab_in_the_fake_distro`, the distro asked through `links`.
+    fn ended_tab_in_the_fake_distro_with(
+        user: &str,
+        running: fn() -> Vec<String>,
+        links: crate::history::follow::Links,
+    ) -> (AppState, tempfile::TempDir, tempfile::TempDir) {
+        use crate::history::follow::fake;
+        use marshell_protocol::api::{LayoutDoc, SavedTab};
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let tab = SavedTab {
+            tab_id: "t1".into(),
+            name: "Claude Code".into(),
+            agent: Some("claude".into()),
+            profile_id: "ps".into(),
+            cwd: work.path().to_string_lossy().into_owned(),
+            current_dir: None,
+            mode: None,
+            muted: false,
+            elevated: false,
+            preset: None,
+            harness: None,
+            named: None,
+        };
+        let layout = LayoutDoc {
+            tabs: vec![tab],
+            ..Default::default()
+        };
+        crate::layout::save(home.path(), &layout).unwrap();
+        let st = AppState::new(
+            "t".into(),
+            1,
+            Vec::new(),
+            home.path().to_path_buf(),
+            vec![profile("ps", ShellFamily::PowerShell, &["pwsh.exe"])],
+        )
+        .with_agent_check(|_| false)
+        .with_agent_path(|_| None)
+        .with_links(links)
+        .with_running_distros(running);
+        let body = serde_json::json!({
+            "hook_event_name": "SessionStart",
+            "session_id": "abc-1",
+            "transcript_path": fake::transcript(user, "abc-1"),
+            "cwd": format!("/home/{user}/proj"),
+        });
+        st.history()
+            .note_event("claude", "t1", None, &body, 1, Some(fake::DISTRO));
+        (st, home, work)
+    }
+
+    /// The review's Important 2 on `d13f2709`, with rulings 3 and 5 of 2026-12-11 on #437: Resume starts the distro
+    /// anyway, so it asks it where a Linux link on the transcript's way leads, and a link to a network mount is refused
+    /// with the network sentence. A Resume that stopped asking would start the conversation by id instead. The distro
+    /// is stopped here (ruling 4 of issuecomment-7626500036, the review's finding 3 on `c193962d`), so a Resume that
+    /// asked only a running distro (`Ask::IfRunning`) would ask nothing and fail this test.
+    #[tokio::test]
+    async fn resume_asks_the_distro_and_refuses_a_link_to_a_network_mount() {
+        use crate::history::follow::fake;
+        let (st, _home, _work) = ended_tab_on_a_share("resume-route", none_runs);
+        let req = crate::server::sessions::ResumeRequest { cols: 80, rows: 24 };
+        let refusal = match crate::server::sessions::resume_as(&st, "t1".into(), req, false).await {
+            Ok(_) => panic!("Resume started the tab"),
+            Err(refusal) => refusal.into_text(),
+        };
+        assert_eq!(refusal, TO_NETWORK);
+        assert_eq!(fake::asked("resume-route"), 1);
+    }
+
+    /// The same for Restart, which continues the conversation as Resume does, its distro stopped.
+    #[tokio::test]
+    async fn restart_asks_the_distro_and_refuses_a_link_to_a_network_mount() {
+        use crate::history::follow::fake;
+        let (st, _home, _work) = ended_tab_on_a_share("restart-route", none_runs);
+        let req = marshell_protocol::api::RestartRequest {
+            mode: SessionMode::Manual,
+            cols: 80,
+            rows: 24,
+        };
+        let refusal = match crate::server::sessions::restart_as(&st, "t1".into(), req, false).await {
+            Ok(_) => panic!("Restart started the tab"),
+            Err(refusal) => refusal.into_text(),
+        };
+        assert_eq!(refusal, TO_NETWORK);
+        assert_eq!(fake::asked("restart-route"), 1);
+    }
+
+    /// The same for "Open in system terminal", which starts the distro in a console, its distro stopped.
+    #[tokio::test]
+    async fn open_outside_asks_the_distro_and_refuses_a_link_to_a_network_mount() {
+        use crate::history::follow::fake;
+        let (st, _home, _work) = ended_tab_on_a_share("open-route", none_runs);
+        let resp = tab_open_outside(State(st.clone()), Path("t1".into())).await;
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["reason"], TO_NETWORK);
+        assert_eq!(fake::asked("open-route"), 1);
+    }
+
+    /// Ruling 2 of issuecomment-7630560519 on #437: Resume, Restart, "Open in system terminal" and the typed resume
+    /// line, each a click, refuse with the distro's own sentence when it doesn't answer within the click's wait.
+    #[tokio::test]
+    async fn every_click_refuses_a_distro_that_doesnt_answer_in_time() {
+        use crate::history::follow::fake;
+        const LATE: &str = "Marshell won't open this conversation: NoSuchDistro6k didn't answer in time. Try again.";
+        let (st, _home, _work) = ended_tab_in_the_fake_distro_with("late-clicks", none_runs, fake::silent());
+        let req = crate::server::sessions::ResumeRequest { cols: 80, rows: 24 };
+        match crate::server::sessions::resume_as(&st, "t1".into(), req, false).await {
+            Ok(_) => panic!("Resume started the tab"),
+            Err(refusal) => assert_eq!(refusal.into_text(), LATE),
+        }
+        let req = marshell_protocol::api::RestartRequest {
+            mode: SessionMode::Manual,
+            cols: 80,
+            rows: 24,
+        };
+        match crate::server::sessions::restart_as(&st, "t1".into(), req, false).await {
+            Ok(_) => panic!("Restart started the tab"),
+            Err(refusal) => assert_eq!(refusal.into_text(), LATE),
+        }
+        let resp = tab_open_outside(State(st.clone()), Path("t1".into())).await;
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["reason"], LATE);
+        let info = st.registry().row("t1").unwrap();
+        assert_eq!(tab_resume_words(&st, &info), Err(LATE.to_string()));
+    }
+
+    /// The same for the words Resume types on a live tab whose harness exited (`typing::resume_line`): it is a Resume
+    /// click, so it asks the distro whether or not it is listed as running.
+    #[test]
+    fn the_typed_resume_line_asks_the_distro_and_refuses_a_link_to_a_network_mount() {
+        use crate::history::follow::fake;
+        let (st, _home, _work) = ended_tab_on_a_share("typed-route", none_runs);
+        let info = st.registry().row("t1").unwrap();
+        assert_eq!(tab_resume_words(&st, &info), Err(TO_NETWORK.to_string()));
+        assert_eq!(fake::asked("typed-route"), 1);
+    }
+
+    /// Ruling 1 of issuecomment-7624903659 on #437: while the conversation's distro already runs, reading its share
+    /// starts nothing, so the resume command (copied, and the bars' `for=resume` and `for=restart`) checks the file as
+    /// Resume does and shows the true answer: here the refusal of a link to a network mount.
+    #[tokio::test]
+    async fn the_resume_command_checks_the_file_while_its_distro_runs() {
+        use crate::history::follow::fake;
+        let (st, _home, _work) = ended_tab_on_a_share("command-running", distro_runs);
+        for (name, purpose, mode) in [
+            ("copy", None, None),
+            ("resume", Some(CommandPurpose::Resume), None),
+            ("restart", Some(CommandPurpose::Restart), Some(SessionMode::Manual)),
+        ] {
+            let query = CommandQuery { purpose, mode };
+            let resp = tab_resume_command(State(st.clone()), Path("t1".into()), Query(query)).await;
+            let status = resp.status();
+            let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            let body: serde_json::Value =
+                serde_json::from_slice(&bytes).unwrap_or_else(|_| String::from_utf8_lossy(&bytes).into_owned().into());
+            assert_eq!(status, StatusCode::CONFLICT, "{name}: {body}");
+            assert_eq!(body["reason"], TO_NETWORK, "{name}");
+        }
+        assert_eq!(fake::asked("command-running"), 3);
+    }
+
+    /// Ruling 3 of issuecomment-7624903659 on #437: a conversation file stored straight on a network mount, with no
+    /// link on its way, is refused with its own sentence by Resume, Restart, "Open in system terminal" and the typed
+    /// resume line alike.
+    #[tokio::test]
+    async fn a_file_on_a_network_mount_with_no_link_is_refused_with_its_own_sentence() {
+        use crate::history::follow::fake;
+        const ON_A_SHARE: &str = "Marshell won't open this conversation: its file is on a network location.";
+        fake::home_on_share("home-on-share");
+        let (st, _home, _work) = ended_tab_in_the_fake_distro("home-on-share", distro_runs);
+        let req = crate::server::sessions::ResumeRequest { cols: 80, rows: 24 };
+        match crate::server::sessions::resume_as(&st, "t1".into(), req, false).await {
+            Ok(_) => panic!("Resume started the tab"),
+            Err(refusal) => assert_eq!(refusal.into_text(), ON_A_SHARE),
+        }
+        let req = marshell_protocol::api::RestartRequest {
+            mode: SessionMode::Manual,
+            cols: 80,
+            rows: 24,
+        };
+        match crate::server::sessions::restart_as(&st, "t1".into(), req, false).await {
+            Ok(_) => panic!("Restart started the tab"),
+            Err(refusal) => assert_eq!(refusal.into_text(), ON_A_SHARE),
+        }
+        let resp = tab_open_outside(State(st.clone()), Path("t1".into())).await;
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["reason"], ON_A_SHARE);
+        let info = st.registry().row("t1").unwrap();
+        assert_eq!(tab_resume_words(&st, &info), Err(ON_A_SHARE.to_string()));
+        // The resume command, its distro running (`ended_tab_in_the_fake_distro`).
+        let query = CommandQuery {
+            purpose: Some(CommandPurpose::Resume),
+            mode: None,
+        };
+        let resp = tab_resume_command(State(st.clone()), Path("t1".into()), Query(query)).await;
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["reason"], ON_A_SHARE);
+        assert_eq!(fake::asked("home-on-share"), 0);
     }
 }
