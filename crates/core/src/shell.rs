@@ -64,6 +64,10 @@ pub struct Nonce {
     /// the `WSLENV` the child really gets (`pty::SpawnNonce::wslenv`). Not a whole `WSLENV` value: the person's own is
     /// only known at the spawn, once portable-pty has laid the registry's over Marshell's.
     pub wslenv: Option<String>,
+    /// Whether the shell's script reads Marshell's one-shot file for its typed line (#450, `MARSHELL_INPUT_FILE`):
+    /// PowerShell's and bash's. A WSL tab's doesn't yet: Marshell never types there, since Windows sees only `wsl.exe`
+    /// of what it runs (`typing::check_shell`).
+    pub input: bool,
 }
 
 impl std::fmt::Debug for Nonce {
@@ -88,6 +92,7 @@ fn nonce_for(kind: Kind) -> Option<Nonce> {
         env: vec![(name, value.clone())],
         value,
         wslenv,
+        input: matches!(kind, Kind::PowerShell | Kind::Bash),
     })
 }
 
@@ -340,22 +345,25 @@ pub fn integrate_after(
         Kind::Cmd => applied.argv.extend(["/k".into(), line.into()]),
         Kind::Bash => {
             let script = posix_quote(&format!("{}/marshell.bash", slashed(dir)));
+            // The nonce and the one-shot file's path (#450) leave the environment before the line and come back for the
+            // shell after it, so the harness gets neither.
+            let back =
+                r#"export MARSHELL_NONCE="$__marshell_n" MARSHELL_INPUT_FILE="$__marshell_f" MARSHELL_BASH_LOGIN=1"#;
             let shell = if profile.id == "git-bash" {
                 let bash = profile.command.first().map(String::as_str).unwrap_or("bash");
-                format!(
-                    r#"export MARSHELL_NONCE="$__marshell_n" MARSHELL_BASH_LOGIN=1; exec {} --init-file {script} -i"#,
-                    posix_quote(bash)
-                )
+                format!(r#"{back}; exec {} --init-file {script} -i"#, posix_quote(bash))
             } else {
                 format!(
-                    r#"case "${{SHELL##*/}}" in bash) export MARSHELL_NONCE="$__marshell_n" MARSHELL_BASH_LOGIN=1; exec "$SHELL" --init-file {script} -i ;; *) exec "$SHELL" -l ;; esac"#
+                    r#"case "${{SHELL##*/}}" in bash) {back}; exec "$SHELL" --init-file {script} -i ;; *) exec "$SHELL" -l ;; esac"#
                 )
             };
             applied.argv = profile.command.clone();
             applied.argv.extend([
                 "-c".into(),
-                // `export -n`: a login profile that leaves `set -a` on would export the variable to the harness.
-                format!(r#"__marshell_n=${{MARSHELL_NONCE-}}; export -n __marshell_n; unset MARSHELL_NONCE; {line}; {shell}"#),
+                // `export -n`: a login profile that leaves `set -a` on would export the variables to the harness.
+                format!(
+                    r#"__marshell_n=${{MARSHELL_NONCE-}}; __marshell_f=${{MARSHELL_INPUT_FILE-}}; export -n __marshell_n __marshell_f; unset MARSHELL_NONCE MARSHELL_INPUT_FILE; {line}; {shell}"#
+                ),
             ]);
             applied.env.clear();
         }
@@ -763,6 +771,29 @@ mod tests {
         assert!(applied.nonce.is_some());
     }
 
+    /// #450 stage 2: a shell whose script reads Marshell's one-shot file says so with its nonce, so only it is given one:
+    /// PowerShell and bash, by the shell they run, never by the family (`Posix` holds zsh and fish, whose stage is the
+    /// next one). A WSL tab gets none until what stands in for Windows' view of its processes is settled.
+    #[test]
+    fn only_powershell_and_bash_read_the_input_file() {
+        for (command, family, input) in [
+            (&["pwsh.exe", "-NoLogo"][..], ShellFamily::PowerShell, true),
+            (&["powershell.exe"], ShellFamily::PowerShell, true),
+            (&[r"C:\Program Files\Git\bin\bash.exe", "-l"], ShellFamily::Posix, true),
+            (&["/bin/zsh", "-l"], ShellFamily::Posix, false),
+            (&["/usr/bin/fish"], ShellFamily::Posix, false),
+            (&["wsl.exe", "-d", "Ubuntu"], ShellFamily::Wsl, false),
+        ] {
+            let p = profile(command, family);
+            let nonce = integrate(&p, Path::new(DIR), &no_env).unwrap().nonce.unwrap();
+            assert_eq!(nonce.input, input, "{command:?}");
+        }
+        let mut git = profile(&[r"C:\Program Files\Git\bin\bash.exe"], ShellFamily::Posix);
+        git.id = "git-bash".into();
+        let after = integrate_after(&git, Path::new(DIR), &no_env, "tool").unwrap();
+        assert!(after.nonce.unwrap().input, "the shell a launch leaves");
+    }
+
     /// Review amendment (b): WSL passes the nonce in only when `WSLENV` names it, `/u` so it goes from Windows into the
     /// distro and WSL doesn't hand it on to a Windows program the distro starts (which still sees it in `wsl.exe`'s own
     /// environment, a known limit the owner accepted on 2026-12-09, #423). Only the entry: the spawn puts it after the
@@ -848,9 +879,10 @@ mod tests {
         git.id = "git-bash".into();
         let applied = integrate_after(&git, Path::new(DIR), &no_env, "tool go; printf x").unwrap();
         assert_eq!(applied.argv[..3], [r"C:\Program Files\Git\bin\bash.exe", "-l", "-c"]);
+        // #450 stage 2: the one-shot file's path leaves the environment with the nonce, so the harness never gets it.
         assert_eq!(
             applied.argv[3],
-            r#"__marshell_n=${MARSHELL_NONCE-}; export -n __marshell_n; unset MARSHELL_NONCE; tool go; printf x; export MARSHELL_NONCE="$__marshell_n" MARSHELL_BASH_LOGIN=1; exec 'C:\Program Files\Git\bin\bash.exe' --init-file 'C:/Users/O'\''Brien Home/.marshell/shell/marshell.bash' -i"#
+            r#"__marshell_n=${MARSHELL_NONCE-}; __marshell_f=${MARSHELL_INPUT_FILE-}; export -n __marshell_n __marshell_f; unset MARSHELL_NONCE MARSHELL_INPUT_FILE; tool go; printf x; export MARSHELL_NONCE="$__marshell_n" MARSHELL_INPUT_FILE="$__marshell_f" MARSHELL_BASH_LOGIN=1; exec 'C:\Program Files\Git\bin\bash.exe' --init-file 'C:/Users/O'\''Brien Home/.marshell/shell/marshell.bash' -i"#
         );
         assert!(applied.env.is_empty(), "nothing the harness would inherit");
         assert!(applied.nonce.is_some());
@@ -858,7 +890,7 @@ mod tests {
         let applied = integrate_after(&other, Path::new("/s"), &no_env, "tool").unwrap();
         assert!(
             applied.argv[2].ends_with(
-                r#"case "${SHELL##*/}" in bash) export MARSHELL_NONCE="$__marshell_n" MARSHELL_BASH_LOGIN=1; exec "$SHELL" --init-file '/s/marshell.bash' -i ;; *) exec "$SHELL" -l ;; esac"#
+                r#"case "${SHELL##*/}" in bash) export MARSHELL_NONCE="$__marshell_n" MARSHELL_INPUT_FILE="$__marshell_f" MARSHELL_BASH_LOGIN=1; exec "$SHELL" --init-file '/s/marshell.bash' -i ;; *) exec "$SHELL" -l ;; esac"#
             ),
             "{}",
             applied.argv[2]
