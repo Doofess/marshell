@@ -160,6 +160,136 @@ async fn stop_failure_raises_the_error_banner() {
     notifier.abort();
 }
 
+/// #478, the owner's rule 1 of 2026-12-10: Claude Code started in the background of a shell tab at its prompt
+/// (`claude -p … &`) raises no notice: neither the error banner of its failed turn, a Needs you for its permission
+/// prompt, nor its Done.
+#[tokio::test]
+async fn a_harness_in_the_background_of_a_shell_at_its_prompt_raises_no_notice() {
+    let (app, st, got, notifier) = core();
+    st.registry().reserve(
+        "bg",
+        marshell_core::registry::Relaunch {
+            elevated: false,
+            profile_id: "none".into(),
+            agent: None,
+            cwd: String::new(),
+            mode: None,
+            name: "bg".into(),
+            preset: None,
+        },
+    );
+    let away = UiView {
+        window_focused: false,
+        visible_tabs: Vec::new(),
+        main_tab: None,
+    };
+    st.registry().mark("bg", marshell_core::pty::Mark::Executed, &away);
+    st.registry()
+        .mark("bg", marshell_core::pty::Mark::Finished(Some(0)), &away);
+    put_view(&app, false).await;
+    // Let the notifier take its first look, which only records.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let failed = std::fs::read_to_string(format!(
+        "{}/tests/fixtures/claude/2.1.309/StopFailure.json",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap();
+    for body in [
+        serde_json::json!({"hook_event_name": "UserPromptSubmit", "session_id": "bg"}),
+        serde_json::json!({"hook_event_name": "Notification", "session_id": "bg", "notification_type": "permission_prompt"}),
+        serde_json::json!({"hook_event_name": "Stop", "session_id": "bg"}),
+        serde_json::from_str(&failed).unwrap(),
+    ] {
+        let req = base("POST", "/v1/hook")
+            .header("x-marshell-role", "event")
+            .header("x-marshell-agent", "claude")
+            .header("x-marshell-version", "0.0.0")
+            .header("x-marshell-tab", "bg")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        assert_eq!(send(&app, req).await, StatusCode::NO_CONTENT);
+    }
+    let seen = wait_for(&got, 1, Duration::from_secs(2)).await;
+    let row = st.registry().row("bg").unwrap();
+    notifier.abort();
+    assert!(seen.is_empty(), "got {seen:?}");
+    assert_eq!(row.live, None);
+    assert_eq!(row.attention, None);
+}
+
+/// #478, the owner's ruling 6 of 2026-12-10: a second session of the harness in front of the row (Claude Code running
+/// `claude -p` through its own Bash tool) raises no notice, no sound and no card: neither a Needs you for its permission
+/// prompt or request, its Done, nor the error banner of its failed turn. The front session's own failed turn still
+/// raises the banner.
+#[tokio::test]
+async fn a_second_session_of_the_harness_in_front_raises_no_notice() {
+    let (app, st, got, notifier) = core();
+    let post = async |role: &str, body: serde_json::Value| {
+        let req = base("POST", "/v1/hook")
+            .header("x-marshell-role", role)
+            .header("x-marshell-agent", "claude")
+            .header("x-marshell-version", "0.0.0")
+            .header("x-marshell-tab", "t1")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        // Within a second: a request the row held for a card would wait for its hold.
+        tokio::time::timeout(Duration::from_secs(1), send(&app, req))
+            .await
+            .expect("answered at once")
+    };
+    let prompt = serde_json::json!({"hook_event_name": "UserPromptSubmit", "session_id": "front"});
+    assert_eq!(post("event", prompt).await, StatusCode::NO_CONTENT);
+    put_view(&app, false).await;
+    // Let the notifier take its first look, which only records.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let failed = |session: &str| {
+        let mut body: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(format!(
+                "{}/tests/fixtures/claude/2.1.309/StopFailure.json",
+                env!("CARGO_MANIFEST_DIR")
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        body["session_id"] = session.into();
+        body
+    };
+    let inner = [
+        (
+            "event",
+            serde_json::json!({"hook_event_name": "SessionStart", "session_id": "inner"}),
+        ),
+        (
+            "event",
+            serde_json::json!({"hook_event_name": "UserPromptSubmit", "session_id": "inner"}),
+        ),
+        (
+            "event",
+            serde_json::json!({"hook_event_name": "Notification", "session_id": "inner", "notification_type": "permission_prompt"}),
+        ),
+        (
+            "permission",
+            serde_json::json!({"hook_event_name": "PermissionRequest", "session_id": "inner", "tool_name": "Bash", "tool_input": {"command": "npm test"}}),
+        ),
+        (
+            "event",
+            serde_json::json!({"hook_event_name": "Stop", "session_id": "inner"}),
+        ),
+        ("event", failed("inner")),
+    ];
+    for (role, body) in inner {
+        assert_eq!(post(role, body).await, StatusCode::NO_CONTENT);
+    }
+    let seen = wait_for(&got, 1, Duration::from_secs(1)).await;
+    assert!(seen.is_empty(), "got {seen:?}");
+    assert!(st.holds().pending().is_empty());
+    assert_eq!(post("event", failed("front")).await, StatusCode::NO_CONTENT);
+    let seen = wait_for(&got, 1, Duration::from_secs(1)).await;
+    notifier.abort();
+    assert_eq!(seen.len(), 1, "got {seen:?}");
+    assert_eq!(seen[0].sound, Some(SoundKind::Error));
+}
+
 /// A row that runs a recognised harness, as a launch of one makes it, and the generation of its process.
 fn reserve_recognised(st: &AppState, tab: &str) -> u64 {
     st.registry().reserve(
