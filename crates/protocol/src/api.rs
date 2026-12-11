@@ -1014,6 +1014,16 @@ pub struct FillRequest {
     pub wait: bool,
 }
 
+/// POST /v1/sessions/{tab}/send's answer (200) when nothing was typed and the caller copies the text instead: the
+/// harness in front may take typed text as the answer to a card Marshell can't see (#464). The body is a
+/// `FillRequest`; the text typed is answered 204, and a refusal 409 as for `fill`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SendCopy {
+    /// The program to paste the text into, by its own name ("Grok Build").
+    pub paste_into: String,
+}
+
 /// POST /v1/sessions/{tab}/resolve body: text that may name files, such as paths from terminal output.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]

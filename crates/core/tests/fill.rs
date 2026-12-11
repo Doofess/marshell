@@ -629,6 +629,30 @@ async fn fill_holds_for_the_session_start_of_the_claude_running_in_the_tab_now()
     }
 }
 
+/// Where the injected lookup says an agent's `command` is: an empty file of a name no real program has, made by
+/// `agent_state`, and never run.
+fn stand_in(command: &str) -> Option<std::path::PathBuf> {
+    let dir = std::env::temp_dir().join(format!("marshell-fill-test-{}", std::process::id()));
+    Some(dir.join(format!("{command}-marshell-test.exe")))
+}
+
+/// A state whose agent lookups are injected, so no test depends on what this PC has installed or runs a real program:
+/// every command resolves to `stand_in`, and `--version` answers as Grok Build without running anything (only Grok
+/// Build's search asks it, and only of a file that exists). The tabs run the echo agent, which only prints the launch
+/// line it is given.
+fn agent_state(home: &Path) -> AppState {
+    let grok = stand_in("grok").unwrap();
+    std::fs::create_dir_all(grok.parent().unwrap()).unwrap();
+    std::fs::write(&grok, "").unwrap();
+    state(home)
+        .with_agent_check(|_| true)
+        .with_tab_path(|| None)
+        .with_agent_path(stand_in)
+        .with_agent_versions(marshell_core::agents::identify::VersionCache::with_reader(|_| {
+            Some("grok 1.2.3 (abc1234)\n".into())
+        }))
+}
+
 async fn start_agent(app: &axum::Router, agent: &str, cwd: &Path) -> String {
     let body = serde_json::json!({
         "cols": 80, "rows": 24, "profile_id": "echoer", "agent": agent, "cwd": cwd.to_string_lossy(),
@@ -697,9 +721,7 @@ async fn types_nothing_into(app: &axum::Router, st: &AppState, tab: &str, id: &s
 #[tokio::test]
 async fn fill_never_types_into_a_tab_launched_as_a_recognised_harness() {
     let tmp = tempfile::tempdir().unwrap();
-    let st = state(&tmp.path().join("home"))
-        .with_agent_check(|_| true)
-        .with_tab_path(|| None);
+    let st = agent_state(&tmp.path().join("home"));
     let app = router(st.clone());
     let qwen = start_agent(&app, "qwen", tmp.path()).await;
     types_nothing_into(&app, &st, &qwen, "qwen", "Qwen Code").await;
@@ -757,6 +779,100 @@ fn fill_never_types_into_a_recognised_harness_run_in_front_of_a_shell() {
             session.force_kill();
         }
     });
+}
+
+/// Sends `text` to `tab` as `marshell send` does: the status and the body.
+async fn send_answer(app: &axum::Router, tab: &str, text: &str, wait: bool) -> (StatusCode, String) {
+    let req = api("POST", &format!("/v1/sessions/{tab}/send"), fill_body(text, wait));
+    let res = app.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    (status, body_of(res).await)
+}
+
+/// The owner's rulings of 2026-12-10 on #464: what the person sends through `marshell send` is typed into a recognised
+/// harness, as into a supported one: only `fill` and `/input` refuse it.
+#[tokio::test]
+async fn send_types_into_a_recognised_harness_and_a_supported_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let st = agent_state(&tmp.path().join("home"));
+    let app = router(st.clone());
+    for agent in ["qwen", "codex"] {
+        let tab = start_agent(&app, agent, tmp.path()).await;
+        let session = st.session(&tab).unwrap();
+        assert_eq!(
+            send_answer(&app, &tab, "hello", false).await,
+            (StatusCode::NO_CONTENT, String::new()),
+            "{agent}"
+        );
+        // No Enter was added: the person presses it, and the line is the text.
+        session.write_input(b"\r".to_vec());
+        assert!(output_has(&session, "got:hello", Duration::from_secs(10)), "{agent}");
+        if let Some(session) = st.remove_session(&tab) {
+            session.force_kill();
+        }
+    }
+}
+
+/// The owner's rulings of 2026-12-10 on #464: on Windows itself a digit answers Grok Build's cards, and Cursor CLI's
+/// `agent` may be Grok Build's program, so what the person sends to either is copied: the answer says where to paste it,
+/// and nothing is typed, with or without `wait`.
+#[cfg(windows)]
+#[tokio::test]
+async fn send_to_grok_or_cursor_on_windows_answers_copy_and_types_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let st = agent_state(&tmp.path().join("home"));
+    let app = router(st.clone());
+    for (agent, cli) in [("grok", "Grok Build"), ("cursor", "Cursor CLI")] {
+        let tab = start_agent(&app, agent, tmp.path()).await;
+        let session = st.session(&tab).unwrap();
+        tokio::time::sleep(Duration::from_millis(1600)).await;
+        let copy = (StatusCode::OK, serde_json::json!({ "paste_into": cli }).to_string());
+        let started = Instant::now();
+        for wait in [false, true] {
+            assert_eq!(send_answer(&app, &tab, "1", wait).await, copy, "{agent}, wait {wait}");
+        }
+        assert!(started.elapsed() < Duration::from_secs(5), "{agent}: held");
+        session.write_input(b"\r".to_vec());
+        assert!(output_has(&session, "got:", Duration::from_secs(10)), "{agent}");
+        assert!(
+            !output_has(&session, "got:1", Duration::from_millis(300)),
+            "{agent}: the text was typed"
+        );
+        if let Some(session) = st.remove_session(&tab) {
+            session.force_kill();
+        }
+    }
+}
+
+/// `send` keeps `fill`'s refusals and checks: the text, an unknown tab, an ended row.
+#[tokio::test]
+async fn send_keeps_fills_refusals() {
+    let tmp = tempfile::tempdir().unwrap();
+    let st = state(&tmp.path().join("home"));
+    let app = router(st.clone());
+    assert_eq!(
+        send_answer(&app, "nope", "x", false).await,
+        (StatusCode::NOT_FOUND, "No such terminal.".into())
+    );
+    let tab = start(&app, "printer", tmp.path()).await;
+    assert_eq!(
+        send_answer(&app, &tab, "a\rb", false).await,
+        (
+            StatusCode::BAD_REQUEST,
+            "The text can't hold line breaks or other control characters: Marshell never presses Enter.".into()
+        )
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while st.registry().row(&tab).unwrap().running() {
+        assert!(Instant::now() < deadline, "the printer never exited");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    for wait in [false, true] {
+        assert_eq!(
+            send_answer(&app, &tab, "hello", wait).await,
+            (StatusCode::CONFLICT, r#"{"reason":"ended"}"#.into())
+        );
+    }
 }
 
 async fn start_agy(app: &axum::Router, cwd: &Path) -> String {

@@ -700,7 +700,7 @@ fn a_line_with_a_control_character_is_refused() {
 }
 
 /// ADR 0007: with the toggle on, whoever holds the token still can't press Enter, nor turn the toggle on through the
-/// settings route: `/input` and `/fill` (which the CLI and the skill call) refuse a line break as before.
+/// settings route: `/input`, `/fill` and `/send` (which the CLI and the skill call) refuse a line break as before.
 #[tokio::test]
 async fn the_token_routes_never_press_enter_with_the_toggle_on() {
     let tab = tokio::task::spawn_blocking(tab).await.unwrap();
@@ -710,6 +710,10 @@ async fn the_token_routes_never_press_enter_with_the_toggle_on() {
         ("/v1/sessions/t1/input", serde_json::json!({ "text": "x\n" })),
         ("/v1/sessions/t1/input", serde_json::json!({ "text": "x\u{1b}[13u" })),
         ("/v1/sessions/t1/fill", serde_json::json!({ "text": "x\r" })),
+        (
+            "/v1/sessions/t1/send",
+            serde_json::json!({ "text": "x\r", "wait": false }),
+        ),
     ] {
         let res = app.clone().oneshot(api("POST", path, body.clone())).await.unwrap();
         assert!(res.status().is_client_error(), "{path} {body}: {}", res.status());

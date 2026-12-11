@@ -1877,6 +1877,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/sessions/{tab}/continue", post(sessions::cont))
         .route("/v1/sessions/{tab}/input", post(sessions::input))
         .route("/v1/sessions/{tab}/fill", post(fill::fill))
+        .route("/v1/sessions/{tab}/send", post(fill::send))
         .route("/v1/sessions/{tab}/focus", post(sessions::focus))
         .route("/v1/sessions/{tab}/open", post(opens::open))
         .route("/v1/pane/opens/done", post(opens::done))

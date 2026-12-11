@@ -51,6 +51,46 @@ pub(crate) fn delivery(class: Class) -> Delivery {
     }
 }
 
+/// Where a tab's programs run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Platform {
+    /// Windows itself, under ConPTY.
+    Windows,
+    /// A WSL distro.
+    Wsl,
+    /// Linux or macOS.
+    Unix,
+}
+
+/// Where `tab`'s programs run: in WSL for a tab of a WSL profile, else on the platform Marshell runs on. Asks nothing of
+/// WSL itself (`wsl_profile`).
+pub(crate) fn platform_of(st: &AppState, tab: &str) -> Platform {
+    if st.wsl_profile(tab).is_some() {
+        Platform::Wsl
+    } else if cfg!(windows) {
+        Platform::Windows
+    } else {
+        Platform::Unix
+    }
+}
+
+/// The harnesses whose cards take a digit as their answer on Windows itself, with no hook that marks every such card
+/// gone, so what the person sends there is copied (the owner's rulings of 2026-12-10 on #464). Grok Build: crossterm gets
+/// no paste event under ConPTY, and its permission, question, cancel-turn and feedback cards pick an option on a digit
+/// (`docs/research/2026-12-10-grok-card-hooks.md`). Cursor CLI: its `agent` may be Grok Build's program
+/// (`docs/research/2026-12-07-recognised-official-install.md`, finding 3). #471 may bring them back behind a signal.
+const DIGIT_CARDS_ON_WINDOWS: [&str; 2] = ["grok", "cursor"];
+
+/// How text the person sends themselves (`marshell send`, `marshell new --prompt`) reaches a tab whose harness in front is
+/// `harness`, on `platform`. Typed into every harness, a recognised one too, but those of `DIGIT_CARDS_ON_WINDOWS` on
+/// Windows itself: there it is copied. Marshell's own requests ask `delivery` instead.
+pub(crate) fn sent_delivery(harness: Option<&str>, platform: Platform) -> Delivery {
+    match harness {
+        Some(id) if platform == Platform::Windows && DIGIT_CARDS_ON_WINDOWS.contains(&id) => Delivery::Copy,
+        _ => Delivery::Type,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -71,6 +111,37 @@ mod tests {
         for harness in [None, Some("my-agent")] {
             assert_eq!(class(harness), Class::Other, "{harness:?}");
             assert_eq!(delivery(class(harness)), Delivery::Type, "{harness:?}");
+        }
+    }
+
+    /// The owner's rulings of 2026-12-10 on #464: what the person sends is typed, but into Grok Build and Cursor CLI on
+    /// Windows itself, where a digit answers a card Marshell can't see. In WSL and on Linux their cards ignore it.
+    #[test]
+    fn what_the_person_sends_is_copied_only_for_grok_and_cursor_on_windows() {
+        for id in ["grok", "cursor"] {
+            assert_eq!(sent_delivery(Some(id), Platform::Windows), Delivery::Copy, "{id}");
+            for platform in [Platform::Wsl, Platform::Unix] {
+                assert_eq!(sent_delivery(Some(id), platform), Delivery::Type, "{id} {platform:?}");
+            }
+        }
+        let typed = [
+            "qwen",
+            "copilot",
+            "opencode",
+            "amp",
+            "kimi",
+            "aider",
+            "crush",
+            "claude",
+            "codex",
+            "antigravity",
+            "my-agent",
+        ];
+        for platform in [Platform::Windows, Platform::Wsl, Platform::Unix] {
+            for id in typed {
+                assert_eq!(sent_delivery(Some(id), platform), Delivery::Type, "{id} {platform:?}");
+            }
+            assert_eq!(sent_delivery(None, platform), Delivery::Type, "{platform:?}");
         }
     }
 }

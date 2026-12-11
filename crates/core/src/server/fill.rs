@@ -4,14 +4,14 @@
 //! recognised harness, whose menus Marshell can't see (`delivery`).
 
 use super::AppState;
-use super::delivery::{Delivery, class, delivery, harness_in_front};
+use super::delivery::{Delivery, class, delivery, harness_in_front, platform_of, sent_delivery};
 use super::sessions::cannot_resume;
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use marshell_protocol::agents::HookInstall;
-use marshell_protocol::api::{FillRequest, LiveState, SessionInfo};
+use marshell_protocol::api::{FillRequest, LiveState, SendCopy, SessionInfo};
 use std::time::{Duration, Instant};
 
 /// The refusal for text that holds a control character.
@@ -183,6 +183,39 @@ pub(super) async fn busy(
 }
 
 pub async fn fill(State(st): State<AppState>, Path(tab): Path<String>, Json(req): Json<FillRequest>) -> Response {
+    // A recognised harness's menus are out of Marshell's sight, and one may take the text as its answer (#464): the
+    // seam says copy, and `fill` has nothing to copy to, so it types nothing.
+    put_on_line(&st, &tab, req, |st, _, row| copy_only(st, row).map(cannot_resume)).await
+}
+
+/// `POST /v1/sessions/{tab}/send`: `fill` for the text the person sends themselves (`marshell send`, `marshell new
+/// --prompt`), which is typed into a recognised harness too (the owner's rulings of 2026-12-10 on #464). Where the seam
+/// says copy (`sent_delivery`), nothing is typed: the answer is a `SendCopy`, and the caller copies the text.
+pub async fn send(State(st): State<AppState>, Path(tab): Path<String>, Json(req): Json<FillRequest>) -> Response {
+    put_on_line(&st, &tab, req, |st, tab, row| {
+        let harness = harness_in_front(st, row);
+        if sent_delivery(harness.as_deref(), platform_of(st, tab)) != Delivery::Copy {
+            return None;
+        }
+        let paste_into = harness
+            .as_deref()
+            .and_then(crate::agents::recognised::get)
+            .map_or("the harness", |r| r.cli)
+            .to_string();
+        Some((StatusCode::OK, Json(SendCopy { paste_into })).into_response())
+    })
+    .await
+}
+
+/// What `fill` and `send` share: every refusal and check, and the wait. `gate` answers in place of typing, for the row
+/// as it is at each look, so a harness that comes to the front while `wait` holds is answered too.
+async fn put_on_line(
+    st: &AppState,
+    tab: &str,
+    req: FillRequest,
+    gate: fn(&AppState, &str, &SessionInfo) -> Option<Response>,
+) -> Response {
+    let (st, tab) = (st.clone(), tab.to_string());
     if st.registry().row(&tab).is_none() {
         return (StatusCode::NOT_FOUND, "No such terminal.").into_response();
     }
@@ -216,11 +249,9 @@ pub async fn fill(State(st): State<AppState>, Path(tab): Path<String>, Json(req)
         if !row.running() {
             return cannot_resume("ended");
         }
-        // A recognised harness's menus are out of Marshell's sight, and one may take the text as its answer (#464):
-        // the seam says copy, and `fill` has nothing to copy to, so it types nothing. Read on every look, so a harness
-        // started in front of the shell while `wait` holds is refused too.
-        if let Some(line) = copy_only(&st, &row) {
-            return cannot_resume(line);
+        // Read on every look, so a harness started in front of the shell while `wait` holds is answered too.
+        if let Some(answer) = gate(&st, &tab, &row) {
+            return answer;
         }
         let Some(session) = st.session(&tab) else {
             return (StatusCode::NOT_FOUND, "No such terminal.").into_response();

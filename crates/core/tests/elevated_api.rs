@@ -690,6 +690,10 @@ async fn send_fill_and_attachments_refuse_an_elevated_row() {
             serde_json::json!({ "text": "refused-fill", "wait": false }),
         ),
         (
+            "/v1/sessions/te/send",
+            serde_json::json!({ "text": "refused-send", "wait": false }),
+        ),
+        (
             "/v1/sessions/te/paste",
             serde_json::json!({ "attachment": "1.png", "text": "refused-paste" }),
         ),
@@ -1082,6 +1086,11 @@ async fn the_changed_routes_are_refused_without_the_bearer() {
         (
             "POST",
             "/v1/sessions/te/fill",
+            serde_json::json!({ "text": "x", "wait": false }),
+        ),
+        (
+            "POST",
+            "/v1/sessions/te/send",
             serde_json::json!({ "text": "x", "wait": false }),
         ),
         (
