@@ -43,7 +43,24 @@ describe("githubCopy", () => {
     expect(c.headLine("feat", "main", "octo-org/widgets")).toBe("feat → main · octo-org/widgets");
     expect(c.mergeLine("Squash and merge", "Fix", 182, "main")).toBe('Squash and merge "Fix" (#182) into main.');
     expect(c.mergeTitle(182)).toBe("Merge #182?");
-    expect(c.mergesLater(182)).toBe("#182 merges when its checks pass.");
+    expect(c.mergesLater(182)).toBe("#182 merges when its tests pass.");
     expect(c.pushingTo("feat")).toBe("Pushing feat to origin…");
+  });
+  // The owner's ruling of 2026-12-08 (#426): the frontend calls a pull request's CI checks "tests", in every sentence, label and menu.
+  it("calls a pull request's CI checks tests, keeping the case it had", () => {
+    expect(c.mergeWhenChecksPass).toBe("Merge when tests pass");
+    expect(c.mergesWhenChecksPass).toBe("Merges when tests pass");
+    expect(c.blocked(182)).toBe("GitHub won't merge #182 yet: a required test or review is missing.");
+    expect(c.noChecks).toBe("No tests");
+    expect(c.checksSummary("5 passed, 1 failed")).toBe("Tests: 5 passed, 1 failed");
+    expect(c.checksPassed(182)).toBe("Tests passed on #182.");
+    expect(c.checkFailed(182, "clippy")).toBe("A test failed on #182: clippy.");
+    expect(c.checksList).toBe("Tests");
+    expect(c.checkMenu("clippy")).toBe("Test clippy");
+    expect(c.noCheckAddress).toBe("GitHub gave no address for this test.");
+    expect(c.mergeAuto).toBe("GitHub will merge it once its tests pass.");
+  });
+  it("leaves GitHub's own readiness word, a verb about merging, as it is", () => {
+    expect(c.checking(182)).toBe("GitHub is still checking whether #182 can merge.");
   });
 });

@@ -47,14 +47,14 @@ describe("PullBar", () => {
   it("starts with the checks folded behind a disclosure", () => {
     const html = bar(plain("#7 Open", { checks: checksOf(pull([check({ state: "failed" })])) }));
     expect(html).toContain('aria-expanded="false"');
-    expect(html).toContain("Checks: 1 failed");
+    expect(html).toContain("Tests: 1 failed");
     expect(html).not.toContain("Ask Claude to fix");
   });
   it("draws the comments to resolve and the reviews and comments as buttons after the checks", () => {
     const html = bar(plain("#7 Open", { scope: "pull", checks: checksOf(pull([check({})])), resolve: { label: "3 comments to resolve" }, talk: { label: "2 reviews and comments" } }));
     expect(html).toContain(">3 comments to resolve</button>");
     expect(html).toMatch(/<button[^>]*aria-expanded="false"[^>]*>2 reviews and comments<\/button>/);
-    expect(html.indexOf("Checks: 1 passed")).toBeLessThan(html.indexOf("3 comments to resolve"));
+    expect(html.indexOf("Tests: 1 passed")).toBeLessThan(html.indexOf("3 comments to resolve"));
     expect(html.indexOf("3 comments to resolve")).toBeLessThan(html.indexOf("2 reviews and comments"));
     expect(html).not.toMatch(/<button[^>]*aria-expanded[^>]*>3 comments to resolve/);
   });
@@ -101,6 +101,9 @@ describe("ChecksList", () => {
   });
   it("is one tab stop", () => {
     expect(list(mixed).match(/tabindex="0"/g)).toHaveLength(1);
+  });
+  it("titles the list \"Tests\" for a screen reader", () => {
+    expect(list(mixed)).toContain('aria-label="Tests"');
   });
   it("gives a failed check 'Ask Claude to fix' and a passed one none", () => {
     expect(list([check({ state: "failed" })])).toContain("Ask Claude to fix");

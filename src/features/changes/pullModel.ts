@@ -13,7 +13,7 @@ export type BarButton = {
   label: string;
   /** The reason the button is off, or null when it works. */
   disabled: string | null;
-  /** Merge and Merge when checks pass: the default method, and the other methods for the ▾. */
+  /** Merge and Merge when tests pass: the default method, and the other methods for the ▾. */
   method?: MergeMethod;
   others?: { method: MergeMethod; label: string }[];
   /** An address to open (https only). */
@@ -33,7 +33,7 @@ export type BarMenuItem = {
 };
 
 export type ChecksView = {
-  /** "Checks: 5 passed, 1 failed", or "No checks". */
+  /** "Tests: 5 passed, 1 failed", or "No tests". */
   summary: string;
   /** Failed, cancelled, running and waiting checks, in the reply's order. */
   listed: CiCheck[];
@@ -65,7 +65,7 @@ const FOLDED = new Set<CiCheck["state"]>(["passed", "neutral", "skipped"]);
 const https = (u: string | null | undefined): u is string => typeof u === "string" && u.startsWith("https://");
 const bar = (line: string, o: Partial<BarView> = {}): BarView => ({ line, second: null, notes: [], main: null, menu: [], checks: null, link: null, hide: false, scope: "other", resolve: null, talk: null, ...o });
 
-/** "Checks: 5 passed, 1 failed" and the checks split into the ones to list and the ones to fold. */
+/** "Tests: 5 passed, 1 failed" and the checks (the user sees "tests") split into the ones to list and the ones to fold. */
 export function checksOf(pull: PullStatus): ChecksView {
   const counts = (list: CiCheck[]) =>
     SUMMARY_ORDER.map(({ word, states }) => ({ word, count: list.filter((k) => states.includes(k.state)).length }))
