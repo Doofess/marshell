@@ -3,7 +3,7 @@
 //! harness is typed into, as it always was: its hooks and status line say when a menu shows. A recognised harness
 //! gets a copy instead, since Marshell can't see its menus and one may take typed text as an answer (Grok Build's
 //! permission card picks an option on any digit, `docs/research/2026-12-10-grok-card-hooks.md`). That is `delivery`, for
-//! what Marshell puts in a tab itself (`fill`, `/input`, the side pane's requests). What the person sends themselves
+//! what Marshell puts in a tab itself (`fill`, `/input`). What the person sends themselves
 //! (`marshell send`) has its own answer, `sent_delivery`, which also reads the platform.
 
 use super::AppState;

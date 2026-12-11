@@ -1109,7 +1109,7 @@ fn fill_refuses_a_recognised_harness_that_comes_to_the_front_while_wait_holds() 
 /// The owner's ruling of 2026-12-10 on #464, at the route: in a WSL distro Grok Build's cards ignore a paste, so what the
 /// person sends to Grok Build in front of a WSL tab's shell is typed, on Windows too (`platform_of`). `fill` still
 /// refuses it there: Marshell's own requests copy for every recognised harness. Built outside a runtime, where no
-/// watcher takes the forged reading back; no WSL is asked anything.
+/// watcher takes the forged reading back. The distro and host lookups are stand-ins, as in the attachments tests.
 #[test]
 fn send_types_into_grok_in_front_of_a_wsl_tab() {
     common::tie_children_to_test();
