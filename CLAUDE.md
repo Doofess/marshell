@@ -85,7 +85,7 @@ The lead's section. A spec runs as "How work closes" in `docs/agents/issue-track
 - **A finding goes back to the ticket's own builder,** resumed with SendMessage in its own worktree, and the message says what to run first. An agent is resumed for at most two fix rounds. From the third, or sooner when its context has grown large or the resume fails, a fresh agent of the same kind takes over, with a brief that names the old branch, the findings so far and the scratch files.
 - **When fix rounds on a guard, or another hook that reads text, keep opening new holes,** stop patching and take the design to the owner. A guard-parser PR's pre-merge review also keeps to its round budget in `marshell-ship` (§3, item 4, "Pre-merge review").
 - **Live checks:** the live checker runs the spec's. A check that needs real mouse or keyboard input stays with you, run with the owner (Live check). When the live checker stops for the owner, ask the owner, then resume it with the answer.
-- **Builder worktrees stay until the PR merges.** Then `marshell-ship` (After the merge) removes them; the merger doesn't tidy.
+- **Builder worktrees stay until the PR merges.** Then `marshell-ship` (After the merge) removes them; the merger empties only each merged one's cargo target.
 - **A report is a claim.** Before a ticket counts as done, check that its commits exist, that `git diff --stat` shows only the ticket's files, and that the report quotes each test command with its result line.
 
 ## Running agents

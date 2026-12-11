@@ -557,6 +557,36 @@ describe('the scout, live checker, merger, test runner and reviewer (#261)', () 
     assert.match(keys.description, /live checker/i);
   });
 
+  test("the merger empties the merged worktree's cargo target, found by git worktree list, and says why (SIM 0030)", () => {
+    // Why: each worktree keeps its own target, and 33 of them filled drive C on 2026-12-11 (SIM 0030).
+    const { body } = agents.merger;
+    const step = body.split('\n').find((line) => line.includes('**Clean**'));
+    assert.ok(step && /Why: .*shared one breaks tests.*SIM 0030/.test(step), "the Clean step and its one-line reason");
+    assert.ok(body.includes('`git worktree list`'));
+    assert.ok(body.includes('`cargo clean --manifest-path "<path>/Cargo.toml"`'));
+    assert.match(body, /"Removed[^\n]*error/);
+    assert.match(body, /never stop a process/i);
+    assert.match(claudeMd(), /Builder worktrees stay until the PR merges\.\*\*[^\n]*the merger empties only each merged one's cargo target/);
+  });
+
+  test("the merger's hooks let its clean step through, and the cargo lock takes the clean", () => {
+    const run = (hook, args, command) =>
+      spawnSync(process.execPath, [path.join(ROOT, '.claude', 'hooks', hook), ...args], {
+        input: JSON.stringify({ tool_name: 'Bash', tool_input: { command }, cwd: os.tmpdir() }),
+        encoding: 'utf8',
+      });
+    const clean = 'cargo clean --manifest-path "C:/dev/Airport/.claude/worktrees/agent-x/Cargo.toml"';
+    for (const command of ['git worktree list', clean]) {
+      for (const [hook, args] of [['git-guard.mjs', ['merger']], ['guard-shell.mjs', []]]) {
+        const r = run(hook, args, command);
+        assert.equal(r.status, 0, `${hook}: ${command}`);
+        assert.doesNotMatch(r.stdout, /"permissionDecision":"(deny|ask)"/, `${hook}: ${command}`);
+      }
+    }
+    const routed = JSON.parse(run('route-cargo.mjs', [], clean).stdout).hookSpecificOutput.updatedInput.command;
+    assert.match(routed, /cargo-lock\.mjs' cargo clean --manifest-path/);
+  });
+
   test("the wired guard script refuses the merger's worktree removal", () => {
     const r = spawnSync(process.execPath, [path.join(ROOT, '.claude', 'hooks', 'git-guard.mjs'), 'merger'], {
       input: JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'git worktree remove ../x' }, cwd: os.tmpdir() }),
