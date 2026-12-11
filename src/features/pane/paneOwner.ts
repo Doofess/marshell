@@ -40,4 +40,4 @@ export function renamed(set: ReadonlySet<string>, from: string, to: string): Rea
 }
 
 /** Where the shell's tabs deliver: the panel, through the clipboard (it has no prompt line). The name starts the lines that use it. */
-export const SHELL_DELIVERY: { name: string; via: "clipboard" } = { name: "The shell panel", via: "clipboard" };
+export const SHELL_DELIVERY: { name: string; via: "clipboard" } = { name: "The Sidebar Shell", via: "clipboard" };

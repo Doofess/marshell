@@ -412,7 +412,7 @@ describe("besideAgainText", () => {
 
 describe("tabLimitText", () => {
   it("names the shell panel for the shell's key", () => {
-    expect(tabLimitText("shell")).toBe("The shell panel has 32 tabs. Close one to open another.");
+    expect(tabLimitText("shell")).toBe("The Sidebar Shell has 32 tabs. Close one to open another.");
     expect(SHELL_TAB_LIMIT).toBe(tabLimitText("shell"));
     expect(tabLimitText("s1")).toBe(TAB_LIMIT);
   });
