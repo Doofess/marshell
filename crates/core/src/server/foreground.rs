@@ -363,11 +363,21 @@ fn apply_ssh(st: &AppState, tab: &str, generation: u64, ssh: SshReading, read_fr
 /// person quit it and typed `grok` into the tab's shell. While any process of the chain (outermost first) is the launched
 /// agent, nothing displaces it, whatever it runs below itself: its Bash tool may start `qwen` and its hooks stay its own.
 /// Only when the launched agent is gone, and the chain's outermost program (what the shell itself runs) is another agent,
-/// does that agent take its place.
+/// does that agent take its place. An own agent's program is one of its commands too, which may be a supported harness's
+/// program set up another way (a preset for another model provider): there it is still the own agent Marshell launched.
 fn displacing_agent(agents: &Agents, chain: &[String], launched: &str) -> Option<String> {
+    let own_commands: Vec<String> = agents
+        .manifest(launched)
+        .map(|m| {
+            m.commands
+                .iter()
+                .map(|c| crate::profiles::detect::program_name(c))
+                .collect()
+        })
+        .unwrap_or_default();
     if chain
         .iter()
-        .any(|name| agents.agent_of_exe(name).as_deref() == Some(launched))
+        .any(|name| agents.agent_of_exe(name).as_deref() == Some(launched) || own_commands.contains(name))
     {
         return None;
     }

@@ -100,7 +100,14 @@ fn poll(
         .filter(|s| state.registry().harness_running(&s.tab_id) == Some(false))
         .map(|s| s.tab_id.clone())
         .collect();
-    let mut requests = engine.observe(snapshot, &holds, &launched_exited, &settings, minute, now);
+    // A launched own agent whose program is a supported harness's shows that harness's status (#420); the rows carry
+    // only the own agent, and a change to it is not broadcast either.
+    let own_hooks: std::collections::HashMap<String, String> = snapshot
+        .sessions
+        .iter()
+        .filter_map(|s| Some((s.tab_id.clone(), state.registry().own_agent_hooks(&s.tab_id)?)))
+        .collect();
+    let mut requests = engine.observe(snapshot, &holds, &launched_exited, &own_hooks, &settings, minute, now);
     requests.extend(engine.tick(&settings, minute, now));
     if state.notify_paused() {
         engine.discard_pending();
