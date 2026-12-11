@@ -2,7 +2,7 @@ import { type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type Mous
 import { selectedProps } from "../../components/a11y/SelectedMark";
 import { splitName } from "../pane/tabType";
 import { FileIcon, iconKind } from "./fileIcons";
-import { MARK_LETTER, MARK_WORD } from "./treeMarks";
+import { MARK_WORD } from "./treeMarks";
 import { type TreeMove, type TreeRow, typeAhead, treeKey } from "./treeModel";
 import "./FileTree.css";
 
@@ -288,11 +288,6 @@ function Row(p: {
       </span>
       <FileIcon kind={iconKind(row.name, row.kind, row.expanded)} />
       <RowName row={row} />
-      {row.change && (
-        <span className="file-tree__mark" aria-hidden="true">
-          {MARK_LETTER[row.change]}
-        </span>
-      )}
     </div>
   );
 }

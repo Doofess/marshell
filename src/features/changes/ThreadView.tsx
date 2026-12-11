@@ -3,6 +3,7 @@ import type { PullNote } from "../../generated/PullNote";
 import type { ReviewThread } from "../../generated/ReviewThread";
 import "../preview/Preview.css";
 import { QUOTE_LINES, citation, type Placement } from "./comments";
+import { displayPath } from "./displayPath";
 import { threadCopy } from "./threadCopy";
 import { authorOf, noteMarks, threadAnchor, threadMarks, type SendState } from "./threads";
 
@@ -59,11 +60,12 @@ function Comment({ author, day, ms, body, cut, html }: { author: string | null; 
 const Note = ({ children }: { children: ReactNode }) => <p className="changes__thread-note">{children}</p>;
 
 /** Where a thread with no row of its own is: the line as the message cites it, or the file. */
-function placeOf(t: ReviewThread, placed: Placement | null): string | null {
-  if (t.file) return placed === null ? `${t.path} · ${threadCopy.fileComment}` : threadCopy.fileComment;
+function placeOf(t: ReviewThread, placed: Placement | null, sep: string): string | null {
+  const path = displayPath(t.path, sep);
+  if (t.file) return placed === null ? `${path} · ${threadCopy.fileComment}` : threadCopy.fileComment;
   if (placed !== null) return null;
   const anchor = threadAnchor(t);
-  return anchor === null ? t.path : citation(anchor, true);
+  return anchor === null ? path : citation({ ...anchor, path }, true);
 }
 
 /** The quote lines the send writes under a thread's place (`> row`, then `> …` past `QUOTE_LINES` rows), when no row of the diff shows them: the thread isn't placed or its rows changed. Else null. */
@@ -73,11 +75,11 @@ function quoteOf(t: ReviewThread, placed: Placement | null): string[] | null {
   return [...anchor.quote.map((q) => `> ${q}`), ...(anchor.rows > QUOTE_LINES ? ["> …"] : [])];
 }
 
-/** The inside of a thread's item. All of it is hidden from a screen reader: the item's label reads it. */
-export function ThreadView(p: { thread: ReviewThread; placed: Placement | null; state: SendState; agent: string | null; html: BodyHtml }): ReactNode {
-  const { thread: t, placed, state, agent, html } = p;
+/** The inside of a thread's item. All of it is hidden from a screen reader: the item's label reads it. `sep` writes the place's path (git's `/` when absent); what is sent keeps git's. */
+export function ThreadView(p: { thread: ReviewThread; placed: Placement | null; state: SendState; agent: string | null; html: BodyHtml; sep?: string }): ReactNode {
+  const { thread: t, placed, state, agent, html, sep = "/" } = p;
   const first = t.comments[0];
-  const place = placeOf(t, placed);
+  const place = placeOf(t, placed, sep);
   const more = t.more_comments;
   const quoted = quoteOf(t, placed);
   return (

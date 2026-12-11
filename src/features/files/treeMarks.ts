@@ -2,8 +2,6 @@ import type { ChangeMark } from "../../generated/ChangeMark";
 import type { DiffStatus } from "../../generated/DiffStatus";
 import type { TreeRow } from "./treeModel";
 
-/** The letter at the end of a changed file's row. */
-export const MARK_LETTER: Record<DiffStatus, string> = { modified: "M", added: "A", untracked: "A", renamed: "R", deleted: "D" };
 /** What a screen reader adds to the row's label. */
 export const MARK_WORD: Record<DiffStatus, string> = { modified: ", modified", added: ", new", untracked: ", new", renamed: ", renamed", deleted: ", deleted" };
 

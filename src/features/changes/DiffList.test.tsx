@@ -96,12 +96,45 @@ describe("DiffList", () => {
     expect(html).toContain('aria-expanded="false"');
     expect(html).not.toContain("line 1");
   });
-  it("draws the file header with its status and counts", () => {
+  it("draws the file header with its name and counts, and no status letter", () => {
     const html = draw(items);
-    expect(html).toContain("a.ts");
-    expect(html).toContain(">M<");
-    expect(html).toContain("+1");
-    expect(html).toContain("\u22120");
+    expect(html).toContain('<span class="changes__name">a.ts</span>');
+    expect(html).not.toContain("changes__status");
+    expect(html).not.toContain(">M<");
+    expect(html).toContain('<span class="changes__added">+1</span>');
+    expect(html).toContain('<span class="changes__removed">\u22120</span>');
+  });
+  it("draws no tooltip on the file header", () => {
+    expect(draw(items)).not.toContain("title=");
+  });
+  it("writes the folder after the name, with the separator it is given", () => {
+    const list = itemsOf([file("src/features/a.ts", ["hunk", "add"])], [], new Map());
+    const draw2 = (sep: string) => renderToStaticMarkup(<DiffList items={list} focus={0} range={null} wrap={false} sep={sep} onKey={() => {}} onClickItem={() => {}} onOpenItem={() => {}} onMenuItem={() => {}} />);
+    expect(draw2("\\")).toContain('<span class="changes__name">a.ts</span><span class="changes__dir">src\\features</span>');
+    expect(draw2("/")).toContain('<span class="changes__dir">src/features</span>');
+    expect(draw(list)).toContain('<span class="changes__dir">src/features</span>');
+  });
+  it("draws no folder for a file at the root", () => {
+    expect(draw(items)).not.toContain("changes__dir");
+  });
+  it("keeps the path git gave in the item's label", () => {
+    const list = itemsOf([file("src/features/a.ts", ["hunk", "add"])], [], new Map());
+    expect(renderToStaticMarkup(<DiffList items={list} focus={0} range={null} wrap={false} sep={"\\"} onKey={() => {}} onClickItem={() => {}} onOpenItem={() => {}} onMenuItem={() => {}} />)).toContain('aria-label="src/features/a.ts, ');
+  });
+  it("reads a renamed file as old name, an arrow and the new name", () => {
+    const renamed: Section = { ...file("src/new.ts", ["hunk", "add"]), status: "renamed", oldPath: "lib/old.ts" };
+    const html = draw(itemsOf([renamed], [], new Map()));
+    expect(html).toContain('data-status="renamed"');
+    expect(html).toContain('<span class="changes__name">old.ts \u2192 new.ts</span>');
+    expect(html).toContain('<span class="changes__dir">src</span>');
+  });
+  it("follows the name with a word for what happened, which only forced colours shows", () => {
+    const word = (status: Section["status"]) => draw(itemsOf([{ ...file("a.ts", ["hunk", "add"]), status }], [], new Map()));
+    expect(word("added")).toContain('<span class="changes__word" aria-hidden="true">New</span>');
+    expect(word("untracked")).toContain('<span class="changes__word" aria-hidden="true">New</span>');
+    expect(word("deleted")).toContain('<span class="changes__word" aria-hidden="true">Deleted</span>');
+    expect(word("renamed")).toContain('<span class="changes__word" aria-hidden="true">Renamed</span>');
+    expect(word("modified")).not.toContain("changes__word");
   });
   it("always draws the sign column", () => {
     const html = draw(items);
