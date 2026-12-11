@@ -23,12 +23,12 @@ const END_FIRST: &str = "End the terminal first.";
 /// Why a conversation can't be resumed or opened again while the console Marshell opened for it still runs.
 pub(super) const OPEN_IN_TERMINAL: &str = "It's open in a system terminal.";
 const NO_AGENT: &str = "A plain terminal has no resume command.";
-/// Whether `GET .../resume-command` (the copy line, and the bars' `for=resume` and `for=restart` commands) asks a WSL
-/// distro where a Linux link on the transcript's way leads. It never does: showing a command starts nothing, so it must
-/// not start a distro either (ruling 3 of 2026-12-11 on #437). It answers the by-id command Resume and Restart will run,
-/// as for a local conversation (the owner's ruling of 2026-12-11), and Resume's own check refuses at the click if the
-/// link then fails.
-const COMMAND_ASKS: Ask = Ask::Never;
+/// Whether `GET .../resume-command` (the copy line, and the bars' `for=resume` and `for=restart` commands) reads a WSL
+/// distro's share and asks the distro about the transcript's path. Showing a command starts nothing, so it must not
+/// start a distro either: it does only while the distro already runs, and then shows the true command (ruling 1 of
+/// issuecomment-7624903659 on #437). While the distro is stopped it answers the by-id command Resume and Restart will
+/// run, and Resume's own check refuses at the click if the path then fails.
+const COMMAND_ASKS: Ask = Ask::IfRunning;
 const CONTROL_IN_FOLDER: &str =
     "Its folder's name holds a line break or another control character, so there is no one-line command to copy.";
 const CONTROL_IN_COMMAND: &str =
@@ -488,28 +488,18 @@ mod tests {
         );
     }
 
-    /// Ruling 3 of 2026-12-11 on #437: showing or copying a command starts nothing, so the resume command (copied, or
-    /// the bars' `for=resume` and `for=restart`) never asks a WSL distro where a Linux link on the transcript's way
-    /// leads, and never runs `wsl.exe` to find out. The owner's ruling of 2026-12-11 on the display: it answers the
-    /// by-id command Resume and Restart will run, as for a local conversation (#415: the bar shows exactly what Resume
-    /// runs). If the link then fails at the click, Resume refuses with the true sentence.
+    /// Ruling 1 of issuecomment-7624903659 on #437: showing or copying a command starts nothing, so while the
+    /// conversation's distro is stopped the resume command (copied, or the bars' `for=resume` and `for=restart`) never
+    /// reads its share, which would start it, and never asks it anything. It answers the by-id command Resume and
+    /// Restart will run (#415: the bar shows exactly what Resume runs); if the link then fails at the click, Resume
+    /// refuses with the true sentence. Here the link leads to a network mount, which a read would have refused.
     #[tokio::test]
-    async fn the_resume_command_never_asks_a_distro_about_a_linux_link() {
+    async fn the_resume_command_never_touches_a_stopped_distros_share() {
         use crate::history::follow::fake;
         use marshell_protocol::api::{LayoutDoc, SavedTab};
         let home = tempfile::tempdir().unwrap();
         let work = tempfile::tempdir().unwrap();
-        let dotfiles = work.path().join("dotfiles");
-        std::fs::create_dir_all(dotfiles.join("projects").join("-home-commander-proj")).unwrap();
-        std::fs::write(
-            dotfiles
-                .join("projects")
-                .join("-home-commander-proj")
-                .join("abc-1.jsonl"),
-            "{}\n",
-        )
-        .unwrap();
-        fake::link_to("commander", &dotfiles);
+        fake::link_to_share("commander");
         // An Ended Claude tab, as the last run left it.
         let tab = SavedTab {
             tab_id: "t1".into(),
@@ -539,7 +529,8 @@ mod tests {
         )
         .with_agent_check(|_| true)
         .with_agent_path(|command| Some(PathBuf::from(command)))
-        .with_links(fake::never_asked());
+        .with_links(fake::stopped())
+        .with_running_distros(Vec::new);
         let body = serde_json::json!({
             "hook_event_name": "SessionStart",
             "session_id": "abc-1",
@@ -613,7 +604,8 @@ mod tests {
         )
         .with_agent_check(|_| false)
         .with_agent_path(|_| None)
-        .with_links(fake::links());
+        .with_links(fake::links())
+        .with_running_distros(|| vec![fake::DISTRO.to_string()]);
         let body = serde_json::json!({
             "hook_event_name": "SessionStart",
             "session_id": "abc-1",
@@ -682,6 +674,30 @@ mod tests {
         let info = st.registry().row("t1").unwrap();
         assert_eq!(tab_resume_words(&st, &info), Err(TO_NETWORK.to_string()));
         assert_eq!(fake::asked("typed-route"), 1);
+    }
+
+    /// Ruling 1 of issuecomment-7624903659 on #437: while the conversation's distro already runs, reading its share
+    /// starts nothing, so the resume command (copied, and the bars' `for=resume` and `for=restart`) checks the file as
+    /// Resume does and shows the true answer: here the refusal of a link to a network mount.
+    #[tokio::test]
+    async fn the_resume_command_checks_the_file_while_its_distro_runs() {
+        use crate::history::follow::fake;
+        let (st, _home, _work) = ended_tab_on_a_share("command-running");
+        for (name, purpose, mode) in [
+            ("copy", None, None),
+            ("resume", Some(CommandPurpose::Resume), None),
+            ("restart", Some(CommandPurpose::Restart), Some(SessionMode::Manual)),
+        ] {
+            let query = CommandQuery { purpose, mode };
+            let resp = tab_resume_command(State(st.clone()), Path("t1".into()), Query(query)).await;
+            let status = resp.status();
+            let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            let body: serde_json::Value =
+                serde_json::from_slice(&bytes).unwrap_or_else(|_| String::from_utf8_lossy(&bytes).into_owned().into());
+            assert_eq!(status, StatusCode::CONFLICT, "{name}: {body}");
+            assert_eq!(body["reason"], TO_NETWORK, "{name}");
+        }
+        assert_eq!(fake::asked("command-running"), 3);
     }
 
     /// Ruling 3 of issuecomment-7624903659 on #437: a conversation file stored straight on a network mount, with no

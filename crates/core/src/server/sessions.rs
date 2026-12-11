@@ -1430,16 +1430,19 @@ fn linked_conversation(why: &super::files::LinkRefusal) -> &'static str {
     }
 }
 
-/// Whether `resume_session` may ask a WSL distro about the transcript's path: where a Linux link on its way leads, and
-/// what the file is mounted on (the owner's ruling 3 of 2026-12-11 on #437). Resume, Restart and "Open in system
-/// terminal" start the distro anyway, so they ask it right before. Anything that only shows or copies a command never
-/// does, and reads nothing on the distro's share: it takes a WSL conversation as there and shows the by-id command
-/// Resume will run (the owner's ruling of 2026-12-11, keeping #415's "the bar shows
-/// exactly what Resume runs"). Every other refusal of the file guard stands either way.
+/// Whether `resume_session` may read a WSL distro's share and ask the distro about the transcript's path: where a Linux
+/// link on its way leads, and what the file is mounted on (the owner's ruling 3 of 2026-12-11 on #437). Every other
+/// refusal of the file guard stands either way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Ask {
+    /// Resume, Restart and "Open in system terminal" start the distro anyway, so they ask it right before.
     Distro,
-    Never,
+    /// What only shows or copies a command starts nothing: it asks only while the distro already runs, listed afresh
+    /// right before each read and question (`wsl.exe -l --running`, which starts none), and so shows the true command.
+    /// While the distro is stopped it reads nothing on its share, takes the conversation as there and shows the by-id
+    /// command Resume will run (ruling 1 of issuecomment-7624903659, keeping #415's "the bar shows exactly what Resume
+    /// runs" wherever it can).
+    IfRunning,
 }
 
 /// What a Resume or Restart starts.
@@ -1509,11 +1512,17 @@ pub(super) fn resume_session(st: &AppState, ask: Ask, tab: &str, agent: Option<&
     // The path came from a hook (ADR 0008): a link on its way that leads to a network share is refused before
     // `is_file` would follow it. Nothing starts in its place, not even a blank conversation: the refusal says why.
     // A WSL path is checked by asking its distro, when `ask` lets it be asked: where a Linux link on the way leads, and
-    // what the file itself is mounted on (ruling 3 of 2026-12-11 on #437), and the file is looked for there. Unasked,
-    // nothing on the share is read, not even whether the file is there, and the conversation is taken as there: the
-    // command shown is the by-id one Resume will run, and Resume's own check refuses at the click if the path then fails.
+    // what the file itself is mounted on (ruling 3 of 2026-12-11 on #437), and the file is looked for there. Unasked (a
+    // shown command while the distro is stopped), nothing on the share is read, not even whether the file is there, and
+    // the conversation is taken as there: the command shown is the by-id one Resume will run, and Resume's own check
+    // refuses at the click if the path then fails.
     use crate::history::follow::Unfollowed;
-    let may_ask = |_: &str| ask == Ask::Distro;
+    let may_ask = |distro: &str| match ask {
+        Ask::Distro => true,
+        Ask::IfRunning => (st.0.running_distros)()
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(distro)),
+    };
     let transcript =
         match crate::history::follow::follow(std::path::Path::new(&meta.transcript_path), &st.links(), &may_ask) {
             Ok(transcript) => transcript,
@@ -2308,8 +2317,8 @@ mod tests {
 
     /// Ruling 2 and 3 of 2026-12-11 on #437: a WSL tab's `~/.claude` that is a Linux link (dotfiles) resumes by id.
     /// Resume, Restart and "Open in system terminal" start the distro anyway, so they ask it where the link leads, and
-    /// the file is looked for there. What only shows the command never asks, and takes the conversation as there: the
-    /// by-id command Resume will run (the owner's ruling of 2026-12-11 on the resume command).
+    /// the file is looked for there. What only shows the command asks only while the distro runs; while it is stopped it
+    /// takes the conversation as there: the by-id command Resume will run (ruling 1 of issuecomment-7624903659).
     #[test]
     fn resume_session_follows_a_linux_link_its_distro_names() {
         use crate::history::follow::fake;
@@ -2320,8 +2329,9 @@ mod tests {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, "{}\n").unwrap();
         fake::link_to("resumer", &dotfiles);
-        let st =
-            AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new()).with_links(fake::links());
+        let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new())
+            .with_links(fake::links())
+            .with_running_distros(Vec::new);
         let body = serde_json::json!({
             "hook_event_name": "SessionStart",
             "session_id": "abc-1",
@@ -2331,7 +2341,7 @@ mod tests {
         st.history()
             .note_event("claude", "t1", None, &body, 1, Some(fake::DISTRO));
         assert_eq!(
-            resume_session(&st, Ask::Never, "t1", Some("claude")),
+            resume_session(&st, Ask::IfRunning, "t1", Some("claude")),
             Ok(Resume::Session("abc-1".into()))
         );
         assert_eq!(fake::asked("resumer"), 0);

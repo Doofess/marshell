@@ -602,6 +602,20 @@ pub(crate) mod fake {
         }
     }
 
+    /// The fake distro while it is stopped: reading its share or asking it anything panics, since either would start
+    /// it. A path off the share goes to the real walk.
+    pub(crate) fn stopped() -> Links {
+        Links {
+            walk: |path| {
+                if path.to_str().and_then(crate::wsl::share_distro).is_some() {
+                    panic!("a stopped distro's share was read: {}", path.display());
+                }
+                crate::server::files::link_refusal(path)
+            },
+            ..never_asked()
+        }
+    }
+
     /// The fake distro, for a test that it is never asked: asking it panics.
     pub(crate) fn never_asked() -> Links {
         Links {
