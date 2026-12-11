@@ -93,6 +93,10 @@ describe("arrivalAnnouncement: Next unread says the terminal's name and its phra
     const twins = withTwins([{ ...row("done-unseen"), id: "x1", phrase: "Edited `a.ts`" }, { ...row("done-unseen"), id: "x2" }]);
     expect(arrivalAnnouncement(twins[0]!)).toBe("marketing · landing, 1 of 2. Edited a.ts");
   });
+  it("reads the row's Title Case phrase in sentence case, a name keeping its capitals", () => {
+    expect(arrivalAnnouncement({ ...row("needs-permission"), project: "billing", name: "api", phrase: "Wants to Run Bash" })).toBe("billing · api is waiting for your approval. Wants to run Bash");
+    expect(arrivalAnnouncement({ ...row("done-unseen"), phrase: "Editing File" })).toBe("marketing · landing. Editing file");
+  });
   it("says only the name when the row has no phrase, and leaves an ordinary switch as it was", () => {
     expect(arrivalAnnouncement({ ...row("done-unseen"), phrase: "" })).toBe("marketing · landing");
     expect(switchAnnouncement(row("done-unseen"))).toBe("marketing · landing");
@@ -158,6 +162,9 @@ describe("a repeated name is heard with its place", () => {
   });
   it("says it in the status sentence", () => {
     expect(statusSentence({ ...twins[1]!, status: "working", phrase: "Running npm test" })).toBe("payments · billing, 2 of 3: Working. Running npm test");
+    // A row phrase inside a sentence takes sentence case, a name keeping its capitals (the owner's ruling on #460).
+    expect(statusSentence({ ...twins[1]!, status: "working", phrase: "Editing File" })).toBe("payments · billing, 2 of 3: Working. Editing file");
+    expect(statusSentence({ ...twins[1]!, status: "needs-permission", phrase: "Wants to Run PowerShell" })).toContain(". Wants to run PowerShell");
   });
   it("says it when the focused terminal starts waiting, stops or ends", () => {
     const first = nextAnnouncement(null, { ...twins[1]!, status: "working" });

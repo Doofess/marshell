@@ -1,6 +1,7 @@
 import type { AttachmentSaved } from "../../generated/AttachmentSaved";
 import type { Endpoint } from "../../generated/Endpoint";
 import type { PastePathsRequest } from "../../generated/PastePathsRequest";
+import type { PastePathsSkipped } from "../../generated/PastePathsSkipped";
 import type { PasteRequest } from "../../generated/PasteRequest";
 import { ApiError, api, bearer, coreUrl } from "../../lib/api/client";
 
@@ -21,6 +22,10 @@ export async function saveAttachment(ep: Endpoint, tabId: string, png: Blob): Pr
 export const pasteAttachment = (ep: Endpoint, tabId: string, req: PasteRequest): Promise<void> =>
   api<void>(ep, "POST", `${tab(tabId)}/paste`, req);
 
-/** Pastes dropped files and folders (1 to 32 absolute paths) into the session, never with Enter. A paused session answers 409. */
-export const pastePaths = (ep: Endpoint, tabId: string, paths: string[]): Promise<void> =>
-  api<void>(ep, "POST", `${tab(tabId)}/paste-paths`, { paths } satisfies PastePathsRequest);
+/**
+ * Pastes dropped files and folders (1 to 32 absolute paths) into the session, never with Enter. A paused session answers 409.
+ * Resolves to nothing when every path was typed (204), and to the paths left out, each with its reason, when some were (200):
+ * a WSL tab can't open a file on a network share or in another distro.
+ */
+export const pastePaths = (ep: Endpoint, tabId: string, paths: string[]): Promise<PastePathsSkipped | undefined> =>
+  api<PastePathsSkipped | undefined>(ep, "POST", `${tab(tabId)}/paste-paths`, { paths } satisfies PastePathsRequest);

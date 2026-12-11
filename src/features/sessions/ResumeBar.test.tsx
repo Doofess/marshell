@@ -4,8 +4,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { RowModel } from "../sidebar/types";
 import { ResumeBar, resumeTakesKeyboard } from "./ResumeBar";
+import { ENDED_PHRASE } from "./toRow";
 
-const row = (patch: Partial<RowModel> = {}): RowModel => ({ id: "t1", name: "Claude Code", project: "billing", projectKey: "billing", agent: "claude", status: "ended", phrase: "Ended last time", ...patch });
+const row = (patch: Partial<RowModel> = {}): RowModel => ({ id: "t1", name: "Claude Code", project: "billing", projectKey: "billing", agent: "claude", status: "ended", phrase: ENDED_PHRASE, ...patch });
 const bar = (props: Partial<Parameters<typeof ResumeBar>[0]> = {}) =>
   renderToStaticMarkup(<ResumeBar row={row()} command="claude --continue" folder={"C:\\dev\\billing"} onResume={() => {}} {...props} />);
 
@@ -22,8 +23,8 @@ describe("ResumeBar", () => {
     expect(h).toMatch(new RegExp(`id="${id}"[^>]*>Resume runs`));
     expect(h).not.toContain("aria-disabled");
   });
-  it("exited names the code", () => {
-    expect(bar({ row: row({ phrase: "Exited with code 3" }) })).toContain("Exited with code 3.");
+  it("exited names the code, the row's Title Case phrase read in sentence case", () => {
+    expect(bar({ row: row({ phrase: "Exited with Code 3" }) })).toContain("Exited with code 3.");
   });
   it("a removed profile disables Resume and says why", () => {
     const h = bar({ disabledReason: "Its shell profile was removed." });

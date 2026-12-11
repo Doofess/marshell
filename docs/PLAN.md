@@ -199,13 +199,13 @@ The full text is in the tooltip and the screen-reader label.
 | Needs you: question | Badge in the vendor's colour with "?" | One bounce | "Has a Question" | Same |
 | Done, unseen | Check in the vendor's colour, drawn in 200 ms | Draw once | "Done · edited 4 files" | Name at 600 weight, plus a 6 px unread dot |
 | Done, seen | Thinner check in the vendor's colour | — | "Done 12m ago" | Normal |
-| Error | Filled disc in the vendor's colour with a cut-out ✕ | One flash | "Stopped: rate limit" | 12% tint in the vendor's colour, reason line in full-contrast text |
-| Stuck | Dashed ring | — | "Same command 9× in 4 min" | No notification |
+| Error | Filled disc in the vendor's colour with a cut-out ✕ | One flash | "Rate Limit Reached" (inside a sentence: "Stopped: rate limit reached.") | 12% tint in the vendor's colour, reason line in full-contrast text |
+| Stuck | Dashed ring | — | "Same Command 9× in 4 Min" | No notification |
 | Muted | Bell-slash in the cluster | Badge does not bounce | suffix "muted" | Glyphs still shown |
 | Elevated | Shield before the name | — | "Administrator" | Header label for the whole terminal |
 | Auto / dontAsk / bypass | ⚠, **always visible** | — | "Full auto" | Header tinted red with a red bar on its start edge (bypass, auto) |
-| Ended | Hollow square | — | "Ended · exit 0" | Text 60% |
-| Limited (no hooks) | Dotted circle | — | "Status limited · set up" | Links to setup |
+| Ended | Hollow square | — | "Exited with Code 0" (a tab with no process: "Ended Last Time") | Text 60% |
+| Limited (no hooks) | Dotted circle | — | "Status Limited · Set Up" | Links to setup |
 | Paused | Two vertical bars | — | no phrase | A frozen process tree (Pause); Continue thaws it |
 | Unknown values | Nothing in a row or the strip: the ring, usage line, model, effort and subagent count are left out, not shown as a dash. (A table or a form shows an en dash instead; see Batch 3 design decisions.) | — | — | Ring hidden |
 
