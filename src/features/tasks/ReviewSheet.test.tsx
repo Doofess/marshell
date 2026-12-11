@@ -169,6 +169,13 @@ describe("ReviewSheet: paths follow the slash rule", () => {
   it("keeps the slash for a checkout on a Linux path, signed in or not", () => {
     expect(listOf(sheet({}, { task: LINUX_TASK }))).toContain("src/a.ts");
   });
+  it("writes the conflict step's files the same way", () => {
+    const files = ["a.txt", "src/b.ts"];
+    const back = step("conflict", { conflictFiles: files, sep: "\\" });
+    expect(back).toMatch(/<li[^>]*>src\\b\.ts</);
+    expect(back).not.toContain("src/b.ts");
+    expect(step("conflict", { conflictFiles: files, sep: "/" })).toMatch(/<li[^>]*>src\/b\.ts</);
+  });
   it("sends the conflict prompt with git's form, whatever the sheet shows", () => {
     const onAskAgent = vi.fn();
     click(stepProps("conflict", { conflictFiles: ["src/b.ts"], agentName: "Claude Code", onAskAgent, sep: "\\" }), "Ask Claude Code to fix them");

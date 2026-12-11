@@ -223,14 +223,14 @@ function RemoveStep({ remove, busy, folderMissing }: { remove: RemoveView; busy:
 }
 
 /** The conflict step: what stopped the merge, and the files to look at. */
-function ConflictStep({ task, files }: { task: Task; files: string[] }) {
+function ConflictStep({ task, files, sep }: { task: Task; files: string[]; sep: string }) {
   return (
     <div className="review__step">
       <h3 className="review__heading">{conflictHeading(files.length, task.base_branch)}</h3>
       <ul className="review__conflicts" aria-label="Files that conflict">
         {files.map((f) => (
           <li key={f} className="review__conflict" dir="auto">
-            {f}
+            {displayPath(f, sep)}
           </li>
         ))}
       </ul>
@@ -255,7 +255,7 @@ export type ReviewViewProps = {
   conflictFiles?: string[];
   /** The display name of the task's running agent, or null when it has none: "Ask <name> to fix them" is shown only with a name. */
   agentName?: string | null;
-  /** The separator the changed files' paths are shown with (`separatorFor`). Shown only: the conflict prompt and the diff's label keep git's `/`. */
+  /** The separator the changed and conflicting files' paths are shown with (`separatorFor`). Shown only: the conflict prompt and the diff's label keep git's `/`. */
   sep?: "/" | "\\";
   /** Gets the conflict prompt into the agent's prompt line; the sheet closes after it. */
   onAskAgent?: (text: string) => void;
@@ -352,7 +352,7 @@ export function ReviewView({ task, changes, state, dispatch, merge = NO_MERGE, r
         </button>
       </>
     );
-    body = <ConflictStep task={task} files={conflictFiles} />;
+    body = <ConflictStep task={task} files={conflictFiles} sep={sep} />;
   }
   return (
     <Page title={title} subtitle={subtitle} actions={actions}>
