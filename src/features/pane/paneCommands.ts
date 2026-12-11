@@ -26,7 +26,7 @@ export function paneToggleOutcome(viewing: boolean): "toggle" | "blocked" {
   return viewing ? "blocked" : "toggle";
 }
 export const TAB_LIMIT = `This terminal has ${PANE_LIMITS.tabs} tabs. Close one to open another.`;
-export const SHELL_TAB_LIMIT = `The shell panel has ${PANE_LIMITS.tabs} tabs. Close one to open another.`;
+export const SHELL_TAB_LIMIT = `The Sidebar Shell has ${PANE_LIMITS.tabs} tabs. Close one to open another.`;
 /** The limit line for the pane's owner: SHELL_OWNER gives the shell panel's, any other key the session's. */
 export const tabLimitText = (key: string): string => (key === SHELL_OWNER ? SHELL_TAB_LIMIT : TAB_LIMIT);
 export const FOLDER_REFUSED = "A folder can't be shown in the side pane.";
