@@ -1,8 +1,10 @@
 //! `POST /v1/sessions/{tab}/fill`: puts text on a session's prompt line, for the `marshell` CLI. Like `/input` it
 //! never presses Enter (SCOPE.md "Never") and refuses every control character. Unlike `/input` it caps the text
-//! at 4000 characters, and with `wait` it holds the text back until the agent is ready for it.
+//! at 4000 characters, and with `wait` it holds the text back until the agent is ready for it. It never types into a
+//! recognised harness, whose menus Marshell can't see (`delivery`).
 
 use super::AppState;
+use super::delivery::{Delivery, class, delivery};
 use super::sessions::cannot_resume;
 use axum::Json;
 use axum::extract::{Path, State};
@@ -42,6 +44,20 @@ pub fn check_text(text: &str) -> Result<(), &'static str> {
         return Err(TEXT_TOO_LONG);
     }
     Ok(())
+}
+
+/// The refusal for a tab whose harness the delivery seam copies to rather than types into: a recognised one, named
+/// by its program's own name. None for every other tab.
+pub(super) fn copy_only(harness: Option<&str>) -> Option<String> {
+    if delivery(class(harness)) != Delivery::Copy {
+        return None;
+    }
+    let name = harness
+        .and_then(crate::agents::recognised::get)
+        .map_or("this harness", |r| r.cli);
+    Some(format!(
+        "Marshell can't tell when it is safe to type into {name}, so it types nothing there."
+    ))
 }
 
 /// Whether the agent can take the text. `end` is the pty stream end, `quiet_for` how long it has not grown.
@@ -197,6 +213,12 @@ pub async fn fill(State(st): State<AppState>, Path(tab): Path<String>, Json(req)
         // An ended row may have no session left to look at, and still says it ended.
         if !row.running() {
             return cannot_resume("ended");
+        }
+        // A recognised harness's menus are out of Marshell's sight, and one may take the text as its answer (#464):
+        // the seam says copy, and `fill` has nothing to copy to, so it types nothing. Read on every look, so a harness
+        // started in front of the shell while `wait` holds is refused too.
+        if let Some(line) = copy_only(row.harness.as_deref()) {
+            return cannot_resume(line);
         }
         let Some(session) = st.session(&tab) else {
             return (StatusCode::NOT_FOUND, "No such terminal.").into_response();

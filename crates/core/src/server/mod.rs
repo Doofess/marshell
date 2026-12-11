@@ -5,6 +5,7 @@ mod auto_open;
 mod catalog;
 mod changes;
 mod config;
+mod delivery;
 mod diagnostics;
 pub(crate) mod doctor;
 mod doctor_ext;

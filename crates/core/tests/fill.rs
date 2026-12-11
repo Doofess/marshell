@@ -629,6 +629,123 @@ async fn fill_holds_for_the_session_start_of_the_claude_running_in_the_tab_now()
     }
 }
 
+async fn start_agent(app: &axum::Router, agent: &str, cwd: &Path) -> String {
+    let body = serde_json::json!({
+        "cols": 80, "rows": 24, "profile_id": "echoer", "agent": agent, "cwd": cwd.to_string_lossy(),
+    });
+    let res = app
+        .clone()
+        .oneshot(api("POST", "/v1/sessions", Some(body)))
+        .await
+        .unwrap();
+    let status = res.status();
+    let body = body_of(res).await;
+    assert_eq!(status, StatusCode::OK, "{agent}: {body}");
+    serde_json::from_str::<serde_json::Value>(&body).unwrap()["tab_id"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+/// Fills `tab` with `text`: the status and the body.
+async fn fill_answer(app: &axum::Router, tab: &str, text: &str, wait: bool) -> (StatusCode, String) {
+    let req = api("POST", &format!("/v1/sessions/{tab}/fill"), fill_body(text, wait));
+    let res = app.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    (status, body_of(res).await)
+}
+
+/// A quiet tab whose harness is `id`, the recognised harness named `cli`, refuses a fill of a digit at once, with and
+/// without `wait`, and nothing reaches its pty.
+async fn types_nothing_into(app: &axum::Router, st: &AppState, tab: &str, id: &str, cli: &str) {
+    let line = format!("Marshell can't tell when it is safe to type into {cli}, so it types nothing there.");
+    let refused = (StatusCode::CONFLICT, serde_json::json!({ "reason": line }).to_string());
+    let session = st.session(tab).unwrap();
+    // Quiet output would make `wait` ready: it is refused at once all the same, never held for 30 s or typed.
+    tokio::time::sleep(Duration::from_millis(1600)).await;
+    assert_eq!(st.registry().row(tab).unwrap().harness.as_deref(), Some(id), "{cli}");
+    let started = Instant::now();
+    for wait in [false, true] {
+        assert_eq!(fill_answer(app, tab, "1", wait).await, refused, "{cli}, wait {wait}");
+    }
+    assert!(started.elapsed() < Duration::from_secs(5), "{cli}: held");
+    // Nothing was typed: the person's Enter reaches the echo agent as an empty line.
+    session.write_input(b"\r".to_vec());
+    assert!(output_has(&session, "got:", Duration::from_secs(10)), "{cli}");
+    assert!(
+        !output_has(&session, "got:1", Duration::from_millis(300)),
+        "{cli}: the text was typed"
+    );
+}
+
+/// #464: Marshell can't see a recognised harness's menus (Grok Build's permission card picks an option on any digit,
+/// `docs/research/2026-12-10-grok-card-hooks.md`), so `fill` types nothing into a tab launched as one. A tab launched
+/// as a supported harness is still typed into.
+#[tokio::test]
+async fn fill_never_types_into_a_tab_launched_as_a_recognised_harness() {
+    let tmp = tempfile::tempdir().unwrap();
+    let st = state(&tmp.path().join("home"))
+        .with_agent_check(|_| true)
+        .with_tab_path(|| None);
+    let app = router(st.clone());
+    let qwen = start_agent(&app, "qwen", tmp.path()).await;
+    types_nothing_into(&app, &st, &qwen, "qwen", "Qwen Code").await;
+
+    let codex = start_agent(&app, "codex", tmp.path()).await;
+    let session = st.session(&codex).unwrap();
+    assert_eq!(
+        fill_answer(&app, &codex, "hello", false).await.0,
+        StatusCode::NO_CONTENT
+    );
+    session.write_input(b"\r".to_vec());
+    assert!(output_has(&session, "got:hello", Duration::from_secs(10)));
+    for tab in [qwen, codex] {
+        if let Some(session) = st.remove_session(&tab) {
+            session.force_kill();
+        }
+    }
+}
+
+/// #464, the owner's rule: the copy rule holds whenever the tab's foreground program is a recognised harness, typed
+/// into a shell tab too. Only the foreground watcher names one there (a hook can't), and it would take a forged
+/// reading back within a second or two, so the router is built outside any runtime, where it starts no watcher.
+#[test]
+fn fill_never_types_into_a_recognised_harness_run_in_front_of_a_shell() {
+    let tmp = tempfile::tempdir().unwrap();
+    let st = state(&tmp.path().join("home"));
+    let app = router(st.clone());
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let shell = start(&app, "echoer", tmp.path()).await;
+        let in_front = |program: &str| {
+            let generation = st.registry().generation(&shell).unwrap();
+            st.registry().set_foreground(
+                &shell,
+                generation,
+                Some(marshell_protocol::api::Foreground {
+                    program: program.into(),
+                    command_line: None,
+                    agent: Some(program.into()),
+                }),
+            );
+        };
+        in_front("grok");
+        types_nothing_into(&app, &st, &shell, "grok", "Grok Build").await;
+
+        // Codex CLI in front of the same shell is typed into.
+        in_front("codex");
+        let session = st.session(&shell).unwrap();
+        assert_eq!(
+            fill_answer(&app, &shell, "hello", false).await.0,
+            StatusCode::NO_CONTENT
+        );
+        session.write_input(b"\r".to_vec());
+        assert!(output_has(&session, "got:hello", Duration::from_secs(10)));
+        if let Some(session) = st.remove_session(&shell) {
+            session.force_kill();
+        }
+    });
+}
+
 async fn start_agy(app: &axum::Router, cwd: &Path) -> String {
     let body = serde_json::json!({
         "cols": 80, "rows": 24, "profile_id": "echoer", "agent": "antigravity", "cwd": cwd.to_string_lossy(),
