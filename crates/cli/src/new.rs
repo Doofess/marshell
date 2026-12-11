@@ -54,6 +54,7 @@ pub fn create_request(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn run(
     env: &dyn Fn(&str) -> Option<String>,
     options: Options,
