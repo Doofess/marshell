@@ -596,7 +596,8 @@ fn linux_link_in_distro(path: &std::path::Path) -> Option<LinkRefusal> {
     let names = || text.split(['\\', '/']).skip(3).filter(|part| !part.is_empty());
     // Windows drops a trailing dot from a name and a trailing space from the link's own, so the text kept here may not
     // be the name it checked. Such a path names no Linux path: the walk refuses it as it does any other.
-    if names().any(|part| part.ends_with(['.', ' '])) {
+    // A `:` (a stream suffix such as `::$DATA`) may be read by the share as another name, so it names none either.
+    if names().any(|part| part.ends_with(['.', ' ']) || part.contains(':')) {
         return None;
     }
     let rest = names().skip(1);
@@ -2806,6 +2807,20 @@ mod tests {
             r"\\wsl.localhost\Ubuntu\home\link ",
             r"\\wsl.localhost\Ubuntu.\home\link",
             r"\\wsl$\Ubuntu \home\link",
+        ] {
+            assert_eq!(linux_link_in_distro(std::path::Path::new(path)), None, "{path}");
+        }
+    }
+
+    /// A `:` in a name after the server (a stream suffix such as `::$DATA`) may be read by the share as another name
+    /// than the text kept here, so no Linux path is named for it either (#490).
+    #[test]
+    fn a_linux_link_whose_path_has_a_colon_is_not_named() {
+        for path in [
+            r"\\wsl.localhost\Ubuntu\home\link::$DATA",
+            r"\\wsl.localhost\Ubuntu\home\me:x\link",
+            r"\\wsl.localhost\Ubuntu:x\home\link",
+            r"\\wsl$\Ubuntu\C:\link",
         ] {
             assert_eq!(linux_link_in_distro(std::path::Path::new(path)), None, "{path}");
         }
