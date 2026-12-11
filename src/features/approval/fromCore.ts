@@ -67,7 +67,7 @@ export function laneEntries(views: PermissionView[], rows: RowModel[], now: numb
       session: { name: row.name, agent: isAgentId(row.agent) ? row.agent : "claude", project: row.project, ...(row.twin ? { twin: row.twin } : {}) },
       sessionCwd: "",
       waitingMs: row.waitingMs ?? 0,
-      detail: { kind: "question", question: row.detail ?? row.phrase, options: [] },
+      detail: { kind: "question", question: row.detail === undefined ? row.phrase : `${row.phrase}: ${row.detail}`, options: [] },
       risk: { level: "normal" },
       state: { phase: "pending" },
       terminalOnly: true,

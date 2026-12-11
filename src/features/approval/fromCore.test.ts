@@ -86,10 +86,10 @@ describe("laneEntries", () => {
     expect(needsYouCount(entries)).toBe(baseline + 1);
     expect(attentionFlashes(new Map([[before.id, before.status]]), [attention])).toEqual(["terminal"]);
   });
-  it("a row asking in its own terminal shows what the phrase leaves out, and the phrase when there is none", () => {
+  it("a row asking in its own terminal shows its phrase and what the phrase leaves out, and the phrase alone when there is none", () => {
     const asking = (patch: Partial<NonNullable<SessionInfo["live"]>>) =>
       toRow(info({ agent: "codex", live: { state: "needs_permission", phrase: "Wants to Run Command", since_ms: NOW - 9000, recap: null, model: null, effort: null, context_pct: null, five_hour_pct: null, five_hour_resets_at: null, seven_day_pct: null, subagents: 0, ...patch } }), [], undefined, NOW);
-    expect(laneEntries([], [asking({ detail: "npm test -- --watch" })], NOW)[0]).toMatchObject({ terminalOnly: true, asks: "permission", detail: { kind: "question", question: "npm test -- --watch" } });
+    expect(laneEntries([], [asking({ detail: "npm test -- --watch" })], NOW)[0]).toMatchObject({ terminalOnly: true, asks: "permission", detail: { kind: "question", question: "Wants to Run Command: npm test -- --watch" } });
     expect(laneEntries([], [asking({})], NOW)[0]).toMatchObject({ detail: { kind: "question", question: "Wants to Run Command" } });
   });
   it("a stuck row is not a waiting entry", () => {
