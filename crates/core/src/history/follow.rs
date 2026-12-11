@@ -150,7 +150,8 @@ const NETWORK_TYPES: [&str; 7] = ["cifs", "smb3", "nfs", "nfs4", "fuse.sshfs", "
 /// - A Linux link the guard stops at is followed where the distro says (`readlink -f`), and its target is placed again
 ///   before anything there is read. The installed list's own spelling goes to `wsl.exe -d`, never the path's.
 /// - A distro that fails, is too slow or answers oddly, and a chain past `MAX_LINUX_LINKS`, refuse as `Other`.
-/// - A share path whose distro isn't installed can't be placed, so it is never read: `Unfollowed::Unserved`.
+/// - A share path whose distro isn't installed can't be placed, so it is never read: `Unfollowed::Unserved`, asked
+///   before `may_ask`, since listing the installed distros starts none.
 pub(crate) fn follow(path: &Path, links: &Links, may_ask: &dyn Fn(&str) -> bool) -> Result<PathBuf, Unfollowed> {
     let mut asker = Asker {
         links,
@@ -174,8 +175,11 @@ pub(crate) fn follow(path: &Path, links: &Links, may_ask: &dyn Fn(&str) -> bool)
         // issuecomment-7626500036 on #437): reading a folder on a network mount would connect to its host.
         let share = match current.to_str().and_then(crate::wsl::share_distro) {
             Some(named) => {
-                asker.may(named)?;
+                // Listing the installed distros starts none, so it comes first: a distro WSL no longer lists is
+                // `Unserved` whether or not it may be asked, and the shown command agrees with the click (the
+                // reviewer's Minor 2 on `5247c9bf`, issuecomment-7630560519 on #437).
                 let distro = asker.installed(named).ok_or(Unfollowed::Unserved)?;
+                asker.may(&distro)?;
                 let linux = crate::wsl::share_to_linux(&current).ok_or(LinkRefusal::Other)?;
                 let placed = asker.place(&distro, &linux).map_err(|why| on_network(hops, why))?;
                 // On a drive: the guard walks the Windows path behind it.
@@ -723,8 +727,9 @@ pub(crate) mod fake {
     }
 
     /// The fake distro while it is stopped: reading its share or asking it anything panics, since either would start
-    /// it. A path off the share goes to the real walk.
+    /// it. WSL still lists it as installed, which starts nothing. A path off the share goes to the real walk.
     pub(crate) fn stopped() -> Links {
+        let never = never_asked();
         Links {
             walk: |path| {
                 if path.to_str().and_then(crate::wsl::share_distro).is_some() {
@@ -732,7 +737,11 @@ pub(crate) mod fake {
                 }
                 crate::server::files::link_refusal(path)
             },
-            ..never_asked()
+            ask: DistroAsk {
+                installed: || vec![DISTRO.into()],
+                ..never.ask
+            },
+            ..never
         }
     }
 

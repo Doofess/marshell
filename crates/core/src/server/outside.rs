@@ -558,6 +558,43 @@ mod tests {
         assert_eq!(fake::asked("commander"), 0);
     }
 
+    /// marshell-reviewer's Minor 2 on `5247c9bf` (issuecomment-7630560519 on #437): for a stopped distro WSL no longer
+    /// lists, the resume command shows the fresh command, as the click starts fresh, not the by-id command. Listing
+    /// the installed distros starts none, so it is asked before the running list.
+    #[tokio::test]
+    async fn the_resume_command_of_a_distro_wsl_no_longer_lists_is_the_fresh_one() {
+        use crate::history::follow::{DistroAsk, Links, fake};
+        let gone = Links {
+            ask: DistroAsk {
+                installed: Vec::new,
+                ..fake::stopped().ask
+            },
+            ..fake::stopped()
+        };
+        fake::link_to_share("uninstalled");
+        let (st, _home, _work) = ended_tab_in_the_fake_distro_with("uninstalled", none_runs, gone);
+        for (name, purpose, mode) in [
+            ("copy", None, None),
+            ("resume", Some(CommandPurpose::Resume), None),
+            ("restart", Some(CommandPurpose::Restart), Some(SessionMode::Manual)),
+        ] {
+            let query = CommandQuery { purpose, mode };
+            let resp = tab_resume_command(State(st.clone()), Path("t1".into()), Query(query)).await;
+            let status = resp.status();
+            let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            let body: serde_json::Value =
+                serde_json::from_slice(&bytes).unwrap_or_else(|_| String::from_utf8_lossy(&bytes).into_owned().into());
+            assert_eq!(status, StatusCode::OK, "{name}: {body}");
+            assert_eq!(body["form"], "fresh", "{name}: {body}");
+        }
+        // The click agrees.
+        assert_eq!(
+            resume_session(&st, Ask::Distro, "t1", Some("claude")),
+            Ok(Resume::Fresh)
+        );
+        assert_eq!(fake::asked("uninstalled"), 0);
+    }
+
     /// The sentence a conversation reached through a link to a network location is refused with (ruling 43 on #437).
     const TO_NETWORK: &str =
         "Marshell won't open this conversation: its file is reached through a link to a network location.";
@@ -588,6 +625,15 @@ mod tests {
     fn ended_tab_in_the_fake_distro(
         user: &str,
         running: fn() -> Vec<String>,
+    ) -> (AppState, tempfile::TempDir, tempfile::TempDir) {
+        ended_tab_in_the_fake_distro_with(user, running, crate::history::follow::fake::links())
+    }
+
+    /// `ended_tab_in_the_fake_distro`, the distro asked through `links`.
+    fn ended_tab_in_the_fake_distro_with(
+        user: &str,
+        running: fn() -> Vec<String>,
+        links: crate::history::follow::Links,
     ) -> (AppState, tempfile::TempDir, tempfile::TempDir) {
         use crate::history::follow::fake;
         use marshell_protocol::api::{LayoutDoc, SavedTab};
@@ -621,7 +667,7 @@ mod tests {
         )
         .with_agent_check(|_| false)
         .with_agent_path(|_| None)
-        .with_links(fake::links())
+        .with_links(links)
         .with_running_distros(running);
         let body = serde_json::json!({
             "hook_event_name": "SessionStart",
