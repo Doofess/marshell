@@ -562,16 +562,33 @@ mod tests {
     const TO_NETWORK: &str =
         "Marshell won't open this conversation: its file is reached through a link to a network location.";
 
+    /// The fake distro, listed as running.
+    fn distro_runs() -> Vec<String> {
+        vec![crate::history::follow::fake::DISTRO.to_string()]
+    }
+
+    /// No distro runs: only a check that asks the distro anyway (`Ask::Distro`) asks it.
+    fn none_runs() -> Vec<String> {
+        Vec::new()
+    }
+
     /// An Ended Claude tab `t1` whose conversation ran in the fake distro, where `user`'s `~/.claude` is a Linux link to
     /// a folder on a CIFS mount. No agent counts as installed, so a start a refusal missed still starts nothing.
-    fn ended_tab_on_a_share(user: &str) -> (AppState, tempfile::TempDir, tempfile::TempDir) {
+    /// `running` lists the distros that run.
+    fn ended_tab_on_a_share(
+        user: &str,
+        running: fn() -> Vec<String>,
+    ) -> (AppState, tempfile::TempDir, tempfile::TempDir) {
         crate::history::follow::fake::link_to_share(user);
-        ended_tab_in_the_fake_distro(user)
+        ended_tab_in_the_fake_distro(user, running)
     }
 
     /// An Ended Claude tab `t1` whose conversation ran in the fake distro, as `ended_tab_on_a_share` sets it up, with
     /// whatever the fake distro holds for `user`.
-    fn ended_tab_in_the_fake_distro(user: &str) -> (AppState, tempfile::TempDir, tempfile::TempDir) {
+    fn ended_tab_in_the_fake_distro(
+        user: &str,
+        running: fn() -> Vec<String>,
+    ) -> (AppState, tempfile::TempDir, tempfile::TempDir) {
         use crate::history::follow::fake;
         use marshell_protocol::api::{LayoutDoc, SavedTab};
         let home = tempfile::tempdir().unwrap();
@@ -605,7 +622,7 @@ mod tests {
         .with_agent_check(|_| false)
         .with_agent_path(|_| None)
         .with_links(fake::links())
-        .with_running_distros(|| vec![fake::DISTRO.to_string()]);
+        .with_running_distros(running);
         let body = serde_json::json!({
             "hook_event_name": "SessionStart",
             "session_id": "abc-1",
@@ -619,11 +636,13 @@ mod tests {
 
     /// The review's Important 2 on `d13f2709`, with rulings 3 and 5 of 2026-12-11 on #437: Resume starts the distro
     /// anyway, so it asks it where a Linux link on the transcript's way leads, and a link to a network mount is refused
-    /// with the network sentence. A Resume that stopped asking would start the conversation by id instead.
+    /// with the network sentence. A Resume that stopped asking would start the conversation by id instead. The distro
+    /// is stopped here (ruling 4 of issuecomment-7626500036, the review's finding 3 on `c193962d`), so a Resume that
+    /// asked only a running distro (`Ask::IfRunning`) would ask nothing and fail this test.
     #[tokio::test]
     async fn resume_asks_the_distro_and_refuses_a_link_to_a_network_mount() {
         use crate::history::follow::fake;
-        let (st, _home, _work) = ended_tab_on_a_share("resume-route");
+        let (st, _home, _work) = ended_tab_on_a_share("resume-route", none_runs);
         let req = crate::server::sessions::ResumeRequest { cols: 80, rows: 24 };
         let refusal = match crate::server::sessions::resume_as(&st, "t1".into(), req, false).await {
             Ok(_) => panic!("Resume started the tab"),
@@ -633,11 +652,11 @@ mod tests {
         assert_eq!(fake::asked("resume-route"), 1);
     }
 
-    /// The same for Restart, which continues the conversation as Resume does.
+    /// The same for Restart, which continues the conversation as Resume does, its distro stopped.
     #[tokio::test]
     async fn restart_asks_the_distro_and_refuses_a_link_to_a_network_mount() {
         use crate::history::follow::fake;
-        let (st, _home, _work) = ended_tab_on_a_share("restart-route");
+        let (st, _home, _work) = ended_tab_on_a_share("restart-route", none_runs);
         let req = marshell_protocol::api::RestartRequest {
             mode: SessionMode::Manual,
             cols: 80,
@@ -651,11 +670,11 @@ mod tests {
         assert_eq!(fake::asked("restart-route"), 1);
     }
 
-    /// The same for "Open in system terminal", which starts the distro in a console.
+    /// The same for "Open in system terminal", which starts the distro in a console, its distro stopped.
     #[tokio::test]
     async fn open_outside_asks_the_distro_and_refuses_a_link_to_a_network_mount() {
         use crate::history::follow::fake;
-        let (st, _home, _work) = ended_tab_on_a_share("open-route");
+        let (st, _home, _work) = ended_tab_on_a_share("open-route", none_runs);
         let resp = tab_open_outside(State(st.clone()), Path("t1".into())).await;
         let status = resp.status();
         let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
@@ -665,12 +684,12 @@ mod tests {
         assert_eq!(fake::asked("open-route"), 1);
     }
 
-    /// The same for the words Resume types on a live tab whose harness exited (`typing::resume_line`): its distro runs
-    /// already, so it asks it.
+    /// The same for the words Resume types on a live tab whose harness exited (`typing::resume_line`): it is a Resume
+    /// click, so it asks the distro whether or not it is listed as running.
     #[test]
     fn the_typed_resume_line_asks_the_distro_and_refuses_a_link_to_a_network_mount() {
         use crate::history::follow::fake;
-        let (st, _home, _work) = ended_tab_on_a_share("typed-route");
+        let (st, _home, _work) = ended_tab_on_a_share("typed-route", none_runs);
         let info = st.registry().row("t1").unwrap();
         assert_eq!(tab_resume_words(&st, &info), Err(TO_NETWORK.to_string()));
         assert_eq!(fake::asked("typed-route"), 1);
@@ -682,7 +701,7 @@ mod tests {
     #[tokio::test]
     async fn the_resume_command_checks_the_file_while_its_distro_runs() {
         use crate::history::follow::fake;
-        let (st, _home, _work) = ended_tab_on_a_share("command-running");
+        let (st, _home, _work) = ended_tab_on_a_share("command-running", distro_runs);
         for (name, purpose, mode) in [
             ("copy", None, None),
             ("resume", Some(CommandPurpose::Resume), None),
@@ -708,7 +727,7 @@ mod tests {
         use crate::history::follow::fake;
         const ON_A_SHARE: &str = "Marshell won't open this conversation: its file is on a network location.";
         fake::home_on_share("home-on-share");
-        let (st, _home, _work) = ended_tab_in_the_fake_distro("home-on-share");
+        let (st, _home, _work) = ended_tab_in_the_fake_distro("home-on-share", distro_runs);
         let req = crate::server::sessions::ResumeRequest { cols: 80, rows: 24 };
         match crate::server::sessions::resume_as(&st, "t1".into(), req, false).await {
             Ok(_) => panic!("Resume started the tab"),
