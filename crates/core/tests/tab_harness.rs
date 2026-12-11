@@ -9,7 +9,7 @@ mod common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use marshell_core::registry::HarnessReport;
+use marshell_core::registry::{HarnessReport, Start};
 use marshell_core::server::{AppState, router};
 use marshell_protocol::api::{Profile, ShellFamily};
 use std::path::Path;
@@ -334,7 +334,12 @@ async fn hook_reports_and_the_watcher_arriving_together_agree() {
             while start.elapsed() < Duration::from_secs(2) {
                 let (agent, session_id, dir) = ("codex", Some("s1"), Some(worktree.as_str()));
                 let report = if first {
-                    HarnessReport::Started { agent, session_id, dir }
+                    HarnessReport::Started {
+                        agent,
+                        session_id,
+                        dir,
+                        start: Start::Conversation,
+                    }
                 } else {
                     HarnessReport::Running { agent, session_id, dir }
                 };
