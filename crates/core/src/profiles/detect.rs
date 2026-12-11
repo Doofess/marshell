@@ -4125,18 +4125,29 @@ mod tests {
             copy
         }
 
-        fn pid_alive(pid: u32) -> bool {
+        /// Whether the stand-in still runs as `pid`: the PID and the stand-in's own image name both match, so a PID the
+        /// system reused for another program doesn't count.
+        fn stand_in_alive(pid: u32) -> bool {
             let out = std::process::Command::new("tasklist")
-                .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+                .args([
+                    "/FI",
+                    &format!("PID eq {pid}"),
+                    "/FI",
+                    "IMAGENAME eq wsl-marshell-test.exe",
+                    "/NH",
+                    "/FO",
+                    "CSV",
+                ])
                 .output()
                 .expect("tasklist runs");
             String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\""))
         }
 
-        /// Whether `pid` left the process list within 5 s. Ending a process returns before its PID is gone from the list.
+        /// Whether the stand-in left the process list within 5 s. Ending a process returns before its PID is gone from
+        /// the list.
         fn gone_soon(pid: u32) -> bool {
             let started = Instant::now();
-            while pid_alive(pid) {
+            while stand_in_alive(pid) {
                 if started.elapsed() > Duration::from_secs(5) {
                     return false;
                 }
@@ -4152,8 +4163,11 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let program = stand_in(dir.path());
             let pid_file = dir.path().join("pid.txt");
+            // It sleeps 30 s, past the 20 s timeout and the 5 s look after it, so only the call can have ended it in
+            // time; a failed run's stand-in ends itself soon after. Nothing is ended by PID here: a reused PID could be
+            // another program's.
             let script = format!(
-                "$PID | Set-Content -LiteralPath '{}'; Start-Sleep 60",
+                "$PID | Set-Content -LiteralPath '{}'; Start-Sleep 30",
                 pid_file.display()
             );
             let out = super::super::run_wsl_from(
@@ -4166,15 +4180,7 @@ mod tests {
                 .trim()
                 .parse()
                 .expect("a PID");
-            let gone = gone_soon(pid);
-            if !gone {
-                // Ends the stand-in this test started, by its PID, so a failed run leaves nothing behind. Only while it
-                // is still seen running: a PID already gone could be reused by another process.
-                let _ = std::process::Command::new("taskkill")
-                    .args(["/PID", &pid.to_string(), "/F"])
-                    .output();
-            }
-            assert!(gone, "the stand-in {pid} outlived the timeout");
+            assert!(gone_soon(pid), "the stand-in {pid} outlived the timeout");
             assert!(out.is_empty(), "{out:?}");
         }
 
