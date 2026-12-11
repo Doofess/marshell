@@ -135,6 +135,11 @@ pub struct History {
     hurry: AtomicBool,
     /// Summaries of recordings already scanned, for the Recording tab.
     casts: CastCache,
+    /// How a transcript path a hook reported is checked and followed through a WSL distro's Linux links (#437). Tests
+    /// swap it, so none asks a real distro.
+    links: super::follow::Links,
+    /// The WSL distros that run now, for the copy a turn's end asks for. Tests swap it, so none runs `wsl.exe`.
+    running_distros: fn() -> Vec<String>,
 }
 
 impl History {
@@ -171,11 +176,27 @@ impl History {
             settle: Mutex::new(SETTLE),
             hurry: AtomicBool::new(false),
             casts: CastCache::default(),
+            links: super::follow::Links::REAL,
+            running_distros: crate::wsl::running_recent,
         }
     }
 
     pub(crate) fn with_registry(mut self, registry: Arc<Registry>) -> Self {
         self.registry = Some(registry);
+        self
+    }
+
+    /// Swaps how a transcript path is walked and how a distro is asked about a Linux link on it.
+    #[cfg(test)]
+    pub(crate) fn with_links(mut self, links: super::follow::Links) -> Self {
+        self.links = links;
+        self
+    }
+
+    /// Swaps how the copy a turn's end asks for lists the running distros.
+    #[cfg(test)]
+    pub(crate) fn with_running_distros(mut self, running: fn() -> Vec<String>) -> Self {
+        self.running_distros = running;
         self
     }
 
@@ -766,8 +787,8 @@ impl History {
             };
             let settle = *self.settle.lock().unwrap();
             self.settle_wait(settle);
-            match archive::copy_transcript(&self.home, &next) {
-                Ok(_) if !self.hurry.load(Ordering::SeqCst) => self.reindex(&next),
+            match self.copy_hooked(&next) {
+                Ok(Some(_)) if !self.hurry.load(Ordering::SeqCst) => self.reindex(&next),
                 Ok(_) => {}
                 Err(err) => tracing::warn!("could not archive transcript {session_id}: {err:#}"),
             }
@@ -848,7 +869,13 @@ impl History {
             .filter(|meta| !meta.tab_id.is_empty())
             .map(|meta| (meta.agent, meta.session_id))
             .collect();
-        let mut running: Option<Vec<String>> = None;
+        let running: std::cell::OnceCell<Vec<String>> = std::cell::OnceCell::new();
+        let is_running = |distro: &str| {
+            running
+                .get_or_init(running_distros)
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(distro))
+        };
         let mut copied = 0;
         for (agent, id) in listed {
             if self.is_hurrying() {
@@ -859,13 +886,13 @@ impl History {
             let Some(meta) = self.waiting(&agent, &id) else {
                 continue;
             };
-            if let Some(distro) = &meta.distro {
-                let running = running.get_or_insert_with(running_distros);
-                if !running.iter().any(|name| name.eq_ignore_ascii_case(distro)) {
-                    continue;
-                }
+            if meta.distro.as_deref().is_some_and(|distro| !is_running(distro)) {
+                continue;
             }
-            let Some(source) = pass_source(&agent, Path::new(&meta.transcript_path)) else {
+            // A Linux link on the way is followed by asking its distro only while that distro runs (the owner's
+            // ruling 4 of 2026-12-11 on #437): a stopped one is skipped, and the next pass tries again.
+            let follow = |path: &Path| super::follow::follow(path, &self.links, &is_running).ok();
+            let Some(source) = pass_source(&agent, Path::new(&meta.transcript_path), &follow) else {
                 continue;
             };
             let bytes = match archive::read_source(&source) {
@@ -886,6 +913,32 @@ impl History {
             }
         }
         copied
+    }
+
+    /// The copy a hook asks for: `meta`'s transcript, read where a Linux link on its way leads. A WSL conversation whose
+    /// distro doesn't run now is skipped (`Ok(None)`): reading its share would start it, and a distro is asked about a
+    /// link only while it runs (the owner's ruling 4 of 2026-12-11 on #437). The next hook's copy tries again. A link
+    /// the file guard refuses is an error, and the file is never opened.
+    fn copy_hooked(&self, meta: &SessionMeta) -> anyhow::Result<Option<PathBuf>> {
+        // Listed once, and only when a distro is named: by the conversation, or by a Linux link on its way.
+        let running: std::cell::OnceCell<Vec<String>> = std::cell::OnceCell::new();
+        let is_running = |distro: &str| {
+            running
+                .get_or_init(self.running_distros)
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(distro))
+        };
+        if meta.distro.as_deref().is_some_and(|distro| !is_running(distro)) {
+            return Ok(None);
+        }
+        let reported = Path::new(&meta.transcript_path);
+        let source = super::follow::follow(reported, &self.links, &is_running).map_err(|why| {
+            anyhow::anyhow!(
+                "{} passes through a link Marshell won't follow ({why:?})",
+                reported.display()
+            )
+        })?;
+        archive::copy_from(&self.home, meta, &source).map(Some)
     }
 
     /// True when no copy is running or waiting.
@@ -927,21 +980,20 @@ impl History {
 }
 
 /// The file the archive pass copies for `agent`'s conversation whose hook reported `transcript`: that file, or for
-/// Codex a rollout compressed where it lay (`<transcript>.zst`). None when neither is a file. The path came from a hook
-/// (ADR 0008): a link on its way that leads to a network share is refused before `is_file` would follow it, and that
-/// file then counts as missing.
-fn pass_source(agent: &str, transcript: &Path) -> Option<PathBuf> {
-    let local_file = |path: &Path| !crate::server::links_refused(path) && path.is_file();
-    if local_file(transcript) {
-        return Some(transcript.to_path_buf());
+/// Codex a rollout compressed where it lay (`<transcript>.zst`), each where `follow` says it leads. None when neither is
+/// a file. The path came from a hook (ADR 0008): `follow` refuses a link on its way that leads to a network share
+/// before `is_file` would follow it (`follow::follow`), and that file then counts as missing.
+fn pass_source(agent: &str, transcript: &Path, follow: &dyn Fn(&Path) -> Option<PathBuf>) -> Option<PathBuf> {
+    let local_file = |path: &Path| follow(path).filter(|followed| followed.is_file());
+    if let Some(file) = local_file(transcript) {
+        return Some(file);
     }
     if agent != "codex" {
         return None;
     }
     let mut zst = transcript.as_os_str().to_owned();
     zst.push(".zst");
-    let zst = PathBuf::from(zst);
-    local_file(&zst).then_some(zst)
+    local_file(Path::new(&zst))
 }
 
 /// Copies on a blocking thread after the settle time, one copy at a time per session; a request during the wait or
@@ -966,9 +1018,9 @@ pub fn schedule_copy(history: Arc<History>, meta: SessionMeta) {
         loop {
             let settle = *history.settle.lock().unwrap();
             history.settle_wait(settle);
-            match archive::copy_transcript(&history.home, &current) {
+            match history.copy_hooked(&current) {
                 // Not during a flush: shutdown is waiting, and the backfill reads this copy next start.
-                Ok(_) if !history.hurry.load(Ordering::SeqCst) => history.reindex(&current),
+                Ok(Some(_)) if !history.hurry.load(Ordering::SeqCst) => history.reindex(&current),
                 Ok(_) => {}
                 Err(err) => tracing::warn!("could not archive transcript {id}: {err:#}"),
             }
@@ -2115,6 +2167,96 @@ mod tests {
         assert!(archive_file(home.path(), "claude", ID).exists());
     }
 
+    /// A Claude conversation run in the fake distro for `user`, whose `~/.claude` links to `dotfiles` (a dotfiles
+    /// `~/.claude`), with its transcript there: the sidecar the hook left.
+    fn ran_through_a_linux_link(history: &History, user: &str, dotfiles: &Path) -> serde_json::Value {
+        use crate::history::follow::fake;
+        let file = dotfiles
+            .join("projects")
+            .join(format!("-home-{user}-proj"))
+            .join(format!("{ID}.jsonl"));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, CLAUDE_CHAT).unwrap();
+        fake::link_to(user, dotfiles);
+        let start = json!({
+            "hook_event_name": "SessionStart",
+            "session_id": ID,
+            "transcript_path": fake::transcript(user, ID),
+            "cwd": format!("/home/{user}/proj"),
+        });
+        history.note_event("claude", "t1", None, &start, 1000, Some(fake::DISTRO));
+        json!({
+            "hook_event_name": "Stop",
+            "session_id": ID,
+            "transcript_path": fake::transcript(user, ID),
+            "cwd": format!("/home/{user}/proj"),
+        })
+    }
+
+    /// The owner's rulings 2, 4 and 5 of 2026-12-11 on #437: the archive pass follows a Linux link on a WSL
+    /// conversation's way (a dotfiles `~/.claude`) by asking its distro, but only while the distro runs: background work
+    /// never starts one. A stopped distro is skipped unasked, and the next pass copies it.
+    #[test]
+    fn the_pass_follows_a_linux_link_only_while_its_distro_runs() {
+        use crate::history::follow::fake;
+        let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let history = History::open(home.path()).with_links(fake::links());
+        ran_through_a_linux_link(&history, "passer", &work.path().join("dotfiles"));
+        assert_eq!(history.copy_uncopied(&Vec::new), 0);
+        assert_eq!(fake::asked("passer"), 0);
+        assert!(!archive_file(home.path(), "claude", ID).exists());
+        assert_eq!(history.copy_uncopied(&|| vec![fake::DISTRO.to_string()]), 1);
+        assert_eq!(fake::asked("passer"), 1);
+        assert_eq!(
+            crate::history::archive::read_archive(home.path(), "claude", ID)
+                .unwrap()
+                .unwrap(),
+            CLAUDE_CHAT
+        );
+    }
+
+    /// Whether the fake distro of `a_turn_end_copy_follows_a_linux_link_only_while_its_distro_runs` runs.
+    static HOOKED_DISTRO_UP: AtomicBool = AtomicBool::new(false);
+
+    fn hooked_distro_running() -> Vec<String> {
+        if HOOKED_DISTRO_UP.load(Ordering::SeqCst) {
+            vec![crate::history::follow::fake::DISTRO.to_string()]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Rulings 2, 4 and 5 of 2026-12-11 on #437, for the copy a turn's end asks for: it skips a WSL conversation whose
+    /// distro doesn't run (reading its share would start it), and follows a Linux link on the way while it does.
+    #[tokio::test]
+    async fn a_turn_end_copy_follows_a_linux_link_only_while_its_distro_runs() {
+        use crate::history::follow::fake;
+        let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let history = Arc::new(
+            History::open(home.path())
+                .with_links(fake::links())
+                .with_running_distros(hooked_distro_running),
+        );
+        history.set_settle(Duration::from_millis(10));
+        let stop = ran_through_a_linux_link(&history, "hooker", &work.path().join("dotfiles"));
+        let meta = || history.get("claude", ID).unwrap().unwrap();
+        schedule_copy(history.clone(), meta());
+        idle(&history).await;
+        assert_eq!(fake::asked("hooker"), 0);
+        assert!(!archive_file(home.path(), "claude", ID).exists());
+        HOOKED_DISTRO_UP.store(true, Ordering::SeqCst);
+        history.note_event("claude", "t1", None, &stop, 2000, Some(fake::DISTRO));
+        schedule_copy(history.clone(), meta());
+        idle(&history).await;
+        assert_eq!(fake::asked("hooker"), 1);
+        assert_eq!(
+            crate::history::archive::read_archive(home.path(), "claude", ID)
+                .unwrap()
+                .unwrap(),
+            CLAUDE_CHAT
+        );
+    }
+
     #[test]
     fn it_asks_for_the_running_distros_once() {
         const B: &str = "00000000-0000-4000-8000-000000000002";
@@ -2165,18 +2307,20 @@ mod tests {
             std::fs::write(dir.join("a.jsonl"), CLAUDE_CHAT).unwrap();
             std::fs::write(dir.join("b.jsonl.zst"), b"").unwrap();
         }
+        // The pass's own walk, the file guard's, asking no distro.
+        let real = |p: &Path| super::super::follow::follow(p, &super::super::follow::Links::REAL, &|_| false).ok();
         // In a plain folder both are found; Windows follows the chain, so without the guard they would be there too.
         assert_eq!(
-            pass_source("claude", &plain.path().join("a.jsonl")),
+            pass_source("claude", &plain.path().join("a.jsonl"), &real),
             Some(plain.path().join("a.jsonl"))
         );
         assert_eq!(
-            pass_source("codex", &plain.path().join("b.jsonl")),
+            pass_source("codex", &plain.path().join("b.jsonl"), &real),
             Some(plain.path().join("b.jsonl.zst"))
         );
         assert!(refused.join("a.jsonl").is_file() && refused.join("b.jsonl.zst").is_file());
-        assert_eq!(pass_source("claude", &refused.join("a.jsonl")), None);
-        assert_eq!(pass_source("codex", &refused.join("b.jsonl")), None);
+        assert_eq!(pass_source("claude", &refused.join("a.jsonl"), &real), None);
+        assert_eq!(pass_source("codex", &refused.join("b.jsonl"), &real), None);
 
         let (home, src) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let history = History::open(home.path());
