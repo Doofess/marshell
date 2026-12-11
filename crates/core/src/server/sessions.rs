@@ -2359,7 +2359,7 @@ mod tests {
             "transcript_path": "/home/u/.claude/projects/-home-u-proj/abc-1.jsonl",
             "cwd": "/home/u/proj",
         });
-        // A distro that doesn't exist, so the share lookup below fails at once and never starts a real one.
+        // A distro that doesn't exist: its share can't be placed, so it is never read and no real distro starts.
         st.history()
             .note_event("claude", "t1", None, &body, 1, Some("NoSuchDistro6k"));
         assert_eq!(
