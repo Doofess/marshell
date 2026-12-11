@@ -3,6 +3,7 @@
 
 mod args;
 mod client;
+mod clipboard;
 mod focus;
 mod list;
 mod new;
@@ -39,7 +40,14 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Ok(Command::List { json }) => exit(list::run(&env, json, &mut stdout(), &mut stderr())),
-        Ok(Command::Send { terminal, text }) => exit(send::run(&env, &terminal, &text, &mut stdout(), &mut stderr())),
+        Ok(Command::Send { terminal, text }) => exit(send::run(
+            &env,
+            &terminal,
+            &text,
+            &clipboard::copy_text,
+            &mut stdout(),
+            &mut stderr(),
+        )),
         Ok(Command::New {
             agent,
             cwd,
@@ -70,6 +78,7 @@ fn main() -> ExitCode {
                 &current,
                 tty,
                 &mut stdin().lock(),
+                &clipboard::copy_text,
                 &mut stdout(),
                 &mut stderr(),
             );

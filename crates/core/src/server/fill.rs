@@ -1,15 +1,18 @@
-//! `POST /v1/sessions/{tab}/fill`: puts text on a session's prompt line, for the `marshell` CLI. Like `/input` it
-//! never presses Enter (SCOPE.md "Never") and refuses every control character. Unlike `/input` it caps the text
-//! at 4000 characters, and with `wait` it holds the text back until the agent is ready for it.
+//! `POST /v1/sessions/{tab}/fill` and `/send`: put text on a session's prompt line. Like `/input` they never press
+//! Enter (SCOPE.md "Never") and refuse every control character. Unlike `/input` they cap the text at 4000 characters,
+//! and with `wait` they hold the text back until the agent is ready for it. `fill` never types into a recognised
+//! harness, whose menus Marshell can't see (`delivery`). `send` is the `marshell` CLI's, for what the person sends: it
+//! types into one, but where the seam says copy (`sent_delivery`) it answers where to paste instead.
 
 use super::AppState;
+use super::delivery::{Delivery, class, delivery, harness_in_front, harness_read_now, platform_of, sent_delivery};
 use super::sessions::cannot_resume;
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use marshell_protocol::agents::HookInstall;
-use marshell_protocol::api::{FillRequest, LiveState, SessionInfo};
+use marshell_protocol::api::{FillRequest, LiveState, SendCopy, SessionInfo};
 use std::time::{Duration, Instant};
 
 /// The refusal for text that holds a control character.
@@ -42,6 +45,20 @@ pub fn check_text(text: &str) -> Result<(), &'static str> {
         return Err(TEXT_TOO_LONG);
     }
     Ok(())
+}
+
+/// The refusal of `fill` and `/input` for a tab whose harness in front, `harness`, the delivery seam copies to rather
+/// than types into: a recognised one, named by its program's own name. None for every other tab.
+pub(super) fn copy_only(harness: Option<&str>) -> Option<String> {
+    if delivery(class(harness)) != Delivery::Copy {
+        return None;
+    }
+    let name = harness
+        .and_then(crate::agents::recognised::get)
+        .map_or("this harness", |r| r.cli);
+    Some(format!(
+        "Marshell can't tell when it is safe to type into {name}, so it types nothing there."
+    ))
 }
 
 /// Whether the agent can take the text. `end` is the pty stream end, `quiet_for` how long it has not grown.
@@ -165,6 +182,38 @@ pub(super) async fn busy(
 }
 
 pub async fn fill(State(st): State<AppState>, Path(tab): Path<String>, Json(req): Json<FillRequest>) -> Response {
+    // A recognised harness's menus are out of Marshell's sight, and one may take the text as its answer (#464): the
+    // seam says copy, and `fill` has nothing to copy to, so it types nothing.
+    put_on_line(&st, &tab, req, |_, _, harness| copy_only(harness).map(cannot_resume)).await
+}
+
+/// `POST /v1/sessions/{tab}/send`: `fill` for the text the person sends themselves (`marshell send`, `marshell new
+/// --prompt`), which is typed into a recognised harness too (the owner's rulings of 2026-12-10 on #464). Where the seam
+/// says copy (`sent_delivery`), nothing is typed: the answer is a `SendCopy`, and the caller copies the text.
+pub async fn send(State(st): State<AppState>, Path(tab): Path<String>, Json(req): Json<FillRequest>) -> Response {
+    put_on_line(&st, &tab, req, |st, tab, harness| {
+        if sent_delivery(harness, platform_of(st, tab)) != Delivery::Copy {
+            return None;
+        }
+        let paste_into = harness
+            .and_then(crate::agents::recognised::get)
+            .map_or("the harness", |r| r.cli)
+            .to_string();
+        Some((StatusCode::OK, Json(SendCopy { paste_into })).into_response())
+    })
+    .await
+}
+
+/// What `fill` and `send` share: every refusal and check, and the wait. `gate` answers in place of typing for the harness
+/// in front of the tab, at each look, so a harness that comes to the front while `wait` holds is answered too. It asks
+/// after PLAN's refusals (ended, elevated, paused), which hold whatever runs in the tab.
+async fn put_on_line(
+    st: &AppState,
+    tab: &str,
+    req: FillRequest,
+    gate: fn(&AppState, &str, Option<&str>) -> Option<Response>,
+) -> Response {
+    let (st, tab) = (st.clone(), tab.to_string());
     if st.registry().row(&tab).is_none() {
         return (StatusCode::NOT_FOUND, "No such terminal.").into_response();
     }
@@ -208,12 +257,16 @@ pub async fn fill(State(st): State<AppState>, Path(tab): Path<String>, Json(req)
             Some(Busy::Paused) => return cannot_resume("It is paused."),
             _ => {}
         }
+        // Read on every look, so a harness started in front of the shell while `wait` holds is answered too.
+        if let Some(answer) = gate(&st, &tab, harness_in_front(&st, &row).as_deref()) {
+            return answer;
+        }
         let waiting = busy == Some(Busy::Waiting);
         if waiting && !req.wait {
             return cannot_resume("waiting");
         }
         if !req.wait {
-            return write(&st, &tab, &session, req.text);
+            return write_unless_gated(&st, &tab, session, req.text, gate).await;
         }
         let now = Instant::now();
         let (end, _) = session.counters();
@@ -223,13 +276,29 @@ pub async fn fill(State(st): State<AppState>, Path(tab): Path<String>, Json(req)
         };
         seen = Some((end, changed));
         if !waiting && ready(hooked, started, end, now - changed) {
-            return write(&st, &tab, &session, req.text);
+            return write_unless_gated(&st, &tab, session, req.text, gate).await;
         }
         if now >= deadline {
             return cannot_resume("not_ready");
         }
         tokio::time::sleep(POLL).await;
     }
+}
+
+/// Types the text into the session, unless `gate` answers for the harness a fresh read of the tab's processes finds in
+/// front (`harness_read_now`): the row's reading may be up to a second old.
+async fn write_unless_gated(
+    st: &AppState,
+    tab: &str,
+    session: std::sync::Arc<crate::pty::Session>,
+    text: String,
+    gate: fn(&AppState, &str, Option<&str>) -> Option<Response>,
+) -> Response {
+    let fresh = harness_read_now(st, tab, session.clone()).await;
+    if let Some(answer) = gate(st, tab, fresh.as_deref()) {
+        return answer;
+    }
+    write(st, tab, &session, text)
 }
 
 /// Types the text into the session. Unlike `/input` it never releases a held permission card: it is only called

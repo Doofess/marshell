@@ -374,6 +374,10 @@ pub struct Entry {
     /// process was started with (`set_own_hooks`): its hooks speak for the own agent while that runs
     /// (`reporting_harness`; the owner's ruling of 2026-12-09 on #420). None for any other tab. Not serialized.
     own_hooks: Option<OwnHooks>,
+    /// The harness, supported or recognised, a launched own agent's program is (a preset that runs `grok`), read from the
+    /// program its process was started with (`set_own_program`): while that own agent runs in front, the delivery seam
+    /// judges the tab by it (#464). None for any other tab. Not serialized.
+    own_program: Option<String>,
     /// Where the shell side of the tab is: the launch directory, the shell's last report, or the directory the tab was
     /// restored in. The current directory unless a running harness reported its own. Not serialized.
     shell_dir: String,
@@ -496,6 +500,7 @@ impl Entry {
             dir_generation: None,
             naming,
             own_hooks: None,
+            own_program: None,
             shell_dir: String::new(),
             harness_session: None,
             harness_dir: None,
@@ -1344,6 +1349,41 @@ impl Registry {
         }
     }
 
+    /// Sets the harness, supported or recognised, the program the open tab's process `generation` starts with is, for a
+    /// launched own agent (a preset that runs `grok`), or None. Set for every process the tab starts, from the program it
+    /// really runs, as `set_own_hooks` is. Not in the snapshot, so nothing is broadcast.
+    pub fn set_own_program(&self, tab_id: &str, generation: u64, harness: Option<String>) {
+        let mut state = self.state.lock().unwrap();
+        if let Some(entry) = state
+            .open
+            .iter_mut()
+            .find(|e| e.info.tab_id == tab_id && e.generation == generation)
+        {
+            entry.own_program = harness;
+        }
+    }
+
+    /// Whether the open tab was launched as a harness that still runs in front: it has not returned to its shell. False
+    /// for a shell tab, the Sidebar Shell's (it has no open row) and an unknown tab.
+    pub fn launched_in_front(&self, tab_id: &str) -> bool {
+        let state = self.state.lock().unwrap();
+        state
+            .open
+            .iter()
+            .find(|e| e.info.tab_id == tab_id)
+            .is_some_and(Entry::launched_running)
+    }
+
+    /// The harness the program of the launched own agent the open tab runs in front is (`set_own_program`), or None: for
+    /// any other tab, and for this one once its own agent returned to its shell or another agent took its place.
+    pub fn own_program_in_front(&self, tab_id: &str) -> Option<String> {
+        let state = self.state.lock().unwrap();
+        let entry = state.open.iter().find(|e| e.info.tab_id == tab_id)?;
+        let harness = entry.info.harness.as_deref();
+        let own_runs = entry.launched_running() && harness.is_some() && harness == entry.info.agent.as_deref();
+        entry.own_program.clone().filter(|_| own_runs)
+    }
+
     /// Adds a Running row at the end for a process that is already running (the shell panel's), whose exit callback
     /// was built with `generation`. The row's id is `tab_id`, the one the process started with. Its current directory
     /// is where the shell last reported, not where it started, because an agent that took the shell over may never let
@@ -1605,6 +1645,7 @@ impl Registry {
                 dir_generation: None,
                 naming,
                 own_hooks: None,
+                own_program: None,
                 shell_dir: String::new(),
                 harness_session: None,
                 harness_dir: None,

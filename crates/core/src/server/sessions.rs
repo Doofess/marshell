@@ -66,6 +66,31 @@ fn own_agent_hooks(
     })
 }
 
+/// The harness, supported or recognised, the own agent `agent`'s program is (a preset that runs `grok`): the program word
+/// its process starts with, by the program names the harness tables give (`Agents::agent_of_exe`), as `own_agent_hooks`
+/// reads it, else by the recognised table's commands: Cursor CLI's Windows command `agent` names no program it runs as,
+/// and may be Grok Build's program (`docs/research/2026-12-07-recognised-official-install.md`, finding 3). The delivery
+/// seam judges the own agent by it (#464). None for any other id.
+fn own_agent_program(
+    agents: &crate::agents::manifest::Agents,
+    agent: &str,
+    program: Option<&(String, Option<PathBuf>)>,
+) -> Option<String> {
+    if agent_display_name(agent).is_some() || agents.manifest(agent).is_none() {
+        return None;
+    }
+    let (word, _) = program?;
+    let name = crate::profiles::detect::program_name(word);
+    crate::agents::manifest::Agents::shipped()
+        .agent_of_exe(&name)
+        .or_else(|| {
+            crate::agents::recognised::RECOGNISED
+                .iter()
+                .find(|r| r.commands.contains(&name.as_str()))
+                .map(|r| r.id.to_string())
+        })
+}
+
 /// The recognised harness `agent` names, if it does. One starts with its plain command: no mode, first prompt or resume.
 fn recognised(agent: Option<&str>) -> Option<&'static crate::agents::recognised::Recognised> {
     agent.and_then(crate::agents::recognised::get)
@@ -743,6 +768,10 @@ async fn launch(
         .as_deref()
         .and_then(|a| own_agent_hooks(&st.agents(), a, run.program.as_ref()));
     st.0.registry.set_own_hooks(tab_id, generation, hooks);
+    let own_program = agent
+        .as_deref()
+        .and_then(|a| own_agent_program(&st.agents(), a, run.program.as_ref()));
+    st.0.registry.set_own_program(tab_id, generation, own_program);
     spawn_into_map(
         st, tab_id, generation, run, agent, cwd, size, scheme, record, elevated, true,
     )
@@ -1310,6 +1339,20 @@ pub async fn input(State(st): State<AppState>, Path(tab): Path<String>, Json(req
     }
     if super::fill::has_control(&req.text) {
         return (StatusCode::BAD_REQUEST, super::fill::TEXT_REFUSED).into_response();
+    }
+    // A recognised harness's menus are out of Marshell's sight, and one may take the text as its answer (#464), as for
+    // `fill`: the one the row names, and the one a fresh read of the tab's processes finds, since the row's reading may
+    // be a second old and the Sidebar Shell's tab has no row. Before the held card is released below.
+    let harness = st
+        .registry()
+        .row(&tab)
+        .and_then(|row| super::delivery::harness_in_front(&st, &row));
+    if let Some(line) = super::fill::copy_only(harness.as_deref()) {
+        return cannot_resume(line);
+    }
+    let fresh = super::delivery::harness_read_now(&st, &tab, session.clone()).await;
+    if let Some(line) = super::fill::copy_only(fresh.as_deref()) {
+        return cannot_resume(line);
     }
     // Typed text answers in the terminal, the same as a key in the pane.
     st.holds().release_tab(&tab);
