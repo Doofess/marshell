@@ -47,15 +47,13 @@ pub fn check_text(text: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// The refusal of `fill` and `/input` for a tab whose harness the delivery seam copies to rather than types into: a
-/// recognised one, named by its program's own name. None for every other tab.
-pub(super) fn copy_only(st: &AppState, row: &SessionInfo) -> Option<String> {
-    let harness = harness_in_front(st, row);
-    if delivery(class(harness.as_deref())) != Delivery::Copy {
+/// The refusal of `fill` and `/input` for a tab whose harness in front, `harness`, the delivery seam copies to rather
+/// than types into: a recognised one, named by its program's own name. None for every other tab.
+pub(super) fn copy_only(harness: Option<&str>) -> Option<String> {
+    if delivery(class(harness)) != Delivery::Copy {
         return None;
     }
     let name = harness
-        .as_deref()
         .and_then(crate::agents::recognised::get)
         .map_or("this harness", |r| r.cli);
     Some(format!(
@@ -186,20 +184,18 @@ pub(super) async fn busy(
 pub async fn fill(State(st): State<AppState>, Path(tab): Path<String>, Json(req): Json<FillRequest>) -> Response {
     // A recognised harness's menus are out of Marshell's sight, and one may take the text as its answer (#464): the
     // seam says copy, and `fill` has nothing to copy to, so it types nothing.
-    put_on_line(&st, &tab, req, |st, _, row| copy_only(st, row).map(cannot_resume)).await
+    put_on_line(&st, &tab, req, |_, _, harness| copy_only(harness).map(cannot_resume)).await
 }
 
 /// `POST /v1/sessions/{tab}/send`: `fill` for the text the person sends themselves (`marshell send`, `marshell new
 /// --prompt`), which is typed into a recognised harness too (the owner's rulings of 2026-12-10 on #464). Where the seam
 /// says copy (`sent_delivery`), nothing is typed: the answer is a `SendCopy`, and the caller copies the text.
 pub async fn send(State(st): State<AppState>, Path(tab): Path<String>, Json(req): Json<FillRequest>) -> Response {
-    put_on_line(&st, &tab, req, |st, tab, row| {
-        let harness = harness_in_front(st, row);
-        if sent_delivery(harness.as_deref(), platform_of(st, tab)) != Delivery::Copy {
+    put_on_line(&st, &tab, req, |st, tab, harness| {
+        if sent_delivery(harness, platform_of(st, tab)) != Delivery::Copy {
             return None;
         }
         let paste_into = harness
-            .as_deref()
             .and_then(crate::agents::recognised::get)
             .map_or("the harness", |r| r.cli)
             .to_string();
@@ -208,13 +204,14 @@ pub async fn send(State(st): State<AppState>, Path(tab): Path<String>, Json(req)
     .await
 }
 
-/// What `fill` and `send` share: every refusal and check, and the wait. `gate` answers in place of typing, for the row
-/// as it is at each look, so a harness that comes to the front while `wait` holds is answered too.
+/// What `fill` and `send` share: every refusal and check, and the wait. `gate` answers in place of typing for the harness
+/// in front of the tab, at each look, so a harness that comes to the front while `wait` holds is answered too. It asks
+/// after PLAN's refusals (ended, elevated, paused), which hold whatever runs in the tab.
 async fn put_on_line(
     st: &AppState,
     tab: &str,
     req: FillRequest,
-    gate: fn(&AppState, &str, &SessionInfo) -> Option<Response>,
+    gate: fn(&AppState, &str, Option<&str>) -> Option<Response>,
 ) -> Response {
     let (st, tab) = (st.clone(), tab.to_string());
     if st.registry().row(&tab).is_none() {
@@ -250,10 +247,6 @@ async fn put_on_line(
         if !row.running() {
             return cannot_resume("ended");
         }
-        // Read on every look, so a harness started in front of the shell while `wait` holds is answered too.
-        if let Some(answer) = gate(&st, &tab, &row) {
-            return answer;
-        }
         let Some(session) = st.session(&tab) else {
             return (StatusCode::NOT_FOUND, "No such terminal.").into_response();
         };
@@ -263,6 +256,10 @@ async fn put_on_line(
             Some(Busy::Elevated) => return cannot_resume(crate::pty::elevated::API_WRITE_COPY),
             Some(Busy::Paused) => return cannot_resume("It is paused."),
             _ => {}
+        }
+        // Read on every look, so a harness started in front of the shell while `wait` holds is answered too.
+        if let Some(answer) = gate(&st, &tab, harness_in_front(&st, &row).as_deref()) {
+            return answer;
         }
         let waiting = busy == Some(Busy::Waiting);
         if waiting && !req.wait {

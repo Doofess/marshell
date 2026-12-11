@@ -919,6 +919,38 @@ async fn send_keeps_fills_refusals() {
     }
 }
 
+/// PLAN's refusals come before the seam's answer (`docs/PLAN.md`, the elevated slice's decisions 8 and 9): a paused tab
+/// is refused whatever runs in it, so `send` to a paused Grok Build tab on Windows says it is paused and copies nothing.
+#[tokio::test]
+async fn send_refuses_a_paused_tab_before_it_copies() {
+    let tmp = tempfile::tempdir().unwrap();
+    let st = agent_state(&tmp.path().join("home"));
+    let app = router(st.clone());
+    let shell = start(&app, "echoer", tmp.path()).await;
+    let grok = start_agent(&app, "grok", tmp.path()).await;
+    for tab in [&shell, &grok] {
+        let res = app
+            .clone()
+            .oneshot(api("POST", &format!("/v1/sessions/{tab}/pause"), None))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NO_CONTENT, "{tab}");
+        for wait in [false, true] {
+            assert_eq!(
+                send_answer(&app, tab, "1", wait).await,
+                (StatusCode::CONFLICT, r#"{"reason":"It is paused."}"#.into()),
+                "{tab}, wait {wait}"
+            );
+        }
+    }
+    for tab in [shell, grok] {
+        if let Some(session) = st.remove_session(&tab) {
+            session.thaw();
+            session.force_kill();
+        }
+    }
+}
+
 async fn start_agy(app: &axum::Router, cwd: &Path) -> String {
     let body = serde_json::json!({
         "cols": 80, "rows": 24, "profile_id": "echoer", "agent": "antigravity", "cwd": cwd.to_string_lossy(),

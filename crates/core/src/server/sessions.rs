@@ -1317,15 +1317,6 @@ pub async fn input(State(st): State<AppState>, Path(tab): Path<String>, Json(req
     let Some(session) = st.session(&tab) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    // A recognised harness's menus are out of Marshell's sight, and one may take the text as its answer (#464), as for
-    // `fill`. Before the held card is released below.
-    if let Some(line) = st
-        .registry()
-        .row(&tab)
-        .and_then(|row| super::fill::copy_only(&st, &row))
-    {
-        return cannot_resume(line);
-    }
     // An administrator session takes input only from Marshell's own window.
     if session.is_elevated() {
         return cannot_resume(crate::pty::elevated::API_WRITE_COPY);
@@ -1338,6 +1329,15 @@ pub async fn input(State(st): State<AppState>, Path(tab): Path<String>, Json(req
     }
     if super::fill::has_control(&req.text) {
         return (StatusCode::BAD_REQUEST, super::fill::TEXT_REFUSED).into_response();
+    }
+    // A recognised harness's menus are out of Marshell's sight, and one may take the text as its answer (#464), as for
+    // `fill`. Before the held card is released below.
+    let harness = st
+        .registry()
+        .row(&tab)
+        .and_then(|row| super::delivery::harness_in_front(&st, &row));
+    if let Some(line) = super::fill::copy_only(harness.as_deref()) {
+        return cannot_resume(line);
     }
     // Typed text answers in the terminal, the same as a key in the pane.
     st.holds().release_tab(&tab);
