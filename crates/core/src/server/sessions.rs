@@ -1588,17 +1588,22 @@ pub(super) fn resume_session(st: &AppState, ask: Ask, tab: &str, agent: Option<&
     // shown command while the distro is stopped), nothing on the share is read, not even whether the file is there, and
     // the conversation is taken as there: the command shown is the by-id one Resume will run, and Resume's own check
     // refuses at the click if the path then fails.
-    use crate::history::follow::Unfollowed;
-    let may_ask = |distro: &str| match ask {
-        Ask::Distro => true,
-        Ask::IfRunning => (st.0.running_distros)()
+    use crate::history::follow::{Caller, Unfollowed};
+    let runs = |distro: &str| {
+        (st.0.running_distros)()
             .iter()
-            .any(|name| name.eq_ignore_ascii_case(distro)),
+            .any(|name| name.eq_ignore_ascii_case(distro))
+    };
+    // While WSL's installed list is unknown, a click asks the distro directly; what only shows the command asks
+    // nothing and shows the by-id command, as for a stopped distro (#437's follow-up round).
+    let caller = match ask {
+        Ask::Distro => Caller::Click,
+        Ask::IfRunning => Caller::Quiet(&runs),
     };
     let path = std::path::Path::new(&meta.transcript_path);
     // One deadline for every question this check asks: a click waits `CLICK_WAIT` in all, not per question.
     let deadline = std::time::Instant::now() + ask.wait();
-    let transcript = match crate::history::follow::follow(path, &st.links(), deadline, &may_ask) {
+    let transcript = match crate::history::follow::follow(path, &st.links(), deadline, caller) {
         Ok(transcript) => Some(transcript),
         Err(Unfollowed::Unasked { .. }) => return Ok(Resume::Session(meta.session_id)),
         Err(Unfollowed::Refused(why)) => return Err(linked_conversation(&why).into()),
@@ -2370,7 +2375,7 @@ mod tests {
         // WSL lists no such distro, so nothing serves its share and no distro is asked about the file's mount.
         let not_installed = Links {
             ask: DistroAsk {
-                installed: |_| Vec::new(),
+                installed: |_| Some(Vec::new()),
                 ..Links::DEFAULT.ask
             },
             ..Links::DEFAULT

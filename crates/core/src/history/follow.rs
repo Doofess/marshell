@@ -23,8 +23,9 @@ pub(crate) type Answer = Result<String, Silence>;
 /// waits up to the deadline it is given: the one `follow` was given, shared by all its questions.
 #[derive(Clone, Copy)]
 pub(crate) struct DistroAsk {
-    /// The installed distros (`wsl.exe -l -q`, which starts none).
-    pub installed: fn(Instant) -> Vec<String>,
+    /// The installed distros (`wsl.exe -l -q`, which starts none), or None when WSL's list is unknown: the call failed
+    /// or didn't answer in time.
+    pub installed: fn(Instant) -> Option<Vec<String>>,
     /// What `readlink -- <link>` (`readlink_args`) printed in the distro: the one link's own target.
     pub readlink: fn(&str, &str, Instant) -> Answer,
     /// The distro's `/proc/self/mountinfo` (`MOUNTS_ARGS`): its whole mount table, so a path that doesn't exist yet is
@@ -46,7 +47,7 @@ impl Links {
         walk: crate::server::files::link_refusal,
         drive_is_remote: crate::server::drive_is_remote,
         ask: DistroAsk {
-            installed: |_| crate::server::files::installed_distros(),
+            installed: crate::server::files::installed_distros_by,
             readlink: readlink_in,
             mounts: mounts_in,
         },
@@ -141,7 +142,7 @@ pub(crate) enum Unfollowed {
     /// network mount inside a WSL distro (ruling 3 of issuecomment-7624903659 on #437). Nothing was read there.
     OnNetwork,
     /// The path is in a WSL distro that must be asked about it (where a Linux link on its way leads, or what its file
-    /// is mounted on), and `may_ask` didn't let it be asked.
+    /// is mounted on), and the quiet caller's check didn't let it be asked, or WSL's installed list is unknown.
     Unasked { distro: String },
     /// The path is on the share of a distro WSL doesn't list as installed. Nothing can place it, so nothing reads it:
     /// its file counts as missing.
@@ -177,6 +178,17 @@ const MOUNT_TABLE_CAP: usize = 1 << 20;
 /// Marshell can't follow.
 const NETWORK_TYPES: [&str; 7] = ["cifs", "smb3", "nfs", "nfs4", "fuse.sshfs", "fuse.rclone", "davfs"];
 
+/// Who asks `follow` to check a path, and so when it may read a distro's share or ask the distro.
+#[derive(Clone, Copy)]
+pub(crate) enum Caller<'a> {
+    /// A Resume, Restart or "Open in system terminal" click, which starts the distro anyway: it asks, and while WSL's
+    /// installed list is unknown it asks the distro directly (#437's follow-up round).
+    Click,
+    /// What starts nothing (background work, the shown command): it reads and asks only when this says so right before
+    /// each, and nothing while the installed list is unknown, as for a stopped distro.
+    Quiet(&'a dyn Fn(&str) -> bool),
+}
+
 /// The path `path` leads to once each Linux link on its way is followed and each WSL path is placed by what its distro
 /// has mounted there, or why it can't be. Blocking.
 ///
@@ -188,28 +200,26 @@ const NETWORK_TYPES: [&str; 7] = ["cifs", "smb3", "nfs", "nfs4", "fuse.sshfs", "
 ///   folder on the way is put on the mount it really sits on, by the mount tree, and every one of those mounts must
 ///   be allowed: the distro's own disk, or a drive mount of a local letter. On a drive the path goes on as the Windows
 ///   path behind it; a share, a mapped drive and a known network type refuse as `Network`; any other type as `Other`.
-/// - The share is read, and its distro asked, only when `may_ask` says so right before each (ruling 4: reading the
-///   share starts a stopped distro). Unasked, nothing there is read: `Unfollowed::Unasked`.
+/// - The share is read, and its distro asked, only when `caller` lets it right before each (ruling 4: reading the
+///   share starts a stopped distro): a click always, quiet work when its check says so. Unasked, nothing there is
+///   read: `Unfollowed::Unasked`.
 /// - A Linux link the guard stops at is followed one hop at a time (ruling 1 of issuecomment-7630560519): the distro
 ///   is asked for that one link's own target (`readlink_args`, no `-f`), a relative target is read against the link's
 ///   folder, and the path it leads to is placed again before anything there is read or the next link is asked about.
-///   The installed list's own spelling goes to `wsl.exe -d`, never the path's.
+///   The installed list's own spelling goes to `wsl.exe -d`. Only while that list is unknown does the path's spelling
+///   go, from a click, and only a name WSL could list (`listable_name`).
 /// - A distro that fails or answers oddly, a path that comes round again (a loop), and a chain past `MAX_LINUX_LINKS`,
 ///   refuse as `Other`.
 /// - Every question, the installed list included, shares one `deadline` (`CLICK_WAIT` from a click, `SHORT_WAIT` from
 ///   background work's start on the conversation): a distro that hasn't answered by then is `Unfollowed::Late`, and
 ///   once it has passed nothing more is asked.
 /// - A share path whose distro isn't installed can't be placed, so it is never read: `Unfollowed::Unserved`, asked
-///   before `may_ask`, since listing the installed distros starts none.
-pub(crate) fn follow(
-    path: &Path,
-    links: &Links,
-    deadline: Instant,
-    may_ask: &dyn Fn(&str) -> bool,
-) -> Result<PathBuf, Unfollowed> {
+///   before `caller`'s check, since listing the installed distros starts none. A list that failed or was too slow is
+///   unknown, not empty: a click asks the distro directly, and quiet work asks nothing (`Unfollowed::Unasked`).
+pub(crate) fn follow(path: &Path, links: &Links, deadline: Instant, caller: Caller<'_>) -> Result<PathBuf, Unfollowed> {
     let mut asker = Asker {
         links,
-        may_ask,
+        caller,
         deadline,
         mounts: None,
     };
@@ -244,7 +254,7 @@ pub(crate) fn follow(
                     current = placed;
                     continue;
                 }
-                // On the distro's own disk all the way: only now is the share read, right after `may_ask` let it.
+                // On the distro's own disk all the way: only now is the share read, right after the caller let it.
                 asker.may(&distro)?;
                 Some(distro)
             }
@@ -290,10 +300,10 @@ fn drive_letter(path: &Path) -> Option<char> {
         .then(|| bytes[0].to_ascii_uppercase() as char)
 }
 
-/// What one `follow` asks of a distro, each question only right after `may_ask` let it.
+/// What one `follow` asks of a distro, each question only right after `caller` let it.
 struct Asker<'a> {
     links: &'a Links,
-    may_ask: &'a dyn Fn(&str) -> bool,
+    caller: Caller<'a>,
     /// When every question has had its answer, or the distro is late.
     deadline: Instant,
     /// The distro's mount table, once asked: one `follow` asks for it once.
@@ -302,12 +312,16 @@ struct Asker<'a> {
 
 impl Asker<'_> {
     fn may(&self, distro: &str) -> Result<(), Unfollowed> {
-        if (self.may_ask)(distro) {
-            Ok(())
-        } else {
-            Err(Unfollowed::Unasked {
-                distro: distro.to_string(),
-            })
+        match self.caller {
+            Caller::Click => Ok(()),
+            Caller::Quiet(may_ask) if may_ask(distro) => Ok(()),
+            Caller::Quiet(_) => Err(Self::unasked(distro)),
+        }
+    }
+
+    fn unasked(distro: &str) -> Unfollowed {
+        Unfollowed::Unasked {
+            distro: distro.to_string(),
         }
     }
 
@@ -331,11 +345,21 @@ impl Asker<'_> {
     }
 
     /// The installed list's own spelling of `distro`, or None when it isn't installed. Listing starts no distro.
+    ///
+    /// While the list is unknown (WSL's list failed or was too slow; #437's follow-up round), a click gets `distro` as
+    /// the path spells it, and whether it is installed is left to the distro itself; quiet work is `Unasked`, as for a
+    /// stopped distro, whatever the running list says.
     fn installed(&self, distro: &str) -> Result<Option<String>, Unfollowed> {
         self.in_time(distro)?;
-        Ok((self.links.ask.installed)(self.deadline)
-            .into_iter()
-            .find(|name| name.eq_ignore_ascii_case(distro)))
+        match (self.links.ask.installed)(self.deadline) {
+            Some(list) => Ok(list.into_iter().find(|name| name.eq_ignore_ascii_case(distro))),
+            // The path came from a hook (ADR 0008), and its spelling would go to `wsl.exe -d`.
+            None if !listable_name(distro) => Err(LinkRefusal::Other.into()),
+            None => match self.caller {
+                Caller::Click => Ok(Some(distro.to_string())),
+                Caller::Quiet(_) => Err(Self::unasked(distro)),
+            },
+        }
     }
 
     /// The Linux path `current` names once the one link `link` on its way leads where `distro` says it does
@@ -417,6 +441,17 @@ impl Asker<'_> {
             None => Err(LinkRefusal::Other.into()),
         }
     }
+}
+
+/// A name WSL could list as a distro's: ASCII letters, digits, `.`, `_` and `-`, and not starting with `-`, so it never
+/// reads as an option of `wsl.exe`. Reason: while the installed list is unknown the path's own spelling is passed to
+/// `wsl.exe -d`, and the path came from a hook.
+fn listable_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('-')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
 /// A name that reads as itself in a Windows path: not `.` or `..`, no `\`, `:` or control character, and not ending in
@@ -878,7 +913,7 @@ pub(crate) mod fake {
             walk,
             drive_is_remote: |_| false,
             ask: DistroAsk {
-                installed: |_| vec![DISTRO.into()],
+                installed: |_| Some(vec![DISTRO.into()]),
                 readlink,
                 mounts,
             },
@@ -897,7 +932,7 @@ pub(crate) mod fake {
                 crate::server::files::link_refusal(path)
             },
             ask: DistroAsk {
-                installed: |_| vec![DISTRO.into()],
+                installed: |_| Some(vec![DISTRO.into()]),
                 ..never.ask
             },
             ..never
@@ -935,13 +970,19 @@ mod tests {
         ASKED.with_borrow_mut(|asked| asked.push(question));
     }
 
-    /// `super::follow` as a click asks: its questions wait `CLICK_WAIT` in all. A test of the wait calls `super::follow`.
+    /// `super::follow` for work that asks a distro only when `may_ask` says so, its questions waiting `CLICK_WAIT` in
+    /// all. A test of the wait calls `super::follow`; a click's own answers are `click`'s.
     fn follow(path: &Path, links: &Links, may_ask: &dyn Fn(&str) -> bool) -> Result<PathBuf, Unfollowed> {
-        super::follow(path, links, Instant::now() + CLICK_WAIT, may_ask)
+        super::follow(path, links, Instant::now() + CLICK_WAIT, Caller::Quiet(may_ask))
     }
 
-    fn installed() -> Vec<String> {
-        vec!["Ubuntu".into()]
+    /// `super::follow` as a click asks.
+    fn click(path: &Path, links: &Links) -> Result<PathBuf, Unfollowed> {
+        super::follow(path, links, Instant::now() + CLICK_WAIT, Caller::Click)
+    }
+
+    fn installed() -> Option<Vec<String>> {
+        Some(vec!["Ubuntu".into()])
     }
 
     /// A dotfiles distro: `/home/me/.claude` is a link to `/home/me/dotfiles/claude`, `/home/me/z` to the mapped drive
@@ -1124,10 +1165,70 @@ mod tests {
     #[test]
     fn a_distro_that_isnt_installed_is_never_read() {
         let mut none = links();
-        none.ask.installed = |_| Vec::new();
+        none.ask.installed = |_| Some(Vec::new());
         let got = follow(&share("/home/me/.claude/abc-1.jsonl"), &none, &always);
         assert_eq!(got, Err(Unfollowed::Unserved));
         assert!(asked().is_empty(), "{:?}", asked());
+    }
+
+    /// #437's follow-up round (the reviewer's Minor on `follow.rs:231`): an installed list that failed or was too slow
+    /// is unknown, never "not installed". A click goes on to ask the distro directly, by the path's own spelling; work
+    /// that starts nothing asks nothing, as for a stopped distro, even where its own check would let it.
+    #[test]
+    fn a_click_asks_a_distro_directly_when_the_installed_list_is_unknown() {
+        let mut unknown = links();
+        unknown.ask.installed = |_| None;
+        let path = share("/home/me/.claude/abc-1.jsonl");
+        assert_eq!(
+            click(&path, &unknown),
+            Ok(share("/home/me/dotfiles/claude/abc-1.jsonl"))
+        );
+        assert_eq!(
+            asked(),
+            [
+                "mountinfo Ubuntu",
+                "walk /home/me/.claude/abc-1.jsonl",
+                "readlink Ubuntu /home/me/.claude",
+                "walk /home/me/dotfiles/claude/abc-1.jsonl",
+            ]
+        );
+        ASKED.with_borrow_mut(Vec::clear);
+        for quiet in [&always as &dyn Fn(&str) -> bool, &|_: &str| false] {
+            assert_eq!(
+                follow(&path, &unknown, quiet),
+                Err(Unfollowed::Unasked {
+                    distro: "Ubuntu".into()
+                })
+            );
+        }
+        assert!(asked().is_empty(), "{:?}", asked());
+    }
+
+    /// With the installed list unknown, the path's own spelling would go to `wsl.exe -d`, and the path came from a hook
+    /// (ADR 0008): a name no WSL distro has (only ASCII letters, digits, `.`, `_` and `-`, never first) refuses as one
+    /// Marshell can't follow, and nothing is asked.
+    #[test]
+    fn a_distro_name_wsl_could_not_have_listed_is_never_asked() {
+        let mut unknown = links();
+        unknown.ask.installed = |_| None;
+        for name in [
+            "-x",
+            "--exec",
+            "Ub untu",
+            "Ub\u{7}",
+            "Ubuntu:1",
+            "\u{212A}ali",
+            "Ub\"untu",
+        ] {
+            let path = PathBuf::from(format!(r"\\wsl.localhost\{name}\home\me\proj\abc-1.jsonl"));
+            assert_eq!(click(&path, &unknown), refused(LinkRefusal::Other), "{name:?}");
+        }
+        assert!(asked().is_empty(), "{:?}", asked());
+        // The names WSL gives are asked, and the path is placed on the distro's own disk.
+        for name in ["Ubuntu-24.04", "kali-linux", "my_distro.2"] {
+            let path = PathBuf::from(format!(r"\\wsl.localhost\{name}\home\me\proj\abc-1.jsonl"));
+            assert_eq!(click(&path, &unknown), Ok(path.clone()), "{name:?}");
+        }
     }
 
     #[test]
@@ -1288,7 +1389,7 @@ mod tests {
             DEADLINES.with_borrow_mut(Vec::clear);
             let deadline = Instant::now() + wait;
             assert_eq!(
-                super::follow(&path, &timed, deadline, &always),
+                super::follow(&path, &timed, deadline, Caller::Click),
                 Ok(share("/home/me/end/abc-1.jsonl"))
             );
             // The installed list is looked at again as each hop's path is placed; the table is asked for once.
@@ -1327,7 +1428,7 @@ mod tests {
             installed()
         };
         assert_eq!(
-            super::follow(&path, &slow_list, Instant::now() + budget, &always),
+            super::follow(&path, &slow_list, Instant::now() + budget, Caller::Click),
             late("Ubuntu")
         );
         assert!(asked().is_empty(), "{:?}", asked());
@@ -1339,7 +1440,7 @@ mod tests {
             answer
         };
         assert_eq!(
-            super::follow(&path, &slow_table, Instant::now() + budget, &always),
+            super::follow(&path, &slow_table, Instant::now() + budget, Caller::Click),
             late("Ubuntu")
         );
         assert_eq!(asked(), ["mountinfo Ubuntu", "walk /home/me/.claude/abc-1.jsonl"]);
@@ -1349,7 +1450,7 @@ mod tests {
         past_the_budget();
         let lowercase = PathBuf::from(r"\\wsl.localhost\ubuntu\home\me\.claude\abc-1.jsonl");
         assert_eq!(
-            super::follow(&lowercase, &never_listed(), spent, &always),
+            super::follow(&lowercase, &never_listed(), spent, Caller::Click),
             late("ubuntu")
         );
         assert!(asked().is_empty(), "{:?}", asked());

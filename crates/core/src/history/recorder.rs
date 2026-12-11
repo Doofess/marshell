@@ -910,7 +910,9 @@ impl History {
             // included; a distro that is late is tried again on the next pass (ruling 2 of issuecomment-7630560519
             // on #437, and the lead's follow-up round: one budget per pass for each conversation).
             let deadline = Instant::now() + super::follow::SHORT_WAIT;
-            let follow = |path: &Path| super::follow::follow(path, &self.links, deadline, &runs_now).ok();
+            let follow = |path: &Path| {
+                super::follow::follow(path, &self.links, deadline, super::follow::Caller::Quiet(&runs_now)).ok()
+            };
             let Some(source) = pass_source(&agent, Path::new(&meta.transcript_path), &follow) else {
                 continue;
             };
@@ -952,7 +954,8 @@ impl History {
         let reported = Path::new(&meta.transcript_path);
         // One budget for every question this copy asks its distro (the lead's follow-up round on #437).
         let deadline = Instant::now() + super::follow::SHORT_WAIT;
-        let source = match super::follow::follow(reported, &self.links, deadline, &runs_now) {
+        let quiet = super::follow::Caller::Quiet(&runs_now);
+        let source = match super::follow::follow(reported, &self.links, deadline, quiet) {
             Ok(source) => source,
             // A stopped distro, one WSL doesn't list (its share can't be placed), or one that didn't answer within the
             // short wait: nothing past it is read, and a later copy tries again (ruling 2 of issuecomment-7630560519).
@@ -2468,8 +2471,14 @@ mod tests {
         }
         // The pass's own walk, the file guard's, asking no distro.
         let real = |p: &Path| {
-            use super::super::follow::{Links, SHORT_WAIT, follow};
-            follow(p, &Links::DEFAULT, Instant::now() + SHORT_WAIT, &|_| false).ok()
+            use super::super::follow::{Caller, Links, SHORT_WAIT, follow};
+            follow(
+                p,
+                &Links::DEFAULT,
+                Instant::now() + SHORT_WAIT,
+                Caller::Quiet(&|_| false),
+            )
+            .ok()
         };
         // In a plain folder both are found; Windows follows the chain, so without the guard they would be there too.
         assert_eq!(
