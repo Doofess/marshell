@@ -189,6 +189,54 @@ async fn panel_shell_is_reused() {
     state.session(&first).unwrap().force_kill();
 }
 
+/// POST /v1/shell-panel in `cwd`; the whole answer.
+async fn panel_answer(app: &axum::Router, cwd: &Path) -> serde_json::Value {
+    let body = serde_json::json!({ "cols": 80, "rows": 24, "cwd": cwd.to_string_lossy() });
+    let res = app
+        .clone()
+        .oneshot(api("POST", "/v1/shell-panel", Some(body)))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    json_of(res).await
+}
+
+#[tokio::test]
+async fn the_panel_answer_names_the_profile_it_runs_on_a_start_and_a_reattach() {
+    let home = tempfile::tempdir().unwrap();
+    let state = state_in(home.path());
+    let app = router(state.clone());
+    let fresh = panel_answer(&app, home.path()).await;
+    assert_eq!(fresh["profile_id"], "sleeper");
+    assert_eq!(fresh["profile_name"], "Sleeper");
+    let again = panel_answer(&app, home.path()).await;
+    assert_eq!(again["tab_id"], fresh["tab_id"]);
+    assert_eq!(again["profile_id"], "sleeper");
+    assert_eq!(again["profile_name"], "Sleeper");
+    state.session(fresh["tab_id"].as_str().unwrap()).unwrap().force_kill();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_panel_requests_at_once_both_name_the_profile() {
+    let home = tempfile::tempdir().unwrap();
+    let state = state_in(home.path());
+    let app = router(state.clone());
+    let mut tasks = Vec::new();
+    for _ in 0..2 {
+        let app = app.clone();
+        let cwd = home.path().to_path_buf();
+        tasks.push(tokio::spawn(async move { panel_answer(&app, &cwd).await }));
+    }
+    let mut tab = String::new();
+    for task in tasks {
+        let answer = task.await.unwrap();
+        assert_eq!(answer["profile_id"], "sleeper");
+        assert_eq!(answer["profile_name"], "Sleeper");
+        tab = answer["tab_id"].as_str().unwrap().to_string();
+    }
+    state.session(&tab).unwrap().force_kill();
+}
+
 #[tokio::test]
 async fn a_panel_shell_that_exited_is_replaced() {
     let home = tempfile::tempdir().unwrap();
