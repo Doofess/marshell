@@ -233,11 +233,11 @@ fn owner_of(st: &AppState, tab: &str) -> Option<OpenOwner> {
     st.registry().row(tab).map(|row| OpenOwner::Session(row.tab_id))
 }
 
-const PANEL_CLOSED: &str = "The shell panel's shell has closed.";
+const PANEL_CLOSED: &str = "The Sidebar Shell has closed.";
 
 fn panel_full() -> String {
     format!(
-        "The shell panel already has {} tabs in its side pane.",
+        "The Sidebar Shell already has {} tabs in its side pane.",
         crate::layout::MAX_PANE_TABS
     )
 }

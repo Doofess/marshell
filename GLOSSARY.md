@@ -193,8 +193,9 @@ One of the side pane's views: Browser, Files or Changes, each with its own panel
 **Panel tab**:
 One item open in a side-pane panel, such as a page in Browser, a file in Files or a diff in Changes. Not a tab in the list (see Tab).
 
-**Shell panel**:
-A scratch shell in the sidebar, which can be moved into the tab list as a shell tab.
+**Sidebar Shell**:
+A shell that is always there at the bottom of the sidebar, for the person and for Marshell alike, which can be moved into the tab list as a shell tab. The code's own identifiers and comments keep "shell panel", as ADR 0002 keeps "session".
+_Avoid_: shell panel, Marshell's Terminal
 
 **Page**:
 A full-window view, such as Doctor, Session history, Instructions or Settings.
