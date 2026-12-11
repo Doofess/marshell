@@ -13,7 +13,7 @@ pub(crate) struct DistroAsk {
     pub installed: fn() -> Vec<String>,
     /// What `readlink -f -- <path>` printed in the distro; None when it failed or was too slow.
     pub readlink: fn(&str, &str) -> Option<String>,
-    /// The distro's `/proc/thread-self/mountinfo` (`MOUNTS_ARGS`): its whole mount table, so a path that doesn't exist yet is placed too. None
+    /// The distro's `/proc/self/mountinfo` (`MOUNTS_ARGS`): its whole mount table, so a path that doesn't exist yet is placed too. None
     /// when reading it failed or was too slow.
     pub mounts: fn(&str) -> Option<String>,
 }
@@ -81,10 +81,10 @@ fn readlink_in(distro: &str, path: &str) -> Option<String> {
 }
 
 /// What `mounts_in` runs in the distro, with no shell (ruling 4 of 2026-12-11, issuecomment-7624903659 on #437).
-/// `/proc/thread-self`, not `/proc/self`. Reason: on WSL 2, `wsl.exe --exec cat /proc/self/mountinfo` failed with
-/// "cat: /proc/38641/mountinfo: No such file or directory" (kernel 6.18, 2026-12-11), which would refuse every WSL
-/// Resume, while `/proc/thread-self/mountinfo` answered. It is still the calling thread's own mount namespace.
-const MOUNTS_ARGS: [&str; 2] = ["cat", "/proc/thread-self/mountinfo"];
+/// `/proc/self/mountinfo` works: Marshell passes it to `wsl.exe` unchanged. Reason it isn't `/proc/thread-self`: a probe
+/// once seemed to show `/proc/self` failing, but Git Bash's MSYS path conversion had rewritten `/proc/self/...` to
+/// `/proc/<pid>/...` before `wsl.exe` saw it (the lead's correction, issuecomment-7629186520).
+const MOUNTS_ARGS: [&str; 2] = ["cat", "/proc/self/mountinfo"];
 
 /// The distro's mount table, which every distro has, read by `cat` (`MOUNTS_ARGS`), up to `MOUNT_TABLE_CAP` (ruling 4
 /// of issuecomment-7626500036).
@@ -141,7 +141,7 @@ const NETWORK_TYPES: [&str; 7] = ["cifs", "smb3", "nfs", "nfs4", "fuse.sshfs", "
 /// - A network location reached with no link on the way is the file's own: `Unfollowed::OnNetwork`, not `Network`.
 /// - The file guard walks the path (`links.walk`); its refusals stand.
 /// - Place before reading (ruling 1 of issuecomment-7626500036 on #437): a path on a distro's share is placed by the
-///   distro's mount table (`/proc/thread-self/mountinfo`, asked once) before the guard's walk reads anything on it. Each
+///   distro's mount table (`/proc/self/mountinfo`, asked once) before the guard's walk reads anything on it. Each
 ///   folder on the way is put on the mount it really sits on, by the mount tree, and every one of those mounts must
 ///   be allowed: the distro's own disk, or a drive mount of a local letter. On a drive the path goes on as the Windows
 ///   path behind it; a share, a mapped drive and a known network type refuse as `Network`; any other type as `Other`.
@@ -1489,9 +1489,9 @@ mod tests {
         }
     }
 
-    /// A real WSL 2 mount table: Ubuntu on kernel 6.18, read on the owner's PC on 2026-12-11 with `wsl.exe -d Ubuntu
-    /// --exec cat /proc/thread-self/mountinfo`, all 40 lines, with no personal data in them. The root's parent (69)
-    /// isn't in the table, and each drive's source is escaped (`C:\134`).
+    /// A real WSL 2 mount table: Ubuntu on kernel 6.18, read on the owner's PC on 2026-12-11, all 40 lines, with no
+    /// personal data in them; `/proc/self/mountinfo` prints the same 40 lines (issuecomment-7629186520 on #437). The
+    /// root's parent (69) isn't in the table, and each drive's source is escaped (`C:\134`).
     const UBUNTU_MOUNTINFO: &str = r#"79 85 0:31 / /usr/lib/modules/6.18.58.1-microsoft-standard-WSL2 rw,nosuid,nodev,noatime - overlay none rw,lowerdir=/modules/6.18.58.1-microsoft-standard-WSL2/modules,upperdir=/lib/modules/6.18.58.1-microsoft-standard-WSL2/rw/upper,workdir=/lib/modules/6.18.58.1-microsoft-standard-WSL2/rw/work,uuid=on
 80 85 8:16 /6.18.58.1-microsoft-standard-WSL2/linux-headers /usr/src/linux-headers-6.18.58.1-microsoft-standard-WSL2 ro,relatime - ext4 /dev/sdb ro
 81 85 0:34 / /mnt/wsl rw,relatime shared:1 - tmpfs none rw
@@ -1585,12 +1585,13 @@ mod tests {
         assert_eq!(follow(&share("/mnt/a/x/abc-1.jsonl"), &mapped, &always), on_network());
     }
 
-    /// The mount table is read from `/proc/thread-self/mountinfo`. On WSL 2, `wsl.exe -d Ubuntu --exec cat
-    /// /proc/self/mountinfo` failed on the owner's PC with "cat: /proc/38641/mountinfo: No such file or directory"
-    /// (2026-12-11), which would have refused every WSL Resume, while `/proc/thread-self/mountinfo` answered.
+    /// The mount table is read from `/proc/self/mountinfo`, as rulings 4 of issuecomment-7624903659 and 1 of
+    /// issuecomment-7626500036 on #437 say. With the argument passed unchanged, `wsl.exe -d Ubuntu --exec cat
+    /// /proc/self/mountinfo` prints the whole table (the lead's correction, issuecomment-7629186520): the failure once
+    /// seen came from Git Bash rewriting `/proc/self/...` before `wsl.exe` saw it.
     #[test]
-    fn the_mount_table_is_read_from_the_callers_own_thread() {
-        assert_eq!(MOUNTS_ARGS, ["cat", "/proc/thread-self/mountinfo"]);
+    fn the_mount_table_is_read_from_proc_self_mountinfo() {
+        assert_eq!(MOUNTS_ARGS, ["cat", "/proc/self/mountinfo"]);
     }
 
     /// The links of a distro whose mount table is `mounts`, with `Z:` a mapped network drive.
