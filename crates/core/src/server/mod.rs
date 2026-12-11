@@ -50,6 +50,8 @@ mod view;
 
 pub use typing::{Refusal as TypingRefusal, Typist};
 
+// A transcript path that leads to `/mnt/<drive>` in a distro is checked for a mapped network drive with it.
+pub(crate) use attachments::drive_is_remote;
 pub(crate) use files::existing_file as local_file;
 // The Changes panel's `gitbox` reads refs and runs git with these.
 pub(crate) use files::{links_refused, refused};
@@ -452,6 +454,9 @@ struct Inner {
     default_distro: fn() -> Option<String>,
     /// Whether a drive letter names a mapped network drive (`GetDriveTypeW`). Tests swap it, so none needs a real one.
     drive_is_remote: fn(char) -> bool,
+    /// How a hook-reported transcript path is checked and followed through a WSL distro's Linux links (#437). Tests
+    /// swap it, so none asks a real distro.
+    links: crate::history::follow::Links,
     /// The distros that are running now, which the Doctor asks only when a distro holds Marshell's hooks. Tests swap it,
     /// so none runs `wsl.exe`.
     running_distros: fn() -> Vec<String>,
@@ -651,6 +656,7 @@ impl AppState {
             wsl_mount_roots: Mutex::new(HashMap::new()),
             default_distro: crate::wsl::default_distro,
             drive_is_remote: attachments::drive_is_remote,
+            links: crate::history::follow::Links::DEFAULT,
             running_distros: running_distros_of_wsl,
             sampler: Mutex::new(crate::diagnostics::perf::Sampler::new()),
             previews: crate::diagnostics::export::Previews::default(),
@@ -1022,6 +1028,23 @@ impl AppState {
     }
     pub(crate) fn drive_is_remote_fn(&self) -> fn(char) -> bool {
         self.0.drive_is_remote
+    }
+    /// Swaps how a transcript path is walked and how a WSL distro is asked about a Linux link on it, so a test never
+    /// runs `wsl.exe`. Call it before the state is cloned.
+    #[cfg(test)]
+    pub(crate) fn with_links(mut self, links: crate::history::follow::Links) -> Self {
+        Arc::get_mut(&mut self.0)
+            .expect("with_links runs before the state is shared")
+            .links = links;
+        self
+    }
+    /// How a transcript path is checked and followed. A drive letter is told to be a network drive as
+    /// `with_drive_is_remote` says, so one seam decides it.
+    pub(crate) fn links(&self) -> crate::history::follow::Links {
+        crate::history::follow::Links {
+            drive_is_remote: self.0.drive_is_remote,
+            ..self.0.links
+        }
     }
     /// Swaps how the default WSL distro is named, so a test never asks `wsl.exe`. Call it before the state is cloned.
     pub fn with_default_distro(mut self, lookup: fn() -> Option<String>) -> Self {
