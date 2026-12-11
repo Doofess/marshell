@@ -196,7 +196,7 @@ const DEFAULT_SIZE = { cols: 120, rows: 30 };
 /** What the announcer says when the sidebar is asked to open in a window under 960 px, where it cannot. */
 const SIDEBAR_NEEDS_WIDTH = "Widen the window to open the sidebar.";
 /** What the announcer says when the shell panel is asked for where it is not drawn: the rail, focus mode, or a window under 960 px. */
-const SHELL_PANEL_ELSEWHERE = "The shell panel is in the expanded sidebar.";
+const SHELL_PANEL_ELSEWHERE = "The Sidebar Shell is in the expanded sidebar.";
 // The footer's and the rail's Menu buttons: a press on one is the toggle's own, so it doesn't count as leaving the menu.
 // The menu key opens from the sidebar's or the rail's button, above it; the title bar's brand button opens the same menu under itself.
 const MENU_BUTTONS = ".sidebar__menu, .rail__menu";
