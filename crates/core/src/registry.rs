@@ -518,11 +518,17 @@ impl Entry {
     /// row's `harness`. The owner's ruling of 2026-12-09 on #420: such a row keeps the own agent's name and harness, and
     /// shows that harness's hook status (Needs you, Done). The name and the status are separate.
     fn reporting_harness(&self) -> Option<&str> {
+        self.own_hooks_in_front().or(self.info.harness.as_deref())
+    }
+
+    /// `own_hooks`, while the own agent the row was launched as runs in front: the supported harness whose hooks speak
+    /// for it then. None for any other row, and for this one once its own agent returned to its shell or another agent
+    /// took its place.
+    fn own_hooks_in_front(&self) -> Option<&str> {
         let harness = self.info.harness.as_deref();
-        if self.launched_running() && harness.is_some() && harness == self.info.agent.as_deref() {
-            return self.own_hooks.as_deref().or(harness);
-        }
-        harness
+        (self.launched_running() && harness.is_some() && harness == self.info.agent.as_deref())
+            .then_some(self.own_hooks.as_deref())
+            .flatten()
     }
 
     /// The one writer of the row's `harness`, and of the name that follows it (`Naming::Follows`). Every change to what
@@ -2865,8 +2871,9 @@ impl Registry {
         entry.reporting_harness().map(str::to_string)
     }
 
-    /// The harness a permission request from the open tab may wait for a card for: the row's harness (for a launched own
-    /// agent, the supported harness whose hooks speak for it: `Entry::reporting_harness`), unless only a
+    /// The harness whose permission request from the open tab folds into the row's status, and waits for a card unless
+    /// it speaks for a launched own agent (`own_agent_hooks`): the row's harness (for a launched own agent, the supported
+    /// harness whose hooks speak for it: `Entry::reporting_harness`), unless only a
     /// hook's name stands for it on a tab whose processes the watcher reads and hasn't yet seen it in
     /// (`hook_mark_watched`). Any program with the tab's id can post a hook (an Antigravity IDE started from the tab's
     /// shell reads the same hooks), so only the watcher's, the launch's or, in a WSL tab, the hooks' own word holds one.
@@ -2875,6 +2882,15 @@ impl Registry {
         let entry = state.open.iter().find(|e| e.info.tab_id == tab_id)?;
         let stand_in = entry.foreground_from_hooks && entry.hook_mark_watched && !entry.launched_running();
         entry.reporting_harness().filter(|_| !stand_in).map(str::to_string)
+    }
+
+    /// The supported harness whose hooks speak for the launched own agent the open tab runs in front (a preset that runs
+    /// `codex`), or None. Its permission requests wait for no card (the owner's ruling 1 of 2026-12-11 on #420): the row
+    /// shows Needs you, and the harness asks in its own terminal.
+    pub fn own_agent_hooks(&self, tab_id: &str) -> Option<String> {
+        let state = self.state.lock().unwrap();
+        let entry = state.open.iter().find(|e| e.info.tab_id == tab_id)?;
+        entry.own_hooks_in_front().map(str::to_string)
     }
 
     /// Whether `agent`'s session `session_id` runs below the session of that harness the open tab follows (Claude Code's
