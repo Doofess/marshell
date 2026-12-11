@@ -36,6 +36,17 @@ const CUSTOM_PROFILE: &str = "custom";
 /// (`registry::harness_name`). None for any other id; callers validate the id first.
 pub(super) use crate::registry::harness_name as agent_display_name;
 
+/// The `name` the own agent `agent` has in `agents.json`, under the rename rules, for the row of a tab launched as it
+/// (`Naming::Follows::own`). None for any other id: a supported or recognised harness has a name of its own.
+pub(super) fn own_agent_name(agents: &crate::agents::manifest::Agents, agent: &str) -> Option<String> {
+    if agent_display_name(agent).is_some() {
+        return None;
+    }
+    agents
+        .manifest(agent)
+        .and_then(|m| crate::history::marks::normalize_name(&m.name))
+}
+
 /// The recognised harness `agent` names, if it does. One starts with its plain command: no mode, first prompt or resume.
 fn recognised(agent: Option<&str>) -> Option<&'static crate::agents::recognised::Recognised> {
     agent.and_then(crate::agents::recognised::get)
@@ -639,6 +650,7 @@ async fn start_session_as(
         Some(_) => Naming::Kept,
         None => Naming::Follows {
             shell: run.profile_name.clone(),
+            own: agent.as_deref().and_then(|a| own_agent_name(&st.agents(), a)),
         },
     };
     let name = requested.unwrap_or_else(|| {

@@ -531,7 +531,10 @@ impl AppState {
         // The tabs of the last run come back as Ended rows. Nothing is started, and this runs before
         // the saver subscribes, so seeding never writes the file.
         let registry = Arc::new(Registry::new());
-        registry.seed_ended(
+        // Read once here, for the own agents' names, and kept for `agents`.
+        let own_agents = crate::agents::own::OwnCache::default();
+        let agents = own_agents.get(&home).agents.clone();
+        registry.seed_ended_with_own(
             &layout.tabs,
             |tab| Relaunch {
                 profile_id: tab.profile_id.clone(),
@@ -550,6 +553,7 @@ impl AppState {
                     .find(|p| p.id == tab.profile_id)
                     .map_or_else(|| "Shell".to_string(), |p| p.name.clone())
             },
+            |agent| sessions::own_agent_name(&agents, agent),
         );
         let (view, _) = tokio::sync::watch::channel(marshell_protocol::api::UiView {
             window_focused: false,
@@ -601,7 +605,7 @@ impl AppState {
             status_runner: |exe, args| crate::agents::run_capture(exe, args, std::time::Duration::from_secs(10)),
             doctor_runner: doctor::run_doctor_command,
             probe: crate::doctor::probe::probe,
-            own_agents: crate::agents::own::OwnCache::default(),
+            own_agents,
             own_agents_write: Mutex::new(()),
             agent_versions: Arc::new(crate::agents::identify::VersionCache::default()),
             mcp_names: crate::agents::claude::extensions::McpNames::default(),
