@@ -13,13 +13,14 @@
 use super::AppState;
 use super::shell_panel::{PANEL_GENERATION, take_and_adopt};
 use crate::agents::manifest::Agents;
-use crate::profiles::detect::{agent_in, program_of};
+use crate::profiles::detect::{agent_in_files, program_of};
 use crate::pty::{Session, ShellState, image_path, process_argv};
 use crate::registry::{SshWatch, Started};
 use crate::ssh::{SshProcess, first_ssh};
 use crate::watch::{Watch, watch_for, watch_for_argv};
 use marshell_protocol::api::Foreground;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -280,8 +281,14 @@ async fn tick(st: &AppState, pending: &mut Option<(String, u64, Instant)>, check
         let displacing = launched
             .into_iter()
             .map(|(tab, generation, agent, session)| {
-                let chain = session.foreground_chain();
-                (tab, generation, chain.map(|c| displacing_agent(&agents, &c, &agent)))
+                let pids = session.foreground_chain_pids();
+                let displacing = pids.map(|pids| {
+                    let chain: Vec<String> = pids.iter().map(|(_, name)| name.clone()).collect();
+                    displacing_agent(&agents, &chain, &agent, |at| {
+                        pids.get(at).and_then(|(pid, _)| image_path(*pid))
+                    })
+                });
+                (tab, generation, displacing)
             })
             .collect::<Vec<_>>();
         (shells, displacing)
@@ -365,7 +372,14 @@ fn apply_ssh(st: &AppState, tab: &str, generation: u64, ssh: SshReading, read_fr
 /// Only when the launched agent is gone, and the chain's outermost program (what the shell itself runs) is another agent,
 /// does that agent take its place. An own agent's program is one of its commands too, which may be a supported harness's
 /// program set up another way (a preset for another model provider): there it is still the own agent Marshell launched.
-fn displacing_agent(agents: &Agents, chain: &[String], launched: &str) -> Option<String> {
+/// A process is named as `read` names one (`Agents::agent_of_process`, with `file` reading its program file), so Grok
+/// Build's or Cursor CLI's `agent` is named by where it is installed.
+fn displacing_agent(
+    agents: &Agents,
+    chain: &[String],
+    launched: &str,
+    mut file: impl FnMut(usize) -> Option<PathBuf>,
+) -> Option<String> {
     let own_commands: Vec<String> = agents
         .manifest(launched)
         .map(|m| {
@@ -375,15 +389,14 @@ fn displacing_agent(agents: &Agents, chain: &[String], launched: &str) -> Option
                 .collect()
         })
         .unwrap_or_default();
-    if chain
-        .iter()
-        .any(|name| agents.agent_of_exe(name).as_deref() == Some(launched) || own_commands.contains(name))
-    {
+    if chain.iter().enumerate().any(|(at, name)| {
+        own_commands.contains(name) || agents.agent_of_process(name, || file(at)).as_deref() == Some(launched)
+    }) {
         return None;
     }
     // Only the program the shell itself runs can take its place. An npm Claude runs as `node`, which names no agent, and
     // an agent deeper down is that program's child (its Bash tool's `qwen`), never what the person typed.
-    agents.agent_of_exe(chain.first()?)
+    agents.agent_of_process(chain.first()?, || file(0))
 }
 
 /// What a pass learned about one session: `Some(None)` nothing runs, `Some(Some(_))` a program,
@@ -474,7 +487,9 @@ fn read(agents: &Agents, session: &Session, is_ssh: &dyn Fn(&str) -> bool, at_pr
     };
     // A standalone or npm Qwen Code, an npm Claude Code or another npm agent runs as `node`, `bun` or `deno`, which name no
     // agent: the script or package it runs, in that process's own words, does.
-    let reading = foreground_of(agents, chain.as_deref(), session.command_line(), &mut argv_at);
+    // A program's file, read only for a name an install folder tells apart (`agent`).
+    let file_at = |at: usize| pids.as_ref()?.get(at).and_then(|(pid, _)| image_path(*pid));
+    let reading = foreground_of(agents, chain.as_deref(), session.command_line(), &mut argv_at, file_at);
     // A harness in front is the tab's, whatever it runs: its `ssh` is not the tab's.
     let root = session.pid();
     // The tab's own program is on its console by definition; any other is asked.
@@ -517,16 +532,20 @@ fn read(agents: &Agents, session: &Session, is_ssh: &dyn Fn(&str) -> bool, at_pr
 }
 
 /// The harness in front of the session's shell now, named from one read of its process chain as `read` names one
-/// (`agent_in`, with a runtime's own words): `Some(None)` none, `None` the chain couldn't be read. The default
+/// (`agent_in_files`, with a runtime's own words and an `agent`'s program file): `Some(None)` none, `None` the chain
+/// couldn't be read. The default
 /// `ForegroundReader`, which a write to a shell tab is judged by right before it is made (#464). Unlike a pass, it reads
 /// at the shell's prompt too: a prompt mark may lag the program the person just started, and a harness found there only
 /// costs a refusal. Blocking.
 pub(super) fn harness_in_front_now(agents: &Agents, session: &Session) -> Option<Option<String>> {
     let pids = session.foreground_chain_pids()?;
     let chain: Vec<String> = pids.iter().map(|(_, name)| name.clone()).collect();
-    Some(agent_in(agents, &chain, |at| {
-        pids.get(at).and_then(|(pid, _)| process_argv(*pid))
-    }))
+    Some(agent_in_files(
+        agents,
+        &chain,
+        |at| pids.get(at).and_then(|(pid, _)| process_argv(*pid)),
+        |at| pids.get(at).and_then(|(pid, _)| image_path(*pid)),
+    ))
 }
 
 /// Whether a process the reading found runs on the tab's own console: `same`, whether it shares the tab's shell's
@@ -560,7 +579,8 @@ fn watch_of_reading(argv: Option<&[String]>, chain: Option<&[String]>) -> Option
 }
 
 /// What the chain (outermost first) and the reported command line say the shell is running. Only the chain's processes
-/// name an agent (`agent_in`, with `argv` reading a process's own words); the command line only names the program
+/// name an agent (`agent_in_files`, with `argv` reading a process's own words and `file` its program file, which names
+/// Grok Build's or Cursor CLI's `agent` by where it is installed); the command line only names the program
 /// while no process could be read, and it is shown with it. `Some(None)`: nothing. `None`: something runs but it cannot
 /// be named.
 fn foreground_of(
@@ -568,6 +588,7 @@ fn foreground_of(
     chain: Option<&[String]>,
     command_line: Option<String>,
     argv: impl FnMut(usize) -> Option<Vec<String>>,
+    file: impl FnMut(usize) -> Option<PathBuf>,
 ) -> Option<Option<Foreground>> {
     let chain = chain.unwrap_or(&[]);
     if chain.is_empty() && command_line.is_none() {
@@ -577,7 +598,7 @@ fn foreground_of(
         Some(last) => last.clone(),
         None => program_of(command_line.as_deref()?)?,
     };
-    let agent = agent_in(agents, chain, argv);
+    let agent = agent_in_files(agents, chain, argv, file);
     Some(Some(Foreground {
         program,
         command_line,
@@ -843,13 +864,80 @@ mod tests {
         None
     }
 
+    /// No process's program file was read.
+    fn no_file(_: usize) -> Option<PathBuf> {
+        None
+    }
+
     #[test]
     fn nothing_running_is_no_foreground() {
-        assert_eq!(foreground_of(&Agents::shipped(), None, None, unread), Some(None));
         assert_eq!(
-            foreground_of(&Agents::shipped(), Some(&[][..]), None, unread),
+            foreground_of(&Agents::shipped(), None, None, unread, no_file),
             Some(None)
         );
+        assert_eq!(
+            foreground_of(&Agents::shipped(), Some(&[][..]), None, unread, no_file),
+            Some(None)
+        );
+    }
+
+    /// An empty stand-in named `agent.exe`, never run (SCOPE.md), at `relative` under `root`.
+    fn stand_in(root: &std::path::Path, relative: &str) -> PathBuf {
+        let path = root.join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"").unwrap();
+        path
+    }
+
+    /// #509: Grok Build's or Cursor CLI's `agent.exe` in front of a shell is named by where it is installed, from the
+    /// program file read for that process alone. An `agent.exe` anywhere else, or one whose file can't be read, is no
+    /// harness's; and a program named by its name alone (`grok`) has no file read.
+    #[test]
+    fn an_agent_program_in_front_is_named_by_its_install_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let grok = stand_in(tmp.path(), r"Users\u\.grok\bin\agent.exe");
+        let cursor = stand_in(tmp.path(), r"Users\u\AppData\Local\cursor-agent\agent.exe");
+        let other = stand_in(tmp.path(), r"tools\agent.exe");
+        let cases: [(&[&str], Option<&PathBuf>, Option<&str>); 6] = [
+            (&["agent"], Some(&grok), Some("grok")),
+            (&["cmd", "agent"], Some(&cursor), Some("cursor")),
+            (&["agent", "node"], Some(&cursor), Some("cursor")),
+            (&["agent"], Some(&other), None),
+            (&["agent"], None, None),
+            (&["grok"], Some(&cursor), Some("grok")),
+        ];
+        for (chain, file, agent) in cases {
+            let mut read = Vec::new();
+            let image = |at: usize| {
+                read.push(at);
+                file.cloned()
+            };
+            let fg = foreground_of(&Agents::shipped(), Some(&names(chain)), None, unread, image)
+                .unwrap()
+                .unwrap();
+            assert_eq!(fg.agent.as_deref(), agent, "{chain:?} {file:?}");
+            let agents_at: Vec<usize> = (0..chain.len()).filter(|at| chain[*at] == "agent").collect();
+            assert!(read.iter().all(|at| agents_at.contains(at)), "{chain:?} read {read:?}");
+        }
+    }
+
+    /// An own agent whose `exe_names` hold `agent` keeps an `agent` found anywhere but an install folder, as before; Grok
+    /// Build's and Cursor CLI's are theirs, whatever an own agent claims.
+    #[test]
+    fn an_install_folder_names_an_agent_program_before_an_own_agent_does() {
+        let tmp = tempfile::tempdir().unwrap();
+        let grok = stand_in(tmp.path(), r"Users\u\.grok\bin\agent.exe");
+        let other = stand_in(tmp.path(), r"tools\agent.exe");
+        let mut mine = Agents::shipped().manifest("aider").unwrap().clone();
+        (mine.id, mine.name, mine.mark) = ("mine".into(), "Mine".into(), "generic".into());
+        (mine.commands, mine.exe_names) = (vec!["agent".into()], vec!["agent".into()]);
+        let agents = Agents::with_own(vec![mine]);
+        for (file, agent) in [(&grok, "grok"), (&other, "mine")] {
+            let fg = foreground_of(&agents, Some(&names(&["agent"])), None, unread, |_| Some(file.clone()))
+                .unwrap()
+                .unwrap();
+            assert_eq!(fg.agent.as_deref(), Some(agent), "{file:?}");
+        }
     }
 
     #[test]
@@ -860,6 +948,7 @@ mod tests {
             Some(chain.as_slice()),
             Some("pnpm dev".into()),
             unread,
+            no_file,
         )
         .unwrap()
         .unwrap();
@@ -903,9 +992,15 @@ mod tests {
                     .get(at)
                     .map(|l| l.split(' ').map(|w| w.trim_matches('"').to_string()).collect())
             };
-            let fg = foreground_of(&Agents::shipped(), Some(&names(chain)), Some("typed".into()), argv)
-                .unwrap()
-                .unwrap();
+            let fg = foreground_of(
+                &Agents::shipped(),
+                Some(&names(chain)),
+                Some("typed".into()),
+                argv,
+                no_file,
+            )
+            .unwrap()
+            .unwrap();
             assert_eq!(fg.agent.as_deref(), agent, "{chain:?}");
             assert_eq!(fg.program, *chain.last().unwrap(), "{chain:?}");
         }
@@ -917,7 +1012,7 @@ mod tests {
     fn the_command_line_names_the_program_but_no_agent_when_the_chain_is_empty() {
         for (line, program) in [("npx @openai/codex", "@openai/codex"), ("claude", "claude")] {
             for chain in [None, Some(&[][..])] {
-                let fg = foreground_of(&Agents::shipped(), chain, Some(line.into()), unread)
+                let fg = foreground_of(&Agents::shipped(), chain, Some(line.into()), unread, no_file)
                     .unwrap()
                     .unwrap();
                 assert_eq!(fg.program, program);
@@ -934,14 +1029,14 @@ mod tests {
         assert_eq!(started_of(Some(chain.as_slice())), Started::Program("wsl.exe".into()));
         assert_eq!(started_of(Some(&[][..])), Started::Nothing);
         assert_eq!(started_of(None), Started::Unread);
-        let typed = foreground_of(&Agents::shipped(), None, Some("bun run x".into()), unread);
+        let typed = foreground_of(&Agents::shipped(), None, Some("bun run x".into()), unread, no_file);
         assert_eq!(typed.flatten().map(|f| f.program).as_deref(), Some("bun"));
     }
 
     #[test]
     fn an_agent_anywhere_in_the_chain_names_it() {
         let chain = names(&["node", "codex-win32-x64"]);
-        let fg = foreground_of(&Agents::shipped(), Some(chain.as_slice()), None, unread)
+        let fg = foreground_of(&Agents::shipped(), Some(chain.as_slice()), None, unread, no_file)
             .unwrap()
             .unwrap();
         assert_eq!(fg.agent.as_deref(), Some("codex"));
@@ -955,14 +1050,42 @@ mod tests {
         // The chain starts at the shell's child, so `grok` typed after Claude quit is its first program.
         for chain in [names(&["grok"]), names(&["grok", "node"])] {
             assert_eq!(
-                displacing_agent(&agents, &chain, "claude").as_deref(),
+                displacing_agent(&agents, &chain, "claude", no_file).as_deref(),
                 Some("grok"),
                 "{chain:?}"
             );
         }
         // Nothing in front, or nothing that is an agent: nobody takes its place.
-        assert_eq!(displacing_agent(&agents, &[], "claude"), None);
-        assert_eq!(displacing_agent(&agents, &names(&["pwsh", "git"]), "claude"), None);
+        assert_eq!(displacing_agent(&agents, &[], "claude", no_file), None);
+        assert_eq!(
+            displacing_agent(&agents, &names(&["pwsh", "git"]), "claude", no_file),
+            None
+        );
+    }
+
+    /// #509: Grok Build's `agent.exe` typed after Claude Code quit takes its place, and keeps a launched Grok Build's;
+    /// an `agent.exe` anywhere else takes nobody's place.
+    #[test]
+    fn an_agent_program_displaces_by_its_install_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let grok = stand_in(tmp.path(), r"Users\u\.grok\bin\agent.exe");
+        let cursor = stand_in(tmp.path(), r"Users\u\AppData\Local\cursor-agent\agent.exe");
+        let other = stand_in(tmp.path(), r"tools\agent.exe");
+        let agents = Agents::shipped();
+        let chain = names(&["agent"]);
+        for (launched, file, displacing) in [
+            ("claude", &grok, Some("grok")),
+            ("claude", &cursor, Some("cursor")),
+            ("claude", &other, None),
+            ("grok", &grok, None),
+            ("grok", &cursor, Some("cursor")),
+        ] {
+            assert_eq!(
+                displacing_agent(&agents, &chain, launched, |_| Some(file.clone())).as_deref(),
+                displacing,
+                "{launched} {file:?}"
+            );
+        }
     }
 
     #[test]
@@ -978,10 +1101,13 @@ mod tests {
             names(&["claude", "bash", "grok"]),
             names(&["claude"]),
         ] {
-            assert_eq!(displacing_agent(&agents, &chain, "claude"), None, "{chain:?}");
+            assert_eq!(displacing_agent(&agents, &chain, "claude", no_file), None, "{chain:?}");
         }
         // The same holds for another launched agent.
-        assert_eq!(displacing_agent(&agents, &names(&["grok", "claude"]), "grok"), None);
+        assert_eq!(
+            displacing_agent(&agents, &names(&["grok", "claude"]), "grok", no_file),
+            None
+        );
     }
 
     #[test]
@@ -1007,6 +1133,9 @@ mod tests {
 
     #[test]
     fn a_command_line_that_names_nothing_is_skipped() {
-        assert_eq!(foreground_of(&Agents::shipped(), None, Some("&".into()), unread), None);
+        assert_eq!(
+            foreground_of(&Agents::shipped(), None, Some("&".into()), unread, no_file),
+            None
+        );
     }
 }

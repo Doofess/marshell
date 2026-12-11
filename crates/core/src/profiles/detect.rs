@@ -1301,13 +1301,21 @@ fn node_modules_package(parts: &[String]) -> Option<String> {
 /// command line runs (`agent_of_runtime`), which `argv` reads for the process at that place in the chain: an npm install
 /// runs as `node`, and bun or deno run one in themselves. Only what runs names an agent, never the command line a shell
 /// reports (OSC 633;E), which is text any program can print.
-pub fn agent_in(
+pub fn agent_in(agents: &Agents, chain: &[String], argv: impl FnMut(usize) -> Option<Vec<String>>) -> Option<String> {
+    agent_in_files(agents, chain, argv, |_| None)
+}
+
+/// `agent_in`, where a process whose program name only an install folder tells apart (`agent`) is named by its program
+/// file, which `file` reads for the process at that place in the chain (`Agents::agent_of_process`): Grok Build's or
+/// Cursor CLI's `agent.exe` where either installs it, and no harness's anywhere else.
+pub fn agent_in_files(
     agents: &Agents,
     chain: &[String],
     mut argv: impl FnMut(usize) -> Option<Vec<String>>,
+    mut file: impl FnMut(usize) -> Option<std::path::PathBuf>,
 ) -> Option<String> {
     chain.iter().enumerate().find_map(|(at, name)| {
-        agents.agent_of_exe(name).or_else(|| {
+        agents.agent_of_process(name, || file(at)).or_else(|| {
             SCRIPT_RUNTIMES
                 .contains(&name.as_str())
                 .then(|| argv(at))
