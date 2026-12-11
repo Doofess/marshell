@@ -89,13 +89,18 @@ pub(crate) const RUNNING_LIST_WAIT: Duration = Duration::from_secs(8);
 /// `deadline` and at most `RUNNING_LIST_WAIT`. Empty when no time is left, and then `wsl.exe` isn't started (the lead's
 /// follow-up round on #437: a quiet caller's running-list checks share its deadline).
 pub(crate) fn running_by(deadline: Instant) -> Vec<String> {
+    running_by_with(deadline, crate::wsl::list_running)
+}
+
+/// `running_by` with the lister `list` given how long it may wait, so a test sees the wait without running `wsl.exe`.
+fn running_by_with(deadline: Instant, list: impl FnOnce(Duration) -> Vec<String>) -> Vec<String> {
     let wait = deadline
         .saturating_duration_since(Instant::now())
         .min(RUNNING_LIST_WAIT);
     if wait.is_zero() {
         return Vec::new();
     }
-    crate::wsl::list_running(wait)
+    list(wait)
 }
 
 /// Runs `args` in `distro` with no shell (`--exec`), through the bounded runner, which ends `wsl.exe` at `deadline` or
@@ -1507,6 +1512,34 @@ mod tests {
         let told = TOLD.with_borrow(Clone::clone);
         assert!(told.len() >= 4, "{told:?}");
         assert!(told.iter().all(|by| *by == deadline), "{deadline:?}: {told:?}");
+    }
+
+    /// The real running list (`running_by`, through `running_by_with`) waits only the time left until its deadline, at
+    /// most `RUNNING_LIST_WAIT`, and isn't asked at all once the deadline has passed (the re-review of `2d12e62c`, #437).
+    #[test]
+    fn the_running_list_waits_only_the_time_left_and_at_most_its_own_wait() {
+        let told = std::cell::Cell::new(None);
+        let list = |wait: Duration| {
+            told.set(Some(wait));
+            vec!["Ubuntu".to_string()]
+        };
+        // Two seconds left: it waits no longer.
+        let before = Instant::now();
+        assert_eq!(running_by_with(before + Duration::from_secs(2), list), ["Ubuntu"]);
+        let wait = told.take().expect("the list was asked");
+        assert!(wait <= Duration::from_secs(2), "{wait:?}");
+        assert!(wait > Duration::from_secs(1), "{wait:?}");
+        // A minute left: it waits its own 8 seconds.
+        assert_eq!(
+            running_by_with(Instant::now() + Duration::from_secs(60), list),
+            ["Ubuntu"]
+        );
+        assert_eq!(told.take(), Some(RUNNING_LIST_WAIT));
+        assert_eq!(RUNNING_LIST_WAIT, Duration::from_secs(8));
+        // The deadline has passed: nothing is asked, and no distro counts as running.
+        let past = |_: Duration| -> Vec<String> { panic!("the running list was asked past its deadline") };
+        assert!(running_by_with(Instant::now(), past).is_empty());
+        assert!(running_by_with(before, past).is_empty());
     }
 
     /// The same: once the deadline has passed, a quiet caller's check isn't made at all, and the distro is `Late`.
