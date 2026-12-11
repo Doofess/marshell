@@ -5,7 +5,7 @@
 use super::AppState;
 use super::history::{Found, folder_refusal, gone, look_up};
 use super::sessions::{
-    Resume, cannot_resume, cannot_start_again, check_agent_installed, launch_mode, resolve_with, resume_session,
+    Ask, Resume, cannot_resume, cannot_start_again, check_agent_installed, launch_mode, resolve_with, resume_session,
     resume_session_blocking, start_folder,
 };
 use crate::agents::presets;
@@ -23,6 +23,11 @@ const END_FIRST: &str = "End the terminal first.";
 /// Why a conversation can't be resumed or opened again while the console Marshell opened for it still runs.
 pub(super) const OPEN_IN_TERMINAL: &str = "It's open in a system terminal.";
 const NO_AGENT: &str = "A plain terminal has no resume command.";
+/// Whether `GET .../resume-command` (the copy line, and the bars' `for=resume` and `for=restart` commands) asks a WSL
+/// distro where a Linux link on the transcript's way leads. It never does: showing a command starts nothing, so it must
+/// not start a distro either (ruling 3 of 2026-12-11 on #437), and such a link is refused as one Marshell can't follow.
+/// Whether the bars should then show something else is the owner's open question; this one constant switches it.
+const COMMAND_ASKS: Ask = Ask::Never;
 const CONTROL_IN_FOLDER: &str =
     "Its folder's name holds a line break or another control character, so there is no one-line command to copy.";
 const CONTROL_IN_COMMAND: &str =
@@ -95,7 +100,10 @@ fn one_line(family: ShellFamily, cwd: &str, line: &str) -> Result<String, &'stat
     Ok(copied)
 }
 
-fn tab_plan(st: &AppState, info: &SessionInfo, purpose: Purpose) -> Result<Plan, String> {
+/// What the tab's conversation is resumed with. `ask` says whether a WSL distro may be asked about a Linux link on the
+/// transcript's way (`resume_session`). Blocking: it reads the History index and the transcript's file entry, and may
+/// run `wsl.exe`.
+fn tab_plan(st: &AppState, info: &SessionInfo, purpose: Purpose, ask: Ask) -> Result<Plan, String> {
     if let Some(preset) = &info.preset {
         return Err(preset_refusal(preset, purpose));
     }
@@ -105,7 +113,7 @@ fn tab_plan(st: &AppState, info: &SessionInfo, purpose: Purpose) -> Result<Plan,
     if let Some(reason) = no_resume(st, &agent) {
         return Err(reason);
     }
-    let resume = resume_session(st, &info.tab_id, Some(&agent)).map_err(String::from)?;
+    let resume = resume_session(st, ask, &info.tab_id, Some(&agent)).map_err(String::from)?;
     Ok(Plan {
         agent,
         cwd: info.cwd.clone(),
@@ -117,9 +125,10 @@ fn tab_plan(st: &AppState, info: &SessionInfo, purpose: Purpose) -> Result<Plan,
 
 /// The program word and the words after it of the line "Copy resume command" copies for the tab's conversation: Resume
 /// on a live tab whose harness exited quotes each for the shell and types them at its prompt (`typing::resume_line`,
-/// #411, #450). Blocking: it reads the History index.
+/// #411, #450). Blocking: it reads the History index. It is a Resume click on a live tab, whose distro runs already, so
+/// it may ask the distro about a Linux link (ruling 3 of 2026-12-11 on #437).
 pub(super) fn tab_resume_words(st: &AppState, info: &SessionInfo) -> Result<(String, Vec<String>), String> {
-    let plan = tab_plan(st, info, Purpose::Copy)?;
+    let plan = tab_plan(st, info, Purpose::Copy, Ask::Distro)?;
     let words = resume_words(&st.agents(), &plan.agent, plan.mode, plan.resume.target())?;
     Ok((program_word(st, &plan.agent), words))
 }
@@ -230,7 +239,7 @@ pub async fn tab_resume_command(
         // tab_plan reads the History index, the archive meta and the transcript: off the async workers.
         let (st, info) = (st.clone(), info.clone());
         return match tokio::task::spawn_blocking(move || {
-            tab_plan(&st, &info, Purpose::Copy).and_then(|plan| command_of(&st, &plan))
+            tab_plan(&st, &info, Purpose::Copy, COMMAND_ASKS).and_then(|plan| command_of(&st, &plan))
         })
         .await
         {
@@ -246,7 +255,7 @@ pub async fn tab_resume_command(
         CommandPurpose::Resume => launch_mode(info.elevated, info.agent.as_deref(), info.mode),
     };
     // The History index, the archive meta and the transcript are read from disk: off the async workers.
-    let session = match resume_session_blocking(&st, &tab, info.agent.as_deref()).await {
+    let session = match resume_session_blocking(&st, COMMAND_ASKS, &tab, info.agent.as_deref()).await {
         Ok(session) => session,
         Err(reason) => return cannot_resume(reason),
     };
@@ -371,9 +380,16 @@ pub async fn tab_open_outside(State(st): State<AppState>, Path(tab): Path<String
     if let Some(reason) = cannot_start_again(&st, &info) {
         return cannot_resume(reason);
     }
-    match tab_plan(&st, &info, Purpose::Open) {
-        Ok(plan) => open(&st, plan).await,
-        Err(reason) => cannot_resume(reason),
+    // It starts the distro anyway, so it may ask it about a Linux link (ruling 3 of 2026-12-11 on #437), which can run
+    // `wsl.exe`: off the async workers.
+    let planned = {
+        let (st, info) = (st.clone(), info.clone());
+        tokio::task::spawn_blocking(move || tab_plan(&st, &info, Purpose::Open, Ask::Distro)).await
+    };
+    match planned {
+        Ok(Ok(plan)) => open(&st, plan).await,
+        Ok(Err(reason)) => cannot_resume(reason),
+        Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response(),
     }
 }
 

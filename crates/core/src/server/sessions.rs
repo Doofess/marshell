@@ -1426,6 +1426,16 @@ fn linked_conversation(why: &super::files::LinkRefusal) -> &'static str {
     }
 }
 
+/// Whether `resume_session` may ask a WSL distro where a Linux link on the transcript's way leads (the owner's ruling 3
+/// of 2026-12-11 on #437). Resume, Restart and "Open in system terminal" start the distro anyway, so they ask it right
+/// before; anything that only shows or copies a command never does, and refuses such a link as one Marshell can't
+/// follow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Ask {
+    Distro,
+    Never,
+}
+
 /// What a Resume or Restart starts.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Resume {
@@ -1464,7 +1474,7 @@ impl Resume {
 /// - Codex's rollout is missing: `Resume::Fresh`. Marshell keeps no copy of a rollout, so a deleted one can't be
 ///   told from one Codex never wrote (slice 6a2 decision 4). So is agy's transcript: the file exists from the
 ///   first prompt, so a missing one starts fresh.
-pub(super) fn resume_session(st: &AppState, tab: &str, agent: Option<&str>) -> Result<Resume, &'static str> {
+pub(super) fn resume_session(st: &AppState, ask: Ask, tab: &str, agent: Option<&str>) -> Result<Resume, &'static str> {
     // A recognised harness starts again as its plain command: Marshell reads none of its conversations.
     if recognised(agent).is_some() {
         return Ok(Resume::Fresh);
@@ -1492,10 +1502,11 @@ pub(super) fn resume_session(st: &AppState, tab: &str, agent: Option<&str>) -> R
     }
     // The path came from a hook (ADR 0008): a link on its way that leads to a network share is refused before
     // `is_file` would follow it. Nothing starts in its place, not even a blank conversation: the refusal says why.
-    let transcript = std::path::Path::new(&meta.transcript_path);
-    if let Some(why) = super::files::link_refusal(transcript) {
-        return Err(linked_conversation(&why));
-    }
+    // A WSL distro's Linux link on the way is followed where its distro says it leads, when `ask` lets it be asked,
+    // and the file is looked for there.
+    let may_ask = |_: &str| ask == Ask::Distro;
+    let transcript = crate::history::follow::follow(std::path::Path::new(&meta.transcript_path), &st.links(), &may_ask)
+        .map_err(|why| linked_conversation(&why))?;
     if transcript.is_file() {
         return Ok(Resume::Session(meta.session_id));
     }
@@ -1513,9 +1524,14 @@ pub(super) fn resume_session(st: &AppState, tab: &str, agent: Option<&str>) -> R
 
 /// `resume_session` on a blocking thread: it reads the index, the sidecar and the transcript's file entry, which
 /// for a WSL row is on a `\wsl.localhost` share.
-pub(super) async fn resume_session_blocking(st: &AppState, tab: &str, agent: Option<&str>) -> Result<Resume, String> {
+pub(super) async fn resume_session_blocking(
+    st: &AppState,
+    ask: Ask,
+    tab: &str,
+    agent: Option<&str>,
+) -> Result<Resume, String> {
     let (st, tab, agent) = (st.clone(), tab.to_string(), agent.map(str::to_string));
-    match tokio::task::spawn_blocking(move || resume_session(&st, &tab, agent.as_deref())).await {
+    match tokio::task::spawn_blocking(move || resume_session(&st, ask, &tab, agent.as_deref())).await {
         Ok(result) => result.map_err(String::from),
         Err(err) => Err(err.to_string()),
     }
@@ -1600,7 +1616,7 @@ pub(super) async fn resume_as(
     if let Some(reason) = cannot_start_again(st, &info) {
         return Err(Refusal::reason(reason));
     }
-    let session = resume_session_blocking(st, &tab, info.agent.as_deref())
+    let session = resume_session_blocking(st, Ask::Distro, &tab, info.agent.as_deref())
         .await
         .map_err(Refusal::reason)?;
     // An administrator agent comes back in Manual; Bypass is only chosen on the restart bar (decision 2).
@@ -1731,7 +1747,7 @@ pub(super) async fn restart_as(
     if let Some(reason) = cannot_start_again(st, &info) {
         return Err(Refusal::reason(reason));
     }
-    let session = resume_session_blocking(st, &tab, info.agent.as_deref())
+    let session = resume_session_blocking(st, Ask::Distro, &tab, info.agent.as_deref())
         .await
         .map_err(Refusal::reason)?;
     // A recognised harness has no mode: the bar's is dropped and it starts again as its plain command.
@@ -2213,7 +2229,7 @@ mod tests {
         let work = tempfile::tempdir().unwrap();
         let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new());
         // No row yet: the CLI's own continue flag.
-        assert_eq!(resume_session(&st, "t1", Some("claude")), Ok(Resume::Last));
+        assert_eq!(resume_session(&st, Ask::Distro, "t1", Some("claude")), Ok(Resume::Last));
         let transcript = work.path().join("abc-1.jsonl");
         std::fs::write(
             &transcript,
@@ -2223,18 +2239,21 @@ mod tests {
         .unwrap();
         note_session(&st, "t1", "abc-1", &transcript);
         assert_eq!(
-            resume_session(&st, "t1", Some("claude")),
+            resume_session(&st, Ask::Distro, "t1", Some("claude")),
             Ok(Resume::Session("abc-1".to_string()))
         );
         // Another tab has no row, and Claude's row is not Codex's.
-        assert_eq!(resume_session(&st, "t2", Some("claude")), Ok(Resume::Last));
-        assert_eq!(resume_session(&st, "t1", Some("codex")), Ok(Resume::Last));
-        assert_eq!(resume_session(&st, "t1", None), Ok(Resume::Last));
+        assert_eq!(resume_session(&st, Ask::Distro, "t2", Some("claude")), Ok(Resume::Last));
+        assert_eq!(resume_session(&st, Ask::Distro, "t1", Some("codex")), Ok(Resume::Last));
+        assert_eq!(resume_session(&st, Ask::Distro, "t1", None), Ok(Resume::Last));
         // Marshell holds a copy of it, but Claude's file is gone: the conversation is lost.
         let meta = st.history().latest_for_tab("t1").unwrap();
         crate::history::archive::copy_transcript(home.path(), &meta).unwrap();
         std::fs::remove_file(&transcript).unwrap();
-        assert_eq!(resume_session(&st, "t1", Some("claude")), Err(NO_CONVERSATION));
+        assert_eq!(
+            resume_session(&st, Ask::Distro, "t1", Some("claude")),
+            Err(NO_CONVERSATION)
+        );
     }
 
     /// A WSL row's transcript is on the distro's share, which `sidecar_allowed` without the distro refuses, so the
@@ -2257,7 +2276,94 @@ mod tests {
             r"\\wsl.localhost\NoSuchDistro6k\home\u\.claude\projects\-home-u-proj\abc-1.jsonl"
         );
         // The transcript can't be read in a test and there is no archive: a fresh start, not `--continue`.
-        assert_eq!(resume_session(&st, "t1", Some("claude")), Ok(Resume::Fresh));
+        assert_eq!(
+            resume_session(&st, Ask::Distro, "t1", Some("claude")),
+            Ok(Resume::Fresh)
+        );
+    }
+
+    /// A fake WSL distro for the Linux-link tests: `NoSuchDistro6k`, a name no real distro has, whose
+    /// `/home/me/.claude` is a Linux link (a dotfiles `~/.claude`). The fake guard stops at it and passes every other
+    /// path to the real walk, which never sees the distro's share.
+    mod linux_link {
+        use crate::history::follow::{DistroAsk, Links};
+        use crate::server::files::LinkRefusal;
+        use std::path::Path;
+        use std::sync::Mutex;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        pub(super) const DISTRO: &str = "NoSuchDistro6k";
+        pub(super) const TRANSCRIPT: &str = "/home/me/.claude/projects/-home-me-proj/abc-1.jsonl";
+
+        /// Where the link leads, as the fake distro says: a local folder seen through `/mnt/<drive>`.
+        pub(super) static TARGET: Mutex<Option<String>> = Mutex::new(None);
+        /// How many times the fake distro was asked where the link leads.
+        pub(super) static ASKED: AtomicUsize = AtomicUsize::new(0);
+
+        fn walk(path: &Path) -> Option<LinkRefusal> {
+            if crate::wsl::share_distro(path.to_str()?).is_some() {
+                let linux = crate::wsl::share_to_linux(path)?;
+                return linux.starts_with("/home/me/.claude/").then(|| LinkRefusal::LinuxLink {
+                    distro: DISTRO.into(),
+                    path: "/home/me/.claude".into(),
+                });
+            }
+            crate::server::files::link_refusal(path)
+        }
+
+        fn readlink(_: &str, path: &str) -> Option<String> {
+            ASKED.fetch_add(1, Ordering::SeqCst);
+            (path == "/home/me/.claude").then(|| format!("{}\n", TARGET.lock().unwrap().clone().unwrap()))
+        }
+
+        pub(super) fn links() -> Links {
+            Links {
+                walk,
+                drive_is_remote: |_| false,
+                ask: DistroAsk {
+                    installed: || vec![DISTRO.into()],
+                    readlink,
+                    fstype: |_, _| Some("ext4\n".into()),
+                },
+            }
+        }
+
+        /// `folder` as the distro sees it through `/mnt/<drive>`.
+        pub(super) fn through_mnt(folder: &Path) -> String {
+            let text = folder.to_str().unwrap();
+            let (drive, rest) = text.split_once(":\\").unwrap();
+            format!("/mnt/{}/{}", drive.to_ascii_lowercase(), rest.replace('\\', "/"))
+        }
+    }
+
+    /// Ruling 2 and 3 of 2026-12-11 on #437: a WSL tab's `~/.claude` that is a Linux link (dotfiles) resumes by id.
+    /// Resume, Restart and "Open in system terminal" start the distro anyway, so they ask it where the link leads, and
+    /// the file is looked for there.
+    #[test]
+    fn resume_session_follows_a_linux_link_its_distro_names() {
+        use std::sync::atomic::Ordering;
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let dotfiles = work.path().join("dotfiles").join("claude");
+        let file = dotfiles.join("projects").join("-home-me-proj").join("abc-1.jsonl");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "{}\n").unwrap();
+        *linux_link::TARGET.lock().unwrap() = Some(linux_link::through_mnt(&dotfiles));
+        let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new())
+            .with_links(linux_link::links());
+        let body = serde_json::json!({
+            "hook_event_name": "SessionStart",
+            "session_id": "abc-1",
+            "transcript_path": linux_link::TRANSCRIPT,
+            "cwd": "/home/me/proj",
+        });
+        st.history()
+            .note_event("claude", "t1", None, &body, 1, Some(linux_link::DISTRO));
+        assert_eq!(
+            resume_session(&st, Ask::Distro, "t1", Some("claude")),
+            Ok(Resume::Session("abc-1".into()))
+        );
+        assert_eq!(linux_link::ASKED.load(Ordering::SeqCst), 1);
     }
 
     /// The transcript path came from a hook: Resume, Restart and "Open in system terminal" look for the file only after
@@ -2280,10 +2386,10 @@ mod tests {
         note_session(&st, "t1", "abc-1", &transcript);
         // Refused with its own reason, with or without a copy: never a blank conversation, and never `--continue`,
         // which could pick up another one.
-        assert_eq!(resume_session(&st, "t1", Some("claude")), Err(CANT_FOLLOW));
+        assert_eq!(resume_session(&st, Ask::Distro, "t1", Some("claude")), Err(CANT_FOLLOW));
         let meta = st.history().latest_for_tab("t1").unwrap();
         crate::history::archive::copy_bytes(home.path(), &meta, b"{}\n").unwrap();
-        assert_eq!(resume_session(&st, "t1", Some("claude")), Err(CANT_FOLLOW));
+        assert_eq!(resume_session(&st, Ask::Distro, "t1", Some("claude")), Err(CANT_FOLLOW));
     }
 
     /// Ruling 43 on #437: the sentence names a network location only when the refused link leads to one. Every other
@@ -2332,7 +2438,7 @@ mod tests {
                 distro: None,
             })
             .unwrap();
-        assert_eq!(resume_session(&st, "t1", Some("claude")), Ok(Resume::Last));
+        assert_eq!(resume_session(&st, Ask::Distro, "t1", Some("claude")), Ok(Resume::Last));
     }
 
     #[test]
@@ -2365,8 +2471,8 @@ mod tests {
         index.upsert(&row("t1", "x; calc", &hostile.to_string_lossy())).unwrap();
         index.upsert(&unc).unwrap();
         // Neither row is used, and neither counts as a known conversation that was lost.
-        assert_eq!(resume_session(&st, "t1", Some("claude")), Ok(Resume::Last));
-        assert_eq!(resume_session(&st, "t2", Some("claude")), Ok(Resume::Last));
+        assert_eq!(resume_session(&st, Ask::Distro, "t1", Some("claude")), Ok(Resume::Last));
+        assert_eq!(resume_session(&st, Ask::Distro, "t2", Some("claude")), Ok(Resume::Last));
     }
 
     #[test]
@@ -2377,13 +2483,13 @@ mod tests {
         // SessionStart indexed the session, but Claude has not written its first message yet.
         let transcript = work.path().join("new-1.jsonl");
         note_session(&st, "t1", "new-1", &transcript);
-        let fresh = resume_session(&st, "t1", Some("claude"));
+        let fresh = resume_session(&st, Ask::Distro, "t1", Some("claude"));
         assert_eq!(fresh, Ok(Resume::Fresh));
         // Fresh means no resume flag at all, not even `--continue`.
         assert_eq!(Resume::Fresh.target(), None);
         assert_eq!(Resume::Last.target(), Some(ResumeTarget::Last));
         // The row is Claude's, so a Codex tab has none of its own: Codex's own continue flag.
-        assert_eq!(resume_session(&st, "t1", Some("codex")), Ok(Resume::Last));
+        assert_eq!(resume_session(&st, Ask::Distro, "t1", Some("codex")), Ok(Resume::Last));
     }
 
     const CODEX_START: &str = include_str!("../../tests/fixtures/codex/hooks/0.163.0/SessionStart.json");
@@ -2410,7 +2516,7 @@ mod tests {
         let rollout = note_codex(&st, "t1", CODEX_ID, work.path(), 1);
         std::fs::write(&rollout, "{}\n").unwrap();
         assert_eq!(
-            resume_session(&st, "t1", Some("codex")),
+            resume_session(&st, Ask::Distro, "t1", Some("codex")),
             Ok(Resume::Session(CODEX_ID.to_string()))
         );
     }
@@ -2419,7 +2525,7 @@ mod tests {
     fn a_codex_tab_with_no_conversation_on_record_resumes_the_last() {
         let home = tempfile::tempdir().unwrap();
         let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new());
-        assert_eq!(resume_session(&st, "t1", Some("codex")), Ok(Resume::Last));
+        assert_eq!(resume_session(&st, Ask::Distro, "t1", Some("codex")), Ok(Resume::Last));
     }
 
     /// Marshell keeps no copy of a Codex rollout, so a missing file can't be told from one Codex never wrote:
@@ -2430,7 +2536,7 @@ mod tests {
         let work = tempfile::tempdir().unwrap();
         let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new());
         note_codex(&st, "t1", CODEX_ID, work.path(), 1);
-        assert_eq!(resume_session(&st, "t1", Some("codex")), Ok(Resume::Fresh));
+        assert_eq!(resume_session(&st, Ask::Distro, "t1", Some("codex")), Ok(Resume::Fresh));
     }
 
     #[test]
@@ -2464,7 +2570,11 @@ mod tests {
         std::fs::write(&hostile, "{}\n").unwrap();
         index.upsert(&row("t3", "x; calc", &hostile.to_string_lossy())).unwrap();
         for tab in ["t1", "t2", "t3"] {
-            assert_eq!(resume_session(&st, tab, Some("codex")), Ok(Resume::Last), "{tab}");
+            assert_eq!(
+                resume_session(&st, Ask::Distro, tab, Some("codex")),
+                Ok(Resume::Last),
+                "{tab}"
+            );
         }
     }
 
@@ -2481,11 +2591,11 @@ mod tests {
         let rollout = note_codex(&st, "t1", CODEX_ID, work.path(), 50);
         std::fs::write(&rollout, "{}\n").unwrap();
         assert_eq!(
-            resume_session(&st, "t1", Some("claude")),
+            resume_session(&st, Ask::Distro, "t1", Some("claude")),
             Ok(Resume::Session("abc-1".to_string()))
         );
         assert_eq!(
-            resume_session(&st, "t1", Some("codex")),
+            resume_session(&st, Ask::Distro, "t1", Some("codex")),
             Ok(Resume::Session(CODEX_ID.to_string()))
         );
     }
@@ -2542,23 +2652,31 @@ mod tests {
         std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
         std::fs::write(&transcript, "{}\n").unwrap();
         assert_eq!(
-            resume_session(&st, "t1", Some("antigravity")),
+            resume_session(&st, Ask::Distro, "t1", Some("antigravity")),
             Ok(Resume::Session(AGY_ID.to_string()))
         );
         // The target the launch is given turns into `--conversation <id>`.
         assert_eq!(
-            resume_session(&st, "t1", Some("antigravity")).unwrap().target(),
+            resume_session(&st, Ask::Distro, "t1", Some("antigravity"))
+                .unwrap()
+                .target(),
             Some(ResumeTarget::Session(AGY_ID))
         );
         // The conversation is the tab's own: another tab continues.
-        assert_eq!(resume_session(&st, "t2", Some("antigravity")), Ok(Resume::Last));
+        assert_eq!(
+            resume_session(&st, Ask::Distro, "t2", Some("antigravity")),
+            Ok(Resume::Last)
+        );
     }
 
     #[test]
     fn an_antigravity_tab_with_none_on_record_continues() {
         let home = tempfile::tempdir().unwrap();
         let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new());
-        assert_eq!(resume_session(&st, "t1", Some("antigravity")), Ok(Resume::Last));
+        assert_eq!(
+            resume_session(&st, Ask::Distro, "t1", Some("antigravity")),
+            Ok(Resume::Last)
+        );
     }
 
     /// agy's transcript exists from the first prompt, so a missing one is a conversation that is gone: start
@@ -2569,7 +2687,10 @@ mod tests {
         let work = tempfile::tempdir().unwrap();
         let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new());
         note_agy(&st, "t1", AGY_ID, work.path(), 1);
-        assert_eq!(resume_session(&st, "t1", Some("antigravity")), Ok(Resume::Fresh));
+        assert_eq!(
+            resume_session(&st, Ask::Distro, "t1", Some("antigravity")),
+            Ok(Resume::Fresh)
+        );
     }
 
     /// A recognised harness's tab starts again as its plain command: never by id, never with a continue flag.
@@ -2578,11 +2699,15 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new());
         for agent in ["qwen", "copilot", "cursor", "aider"] {
-            assert_eq!(resume_session(&st, "t1", Some(agent)), Ok(Resume::Fresh), "{agent}");
+            assert_eq!(
+                resume_session(&st, Ask::Distro, "t1", Some(agent)),
+                Ok(Resume::Fresh),
+                "{agent}"
+            );
         }
         // An own agent still continues its last conversation, and a supported harness with none on record does too.
-        assert_eq!(resume_session(&st, "t1", Some("mine")), Ok(Resume::Last));
-        assert_eq!(resume_session(&st, "t1", Some("claude")), Ok(Resume::Last));
+        assert_eq!(resume_session(&st, Ask::Distro, "t1", Some("mine")), Ok(Resume::Last));
+        assert_eq!(resume_session(&st, Ask::Distro, "t1", Some("claude")), Ok(Resume::Last));
     }
 
     /// The launch of a recognised harness is its program and nothing else: a mode and a Last target are dropped, a
