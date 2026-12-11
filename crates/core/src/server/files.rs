@@ -367,8 +367,8 @@ impl From<Option<PathBuf>> for Entry {
 /// device and a plain rooted path, even `\unc\x`, are not, and neither is a path that starts with one `/`
 /// (`/Device/Mup/h/s`) or a `\` or `\\?\` path with a `/` inside it (`\Device/Mup/h/s`, `\\?\UNC/h/s`): an NT path
 /// has no `/` separator. It reads the text only, and it only picks the sentence the user gets: the walk refuses
-/// either way.
-fn reads_as_network(text: &str) -> bool {
+/// either way. The references use it to pick their sentence too (#504).
+pub(crate) fn reads_as_network(text: &str) -> bool {
     let sep = |c: char| c == '/' || c == '\\';
     let mut chars = text.chars();
     if !chars.next().is_some_and(sep) {
