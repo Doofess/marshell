@@ -553,7 +553,7 @@ impl AppState {
                     .find(|p| p.id == tab.profile_id)
                     .map_or_else(|| "Shell".to_string(), |p| p.name.clone())
             },
-            |agent| sessions::own_agent(&agents, agent),
+            |agent| sessions::own_agent_name(&agents, agent),
         );
         let (view, _) = tokio::sync::watch::channel(marshell_protocol::api::UiView {
             window_focused: false,

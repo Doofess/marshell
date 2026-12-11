@@ -118,17 +118,6 @@ impl Started {
     }
 }
 
-/// What `agents.json` says of the own agent a tab was launched as, read when the tab is launched or restored. Nothing for
-/// any other tab.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct OwnAgent {
-    /// Its `name`, under the rename rules: the row's while it runs, unless someone named the tab (`Naming::Follows::own`).
-    pub name: Option<String>,
-    /// The supported harness its program is (a preset that runs `codex`), whose hooks give the row its status while the
-    /// own agent runs (`Entry::reporting_harness`; the owner's ruling of 2026-12-09 on #420).
-    pub hooks: Option<String>,
-}
-
 /// How a row is named.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Naming {
@@ -359,9 +348,9 @@ pub struct Entry {
     dir_generation: Option<u64>,
     /// Whether the row's name follows its harness. Saved with the tab as `named`.
     naming: Naming,
-    /// The supported harness a launched own agent's program is (a preset that runs `codex`), read from `agents.json`
-    /// when the tab was launched or restored (`OwnAgent::hooks`): its hooks speak for the own agent while that runs
-    /// (`reporting_harness`). None for any other tab. Not serialized.
+    /// The supported harness a launched own agent's program is (a preset that runs `codex`), read from the program its
+    /// process was started with (`set_own_hooks`): its hooks speak for the own agent while that runs
+    /// (`reporting_harness`; the owner's ruling of 2026-12-09 on #420). None for any other tab. Not serialized.
     own_hooks: Option<String>,
     /// Where the shell side of the tab is: the launch directory, the shell's last report, or the directory the tab was
     /// restored in. The current directory unless a running harness reported its own. Not serialized.
@@ -1291,7 +1280,8 @@ impl Registry {
 
     /// `reserve`, for a tab that may run a repo script, named as `naming` says: the row carries `script` from the first
     /// snapshot. The `Relaunch` does not, so a Restart or reopen starts the plain shell. `own_hooks`: for a tab launched
-    /// as an own agent, the supported harness its program is (`OwnAgent::hooks`).
+    /// as an own agent, the supported harness its program is, as `set_own_hooks` sets it for each process the server
+    /// starts.
     pub fn reserve_script(
         &self,
         tab_id: &str,
@@ -1309,6 +1299,21 @@ impl Registry {
         state.open.push(entry);
         self.tx.send_replace(state.snapshot());
         generation
+    }
+
+    /// Sets what the program the open tab's process `generation` starts with says of a launched own agent: the supported
+    /// harness it is (a preset that runs `codex`), whose hooks speak for the own agent while it runs, or None. Set for
+    /// every process the tab starts, from the program it really runs, never from another command `agents.json` lists:
+    /// a wrapper listed before `codex` is no preset that runs Codex. Not in the snapshot, so nothing is broadcast.
+    pub fn set_own_hooks(&self, tab_id: &str, generation: u64, own_hooks: Option<String>) {
+        let mut state = self.state.lock().unwrap();
+        if let Some(entry) = state
+            .open
+            .iter_mut()
+            .find(|e| e.info.tab_id == tab_id && e.generation == generation)
+        {
+            entry.own_hooks = own_hooks;
+        }
     }
 
     /// Adds a Running row at the end for a process that is already running (the shell panel's), whose exit callback
@@ -1475,25 +1480,22 @@ impl Registry {
         relaunch_of: impl Fn(&SavedTab) -> Relaunch,
         shell_of: impl Fn(&SavedTab) -> String,
     ) {
-        self.seed_ended_with_own(tabs, relaunch_of, shell_of, |_| OwnAgent::default());
+        self.seed_ended_with_own(tabs, relaunch_of, shell_of, |_| None);
     }
 
-    /// `seed_ended`, where `own_of` gives what `agents.json` says of the own agent a tab was launched as, read before the
-    /// registry's lock is taken: the name the row takes again once Resume starts that own agent
-    /// (`Naming::Follows::own`), and the supported harness whose hooks give its status then (`OwnAgent::hooks`).
+    /// `seed_ended`, where `own_of` gives the `name` in `agents.json` of the own agent a tab was launched as, read before
+    /// the registry's lock is taken: the name the row takes again once Resume starts that own agent
+    /// (`Naming::Follows::own`). Whose hooks speak for it then is the program Resume starts (`set_own_hooks`).
     pub fn seed_ended_with_own(
         &self,
         tabs: &[SavedTab],
         relaunch_of: impl Fn(&SavedTab) -> Relaunch,
         shell_of: impl Fn(&SavedTab) -> String,
-        own_of: impl Fn(&str) -> OwnAgent,
+        own_of: impl Fn(&str) -> Option<String>,
     ) {
-        let owns: Vec<OwnAgent> = tabs
-            .iter()
-            .map(|tab| tab.agent.as_deref().map(&own_of).unwrap_or_default())
-            .collect();
+        let owns: Vec<Option<String>> = tabs.iter().map(|tab| tab.agent.as_deref().and_then(&own_of)).collect();
         let mut state = self.state.lock().unwrap();
-        for (tab, OwnAgent { name: own, hooks }) in tabs.iter().zip(owns) {
+        for (tab, own) in tabs.iter().zip(owns) {
             let shell = shell_of(tab);
             let given = || {
                 let marshells = tab.agent.as_deref().and_then(harness_name).unwrap_or(&shell);
@@ -1574,7 +1576,7 @@ impl Registry {
                 turn_state: Default::default(),
                 dir_generation: None,
                 naming,
-                own_hooks: hooks,
+                own_hooks: None,
                 shell_dir: String::new(),
                 harness_session: None,
                 harness_dir: None,

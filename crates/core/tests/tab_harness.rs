@@ -772,6 +772,58 @@ async fn an_own_agents_name_comes_back_after_the_process_was_killed() {
     assert_eq!(resumed["name"], "Stand in", "{resumed}");
 }
 
+/// Only the program Marshell launched as the own agent says whose hooks speak for it, not any command `agents.json` lists:
+/// an own agent that runs a wrapper of its own, listed before `codex`, is no preset that runs Codex. A `codex exec` the
+/// wrapper runs inside it reports from the tab, and drives nothing on the row.
+#[tokio::test]
+async fn only_the_launched_program_gives_an_own_agent_its_harnesss_status() {
+    const START: &str = include_str!("fixtures/codex/hooks/0.163.0/SessionStart.json");
+    const PROMPT: &str = include_str!("fixtures/codex/hooks/0.163.0/UserPromptSubmit.json");
+    const INNER: &str = "00000000-0000-4000-8000-000000000001";
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    // The wrapper, launched first, and Codex's program after it.
+    let wrapper = dir.path().join(STAND_IN);
+    let codex = dir.path().join(CODEX_COPY);
+    std::fs::copy(env!("CARGO_BIN_EXE_fake-agent"), &wrapper).unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_fake-agent"), &codex).unwrap();
+    let own = serde_json::json!({
+        "id": "stand-in", "name": "Stand in", "cli": "Stand in", "mark": "copilot",
+        "commands": [wrapper.to_string_lossy(), codex.to_string_lossy()], "exe_names": [],
+        "prompt": {"style": "flag", "flag": "--prompt"}, "continue": null,
+        "modes": {"manual": ["sleep"], "full-auto": ["sleep"]},
+    });
+    std::fs::write(
+        home.path().join("agents.json"),
+        serde_json::json!({"version": 1, "agents": [own]}).to_string(),
+    )
+    .unwrap();
+    let st = state_in(home.path(), vec![cmd()])
+        .with_codex_version(Some("0.163.0".into()))
+        .with_agent_path(|command| Some(command.into()));
+    let app = router(st.clone());
+    let tab = open(
+        &app,
+        "cmd",
+        work.path(),
+        serde_json::json!({ "agent": "stand-in", "mode": "full-auto" }),
+    )
+    .await;
+    let before = row(&app, &tab).await;
+    codex_hook(&app, "event", &tab, START, INNER).await;
+    codex_hook(&app, "event", &tab, PROMPT, INNER).await;
+    let after = row(&app, &tab).await;
+    stop(&st, &tab);
+    remove(dir).await;
+    for (when, r) in [("before", &before), ("after", &after)] {
+        assert_eq!(r["state"]["kind"], "running", "{when}: {r}");
+        assert_eq!(r["harness"], "stand-in", "{when}: {r}");
+        assert_eq!(r["name"], "Stand in", "{when}: {r}");
+    }
+    assert!(after["live"].is_null(), "{after}");
+}
+
 /// A tab launched as an own agent whose program is a supported harness's comes back after the process was killed, and
 /// once Resume starts the own agent again that harness's hooks give the row its status, under the own agent's name.
 #[tokio::test]

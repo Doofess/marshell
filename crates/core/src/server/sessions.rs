@@ -10,7 +10,7 @@ use crate::profiles::detect::{
     Program, ResumeTarget, agent_command, build_line, default_shell, line_argv, line_with_end, mode_args, resume_args,
 };
 use crate::pty::{FreezeError, Session, SpawnSpec};
-use crate::registry::{MarkRefusal, Naming, OwnAgent, Relaunch, ResumeRefusal};
+use crate::registry::{MarkRefusal, Naming, Relaunch, ResumeRefusal};
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -36,25 +36,25 @@ const CUSTOM_PROFILE: &str = "custom";
 /// (`registry::harness_name`). None for any other id; callers validate the id first.
 pub(super) use crate::registry::harness_name as agent_display_name;
 
-/// What `agents.json` says of the own agent `agent`, for the row of a tab launched as it: its `name`, under the rename
-/// rules (`Naming::Follows::own`), and the supported harness its program is, by any of its commands as the foreground
-/// watcher reads them (a preset that runs `codex`), whose hooks give the row its status (the owner's ruling of 2026-12-09
-/// on #420). Nothing for any other id: a supported or recognised harness has a name and hooks of its own.
-pub(super) fn own_agent(agents: &crate::agents::manifest::Agents, agent: &str) -> OwnAgent {
+/// The `name` in `agents.json` of the own agent `agent`, for the row of a tab launched as it, under the rename rules
+/// (`Naming::Follows::own`). None for any other id: a supported or recognised harness has a name of its own.
+pub(super) fn own_agent_name(agents: &crate::agents::manifest::Agents, agent: &str) -> Option<String> {
     if agent_display_name(agent).is_some() {
-        return OwnAgent::default();
+        return None;
     }
-    let Some(manifest) = agents.manifest(agent) else {
-        return OwnAgent::default();
-    };
-    let hooks = manifest
-        .commands
-        .iter()
-        .find_map(|command| crate::profiles::detect::adapter_of_exe(&crate::profiles::detect::program_name(command)));
-    OwnAgent {
-        name: crate::history::marks::normalize_name(&manifest.name),
-        hooks: hooks.map(String::from),
+    crate::history::marks::normalize_name(&agents.manifest(agent)?.name)
+}
+
+/// The supported harness whose hooks speak for the own agent `agent` (the owner's ruling of 2026-12-09 on #420): the one
+/// `program`, the program its process starts with, is (a preset that runs `codex`). Only that program counts, never
+/// another command `agents.json` lists for it: a wrapper listed before `codex` runs `codex exec` inside it, which is no
+/// preset that runs Codex. None for any other id, which has hooks of its own or none.
+fn own_agent_hooks(agents: &crate::agents::manifest::Agents, agent: &str, program: Option<&str>) -> Option<String> {
+    if agent_display_name(agent).is_some() || agents.manifest(agent).is_none() {
+        return None;
     }
+    let name = crate::profiles::detect::program_name(program?);
+    crate::profiles::detect::adapter_of_exe(&name).map(String::from)
 }
 
 /// The recognised harness `agent` names, if it does. One starts with its plain command: no mode, first prompt or resume.
@@ -149,6 +149,8 @@ pub(super) struct Resolved {
     pub(super) argv: Vec<String>,
     /// The agent's command line before the shell wrapper; the restart and resume bars show `bare_command`.
     pub(super) command: Option<String>,
+    /// The program word the agent's command line starts with (`program_command`). None for a plain shell.
+    program: Option<String>,
     pub(super) env: Vec<(String, String)>,
     /// Variables the child must not inherit, on top of the session markers: a preset's.
     env_remove: Vec<String>,
@@ -262,12 +264,12 @@ pub(super) async fn resolve_with(
         (Some(p), _) => {
             // Before anything is looked up: the refusal is the same whether or not the program is installed.
             let launch = preset.map(|id| preset_launch(st, id, p.family)).transpose()?;
-            let command = match agent {
+            let program = match agent {
                 None => None,
                 Some(id) => Some(program_command(st, id, p.family == ShellFamily::Wsl, &p.env).await?),
             };
             let spec = agent
-                .zip(command.as_deref())
+                .zip(program.as_deref())
                 .map(|(id, c)| (id, Program::of_command(c)));
             let command = spec
                 .map(|(id, program)| {
@@ -336,6 +338,7 @@ pub(super) async fn resolve_with(
                 family: p.family,
                 argv,
                 command,
+                program,
                 env,
                 env_remove,
                 env_strip,
@@ -429,6 +432,7 @@ fn custom(argv: Vec<String>) -> Resolved {
         family: ShellFamily::Posix,
         argv,
         command: None,
+        program: None,
         env: Vec::new(),
         env_remove: Vec::new(),
         env_strip: None,
@@ -656,12 +660,11 @@ async fn start_session_as(
     // A requested name follows the rename rules, whoever asks: control characters dropped, trimmed, 120 characters. It
     // stays; Marshell's own name follows the harness running in the tab, and goes back to the profile's when it exits.
     let requested = name.and_then(|n| crate::history::marks::normalize_name(&n));
-    let own = agent.as_deref().map(|a| own_agent(&st.agents(), a)).unwrap_or_default();
     let naming = match requested {
         Some(_) => Naming::Kept,
         None => Naming::Follows {
             shell: run.profile_name.clone(),
-            own: own.name,
+            own: agent.as_deref().and_then(|a| own_agent_name(&st.agents(), a)),
         },
     };
     let name = requested.unwrap_or_else(|| {
@@ -687,7 +690,8 @@ async fn start_session_as(
         script,
         setup,
         naming,
-        own.hooks,
+        // `launch` sets them, from the program it starts.
+        None,
     );
     if let Err(err) = launch(st, &tab_id, generation, run, agent, cwd, size, scheme, record, elevated).await {
         // A spawn failed, or the tab was closed while it started (then there is no open row to release).
@@ -712,6 +716,12 @@ async fn launch(
     record: bool,
     elevated: bool,
 ) -> Result<(), ApiError> {
+    // Before the process starts, so its first hook finds them: what its program says of a launched own agent, for this
+    // process alone (a new tab, a Resume, a Restart, after `agents.json` changed).
+    let hooks = agent
+        .as_deref()
+        .and_then(|a| own_agent_hooks(&st.agents(), a, run.program.as_deref()));
+    st.0.registry.set_own_hooks(tab_id, generation, hooks);
     spawn_into_map(
         st, tab_id, generation, run, agent, cwd, size, scheme, record, elevated, true,
     )
