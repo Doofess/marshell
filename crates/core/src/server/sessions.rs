@@ -1410,12 +1410,19 @@ const LINK_TO_NETWORK: &str =
 const LINK_NOT_FOLLOWED: &str =
     "Marshell won't open this conversation: its file is reached through a link Marshell can't follow safely.";
 
-/// The sentence a Resume, Restart or "Open in system terminal" refuses with when the file guard refuses a link on the
-/// transcript's way, by why it refused (ruling 43 on #437).
-fn linked_conversation(why: super::files::LinkRefusal) -> &'static str {
+/// The refusal when a folder or file on the way to the transcript couldn't be read, twice, and nothing says it is a
+/// link (the owner's ruling 1 of 2026-12-11 on #437).
+const FOLDER_UNREAD: &str = "Marshell won't open this conversation: a folder on the way to its file couldn't be read.";
+
+/// The sentence a Resume, Restart or "Open in system terminal" refuses with when the file guard refuses the
+/// transcript's path, by why it refused (ruling 43 on #437). A Linux link that is still one here is one Marshell
+/// didn't ask its distro about (a background read never does) or couldn't follow, so it is a link it can't follow.
+fn linked_conversation(why: &super::files::LinkRefusal) -> &'static str {
+    use super::files::LinkRefusal;
     match why {
-        super::files::LinkRefusal::Network => LINK_TO_NETWORK,
-        super::files::LinkRefusal::Other => LINK_NOT_FOLLOWED,
+        LinkRefusal::Network => LINK_TO_NETWORK,
+        LinkRefusal::UnreadableFolder => FOLDER_UNREAD,
+        LinkRefusal::Other | LinkRefusal::LinuxLink { .. } => LINK_NOT_FOLLOWED,
     }
 }
 
@@ -1487,7 +1494,7 @@ pub(super) fn resume_session(st: &AppState, tab: &str, agent: Option<&str>) -> R
     // `is_file` would follow it. Nothing starts in its place, not even a blank conversation: the refusal says why.
     let transcript = std::path::Path::new(&meta.transcript_path);
     if let Some(why) = super::files::link_refusal(transcript) {
-        return Err(linked_conversation(why));
+        return Err(linked_conversation(&why));
     }
     if transcript.is_file() {
         return Ok(Resume::Session(meta.session_id));
@@ -2285,12 +2292,17 @@ mod tests {
     fn a_refused_link_is_refused_with_the_sentence_for_its_reason() {
         use super::super::files::LinkRefusal;
         assert_eq!(
-            linked_conversation(LinkRefusal::Network),
+            linked_conversation(&LinkRefusal::Network),
             "Marshell won't open this conversation: its file is reached through a link to a network location."
         );
         assert_eq!(
-            linked_conversation(LinkRefusal::Other),
+            linked_conversation(&LinkRefusal::Other),
             "Marshell won't open this conversation: its file is reached through a link Marshell can't follow safely."
+        );
+        // Ruling 1 of 2026-12-11: a folder the guard couldn't read, twice, is no link at all.
+        assert_eq!(
+            linked_conversation(&LinkRefusal::UnreadableFolder),
+            "Marshell won't open this conversation: a folder on the way to its file couldn't be read."
         );
     }
 
