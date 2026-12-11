@@ -81,15 +81,87 @@ pub(crate) fn is_inside(path: &str, folder: &str) -> bool {
 /// collide on the temp file. Held for that whole read-modify-write.
 static RECORD_LOCK: Mutex<()> = Mutex::new(());
 
+/// What the file guard says about a path before the checkout finder touches it, so a test can fake it.
+pub(crate) struct Guard<'a> {
+    /// Whether following the path would pass through a link the guard refuses (`server::links_refused`).
+    pub(crate) links_refused: &'a dyn Fn(&Path) -> bool,
+    /// Whether a drive letter (upper case) names a network drive (`server::drive_is_remote`).
+    pub(crate) drive_is_remote: &'a dyn Fn(char) -> bool,
+}
+
+impl Guard<'static> {
+    /// The file guard against the disk.
+    pub(crate) fn disk() -> Self {
+        Guard {
+            links_refused: &crate::server::links_refused,
+            drive_is_remote: &crate::server::drive_is_remote,
+        }
+    }
+}
+
+/// The folder at or above `dir` with a `.git` entry, tidied. `dir` may be a directory a program reported (ADR 0008),
+/// so nothing is touched before the guard's walk: `dir` is walked first, since even a look at `.git` follows the links
+/// above it, and the `.git` found is walked before anything follows it. A refused `.git` (a link to a network location)
+/// ends the climb with no checkout: the folder keeps its own identity, never a parent repository's.
+pub(crate) fn dot_git_above(dir: &Path, guard: &Guard) -> Option<PathBuf> {
+    // Windows drops `x\..` as text before it opens a path, so the walk reads the path as Windows will.
+    let dir = tidy(dir);
+    if (guard.links_refused)(&dir) {
+        return None;
+    }
+    for folder in dir.ancestors() {
+        let dot_git = folder.join(".git");
+        // Never follows the `.git` itself, and the folders above it were walked with `dir`.
+        if std::fs::symlink_metadata(&dot_git).is_err() {
+            continue;
+        }
+        if (guard.links_refused)(&dot_git) {
+            return None;
+        }
+        // A local link that leads nowhere is no checkout, as before.
+        if dot_git.exists() {
+            return Some(folder.to_path_buf());
+        }
+    }
+    None
+}
+
+/// `named`, a path a git file points at (`gitdir:`, `commondir`), as a path to follow from `base`, tidied; None when it
+/// leads off this PC. The checks go in the order that touches nothing first: the text (a UNC or device path), then the
+/// drive a drive-letter path names (a mapped network drive is asked by its type, which reads no share), and only then
+/// the walk of its links.
+fn followed(base: &Path, named: &str, guard: &Guard) -> Option<PathBuf> {
+    if crate::server::refused(named) {
+        return None;
+    }
+    if let [letter, b':', b'\\' | b'/', ..] = named.as_bytes()
+        && letter.is_ascii_alphabetic()
+        && (guard.drive_is_remote)(letter.to_ascii_uppercase() as char)
+    {
+        return None;
+    }
+    let path = tidy(&base.join(named));
+    (!(guard.links_refused)(&path)).then_some(path)
+}
+
+/// A file in or beside a git folder, read when the guard's walk lets it through.
+fn read_guarded(path: &Path, guard: &Guard) -> Option<String> {
+    if (guard.links_refused)(path) {
+        return None;
+    }
+    std::fs::read_to_string(path).ok()
+}
+
 /// The folder with the `.git` entry that holds `dir`, and the git folder that entry stands for.
-/// A linked worktree or submodule has a `.git` file that points at its git folder.
-fn locate_git(dir: &Path) -> Option<(&Path, PathBuf)> {
-    let repo = dir.ancestors().find(|d| d.join(".git").exists())?;
+/// A linked worktree or submodule has a `.git` file that points at its git folder. Every path is checked by the guard
+/// before it is touched, and a pointer that leads off this PC means no checkout (#503).
+fn locate_git(dir: &Path, guard: &Guard) -> Option<(PathBuf, PathBuf)> {
+    let repo = dot_git_above(dir, guard)?;
     let dot_git = repo.join(".git");
     let git_dir = if dot_git.is_file() {
         let text = std::fs::read_to_string(&dot_git).ok()?;
         let target = text.trim().strip_prefix("gitdir:")?.trim();
-        repo.join(target)
+        followed(&repo, target, guard)?
     } else {
         dot_git
     };
@@ -103,8 +175,12 @@ enum Head {
 }
 
 fn read_head(dir: &Path) -> Option<Head> {
-    let (_, git_dir) = locate_git(dir)?;
-    let head = std::fs::read_to_string(git_dir.join("HEAD")).ok()?;
+    read_head_with(dir, &Guard::disk())
+}
+
+fn read_head_with(dir: &Path, guard: &Guard) -> Option<Head> {
+    let (_, git_dir) = locate_git(dir, guard)?;
+    let head = read_guarded(&git_dir.join("HEAD"), guard)?;
     let head = head.trim();
     match head.strip_prefix("ref:") {
         Some(reference) => {
@@ -174,16 +250,26 @@ pub fn canonical(path: &Path) -> PathBuf {
 /// The root of the **main** checkout of the repository that holds `dir`: for a linked worktree, not the
 /// worktree itself. Reads files only, and never runs git. `None` outside a repository.
 pub fn repo_root(dir: &Path) -> Option<PathBuf> {
-    let (checkout, git_dir) = locate_git(dir)?;
+    repo_root_with(dir, &Guard::disk())
+}
+
+/// `repo_root` with `guard` as the file guard. A `commondir` that leads off this PC means no checkout, as a `.git` or a
+/// `gitdir:` that does.
+fn repo_root_with(dir: &Path, guard: &Guard) -> Option<PathBuf> {
+    let (checkout, git_dir) = locate_git(dir, guard)?;
     // A linked worktree's git folder has a `commondir` file naming the main `.git` folder. A plain
     // checkout and a submodule have none: the checkout is its own root.
-    if let Ok(text) = std::fs::read_to_string(git_dir.join("commondir")) {
-        let common = tidy(&git_dir.join(text.trim()));
+    let commondir = git_dir.join("commondir");
+    if (guard.links_refused)(&commondir) {
+        return None;
+    }
+    if let Ok(text) = std::fs::read_to_string(&commondir) {
+        let common = followed(&git_dir, text.trim(), guard)?;
         if let Some(root) = common.parent() {
             return Some(canonical(root));
         }
     }
-    Some(canonical(checkout))
+    Some(canonical(&checkout))
 }
 
 /// The key sessions are grouped under: the repository root of `cwd`, or `cwd` itself outside git.
@@ -486,6 +572,202 @@ mod tests {
         fs::create_dir(&work).unwrap();
         fs::write(work.join(".git"), format!("gitdir: {}\n", real.display())).unwrap();
         assert_eq!(git_branch(&work), Some("wt-branch".into()));
+    }
+
+    /// A fake file guard: the walk refuses what `refuses` says and records each path it is asked about; no drive is
+    /// remote unless `remote` names its letter.
+    struct Fake<'a> {
+        refuses: &'a dyn Fn(&Path) -> bool,
+        remote: &'a [char],
+        asked: std::cell::RefCell<Vec<PathBuf>>,
+    }
+
+    impl<'a> Fake<'a> {
+        fn new(refuses: &'a dyn Fn(&Path) -> bool, remote: &'a [char]) -> Self {
+            Fake {
+                refuses,
+                remote,
+                asked: Default::default(),
+            }
+        }
+
+        fn walk(&self, path: &Path) -> bool {
+            self.asked.borrow_mut().push(path.to_path_buf());
+            (self.refuses)(path)
+        }
+
+        fn asked(&self) -> Vec<PathBuf> {
+            self.asked.borrow().clone()
+        }
+    }
+
+    /// Whether the fake's walk was asked about a path with `text` in it.
+    fn asked_about(fake: &Fake, text: &str) -> bool {
+        fake.asked().iter().any(|p| p.to_string_lossy().contains(text))
+    }
+
+    /// `f` with the fake as the file guard.
+    fn with_fake<T>(fake: &Fake, f: impl FnOnce(&Guard) -> T) -> T {
+        let walk = |path: &Path| fake.walk(path);
+        let remote = |letter: char| fake.remote.contains(&letter);
+        f(&Guard {
+            links_refused: &walk,
+            drive_is_remote: &remote,
+        })
+    }
+
+    // #503: a `.git` the file guard refuses (a junction or symlink to `\\host\share`) is no checkout: the folder keeps its
+    // own identity, and neither the climb nor HEAD goes on past it.
+    #[test]
+    fn a_dot_git_the_guard_refuses_is_no_checkout() {
+        let outer = repo_with_head("ref: refs/heads/outer\n");
+        let repo = outer.path().join("inner");
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        fs::write(repo.join(".git").join("HEAD"), "ref: refs/heads/inner\n").unwrap();
+        let dot_git = repo.join(".git");
+        let refuses = |path: &Path| path == dot_git;
+        let fake = Fake::new(&refuses, &[]);
+        assert_eq!(with_fake(&fake, |guard| repo_root_with(&repo, guard)), None);
+        assert!(with_fake(&fake, |guard| read_head_with(&repo, guard)).is_none());
+        assert!(fake.asked().contains(&dot_git), "{:?}", fake.asked());
+        // The same folder, when the guard lets its `.git` through, is its own checkout.
+        let fake = Fake::new(&|_| false, &[]);
+        assert_eq!(
+            with_fake(&fake, |guard| repo_root_with(&repo, guard)),
+            Some(canonical(&repo))
+        );
+    }
+
+    /// A main checkout `main` with a linked worktree `wt`, as git lays them out: `wt\.git` reads `gitdir:` with the
+    /// worktree's git folder, whose `commondir` names the main `.git`. Gives the folder holding both, the worktree and
+    /// its git folder.
+    fn linked_worktree() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("main");
+        let git = main.join(".git").join("worktrees").join("wt");
+        fs::create_dir_all(&git).unwrap();
+        fs::write(main.join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::write(git.join("HEAD"), "ref: refs/heads/wt-branch\n").unwrap();
+        fs::write(git.join("commondir"), "../..\n").unwrap();
+        let work = dir.path().join("wt");
+        fs::create_dir(&work).unwrap();
+        fs::write(work.join(".git"), format!("gitdir: {}\n", git.display())).unwrap();
+        (dir, work, git)
+    }
+
+    // #503: the local layout resolves as before through the guard against the disk: the worktree's branch from its own
+    // HEAD, the main checkout as its root.
+    #[test]
+    fn a_linked_worktree_resolves_through_the_guard() {
+        let (dir, work, _) = linked_worktree();
+        assert_eq!(git_branch(&work), Some("wt-branch".into()));
+        assert_eq!(repo_root(&work), Some(canonical(&dir.path().join("main"))));
+        assert_eq!(
+            repo_root(&dir.path().join("main").join("src")),
+            Some(canonical(&dir.path().join("main")))
+        );
+    }
+
+    // #503: a `gitdir:` that names a network path is never followed, so the walk is never even asked about it (asking
+    // touches it), and the worktree is no checkout.
+    #[test]
+    fn a_gitdir_to_a_network_path_is_never_touched() {
+        let (_dir, work, _) = linked_worktree();
+        for named in [
+            r"\\sharehost\share\g",
+            "//sharehost/share/g",
+            r"\\?\UNC\sharehost\share\g",
+        ] {
+            fs::write(work.join(".git"), format!("gitdir: {named}\n")).unwrap();
+            let fake = Fake::new(&|_| false, &[]);
+            assert_eq!(with_fake(&fake, |guard| repo_root_with(&work, guard)), None, "{named}");
+            assert!(
+                with_fake(&fake, |guard| read_head_with(&work, guard)).is_none(),
+                "{named}"
+            );
+            assert!(!asked_about(&fake, "sharehost"), "{named}: {:?}", fake.asked());
+        }
+    }
+
+    // #503: a `gitdir:` or `commondir` on a mapped network drive is refused by the drive's type before the walk, which
+    // would touch it, is asked.
+    #[test]
+    fn a_pointer_to_a_network_drive_is_never_walked() {
+        let (_dir, work, git) = linked_worktree();
+        let on_h = |fake: &Fake| {
+            fake.asked()
+                .iter()
+                .any(|p| p.to_string_lossy().to_ascii_uppercase().starts_with("H:"))
+        };
+        fs::write(work.join(".git"), "gitdir: h:/repo/.git/worktrees/wt\n").unwrap();
+        let fake = Fake::new(&|_| false, &['H']);
+        assert_eq!(with_fake(&fake, |guard| repo_root_with(&work, guard)), None);
+        assert!(with_fake(&fake, |guard| read_head_with(&work, guard)).is_none());
+        assert!(!on_h(&fake), "{:?}", fake.asked());
+
+        fs::write(work.join(".git"), format!("gitdir: {}\n", git.display())).unwrap();
+        fs::write(git.join("commondir"), r"H:\repo\.git").unwrap();
+        let fake = Fake::new(&|_| false, &['H']);
+        assert_eq!(with_fake(&fake, |guard| repo_root_with(&work, guard)), None);
+        assert!(!on_h(&fake), "{:?}", fake.asked());
+    }
+
+    // #503: a pointer whose way the walk refuses (a link to a share on it, faked here on a local stand-in that holds a
+    // valid git folder) is not followed: no branch, no root.
+    #[test]
+    fn a_pointer_the_walk_refuses_is_no_checkout() {
+        let (dir, work, git) = linked_worktree();
+        let main = dir.path().join("main");
+        // The `gitdir:` target.
+        let refuses = |path: &Path| path.starts_with(&git);
+        let fake = Fake::new(&refuses, &[]);
+        assert_eq!(with_fake(&fake, |guard| repo_root_with(&work, guard)), None);
+        assert!(with_fake(&fake, |guard| read_head_with(&work, guard)).is_none());
+        // The `commondir` file itself, then the folder it names.
+        for refused in [git.join("commondir"), main.join(".git")] {
+            let refuses = |path: &Path| path == refused;
+            let fake = Fake::new(&refuses, &[]);
+            assert_eq!(
+                with_fake(&fake, |guard| repo_root_with(&work, guard)),
+                None,
+                "{}",
+                refused.display()
+            );
+            assert!(fake.asked().contains(&refused), "{}", refused.display());
+        }
+        // A `commondir` that names a network path: the walk is never asked about it.
+        fs::write(git.join("commondir"), r"\\sharehost\share\repo\.git").unwrap();
+        let fake = Fake::new(&|_| false, &[]);
+        assert_eq!(with_fake(&fake, |guard| repo_root_with(&work, guard)), None);
+        assert!(!asked_about(&fake, "sharehost"), "{:?}", fake.asked());
+    }
+
+    // #503: HEAD is read only when the walk lets it through: it may be a link too.
+    #[test]
+    fn a_head_the_walk_refuses_is_not_read() {
+        let repo = repo_with_head("ref: refs/heads/x\n");
+        let head = repo.path().join(".git").join("HEAD");
+        let refuses = |path: &Path| path == head;
+        let fake = Fake::new(&refuses, &[]);
+        assert!(with_fake(&fake, |guard| read_head_with(repo.path(), guard)).is_none());
+        let fake = Fake::new(&|_| false, &[]);
+        assert!(matches!(
+            with_fake(&fake, |guard| read_head_with(repo.path(), guard)),
+            Some(Head::Branch(name)) if name == "x"
+        ));
+    }
+
+    // #503: the folder itself is walked before any `.git` in or above it is looked at, since a look follows the links
+    // above it.
+    #[test]
+    fn a_folder_the_walk_refuses_is_no_checkout() {
+        let repo = repo_with_head("ref: refs/heads/x\n");
+        let deep = repo.path().join("src");
+        fs::create_dir(&deep).unwrap();
+        let refuses = |path: &Path| path == deep;
+        let fake = Fake::new(&refuses, &[]);
+        assert_eq!(with_fake(&fake, |guard| repo_root_with(&deep, guard)), None);
+        assert_eq!(fake.asked(), [deep.clone()]);
     }
 
     #[test]
