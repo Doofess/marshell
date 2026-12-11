@@ -4125,19 +4125,6 @@ mod tests {
             copy
         }
 
-        /// Ends the process `0` by its PID when dropped, so a failed test leaves nothing behind.
-        struct EndOnDrop(u32);
-
-        impl Drop for EndOnDrop {
-            fn drop(&mut self) {
-                if pid_alive(self.0) {
-                    let _ = std::process::Command::new("taskkill")
-                        .args(["/PID", &self.0.to_string(), "/T", "/F"])
-                        .output();
-                }
-            }
-        }
-
         fn pid_alive(pid: u32) -> bool {
             let out = std::process::Command::new("tasklist")
                 .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
@@ -4179,9 +4166,16 @@ mod tests {
                 .trim()
                 .parse()
                 .expect("a PID");
-            let _end = EndOnDrop(pid);
+            let gone = gone_soon(pid);
+            if !gone {
+                // Ends the stand-in this test started, by its PID, so a failed run leaves nothing behind. Only while it
+                // is still seen running: a PID already gone could be reused by another process.
+                let _ = std::process::Command::new("taskkill")
+                    .args(["/PID", &pid.to_string(), "/F"])
+                    .output();
+            }
+            assert!(gone, "the stand-in {pid} outlived the timeout");
             assert!(out.is_empty(), "{out:?}");
-            assert!(gone_soon(pid), "the stand-in {pid} outlived the timeout");
         }
 
         /// A call that ends in time gives its stdout when it exits with 0, and nothing for any other exit code.
