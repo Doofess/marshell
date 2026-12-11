@@ -138,19 +138,11 @@ pub struct History {
     /// How a transcript path a hook reported is checked and followed through a WSL distro's Linux links (#437). Tests
     /// swap it, so none asks a real distro.
     links: super::follow::Links,
-    /// The WSL distros that run now, for the copy a turn's end asks for: listed afresh each time (`running_now`). Tests
-    /// swap it, so none runs `wsl.exe`.
-    running_distros: fn() -> Vec<String>,
-}
-
-/// How long listing the running distros may take, as for the other WSL calls.
-const RUNNING_LIST_TIMEOUT: Duration = Duration::from_secs(8);
-
-/// The WSL distros that run now, asked of `wsl.exe -l --running` each time, which starts none. Never a remembered list
-/// (`wsl::running_recent`): background work checks right before it reads a distro's share or asks it anything (the
-/// owner's ruling 4 of 2026-12-11 on #437).
-fn running_now() -> Vec<String> {
-    crate::wsl::list_running(RUNNING_LIST_TIMEOUT)
+    /// The WSL distros that run now, for the copy a turn's end asks for, listed afresh each time within the deadline it
+    /// is given (`follow::running_by`). Never a remembered list (`wsl::running_recent`): background work checks right
+    /// before it reads a distro's share or asks it anything (the owner's ruling 4 of 2026-12-11 on #437). Tests swap
+    /// it, so none runs `wsl.exe`.
+    running_distros: fn(Instant) -> Vec<String>,
 }
 
 impl History {
@@ -188,7 +180,7 @@ impl History {
             hurry: AtomicBool::new(false),
             casts: CastCache::default(),
             links: super::follow::Links::DEFAULT,
-            running_distros: running_now,
+            running_distros: super::follow::running_by,
         }
     }
 
@@ -206,7 +198,7 @@ impl History {
 
     /// Swaps how the copy a turn's end asks for lists the running distros.
     #[cfg(test)]
-    pub(crate) fn with_running_distros(mut self, running: fn() -> Vec<String>) -> Self {
+    pub(crate) fn with_running_distros(mut self, running: fn(Instant) -> Vec<String>) -> Self {
         self.running_distros = running;
         self
     }
@@ -835,7 +827,10 @@ impl History {
     }
 
     /// The start-up work, on one blocking thread: `copy_uncopied`, then what `backfill` does.
-    pub fn catch_up(self: Arc<Self>, running_distros: fn() -> Vec<String>) -> tokio::task::JoinHandle<()> {
+    pub fn catch_up(
+        self: Arc<Self>,
+        running_distros: impl Fn(Instant) -> Vec<String> + Send + 'static,
+    ) -> tokio::task::JoinHandle<()> {
         tokio::task::spawn_blocking(move || {
             let copied = self.copy_uncopied(&running_distros);
             if copied > 0 {
@@ -868,12 +863,13 @@ impl History {
     }
 
     /// Copies every conversation that ran in a Marshell tab and has no copy, when its transcript is still there.
-    /// `running_distros` lists the WSL distros that run now. It is asked once to pick which distro conversations to try
-    /// this pass, only when one is waiting, before any file call on its transcript path (a call on a stopped distro's
-    /// share starts the distro); and again right before each read of a distro's share and each question to a distro
-    /// (`follow::follow`), never from that first list (ruling 4 of 2026-12-11 on #437). Returns how many copies were
-    /// made. Blocking.
-    pub fn copy_uncopied(&self, running_distros: &dyn Fn() -> Vec<String>) -> usize {
+    /// `running_distros` lists the WSL distros that run now, within the deadline it is given. It is asked once to pick
+    /// which distro conversations to try this pass, only when one is waiting, before any file call on its transcript
+    /// path (a call on a stopped distro's share starts the distro), with the list's whole wait; and again right before
+    /// each read of a distro's share and each question to a distro (`follow::follow`), never from that first list
+    /// (ruling 4 of 2026-12-11 on #437), within the conversation's own deadline. Returns how many copies were made.
+    /// Blocking.
+    pub fn copy_uncopied(&self, running_distros: &dyn Fn(Instant) -> Vec<String>) -> usize {
         if !self.is_on() {
             return 0;
         }
@@ -885,7 +881,7 @@ impl History {
         let running: std::cell::OnceCell<Vec<String>> = std::cell::OnceCell::new();
         let is_running = |distro: &str| {
             running
-                .get_or_init(running_distros)
+                .get_or_init(|| running_distros(Instant::now() + super::follow::RUNNING_LIST_WAIT))
                 .iter()
                 .any(|name| name.eq_ignore_ascii_case(distro))
         };
@@ -905,11 +901,15 @@ impl History {
             // Its share is read, and its distro asked about a Linux link on the way or its file's mount, only while
             // the distro runs, listed again right before each (the owner's ruling 4 of 2026-12-11 on #437), never from
             // the list above: a distro that stopped since is skipped, and the next pass tries again.
-            let runs_now = |distro: &str| running_distros().iter().any(|name| name.eq_ignore_ascii_case(distro));
-            // Background work waits the short time for each answer; a distro that is late is tried again on the
-            // next pass (ruling 2 of issuecomment-7630560519 on #437).
-            let follow =
-                |path: &Path| super::follow::follow(path, &self.links, super::follow::SHORT_WAIT, &runs_now).ok();
+            let runs_now =
+                |distro: &str, by: Instant| running_distros(by).iter().any(|name| name.eq_ignore_ascii_case(distro));
+            // Background work waits the short time for this conversation's answers in all, Codex's `.zst` retry
+            // included; a distro that is late is tried again on the next pass (ruling 2 of issuecomment-7630560519
+            // on #437, and the lead's follow-up round: one budget per pass for each conversation).
+            let deadline = Instant::now() + super::follow::SHORT_WAIT;
+            let follow = |path: &Path| {
+                super::follow::follow(path, &self.links, deadline, super::follow::Caller::Quiet(&runs_now)).ok()
+            };
             let Some(source) = pass_source(&agent, Path::new(&meta.transcript_path), &follow) else {
                 continue;
             };
@@ -938,18 +938,22 @@ impl History {
     /// path only while it runs (the owner's ruling 4 of 2026-12-11 on #437). The next hook's copy tries again. A link
     /// the file guard refuses is an error, and the file is never opened.
     fn copy_hooked(&self, meta: &SessionMeta) -> anyhow::Result<Option<PathBuf>> {
+        // One budget for every question this copy asks, from its first check that the distro runs on (the lead's
+        // follow-up round on #437, and the reviewer's Important on `22ccc67c`).
+        let deadline = Instant::now() + super::follow::SHORT_WAIT;
         // Listed again right before each read of the share and each question to the distro, never remembered (ruling
         // 4), and only when a distro is named: by the conversation, or by its path.
-        let runs_now = |distro: &str| {
-            (self.running_distros)()
+        let runs_now = |distro: &str, by: Instant| {
+            (self.running_distros)(by)
                 .iter()
                 .any(|name| name.eq_ignore_ascii_case(distro))
         };
-        if meta.distro.as_deref().is_some_and(|distro| !runs_now(distro)) {
+        if meta.distro.as_deref().is_some_and(|distro| !runs_now(distro, deadline)) {
             return Ok(None);
         }
         let reported = Path::new(&meta.transcript_path);
-        let source = match super::follow::follow(reported, &self.links, super::follow::SHORT_WAIT, &runs_now) {
+        let quiet = super::follow::Caller::Quiet(&runs_now);
+        let source = match super::follow::follow(reported, &self.links, deadline, quiet) {
             Ok(source) => source,
             // A stopped distro, one WSL doesn't list (its share can't be placed), or one that didn't answer within the
             // short wait: nothing past it is read, and a later copy tries again (ruling 2 of issuecomment-7630560519).
@@ -2056,7 +2060,7 @@ mod tests {
         path
     }
 
-    fn no_distro_waits() -> Vec<String> {
+    fn no_distro_waits(_: Instant) -> Vec<String> {
         panic!("no distro is waiting")
     }
 
@@ -2192,9 +2196,9 @@ mod tests {
         let (home, src) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let history = History::open(home.path());
         linked_in_distro(&history, src.path(), ID, "Ubuntu");
-        assert_eq!(history.copy_uncopied(&Vec::new), 0);
+        assert_eq!(history.copy_uncopied(&|_| Vec::new()), 0);
         assert!(!archive_file(home.path(), "claude", ID).exists());
-        assert_eq!(history.copy_uncopied(&|| vec!["ubuntu".to_string()]), 1);
+        assert_eq!(history.copy_uncopied(&|_| vec!["ubuntu".to_string()]), 1);
         assert!(archive_file(home.path(), "claude", ID).exists());
     }
 
@@ -2233,10 +2237,10 @@ mod tests {
         let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let history = History::open(home.path()).with_links(fake::links());
         ran_through_a_linux_link(&history, "passer", &work.path().join("dotfiles"));
-        assert_eq!(history.copy_uncopied(&Vec::new), 0);
+        assert_eq!(history.copy_uncopied(&|_| Vec::new()), 0);
         assert_eq!(fake::asked("passer"), 0);
         assert!(!archive_file(home.path(), "claude", ID).exists());
-        assert_eq!(history.copy_uncopied(&|| vec![fake::DISTRO.to_string()]), 1);
+        assert_eq!(history.copy_uncopied(&|_| vec![fake::DISTRO.to_string()]), 1);
         assert_eq!(fake::asked("passer"), 1);
         assert_eq!(
             crate::history::archive::read_archive(home.path(), "claude", ID)
@@ -2253,10 +2257,10 @@ mod tests {
     fn background_work_tries_a_late_distro_again_on_its_next_pass() {
         use crate::history::follow::fake;
         let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let running = || vec![fake::DISTRO.to_string()];
+        let running = |_: Instant| vec![fake::DISTRO.to_string()];
         let history = History::open(home.path())
             .with_links(fake::slow())
-            .with_running_distros(|| vec![fake::DISTRO.to_string()]);
+            .with_running_distros(|_| vec![fake::DISTRO.to_string()]);
         ran_through_a_linux_link(&history, "late-passer", &work.path().join("dotfiles"));
         assert_eq!(history.copy_uncopied(&running), 0);
         let meta = history.get("claude", ID).unwrap().unwrap();
@@ -2274,10 +2278,89 @@ mod tests {
         );
     }
 
+    /// The reviewer's Important on `22ccc67c` (#437): the copy a turn's end asks for has one deadline from its first
+    /// question on, its first running-list check included, and every later check and question is told the same one.
+    #[test]
+    fn a_turn_end_copy_has_one_deadline_from_its_first_running_check() {
+        use crate::history::follow::{DistroAsk, Links, fake};
+        thread_local! {
+            static TOLD: std::cell::RefCell<Vec<(&'static str, Instant)>> =
+                const { std::cell::RefCell::new(Vec::new()) };
+        }
+        let timed = Links {
+            ask: DistroAsk {
+                mounts: |distro, deadline| {
+                    TOLD.with_borrow_mut(|told| told.push(("mounts", deadline)));
+                    (fake::links().ask.mounts)(distro, deadline)
+                },
+                ..fake::links().ask
+            },
+            ..fake::links()
+        };
+        let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let history = History::open(home.path()).with_links(timed).with_running_distros(|by| {
+            TOLD.with_borrow_mut(|told| told.push(("running", by)));
+            // `wsl.exe -l --running` takes a while: a deadline set after it would be a later one.
+            std::thread::sleep(Duration::from_millis(20));
+            vec![fake::DISTRO.to_string()]
+        });
+        ran_through_a_linux_link(&history, "one-deadline", &work.path().join("dotfiles"));
+        // The sidecar, which names the distro, so the copy checks that it runs before anything else.
+        let meta = archive::read_meta(home.path(), "claude", ID).unwrap().unwrap();
+        assert_eq!(meta.distro.as_deref(), Some(fake::DISTRO));
+        assert!(matches!(history.copy_hooked(&meta), Ok(Some(_))));
+        let told = TOLD.with_borrow(Clone::clone);
+        assert_eq!(told.first().map(|(what, _)| *what), Some("running"), "{told:?}");
+        assert!(told.iter().any(|(what, _)| *what == "mounts"), "{told:?}");
+        assert!(told.iter().all(|(_, by)| *by == told[0].1), "{told:?}");
+    }
+
+    /// The lead's follow-up round on #437: background work has one budget per pass for each conversation it follows,
+    /// Codex's `.zst` retry included, which runs `follow` a second time: both are given the same deadline.
+    #[test]
+    fn the_pass_gives_a_conversation_one_deadline_across_its_zst_retry() {
+        use crate::history::follow::{DistroAsk, Links, fake};
+        thread_local! {
+            static DEADLINES: std::cell::RefCell<Vec<Instant>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        let timed = Links {
+            ask: DistroAsk {
+                mounts: |distro, deadline| {
+                    DEADLINES.with_borrow_mut(|given| given.push(deadline));
+                    (fake::links().ask.mounts)(distro, deadline)
+                },
+                ..fake::links().ask
+            },
+            ..fake::links()
+        };
+        let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let history = History::open(home.path()).with_links(timed);
+        let (user, id) = ("zst-passer", PASS_CLIS[1].1);
+        let dotfiles = work.path().join("dotfiles");
+        // The rollout Codex compressed where it lay, reached through the user's `~/.claude` link.
+        let rollout = format!("rollout-2026-10-24T19-31-03-{id}.jsonl");
+        std::fs::create_dir_all(dotfiles.join("sessions")).unwrap();
+        std::fs::write(
+            dotfiles.join("sessions").join(format!("{rollout}.zst")),
+            zstd::encode_all(CODEX_TUI.as_bytes(), 3).unwrap(),
+        )
+        .unwrap();
+        fake::link_to(user, &dotfiles);
+        let mut start: Value = serde_json::from_str(CODEX_START).unwrap();
+        start["session_id"] = json!(id);
+        start["transcript_path"] = json!(format!("/home/{user}/.claude/sessions/{rollout}"));
+        start["cwd"] = json!(format!("/home/{user}/proj"));
+        history.note_event("codex", "t1", None, &start, 1000, Some(fake::DISTRO));
+        assert_eq!(history.copy_uncopied(&|_| vec![fake::DISTRO.to_string()]), 1);
+        let given = DEADLINES.with_borrow(Clone::clone);
+        assert_eq!(given.len(), 2, "{given:?}");
+        assert_eq!(given[0], given[1]);
+    }
+
     /// Whether the fake distro of `a_turn_end_copy_follows_a_linux_link_only_while_its_distro_runs` runs.
     static HOOKED_DISTRO_UP: AtomicBool = AtomicBool::new(false);
 
-    fn hooked_distro_running() -> Vec<String> {
+    fn hooked_distro_running(_: Instant) -> Vec<String> {
         if HOOKED_DISTRO_UP.load(Ordering::SeqCst) {
             vec![crate::history::follow::fake::DISTRO.to_string()]
         } else {
@@ -2326,7 +2409,7 @@ mod tests {
         let history = History::open(home.path()).with_links(fake::links());
         ran_through_a_linux_link(&history, "stopper", &work.path().join("dotfiles"));
         let listed = std::cell::Cell::new(0);
-        let runs_once = || {
+        let runs_once = |_: Instant| {
             listed.set(listed.get() + 1);
             if listed.get() == 1 {
                 vec![fake::DISTRO.to_string()]
@@ -2343,7 +2426,7 @@ mod tests {
     /// listed running once already.
     static LISTED_ONCE: AtomicBool = AtomicBool::new(false);
 
-    fn running_once() -> Vec<String> {
+    fn running_once(_: Instant) -> Vec<String> {
         if LISTED_ONCE.swap(true, Ordering::SeqCst) {
             Vec::new()
         } else {
@@ -2381,7 +2464,7 @@ mod tests {
         linked_in_distro(&history, src.path(), B, "Debian");
         linked(&history, "claude", src.path(), C, CLAUDE_CHAT);
         let asked = std::cell::Cell::new(0);
-        let copied = history.copy_uncopied(&|| {
+        let copied = history.copy_uncopied(&|_| {
             asked.set(asked.get() + 1);
             vec!["Ubuntu".to_string()]
         });
@@ -2423,8 +2506,14 @@ mod tests {
         }
         // The pass's own walk, the file guard's, asking no distro.
         let real = |p: &Path| {
-            use super::super::follow::{Links, SHORT_WAIT, follow};
-            follow(p, &Links::DEFAULT, SHORT_WAIT, &|_| false).ok()
+            use super::super::follow::{Caller, Links, SHORT_WAIT, follow};
+            follow(
+                p,
+                &Links::DEFAULT,
+                Instant::now() + SHORT_WAIT,
+                Caller::Quiet(&|_, _| false),
+            )
+            .ok()
         };
         // In a plain folder both are found; Windows follows the chain, so without the guard they would be there too.
         assert_eq!(
@@ -2506,7 +2595,7 @@ mod tests {
         }
         let history = Arc::new(History::open(home.path()));
         linked(&history, "claude", src.path(), ID, CLAUDE_CHAT);
-        history.clone().catch_up(Vec::new).await.unwrap();
+        history.clone().catch_up(|_| Vec::new()).await.unwrap();
         for id in [ID, B] {
             assert!(history.entry("claude", id).unwrap().unwrap().turns > 0, "{id}");
         }

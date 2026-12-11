@@ -460,6 +460,9 @@ struct Inner {
     /// The distros that are running now, which the Doctor asks only when a distro holds Marshell's hooks. Tests swap it,
     /// so none runs `wsl.exe`.
     running_distros: fn() -> Vec<String>,
+    /// The running distros asked within a deadline (`follow::running_by`), for a check with a time budget (#437). None
+    /// once a test pinned `running_distros`, which then answers in its place.
+    running_by: Option<fn(std::time::Instant) -> Vec<String>>,
     /// The previous process readings, so each `/v1/perf` call can tell the CPU used since the last one.
     sampler: Mutex<crate::diagnostics::perf::Sampler>,
     /// The diagnostics export waiting to be read and saved.
@@ -658,6 +661,7 @@ impl AppState {
             drive_is_remote: attachments::drive_is_remote,
             links: crate::history::follow::Links::DEFAULT,
             running_distros: running_distros_of_wsl,
+            running_by: Some(crate::history::follow::running_by),
             sampler: Mutex::new(crate::diagnostics::perf::Sampler::new()),
             previews: crate::diagnostics::export::Previews::default(),
             view,
@@ -1055,10 +1059,26 @@ impl AppState {
     }
     /// Pins the list of running distros, so a test never runs `wsl.exe`. Call it before the state is cloned.
     pub fn with_running_distros(mut self, list: fn() -> Vec<String>) -> Self {
-        Arc::get_mut(&mut self.0)
-            .expect("with_running_distros runs before the state is shared")
-            .running_distros = list;
+        let inner = Arc::get_mut(&mut self.0).expect("with_running_distros runs before the state is shared");
+        inner.running_distros = list;
+        inner.running_by = None;
         self
+    }
+    /// Pins the running distros as asked within a deadline (`running_until`), so a test sees the deadline each check is
+    /// told. Call it before the state is cloned.
+    #[cfg(test)]
+    pub(crate) fn with_running_by(mut self, list: fn(std::time::Instant) -> Vec<String>) -> Self {
+        Arc::get_mut(&mut self.0)
+            .expect("with_running_by runs before the state is shared")
+            .running_by = Some(list);
+        self
+    }
+    /// The distros that run now, asked within `deadline` (at most the running list's own wait), or what a test pinned.
+    pub(crate) fn running_until(&self, deadline: std::time::Instant) -> Vec<String> {
+        match self.0.running_by {
+            Some(list) => list(deadline),
+            None => (self.0.running_distros)(),
+        }
     }
     /// Sets how long a permission request is held. Call it before the state is cloned.
     pub fn with_permission_hold(mut self, hold: Duration) -> Self {
@@ -2264,7 +2284,12 @@ pub async fn start(cfg: CoreConfig) -> anyhow::Result<RunningCore> {
     });
     // The server is listening: index the conversations archived before search existed, and copy the tab
     // conversations that have none, one at a time off the async threads. Dropping the handle lets it run on its own.
-    drop(state.history().catch_up(state.0.running_distros));
+    let running = state.clone();
+    drop(
+        state
+            .history()
+            .catch_up(move |deadline| running.running_until(deadline)),
+    );
     if let Some(roots) = cfg.import {
         state.start_importer(roots);
     }

@@ -566,7 +566,7 @@ mod tests {
         use crate::history::follow::{DistroAsk, Links, fake};
         let gone = Links {
             ask: DistroAsk {
-                installed: Vec::new,
+                installed: |_| Some(Vec::new()),
                 ..fake::stopped().ask
             },
             ..fake::stopped()
@@ -593,6 +593,47 @@ mod tests {
             Ok(Resume::Fresh)
         );
         assert_eq!(fake::asked("uninstalled"), 0);
+    }
+
+    /// #437's follow-up round (the reviewer's Minor on `follow.rs:231`): when WSL's installed list is unknown (`wsl.exe
+    /// -l -q` failed or was too slow), the distro counts as neither installed nor gone. The resume command shows the
+    /// by-id command, as for a stopped distro, and asks nothing, even while the running list names the distro; a click
+    /// goes on to ask the distro directly, and here refuses its link to a network mount.
+    #[tokio::test]
+    async fn an_unknown_installed_list_shows_the_by_id_command_and_a_click_asks_the_distro() {
+        use crate::history::follow::{DistroAsk, Links, fake};
+        let unknown = Links {
+            ask: DistroAsk {
+                installed: |_| None,
+                ..fake::links().ask
+            },
+            ..fake::links()
+        };
+        fake::link_to_share("unlisted");
+        for running in [none_runs as fn() -> Vec<String>, distro_runs] {
+            let (st, _home, _work) = ended_tab_in_the_fake_distro_with("unlisted", running, unknown);
+            for (name, purpose, mode) in [
+                ("copy", None, None),
+                ("resume", Some(CommandPurpose::Resume), None),
+                ("restart", Some(CommandPurpose::Restart), Some(SessionMode::Manual)),
+            ] {
+                let query = CommandQuery { purpose, mode };
+                let resp = tab_resume_command(State(st.clone()), Path("t1".into()), Query(query)).await;
+                let status = resp.status();
+                let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+                let body: serde_json::Value = serde_json::from_slice(&bytes)
+                    .unwrap_or_else(|_| String::from_utf8_lossy(&bytes).into_owned().into());
+                assert_eq!(status, StatusCode::OK, "{name}: {body}");
+                assert_eq!(body["form"], "by_id", "{name}: {body}");
+            }
+            assert_eq!(fake::asked("unlisted"), 0);
+        }
+        let (st, _home, _work) = ended_tab_in_the_fake_distro_with("unlisted", none_runs, unknown);
+        assert_eq!(
+            resume_session(&st, Ask::Distro, "t1", Some("claude")),
+            Err(TO_NETWORK.into())
+        );
+        assert_eq!(fake::asked("unlisted"), 1);
     }
 
     /// The sentence a conversation reached through a link to a network location is refused with (ruling 43 on #437).
