@@ -1500,6 +1500,23 @@ pub(super) enum Ask {
     IfRunning,
 }
 
+impl Ask {
+    /// How long each question to the distro waits: a click waits for a distro it may be starting, and what only shows
+    /// a command keeps background work's short wait (ruling 2 of issuecomment-7630560519 on #437).
+    fn wait(self) -> std::time::Duration {
+        match self {
+            Ask::Distro => crate::history::follow::CLICK_WAIT,
+            Ask::IfRunning => crate::history::follow::SHORT_WAIT,
+        }
+    }
+}
+
+/// The sentence a click is refused with when `distro`, by the name WSL lists it under, didn't answer within
+/// `CLICK_WAIT` (ruling 2 of issuecomment-7630560519 on #437).
+fn distro_late(distro: &str) -> String {
+    format!("Marshell won't open this conversation: {distro} didn't answer in time. Try again.")
+}
+
 /// What a Resume or Restart starts.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Resume {
@@ -1538,7 +1555,7 @@ impl Resume {
 /// - Codex's rollout is missing: `Resume::Fresh`. Marshell keeps no copy of a rollout, so a deleted one can't be
 ///   told from one Codex never wrote (slice 6a2 decision 4). So is agy's transcript: the file exists from the
 ///   first prompt, so a missing one starts fresh.
-pub(super) fn resume_session(st: &AppState, ask: Ask, tab: &str, agent: Option<&str>) -> Result<Resume, &'static str> {
+pub(super) fn resume_session(st: &AppState, ask: Ask, tab: &str, agent: Option<&str>) -> Result<Resume, String> {
     // A recognised harness starts again as its plain command: Marshell reads none of its conversations.
     if recognised(agent).is_some() {
         return Ok(Resume::Fresh);
@@ -1578,16 +1595,21 @@ pub(super) fn resume_session(st: &AppState, ask: Ask, tab: &str, agent: Option<&
             .iter()
             .any(|name| name.eq_ignore_ascii_case(distro)),
     };
-    let transcript =
-        match crate::history::follow::follow(std::path::Path::new(&meta.transcript_path), &st.links(), &may_ask) {
-            Ok(transcript) => Some(transcript),
-            Err(Unfollowed::Unasked { .. }) => return Ok(Resume::Session(meta.session_id)),
-            Err(Unfollowed::Refused(why)) => return Err(linked_conversation(&why)),
-            Err(Unfollowed::OnNetwork) => return Err(ON_NETWORK),
-            // The share of a distro WSL doesn't list: nothing can place it, so it is never read, and its file counts as
-            // missing.
-            Err(Unfollowed::Unserved) => None,
-        };
+    let path = std::path::Path::new(&meta.transcript_path);
+    let transcript = match crate::history::follow::follow(path, &st.links(), ask.wait(), &may_ask) {
+        Ok(transcript) => Some(transcript),
+        Err(Unfollowed::Unasked { .. }) => return Ok(Resume::Session(meta.session_id)),
+        Err(Unfollowed::Refused(why)) => return Err(linked_conversation(&why).into()),
+        Err(Unfollowed::OnNetwork) => return Err(ON_NETWORK.into()),
+        // A click waited `CLICK_WAIT`: it refuses, and the person can click again once the distro is up.
+        Err(Unfollowed::Late { distro }) if ask == Ask::Distro => return Err(distro_late(&distro)),
+        // What only shows the command, as while the distro is stopped: the by-id command Resume will run, whose own
+        // check refuses at the click if the path then fails.
+        Err(Unfollowed::Late { .. }) => return Ok(Resume::Session(meta.session_id)),
+        // The share of a distro WSL doesn't list: nothing can place it, so it is never read, and its file counts as
+        // missing.
+        Err(Unfollowed::Unserved) => None,
+    };
     if transcript.is_some_and(|transcript| transcript.is_file()) {
         return Ok(Resume::Session(meta.session_id));
     }
@@ -1597,7 +1619,7 @@ pub(super) fn resume_session(st: &AppState, ask: Ask, tab: &str, agent: Option<&
     }
     let (archive, _) = crate::history::archive::archive_paths(st.home(), "claude", &meta.session_id);
     if archive.is_file() {
-        Err(NO_CONVERSATION)
+        Err(NO_CONVERSATION.into())
     } else {
         Ok(Resume::Fresh)
     }
@@ -2333,7 +2355,7 @@ mod tests {
         std::fs::remove_file(&transcript).unwrap();
         assert_eq!(
             resume_session(&st, Ask::Distro, "t1", Some("claude")),
-            Err(NO_CONVERSATION)
+            Err(NO_CONVERSATION.into())
         );
     }
 
@@ -2410,6 +2432,55 @@ mod tests {
         assert_eq!(fake::asked("resumer"), 1);
     }
 
+    /// Ruling 2 of issuecomment-7630560519 on #437: a Resume, Restart or "Open in system terminal" click waits up to
+    /// `CLICK_WAIT` for a distro that is still starting, so one that answers in 20 s resumes by id. One that never
+    /// answers in time is refused with its own sentence, naming the distro. What only shows the command keeps the
+    /// short wait, and shows the by-id command Resume will run, as for a stopped distro.
+    #[test]
+    fn a_click_waits_for_a_slow_distro_and_refuses_one_that_never_answers() {
+        use crate::history::follow::fake;
+        let tab_in = |user: &str, links| {
+            let home = tempfile::tempdir().unwrap();
+            let work = tempfile::tempdir().unwrap();
+            let dotfiles = work.path().join("dotfiles").join("claude");
+            let file = dotfiles
+                .join("projects")
+                .join(format!("-home-{user}-proj"))
+                .join("abc-1.jsonl");
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, "{}\n").unwrap();
+            fake::link_to(user, &dotfiles);
+            let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new())
+                .with_links(links)
+                .with_running_distros(|| vec![fake::DISTRO.into()]);
+            let body = serde_json::json!({
+                "hook_event_name": "SessionStart",
+                "session_id": "abc-1",
+                "transcript_path": fake::transcript(user, "abc-1"),
+                "cwd": format!("/home/{user}/proj"),
+            });
+            st.history()
+                .note_event("claude", "t1", None, &body, 1, Some(fake::DISTRO));
+            (st, home, work)
+        };
+        let (st, _home, _work) = tab_in("slow-starter", fake::slow());
+        assert_eq!(
+            resume_session(&st, Ask::Distro, "t1", Some("claude")),
+            Ok(Resume::Session("abc-1".into()))
+        );
+        assert_eq!(fake::asked("slow-starter"), 1);
+        assert_eq!(
+            resume_session(&st, Ask::IfRunning, "t1", Some("claude")),
+            Ok(Resume::Session("abc-1".into()))
+        );
+        assert_eq!(fake::asked("slow-starter"), 1);
+        let (st, _home, _work) = tab_in("never-answers", fake::silent());
+        assert_eq!(
+            resume_session(&st, Ask::Distro, "t1", Some("claude")),
+            Err("Marshell won't open this conversation: NoSuchDistro6k didn't answer in time. Try again.".into())
+        );
+    }
+
     /// Ruling 3 of issuecomment-7624903659 on #437: a transcript stored straight on a network location, with no link on
     /// its way, gets its own sentence, both in a WSL distro (its home on a CIFS mount) and on a mapped network drive.
     /// A link to one keeps the link's sentence.
@@ -2429,7 +2500,10 @@ mod tests {
         });
         st.history()
             .note_event("claude", "t1", None, &body, 1, Some(fake::DISTRO));
-        assert_eq!(resume_session(&st, Ask::Distro, "t1", Some("claude")), Err(ON_A_SHARE));
+        assert_eq!(
+            resume_session(&st, Ask::Distro, "t1", Some("claude")),
+            Err(ON_A_SHARE.into())
+        );
         assert_eq!(fake::asked("on-share"), 0);
 
         // A Windows transcript on a mapped network drive: refused before anything reads it.
@@ -2442,7 +2516,10 @@ mod tests {
             "abc-1",
             std::path::Path::new(r"Z:\x\.claude\projects\p\abc-1.jsonl"),
         );
-        assert_eq!(resume_session(&st, Ask::Distro, "t1", Some("claude")), Err(ON_A_SHARE));
+        assert_eq!(
+            resume_session(&st, Ask::Distro, "t1", Some("claude")),
+            Err(ON_A_SHARE.into())
+        );
     }
 
     /// The transcript path came from a hook: Resume, Restart and "Open in system terminal" look for the file only after
@@ -2465,10 +2542,16 @@ mod tests {
         note_session(&st, "t1", "abc-1", &transcript);
         // Refused with its own reason, with or without a copy: never a blank conversation, and never `--continue`,
         // which could pick up another one.
-        assert_eq!(resume_session(&st, Ask::Distro, "t1", Some("claude")), Err(CANT_FOLLOW));
+        assert_eq!(
+            resume_session(&st, Ask::Distro, "t1", Some("claude")),
+            Err(CANT_FOLLOW.into())
+        );
         let meta = st.history().latest_for_tab("t1").unwrap();
         crate::history::archive::copy_bytes(home.path(), &meta, b"{}\n").unwrap();
-        assert_eq!(resume_session(&st, Ask::Distro, "t1", Some("claude")), Err(CANT_FOLLOW));
+        assert_eq!(
+            resume_session(&st, Ask::Distro, "t1", Some("claude")),
+            Err(CANT_FOLLOW.into())
+        );
     }
 
     /// Ruling 43 on #437: the sentence names a network location only when the refused link leads to one. Every other

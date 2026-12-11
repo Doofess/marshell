@@ -906,7 +906,10 @@ impl History {
             // the distro runs, listed again right before each (the owner's ruling 4 of 2026-12-11 on #437), never from
             // the list above: a distro that stopped since is skipped, and the next pass tries again.
             let runs_now = |distro: &str| running_distros().iter().any(|name| name.eq_ignore_ascii_case(distro));
-            let follow = |path: &Path| super::follow::follow(path, &self.links, &runs_now).ok();
+            // Background work waits the short time for each answer; a distro that is late is tried again on the
+            // next pass (ruling 2 of issuecomment-7630560519 on #437).
+            let follow =
+                |path: &Path| super::follow::follow(path, &self.links, super::follow::SHORT_WAIT, &runs_now).ok();
             let Some(source) = pass_source(&agent, Path::new(&meta.transcript_path), &follow) else {
                 continue;
             };
@@ -946,11 +949,15 @@ impl History {
             return Ok(None);
         }
         let reported = Path::new(&meta.transcript_path);
-        let source = match super::follow::follow(reported, &self.links, &runs_now) {
+        let source = match super::follow::follow(reported, &self.links, super::follow::SHORT_WAIT, &runs_now) {
             Ok(source) => source,
-            // A stopped distro, or one WSL doesn't list (its share can't be placed): nothing is read, and a later copy
-            // tries again.
-            Err(super::follow::Unfollowed::Unasked { .. } | super::follow::Unfollowed::Unserved) => return Ok(None),
+            // A stopped distro, one WSL doesn't list (its share can't be placed), or one that didn't answer within the
+            // short wait: nothing past it is read, and a later copy tries again (ruling 2 of issuecomment-7630560519).
+            Err(
+                super::follow::Unfollowed::Unasked { .. }
+                | super::follow::Unfollowed::Unserved
+                | super::follow::Unfollowed::Late { .. },
+            ) => return Ok(None),
             Err(super::follow::Unfollowed::Refused(why)) => anyhow::bail!(
                 "{} passes through a link Marshell won't follow ({why:?})",
                 reported.display()
@@ -2239,6 +2246,34 @@ mod tests {
         );
     }
 
+    /// Ruling 2 of issuecomment-7630560519 on #437: background work keeps the short wait. A running distro still too
+    /// slow to answer within it is skipped, with no error and nothing marked, and the next pass, once it answers in
+    /// time, copies the conversation.
+    #[test]
+    fn background_work_tries_a_late_distro_again_on_its_next_pass() {
+        use crate::history::follow::fake;
+        let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let running = || vec![fake::DISTRO.to_string()];
+        let history = History::open(home.path())
+            .with_links(fake::slow())
+            .with_running_distros(|| vec![fake::DISTRO.to_string()]);
+        ran_through_a_linux_link(&history, "late-passer", &work.path().join("dotfiles"));
+        assert_eq!(history.copy_uncopied(&running), 0);
+        let meta = history.get("claude", ID).unwrap().unwrap();
+        assert!(matches!(history.copy_hooked(&meta), Ok(None)));
+        assert_eq!(fake::asked("late-passer"), 0);
+        assert!(!archive_file(home.path(), "claude", ID).exists());
+        // The next pass, the distro up and answering.
+        let history = History::open(home.path()).with_links(fake::links());
+        assert_eq!(history.copy_uncopied(&running), 1);
+        assert_eq!(
+            crate::history::archive::read_archive(home.path(), "claude", ID)
+                .unwrap()
+                .unwrap(),
+            CLAUDE_CHAT
+        );
+    }
+
     /// Whether the fake distro of `a_turn_end_copy_follows_a_linux_link_only_while_its_distro_runs` runs.
     static HOOKED_DISTRO_UP: AtomicBool = AtomicBool::new(false);
 
@@ -2387,7 +2422,10 @@ mod tests {
             std::fs::write(dir.join("b.jsonl.zst"), b"").unwrap();
         }
         // The pass's own walk, the file guard's, asking no distro.
-        let real = |p: &Path| super::super::follow::follow(p, &super::super::follow::Links::DEFAULT, &|_| false).ok();
+        let real = |p: &Path| {
+            use super::super::follow::{Links, SHORT_WAIT, follow};
+            follow(p, &Links::DEFAULT, SHORT_WAIT, &|_| false).ok()
+        };
         // In a plain folder both are found; Windows follows the chain, so without the guard they would be there too.
         assert_eq!(
             pass_source("claude", &plain.path().join("a.jsonl"), &real),

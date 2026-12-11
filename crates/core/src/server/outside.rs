@@ -730,6 +730,36 @@ mod tests {
         assert_eq!(fake::asked("open-route"), 1);
     }
 
+    /// Ruling 2 of issuecomment-7630560519 on #437: Resume, Restart, "Open in system terminal" and the typed resume
+    /// line, each a click, refuse with the distro's own sentence when it doesn't answer within the click's wait.
+    #[tokio::test]
+    async fn every_click_refuses_a_distro_that_doesnt_answer_in_time() {
+        use crate::history::follow::fake;
+        const LATE: &str = "Marshell won't open this conversation: NoSuchDistro6k didn't answer in time. Try again.";
+        let (st, _home, _work) = ended_tab_in_the_fake_distro_with("late-clicks", none_runs, fake::silent());
+        let req = crate::server::sessions::ResumeRequest { cols: 80, rows: 24 };
+        match crate::server::sessions::resume_as(&st, "t1".into(), req, false).await {
+            Ok(_) => panic!("Resume started the tab"),
+            Err(refusal) => assert_eq!(refusal.into_text(), LATE),
+        }
+        let req = marshell_protocol::api::RestartRequest {
+            mode: SessionMode::Manual,
+            cols: 80,
+            rows: 24,
+        };
+        match crate::server::sessions::restart_as(&st, "t1".into(), req, false).await {
+            Ok(_) => panic!("Restart started the tab"),
+            Err(refusal) => assert_eq!(refusal.into_text(), LATE),
+        }
+        let resp = tab_open_outside(State(st.clone()), Path("t1".into())).await;
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["reason"], LATE);
+        let info = st.registry().row("t1").unwrap();
+        assert_eq!(tab_resume_words(&st, &info), Err(LATE.to_string()));
+    }
+
     /// The same for the words Resume types on a live tab whose harness exited (`typing::resume_line`): it is a Resume
     /// click, so it asks the distro whether or not it is listed as running.
     #[test]
