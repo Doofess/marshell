@@ -311,8 +311,9 @@ pub(crate) fn paste_pieces(pieces: &[&str], bracketed: bool) -> Vec<u8> {
 /// The refusal of a paste into a tab whose harness in front the delivery seam copies to rather than types into (#508): a
 /// recognised harness's menus are out of Marshell's sight, and one may take the paste as its answer (#464). The one the
 /// row names, and the one a fresh read of the tab's processes finds, since the row's reading may be a second old. Asked
-/// right before the write, after every slow lookup, and before the held card is released: that is an answer too.
-async fn refuse_recognised(st: &AppState, tab: &str, session: &Arc<Session>) -> Option<Response> {
+/// right before the write, after every slow lookup, and before the held card is released: that is an answer too. Every
+/// side-pane route that types into a tab asks it (`paste`, `paste-paths`, `review`, `comments`, `github/ask`).
+pub(super) async fn refuse_recognised(st: &AppState, tab: &str, session: &Arc<Session>) -> Option<Response> {
     let in_front = st
         .registry()
         .row(tab)
