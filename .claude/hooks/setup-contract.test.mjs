@@ -569,7 +569,9 @@ describe('the scout, live checker, merger, test runner and reviewer (#261)', () 
     assert.ok(body.includes('`git worktree list`'));
     assert.ok(body.includes('`cargo clean --manifest-path "<path>/Cargo.toml"`'));
     assert.match(body, /"Removed[^\n]*error/);
-    assert.match(body, /never stop a process/i);
+    // Why: cargo clean deletes what it can around a locked file, so the live checker's running dev app breaks.
+    assert.match(body, /skip this step[^\n]*live checker's branch[^\n]*dev app[^\n]*lead cleans/);
+    assert.match(body, /locked file[^\n]*never retry or stop a process/i);
     assert.match(claudeMd(), /Builder worktrees stay until the PR merges\.\*\*[^\n]*the merger empties only each merged one's cargo target/);
   });
 
