@@ -1580,12 +1580,15 @@ pub(super) fn resume_session(st: &AppState, ask: Ask, tab: &str, agent: Option<&
     };
     let transcript =
         match crate::history::follow::follow(std::path::Path::new(&meta.transcript_path), &st.links(), &may_ask) {
-            Ok(transcript) => transcript,
+            Ok(transcript) => Some(transcript),
             Err(Unfollowed::Unasked { .. }) => return Ok(Resume::Session(meta.session_id)),
             Err(Unfollowed::Refused(why)) => return Err(linked_conversation(&why)),
             Err(Unfollowed::OnNetwork) => return Err(ON_NETWORK),
+            // The share of a distro WSL doesn't list: nothing can place it, so it is never read, and its file counts as
+            // missing.
+            Err(Unfollowed::Unserved) => None,
         };
-    if transcript.is_file() {
+    if transcript.is_some_and(|transcript| transcript.is_file()) {
         return Ok(Resume::Session(meta.session_id));
     }
     // Marshell keeps no copy of an agy transcript either; agy writes the file from the first prompt.

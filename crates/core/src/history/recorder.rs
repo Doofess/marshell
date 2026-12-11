@@ -948,7 +948,9 @@ impl History {
         let reported = Path::new(&meta.transcript_path);
         let source = match super::follow::follow(reported, &self.links, &runs_now) {
             Ok(source) => source,
-            Err(super::follow::Unfollowed::Unasked { .. }) => return Ok(None),
+            // A stopped distro, or one WSL doesn't list (its share can't be placed): nothing is read, and a later copy
+            // tries again.
+            Err(super::follow::Unfollowed::Unasked { .. } | super::follow::Unfollowed::Unserved) => return Ok(None),
             Err(super::follow::Unfollowed::Refused(why)) => anyhow::bail!(
                 "{} passes through a link Marshell won't follow ({why:?})",
                 reported.display()

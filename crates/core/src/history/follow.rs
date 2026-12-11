@@ -88,6 +88,9 @@ pub(crate) enum Unfollowed {
     /// The path is in a WSL distro that must be asked about it (where a Linux link on its way leads, or what its file
     /// is mounted on), and `may_ask` didn't let it be asked.
     Unasked { distro: String },
+    /// The path is on the share of a distro WSL doesn't list as installed. Nothing can place it, so nothing reads it:
+    /// its file counts as missing.
+    Unserved,
 }
 
 impl From<LinkRefusal> for Unfollowed {
@@ -117,16 +120,17 @@ const NETWORK_TYPES: [&str; 7] = ["cifs", "smb3", "nfs", "nfs4", "fuse.sshfs", "
 /// - A path on a mapped network drive refuses as `Network` before anything reads it.
 /// - A network location reached with no link on the way is the file's own: `Unfollowed::OnNetwork`, not `Network`.
 /// - The file guard walks the path (`links.walk`); its refusals stand.
-/// - A path on a distro's share is read, and its distro asked, only when `may_ask` says so right before each (ruling 4:
-///   reading the share starts a stopped distro). Unasked, nothing there is read: `Unfollowed::Unasked`.
-/// - A Linux link the guard stops at is followed where the distro says (`readlink -f`); the distro must be installed,
-///   and the installed list's own spelling goes to `wsl.exe -d`, never the path's.
-/// - Every Linux path reached, a link's target and the file's own path alike (ruling 3), is placed by the distro's
-///   mount table (`/proc/self/mountinfo`, asked once): its own disk stays under its share and the guard walks it
-///   again; a drive mount of a local letter goes on as the Windows path behind it, wherever the distro mounts it; a
-///   share, a mapped drive and a known network type refuse as `Network`; any other type as `Other`.
+/// - Place before reading (ruling 1 of issuecomment-7626500036 on #437): a path on a distro's share is placed by the
+///   distro's mount table (`/proc/self/mountinfo`, asked once) before the guard's walk reads anything on it. Each
+///   folder on the way is put on the mount it really sits on, by the mount tree, and every one of those mounts must
+///   be allowed: the distro's own disk, or a drive mount of a local letter. On a drive the path goes on as the Windows
+///   path behind it; a share, a mapped drive and a known network type refuse as `Network`; any other type as `Other`.
+/// - The share is read, and its distro asked, only when `may_ask` says so right before each (ruling 4: reading the
+///   share starts a stopped distro). Unasked, nothing there is read: `Unfollowed::Unasked`.
+/// - A Linux link the guard stops at is followed where the distro says (`readlink -f`), and its target is placed again
+///   before anything there is read. The installed list's own spelling goes to `wsl.exe -d`, never the path's.
 /// - A distro that fails, is too slow or answers oddly, and a chain past `MAX_LINUX_LINKS`, refuse as `Other`.
-/// - A share path whose distro isn't installed is returned as it is: nothing serves it, so its file reads as missing.
+/// - A share path whose distro isn't installed can't be placed, so it is never read: `Unfollowed::Unserved`.
 pub(crate) fn follow(path: &Path, links: &Links, may_ask: &dyn Fn(&str) -> bool) -> Result<PathBuf, Unfollowed> {
     let mut asker = Asker {
         links,
@@ -146,38 +150,53 @@ pub(crate) fn follow(path: &Path, links: &Links, may_ask: &dyn Fn(&str) -> bool)
         if drive_letter(&current).is_some_and(links.drive_is_remote) {
             return Err(on_network(hops, LinkRefusal::Network.into()));
         }
-        let share = current.to_str().and_then(crate::wsl::share_distro).map(str::to_string);
-        if let Some(distro) = &share {
-            asker.may(distro)?;
-        }
+        // A path on a distro's share is placed by the distro's mount table before anything on it is read (ruling 1 of
+        // issuecomment-7626500036 on #437): reading a folder on a network mount would connect to its host.
+        let share = match current.to_str().and_then(crate::wsl::share_distro) {
+            Some(named) => {
+                asker.may(named)?;
+                let distro = asker.installed(named).ok_or(Unfollowed::Unserved)?;
+                let linux = crate::wsl::share_to_linux(&current).ok_or(LinkRefusal::Other)?;
+                let placed = asker.place(&distro, &linux).map_err(|why| on_network(hops, why))?;
+                // On a drive: the guard walks the Windows path behind it.
+                if placed.to_str().and_then(crate::wsl::share_distro).is_none() {
+                    current = placed;
+                    continue;
+                }
+                // On the distro's own disk all the way: only now is the share read, right after `may_ask` let it.
+                asker.may(&distro)?;
+                Some(distro)
+            }
+            None => None,
+        };
         match (links.walk)(&current) {
-            Some(LinkRefusal::LinuxLink { distro, path: link }) => {
+            Some(LinkRefusal::LinuxLink {
+                distro: named,
+                path: link,
+            }) => {
+                // A Linux link is only ever found on a share, of the distro the path names.
+                let distro = share
+                    .filter(|distro| distro.eq_ignore_ascii_case(&named))
+                    .ok_or(LinkRefusal::Other)?;
                 hops += 1;
                 if hops > MAX_LINUX_LINKS {
                     return Err(LinkRefusal::Other.into());
                 }
-                let distro = asker.installed(&distro).ok_or(LinkRefusal::Other)?;
                 let linux = asker.through(&current, &distro, &link)?;
-                current = asker.place(&distro, &linux)?;
+                // Placed again, the next time round, before anything there is read.
+                current = share_path(&distro, &linux).ok_or(LinkRefusal::Other)?;
             }
             Some(why) => return Err(why.into()),
-            None => {
-                let Some(distro) = share else {
-                    return Ok(current);
-                };
-                let Some(distro) = asker.installed(&distro) else {
-                    return Ok(current);
-                };
-                let linux = crate::wsl::share_to_linux(&current).ok_or(LinkRefusal::Other)?;
-                let placed = asker.place(&distro, &linux).map_err(|why| on_network(hops, why))?;
-                // On the distro's own disk: the path stands as it was given. On a drive: the guard walks it there.
-                if placed.to_str().and_then(crate::wsl::share_distro).is_some() {
-                    return Ok(current);
-                }
-                current = placed;
-            }
+            // On the distro's own disk the path stands as it was given, or as the last link led.
+            None => return Ok(current),
         }
     }
+}
+
+/// The share path of the Linux path `linux` in `distro`. None for a relative path.
+fn share_path(distro: &str, linux: &str) -> Option<PathBuf> {
+    let names = linux_names(linux)?;
+    Some(PathBuf::from(format!(r"\\wsl.localhost\{distro}\{}", names.join("\\"))))
 }
 
 /// The upper-case drive letter `path` starts with, if any.
@@ -240,7 +259,7 @@ impl Asker<'_> {
         }
         let (depth, mount) = mount_of(table, &names).ok_or(LinkRefusal::Other)?;
         match mount_kind(mount) {
-            MountKind::OwnDisk => Ok(PathBuf::from(format!(r"\\wsl.localhost\{distro}\{}", names.join("\\")))),
+            MountKind::OwnDisk => share_path(distro, linux).ok_or(LinkRefusal::Other.into()),
             MountKind::Drive { letter, base } => {
                 if (links.drive_is_remote)(letter) {
                     return Err(LinkRefusal::Network.into());
@@ -551,6 +570,13 @@ pub(crate) mod fake {
     fn walk(path: &Path) -> Option<LinkRefusal> {
         if crate::wsl::share_distro(path.to_str()?).is_some() {
             let linux = crate::wsl::share_to_linux(path)?;
+            // The walk reads each folder on the way, so a path on a CIFS mount would have connected to its host.
+            let on_share = SHARES
+                .lock()
+                .unwrap()
+                .keys()
+                .any(|mount| linux == *mount || linux.starts_with(&format!("{mount}/")));
+            assert!(!on_share, "a network share was read: {linux}");
             let user = linux.strip_prefix("/home/")?.split('/').next()?;
             let link = link_of(user);
             // Only a `~/.claude` made a link (`link_to`, `link_to_share`) is one.
@@ -722,6 +748,8 @@ mod tests {
             return Some(LinkRefusal::Network);
         }
         let linux = crate::wsl::share_to_linux(path)?;
+        // Each read of the share is logged, so a test sees whether it came before the path was placed.
+        ask(format!("walk {linux}"));
         [
             "/home/me/.claude",
             "/home/me/z",
@@ -772,8 +800,33 @@ mod tests {
     fn a_dotfiles_link_inside_the_distro_is_followed_under_its_share() {
         let got = follow(&share("/home/me/.claude/projects/p/abc-1.jsonl"), &links(), &always);
         assert_eq!(got, Ok(share("/home/me/dotfiles/claude/projects/p/abc-1.jsonl")));
-        // The installed list's spelling goes to `-d`, never the path's.
-        assert_eq!(asked(), ["readlink Ubuntu /home/me/.claude", "mountinfo Ubuntu"]);
+        // The installed list's spelling goes to `-d`, never the path's. Each path is placed before it is walked, the
+        // link's target too, and the mount table is asked for once.
+        assert_eq!(
+            asked(),
+            [
+                "mountinfo Ubuntu",
+                "walk /home/me/.claude/projects/p/abc-1.jsonl",
+                "readlink Ubuntu /home/me/.claude",
+                "walk /home/me/dotfiles/claude/projects/p/abc-1.jsonl",
+            ]
+        );
+    }
+
+    /// Place before reading (ruling 1 of issuecomment-7626500036 on #437, the review's finding 1 on `c193962d`): a
+    /// share path is placed by the distro's mount table before the guard's walk reads anything on it, so a file on a
+    /// network mount with no link on its way is refused with nothing on the share read.
+    #[test]
+    fn a_share_path_is_placed_before_anything_on_it_is_read() {
+        assert_eq!(
+            follow(&share("/srv/nas/claude/abc-1.jsonl"), &links(), &always),
+            on_network()
+        );
+        assert_eq!(asked(), ["mountinfo Ubuntu"]);
+        ASKED.with_borrow_mut(Vec::clear);
+        let own = share("/home/me/work/abc-1.jsonl");
+        assert_eq!(follow(&own, &links(), &always), Ok(own));
+        assert_eq!(asked(), ["mountinfo Ubuntu", "walk /home/me/work/abc-1.jsonl"]);
     }
 
     #[test]
@@ -795,12 +848,13 @@ mod tests {
         assert!(asked().is_empty(), "{:?}", asked());
     }
 
+    /// A share path of a distro WSL doesn't list can't be placed, so nothing on it is read, and nothing is asked.
     #[test]
-    fn a_distro_that_isnt_installed_is_refused_unasked() {
+    fn a_distro_that_isnt_installed_is_never_read() {
         let mut none = links();
         none.ask.installed = Vec::new;
         let got = follow(&share("/home/me/.claude/abc-1.jsonl"), &none, &always);
-        assert_eq!(got, refused(LinkRefusal::Other));
+        assert_eq!(got, Err(Unfollowed::Unserved));
         assert!(asked().is_empty(), "{:?}", asked());
     }
 
@@ -1107,11 +1161,11 @@ mod tests {
             follow(&share("/srv/nas/claude/abc-1.jsonl"), &links(), &always),
             on_network()
         );
-        // A plain path on the distro's own disk: the distro is asked for its mounts, once.
+        // A plain path on the distro's own disk: the distro is asked for its mounts, once, before the path is walked.
         ASKED.with_borrow_mut(Vec::clear);
         let plain = share("/home/me/work/abc-1.jsonl");
         assert_eq!(follow(&plain, &links(), &always), Ok(plain));
-        assert_eq!(asked(), ["mountinfo Ubuntu"]);
+        assert_eq!(asked(), ["mountinfo Ubuntu", "walk /home/me/work/abc-1.jsonl"]);
     }
 
     /// A transcript stored straight on a mapped network drive (a WSL tab's `/mnt/z`, kept as `Z:\...`) is a network
@@ -1152,26 +1206,42 @@ mod tests {
         };
         let got = follow(&share("/home/me/.claude/projects/p/abc-1.jsonl"), &links(), &may_ask);
         assert_eq!(got, Ok(share("/home/me/dotfiles/claude/projects/p/abc-1.jsonl")));
+        let log = asked();
         assert_eq!(
-            asked(),
+            log,
             [
                 "may ask Ubuntu",
                 "may ask Ubuntu",
-                "readlink Ubuntu /home/me/.claude",
-                "may ask Ubuntu",
                 "mountinfo Ubuntu",
                 "may ask Ubuntu",
+                "walk /home/me/.claude/projects/p/abc-1.jsonl",
+                "may ask Ubuntu",
+                "readlink Ubuntu /home/me/.claude",
+                "may ask Ubuntu",
+                "may ask Ubuntu",
+                "walk /home/me/dotfiles/claude/projects/p/abc-1.jsonl",
             ]
         );
+        // Each question to the distro, and each read of its share, comes right after `may_ask` let it.
+        for (at, entry) in log
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| !entry.starts_with("may ask"))
+        {
+            assert!(at > 0 && log[at - 1].starts_with("may ask"), "{entry} at {at}: {log:?}");
+        }
         ASKED.with_borrow_mut(Vec::clear);
         let calls = std::cell::Cell::new(0);
         let stops = |_: &str| {
             calls.set(calls.get() + 1);
-            calls.get() <= 2
+            calls.get() <= 3
         };
         let got = follow(&share("/home/me/.claude/projects/p/abc-1.jsonl"), &links(), &stops);
         assert!(matches!(got, Err(Unfollowed::Unasked { .. })), "{got:?}");
-        assert_eq!(asked(), ["readlink Ubuntu /home/me/.claude"]);
+        assert_eq!(
+            asked(),
+            ["mountinfo Ubuntu", "walk /home/me/.claude/projects/p/abc-1.jsonl"]
+        );
     }
 
     /// Mount tables as WSL writes `/proc/self/mountinfo` (ruling 4 of 2026-12-11, issuecomment-7624903659 on #437): the
