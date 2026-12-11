@@ -10,7 +10,7 @@ use crate::profiles::detect::{
     Program, ResumeTarget, agent_command, build_line, default_shell, line_argv, line_with_end, mode_args, resume_args,
 };
 use crate::pty::{FreezeError, Session, SpawnSpec};
-use crate::registry::{MarkRefusal, Naming, Relaunch, ResumeRefusal};
+use crate::registry::{MarkRefusal, Naming, OwnAgent, Relaunch, ResumeRefusal};
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -36,15 +36,25 @@ const CUSTOM_PROFILE: &str = "custom";
 /// (`registry::harness_name`). None for any other id; callers validate the id first.
 pub(super) use crate::registry::harness_name as agent_display_name;
 
-/// The `name` the own agent `agent` has in `agents.json`, under the rename rules, for the row of a tab launched as it
-/// (`Naming::Follows::own`). None for any other id: a supported or recognised harness has a name of its own.
-pub(super) fn own_agent_name(agents: &crate::agents::manifest::Agents, agent: &str) -> Option<String> {
+/// What `agents.json` says of the own agent `agent`, for the row of a tab launched as it: its `name`, under the rename
+/// rules (`Naming::Follows::own`), and the supported harness its program is, by any of its commands as the foreground
+/// watcher reads them (a preset that runs `codex`), whose hooks give the row its status (the owner's ruling of 2026-12-09
+/// on #420). Nothing for any other id: a supported or recognised harness has a name and hooks of its own.
+pub(super) fn own_agent(agents: &crate::agents::manifest::Agents, agent: &str) -> OwnAgent {
     if agent_display_name(agent).is_some() {
-        return None;
+        return OwnAgent::default();
     }
-    agents
-        .manifest(agent)
-        .and_then(|m| crate::history::marks::normalize_name(&m.name))
+    let Some(manifest) = agents.manifest(agent) else {
+        return OwnAgent::default();
+    };
+    let hooks = manifest
+        .commands
+        .iter()
+        .find_map(|command| crate::profiles::detect::adapter_of_exe(&crate::profiles::detect::program_name(command)));
+    OwnAgent {
+        name: crate::history::marks::normalize_name(&manifest.name),
+        hooks: hooks.map(String::from),
+    }
 }
 
 /// The recognised harness `agent` names, if it does. One starts with its plain command: no mode, first prompt or resume.
@@ -646,11 +656,12 @@ async fn start_session_as(
     // A requested name follows the rename rules, whoever asks: control characters dropped, trimmed, 120 characters. It
     // stays; Marshell's own name follows the harness running in the tab, and goes back to the profile's when it exits.
     let requested = name.and_then(|n| crate::history::marks::normalize_name(&n));
+    let own = agent.as_deref().map(|a| own_agent(&st.agents(), a)).unwrap_or_default();
     let naming = match requested {
         Some(_) => Naming::Kept,
         None => Naming::Follows {
             shell: run.profile_name.clone(),
-            own: agent.as_deref().and_then(|a| own_agent_name(&st.agents(), a)),
+            own: own.name,
         },
     };
     let name = requested.unwrap_or_else(|| {
@@ -676,6 +687,7 @@ async fn start_session_as(
         script,
         setup,
         naming,
+        own.hooks,
     );
     if let Err(err) = launch(st, &tab_id, generation, run, agent, cwd, size, scheme, record, elevated).await {
         // A spawn failed, or the tab was closed while it started (then there is no open row to release).
