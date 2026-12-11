@@ -412,7 +412,8 @@ fn wsl_profile_argv(st: &AppState, tab: &str) -> Option<Vec<String>> {
 /// its shell last reported (a shell opened in repo A where the person ran `cd ..\B; claude` is in B), and the tab's
 /// launch directory when neither reported one.
 /// None when there is no prompt, the references are off, the file can't be read, or nothing matches: the prompt
-/// then goes on as it is. The read is one small file, off the async workers.
+/// then goes on as it is. Off the async workers, it reads every project's references file under the Marshell home
+/// (`references::any_on`) and, only when one is on, the folder's project, its references file and its checkout.
 async fn references_for(
     st: &AppState,
     tab: &str,
@@ -421,29 +422,59 @@ async fn references_for(
     let prompt = prompt?;
     let (home, asker, tab) = (st.home().to_path_buf(), st.clone(), tab.to_string());
     tokio::task::spawn_blocking(move || {
-        // With references off in every project, nothing under the folder is read (#504): this reads the Marshell
-        // home alone. The project's own toggle is read before its checkout is looked for.
-        if !crate::references::any_on(&home) {
-            return None;
-        }
-        let cwd = note_folder(&asker, &tab)?.to_string_lossy().into_owned();
-        // The note spells the paths the way the tab's distro reads them.
-        let distro = remembered_distro_of_tab(&asker, &tab);
-        let root = std::path::PathBuf::from(crate::projects::project_of(&cwd));
-        let doc = crate::references::load(&home, &root).ok()?;
-        if !doc.enabled || doc.aliases.is_empty() {
-            return None;
-        }
-        let checkout =
-            crate::scripts::checkout_root(std::path::Path::new(&cwd)).unwrap_or_else(|| std::path::PathBuf::from(&cwd));
-        let note = match distro {
-            Some(distro) => crate::references::resolve(&doc, &checkout, &prompt, &|p| crate::wsl::to_linux(&distro, p)),
-            None => crate::references::resolve(&doc, &checkout, &prompt, &|p| Some(p.display().to_string())),
-        }?;
-        Some((root, note))
+        note_with(&NoteSteps {
+            any_on: &|| crate::references::any_on(&home),
+            folder: &|| note_folder(&asker, &tab),
+            project: &|cwd| std::path::PathBuf::from(crate::projects::project_of(cwd)),
+            load: &|root| crate::references::load(&home, root).ok(),
+            checkout: &|cwd| {
+                crate::scripts::checkout_root(std::path::Path::new(cwd))
+                    .unwrap_or_else(|| std::path::PathBuf::from(cwd))
+            },
+            // The note spells the paths the way the tab's distro reads them.
+            resolve: &|doc, checkout| match remembered_distro_of_tab(&asker, &tab) {
+                Some(distro) => {
+                    crate::references::resolve(doc, checkout, &prompt, &|p| crate::wsl::to_linux(&distro, p))
+                }
+                None => crate::references::resolve(doc, checkout, &prompt, &|p| Some(p.display().to_string())),
+            },
+        })
     })
     .await
     .unwrap_or(None)
+}
+
+/// The steps of a reference note that read the disk, so a test can see which of them run.
+struct NoteSteps<'a> {
+    /// Whether any project's references may be on: reads the Marshell home alone.
+    any_on: &'a dyn Fn() -> bool,
+    /// The folder the note reads (`note_folder`).
+    folder: &'a dyn Fn() -> Option<std::path::PathBuf>,
+    /// The project of that folder, given as text.
+    project: &'a dyn Fn(&str) -> std::path::PathBuf,
+    /// The project's references.
+    load: &'a dyn Fn(&std::path::Path) -> Option<crate::references::RefDoc>,
+    /// The checkout the folder is in, else the folder.
+    checkout: &'a dyn Fn(&str) -> std::path::PathBuf,
+    /// The note for the references, with paths in the checkout.
+    resolve: &'a dyn Fn(&crate::references::RefDoc, &std::path::Path) -> Option<marshell_protocol::api::ReferenceNote>,
+}
+
+/// The note `references_for` sends, from `steps`. With references off in every project, nothing under the folder is
+/// read (#504): only the Marshell home is asked. The project's own toggle is read before its checkout is looked for.
+fn note_with(steps: &NoteSteps) -> Option<(std::path::PathBuf, marshell_protocol::api::ReferenceNote)> {
+    if !(steps.any_on)() {
+        return None;
+    }
+    let cwd = (steps.folder)()?.to_string_lossy().into_owned();
+    let root = (steps.project)(&cwd);
+    let doc = (steps.load)(&root)?;
+    if !doc.enabled || doc.aliases.is_empty() {
+        return None;
+    }
+    let checkout = (steps.checkout)(&cwd);
+    let note = (steps.resolve)(&doc, &checkout)?;
+    Some((root, note))
 }
 
 /// The folder the note reads, as this PC opens it: the tab's place, the one check every reader of a tab's reported
@@ -793,6 +824,77 @@ mod tests {
     use marshell_protocol::api::{Stuck, StuckReason};
     use serde_json::json;
     use std::time::Duration;
+
+    /// The steps `note_with` ran, by name, with a project whose references are `doc`.
+    fn note_steps(any_on: bool, doc: crate::references::RefDoc) -> (Vec<&'static str>, bool) {
+        let ran = std::cell::RefCell::new(Vec::new());
+        let step = |name: &'static str| ran.borrow_mut().push(name);
+        let note = note_with(&NoteSteps {
+            any_on: &|| {
+                step("any_on");
+                any_on
+            },
+            folder: &|| {
+                step("folder");
+                Some(std::path::PathBuf::from("/p"))
+            },
+            project: &|_| {
+                step("project");
+                std::path::PathBuf::from("/p")
+            },
+            load: &|_| {
+                step("load");
+                Some(doc.clone())
+            },
+            checkout: &|_| {
+                step("checkout");
+                std::path::PathBuf::from("/p")
+            },
+            resolve: &|_, _| {
+                step("resolve");
+                Some(marshell_protocol::api::ReferenceNote {
+                    names: vec!["a".into()],
+                    note: "References: 'a' = /p/a.".into(),
+                })
+            },
+        });
+        (ran.into_inner(), note.is_some())
+    }
+
+    fn refs(enabled: bool, aliases: usize) -> crate::references::RefDoc {
+        crate::references::RefDoc {
+            root: "/p".into(),
+            enabled,
+            aliases: (0..aliases)
+                .map(|i| marshell_protocol::api::Alias {
+                    name: format!("a{i}"),
+                    path: "a".into(),
+                })
+                .collect(),
+        }
+    }
+
+    // #504: with references off in every project, a prompt reads nothing under its folder: not its place, its project
+    // or its checkout. Only the Marshell home is asked.
+    #[test]
+    fn a_prompt_with_references_off_everywhere_reads_no_folder() {
+        assert_eq!(note_steps(false, refs(true, 1)), (vec!["any_on"], false));
+    }
+
+    // #504: with this project's references off (or none saved), its checkout is never looked for.
+    #[test]
+    fn a_prompt_in_a_project_with_references_off_never_looks_for_its_checkout() {
+        for doc in [refs(false, 1), refs(true, 0)] {
+            assert_eq!(
+                note_steps(true, doc),
+                (vec!["any_on", "folder", "project", "load"], false)
+            );
+        }
+        assert_eq!(
+            note_steps(true, refs(true, 1)),
+            (vec!["any_on", "folder", "project", "load", "checkout", "resolve"], true)
+        );
+    }
 
     fn note() -> marshell_protocol::api::ReferenceNote {
         marshell_protocol::api::ReferenceNote {

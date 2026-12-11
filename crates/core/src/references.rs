@@ -36,22 +36,58 @@ impl Versioned for RefDoc {
 /// The file guard, as the references ask it before they touch a folder a program reported (ADR 0008): the project's
 /// root, the checkout and each alias's path. A test hands over a fake one.
 pub(crate) struct Guard<'a> {
-    /// The text check: a network or device path, an installed WSL distro's share excepted.
-    pub(crate) refused: &'a dyn Fn(&str) -> bool,
+    /// The text check: a network or device path, an installed WSL distro's share excepted. `Some` says why.
+    pub(crate) refused: &'a dyn Fn(&str) -> Option<Refusal>,
     /// The walk: whether following the path would pass through a link the file guard refuses, one to a network
-    /// location among them (`server::links_refused`).
-    pub(crate) links_refused: &'a dyn Fn(&Path) -> bool,
+    /// location among them (`files::link_refusal`). `Some` says why.
+    pub(crate) link_refusal: &'a dyn Fn(&Path) -> Option<Refusal>,
+}
+
+/// Why the guard refused a path, as the person is told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    /// It is, or a link on the way leads to, a network location.
+    Network,
+    /// Any other refusal: a link Marshell can't follow safely.
+    Link,
+}
+
+/// The sentence a refused `root` is answered with.
+pub(crate) fn refusal_sentence(root: &str, refusal: Refusal) -> String {
+    let why = match refusal {
+        Refusal::Network => "it's on a network location",
+        Refusal::Link => "it's reached through a link Marshell can't follow safely",
+    };
+    format!("Marshell won't use \"{root}\" for references: {why}.")
+}
+
+/// The kind of a refusal by the text check: a network path, or any other the guard refuses (a device path).
+fn text_refusal(text: &str) -> Refusal {
+    if crate::server::files::reads_as_network(text) {
+        Refusal::Network
+    } else {
+        Refusal::Link
+    }
 }
 
 /// The text check for a prompt's note, which has a time budget: WSL's distros are the ones it last named
 /// (`files::remembered_distros`), so it never waits for `wsl.exe`.
-fn refused_for_note(text: &str) -> bool {
+fn refused_for_note(text: &str) -> Option<Refusal> {
     crate::server::files::refused_except_wsl_with(text, &crate::server::files::remembered_distros)
+        .then(|| text_refusal(text))
 }
 
 /// The text check for a request from the app, which may wait up to 5 seconds for WSL to list its distros.
-fn refused_for_request(text: &str) -> bool {
-    crate::server::files::refused_except_wsl(text)
+fn refused_for_request(text: &str) -> Option<Refusal> {
+    crate::server::files::refused_except_wsl(text).then(|| text_refusal(text))
+}
+
+/// The file guard's walk against the disk (`files::link_refusal`).
+fn link_refusal_on_disk(path: &Path) -> Option<Refusal> {
+    crate::server::files::link_refusal(path).map(|why| match why {
+        crate::server::files::LinkRefusal::Network => Refusal::Network,
+        _ => Refusal::Link,
+    })
 }
 
 impl Guard<'static> {
@@ -59,7 +95,7 @@ impl Guard<'static> {
     pub(crate) fn for_note() -> Self {
         Guard {
             refused: &refused_for_note,
-            links_refused: &crate::server::links_refused,
+            link_refusal: &link_refusal_on_disk,
         }
     }
 
@@ -67,29 +103,40 @@ impl Guard<'static> {
     pub(crate) fn for_request() -> Self {
         Guard {
             refused: &refused_for_request,
-            links_refused: &crate::server::links_refused,
+            link_refusal: &link_refusal_on_disk,
         }
     }
 }
 
 impl Guard<'_> {
-    /// Whether `path` must not be touched. The text is checked first, since the walk itself reads each folder on the
-    /// way and a network path's first folder is on the network.
+    /// Why `path` must not be touched, or None. The text is checked first, since the walk itself reads each folder on
+    /// the way and a network path's first folder is on the network.
+    pub(crate) fn refusal(&self, path: &Path) -> Option<Refusal> {
+        let Some(text) = path.to_str() else {
+            return Some(Refusal::Link);
+        };
+        (self.refused)(text).or_else(|| (self.link_refusal)(path))
+    }
+
+    /// Whether `path` must not be touched (`refusal`).
     pub(crate) fn off_limits(&self, path: &Path) -> bool {
-        path.to_str().is_none_or(|text| (self.refused)(text)) || (self.links_refused)(path)
+        self.refusal(path).is_some()
     }
 }
 
-/// The root as the project's id and files keep it: canonical, links followed. None when `guard` refuses it, so nothing
-/// follows it.
-fn guarded_root_text(root: &Path, guard: &Guard) -> Option<String> {
-    (!guard.off_limits(root)).then(|| projects::canonical(root).to_string_lossy().into_owned())
+/// The root as the project's id and files keep it: canonical, links followed. Why `guard` refuses it when it does, so
+/// nothing follows it.
+fn guarded_root_text(root: &Path, guard: &Guard) -> Result<String, Refusal> {
+    match guard.refusal(root) {
+        Some(refusal) => Err(refusal),
+        None => Ok(projects::canonical(root).to_string_lossy().into_owned()),
+    }
 }
 
 /// `guarded_root_text` for a caller that names the root whatever the guard says (the note counter, the doctor): a
 /// refused root is kept as it is written, never followed.
 fn root_text(root: &Path) -> String {
-    guarded_root_text(root, &Guard::for_note()).unwrap_or_else(|| root.to_string_lossy().into_owned())
+    guarded_root_text(root, &Guard::for_note()).unwrap_or_else(|_| root.to_string_lossy().into_owned())
 }
 
 /// The first 16 hex characters of the SHA-256 of `text`, lowercased on Windows.
@@ -122,7 +169,7 @@ pub fn load(home: &Path, root: &Path) -> anyhow::Result<RefDoc> {
 /// `load` with `guard` as the file guard. A root it refuses has no references: an empty, disabled doc, and no file is
 /// read.
 fn load_with(home: &Path, root: &Path, guard: &Guard) -> anyhow::Result<RefDoc> {
-    let Some(text) = guarded_root_text(root, guard) else {
+    let Ok(text) = guarded_root_text(root, guard) else {
         return Ok(RefDoc {
             root: root.to_string_lossy().into_owned(),
             ..RefDoc::default()
@@ -201,9 +248,7 @@ fn save_with(home: &Path, update: &ReferencesUpdate, guard: &Guard) -> Result<()
         });
     }
     let root = Path::new(&update.root);
-    let Some(text) = guarded_root_text(root, guard) else {
-        return Err(format!("\"{}\" isn't a folder on this PC.", update.root));
-    };
+    let text = guarded_root_text(root, guard).map_err(|refusal| refusal_sentence(&update.root, refusal))?;
     let doc = RefDoc {
         root: text,
         enabled: update.enabled,
@@ -705,8 +750,13 @@ mod tests {
     }
 
     /// The text check of `Guard::for_note` without asking WSL: a network or device path is refused.
-    fn text_refused(text: &str) -> bool {
-        crate::server::refused(text)
+    fn text_refused(text: &str) -> Option<Refusal> {
+        crate::server::refused(text).then_some(Refusal::Network)
+    }
+
+    /// A walk that refuses nothing.
+    fn open_walk(_: &Path) -> Option<Refusal> {
+        None
     }
 
     // #504: an alias's path is walked by the file guard before it is followed, so a link on the way to a network
@@ -719,11 +769,11 @@ mod tests {
         let asked = std::cell::RefCell::new(Vec::new());
         let walk = |path: &Path| {
             asked.borrow_mut().push(path.to_path_buf());
-            path == refused
+            (path == refused).then_some(Refusal::Network)
         };
         let guard = Guard {
             refused: &text_refused,
-            links_refused: &walk,
+            link_refusal: &walk,
         };
         let got = resolve_with(&d, &root, "a and b", &plain, &guard).unwrap();
         assert_eq!(got.names, vec!["b".to_string()]);
@@ -731,7 +781,7 @@ mod tests {
         // The same alias, when the walk lets it through, is sent.
         let open = Guard {
             refused: &text_refused,
-            links_refused: &|_| false,
+            link_refusal: &open_walk,
         };
         let got = resolve_with(&d, &root, "a and b", &plain, &open).unwrap();
         assert_eq!(got.names, vec!["a".to_string(), "b".to_string()]);
@@ -747,42 +797,46 @@ mod tests {
         let asked = std::cell::RefCell::new(Vec::new());
         let walk = |path: &Path| {
             asked.borrow_mut().push(path.to_path_buf());
-            true
+            Some(Refusal::Link)
         };
         let guard = Guard {
             refused: &text_refused,
-            links_refused: &walk,
+            link_refusal: &walk,
         };
         let got = load_with(home.path(), &root, &guard).unwrap();
         assert!(!got.enabled && got.aliases.is_empty(), "{got:?}");
         assert_eq!(*asked.borrow(), vec![root.clone()]);
         let open = Guard {
             refused: &text_refused,
-            links_refused: &|_| false,
+            link_refusal: &open_walk,
         };
         assert!(load_with(home.path(), &root, &open).unwrap().enabled);
     }
 
-    // #504: a root or checkout written as a network path is refused by its text, before the walk, which would itself
-    // read the share's first folder. The fake walk refuses too, so a regressed text check still reads nothing.
+    // #504: a root or checkout the text check refuses (a network path) is refused by its text alone, before the walk,
+    // which would itself read the share's first folder. Here the text check refuses a local checkout that the fake
+    // walk would let through, so without the text check its references would load and its alias would be sent.
     #[test]
-    fn a_network_root_or_checkout_is_refused_before_the_walk() {
-        let share = PathBuf::from(r"\\sharehost.invalid\share\p");
+    fn a_root_or_checkout_the_text_check_refuses_is_refused_before_the_walk() {
+        let (_dir, root) = checkout();
         let home = tempfile::tempdir().unwrap();
+        save(home.path(), &update(&root, true, vec![alias("a", "src/a.rs")])).unwrap();
+        let shown = root.to_string_lossy().into_owned();
+        let text = |t: &str| t.starts_with(shown.as_str()).then_some(Refusal::Network);
         let asked = std::cell::Cell::new(0);
         let walk = |_: &Path| {
             asked.set(asked.get() + 1);
-            true
+            None
         };
         let guard = Guard {
-            refused: &text_refused,
-            links_refused: &walk,
+            refused: &text,
+            link_refusal: &walk,
         };
-        let got = load_with(home.path(), &share, &guard).unwrap();
+        let got = load_with(home.path(), &root, &guard).unwrap();
         assert!(!got.enabled && got.aliases.is_empty(), "{got:?}");
         let d = doc(true, &[("a", "src/a.rs")]);
-        assert_eq!(resolve_with(&d, &share, "a", &plain, &guard), None);
-        assert_eq!(asked.get(), 0, "the walk was asked about a network path");
+        assert_eq!(resolve_with(&d, &root, "a", &plain, &guard), None);
+        assert_eq!(asked.get(), 0, "the walk was asked about a path its text refused");
     }
 
     // #504: the app's list shows an alias whose path the walk refuses as broken, never following it.
@@ -793,31 +847,52 @@ mod tests {
         let aliases = vec![alias("a", "src/a.rs"), alias("b", "src/b.rs")];
         save(home.path(), &update(&root, true, aliases)).unwrap();
         let refused = root.join("src").join("a.rs");
-        let walk = |path: &Path| path == refused;
+        let walk = |path: &Path| (path == refused).then_some(Refusal::Link);
         let guard = Guard {
             refused: &text_refused,
-            links_refused: &walk,
+            link_refusal: &walk,
         };
         let got = info_with(home.path(), &root, &guard).unwrap();
         let seen: Vec<(&str, bool)> = got.aliases.iter().map(|a| (a.name.as_str(), a.exists)).collect();
         assert_eq!(seen, [("a", false), ("b", true)]);
     }
 
-    // #504: a root the guard refuses is never saved: its id would be its unfollowed text, a file no load finds.
+    // #504: a root the guard refuses is never saved: its id would be its unfollowed text, a file no load finds. The
+    // sentence says why, by the guard's refusal.
     #[test]
     fn a_root_the_guard_refuses_is_never_saved() {
         let (_dir, root) = checkout();
         let home = tempfile::tempdir().unwrap();
-        let guard = Guard {
-            refused: &text_refused,
-            links_refused: &|_| true,
-        };
         let shown = root.to_string_lossy().into_owned();
-        assert_eq!(
-            save_with(home.path(), &update(&root, true, vec![alias("a", "src/a.rs")]), &guard),
-            Err(format!("\"{shown}\" isn't a folder on this PC."))
-        );
+        for (refusal, why) in [
+            (Refusal::Network, "it's on a network location"),
+            (
+                Refusal::Link,
+                "it's reached through a link Marshell can't follow safely",
+            ),
+        ] {
+            let walk = |_: &Path| Some(refusal);
+            let guard = Guard {
+                refused: &text_refused,
+                link_refusal: &walk,
+            };
+            assert_eq!(
+                save_with(home.path(), &update(&root, true, vec![alias("a", "src/a.rs")]), &guard),
+                Err(format!("Marshell won't use \"{shown}\" for references: {why}."))
+            );
+        }
         assert!(!home.path().join("projects").exists());
+    }
+
+    // #504: the text check names a network path as one, and any other path it refuses as one it can't follow.
+    #[test]
+    fn the_text_check_says_why() {
+        let guard = Guard::for_request();
+        assert_eq!(
+            guard.refusal(Path::new(r"\\sharehost.invalid\share\p")),
+            Some(Refusal::Network)
+        );
+        assert_eq!(guard.refusal(Path::new(r"\\?\Volume{x}\p")), Some(Refusal::Link));
     }
 
     // #504: whether any project has its references on is read from the Marshell home alone, so a prompt with them off

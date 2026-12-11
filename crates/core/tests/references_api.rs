@@ -216,9 +216,10 @@ async fn put_refuses_a_root_that_is_not_a_folder() {
 
 /// A link at `link` to `target` spelt by its volume (`\\?\Volume{…}\…`): a local folder the file guard's walk still
 /// refuses, since no drive letter names it. It stands in for a link to a network location without one ever being
-/// made, so a test whose guard regressed follows it to this PC's own disk. False when no link can be made here.
+/// made, so a test whose guard regressed follows it to this PC's own disk. A junction needs no privilege, so it is
+/// always made.
 #[cfg(windows)]
-fn refused_local_link(link: &Path, target: &Path) -> bool {
+fn refused_local_link(link: &Path, target: &Path) {
     let text = text(target);
     let (drive, below) = text.split_once(r":\").unwrap();
     let out = std::process::Command::new("mountvol")
@@ -229,13 +230,14 @@ fn refused_local_link(link: &Path, target: &Path) -> bool {
     let volume = String::from_utf8_lossy(&out.stdout).trim().to_string();
     assert!(volume.starts_with(r"\\?\Volume{"), "{volume:?}");
     let spelt = PathBuf::from(format!(r"{volume}{below}"));
-    std::os::windows::fs::symlink_dir(&spelt, link).is_ok()
-        || std::process::Command::new("cmd")
-            .args(["/C", "mklink", "/J"])
-            .arg(link)
-            .arg(&spelt)
-            .output()
-            .is_ok_and(|out| out.status.success())
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(&spelt)
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stdout));
+    assert!(link.is_dir(), "the link reaches {}", target.display());
 }
 
 // #504: a folder reached through a link the file guard refuses is never read to find its project: it has no
@@ -247,10 +249,7 @@ async fn get_through_a_refused_link_reads_no_references() {
     let real = e.repo.join("real");
     std::fs::create_dir_all(&real).unwrap();
     let linked = e.repo.join("linked");
-    if !refused_local_link(&linked, &real) {
-        eprintln!("skipped: cannot create a link here");
-        return;
-    }
+    refused_local_link(&linked, &real);
     let (status, _, body_text) = put_refs(
         &e.app,
         json!({"root": text(&e.repo), "enabled": true, "aliases": [{"name": "real", "path": "real"}]}),
@@ -278,16 +277,20 @@ async fn put_refuses_a_root_through_a_refused_link() {
     let real = e.repo.join("real");
     std::fs::create_dir_all(&real).unwrap();
     let linked = e.repo.join("linked");
-    if !refused_local_link(&linked, &real) {
-        eprintln!("skipped: cannot create a link here");
-        return;
-    }
+    refused_local_link(&linked, &real);
     let root = text(&linked);
     let (status, _, body) = put_refs(&e.app, json!({"root": root, "enabled": true, "aliases": []})).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(body, format!("\"{root}\" isn't a folder on this PC."));
-    let (_, body, _) = get_refs(&e.app, &text(&e.repo)).await;
-    assert_eq!(body["enabled"], false);
+    assert_eq!(
+        body,
+        format!(
+            "Marshell won't use \"{root}\" for references: it's reached through a link Marshell can't follow safely."
+        )
+    );
+    // Nothing was saved under the Marshell home (`env`'s `home`, beside `repo`).
+    let home = e.repo.parent().unwrap().join("home");
+    assert!(home.is_dir());
+    assert!(!home.join("projects").exists());
     std::fs::remove_dir(&linked).unwrap();
 }
 

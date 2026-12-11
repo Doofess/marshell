@@ -62,10 +62,10 @@ pub async fn put(State(st): State<AppState>, Json(req): Json<ReferencesUpdate>) 
     let home = st.0.home.clone();
     tokio::task::spawn_blocking(move || {
         // Checked before `is_dir`, which follows links (ADR 0008, #504).
-        if references::Guard::for_request().off_limits(Path::new(&req.root)) {
+        if let Some(refusal) = references::Guard::for_request().refusal(Path::new(&req.root)) {
             return Err((
                 StatusCode::BAD_REQUEST,
-                format!("\"{}\" isn't a folder on this PC.", req.root),
+                references::refusal_sentence(&req.root, refusal),
             ));
         }
         if !Path::new(&req.root).is_dir() {
