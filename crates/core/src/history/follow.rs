@@ -103,8 +103,15 @@ fn heard(run: crate::agents::Bounded) -> Answer {
 /// error line.
 const READLINK_CAP: usize = 64 * 1024;
 
+/// What `readlink_in` runs in the distro, with no shell: the one link's own target, with no `-f` (ruling 1 of
+/// issuecomment-7630560519 on #437). Reason: `-f` makes the distro follow every link past this one, through a share
+/// or a Windows junction to one seen through drvfs, before Marshell has placed it.
+fn readlink_args(link: &str) -> [&str; 3] {
+    ["readlink", "--", link]
+}
+
 fn readlink_in(distro: &str, path: &str, wait: Duration) -> Answer {
-    ask_distro(distro, &["readlink", "-f", "--", path], wait, READLINK_CAP)
+    ask_distro(distro, &readlink_args(path), wait, READLINK_CAP)
 }
 
 /// What `mounts_in` runs in the distro, with no shell (ruling 4 of 2026-12-11, issuecomment-7624903659 on #437).
@@ -144,9 +151,9 @@ impl From<LinkRefusal> for Unfollowed {
     }
 }
 
-/// The most Linux links one path may pass through. Reason: each costs a `wsl.exe` run, and `readlink -f` already
-/// resolves a whole chain, so a second one on the way is rare and a ninth is a loop.
-const MAX_LINUX_LINKS: usize = 8;
+/// The most Linux links one path may pass through, one `readlink` each: 40, as Linux allows (`MAXSYMLINKS`; ruling 1
+/// of issuecomment-7630560519 on #437). A chain any longer is refused as one Marshell can't follow.
+const MAX_LINUX_LINKS: usize = 40;
 
 /// The mount types of a distro's own disk: the only ones read as they are, under its share (the owner's ruling 2 of
 /// 2026-12-11 on #437, an allow list). WSL 1's root is `lxfs`, or `wslfs` on later builds (ruling 4 of
@@ -177,9 +184,12 @@ const NETWORK_TYPES: [&str; 7] = ["cifs", "smb3", "nfs", "nfs4", "fuse.sshfs", "
 ///   path behind it; a share, a mapped drive and a known network type refuse as `Network`; any other type as `Other`.
 /// - The share is read, and its distro asked, only when `may_ask` says so right before each (ruling 4: reading the
 ///   share starts a stopped distro). Unasked, nothing there is read: `Unfollowed::Unasked`.
-/// - A Linux link the guard stops at is followed where the distro says (`readlink -f`), and its target is placed again
-///   before anything there is read. The installed list's own spelling goes to `wsl.exe -d`, never the path's.
-/// - A distro that fails or answers oddly, and a chain past `MAX_LINUX_LINKS`, refuse as `Other`.
+/// - A Linux link the guard stops at is followed one hop at a time (ruling 1 of issuecomment-7630560519): the distro
+///   is asked for that one link's own target (`readlink_args`, no `-f`), a relative target is read against the link's
+///   folder, and the path it leads to is placed again before anything there is read or the next link is asked about.
+///   The installed list's own spelling goes to `wsl.exe -d`, never the path's.
+/// - A distro that fails or answers oddly, a path that comes round again (a loop), and a chain past `MAX_LINUX_LINKS`,
+///   refuse as `Other`.
 /// - Each question waits up to `wait` (`CLICK_WAIT` for a click, `SHORT_WAIT` for background work); a distro that
 ///   hasn't answered by then is `Unfollowed::Late`.
 /// - A share path whose distro isn't installed can't be placed, so it is never read: `Unfollowed::Unserved`, asked
@@ -198,6 +208,8 @@ pub(crate) fn follow(
     };
     let mut current = path.to_path_buf();
     let mut hops = 0;
+    // Each Linux path a link was found on: the same one again is a loop, which only goes round.
+    let mut seen: Vec<String> = Vec::new();
     // A network location reached with no link on the way is the file's own (ruling 3 of issuecomment-7624903659 on
     // #437); one reached past a Linux link is the link's. The guard's walk refuses only links.
     let on_network = |hops: usize, why: Unfollowed| match why {
@@ -241,9 +253,11 @@ pub(crate) fn follow(
                     .filter(|distro| distro.eq_ignore_ascii_case(&named))
                     .ok_or(LinkRefusal::Other)?;
                 hops += 1;
-                if hops > MAX_LINUX_LINKS {
+                let here = crate::wsl::share_to_linux(&current).ok_or(LinkRefusal::Other)?;
+                if hops > MAX_LINUX_LINKS || seen.contains(&here) {
                     return Err(LinkRefusal::Other.into());
                 }
+                seen.push(here);
                 let linux = asker.through(&current, &distro, &link)?;
                 // Placed again, the next time round, before anything there is read.
                 current = share_path(&distro, &linux).ok_or(LinkRefusal::Other)?;
@@ -307,7 +321,8 @@ impl Asker<'_> {
             .find(|name| name.eq_ignore_ascii_case(distro))
     }
 
-    /// The Linux path `current` names once the link `link` on its way leads where `distro` says.
+    /// The Linux path `current` names once the one link `link` on its way leads where `distro` says it does
+    /// (`link_target`). Nothing past that link is asked about here: the caller places the path again first.
     fn through(&self, current: &Path, distro: &str, link: &str) -> Result<String, Unfollowed> {
         let linux = crate::wsl::share_to_linux(current).ok_or(LinkRefusal::Other)?;
         let rest = linux
@@ -316,7 +331,7 @@ impl Asker<'_> {
             .ok_or(LinkRefusal::Other)?;
         self.may(distro)?;
         let answer = (self.links.ask.readlink)(distro, link, self.wait).map_err(|why| Self::silent(distro, why))?;
-        let target = one_linux_path(&answer).ok_or(LinkRefusal::Other)?;
+        let target = link_target(link, &answer).ok_or(LinkRefusal::Other)?;
         let followed = format!("{}{rest}", target.trim_end_matches('/'));
         Ok(if followed.is_empty() { "/".into() } else { followed })
     }
@@ -386,7 +401,7 @@ impl Asker<'_> {
 }
 
 /// A name that reads as itself in a Windows path: not `.` or `..`, no `\`, `:` or control character, and not ending in
-/// `.` or a space, which Windows drops (as `one_linux_path` refuses them in a link's target).
+/// `.` or a space, which Windows drops (as `link_target` refuses them in a link's target).
 fn plain_name(name: &str) -> bool {
     name != "."
         && name != ".."
@@ -635,17 +650,44 @@ fn is_at(mount: &Mount, folder: &[&str]) -> bool {
     linux_names(&mount.target).is_some_and(|target| target == folder)
 }
 
-/// The one absolute Linux path `answer` holds, a trailing line end aside. None for more than one line, a relative
-/// path, a control character or a `\`, and a name Windows would read as another: one ending in `.` or a space (Windows
-/// drops them), or holding a `:` (a stream suffix).
-fn one_linux_path(answer: &str) -> Option<String> {
-    let path = answer.strip_suffix('\n').unwrap_or(answer);
-    let path = path.strip_suffix('\r').unwrap_or(path);
-    if !path.starts_with('/') || path.chars().any(|c| c.is_control() || c == '\\') {
+/// The absolute Linux path the link `link` leads to, when `readlink` printed `answer`: its one target, a trailing line
+/// end aside, read against the link's folder when it is relative (ruling 1 of issuecomment-7630560519 on #437).
+/// - A `.` is dropped, and a `..` before any name of the target's own goes up from the folder it starts in, but never
+///   above `/`. Reason it is exact: that folder is the link's own, or `/`, and the guard's walk found no link above
+///   the link.
+/// - A `..` after a name of the target's own is refused. Reason: that name could be a link itself, and Linux would go
+///   up from where it leads, which only asking the distro about it would tell.
+/// - None, too, for an empty answer or more than one line, a control character or a `\`, and a name Windows would read
+///   as another: one ending in `.` or a space (Windows drops them), or holding a `:` (a stream suffix).
+fn link_target(link: &str, answer: &str) -> Option<String> {
+    let target = answer.strip_suffix('\n').unwrap_or(answer);
+    let target = target.strip_suffix('\r').unwrap_or(target);
+    if target.is_empty() || target.chars().any(|c| c.is_control() || c == '\\') {
         return None;
     }
-    let odd = |name: &str| name.ends_with(['.', ' ']) || name.contains(':');
-    (!path.split('/').any(odd)).then(|| path.to_string())
+    let mut names: Vec<&str> = if target.starts_with('/') {
+        Vec::new()
+    } else {
+        let mut folder = linux_names(link)?;
+        folder.pop()?;
+        folder
+    };
+    let mut own = false;
+    for name in target.split('/') {
+        match name {
+            "" | "." => {}
+            ".." if own => return None,
+            ".." => {
+                names.pop();
+            }
+            name if name.ends_with(['.', ' ']) || name.contains(':') => return None,
+            name => {
+                names.push(name);
+                own = true;
+            }
+        }
+    }
+    Some(format!("/{}", names.join("/")))
 }
 
 /// A fake WSL distro for the crate's tests of what follows a transcript path: `NoSuchDistro6k`, a name no real distro
@@ -888,7 +930,6 @@ mod tests {
             "/home/me/c" => "/mnt/c/Users/me",
             "/home/me/nas" => "/srv/nas",
             "/home/me/odd" => "/home/me/a\n/home/me/b",
-            "/home/me/rel" => "home/me/x",
             "/home/me/dot" => "/home/me/x.",
             "/home/me/loop" => "/home/me/loop2",
             "/home/me/loop2" => "/home/me/loop",
@@ -964,7 +1005,6 @@ mod tests {
             "/home/me/c",
             "/home/me/nas",
             "/home/me/odd",
-            "/home/me/rel",
         ]
         .into_iter()
         .chain(["/home/me/dot", "/home/me/loop", "/home/me/loop2", "/home/me/gone"])
@@ -1098,9 +1138,9 @@ mod tests {
         for linux in [
             // `readlink` failed.
             "/home/me/gone/abc-1.jsonl",
-            // Two lines, a relative path, a name Windows would read as another.
+            // Two lines, and a name Windows would read as another. A relative target is no longer odd: it resolves
+            // against the link's folder (`a_relative_target_resolves_against_the_links_folder`).
             "/home/me/odd/abc-1.jsonl",
-            "/home/me/rel/abc-1.jsonl",
             "/home/me/dot/abc-1.jsonl",
         ] {
             assert_eq!(
@@ -1221,10 +1261,185 @@ mod tests {
         assert_eq!(CLICK_WAIT, Duration::from_secs(30));
     }
 
+    /// Ruling 1 of issuecomment-7630560519 on #437: a loop is refused as one Marshell can't follow, as soon as a path
+    /// comes round again, not only at the cap.
     #[test]
-    fn a_loop_of_linux_links_stops_at_the_cap() {
+    fn a_loop_of_linux_links_is_refused() {
         let got = follow(&share("/home/me/loop/abc-1.jsonl"), &links(), &always);
         assert_eq!(got, refused(LinkRefusal::Other));
+        let readlinks = asked().into_iter().filter(|q| q.starts_with("readlink")).count();
+        assert_eq!(readlinks, 2, "{:?}", asked());
+    }
+
+    /// Ruling 1 of issuecomment-7630560519 on #437: the distro is asked for one link's own target, `readlink` with no
+    /// `-f`, argv only, so it follows nothing past that link: not a link on a share, nor a Windows junction to one seen
+    /// through drvfs.
+    #[test]
+    fn the_distro_is_asked_for_one_links_own_target() {
+        assert_eq!(
+            readlink_args("/home/me/.claude").as_slice(),
+            ["readlink", "--", "/home/me/.claude"].as_slice()
+        );
+    }
+
+    /// A link to the next link, `hops` long: `/home/me/h0` leads to `h1`, a target relative to its folder, and so on;
+    /// the last leads to `/home/me/end`.
+    fn chain_links(hops: usize) -> Links {
+        thread_local! {
+            static HOPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        }
+        HOPS.set(hops);
+        fn hop(linux: &str) -> Option<usize> {
+            linux.strip_prefix("/home/me/h")?.split('/').next()?.parse().ok()
+        }
+        Links {
+            walk: |path| {
+                let linux = crate::wsl::share_to_linux(path)?;
+                ask(format!("walk {linux}"));
+                hop(&linux).map(|n| LinkRefusal::LinuxLink {
+                    distro: "Ubuntu".into(),
+                    path: format!("/home/me/h{n}"),
+                })
+            },
+            ask: DistroAsk {
+                readlink: |distro, link, _| {
+                    ask(format!("readlink {distro} {link}"));
+                    let next = hop(link).ok_or(Silence::Failed)? + 1;
+                    Ok(if next < HOPS.get() {
+                        format!("h{next}\n")
+                    } else {
+                        "/home/me/end\n".into()
+                    })
+                },
+                ..fake_ask()
+            },
+            ..links()
+        }
+    }
+
+    /// Ruling 1 of issuecomment-7630560519 on #437: up to 40 links on one path are followed, one at a time, as Linux
+    /// allows; a 41st is refused as one Marshell can't follow.
+    #[test]
+    fn up_to_forty_links_are_followed_one_at_a_time() {
+        let path = share("/home/me/h0/abc-1.jsonl");
+        assert_eq!(
+            follow(&path, &chain_links(40), &always),
+            Ok(share("/home/me/end/abc-1.jsonl"))
+        );
+        let log = asked();
+        assert_eq!(log.iter().filter(|q| q.starts_with("readlink")).count(), 40);
+        // Each hop is placed, then walked, before the next link is asked about.
+        assert_eq!(
+            log[..6],
+            [
+                "mountinfo Ubuntu",
+                "walk /home/me/h0/abc-1.jsonl",
+                "readlink Ubuntu /home/me/h0",
+                "walk /home/me/h1/abc-1.jsonl",
+                "readlink Ubuntu /home/me/h1",
+                "walk /home/me/h2/abc-1.jsonl",
+            ]
+        );
+        assert_eq!(follow(&path, &chain_links(41), &always), refused(LinkRefusal::Other));
+    }
+
+    /// Ruling 1 of issuecomment-7630560519 on #437: a relative target resolves against the link's folder. Its leading
+    /// `..` and `.` are read there (the walk found no link above the link), and `..` past `/` stays at `/`. A `..`
+    /// after a name the target gives can't be read without knowing whether that name is a link, so it is refused.
+    #[test]
+    fn a_relative_target_resolves_against_the_links_folder() {
+        fn readlink(distro: &str, link: &str, _: Duration) -> Answer {
+            ask(format!("readlink {distro} {link}"));
+            let target = match link {
+                "/home/me/.claude" => "dotfiles/claude",
+                "/home/me/up/.claude" => "../dotfiles/./claude/",
+                "/home/me/top/.claude" => "../../../../../srv/x",
+                "/home/me/mid/.claude" => "dotfiles/../claude",
+                _ => return Err(Silence::Failed),
+            };
+            Ok(format!("{target}\n"))
+        }
+        fn walk(path: &Path) -> Option<LinkRefusal> {
+            let linux = crate::wsl::share_to_linux(path)?;
+            ask(format!("walk {linux}"));
+            [
+                "/home/me/.claude",
+                "/home/me/up/.claude",
+                "/home/me/top/.claude",
+                "/home/me/mid/.claude",
+            ]
+            .into_iter()
+            .find(|link| linux.starts_with(&format!("{link}/")))
+            .map(|link| LinkRefusal::LinuxLink {
+                distro: "Ubuntu".into(),
+                path: link.into(),
+            })
+        }
+        let relative = Links {
+            walk,
+            ask: DistroAsk { readlink, ..fake_ask() },
+            ..links()
+        };
+        for (linux, followed) in [
+            (
+                "/home/me/.claude/p/abc-1.jsonl",
+                "/home/me/dotfiles/claude/p/abc-1.jsonl",
+            ),
+            (
+                "/home/me/up/.claude/p/abc-1.jsonl",
+                "/home/me/dotfiles/claude/p/abc-1.jsonl",
+            ),
+            ("/home/me/top/.claude/p/abc-1.jsonl", "/srv/x/p/abc-1.jsonl"),
+        ] {
+            assert_eq!(
+                follow(&share(linux), &relative, &always),
+                Ok(share(followed)),
+                "{linux}"
+            );
+        }
+        assert_eq!(
+            follow(&share("/home/me/mid/.claude/p/abc-1.jsonl"), &relative, &always),
+            refused(LinkRefusal::Other)
+        );
+    }
+
+    /// Ruling 1 of issuecomment-7630560519 on #437: each hop's target is placed before the next is followed, so a link
+    /// whose target is on a network mount stops there. The path past it, a link on the share itself here, is never
+    /// read and the distro is never asked about it.
+    #[test]
+    fn a_path_past_an_unplaced_hop_is_never_asked_about() {
+        fn readlink(distro: &str, link: &str, _: Duration) -> Answer {
+            ask(format!("readlink {distro} {link}"));
+            match link {
+                "/home/me/tonas" => Ok("/srv/nas/next\n".into()),
+                // A link on the share, back to the distro's own disk: reading it would have connected to the host.
+                "/srv/nas/next" => Ok("/home/me/dotfiles\n".into()),
+                _ => Err(Silence::Failed),
+            }
+        }
+        fn walk(path: &Path) -> Option<LinkRefusal> {
+            let linux = crate::wsl::share_to_linux(path)?;
+            ask(format!("walk {linux}"));
+            ["/home/me/tonas", "/srv/nas/next"]
+                .into_iter()
+                .find(|link| linux.starts_with(&format!("{link}/")))
+                .map(|link| LinkRefusal::LinuxLink {
+                    distro: "Ubuntu".into(),
+                    path: link.into(),
+                })
+        }
+        let hops = Links {
+            walk,
+            ask: DistroAsk { readlink, ..fake_ask() },
+            ..links()
+        };
+        assert_eq!(
+            follow(&share("/home/me/tonas/abc-1.jsonl"), &hops, &always),
+            refused(LinkRefusal::Network)
+        );
+        let log = asked();
+        assert!(!log.iter().any(|q| q.contains("/srv/nas")), "{log:?}");
+        assert_eq!(log.iter().filter(|q| q.starts_with("readlink")).count(), 1, "{log:?}");
     }
 
     /// Mounts a distro may hold beside its own disk, for the allow list (ruling 2 of 2026-12-11 on #437, the review's
@@ -1928,7 +2143,7 @@ mod tests {
 
     /// The review's finding 5 on `c193962d`, under ruling 4 of issuecomment-7626500036 on #437: a name ending in `.` or
     /// a space reads as another in a Windows path (Windows drops them), so such a path is refused before it is read, on
-    /// the distro's own disk and on a drive alike, as `one_linux_path` refuses a link's target.
+    /// the distro's own disk and on a drive alike, as `link_target` refuses a link's target.
     #[test]
     fn a_name_windows_would_read_as_another_is_refused() {
         for linux in [
