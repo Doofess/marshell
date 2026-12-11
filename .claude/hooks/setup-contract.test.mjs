@@ -570,13 +570,15 @@ describe('the scout, live checker, merger, test runner and reviewer (#261)', () 
     assert.ok(body.includes('`cargo clean --manifest-path "<path>/Cargo.toml"`'));
     assert.match(body, /"Removed[^\n]*error/);
     // Why: cargo clean deletes what it can around a locked file, so the live checker's running dev app breaks.
-    assert.match(body, /skip this step[^\n]*live checker's branch[^\n]*dev app[^\n]*lead cleans/);
+    // No lead step cleans it early, so its target stays until marshell-ship removes the worktree (#493, round 3).
+    assert.match(body, /skip this step[^\n]*live checker's branch[^\n]*dev app[^\n]*target stays until the PR merges and `marshell-ship` removes the worktree/);
     // The live checker's branch is known by the brief, or by a merge that brings only its note (#493, round 2).
     assert.match(agents.merger.keys.description, /say when it is the live checker's branch/);
     assert.ok(body.includes('the brief names or whose merge (`git diff --name-only HEAD^1 HEAD`) brings only `docs/research/` files'));
     // A cleaned target lacks conpty.dll, which only a marshell-app build puts beside marshell-host.exe (#439's note).
     const conpty = readAgent('core-builder').body.split('\n').find((line) => line.includes('pnpm fetch:conpty'));
-    assert.match(conpty, /new worktree, or one the merger cleaned,[^\n]*`cargo build -p marshell-app -j 4` before the host tests/);
+    // A resumed builder can't tell whether the merger cleaned its worktree, so the pitfall checks the file (#493, round 3).
+    assert.match(conpty, /Before the host tests, if `target\\debug\\conpty\.dll` is missing[^\n]*`pnpm fetch:conpty` and `cargo build -p marshell-app -j 4` first/);
     assert.match(body, /locked file[^\n]*never retry or stop a process/i);
     assert.match(claudeMd(), /Builder worktrees stay until the PR merges\.\*\*[^\n]*the merger empties only each merged one's cargo target/);
   });
