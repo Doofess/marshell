@@ -1001,7 +1001,9 @@ impl Session {
     /// (`Spent::NotRun`: the insert refused or unanswered, or the accept refused). A query the shell answered with a
     /// refusal spends nothing: its answer moved the seq on (`Osc133Scanner::input_offer`), and the person may clear the
     /// line and try again at the same prompt. The offer is spent at the epoch of the last answer the write took: a prompt
-    /// drawn again before the accept's answer (`Spent` at its own epoch) is the one the line ran from, or may have.
+    /// drawn again before the accept's answer (`Spent` at its own epoch) is the one the line ran from, or may have. Where
+    /// a key went unanswered, or the abort key followed, it is spent at the epoch when the write ended (stage 1's review,
+    /// Minor 1): that key may still wait in the queue at a prompt drawn again meanwhile.
     fn transact(
         &self,
         seq: u64,
@@ -1013,6 +1015,14 @@ impl Session {
         match self.answer(seq + 1, epoch, input::READY, timeout) {
             Ok(()) => {}
             Err(InputRefusal::Answer(state)) => return (Err(InputRefusal::Answer(state)), None),
+            // No answer: the key may still wait in the queue, at whatever prompt the shell drew since (stage 1's review,
+            // Minor 1), so the prompt spent is the one there is now.
+            Err(InputRefusal::Timeout) => {
+                return (
+                    Err(InputRefusal::Timeout),
+                    Some((self.command_epoch(), Spent::Unanswered)),
+                );
+            }
             Err(other) => return (Err(other), Some((epoch, Spent::Unanswered))),
         }
         // Nothing typed, and the shell's seq is known: a file Marshell couldn't write spends nothing.
@@ -1051,11 +1061,15 @@ impl Session {
             // The shell reads and deletes it first, whatever it answers; one it never read stays unless removed here.
             input::remove_one_shot(file);
             let _ = self.input.send(input::KEY_ABORT.to_vec());
-            return (Err(refused), epoch);
+            // Spent at the epoch there is now, not the query's (stage 1's review, Minor 1): a prompt drawn again since
+            // is where the abort key, and its answer, still go.
+            return (Err(refused), self.command_epoch());
         }
         let _ = self.input.send(input::KEY_ACCEPT.to_vec());
         let Some(answer) = self.wait_answer(seq + 3, timeout, true) else {
-            return (Err(InputRefusal::AcceptUnanswered), epoch);
+            // The same: the accept key may still wait in the queue at a prompt drawn again since. Its answer comes ahead
+            // of anything the line it runs prints, so no prompt that line leads to is folded yet.
+            return (Err(InputRefusal::AcceptUnanswered), self.command_epoch());
         };
         let result = match answer.state.as_str() {
             input::ACCEPTED => Ok(()),
@@ -1129,9 +1143,7 @@ impl Session {
 
     fn find_own_start(&self) -> Option<OwnStart> {
         let root = self.pid?;
-        let tree = self.shell_tree()?;
-        let root_image = super::image_path(root)?;
-        own_start_in(root, &root_image, &tree, super::image_path)
+        own_start_of(root, super::image_path(root), || self.shell_tree(), super::image_path)
     }
 
     /// The shell's program and every process it started, and every process those started, each with its parent and when
@@ -1398,6 +1410,20 @@ impl Session {
     pub fn foreground_argv(&self) -> Option<Vec<String>> {
         argv_of(&self.foreground_chain_pids()?)
     }
+}
+
+/// The shell's own start (`own_start_in`), where the shell `root` runs `root_image`: the tree is read (`read_tree`, every
+/// process on the PC) only when that is Git Bash's launcher, the one shell that has an own start (stage 1's review,
+/// Minor 2).
+fn own_start_of(
+    root: u32,
+    root_image: Option<PathBuf>,
+    read_tree: impl FnOnce() -> Option<ShellTree>,
+    image_of: impl Fn(u32) -> Option<PathBuf>,
+) -> Option<OwnStart> {
+    let root_image = root_image?;
+    git_bash_install(&root_image)?;
+    own_start_in(root, &root_image, &read_tree()?, image_of)
 }
 
 /// The shell's own start in `tree` (`OwnStart`), where the shell `root` runs `root_image`, with each process's program
@@ -1876,6 +1902,8 @@ mod tests {
         /// The prompt drawn again inside the same line editor (`InvokePrompt`) before its answer, in this state: an
         /// attested D with no code and an offering A, with no C.
         RedrawFirst(&'static str),
+        /// The prompt drawn again as `RedrawFirst` draws it, and no answer.
+        RedrawSilent,
     }
 
     /// A bare session over a test thread that plays the shell's line editor: it reads the keys Marshell writes, logs
@@ -1925,6 +1953,18 @@ mod tests {
                     let reply = |seq: u64, state: &str| {
                         shell.ingest(attested(&format!("Q;{seq};{state}")).as_bytes());
                     };
+                    let redraw = |seq: u64| {
+                        shell.ingest(
+                            format!(
+                                "{}{}{}{}",
+                                attested("D;"),
+                                attested("P;MarshellInput=1"),
+                                attested(&format!("P;MarshellInputSeq={}", seq - 1)),
+                                attested("A")
+                            )
+                            .as_bytes(),
+                        );
+                    };
                     match how {
                         Answer::Usual => reply(seq, usual),
                         Answer::State(state) => reply(seq, state),
@@ -1935,18 +1975,10 @@ mod tests {
                             reply(seq, usual)
                         }
                         Answer::RedrawFirst(state) => {
-                            shell.ingest(
-                                format!(
-                                    "{}{}{}{}",
-                                    attested("D;"),
-                                    attested("P;MarshellInput=1"),
-                                    attested(&format!("P;MarshellInputSeq={}", seq - 1)),
-                                    attested("A")
-                                )
-                                .as_bytes(),
-                            );
+                            redraw(seq);
                             reply(seq, state)
                         }
+                        Answer::RedrawSilent => redraw(seq),
                     }
                 }
             });
@@ -2293,6 +2325,42 @@ mod tests {
         assert_eq!(*sh.session.late_accept.lock().unwrap(), None, "it answered");
     }
 
+    /// Stage 1's review, Minor 1 (2026-12-10): a prompt drawn again while the write waits moves the epoch, and the offer
+    /// is spent at the epoch the write ended at, not the query's. An accept with no answer (it may still sit in the
+    /// queue) and an insert answered after the redraw (`Moved`, the abort key followed) each leave the redrawn prompt
+    /// spent: a second write sends no query behind the first one's keys. So does a query with no answer, whose key may
+    /// still wait in the queue too.
+    #[test]
+    fn a_prompt_drawn_again_while_the_write_waits_is_the_one_spent() {
+        for (key, how, first, spent) in [
+            (
+                input::KEY_QUERY,
+                Answer::RedrawSilent,
+                InputRefusal::Timeout,
+                Spent::Unanswered,
+            ),
+            (
+                input::KEY_ACCEPT,
+                Answer::RedrawSilent,
+                InputRefusal::AcceptUnanswered,
+                Spent::Used,
+            ),
+            (
+                input::KEY_INSERT,
+                Answer::RedrawFirst("inserted"),
+                InputRefusal::Moved,
+                Spent::NotRun,
+            ),
+        ] {
+            let sh = Shell::start(Some(4), with(key, how));
+            assert_eq!(sh.write("cd x"), Err(first.clone()));
+            let sent = keys_sent(&sh, if key == input::KEY_QUERY { 1 } else { 3 }).len();
+            assert_eq!(sh.write("cd y"), Err(InputRefusal::Spent(spent)), "{first:?}");
+            std::thread::sleep(Duration::from_millis(100));
+            assert_eq!(keys_sent(&sh, 0).len(), sent, "{first:?}: no key went");
+        }
+    }
+
     /// Review round 2, Minor 3: the late accept's log line is written with none of the session's locks held, since the
     /// log's writer does file I/O (and may rotate the file), and the reader thread would hold the tab's output and
     /// every reading of its command state for that long.
@@ -2330,6 +2398,24 @@ mod tests {
         });
         assert_eq!(*sh.session.late_accept.lock().unwrap(), None, "heard");
         assert_eq!(*writes.lock().unwrap(), [true], "one line, with no lock held");
+    }
+
+    /// Stage 1's review, Minor 2 (2026-12-10): the process list is read only for Git Bash's launcher. Every other tab, the
+    /// toggle off or on, never pays for a read of every process on the PC at its first attested mark.
+    #[test]
+    fn only_git_bashs_launcher_reads_the_process_list_for_its_own_start() {
+        let pwsh = PathBuf::from(r"C:\Program Files\PowerShell\7\pwsh.exe");
+        let never = || -> Option<ShellTree> { panic!("the process list was read for pwsh") };
+        assert_eq!(own_start_of(1, Some(pwsh), never, |_| None), None);
+        assert_eq!(own_start_of(1, None, never, |_| None), None);
+        let bash = PathBuf::from(r"C:\Program Files\Git\bin\bash.exe");
+        let read = std::cell::Cell::new(false);
+        let tree = || {
+            read.set(true);
+            None
+        };
+        assert_eq!(own_start_of(1, Some(bash), tree, |_| None), None);
+        assert!(read.get(), "Git Bash's launcher reads it");
     }
 
     /// Marshell's own line counts as the person's would: once it is in, a second write waits for the shell's next

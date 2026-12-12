@@ -858,10 +858,11 @@ pub(super) async fn spawn_into_map(
             value,
             env: carry,
             wslenv,
+            input,
         }) => {
             env.extend(carry);
             let allows = crate::settings::allows_input(&st.0.settings.lock().unwrap());
-            let input_file = gets_input_file(run.family, wslenv.is_some(), allows, elevated)
+            let input_file = gets_input_file(input, wslenv.is_some(), allows, elevated)
                 .then(|| crate::paths::input_file(&st.0.home, &auth::random_hex(16)));
             if let Some(file) = &input_file {
                 env.push((brand::env_var("INPUT_FILE"), file.to_string_lossy().into_owned()));
@@ -1062,12 +1063,12 @@ fn spawn_failure(error: &anyhow::Error) -> ApiError {
 
 /// Whether a tab's shell gets the one-shot file Marshell's typed line comes in (#450, `MARSHELL_INPUT_FILE`): only while
 /// "Allow Marshell to Input" is on at the start (`allows`), so a person who never turns it on keeps Ctrl+Shift+F9 to F12.
-/// Only PowerShell's script reads and clears it for now, as it does the nonce: a shell whose script doesn't would hand the
-/// path to every program it starts. Never in WSL, and never in an administrator tab (review Minor 8): Marshell never
-/// types there (`typing::check_tab`), so the elevated shell gets no path into a folder a medium-integrity process can
-/// write, and binds no key.
-fn gets_input_file(family: ShellFamily, wsl: bool, allows: bool, elevated: bool) -> bool {
-    family == ShellFamily::PowerShell && !wsl && allows && !elevated
+/// Only a shell whose script reads and clears it, as it does the nonce (`shell::Nonce::input`: PowerShell's and bash's):
+/// one whose script doesn't would hand the path to every program it starts. Never in WSL, and never in an administrator
+/// tab (review Minor 8): Marshell never types there (`typing::check_shell`, `typing::check_tab`), so that shell gets no
+/// path into a folder a medium-integrity process can write, and binds no key.
+fn gets_input_file(reads_it: bool, wsl: bool, allows: bool, elevated: bool) -> bool {
+    reads_it && !wsl && allows && !elevated
 }
 
 /// The mode a session starts in. A recognised harness has none, whatever was asked or saved (an old launcher saved
@@ -1983,17 +1984,15 @@ mod tests {
     /// administrator tab never does (review Minor 8): Marshell never types there, so its shell gets no path to read a
     /// line from and keeps the person's Ctrl+Shift+F9 to F12 free.
     #[test]
-    fn only_a_plain_powershell_tab_started_with_the_toggle_on_gets_the_input_file() {
-        assert!(gets_input_file(ShellFamily::PowerShell, false, true, false));
-        assert!(!gets_input_file(ShellFamily::PowerShell, false, true, true), "elevated");
+    fn only_a_plain_tab_whose_script_reads_it_started_with_the_toggle_on_gets_the_input_file() {
+        assert!(gets_input_file(true, false, true, false));
+        assert!(!gets_input_file(true, false, true, true), "elevated");
+        assert!(!gets_input_file(true, false, false, false), "toggle off");
+        assert!(!gets_input_file(true, true, true, false), "WSL");
         assert!(
-            !gets_input_file(ShellFamily::PowerShell, false, false, false),
-            "toggle off"
+            !gets_input_file(false, false, true, false),
+            "a script that doesn't read it"
         );
-        assert!(!gets_input_file(ShellFamily::PowerShell, true, true, false), "WSL");
-        for family in [ShellFamily::Cmd, ShellFamily::Posix, ShellFamily::Wsl] {
-            assert!(!gets_input_file(family, false, true, false), "{family:?}");
-        }
     }
 
     #[test]
