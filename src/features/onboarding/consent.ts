@@ -8,17 +8,17 @@ const no = (reason: string) => ({ available: false, reason, entries: 0 });
 /**
  * What each CLI can do and how many hook entries each capability adds (docs/PLAN.md section 2: the adapter's capabilities).
  * Antigravity (checked against agy 1.3.3 and its bundled hooks doc, docs/research/2026-10-15-local-install-check.md): status is
- * PostToolUse, PreInvocation, PostInvocation and Stop; approval is PreToolUse, whose decision can allow, deny or ask; the status
+ * SessionStart, PostToolUse, PreInvocation, PostInvocation and Stop (`STATUS_EVENTS` in crates/core/src/agents/antigravity/hooks.rs); approval is PreToolUse, whose decision can allow, deny or ask; the status
  * line is `statusLine` in ~/.gemini/antigravity-cli/settings.json.
  */
 export const CAPABILITIES: Record<CliId, Record<Capability, { available: boolean; reason?: string; entries: number }>> = {
   claude: { status: { available: true, entries: 10 }, approve: { available: true, entries: 1 }, statusline: { available: true, entries: 0 }, skill: { available: true, entries: 0 } },
   codex: { status: { available: true, entries: 7 }, approve: { available: true, entries: 1 }, statusline: no("Codex has no status line to chain."), skill: { available: true, entries: 0 } },
-  antigravity: { status: { available: true, entries: 4 }, approve: { available: true, entries: 1 }, statusline: { available: true, entries: 0 }, skill: { available: true, entries: 0 } },
+  antigravity: { status: { available: true, entries: 5 }, approve: { available: true, entries: 1 }, statusline: { available: true, entries: 0 }, skill: { available: true, entries: 0 } },
 };
 
 export function entryCount(cli: CliId, on: Record<Capability, boolean>): number {
-  // Antigravity's one PreToolUse entry serves both: status writes it too (its answer follows approve), so status is 4 events + it, and approve alone is just it.
+  // Antigravity's one PreToolUse entry serves both: status writes it too (its answer follows approve), so status is 5 events + it, and approve alone is just it.
   if (cli === "antigravity") return (on.status && CAPABILITIES[cli].status.available ? CAPABILITIES[cli].status.entries : 0) + (on.status || on.approve ? 1 : 0);
   return (Object.keys(CAPABILITIES[cli]) as Capability[]).reduce((n, c) => n + (on[c] && CAPABILITIES[cli][c].available ? CAPABILITIES[cli][c].entries : 0), 0);
 }
