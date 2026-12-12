@@ -1452,6 +1452,23 @@ fn bash_leaves_the_persons_own_keys_and_offers_none() {
     }
 }
 
+/// An `echo` function of the person's rc changes nothing of how the prompt reads Marshell's keys: the script marks each
+/// `bind` section with bash's own `echo`. At the first prompt and at the next, where its keys are bound already.
+#[cfg(windows)]
+#[test]
+fn bash_offers_its_keys_past_an_echo_function() {
+    let Some((mut sh, st, _home)) = input_bash("echo() { builtin echo \"x$*\"; }\n", None) else {
+        return;
+    };
+    for word in ["first", "second"] {
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        let (line, out) = bash_marker(word);
+        assert_eq!(resume_types(&st, &line), Ok(()), "{word}: {}", sh.text());
+        sh.expect_text(&out);
+    }
+}
+
 /// The note's section 6, case 8 in bash: once line editing is off (`set +o emacs`), the next prompt says Marshell's
 /// keys are gone, and Marshell sends no key.
 #[cfg(windows)]
@@ -1671,6 +1688,7 @@ fn wsl_script_hands_over(script: impl FnOnce(&Path) -> String, setup: impl FnOnc
     cmd.args(&args)
         .env("HOME", home.path())
         .env("USERPROFILE", home.path())
+        .env("HISTFILE", home.path().join(".bash_history_test"))
         .env("SHELL", "/usr/bin/bash")
         .env("MARSHELL_NONCE", "abc")
         .stdin(std::process::Stdio::null());

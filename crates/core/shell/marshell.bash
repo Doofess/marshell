@@ -269,7 +269,9 @@ __marshell_input_vicmd() {
 __marshell_input_taken() {
     local binds
     binds=$(for m in emacs vi-insert vi-command; do
-        echo @X; bind -m "$m" -X; echo @s; bind -m "$m" -s; echo @p; bind -m "$m" -p
+        # bash's own echo and bind: past a function of yours of either name.
+        builtin echo @X; builtin bind -m "$m" -X; builtin echo @s; builtin bind -m "$m" -s
+        builtin echo @p; builtin bind -m "$m" -p
     done 2>/dev/null)
     __marshell_input_taken_in <<<"$binds"
 }
