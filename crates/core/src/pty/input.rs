@@ -85,7 +85,7 @@ pub enum Spent {
 /// by `[` (a CSI) until its final byte, 0x40 to 0x7E, parameters or not; an Esc followed by `O` (an SS3) until the byte
 /// after it. An Esc followed by any other byte is an Alt key and complete, but for a second Esc: any Esc but the one
 /// Ctrl+V quotes starts a key of its own, inside a CSI or SS3 too, so `\e\e`, complete in readline unless a binding
-/// goes on from it, counts as open, on the side of refusing. Ctrl+C ends anything else open: the shell drops a
+/// goes on from it, counts as open, on the side of refusing; so does a Ctrl+V after any key left open. Ctrl+C ends anything else open: the shell drops a
 /// half-read key at its interrupt.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum KeyTail {
@@ -104,10 +104,10 @@ impl KeyTail {
                 (KeyTail::Quoted, _) => KeyTail::Closed,
                 (_, 0x03) => KeyTail::Closed,
                 (_, 0x1b) => KeyTail::Esc,
+                (_, 0x16) => KeyTail::Quoted,
                 (KeyTail::Esc, b'[') => KeyTail::Csi,
                 (KeyTail::Esc, b'O') => KeyTail::Ss3,
                 (KeyTail::Csi, 0x20..=0x3f) => KeyTail::Csi,
-                (KeyTail::Closed, 0x16) => KeyTail::Quoted,
                 _ => KeyTail::Closed,
             };
         }
@@ -198,6 +198,8 @@ mod tests {
             &[b"x", b"\x16"],
             &[b"\x1b\x1b"],
             &[b"\x1bO", b"\x1b"],
+            &[b"\x1b[", b"\x16"],
+            &[b"\x1b\x16"],
         ] {
             assert!(open_after(writes), "{writes:?}");
         }
