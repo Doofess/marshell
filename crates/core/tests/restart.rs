@@ -734,7 +734,19 @@ async fn restart_starts_a_new_process_in_the_same_row_in_the_new_mode() {
     let app = router(state.clone());
     let tab = create(&app, work.path(), Some("claude"), Some("manual")).await;
     let other = create(&app, work.path(), None, None).await;
-    let before = sessions(&app).await;
+    // Each tab's current project is found beside its start (#524): the untouched row is read once it has it.
+    let started_at = std::time::Instant::now();
+    let before = loop {
+        let list = sessions(&app).await;
+        if list["sessions"][1].get("current_project").is_some() {
+            break list;
+        }
+        assert!(
+            started_at.elapsed() < std::time::Duration::from_secs(10),
+            "the tab never named its project: {list}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    };
     let old = state.session(&tab).unwrap();
 
     let res = restart(&app, &tab, "bypass").await;
