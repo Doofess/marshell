@@ -1493,6 +1493,57 @@ fn bashs_accept_key_runs_only_the_armed_line_unchanged() {
     assert!(!sh.text().contains(&out), "{}", sh.text());
 }
 
+/// Review Important 3 of stage 2, `no-pending`: the readiness check refuses while a line waits on the terminal unread.
+/// It runs here from a command line, while the person's `x` and Enter, typed during the `sleep`, wait on the terminal:
+/// on the key path readline reads ahead everything that came with the query key before it runs the handler (seen on
+/// this PC's Git Bash 5.3 under ConPTY, 2026-12-12), so a byte sent behind the query never waits there. With no line
+/// waiting, the same check is ready.
+#[cfg(windows)]
+#[test]
+fn bashs_readiness_check_refuses_while_input_waits_on_the_terminal() {
+    let Some((mut sh, _st, _home)) = input_bash("", None) else {
+        return;
+    };
+    let check = "__marshell_input_ready; echo \"why-$__marshell_input_why-end\"";
+    sh.expect(Mark::PromptStart);
+    sh.settle();
+    sh.type_line(&format!("{check}\r"));
+    sh.expect_text("why--end");
+    sh.expect(Mark::PromptStart);
+    sh.settle();
+    sh.type_line(&format!("sleep 1.5; {check}\r"));
+    sh.expect(Mark::Executed);
+    sh.session.write_input(b"x\r".to_vec());
+    sh.expect_text("why-no-pending-end");
+}
+
+/// Review Important 3 of stage 2, `no-promptvars`: with promptvars off, PS2 can't note a continuation line, so the
+/// prompt offers no keys and says why, and no key goes.
+#[cfg(windows)]
+#[test]
+fn bash_without_promptvars_offers_no_keys() {
+    use marshell_core::server::TypingRefusal;
+    let Some((mut sh, st, _home)) = input_bash("shopt -u promptvars\n", None) else {
+        return;
+    };
+    sh.expect(Mark::PromptStart);
+    sh.settle();
+    assert_eq!(
+        resume_types(&st, &bash_marker("promptvars").0),
+        Err(TypingRefusal::NoInput(Some("no-promptvars".into()))),
+        "{}",
+        sh.text()
+    );
+    sh.settle();
+    assert!(
+        !sh.marks
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|m| matches!(m, Mark::InputReply { .. }))
+    );
+}
+
 /// The note's section 6, case 9: at a nested prompt the shell refuses, whether `$Host.EnterNestedPrompt()` opened it or
 /// a breakpoint stopped at it (review Important 3).
 #[cfg(windows)]

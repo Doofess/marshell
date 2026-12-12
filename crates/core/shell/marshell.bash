@@ -158,7 +158,8 @@ __marshell_input_reply() {
 # prompt: bash's parser holds an open quote while readline's line is empty); no function named `builtin` or `cd`,
 # which Marshell's line goes past or through; no cdspell, which "corrects" a missing folder to a near one; history
 # expansion with its usual characters, so single quotes keep Marshell's words literal; and no byte waiting on the
-# terminal. Vi command mode never gets here: its keys answer no-vicmd.
+# terminal (a line the terminal holds unread: keys that came with the query key readline has already read ahead, and
+# Marshell refuses a tab typed in since its prompt itself). Vi command mode never gets here: its keys answer no-vicmd.
 __marshell_input_ready() {
     __marshell_input_why=
     if [ -n "$READLINE_LINE" ] || [ "${READLINE_POINT:-0}" -ne 0 ]; then
