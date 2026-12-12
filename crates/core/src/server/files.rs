@@ -153,13 +153,15 @@ const INSTALLED_MEMORY: Duration = Duration::from_secs(5);
 /// Empty off Windows, and when `wsl.exe` is missing, fails or is too slow (it is then ended, so a hung WSL service
 /// doesn't leave one process behind per poll), so then no share opens.
 pub(crate) fn installed_distros() -> Vec<String> {
-    remembered(&INSTALLED, &Instant::now, None, ask_installed).unwrap_or_default()
+    let wsl = source();
+    remembered(wsl.cache, &Instant::now, None, wsl.fetch).unwrap_or_default()
 }
 
 /// `installed_distros`, or None when WSL's list is unknown: `wsl.exe -l -q` is missing, failed, or didn't answer by
 /// `deadline` (5 seconds at most). For a caller that tells an unknown list from no distro (#437's `follow`).
 pub(crate) fn installed_distros_by(deadline: Instant) -> Option<Vec<String>> {
-    remembered(&INSTALLED, &Instant::now, Some(deadline), ask_installed)
+    let wsl = source();
+    remembered(wsl.cache, &Instant::now, Some(deadline), wsl.fetch)
 }
 
 /// How long `wsl.exe -l -q` may take.
@@ -169,19 +171,125 @@ const LIST_WAIT: Duration = Duration::from_secs(5);
 /// a reader with a time budget, the reference note. When the list is missing or older than `INSTALLED_MEMORY`, WSL is
 /// asked again on a thread of its own, so the next reader has it. Empty until WSL first answered.
 pub(crate) fn remembered_distros() -> Vec<String> {
-    static ASKING: AtomicBool = AtomicBool::new(false);
-    remembered_now(
-        &INSTALLED,
+    remembered_listing().unwrap_or_default()
+}
+
+/// `remembered_distros`, but None until WSL has given a list (none asked yet, or only failures so far): for a reader
+/// that must never wait and finds again later what it read before WSL answered (a restored tab's project, #503).
+pub(crate) fn remembered_listing() -> Listing {
+    let wsl = source();
+    let fetch = wsl.fetch;
+    remembered_listing_now(
+        wsl.cache,
         &Instant::now,
-        &ASKING,
-        || ask_installed(LIST_WAIT),
-        |job| drop(std::thread::spawn(job)),
+        wsl.asking,
+        move || fetch(LIST_WAIT),
+        wsl.spawn,
     )
+}
+
+/// Whether an ask of `remembered_distros` or `listed_or_asked_distros` runs on its own thread, so only one does.
+static REFRESHING: AtomicBool = AtomicBool::new(false);
+
+/// The installed distros, for a checkout's `gitdir:` or `commondir` that names a WSL share (#503): the list WSL last
+/// gave, whatever its age, as `remembered_distros` reads it, so the reader doesn't wait once WSL has answered. Until it
+/// has (a cold start, or only failures so far), the reader waits for the list as `installed_distros` does, up to 5
+/// seconds, so a worktree in an installed distro keeps its checkout. `wsl.exe -l -q` starts no distro. So a caller on
+/// an async thread goes through `spawn_blocking`, the registry finds a tab's project before it takes its lock, and
+/// restore, which must not wait, reads `remembered_listing` instead (`projects::project_now`).
+pub(crate) fn listed_or_asked_distros() -> Vec<String> {
+    let wsl = source();
+    listed_or_asked(wsl.cache, &Instant::now, wsl.asking, wsl.fetch, wsl.spawn)
+}
+
+/// Where the lists of distros come from: WSL, remembered in `INSTALLED`, or a test's fake (`fake_wsl::with`).
+struct Source {
+    cache: &'static Mutex<Option<(Instant, Listing)>>,
+    asking: &'static AtomicBool,
+    fetch: fn(Duration) -> Listing,
+    /// Runs an ask beside the readers.
+    spawn: fn(Box<dyn FnOnce() + Send>),
+}
+
+fn source() -> Source {
+    #[cfg(test)]
+    if let Some(fetch) = *fake_wsl::FETCH.lock().unwrap_or_else(|e| e.into_inner()) {
+        return Source {
+            cache: &fake_wsl::CACHE,
+            asking: &fake_wsl::ASKING,
+            fetch,
+            // Never run: one that outlived its test would fill the next test's list.
+            spawn: |_| {},
+        };
+    }
+    Source {
+        cache: &INSTALLED,
+        asking: &REFRESHING,
+        fetch: ask_installed,
+        spawn: |job| drop(std::thread::spawn(job)),
+    }
+}
+
+/// A fake WSL for the tests that reach the lists of distros through the code that uses them (#503's wiring), so no
+/// test runs `wsl.exe` or reads a share for them.
+#[cfg(test)]
+pub(crate) mod fake_wsl {
+    use super::Listing;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    /// What the fake answers for `wsl.exe -l -q`.
+    pub(crate) type Fetch = fn(Duration) -> Listing;
+
+    pub(super) static FETCH: Mutex<Option<Fetch>> = Mutex::new(None);
+    pub(super) static CACHE: Mutex<Option<(Instant, Listing)>> = Mutex::new(None);
+    pub(super) static ASKING: AtomicBool = AtomicBool::new(false);
+    /// One fake at a time: it stands in for WSL in the whole process while `with` runs.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+    /// Runs `f` with `fetch` as `wsl.exe -l -q`, from no list at all (a cold start). Any thread asks the fake meanwhile,
+    /// and only a reader that waits asks it: the asks beside the readers never run.
+    pub(crate) fn with<T>(fetch: Fetch, f: impl FnOnce() -> T) -> T {
+        struct Back;
+        impl Drop for Back {
+            fn drop(&mut self) {
+                *FETCH.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            }
+        }
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        ASKING.store(false, Ordering::SeqCst);
+        *FETCH.lock().unwrap_or_else(|e| e.into_inner()) = Some(fetch);
+        let _back = Back;
+        f()
+    }
+}
+
+/// `listed_or_asked_distros` on `cache`: `remembered_now` when the cache holds a list WSL gave, else `remembered`
+/// with the whole wait, which keeps a failed list for its 5 seconds. The checkout finder's tests run it on a cache of
+/// their own.
+pub(crate) fn listed_or_asked(
+    cache: &'static Mutex<Option<(Instant, Listing)>>,
+    now: &dyn Fn() -> Instant,
+    asking: &'static AtomicBool,
+    fetch: impl FnOnce(Duration) -> Listing + Send + 'static,
+    spawn: impl FnOnce(Box<dyn FnOnce() + Send>),
+) -> Vec<String> {
+    let answered = matches!(
+        cache.lock().unwrap_or_else(|e| e.into_inner()).as_ref(),
+        Some((_, Some(_)))
+    );
+    if answered {
+        remembered_now(cache, now, asking, move || fetch(LIST_WAIT), spawn)
+    } else {
+        remembered(cache, now, None, fetch).unwrap_or_default()
+    }
 }
 
 /// What WSL said of its installed distros: the list, or None when it is unknown (`wsl.exe -l -q` failed or was too
 /// slow).
-type Listing = Option<Vec<String>>;
+pub(crate) type Listing = Option<Vec<String>>;
 
 /// The distros WSL listed last, and when: `installed_distros` and `remembered_distros` share it.
 static INSTALLED: Mutex<Option<(Instant, Listing)>> = Mutex::new(None);
@@ -204,12 +312,23 @@ fn remembered_now<F>(
 where
     F: FnOnce() -> Listing + Send + 'static,
 {
+    remembered_listing_now(cache, now, asking, fetch, spawn).unwrap_or_default()
+}
+
+/// `remembered_now`, but None while the cache holds no list WSL gave (none yet, or only a failure).
+fn remembered_listing_now<F>(
+    cache: &'static Mutex<Option<(Instant, Listing)>>,
+    now: &dyn Fn() -> Instant,
+    asking: &'static AtomicBool,
+    fetch: F,
+    spawn: impl FnOnce(Box<dyn FnOnce() + Send>),
+) -> Listing
+where
+    F: FnOnce() -> Listing + Send + 'static,
+{
     let (list, fresh) = match cache.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-        Some((at, list)) => (
-            list.clone().unwrap_or_default(),
-            now().saturating_duration_since(*at) < INSTALLED_MEMORY,
-        ),
-        None => (Vec::new(), false),
+        Some((at, list)) => (list.clone(), now().saturating_duration_since(*at) < INSTALLED_MEMORY),
+        None => (None, false),
     };
     if !fresh && !asking.swap(true, Ordering::SeqCst) {
         spawn(Box::new(move || {
@@ -2328,6 +2447,52 @@ mod tests {
         assert_eq!(remembered_now(&CACHE, &later(60), &ASKING, renamed, spawn), ["Ubuntu"]);
         jobs.borrow_mut().pop().unwrap()();
         assert_eq!(remembered_now(&CACHE, &later(61), &ASKING, renamed, spawn), ["Debian"]);
+    }
+
+    /// #503: a checkout's pointer into a WSL share is judged against the list WSL last gave, whatever its age, and asked
+    /// for again beside the reader when old; only while WSL has never given a list does the reader wait for one, so a
+    /// worktree in a distro keeps its checkout on a cold start. A list that failed is no list: it is asked for again once
+    /// its 5 seconds have passed.
+    #[test]
+    fn a_pointer_into_wsl_waits_for_the_distro_list_only_until_wsl_first_answers() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize};
+        static CACHE: Mutex<Option<(Instant, Listing)>> = Mutex::new(None);
+        static ASKING: AtomicBool = AtomicBool::new(false);
+        static WAITED: AtomicUsize = AtomicUsize::new(0);
+        static ANSWER: Mutex<Listing> = Mutex::new(None);
+        let start = Instant::now();
+        let later = |secs| move || start + Duration::from_secs(secs);
+        let jobs: std::cell::RefCell<Vec<Box<dyn FnOnce() + Send>>> = Default::default();
+        let spawn = |job: Box<dyn FnOnce() + Send>| jobs.borrow_mut().push(job);
+        let fetch = |wait: Duration| {
+            assert_eq!(wait, LIST_WAIT);
+            WAITED.fetch_add(1, Ordering::SeqCst);
+            ANSWER.lock().unwrap().clone()
+        };
+        let answer = |list: Listing| *ANSWER.lock().unwrap() = list;
+        // WSL fails: nothing is followed, and the failure is kept for its 5 seconds.
+        assert!(listed_or_asked(&CACHE, &|| start, &ASKING, fetch, spawn).is_empty());
+        assert!(listed_or_asked(&CACHE, &later(4), &ASKING, fetch, spawn).is_empty());
+        assert_eq!(WAITED.load(Ordering::SeqCst), 1);
+        // Then it answers, and the reader waits for that answer: it has none to read.
+        answer(Some(vec!["Ubuntu".into()]));
+        assert_eq!(listed_or_asked(&CACHE, &later(6), &ASKING, fetch, spawn), ["Ubuntu"]);
+        assert_eq!(WAITED.load(Ordering::SeqCst), 2);
+        assert!(jobs.borrow().is_empty(), "the reader asked, nothing beside it");
+        // Once WSL has answered, an old list is read at once and asked for again beside the reader.
+        answer(Some(vec!["Debian".into()]));
+        assert_eq!(listed_or_asked(&CACHE, &later(60), &ASKING, fetch, spawn), ["Ubuntu"]);
+        assert_eq!(WAITED.load(Ordering::SeqCst), 2, "the reader didn't wait");
+        assert_eq!(jobs.borrow().len(), 1);
+        jobs.borrow_mut().pop().unwrap()();
+        assert_eq!(listed_or_asked(&CACHE, &later(61), &ASKING, fetch, spawn), ["Debian"]);
+        // A PC whose WSL lists no distro is answered too: no wait for it again.
+        answer(Some(Vec::new()));
+        listed_or_asked(&CACHE, &later(120), &ASKING, fetch, spawn);
+        jobs.borrow_mut().pop().unwrap()();
+        let waited = WAITED.load(Ordering::SeqCst);
+        assert!(listed_or_asked(&CACHE, &later(200), &ASKING, fetch, spawn).is_empty());
+        assert_eq!(WAITED.load(Ordering::SeqCst), waited);
     }
 
     #[test]
