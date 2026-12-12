@@ -88,6 +88,13 @@ function timeOf(ms: number): string {
 }
 
 /**
+ * Whether the checkout's origin is a GitHub repository, as the Changes panel's detection says it: the reply names the
+ * repository (every kind past "off" and a plain "none" does). False before an answer, with "Show pull requests" off (the
+ * core asks nothing then) and for an origin that is not on GitHub.
+ */
+export const connectedToGithub = (reply: GithubReply | null): boolean => reply !== null && reply.repo !== "";
+
+/**
  * What the pull request bar shows for a reply, or null for no bar. Pure: `now` (epoch ms, from the caller) only serves
  * the rate-limited line, which names the time `now + next_ms`; without it the line says "soon".
  */

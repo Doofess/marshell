@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { CiCheck } from "../../generated/CiCheck";
 import type { GithubReply } from "../../generated/GithubReply";
 import type { PullStatus } from "../../generated/PullStatus";
-import { announcementsOf, barOf, checksOf, commandOf } from "./pullModel";
+import { announcementsOf, barOf, checksOf, commandOf, connectedToGithub } from "./pullModel";
 
 const check = (name: string, state: CiCheck["state"]): CiCheck => ({ kind: "run", state, name, workflow: null, url: `https://github.com/octo-org/widgets/runs/${name}`, run_id: 1, started_ms: null, completed_ms: null });
 const pullOf = (o: Partial<PullStatus> = {}): PullStatus => ({
@@ -14,6 +14,19 @@ const replyOf = (o: Partial<GithubReply> = {}): GithubReply => ({
   on_github: true, to_push: 0, github_ahead: false, can_write: true, merge_methods: ["merge", "squash"], auto_merge_allowed: true, push: null, push_blocked: null, reason: null, next_ms: 30_000, ...o,
 });
 const withPull = (p: Partial<PullStatus> = {}, o: Partial<GithubReply> = {}) => replyOf({ pull: pullOf(p), ...o });
+
+describe("connectedToGithub", () => {
+  it("is true for every answer that names the checkout's GitHub repository, whatever else it says", () => {
+    for (const kind of ["ready", "no_gh", "signed_out", "unreachable", "not_found", "rate_limited", "default_branch", "none"] as const) {
+      expect(connectedToGithub(replyOf({ kind }))).toBe(true);
+    }
+  });
+  it("is false with no answer yet, with the setting off, and when the origin is not on GitHub", () => {
+    expect(connectedToGithub(null)).toBe(false);
+    expect(connectedToGithub(replyOf({ kind: "off", repo: "", host: "" }))).toBe(false);
+    expect(connectedToGithub(replyOf({ kind: "none", repo: "", host: "" }))).toBe(false);
+  });
+});
 
 describe("barOf", () => {
   it("reads '#182 Open · Tests: 5 passed, 1 failed'", () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { buildQuickFiles, cachedFileList, cachedFileListNow, fileListFor, folderName } from "./quickFiles";
+import { buildQuickFiles, cachedFileList, cachedFileListNow, fileListFor, folderName, forgetFileList } from "./quickFiles";
 
 const list = (root: string) => ({ root, files: ["a.ts"], truncated: false });
 
@@ -15,6 +15,16 @@ describe("cachedFileList", () => {
     t += 2000;
     await cachedFileList("a", fetch, () => t, cache);
     await cachedFileList("b", fetch, () => t, cache);
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+  it("forgets a tab's list when asked, as when the tab's directory moved, so the next ask reads the new place", async () => {
+    const fetch = vi.fn(async (tab: string) => list(`/r/${tab}`));
+    const cache = new Map();
+    await cachedFileList("a", fetch, () => 0, cache);
+    await cachedFileList("b", fetch, () => 0, cache);
+    forgetFileList("a", cache);
+    await cachedFileList("a", fetch, () => 1, cache);
+    await cachedFileList("b", fetch, () => 1, cache);
     expect(fetch).toHaveBeenCalledTimes(3);
   });
   it("does not remember a failure", async () => {

@@ -1,0 +1,65 @@
+import { describe, expect, it } from "vitest";
+import type { SessionInfo } from "../../generated/SessionInfo";
+import { currentDirOf, placeKeyOf, sshNameOf, typedAgentOf } from "./place";
+
+const info = (patch: Partial<SessionInfo> = {}): SessionInfo =>
+  ({ tab_id: "t1", name: "one", agent: null, profile_id: "p", cwd: "C:\\dev\\app", project: "C:\\dev\\app", subfolder: "", state: { kind: "running" }, ...patch }) as unknown as SessionInfo;
+
+describe("currentDirOf", () => {
+  it("is the current directory the core reports, exactly as reported", () => {
+    expect(currentDirOf(info({ current_dir: "/mnt/c/dev/app" }))).toBe("/mnt/c/dev/app");
+  });
+  it("is the launch directory while the core has none, and for a core from before it", () => {
+    expect(currentDirOf(info())).toBe("C:\\dev\\app");
+    expect(currentDirOf(info({ current_dir: "" }))).toBe("C:\\dev\\app");
+  });
+});
+
+describe("sshNameOf", () => {
+  it("names user@host, the host alone, or says another machine", () => {
+    expect(sshNameOf({ target: { user: "me", host: "box" } })).toBe("me@box");
+    expect(sshNameOf({ target: { host: "box" } })).toBe("box");
+    expect(sshNameOf({})).toBe("another machine");
+  });
+});
+
+describe("placeKeyOf", () => {
+  it("changes when the current directory changes, and only then", () => {
+    const a = placeKeyOf(info({ current_dir: "C:\\dev\\app" }));
+    expect(placeKeyOf(info({ current_dir: "C:\\dev\\app", name: "renamed", state: { kind: "running" } }))).toBe(a);
+    expect(placeKeyOf(info({ current_dir: "C:\\dev\\other" }))).not.toBe(a);
+  });
+  it("reads the launch directory as the current one until the core reports another", () => {
+    expect(placeKeyOf(info())).toBe(placeKeyOf(info({ current_dir: "C:\\dev\\app" })));
+  });
+  it("changes when ssh starts, when its target changes and when it ends, but not when the remote directory moves", () => {
+    const local = placeKeyOf(info());
+    const box = placeKeyOf(info({ ssh: { target: { user: "me", host: "box" } } }));
+    expect(box).not.toBe(local);
+    expect(placeKeyOf(info({ ssh: { target: { user: "me", host: "other" } } }))).not.toBe(box);
+    expect(placeKeyOf(info({ ssh: { target: { user: "me", host: "box" }, directory: "/srv" } }))).toBe(box);
+    expect(placeKeyOf(info())).toBe(local);
+  });
+  it("is null with no tab", () => {
+    expect(placeKeyOf(undefined)).toBeNull();
+  });
+});
+
+describe("typedAgentOf", () => {
+  it("is the harness running now, never the one the tab was launched as", () => {
+    expect(typedAgentOf(info({ agent: "claude" }))).toBeNull();
+    expect(typedAgentOf(info({ agent: "claude", harness: "codex" }))).toBe("codex");
+    expect(typedAgentOf(info({ agent: null, harness: "claude" }))).toBe("claude");
+  });
+  it("is null for a tab that is back at its shell, or whose process ended", () => {
+    expect(typedAgentOf(info({ agent: "claude" }))).toBeNull();
+    expect(typedAgentOf(info({ harness: "claude", state: { kind: "ended" } }))).toBeNull();
+  });
+  it("is null for a recognised harness, which the core answers with a copy and never types into", () => {
+    expect(typedAgentOf(info({ harness: "aider" }))).toBeNull();
+    expect(typedAgentOf(info({ agent: "grok", harness: "grok" }))).toBeNull();
+  });
+  it("is null with no tab", () => {
+    expect(typedAgentOf(undefined)).toBeNull();
+  });
+});

@@ -4,6 +4,7 @@ import type { Endpoint } from "../../generated/Endpoint";
 const ep: Endpoint = { port: 7, token: "t", platform: "windows" };
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn().mockResolvedValue({ port: 7, token: "t", platform: "windows" }) }));
 
+import { NO_FOLDER_LINE } from "./noFolder";
 import { listTree, searchFiles } from "./filesApi";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -21,9 +22,14 @@ describe("listTree", () => {
     expect(init.method).toBe("POST");
     expect(JSON.parse(init.body)).toEqual({ dirs: asks });
   });
-  it("answers no-folder on a 404", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("none", { status: 404 })));
-    expect(await listTree("t", [])).toBe("no-folder");
+  it("answers no-folder on a 404, with the core's sentence as it came", async () => {
+    const sentence = "This terminal is on me@box over SSH, so Files doesn't show its files.";
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(sentence, { status: 404 })));
+    expect(await listTree("t", [])).toEqual({ kind: "no-folder", sentence });
+  });
+  it("says the plain no-folder line when a 404 carries no sentence", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("", { status: 404 })));
+    expect(await listTree("t", [])).toEqual({ kind: "no-folder", sentence: NO_FOLDER_LINE });
   });
   it("throws on another error", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("boom", { status: 500 })));
@@ -42,8 +48,8 @@ describe("searchFiles", () => {
     expect(JSON.parse(init.body)).toEqual({ q: "a b" });
     expect(init.signal).toBe(ctl.signal);
   });
-  it("answers no-folder on a 404", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("none", { status: 404 })));
-    expect(await searchFiles("t", "ab", new AbortController().signal)).toBe("no-folder");
+  it("answers no-folder on a 404, with the core's sentence as it came", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("C:\\gone no longer exists.", { status: 404 })));
+    expect(await searchFiles("t", "ab", new AbortController().signal)).toEqual({ kind: "no-folder", sentence: "C:\\gone no longer exists." });
   });
 });

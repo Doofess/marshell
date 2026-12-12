@@ -7,7 +7,7 @@ import { type TreeMove, type TreeRow, typeAhead, treeKey } from "./treeModel";
 import "./FileTree.css";
 
 /** What the tree and the Changes panel say when there is no folder to show. */
-export const NO_FOLDER_LINE = "There is no folder the tree can show.";
+export { NO_FOLDER_LINE } from "./noFolder";
 
 /** A row is 24 px tall; FileTree.css says the same. */
 const ROW = 24;
@@ -96,7 +96,8 @@ function RowName({ row }: { row: TreeRow }) {
 export function FileTree(p: {
   rows: TreeRow[];
   rootName: string;
-  noFolder: boolean;
+  /** The core's sentence for a tab with no folder to show, drawn in place of the tree; null while there is one. */
+  noFolder: string | null;
   selectedPath: string | null;
   focusedPath: string | null;
   rtl: boolean;
@@ -148,10 +149,10 @@ export function FileTree(p: {
     }
   }, [p.focusedPath, found]);
 
-  if (p.noFolder) {
+  if (p.noFolder !== null) {
     return (
       <div className="file-tree file-tree--none">
-        <p className="file-tree__none">{NO_FOLDER_LINE}</p>
+        <p className="file-tree__none">{p.noFolder}</p>
       </div>
     );
   }

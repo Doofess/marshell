@@ -26,6 +26,11 @@ export function cachedFileList(tab: string, fetch: (tab: string) => Promise<File
   return list;
 }
 
+/** Drops the tab's cached list: its directory moved, so the list read for the old place is not the new one's. */
+export function forgetFileList(tab: string, cache: Map<string, Entry> = shared): void {
+  cache.delete(tab);
+}
+
 /** The session's file list for the tree's `root`: a list cached for another root, from before the shell moved, is fetched again. */
 export async function fileListFor(tab: string, root: string | null, fetch: (tab: string) => Promise<FileList> = listFiles, now: () => number = Date.now, cache: Map<string, Entry> = shared): Promise<FileList> {
   const list = await cachedFileList(tab, fetch, now, cache);

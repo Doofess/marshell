@@ -19,7 +19,7 @@ const row = (over: Partial<TreeRow>): TreeRow => ({
 const noop = () => {};
 const render = (rows: TreeRow[], over: Partial<Parameters<typeof FileTree>[0]> = {}) =>
   renderToStaticMarkup(
-    <FileTree rows={rows} rootName="Airport" noFolder={false} selectedPath={null} focusedPath={null} rtl={false} onMove={noop} onFocusRow={noop} onMenu={noop} onDoubleOpen={noop} {...over} />,
+    <FileTree rows={rows} rootName="Airport" noFolder={null} selectedPath={null} focusedPath={null} rtl={false} onMove={noop} onFocusRow={noop} onMenu={noop} onDoubleOpen={noop} {...over} />,
   );
 
 describe("FileTree", () => {
@@ -93,9 +93,10 @@ describe("FileTree", () => {
     expect(out).toContain('aria-disabled="true"');
   });
 
-  it("no folder reads There is no folder the tree can show.", () => {
-    const out = render([], { noFolder: true });
-    expect(out).toContain("There is no folder the tree can show.");
+  it("no folder reads the core's sentence exactly, in place of the tree", () => {
+    const out = render([], { noFolder: "This terminal is on me@box over SSH, so Files doesn't show its files." });
+    expect(out).toContain("This terminal is on me@box over SSH, so Files doesn&#x27;t show its files.");
+    expect(out).not.toContain("There is no folder the tree can show.");
     expect(out).not.toContain('role="tree"');
   });
 

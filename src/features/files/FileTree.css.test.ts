@@ -32,6 +32,9 @@ describe("FileTree.css", () => {
   it("has no hex colour", () => {
     expect(css).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
   });
+  it("the no-folder sentence breaks inside a long path, so a path shown exactly is never cut off", () => {
+    expect(rule(".file-tree__none")).toContain("overflow-wrap: anywhere");
+  });
   it("rows are 24 px and the tree draws no scrollbar", () => {
     expect(rule(".file-tree__row")).toContain("block-size: 24px");
     const tree = rule(".file-tree");
