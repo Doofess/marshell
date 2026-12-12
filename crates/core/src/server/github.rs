@@ -11,7 +11,6 @@ use super::attachments::effective_agent;
 use super::changes::{CancelOnDrop, agent_ready, changes_target, type_in, with_bases};
 use super::files::row_of;
 use super::place::place_of;
-use super::sessions::cannot_resume;
 use crate::changes::{CHECK_BUDGET, ChangesError, Check, READ_BUDGET, Target, uncommitted_files};
 use crate::gitbox::refs;
 use crate::github::actions::{self, NOT_THIS_THREAD, Rejection};
@@ -1056,17 +1055,16 @@ pub async fn ask_agent(State(st): State<AppState>, Path(tab): Path<String>, Json
     let Some(session) = session else {
         return (StatusCode::NOT_FOUND, "There is no such terminal.").into_response();
     };
-    // The same 409 reasons as /review. The text is built at once after, so the session has no time to change.
-    if let Err(reason) = agent_ready(&st, &tab, &row, &session).await {
-        return cannot_resume(reason);
-    }
-    // A recognised harness's menus are out of Marshell's sight, and one may take the text as its answer (#464, #508).
-    if let Some(refused) = super::attachments::refuse_recognised(&st, &tab, &session).await {
-        return refused;
+    // The same 409 reasons as /review, a recognised harness in front among them (#464, #508). The tab is judged after
+    // every read (#510), and the text is built and typed at once after, with no await between.
+    if let Err(refused) = agent_ready(&st, &tab, &row, &session).await {
+        return *refused;
     }
     match typed_text(&req, &context) {
         Ok(text) => {
-            type_in(&st, &tab, &session, text.clone().into_bytes());
+            if !type_in(&st, &tab, &session, text.clone().into_bytes()) {
+                return super::sessions::cannot_resume("waiting");
+            }
             Json(AskReply {
                 form: AskForm::Typed,
                 text,

@@ -562,6 +562,16 @@ fn shell_with_claude_in_front(
     mode: &str,
     read: marshell_core::server::ForegroundReader,
 ) -> (tokio::runtime::Runtime, axum::Router, String, PathBuf) {
+    let (rt, _state, app, tab, log) = shell_with_claude_and_state(dir, mode, read);
+    (rt, app, tab, log)
+}
+
+/// `shell_with_claude_in_front`, with the state too.
+fn shell_with_claude_and_state(
+    dir: &Path,
+    mode: &str,
+    read: marshell_core::server::ForegroundReader,
+) -> (tokio::runtime::Runtime, AppState, axum::Router, String, PathBuf) {
     let state = capture_state(dir, mode, ShellFamily::Posix, &[], windir_conf).with_foreground_reader(read);
     let app = router(state.clone());
     let rt = tokio::runtime::Runtime::new().unwrap();
@@ -577,7 +587,7 @@ fn shell_with_claude_in_front(
         }),
     );
     assert_eq!(state.registry().row(&tab).unwrap().harness.as_deref(), Some("claude"));
-    (rt, app, tab, log)
+    (rt, state, app, tab, log)
 }
 
 /// What #464's seam answers a request to type into Grok Build.
@@ -645,6 +655,106 @@ fn comments_by_file_never_type_into_a_recognised_harness_a_fresh_read_finds_in_f
             PathBuf::from(reply["path"].as_str().unwrap()).display()
         );
         assert_eq!(common::typed(&log, want.len()).await, want.as_bytes());
+    });
+}
+
+static HOLD_IN_REVIEW: common::HoldOnRead = common::HoldOnRead::new();
+fn hold_in_review(_: &marshell_core::agents::manifest::Agents, _: &Session) -> Option<Option<String>> {
+    HOLD_IN_REVIEW.read()
+}
+static HOLD_IN_COMMENTS: common::HoldOnRead = common::HoldOnRead::new();
+fn hold_in_comments(_: &marshell_core::agents::manifest::Agents, _: &Session) -> Option<Option<String>> {
+    HOLD_IN_COMMENTS.read()
+}
+static HOLD_IN_FILE_COMMENTS: common::HoldOnRead = common::HoldOnRead::new();
+fn hold_in_file_comments(_: &marshell_core::agents::manifest::Agents, _: &Session) -> Option<Option<String>> {
+    HOLD_IN_FILE_COMMENTS.read()
+}
+
+/// The comments files in the tab's attachments folder, the temp file included.
+fn comments_files(home: &Path, tab: &str) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(home.join("attachments").join(tab)) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|name| name.contains("comments-"))
+        .collect()
+}
+
+/// #510: a permission request held while the review route reads the tab's processes is never released by the review
+/// request typed behind it: the route answers that the tab is waiting, types nothing, and the request stays held.
+#[test]
+fn review_never_releases_a_request_held_while_the_tab_is_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (rt, state, app, tab, log) = shell_with_claude_and_state(tmp.path(), "capture-input", hold_in_review);
+    rt.block_on(async {
+        HOLD_IN_REVIEW.arm(&state, &tab, 1);
+        let res = review(&app, &tab, serde_json::json!({ "base": null })).await;
+        assert_eq!(refusal_of(res).await, (StatusCode::CONFLICT, "waiting".into()));
+        assert!(nothing_typed(&log).await, "the review request reached the program");
+        assert!(HOLD_IN_REVIEW.still_held(), "the held request was released");
+    });
+}
+
+/// #510, as above for review comments pasted into the prompt.
+#[test]
+fn comments_never_release_a_request_held_while_the_tab_is_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (rt, state, app, tab, log) = shell_with_claude_and_state(tmp.path(), "capture-input", hold_in_comments);
+    rt.block_on(async {
+        HOLD_IN_COMMENTS.arm(&state, &tab, 1);
+        let res = comments(&app, &tab, "1").await;
+        assert_eq!(refusal_of(res).await, (StatusCode::CONFLICT, "waiting".into()));
+        assert!(nothing_typed(&log).await, "the comments reached the program");
+        assert!(HOLD_IN_COMMENTS.still_held(), "the held request was released");
+    });
+}
+
+/// #510, as above for the comments that go by file, with the request held while the tab is read again once the file
+/// is written: nothing is typed, the request stays held, and the file is removed.
+#[test]
+fn comments_by_file_never_release_a_request_held_while_the_file_is_written() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (rt, state, app, tab, log) =
+        shell_with_claude_and_state(tmp.path(), "capture-input-plain", hold_in_file_comments);
+    rt.block_on(async {
+        HOLD_IN_FILE_COMMENTS.arm(&state, &tab, 2);
+        let res = comments(&app, &tab, "1").await;
+        assert_eq!(refusal_of(res).await, (StatusCode::CONFLICT, "waiting".into()));
+        assert!(nothing_typed(&log).await, "the line reached the program");
+        assert!(HOLD_IN_FILE_COMMENTS.still_held(), "the held request was released");
+        assert_eq!(comments_files(&tmp.path().join("home"), &tab), Vec::<String>::new());
+    });
+}
+
+/// How many times the tab's processes were read for `comments_by_file_refused_after_the_file_is_written_leave_no_file`.
+static FILE_COMMENTS_READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Nothing in front on the first read, Grok Build from the second on: the person typed `grok` while the file was
+/// written.
+fn grok_from_the_second_read(_: &marshell_core::agents::manifest::Agents, _: &Session) -> Option<Option<String>> {
+    let call = FILE_COMMENTS_READS.fetch_add(1, Ordering::SeqCst) + 1;
+    Some((call >= 2).then(|| "grok".into()))
+}
+
+/// #510: the comments that go by file are judged again once the file is written. A recognised harness that came to the
+/// front meanwhile is refused, nothing is typed, and the file written for it is removed.
+#[test]
+fn comments_by_file_refused_after_the_file_is_written_leave_no_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (rt, app, tab, log) = shell_with_claude_in_front(tmp.path(), "capture-input-plain", grok_from_the_second_read);
+    rt.block_on(async {
+        FILE_COMMENTS_READS.store(0, Ordering::SeqCst);
+        let res = comments(&app, &tab, "1").await;
+        assert_eq!(refusal_of(res).await, (StatusCode::CONFLICT, GROK_REFUSAL.into()));
+        assert_eq!(
+            FILE_COMMENTS_READS.load(Ordering::SeqCst),
+            2,
+            "the tab wasn't read again"
+        );
+        assert!(nothing_typed(&log).await, "the line reached the program");
+        assert_eq!(comments_files(&tmp.path().join("home"), &tab), Vec::<String>::new());
     });
 }
 
