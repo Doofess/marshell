@@ -33,6 +33,57 @@ fn as_windows(distro: Option<&str>, path: &str) -> Option<String> {
     }
 }
 
+/// Claude Code's name for the project folder `dir`: every character but an ASCII letter or digit becomes `-`, so
+/// `C:\Users\x` is `C--Users-x` (`docs/research/2026-12-09-resume-folder-450.md`, section 1).
+fn claude_project_name(dir: &str) -> String {
+    dir.chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect()
+}
+
+/// The folder Claude Code's conversation is filed under (the owner's ruling 48): `cwd`, the folder a hook reported, or
+/// the nearest folder above it whose project name is the name of the folder that holds `transcript`. Claude Code's
+/// Bash tool may have `cd`'d into a subfolder, and `/cd` refiles the transcript under the folder it moved to. None when
+/// no folder on the way matches: Claude Code went outside its project, the name was cut for its length, or
+/// `CLAUDE_CODE_PROJECT_DIR_NAME` renamed it. Both paths as the harness wrote them; reads the text only.
+fn claude_project_dir(cwd: &str, transcript: &str) -> Option<String> {
+    let filed_under = Path::new(transcript).parent()?.file_name()?.to_str()?;
+    Path::new(cwd)
+        .ancestors()
+        .filter_map(|dir| dir.to_str())
+        .filter(|dir| !dir.is_empty())
+        .find(|dir| claude_project_name(dir) == filed_under)
+        .map(str::to_string)
+}
+
+/// How much of a file's first line `first_line` reads: a Codex `session_meta` line carries the instructions, which run
+/// to tens of KB.
+const FIRST_LINE_CAP: u64 = 4 << 20;
+
+/// The first line of the file at `path`, read up to `FIRST_LINE_CAP`. None when it can't be read or has no line.
+fn first_line(path: &Path) -> Option<String> {
+    use std::io::{BufRead, Read};
+    let file = std::fs::File::open(path).ok()?;
+    let mut line = String::new();
+    std::io::BufReader::new(file.take(FIRST_LINE_CAP))
+        .read_line(&mut line)
+        .ok()?;
+    let line = line.trim_end_matches(['\r', '\n']);
+    (!line.is_empty()).then(|| line.to_string())
+}
+
+/// The file at `path`, when it holds at most `cap` bytes.
+fn read_capped(path: &Path, cap: u64) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(cap + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() as u64 <= cap).then_some(bytes)
+}
+
 #[derive(Debug)]
 pub enum BookmarkRefusal {
     NothingYet,
@@ -241,9 +292,14 @@ impl History {
         let text = |key: &str| body.get(key).and_then(Value::as_str);
         // Only the fields below are read from an agy body: its `lastUserInput` is the person's own text.
         let (event, session_id, transcript_path, cwd) = if antigravity {
-            // agy's body has no event name; the bridge adds it from `--event`. The folder is the tab's: agy's
-            // `workspacePaths` is always empty. A tab the registry doesn't know has no folder, so no link.
-            let cwd = self.registry.as_ref()?.cwd_of_tab(tab_id)?;
+            // agy's body has no event name; the bridge adds it from `--event`. agy's `workspacePaths` is always empty, so
+            // the folder is the tab's: its current directory as this hook comes, else where it started (the owner's
+            // ruling 50). A tab the registry doesn't know has no folder, so no link.
+            let registry = self.registry.as_ref()?;
+            let current = registry
+                .current_dir(tab_id)
+                .filter(|dir| distro.is_some() || !dir.starts_with('/'));
+            let cwd = current.or_else(|| registry.cwd_of_tab(tab_id))?;
             (
                 text("hook_event_name")?,
                 text("conversationId")?,
@@ -258,6 +314,16 @@ impl History {
                 text("cwd")?.to_string(),
             )
         };
+        // The conversation's own folder, where its Resume starts (the owner's ruling 48), when the harness's own files
+        // say it; None keeps the folder recorded before (ruling 51). Claude Code's is read from the paths as the harness
+        // wrote them, before they are made Windows paths: a WSL Claude Code names its project after the Linux path.
+        // A `SessionStart` that resumes may name a transcript that doesn't exist, under the folder it was started in,
+        // so neither its path nor its folder is taken (ruling 48).
+        let resumed_start = !by_first_event && event == "SessionStart" && text("source") == Some("resume");
+        let own_folder = match agent {
+            "claude" if !resumed_start => claude_project_dir(&cwd, transcript_path),
+            _ => None,
+        };
         let (transcript_path, cwd) = (as_windows(distro, transcript_path)?, as_windows(distro, &cwd)?);
         let allowed = if by_first_event {
             sidecar_allowed_in(agent, &transcript_path, session_id, distro)
@@ -267,6 +333,12 @@ impl History {
         if !allowed {
             return None;
         }
+        let own_folder = match agent {
+            "claude" => own_folder.and_then(|dir| as_windows(distro, &dir)),
+            // Read before the locks are taken: the rollout's first line, or agy's cache, on the disk or a distro's share.
+            "codex" => self.rollout_folder(&transcript_path, session_id, distro),
+            _ => self.antigravity_folder(&transcript_path, session_id, distro),
+        };
         let mut state = self.marks.lock().unwrap();
         if event == "UserPromptSubmit" && !by_first_event {
             state.prompted.insert(session_id.to_string());
@@ -280,6 +352,14 @@ impl History {
                 tracing::warn!("history index read failed: {err:#}");
                 return None;
             }
+        };
+        // The folder and the transcript recorded before, by any tab: what stays when this event can't say better.
+        let recorded = row.as_ref().map(|row| (row.cwd.clone(), row.transcript_path.clone()));
+        let (cwd, transcript_path) = match (own_folder, recorded) {
+            (_, Some((cwd, transcript))) if resumed_start => (cwd, transcript),
+            (Some(own), _) => (own, transcript_path),
+            (None, Some((cwd, _))) if !cwd.is_empty() => (cwd, transcript_path),
+            (None, _) => (cwd, transcript_path),
         };
         // An imported rollout has a row with no tab: the link keeps its start.
         let imported = row
@@ -373,6 +453,50 @@ impl History {
             }
         }
         ends_turn.then_some(meta)
+    }
+
+    /// `path`, a path a hook reported, as the file guard lets it be read (ADR 0008, `follow::follow`): a link on its way
+    /// to a network location, or a distro that isn't running, reads nothing. Blocking.
+    fn readable(&self, path: &Path) -> Option<std::path::PathBuf> {
+        let running = self.running_distros;
+        let runs_now = |distro: &str, by: Instant| running(by).iter().any(|name| name.eq_ignore_ascii_case(distro));
+        let deadline = Instant::now() + super::follow::SHORT_WAIT;
+        super::follow::follow(path, &self.links, deadline, super::follow::Caller::Quiet(&runs_now)).ok()
+    }
+
+    /// Codex's conversation folder (the owner's ruling 48): `session_meta.payload.cwd`, from the first line of the
+    /// rollout at `transcript`, when that line is this thread's. Fixed for the thread: Codex's `/cd` starts a new one.
+    /// None while the rollout isn't written, for a compressed one, or when the line names another thread. Blocking.
+    fn rollout_folder(&self, transcript: &str, session_id: &str, distro: Option<&str>) -> Option<String> {
+        if transcript.ends_with(".zst") {
+            return None;
+        }
+        let line = first_line(&self.readable(Path::new(transcript))?)?;
+        let meta = crate::agents::codex::rollout::meta(&line)?;
+        if meta.id != session_id || meta.cwd.is_empty() {
+            return None;
+        }
+        as_windows(distro, &meta.cwd)
+    }
+
+    /// Antigravity's conversation folder (the owner's ruling 50): the one workspace `antigravity-cli/cache/
+    /// last_conversations.json` maps to this conversation, beside the `brain` folder its transcript is under. None when
+    /// the cache is missing, can't be read, or maps the conversation to no folder or to more than one. Blocking.
+    fn antigravity_folder(&self, transcript: &str, session_id: &str, distro: Option<&str>) -> Option<String> {
+        let root = Path::new(transcript)
+            .ancestors()
+            .find(|dir| dir.file_name().is_some_and(|name| name == "antigravity-cli"))?;
+        let cache = self.readable(&root.join("cache").join("last_conversations.json"))?;
+        let doc: Value = serde_json::from_slice(&read_capped(&cache, FIRST_LINE_CAP)?).ok()?;
+        let mut folders = doc
+            .as_object()?
+            .iter()
+            .filter(|(_, id)| id.as_str() == Some(session_id))
+            .map(|(folder, _)| folder.as_str());
+        match (folders.next(), folders.next()) {
+            (Some(folder), None) if !folder.is_empty() => as_windows(distro, folder),
+            _ => None,
+        }
     }
 
     /// The tab's most recent session, if the index knows one.

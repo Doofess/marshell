@@ -194,7 +194,7 @@ fn command_of(st: &AppState, plan: &Plan) -> Result<ResumeCommand, String> {
         &plan.agent,
         Program::of_command(&word),
         plan.mode,
-        plan.resume.target(),
+        plan.resume.target_in(&plan.cwd),
     )?;
     let command = one_line(profile.family, &plan.cwd, &line)?;
     let form = match plan.resume {

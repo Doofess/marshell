@@ -694,8 +694,11 @@ impl Entry {
                     in_turn: false,
                 },
             };
+            // Kept under the row's harness: an own agent's, whose program's hooks report for it (#410, the owner's ruling
+            // of 2026-12-11), is read back under the own agent's id.
             if let Some(dir) = dir {
-                self.harness_dir = Some((agent.to_string(), dir.to_string()));
+                let by = self.info.harness.clone().unwrap_or_else(|| agent.to_string());
+                self.harness_dir = Some((by, dir.to_string()));
             }
             self.harness_session = Some(HarnessSession {
                 id: followed.id.or_else(|| session_id.map(str::to_string)),
@@ -1495,6 +1498,13 @@ impl Registry {
     /// already, and runs what it was launched as. Until now a Restart or Resume kept the old process's directory and
     /// harness, so a start that fails loses nothing. Broadcasts on a change.
     pub fn process_started(&self, tab_id: &str, generation: u64) {
+        self.process_started_in(tab_id, generation, None);
+    }
+
+    /// `process_started`, for a process started in `dir` (as the row records it) rather than the launch directory: a
+    /// Resume starts a harness in its conversation's own folder and a shell in its last current directory (#410). The
+    /// launch directory stays.
+    pub fn process_started_in(&self, tab_id: &str, generation: u64, dir: Option<&str>) {
         let mut state = self.state.lock().unwrap();
         let Some(entry) = state.open.iter_mut().find(|e| e.info.tab_id == tab_id) else {
             return;
@@ -1509,8 +1519,7 @@ impl Registry {
         let mut changed = entry.follow_harness();
         if entry.dir_generation != Some(generation) {
             entry.dir_generation = Some(generation);
-            let launch = entry.spec.cwd.clone();
-            entry.shell_dir = launch;
+            entry.shell_dir = dir.map_or_else(|| entry.spec.cwd.clone(), str::to_string);
         }
         changed |= entry.follow_dir();
         if changed {
@@ -1688,6 +1697,17 @@ impl Registry {
     /// only one succeeds. Returns how to start it, the state it had (for `set_state` if the start
     /// fails) and the generation of the process to start.
     pub fn begin_resume(&self, tab_id: &str) -> Result<(Relaunch, SessionState, u64), ResumeRefusal> {
+        self.begin_resume_starting(tab_id, true)
+    }
+
+    /// `begin_resume`, where `launched` says whether the new process runs what the tab was launched as. A launched
+    /// harness's tab whose harness had returned to its shell when it stopped starts its shell (#410): it is a shell row
+    /// from the start, as it was when it stopped.
+    pub fn begin_resume_starting(
+        &self,
+        tab_id: &str,
+        launched: bool,
+    ) -> Result<(Relaunch, SessionState, u64), ResumeRefusal> {
         let mut state = self.state.lock().unwrap();
         let generation = state.next_generation();
         let entry = state
@@ -1719,8 +1739,8 @@ impl Registry {
         // that ran in it, which Resume reads.
         entry.generation = generation;
         entry.session_started = false;
-        // The new process starts its harness again.
-        entry.harness_exited = false;
+        // The new process starts its harness again, unless it starts the shell alone.
+        entry.harness_exited = !launched;
         // A new process has no turns, and no Mark unread hold.
         entry.info.turns = Default::default();
         entry.turn_state = Default::default();
@@ -4664,6 +4684,29 @@ mod tests {
         assert_eq!(reg.harness_dir("l", "claude").as_deref(), Some("C:/work/wt/sub"));
         reg.process_started("l", second);
         assert_eq!(reg.harness_dir("l", "claude"), None);
+    }
+
+    /// #410: a Resume starts its process where the plan says (a harness in its conversation's folder, a shell in its last
+    /// current directory), and the tab is there from the start; its launch directory never changes. A launched
+    /// harness's tab whose harness had returned to its shell starts as a shell row.
+    #[test]
+    fn a_resume_starts_where_it_is_told_and_a_shell_start_names_no_harness() {
+        let reg = Registry::new();
+        let launched = Relaunch {
+            agent: Some("claude".into()),
+            ..relaunch("L")
+        };
+        let first = reg.reserve("l", launched);
+        reg.set_harness_exited("l", first);
+        reg.mark_exited("l", first, 0);
+        let (_, second, generation) = reg.begin_resume_starting("l", false).unwrap();
+        assert_ne!(second, SessionState::Running);
+        reg.process_started_in("l", generation, Some("C:/work/sub"));
+        let resumed = row(&reg, "l");
+        assert_eq!(resumed.current_dir.as_deref(), Some("C:/work/sub"));
+        assert_eq!(resumed.cwd, "C:/work");
+        assert_eq!(resumed.harness, None, "{resumed:?}");
+        assert_eq!(reg.harness_running("l"), Some(false));
     }
 
     /// A tab launched as a harness runs it, under its name, until it returns to its shell; then the tab is a shell tab like

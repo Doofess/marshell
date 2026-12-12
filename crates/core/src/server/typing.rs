@@ -534,6 +534,29 @@ impl Typist {
     }
 }
 
+/// The plan the Resume bar shows for the live tab `info` (`resume_plan::resume_plan`, #410): the line Resume (b) types,
+/// while "Allow Marshell to Input" is on and the tab's launched harness has returned to its shell; else why Resume has
+/// nothing to start. The line is built as `resume_live` builds it, so the bar shows what is typed.
+pub(super) async fn typed_plan(
+    st: &AppState,
+    info: &SessionInfo,
+) -> Result<marshell_protocol::api::ResumePlan, String> {
+    use marshell_protocol::api::{ResumePlan, ResumeStart};
+    let allows = crate::settings::allows_input(&st.0.settings.lock().unwrap());
+    if !allows || st.registry().harness_running(&info.tab_id) != Some(false) {
+        return Err("It is already running.".into());
+    }
+    let line = resume_line(st, info).await.map_err(|refusal| refusal.text())?;
+    Ok(ResumePlan {
+        start: ResumeStart::Types {
+            harness: info.agent.clone().unwrap_or_default(),
+            line,
+        },
+        directory: None,
+        gone: None,
+    })
+}
+
 /// Why Resume (b) has no folder when the harness never reported one.
 const NO_HARNESS_DIR: &str = "Its harness never said which folder it worked in, so Marshell can't tell where its \
                               conversation is.";

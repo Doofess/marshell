@@ -37,6 +37,7 @@ mod projects;
 mod pty_ws;
 mod references;
 pub(crate) mod reports;
+mod resume_plan;
 mod save;
 mod screenshots;
 mod scripts;
@@ -1898,6 +1899,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/sessions/{tab}/open", post(opens::open))
         .route("/v1/pane/opens/done", post(opens::done))
         .route("/v1/sessions/{tab}/resume-command", get(outside::tab_resume_command))
+        .route("/v1/sessions/{tab}/resume-plan", get(resume_plan::resume_plan))
         .route("/v1/sessions/{tab}/open-outside", post(outside::tab_open_outside))
         .route("/v1/sessions/{tab}/recording", get(sessions::recording))
         .route("/v1/sessions/{tab}/peek", get(sessions::peek))

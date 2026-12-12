@@ -113,18 +113,16 @@ async fn until(what: &str, done: impl Fn() -> bool) {
     }
 }
 
-fn saved_tab_ids(home: &Path) -> Vec<String> {
+/// The tab layout.json saves, if it saves it.
+fn saved_tab(home: &Path, tab: &str) -> Option<serde_json::Value> {
     std::fs::read(home.join("layout.json"))
         .ok()
         .and_then(|text| serde_json::from_slice::<serde_json::Value>(&text).ok())
         .and_then(|doc| {
-            doc["tabs"].as_array().map(|tabs| {
-                tabs.iter()
-                    .filter_map(|t| t["tab_id"].as_str().map(String::from))
-                    .collect()
-            })
+            doc["tabs"]
+                .as_array()
+                .and_then(|tabs| tabs.iter().find(|t| t["tab_id"] == tab).cloned())
         })
-        .unwrap_or_default()
 }
 
 /// Opens one tab with `create`, lets Claude Code start in it in `work`, then cuts the power: the process is killed
@@ -139,12 +137,27 @@ async fn run_then_crash(home: &Path, work: &Path, create: serde_json::Value) -> 
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
     let tab = json_of(res).await["tab_id"].as_str().unwrap().to_string();
+    // The foreground watcher names a Claude Code it sees in front of the shell (#406); no test may run a program named
+    // like it (SCOPE.md), and this stand-in shell sends no Executed mark, so a hook alone can't name it (#478). The
+    // watcher's naming is stood in for by the report a tab the watcher can't read takes (a WSL tab's), before the hook.
+    first.registry().report_harness(
+        tab.as_str(),
+        marshell_core::registry::HarnessReport::Running {
+            agent: "claude",
+            session_id: Some(SESSION),
+            dir: Some(&work.to_string_lossy()),
+        },
+    );
     session_start(&app, &tab, work).await;
     until("the history index knows the tab's conversation", || {
         first.history().latest_for_tab(&tab).is_some()
     })
     .await;
-    until("layout.json lists the tab", || saved_tab_ids(home).contains(&tab)).await;
+    // #410: the harness running in the tab is saved with it, so the crash comes only once it is.
+    until("layout.json saves the tab with Claude Code running in it", || {
+        saved_tab(home, &tab).is_some_and(|saved| saved["harness"] == "claude")
+    })
+    .await;
     if let Some(session) = first.remove_session(&tab) {
         session.force_kill();
     }
@@ -206,13 +219,13 @@ async fn a_tab_launched_as_the_harness_resumes_its_conversation_in_its_folder_af
         screen.contains(&format!("claude --resume {SESSION}")),
         "Resume didn't run the harness's resume: {screen:?}"
     );
+    assert_eq!(after["current_dir"], work.path().to_string_lossy().as_ref(), "{after}");
     assert_eq!(after["cwd"], work.path().to_string_lossy().as_ref(), "{after}");
 }
 
-// #391 red repro: a plain shell tab started in the home folder, in which the person ran Claude Code in a project,
-// comes back after a crash as the plain shell in the home folder. Remove the ignore with the fix.
-/// (b) A plain shell tab started in the home folder; the person runs Claude Code in the project inside it.
-#[ignore = "#391 red repro"]
+/// (b) A plain shell tab started in the home folder; the person runs Claude Code in the project inside it. The
+/// resumed tab is in the project from the start, and its launch directory (`cwd`, which never changes) stays the home
+/// folder (#410; the repro of 2026-12-08 asserted `cwd`, from before #405 split the two).
 #[tokio::test]
 async fn a_shell_tab_that_ran_the_harness_resumes_its_conversation_in_its_folder_after_a_crash() {
     let home = tempfile::tempdir().unwrap();
@@ -225,12 +238,13 @@ async fn a_shell_tab_that_ran_the_harness_resumes_its_conversation_in_its_folder
 
     let (screen, after) = resume_after_restart(home.path(), &tab).await;
     let resumed = screen.contains(&format!("claude --resume {SESSION}"));
-    let in_folder = after["cwd"] == work.path().to_string_lossy().as_ref();
+    let in_folder = after["current_dir"] == work.path().to_string_lossy().as_ref();
     assert!(
         resumed && in_folder,
         "Resume ran {screen:?} with agent {} in {}, not the harness's resume in {}",
         after["agent"],
-        after["cwd"],
+        after["current_dir"],
         work.path().display()
     );
+    assert_eq!(after["cwd"], user_home.path().to_string_lossy().as_ref(), "{after}");
 }
