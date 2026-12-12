@@ -125,7 +125,7 @@ export function FilesPanel(p: FilesPanelProps) {
   }
   const shown = !treeView.hidden && (!narrow || overlay);
 
-  const source = useMemo<TreeSource>(() => ({ list: (asks) => listTree(session, asks) }), [session]);
+  const source = useMemo<TreeSource>(() => ({ list: (asks, signal) => listTree(session, asks, signal) }), [session]);
   // `place` is where the core says the tab is now: the tree reads it again the moment it changes, and still polls for edits.
   const tree = useTree({ session, source, saved: p.saved, drawn: shown, place: p.place, onSaved: p.onSaved });
   // Whether the checkout's origin is on GitHub, by the Changes panel's own detection, for the filter box's placeholder.
@@ -334,7 +334,7 @@ export function FilesPanel(p: FilesPanelProps) {
               : filtered
                 ? namesNote({ matches: filtered.matches, capped: filtered.capped, listCut: filtered.listCut }, namesQuery ?? "")
                 : null) ??
-    (wait === null && tree.noFolder === null ? tree.note : null);
+    (wait === null && tree.noFolder === null ? (tree.failed ? listFailed(root === null ? null : folderName(root)) : tree.note) : null);
 
   const filter = (
     <div onKeyDown={onFilterKey}>

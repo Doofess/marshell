@@ -22,6 +22,13 @@ describe("listTree", () => {
     expect(init.method).toBe("POST");
     expect(JSON.parse(init.body)).toEqual({ dirs: asks });
   });
+  it("passes the signal to the request, so a hung one can be cut", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify(reply), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const ctl = new AbortController();
+    await listTree("t", [], ctl.signal);
+    expect(fetchMock.mock.calls[0]![1].signal).toBe(ctl.signal);
+  });
   it("answers no-folder on a 404, with the core's sentence as it came", async () => {
     const sentence = "This terminal is on me@box over SSH, so Files doesn't show its files.";
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(sentence, { status: 404 })));
