@@ -13,13 +13,13 @@ describe("entryCount", () => {
     expect(entryCount("claude", { status: false, approve: false, statusline: false, skill: false })).toBe(0);
   });
   it("counts only what the CLI can do", () => {
-    expect(entryCount("antigravity", all)).toBe(5);
+    expect(entryCount("antigravity", all)).toBe(6);
     expect(entryCount("codex", all)).toBe(8);
   });
-  it("antigravity_entry_counts_match_the_plan: one PreToolUse and four status events, and the one PreToolUse serves both", () => {
-    expect(entryCount("antigravity", all)).toBe(5);
-    // Status writes the PreToolUse entry too (its permission answer follows `approve`), so status alone is still five.
-    expect(entryCount("antigravity", { status: true, approve: false, statusline: true, skill: false })).toBe(5);
+  it("antigravity_entry_counts_match_the_hooks_core_writes: one PreToolUse and five status events (SessionStart among them), and the one PreToolUse serves both", () => {
+    expect(entryCount("antigravity", all)).toBe(6);
+    // Status writes the PreToolUse entry too (its permission answer follows `approve`), so status alone is still six.
+    expect(entryCount("antigravity", { status: true, approve: false, statusline: true, skill: false })).toBe(6);
     expect(entryCount("antigravity", { status: false, approve: true, statusline: false, skill: false })).toBe(1);
     expect(entryCount("antigravity", { status: false, approve: false, statusline: true, skill: false })).toBe(0);
   });
@@ -31,9 +31,9 @@ describe("CAPABILITIES", () => {
     expect(card.offer).toContain("approve");
     expect(card.on.approve).toBe(true);
   });
-  it("offers Antigravity all three: four status hooks, its PreToolUse permission hook and its status line (docs/research/2026-10-15-local-install-check.md)", () => {
+  it("offers Antigravity all three: five status hooks, its PreToolUse permission hook and its status line (docs/research/2026-10-15-local-install-check.md)", () => {
     expect(CAPABILITIES.antigravity).toEqual({
-      status: { available: true, entries: 4 },
+      status: { available: true, entries: 5 },
       approve: { available: true, entries: 1 },
       statusline: { available: true, entries: 0 },
       skill: { available: true, entries: 0 },

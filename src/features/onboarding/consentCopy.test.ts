@@ -132,13 +132,14 @@ describe("the Antigravity diff writes ~/.gemini/config/hooks.json in the shape i
     expect(Object.keys(hooksJson())).toEqual(["marshell"]);
     expect(hooksJson().marshell!.enabled).toBe(true);
   });
-  it("groups the tool events by a matcher that takes every tool, and lists the other three flat", () => {
+  it("groups the tool events by a matcher that takes every tool, and lists the other four flat", () => {
     const m = hooksJson().marshell!;
     for (const e of ["PreToolUse", "PostToolUse"]) expect(m[e], e).toEqual([{ matcher: ".*", hooks: expect.any(Array) }]);
-    for (const e of ["PreInvocation", "PostInvocation", "Stop"]) for (const h of m[e] as Handler[]) expect(h.type, e).toBe("command");
+    for (const e of ["SessionStart", "PreInvocation", "PostInvocation", "Stop"]) for (const h of m[e] as Handler[]) expect(h.type, e).toBe("command");
   });
   it("one command per event, and each names its event: Antigravity's payload does not say which event fired", () => {
-    const events = ["PreToolUse", "PostToolUse", "PreInvocation", "PostInvocation", "Stop"];
+    // The order core writes them in: PreToolUse, then STATUS_EVENTS (crates/core/src/agents/antigravity/hooks.rs).
+    const events = ["PreToolUse", "SessionStart", "PostToolUse", "PreInvocation", "PostInvocation", "Stop"];
     expect(Object.keys(hooksJson().marshell!).filter((k) => k !== "enabled")).toEqual(events);
     for (const e of events) {
       expect(handlers(e), e).toHaveLength(1);
@@ -147,7 +148,7 @@ describe("the Antigravity diff writes ~/.gemini/config/hooks.json in the shape i
   });
   it("PreToolUse is the permission hook with a 600 s timeout (the default 30 would cut a person off); the rest are events capped at 10 s", () => {
     expect(handlers("PreToolUse")[0]).toMatchObject({ command: expect.stringContaining(" permission --agent antigravity"), timeout: 600 });
-    for (const e of ["PostToolUse", "PreInvocation", "PostInvocation", "Stop"]) expect(handlers(e)[0], e).toMatchObject({ command: expect.stringContaining(" event --agent antigravity"), timeout: 10 });
+    for (const e of ["SessionStart", "PostToolUse", "PreInvocation", "PostInvocation", "Stop"]) expect(handlers(e)[0], e).toMatchObject({ command: expect.stringContaining(" event --agent antigravity"), timeout: 10 });
   });
   it("with the mode handed over, the settings diff removes dangerouslySkipPermissions and nothing else of the user's", () => {
     const s = CONSENT.antigravityHandOver;
@@ -155,7 +156,7 @@ describe("the Antigravity diff writes ~/.gemini/config/hooks.json in the shape i
     expect(lines.filter((l) => l.kind === "del").map((l) => l.text.trim())).toEqual(['"dangerouslySkipPermissions": true,', '"statusLine": { "type": "command", "command": "~/.gemini/antigravity-cli/statusline.sh" }']);
     expect(lines.some((l) => l.kind === "add" && /dangerouslySkipPermissions/.test(l.text))).toBe(false);
     expect(consentHeadline(s.detection, ALL, true)).toBe(
-      "Add 5 hook entries in C:\\Users\\Home Office\\.gemini\\config\\hooks.json (a new file). In C:\\Users\\Home Office\\.gemini\\antigravity-cli\\settings.json, chain your status line and turn off dangerouslySkipPermissions.",
+      "Add 6 hook entries in C:\\Users\\Home Office\\.gemini\\config\\hooks.json (a new file). In C:\\Users\\Home Office\\.gemini\\antigravity-cli\\settings.json, chain your status line and turn off dangerouslySkipPermissions.",
     );
     expect(consentHeadline(s.detection, { status: false, approve: false, statusline: false, skill: false }, true)).toBe(
       "Turn off dangerouslySkipPermissions in C:\\Users\\Home Office\\.gemini\\antigravity-cli\\settings.json.",
@@ -253,10 +254,10 @@ describe("headline and card wording", () => {
     const d = DETECTIONS.allThree[2]!;
     expect(d.cli).toBe("antigravity");
     const hooks = "C:\\Users\\Home Office\\.gemini\\config\\hooks.json";
-    expect(consentHeadline(d, ALL)).toBe(`Add 5 hook entries in ${hooks} (a new file) and chain your status line in ${d.configPath}.`);
-    expect(consentHeadline(d, { status: true, approve: true, statusline: false, skill: false })).toBe(`Add 5 hook entries in ${hooks} (a new file).`);
+    expect(consentHeadline(d, ALL)).toBe(`Add 6 hook entries in ${hooks} (a new file) and chain your status line in ${d.configPath}.`);
+    expect(consentHeadline(d, { status: true, approve: true, statusline: false, skill: false })).toBe(`Add 6 hook entries in ${hooks} (a new file).`);
     expect(consentHeadline(d, { status: false, approve: false, statusline: true, skill: false })).toBe(`Chain your status line in ${d.configPath}.`);
-    expect(consentHeadline({ ...d, hooks: { path: hooks, exists: true } }, { status: true, approve: false, statusline: false, skill: false })).toBe(`Add 5 hook entries in ${hooks}.`);
+    expect(consentHeadline({ ...d, hooks: { path: hooks, exists: true } }, { status: true, approve: false, statusline: false, skill: false })).toBe(`Add 6 hook entries in ${hooks}.`);
     expect(consentHeadline(d, { status: false, approve: false, statusline: false, skill: false })).toBe("Change nothing. Antigravity CLI will show limited status.");
     expect(consentHeadline(d, ALL)).not.toMatch(/hooksConfig|Gemini/);
   });
