@@ -1013,9 +1013,19 @@ fn resumes_line_runs_in_the_powershell_a_harness_left_past_functions_that_shadow
 /// of 2026-12-12) can't. Back at that prompt.
 #[cfg(windows)]
 fn type_ahead(sh: &mut Shell, sleep: &str, keys: &[u8]) {
+    type_ahead_each(sh, sleep, &[keys]);
+}
+
+/// `type_ahead`, each of `writes` on its own a moment apart, as separate key presses reach the terminal: ConPTY reads
+/// an Esc at the end of a write as the Esc key, not as the start of an Alt key.
+#[cfg(windows)]
+fn type_ahead_each(sh: &mut Shell, sleep: &str, writes: &[&[u8]]) {
     sh.type_line(sleep);
     sh.expect(Mark::Executed);
-    sh.session.write_input(keys.to_vec());
+    for keys in writes {
+        sh.session.write_input(keys.to_vec());
+        std::thread::sleep(Duration::from_millis(150));
+    }
     sh.expect(Mark::PromptStart);
     sh.settle();
 }
@@ -1067,9 +1077,9 @@ fn powershell_refuses_while_text_waits_on_its_line() {
     }
 }
 
-/// The note's section 6, case 4: in Vi command mode (its Escape typed ahead) the shell refuses, and Marshell's key
-/// changes nothing there. Back in insert mode by `i`, typed at the prompt, Marshell refuses until Ctrl+C gives a fresh
-/// prompt (the owner's ruling 2 of 2026-12-12), where its line goes in.
+/// The note's section 6, case 4: in Vi command mode (its Escape typed ahead, then `h`, so no key is left half-typed,
+/// #513) the shell refuses, and Marshell's key changes nothing there. Back in insert mode by `i`, typed at the prompt,
+/// Marshell refuses until Ctrl+C gives a fresh prompt (the owner's ruling 2 of 2026-12-12), where its line goes in.
 #[cfg(windows)]
 #[test]
 fn powershell_refuses_in_vi_command_mode() {
@@ -1078,7 +1088,7 @@ fn powershell_refuses_in_vi_command_mode() {
         let (mut sh, st, _home) = input_pwsh(name, "Set-PSReadLineOption -EditMode Vi\n", None);
         sh.expect(Mark::PromptStart);
         sh.settle();
-        type_ahead(&mut sh, "Start-Sleep -Milliseconds 1500\r", b"\x1b");
+        type_ahead_each(&mut sh, "Start-Sleep -Milliseconds 1500\r", &[b"\x1b", b"h"]);
         let (line, out) = marker_line("vi");
         assert_eq!(
             resume_types(&st, &line),
@@ -1097,6 +1107,52 @@ fn powershell_refuses_in_vi_command_mode() {
         sh.session.write_input(b"\x03".to_vec());
         sh.expect(Mark::PromptStart);
         sh.settle();
+        assert_eq!(resume_types(&st, &line), Ok(()), "{name}: {}", sh.text());
+        sh.expect_text(&out);
+    }
+}
+
+/// #513: Esc or Ctrl+V pressed while a command runs is typing Marshell can't tell the shell has finished with, so
+/// Resume refuses with the typed-since sentence past the next prompt, in every shell, until Ctrl+C gives a fresh one.
+/// Ctrl+V is bound to nothing here: PSReadLine's own binding pastes the PC's clipboard, which a test never reads.
+#[cfg(windows)]
+#[test]
+fn powershell_refuses_after_a_key_left_half_typed_until_ctrl_c() {
+    use marshell_core::server::TypingRefusal;
+    let body = "Set-PSReadLineKeyHandler -Chord Ctrl+v -ScriptBlock { }\n";
+    for name in powershells() {
+        for key in [&b"\x1b"[..], b"\x16"] {
+            let (mut sh, st, _home) = input_pwsh(name, body, None);
+            sh.expect(Mark::PromptStart);
+            sh.settle();
+            type_ahead(&mut sh, "Start-Sleep -Milliseconds 1500\r", key);
+            let (line, out) = marker_line("half");
+            assert_eq!(
+                resume_types(&st, &line),
+                Err(TypingRefusal::TypedSince),
+                "{name} {key:?}: {}",
+                sh.text()
+            );
+            sh.session.write_input(b"\x03".to_vec());
+            sh.expect(Mark::PromptStart);
+            sh.settle();
+            assert_eq!(resume_types(&st, &line), Ok(()), "{name} {key:?}: {}", sh.text());
+            sh.expect_text(&out);
+        }
+    }
+}
+
+/// #513: a complete key typed while a command runs (Right, which leaves an empty line empty) is cleared by the next
+/// prompt as before, and Marshell's line goes in there.
+#[cfg(windows)]
+#[test]
+fn powershell_takes_marshells_line_after_a_complete_key_typed_during_a_command() {
+    for name in powershells() {
+        let (mut sh, st, _home) = input_pwsh(name, "", None);
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        type_ahead(&mut sh, "Start-Sleep -Milliseconds 1500\r", b"\x1b[C");
+        let (line, out) = marker_line("arrow");
         assert_eq!(resume_types(&st, &line), Ok(()), "{name}: {}", sh.text());
         sh.expect_text(&out);
     }
@@ -1341,8 +1397,8 @@ fn bash_refuses_while_text_waits_on_its_line_or_its_command_goes_on() {
     assert!(!sh.text().contains("marker-prefilled-450") && !sh.text().contains("marker-continued-450"));
 }
 
-/// The note's section 6, case 4 in bash: in vi command mode (its Escape typed ahead) every one of Marshell's keys
-/// answers no-vicmd and changes nothing. Back in insert mode by `i`, typed at the prompt, Marshell refuses until Ctrl+C
+/// The note's section 6, case 4 in bash: in vi command mode (its Escape typed ahead, then `h`, so no key is left
+/// half-typed, #513) every one of Marshell's keys answers no-vicmd and changes nothing. Back in insert mode by `i`, typed at the prompt, Marshell refuses until Ctrl+C
 /// gives a fresh prompt (the owner's ruling 2 of 2026-12-12), where its line goes in.
 #[cfg(windows)]
 #[test]
@@ -1353,7 +1409,7 @@ fn bash_refuses_in_vi_command_mode() {
     };
     sh.expect(Mark::PromptStart);
     sh.settle();
-    type_ahead(&mut sh, "sleep 1.5\r", b"\x1b");
+    type_ahead_each(&mut sh, "sleep 1.5\r", &[b"\x1b", b"h"]);
     let (line, out) = bash_marker("vi");
     assert_eq!(
         resume_types(&st, &line),
@@ -1372,6 +1428,62 @@ fn bash_refuses_in_vi_command_mode() {
     sh.session.write_input(b"\x03".to_vec());
     sh.expect(Mark::PromptStart);
     sh.settle();
+    assert_eq!(resume_types(&st, &line), Ok(()), "{}", sh.text());
+    sh.expect_text(&out);
+}
+
+/// #513: Esc or Ctrl+V pressed while a command runs waits in readline past the next prompt (a lone Esc would read
+/// Marshell's query key as `\e\e` and the text `[20;6~`), so Resume refuses with the typed-since sentence. Ctrl+C gives
+/// a fresh prompt, where Marshell's line goes in. Ctrl+V's quoted-insert takes the first Ctrl+C as a literal byte, so
+/// there the second gives the prompt, and until then Resume still refuses.
+#[cfg(windows)]
+#[test]
+fn bash_refuses_after_a_key_left_half_typed_until_ctrl_c() {
+    use marshell_core::server::TypingRefusal;
+    for (key, presses) in [(&b"\x1b"[..], 1), (b"\x16", 2)] {
+        let Some((mut sh, st, _home)) = input_bash("", None) else {
+            return;
+        };
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        type_ahead(&mut sh, "sleep 1.5\r", key);
+        let (line, out) = bash_marker("half");
+        for _ in 1..presses {
+            assert_eq!(
+                resume_types(&st, &line),
+                Err(TypingRefusal::TypedSince),
+                "{key:?}: {}",
+                sh.text()
+            );
+            sh.session.write_input(b"\x03".to_vec());
+            sh.settle();
+        }
+        assert_eq!(
+            resume_types(&st, &line),
+            Err(TypingRefusal::TypedSince),
+            "{key:?}: {}",
+            sh.text()
+        );
+        sh.session.write_input(b"\x03".to_vec());
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        assert_eq!(resume_types(&st, &line), Ok(()), "{key:?}: {}", sh.text());
+        sh.expect_text(&out);
+    }
+}
+
+/// #513: a complete key typed while a command runs (Right, which leaves an empty line empty) is cleared by the next
+/// prompt as before, and Marshell's line goes in there.
+#[cfg(windows)]
+#[test]
+fn bash_takes_marshells_line_after_a_complete_key_typed_during_a_command() {
+    let Some((mut sh, st, _home)) = input_bash("", None) else {
+        return;
+    };
+    sh.expect(Mark::PromptStart);
+    sh.settle();
+    type_ahead(&mut sh, "sleep 1.5\r", b"\x1b[C");
+    let (line, out) = bash_marker("arrow");
     assert_eq!(resume_types(&st, &line), Ok(()), "{}", sh.text());
     sh.expect_text(&out);
 }
