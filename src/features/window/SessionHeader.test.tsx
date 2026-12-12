@@ -1,6 +1,10 @@
 import type { ComponentProps } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import type { Profile } from "../../generated/Profile";
+import type { SessionInfo } from "../../generated/SessionInfo";
+import { SessionRow } from "../sidebar/SessionRow";
+import { toRow } from "../sessions/toRow";
 import { FIXTURES } from "../sidebar/fixtures";
 import { terminalLabel } from "../sidebar/labels";
 import { SessionHeader, headerDanger, modeLabel } from "./SessionHeader";
@@ -110,5 +114,35 @@ describe("SessionHeader", () => {
     expect(h).toContain('role="group"');
     expect(h).toContain(`aria-label="${terminalLabel(row("working"))}"`);
     expect(h).not.toMatch(/session-number/);
+  });
+});
+
+describe("the row and the header follow the tab's harness and directory (#413)", () => {
+  const launch = "C:\\Users\\Home Office\\Marshell";
+  const profile = { id: "pwsh", name: "PowerShell 7", command: ["pwsh"], family: "power_shell", cwd: null, env: [], shell_integration: true, detected: true } as Profile;
+  const tab = (patch: Partial<SessionInfo>): SessionInfo =>
+    ({ tab_id: "t1", name: "PowerShell 7", agent: null, profile_id: "pwsh", cwd: launch, project: launch, subfolder: "", mode: null, state: { kind: "running" }, command: { kind: "unknown" }, paused: false, elevated: false, foreground: null, live: null, activity: null, status_note: null, muted: false, attention: null, stuck: null, ...patch }) as SessionInfo;
+
+  it("the owner's case: Claude Code in claude-setup reads Claude Code and claude-setup in the header and the row", () => {
+    const m = toRow(tab({ name: "Claude Code", harness: "claude", current_dir: "C:\\dev\\claude-setup" }), [profile]);
+    const header = renderToStaticMarkup(<SessionHeader row={m} />);
+    expect(header).toContain('data-agent="claude"');
+    expect(header).toContain(">Claude Code<");
+    expect(header).toContain(">claude-setup<");
+    expect(header).not.toContain("Marshell");
+    const line = renderToStaticMarkup(<SessionRow row={m} density="comfortable" />);
+    expect(line).toContain('data-agent="claude"');
+    expect(line).toContain(">claude-setup<");
+  });
+  it("the row's second line says SSH : user@host → path, and goes back to the shell's own when ssh exits", () => {
+    const ssh = tab({ ssh: { target: { user: "me", host: "box" }, directory: "/srv/app" } });
+    expect(renderToStaticMarkup(<SessionRow row={toRow(ssh, [profile])} density="comfortable" />)).toContain("SSH : me@box → /srv/app");
+    expect(renderToStaticMarkup(<SessionRow row={toRow(tab({}), [profile])} density="comfortable" />)).not.toContain("SSH");
+    expect(renderToStaticMarkup(<SessionRow row={toRow(tab({ ssh: { target: { user: "me", host: "box" } } }), [profile])} density="comfortable" />)).toMatch(/SSH : me@box</);
+  });
+  it("a name the person typed stays on both the row and the header while a harness runs", () => {
+    const m = toRow(tab({ name: "api work", harness: "codex" }), [profile]);
+    expect(renderToStaticMarkup(<SessionHeader row={m} />)).toContain(">api work<");
+    expect(renderToStaticMarkup(<SessionRow row={m} density="comfortable" />)).toContain(">api work<");
   });
 });

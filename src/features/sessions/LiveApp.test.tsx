@@ -46,7 +46,7 @@ const info = (n: number, patch: Partial<SessionInfo> = {}): SessionInfo => ({
   stuck: null,
   ...patch,
 });
-const claude = (n: number, patch: Partial<SessionInfo> = {}) => info(n, { name: "Claude Code", agent: "claude", ...patch });
+const claude = (n: number, patch: Partial<SessionInfo> = {}) => info(n, { name: "Claude Code", agent: "claude", harness: "claude", ...patch });
 
 function setup(infos: SessionInfo[], selectedId: string | undefined = infos[0]?.tab_id) {
   const api = {
@@ -105,8 +105,8 @@ describe("LiveApp: close", () => {
   });
 
   it("names Codex and Antigravity by their display names", () => {
-    expect(closeBarText(info(1, { agent: "codex", cwd: "/home/me/api/" }))).toBe("Codex may be mid-task in api.");
-    expect(closeBarText(info(1, { agent: "antigravity" }))).toBe("Antigravity may be mid-task in my-app.");
+    expect(closeBarText(info(1, { agent: "codex", harness: "codex", cwd: "/home/me/api/" }))).toBe("Codex may be mid-task in api.");
+    expect(closeBarText(info(1, { agent: "antigravity", harness: "antigravity" }))).toBe("Antigravity may be mid-task in my-app.");
   });
 
   it("names an agent for a sentence: the harness's own name, the mark's name, or the id", () => {
@@ -522,7 +522,7 @@ describe("LiveApp: which sessions are tasks", () => {
   it("names the agent only when the harness runs in the task's session now (`harness`, as the core judges it)", () => {
     expect(reviewAgentName(inTask(1, { harness: "claude" }))).toBe("Claude Code");
     // Launched as an agent but back at its shell: the core types nothing into it.
-    expect(reviewAgentName(inTask(1))).toBeNull();
+    expect(reviewAgentName(inTask(1, { harness: undefined }))).toBeNull();
     expect(reviewAgentName(inTask(1, { harness: "claude", state: { kind: "exited", code: 0 } }))).toBeNull();
     expect(reviewAgentName(info(1, { cwd: "C:\\dev\\my-app-task" }))).toBeNull();
     expect(reviewAgentName(undefined)).toBeNull();

@@ -12,6 +12,7 @@ const info = (patch: Partial<SessionInfo> = {}): SessionInfo => ({
   tab_id: "t1",
   name: "Claude Code",
   agent: "claude",
+  harness: "claude",
   profile_id: "pwsh",
   cwd: "C:\\dev\\my-app",
   project: "C:\\dev\\my-app",

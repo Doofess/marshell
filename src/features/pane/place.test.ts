@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SessionInfo } from "../../generated/SessionInfo";
-import { copiesOnlyOf, currentDirOf, placeKeyOf, placeMoved, sshNameOf, typedAgentOf } from "./place";
+import { copiesOnlyOf, currentDirOf, placeKeyOf, placeMoved, scriptsDirOf, sshNameOf, typedAgentOf } from "./place";
 
 const info = (patch: Partial<SessionInfo> = {}): SessionInfo =>
   ({ tab_id: "t1", name: "one", agent: null, profile_id: "p", cwd: "C:\\dev\\app", project: "C:\\dev\\app", subfolder: "", state: { kind: "running" }, ...patch }) as unknown as SessionInfo;
@@ -91,5 +91,22 @@ describe("typedAgentOf", () => {
   });
   it("is null with no tab", () => {
     expect(typedAgentOf(undefined)).toBeNull();
+  });
+});
+
+describe("scriptsDirOf", () => {
+  it("is the tab's current directory, so a cd into another repository reads that repository's scripts", () => {
+    expect(scriptsDirOf(info({ current_dir: "C:\\dev\\claude-setup" }))).toBe("C:\\dev\\claude-setup");
+  });
+  it("is the launch directory while nothing has reported one", () => {
+    expect(scriptsDirOf(info())).toBe("C:\\dev\\app");
+  });
+  it("keeps the launch directory where the core can't read the reported one: a Linux path in a tab launched on a Windows one", () => {
+    expect(scriptsDirOf(info({ current_dir: "/mnt/c/dev/app" }))).toBe("C:\\dev\\app");
+    expect(scriptsDirOf(info({ cwd: "/home/me/app", current_dir: "/home/me/other" }))).toBe("/home/me/other");
+  });
+  it("is none for a tab on another machine, whose directory is not a local one, and for no tab", () => {
+    expect(scriptsDirOf(info({ ssh: { target: { host: "box" }, directory: "/srv" } }))).toBeUndefined();
+    expect(scriptsDirOf(undefined)).toBeUndefined();
   });
 });
