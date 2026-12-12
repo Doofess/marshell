@@ -13,7 +13,7 @@
 use super::AppState;
 use super::shell_panel::{PANEL_GENERATION, take_and_adopt};
 use crate::agents::manifest::Agents;
-use crate::profiles::detect::{agent_in_files, program_of};
+use crate::profiles::detect::{agent_in_files, agent_in_for_typing, program_of};
 use crate::pty::{Session, ShellState, image_path, process_argv};
 use crate::registry::{SshWatch, Started};
 use crate::ssh::{SshProcess, first_ssh};
@@ -531,21 +531,31 @@ fn read(agents: &Agents, session: &Session, is_ssh: &dyn Fn(&str) -> bool, at_pr
     }
 }
 
-/// The harness in front of the session's shell now, named from one read of its process chain as `read` names one
-/// (`agent_in_files`, with a runtime's own words and an `agent`'s program file): `Some(None)` none, `None` the chain
-/// couldn't be read. The default
-/// `ForegroundReader`, which a write to a shell tab is judged by right before it is made (#464). Unlike a pass, it reads
-/// at the shell's prompt too: a prompt mark may lag the program the person just started, and a harness found there only
-/// costs a refusal. Blocking.
+/// The harness in front of the session's shell now, named from one read of its process chain for the typing check
+/// (`in_front_for_typing`): `Some(None)` none, `None` the chain couldn't be read. The default `ForegroundReader`, which
+/// a write to a shell tab is judged by right before it is made (#464). Unlike a pass, it reads at the shell's prompt
+/// too: a prompt mark may lag the program the person just started, and a harness found there only costs a refusal.
+/// Blocking.
 pub(super) fn harness_in_front_now(agents: &Agents, session: &Session) -> Option<Option<String>> {
     let pids = session.foreground_chain_pids()?;
     let chain: Vec<String> = pids.iter().map(|(_, name)| name.clone()).collect();
-    Some(agent_in_files(
+    Some(in_front_for_typing(
         agents,
         &chain,
         |at| pids.get(at).and_then(|(pid, _)| process_argv(*pid)),
         |at| pids.get(at).and_then(|(pid, _)| image_path(*pid)),
     ))
+}
+
+/// The harness the chain (outermost first) runs, as the typing check judges it (`agent_in_for_typing`): as `read` names
+/// one, but an `agent` no install folder placed is `recognised::unplaced`'s id, which the delivery seam copies to (#509).
+fn in_front_for_typing(
+    agents: &Agents,
+    chain: &[String],
+    argv: impl FnMut(usize) -> Option<Vec<String>>,
+    file: impl FnMut(usize) -> Option<PathBuf>,
+) -> Option<String> {
+    agent_in_for_typing(agents, chain, argv, file)
 }
 
 /// Whether a process the reading found runs on the tab's own console: `same`, whether it shares the tab's shell's
@@ -918,6 +928,45 @@ mod tests {
             assert_eq!(fg.agent.as_deref(), agent, "{chain:?} {file:?}");
             let agents_at: Vec<usize> = (0..chain.len()).filter(|at| chain[*at] == "agent").collect();
             assert!(read.iter().all(|at| agents_at.contains(at)), "{chain:?} read {read:?}");
+        }
+    }
+
+    /// #509, the lead's ruling: the typing check refuses every `agent` no install folder placed, since it may be Grok
+    /// Build's or Cursor CLI's: one whose file can't be read, one from an unknown folder, one under a short (8.3) name or
+    /// nested in `.grok\bin`, and one an own agent's `exe_names` claim. The outermost process decides, as for naming: an
+    /// `agent` below Claude Code is its tool's child. The row's naming stays as it was (the test above).
+    #[test]
+    fn the_typing_check_refuses_every_agent_no_install_folder_placed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let grok = stand_in(tmp.path(), r"Users\u\.grok\bin\agent.exe");
+        let cursor = stand_in(tmp.path(), r"Users\u\AppData\Local\cursor-agent\agent.exe");
+        let other = stand_in(tmp.path(), r"tools\agent.exe");
+        let short = stand_in(tmp.path(), r"Users\u\GROK~1\bin\agent.exe");
+        let nested = stand_in(tmp.path(), r"Users\u\.grok\bin\x\agent.exe");
+        let unplaced = crate::agents::recognised::unplaced("agent");
+        let mut mine = Agents::shipped().manifest("aider").unwrap().clone();
+        (mine.id, mine.name, mine.mark) = ("mine".into(), "Mine".into(), "generic".into());
+        (mine.commands, mine.exe_names) = (vec!["agent".into()], vec!["agent".into()]);
+        let with_mine = Agents::with_own(vec![mine]);
+        /// The agents, the chain, the program file each process reads as, and the harness the typing check finds.
+        type Case<'a> = (&'a Agents, &'a [&'a str], Option<&'a PathBuf>, Option<&'a str>);
+        let cases: [Case; 12] = [
+            (&with_mine, &["agent"], None, Some(&unplaced)),
+            (&with_mine, &["agent"], Some(&other), Some(&unplaced)),
+            (&with_mine, &["agent"], Some(&short), Some(&unplaced)),
+            (&with_mine, &["agent"], Some(&nested), Some(&unplaced)),
+            (&with_mine, &["cmd", "agent", "node"], None, Some(&unplaced)),
+            (&with_mine, &["agent"], Some(&grok), Some("grok")),
+            (&with_mine, &["agent"], Some(&cursor), Some("cursor")),
+            (&with_mine, &["claude", "agent"], Some(&other), Some("claude")),
+            (&with_mine, &["grok"], None, Some("grok")),
+            (&with_mine, &["pwsh", "git"], None, None),
+            (&with_mine, &[], None, None),
+            (&with_mine, &["mine-tool"], None, None),
+        ];
+        for (agents, chain, file, harness) in cases {
+            let found = in_front_for_typing(agents, &names(chain), unread, |_| file.cloned());
+            assert_eq!(found.as_deref(), harness, "{chain:?} {file:?}");
         }
     }
 

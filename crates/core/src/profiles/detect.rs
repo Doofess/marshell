@@ -1315,14 +1315,46 @@ pub fn agent_in_files(
     mut file: impl FnMut(usize) -> Option<std::path::PathBuf>,
 ) -> Option<String> {
     chain.iter().enumerate().find_map(|(at, name)| {
-        agents.agent_of_process(name, || file(at)).or_else(|| {
-            SCRIPT_RUNTIMES
-                .contains(&name.as_str())
-                .then(|| argv(at))
-                .flatten()
-                .and_then(|words| agent_of_runtime(agents, &words))
-        })
+        agents
+            .agent_of_process(name, || file(at))
+            .or_else(|| runtime_agent(agents, name, || argv(at)))
     })
+}
+
+/// `agent_in_files` for the typing check (#509, the lead's ruling): a process whose program name only an install folder
+/// tells apart (`agent`) is the harness of the folder it is installed in, and where none placed it (its file is elsewhere
+/// or can't be read) it is `recognised::unplaced`'s id, whatever an own agent's `exe_names` claim: it may be Grok
+/// Build's or Cursor CLI's, so nothing is typed into it. Never a row's naming, which shows no guess.
+pub fn agent_in_for_typing(
+    agents: &Agents,
+    chain: &[String],
+    mut argv: impl FnMut(usize) -> Option<Vec<String>>,
+    mut file: impl FnMut(usize) -> Option<std::path::PathBuf>,
+) -> Option<String> {
+    use crate::agents::recognised::{installed_as, named_by_install, unplaced};
+    chain.iter().enumerate().find_map(|(at, name)| {
+        if adapter_of_exe(name).is_none() && named_by_install(name) {
+            return Some(
+                file(at)
+                    .as_deref()
+                    .and_then(installed_as)
+                    .map_or_else(|| unplaced(name), |r| r.id.to_string()),
+            );
+        }
+        agents
+            .agent_of_exe(name)
+            .or_else(|| runtime_agent(agents, name, || argv(at)))
+    })
+}
+
+/// The agent a runtime process (`SCRIPT_RUNTIMES`) named `name` runs, from its own words, which `argv` reads only for a
+/// runtime (`agent_of_runtime`).
+fn runtime_agent(agents: &Agents, name: &str, argv: impl FnOnce() -> Option<Vec<String>>) -> Option<String> {
+    SCRIPT_RUNTIMES
+        .contains(&name)
+        .then(argv)
+        .flatten()
+        .and_then(|words| agent_of_runtime(agents, &words))
 }
 
 /// Which conversation a resumed agent should pick up.
