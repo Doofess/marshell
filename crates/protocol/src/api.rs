@@ -1003,8 +1003,8 @@ pub struct InputRequest {
     pub text: String,
 }
 
-/// POST /v1/sessions/{tab}/fill body: text for the session's prompt line. Like `InputRequest`, it never presses
-/// Enter, and it refuses every control character, so the text can't submit itself.
+/// POST /v1/sessions/{tab}/fill and /send body: text for the session's prompt line. Like `InputRequest`, it never
+/// presses Enter, and it refuses every control character, so the text can't submit itself.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct FillRequest {
@@ -1012,6 +1012,16 @@ pub struct FillRequest {
     /// Hold the text back until the agent is ready for it (for a session that has only just started). It is
     /// refused with `ResumeError { reason: "not_ready" }` when that takes more than 30 s.
     pub wait: bool,
+}
+
+/// POST /v1/sessions/{tab}/send's answer (200) when nothing was typed and the caller copies the text instead: the
+/// harness in front may take typed text as the answer to a card Marshell can't see (#464). The body is a
+/// `FillRequest`; the text typed is answered 204, and a refusal 409 as for `fill`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SendCopy {
+    /// The program to paste the text into, by its own name ("Grok Build").
+    pub paste_into: String,
 }
 
 /// POST /v1/sessions/{tab}/resolve body: text that may name files, such as paths from terminal output.

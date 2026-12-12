@@ -5,6 +5,11 @@
 //! The keys are VT input. ConPTY turns them into the console keys PSReadLine binds (Ctrl+Shift+F9 to F12); a POSIX
 //! shell's line editor binds the same sequences. Every one is answered `ESC ] 633 ; Q ; <seq> ; <state> ; <nonce> ST`,
 //! `seq` counting the shell's answers.
+//!
+//! Each key is a function key's CSI sequence on purpose, never a Ctrl+letter: PSReadLine names a Ctrl+letter by the
+//! letter the active keyboard layout puts on its key (`Ctrl+O` is `Ctrl+ם` with a Hebrew layout active), while it names
+//! F1 to F24 by their console key before any layout is read; ConPTY parses the CSI straight to the function key; and
+//! readline binds the bytes themselves. So the keys reach the shell's handler whatever layout the person types in.
 
 use std::path::Path;
 use std::time::Duration;
@@ -52,6 +57,9 @@ pub enum InputRefusal {
     Moved,
     /// The one-shot file couldn't be written.
     Write(String),
+    /// The person typed into the tab since the shell's last attested prompt (the owner's ruling 2 of 2026-12-12): a key
+    /// the shell can't report (a lone Esc, Ctrl+V, an open search) may be half-read. No key went.
+    TypedSince,
 }
 
 /// Why an earlier write spent the prompt's offer of the input keys (`InputRefusal::Spent`).
@@ -66,6 +74,49 @@ pub enum Spent {
     /// followed), or refused the accept key and took the line out itself. No next prompt comes on its own, and after
     /// the abort key the shell's seq isn't known (review round 2, Minor 2).
     NotRun,
+}
+
+/// Where the person's typing stopped, read over every write they sent (#513): inside a key whose bytes aren't all there
+/// yet, or not. A shell's line editor still waits on such a key once its next prompt comes, and Marshell's query key
+/// would finish it: readline reads a lone Esc and `ESC [20;6~` as `\e\e` (`complete`) and the text `[20;6~`. So a tab
+/// whose typing is open stays typed in past that prompt (`Session::write_input`).
+///
+/// Open is: a lone Esc; Ctrl+V (readline's quoted-insert, which takes the next byte, Ctrl+C included); an Esc followed
+/// by `[` (a CSI) until its final byte, 0x40 to 0x7E, parameters or not; an Esc followed by `O` (an SS3) until the byte
+/// after it. An Esc followed by any other byte is an Alt key and complete, but for a second Esc: any Esc but the one
+/// Ctrl+V quotes starts a key of its own, inside a CSI or SS3 too, so `\e\e`, complete in readline unless a binding
+/// goes on from it, counts as open, on the side of refusing; so does a Ctrl+V after any key left open. Ctrl+C ends anything else open: the shell drops a
+/// half-read key at its interrupt.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum KeyTail {
+    #[default]
+    Closed,
+    Esc,
+    Csi,
+    Ss3,
+    Quoted,
+}
+
+impl KeyTail {
+    pub(crate) fn feed(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            *self = match (*self, b) {
+                (KeyTail::Quoted, _) => KeyTail::Closed,
+                (_, 0x03) => KeyTail::Closed,
+                (_, 0x1b) => KeyTail::Esc,
+                (_, 0x16) => KeyTail::Quoted,
+                (KeyTail::Esc, b'[') => KeyTail::Csi,
+                (KeyTail::Esc, b'O') => KeyTail::Ss3,
+                (KeyTail::Csi, 0x20..=0x3f) => KeyTail::Csi,
+                _ => KeyTail::Closed,
+            };
+        }
+    }
+
+    /// The last key typed isn't complete.
+    pub(crate) fn open(self) -> bool {
+        self != KeyTail::Closed
+    }
 }
 
 /// How long one wait for the shell's answer lasts at most (`Session::answer`), so a wait the PC slept through counts as
@@ -103,6 +154,83 @@ pub(crate) fn remove_one_shot(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #450 stage 2: every input key is a modified function key, `ESC [ <n> ; <m> ~`, with no C0 byte and no letter, so
+    /// no keyboard layout changes which key the shell's editor sees (the module's doc).
+    #[test]
+    fn every_input_key_is_a_function_key_no_layout_reads() {
+        for key in [KEY_QUERY, KEY_INSERT, KEY_ACCEPT, KEY_ABORT] {
+            let body = key
+                .strip_prefix(b"\x1b[")
+                .and_then(|k| k.strip_suffix(b"~"))
+                .unwrap_or_else(|| panic!("{key:?}"));
+            let text = std::str::from_utf8(body).unwrap();
+            let (code, mods) = text.split_once(';').unwrap();
+            assert!(code.parse::<u8>().is_ok() && mods.parse::<u8>().is_ok(), "{text}");
+        }
+    }
+
+    fn open_after(writes: &[&[u8]]) -> bool {
+        let mut tail = KeyTail::default();
+        for bytes in writes {
+            tail.feed(bytes);
+        }
+        tail.open()
+    }
+
+    /// #513: a key whose bytes aren't all typed yet, as the shell's line editor would still wait on it: a lone Esc as the
+    /// last byte, Ctrl+V, a CSI with no final byte (parameters or not), an SS3 with no key byte. In one write or split.
+    #[test]
+    fn a_key_left_half_typed_is_open() {
+        for writes in [
+            &[&b"\x1b"[..]][..],
+            &[b"abc\x1b"],
+            &[b"\x16"],
+            &[b"\x1b["],
+            &[b"\x1b[1;5"],
+            &[b"\x1b[?"],
+            &[b"\x1bO"],
+            &[b"\x1b[A\x1b"],
+            &[b"\x1b[A", b"\x1b"],
+            &[b"\x1b", b"["],
+            &[b"\x1b[", b"1;"],
+            &[b"\x1b[1;", b"\x1b"],
+            &[b"x", b"\x16"],
+            &[b"\x1b\x1b"],
+            &[b"\x1bO", b"\x1b"],
+            &[b"\x1b[", b"\x16"],
+            &[b"\x1b\x16"],
+        ] {
+            assert!(open_after(writes), "{writes:?}");
+        }
+    }
+
+    /// Complete keys and plain text leave nothing open: a CSI ends on its final byte, an SS3 and Ctrl+V on the byte after
+    /// them, an Esc on any byte but `[` or `O` (an Alt key). Ctrl+C ends anything open, as the shell drops it then.
+    #[test]
+    fn complete_keys_and_ctrl_c_leave_nothing_open() {
+        for writes in [
+            &[&b""[..]][..],
+            &[b"abc"],
+            &[b"\x1b[A"],
+            &[b"\x1b", b"[A"],
+            &[b"\x1b[", b"1;5C"],
+            &[b"\x1b[20;6~"],
+            &[b"\x1b[<0;10;5M"],
+            &[b"\x1bOP"],
+            &[b"\x1bO", b"P"],
+            &[b"\x1bx"],
+            &[b"\x16\x1b"],
+            &[b"\x16", b"\x03"],
+            &[b"\x1b[200~pasted\x1b[201~"],
+            &[b"\x1b\x03"],
+            &[b"\x1b[1;\x03"],
+            &[b"\x1bO\x03"],
+            &[b"\x1b[1;", b"\x03"],
+        ] {
+            assert!(!open_after(writes), "{writes:?}");
+        }
+    }
 
     /// The ConPTY note: `Instant` counts sleep on Windows. An hour the PC slept through one wait counts as that wait's
     /// slice; a wait that ended early counts as what it took.

@@ -3,6 +3,7 @@
 
 mod args;
 mod client;
+mod clipboard;
 mod focus;
 mod list;
 mod new;
@@ -39,7 +40,15 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Ok(Command::List { json }) => exit(list::run(&env, json, &mut stdout(), &mut stderr())),
-        Ok(Command::Send { terminal, text }) => exit(send::run(&env, &terminal, &text, &mut stdout(), &mut stderr())),
+        Ok(Command::Send { terminal, text }) => exit(send::run(
+            &env,
+            &terminal,
+            &text,
+            person(),
+            &clipboard::copy_text,
+            &mut stdout(),
+            &mut stderr(),
+        )),
         Ok(Command::New {
             agent,
             cwd,
@@ -69,7 +78,9 @@ fn main() -> ExitCode {
                 options,
                 &current,
                 tty,
+                person(),
                 &mut stdin().lock(),
+                &clipboard::copy_text,
                 &mut stdout(),
                 &mut stderr(),
             );
@@ -135,6 +146,11 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+/// Whether a person runs this at their own console, as `send` and `new --prompt` copy only for one (#464).
+fn person() -> bool {
+    send::run_by_a_person(stdin().is_terminal(), stdout().is_terminal())
 }
 
 fn exit(code: i32) -> ExitCode {

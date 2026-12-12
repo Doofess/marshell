@@ -58,6 +58,17 @@ pub async fn capturing_in(
     home: &std::path::Path,
     family: marshell_protocol::api::ShellFamily,
 ) -> (axum::Router, String, std::path::PathBuf) {
+    capturing_with(cwd, home, family, |state| state).await
+}
+
+/// `capturing_in` with the state changed by `adjust` before the router is built (a test swaps a reader in it).
+#[allow(dead_code)]
+pub async fn capturing_with(
+    cwd: &std::path::Path,
+    home: &std::path::Path,
+    family: marshell_protocol::api::ShellFamily,
+    adjust: impl FnOnce(marshell_core::server::AppState) -> marshell_core::server::AppState,
+) -> (axum::Router, String, std::path::PathBuf) {
     use axum::body::Body;
     use axum::http::{Request, StatusCode, header};
     use tower::ServiceExt;
@@ -65,13 +76,13 @@ pub async fn capturing_in(
     let log = cwd.join("typed.log");
     let fake = env!("CARGO_BIN_EXE_fake-agent");
     let command = vec![fake.into(), "capture-input".into(), log.to_string_lossy().into_owned()];
-    let state = marshell_core::server::AppState::new(
+    let state = adjust(marshell_core::server::AppState::new(
         TOKEN.into(),
         PORT,
         vec![ORIGIN.into()],
         home.to_path_buf(),
         vec![family_profile("capture", command, family)],
-    );
+    ));
     let app = marshell_core::server::router(state.clone());
     let body = serde_json::json!({
         "cols": 80, "rows": 24, "profile_id": "capture", "cwd": cwd.to_string_lossy(), "agent": null,

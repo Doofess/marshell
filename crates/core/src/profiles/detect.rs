@@ -164,30 +164,24 @@ pub fn second_look(
     has_wsl(&again).then_some(again)
 }
 
-/// Runs `wsl.exe` with the arguments on a thread, with no console window, and gives up after `timeout`.
-/// Its raw stdout, or nothing when WSL is missing, fails or is too slow.
+/// Runs `wsl.exe` with the arguments, with no stdin and no console window, and gives up after `timeout`.
+/// Its raw stdout when it exits with 0, or nothing when WSL is missing, fails or is too slow. When it is too slow,
+/// `wsl.exe` and what it started are ended, so a hung WSL does not pile up one `wsl.exe` per call (#507).
 pub(crate) fn run_wsl(args: &[&str], timeout: std::time::Duration) -> Vec<u8> {
     if !cfg!(windows) {
         return Vec::new();
     }
-    let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut cmd = std::process::Command::new("wsl.exe");
-        cmd.args(args);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
-        let out = match cmd.output() {
-            Ok(o) if o.status.success() => o.stdout,
-            _ => Vec::new(),
-        };
-        let _ = tx.send(out);
-    });
-    rx.recv_timeout(timeout).unwrap_or_default()
+    run_wsl_from(Path::new("wsl.exe"), args, timeout)
+}
+
+/// `run_wsl` with `program` in place of `wsl.exe`, so a test can run a stand-in.
+fn run_wsl_from(program: &Path, args: &[&str], timeout: std::time::Duration) -> Vec<u8> {
+    let mut cmd = std::process::Command::new(program);
+    cmd.args(args);
+    match crate::agents::run_bounded(cmd, timeout) {
+        Some((0, stdout, _)) => stdout,
+        _ => Vec::new(),
+    }
 }
 
 /// Runs `wsl.exe` with the arguments, with no console window, and gives up after `timeout`. Unlike `run_wsl` it keeps
@@ -1307,20 +1301,60 @@ fn node_modules_package(parts: &[String]) -> Option<String> {
 /// command line runs (`agent_of_runtime`), which `argv` reads for the process at that place in the chain: an npm install
 /// runs as `node`, and bun or deno run one in themselves. Only what runs names an agent, never the command line a shell
 /// reports (OSC 633;E), which is text any program can print.
-pub fn agent_in(
+pub fn agent_in(agents: &Agents, chain: &[String], argv: impl FnMut(usize) -> Option<Vec<String>>) -> Option<String> {
+    agent_in_files(agents, chain, argv, |_| None)
+}
+
+/// `agent_in`, where a process whose program name only an install folder tells apart (`agent`) is named by its program
+/// file, which `file` reads for the process at that place in the chain (`Agents::agent_of_process`): Grok Build's or
+/// Cursor CLI's `agent.exe` where either installs it, and no harness's anywhere else.
+pub fn agent_in_files(
     agents: &Agents,
     chain: &[String],
     mut argv: impl FnMut(usize) -> Option<Vec<String>>,
+    mut file: impl FnMut(usize) -> Option<std::path::PathBuf>,
 ) -> Option<String> {
     chain.iter().enumerate().find_map(|(at, name)| {
-        agents.agent_of_exe(name).or_else(|| {
-            SCRIPT_RUNTIMES
-                .contains(&name.as_str())
-                .then(|| argv(at))
-                .flatten()
-                .and_then(|words| agent_of_runtime(agents, &words))
-        })
+        agents
+            .agent_of_process(name, || file(at))
+            .or_else(|| runtime_agent(agents, name, || argv(at)))
     })
+}
+
+/// `agent_in_files` for the typing check (#509, the lead's ruling): a process whose program name only an install folder
+/// tells apart (`agent`) is the harness of the folder it is installed in, and where none placed it (its file is elsewhere
+/// or can't be read) it is `recognised::unplaced`'s id, whatever an own agent's `exe_names` claim: it may be Grok
+/// Build's or Cursor CLI's, so nothing is typed into it. Never a row's naming, which shows no guess.
+pub fn agent_in_for_typing(
+    agents: &Agents,
+    chain: &[String],
+    mut argv: impl FnMut(usize) -> Option<Vec<String>>,
+    mut file: impl FnMut(usize) -> Option<std::path::PathBuf>,
+) -> Option<String> {
+    use crate::agents::recognised::{installed_as, named_by_install, unplaced};
+    chain.iter().enumerate().find_map(|(at, name)| {
+        if adapter_of_exe(name).is_none() && named_by_install(name) {
+            return Some(
+                file(at)
+                    .as_deref()
+                    .and_then(installed_as)
+                    .map_or_else(|| unplaced(name), |r| r.id.to_string()),
+            );
+        }
+        agents
+            .agent_of_exe(name)
+            .or_else(|| runtime_agent(agents, name, || argv(at)))
+    })
+}
+
+/// The agent a runtime process (`SCRIPT_RUNTIMES`) named `name` runs, from its own words, which `argv` reads only for a
+/// runtime (`agent_of_runtime`).
+fn runtime_agent(agents: &Agents, name: &str, argv: impl FnOnce() -> Option<Vec<String>>) -> Option<String> {
+    SCRIPT_RUNTIMES
+        .contains(&name)
+        .then(argv)
+        .flatten()
+        .and_then(|words| agent_of_runtime(agents, &words))
 }
 
 /// Which conversation a resumed agent should pick up.
@@ -4109,6 +4143,102 @@ mod tests {
         for agent in ["claude", "codex", "copilot", "qwen", "antigravity", "crush"] {
             let table = pairs.iter().find(|(a, _)| a == agent).map(|(_, c)| c.as_str());
             assert_eq!(review_command(Some(agent)), table, "{agent}");
+        }
+    }
+
+    /// `run_wsl` against a stand-in for `wsl.exe`: a copy of Windows PowerShell named `wsl-marshell-test.exe`, run by its
+    /// full path. A real `wsl.exe` is never run.
+    #[cfg(windows)]
+    mod wsl_stand_in {
+        use std::path::{Path, PathBuf};
+        use std::time::{Duration, Instant};
+
+        /// Long enough for a cold PowerShell to start and write its PID on a loaded CI runner (as `agents`' tree tests).
+        const COLD_START: Duration = Duration::from_secs(20);
+
+        /// A copy of Windows PowerShell in `dir`, named so it is never taken for `wsl.exe`.
+        fn stand_in(dir: &Path) -> PathBuf {
+            let root = std::env::var_os("SystemRoot").expect("SystemRoot is set");
+            let powershell = Path::new(&root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+            let copy = dir.join("wsl-marshell-test.exe");
+            std::fs::copy(powershell, &copy).expect("copy Windows PowerShell");
+            copy
+        }
+
+        /// Whether the stand-in still runs as `pid`: the PID and the stand-in's own image name both match, so a PID the
+        /// system reused for another program doesn't count.
+        fn stand_in_alive(pid: u32) -> bool {
+            let out = std::process::Command::new("tasklist")
+                .args([
+                    "/FI",
+                    &format!("PID eq {pid}"),
+                    "/FI",
+                    "IMAGENAME eq wsl-marshell-test.exe",
+                    "/NH",
+                    "/FO",
+                    "CSV",
+                ])
+                .output()
+                .expect("tasklist runs");
+            String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\""))
+        }
+
+        /// Whether the stand-in left the process list within 5 s. Ending a process returns before its PID is gone from
+        /// the list.
+        fn gone_soon(pid: u32) -> bool {
+            let started = Instant::now();
+            while stand_in_alive(pid) {
+                if started.elapsed() > Duration::from_secs(5) {
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            true
+        }
+
+        /// A `run_wsl` call that runs out of time ends the `wsl.exe` it started, so a hung WSL doesn't pile up one
+        /// `wsl.exe` per bar refresh (#507).
+        #[test]
+        fn a_wsl_call_that_times_out_ends_the_program_it_started() {
+            let dir = tempfile::tempdir().unwrap();
+            let program = stand_in(dir.path());
+            let pid_file = dir.path().join("pid.txt");
+            // It sleeps 30 s, past the 20 s timeout and the 5 s look after it, so only the call can have ended it in
+            // time; a failed run's stand-in ends itself soon after. Nothing is ended by PID here: a reused PID could be
+            // another program's.
+            let script = format!(
+                "$PID | Set-Content -LiteralPath '{}'; Start-Sleep 30",
+                pid_file.display()
+            );
+            let out = super::super::run_wsl_from(
+                &program,
+                &["-NoProfile", "-NonInteractive", "-Command", &script],
+                COLD_START,
+            );
+            let pid: u32 = std::fs::read_to_string(&pid_file)
+                .expect("the stand-in wrote its PID before the timeout")
+                .trim()
+                .parse()
+                .expect("a PID");
+            assert!(gone_soon(pid), "the stand-in {pid} outlived the timeout");
+            assert!(out.is_empty(), "{out:?}");
+        }
+
+        /// A call that ends in time gives its stdout when it exits with 0, and nothing for any other exit code.
+        #[test]
+        fn a_wsl_call_in_time_gives_its_stdout_only_on_success() {
+            let dir = tempfile::tempdir().unwrap();
+            let program = stand_in(dir.path());
+            let run = |code: u8| {
+                let script = format!("[Console]::Out.Write('Ubuntu'); exit {code}");
+                super::super::run_wsl_from(
+                    &program,
+                    &["-NoProfile", "-NonInteractive", "-Command", &script],
+                    COLD_START,
+                )
+            };
+            assert_eq!(run(0), b"Ubuntu");
+            assert_eq!(run(3), b"");
         }
     }
 }

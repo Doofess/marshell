@@ -6,7 +6,7 @@
 //! before any git runs; an installed WSL distro's folder is no network folder here (ADR 0008).
 
 use super::AppState;
-use super::attachments::{effective_agent, paste_pieces, ref_target_of, typed_path};
+use super::attachments::{effective_agent, paste_pieces, ref_target_of, refuse_recognised, typed_path};
 use super::files::{Root, checkout_above, checkout_of, off_limits, row_of};
 use super::fill::{Busy, NotReady, busy};
 use super::place::{Place, Why, place_of};
@@ -265,6 +265,10 @@ pub async fn review(State(st): State<AppState>, Path(tab): Path<String>, Json(re
         Ok(agent) => agent,
         Err(reason) => return cannot_resume(reason),
     };
+    // A recognised harness's menus are out of Marshell's sight, and one may take the text as its answer (#464, #508).
+    if let Some(refused) = refuse_recognised(&st, &tab, &session).await {
+        return refused;
+    }
     let typed = review_command(Some(&agent))
         .map(String::from)
         .unwrap_or_else(|| review_request(base));
@@ -330,6 +334,10 @@ pub async fn comments(
         Ok(agent) => agent,
         Err(reason) => return cannot_resume(reason),
     };
+    // Before a file is written and before anything is typed (#464, #508): none waits between this and a pasted comment.
+    if let Some(refused) = refuse_recognised(&st, &tab, &session).await {
+        return refused;
+    }
     let bracketed = session.bracketed_paste();
     if comments_delivery(Some(&agent)) == CommentsDelivery::Paste && bracketed && req.text.chars().count() <= PASTE_MAX
     {
@@ -357,6 +365,10 @@ pub async fn comments(
         Err(why) => return (StatusCode::UNPROCESSABLE_ENTITY, why).into_response(),
     };
     let line = format!("Read my review comments in {}", attachment_ref(Some(&agent), &typed));
+    // The file took its time: a harness may have come to the front since the check above.
+    if let Some(refused) = refuse_recognised(&st, &tab, &session).await {
+        return refused;
+    }
     type_in(&st, &tab, &session, paste_pieces(&[&line], bracketed));
     Json(CommentsReply {
         form: CommentsForm::File,

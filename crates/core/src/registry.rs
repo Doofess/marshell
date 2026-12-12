@@ -98,10 +98,11 @@ impl Started {
     /// Whether this reading still shows what a hook's name was given over (`then`, `Entry::hook_mark_over`): the same
     /// program (by name, in any case), or still nothing in front. A reading that couldn't read the chain shows nothing
     /// new, so it keeps the name. A name given before any reading (`then` unread) is kept while nothing is read in front,
-    /// as one given over nothing is, and when the first reading finds the shell started `bun`, `deno` or `node`, which runs
-    /// a harness from its script or package: the owner's ruling on #422. That first reading is then what the name was given
-    /// over (`Registry::set_read_foreground`). Any other program the watcher reads may be the one that took a crashed
-    /// harness's place, so it takes the name.
+    /// as one given over nothing is, and when the first reading finds the shell started `bun`, `bunx`, `deno` or `node`,
+    /// which runs a harness from its script or package: the owner's ruling on #422 (`bunx`, which Windows shows as its own
+    /// process, by #442; `dx` runs as `deno`). That first reading is then what the name was given over
+    /// (`Registry::set_read_foreground`). Any other program the watcher reads may be the one that took a crashed harness's
+    /// place, so it takes the name.
     fn still_over(&self, then: &Started) -> bool {
         match (self, then) {
             (Started::Unread, _) => true,
@@ -109,7 +110,7 @@ impl Started {
             (Started::Program(now), Started::Unread) => {
                 matches!(
                     crate::profiles::detect::program_name(now).as_str(),
-                    "bun" | "deno" | "node"
+                    "bun" | "bunx" | "deno" | "node"
                 )
             }
             (Started::Program(now), Started::Program(then)) => now.eq_ignore_ascii_case(then),
@@ -374,6 +375,10 @@ pub struct Entry {
     /// process was started with (`set_own_hooks`): its hooks speak for the own agent while that runs
     /// (`reporting_harness`; the owner's ruling of 2026-12-09 on #420). None for any other tab. Not serialized.
     own_hooks: Option<OwnHooks>,
+    /// The harness, supported or recognised, a launched own agent's program is (a preset that runs `grok`), read from the
+    /// program its process was started with (`set_own_program`): while that own agent runs in front, the delivery seam
+    /// judges the tab by it (#464). None for any other tab. Not serialized.
+    own_program: Option<String>,
     /// Where the shell side of the tab is: the launch directory, the shell's last report, or the directory the tab was
     /// restored in. The current directory unless a running harness reported its own. Not serialized.
     shell_dir: String,
@@ -496,6 +501,7 @@ impl Entry {
             dir_generation: None,
             naming,
             own_hooks: None,
+            own_program: None,
             shell_dir: String::new(),
             harness_session: None,
             harness_dir: None,
@@ -1344,6 +1350,41 @@ impl Registry {
         }
     }
 
+    /// Sets the harness, supported or recognised, the program the open tab's process `generation` starts with is, for a
+    /// launched own agent (a preset that runs `grok`), or None. Set for every process the tab starts, from the program it
+    /// really runs, as `set_own_hooks` is. Not in the snapshot, so nothing is broadcast.
+    pub fn set_own_program(&self, tab_id: &str, generation: u64, harness: Option<String>) {
+        let mut state = self.state.lock().unwrap();
+        if let Some(entry) = state
+            .open
+            .iter_mut()
+            .find(|e| e.info.tab_id == tab_id && e.generation == generation)
+        {
+            entry.own_program = harness;
+        }
+    }
+
+    /// Whether the open tab was launched as a harness that still runs in front: it has not returned to its shell. False
+    /// for a shell tab, the Sidebar Shell's (it has no open row) and an unknown tab.
+    pub fn launched_in_front(&self, tab_id: &str) -> bool {
+        let state = self.state.lock().unwrap();
+        state
+            .open
+            .iter()
+            .find(|e| e.info.tab_id == tab_id)
+            .is_some_and(Entry::launched_running)
+    }
+
+    /// The harness the program of the launched own agent the open tab runs in front is (`set_own_program`), or None: for
+    /// any other tab, and for this one once its own agent returned to its shell or another agent took its place.
+    pub fn own_program_in_front(&self, tab_id: &str) -> Option<String> {
+        let state = self.state.lock().unwrap();
+        let entry = state.open.iter().find(|e| e.info.tab_id == tab_id)?;
+        let harness = entry.info.harness.as_deref();
+        let own_runs = entry.launched_running() && harness.is_some() && harness == entry.info.agent.as_deref();
+        entry.own_program.clone().filter(|_| own_runs)
+    }
+
     /// Adds a Running row at the end for a process that is already running (the shell panel's), whose exit callback
     /// was built with `generation`. The row's id is `tab_id`, the one the process started with. Its current directory
     /// is where the shell last reported, not where it started, because an agent that took the shell over may never let
@@ -1605,6 +1646,7 @@ impl Registry {
                 dir_generation: None,
                 naming,
                 own_hooks: None,
+                own_program: None,
                 shell_dir: String::new(),
                 harness_session: None,
                 harness_dir: None,
@@ -4035,13 +4077,14 @@ mod tests {
     }
 
     /// The owner's ruling on #422 (2026-12-09): a name a hook gave a tab the watcher reads, before the watcher's first
-    /// reading, holds when that reading finds the shell started `bun`, `deno` or `node` and names no agent, as it holds on
+    /// reading, holds when that reading finds the shell started `bun`, `bunx`, `deno` or `node` and names no agent, as it holds on
     /// any later reading of the same program. Another program the first reading finds still takes it: a crashed harness's
     /// place. Each shell reports its commands: where one doesn't, no hook names the harness (#478).
     #[test]
     fn a_hooks_name_holds_when_the_watchers_first_reading_finds_a_runtime() {
         let started = |program: &str| Started::Program(program.into());
-        for runtime in ["bun", "deno", "node", "bun.exe"] {
+        // `bunx` too, by the same ruling (#442): Windows shows it as its own process (`Links\bunx.exe`).
+        for runtime in ["bun", "deno", "node", "bun.exe", "bunx", "bunx.exe"] {
             let reg = Registry::new();
             reg.reserve("a", relaunch("A"));
             reg.mark("a", Mark::Executed, &away());
@@ -4075,7 +4118,13 @@ mod tests {
         reg.set_read_foreground("a", generation, running("python"), started("python"));
         assert_eq!(hook_agent(&reg, "a"), None);
         // Only the first reading: once it read nothing, or one runtime, another runtime is another program.
-        for (first, then) in [(None, "bun"), (Some("bun"), "node")] {
+        for (first, then) in [
+            (None, "bun"),
+            (Some("bun"), "node"),
+            (Some("bunx"), "bun"),
+            (Some("bunx"), "node"),
+            (Some("bun"), "bunx"),
+        ] {
             let reg = Registry::new();
             reg.reserve("a", relaunch("A"));
             reg.mark("a", Mark::Executed, &away());

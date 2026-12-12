@@ -5,6 +5,7 @@ mod auto_open;
 mod catalog;
 mod changes;
 mod config;
+mod delivery;
 mod diagnostics;
 pub(crate) mod doctor;
 mod doctor_ext;
@@ -50,6 +51,8 @@ mod view;
 
 pub use typing::{Refusal as TypingRefusal, Typist};
 
+// A transcript path that leads to `/mnt/<drive>` in a distro is checked for a mapped network drive with it.
+pub(crate) use attachments::drive_is_remote;
 pub(crate) use files::existing_file as local_file;
 // The Changes panel's `gitbox` reads refs and runs git with these.
 pub(crate) use files::{links_refused, refused};
@@ -194,6 +197,10 @@ fn reread_view_source(inner: &Inner) {
 /// Runs `<exe> <args>` and returns its exit code and output; `None` when it can't start or times out.
 pub type StatusRunner = fn(&Path, &[&str]) -> Option<(i32, String)>;
 
+/// Reads which harness runs in front of a session's shell now, from its processes, as the foreground watcher names one:
+/// `Some(None)` none, `None` the processes couldn't be read. Blocking. Tests swap it (`with_foreground_reader`).
+pub type ForegroundReader = fn(&crate::agents::manifest::Agents, &crate::pty::Session) -> Option<Option<String>>;
+
 /// Shared server state. Cloning is cheap (one `Arc`).
 #[derive(Clone)]
 pub struct AppState(Arc<Inner>);
@@ -325,6 +332,8 @@ struct Inner {
     tab_path: fn() -> Option<std::ffi::OsString>,
     /// The program name the foreground watcher takes for `ssh`. Tests swap it for a stand-in's.
     ssh_program: String,
+    /// The fresh reading a write to a shell tab is judged by right before it is made (`delivery::harness_read_now`).
+    foreground_reader: ForegroundReader,
     /// A test's stand-in shell's program name, which the guarded write takes as a POSIX shell's beside
     /// `typing::POSIX_SHELLS`. `None` outside tests.
     test_shell: Option<String>,
@@ -454,9 +463,15 @@ struct Inner {
     default_distro: fn() -> Option<String>,
     /// Whether a drive letter names a mapped network drive (`GetDriveTypeW`). Tests swap it, so none needs a real one.
     drive_is_remote: fn(char) -> bool,
+    /// How a hook-reported transcript path is checked and followed through a WSL distro's Linux links (#437). Tests
+    /// swap it, so none asks a real distro.
+    links: crate::history::follow::Links,
     /// The distros that are running now, which the Doctor asks only when a distro holds Marshell's hooks. Tests swap it,
     /// so none runs `wsl.exe`.
     running_distros: fn() -> Vec<String>,
+    /// The running distros asked within a deadline (`follow::running_by`), for a check with a time budget (#437). None
+    /// once a test pinned `running_distros`, which then answers in its place.
+    running_by: Option<fn(std::time::Instant) -> Vec<String>>,
     /// The previous process readings, so each `/v1/perf` call can tell the CPU used since the last one.
     sampler: Mutex<crate::diagnostics::perf::Sampler>,
     /// The diagnostics export waiting to be read and saved.
@@ -598,6 +613,7 @@ impl AppState {
             agent_path: None,
             tab_path: crate::profiles::detect::tab_path,
             ssh_program: "ssh".into(),
+            foreground_reader: foreground::harness_in_front_now,
             test_shell: None,
             answer_timeout: typing::ANSWER_TIMEOUT,
             wsl_host: crate::wsl::distro_host,
@@ -653,7 +669,9 @@ impl AppState {
             wsl_mount_roots: Mutex::new(HashMap::new()),
             default_distro: crate::wsl::default_distro,
             drive_is_remote: attachments::drive_is_remote,
+            links: crate::history::follow::Links::DEFAULT,
             running_distros: running_distros_of_wsl,
+            running_by: Some(crate::history::follow::running_by),
             sampler: Mutex::new(crate::diagnostics::perf::Sampler::new()),
             previews: crate::diagnostics::export::Previews::default(),
             view,
@@ -701,16 +719,17 @@ impl AppState {
     ) -> Result<(), TypingRefusal> {
         typing::type_line(self, tab, feature, line)
     }
-    /// `typing::typed_line`: the line Resume (b) types for a shell of `family`, built from its parts, for tests that run
-    /// it in a real shell.
+    /// `typing::typed_line`: the line Resume (b) types for `profile`'s shell, built from its parts, for tests that run it
+    /// in a real shell.
     #[doc(hidden)]
     pub fn typed_line_for_tests(
-        family: marshell_protocol::api::ShellFamily,
+        profile: &marshell_protocol::api::Profile,
         dir: &str,
         program: &std::path::Path,
         words: &[String],
     ) -> Result<String, TypingRefusal> {
-        typing::typed_line(family, dir, program, words)
+        let shell = typing::line_shell(profile.family, profile.command.first().map(String::as_str))?;
+        Ok(typing::typed_line(shell, dir, program, words))
     }
     /// The line Resume (b) would type into `tab` (`Typist::resume_live`), without typing it, for tests of where it goes.
     #[doc(hidden)]
@@ -841,6 +860,14 @@ impl AppState {
         Arc::get_mut(&mut self.0)
             .expect("with_ssh runs before the state is shared")
             .ssh_program = program.to_string();
+        self
+    }
+    /// Replaces the fresh reading of which harness runs in front of a tab, so a test names one without running it.
+    /// Call it before the state is cloned.
+    pub fn with_foreground_reader(mut self, read: ForegroundReader) -> Self {
+        Arc::get_mut(&mut self.0)
+            .expect("with_foreground_reader runs before the state is shared")
+            .foreground_reader = read;
         self
     }
     /// Names a test's stand-in shell (a stand-in's name, never a real shell's), which the guarded write then takes as a
@@ -1025,6 +1052,23 @@ impl AppState {
     pub(crate) fn drive_is_remote_fn(&self) -> fn(char) -> bool {
         self.0.drive_is_remote
     }
+    /// Swaps how a transcript path is walked and how a WSL distro is asked about a Linux link on it, so a test never
+    /// runs `wsl.exe`. Call it before the state is cloned.
+    #[cfg(test)]
+    pub(crate) fn with_links(mut self, links: crate::history::follow::Links) -> Self {
+        Arc::get_mut(&mut self.0)
+            .expect("with_links runs before the state is shared")
+            .links = links;
+        self
+    }
+    /// How a transcript path is checked and followed. A drive letter is told to be a network drive as
+    /// `with_drive_is_remote` says, so one seam decides it.
+    pub(crate) fn links(&self) -> crate::history::follow::Links {
+        crate::history::follow::Links {
+            drive_is_remote: self.0.drive_is_remote,
+            ..self.0.links
+        }
+    }
     /// Swaps how the default WSL distro is named, so a test never asks `wsl.exe`. Call it before the state is cloned.
     pub fn with_default_distro(mut self, lookup: fn() -> Option<String>) -> Self {
         Arc::get_mut(&mut self.0)
@@ -1034,10 +1078,26 @@ impl AppState {
     }
     /// Pins the list of running distros, so a test never runs `wsl.exe`. Call it before the state is cloned.
     pub fn with_running_distros(mut self, list: fn() -> Vec<String>) -> Self {
-        Arc::get_mut(&mut self.0)
-            .expect("with_running_distros runs before the state is shared")
-            .running_distros = list;
+        let inner = Arc::get_mut(&mut self.0).expect("with_running_distros runs before the state is shared");
+        inner.running_distros = list;
+        inner.running_by = None;
         self
+    }
+    /// Pins the running distros as asked within a deadline (`running_until`), so a test sees the deadline each check is
+    /// told. Call it before the state is cloned.
+    #[cfg(test)]
+    pub(crate) fn with_running_by(mut self, list: fn(std::time::Instant) -> Vec<String>) -> Self {
+        Arc::get_mut(&mut self.0)
+            .expect("with_running_by runs before the state is shared")
+            .running_by = Some(list);
+        self
+    }
+    /// The distros that run now, asked within `deadline` (at most the running list's own wait), or what a test pinned.
+    pub(crate) fn running_until(&self, deadline: std::time::Instant) -> Vec<String> {
+        match self.0.running_by {
+            Some(list) => list(deadline),
+            None => (self.0.running_distros)(),
+        }
     }
     /// Sets how long a permission request is held. Call it before the state is cloned.
     pub fn with_permission_hold(mut self, hold: Duration) -> Self {
@@ -1835,6 +1895,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/sessions/{tab}/continue", post(sessions::cont))
         .route("/v1/sessions/{tab}/input", post(sessions::input))
         .route("/v1/sessions/{tab}/fill", post(fill::fill))
+        .route("/v1/sessions/{tab}/send", post(fill::send))
         .route("/v1/sessions/{tab}/focus", post(sessions::focus))
         .route("/v1/sessions/{tab}/open", post(opens::open))
         .route("/v1/pane/opens/done", post(opens::done))
@@ -2243,7 +2304,12 @@ pub async fn start(cfg: CoreConfig) -> anyhow::Result<RunningCore> {
     });
     // The server is listening: index the conversations archived before search existed, and copy the tab
     // conversations that have none, one at a time off the async threads. Dropping the handle lets it run on its own.
-    drop(state.history().catch_up(state.0.running_distros));
+    let running = state.clone();
+    drop(
+        state
+            .history()
+            .catch_up(move |deadline| running.running_until(deadline)),
+    );
     if let Some(roots) = cfg.import {
         state.start_importer(roots);
     }

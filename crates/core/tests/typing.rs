@@ -378,7 +378,9 @@ fn an_accept_after_the_prompt_was_drawn_again_is_logged_and_noticed() {
 }
 
 /// Review finding 1 of #411: a line that already holds text (a token holder's `/input`, or the person's own half-typed
-/// command) would run with Marshell's line. The shell's own answer says so (`no-buffer`), and nothing goes in.
+/// command) would run with Marshell's line. Input to the tab since the shell's prompt refuses before any key goes (the
+/// owner's ruling 2 of 2026-12-12), and nothing goes in; text typed ahead of the prompt is the shell's own answer's
+/// (`no-buffer`, `shell_integration.rs`).
 #[tokio::test]
 async fn text_typed_at_the_prompt_since_the_last_command_is_refused() {
     let tab = tokio::task::spawn_blocking(tab).await.unwrap();
@@ -394,7 +396,7 @@ async fn text_typed_at_the_prompt_since_the_last_command_is_refused() {
     let refused = tokio::task::spawn_blocking(move || st.type_line_for_tests("t1", InputFeature::ResumeHarness, LINE))
         .await
         .unwrap();
-    assert_eq!(refused, Err(TypingRefusal::Typed));
+    assert_eq!(refused, Err(TypingRefusal::TypedSince));
     assert_eq!(tab.typed_after(Duration::from_millis(300)), b"x");
 }
 
@@ -700,7 +702,7 @@ fn a_line_with_a_control_character_is_refused() {
 }
 
 /// ADR 0007: with the toggle on, whoever holds the token still can't press Enter, nor turn the toggle on through the
-/// settings route: `/input` and `/fill` (which the CLI and the skill call) refuse a line break as before.
+/// settings route: `/input`, `/fill` and `/send` (which the CLI and the skill call) refuse a line break as before.
 #[tokio::test]
 async fn the_token_routes_never_press_enter_with_the_toggle_on() {
     let tab = tokio::task::spawn_blocking(tab).await.unwrap();
@@ -710,6 +712,10 @@ async fn the_token_routes_never_press_enter_with_the_toggle_on() {
         ("/v1/sessions/t1/input", serde_json::json!({ "text": "x\n" })),
         ("/v1/sessions/t1/input", serde_json::json!({ "text": "x\u{1b}[13u" })),
         ("/v1/sessions/t1/fill", serde_json::json!({ "text": "x\r" })),
+        (
+            "/v1/sessions/t1/send",
+            serde_json::json!({ "text": "x\r", "wait": false }),
+        ),
     ] {
         let res = app.clone().oneshot(api("POST", path, body.clone())).await.unwrap();
         assert!(res.status().is_client_error(), "{path} {body}: {}", res.status());

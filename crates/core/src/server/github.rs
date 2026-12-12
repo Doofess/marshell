@@ -1060,6 +1060,10 @@ pub async fn ask_agent(State(st): State<AppState>, Path(tab): Path<String>, Json
     if let Err(reason) = agent_ready(&st, &tab, &row, &session).await {
         return cannot_resume(reason);
     }
+    // A recognised harness's menus are out of Marshell's sight, and one may take the text as its answer (#464, #508).
+    if let Some(refused) = super::attachments::refuse_recognised(&st, &tab, &session).await {
+        return refused;
+    }
     match typed_text(&req, &context) {
         Ok(text) => {
             type_in(&st, &tab, &session, text.clone().into_bytes());

@@ -101,6 +101,11 @@ pub struct PromptReading {
 pub struct OwnStart {
     pub pid: u32,
     pub started: SystemTime,
+    /// Where the own start is a launched harness's line (`usr\bin\bash.exe -c …`, `shell::integrate_after`), the two
+    /// processes its `exec` of the leftover shell left under it, each the only child of the one before, by pid and
+    /// creation time: `bin\bash.exe --init-file … -i`, then `usr\bin\bash.exe --init-file … -i`, the shell at the prompt
+    /// (the owner's ruling 1 of 2026-12-11; `own_start_in`).
+    pub leftover: Option<[(u32, SystemTime); 2]>,
 }
 
 /// The shell's processes as the guarded write reads them (`Session::shell_tree`, #411).
@@ -377,6 +382,13 @@ pub struct Session {
     /// While the guarded write runs (#450), the person's input waits here, in order, and goes once it ends, so nothing of
     /// theirs lands between Marshell's keys. `None` otherwise. Taken after `command`, never before.
     held: Mutex<Option<Vec<Vec<u8>>>>,
+    /// The person typed into the tab since the shell's last attested A (`write_input`, `typed_part`): the owner's ruling 2
+    /// of 2026-12-12 refuses a guarded write then. Set under `held` and `typed_tail`; cleared under `command` and
+    /// `typed_tail` by an attested A, unless the typing is open there (#513).
+    typed_since_prompt: AtomicBool,
+    /// Where the person's typing stopped (`input::KeyTail`), over every write that is typing. Taken last, after `held` or
+    /// `command`, and nothing is taken under it, so a write's key and the A that would clear it are read in one order.
+    typed_tail: Mutex<input::KeyTail>,
     /// One guarded write at a time.
     typing: Mutex<()>,
     /// The shell's answers to the input keys since the running write sent its first (`Mark::InputReply`), `None` while no
@@ -509,6 +521,8 @@ impl Session {
             notify: tokio::sync::Notify::new(),
             input: input_tx,
             held: Mutex::new(None),
+            typed_since_prompt: AtomicBool::new(false),
+            typed_tail: Mutex::new(input::KeyTail::default()),
             typing: Mutex::new(()),
             answers: Mutex::new(None),
             answered: Condvar::new(),
@@ -740,6 +754,16 @@ impl Session {
                     track.line_watch_epoch = None;
                     if *mark == Mark::PromptStart {
                         track.state = ShellState::Prompt;
+                        // Only the shell's own prompt starts afresh what was typed at it: once it attests, a plain A
+                        // anyone can print never reaches here (`Osc133Scanner::with_nonce`). A key left half-typed
+                        // (#513) still waits in the shell's editor at this prompt, so the tab stays typed in until
+                        // Ctrl+C closes it and a fresh prompt comes.
+                        if track.attested {
+                            let tail = self.typed_tail.lock().unwrap();
+                            if !tail.open() {
+                                self.typed_since_prompt.store(false, Ordering::SeqCst);
+                            }
+                        }
                     }
                 }
                 Mark::CommandStart => {}
@@ -908,12 +932,22 @@ impl Session {
     /// answer to ConPTY's cursor query) goes at once: it answers whoever asked, which may be the shell drawing Marshell's
     /// line, and is no key at its prompt. Off Windows, a cursor report at row 1 the hold keeps as a key can only make the
     /// write wait for an answer that doesn't come, and refuse.
+    ///
+    /// Anything but a reply or a focus report is typing (`typed_part`), noted until the shell's next attested A, and past
+    /// it while the typing ends in a key left half-typed (`input::KeyTail`, #513).
     pub fn write_input(&self, bytes: Vec<u8>) {
         let mut held = self.held.lock().unwrap();
         // A reply that reads the same as a modified F3 key (`reports::may_be_a_key`) waits as a key does: let through, it
         // would reach the shell ahead of the person's earlier keys and between Marshell's.
+        let key = !crate::server::reports::is_query_reply(&bytes) || crate::server::reports::may_be_a_key(&bytes);
+        let typed = if key { typed_part(&bytes) } else { &[][..] };
+        if !typed.is_empty() {
+            let mut tail = self.typed_tail.lock().unwrap();
+            tail.feed(typed);
+            self.typed_since_prompt.store(true, Ordering::SeqCst);
+        }
         if let Some(queue) = held.as_mut()
-            && (!crate::server::reports::is_query_reply(&bytes) || crate::server::reports::may_be_a_key(&bytes))
+            && key
         {
             queue.push(bytes);
             return;
@@ -925,8 +959,9 @@ impl Session {
     /// shell itself says its line is ready (#450, ADR 0007). Blocking: it waits for the shell's answers.
     ///
     /// 1. Under the lock the shell's marks are folded under, the reading is taken and `check` runs; the shell's latest
-    ///    attested A must have offered Marshell's input keys (`Osc133Scanner::input_offer`) and no write may have spent
-    ///    that offer. From here the person's input is held (`write_input`), and the query key goes.
+    ///    attested A must have offered Marshell's input keys (`Osc133Scanner::input_offer`), no write may have spent
+    ///    that offer, and nothing may have been typed into the tab since that A (`typed_since_prompt`). From here the
+    ///    person's input is held (`write_input`), and the query key goes.
     /// 2. The shell answers `ready` with the next seq, at the same epoch: its line is empty and primary, and every key
     ///    typed before the query (type-ahead, a focus report) was read first, since the key comes after them.
     /// 3. The one-shot file gets the line, and the insert key goes: `inserted`, from the shell's own editor API.
@@ -977,7 +1012,13 @@ impl Session {
             return Err(refuse(InputRefusal::Spent(why)));
         }
         let epoch = track.epoch;
-        *self.held.lock().unwrap() = Some(Vec::new());
+        // Read under the lock the person's keys come in under, as the hold begins: a key typed after this waits.
+        let mut held = self.held.lock().unwrap();
+        if self.typed_since_prompt.load(Ordering::SeqCst) {
+            return Err(refuse(InputRefusal::TypedSince));
+        }
+        *held = Some(Vec::new());
+        drop(held);
         *self.answers.lock().unwrap() = Some(Vec::new());
         let _ = self.input.send(input::KEY_QUERY.to_vec());
         drop(track);
@@ -1001,7 +1042,9 @@ impl Session {
     /// (`Spent::NotRun`: the insert refused or unanswered, or the accept refused). A query the shell answered with a
     /// refusal spends nothing: its answer moved the seq on (`Osc133Scanner::input_offer`), and the person may clear the
     /// line and try again at the same prompt. The offer is spent at the epoch of the last answer the write took: a prompt
-    /// drawn again before the accept's answer (`Spent` at its own epoch) is the one the line ran from, or may have.
+    /// drawn again before the accept's answer (`Spent` at its own epoch) is the one the line ran from, or may have. Where
+    /// a key went unanswered, or the abort key followed, it is spent at the epoch when the write ended (stage 1's review,
+    /// Minor 1): that key may still wait in the queue at a prompt drawn again meanwhile.
     fn transact(
         &self,
         seq: u64,
@@ -1013,6 +1056,14 @@ impl Session {
         match self.answer(seq + 1, epoch, input::READY, timeout) {
             Ok(()) => {}
             Err(InputRefusal::Answer(state)) => return (Err(InputRefusal::Answer(state)), None),
+            // No answer: the key may still wait in the queue, at whatever prompt the shell drew since (stage 1's review,
+            // Minor 1), so the prompt spent is the one there is now.
+            Err(InputRefusal::Timeout) => {
+                return (
+                    Err(InputRefusal::Timeout),
+                    Some((self.command_epoch(), Spent::Unanswered)),
+                );
+            }
             Err(other) => return (Err(other), Some((epoch, Spent::Unanswered))),
         }
         // Nothing typed, and the shell's seq is known: a file Marshell couldn't write spends nothing.
@@ -1051,11 +1102,17 @@ impl Session {
             // The shell reads and deletes it first, whatever it answers; one it never read stays unless removed here.
             input::remove_one_shot(file);
             let _ = self.input.send(input::KEY_ABORT.to_vec());
-            return (Err(refused), epoch);
+            // Spent at the epoch there is now, not the query's (stage 1's review, Minor 1): a prompt drawn again since
+            // is where the abort key, and its answer, still go.
+            return (Err(refused), self.command_epoch());
         }
+        // Review Minor 4 of stage 2: the shell's `rm` should have deleted it, but its answer can't say so.
+        input::remove_one_shot(file);
         let _ = self.input.send(input::KEY_ACCEPT.to_vec());
         let Some(answer) = self.wait_answer(seq + 3, timeout, true) else {
-            return (Err(InputRefusal::AcceptUnanswered), epoch);
+            // The same: the accept key may still wait in the queue at a prompt drawn again since. Its answer comes ahead
+            // of anything the line it runs prints, so no prompt that line leads to is folded yet.
+            return (Err(InputRefusal::AcceptUnanswered), self.command_epoch());
         };
         let result = match answer.state.as_str() {
             input::ACCEPTED => Ok(()),
@@ -1129,9 +1186,13 @@ impl Session {
 
     fn find_own_start(&self) -> Option<OwnStart> {
         let root = self.pid?;
-        let tree = self.shell_tree()?;
-        let root_image = super::image_path(root)?;
-        own_start_in(root, &root_image, &tree, super::image_path)
+        own_start_of(
+            root,
+            super::image_path(root),
+            || self.shell_tree(),
+            super::image_path,
+            super::process_argv,
+        )
     }
 
     /// The shell's program and every process it started, and every process those started, each with its parent and when
@@ -1400,15 +1461,33 @@ impl Session {
     }
 }
 
+/// The shell's own start (`own_start_in`), where the shell `root` runs `root_image`: the tree is read (`read_tree`, every
+/// process on the PC) only when that is Git Bash's launcher, the one shell that has an own start (stage 1's review,
+/// Minor 2).
+fn own_start_of(
+    root: u32,
+    root_image: Option<PathBuf>,
+    read_tree: impl FnOnce() -> Option<ShellTree>,
+    image_of: impl Fn(u32) -> Option<PathBuf>,
+    argv_of: impl Fn(u32) -> Option<Vec<String>>,
+) -> Option<OwnStart> {
+    let root_image = root_image?;
+    git_bash_install(&root_image)?;
+    own_start_in(root, &root_image, &read_tree()?, image_of, argv_of)
+}
+
 /// The shell's own start in `tree` (`OwnStart`), where the shell `root` runs `root_image`, with each process's program
-/// file read by `image_of`: Git Bash's launcher alone has one (review Minor 1 of #450's stage 1 fix round), so any
-/// other shell, PowerShell among them, pins nothing and a child of its own name still refuses (the owner's ruling 16).
-/// It is the only direct child that runs `usr\bin\bash.exe` of the launcher's own install (`starts_git_bash`).
+/// file read by `image_of` and its command line by `argv_of`: Git Bash's launcher alone has one (review Minor 1 of
+/// #450's stage 1 fix round), so any other shell, PowerShell among them, pins nothing and a child of its own name still
+/// refuses (the owner's ruling 16). It is the only direct child that runs `usr\bin\bash.exe` of the launcher's own
+/// install (`starts_git_bash`), with the chain a launched harness's line leaves under it, if it is exactly that
+/// (`leftover_chain`).
 fn own_start_in(
     root: u32,
     root_image: &Path,
     tree: &ShellTree,
     image_of: impl Fn(u32) -> Option<PathBuf>,
+    argv_of: impl Fn(u32) -> Option<Vec<String>>,
 ) -> Option<OwnStart> {
     git_bash_install(root_image)?;
     let program = crate::profiles::detect::program_name;
@@ -1424,7 +1503,54 @@ fn own_start_in(
     Some(OwnStart {
         pid: found.pid,
         started: found.started?,
+        leftover: leftover_chain(found.pid, root_image, tree, &image_of, &argv_of),
     })
+}
+
+/// The owner's ruling 1 of 2026-12-11: below the own start `own`, the chain a launched harness's line leaves when it
+/// `exec`s the leftover shell (`shell::integrate_after`), which Cygwin's exec keeps as one waiting process under the
+/// next. Only exactly this, each step the only child of the one before and its image of the launcher's install:
+/// - `own` runs a `-c` line, after only Git Bash's login and interactive flags: a plain tab's own start runs
+///   `--init-file … -i`, so a Git Bash its rc started before the first prompt is never pinned;
+/// - then the launcher `bin\bash.exe --init-file … -i`;
+/// - then `usr\bin\bash.exe --init-file … -i`, the shell at the prompt.
+///
+/// `None` for anything else, a command line that can't be read included: what runs below the own start then refuses.
+fn leftover_chain(
+    own: u32,
+    root_image: &Path,
+    tree: &ShellTree,
+    image_of: &dyn Fn(u32) -> Option<PathBuf>,
+    argv_of: &dyn Fn(u32) -> Option<Vec<String>>,
+) -> Option<[(u32, SystemTime); 2]> {
+    let install = git_bash_install(root_image)?;
+    let only_child = |parent: u32| {
+        let mut children = tree.processes.iter().filter(|p| p.parent == parent);
+        let child = children.next()?;
+        children.next().is_none().then_some(child)
+    };
+    let shell_at_prompt =
+        |pid: u32| argv_of(pid).is_some_and(|argv| argv.len() == 4 && argv[1] == "--init-file" && argv[3] == "-i");
+    let runs_a_line = argv_of(own).is_some_and(|argv| {
+        argv.iter().skip(1).position(|a| a == "-c").is_some_and(|at| {
+            argv[1..=at]
+                .iter()
+                .all(|a| matches!(a.as_str(), "-l" | "--login" | "-i"))
+        })
+    });
+    if !runs_a_line {
+        return None;
+    }
+    let launcher = only_child(own)?;
+    let launcher_install = image_of(launcher.pid).and_then(|image| git_bash_install(&image));
+    if launcher_install.as_deref() != Some(install.as_str()) || !shell_at_prompt(launcher.pid) {
+        return None;
+    }
+    let shell = only_child(launcher.pid)?;
+    if !image_of(shell.pid).is_some_and(|image| starts_git_bash(root_image, &image)) || !shell_at_prompt(shell.pid) {
+        return None;
+    }
+    Some([(launcher.pid, launcher.started?), (shell.pid, shell.started?)])
 }
 
 /// The install folder of Git Bash's launcher, `<install>\bin\bash.exe`, lowercased, or `None` for any other program.
@@ -1440,6 +1566,17 @@ fn git_bash_install(image: &Path) -> Option<String> {
 fn starts_git_bash(root: &Path, child: &Path) -> bool {
     let child = child.to_string_lossy().replace('/', "\\").to_lowercase();
     git_bash_install(root).is_some_and(|install| child == format!(r"{install}\usr\bin\bash.exe"))
+}
+
+/// What of the input the window sent is typing (the owner's ruling 2 of 2026-12-12): all of it but the focus reports
+/// (`ESC [ I`, `ESC [ O`) xterm.js sends whenever the window gains or loses focus, at its start. Empty when it is no
+/// typing. A focus report sent after a key left open (#513) is no typing, so the key stays open, on the side of refusing.
+fn typed_part(bytes: &[u8]) -> &[u8] {
+    let mut rest = bytes;
+    while let Some(after) = rest.strip_prefix(b"\x1b[I").or_else(|| rest.strip_prefix(b"\x1b[O")) {
+        rest = after;
+    }
+    rest
 }
 
 fn names_of(chain: &[(u32, String)]) -> Vec<String> {
@@ -1765,6 +1902,8 @@ mod tests {
             notify: tokio::sync::Notify::new(),
             input: mpsc::channel().0,
             held: Mutex::new(None),
+            typed_since_prompt: AtomicBool::new(false),
+            typed_tail: Mutex::new(input::KeyTail::default()),
             typing: Mutex::new(()),
             answers: Mutex::new(None),
             answered: Condvar::new(),
@@ -1876,6 +2015,10 @@ mod tests {
         /// The prompt drawn again inside the same line editor (`InvokePrompt`) before its answer, in this state: an
         /// attested D with no code and an offering A, with no C.
         RedrawFirst(&'static str),
+        /// The prompt drawn again as `RedrawFirst` draws it, and no answer.
+        RedrawSilent,
+        /// The insert's usual answer, with the one-shot file read but left where it is: a shell whose `rm` failed.
+        KeepsFile,
     }
 
     /// A bare session over a test thread that plays the shell's line editor: it reads the keys Marshell writes, logs
@@ -1914,7 +2057,9 @@ mod tests {
                         input::KEY_QUERY => "ready",
                         input::KEY_INSERT => {
                             if let Ok(text) = std::fs::read_to_string(&file) {
-                                let _ = std::fs::remove_file(&file);
+                                if !matches!(how, Answer::KeepsFile) {
+                                    let _ = std::fs::remove_file(&file);
+                                }
                                 written.lock().unwrap().push(format!("file:{text}").into_bytes());
                             }
                             "inserted"
@@ -1925,8 +2070,20 @@ mod tests {
                     let reply = |seq: u64, state: &str| {
                         shell.ingest(attested(&format!("Q;{seq};{state}")).as_bytes());
                     };
+                    let redraw = |seq: u64| {
+                        shell.ingest(
+                            format!(
+                                "{}{}{}{}",
+                                attested("D;"),
+                                attested("P;MarshellInput=1"),
+                                attested(&format!("P;MarshellInputSeq={}", seq - 1)),
+                                attested("A")
+                            )
+                            .as_bytes(),
+                        );
+                    };
                     match how {
-                        Answer::Usual => reply(seq, usual),
+                        Answer::Usual | Answer::KeepsFile => reply(seq, usual),
                         Answer::State(state) => reply(seq, state),
                         Answer::Seq(other) => reply(*other, usual),
                         Answer::Silent => {}
@@ -1935,18 +2092,10 @@ mod tests {
                             reply(seq, usual)
                         }
                         Answer::RedrawFirst(state) => {
-                            shell.ingest(
-                                format!(
-                                    "{}{}{}{}",
-                                    attested("D;"),
-                                    attested("P;MarshellInput=1"),
-                                    attested(&format!("P;MarshellInputSeq={}", seq - 1)),
-                                    attested("A")
-                                )
-                                .as_bytes(),
-                            );
+                            redraw(seq);
                             reply(seq, state)
                         }
+                        Answer::RedrawSilent => redraw(seq),
                     }
                 }
             });
@@ -2004,6 +2153,96 @@ mod tests {
         assert!(!sh.file_left());
     }
 
+    /// The owner's ruling 2 of 2026-12-12: anything the person typed into the tab since the shell's last attested prompt
+    /// refuses before any key goes (a lone Esc, Ctrl+V, an open Ctrl+R search: what no shell can report), until the
+    /// shell's next attested A. Focus reports, and replies to a query the shell or ConPTY sent, are not typing; a reply
+    /// that reads the same as a modified F3 key is. A plain `133;A` anyone can print clears nothing. (A key left
+    /// half-typed stays past the attested A too, #513: `a_half_typed_key_keeps_the_tab_typed_in_past_its_prompt_until_ctrl_c`.)
+    #[test]
+    fn a_tab_typed_in_since_its_prompt_is_refused_until_its_next_prompt() {
+        for typed in [&b"a"[..], b"\x1bx", b"\x1b[1;2R", b"\x1b[I\x1b[O x"] {
+            let sh = Shell::start(Some(4), usual());
+            sh.session.write_input(typed.to_vec());
+            assert_eq!(sh.write("cd x"), Err(InputRefusal::TypedSince), "{typed:?}");
+            sh.session.ingest(b"\x1b]133;A\x1b\\$ ");
+            assert_eq!(sh.write("cd x"), Err(InputRefusal::TypedSince), "{typed:?}");
+            assert!(keys_sent(&sh, 0).iter().all(|k| k.as_slice() == typed), "no key went");
+            sh.session.ingest(offering(4).as_bytes());
+            assert_eq!(sh.write("cd x"), Ok(()), "{typed:?}");
+        }
+        let sh = Shell::start(Some(4), usual());
+        for reply in [&b"\x1b[I"[..], b"\x1b[O", DSR_REPLY, b"\x1b[12;40R", b"\x1b[?1;2c"] {
+            sh.session.write_input(reply.to_vec());
+        }
+        assert_eq!(sh.write("cd x"), Ok(()));
+    }
+
+    /// #513: a key left half-typed (a lone Esc, Ctrl+V, a CSI or SS3 with no final byte) waits in the shell's editor past
+    /// its next prompt, and would take Marshell's query key into the person's line. So the tab stays typed in across that
+    /// attested A, whether the key came in one write or split over two, until Ctrl+C, after which the next attested A
+    /// clears it.
+    #[test]
+    fn a_half_typed_key_keeps_the_tab_typed_in_past_its_prompt_until_ctrl_c() {
+        for typed in [
+            &[&b"\x1b"[..]][..],
+            &[b"\x16"],
+            &[b"\x1b["],
+            &[b"\x1b[1;5"],
+            &[b"\x1bO"],
+            &[b"a\x1b"],
+            &[b"\x1b[A", b"\x1b"],
+            &[b"\x1b[", b"1;"],
+        ] {
+            let sh = Shell::start(Some(4), usual());
+            for bytes in typed {
+                sh.session.write_input(bytes.to_vec());
+            }
+            sh.session.ingest(offering(4).as_bytes());
+            assert_eq!(sh.write("cd x"), Err(InputRefusal::TypedSince), "{typed:?}");
+            sh.session.write_input(b"\x03".to_vec());
+            assert_eq!(
+                sh.write("cd x"),
+                Err(InputRefusal::TypedSince),
+                "{typed:?}: Ctrl+C is typing too"
+            );
+            sh.session.ingest(offering(4).as_bytes());
+            assert_eq!(sh.write("cd x"), Ok(()), "{typed:?}");
+        }
+    }
+
+    /// #513: a complete key typed before the prompt, in one write or split over two, is cleared by the attested A as
+    /// before; the shell's own answer judges what it left on the line.
+    #[test]
+    fn a_complete_key_typed_before_the_prompt_is_cleared_by_it() {
+        for typed in [
+            &[&b"\x1b[A"[..]][..],
+            &[b"\x1b", b"[A"],
+            &[b"\x1b[", b"1;5C"],
+            &[b"\x1bOP"],
+            &[b"\x1bx"],
+            &[b"\x16", b"\x1b"],
+            &[b"\x1b[200~text\x1b[201~"],
+            &[b"\x1b[1;\x03"],
+        ] {
+            let sh = Shell::start(Some(4), usual());
+            for bytes in typed {
+                sh.session.write_input(bytes.to_vec());
+            }
+            sh.session.ingest(offering(4).as_bytes());
+            assert_eq!(sh.write("cd x"), Ok(()), "{typed:?}");
+        }
+    }
+
+    /// Review Minor 4 of stage 2: Marshell removes the one-shot file once the shell answered `inserted` too, not only
+    /// through the shell's own `rm`, so a shell whose `rm` failed leaves no line behind.
+    #[test]
+    fn an_inserted_line_leaves_no_file_even_where_the_shell_kept_it() {
+        let sh = Shell::start(Some(4), with(input::KEY_INSERT, Answer::KeepsFile));
+        assert_eq!(sh.write("cd x"), Ok(()));
+        assert_eq!(keys_sent(&sh, 3).last().unwrap().as_slice(), input::KEY_ACCEPT);
+        assert!(!sh.file_left());
+    }
+
     /// The person's keys typed while the write runs wait, and go after it in order: nothing of theirs lands between
     /// Marshell's keys. A reply to the shell's own query goes at once.
     #[test]
@@ -2049,6 +2288,7 @@ mod tests {
         let first = OwnStart {
             pid: 8,
             started: SystemTime::UNIX_EPOCH,
+            leftover: None,
         };
         s.pin_own_start_with(|| None);
         s.pin_own_start_with(|| Some(first));
@@ -2088,11 +2328,12 @@ mod tests {
                 &root.file_name().unwrap().to_string_lossy(),
                 &child.file_name().unwrap().to_string_lossy(),
             );
-            own_start_in(ROOT, &root, &names, image)
+            own_start_in(ROOT, &root, &names, image, |_| None)
         };
         let own = Some(OwnStart {
             pid: 8,
             started: SystemTime::UNIX_EPOCH,
+            leftover: None,
         });
         assert_eq!(
             pin(
@@ -2123,6 +2364,123 @@ mod tests {
             ),
         ] {
             assert_eq!(pin(root, child), None, "{root} -> {child}");
+        }
+    }
+
+    /// The owner's ruling 1 of 2026-12-11: the Git Bash a launched harness leaves is the launcher `bin\bash.exe`, then
+    /// `usr\bin\bash.exe -c …` (the own start), then `bin\bash.exe --init-file … -i`, then `usr\bin\bash.exe --init-file
+    /// … -i` at the prompt, Cygwin's exec leaving each one waiting under the next. That exact chain is pinned below the
+    /// own start, only where every step's image is of the launcher's install and each step has exactly one child. The
+    /// own start's `-c` tells it from a plain tab where something started a Git Bash of its own before the first prompt.
+    #[test]
+    fn git_bashs_leftover_chain_after_a_launch_is_pinned_only_as_ruled() {
+        const GIT: &str = r"C:\Program Files\Git";
+        let (bin, usr) = (format!(r"{GIT}\bin\bash.exe"), format!(r"{GIT}\usr\bin\bash.exe"));
+        let at = |s: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(s);
+        let leftover = |own: Vec<&str>| {
+            let own: Vec<String> = own.into_iter().map(String::from).collect();
+            vec![
+                (8, 1, usr.clone(), Some(own)),
+                (
+                    9,
+                    8,
+                    bin.clone(),
+                    Some(vec![
+                        bin.clone(),
+                        "--init-file".into(),
+                        "/c/m/marshell.bash".into(),
+                        "-i".into(),
+                    ]),
+                ),
+                (
+                    10,
+                    9,
+                    usr.clone(),
+                    Some(vec![
+                        usr.clone(),
+                        "--init-file".into(),
+                        "/c/m/marshell.bash".into(),
+                        "-i".into(),
+                    ]),
+                ),
+            ]
+        };
+        type Row = (u32, u32, String, Option<Vec<String>>);
+        let pin = |rows: &[Row]| {
+            let tree = ShellTree {
+                root_exe: "bash.exe".into(),
+                root_started: None,
+                processes: rows
+                    .iter()
+                    .map(|(pid, parent, image, _)| TreeProcess {
+                        pid: *pid,
+                        parent: *parent,
+                        exe: Path::new(image).file_name().unwrap().to_string_lossy().into_owned(),
+                        started: Some(at(u64::from(*pid))),
+                    })
+                    .collect(),
+                others_on_console: Some(0),
+            };
+            let row = |pid: u32| rows.iter().find(|r| r.0 == pid);
+            own_start_in(
+                1,
+                Path::new(&bin),
+                &tree,
+                |pid| row(pid).map(|r| PathBuf::from(&r.2)),
+                |pid| row(pid).and_then(|r| r.3.clone()),
+            )
+        };
+        let launched = leftover(vec![&usr, "-l", "-c", "claude; exec bash"]);
+        assert_eq!(
+            pin(&launched),
+            Some(OwnStart {
+                pid: 8,
+                started: at(8),
+                leftover: Some([(9, at(9)), (10, at(10))]),
+            })
+        );
+        let own_alone = Some(OwnStart {
+            pid: 8,
+            started: at(8),
+            leftover: None,
+        });
+        // A plain tab: its own start alone, at its prompt.
+        assert_eq!(pin(&launched[..1]), own_alone);
+        let mut cases: Vec<(&str, Vec<Row>)> = Vec::new();
+        cases.push((
+            "a plain tab's own start, which something gave a Git Bash of its own",
+            leftover(vec![&usr, "--init-file", "/c/m/marshell.bash", "-i"]),
+        ));
+        let mut other = launched.clone();
+        other[1].2 = r"D:\other\Git\bin\bash.exe".into();
+        cases.push(("the third step of another install", other));
+        let mut other = launched.clone();
+        other[2].2 = r"D:\other\Git\usr\bin\bash.exe".into();
+        cases.push(("the fourth step of another install", other));
+        let mut swapped = launched.clone();
+        swapped[1].2 = usr.clone();
+        cases.push(("the third step's usr\\bin bash", swapped));
+        let mut two = launched.clone();
+        two.push((11, 8, usr.clone(), Some(vec![usr.clone()])));
+        cases.push(("the own start with two children", two));
+        let mut two = launched.clone();
+        two.push((11, 9, usr.clone(), Some(vec![usr.clone()])));
+        cases.push(("the third step with two children", two));
+        let mut args = launched.clone();
+        args[1].3 = Some(vec![bin.clone()]);
+        cases.push(("the third step with no --init-file", args));
+        let mut args = launched.clone();
+        args[2].3 = Some(vec![usr.clone(), "--init-file".into(), "x".into(), "-c".into()]);
+        cases.push(("the fourth step not interactive", args));
+        let mut unread = launched.clone();
+        unread[0].3 = None;
+        cases.push(("the own start's argv unread", unread));
+        let mut unread = launched.clone();
+        unread[2].3 = None;
+        cases.push(("the fourth step's argv unread", unread));
+        cases.push(("the chain cut short", launched[..2].to_vec()));
+        for (what, rows) in cases {
+            assert_eq!(pin(&rows), own_alone, "{what}");
         }
     }
 
@@ -2293,6 +2651,42 @@ mod tests {
         assert_eq!(*sh.session.late_accept.lock().unwrap(), None, "it answered");
     }
 
+    /// Stage 1's review, Minor 1 (2026-12-10): a prompt drawn again while the write waits moves the epoch, and the offer
+    /// is spent at the epoch the write ended at, not the query's. An accept with no answer (it may still sit in the
+    /// queue) and an insert answered after the redraw (`Moved`, the abort key followed) each leave the redrawn prompt
+    /// spent: a second write sends no query behind the first one's keys. So does a query with no answer, whose key may
+    /// still wait in the queue too.
+    #[test]
+    fn a_prompt_drawn_again_while_the_write_waits_is_the_one_spent() {
+        for (key, how, first, spent) in [
+            (
+                input::KEY_QUERY,
+                Answer::RedrawSilent,
+                InputRefusal::Timeout,
+                Spent::Unanswered,
+            ),
+            (
+                input::KEY_ACCEPT,
+                Answer::RedrawSilent,
+                InputRefusal::AcceptUnanswered,
+                Spent::Used,
+            ),
+            (
+                input::KEY_INSERT,
+                Answer::RedrawFirst("inserted"),
+                InputRefusal::Moved,
+                Spent::NotRun,
+            ),
+        ] {
+            let sh = Shell::start(Some(4), with(key, how));
+            assert_eq!(sh.write("cd x"), Err(first.clone()));
+            let sent = keys_sent(&sh, if key == input::KEY_QUERY { 1 } else { 3 }).len();
+            assert_eq!(sh.write("cd y"), Err(InputRefusal::Spent(spent)), "{first:?}");
+            std::thread::sleep(Duration::from_millis(100));
+            assert_eq!(keys_sent(&sh, 0).len(), sent, "{first:?}: no key went");
+        }
+    }
+
     /// Review round 2, Minor 3: the late accept's log line is written with none of the session's locks held, since the
     /// log's writer does file I/O (and may rotate the file), and the reader thread would hold the tab's output and
     /// every reading of its command state for that long.
@@ -2330,6 +2724,24 @@ mod tests {
         });
         assert_eq!(*sh.session.late_accept.lock().unwrap(), None, "heard");
         assert_eq!(*writes.lock().unwrap(), [true], "one line, with no lock held");
+    }
+
+    /// Stage 1's review, Minor 2 (2026-12-10): the process list is read only for Git Bash's launcher. Every other tab, the
+    /// toggle off or on, never pays for a read of every process on the PC at its first attested mark.
+    #[test]
+    fn only_git_bashs_launcher_reads_the_process_list_for_its_own_start() {
+        let pwsh = PathBuf::from(r"C:\Program Files\PowerShell\7\pwsh.exe");
+        let never = || -> Option<ShellTree> { panic!("the process list was read for pwsh") };
+        assert_eq!(own_start_of(1, Some(pwsh), never, |_| None, |_| None), None);
+        assert_eq!(own_start_of(1, None, never, |_| None, |_| None), None);
+        let bash = PathBuf::from(r"C:\Program Files\Git\bin\bash.exe");
+        let read = std::cell::Cell::new(false);
+        let tree = || {
+            read.set(true);
+            None
+        };
+        assert_eq!(own_start_of(1, Some(bash), tree, |_| None, |_| None), None);
+        assert!(read.get(), "Git Bash's launcher reads it");
     }
 
     /// Marshell's own line counts as the person's would: once it is in, a second write waits for the shell's next
