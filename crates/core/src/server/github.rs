@@ -1062,7 +1062,9 @@ pub async fn ask_agent(State(st): State<AppState>, Path(tab): Path<String>, Json
     }
     match typed_text(&req, &context) {
         Ok(text) => {
-            type_in(&st, &tab, &session, text.clone().into_bytes());
+            if !type_in(&st, &tab, &session, text.clone().into_bytes()) {
+                return super::sessions::cannot_resume("waiting");
+            }
             Json(AskReply {
                 form: AskForm::Typed,
                 text,

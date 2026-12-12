@@ -319,21 +319,85 @@ async fn write_when_judged(
     {
         return Some(answer);
     }
-    Some(write(st, tab, &session, text))
+    write(st, tab, &session, text)
 }
 
-/// Types the text into the session. Unlike `/input` it never releases a held permission card: it is only called
-/// with nothing pending, as `assess` judged right before.
-fn write(st: &AppState, tab: &str, session: &crate::pty::Session, text: &str) -> Response {
+/// Types the text into the session unless a request of the tab is held, with the check and the write as one step
+/// (`Holds::unless_held`): one held since `assess` judged the tab, on another worker, is never typed behind (#510).
+/// Unlike `/input` it never releases a held permission card. None, with nothing typed, when one is held: the caller looks
+/// again, and without `wait` answers that the tab is waiting.
+fn write(st: &AppState, tab: &str, session: &crate::pty::Session, text: &str) -> Option<Response> {
+    st.holds()
+        .unless_held(tab, || session.write_input(text.as_bytes().to_vec()))?;
+    // Only what was typed counts as typing: a key noted here would count as a pending question's answer.
     st.registry().note_input(tab);
-    session.write_input(text.as_bytes().to_vec());
-    StatusCode::NO_CONTENT.into_response()
+    Some(StatusCode::NO_CONTENT.into_response())
+}
+
+/// Set in the environment of `idle_session`'s child.
+#[cfg(test)]
+pub(super) const IDLE_CHILD: &str = "MARSHELL_TEST_IDLE_CHILD";
+
+/// A session of this test binary running the test `test` (its full path) alone, with `IDLE_CHILD` set: that test, when
+/// it finds the variable, only sleeps, so the session takes what is typed to it and runs nothing. The caller kills it.
+#[cfg(test)]
+pub(super) fn idle_session(tab: &str, test: &str, cwd: &std::path::Path) -> std::sync::Arc<crate::pty::Session> {
+    let spec = crate::pty::SpawnSpec {
+        argv: vec![
+            std::env::current_exe().unwrap().to_string_lossy().into_owned(),
+            "--exact".into(),
+            test.into(),
+            "--nocapture".into(),
+        ],
+        cwd: Some(cwd.to_path_buf()),
+        env: vec![(IDLE_CHILD.into(), "1".into())],
+        env_remove: vec![],
+        env_strip: None,
+        cols: 80,
+        rows: 24,
+        on_exit: None,
+        on_mark: None,
+        record: None,
+        classify: None,
+        initial_command: None,
+        nonce: None,
+    };
+    crate::pty::Session::spawn(tab.into(), spec).unwrap()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    /// #510: `fill`'s write checks for a held request and writes as one step (`Holds::unless_held`). A request held
+    /// since the route judged the tab is never typed behind: the write types nothing, and the route looks again.
+    #[test]
+    fn fill_never_writes_behind_a_request_held_since_the_tab_was_judged() {
+        if std::env::var_os(IDLE_CHILD).is_some() {
+            std::thread::sleep(Duration::from_secs(30));
+            return;
+        }
+        let home = tempfile::tempdir().unwrap();
+        let st = AppState::new("t".into(), 1, Vec::new(), home.path().join("home"), Vec::new());
+        let session = idle_session(
+            "t1",
+            "server::fill::tests::fill_never_writes_behind_a_request_held_since_the_tab_was_judged",
+            home.path(),
+        );
+        let (_hold, mut answer) = st
+            .holds()
+            .open(Some("t1".into()), "claude".into(), serde_json::json!({}));
+        let res = write(&st, "t1", &session, "1");
+        session.force_kill();
+        assert_eq!(
+            res.map(|r| r.status()),
+            None,
+            "the text was typed behind the held request"
+        );
+        assert!(st.holds().has_tab("t1"));
+        assert!(answer.try_recv().is_err(), "the held request was answered");
+    }
 
     /// A settings read that never ends makes the session not ready, rather than a Send that never answers.
     #[tokio::test]
