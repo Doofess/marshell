@@ -1065,6 +1065,8 @@ impl Session {
             // is where the abort key, and its answer, still go.
             return (Err(refused), self.command_epoch());
         }
+        // Review Minor 4 of stage 2: the shell's `rm` should have deleted it, but its answer can't say so.
+        input::remove_one_shot(file);
         let _ = self.input.send(input::KEY_ACCEPT.to_vec());
         let Some(answer) = self.wait_answer(seq + 3, timeout, true) else {
             // The same: the accept key may still wait in the queue at a prompt drawn again since. Its answer comes ahead
@@ -1904,6 +1906,8 @@ mod tests {
         RedrawFirst(&'static str),
         /// The prompt drawn again as `RedrawFirst` draws it, and no answer.
         RedrawSilent,
+        /// The insert's usual answer, with the one-shot file read but left where it is: a shell whose `rm` failed.
+        KeepsFile,
     }
 
     /// A bare session over a test thread that plays the shell's line editor: it reads the keys Marshell writes, logs
@@ -1942,7 +1946,9 @@ mod tests {
                         input::KEY_QUERY => "ready",
                         input::KEY_INSERT => {
                             if let Ok(text) = std::fs::read_to_string(&file) {
-                                let _ = std::fs::remove_file(&file);
+                                if !matches!(how, Answer::KeepsFile) {
+                                    let _ = std::fs::remove_file(&file);
+                                }
                                 written.lock().unwrap().push(format!("file:{text}").into_bytes());
                             }
                             "inserted"
@@ -1966,7 +1972,7 @@ mod tests {
                         );
                     };
                     match how {
-                        Answer::Usual => reply(seq, usual),
+                        Answer::Usual | Answer::KeepsFile => reply(seq, usual),
                         Answer::State(state) => reply(seq, state),
                         Answer::Seq(other) => reply(*other, usual),
                         Answer::Silent => {}
@@ -2033,6 +2039,16 @@ mod tests {
             input::KEY_ACCEPT.to_vec(),
         ];
         assert_eq!(sh.log(4), keys);
+        assert!(!sh.file_left());
+    }
+
+    /// Review Minor 4 of stage 2: Marshell removes the one-shot file once the shell answered `inserted` too, not only
+    /// through the shell's own `rm`, so a shell whose `rm` failed leaves no line behind.
+    #[test]
+    fn an_inserted_line_leaves_no_file_even_where_the_shell_kept_it() {
+        let sh = Shell::start(Some(4), with(input::KEY_INSERT, Answer::KeepsFile));
+        assert_eq!(sh.write("cd x"), Ok(()));
+        assert_eq!(keys_sent(&sh, 3).last().unwrap().as_slice(), input::KEY_ACCEPT);
         assert!(!sh.file_left());
     }
 
