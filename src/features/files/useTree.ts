@@ -10,6 +10,12 @@ import { ancestors, type Listing, openFolders, type TreeRow, visibleRows } from 
 
 export const TREE_POLL_MS = 2000;
 export const TREE_FULL_MS = 30000;
+/**
+ * How long one tree request may take before it is aborted and the next poll asks again. The core bounds its own work: the
+ * tracked list (`ls-files`) stops at 2 s, and the rest of a request is directory reads. Four times that budget leaves room
+ * for a slow disk and a busy core, and still shows the error within a poll or two of a request that has hung.
+ */
+export const TREE_REQUEST_MS = 8000;
 /** The folders in one request: the core refuses more. */
 const ASKS_PER_REQUEST = 64;
 /** The open folders kept per session. */
@@ -19,7 +25,7 @@ const SAVE_DEBOUNCE_MS = 500;
 const MAX_PASSES = 50;
 
 /** Where the tree's folders come from: the core's tree route for the session. */
-export type TreeSource = { list(asks: TreeAsk[]): Promise<TreeReply | NoFolder> };
+export type TreeSource = { list(asks: TreeAsk[], signal?: AbortSignal): Promise<TreeReply | NoFolder> };
 
 /** Everything the tree knows about one session. */
 export type TreeData = {
@@ -34,10 +40,12 @@ export type TreeData = {
   expanded: ReadonlySet<string>;
   /** The changed files of the last reply, relative to the root. Every reply replaces them, a `same` one too. */
   changes: readonly ChangeMark[];
+  /** The last request failed or timed out, and nothing has answered since. The listings are what the last good answer left. */
+  failed: boolean;
 };
 
 export function initialData(session: string, saved: TreeState | undefined): TreeData {
-  return { session, root: saved?.root ?? null, noFolder: null, note: null, listings: new Map(), expanded: new Set((saved?.expanded ?? []).slice(0, MAX_SAVED)), changes: [] };
+  return { session, root: saved?.root ?? null, noFolder: null, note: null, listings: new Map(), expanded: new Set((saved?.expanded ?? []).slice(0, MAX_SAVED)), changes: [], failed: false };
 }
 
 function sameChanges(a: readonly ChangeMark[], b: readonly ChangeMark[]): boolean {
@@ -174,7 +182,7 @@ export function applyReply(data: TreeData, tag: ReplyTag, reply: TreeReply | NoF
   const changes = sameChanges(data.changes, reply.changes) ? data.changes : reply.changes;
   const note = reply.note ?? null;
   if (!touched && changes === data.changes && note === data.note) return { data, save: null };
-  return { data: { session: data.session, root, noFolder, note, listings, expanded, changes }, save: stateChanged ? saveOf(root, expanded) : null };
+  return { data: { session: data.session, root, noFolder, note, listings, expanded, changes, failed: data.failed }, save: stateChanged ? saveOf(root, expanded) : null };
 }
 
 export type TreeEnv = { now(): number; visible(): boolean; focused(): boolean };
@@ -230,6 +238,8 @@ export function createTreeEngine(deps: EngineDeps): TreeEngine {
   let place = deps.place ?? null;
   let moved = false;
   let epoch = 0;
+  // The request in flight, so a dispose can cut it short.
+  let current: AbortController | null = null;
   let pendingSave: TreeState | null = null;
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -258,6 +268,9 @@ export function createTreeEngine(deps: EngineDeps): TreeEngine {
     pump();
   };
 
+  const setFailed = (failed: boolean) => {
+    if (data.failed !== failed) change({ ...data, failed });
+  };
   const apply = (tag: ReplyTag, reply: TreeReply | NoFolder) => {
     const out = applyReply(data, tag, reply);
     if (out.data !== data) change(out.data);
@@ -281,12 +294,28 @@ export function createTreeEngine(deps: EngineDeps): TreeEngine {
         // The root moved under this round: what is left of it was asked under the old one.
         if (rootAtStart !== null && tag.root !== rootAtStart) return;
         let reply: TreeReply | NoFolder;
+        const ctl = new AbortController();
+        current = ctl;
+        let timer: ReturnType<typeof setTimeout> | undefined;
         try {
-          reply = await src.list(chunk);
+          // The signal cuts the request; the race frees the round even for a source that never looks at it.
+          const timedOut = new Promise<never>((_, reject) => {
+            timer = setTimeout(() => {
+              ctl.abort();
+              reject(new Error("The tree request timed out."));
+            }, TREE_REQUEST_MS);
+          });
+          reply = await Promise.race([src.list(chunk, ctl.signal), timedOut]);
         } catch {
+          // A request cut because the place moved, the source changed or the tree is gone is not a failure to show.
+          if (!disposed && source === src && epoch === epochAtStart) setFailed(true);
           return;
+        } finally {
+          clearTimeout(timer);
+          if (current === ctl) current = null;
         }
         if (disposed || source !== src || epoch !== epochAtStart) return;
+        setFailed(false);
         apply(tag, reply);
       }
     }
@@ -359,6 +388,7 @@ export function createTreeEngine(deps: EngineDeps): TreeEngine {
     dispose() {
       if (disposed) return;
       disposed = true;
+      current?.abort();
       flushSave();
     },
   };
@@ -373,6 +403,8 @@ export function useTree(o: { session: string; source: TreeSource | null; saved: 
   root: string | null;
   noFolder: string | null;
   note: string | null;
+  /** The last request failed or timed out: the panel says so until an answer comes. */
+  failed: boolean;
   rows: TreeRow[];
   expand(path: string): void;
   collapse(path: string): void;
@@ -426,5 +458,5 @@ export function useTree(o: { session: string; source: TreeSource | null; saved: 
   const collapse = useCallback((p: string) => engineRef.current?.collapse(p), []);
   const collapseAll = useCallback(() => engineRef.current?.collapseAll(), []);
   const reveal = useCallback((p: string) => engineRef.current?.reveal(p), []);
-  return { root: data.root, noFolder: data.noFolder, note: data.note, rows, expand, collapse, collapseAll, reveal };
+  return { root: data.root, noFolder: data.noFolder, note: data.note, failed: data.failed, rows, expand, collapse, collapseAll, reveal };
 }

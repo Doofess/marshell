@@ -108,6 +108,10 @@ describe("what Files waits for", () => {
     expect(panel).toContain('namesState === "error"');
     expect(panel).toContain("listFailed(root === null ? null : folderName(root))");
   });
+  it("says a failed or hung tree request in the same words and style as the name list, until an answer comes", () => {
+    expect(panel).toContain("tree.failed ? listFailed(root === null ? null : folderName(root)) : tree.note");
+    expect(panel).toContain("list: (asks, signal) => listTree(session, asks, signal)");
+  });
   it("moves focus from the rows to the filter box when the wait replaces them", () => {
     expect(panel).toContain("onFocusCapture");
     expect(panel).toContain("onBlurCapture");

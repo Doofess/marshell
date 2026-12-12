@@ -5,7 +5,7 @@ import type { TreeEntry } from "../../generated/TreeEntry";
 import type { TreeReply } from "../../generated/TreeReply";
 import type { NoFolder } from "./noFolder";
 import { type Listing, visibleRows } from "./treeModel";
-import { applyReply, createTreeEngine, initialData, nextAsks, schedule, TREE_FULL_MS, TREE_POLL_MS, type TreeSource } from "./useTree";
+import { applyReply, createTreeEngine, initialData, nextAsks, schedule, TREE_FULL_MS, TREE_POLL_MS, TREE_REQUEST_MS, type TreeSource } from "./useTree";
 
 const entry = (name: string, kind: TreeEntry["kind"] = "file"): TreeEntry => ({ name, kind, ignored: false });
 const listed = (entries: TreeEntry[], stamp = 1): Listing => ({ entries, more: 0, stamp, state: "listed" });
@@ -228,7 +228,7 @@ describe("applyReply", () => {
 });
 
 describe("the engine", () => {
-  type Pending = { asks: TreeAsk[]; resolve(r: TreeReply | NoFolder): void; reject(e: unknown): void };
+  type Pending = { asks: TreeAsk[]; signal: AbortSignal | undefined; resolve(r: TreeReply | NoFolder): void; reject(e: unknown): void };
   let pending: Pending[];
   let inFlight: number;
   let maxInFlight: number;
@@ -242,12 +242,18 @@ describe("the engine", () => {
     inFlight = 0;
     maxInFlight = 0;
     source = {
-      list: (asks) =>
+      list: (asks, signal) =>
         new Promise((resolve, reject) => {
           inFlight++;
           maxInFlight = Math.max(maxInFlight, inFlight);
+          // A real request rejects when its signal aborts.
+          signal?.addEventListener("abort", () => {
+            inFlight--;
+            reject(new DOMException("aborted", "AbortError"));
+          });
           pending.push({
             asks,
+            signal,
             resolve: (r) => {
               inFlight--;
               resolve(r);
@@ -350,6 +356,106 @@ describe("the engine", () => {
     await flush();
     expect(pending).toHaveLength(1);
     engine.dispose();
+  });
+
+  describe("a request that fails or hangs", () => {
+    it("aborts a request that has not answered in time and asks again on the next poll", async () => {
+      const { engine } = make();
+      engine.tick();
+      await flush();
+      const first = pending.shift()!;
+      expect(first.signal?.aborted).toBe(false);
+      vi.advanceTimersByTime(TREE_REQUEST_MS - 1);
+      await flush();
+      expect(first.signal?.aborted).toBe(false);
+      vi.advanceTimersByTime(1);
+      await flush();
+      expect(first.signal?.aborted).toBe(true);
+      expect(pending).toHaveLength(0);
+      vi.setSystemTime(Date.now() + TREE_POLL_MS + 10);
+      engine.tick();
+      await flush();
+      expect(pending).toHaveLength(1);
+      expect(pending[0]!.asks).toEqual([{ dir: "", stamp: null }]);
+      engine.dispose();
+    });
+
+    it("stops waiting on a source that ignores the signal", async () => {
+      const deaf: TreeSource = { list: () => new Promise(() => {}) };
+      const { engine } = make({ source: deaf });
+      engine.tick();
+      await flush();
+      vi.advanceTimersByTime(TREE_REQUEST_MS);
+      await flush();
+      expect(engine.data().failed).toBe(true);
+      engine.dispose();
+    });
+
+    it("says so when a request is aborted for taking too long", async () => {
+      const { engine, onChange } = make();
+      engine.tick();
+      await flush();
+      expect(engine.data().failed).toBe(false);
+      vi.advanceTimersByTime(TREE_REQUEST_MS);
+      await flush();
+      expect(engine.data().failed).toBe(true);
+      expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ failed: true }));
+      engine.dispose();
+    });
+
+    it("says so when a request fails", async () => {
+      const { engine } = make();
+      engine.tick();
+      await flush();
+      pending.shift()!.reject(new Error("500"));
+      await flush();
+      expect(engine.data().failed).toBe(true);
+      engine.dispose();
+    });
+
+    it("clears the error on the next good answer, a same one too", async () => {
+      const { engine } = make();
+      engine.tick();
+      await flush();
+      pending.shift()!.reject(new Error("500"));
+      await flush();
+      expect(engine.data().failed).toBe(true);
+      vi.setSystemTime(Date.now() + TREE_POLL_MS + 10);
+      engine.tick();
+      await flush();
+      pending.shift()!.resolve(replyOf("R", [dirOf("", [entry("a.txt")], 42)]));
+      await flush();
+      expect(engine.data().failed).toBe(false);
+      expect(engine.data().listings.get("")?.state).toBe("listed");
+      engine.dispose();
+    });
+
+    it("keeps what was listed while a poll fails", async () => {
+      const { engine } = make();
+      engine.tick();
+      await flush();
+      pending.shift()!.resolve(replyOf("R", [dirOf("", [entry("a.txt")], 42)]));
+      await flush();
+      vi.setSystemTime(Date.now() + TREE_POLL_MS + 10);
+      engine.tick();
+      await flush();
+      pending.shift()!.reject(new Error("500"));
+      await flush();
+      expect(engine.data().failed).toBe(true);
+      expect(engine.data().listings.get("")?.entries).toHaveLength(1);
+      engine.dispose();
+    });
+
+    it("aborts the request in flight on dispose, and says nothing of it", async () => {
+      const { engine } = make();
+      engine.tick();
+      await flush();
+      const out = pending.shift()!;
+      engine.dispose();
+      expect(out.signal?.aborted).toBe(true);
+      await flush();
+      expect(engine.data().failed).toBe(false);
+    });
   });
 
   it("saves an expand 500 ms later, once", async () => {

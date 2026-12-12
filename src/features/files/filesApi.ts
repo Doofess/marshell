@@ -16,10 +16,10 @@ async function orNoFolder<T>(run: () => Promise<T>): Promise<T | NoFolder> {
   }
 }
 
-/** The asked folders of the session's project, one level each. */
-export async function listTree(tab: string, asks: TreeAsk[]): Promise<TreeReply | NoFolder> {
+/** The asked folders of the session's project, one level each. `signal` cuts a request that has hung. */
+export async function listTree(tab: string, asks: TreeAsk[], signal?: AbortSignal): Promise<TreeReply | NoFolder> {
   const ep = await getEndpoint();
-  return orNoFolder(() => api<TreeReply>(ep, "POST", `${session(tab)}/tree`, { dirs: asks }));
+  return orNoFolder(() => api<TreeReply>(ep, "POST", `${session(tab)}/tree`, { dirs: asks }, signal));
 }
 
 /** A plain-text search of the session's project. `q` is the text to find (the text after "?" in the box). `signal` cancels it. */
