@@ -3,6 +3,7 @@
 //! (`Registry::open_panel`), and the row it is adopted as takes them over.
 
 use super::AppState;
+use super::place::{Place, on_network_drive, place_of};
 use super::sessions::{folder_for, resolve, spawn_into_map};
 use crate::auth;
 use crate::pty::Session;
@@ -175,7 +176,37 @@ impl AppState {
     }
 }
 
-/// Starts the default shell in the folder the request names, else the profile's, else the default folder, else home;
+/// The directory the listed tab `tab` is in now, when the core may open it for a new panel. A reported directory is
+/// untrusted (ADR 0008), so it goes through the side pane's place, off the async workers (#503): None for a tab that
+/// isn't listed, one on another machine over `ssh`, and a directory that is gone, on the network or has no form this PC
+/// opens. The panel then starts where it would without this, in the folder the request names.
+async fn tab_directory(st: &AppState, tab: String) -> Option<String> {
+    let row = st.0.registry.row(&tab)?;
+    let asker = st.clone();
+    tokio::task::spawn_blocking(move || {
+        // A mapped network drive is a network location by its drive alone, asked before the disk is read (the place
+        // doesn't ask it, as Resume's check does not either).
+        if row
+            .current_dir
+            .as_deref()
+            .is_some_and(|dir| on_network_drive(&asker, &row, dir))
+        {
+            return None;
+        }
+        match place_of(&asker, &row) {
+            Place::Open {
+                dir, fell_back: None, ..
+            } => Some(dir.to_string_lossy().into_owned()),
+            _ => None,
+        }
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// Starts the default shell in the focused tab's current directory when the request names the tab and the core may open
+/// it (`tab_directory`), else in the folder the request names, else the profile's, else the default folder, else home;
 /// or returns the one that is already running, with the folder it started in.
 /// It never changes folder later: a second call with another folder returns the same shell and its folder.
 /// Only a request that names a folder puts it among the recent projects.
@@ -189,7 +220,11 @@ pub async fn open(
     let run = resolve(&st, None, None, None, None, None, None).await?;
     // An empty folder is no folder, as it is for the start folder below.
     let named = req.cwd.as_deref().is_some_and(|c| !c.is_empty());
-    let cwd = folder_for(&st, &run, req.cwd).await;
+    let current = match req.tab_id {
+        Some(tab) => tab_directory(&st, tab).await,
+        None => None,
+    };
+    let cwd = folder_for(&st, &run, current.or(req.cwd)).await;
     let tab_id = auth::new_id("t");
     let project = {
         let folder = cwd.clone();

@@ -715,3 +715,142 @@ async fn an_adopted_panel_shell_keeps_the_folder_it_reported() {
     assert_eq!(row["subfolder"], below.to_string_lossy().as_ref(), "{row}");
     state.session(&panel).unwrap().force_kill();
 }
+
+/// Opens a tab of the test profile launched in `launch`; returns its id.
+async fn open_tab(app: &axum::Router, launch: &Path) -> String {
+    let body = serde_json::json!({
+        "cols": 80, "rows": 24, "profile_id": "sleeper", "cwd": launch.to_string_lossy(),
+    });
+    let res = app
+        .clone()
+        .oneshot(api("POST", "/v1/sessions", Some(body)))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    json_of(res).await["tab_id"].as_str().unwrap().to_string()
+}
+
+/// Moves the running tab's current directory to `dir`, as its shell's report does, and waits until the list says so.
+async fn move_tab(state: &AppState, tab: &str, dir: &Path) {
+    let text = dir.to_string_lossy().into_owned();
+    let generation = state.registry().generation(tab).unwrap();
+    state.registry().report_dir(tab, generation, &text);
+    wait_until("the tab is in its new directory", || {
+        state.registry().current_dir(tab).as_deref() == Some(text.as_str())
+    })
+    .await;
+}
+
+/// POST /v1/shell-panel for the focused tab `tab`, whose launch directory is `launch`; returns the tab id and the
+/// directory it answers.
+async fn open_panel_for(app: &axum::Router, tab: &str, launch: &Path) -> (String, String) {
+    let body = serde_json::json!({
+        "cols": 80, "rows": 24, "tab_id": tab, "cwd": launch.to_string_lossy(),
+    });
+    let res = app
+        .clone()
+        .oneshot(api("POST", "/v1/shell-panel", Some(body)))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let answer = json_of(res).await;
+    (
+        answer["tab_id"].as_str().unwrap().to_string(),
+        answer["cwd"].as_str().unwrap().to_string(),
+    )
+}
+
+/// #412: a new panel opens in the focused tab's current directory, not the one the tab started in.
+#[tokio::test]
+async fn a_fresh_panel_opens_in_the_tabs_current_directory() {
+    let home = tempfile::tempdir().unwrap();
+    let launch = tempfile::tempdir().unwrap();
+    let moved = tempfile::tempdir().unwrap();
+    let state = state_in(home.path());
+    let app = router(state.clone());
+    let tab = open_tab(&app, launch.path()).await;
+    move_tab(&state, &tab, moved.path()).await;
+
+    let (panel, cwd) = open_panel_for(&app, &tab, launch.path()).await;
+    assert_eq!(Path::new(&cwd), moved.path());
+    state.session(&panel).unwrap().force_kill();
+    state.session(&tab).unwrap().force_kill();
+}
+
+/// A directory the tab reported that has since gone: the panel opens where it does without this, in the folder the tab
+/// started in, and says nothing more.
+#[tokio::test]
+async fn a_fresh_panel_opens_in_the_launch_directory_when_the_current_one_is_gone() {
+    let home = tempfile::tempdir().unwrap();
+    let launch = tempfile::tempdir().unwrap();
+    let moved = tempfile::tempdir().unwrap();
+    let gone = moved.path().to_path_buf();
+    let state = state_in(home.path());
+    let app = router(state.clone());
+    let tab = open_tab(&app, launch.path()).await;
+    move_tab(&state, &tab, &gone).await;
+    moved.close().unwrap();
+    assert!(!gone.exists());
+
+    let (panel, cwd) = open_panel_for(&app, &tab, launch.path()).await;
+    assert_eq!(Path::new(&cwd), launch.path());
+    state.session(&panel).unwrap().force_kill();
+    state.session(&tab).unwrap().force_kill();
+}
+
+/// ADR 0008: a directory a shell reported on a network drive is never opened, whatever the disk says of it. Every drive
+/// is faked as a network drive, so the folder the tab moved to is a local one that exists and would open if it were
+/// read. The panel starts in the folder the tab started in, which is the person's choice and is never judged.
+#[tokio::test]
+async fn a_fresh_panel_never_opens_a_current_directory_on_a_network_drive() {
+    let home = tempfile::tempdir().unwrap();
+    let launch = tempfile::tempdir().unwrap();
+    let moved = tempfile::tempdir().unwrap();
+    let state = state_in(home.path()).with_drive_is_remote(|_| true);
+    let app = router(state.clone());
+    let tab = open_tab(&app, launch.path()).await;
+    move_tab(&state, &tab, moved.path()).await;
+
+    let (panel, cwd) = open_panel_for(&app, &tab, launch.path()).await;
+    assert_eq!(Path::new(&cwd), launch.path());
+    state.session(&panel).unwrap().force_kill();
+    state.session(&tab).unwrap().force_kill();
+}
+
+/// ADR 0008: a share a shell reported is never opened. The path names no real host, and the place refuses its text
+/// before any disk read, so the test reaches no network.
+#[tokio::test]
+async fn a_fresh_panel_never_opens_a_current_directory_on_a_share() {
+    let home = tempfile::tempdir().unwrap();
+    let launch = tempfile::tempdir().unwrap();
+    let state = state_in(home.path());
+    let app = router(state.clone());
+    let tab = open_tab(&app, launch.path()).await;
+    move_tab(&state, &tab, Path::new(r"\\server.invalid\share\work")).await;
+
+    let (panel, cwd) = open_panel_for(&app, &tab, launch.path()).await;
+    assert_eq!(Path::new(&cwd), launch.path());
+    state.session(&panel).unwrap().force_kill();
+    state.session(&tab).unwrap().force_kill();
+}
+
+/// A panel that is running stays where it started, however its asker has moved since, and a second request for the
+/// tab it follows answers the same shell in the same folder.
+#[tokio::test]
+async fn a_panel_that_is_running_stays_where_it_is() {
+    let home = tempfile::tempdir().unwrap();
+    let launch = tempfile::tempdir().unwrap();
+    let moved = tempfile::tempdir().unwrap();
+    let state = state_in(home.path());
+    let app = router(state.clone());
+    let tab = open_tab(&app, launch.path()).await;
+    let (panel, first) = open_panel_for(&app, &tab, launch.path()).await;
+    assert_eq!(Path::new(&first), launch.path());
+
+    move_tab(&state, &tab, moved.path()).await;
+    let (again, second) = open_panel_for(&app, &tab, launch.path()).await;
+    assert_eq!(again, panel);
+    assert_eq!(Path::new(&second), launch.path());
+    state.session(&panel).unwrap().force_kill();
+    state.session(&tab).unwrap().force_kill();
+}
