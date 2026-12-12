@@ -369,6 +369,10 @@ pub struct Entry {
     /// the one the row was made or restored with. A Restart or Resume keeps the old directory until its process has
     /// started (`process_started`), unless that process reported first. Not serialized.
     dir_generation: Option<u64>,
+    /// Counts each clearing of `info.current_project` by a move or an `ssh`, and each lookup of it that began (#524): a
+    /// lookup that began before one sets nothing (`Registry::found_current_project`), even when the tab has come back to
+    /// the directory it looked up. Not serialized.
+    project_epoch: u64,
     /// Whether the row's name follows its harness. Saved with the tab as `named`.
     naming: Naming,
     /// The supported harness a launched own agent's program is (a preset that runs `codex`), read from the program its
@@ -479,6 +483,7 @@ impl Entry {
                 ssh: None,
                 subfolder: String::new(),
                 project,
+                current_project: None,
                 mode: relaunch.mode,
                 preset: relaunch.preset.clone(),
                 state: SessionState::Running,
@@ -523,6 +528,7 @@ impl Entry {
             resuming: None,
             turn_state: Default::default(),
             dir_generation: None,
+            project_epoch: 0,
             naming,
             own_hooks: None,
             own_program: None,
@@ -674,6 +680,9 @@ impl Entry {
         }
         self.info.subfolder = crate::projects::reported_subfolder(dir, &self.info.project);
         self.info.current_dir = Some(dir.clone());
+        // The old directory's project is not this one's: it is found again off the lock (`found_current_project`, #524).
+        self.info.current_project = None;
+        self.project_epoch += 1;
         true
     }
 
@@ -1307,6 +1316,9 @@ pub struct Registry {
     view: RwLock<ViewSource>,
     /// A foreground watcher reads the rows for an `ssh`, so a directory report waits for its reading (`registry::ssh`).
     places_reports: std::sync::atomic::AtomicBool,
+    /// Told each time a tab's process has started (`process_started_in`): a lookup that had to wait for a live process
+    /// (a WSL tab's current project, #524) looks again.
+    started: Arc<tokio::sync::Notify>,
 }
 
 impl Default for Registry {
@@ -1335,7 +1347,14 @@ impl Registry {
             tx,
             view: RwLock::new(nothing_seen),
             places_reports: Default::default(),
+            started: Default::default(),
         }
+    }
+
+    /// Told each time a tab's process has started, whether or not its row changed. One waiter: a start told while
+    /// nobody waits is kept for the next wait.
+    pub(crate) fn process_starts(&self) -> Arc<tokio::sync::Notify> {
+        self.started.clone()
     }
 
     /// Where a finished turn reads what the person sees. Until it is set, nothing is on screen.
@@ -1632,6 +1651,9 @@ impl Registry {
         if changed {
             self.tx.send_replace(state.snapshot());
         }
+        drop(state);
+        // The process is live now: what waited for it looks again, though the row may not have changed (#524).
+        self.started.notify_one();
     }
 
     /// The shell panel no longer holds the shell `tab_id` (it exited, or the panel let it go): its turns go with it.
@@ -1739,6 +1761,7 @@ impl Registry {
                     ssh: None,
                     subfolder: String::new(),
                     project,
+                    current_project: None,
                     mode,
                     preset: tab.preset.clone(),
                     state: SessionState::Ended,
@@ -1783,6 +1806,7 @@ impl Registry {
                 resuming: None,
                 turn_state: Default::default(),
                 dir_generation: None,
+                project_epoch: 0,
                 naming,
                 own_hooks: None,
                 own_program: None,
@@ -1832,6 +1856,44 @@ impl Registry {
             .map_or_else(String::new, |dir| crate::projects::reported_subfolder(dir, &project));
         entry.info.project = project;
         self.tx.send_replace(state.snapshot());
+    }
+
+    /// Whether nobody holds the registry's lock now, for the tests of work that must never run under it.
+    #[cfg(test)]
+    pub(crate) fn lock_is_free(&self) -> bool {
+        self.state.try_lock().is_ok()
+    }
+
+    /// The open tab `tab_id`, while it is still in `dir` with no `ssh` in front, is in `project` (None: none Marshell
+    /// opens there): its `current_project` (#524), found before the registry's lock is taken. `epoch` is what
+    /// `begin_current_project_lookup` gave the lookup: a move, an `ssh` or a later lookup since then wins, even a move
+    /// that came back to `dir`, and the latest lookup sets it. True when the lookup still held (the project is set, or
+    /// was already); false when it was refused. Broadcasts on a change.
+    pub fn found_current_project(&self, tab_id: &str, dir: &str, epoch: u64, project: Option<String>) -> bool {
+        let mut state = self.state.lock().unwrap();
+        let Some(entry) = state.open.iter_mut().find(|e| {
+            e.info.tab_id == tab_id
+                && e.info.current_dir.as_deref() == Some(dir)
+                && e.info.ssh.is_none()
+                && e.project_epoch == epoch
+        }) else {
+            return false;
+        };
+        if entry.info.current_project != project {
+            entry.info.current_project = project;
+            self.tx.send_replace(state.snapshot());
+        }
+        true
+    }
+
+    /// A lookup of the open tab `tab_id`'s current project begins: what it hands back to `found_current_project`, which
+    /// from now on refuses every lookup that began before it, so only the latest one sets the project (an earlier one
+    /// can end later, as when the tab's program ended while it ran). None for a tab that is not open.
+    pub fn begin_current_project_lookup(&self, tab_id: &str) -> Option<u64> {
+        let mut state = self.state.lock().unwrap();
+        let entry = state.open.iter_mut().find(|e| e.info.tab_id == tab_id)?;
+        entry.project_epoch += 1;
+        Some(entry.project_epoch)
     }
 
     /// The open rows in tab order, whatever their state: what layout.json keeps.
@@ -3802,6 +3864,44 @@ mod tests {
         assert_eq!(sub(&reg), "src/api");
         reg.report_dir("a", generation, "/c/work");
         assert_eq!(sub(&reg), "");
+    }
+
+    /// #524: the current project found for a directory is the row's only while the row is still there. A move clears it
+    /// at once, so the row never pairs the new directory with the old one's project, and a lookup that began before the
+    /// move sets nothing. Only a change broadcasts.
+    #[test]
+    fn a_current_project_holds_only_for_the_directory_it_was_found_for() {
+        let reg = Registry::new();
+        let generation = reg.reserve("a", relaunch("A"));
+        let current = |reg: &Registry| reg.snapshot().sessions[0].current_project.clone();
+        reg.report_dir("a", generation, "C:/one/src");
+        let mut rx = reg.subscribe();
+        rx.borrow_and_update();
+        let at_one = reg.begin_current_project_lookup("a").unwrap();
+        assert!(reg.found_current_project("a", "C:/one/src", at_one, Some("C:/one".into())));
+        assert_eq!(current(&reg).as_deref(), Some("C:/one"));
+        assert!(rx.has_changed().unwrap());
+        rx.borrow_and_update();
+        assert!(reg.found_current_project("a", "C:/one/src", at_one, Some("C:/one".into())));
+        assert!(!rx.has_changed().unwrap());
+
+        reg.report_dir("a", generation, "C:/two");
+        assert_eq!(current(&reg), None);
+        // The lookup for the old directory comes in late.
+        assert!(!reg.found_current_project("a", "C:/one/src", at_one, Some("C:/one".into())));
+        assert_eq!(current(&reg), None);
+        let stale = reg.begin_current_project_lookup("a").unwrap();
+        let at_two = reg.begin_current_project_lookup("a").unwrap();
+        // A lookup a later one overtook sets nothing, though the tab never moved.
+        assert!(!reg.found_current_project("a", "C:/two", stale, Some("C:/stale".into())));
+        assert!(reg.found_current_project("a", "C:/two", at_two, Some("C:/two".into())));
+        assert_eq!(current(&reg).as_deref(), Some("C:/two"));
+        // Back where it was: a lookup that began before the moves sets nothing, though its directory is right again.
+        reg.report_dir("a", generation, "C:/one/src");
+        assert!(!reg.found_current_project("a", "C:/one/src", at_one, Some("C:/stale".into())));
+        assert_eq!(current(&reg), None);
+        // `project` stays the launch folder's.
+        assert_eq!(reg.snapshot().sessions[0].project, "C:/work");
     }
 
     /// #410, marshell-reviewer's Minor on `9bc7a698`: what a Resume click found of a tab's directory holds only until the

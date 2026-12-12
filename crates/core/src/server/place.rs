@@ -175,6 +175,16 @@ impl Reading<'_> {
 
     /// The place `row` is in: the other machine while it runs `ssh`, else its current directory, else where it started.
     fn place(&self, row: &SessionInfo) -> Place {
+        match self.current_place(row) {
+            Ok(place) => place,
+            Err(reported) => self.launch_place(row, reported),
+        }
+    }
+
+    /// The place `row` is in without its launch directory: the other machine while it runs `ssh`, else its current
+    /// directory. Err where `place` falls back to the launch directory, which this reads nothing of: the tab reported no
+    /// directory (None), or the one it reported (Some) is gone.
+    fn current_place<'r>(&self, row: &'r SessionInfo) -> Result<Place, Option<&'r str>> {
         if let Some(ssh) = &row.ssh {
             let shown = match &ssh.target {
                 Some(SshTarget {
@@ -183,54 +193,19 @@ impl Reading<'_> {
                 Some(SshTarget { host, .. }) => host.clone(),
                 None => "another machine".to_string(),
             };
-            return Place::Unopenable {
+            return Ok(Place::Unopenable {
                 shown,
                 why: Why::Remote,
-            };
+            });
         }
-        let launch = |reported: Option<&str>| {
-            if row.cwd.is_empty() {
-                return match reported {
-                    Some(shown) => Place::Unopenable {
-                        shown: shown.to_string(),
-                        why: Why::Gone,
-                    },
-                    None => Place::Nowhere,
-                };
-            }
-            let dir = PathBuf::from(&row.cwd);
-            if let Some(why) = self.off_limits(&dir) {
-                return Place::Unopenable {
-                    shown: row.cwd.clone(),
-                    why,
-                };
-            }
-            if !(self.is_dir)(&dir) {
-                // The folder the tab started in is gone as well: both are said, with the reported one first, unless
-                // they are one folder.
-                return match reported {
-                    Some(shown) if !shown.eq_ignore_ascii_case(&row.cwd) => Place::Unopenable {
-                        shown: shown.to_string(),
-                        why: Why::GoneWithLaunch,
-                    },
-                    _ => Place::Unopenable {
-                        shown: reported.unwrap_or(&row.cwd).to_string(),
-                        why: Why::Gone,
-                    },
-                };
-            }
-            Place::Open {
-                dir,
-                shown: row.cwd.clone(),
-                fell_back: reported.map(str::to_string),
-            }
-        };
         let Some(shown) = row.current_dir.as_deref().filter(|dir| !dir.is_empty()) else {
-            return launch(None);
+            return Err(None);
         };
-        let unopenable = |why| Place::Unopenable {
-            shown: shown.to_string(),
-            why,
+        let unopenable = |why| {
+            Ok(Place::Unopenable {
+                shown: shown.to_string(),
+                why,
+            })
         };
         let dir = match self.local_form(shown) {
             // Off Windows a `/…` path is absolute by its text (the test hands over `windows: false` on a Windows PC).
@@ -242,20 +217,62 @@ impl Reading<'_> {
             return unopenable(why);
         }
         if (self.is_dir)(&dir) {
-            return Place::Open {
+            return Ok(Place::Open {
                 dir,
                 shown: shown.to_string(),
                 fell_back: None,
-            };
+            });
         }
         // The folder is gone: the tab shows where it started, and says so, when that is still there.
-        launch(Some(shown))
+        Err(Some(shown))
+    }
+
+    /// The place `row` is in by its launch directory, for a tab that reported no directory (`reported` None) or one that
+    /// is gone (Some).
+    fn launch_place(&self, row: &SessionInfo, reported: Option<&str>) -> Place {
+        if row.cwd.is_empty() {
+            return match reported {
+                Some(shown) => Place::Unopenable {
+                    shown: shown.to_string(),
+                    why: Why::Gone,
+                },
+                None => Place::Nowhere,
+            };
+        }
+        let dir = PathBuf::from(&row.cwd);
+        if let Some(why) = self.off_limits(&dir) {
+            return Place::Unopenable {
+                shown: row.cwd.clone(),
+                why,
+            };
+        }
+        if !(self.is_dir)(&dir) {
+            // The folder the tab started in is gone as well: both are said, with the reported one first, unless they
+            // are one folder.
+            return match reported {
+                Some(shown) if !shown.eq_ignore_ascii_case(&row.cwd) => Place::Unopenable {
+                    shown: shown.to_string(),
+                    why: Why::GoneWithLaunch,
+                },
+                _ => Place::Unopenable {
+                    shown: reported.unwrap_or(&row.cwd).to_string(),
+                    why: Why::Gone,
+                },
+            };
+        }
+        Place::Open {
+            dir,
+            shown: row.cwd.clone(),
+            fell_back: reported.map(str::to_string),
+        }
     }
 }
 
 /// The place the tab `row` is in. Blocking: it reads the disk, and asks WSL for its distros when the tab is in one.
 pub(super) fn place_of(st: &AppState, row: &SessionInfo) -> Place {
-    place_with(st, row, &installed_distros, &crate::wsl::default_distro)
+    // The default distro through the state's own seam (`wsl::default_distro`), so a test can stand in for it.
+    let default_distro = st.0.default_distro;
+    place_with(st, row, &installed_distros, &default_distro)
 }
 
 /// `place_of` for a reader with a time budget (the reference note): a WSL tab's distros are the ones WSL last named
@@ -269,6 +286,20 @@ pub(super) fn remembered_place_of(st: &AppState, row: &SessionInfo) -> Place {
         &super::files::remembered_distros,
         &crate::wsl::remembered_default_distro,
     )
+}
+
+/// `place_of` for background work, which never starts a WSL distro (#437's ruling 4): the distros whose shares it may
+/// read are `installed` (the caller's, never WSL's own list), and a WSL tab whose profile names no distro has none, so
+/// `wsl.exe` is never asked for its default one. Blocking: it reads the disk.
+pub(super) fn quiet_place_of(st: &AppState, row: &SessionInfo, installed: Installed) -> Place {
+    place_with(st, row, installed, &|| None)
+}
+
+/// `quiet_place_of` without the launch directory, which it reads nothing of: None where the place falls back to it
+/// (the tab reported no directory, or the one it reported is gone), so a caller judges that folder first (#524).
+/// Blocking: it reads the disk.
+pub(super) fn quiet_current_place_of(st: &AppState, row: &SessionInfo, installed: Installed) -> Option<Place> {
+    read_with(st, row, installed, &|| None, |reading| reading.current_place(row).ok())
 }
 
 /// Whether `text`, a directory the tab `row` reported, is on a mapped network drive (`AppState::drive_is_remote_fn`), by
@@ -330,19 +361,30 @@ fn place_with(
     installed: Installed,
     default_distro: &dyn Fn() -> Option<String>,
 ) -> Place {
+    read_with(st, row, installed, default_distro, |reading| reading.place(row))
+}
+
+/// What `read` makes of the tab `row` with the disk's reading, the installed distros from `installed` and the default
+/// distro from `default_distro`.
+fn read_with<T>(
+    st: &AppState,
+    row: &SessionInfo,
+    installed: Installed,
+    default_distro: &dyn Fn() -> Option<String>,
+    read: impl FnOnce(&Reading) -> T,
+) -> T {
     let profile = wsl_profile(st, row);
     let distro = || {
         let profile = profile.as_ref()?;
         crate::wsl::distro_of_argv(&profile.command).or_else(default_distro)
     };
-    Reading {
+    read(&Reading {
         windows: cfg!(windows),
         wsl: profile.as_ref().map(|_| &distro as &dyn Fn() -> Option<String>),
         installed,
         links: &links_refused,
         is_dir: &|dir| dir.is_dir(),
-    }
-    .place(row)
+    })
 }
 
 #[cfg(test)]
@@ -361,6 +403,7 @@ mod tests {
             current_dir: current.map(str::to_string),
             ssh: None,
             project: cwd.into(),
+            current_project: None,
             subfolder: String::new(),
             mode: None,
             state: SessionState::Running,

@@ -1066,6 +1066,18 @@ async fn mute_round_trips_through_the_session_list() {
     assert_eq!(status_of(&app, muted_request(tab, true)).await, StatusCode::NO_CONTENT);
     assert_eq!(list_sessions(&app).await["sessions"][0]["muted"], true);
 
+    // The tab's current project is found beside its start (#524): only once it has it does nothing else change it.
+    let started = std::time::Instant::now();
+    while list_sessions(&app).await["sessions"][0]
+        .get("current_project")
+        .is_none()
+    {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "the tab never named its project"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
     // The same value again changes nothing, so subscribers hear nothing.
     let mut changes = state.registry().subscribe();
     changes.borrow_and_update();

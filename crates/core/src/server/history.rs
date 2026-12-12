@@ -671,6 +671,7 @@ fn folder_row(profile_id: &str, folder: &str) -> marshell_protocol::api::Session
         cwd: String::new(),
         current_dir: Some(folder.to_string()),
         project: String::new(),
+        current_project: None,
         subfolder: String::new(),
         mode: None,
         state: SessionState::Ended,

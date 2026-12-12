@@ -229,6 +229,7 @@ mod tests {
             current_dir: None,
             ssh: None,
             project: project.into(),
+            current_project: None,
             subfolder: String::new(),
             mode: None,
             state: marshell_protocol::api::SessionState::Running,

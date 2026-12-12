@@ -135,6 +135,7 @@ impl AppState {
             ssh: None,
             cwd,
             project,
+            current_project: None,
             mode: None,
             preset: None,
             state: SessionState::Running,
