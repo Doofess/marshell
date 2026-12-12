@@ -624,6 +624,25 @@ async fn the_bars_name_the_bare_command_on_a_powershell_profile() {
     stop(&state, &tab);
 }
 
+/// marshell-reviewer on `9bc7a698` (#410): `?for=restart` with no mode is what `POST .../restart` with no mode runs, the
+/// tab's harness as it was launched, with none, never refused for wanting one.
+#[tokio::test]
+async fn restart_command_with_no_mode_is_the_launch_without_one() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let state = state_in(home.path(), |_| true);
+    let app = router(state.clone());
+    let tab = create(&app, work.path(), Some("codex"), None).await;
+    note_chat(&state, &tab, "codex", work.path());
+    let body = command(&app, &tab, "?for=restart").await;
+    stop(&state, &tab);
+    assert_eq!(
+        body["command"],
+        "codex resume 12345678-1234-1234-1234-123456789abc --no-daemon"
+    );
+    assert_eq!(body["form"], "by_id");
+}
+
 #[tokio::test]
 async fn restart_command_is_refused_without_the_bearer() {
     let home = tempfile::tempdir().unwrap();

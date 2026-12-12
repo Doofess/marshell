@@ -593,15 +593,16 @@ pub(super) async fn folder_refusal(
         .map(|(_, sentence)| sentence)
 }
 
-/// `folder_refusal`, and whether the refusal is that the folder is gone (the typed Resume keeps that for the tab's
-/// next bar, the owner's ruling 33 on #410).
+/// `folder_refusal`, and what it found of the folder, which the typed Resume keeps for the tab's next bar (the owner's
+/// rulings 33 and 41 on #410), and `folder_sentence` says again.
 pub(super) async fn folder_check(
     st: &AppState,
     profile_id: Option<&str>,
     folder: &str,
     action: &str,
-) -> Option<(bool, String)> {
+) -> Option<(crate::registry::ClickFound, String)> {
     use super::place::{Place, Why, place_of};
+    use crate::registry::ClickFound;
     if folder.is_empty() {
         return None;
     }
@@ -618,20 +619,44 @@ pub(super) async fn folder_check(
         // The tab starts in `folder` as it was reported, so the place opens only when it is that folder: a Git Bash or
         // Linux spelling that maps to another one is not where the tab would start.
         Place::Open { dir, .. } if dir == std::path::Path::new(folder) => None,
-        Place::Open { .. } => Some((
-            false,
-            Place::Unopenable {
-                shown: folder.to_string(),
-                why: Why::NotHere,
-            }
-            .sentence(action),
-        )),
+        Place::Open { .. } => {
+            let sentence = folder_sentence(&ClickFound::NoForm, folder, action);
+            Some((ClickFound::Refused(sentence.clone()), sentence))
+        }
         Place::Unopenable {
-            why: Why::Gone | Why::GoneWithLaunch,
+            why: why @ (Why::Gone | Why::GoneWithLaunch | Why::Network | Why::NotHere),
             ..
-        } => Some((true, super::sessions::folder_gone(folder))),
-        other => Some((false, other.sentence(action))),
+        } => {
+            let found = match why {
+                Why::Network => ClickFound::Network,
+                Why::NotHere => ClickFound::NoForm,
+                _ => ClickFound::Gone,
+            };
+            let sentence = folder_sentence(&found, folder, action);
+            Some((found, sentence))
+        }
+        other => {
+            let sentence = other.sentence(action);
+            Some((ClickFound::Refused(sentence.clone()), sentence))
+        }
     }
+}
+
+/// The sentence `folder_check` refuses `folder` with, for `action`, by what it found.
+pub(super) fn folder_sentence(found: &crate::registry::ClickFound, folder: &str, action: &str) -> String {
+    use super::place::{Place, Why};
+    use crate::registry::ClickFound;
+    let why = match found {
+        ClickFound::Gone | ClickFound::Missing => return super::sessions::folder_gone(folder),
+        ClickFound::Refused(sentence) => return sentence.clone(),
+        ClickFound::Network => Why::Network,
+        ClickFound::NoForm => Why::NotHere,
+    };
+    Place::Unopenable {
+        shown: folder.to_string(),
+        why,
+    }
+    .sentence(action)
 }
 
 /// A row for `place_of` that has reported `folder` and has no launch folder to fall back on.

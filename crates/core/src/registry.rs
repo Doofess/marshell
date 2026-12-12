@@ -395,6 +395,27 @@ pub struct Entry {
     displacing_session: Option<HarnessSession>,
     /// The `ssh` in front of the shell and the reports around it, beside the row's `ssh`. Not serialized.
     ssh: ssh::SshTrack,
+    /// What a Resume click found of the tab's directories and conversation files that the Resume bar can't read, by
+    /// each one's path as recorded (#410, the owner's rulings 33 and 41). A directory the tab reports again drops its
+    /// own; a new process and a close drop them all. Not serialized.
+    click_found: std::collections::HashMap<String, ClickFound>,
+}
+
+/// What a Resume click found of a directory or a conversation file of a tab that the Resume bar can't read (a WSL
+/// tab's, one on a distro's share, a network location): the bar shows the true plan from it, still unread, until the
+/// tab tells otherwise (#410, the owner's rulings 33, 41 and 43).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ClickFound {
+    /// A directory that no longer exists.
+    Gone,
+    /// A directory that is a network location, or reached through a link to one.
+    Network,
+    /// A directory with no form this PC opens.
+    NoForm,
+    /// A conversation file that isn't there.
+    Missing,
+    /// A directory or a conversation file Marshell won't open, for this reason.
+    Refused(String),
 }
 
 /// The session of the row's harness whose reports move the tab (`Entry::harness_session`): the first one that reported
@@ -510,6 +531,7 @@ impl Entry {
             harness_dir: None,
             displacing_session: None,
             ssh: Default::default(),
+            click_found: Default::default(),
         };
         entry.follow_shell(&current);
         entry.follow_harness();
@@ -708,6 +730,12 @@ impl Entry {
             if let Some(dir) = dir {
                 let by = self.info.harness.clone().unwrap_or_else(|| agent.to_string());
                 self.harness_dir = Some((by, dir.to_string()));
+                // The harness works in it: whatever a Resume click found of it no longer holds (#410).
+                self.click_found.remove(dir);
+            }
+            // A session it reports has its conversation file again, whatever a click found missing before (#410).
+            if session_id.is_some() {
+                self.click_found.retain(|_, found| *found != ClickFound::Missing);
             }
             self.harness_session = Some(HarnessSession {
                 id: followed.id.or_else(|| session_id.map(str::to_string)),
@@ -1510,6 +1538,26 @@ impl Registry {
             .map(|(_, dir)| dir.clone())
     }
 
+    /// What a Resume click found of `what`, a directory or a conversation file of the open tab `tab_id`, as recorded
+    /// (`ClickFound`).
+    pub(crate) fn click_found(&self, tab_id: &str, what: &str) -> Option<ClickFound> {
+        let state = self.state.lock().unwrap();
+        let entry = state.open.iter().find(|e| e.info.tab_id == tab_id)?;
+        entry.click_found.get(what).cloned()
+    }
+
+    /// Keeps what a Resume click found of `what` for the open tab `tab_id`; None, that it holds as recorded.
+    pub(crate) fn keep_click_found(&self, tab_id: &str, what: &str, found: Option<ClickFound>) {
+        let mut state = self.state.lock().unwrap();
+        let Some(entry) = state.open.iter_mut().find(|e| e.info.tab_id == tab_id) else {
+            return;
+        };
+        match found {
+            Some(found) => entry.click_found.insert(what.to_string(), found),
+            None => entry.click_found.remove(what),
+        };
+    }
+
     /// The tab's current directory: its row's, or the shell panel's entry's while `tab_id` is the panel's shell.
     pub fn current_dir(&self, tab_id: &str) -> Option<String> {
         let mut state = self.state.lock().unwrap();
@@ -1531,6 +1579,8 @@ impl Registry {
         if entry.generation != generation || entry.info.state != SessionState::Running {
             return;
         }
+        // The tab is in it: whatever a Resume click found of it no longer holds (#410).
+        entry.click_found.remove(dir);
         let hold = places && on_list && entry.read_for_ssh();
         if entry.take_dir_report(dir, hold) && on_list {
             self.tx.send_replace(state.snapshot());
@@ -1559,6 +1609,8 @@ impl Registry {
         entry.harness_session = None;
         entry.harness_dir = None;
         entry.displacing_session = None;
+        // Nor does what a Resume click found before it started still hold (#410).
+        entry.click_found.clear();
         // Even when the process has exited already: its exit can come before this call, and the row (and layout.json)
         // must not keep the old process's harness, which the next Resume would bring back (#410, marshell-reviewer's
         // Minor on `ab98c3ff`).
@@ -1730,6 +1782,7 @@ impl Registry {
                 harness_dir: None,
                 displacing_session: None,
                 ssh: Default::default(),
+                click_found: Default::default(),
             };
             // The tab comes back where it was, not where it started.
             entry.follow_shell(tab.current_dir.as_deref().unwrap_or(&tab.cwd));
@@ -3015,6 +3068,8 @@ impl Registry {
         entry.info.foreground = None;
         entry.foreground_from_hooks = false;
         entry.clear_live();
+        // A reopened tab is a new process: nothing a Resume click found is kept for it (#410).
+        entry.click_found.clear();
         let spec = entry.spec.clone();
         state.closed.push_front(entry);
         state.closed.truncate(MAX_CLOSED);
@@ -3738,6 +3793,25 @@ mod tests {
         assert_eq!(sub(&reg), "src/api");
         reg.report_dir("a", generation, "/c/work");
         assert_eq!(sub(&reg), "");
+    }
+
+    /// #410, marshell-reviewer's Minor on `9bc7a698`: what a Resume click found of a tab's directory holds only until the
+    /// tab tells otherwise. A report of that directory drops its finding alone; a new process drops them all; a closed
+    /// tab keeps none.
+    #[test]
+    fn what_a_click_found_is_dropped_when_the_tab_tells_otherwise() {
+        let reg = Registry::new();
+        let generation = reg.reserve("a", relaunch("A"));
+        reg.keep_click_found("a", "C:/work/gone", Some(ClickFound::Gone));
+        reg.keep_click_found("a", "C:/work/far", Some(ClickFound::Network));
+        reg.report_dir("a", generation, "C:/work/gone");
+        assert_eq!(reg.click_found("a", "C:/work/gone"), None);
+        assert_eq!(reg.click_found("a", "C:/work/far"), Some(ClickFound::Network));
+        reg.process_started_in("a", generation, None);
+        assert_eq!(reg.click_found("a", "C:/work/far"), None);
+        reg.keep_click_found("a", "C:/work/far", Some(ClickFound::NoForm));
+        reg.close("a");
+        assert!(reg.state.lock().unwrap().closed[0].click_found.is_empty());
     }
 
     fn dir(reg: &Registry) -> String {

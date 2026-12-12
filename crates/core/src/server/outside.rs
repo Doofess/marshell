@@ -297,10 +297,9 @@ pub async fn tab_resume_command(
         };
     };
     let mode = match purpose {
-        CommandPurpose::Restart => match query.mode {
-            Some(mode) => Some(mode),
-            None => return (StatusCode::BAD_REQUEST, "A restart command needs a mode.").into_response(),
-        },
+        // What `POST .../restart` runs, asked for the same mode: none is the launch's own, which had none, and an
+        // administrator agent's is Manual (#410).
+        CommandPurpose::Restart => super::sessions::restart_mode(&info, query.mode),
         // The command Resume runs is its plan's (#410), the one `GET .../resume-plan` shows.
         CommandPurpose::Resume => return resume_bar_command(&st, &info).await,
     };

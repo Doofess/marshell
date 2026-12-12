@@ -1077,6 +1077,87 @@ fn on_mnt(dir: &Path) -> String {
     format!("/mnt/{}/{rest}", drive.to_ascii_lowercase())
 }
 
+/// The owner's ruling 41 on #410, which widens ruling 33 to whatever a click finds that the bar couldn't check: a WSL
+/// tab's last directory has no Windows form (`..` is never followed). The bar doesn't read a WSL tab's directory, so it
+/// shows it as recorded; the click finds it has no form and refuses under ruling 17. The next bar shows the shell in
+/// the launch directory with ruling 32's sentence, unread, and a click that sends it starts that shell.
+#[tokio::test]
+async fn a_directory_with_no_windows_form_the_bar_cant_read_is_remembered_for_the_next_bar() {
+    let home = tempfile::tempdir().unwrap();
+    let launch = tempfile::tempdir().unwrap();
+    let st = wsl_state(home.path());
+    let app = router(st.clone());
+    let tab = open_as(&app, "wsl", None, launch.path()).await;
+    let odd = "/home/someone/../elsewhere";
+    moved_then_stopped(&st, &tab, odd).await;
+
+    let (_, first) = plan_answer(&app, &tab).await;
+    let (refused, why) = resume_showing(&app, &tab, Some(&first)).await;
+    let (second_status, second) = plan_answer(&app, &tab).await;
+    let (status, body) = resume_showing(&app, &tab, Some(&second)).await;
+    stop(&st, &tab);
+    assert_eq!(first["directory"], odd, "the bar reads no WSL tab's directory: {first}");
+    assert_eq!(refused, StatusCode::CONFLICT, "{why}");
+    assert_eq!(
+        why["reason"], "The Resume command changed. Check the bar and try again.",
+        "{why}"
+    );
+    assert_eq!(second_status, StatusCode::OK, "{second}");
+    assert_eq!(second["start"]["kind"], "shell", "{second}");
+    assert_eq!(
+        second["directory"],
+        launch.path().to_string_lossy().as_ref(),
+        "{second}"
+    );
+    assert_eq!(
+        second["note"],
+        format!("Marshell can't tell where {odd} is on this PC, so the shell opens where the tab started."),
+        "{second}"
+    );
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+/// marshell-reviewer's Minor on `9bc7a698` (#410): what a click found is the tab's only until the tab tells otherwise.
+/// A click finds the WSL tab's directory D gone; D is made again, the resumed shell goes into it and the tab stops
+/// there. The bar shows the shell in D, never "gone" from the old finding.
+#[tokio::test]
+async fn a_directory_found_gone_then_made_again_and_entered_is_not_gone() {
+    let home = tempfile::tempdir().unwrap();
+    let base = tempfile::tempdir().unwrap();
+    let launch = base.path().join("launch");
+    let project = base.path().join("project");
+    std::fs::create_dir(&launch).unwrap();
+    std::fs::create_dir(&project).unwrap();
+    let linux = on_mnt(&project);
+    let st = wsl_state(home.path());
+    let app = router(st.clone());
+    let tab = open_as(&app, "wsl", None, &launch).await;
+    moved_then_stopped(&st, &tab, &linux).await;
+    std::fs::remove_dir(&project).unwrap();
+    let (_, first) = plan_answer(&app, &tab).await;
+    let (refused, _) = resume_showing(&app, &tab, Some(&first)).await;
+    let (_, marked) = plan_answer(&app, &tab).await;
+    // The shell is resumed in the launch directory; D comes back, the shell goes into it, and the tab stops there.
+    let (resumed, body) = resume_showing(&app, &tab, Some(&marked)).await;
+    assert_eq!(resumed, StatusCode::OK, "{body}");
+    std::fs::create_dir(&project).unwrap();
+    until("the tab runs again", || {
+        st.registry()
+            .row(&tab)
+            .is_some_and(|r| r.state == marshell_protocol::api::SessionState::Running)
+    })
+    .await;
+    moved_then_stopped(&st, &tab, &linux).await;
+    let (status, after) = plan_answer(&app, &tab).await;
+    stop(&st, &tab);
+    assert_eq!(refused, StatusCode::CONFLICT);
+    assert_eq!(marked["gone"], linux.as_str(), "{marked}");
+    assert_eq!(resumed, StatusCode::OK, "{body}");
+    assert_eq!(status, StatusCode::OK, "{after}");
+    assert!(after["gone"].is_null(), "{after}");
+    assert_eq!(after["directory"], linux.as_str(), "{after}");
+}
+
 /// Ruling 33 for the launch directory too: a click that finds both the last directory and the launch directory gone,
 /// where the bar can't look, refuses with the sentence that names both, and the next bar shows that refusal, unread,
 /// never a shell in a launch directory that is gone.

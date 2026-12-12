@@ -22,6 +22,7 @@
 use super::AppState;
 use super::place::{Place, Why, place_of};
 use super::sessions::{Ask, NO_CONVERSATION, Resume, agent_display_name, recognised, resume_session};
+use crate::registry::ClickFound;
 use marshell_protocol::api::{SessionInfo, ShellFamily};
 use std::path::PathBuf;
 
@@ -205,38 +206,75 @@ fn check(st: &AppState, info: &SessionInfo, text: &str, exact: bool) -> Checked 
     }
 }
 
-/// `check` of the tab's directory `text`, as `ask` may read it. What only shows the plan (`quiet`) takes a directory on a
-/// WSL share as recorded, unread, unless a click found it gone (the owner's ruling 33): then it is gone, still unread. A
-/// click reads it, and keeps what it found of such a directory for the tab's next bar.
+impl Checked {
+    /// What a click keeps of the directory for the tab's next bar (`found_by_click`): None when it opens.
+    fn found(&self) -> Option<ClickFound> {
+        match self {
+            Checked::Open(_) => None,
+            Checked::Unusable(Unusable::Gone(_)) => Some(ClickFound::Gone),
+            Checked::Unusable(Unusable::Network(_)) => Some(ClickFound::Network),
+            Checked::Unusable(Unusable::NoForm(_)) => Some(ClickFound::NoForm),
+            Checked::Refused(sentence) => Some(ClickFound::Refused(sentence.clone())),
+        }
+    }
+
+    /// The check a click made of the directory `text`, as it found it (`found`).
+    fn of(found: ClickFound, text: &str) -> Checked {
+        match found {
+            ClickFound::Gone | ClickFound::Missing => Checked::Unusable(Unusable::Gone(text.to_string())),
+            ClickFound::Network => Checked::Unusable(Unusable::Network(text.to_string())),
+            ClickFound::NoForm => Checked::Unusable(Unusable::NoForm(text.to_string())),
+            ClickFound::Refused(sentence) => Checked::Refused(sentence),
+        }
+    }
+}
+
+/// `check` of the tab's directory `text`, as `ask` may read it. What only shows the plan takes a directory it can't read
+/// (`quiet`) as recorded, unread, unless a click found otherwise (the owner's rulings 33 and 41): then it is what the
+/// click found, still unread. A click reads it, and keeps what it found of such a directory for the tab's next bar.
 fn look(st: &AppState, info: &SessionInfo, text: &str, exact: bool, ask: Ask) -> Checked {
-    if ask == Ask::IfRunning && found_gone(st, info, text) {
-        return Checked::Unusable(Unusable::Gone(text.to_string()));
+    if ask == Ask::IfRunning
+        && let Some(found) = found_by_a_click(st, info, text)
+    {
+        return Checked::of(found, text);
     }
     if quiet(st, info, text, ask) {
         return Checked::Open(PathBuf::from(text));
     }
     let checked = check(st, info, text, exact);
-    found_by_click(st, info, text, matches!(checked, Checked::Unusable(Unusable::Gone(_))));
+    found_by_click(st, info, text, checked.found());
     checked
 }
 
-/// Keeps what a click found of the tab's directory `dir`, gone or there, when it is one the bar can't read (`quiet`),
-/// for the tab's next bar (the owner's ruling 33). Resume's click, its typed line and its Restart all keep it.
-pub(super) fn found_by_click(st: &AppState, info: &SessionInfo, dir: &str, gone: bool) {
-    if !dir.is_empty() && quiet(st, info, dir, Ask::IfRunning) {
-        remember_gone(st, info, dir, gone);
+/// Keeps what a click found of the tab's directory `dir` (None: it opens as recorded), when it is one the bar can't
+/// read (`unread`), for the tab's next bar (the owner's rulings 33, 41 and 43). Resume's click, its typed line and its
+/// Restart all keep it.
+pub(super) fn found_by_click(st: &AppState, info: &SessionInfo, dir: &str, found: Option<ClickFound>) {
+    if !dir.is_empty() && unread(st, info, dir) {
+        st.registry().keep_click_found(&info.tab_id, dir, found);
     }
 }
 
+/// What a click found of the tab's directory or conversation file `what`, kept for the bar (`found_by_click`).
+pub(super) fn found_by_a_click(st: &AppState, info: &SessionInfo, what: &str) -> Option<ClickFound> {
+    st.registry().click_found(&info.tab_id, what)
+}
+
+/// Whether the bar never reads the tab's directory `dir`: one `quiet` takes as recorded, or a network location by its
+/// text (ADR 0008, the owner's ruling 43), which a Restart's own check of its launch directory would read.
+fn unread(st: &AppState, info: &SessionInfo, dir: &str) -> bool {
+    quiet(st, info, dir, Ask::IfRunning) || dir.starts_with(r"\\") || dir.starts_with("//")
+}
+
 /// Whether the tab's launch directory, where a Restart starts, is gone, as what only shows the plan may tell: one the
-/// bar can't read (`quiet`) only when a click found it gone (the owner's rulings 33 and 38). Blocking: it touches the
-/// disk.
+/// bar can't read (`unread`: a WSL tab's, one on a distro's share, a network location, a mapped network drive) only
+/// when a click found it gone (the owner's rulings 33, 38 and 43). Blocking: it touches the disk.
 pub(super) fn launch_gone_quietly(st: &AppState, info: &SessionInfo) -> bool {
     if info.cwd.is_empty() {
         return false;
     }
-    if quiet(st, info, &info.cwd, Ask::IfRunning) {
-        return found_gone(st, info, &info.cwd);
+    if unread(st, info, &info.cwd) {
+        return found_by_a_click(st, info, &info.cwd) == Some(ClickFound::Gone);
     }
     super::sessions::launch_gone(info)
 }
@@ -478,7 +516,8 @@ pub(super) fn pick(st: &AppState, info: &SessionInfo, ask: Ask) -> Result<Pick, 
 /// Whether `dir` shows as recorded, unchecked: what only shows the command (`Ask::IfRunning`) never reads a WSL
 /// distro's share nor asks WSL (ruling 1 of issuecomment-7624903659 on #437), so a directory on a share, or any
 /// directory of a WSL tab, is shown as it was recorded, and the click (`Ask::Distro`) checks it before anything starts.
-/// The typed line's bar (`typing::resume_line`) asks it too.
+/// The typed line's bar (`typing::resume_line`) asks it too. Nor does it read a directory on a mapped network drive
+/// (ADR 0008, the owner's ruling 43), whose drive alone says it is one.
 pub(super) fn quiet(st: &AppState, info: &SessionInfo, dir: &str, ask: Ask) -> bool {
     let wsl_tab = || {
         st.profiles_snapshot()
@@ -486,28 +525,14 @@ pub(super) fn quiet(st: &AppState, info: &SessionInfo, dir: &str, ask: Ask) -> b
             .iter()
             .any(|p| p.id == info.profile_id && p.family == ShellFamily::Wsl)
     };
-    ask == Ask::IfRunning && (crate::wsl::share_distro(dir).is_some() || wsl_tab())
-}
-
-/// Whether a click found the tab's directory `dir` gone where the bar can't look (`remember_gone`).
-pub(super) fn found_gone(st: &AppState, info: &SessionInfo, dir: &str) -> bool {
-    st.0.resume_gone
-        .lock()
-        .unwrap()
-        .contains(&(info.tab_id.clone(), dir.to_string()))
-}
-
-/// Keeps what a click (`Ask::Distro`) found of the tab's directory `dir`, one the bar can't look at (`quiet`): gone, so
-/// the tab's next bar shows the true plan without reading the share (the owner's ruling 33); or there again, and the bar
-/// shows it as recorded.
-fn remember_gone(st: &AppState, info: &SessionInfo, dir: &str, gone: bool) {
-    let key = (info.tab_id.clone(), dir.to_string());
-    let mut found = st.0.resume_gone.lock().unwrap();
-    if gone {
-        found.insert(key);
-    } else {
-        found.remove(&key);
-    }
+    let mapped = || {
+        let bytes = dir.as_bytes();
+        bytes.len() >= 2
+            && bytes[1] == b':'
+            && bytes[0].is_ascii_alphabetic()
+            && (st.drive_is_remote_fn())(bytes[0].to_ascii_uppercase() as char)
+    };
+    ask == Ask::IfRunning && (crate::wsl::share_distro(dir).is_some() || wsl_tab() || mapped())
 }
 
 /// The shell, in the tab's last current directory (the launch directory when that is gone or a network location, and
@@ -623,9 +648,13 @@ pub(super) fn restarted(
         },
         directory: Some(info.cwd.clone()).filter(|cwd| !cwd.is_empty()),
         gone: None,
-        note: Some(RESTARTS.into()),
+        note: Some(if info.elevated { RESTARTS_ELEVATED } else { RESTARTS }.into()),
     })
 }
+
+/// Why an administrator tab's Resume restarts it, whatever "Allow Marshell to Input" says (the owner's ruling 42).
+const RESTARTS_ELEVATED: &str =
+    "Marshell never types into an administrator tab, so Resume restarts it with this command.";
 
 /// `GET /v1/sessions/{tab}/resume-plan`: what Resume on the tab will run, for the bar to show before the click. A WSL
 /// distro is asked about a transcript's path only while it runs, as for every shown command (`Ask::IfRunning`). A live
@@ -734,5 +763,153 @@ mod tests {
         st.history().note_event("codex", "t1", None, &body, 1, None);
         let info = st.registry().row("t1").unwrap();
         assert_eq!(conversation_folder(&st, &info, "my-codex"), Some(cwd));
+    }
+
+    /// #410, the owner's ruling 43: the bar never reads a directory on a mapped network drive (ADR 0008), the launch
+    /// directory a stopped tab's shell falls back to included: a gone current directory sends the shell to the launch
+    /// directory on Z:, shown as recorded, never read.
+    #[tokio::test]
+    async fn a_stopped_tabs_launch_directory_on_a_mapped_network_drive_is_never_read_by_the_bar() {
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let gone = work.path().join("gone").to_string_lossy().into_owned();
+        let launch = r"Z:\marshell-410-launch";
+        let tab = SavedTab {
+            tab_id: "t1".into(),
+            name: "PowerShell".into(),
+            agent: None,
+            profile_id: "ps".into(),
+            cwd: launch.into(),
+            current_dir: Some(gone.clone()),
+            mode: None,
+            muted: false,
+            elevated: false,
+            preset: None,
+            harness: None,
+            named: None,
+        };
+        let layout = LayoutDoc {
+            tabs: vec![tab],
+            ..Default::default()
+        };
+        crate::layout::save(home.path(), &layout).unwrap();
+        let ps = Profile {
+            id: "ps".into(),
+            name: "PowerShell".into(),
+            command: vec!["marshell-no-such-shell-410.exe".into()],
+            family: ShellFamily::PowerShell,
+            cwd: None,
+            env: Vec::new(),
+            shell_integration: true,
+            terminal_theme: None,
+            detected: true,
+        };
+        let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), vec![ps])
+            .with_drive_is_remote(|letter| letter == 'Z');
+        let info = st.registry().row("t1").unwrap();
+        let plan = plan_blocking(&st, &info, Ask::IfRunning).await.unwrap();
+        let run = resolve_plan(&st, &info, &plan).await.unwrap();
+        let shown = shown(&info, &plan, &run);
+        assert_eq!(shown.directory.as_deref(), Some(launch), "{shown:?}");
+        assert_eq!(shown.gone.as_deref(), Some(gone.as_str()), "{shown:?}");
+    }
+
+    /// #410, the owner's ruling 41 (marshell-reviewer's Important 2 on `9bc7a698`), the reboot case: a Claude Code
+    /// tab's conversation ran in a WSL distro, and its transcript was deleted while the distro was stopped. The bar never
+    /// asks a stopped distro, so it shows the by-id Resume; the click asks it, finds the file missing and refuses under
+    /// ruling 17. The core remembers that for the tab, so the next bar shows the true plan, still asking nothing, and a
+    /// click that sends it is not refused as changed. (Before, every click refused.)
+    #[tokio::test]
+    async fn a_conversation_file_a_click_found_missing_is_the_next_bars_plan() {
+        use crate::history::follow::fake;
+        const USER: &str = "reboot-410";
+        const ID: &str = "abc-410";
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let claude_home = tempfile::tempdir().unwrap();
+        fake::link_to(USER, claude_home.path());
+        let folder = claude_home.path().join("projects").join(format!("-home-{USER}-proj"));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join(format!("{ID}.jsonl"));
+        std::fs::write(&file, "{}\n").unwrap();
+        let tab = SavedTab {
+            tab_id: "t1".into(),
+            name: "Claude Code".into(),
+            agent: Some("claude".into()),
+            profile_id: "ps".into(),
+            cwd: work.path().to_string_lossy().into_owned(),
+            current_dir: None,
+            mode: None,
+            muted: false,
+            elevated: false,
+            preset: None,
+            harness: Some(Some("claude".into())),
+            named: None,
+        };
+        let layout = LayoutDoc {
+            tabs: vec![tab],
+            ..Default::default()
+        };
+        crate::layout::save(home.path(), &layout).unwrap();
+        // The tab's shell is no program on this PC, so a start the plan let through still starts nothing.
+        let ps = Profile {
+            id: "ps".into(),
+            name: "PowerShell".into(),
+            command: vec!["marshell-no-such-shell-410.exe".into()],
+            family: ShellFamily::PowerShell,
+            cwd: None,
+            env: Vec::new(),
+            shell_integration: true,
+            terminal_theme: None,
+            detected: true,
+        };
+        let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), vec![ps])
+            .with_agent_check(|_| true)
+            .with_agent_path(|command| Some(PathBuf::from(command)))
+            .with_links(fake::links())
+            .with_running_distros(Vec::new);
+        let body = serde_json::json!({
+            "hook_event_name": "SessionStart",
+            "session_id": ID,
+            "transcript_path": fake::transcript(USER, ID),
+            "cwd": work.path().to_string_lossy(),
+        });
+        st.history()
+            .note_event("claude", "t1", None, &body, 1, Some(fake::DISTRO));
+        std::fs::remove_file(&file).unwrap();
+        let info = st.registry().row("t1").unwrap();
+        let bar = || async {
+            let plan = plan_blocking(&st, &info, Ask::IfRunning).await.unwrap();
+            let run = resolve_plan(&st, &info, &plan).await.unwrap();
+            shown(&info, &plan, &run)
+        };
+        let click = |shown| async {
+            let req = super::super::sessions::ResumeRequest {
+                cols: 80,
+                rows: 24,
+                shown: Some(shown),
+            };
+            match super::super::sessions::resume_as(&st, "t1".into(), req, false).await {
+                Ok(_) => "started".to_string(),
+                Err(refusal) => refusal.into_text(),
+            }
+        };
+        let first = bar().await;
+        let asked = fake::asked(USER);
+        let refused = click(first.clone()).await;
+        let second = bar().await;
+        let asked_again = fake::asked(USER);
+        let after = click(second.clone()).await;
+        let form = |plan: &marshell_protocol::api::ResumePlan| match &plan.start {
+            marshell_protocol::api::ResumeStart::Harness { form, .. } => Some(*form),
+            _ => None,
+        };
+        use marshell_protocol::api::ResumeForm;
+        assert_eq!(form(&first), Some(ResumeForm::ById), "{first:?}");
+        assert_eq!(asked, 0, "the bar asked the stopped distro");
+        assert_eq!(refused, super::super::sessions::PLAN_CHANGED);
+        assert_eq!(form(&second), Some(ResumeForm::Fresh), "{second:?}");
+        assert_eq!(asked_again, 1, "only the click asked the distro");
+        assert_ne!(after, super::super::sessions::PLAN_CHANGED);
     }
 }

@@ -1748,23 +1748,43 @@ pub(super) fn resume_session(st: &AppState, ask: Ask, tab: &str, agent: Option<&
         Ask::IfRunning => Caller::Quiet(&runs),
     };
     let path = std::path::Path::new(&meta.transcript_path);
+    // A file the bar may not read (a WSL distro's): what a click found of it is kept for the tab's next bar, which shows
+    // the true plan from it without asking the distro (the owner's rulings 33 and 41 on #410). A distro that answered
+    // late found nothing.
+    use crate::registry::ClickFound;
+    let unread = distro.is_some() || crate::wsl::share_distro(&meta.transcript_path).is_some();
+    let keep = |found: Option<ClickFound>| {
+        if ask == Ask::Distro && unread {
+            st.registry().keep_click_found(tab, &meta.transcript_path, found);
+        }
+    };
+    let refuse = |sentence: &str| {
+        keep(Some(ClickFound::Refused(sentence.to_string())));
+        Err(sentence.to_string())
+    };
     // One deadline for every question this check asks: a click waits `CLICK_WAIT` in all, not per question.
     let deadline = std::time::Instant::now() + ask.wait();
-    let transcript = match crate::history::follow::follow(path, &st.links(), deadline, caller) {
-        Ok(transcript) => Some(transcript),
-        Err(Unfollowed::Unasked { .. }) => return Ok(Resume::Session(meta.session_id)),
-        Err(Unfollowed::Refused(why)) => return Err(linked_conversation(&why).into()),
-        Err(Unfollowed::OnNetwork) => return Err(ON_NETWORK.into()),
+    let present = match crate::history::follow::follow(path, &st.links(), deadline, caller) {
+        Ok(transcript) => transcript.is_file(),
+        Err(Unfollowed::Refused(why)) => return refuse(linked_conversation(&why)),
+        Err(Unfollowed::OnNetwork) => return refuse(ON_NETWORK),
         // A click waited `CLICK_WAIT`: it refuses, and the person can click again once the distro is up.
         Err(Unfollowed::Late { distro }) if ask == Ask::Distro => return Err(distro_late(&distro)),
-        // What only shows the command, as while the distro is stopped: the by-id command Resume will run, whose own
-        // check refuses at the click if the path then fails.
-        Err(Unfollowed::Late { .. }) => return Ok(Resume::Session(meta.session_id)),
+        // What only shows the command, as while the distro is stopped: what a click found of the file, else the by-id
+        // command Resume will run, whose own check refuses at the click if the path then fails.
+        Err(Unfollowed::Unasked { .. } | Unfollowed::Late { .. }) => {
+            match st.registry().click_found(tab, &meta.transcript_path) {
+                Some(ClickFound::Refused(sentence)) => return Err(sentence),
+                Some(_) => false,
+                None => return Ok(Resume::Session(meta.session_id)),
+            }
+        }
         // The share of a distro WSL doesn't list: nothing can place it, so it is never read, and its file counts as
         // missing.
-        Err(Unfollowed::Unserved) => None,
+        Err(Unfollowed::Unserved) => false,
     };
-    if transcript.is_some_and(|transcript| transcript.is_file()) {
+    keep((!present).then_some(ClickFound::Missing));
+    if present {
         return Ok(Resume::Session(meta.session_id));
     }
     // Marshell keeps no copy of an agy transcript either; agy writes the file from the first prompt.
@@ -2010,6 +2030,14 @@ pub(super) fn restart_mode(info: &SessionInfo, requested: Option<SessionMode>) -
     requested.or_else(|| (info.elevated && info.agent.is_some()).then_some(SessionMode::Manual))
 }
 
+/// The mode Resume's Restart of the tab `info` starts its harness in (the owner's ruling 36 on #410), asked for
+/// `requested`: as `launch_mode` starts any Resume, so an administrator agent starts in Manual, Bypass included (slice
+/// 6j2 decision 10); else as `restart_mode` restarts it. The bar's plan (`typing::restart_plan`) asks it for the tab's
+/// own mode, and the click that sends that plan (`restart_as` with `shown`) for the mode it is sent with.
+pub(super) fn resume_restart_mode(info: &SessionInfo, requested: Option<SessionMode>) -> Option<SessionMode> {
+    restart_mode(info, launch_mode(info.elevated, info.agent.as_deref(), requested))
+}
+
 pub(super) async fn restart_as(
     st: &AppState,
     tab: String,
@@ -2032,14 +2060,20 @@ pub(super) async fn restart_as(
     }
     let gone = launch_gone(&info);
     // What it found of a launch directory the bar can't read is kept for the tab's next bar (the owner's ruling 33).
-    super::resume_plan::found_by_click(st, &info, &info.cwd, gone);
+    super::resume_plan::found_by_click(st, &info, &info.cwd, gone.then_some(crate::registry::ClickFound::Gone));
     if gone {
         return Err(Refusal::reason(folder_gone(&info.cwd)));
     }
     let session = resume_session_blocking(st, Ask::Distro, &tab, info.agent.as_deref())
         .await
         .map_err(Refusal::reason)?;
-    let mode = restart_mode(&info, req.mode);
+    // A click that sends what Resume's bar showed is Resume's Restart: an administrator agent starts in Manual. The mode
+    // bar's Restart sends no plan and keeps the mode it asks for, Bypass after its own confirmation (slice 6j2).
+    let mode = if req.shown.is_some() {
+        resume_restart_mode(&info, req.mode)
+    } else {
+        restart_mode(&info, req.mode)
+    };
     let run = resolve_with(
         st,
         Some(&info.profile_id),
