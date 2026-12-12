@@ -1368,6 +1368,17 @@ impl Registry {
         }
     }
 
+    /// What `set_own_program` set for the open tab's process `generation`, or None (#516: the start reads it back rather
+    /// than look the program up again).
+    pub(crate) fn own_program_of(&self, tab_id: &str, generation: u64) -> Option<String> {
+        let state = self.state.lock().unwrap();
+        state
+            .open
+            .iter()
+            .find(|e| e.info.tab_id == tab_id && e.generation == generation)
+            .and_then(|e| e.own_program.clone())
+    }
+
     /// Whether the open tab was launched as a harness that still runs in front: it has not returned to its shell. False
     /// for a shell tab, the Sidebar Shell's (it has no open row) and an unknown tab.
     pub fn launched_in_front(&self, tab_id: &str) -> bool {

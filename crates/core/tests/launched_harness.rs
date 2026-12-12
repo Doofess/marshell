@@ -1567,13 +1567,16 @@ fn typing_core(home: &Path, id: &str, path: &str) -> (AppState, axum::Router) {
     (state, app)
 }
 
-/// Starts a tab of `profile` in `work`, launched as `agent` where one is given.
-async fn start_tab(app: &axum::Router, profile: &str, work: &Path, agent: Option<&str>) -> String {
+/// Starts a tab of `profile` in `work`, launched as `agent` (in `mode`, where one is given) where one is given.
+async fn start_tab(app: &axum::Router, profile: &str, work: &Path, agent: Option<(&str, Option<&str>)>) -> String {
     let mut body = serde_json::json!({
         "cols": 80, "rows": 24, "profile_id": profile, "cwd": work.to_string_lossy(),
     });
-    if let Some(agent) = agent {
+    if let Some((agent, mode)) = agent {
         body["agent"] = serde_json::json!(agent);
+        if let Some(mode) = mode {
+            body["mode"] = serde_json::json!(mode);
+        }
     }
     let res = app
         .clone()
@@ -1659,7 +1662,7 @@ async fn an_esc_a_launched_harness_read_leaves_the_shell_it_returns_to_open_to_m
         let home = tempfile::tempdir().unwrap();
         let work = tempfile::tempdir().unwrap();
         let (state, app) = typing_core(home.path(), &id, &path);
-        let tab = start_tab(&app, &id, work.path(), Some("aider")).await;
+        let tab = start_tab(&app, &id, work.path(), Some(("aider", None))).await;
         let ready = wait_until(&state, &tab, |st, tab| screen(st, tab).contains("keys-ready")).await;
         let session = state.session(&tab).unwrap();
         session.write_input(b"\x1b".to_vec());
@@ -1746,6 +1749,104 @@ async fn an_esc_a_harness_in_front_of_the_shell_read_leaves_its_next_prompt_open
             assert_eq!(typed, Ok(()), "{case}: {text}");
             assert!(ran, "{case}: Marshell's line never ran: {text}");
         }
+    }
+    drop(reapers);
+    drop(dir);
+}
+
+/// #516 in Git Bash (review finding 4), whose leftover shell a launch reaches by `exec` (`shell::integrate_after`) and
+/// whose readline would read a leaked Esc and Marshell's query key as one key. An Esc read by the harness the tab was
+/// launched as (an own agent whose program, the Codex copy run by its full path, is Codex's, as the delivery seam judges
+/// it), or by Codex typed at the shell's prompt, leaves the shell's next attested prompt open to Marshell's line. The
+/// same Esc read by a program the watcher names no harness for leaves it the shell's: refused until Ctrl+C.
+#[tokio::test]
+async fn an_esc_a_harness_read_leaves_git_bashs_next_prompt_open_to_marshells_line() {
+    use marshell_core::server::TypingRefusal;
+    if !integrated_shells(&std::env::temp_dir())
+        .iter()
+        .any(|p| p.id == "git-bash")
+    {
+        eprintln!("skipped Git Bash: not installed");
+        return;
+    }
+    let dir = stand_in_dir();
+    let plain = dir.path().join(STAND_IN);
+    let codex = dir.path().join(CODEX_COPY);
+    std::fs::copy(env!("CARGO_BIN_EXE_fake-agent"), &codex).unwrap();
+    // After `dir`, so on an unwind they drop first: each copy is stopped by its PID before the folder goes.
+    let reapers = [StandInReaper::new(&plain), StandInReaper::new(&codex)];
+    let path = std::env::var("PATH").unwrap_or_default();
+    let bash_path = |exe: &Path| exe.to_string_lossy().replace('\\', "/");
+    // Launched as the own agent, or typed at the prompt; and the harness the row names while it runs.
+    let cases = [
+        ("launched", &codex, true, Some("stand-in")),
+        ("typed", &codex, false, Some("codex")),
+        ("typed", &plain, false, None),
+    ];
+    for (how, exe, launched, harness) in cases {
+        let case = format!("git-bash, {how}, {}", exe.display());
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let own = serde_json::json!({
+            "id": "stand-in", "name": "Stand in", "cli": "Stand in", "mark": "copilot",
+            "commands": [codex.to_string_lossy()], "exe_names": ["codex-marshell-test"],
+            "prompt": {"style": "flag", "flag": "--prompt"}, "continue": null,
+            "modes": {"plan": ["read-keys", READS_FOR]},
+        });
+        std::fs::write(
+            home.path().join("agents.json"),
+            serde_json::json!({"version": 1, "agents": [own]}).to_string(),
+        )
+        .unwrap();
+        let (state, app) = typing_core(home.path(), "git-bash", &path);
+        let agent = launched.then_some(("stand-in", Some("plan")));
+        let tab = start_tab(&app, "git-bash", work.path(), agent).await;
+        let session = state.session(&tab).unwrap();
+        let before = if launched {
+            0
+        } else {
+            assert!(fresh_prompt(&state, &tab, 0).await, "{case}: no first prompt");
+            let before = epoch(&state, &tab);
+            session.write_input(format!("'{}' read-keys {READS_FOR}\r", bash_path(exe)).into_bytes());
+            before + 1
+        };
+        let ready = wait_until(&state, &tab, |st, tab| screen(st, tab).contains("keys-ready")).await;
+        let named = launched
+            || wait_until(&state, &tab, |st, tab| {
+                st.registry()
+                    .row(tab)
+                    .is_some_and(|row| row.harness.as_deref() == harness && row.foreground.is_some())
+            })
+            .await;
+        session.write_input(b"\x1b".to_vec());
+        let read = wait_until(&state, &tab, |st, tab| screen(st, tab).contains("read:")).await;
+        let exited = !launched || follow(&state, &tab, Duration::from_secs(30)).await.1;
+        let prompt = fresh_prompt(&state, &tab, before).await;
+        let (line, out) = ("echo marker-bash-$((500+16))", "marker-bash-516");
+        let first = resume_types(&state, &tab, line).await;
+        let typed = match &first {
+            Ok(()) => Ok(()),
+            Err(_) => {
+                let at = epoch(&state, &tab);
+                session.write_input(b"\x03".to_vec());
+                fresh_prompt(&state, &tab, at).await;
+                resume_types(&state, &tab, line).await
+            }
+        };
+        let ran = typed.is_ok() && wait_until(&state, &tab, |st, tab| screen(st, tab).contains(out)).await;
+        let text = screen(&state, &tab);
+        stop(&state, &tab);
+        assert!(ready, "{case}: it never read its keys: {text}");
+        assert!(named, "{case}: the watcher never read it in front: {text}");
+        assert!(read, "{case}: it never read the Esc: {text}");
+        assert!(exited, "{case}: the harness never read as exited: {text}");
+        assert!(prompt, "{case}: no attested prompt after it: {text}");
+        match harness {
+            Some(_) => assert_eq!(first, Ok(()), "{case}: {text}"),
+            None => assert_eq!(first, Err(TypingRefusal::TypedSince), "{case}: {text}"),
+        }
+        assert_eq!(typed, Ok(()), "{case}: {text}");
+        assert!(ran, "{case}: Marshell's line never ran: {text}");
     }
     drop(reapers);
     drop(dir);

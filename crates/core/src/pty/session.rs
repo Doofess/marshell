@@ -885,14 +885,17 @@ impl Session {
     /// Whether a supported or recognised harness runs in front of the shell, by the watcher's reading of the command that
     /// `epoch` was read at (#516): while one does, the person's keys are its own (`write_input`). Refused when a C, D or A
     /// mark came since: that mark took any harness out of the front already (`Typing::harness_left`). A reading that
-    /// names none takes the one it named out; the harness the tab was launched as stays until its own end.
+    /// names none takes the one it named out; the harness the tab was launched as stays until its own end. At the shell's
+    /// attested prompt nothing is put in front (review finding 3): the person types at the shell there, and a harness the
+    /// watcher reads then is one the shell started beside its prompt (`claude &`), as before it has run a command.
     pub fn set_harness_in_front(&self, epoch: u64, in_front: bool) {
         let track = self.command.lock().unwrap();
         if track.epoch != epoch {
             return;
         }
+        let at_prompt = track.attested && track.state == ShellState::Prompt;
         let mut typing = self.typed_tail.lock().unwrap();
-        if in_front {
+        if in_front && !at_prompt {
             typing.watched = true;
         } else if typing.watched {
             typing.watched = false;
@@ -2367,6 +2370,20 @@ mod tests {
             sh.session.write_input(b"\x1b".to_vec());
             sh.session.ingest(offering(4).as_bytes());
             assert_eq!(sh.write("cd x"), Err(InputRefusal::TypedSince), "{what}");
+        }
+    }
+
+    /// #516, review finding 3: at the shell's attested prompt the person types at the shell itself, whatever the watcher
+    /// reads there: a harness the shell started as its own child (`claude &`, `Start-Process -NoNewWindow`) runs beside
+    /// the prompt, never in front of it. So a reading that names one there puts nothing in front, and a key typed at
+    /// that prompt still refuses.
+    #[test]
+    fn a_harness_read_while_the_shell_is_at_its_attested_prompt_puts_nothing_in_front() {
+        for typed in [&b"a"[..], b"\x1b"] {
+            let sh = Shell::start(Some(4), usual());
+            sh.session.set_harness_in_front(sh.session.command_epoch(), true);
+            sh.session.write_input(typed.to_vec());
+            assert_eq!(sh.write("cd x"), Err(InputRefusal::TypedSince), "{typed:?}");
         }
     }
 

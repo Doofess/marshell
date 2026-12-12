@@ -837,10 +837,14 @@ pub(super) async fn spawn_into_map(
         ("COLORTERM".into(), "truecolor".into()),
     ]);
     // #516: the person's keys are the launched harness's to read until its launch line's end mark, where it is a supported
-    // or recognised one, or an own agent whose program is one (`own_agent_program`, as the delivery seam judges it).
+    // or recognised one, or an own agent whose program is one (`own_agent_program`, as the delivery seam judges it). The
+    // program's harness is the one `launch` looked up and set for this process, read back, not looked up again.
     let launched_reads_keys = run.end.is_some()
         && (super::delivery::reads_its_own_keys(&agent)
-            || own_agent_program(&st.agents(), &agent, run.program.as_ref())
+            || st
+                .0
+                .registry
+                .own_program_of(tab_id, generation)
                 .is_some_and(|harness| super::delivery::reads_its_own_keys(&harness)));
     // An agent runs the argv that writes the end mark, and only this process's secret ends its harness. Where its shell
     // has integration, that shell's variables and nonce come with it (#423).
