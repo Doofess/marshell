@@ -463,6 +463,81 @@ async fn a_tab_in_a_network_directory_has_no_current_project() {
     assert!(info.get("current_project").is_none(), "{info}");
 }
 
+/// How many times the WSL tab tests below were asked which distros run.
+#[cfg(windows)]
+static RUNNING_ASKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// A running WSL tab that moved into a checkout through its drive (`/mnt/<drive>/…`), with `running` as what `wsl.exe`
+/// says runs. Its distro is one no PC has, so nothing is ever read in one. The folders stay while the returned pair
+/// lives.
+#[cfg(windows)]
+#[allow(clippy::type_complexity)]
+async fn wsl_tab_in_a_checkout(
+    running: fn() -> Vec<String>,
+) -> (
+    AppState,
+    axum::Router,
+    String,
+    String,
+    (tempfile::TempDir, tempfile::TempDir),
+) {
+    let home = tempfile::tempdir().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let repo = checkout(scratch.path(), "repo");
+    let real = canon(&repo.join("src"));
+    let (drive, rest) = real.split_at(2);
+    let linux = format!("/mnt/{}{}", drive[..1].to_lowercase(), rest.replace('\\', "/"));
+    let report = osc7("localhost", &linux);
+    let wsl = Profile {
+        family: ShellFamily::Wsl,
+        ..profile("wsl", &["emit", &report, "-d", "MarshellNoSuchDistro"])
+    };
+    let st = state_in(home.path(), vec![wsl])
+        .with_running_distros(running)
+        .with_default_distro(|| None);
+    let app = router(st.clone());
+    let tab = open(&app, "wsl", scratch.path()).await;
+    until_row(&app, &tab, "the report is folded", |r| {
+        r["current_dir"] == linux.as_str()
+    })
+    .await;
+    let repo = canon(&repo);
+    (st, app, tab, repo, (home, scratch))
+}
+
+/// Fix round 1, Important 1 (#437's ruling 4: background work never starts a distro): a WSL tab is looked up only while
+/// its distro runs, as `wsl.exe` says right before the lookup. While it says the distro is stopped the tab names no
+/// project, though its folder is on this PC's drive; once it says the distro runs, the tab names its checkout.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_wsl_tab_names_a_current_project_only_while_its_distro_runs() {
+    use std::sync::atomic::Ordering;
+    let (st, app, tab, _, _dirs) = wsl_tab_in_a_checkout(|| {
+        RUNNING_ASKED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Vec::new()
+    })
+    .await;
+    let start = Instant::now();
+    while RUNNING_ASKED.load(Ordering::SeqCst) == 0 {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "WSL was never asked which distros run"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let info = row(&app, &tab).await;
+    assert!(info.get("current_project").is_none(), "{info}");
+    stop(&st, &tab);
+
+    let (st, app, tab, repo, _dirs) = wsl_tab_in_a_checkout(|| vec!["MarshellNoSuchDistro".into()]).await;
+    until_row(&app, &tab, "the tab names its checkout", |r| {
+        r["current_project"] == repo.as_str()
+    })
+    .await;
+    stop(&st, &tab);
+}
+
 /// Polls layout.json until it saves `tab` in `dir`.
 async fn until_saved(home: &Path, tab: &str, dir: &str) {
     let saved = || -> Option<serde_json::Value> {

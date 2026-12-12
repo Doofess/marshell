@@ -271,6 +271,13 @@ pub(super) fn remembered_place_of(st: &AppState, row: &SessionInfo) -> Place {
     )
 }
 
+/// `place_of` for background work, which never starts a WSL distro (#437's ruling 4): the distros whose shares it may
+/// read are `installed` (the caller's, never WSL's own list), and a WSL tab whose profile names no distro has none, so
+/// `wsl.exe` is never asked for its default one. Blocking: it reads the disk.
+pub(super) fn quiet_place_of(st: &AppState, row: &SessionInfo, installed: Installed) -> Place {
+    place_with(st, row, installed, &|| None)
+}
+
 /// Whether `text`, a directory the tab `row` reported, is on a mapped network drive (`AppState::drive_is_remote_fn`), by
 /// the drive of the path this PC opens for it (`Reading::local_form`: Git Bash's `/<drive>/…` and a WSL tab's
 /// `/mnt/<drive>/…` go through their drive), never by its text alone. It reads nothing and asks no WSL distro (the

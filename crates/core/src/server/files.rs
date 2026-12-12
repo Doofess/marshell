@@ -1562,7 +1562,7 @@ pub(super) fn project_root(row: &SessionInfo, place: &Place) -> Option<Root> {
 }
 
 /// `project_root` with the installed distros from `installed`.
-fn project_root_with(row: &SessionInfo, place: &Place, installed: Installed) -> Option<Root> {
+pub(super) fn project_root_with(row: &SessionInfo, place: &Place, installed: Installed) -> Option<Root> {
     let dir = first_folder_with([place.dir()?.to_path_buf()], installed)?;
     let Some(checkout) = checkout_above(&dir) else {
         return Some(Root::Plain(dir));

@@ -1838,6 +1838,12 @@ impl Registry {
         self.tx.send_replace(state.snapshot());
     }
 
+    /// Whether nobody holds the registry's lock now, for the tests of work that must never run under it.
+    #[cfg(test)]
+    pub(crate) fn lock_is_free(&self) -> bool {
+        self.state.try_lock().is_ok()
+    }
+
     /// The open tab `tab_id`, while it is still in `dir` with no `ssh` in front, is in `project` (None: none Marshell
     /// opens there): its `current_project` (#524), found before the registry's lock is taken. A move or an `ssh` since
     /// the lookup began wins, and the lookup for where the tab is now sets it. Broadcasts on a change.
