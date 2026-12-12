@@ -1402,8 +1402,17 @@ impl Registry {
     ///
     /// Nobody named the shell: the row's name follows what runs in it, and `relaunch`'s name, its profile's, is its
     /// shell's.
-    pub fn adopt(&self, tab_id: &str, relaunch: Relaunch, generation: u64, reported: impl FnOnce() -> Option<String>) {
-        let project = crate::projects::project_of(&relaunch.cwd);
+    ///
+    /// `project`: the launch folder's, which the shell panel found when the shell started (`projects::project_of` may
+    /// wait for WSL, #503, so it is never found under a lock).
+    pub fn adopt(
+        &self,
+        tab_id: &str,
+        relaunch: Relaunch,
+        project: String,
+        generation: u64,
+        reported: impl FnOnce() -> Option<String>,
+    ) {
         let mut state = self.state.lock().unwrap();
         let panel = state.panel.take_if(|p| p.info.tab_id == tab_id);
         let current = match &panel {
@@ -1440,15 +1449,16 @@ impl Registry {
     /// The shell panel started the shell `tab_id`, whose exit callback was built with `generation`: its agent's reports
     /// fold, its directory reports move its current directory and its turns count from now on, off the list. Replaces
     /// the entry of an earlier panel shell. Broadcasts. `reported` reads the directory the shell has reported already; it
-    /// is called under the registry's lock, so a report the shell sends meanwhile reaches the entry.
+    /// is called under the registry's lock, so a report the shell sends meanwhile reaches the entry. `project`: the
+    /// launch folder's, found when the shell started, as `adopt` takes it.
     pub fn open_panel(
         &self,
         tab_id: &str,
         relaunch: Relaunch,
+        project: String,
         generation: u64,
         reported: impl FnOnce() -> Option<String>,
     ) {
-        let project = crate::projects::project_of(&relaunch.cwd);
         let mut state = self.state.lock().unwrap();
         let current = reported();
         let naming = Naming::Follows {
@@ -3514,7 +3524,7 @@ mod tests {
     #[test]
     fn adopt_adds_a_row_with_the_tab_id_it_is_given() {
         let reg = Registry::new();
-        reg.adopt("p", relaunch("Shell"), 0, || None);
+        reg.adopt("p", relaunch("Shell"), "C:/work".into(), 0, || None);
         assert_eq!(reg.row("p").unwrap().tab_id, "p");
         assert_eq!(tab_ids(&reg), vec!["p"]);
     }
@@ -3694,15 +3704,19 @@ mod tests {
     #[test]
     fn the_shell_panels_shell_follows_its_reports_and_its_row_keeps_them() {
         let reg = Registry::new();
-        reg.open_panel("p", relaunch("Shell"), 0, || Some("C:/work/early".into()));
+        reg.open_panel("p", relaunch("Shell"), "C:/work".into(), 0, || {
+            Some("C:/work/early".into())
+        });
         assert_eq!(reg.current_dir("p").as_deref(), Some("C:/work/early"));
         reg.report_dir("p", 0, "C:/work/src");
         assert_eq!(reg.current_dir("p").as_deref(), Some("C:/work/src"));
-        reg.adopt("p", relaunch("Shell"), 0, || Some("C:/work/stale".into()));
+        reg.adopt("p", relaunch("Shell"), "C:/work".into(), 0, || {
+            Some("C:/work/stale".into())
+        });
         assert_eq!(dir(&reg), "C:/work/src");
         assert_eq!(reg.snapshot().sessions[0].subfolder, "src");
         // A shell adopted with no panel entry starts where it last reported.
-        reg.adopt("q", relaunch("Shell"), 0, || Some("C:/work/q".into()));
+        reg.adopt("q", relaunch("Shell"), "C:/work".into(), 0, || Some("C:/work/q".into()));
         assert_eq!(reg.current_dir("q").as_deref(), Some("C:/work/q"));
     }
 

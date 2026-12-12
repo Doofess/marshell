@@ -724,23 +724,23 @@ async fn start_session_as(
     // The id is new, so the claim always succeeds. Held until the process is in the map, so a
     // Restart that finds the reserved row cannot start a second process for it.
     let _claim = st.claim_start(&tab_id);
-    let generation = st.0.registry.reserve_script(
-        &tab_id,
-        Relaunch {
-            elevated,
-            profile_id: run.profile_id.clone(),
-            agent: agent.clone(),
-            cwd: cwd.clone(),
-            mode,
-            name,
-            preset,
-        },
-        script,
-        setup,
-        naming,
-        // `launch` sets them, from the program it starts.
-        None,
-    );
+    let relaunch = Relaunch {
+        elevated,
+        profile_id: run.profile_id.clone(),
+        agent: agent.clone(),
+        cwd: cwd.clone(),
+        mode,
+        name,
+        preset,
+    };
+    // Off the async workers: finding the launch folder's project may wait for WSL's list of distros (#503).
+    let (registry, reserved) = (st.0.registry.clone(), tab_id.clone());
+    let generation = tokio::task::spawn_blocking(move || {
+        // `launch` sets the own agent's hooks, from the program it starts.
+        registry.reserve_script(&reserved, relaunch, script, setup, naming, None)
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     if let Err(err) = launch(st, &tab_id, generation, run, agent, cwd, size, scheme, record, elevated).await {
         // A spawn failed, or the tab was closed while it started (then there is no open row to release).
         st.0.registry.release(&tab_id);
