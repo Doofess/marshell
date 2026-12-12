@@ -7,12 +7,16 @@ export type Via = "paste" | "clipboard";
 /** Where a region goes, or why it can go nowhere (a paused or an ended session): nothing is saved for a refusal. */
 export type Delivery = { name: string; via: Via } | { name: string; refused: string };
 
-/** Where a region goes for the focused row: pasted into an agent's prompt, or onto the clipboard for a plain terminal. */
-export function deliveryFor(row: RowModel | null): Delivery | null {
+/**
+ * Where a region goes for the focused row: pasted into an agent's prompt, or onto the clipboard for a plain terminal.
+ * `copyOnly` is the core's own judgment of the tab (`copiesOnlyOf`): a recognised harness in front is copied to, so the
+ * clipboard, whatever the row was launched as.
+ */
+export function deliveryFor(row: RowModel | null, copyOnly = false): Delivery | null {
   if (row === null) return null;
   if (row.status === "paused") return { name: row.name, refused: `${row.name} is paused.` };
   if (row.status === "ended") return { name: row.name, refused: `${row.name} has ended.` };
-  return { name: row.name, via: hasPromptLine(row) ? "paste" : "clipboard" };
+  return { name: row.name, via: hasPromptLine(row) && !copyOnly ? "paste" : "clipboard" };
 }
 
 /** The words for a failed Add: the core's `{reason}` body when it has one, plain text as it came, and a plain reason for a 404 or an empty body. */

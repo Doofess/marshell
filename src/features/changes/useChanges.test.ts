@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ChangesReply } from "../../generated/ChangesReply";
-import { CHANGES_POLL_MS, changesSchedule, changesState, keepReply } from "./useChanges";
+import { answersNow, CHANGES_POLL_MS, changesSchedule, changesState, keepReply } from "./useChanges";
 
 const base = { inFlight: false, shown: true, focused: true, urgent: false, lastAsk: 0 as number | null, now: 0 };
 
@@ -19,6 +19,20 @@ describe("changesSchedule", () => {
   it("waits while the window is unfocused", () => {
     expect(changesSchedule({ ...base, focused: false, now: 10 * CHANGES_POLL_MS })).toBe("none");
     expect(changesSchedule({ ...base, focused: false, urgent: true, now: 1 })).toBe("ask");
+  });
+});
+
+describe("answersNow", () => {
+  const asked = { session: "s1", hide: false, place: "dir:C:\\a" };
+  it("takes the answer of an ask made under what is shown now", () => {
+    expect(answersNow(asked, { ...asked })).toBe(true);
+  });
+  it("drops the answer to an ask made before the tab's directory moved, so the old folder's changes never show under the new one", () => {
+    expect(answersNow(asked, { ...asked, place: "dir:C:\\b" })).toBe(false);
+  });
+  it("drops the answer for another session or another whitespace choice", () => {
+    expect(answersNow(asked, { ...asked, session: "s2" })).toBe(false);
+    expect(answersNow(asked, { ...asked, hide: true })).toBe(false);
   });
 });
 

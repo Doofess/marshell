@@ -320,4 +320,15 @@ describe("noticesOf", () => {
     expect(noticesOf(reply({ pr_base_unfetched: "develop" }))).toEqual(["This pull request targets develop, which isn't fetched here."]));
   it("says when the look for new files was cut", () =>
     expect(noticesOf(reply({ new_cut: true }))).toEqual(["Looking for new files took too long, so some may not be shown."]));
+  it("says the core's note first, as it came: the directory is gone and the folder the terminal started in shows", () => {
+    const note = "C:\\gone no longer exists, so this shows C:\\repo, where the terminal started.";
+    expect(noticesOf(reply({ note, base: null }))).toEqual([note, copy.noBase]);
+  });
+});
+
+describe("a note over an empty state", () => {
+  const note = "C:\\gone no longer exists, so this shows C:\\repo, where the terminal started.";
+  it("shows with no comments elsewhere, so a gone directory is said beside an empty diff too", () => {
+    expect(emptyNotices(reply({ folder: "r", note }), undefined)).toEqual([note]);
+  });
 });

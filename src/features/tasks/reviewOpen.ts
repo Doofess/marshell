@@ -4,6 +4,7 @@ import type { TaskChanges } from "../../generated/TaskChanges";
 import { findCommand, type KeyEventLike } from "../../lib/bindings";
 import type { Os } from "../../lib/keymap";
 import { ADDRESS_BOX } from "../browser/address";
+import { typedAgentOf } from "../pane/place";
 import { agentLabel } from "../sessions/sessionActions";
 import type { RowModel } from "../sidebar/types";
 import { taskOf } from "./taskOf";
@@ -104,9 +105,10 @@ export function markTasks(rows: RowModel[], infos: SessionInfo[], tasks: Task[] 
   return changed ? marked : rows;
 }
 
-/** The agent the sheet may ask to fix a conflict: named only while it is a running agent session. */
+/** The agent the sheet may ask to fix a conflict: the harness running in the tab now that takes typed text (`typedAgentOf`), as the core judges it. */
 export function reviewAgentName(info: SessionInfo | undefined): string | null {
-  return info && info.agent !== null && info.state.kind === "running" ? agentLabel(info.agent) : null;
+  const agent = typedAgentOf(info);
+  return agent === null ? null : agentLabel(agent);
 }
 
 /** The palette's Mode commands: only an agent session has a mode to restart in, so a plain shell in focus is not offered them. */

@@ -122,6 +122,8 @@
   line-height: var(--leading);
   text-align: center;
   text-wrap: balance;
+  /* The sentence carries a path exactly as the shell reported it, which has no spaces to break at. */
+  overflow-wrap: anywhere;
 }
 
 @media (hover: hover) and (pointer: fine) {

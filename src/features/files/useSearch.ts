@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { SearchReply } from "../../generated/SearchReply";
 import type { searchFiles } from "./filesApi";
+import { isNoFolder } from "./noFolder";
 
 export const SEARCH_DEBOUNCE_MS = 300;
 
@@ -45,7 +46,7 @@ export function createSearchScheduler(run: typeof searchFiles, set: (s: SearchSt
         run(tab, query, c.signal).then(
           (r) => {
             if (dead || mine !== current || c.signal.aborted) return;
-            emit({ reply: r === "no-folder" ? null : r, busy: false, failed: false });
+            emit({ reply: isNoFolder(r) ? null : r, busy: false, failed: false });
           },
           () => {
             if (dead || mine !== current || c.signal.aborted) return;

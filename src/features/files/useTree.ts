@@ -4,6 +4,7 @@ import type { TreeAsk } from "../../generated/TreeAsk";
 import type { TreeDir } from "../../generated/TreeDir";
 import type { TreeReply } from "../../generated/TreeReply";
 import type { TreeState } from "../../generated/TreeState";
+import { isNoFolder, NO_FOLDER_LINE, type NoFolder } from "./noFolder";
 import { withMarks } from "./treeMarks";
 import { ancestors, type Listing, openFolders, type TreeRow, visibleRows } from "./treeModel";
 
@@ -18,14 +19,17 @@ const SAVE_DEBOUNCE_MS = 500;
 const MAX_PASSES = 50;
 
 /** Where the tree's folders come from: the core's tree route for the session. */
-export type TreeSource = { list(asks: TreeAsk[]): Promise<TreeReply | "no-folder"> };
+export type TreeSource = { list(asks: TreeAsk[]): Promise<TreeReply | NoFolder> };
 
 /** Everything the tree knows about one session. */
 export type TreeData = {
   session: string;
   /** The project folder the listings are relative to. Null until the first reply, or the saved one. */
   root: string | null;
-  noFolder: boolean;
+  /** The core's sentence when there is no folder to show (an SSH tab, a share, a folder that is gone), else null. */
+  noFolder: string | null;
+  /** The core's sentence when the tab's directory is gone and the folder it started in shows instead, else null. */
+  note: string | null;
   listings: ReadonlyMap<string, Listing>;
   expanded: ReadonlySet<string>;
   /** The changed files of the last reply, relative to the root. Every reply replaces them, a `same` one too. */
@@ -33,7 +37,7 @@ export type TreeData = {
 };
 
 export function initialData(session: string, saved: TreeState | undefined): TreeData {
-  return { session, root: saved?.root ?? null, noFolder: false, listings: new Map(), expanded: new Set((saved?.expanded ?? []).slice(0, MAX_SAVED)), changes: [] };
+  return { session, root: saved?.root ?? null, noFolder: null, note: null, listings: new Map(), expanded: new Set((saved?.expanded ?? []).slice(0, MAX_SAVED)), changes: [] };
 }
 
 function sameChanges(a: readonly ChangeMark[], b: readonly ChangeMark[]): boolean {
@@ -70,15 +74,18 @@ export type ScheduleInput = {
   urgent: boolean;
   /** The window got the focus back: read everything afresh. */
   refull: boolean;
+  /** The tab's place changed (the core's current-directory event): read everything afresh now. */
+  moved: boolean;
 };
 
 /**
- * What to ask now. Never while a request is out (one at a time). The first ask goes as soon as the tree is drawn; after it
- * the timed asks need a visible, focused window. A `full` ask carries no stamps.
+ * What to ask now. Never while a request is out (one at a time). The first ask goes as soon as the tree is drawn, and so does
+ * the ask after the tab's place changed, whatever the window is doing; after it the timed asks need a visible, focused window.
+ * A `full` ask carries no stamps.
  */
 export function schedule(s: ScheduleInput): "none" | "poll" | "full" {
   if (s.inFlight || !s.drawn || !s.hasSource) return "none";
-  if (s.lastAsk === null) return "full";
+  if (s.lastAsk === null || s.moved) return "full";
   const active = s.visible && s.focused;
   if (active && (s.refull || s.lastFull === null || s.now - s.lastFull >= TREE_FULL_MS)) return "full";
   if (s.urgent || (active && s.now - s.lastAsk >= TREE_POLL_MS)) return "poll";
@@ -100,11 +107,11 @@ export type ReplyTag = { session: string; root: string | null; expanded: Readonl
  * nothing. A reply with a new root closes every folder. A `same` folder keeps its listing; a `gone` or `refused` one leaves
  * `expanded`. `save` is what to write to the layout, when something it holds changed.
  */
-export function applyReply(data: TreeData, tag: ReplyTag, reply: TreeReply | "no-folder"): { data: TreeData; save: TreeState | null } {
+export function applyReply(data: TreeData, tag: ReplyTag, reply: TreeReply | NoFolder): { data: TreeData; save: TreeState | null } {
   if (tag.session !== data.session || tag.root !== data.root) return { data, save: null };
-  if (reply === "no-folder") {
-    if (data.noFolder && data.listings.size === 0) return { data, save: null };
-    return { data: { ...data, noFolder: true, listings: new Map() }, save: null };
+  if (isNoFolder(reply)) {
+    if (data.noFolder === reply.sentence && data.note === null && data.listings.size === 0) return { data, save: null };
+    return { data: { ...data, noFolder: reply.sentence, note: null, listings: new Map() }, save: null };
   }
 
   let listings = new Map(data.listings);
@@ -130,8 +137,8 @@ export function applyReply(data: TreeData, tag: ReplyTag, reply: TreeReply | "no
   for (const d of dirs) {
     if (d.dir !== "" && !expanded.has(d.dir)) continue;
     if (d.state === "same") {
-      if (d.dir === "" && listings.has("") && noFolder) {
-        noFolder = false;
+      if (d.dir === "" && listings.has("") && noFolder !== null) {
+        noFolder = null;
         touched = true;
       }
       continue;
@@ -139,7 +146,7 @@ export function applyReply(data: TreeData, tag: ReplyTag, reply: TreeReply | "no
     if (d.state === "listed") {
       listings.set(d.dir, { entries: d.entries, more: d.more, stamp: d.stamp, state: "listed" });
       touched = true;
-      if (d.dir === "") noFolder = false;
+      if (d.dir === "") noFolder = null;
       if (d.more === 0) {
         // A folder that left its parent's listing leaves `expanded`, with what was open under it.
         const folders = new Set(d.entries.filter((e) => e.kind === "folder").map((e) => e.name));
@@ -156,7 +163,7 @@ export function applyReply(data: TreeData, tag: ReplyTag, reply: TreeReply | "no
     touched = true;
     if (d.dir === "") {
       listings.set("", { entries: [], more: 0, stamp: 0, state: d.state });
-      noFolder = true;
+      noFolder = NO_FOLDER_LINE;
     } else {
       for (const k of [...listings.keys()]) if (k === d.dir || k.startsWith(`${d.dir}/`)) listings.delete(k);
       dropTree(expanded, d.dir);
@@ -165,8 +172,9 @@ export function applyReply(data: TreeData, tag: ReplyTag, reply: TreeReply | "no
   }
 
   const changes = sameChanges(data.changes, reply.changes) ? data.changes : reply.changes;
-  if (!touched && changes === data.changes) return { data, save: null };
-  return { data: { session: data.session, root, noFolder, listings, expanded, changes }, save: stateChanged ? saveOf(root, expanded) : null };
+  const note = reply.note ?? null;
+  if (!touched && changes === data.changes && note === data.note) return { data, save: null };
+  return { data: { session: data.session, root, noFolder, note, listings, expanded, changes }, save: stateChanged ? saveOf(root, expanded) : null };
 }
 
 export type TreeEnv = { now(): number; visible(): boolean; focused(): boolean };
@@ -181,6 +189,8 @@ export type EngineDeps = {
   saved: TreeState | undefined;
   source: TreeSource | null;
   drawn: boolean;
+  /** Where the tab is now (`placeKeyOf`): the engine reads again, at once, when it changes. */
+  place?: string | null;
   onSaved(session: string, next: TreeState): void;
   onChange(data: TreeData): void;
   env?: TreeEnv;
@@ -188,7 +198,7 @@ export type EngineDeps = {
 
 export type TreeEngine = {
   data(): TreeData;
-  set(p: { source?: TreeSource | null; drawn?: boolean }): void;
+  set(p: { source?: TreeSource | null; drawn?: boolean; place?: string | null }): void;
   /** Asks when the schedule says so. The hook calls it on a timer. */
   tick(): void;
   /** The window got the focus back. */
@@ -216,6 +226,10 @@ export function createTreeEngine(deps: EngineDeps): TreeEngine {
   let lastFull: number | null = null;
   let urgent = false;
   let refull = false;
+  // The tab's place, and how many times it has changed: a round started under an earlier one stops and drops its answers.
+  let place = deps.place ?? null;
+  let moved = false;
+  let epoch = 0;
   let pendingSave: TreeState | null = null;
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -244,7 +258,7 @@ export function createTreeEngine(deps: EngineDeps): TreeEngine {
     pump();
   };
 
-  const apply = (tag: ReplyTag, reply: TreeReply | "no-folder") => {
+  const apply = (tag: ReplyTag, reply: TreeReply | NoFolder) => {
     const out = applyReply(data, tag, reply);
     if (out.data !== data) change(out.data);
     if (out.save) queueSave(out.save);
@@ -253,6 +267,7 @@ export function createTreeEngine(deps: EngineDeps): TreeEngine {
   /** The requests of one round, level by level: a reply that opens a folder's listing may show more open folders to load. */
   async function work(src: TreeSource, full: boolean) {
     const rootAtStart = data.root;
+    const epochAtStart = epoch;
     for (let pass = 0; pass < MAX_PASSES; pass++) {
       const rows = visibleRows(data.listings, data.expanded);
       let chunks = nextAsks(data.listings, rows, pass === 0 && full);
@@ -261,17 +276,17 @@ export function createTreeEngine(deps: EngineDeps): TreeEngine {
       }
       if (chunks.length === 0) return;
       for (const chunk of chunks) {
-        if (disposed || source !== src) return;
+        if (disposed || source !== src || epoch !== epochAtStart) return;
         const tag: ReplyTag = { session: deps.session, root: data.root, expanded: new Set(data.expanded) };
         // The root moved under this round: what is left of it was asked under the old one.
         if (rootAtStart !== null && tag.root !== rootAtStart) return;
-        let reply: TreeReply | "no-folder";
+        let reply: TreeReply | NoFolder;
         try {
           reply = await src.list(chunk);
         } catch {
           return;
         }
-        if (disposed || source !== src) return;
+        if (disposed || source !== src || epoch !== epochAtStart) return;
         apply(tag, reply);
       }
     }
@@ -282,7 +297,7 @@ export function createTreeEngine(deps: EngineDeps): TreeEngine {
     if (!src) return;
     inFlight = true;
     urgent = false;
-    if (kind === "full") refull = false;
+    if (kind === "full") refull = moved = false;
     try {
       await work(src, kind === "full");
     } finally {
@@ -295,7 +310,7 @@ export function createTreeEngine(deps: EngineDeps): TreeEngine {
 
   function pump() {
     if (disposed) return;
-    const kind = schedule({ inFlight, drawn, hasSource: source !== null, visible: env.visible(), focused: env.focused(), now: env.now(), lastAsk, lastFull, urgent, refull });
+    const kind = schedule({ inFlight, drawn, hasSource: source !== null, visible: env.visible(), focused: env.focused(), now: env.now(), lastAsk, lastFull, urgent, refull, moved });
     if (kind !== "none") void round(kind);
   }
 
@@ -305,6 +320,11 @@ export function createTreeEngine(deps: EngineDeps): TreeEngine {
       if (p.source !== undefined && p.source !== source) {
         source = p.source;
         urgent = refull = true;
+      }
+      if (p.place !== undefined && p.place !== place) {
+        place = p.place;
+        epoch++;
+        moved = true;
       }
       if (p.drawn !== undefined && p.drawn !== drawn) {
         drawn = p.drawn;
@@ -349,9 +369,10 @@ export function createTreeEngine(deps: EngineDeps): TreeEngine {
  * visible and focused, and again at once on focus and on an expand. `session` keys everything: change it and the old
  * session's save is flushed and its replies are dropped.
  */
-export function useTree(o: { session: string; source: TreeSource | null; saved: TreeState | undefined; drawn: boolean; onSaved(session: string, next: TreeState): void }): {
+export function useTree(o: { session: string; source: TreeSource | null; saved: TreeState | undefined; drawn: boolean; place?: string | null; onSaved(session: string, next: TreeState): void }): {
   root: string | null;
-  noFolder: boolean;
+  noFolder: string | null;
+  note: string | null;
   rows: TreeRow[];
   expand(path: string): void;
   collapse(path: string): void;
@@ -359,8 +380,9 @@ export function useTree(o: { session: string; source: TreeSource | null; saved: 
   reveal(path: string): void;
 } {
   const { session, source, saved, drawn, onSaved } = o;
-  const latest = useRef({ saved, source, drawn, onSaved });
-  latest.current = { saved, source, drawn, onSaved };
+  const place = o.place ?? null;
+  const latest = useRef({ saved, source, drawn, place, onSaved });
+  latest.current = { saved, source, drawn, place, onSaved };
   const [snap, setSnap] = useState<TreeData>(() => initialData(session, saved));
   const engineRef = useRef<TreeEngine | null>(null);
 
@@ -370,6 +392,7 @@ export function useTree(o: { session: string; source: TreeSource | null; saved: 
       saved: latest.current.saved,
       source: latest.current.source,
       drawn: latest.current.drawn,
+      place: latest.current.place,
       onSaved: (s, next) => latest.current.onSaved(s, next),
       onChange: setSnap,
     });
@@ -393,8 +416,8 @@ export function useTree(o: { session: string; source: TreeSource | null; saved: 
   }, [session]);
 
   useEffect(() => {
-    engineRef.current?.set({ source, drawn });
-  }, [source, drawn, session]);
+    engineRef.current?.set({ source, drawn, place });
+  }, [source, drawn, place, session]);
 
   // Until the new session's engine has spoken, show that session's saved state, never the last one's rows.
   const data = useMemo(() => (snap.session === session ? snap : initialData(session, latest.current.saved)), [snap, session]);
@@ -403,5 +426,5 @@ export function useTree(o: { session: string; source: TreeSource | null; saved: 
   const collapse = useCallback((p: string) => engineRef.current?.collapse(p), []);
   const collapseAll = useCallback(() => engineRef.current?.collapseAll(), []);
   const reveal = useCallback((p: string) => engineRef.current?.reveal(p), []);
-  return { root: data.root, noFolder: data.noFolder, rows, expand, collapse, collapseAll, reveal };
+  return { root: data.root, noFolder: data.noFolder, note: data.note, rows, expand, collapse, collapseAll, reveal };
 }

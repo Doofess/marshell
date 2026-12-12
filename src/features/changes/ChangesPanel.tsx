@@ -53,6 +53,9 @@ import "./ChangesPanel.css";
 
 export type ChangesPanelProps = {
   session: string;
+  /** Where the session is now (`placeKeyOf`): a change makes the panel read the changes, and ask GitHub, again at once. */
+  place?: string | null;
+  /** The harness the core would type a request into (`typedAgentOf`), or null: the rows that ask it show only with one. */
   agent: string | null;
   agentName: string;
   shown: boolean;
@@ -128,6 +131,7 @@ export function ChangesEmpty({ reply, noFolder, onRetry }: { reply: ChangesReply
 export function noticesOf(reply: ChangesReply): string[] {
   const cut = cutFiles(reply);
   return [
+    reply.note ?? null,
     reply.base === null ? copy.noBase : reply.unrelated ? copy.unrelated(reply.base) : null,
     reply.more_new > 0 ? copy.moreNew(reply.more_new) : null,
     reply.new_cut ? copy.newCut : null,
@@ -141,8 +145,10 @@ export function noticesOf(reply: ChangesReply): string[] {
  * comes with them). Null for a bare empty state.
  */
 export function emptyNotices(listed: ChangesReply | null, drafts: ChangesDrafts | undefined): string[] | null {
-  const away = listed === null ? null : elsewhere(drafts, listed.folder);
-  return listed === null || away === null ? null : [...noticesOf(listed), away];
+  if (listed === null) return null;
+  const away = elsewhere(drafts, listed.folder);
+  if (away === null) return listed.note === undefined ? null : [listed.note];
+  return [...noticesOf(listed), away];
 }
 
 /** Where the keyboard is, kept as keys so a poll that moves rows doesn't move it. */
@@ -152,12 +158,15 @@ export function ChangesPanel(p: ChangesPanelProps) {
   const { settings, failed, set: setSetting } = useChangesSettings();
   const hide = settings?.hide_whitespace ?? false;
   const wrap = settings?.wrap ?? false;
-  const { reply, noFolder, refresh } = useChanges({ session: p.session, shown: p.shown, hideWhitespace: hide });
+  const { reply, noFolder, refresh } = useChanges({ session: p.session, shown: p.shown, hideWhitespace: hide, place: p.place });
   const listed = reply?.kind === "listed" ? reply : null;
   const { drafts } = p;
 
   // The pull request bar: what GitHub says about this checkout, and what the bar's buttons do.
   const github = useGithub(p.session, p.shown, recountKey(listed), settings?.pull_requests ?? false);
+  // The checkout the tab is in moved (the core's current-directory event): GitHub is asked about the new one at once.
+  const refreshGithub = github.refresh;
+  useEffect(() => refreshGithub(), [p.place, refreshGithub]);
   const gh = github.reply;
   const ghAgent = p.agent === null ? null : p.agentName;
   const now = Date.now();
