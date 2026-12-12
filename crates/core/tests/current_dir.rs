@@ -358,6 +358,111 @@ async fn a_resume_that_cannot_start_keeps_the_saved_current_directory() {
     assert_eq!(saved["current_dir"], text(&moved), "{saved}");
 }
 
+/// The path as the core spells a checkout: canonical, without the `\\?\` prefix.
+fn canon(path: &Path) -> String {
+    let real = std::fs::canonicalize(path).unwrap();
+    let text = real.to_string_lossy().into_owned();
+    text.strip_prefix(r"\\?\").unwrap_or(&text).to_string()
+}
+
+/// A folder with a `.git` folder and a `src\deep` folder in it, so the walk up finds a checkout. Nothing runs git there.
+fn checkout(base: &Path, name: &str) -> std::path::PathBuf {
+    let dir = base.join(name);
+    std::fs::create_dir_all(dir.join(".git")).unwrap();
+    std::fs::create_dir_all(dir.join("src").join("deep")).unwrap();
+    dir
+}
+
+/// #524: a `cd` deep into another checkout names that checkout's root as the tab's current project, the same rule as
+/// the Files tree (#407), while `project` stays the launch folder's.
+#[tokio::test]
+async fn a_cd_into_another_checkouts_subfolder_names_its_root_as_the_current_project() {
+    let home = tempfile::tempdir().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let launch = checkout(scratch.path(), "launch");
+    let other = checkout(scratch.path(), "other");
+    let deep = other.join("src").join("deep");
+    let report = osc7("localhost", &text(&deep));
+    let st = state_in(home.path(), vec![profile("reporter", &["emit", &report])]);
+    let app = router(st.clone());
+    let tab = open(&app, "reporter", &launch).await;
+    let launched = row(&app, &tab).await;
+
+    let info = until_row(&app, &tab, "the tab names the other checkout", |r| {
+        r["current_dir"] == text(&deep) && r["current_project"] == canon(&other)
+    })
+    .await;
+    assert_eq!(info["project"], launched["project"], "{info}");
+    assert_eq!(info["cwd"], text(&launch), "{info}");
+    stop(&st, &tab);
+}
+
+/// The current project comes to the window on `/v1/events` with the move that changed it.
+#[tokio::test]
+async fn the_current_project_is_pushed_on_the_events_socket() {
+    common::tie_children_to_test();
+    let home = tempfile::tempdir().unwrap();
+    let launch = tempfile::tempdir().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let other = checkout(scratch.path(), "other");
+    let core = start_core(home.path()).await;
+    let mut ws = events(&core).await;
+    let report = osc7("localhost", &text(&other));
+    let tab = open_over_http(&core, &launch, &["emit", &report]).await;
+
+    let start = Instant::now();
+    loop {
+        let event = next_event(&mut ws).await;
+        let row = event["data"]["sessions"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|r| r["tab_id"] == tab.as_str()).cloned());
+        if event["type"] == "sessions"
+            && let Some(row) = row
+            && row["current_project"] == canon(&other)
+        {
+            assert_eq!(row["current_dir"], text(&other), "{row}");
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "no event named the other checkout: {event}"
+        );
+    }
+    core.shutdown();
+}
+
+/// ADR 0008: a network directory is no project Marshell opens, so a tab there names none, not the share's text. A
+/// tab beside it in a checkout shows the lookups have run.
+#[tokio::test]
+async fn a_tab_in_a_network_directory_has_no_current_project() {
+    let home = tempfile::tempdir().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let launch = checkout(scratch.path(), "launch");
+    let other = checkout(scratch.path(), "other");
+    let share = r"\\192.0.2.1\share\proj";
+    let tab = |id: &str, current: &str| {
+        serde_json::json!({ "tab_id": id, "number": 1, "name": id, "agent": null, "profile_id": "reporter",
+                            "cwd": text(&launch), "current_dir": current })
+    };
+    let doc = serde_json::json!({
+        "version": 1,
+        "tabs": [tab("tshare", share), tab("tlocal", &text(&other.join("src")))],
+        "view": { "panes": [null], "active": 0, "sidebar": "expanded", "sidebar_width": 288, "shell_hidden": false, "grouped": false },
+        "launcher": {}
+    });
+    std::fs::write(home.path().join("layout.json"), doc.to_string()).unwrap();
+    let st = state_in(home.path(), vec![profile("reporter", &["sleep"])]);
+    let app = router(st.clone());
+
+    until_row(&app, "tlocal", "the restored tab names its checkout", |r| {
+        r["current_project"] == canon(&other)
+    })
+    .await;
+    let info = row(&app, "tshare").await;
+    assert_eq!(info["current_dir"], share, "{info}");
+    assert!(info.get("current_project").is_none(), "{info}");
+}
+
 /// Polls layout.json until it saves `tab` in `dir`.
 async fn until_saved(home: &Path, tab: &str, dir: &str) {
     let saved = || -> Option<serde_json::Value> {

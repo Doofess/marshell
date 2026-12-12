@@ -245,6 +245,36 @@ async fn a_remote_report_just_before_ssh_exits_never_moves_the_tab() {
     stop(&st, &tab);
 }
 
+/// #524: while an `ssh` is in front the tab is on another machine, so it names no current project, though its own
+/// directory is a checkout of this PC; once the `ssh` goes it names that checkout again.
+#[tokio::test]
+async fn an_ssh_tab_has_no_current_project_until_the_ssh_goes() {
+    let scratch = scratch();
+    std::fs::create_dir_all(scratch.folder.path().join(".git")).unwrap();
+    let real = std::fs::canonicalize(scratch.folder.path()).unwrap();
+    let real = real.to_string_lossy().into_owned();
+    let checkout = real.strip_prefix(r"\\?\").unwrap_or(&real).to_string();
+    let st = state_in(&scratch, &remote_reports(), 300, true);
+    let app = router(st.clone());
+    let tab = open(&app, scratch.folder.path()).await;
+
+    until_row(&app, &tab, "the ssh is seen", |r| r.get("ssh").is_some()).await;
+    // Readings come once a second: across two of them the row stays on the other machine and names no project here.
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(2500) {
+        let (_, row) = listed(&app, &tab).await;
+        assert!(row.get("ssh").is_some(), "{row}");
+        assert!(row.get("current_project").is_none(), "{row}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    release(&scratch);
+    until_row(&app, &tab, "the checkout is named again once the ssh goes", |r| {
+        r.get("ssh").is_none() && r["current_project"] == checkout.as_str()
+    })
+    .await;
+    stop(&st, &tab);
+}
+
 /// The remote shell can report before the watcher first sees the `ssh` (it reads once a second), in a shell with no
 /// prompt marks to say a command started: that report is the remote shell's too, and never the tab's directory.
 #[tokio::test]

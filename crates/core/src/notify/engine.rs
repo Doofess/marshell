@@ -824,6 +824,7 @@ mod tests {
             current_dir: None,
             ssh: None,
             project: "C:/work/app".into(),
+            current_project: None,
             subfolder: String::new(),
             mode: None,
             state: SessionState::Running,

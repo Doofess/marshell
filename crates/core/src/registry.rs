@@ -479,6 +479,7 @@ impl Entry {
                 ssh: None,
                 subfolder: String::new(),
                 project,
+                current_project: None,
                 mode: relaunch.mode,
                 preset: relaunch.preset.clone(),
                 state: SessionState::Running,
@@ -674,6 +675,8 @@ impl Entry {
         }
         self.info.subfolder = crate::projects::reported_subfolder(dir, &self.info.project);
         self.info.current_dir = Some(dir.clone());
+        // The old directory's project is not this one's: it is found again off the lock (`found_current_project`, #524).
+        self.info.current_project = None;
         true
     }
 
@@ -1739,6 +1742,7 @@ impl Registry {
                     ssh: None,
                     subfolder: String::new(),
                     project,
+                    current_project: None,
                     mode,
                     preset: tab.preset.clone(),
                     state: SessionState::Ended,
@@ -1831,6 +1835,25 @@ impl Registry {
             .as_deref()
             .map_or_else(String::new, |dir| crate::projects::reported_subfolder(dir, &project));
         entry.info.project = project;
+        self.tx.send_replace(state.snapshot());
+    }
+
+    /// The open tab `tab_id`, while it is still in `dir` with no `ssh` in front, is in `project` (None: none Marshell
+    /// opens there): its `current_project` (#524), found before the registry's lock is taken. A move or an `ssh` since
+    /// the lookup began wins, and the lookup for where the tab is now sets it. Broadcasts on a change.
+    pub fn found_current_project(&self, tab_id: &str, dir: &str, project: Option<String>) {
+        let mut state = self.state.lock().unwrap();
+        let Some(entry) = state
+            .open
+            .iter_mut()
+            .find(|e| e.info.tab_id == tab_id && e.info.current_dir.as_deref() == Some(dir) && e.info.ssh.is_none())
+        else {
+            return;
+        };
+        if entry.info.current_project == project {
+            return;
+        }
+        entry.info.current_project = project;
         self.tx.send_replace(state.snapshot());
     }
 
@@ -3802,6 +3825,35 @@ mod tests {
         assert_eq!(sub(&reg), "src/api");
         reg.report_dir("a", generation, "/c/work");
         assert_eq!(sub(&reg), "");
+    }
+
+    /// #524: the current project found for a directory is the row's only while the row is still there. A move clears it
+    /// at once, so the row never pairs the new directory with the old one's project, and a lookup that began before the
+    /// move sets nothing. Only a change broadcasts.
+    #[test]
+    fn a_current_project_holds_only_for_the_directory_it_was_found_for() {
+        let reg = Registry::new();
+        let generation = reg.reserve("a", relaunch("A"));
+        let current = |reg: &Registry| reg.snapshot().sessions[0].current_project.clone();
+        reg.report_dir("a", generation, "C:/one/src");
+        let mut rx = reg.subscribe();
+        rx.borrow_and_update();
+        reg.found_current_project("a", "C:/one/src", Some("C:/one".into()));
+        assert_eq!(current(&reg).as_deref(), Some("C:/one"));
+        assert!(rx.has_changed().unwrap());
+        rx.borrow_and_update();
+        reg.found_current_project("a", "C:/one/src", Some("C:/one".into()));
+        assert!(!rx.has_changed().unwrap());
+
+        reg.report_dir("a", generation, "C:/two");
+        assert_eq!(current(&reg), None);
+        // The lookup for the old directory comes in late.
+        reg.found_current_project("a", "C:/one/src", Some("C:/one".into()));
+        assert_eq!(current(&reg), None);
+        reg.found_current_project("a", "C:/two", Some("C:/two".into()));
+        assert_eq!(current(&reg).as_deref(), Some("C:/two"));
+        // `project` stays the launch folder's.
+        assert_eq!(reg.snapshot().sessions[0].project, "C:/work");
     }
 
     /// #410, marshell-reviewer's Minor on `9bc7a698`: what a Resume click found of a tab's directory holds only until the

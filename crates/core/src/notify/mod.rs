@@ -138,6 +138,7 @@ mod tests {
                 current_dir: None,
                 ssh: None,
                 project: String::new(),
+                current_project: None,
                 subfolder: String::new(),
                 mode: None,
                 state: SessionState::Running,

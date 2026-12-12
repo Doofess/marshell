@@ -340,6 +340,7 @@ mod tests {
             current_dir: current.map(str::to_string),
             ssh: None,
             project: cwd.into(),
+            current_project: None,
             subfolder: String::new(),
             mode: None,
             state: SessionState::Running,

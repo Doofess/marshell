@@ -196,6 +196,15 @@ pub struct SessionInfo {
     pub ssh: Option<SshInfo>,
     /// The git repo root of `cwd` (the main checkout, for a task worktree), or `cwd` itself outside git.
     pub project: String,
+    /// The project `current_dir` is in, by the Files tree's rule (#407): the root of the checkout that holds it (a
+    /// linked worktree's own root, however deep in it the tab is), or the directory itself outside any checkout. Where
+    /// `current_dir` is gone, the one the Files tree shows instead: the launch folder's. It follows `current_dir`, and
+    /// each change is pushed with the session list. Absent while the core has yet to find it
+    /// for the directory the tab is in now, while an `ssh` runs in front (`ssh`), and where the side pane can't open the
+    /// directory (a network share, ADR 0008, or a path with no form on this PC). `project` stays the launch folder's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub current_project: Option<String>,
     /// `current_dir` relative to `project`, for telling terminals of one name apart. Empty at the project's own folder
     /// (and with no project). Below the project it is the rest of the path, in `current_dir`'s own style of separators
     /// (`src\api`, or `src/api` for a WSL terminal), with no leading or trailing separator. Outside the project's
@@ -2954,6 +2963,7 @@ mod tests {
             current_dir: None,
             ssh: None,
             project: "c".into(),
+            current_project: None,
             subfolder: String::new(),
             mode: None,
             state: SessionState::Running,

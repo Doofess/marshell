@@ -231,6 +231,8 @@ impl Entry {
         let next = Some(SshInfo { target, directory });
         changed |= self.info.ssh != next;
         self.info.ssh = next;
+        // The tab is on another machine now: no project of this PC is its (#524).
+        changed |= self.info.current_project.take().is_some();
         changed
     }
 
