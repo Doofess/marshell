@@ -5,6 +5,11 @@
 //! The keys are VT input. ConPTY turns them into the console keys PSReadLine binds (Ctrl+Shift+F9 to F12); a POSIX
 //! shell's line editor binds the same sequences. Every one is answered `ESC ] 633 ; Q ; <seq> ; <state> ; <nonce> ST`,
 //! `seq` counting the shell's answers.
+//!
+//! Each key is a function key's CSI sequence on purpose, never a Ctrl+letter: PSReadLine names a Ctrl+letter by the
+//! letter the active keyboard layout puts on its key (`Ctrl+O` is `Ctrl+ם` with a Hebrew layout active), while it names
+//! F1 to F24 by their console key before any layout is read; ConPTY parses the CSI straight to the function key; and
+//! readline binds the bytes themselves. So the keys reach the shell's handler whatever layout the person types in.
 
 use std::path::Path;
 use std::time::Duration;
@@ -52,6 +57,9 @@ pub enum InputRefusal {
     Moved,
     /// The one-shot file couldn't be written.
     Write(String),
+    /// The person typed into the tab since the shell's last attested prompt (the owner's ruling 2 of 2026-12-12): a key
+    /// the shell can't report (a lone Esc, Ctrl+V, an open search) may be half-read. No key went.
+    TypedSince,
 }
 
 /// Why an earlier write spent the prompt's offer of the input keys (`InputRefusal::Spent`).
@@ -103,6 +111,21 @@ pub(crate) fn remove_one_shot(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #450 stage 2: every input key is a modified function key, `ESC [ <n> ; <m> ~`, with no C0 byte and no letter, so
+    /// no keyboard layout changes which key the shell's editor sees (the module's doc).
+    #[test]
+    fn every_input_key_is_a_function_key_no_layout_reads() {
+        for key in [KEY_QUERY, KEY_INSERT, KEY_ACCEPT, KEY_ABORT] {
+            let body = key
+                .strip_prefix(b"\x1b[")
+                .and_then(|k| k.strip_suffix(b"~"))
+                .unwrap_or_else(|| panic!("{key:?}"));
+            let text = std::str::from_utf8(body).unwrap();
+            let (code, mods) = text.split_once(';').unwrap();
+            assert!(code.parse::<u8>().is_ok() && mods.parse::<u8>().is_ok(), "{text}");
+        }
+    }
 
     /// The ConPTY note: `Instant` counts sleep on Windows. An hour the PC slept through one wait counts as that wait's
     /// slice; a wait that ended early counts as what it took.

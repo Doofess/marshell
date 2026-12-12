@@ -981,7 +981,7 @@ fn resumes_line_runs_in_the_powershell_a_harness_left_past_functions_that_shadow
     let dir = work.path().join("it's a \u{2018}dir\u{2019}");
     std::fs::create_dir(&dir).unwrap();
     let line = marshell_core::server::AppState::typed_line_for_tests(
-        ShellFamily::PowerShell,
+        &profile("pwsh", ShellFamily::PowerShell),
         &dir.to_string_lossy(),
         Path::new(harness),
         &["cwd".to_string()],
@@ -1008,22 +1008,32 @@ fn resumes_line_runs_in_the_powershell_a_harness_left_past_functions_that_shadow
     }
 }
 
+/// Types `keys` while a command of `sleep` runs, so they wait for the shell's next prompt and reach its line after the
+/// prompt's attested A: what the shell itself reports of them, Marshell's "typed since its prompt" (the owner's ruling 2
+/// of 2026-12-12) can't. Back at that prompt.
+#[cfg(windows)]
+fn type_ahead(sh: &mut Shell, sleep: &str, keys: &[u8]) {
+    sh.type_line(sleep);
+    sh.expect(Mark::Executed);
+    sh.session.write_input(keys.to_vec());
+    sh.expect(Mark::PromptStart);
+    sh.settle();
+}
+
 /// The note's section 6, cases 1 and 3: text on the line refuses, whether typed ahead while a command ran or left by a
-/// continuation line, and the shell's line keeps it. A refused query spends nothing: once the person clears the line,
-/// Marshell types at the same prompt.
+/// continuation line, and the shell's line keeps it. Each is typed ahead, so the shell's own answer is what refuses.
+/// Clearing the line by hand is typing at the prompt, which refuses (the owner's ruling 2 of 2026-12-12) until Ctrl+C
+/// gives a fresh prompt, as the refusal says, where Marshell's line goes in.
 #[cfg(windows)]
 #[test]
 fn powershell_refuses_while_text_waits_on_its_line() {
     use marshell_core::server::TypingRefusal;
+    const SLEEP: &str = "Start-Sleep -Milliseconds 1500\r";
     for name in powershells() {
         let (mut sh, st, _home) = input_pwsh(name, "", None);
         sh.expect(Mark::PromptStart);
         sh.settle();
-        sh.type_line("Start-Sleep -Milliseconds 1500\r");
-        sh.expect(Mark::Executed);
-        sh.session.write_input(b"abc".to_vec());
-        sh.expect(Mark::PromptStart);
-        sh.settle();
+        type_ahead(&mut sh, SLEEP, b"abc");
         let (line, out) = marker_line("typed-ahead");
         assert_eq!(
             resume_types(&st, &line),
@@ -1031,15 +1041,23 @@ fn powershell_refuses_while_text_waits_on_its_line() {
             "{name}: {}",
             sh.text()
         );
-        // Escape clears the line (PSReadLine's Windows mode), then the same prompt takes Marshell's line.
+        // Escape clears the line (PSReadLine's Windows mode): typed at this prompt.
         sh.session.write_input(b"\x1b".to_vec());
+        sh.settle();
+        assert_eq!(
+            resume_types(&st, &line),
+            Err(TypingRefusal::TypedSince),
+            "{name}: {}",
+            sh.text()
+        );
+        sh.session.write_input(b"\x03".to_vec());
+        sh.expect(Mark::PromptStart);
         sh.settle();
         assert_eq!(resume_types(&st, &line), Ok(()), "{name}: {}", sh.text());
         sh.expect_text(&out);
         sh.expect(Mark::PromptStart);
         sh.settle();
-        sh.type_line("Write-Output 'open\r");
-        sh.settle();
+        type_ahead(&mut sh, SLEEP, b"Write-Output 'open\r");
         assert_eq!(
             resume_types(&st, &marker_line("continued").0),
             Err(TypingRefusal::Typed),
@@ -1049,8 +1067,9 @@ fn powershell_refuses_while_text_waits_on_its_line() {
     }
 }
 
-/// The note's section 6, case 4: in Vi command mode the shell refuses, and Marshell's key changes nothing there; back
-/// in insert mode it takes the line.
+/// The note's section 6, case 4: in Vi command mode (its Escape typed ahead) the shell refuses, and Marshell's key
+/// changes nothing there. Back in insert mode by `i`, typed at the prompt, Marshell refuses until Ctrl+C gives a fresh
+/// prompt (the owner's ruling 2 of 2026-12-12), where its line goes in.
 #[cfg(windows)]
 #[test]
 fn powershell_refuses_in_vi_command_mode() {
@@ -1059,8 +1078,7 @@ fn powershell_refuses_in_vi_command_mode() {
         let (mut sh, st, _home) = input_pwsh(name, "Set-PSReadLineOption -EditMode Vi\n", None);
         sh.expect(Mark::PromptStart);
         sh.settle();
-        sh.session.write_input(b"\x1b".to_vec());
-        sh.settle();
+        type_ahead(&mut sh, "Start-Sleep -Milliseconds 1500\r", b"\x1b");
         let (line, out) = marker_line("vi");
         assert_eq!(
             resume_types(&st, &line),
@@ -1069,6 +1087,15 @@ fn powershell_refuses_in_vi_command_mode() {
             sh.text()
         );
         sh.session.write_input(b"i".to_vec());
+        sh.settle();
+        assert_eq!(
+            resume_types(&st, &line),
+            Err(TypingRefusal::TypedSince),
+            "{name}: {}",
+            sh.text()
+        );
+        sh.session.write_input(b"\x03".to_vec());
+        sh.expect(Mark::PromptStart);
         sh.settle();
         assert_eq!(resume_types(&st, &line), Ok(()), "{name}: {}", sh.text());
         sh.expect_text(&out);
@@ -1123,40 +1150,659 @@ fn powershell_refuses_while_a_default_parameter_reaches_set_location() {
     }
 }
 
-/// #450, the lead's note on #411's final review: Git Bash's `bin\bash.exe` starts the real `usr\bin\bash.exe` as its
-/// child just before the first prompt. The core pins that child by its pid and creation time at the shell's first
-/// attested mark, so the gate takes it for the shell's own start and goes on to the offer. Until #450's bash stage
-/// Marshell's bash script offers no keys, so the refusal is that, and no key is sent. Windows only: elsewhere the gate
-/// can't read the shell's processes.
+/// Git Bash started as a tab with "Allow Marshell to Input" on (#450 stage 2): with Marshell's one-shot file, `rc` as
+/// its `~/.bashrc` (its history kept in the temp home), and `after` run first, as a launched harness's tab runs it. With
+/// the core that types into it, and that core's home. `None` where Git Bash isn't on this PC.
+#[cfg(windows)]
+fn input_bash(rc: &str, after: Option<&str>) -> Option<(Shell, marshell_core::server::AppState, tempfile::TempDir)> {
+    let bash = bash().or_else(|| (skipped("bash"), None).1)?;
+    let rc = format!("HISTFILE=~/.bash_history_test\n{rc}");
+    let mut git = profile(&bash, ShellFamily::Posix);
+    // As detection names it: a launch then leaves Git Bash's own bash, not `$SHELL` (`shell::integrate_after`).
+    git.id = "git-bash".into();
+    let sh = Shell::start_as(
+        git.clone(),
+        |home| std::fs::write(home.join(".bashrc"), rc).unwrap(),
+        |_, _| {},
+        after,
+        true,
+    );
+    let home = tempfile::tempdir().unwrap();
+    let st = typing_state(&sh, git, home.path());
+    Some((sh, st, home))
+}
+
+/// A bash line whose output (`marker-<word>-450`) differs from its own text, so the output proves the line ran.
+#[cfg(windows)]
+fn bash_marker(word: &str) -> (String, String) {
+    (
+        format!("printf 'marker-%s-%s\\n' {word} $((400+50))"),
+        format!("marker-{word}-450"),
+    )
+}
+
+/// #450 stage 2: Git Bash's `bin\bash.exe` starts the real `usr\bin\bash.exe` as its child; the core pins that child at
+/// the shell's first attested mark, so the gate passes it, and Marshell's line goes into readline's own line
+/// (`READLINE_LINE`) at the attested prompt and runs on Marshell's accept key, at the first prompt and at a later one,
+/// after focus reports. The one-shot file is gone once read. The owner's ruling 3: this is the stage that lifts stage
+/// 1's refusal for Git Bash.
 #[cfg(windows)]
 #[test]
-fn git_bash_passes_the_own_start_check_and_gets_no_key_without_the_offer() {
-    use marshell_core::server::TypingRefusal;
-    let Some(bash) = bash() else {
+fn git_bash_runs_the_line_marshell_types_at_its_prompt() {
+    let Some((mut sh, st, _home)) = input_bash("", None) else {
+        return;
+    };
+    for word in ["first", "second"] {
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        sh.session.write_input(b"\x1b[I".to_vec());
+        sh.session.write_input(b"\x1b[O".to_vec());
+        let (line, out) = bash_marker(word);
+        assert_eq!(resume_types(&st, &line), Ok(()), "{word}: {}", sh.text());
+        sh.expect_text(&out);
+        assert!(!sh.input_file().exists(), "the one-shot file is deleted as it is read");
+    }
+}
+
+/// Resume's bash line for `fake-agent cwd` (a stand-in harness, which prints the folder it runs in), as the core builds
+/// it (`typing::typed_line`), into a folder whose name holds a space, a `'`, `!!`, `$HOME` and Hebrew letters. With
+/// that folder's name.
+#[cfg(windows)]
+fn bash_resume_line(work: &Path) -> Option<(String, String)> {
+    let harness = env!("CARGO_BIN_EXE_fake-agent");
+    let name = "it's !! $HOME \u{05e9}\u{05dc}\u{05d5}\u{05dd}";
+    let dir = work.join(name);
+    std::fs::create_dir(&dir).unwrap();
+    let bash = bash()?;
+    let line = marshell_core::server::AppState::typed_line_for_tests(
+        &profile(&bash, ShellFamily::Posix),
+        &dir.to_string_lossy(),
+        Path::new(harness),
+        &["cwd".to_string()],
+    )
+    .unwrap();
+    Some((line, name.to_string()))
+}
+
+/// #450 stage 2: Resume's bash line goes to its folder past a `cd` alias and a `command` function, then runs the
+/// harness by its absolute path. History expansion stays on: single quotes keep `!!` and `$HOME` literal.
+#[cfg(windows)]
+#[test]
+fn bashs_resume_line_runs_in_git_bash_past_its_shadows() {
+    let shadows = "alias cd='echo SHADOW-CD'\ncommand() { echo SHADOW-COMMAND; }\n";
+    let work = tempfile::tempdir().unwrap();
+    let Some((line, name)) = bash_resume_line(work.path()) else {
         return skipped("bash");
     };
-    let mut sh = Shell::start_as(profile(&bash, ShellFamily::Posix), |_| {}, |_, _| {}, None, true);
-    let home = tempfile::tempdir().unwrap();
-    let st = typing_state(&sh, profile(&bash, ShellFamily::Posix), home.path());
+    let Some((mut sh, st, _home)) = input_bash(shadows, None) else {
+        return;
+    };
     sh.expect(Mark::PromptStart);
     sh.settle();
     let before = sh.output.len();
+    assert_eq!(resume_types(&st, &line), Ok(()), "{}", sh.text());
+    // The typed line shows the folder as `it'\''s`: only the harness prints `it's !! $HOME`.
+    sh.expect_text(&name);
+    sh.settle();
+    let after = String::from_utf8_lossy(&sh.output[before..]).into_owned();
+    assert!(!after.contains("SHADOW"), "a shadow ran: {after}");
+}
+
+/// #450 stage 2: Resume in the Git Bash a launched harness left. After the harness, `shell::integrate_after` execs the
+/// shell from the `-c` one, and Cygwin's exec leaves each one waiting under the next, so the tree read on this PC
+/// (2026-12-11) is the launcher `bin\bash.exe` (the root) → `usr\bin\bash.exe -c …` (the pinned own start) →
+/// `bin\bash.exe --init-file marshell.bash -i` → `usr\bin\bash.exe --init-file marshell.bash -i`, the shell at the
+/// prompt. The owner's ruling 1 of 2026-12-11 accepts exactly that chain (`OwnStart::leftover`). The person's lines went
+/// to the harness, before the leftover shell's prompt, so nothing was typed since it.
+#[cfg(windows)]
+#[test]
+fn bashs_resume_line_runs_in_the_git_bash_a_harness_left() {
+    let harness = env!("CARGO_BIN_EXE_fake-agent");
+    let launch = format!("'{}' echo", harness.replace('\\', "/"));
+    let work = tempfile::tempdir().unwrap();
+    let Some((line, name)) = bash_resume_line(work.path()) else {
+        return skipped("bash");
+    };
+    let Some((mut sh, st, _home)) = input_bash("", Some(&launch)) else {
+        return;
+    };
+    sh.settle();
+    sh.type_line("hello harness\r");
+    sh.expect_text("got:hello harness");
+    sh.type_line("exit\r");
+    sh.expect(Mark::PromptStart);
+    sh.settle();
+    assert_eq!(resume_types(&st, &line), Ok(()), "{}", sh.text());
+    sh.expect_text(&name);
+}
+
+/// The note's section 6, cases 1 to 3 in bash: text typed ahead while a command ran, a line `operate-and-get-next`
+/// (C-o) pre-filled from history, and a continuation line (PS2, whose line is empty while bash's parser holds the open
+/// quote) each refuse, and the shell's line keeps what it had. The text and the continuation are typed ahead, and the
+/// C-o runs a line, so the shell's own answer is what refuses. Clearing the line by hand is typing at the prompt, which
+/// refuses (the owner's ruling 2 of 2026-12-12) until Ctrl+C gives a fresh prompt, as the refusal says.
+#[cfg(windows)]
+#[test]
+fn bash_refuses_while_text_waits_on_its_line_or_its_command_goes_on() {
+    use marshell_core::server::TypingRefusal;
+    let Some((mut sh, st, _home)) = input_bash("", None) else {
+        return;
+    };
+    sh.expect(Mark::PromptStart);
+    sh.settle();
+    type_ahead(&mut sh, "sleep 1.5\r", b"abc");
+    let (line, out) = bash_marker("typed");
+    assert_eq!(resume_types(&st, &line), Err(TypingRefusal::Typed), "{}", sh.text());
+    // Backspace three times clears the line: typed at this prompt.
+    sh.session.write_input(b"\x7f\x7f\x7f".to_vec());
+    sh.settle();
     assert_eq!(
-        resume_types(&st, "echo x"),
-        Err(TypingRefusal::NoInput(None)),
+        resume_types(&st, &line),
+        Err(TypingRefusal::TypedSince),
         "{}",
         sh.text()
     );
-    // The owner's ruling 3 (2026-12-10): never called Command Prompt, nor a shell without Marshell's integration.
-    let text = TypingRefusal::NoInput(None).text();
-    assert!(
-        !text.contains("Command Prompt") && !text.contains("integration"),
-        "{text}"
+    sh.session.write_input(b"\x03".to_vec());
+    sh.expect(Mark::PromptStart);
+    sh.settle();
+    assert_eq!(resume_types(&st, &line), Ok(()), "{}", sh.text());
+    sh.expect_text(&out);
+    sh.expect(Mark::PromptStart);
+    // C-o runs the line called back with Up and pre-fills the next prompt with the line after it.
+    sh.type_line("echo pre-$((1+1))\r");
+    sh.expect(Mark::PromptStart);
+    sh.settle();
+    sh.session.write_input(b"\x1b[A".to_vec());
+    sh.settle();
+    sh.session.write_input(b"\x1b[A".to_vec());
+    sh.settle();
+    let before = sh.output.len();
+    sh.session.write_input(b"\x0f".to_vec());
+    sh.expect(Mark::PromptStart);
+    sh.settle();
+    assert!(String::from_utf8_lossy(&sh.output[before..]).contains("marker-typed-450"));
+    assert_eq!(
+        resume_types(&st, &bash_marker("prefilled").0),
+        Err(TypingRefusal::Typed),
+        "{}",
+        sh.text()
+    );
+    sh.session.write_input(b"\x03".to_vec());
+    sh.expect(Mark::PromptStart);
+    sh.settle();
+    type_ahead(&mut sh, "sleep 1.5\r", b"echo 'open\r");
+    assert_eq!(
+        resume_types(&st, &bash_marker("continued").0),
+        Err(TypingRefusal::NotReady("no-cont".into())),
+        "{}",
+        sh.text()
     );
     sh.settle();
-    // An unbound key would leave its `~` on readline's line.
-    let after = String::from_utf8_lossy(&sh.output[before..]).into_owned();
-    assert!(!after.contains('~'), "no key reached readline: {after:?}");
+    assert!(!sh.text().contains("marker-prefilled-450") && !sh.text().contains("marker-continued-450"));
+}
+
+/// The note's section 6, case 4 in bash: in vi command mode (its Escape typed ahead) every one of Marshell's keys
+/// answers no-vicmd and changes nothing. Back in insert mode by `i`, typed at the prompt, Marshell refuses until Ctrl+C
+/// gives a fresh prompt (the owner's ruling 2 of 2026-12-12), where its line goes in.
+#[cfg(windows)]
+#[test]
+fn bash_refuses_in_vi_command_mode() {
+    use marshell_core::server::TypingRefusal;
+    let Some((mut sh, st, _home)) = input_bash("set -o vi\n", None) else {
+        return;
+    };
+    sh.expect(Mark::PromptStart);
+    sh.settle();
+    type_ahead(&mut sh, "sleep 1.5\r", b"\x1b");
+    let (line, out) = bash_marker("vi");
+    assert_eq!(
+        resume_types(&st, &line),
+        Err(TypingRefusal::NotReady("no-vicmd".into())),
+        "{}",
+        sh.text()
+    );
+    sh.session.write_input(b"i".to_vec());
+    sh.settle();
+    assert_eq!(
+        resume_types(&st, &line),
+        Err(TypingRefusal::TypedSince),
+        "{}",
+        sh.text()
+    );
+    sh.session.write_input(b"\x03".to_vec());
+    sh.expect(Mark::PromptStart);
+    sh.settle();
+    assert_eq!(resume_types(&st, &line), Ok(()), "{}", sh.text());
+    sh.expect_text(&out);
+}
+
+/// The ticket's bash refusals and the note's line 104: a function named `builtin` or `cd`, `cdspell`, and history
+/// characters other than bash's own each refuse, with the reason the window shows, and nothing runs.
+#[cfg(windows)]
+#[test]
+fn bash_refuses_a_shadowed_builtin_cdspell_and_changed_history_characters() {
+    use marshell_core::server::TypingRefusal;
+    for (rc, why) in [
+        ("builtin() { echo SHADOW; }\n", "no-shadow"),
+        ("cd() { echo SHADOW; }\n", "no-shadow"),
+        ("shopt -s cdspell\n", "no-cdspell"),
+        ("histchars='%^#'\n", "no-histchars"),
+    ] {
+        let Some((mut sh, st, _home)) = input_bash(rc, None) else {
+            return;
+        };
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        assert_eq!(
+            resume_types(&st, &bash_marker("shadowed").0),
+            Err(TypingRefusal::NotReady(why.into())),
+            "{rc}: {}",
+            sh.text()
+        );
+        assert!(!TypingRefusal::NotReady(why.into()).text().contains(why));
+        sh.settle();
+        assert!(!sh.text().contains("marker-shadowed-450"), "{rc}");
+    }
+}
+
+/// The owner's ruling 2 of 2026-12-10, in bash: Marshell binds its six keys only while each is unbound or its own, in
+/// every keymap. A key the person's rc binds stays theirs and the prompt offers no keys; one they bind at a later prompt
+/// turns the next prompt's offer off, and stays theirs. The hidden keys of the accept macro count too.
+#[cfg(windows)]
+#[test]
+fn bash_leaves_the_persons_own_keys_and_offers_none() {
+    use marshell_core::server::TypingRefusal;
+    let taken = || Err::<(), _>(TypingRefusal::NoInput(Some("no-taken".into())));
+    let mine = "__mine() { echo \"mine-$1\" >> ~/mine.log; }\nbind -x '\"\\e[24;6~\": \"__mine F12\"'\n";
+    let Some((mut sh, st, _home)) = input_bash(mine, None) else {
+        return;
+    };
+    sh.expect(Mark::PromptStart);
+    sh.settle();
+    assert_eq!(resume_types(&st, &bash_marker("taken").0), taken(), "{}", sh.text());
+    sh.session.write_input(b"\x1b[24;6~".to_vec());
+    let log = sh._home.path().join("mine.log");
+    let deadline = Instant::now() + TIMEOUT;
+    while !std::fs::read_to_string(&log).is_ok_and(|t| t.contains("mine-F12")) {
+        assert!(Instant::now() < deadline, "the person's key stayed theirs");
+        sh.read_some();
+    }
+    for later in [
+        "bind '\"\\e[20;6~\": kill-whole-line'\r",
+        "bind -m vi-command '\"\\e[34;6~\": beginning-of-line'\r",
+    ] {
+        let Some((mut sh, st, _home)) = input_bash("", None) else {
+            return;
+        };
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        let (line, out) = bash_marker("free");
+        assert_eq!(resume_types(&st, &line), Ok(()), "{}", sh.text());
+        sh.expect_text(&out);
+        sh.expect(Mark::PromptStart);
+        sh.type_line(later);
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        assert_eq!(
+            resume_types(&st, &bash_marker("later").0),
+            taken(),
+            "{later}: {}",
+            sh.text()
+        );
+    }
+}
+
+/// An `echo` function of the person's rc changes nothing of how the prompt reads Marshell's keys: the script marks each
+/// `bind` section with bash's own `echo`. At the first prompt and at the next, where its keys are bound already.
+#[cfg(windows)]
+#[test]
+fn bash_offers_its_keys_past_an_echo_function() {
+    let Some((mut sh, st, _home)) = input_bash("echo() { builtin echo \"x$*\"; }\n", None) else {
+        return;
+    };
+    for word in ["first", "second"] {
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        let (line, out) = bash_marker(word);
+        assert_eq!(resume_types(&st, &line), Ok(()), "{word}: {}", sh.text());
+        sh.expect_text(&out);
+    }
+}
+
+/// The note's section 6, case 8 in bash: once line editing is off (`set +o emacs`), the next prompt says Marshell's
+/// keys are gone, and Marshell sends no key.
+#[cfg(windows)]
+#[test]
+fn bash_without_line_editing_gets_no_key() {
+    use marshell_core::server::TypingRefusal;
+    let Some((mut sh, st, _home)) = input_bash("", None) else {
+        return;
+    };
+    sh.expect(Mark::PromptStart);
+    sh.type_line("set +o emacs\r");
+    sh.expect(Mark::PromptStart);
+    sh.settle();
+    let replies = |sh: &Shell| {
+        sh.marks
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|m| matches!(m, Mark::InputReply { .. }))
+            .count()
+    };
+    let before = replies(&sh);
+    assert_eq!(
+        resume_types(&st, &bash_marker("lost").0),
+        Err(TypingRefusal::NoInput(Some("no-readline".into()))),
+        "{}",
+        sh.text()
+    );
+    sh.settle();
+    assert_eq!(replies(&sh), before, "no key went");
+}
+
+/// The note's section 6, case 10, on bash's handlers: a stray accept key with nothing armed does nothing; an armed line
+/// that changed is not run, and the accept takes it out (no abort key follows an accept); abort with nothing armed does
+/// nothing; a one-shot file whose seq isn't the answer's own is deleted and never inserted.
+#[cfg(windows)]
+#[test]
+fn bashs_accept_key_runs_only_the_armed_line_unchanged() {
+    const QUERY: &[u8] = b"\x1b[20;6~";
+    const INSERT: &[u8] = b"\x1b[21;6~";
+    const ACCEPT: &[u8] = b"\x1b[23;6~";
+    const ABORT: &[u8] = b"\x1b[24;6~";
+    let reply = |seq: u64, state: &str| Mark::InputReply {
+        seq,
+        state: state.into(),
+    };
+    let Some((mut sh, _st, _home)) = input_bash("", None) else {
+        return;
+    };
+    sh.expect(Mark::PromptStart);
+    sh.settle();
+    let file = sh.input_file();
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let (armed, out) = bash_marker("armed");
+    sh.session.write_input(ACCEPT.to_vec());
+    sh.expect(reply(1, "no-armed"));
+    sh.session.write_input(QUERY.to_vec());
+    sh.expect(reply(2, "ready"));
+    std::fs::write(&file, format!("9\n{armed}")).unwrap();
+    sh.session.write_input(INSERT.to_vec());
+    sh.expect(reply(3, "no-file"));
+    assert!(!file.exists(), "a stale file is deleted unread");
+    std::fs::write(&file, format!("4\n{armed}")).unwrap();
+    sh.session.write_input(INSERT.to_vec());
+    sh.expect(reply(4, "inserted"));
+    assert!(!file.exists(), "the file is deleted as it is read");
+    sh.session.write_input(b"x".to_vec());
+    sh.session.write_input(ACCEPT.to_vec());
+    sh.expect(reply(5, "no-changed"));
+    sh.session.write_input(QUERY.to_vec());
+    sh.expect(reply(6, "ready"));
+    sh.session.write_input(ABORT.to_vec());
+    sh.expect(reply(7, "no-armed"));
+    // The hidden key alone, as anyone could send it, only redraws the line.
+    sh.session.write_input(b"\x1b[34;6~".to_vec());
+    sh.settle();
+    assert!(!sh.text().contains(&out), "{}", sh.text());
+}
+
+/// What `body` prints, run by bash with Marshell's script sourced first, outside any terminal: in a temp home, with no
+/// variable of Marshell's from the runner's own environment. `None` where bash isn't on this PC.
+fn bash_with_script(body: &str) -> Option<String> {
+    bash_sourcing("", body)
+}
+
+/// `bash_with_script`, with `before` run ahead of the script.
+fn bash_sourcing(before: &str, body: &str) -> Option<String> {
+    let bash = bash()?;
+    let home = tempfile::tempdir().unwrap();
+    let dir = shell::install(&home.path().join(".marshell")).unwrap();
+    let script = format!("{}/marshell.bash", dir.to_string_lossy().replace('\\', "/"));
+    let mut cmd = std::process::Command::new(bash);
+    cmd.args([
+        "--norc",
+        "--noprofile",
+        "-c",
+        &format!("{before}\n. \"$1\"\n{body}"),
+        "bash",
+        &script,
+    ])
+    .env("HOME", home.path())
+    .env("USERPROFILE", home.path())
+    .env("HISTFILE", home.path().join(".bash_history_test"));
+    for name in [
+        "MARSHELL_SHELL_INTEGRATION",
+        "MARSHELL_NONCE",
+        "MARSHELL_NONCE_FD",
+        "MARSHELL_INPUT_FILE",
+        "MARSHELL_BASH_LOGIN",
+    ] {
+        cmd.env_remove(name);
+    }
+    let out = cmd.output().unwrap();
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// The owner's ruling 1 of 2026-12-12: `bind -X` prints a key's command as `"<key>" "<command>"` in bash 5.3 and as
+/// `"<key>": "<command>"` (readline's macro dumper) in 5.1 and 5.2, and Marshell reads both. Each line is read in its own
+/// section (`-X`, `-s`, `-p`), so a macro of the person's that types the text of Marshell's command, which `bind -s`
+/// prints in the 5.1 form, is never taken for Marshell's binding. The dumps are fixed text: this PC has bash 5.3 alone.
+#[test]
+fn bash_reads_both_forms_bind_x_prints() {
+    let own_53 = "@X\n\"\\e[20;6~\" \"__marshell_input_query\"\n\"\\e[21;6~\" \"__marshell_input_insert\"\n\
+                  \"\\e[33;6~\" \"__marshell_input_accept\"\n\"\\e[24;6~\" \"__marshell_input_abort\"\n\
+                  @s\n\"\\e[23;6~\": \"\\e[33;6~\\e[34;6~\"\n@p\n\"\\e[6~\": end-of-history\n\
+                  \"\\e[34;6~\": redraw-current-line\n\
+                  @X\n\"\\e[20;6~\" \"__marshell_input_vicmd\"\n\"\\e[34;6~\" \"__marshell_input_vicmd\"\n@s\n@p\n";
+    let own_52 = "@X\n\"\\e[20;6~\": \"__marshell_input_query\"\n\"\\e[21;6~\": \"__marshell_input_insert\"\n\
+                  \"\\e[33;6~\": \"__marshell_input_accept\"\n\"\\e[24;6~\": \"__marshell_input_abort\"\n\
+                  @s\n\"\\e[23;6~\": \"\\e[33;6~\\e[34;6~\"\n@p\n\"\\e[34;6~\": accept-line\n\
+                  @X\n\"\\e[23;6~\": \"__marshell_input_vicmd\"\n@s\n@p\n";
+    let mine_52 = "@X\n\"\\e[20;6~\": \"__marshell_input_query\"\n\"\\e[24;6~\": \"__mine F12\"\n@s\n@p\n";
+    let mine_53 = "@X\n\"\\e[24;6~\" \"__mine F12\"\n@s\n@p\n";
+    let macro_like_ours = "@X\n@s\n\"\\e[20;6~\": \"__marshell_input_query\"\n@p\n";
+    let function_like_ours = "@X\n@s\n@p\n\"\\e[21;6~\": kill-whole-line\n";
+    let longer_key = "@X\n\"\\e[20;6~x\" \"__mine\"\n@s\n@p\n";
+    let mut body = String::new();
+    for (name, dump) in [
+        ("own_53", own_53),
+        ("own_52", own_52),
+        ("mine_52", mine_52),
+        ("mine_53", mine_53),
+        ("macro_like_ours", macro_like_ours),
+        ("function_like_ours", function_like_ours),
+        ("longer_key", longer_key),
+    ] {
+        let quoted = dump.replace('\'', r"'\''");
+        body.push_str(&format!(
+            "__marshell_input_why=; __marshell_input_taken_in <<<'{quoted}'; echo \"{name}=$?:$__marshell_input_why\"\n"
+        ));
+    }
+    let Some(out) = bash_with_script(&body) else {
+        return skipped("bash");
+    };
+    for want in [
+        "own_53=0:",
+        "own_52=0:",
+        "mine_52=1:no-taken",
+        "mine_53=1:no-taken",
+        "macro_like_ours=1:no-taken",
+        "function_like_ours=1:no-taken",
+        "longer_key=1:no-taken",
+    ] {
+        assert!(out.lines().any(|l| l == want), "{want} in {out}");
+    }
+}
+
+/// The owner's ruling 2 of 2026-12-11: in WSL the one-shot file's path comes on fd 9, as the line after the nonce, in
+/// the distro's own form (`wslpath`), never through the environment; the script takes both and closes fd 9, and an
+/// environment variable of that name doesn't override the line.
+#[test]
+fn bash_takes_the_input_file_from_the_line_after_the_nonce_on_fd_9() {
+    let before = "exec 9<<'EOF'\n0123abcd\n/mnt/c/Users/me/.marshell/run/input-1\nEOF\n\
+                  export MARSHELL_NONCE_FD=9 MARSHELL_INPUT_FILE='C:\\wrong'";
+    let body = "echo \"n=$__marshell_nonce f=$__marshell_input_file env=${MARSHELL_INPUT_FILE-unset}\"\n\
+                { : <&9; } 2>/dev/null && echo fd9-open || echo fd9-closed";
+    let Some(out) = bash_sourcing(before, body) else {
+        return skipped("bash");
+    };
+    assert_eq!(
+        out.lines().collect::<Vec<_>>(),
+        [
+            "n=0123abcd f=/mnt/c/Users/me/.marshell/run/input-1 env=unset",
+            "fd9-closed"
+        ],
+        "{out}"
+    );
+}
+
+/// What WSL's `/bin/sh -c` script (`script`, a WSL tab's or a launched harness's, `shell.rs`) hands the bash it starts on
+/// fd 9, run here by Git Bash's `sh` with the one-shot file's Windows path as its argument, as the spawn passes it
+/// (`shell::wsl_input_file_args`). No `wsl.exe` runs: a `wslpath` function stands in for the distro's, giving the path
+/// with forward slashes, and Marshell's bash script is replaced by a probe that prints both lines of fd 9 and the
+/// environment's variable. `setup` writes into the temp home. `None` where Git Bash isn't on this PC.
+#[cfg(windows)]
+fn wsl_script_hands_over(script: impl FnOnce(&Path) -> String, setup: impl FnOnce(&Path)) -> Option<String> {
+    let bash = PathBuf::from(bash()?);
+    let sh = bash.parent()?.parent()?.join(r"usr\bin\sh.exe");
+    if !sh.exists() {
+        return None;
+    }
+    let home = tempfile::tempdir().unwrap();
+    setup(home.path());
+    let dir = shell::install(&home.path().join(".marshell")).unwrap();
+    std::fs::write(
+        dir.join("marshell.bash"),
+        "IFS= read -r a <&9; IFS= read -r b <&9\n\
+         printf 'probe n=%s f=%s env=%s\\n' \"$a\" \"$b\" \"${MARSHELL_INPUT_FILE-unset}\"\nexit 0\n",
+    )
+    .unwrap();
+    let stub = "wslpath() { [ \"$1\" = -u ] && printf '%s\\n' \"$2\" | tr '\\\\' /; }";
+    let mut args = vec!["-c".to_string(), format!("{stub}\n{}", script(&dir))];
+    args.extend(shell::wsl_input_file_args(Path::new(
+        r"C:\Users\me\.marshell\run\input-1",
+    )));
+    let mut cmd = std::process::Command::new(sh);
+    cmd.args(&args)
+        .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
+        .env("HISTFILE", home.path().join(".bash_history_test"))
+        .env("SHELL", "/usr/bin/bash")
+        .env("MARSHELL_NONCE", "abc")
+        .stdin(std::process::Stdio::null());
+    for name in ["MARSHELL_SHELL_INTEGRATION", "MARSHELL_NONCE_FD", "MARSHELL_INPUT_FILE"] {
+        cmd.env_remove(name);
+    }
+    let out = cmd.output().unwrap();
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// The owner's ruling 2 of 2026-12-11: a WSL tab's script, and a launched harness's in WSL, hand the bash they start the
+/// nonce and then the one-shot file's path as the distro sees it, both on fd 9 and never in the environment. The
+/// harness's line runs with fd 9 closed.
+#[cfg(windows)]
+#[test]
+fn wsl_hands_bash_the_input_files_path_on_fd_9_after_the_nonce() {
+    let wsl = profile("wsl.exe", ShellFamily::Wsl);
+    let outer = |k: &str| std::env::var(k).ok();
+    let want = "probe n=abc f=C:/Users/me/.marshell/run/input-1 env=unset";
+    let Some(tab) = wsl_script_hands_over(
+        |dir| shell::integrate(&wsl, dir, &outer).unwrap().argv.pop().unwrap(),
+        |_| {},
+    ) else {
+        return skipped("Git Bash's sh");
+    };
+    assert!(tab.lines().any(|l| l == want), "{tab}");
+    let line = "cat <&9 >/dev/null 2>&1 && echo harness-read-it || echo harness-closed";
+    let Some(launched) = wsl_script_hands_over(
+        |dir| {
+            shell::integrate_after(&wsl, dir, &outer, line)
+                .unwrap()
+                .argv
+                .pop()
+                .unwrap()
+        },
+        // The login bash the launch runs the line in reads the stand-in from the profile.
+        |home| {
+            std::fs::write(
+                home.join(".bash_profile"),
+                "wslpath() { [ \"$1\" = -u ] && printf '%s\\n' \"$2\" | tr '\\\\' /; }\n",
+            )
+            .unwrap()
+        },
+    ) else {
+        return skipped("Git Bash's sh");
+    };
+    assert!(launched.lines().any(|l| l == "harness-closed"), "{launched}");
+    assert!(launched.lines().any(|l| l == want), "{launched}");
+}
+
+/// The owner's ruling 1 of 2026-12-12: bash before 5.1 keeps one `bind -x` command per key for every keymap, so its vi
+/// command keymap's binding would replace the query in emacs mode. Marshell's keys need 5.1 or later.
+#[test]
+fn bashs_input_keys_need_bash_5_1() {
+    let body = "for v in '3 2' '4 4' '5 0' '5 1' '5 2' '5 3' '6 0'; do __marshell_input_new_enough $v && echo \"ok $v\" || echo \"old $v\"; done";
+    let Some(out) = bash_with_script(body) else {
+        return skipped("bash");
+    };
+    assert_eq!(
+        out.lines().collect::<Vec<_>>(),
+        ["old 3 2", "old 4 4", "old 5 0", "ok 5 1", "ok 5 2", "ok 5 3", "ok 6 0"],
+        "{out}"
+    );
+}
+
+/// Review Important 3 of stage 2, `no-pending`: the readiness check refuses while a line waits on the terminal unread.
+/// It runs here from a command line, while the person's `x` and Enter, typed during the `sleep`, wait on the terminal:
+/// on the key path readline reads ahead everything that came with the query key before it runs the handler (seen on
+/// this PC's Git Bash 5.3 under ConPTY, 2026-12-12), so a byte sent behind the query never waits there. With no line
+/// waiting, the same check is ready.
+#[cfg(windows)]
+#[test]
+fn bashs_readiness_check_refuses_while_input_waits_on_the_terminal() {
+    let Some((mut sh, _st, _home)) = input_bash("", None) else {
+        return;
+    };
+    let check = "__marshell_input_ready; echo \"why-$__marshell_input_why-end\"";
+    sh.expect(Mark::PromptStart);
+    sh.settle();
+    sh.type_line(&format!("{check}\r"));
+    sh.expect_text("why--end");
+    sh.expect(Mark::PromptStart);
+    sh.settle();
+    sh.type_line(&format!("sleep 1.5; {check}\r"));
+    sh.expect(Mark::Executed);
+    sh.session.write_input(b"x\r".to_vec());
+    sh.expect_text("why-no-pending-end");
+}
+
+/// Review Important 3 of stage 2, `no-promptvars`: with promptvars off, PS2 can't note a continuation line, so the
+/// prompt offers no keys and says why, and no key goes.
+#[cfg(windows)]
+#[test]
+fn bash_without_promptvars_offers_no_keys() {
+    use marshell_core::server::TypingRefusal;
+    let Some((mut sh, st, _home)) = input_bash("shopt -u promptvars\n", None) else {
+        return;
+    };
+    sh.expect(Mark::PromptStart);
+    sh.settle();
+    assert_eq!(
+        resume_types(&st, &bash_marker("promptvars").0),
+        Err(TypingRefusal::NoInput(Some("no-promptvars".into()))),
+        "{}",
+        sh.text()
+    );
+    sh.settle();
+    assert!(
+        !sh.marks
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|m| matches!(m, Mark::InputReply { .. }))
+    );
 }
 
 /// The note's section 6, case 9: at a nested prompt the shell refuses, whether `$Host.EnterNestedPrompt()` opened it or
@@ -1207,12 +1853,19 @@ fn powershell_refuses_at_a_nested_prompt() {
 
 /// The note's section 6, case 2 (review Important 3): a line PSReadLine pre-filled from history (AcceptAndGetNext,
 /// Ctrl+O in Emacs mode) is text on the line, so the shell refuses and its line keeps it.
+///
+/// AcceptAndGetNext goes on Ctrl+F5 here, not Ctrl+O (#450 stage 2): PSReadLine names a Ctrl+letter by the letter the
+/// active keyboard layout puts on that key (`Keys.cs`, `KeyInfoAsString` and `TryGetCharFromConsoleKey`), so with a
+/// Hebrew layout active Ctrl+O is `Ctrl+ם`, which nothing binds, and the test failed on the owner's PC. A function key is
+/// named by its console key before any layout is read, as Marshell's own Ctrl+Shift+F9 to F12 are.
 #[cfg(windows)]
 #[test]
 fn powershell_refuses_a_line_prefilled_from_history() {
     use marshell_core::server::TypingRefusal;
+    let body =
+        "Set-PSReadLineOption -EditMode Emacs\nSet-PSReadLineKeyHandler -Chord 'Ctrl+F5' -Function AcceptAndGetNext\n";
     for name in powershells() {
-        let (mut sh, st, _home) = input_pwsh(name, "Set-PSReadLineOption -EditMode Emacs\n", None);
+        let (mut sh, st, _home) = input_pwsh(name, body, None);
         sh.expect(Mark::PromptStart);
         sh.settle();
         sh.type_line("Write-Output ('pre-' + 'one')\r");
@@ -1220,14 +1873,18 @@ fn powershell_refuses_a_line_prefilled_from_history() {
         sh.type_line("Write-Output ('pre-' + 'two')\r");
         sh.expect(Mark::PromptStart);
         sh.settle();
-        // Up twice recalls the first line; Ctrl+O runs it and pre-fills the next prompt with the line after it.
+        // Up twice recalls the first line; AcceptAndGetNext runs it and pre-fills the next prompt with the line after it.
         sh.session.write_input(b"\x1b[A".to_vec());
         sh.settle();
         sh.session.write_input(b"\x1b[A".to_vec());
         sh.settle();
-        sh.session.write_input(b"\x0f".to_vec());
+        let before = sh.output.len();
+        sh.session.write_input(b"\x1b[15;5~".to_vec());
         sh.expect(Mark::PromptStart);
         sh.settle();
+        // The recalled line ran: the pre-fill came from AcceptAndGetNext, not from a key left on the line.
+        let ran = String::from_utf8_lossy(&sh.output[before..]).into_owned();
+        assert!(ran.contains("pre-one"), "{name}: {ran}");
         assert_eq!(
             resume_types(&st, &marker_line("prefilled").0),
             Err(TypingRefusal::Typed),
