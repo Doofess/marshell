@@ -311,18 +311,13 @@ pub(crate) fn paste_pieces(pieces: &[&str], bracketed: bool) -> Vec<u8> {
 /// The refusal of a paste into a tab whose harness in front the delivery seam copies to rather than types into (#508): a
 /// recognised harness's menus are out of Marshell's sight, and one may take the paste as its answer (#464). The one the
 /// row names, and the one a fresh read of the tab's processes finds, since the row's reading may be a second old. Asked
-/// right before the write, after every slow lookup, and before the held card is released: that is an answer too. Every
-/// side-pane route that types into a tab asks it (`paste`, `paste-paths`, `review`, `comments`, `github/ask`).
+/// right before the write, after every slow lookup, and before the held card is released: that is an answer too. The
+/// row is judged after the read, with no await between that and the caller's write (`refused_in_front`). `paste` and
+/// `paste-paths` ask it; `review`, `comments` and `github/ask` judge the same way beside their readiness, in
+/// `changes::agent_ready` (#510).
 pub(super) async fn refuse_recognised(st: &AppState, tab: &str, session: &Arc<Session>) -> Option<Response> {
-    let in_front = st
-        .registry()
-        .row(tab)
-        .and_then(|row| super::delivery::harness_in_front(st, &row));
     let fresh = super::delivery::harness_read_now(st, tab, session.clone()).await;
-    [in_front, fresh]
-        .iter()
-        .find_map(|harness| super::fill::copy_only(harness.as_deref()))
-        .map(cannot_resume)
+    super::fill::refused_in_front(st, st.registry().row(tab).as_ref(), fresh.as_deref())
 }
 
 /// `<digits>.png` or `<digits>-<digits>.png`: the names `save_png` makes.

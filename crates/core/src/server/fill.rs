@@ -166,20 +166,24 @@ async fn hooks_within(
         .map_err(|_| NotReady)
 }
 
-/// Why `session` takes no text now, if it doesn't. Reads Claude Code's settings off the async workers, for at most
-/// `HOOKS_LOOKUP`: past it the session isn't ready, as `fill` answers.
-pub(super) async fn busy(
-    st: &AppState,
-    tab: &str,
-    row: &SessionInfo,
-    session: &crate::pty::Session,
-) -> Result<Option<Busy>, NotReady> {
-    let hooks = if row.harness.as_deref() == Some("claude") {
-        hooks_within(HOOKS_LOOKUP, read_hooks(st)).await?
+/// Claude Code's hook state for `row`, which `assess` judges it by: read off the async workers for a Claude row, for at
+/// most `HOOKS_LOOKUP` (past it the session isn't ready, as `fill` answers), and None for any other row.
+pub(super) async fn hooks_of(st: &AppState, row: &SessionInfo) -> Result<Option<HookInstall>, NotReady> {
+    if row.harness.as_deref() == Some("claude") {
+        hooks_within(HOOKS_LOOKUP, read_hooks(st)).await
     } else {
-        None
-    };
-    Ok(assess(st, tab, row, session, hooks).busy)
+        Ok(None)
+    }
+}
+
+/// The refusal of a write to a tab whose harness in front the delivery seam copies to (`copy_only`): the one `row`
+/// names (`harness_in_front`), or `fresh`, the one a fresh read of its processes found (`harness_read_now`). Sync, so a
+/// caller judges it with no await before its write.
+pub(super) fn refused_in_front(st: &AppState, row: Option<&SessionInfo>, fresh: Option<&str>) -> Option<Response> {
+    let in_front = row.and_then(|row| harness_in_front(st, row));
+    copy_only(in_front.as_deref())
+        .or_else(|| copy_only(fresh))
+        .map(cannot_resume)
 }
 
 pub async fn fill(State(st): State<AppState>, Path(tab): Path<String>, Json(req): Json<FillRequest>) -> Response {
@@ -264,7 +268,11 @@ async fn put_on_line(
             return cannot_resume("waiting");
         }
         if !req.wait {
-            return write_unless_gated(&st, &tab, session, req.text, gate).await;
+            match write_when_judged(&st, &tab, session, hooks, &req.text, gate).await {
+                Some(answer) => return answer,
+                // The tab changed while its processes were read: the next look answers why.
+                None => continue,
+            }
         }
         let now = Instant::now();
         let (end, _) = session.counters();
@@ -273,8 +281,11 @@ async fn put_on_line(
             _ => now,
         };
         seen = Some((end, changed));
-        if !waiting && ready(hooked, started, end, now - changed) {
-            return write_unless_gated(&st, &tab, session, req.text, gate).await;
+        if !waiting
+            && ready(hooked, started, end, now - changed)
+            && let Some(answer) = write_when_judged(&st, &tab, session, hooks, &req.text, gate).await
+        {
+            return answer;
         }
         if now >= deadline {
             return cannot_resume("not_ready");
@@ -283,27 +294,39 @@ async fn put_on_line(
     }
 }
 
-/// Types the text into the session, unless `gate` answers for the harness a fresh read of the tab's processes finds in
-/// front (`harness_read_now`): the row's reading may be up to a second old.
-async fn write_unless_gated(
+/// Types the text into the session, after a fresh read of the tab's processes (`harness_read_now`), since the row's
+/// reading may be up to a second old. After that read the tab is judged again with no await before the write (#510):
+/// the row as it is now by `assess`, then `gate` for the harness the row names and for the one the read found. So a
+/// request held while the processes were read is seen, and the text is never typed as its answer. None when the tab
+/// takes no text now: the caller looks again, and answers why.
+async fn write_when_judged(
     st: &AppState,
     tab: &str,
     session: std::sync::Arc<crate::pty::Session>,
-    text: String,
+    hooks: Option<HookInstall>,
+    text: &str,
     gate: fn(&AppState, &str, Option<&str>) -> Option<Response>,
-) -> Response {
-    let fresh = harness_read_now(st, tab, session.clone()).await;
-    if let Some(answer) = gate(st, tab, fresh.as_deref()) {
-        return answer;
+) -> Option<Response> {
+    let fresh = harness_read_now(st, tab, session).await;
+    let (Some(row), Some(session)) = (st.registry().row(tab), st.session(tab)) else {
+        return Some((StatusCode::NOT_FOUND, "No such terminal.").into_response());
+    };
+    if assess(st, tab, &row, &session, hooks).busy.is_some() {
+        return None;
     }
-    write(st, tab, &session, text)
+    if let Some(answer) =
+        gate(st, tab, harness_in_front(st, &row).as_deref()).or_else(|| gate(st, tab, fresh.as_deref()))
+    {
+        return Some(answer);
+    }
+    Some(write(st, tab, &session, text))
 }
 
 /// Types the text into the session. Unlike `/input` it never releases a held permission card: it is only called
-/// with nothing pending.
-fn write(st: &AppState, tab: &str, session: &crate::pty::Session, text: String) -> Response {
+/// with nothing pending, as `assess` judged right before.
+fn write(st: &AppState, tab: &str, session: &crate::pty::Session, text: &str) -> Response {
     st.registry().note_input(tab);
-    session.write_input(text.into_bytes());
+    session.write_input(text.as_bytes().to_vec());
     StatusCode::NO_CONTENT.into_response()
 }
 
