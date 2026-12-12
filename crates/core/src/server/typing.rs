@@ -32,6 +32,7 @@
 //! The person's input is held for the whole write. Each write logs a line and pushes `TypedNotice` for the tab's notice.
 
 use super::AppState;
+use super::sessions::Ask;
 use crate::pty::{InputRefusal, OwnStart, PromptReading, Session, Spent};
 use marshell_protocol::api::{
     InputFeature, LiveState, ResumePlan, SessionInfo, SessionState, ShellFamily, TypedNotice,
@@ -533,7 +534,7 @@ impl Typist {
         }
         // A Restart or a Resume that starts the tab meanwhile would put a new process under the line.
         let _claim = st.claim_start(tab).ok_or(Refusal::Starting)?;
-        let line = resume_line(&st, &info).await?;
+        let line = resume_line(&st, &info, Ask::Distro).await?;
         // The line typed is only the one the bar showed (the owner's ruling 22).
         if shown.is_some_and(|shown| shown != typed(&info, line.clone())) {
             return Err(Refusal::PlanChanged);
@@ -545,16 +546,70 @@ impl Typist {
     }
 }
 
-/// The plan the Resume bar shows for the live tab `info` (`resume_plan::resume_plan`, #410): the line Resume (b) types,
-/// while "Allow Marshell to Input" is on and the tab's launched harness has returned to its shell; else why Resume has
-/// nothing to start. The line is built as `resume_live` builds it, so the bar shows what is typed.
+/// The plan the Resume bar shows for the live tab `info` (`resume_plan::resume_plan`, #410): while the tab's launched
+/// harness has returned to its shell, the line Resume (b) types, with "Allow Marshell to Input" on, or with it off the
+/// Restart the window makes instead (the owner's ruling 36); else why Resume has nothing to start. The line is built as
+/// `resume_live` builds it, so the bar shows what is typed, but it never reads a WSL distro's share (ruling 38).
 pub(super) async fn typed_plan(st: &AppState, info: &SessionInfo) -> Result<ResumePlan, String> {
-    let allows = crate::settings::allows_input(&st.0.settings.lock().unwrap());
-    if !allows || st.registry().harness_running(&info.tab_id) != Some(false) {
+    if st.registry().harness_running(&info.tab_id) != Some(false) {
         return Err("It is already running.".into());
     }
-    let line = resume_line(st, info).await.map_err(|refusal| refusal.text())?;
+    if !crate::settings::allows_input(&st.0.settings.lock().unwrap()) {
+        return restart_plan(st, info).await;
+    }
+    let line = resume_line(st, info, Ask::IfRunning)
+        .await
+        .map_err(|refusal| refusal.text())?;
     Ok(typed(info, line))
+}
+
+/// What the bar says first when Resume restarts a live tab (the owner's ruling 36).
+const RESTARTS: &str = "Allow Marshell to Input is off, so Resume restarts the tab with this command.";
+
+/// The Restart the window makes for Resume on the live tab `info` while "Allow Marshell to Input" is off
+/// (`Refusal::Off`): the tab's harness again in its mode, by the command `POST .../restart` runs and
+/// `GET .../resume-command?for=restart` shows, in the launch directory, where a Restart starts. Its conversation is read
+/// as a shown command reads it (`Ask::IfRunning`), so no distro's share is read (ruling 38).
+async fn restart_plan(st: &AppState, info: &SessionInfo) -> Result<ResumePlan, String> {
+    use super::sessions::{Resume, recognised, resolve_with, resume_session_blocking};
+    use marshell_protocol::api::{ResumeForm, ResumeStart};
+    let Some(agent) = info.agent.clone() else {
+        return Err("It is already running.".into());
+    };
+    let session = resume_session_blocking(st, Ask::IfRunning, &info.tab_id, Some(&agent)).await?;
+    // A recognised harness has no mode, as in `sessions::restart_as`.
+    let mode = recognised(Some(&agent)).map_or(info.mode, |_| None);
+    let run = resolve_with(
+        st,
+        Some(&info.profile_id),
+        Some(&agent),
+        None,
+        session.target(),
+        mode,
+        info.preset.as_deref(),
+        true,
+        info.elevated,
+    )
+    .await
+    .map_err(|(_, message)| message)?;
+    let command = run
+        .bare_command()
+        .ok_or_else(|| "A plain terminal has no resume command.".to_string())?
+        .to_string();
+    Ok(ResumePlan {
+        start: ResumeStart::Harness {
+            harness: agent,
+            command,
+            form: match session {
+                Resume::Session(_) => ResumeForm::ById,
+                Resume::Last => ResumeForm::ContinueLast,
+                Resume::Fresh => ResumeForm::Fresh,
+            },
+        },
+        directory: Some(info.cwd.clone()).filter(|cwd| !cwd.is_empty()),
+        gone: None,
+        note: Some(RESTARTS.into()),
+    })
 }
 
 /// The plan of Resume (b) typing `line` into the live tab `info`: what the bar shows (`typed_plan`), and what a click's
@@ -578,7 +633,10 @@ const NO_HARNESS_DIR: &str = "Its harness never said which folder it worked in, 
 /// The line Resume (b) types for the tab's conversation (`resume_live`): in the folder the tab's harness last reported,
 /// where its conversation lives (the owner's ruling 17), never the launch folder. Refused when the harness never reported
 /// one, or when that folder is gone or can't be gone to (the side pane's guard, `folder_refusal`): never another folder.
-pub(super) async fn resume_line(st: &AppState, info: &SessionInfo) -> Result<String, Refusal> {
+/// `ask`: the click asks a WSL distro about the conversation's path (`Ask::Distro`); the bar's plan never reads a
+/// distro's share (`Ask::IfRunning`, the owner's ruling 38), neither for the conversation nor for a folder on a share,
+/// which the click checks before anything is typed.
+pub(super) async fn resume_line(st: &AppState, info: &SessionInfo, ask: Ask) -> Result<String, Refusal> {
     // The conversation's own folder, as the history recorder keeps it (#410, the owner's ruling 48), for a harness whose
     // conversations it keeps, an own agent's by its program's (the owner's ruling of 2026-12-11); else the folder the
     // harness last reported, kept under the row's harness.
@@ -600,8 +658,10 @@ pub(super) async fn resume_line(st: &AppState, info: &SessionInfo) -> Result<Str
                 .and_then(|agent| st.registry().harness_dir(&info.tab_id, agent))
         })
         .ok_or_else(|| Refusal::Folder(NO_HARNESS_DIR.into()))?;
-    // The folder came from a hook: it goes through the side pane's guard before a line goes to it.
-    if let Some(reason) = super::history::folder_refusal(st, Some(&info.profile_id), &dir, "Resume").await {
+    // The folder came from a hook: it goes through the side pane's guard before a line goes to it. A folder on a share
+    // is checked only by the click, which starts nothing until it has.
+    let unread = ask == Ask::IfRunning && crate::wsl::share_distro(&dir).is_some();
+    if !unread && let Some(reason) = super::history::folder_refusal(st, Some(&info.profile_id), &dir, "Resume").await {
         return Err(Refusal::Folder(reason));
     }
     let (family, command) = {
@@ -617,7 +677,7 @@ pub(super) async fn resume_line(st: &AppState, info: &SessionInfo) -> Result<Str
     let shell = line_shell(family, command.as_deref())?;
     let (st, info) = (st.clone(), info.clone());
     tokio::task::spawn_blocking(move || {
-        let (word, words) = super::outside::tab_resume_words(&st, &info).map_err(Refusal::NoCommand)?;
+        let (word, words) = super::outside::tab_resume_words(&st, &info, ask).map_err(Refusal::NoCommand)?;
         let program = absolute_program(&word)?;
         Ok(typed_line(shell, &dir, &program, &words))
     })

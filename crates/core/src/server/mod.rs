@@ -344,6 +344,9 @@ struct Inner {
     open_console: crate::outside::ConsoleOpener,
     /// The consoles that opener started and that still run, per conversation (see `outside::Consoles`).
     consoles: crate::outside::Consoles,
+    /// The directories a Resume click found gone that the bar couldn't check (a WSL share), per tab (`resume_plan`, #410's
+    /// ruling 33): the bar shows them gone, without reading the share, until a click finds them again.
+    resume_gone: Mutex<std::collections::HashSet<(String, String)>>,
     /// `DEEPSEEK_API_KEY`, read when a DeepSeek session starts or the catalog is built. Tests swap it. The value goes
     /// only into that child's spawn environment.
     deepseek_key: fn() -> Option<String>,
@@ -626,6 +629,7 @@ impl AppState {
             wsl_host: crate::wsl::distro_host,
             open_console: crate::outside::open_console,
             consoles: crate::outside::Consoles::default(),
+            resume_gone: Mutex::default(),
             deepseek_key: || std::env::var(crate::agents::presets::DEEPSEEK_KEY_VAR).ok(),
             status_runner: |exe, args| crate::agents::run_capture(exe, args, std::time::Duration::from_secs(10)),
             doctor_runner: doctor::run_doctor_command,
@@ -742,7 +746,7 @@ impl AppState {
     #[doc(hidden)]
     pub async fn resume_line_for_tests(&self, tab: &str) -> Result<String, TypingRefusal> {
         let info = self.registry().row(tab).ok_or(TypingRefusal::NoTerminal)?;
-        typing::resume_line(self, &info).await
+        typing::resume_line(self, &info, sessions::Ask::Distro).await
     }
     /// The lines Marshell types into tabs from now on (`typing::type_line`), for `/v1/events`.
     pub fn typed_notices(&self) -> tokio::sync::broadcast::Receiver<marshell_protocol::api::TypedNotice> {

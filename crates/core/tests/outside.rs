@@ -558,6 +558,51 @@ async fn open_outside_runs_codex_without_no_daemon() {
     assert!(!argv.contains("--no-daemon"), "{argv}");
 }
 
+/// #410, the owner's ruling 34: "Open in system terminal" picks the harness Resume brings back, the one running when the
+/// tab stopped. A shell tab that ran Claude Code opens its conversation, as Resume would. (Before, a tab not launched as
+/// a harness had nothing to open.)
+#[tokio::test]
+async fn open_outside_opens_the_harness_a_shell_tab_ran() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let st = state(home.path());
+    let app = router(st.clone());
+    let tab = start(&app, None, work.path(), json!({})).await;
+    // The watcher's naming, stood in for by the report a tab it can't read takes (as in `resume_folder.rs`).
+    st.registry().report_harness(
+        &tab,
+        marshell_core::registry::HarnessReport::Running {
+            agent: "claude",
+            session_id: Some("sess-34"),
+            dir: None,
+        },
+    );
+    for _ in 0..200 {
+        if st
+            .registry()
+            .row(&tab)
+            .is_some_and(|r| r.harness.as_deref() == Some("claude"))
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    note(
+        &st,
+        "claude",
+        &tab,
+        "sess-34",
+        &work.path().join("sess-34.jsonl"),
+        work.path(),
+        true,
+    );
+    end_tab(&st, &tab).await;
+    let (status, body) = post(&app, &format!("/v1/sessions/{tab}/open-outside")).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let argv = std::fs::read_to_string(work.path().join("opened.txt")).unwrap();
+    assert!(argv.contains("claude --resume sess-34"), "{argv}");
+}
+
 /// #410, the owner's ruling 23: on Command Prompt, which can't pass a folder that needs quoting, the console runs Codex
 /// by its conversation's id alone, as Resume does there (ruling 49), in the conversation's folder.
 #[tokio::test]

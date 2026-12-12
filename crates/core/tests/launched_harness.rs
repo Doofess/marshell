@@ -696,6 +696,87 @@ async fn the_typed_resume_refuses_a_line_that_changed_since_the_bar_showed_it() 
     );
 }
 
+/// Stands in for "Open in system terminal"'s console: no window opens in a test.
+fn no_console(
+    _: &[String],
+    _: &[(String, String)],
+    _: Option<&std::ffi::OsStr>,
+    _: &Path,
+) -> std::io::Result<marshell_core::outside::ConsoleProbe> {
+    Err(std::io::Error::other("a console would have opened"))
+}
+
+/// #410, the owner's ruling 34: "Open in system terminal" picks the harness Resume brings back, the one running when the
+/// tab stopped. Here the launched harness had exited before the tab stopped, so Resume starts the shell, and there is no
+/// harness to open: it refuses with a sentence that says so, and opens nothing. (Before, it opened the launched one.)
+#[tokio::test]
+async fn open_outside_of_a_tab_whose_launched_harness_exited_opens_nothing() {
+    let f = fixture_with(vec![cmd()], |state| state.with_console(no_console));
+    let agents = f._home.path().join("agents.json");
+    let mut doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&agents).unwrap()).unwrap();
+    doc["agents"][0]["continue"] = serde_json::json!(["exit", "0"]);
+    std::fs::write(&agents, doc.to_string()).unwrap();
+    let tab = create(&f, "cmd", "plan", serde_json::json!({})).await;
+    let (_, exited) = follow(&f.state, &tab, Duration::from_secs(20)).await;
+    f.state.session(&tab).unwrap().force_kill();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while f.state.registry().row(&tab).is_some_and(|r| r.running()) {
+        assert!(Instant::now() < deadline, "the tab never stopped");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let res = f
+        .app
+        .clone()
+        .oneshot(api("POST", &format!("/v1/sessions/{tab}/open-outside"), None))
+        .await
+        .unwrap();
+    let status = res.status();
+    let bytes = axum::body::to_bytes(res.into_body(), 64 * 1024).await.unwrap();
+    let body = String::from_utf8_lossy(&bytes).into_owned();
+    stop(&f.state, &tab);
+    assert!(exited, "the harness never read as exited");
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body.contains("Resume opens the shell for this terminal, so there is no harness to open in a system terminal."),
+        "{body}"
+    );
+}
+
+/// #410, the owner's ruling 36: with "Allow Marshell to Input" off, Resume on a live tab whose launched harness exited
+/// restarts the tab (`Refusal::Off`, and the window's Restart). The bar's plan says so: the harness, by the command the
+/// Restart runs (`?for=restart` in the tab's mode), in the launch directory, never "It is already running.".
+#[tokio::test]
+async fn the_plan_of_a_live_tab_with_input_off_is_the_restart() {
+    let f = fixture(vec![cmd()]);
+    let agents = f._home.path().join("agents.json");
+    let mut doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&agents).unwrap()).unwrap();
+    doc["agents"][0]["continue"] = serde_json::json!(["exit", "0"]);
+    std::fs::write(&agents, doc.to_string()).unwrap();
+    let tab = create(&f, "cmd", "plan", serde_json::json!({})).await;
+    let (_, exited) = follow(&f.state, &tab, Duration::from_secs(20)).await;
+    let app = f.app.clone();
+    let get = |path: String| {
+        let app = app.clone();
+        async move {
+            let res = app.oneshot(api("GET", &path, None)).await.unwrap();
+            (res.status(), json_of(res).await)
+        }
+    };
+    let (status, plan) = get(format!("/v1/sessions/{tab}/resume-plan")).await;
+    let (_, restart) = get(format!("/v1/sessions/{tab}/resume-command?for=restart&mode=plan")).await;
+    stop(&f.state, &tab);
+    assert!(exited, "the harness never read as exited");
+    assert_eq!(status, StatusCode::OK, "{plan}");
+    assert_eq!(plan["start"]["kind"], "harness", "{plan}");
+    assert_eq!(plan["start"]["harness"], "stand-in", "{plan}");
+    assert_eq!(plan["start"]["command"], restart["command"], "{plan} {restart}");
+    assert_eq!(plan["directory"], f.work.path().to_string_lossy().as_ref(), "{plan}");
+    assert_eq!(
+        plan["note"], "Allow Marshell to Input is off, so Resume restarts the tab with this command.",
+        "{plan}"
+    );
+}
+
 /// #450, the owner-level criterion: Resume types its line into the shell a supported harness left behind, after a
 /// session in which the person typed into the harness, in Windows PowerShell 5.1 and PowerShell 7 (WSL bash comes with
 /// #450's bash stage). The harness is the stand-in, launched in a tab started with "Allow Marshell to Input" on: in Plan

@@ -108,6 +108,9 @@ fn tab_plan(st: &AppState, info: &SessionInfo, purpose: Purpose, ask: Ask) -> Re
     if let Some(preset) = &info.preset {
         return Err(preset_refusal(preset, purpose));
     }
+    if purpose == Purpose::Open {
+        return open_plan(st, info, ask);
+    }
     let Some(agent) = info.agent.clone() else {
         return Err(NO_AGENT.into());
     };
@@ -115,23 +118,9 @@ fn tab_plan(st: &AppState, info: &SessionInfo, purpose: Purpose, ask: Ask) -> Re
         return Err(reason);
     }
     let resume = resume_session(st, ask, &info.tab_id, Some(&agent))?;
-    let cwd = match purpose {
-        // The copied line goes to the conversation's own directory, as the history recorder keeps it (#410, the owner's
-        // ruling 48), else the launch one.
-        Purpose::Copy => super::resume_plan::conversation_folder(st, info, &agent).unwrap_or_else(|| info.cwd.clone()),
-        // The directory Resume starts the harness in, with Resume's checks (the owner's ruling 15): one that is gone or
-        // a network location is refused with its sentence, and nothing opens in another.
-        Purpose::Open => {
-            let place = super::resume_plan::harness_starts_in(st, info, &agent, ask)?;
-            if let Some(unusable) = place.instead_of {
-                return Err(unusable.sentence());
-            }
-            place
-                .dir
-                .map(|(dir, _)| dir.to_string_lossy().into_owned())
-                .unwrap_or_default()
-        }
-    };
+    // The copied line goes to the conversation's own directory, as the history recorder keeps it (#410, the owner's
+    // ruling 48), else the launch one.
+    let cwd = super::resume_plan::conversation_folder(st, info, &agent).unwrap_or_else(|| info.cwd.clone());
     Ok(Plan {
         agent,
         cwd,
@@ -141,12 +130,54 @@ fn tab_plan(st: &AppState, info: &SessionInfo, purpose: Purpose, ask: Ask) -> Re
     })
 }
 
+/// Why "Open in system terminal" has nothing to open for a tab whose Resume starts its shell.
+const OPEN_NO_HARNESS: &str = "Resume opens the shell for this terminal, so there is no harness to open in a system \
+                               terminal.";
+
+/// What "Open in system terminal" opens for the stopped tab `info`: the harness Resume brings back, the one running when
+/// it stopped, with its conversation (the owner's ruling 34), in the directory Resume starts it in, with Resume's checks
+/// (ruling 15): one that is gone, a network location or has no Windows form is refused with its sentence, and nothing
+/// opens in another. Where Resume starts the shell, the sentence says why. Blocking, as `resume_plan::pick`.
+fn open_plan(st: &AppState, info: &SessionInfo, ask: Ask) -> Result<Plan, String> {
+    use super::resume_plan::{NoHarness, Pick, pick};
+    let (agent, resume, place) = match pick(st, info, ask)? {
+        Pick::Harness { agent, resume, place } => (agent, resume, place),
+        Pick::Shell(NoHarness::None) if info.agent.is_none() && info.harness.is_none() => return Err(NO_AGENT.into()),
+        Pick::Shell(NoHarness::None) => return Err(OPEN_NO_HARNESS.into()),
+        Pick::Shell(NoHarness::NotInstalled(name)) => return Err(format!("{name} isn't installed or isn't on PATH.")),
+        Pick::Shell(NoHarness::Lost(name)) => {
+            return Err(format!(
+                "{name} no longer has this conversation, so it can't be resumed."
+            ));
+        }
+    };
+    if let Some(reason) = no_resume(st, &agent) {
+        return Err(reason);
+    }
+    if let Some(unusable) = place.instead_of {
+        return Err(unusable.sentence());
+    }
+    // The mode goes with the harness the tab was launched as, as Resume's does (`resume_plan::resolve_plan`).
+    let launched = info.agent.as_deref() == Some(agent.as_str());
+    Ok(Plan {
+        cwd: place
+            .dir
+            .map(|(dir, _)| dir.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        mode: info.mode.filter(|_| launched),
+        profile_id: Some(info.profile_id.clone()),
+        agent,
+        resume,
+    })
+}
+
 /// The program word and the words after it of the line "Copy resume command" copies for the tab's conversation: Resume
 /// on a live tab whose harness exited quotes each for the shell and types them at its prompt (`typing::resume_line`,
-/// #411, #450). Blocking: it reads the History index. It is a Resume click on a live tab, whose distro runs already, so
-/// it may ask the distro about a Linux link (ruling 3 of 2026-12-11 on #437).
-pub(super) fn tab_resume_words(st: &AppState, info: &SessionInfo) -> Result<(String, Vec<String>), String> {
-    let plan = tab_plan(st, info, Purpose::Copy, Ask::Distro)?;
+/// #411, #450). Blocking: it reads the History index. A Resume click on a live tab, whose distro runs already, may ask
+/// the distro about a Linux link (`Ask::Distro`, ruling 3 of 2026-12-11 on #437); the bar's plan for it never reads a
+/// distro's share (`Ask::IfRunning`, #410's ruling 38).
+pub(super) fn tab_resume_words(st: &AppState, info: &SessionInfo, ask: Ask) -> Result<(String, Vec<String>), String> {
+    let plan = tab_plan(st, info, Purpose::Copy, ask)?;
     let words = resume_words(&st.agents(), &plan.agent, plan.mode, plan.resume.target_in(&plan.cwd))?;
     Ok((program_word(st, &plan.agent), words))
 }
@@ -862,7 +893,7 @@ mod tests {
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(body["reason"], LATE);
         let info = st.registry().row("t1").unwrap();
-        assert_eq!(tab_resume_words(&st, &info), Err(LATE.to_string()));
+        assert_eq!(tab_resume_words(&st, &info, Ask::Distro), Err(LATE.to_string()));
     }
 
     /// The same for the words Resume types on a live tab whose harness exited (`typing::resume_line`): it is a Resume
@@ -872,8 +903,31 @@ mod tests {
         use crate::history::follow::fake;
         let (st, _home, _work) = ended_tab_on_a_share("typed-route", none_runs);
         let info = st.registry().row("t1").unwrap();
-        assert_eq!(tab_resume_words(&st, &info), Err(TO_NETWORK.to_string()));
+        assert_eq!(tab_resume_words(&st, &info, Ask::Distro), Err(TO_NETWORK.to_string()));
         assert_eq!(fake::asked("typed-route"), 1);
+    }
+
+    /// #410, the owner's ruling 38: the Resume bar's plan for a live tab whose harness exited shows the line Resume types,
+    /// and a shown command never reads a distro's share: with the conversation's distro stopped, the bar asks it nothing,
+    /// while the click (above) asks it.
+    #[tokio::test]
+    async fn the_typed_resume_plan_never_asks_a_stopped_distro() {
+        use crate::history::follow::fake;
+        let (st, _home, work) = ended_tab_on_a_share("typed-bar", none_runs);
+        // The conversation's own folder is a Windows one the tab's PowerShell can go to.
+        let body = serde_json::json!({
+            "hook_event_name": "SessionStart",
+            "session_id": "abc-2",
+            "transcript_path": fake::transcript("typed-bar", "abc-2"),
+            "cwd": work.path().to_string_lossy(),
+        });
+        st.history()
+            .note_event("claude", "t1", None, &body, 2, Some(fake::DISTRO));
+        st.0.settings.lock().unwrap().allow_input = Some(true);
+        let info = st.registry().row("t1").unwrap();
+        let shown = crate::server::typing::typed_plan(&st, &info).await;
+        assert_eq!(fake::asked("typed-bar"), 0, "{shown:?}");
+        assert_ne!(shown, Err(TO_NETWORK.to_string()));
     }
 
     /// Ruling 1 of issuecomment-7624903659 on #437: while the conversation's distro already runs, reading its share
@@ -933,7 +987,7 @@ mod tests {
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(body["reason"], ON_A_SHARE);
         let info = st.registry().row("t1").unwrap();
-        assert_eq!(tab_resume_words(&st, &info), Err(ON_A_SHARE.to_string()));
+        assert_eq!(tab_resume_words(&st, &info, Ask::Distro), Err(ON_A_SHARE.to_string()));
         // The resume command, its distro running (`ended_tab_in_the_fake_distro`).
         let query = CommandQuery {
             purpose: Some(CommandPurpose::Resume),

@@ -81,6 +81,8 @@ pub(super) enum Unusable {
     Gone(String),
     /// It is a network location, or reached through a link to one (ADR 0008, the owner's ruling 20).
     Network(String),
+    /// It has no form this PC opens: a Git Bash or MSYS2 path such as `/tmp` or `/usr/bin` (the owner's ruling 32).
+    NoForm(String),
 }
 
 impl Unusable {
@@ -89,6 +91,14 @@ impl Unusable {
         match self {
             Unusable::Gone(dir) => format!("Its directory no longer exists: {dir}"),
             Unusable::Network(dir) => format!("{dir} is a network location, which Marshell won't open."),
+            Unusable::NoForm(dir) => format!("Marshell can't tell where {dir} is on this PC."),
+        }
+    }
+
+    /// The directory, as it was recorded.
+    fn dir(&self) -> &str {
+        match self {
+            Unusable::Gone(dir) | Unusable::Network(dir) | Unusable::NoForm(dir) => dir,
         }
     }
 
@@ -109,6 +119,12 @@ impl Unusable {
             (Unusable::Network(dir), Unusable::Network(launch)) => format!(
                 "{dir} and the directory it started in, {launch}, are network locations, which Marshell won't open."
             ),
+            (unusable, launch) => format!(
+                "{} The directory it started in, {}, can't be used either: {}",
+                unusable.sentence(),
+                launch.dir(),
+                launch.sentence()
+            ),
         }
     }
 
@@ -122,6 +138,11 @@ impl Unusable {
         match self {
             Unusable::Gone(dir) => format!("Its directory {dir} no longer exists, {instead}"),
             Unusable::Network(dir) => format!("{dir} is a network location, which Marshell won't open, {instead}"),
+            // The owner's ruling 32, word for word.
+            Unusable::NoForm(dir) if launch => {
+                format!("Marshell can't tell where {dir} is on this PC, so the shell opens where the tab started.")
+            }
+            Unusable::NoForm(dir) => format!("Marshell can't tell where {dir} is on this PC, {instead}"),
         }
     }
 
@@ -129,7 +150,7 @@ impl Unusable {
     fn gone(&self) -> Option<String> {
         match self {
             Unusable::Gone(dir) => Some(dir.clone()),
-            Unusable::Network(_) => None,
+            Unusable::Network(_) | Unusable::NoForm(_) => None,
         }
     }
 }
@@ -171,6 +192,9 @@ fn check(st: &AppState, info: &SessionInfo, text: &str, exact: bool) -> Checked 
             ..
         } => Checked::Unusable(Unusable::Gone(text.to_string())),
         Place::Unopenable { why: Why::Network, .. } => Checked::Unusable(Unusable::Network(text.to_string())),
+        // A Git Bash or MSYS2 path with no Windows form (the owner's ruling 32): like a network location, the shell
+        // starts in the launch directory instead.
+        Place::Unopenable { why: Why::NotHere, .. } => Checked::Unusable(Unusable::NoForm(text.to_string())),
         other => Checked::Refused(other.sentence("Resume")),
     }
 }
@@ -207,13 +231,28 @@ pub(super) fn starts_in(
             Checked::Refused(sentence) => Err(sentence),
         };
     }
-    if quiet(st, info, wanted, ask) {
-        return Ok(here(PathBuf::from(wanted), wanted));
-    }
-    let instead_of = match check(st, info, wanted, exact) {
-        Checked::Open(dir) => return Ok(here(dir, wanted)),
-        Checked::Unusable(unusable) => unusable,
-        Checked::Refused(sentence) => return Err(sentence),
+    let instead_of = if ask == Ask::IfRunning && found_gone(st, info, wanted) {
+        // A click found it gone where the bar can't look (the owner's ruling 33): the bar shows that, unread.
+        Unusable::Gone(wanted.to_string())
+    } else {
+        if quiet(st, info, wanted, ask) {
+            return Ok(here(PathBuf::from(wanted), wanted));
+        }
+        let checked = check(st, info, wanted, exact);
+        // What a click finds where the bar can't look is kept for the tab's next bar (ruling 33).
+        if quiet(st, info, wanted, Ask::IfRunning) {
+            remember_gone(
+                st,
+                info,
+                wanted,
+                matches!(checked, Checked::Unusable(Unusable::Gone(_))),
+            );
+        }
+        match checked {
+            Checked::Open(dir) => return Ok(here(dir, wanted)),
+            Checked::Unusable(unusable) => unusable,
+            Checked::Refused(sentence) => return Err(sentence),
+        }
     };
     if launch.is_empty() {
         return Ok(StartsIn {
@@ -223,6 +262,13 @@ pub(super) fn starts_in(
     }
     if launch.eq_ignore_ascii_case(wanted) {
         return Err(instead_of.sentence());
+    }
+    // The launch directory is read as the recorded one is: what only shows the plan never reads a share for it either.
+    if quiet(st, info, launch, ask) {
+        return Ok(StartsIn {
+            dir: Some((PathBuf::from(launch), launch.to_string())),
+            instead_of: Some(instead_of),
+        });
     }
     match check(st, info, launch, false) {
         Checked::Open(dir) => Ok(StartsIn {
@@ -315,6 +361,59 @@ fn current(info: &SessionInfo) -> &str {
 /// about the transcript's path (`resume_session`). Err is the sentence the bar shows. Blocking: it reads the History
 /// index, the transcript's file entry and the disk, and may ask WSL.
 pub(super) fn plan(st: &AppState, info: &SessionInfo, ask: Ask) -> Result<Plan, String> {
+    match pick(st, info, ask)? {
+        Pick::Shell(why) => {
+            let said = match why {
+                NoHarness::None => None,
+                NoHarness::NotInstalled(name) => Some(format!(
+                    "{name} isn't installed or isn't on PATH, so Resume opens the shell."
+                )),
+                NoHarness::Lost(name) => Some(format!(
+                    "{name} no longer has this conversation, so Resume opens the shell."
+                )),
+            };
+            shell_in_current(st, info, ask, said)
+        }
+        Pick::Harness { agent, resume, place } => Ok(match place.instead_of {
+            None => Plan {
+                starts: Starts::Harness { agent, resume },
+                dir: place.dir,
+                gone: None,
+                note: None,
+            },
+            // The harness's directory can't be used: the shell, in the launch directory.
+            Some(instead_of) => Plan {
+                starts: Starts::Shell,
+                note: Some(instead_of.note(place.dir.is_some())),
+                gone: instead_of.gone(),
+                dir: place.dir,
+            },
+        }),
+    }
+}
+
+/// Why no harness comes back: none ran when the tab stopped (or ruling 19's shell tab recorded no conversation), or the
+/// supported harness, by its name, isn't installed or no longer has its conversation (rulings 18 and 35).
+pub(super) enum NoHarness {
+    None,
+    NotInstalled(String),
+    Lost(String),
+}
+
+/// The harness a Resume of the stopped tab brings back, and where (`harness_starts_in`), or why it brings back none.
+/// Resume (`plan`) and "Open in system terminal" pick it the same way (the owner's ruling 34).
+pub(super) enum Pick {
+    Harness {
+        agent: String,
+        resume: Resume,
+        place: StartsIn,
+    },
+    Shell(NoHarness),
+}
+
+/// What harness `plan` starts for the stopped tab `info`: the supported harness that ran when it stopped, or the own agent
+/// the tab was launched as. Err is a refusal said first (a conversation file Marshell won't open). Blocking, as `plan`.
+pub(super) fn pick(st: &AppState, info: &SessionInfo, ask: Ask) -> Result<Pick, String> {
     let launched_own = |h: &str| {
         info.agent.as_deref() == Some(h) && recognised(Some(h)).is_none() && st.agents().manifest(h).is_some()
     };
@@ -325,10 +424,10 @@ pub(super) fn plan(st: &AppState, info: &SessionInfo, ask: Ask) -> Result<Plan, 
         _ => None,
     };
     let Some(agent) = starting else {
-        return shell_in_current(st, info, ask, None);
+        return Ok(Pick::Shell(NoHarness::None));
     };
     let supported = agent_display_name(&agent).is_some();
-    let name = agent_display_name(&agent).unwrap_or(&agent);
+    let name = agent_display_name(&agent).unwrap_or(&agent).to_string();
     // A conversation file Marshell won't open (a link it can't follow, a network location, a distro that didn't answer)
     // stays a refusal, whatever else holds: it is said first.
     let resume = match resume_session(st, ask, &info.tab_id, Some(&agent)) {
@@ -338,36 +437,27 @@ pub(super) fn plan(st: &AppState, info: &SessionInfo, ask: Ask) -> Result<Plan, 
     };
     // Ruling 18: a supported harness that isn't installed, or whose conversation is gone, gives the shell its place.
     if supported && !installed(st, info, &agent) {
-        let said = format!("{name} isn't installed or isn't on PATH, so Resume opens the shell.");
-        return shell_in_current(st, info, ask, Some(said));
+        return Ok(Pick::Shell(NoHarness::NotInstalled(name)));
     }
     let Ok(resume) = resume else {
-        let said = format!("{name} no longer has this conversation, so Resume opens the shell.");
-        return shell_in_current(st, info, ask, Some(said));
+        return Ok(Pick::Shell(NoHarness::Lost(name)));
     };
-    // Ruling 19: a shell tab ran the harness, but no conversation was recorded for the tab, so there is none to bring
-    // back, and the harness's own "continue the last one" could bring back another tab's. A tab launched as the harness
-    // keeps its continue, as before: the ruling names a shell tab, and that start carries its mode and preset.
     let launched = info.agent.as_deref() == Some(agent.as_str());
-    if supported && !launched && resume == Resume::Last {
-        return shell_in_current(st, info, ask, None);
+    if supported && !launched {
+        match resume {
+            // Ruling 19: a shell tab ran the harness, but no conversation was recorded for the tab, so there is none to
+            // bring back, and the harness's own "continue the last one" could bring back another tab's. A tab launched as
+            // the harness keeps its continue, as before: the ruling names a shell tab, and that start carries its mode
+            // and preset.
+            Resume::Last => return Ok(Pick::Shell(NoHarness::None)),
+            // Ruling 35: the conversation recorded for the shell tab has no file left (a Codex rollout, a Claude Code or
+            // an Antigravity transcript): it falls under ruling 18, and a fresh start is never brought back in its place.
+            Resume::Fresh => return Ok(Pick::Shell(NoHarness::Lost(name))),
+            Resume::Session(_) => {}
+        }
     }
     let place = harness_starts_in(st, info, &agent, ask)?;
-    Ok(match place.instead_of {
-        None => Plan {
-            starts: Starts::Harness { agent, resume },
-            dir: place.dir,
-            gone: None,
-            note: None,
-        },
-        // The harness's directory can't be used: the shell, in the launch directory.
-        Some(instead_of) => Plan {
-            starts: Starts::Shell,
-            note: Some(instead_of.note(place.dir.is_some())),
-            gone: instead_of.gone(),
-            dir: place.dir,
-        },
-    })
+    Ok(Pick::Harness { agent, resume, place })
 }
 
 /// Whether `dir` shows as recorded, unchecked: what only shows the command (`Ask::IfRunning`) never reads a WSL
@@ -381,6 +471,27 @@ fn quiet(st: &AppState, info: &SessionInfo, dir: &str, ask: Ask) -> bool {
             .any(|p| p.id == info.profile_id && p.family == ShellFamily::Wsl)
     };
     ask == Ask::IfRunning && (crate::wsl::share_distro(dir).is_some() || wsl_tab())
+}
+
+/// Whether a click found the tab's directory `dir` gone where the bar can't look (`remember_gone`).
+fn found_gone(st: &AppState, info: &SessionInfo, dir: &str) -> bool {
+    st.0.resume_gone
+        .lock()
+        .unwrap()
+        .contains(&(info.tab_id.clone(), dir.to_string()))
+}
+
+/// Keeps what a click (`Ask::Distro`) found of the tab's directory `dir`, one the bar can't look at (`quiet`): gone, so
+/// the tab's next bar shows the true plan without reading the share (the owner's ruling 33); or there again, and the bar
+/// shows it as recorded.
+fn remember_gone(st: &AppState, info: &SessionInfo, dir: &str, gone: bool) {
+    let key = (info.tab_id.clone(), dir.to_string());
+    let mut found = st.0.resume_gone.lock().unwrap();
+    if gone {
+        found.insert(key);
+    } else {
+        found.remove(&key);
+    }
 }
 
 /// The shell, in the tab's last current directory (the launch directory when that is gone or a network location, and

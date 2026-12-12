@@ -563,6 +563,12 @@ impl Entry {
         if self.info.state != SessionState::Running {
             return false;
         }
+        self.follow_harness_now()
+    }
+
+    /// `follow_harness`, whatever the row's state: for a process that has just started (`process_started_in`), whose
+    /// exit may have come first. The harness that row keeps is what this process started, never the old one's (#410).
+    fn follow_harness_now(&mut self) -> bool {
         let harness = self.running_harness();
         // The own agent the tab was launched as runs, not one that took its place.
         let own_runs = self.launched_running() && harness.is_some() && harness == self.info.agent;
@@ -1542,7 +1548,10 @@ impl Registry {
         entry.harness_session = None;
         entry.harness_dir = None;
         entry.displacing_session = None;
-        let mut changed = entry.follow_harness();
+        // Even when the process has exited already: its exit can come before this call, and the row (and layout.json)
+        // must not keep the old process's harness, which the next Resume would bring back (#410, marshell-reviewer's
+        // Minor on `ab98c3ff`).
+        let mut changed = entry.follow_harness_now();
         if entry.dir_generation != Some(generation) {
             entry.dir_generation = Some(generation);
             entry.shell_dir = dir.map_or_else(|| entry.spec.cwd.clone(), str::to_string);
@@ -4934,6 +4943,27 @@ mod tests {
         assert_eq!(resumed.cwd, "C:/work");
         assert_eq!(resumed.harness, None, "{resumed:?}");
         assert_eq!(reg.harness_running("l"), Some(false));
+    }
+
+    /// #410, marshell-reviewer's Minor on `ab98c3ff`: a Resume that starts the shell alone, whose shell exits before the
+    /// server records its start, leaves no old harness on the row (nor in layout.json): the exit wins the race here.
+    #[test]
+    fn a_resumed_shell_that_exits_before_its_start_is_recorded_names_no_harness() {
+        let reg = Registry::new();
+        let launched = Relaunch {
+            agent: Some("claude".into()),
+            ..relaunch("L")
+        };
+        let first = reg.reserve("l", launched);
+        reg.process_started("l", first);
+        assert_eq!(row(&reg, "l").harness.as_deref(), Some("claude"));
+        reg.mark_exited("l", first, 0);
+        let (_, _, generation) = reg.begin_resume_starting("l", false).unwrap();
+        reg.mark_exited("l", generation, 0);
+        reg.process_started_in("l", generation, Some("C:/work/sub"));
+        let resumed = row(&reg, "l");
+        // layout.json saves the row's harness (`layout::SavedTab::harness`), so the row is what it keeps.
+        assert_eq!(resumed.harness, None, "{resumed:?}");
     }
 
     /// A tab launched as a harness runs it, under its name, until it returns to its shell; then the tab is a shell tab like

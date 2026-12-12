@@ -856,6 +856,259 @@ async fn resume_showing(
     (status, json_of(res).await)
 }
 
+/// Stands in for "Open in system terminal"'s console: no window opens in a test, and an open that gets this far fails.
+fn no_console(
+    _: &[String],
+    _: &[(String, String)],
+    _: Option<&std::ffi::OsStr>,
+    _: &Path,
+) -> std::io::Result<marshell_core::outside::ConsoleProbe> {
+    Err(std::io::Error::other("no console opens in a test"))
+}
+
+/// Opens a tab of the profile `profile` in `cwd`, launched as `agent` when there is one, and returns its id.
+async fn open_as(app: &axum::Router, profile: &str, agent: Option<&str>, cwd: &Path) -> String {
+    let body = serde_json::json!({
+        "cols": 80, "rows": 24, "profile_id": profile, "cwd": cwd.to_string_lossy(), "agent": agent,
+    });
+    let res = app
+        .clone()
+        .oneshot(
+            request("POST", "/v1/sessions")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    json_of(res).await["tab_id"].as_str().unwrap().to_string()
+}
+
+/// `POST /v1/sessions/{tab}/open-outside`: its status and body.
+async fn open_outside(app: &axum::Router, tab: &str) -> (StatusCode, serde_json::Value) {
+    let res = app
+        .clone()
+        .oneshot(
+            request("POST", &format!("/v1/sessions/{tab}/open-outside"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = res.status();
+    (status, json_of(res).await)
+}
+
+/// The owner's ruling 32 on #410 (marshell-reviewer's Important A on `ab98c3ff`): a shell's last directory with no
+/// Windows form (Git Bash's `/tmp`) is treated like a network location: the bar says so in the ruling's words, and
+/// Resume starts the shell in the launch directory. (Before, the whole Resume was refused.)
+#[tokio::test]
+async fn a_shell_whose_last_directory_has_no_windows_form_starts_in_its_launch_directory() {
+    let home = tempfile::tempdir().unwrap();
+    let launch = tempfile::tempdir().unwrap();
+    let st = state_in(home.path());
+    let app = router(st.clone());
+    let tab = open(&app, launch.path()).await;
+    moved_then_stopped(&st, &tab, "/tmp").await;
+
+    let (plan_status, plan) = plan_answer(&app, &tab).await;
+    let (status, body) = resume_showing(&app, &tab, Some(&plan)).await;
+    let after = row(&app, &tab).await;
+    stop(&st, &tab);
+    assert_eq!(plan_status, StatusCode::OK, "{plan}");
+    assert_eq!(plan["start"]["kind"], "shell", "{plan}");
+    assert_eq!(plan["directory"], launch.path().to_string_lossy().as_ref(), "{plan}");
+    assert!(plan["gone"].is_null(), "{plan}");
+    assert_eq!(
+        plan["note"], "Marshell can't tell where /tmp is on this PC, so the shell opens where the tab started.",
+        "{plan}"
+    );
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        after["current_dir"],
+        launch.path().to_string_lossy().as_ref(),
+        "{after}"
+    );
+}
+
+/// Ruling 32, for a harness with no recorded folder: a tab launched as Claude Code recorded no conversation, so its
+/// harness would start in the tab's last directory, MSYS2's `/usr/bin`, which has no Windows form. Resume offers the shell
+/// in the launch directory with the ruling's sentence, never the harness anywhere else; "Open in system terminal", which
+/// only opens a harness, refuses with a sentence that says why.
+#[tokio::test]
+async fn a_harness_whose_last_directory_has_no_windows_form_gives_the_shell_its_place() {
+    let home = tempfile::tempdir().unwrap();
+    let launch = tempfile::tempdir().unwrap();
+    let st = state_in(home.path()).with_console(no_console);
+    let app = router(st.clone());
+    let tab = open_as(&app, "shell", Some("claude"), launch.path()).await;
+    moved_then_stopped(&st, &tab, "/usr/bin").await;
+
+    let (plan_status, plan) = plan_answer(&app, &tab).await;
+    let (open_status, opened) = open_outside(&app, &tab).await;
+    let (status, body) = resume_showing(&app, &tab, Some(&plan)).await;
+    let after = row(&app, &tab).await;
+    stop(&st, &tab);
+    assert_eq!(plan_status, StatusCode::OK, "{plan}");
+    assert_eq!(plan["start"]["kind"], "shell", "{plan}");
+    assert_eq!(plan["directory"], launch.path().to_string_lossy().as_ref(), "{plan}");
+    assert_eq!(
+        plan["note"], "Marshell can't tell where /usr/bin is on this PC, so the shell opens where the tab started.",
+        "{plan}"
+    );
+    assert_eq!(open_status, StatusCode::CONFLICT, "{opened}");
+    assert_eq!(
+        opened["reason"], "Marshell can't tell where /usr/bin is on this PC.",
+        "{opened}"
+    );
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(after["harness"].is_null(), "{after}");
+}
+
+/// The owner's ruling 33 on #410 (marshell-reviewer's Important B on `ab98c3ff`): the bar's plan never reads a WSL
+/// share, so a WSL tab's last directory shows as recorded; the click, which reads it, finds it gone and refuses under
+/// ruling 17. The core remembers that for the tab: the next bar shows the shell in the launch directory with the gone
+/// sentence, unread, and a click that sends it starts that shell. (Before, every click refused.) The directory is a
+/// Windows drive's (`/mnt/c/...`), which needs no distro to read.
+#[tokio::test]
+async fn a_gone_directory_the_bar_cant_read_is_remembered_for_the_next_bar() {
+    let home = tempfile::tempdir().unwrap();
+    let launch = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let project = work.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    let text = project.to_string_lossy().replace('\\', "/");
+    let (drive, rest) = text.split_once(":/").unwrap();
+    let linux = format!("/mnt/{}/{rest}", drive.to_ascii_lowercase());
+    let wsl = Profile {
+        id: "wsl".into(),
+        name: "WSL".into(),
+        family: ShellFamily::Wsl,
+        ..shell()
+    };
+    common::tie_children_to_test();
+    let st = AppState::new(
+        TOKEN.into(),
+        PORT,
+        vec![ORIGIN.into()],
+        home.path().to_path_buf(),
+        vec![shell(), wsl],
+    )
+    .with_agent_check(|_| true)
+    .with_codex_version(None);
+    let app = router(st.clone());
+    let tab = open_as(&app, "wsl", None, launch.path()).await;
+    moved_then_stopped(&st, &tab, &linux).await;
+    std::fs::remove_dir(&project).unwrap();
+
+    let (_, first) = plan_answer(&app, &tab).await;
+    let (refused, why) = resume_showing(&app, &tab, Some(&first)).await;
+    let (second_status, second) = plan_answer(&app, &tab).await;
+    let (status, body) = resume_showing(&app, &tab, Some(&second)).await;
+    stop(&st, &tab);
+    assert_eq!(first["directory"], linux.as_str(), "the bar reads no share: {first}");
+    assert_eq!(refused, StatusCode::CONFLICT, "{why}");
+    assert_eq!(
+        why["reason"], "The Resume command changed. Check the bar and try again.",
+        "{why}"
+    );
+    assert_eq!(second_status, StatusCode::OK, "{second}");
+    assert_eq!(second["start"]["kind"], "shell", "{second}");
+    assert_eq!(second["gone"], linux.as_str(), "{second}");
+    assert_eq!(
+        second["directory"],
+        launch.path().to_string_lossy().as_ref(),
+        "{second}"
+    );
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+/// The owner's ruling 35 on #410: in a shell tab, a recorded conversation whose file is gone (a Codex rollout, a Claude
+/// Code transcript Marshell holds no copy of, an Antigravity transcript) falls under ruling 18: one sentence, and the
+/// shell in the tab's last current directory, never the harness started fresh in its place.
+#[tokio::test]
+async fn a_shell_tabs_conversation_whose_file_is_gone_offers_the_shell_where_it_was() {
+    let home = tempfile::tempdir().unwrap();
+    let files = tempfile::tempdir().unwrap();
+    let launch = tempfile::tempdir().unwrap();
+    let current = tempfile::tempdir().unwrap();
+    let st = state_in(home.path());
+    let app = router(st.clone());
+    let mut tabs = Vec::new();
+    // Codex: its rollout goes.
+    let codex = open(&app, launch.path()).await;
+    let rollout = codex_rollout(files.path(), current.path());
+    names_harness(&st, &codex, "codex", CODEX_ID);
+    let start = serde_json::json!({
+        "hook_event_name": "SessionStart",
+        "session_id": CODEX_ID,
+        "transcript_path": rollout.to_string_lossy(),
+        "cwd": current.path().to_string_lossy(),
+    });
+    hook(&app, "codex", &codex, start).await;
+    tabs.push((codex, "codex", "Codex", rollout));
+    // Claude Code: its transcript goes, and Marshell holds no copy.
+    let claude_tab = open(&app, launch.path()).await;
+    let transcript = claude_transcript(files.path(), current.path());
+    names_harness(&st, &claude_tab, "claude", CLAUDE_ID);
+    hook(
+        &app,
+        "claude",
+        &claude_tab,
+        claude("SessionStart", current.path(), &transcript),
+    )
+    .await;
+    tabs.push((claude_tab, "claude", "Claude Code", transcript));
+    // Antigravity: its transcript goes.
+    let agy = open(&app, launch.path()).await;
+    let logs = files
+        .path()
+        .join("antigravity-cli")
+        .join("brain")
+        .join(AGY_ID)
+        .join(".system_generated")
+        .join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    let agy_transcript = logs.join("transcript_full.jsonl");
+    std::fs::write(&agy_transcript, "{}\n").unwrap();
+    names_harness(&st, &agy, "antigravity", AGY_ID);
+    let body = serde_json::json!({
+        "hook_event_name": "PreToolUse",
+        "conversationId": AGY_ID,
+        "transcriptPath": agy_transcript.to_string_lossy(),
+        "workspacePaths": [],
+    });
+    hook(&app, "antigravity", &agy, body).await;
+    tabs.push((agy, "antigravity", "Antigravity", agy_transcript));
+
+    for (tab, agent, name, file) in &tabs {
+        until("the history index knows the conversation", || {
+            st.history().latest_for_tab_of(tab, agent).is_some()
+        })
+        .await;
+        std::fs::remove_file(file).unwrap();
+        moved_then_stopped(&st, tab, &current.path().to_string_lossy()).await;
+        let plan = plan_of(&app, tab).await;
+        let (status, body) = resume_showing(&app, tab, Some(&plan)).await;
+        let after = row(&app, tab).await;
+        stop(&st, tab);
+        assert_eq!(plan["start"]["kind"], "shell", "{agent}: {plan}");
+        assert_eq!(
+            plan["directory"],
+            current.path().to_string_lossy().as_ref(),
+            "{agent}: {plan}"
+        );
+        assert_eq!(
+            plan["note"],
+            format!("{name} no longer has this conversation, so Resume opens the shell."),
+            "{agent}: {plan}"
+        );
+        assert_eq!(status, StatusCode::OK, "{agent}: {body}");
+        assert!(after["harness"].is_null(), "{agent}: {after}");
+    }
+}
+
 /// The route sits behind the token, as every route does.
 #[tokio::test]
 async fn the_resume_plan_is_refused_without_the_bearer() {
