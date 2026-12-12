@@ -95,13 +95,6 @@ impl Unusable {
         }
     }
 
-    /// The directory, as it was recorded.
-    fn dir(&self) -> &str {
-        match self {
-            Unusable::Gone(dir) | Unusable::Network(dir) | Unusable::NoForm(dir) => dir,
-        }
-    }
-
     /// The sentence that says why nothing starts in it, nor in `launch`, the directory the tab started in.
     fn sentence_with(&self, launch: &Unusable) -> String {
         match (self, launch) {
@@ -119,12 +112,25 @@ impl Unusable {
             (Unusable::Network(dir), Unusable::Network(launch)) => format!(
                 "{dir} and the directory it started in, {launch}, are network locations, which Marshell won't open."
             ),
-            (unusable, launch) => format!(
-                "{} The directory it started in, {}, can't be used either: {}",
-                unusable.sentence(),
-                launch.dir(),
-                launch.sentence()
+            (Unusable::Gone(dir), Unusable::NoForm(launch)) => format!(
+                "Its directory {dir} no longer exists, and Marshell can't tell where the directory it started in, \
+                 {launch}, is on this PC."
             ),
+            (Unusable::Network(dir), Unusable::NoForm(launch)) => format!(
+                "{dir} is a network location, which Marshell won't open, and Marshell can't tell where the directory \
+                 it started in, {launch}, is on this PC."
+            ),
+            (Unusable::NoForm(dir), Unusable::Gone(launch)) => format!(
+                "Marshell can't tell where {dir} is on this PC, and the directory it started in, {launch}, no longer \
+                 exists."
+            ),
+            (Unusable::NoForm(dir), Unusable::Network(launch)) => format!(
+                "Marshell can't tell where {dir} is on this PC, and the directory it started in, {launch}, is a \
+                 network location, which Marshell won't open."
+            ),
+            (Unusable::NoForm(dir), Unusable::NoForm(launch)) => {
+                format!("Marshell can't tell where {dir} or the directory it started in, {launch}, is on this PC.")
+            }
         }
     }
 
@@ -199,6 +205,24 @@ fn check(st: &AppState, info: &SessionInfo, text: &str, exact: bool) -> Checked 
     }
 }
 
+/// `check` of the tab's directory `text`, as `ask` may read it. What only shows the plan (`quiet`) takes a directory on a
+/// WSL share as recorded, unread, unless a click found it gone (the owner's ruling 33): then it is gone, still unread. A
+/// click reads it, and keeps what it found of such a directory for the tab's next bar.
+fn look(st: &AppState, info: &SessionInfo, text: &str, exact: bool, ask: Ask) -> Checked {
+    if ask == Ask::IfRunning && found_gone(st, info, text) {
+        return Checked::Unusable(Unusable::Gone(text.to_string()));
+    }
+    if quiet(st, info, text, ask) {
+        return Checked::Open(PathBuf::from(text));
+    }
+    let checked = check(st, info, text, exact);
+    if quiet(st, info, text, Ask::IfRunning) {
+        let gone = matches!(checked, Checked::Unusable(Unusable::Gone(_)));
+        remember_gone(st, info, text, gone);
+    }
+    checked
+}
+
 /// Where a start that wants the recorded directory `wanted` goes (`exact` as `check` takes it): there, when it can be
 /// opened; else, when it is gone or a network location, the launch directory, and why. Err is the sentence the bar shows
 /// when neither can be used, or when the place refuses the directory for any other reason. An empty `wanted` is the
@@ -222,37 +246,16 @@ pub(super) fn starts_in(
                 instead_of: None,
             });
         }
-        if quiet(st, info, launch, ask) {
-            return Ok(here(PathBuf::from(launch), launch));
-        }
-        return match check(st, info, launch, false) {
+        return match look(st, info, launch, false, ask) {
             Checked::Open(dir) => Ok(here(dir, launch)),
             Checked::Unusable(unusable) => Err(unusable.sentence()),
             Checked::Refused(sentence) => Err(sentence),
         };
     }
-    let instead_of = if ask == Ask::IfRunning && found_gone(st, info, wanted) {
-        // A click found it gone where the bar can't look (the owner's ruling 33): the bar shows that, unread.
-        Unusable::Gone(wanted.to_string())
-    } else {
-        if quiet(st, info, wanted, ask) {
-            return Ok(here(PathBuf::from(wanted), wanted));
-        }
-        let checked = check(st, info, wanted, exact);
-        // What a click finds where the bar can't look is kept for the tab's next bar (ruling 33).
-        if quiet(st, info, wanted, Ask::IfRunning) {
-            remember_gone(
-                st,
-                info,
-                wanted,
-                matches!(checked, Checked::Unusable(Unusable::Gone(_))),
-            );
-        }
-        match checked {
-            Checked::Open(dir) => return Ok(here(dir, wanted)),
-            Checked::Unusable(unusable) => unusable,
-            Checked::Refused(sentence) => return Err(sentence),
-        }
+    let instead_of = match look(st, info, wanted, exact, ask) {
+        Checked::Open(dir) => return Ok(here(dir, wanted)),
+        Checked::Unusable(unusable) => unusable,
+        Checked::Refused(sentence) => return Err(sentence),
     };
     if launch.is_empty() {
         return Ok(StartsIn {
@@ -264,13 +267,7 @@ pub(super) fn starts_in(
         return Err(instead_of.sentence());
     }
     // The launch directory is read as the recorded one is: what only shows the plan never reads a share for it either.
-    if quiet(st, info, launch, ask) {
-        return Ok(StartsIn {
-            dir: Some((PathBuf::from(launch), launch.to_string())),
-            instead_of: Some(instead_of),
-        });
-    }
-    match check(st, info, launch, false) {
+    match look(st, info, launch, false, ask) {
         Checked::Open(dir) => Ok(StartsIn {
             dir: Some((dir, launch.to_string())),
             instead_of: Some(instead_of),

@@ -4962,8 +4962,9 @@ mod tests {
         reg.mark_exited("l", generation, 0);
         reg.process_started_in("l", generation, Some("C:/work/sub"));
         let resumed = row(&reg, "l");
-        // layout.json saves the row's harness (`layout::SavedTab::harness`), so the row is what it keeps.
         assert_eq!(resumed.harness, None, "{resumed:?}");
+        // What layout.json keeps.
+        assert_eq!(reg.saved_tabs()[0].harness, Some(None));
     }
 
     /// A tab launched as a harness runs it, under its name, until it returns to its shell; then the tab is a shell tab like

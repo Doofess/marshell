@@ -1024,6 +1024,93 @@ async fn a_gone_directory_the_bar_cant_read_is_remembered_for_the_next_bar() {
     assert_eq!(status, StatusCode::OK, "{body}");
 }
 
+/// Ruling 32 beside a gone launch directory: both are named, each with its reason, and nothing starts.
+#[tokio::test]
+async fn a_directory_with_no_windows_form_and_a_gone_launch_directory_are_both_named() {
+    let home = tempfile::tempdir().unwrap();
+    let base = tempfile::tempdir().unwrap();
+    let launch = base.path().join("launch");
+    std::fs::create_dir(&launch).unwrap();
+    let st = state_in(home.path());
+    let app = router(st.clone());
+    let tab = open(&app, &launch).await;
+    moved_then_stopped(&st, &tab, "/tmp").await;
+    std::fs::remove_dir(&launch).unwrap();
+
+    let (plan_status, plan) = plan_answer(&app, &tab).await;
+    stop(&st, &tab);
+    assert_eq!(plan_status, StatusCode::CONFLICT, "{plan}");
+    assert_eq!(
+        plan["reason"],
+        format!(
+            "Marshell can't tell where /tmp is on this PC, and the directory it started in, {}, no longer exists.",
+            launch.display()
+        ),
+        "{plan}"
+    );
+}
+
+/// A WSL tab whose directory is a Windows drive's, as `/mnt/<drive>/...` names it, which needs no distro to read.
+fn wsl_state(home: &Path) -> AppState {
+    let wsl = Profile {
+        id: "wsl".into(),
+        name: "WSL".into(),
+        family: ShellFamily::Wsl,
+        ..shell()
+    };
+    common::tie_children_to_test();
+    AppState::new(
+        TOKEN.into(),
+        PORT,
+        vec![ORIGIN.into()],
+        home.to_path_buf(),
+        vec![shell(), wsl],
+    )
+    .with_agent_check(|_| true)
+    .with_codex_version(None)
+}
+
+/// `dir` as a WSL tab names it: `/mnt/c/...`.
+fn on_mnt(dir: &Path) -> String {
+    let text = dir.to_string_lossy().replace('\\', "/");
+    let (drive, rest) = text.split_once(":/").unwrap();
+    format!("/mnt/{}/{rest}", drive.to_ascii_lowercase())
+}
+
+/// Ruling 33 for the launch directory too: a click that finds both the last directory and the launch directory gone,
+/// where the bar can't look, refuses with the sentence that names both, and the next bar shows that refusal, unread,
+/// never a shell in a launch directory that is gone.
+#[tokio::test]
+async fn a_gone_launch_directory_the_bar_cant_read_is_remembered_too() {
+    let home = tempfile::tempdir().unwrap();
+    let base = tempfile::tempdir().unwrap();
+    let launch = base.path().join("launch");
+    let project = base.path().join("project");
+    std::fs::create_dir(&launch).unwrap();
+    std::fs::create_dir(&project).unwrap();
+    let linux = on_mnt(&project);
+    let st = wsl_state(home.path());
+    let app = router(st.clone());
+    let tab = open_as(&app, "wsl", None, &launch).await;
+    moved_then_stopped(&st, &tab, &linux).await;
+    std::fs::remove_dir(&project).unwrap();
+    std::fs::remove_dir(&launch).unwrap();
+
+    let (_, first) = plan_answer(&app, &tab).await;
+    let (refused, why) = resume_showing(&app, &tab, Some(&first)).await;
+    let (second_status, second) = plan_answer(&app, &tab).await;
+    stop(&st, &tab);
+    let both = format!(
+        "Its directory {linux} and the directory it started in, {}, no longer exist.",
+        launch.display()
+    );
+    assert_eq!(first["directory"], linux.as_str(), "the bar reads no share: {first}");
+    assert_eq!(refused, StatusCode::CONFLICT, "{why}");
+    assert_eq!(why["reason"], both.as_str(), "{why}");
+    assert_eq!(second_status, StatusCode::CONFLICT, "{second}");
+    assert_eq!(second["reason"], both.as_str(), "{second}");
+}
+
 /// The owner's ruling 35 on #410: in a shell tab, a recorded conversation whose file is gone (a Codex rollout, a Claude
 /// Code transcript Marshell holds no copy of, an Antigravity transcript) falls under ruling 18: one sentence, and the
 /// shell in the tab's last current directory, never the harness started fresh in its place.
