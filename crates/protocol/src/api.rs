@@ -2495,6 +2495,11 @@ pub struct ShellPanelRequest {
     /// The focused session's folder. None with no session: the profile's folder, else the default folder.
     #[serde(default)]
     pub cwd: Option<String>,
+    /// The focused tab. A panel that starts fresh opens in this tab's current directory, when the core may open it, and
+    /// else in `cwd`. A panel already running stays where it is. None, or a tab the core doesn't list: `cwd` alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub tab_id: Option<String>,
     pub cols: u16,
     pub rows: u16,
 }
@@ -2822,6 +2827,9 @@ mod tests {
         assert_eq!(none.cwd, None);
         let some: ShellPanelRequest = serde_json::from_str(r#"{"cwd":"C:/x","cols":80,"rows":24}"#).unwrap();
         assert_eq!(some.cwd.as_deref(), Some("C:/x"));
+        assert_eq!(some.tab_id, None);
+        let tab: ShellPanelRequest = serde_json::from_str(r#"{"tab_id":"t1","cols":80,"rows":24}"#).unwrap();
+        assert_eq!(tab.tab_id.as_deref(), Some("t1"));
     }
 
     #[test]

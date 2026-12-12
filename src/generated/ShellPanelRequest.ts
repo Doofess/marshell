@@ -7,4 +7,9 @@ export type ShellPanelRequest = {
 /**
  * The focused session's folder. None with no session: the profile's folder, else the default folder.
  */
-cwd: string | null, cols: number, rows: number, };
+cwd: string | null, 
+/**
+ * The focused tab. A panel that starts fresh opens in this tab's current directory, when the core may open it, and
+ * else in `cwd`. A panel already running stays where it is. None, or a tab the core doesn't list: `cwd` alone.
+ */
+tab_id?: string, cols: number, rows: number, };

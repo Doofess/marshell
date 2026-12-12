@@ -302,6 +302,27 @@ pub(super) fn on_network_drive(st: &AppState, row: &SessionInfo, text: &str) -> 
         && (st.drive_is_remote_fn())(bytes[0].to_ascii_uppercase() as char)
 }
 
+/// The WSL distros that reading the place of `row` (`place_of`) reaches into, which that read would start if one were
+/// stopped: the distro of a WSL tab's profile, and the distro of a share the tab's current or launch directory names.
+/// None for a WSL tab whose profile names no distro: only the default one could be asked for it, which starts it. An
+/// automatic start (the Sidebar Shell's) reads a place only while every one of them runs (the owner's ruling 53 on #412).
+pub(super) fn distros_reached(st: &AppState, row: &SessionInfo) -> Option<Vec<String>> {
+    let mut distros = Vec::new();
+    if let Some(profile) = wsl_profile(st, row) {
+        distros.push(crate::wsl::distro_of_argv(&profile.command)?);
+    }
+    for dir in [row.current_dir.as_deref(), Some(row.cwd.as_str())]
+        .into_iter()
+        .flatten()
+    {
+        // The place's own parser (`off_limits`): a spelling it opens as a share is one whose distro is asked about.
+        if let Some(distro) = wsl_distro(dir) {
+            distros.push(distro.to_string());
+        }
+    }
+    Some(distros)
+}
+
 /// The tab `row`'s profile, when it is a WSL one.
 fn wsl_profile(st: &AppState, row: &SessionInfo) -> Option<marshell_protocol::api::Profile> {
     st.profiles_snapshot()
