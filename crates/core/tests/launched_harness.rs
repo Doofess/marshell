@@ -590,25 +590,44 @@ async fn resume_in_command_prompt_says_command_prompt_before_the_programs_path()
     assert_eq!(line, Err(marshell_core::server::TypingRefusal::CommandPrompt));
 }
 
-/// #410, the owner's ruling 22: the typed Resume types only the line its bar showed. The bar reads the plan
-/// (`GET .../resume-plan`); the harness's resume command changes after that, so the line worked out at the click differs,
-/// and the click is refused with ruling 17's sentence, nothing typed. The plan as it is now passes that check.
+/// #410, the owner's ruling 22: the typed Resume types only the line its bar showed. The tab is one Resume can type
+/// into: Windows PowerShell with integration on, started with "Allow Marshell to Input" on, at the prompt its harness
+/// left. The bar reads the plan (`GET .../resume-plan`); the harness's resume command changes after that, so the line
+/// worked out at the click differs, and the click is refused with ruling 17's sentence, nothing typed. The plan as it
+/// is now is typed: its resume words run the stand-in as `fake-agent cwd`, which prints the folder it runs in.
 #[tokio::test]
 async fn the_typed_resume_refuses_a_line_that_changed_since_the_bar_showed_it() {
-    let f = fixture(vec![windows_powershell()]);
+    // PSReadLine keeps its history under APPDATA or USERPROFILE: both point into the temp folder, so the line typed
+    // here never joins the developer's own history (as in the test below).
+    let (f, profiles) = leftover_fixture(|home| {
+        integrated_shells(home)
+            .into_iter()
+            .filter(|p| p.id == "powershell")
+            .map(|mut p| {
+                let roaming = home.join("AppData").join("Roaming");
+                p.env.push(("APPDATA".into(), roaming.to_string_lossy().into_owned()));
+                p.env.push(("USERPROFILE".into(), home.to_string_lossy().into_owned()));
+                p
+            })
+            .collect()
+    });
+    let profile = profiles.first().expect("Windows PowerShell is always there").clone();
     let agents = f._home.path().join("agents.json");
     let mut doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&agents).unwrap()).unwrap();
     doc["agents"][0]["continue"] = serde_json::json!(["exit", "0"]);
     std::fs::write(&agents, doc.to_string()).unwrap();
-    let tab = create(&f, "powershell", "plan", serde_json::json!({})).await;
-    let worked = f.work.path().join("worktree");
-    std::fs::create_dir(&worked).unwrap();
-    let worked_text = worked.to_string_lossy().into_owned();
+    let typist = f.state.typist_for_tests();
+    typist.set_allow_input(true).unwrap();
+    let tab = create(&f, &profile.id, "plan", serde_json::json!({})).await;
     let deadline = Instant::now() + Duration::from_secs(20);
     while f.state.registry().harness_running(&tab) != Some(true) {
         assert!(Instant::now() < deadline, "the harness never ran");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+    // A `'` in its name: the typed line doubles it, so only the stand-in's own output shows the name as it is.
+    let worked = f.work.path().join("it's 410");
+    std::fs::create_dir(&worked).unwrap();
+    let worked_text = worked.to_string_lossy().into_owned();
     f.state.registry().report_harness(
         &tab,
         marshell_core::registry::HarnessReport::Running {
@@ -618,48 +637,62 @@ async fn the_typed_resume_refuses_a_line_that_changed_since_the_bar_showed_it() 
         },
     );
     let (_, exited) = follow(&f.state, &tab, Duration::from_secs(20)).await;
-    let typist = f.state.typist_for_tests();
-    typist.set_allow_input(true).unwrap();
-    let res = f
-        .app
-        .clone()
-        .oneshot(api("GET", &format!("/v1/sessions/{tab}/resume-plan"), None))
-        .await
-        .unwrap();
-    let status = res.status();
-    let bar = json_of(res).await;
+    let prompt = leftover_prompt(&f, &profile, &tab).await;
+    // The prompt drawn and PSReadLine reading, then the window's focus moves to the Resume button and back.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let session = f.state.session(&tab).unwrap();
+    session.write_input(b"\x1b[O".to_vec());
+    session.write_input(b"\x1b[I".to_vec());
+    let plan_now = || async {
+        let res = f
+            .app
+            .clone()
+            .oneshot(api("GET", &format!("/v1/sessions/{tab}/resume-plan"), None))
+            .await
+            .unwrap();
+        (res.status(), json_of(res).await)
+    };
+    let (status, bar) = plan_now().await;
     // The harness's resume command changes once the bar has shown its line.
-    doc["agents"][0]["continue"] = serde_json::json!(["exit", "1"]);
+    doc["agents"][0]["continue"] = serde_json::json!(["cwd"]);
     std::fs::write(&agents, doc.to_string()).unwrap();
-    let shown: marshell_protocol::api::ResumePlan = serde_json::from_value(bar.clone()).unwrap();
-    let changed = typist.resume_live(&tab, Some(shown)).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    let shown: Option<marshell_protocol::api::ResumePlan> = serde_json::from_value(bar.clone()).ok();
+    let changed = typist.resume_live(&tab, shown).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let after_refusal = screen(&f.state, &tab);
+    let (_, now) = plan_now().await;
+    let current = typist.resume_live(&tab, serde_json::from_value(now.clone()).ok()).await;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while current.is_ok() && !screen(&f.state, &tab).contains("it's 410") && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     let text = screen(&f.state, &tab);
-    let res = f
-        .app
-        .clone()
-        .oneshot(api("GET", &format!("/v1/sessions/{tab}/resume-plan"), None))
-        .await
-        .unwrap();
-    let now: marshell_protocol::api::ResumePlan = serde_json::from_value(json_of(res).await).unwrap();
-    let current = typist.resume_live(&tab, Some(now)).await;
     stop(&f.state, &tab);
-    assert!(exited, "the harness never read as exited");
+    assert!(exited, "the harness never read as exited; {text:?}");
+    assert!(prompt, "no prompt after the harness; {text:?}");
     assert_eq!(status, StatusCode::OK, "{bar}");
     assert_eq!(bar["start"]["kind"], "types", "{bar}");
     assert!(
         bar["start"]["line"].as_str().is_some_and(|l| l.contains("'exit' '0'")),
         "{bar}"
     );
-    assert_eq!(changed, Err(marshell_core::server::TypingRefusal::PlanChanged));
+    assert_eq!(
+        changed,
+        Err(marshell_core::server::TypingRefusal::PlanChanged),
+        "{after_refusal}"
+    );
     assert_eq!(
         changed.unwrap_err().text(),
         "The Resume command changed. Check the bar and try again."
     );
-    assert_ne!(current, Err(marshell_core::server::TypingRefusal::PlanChanged));
     assert!(
-        !text.contains("Set-Location"),
-        "a refused Resume typed its line: {text}"
+        !after_refusal.contains("Set-Location"),
+        "a refused Resume typed its line: {after_refusal}"
+    );
+    assert_eq!(current, Ok(()), "{now}: {text}");
+    assert!(
+        text.contains("it's 410"),
+        "the line the bar shows now never ran: {text}"
     );
 }
 
