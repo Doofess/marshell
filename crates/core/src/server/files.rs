@@ -239,7 +239,10 @@ pub(crate) mod fake_wsl {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
 
-    pub(super) static FETCH: Mutex<Option<fn(Duration) -> Listing>> = Mutex::new(None);
+    /// What the fake answers for `wsl.exe -l -q`.
+    pub(crate) type Fetch = fn(Duration) -> Listing;
+
+    pub(super) static FETCH: Mutex<Option<Fetch>> = Mutex::new(None);
     pub(super) static CACHE: Mutex<Option<(Instant, Listing)>> = Mutex::new(None);
     pub(super) static ASKING: AtomicBool = AtomicBool::new(false);
     /// One fake at a time: it stands in for WSL in the whole process while `with` runs.
@@ -247,7 +250,7 @@ pub(crate) mod fake_wsl {
 
     /// Runs `f` with `fetch` as `wsl.exe -l -q`, from no list at all (a cold start). Any thread asks the fake meanwhile,
     /// and only a reader that waits asks it: the asks beside the readers never run.
-    pub(crate) fn with<T>(fetch: fn(Duration) -> Listing, f: impl FnOnce() -> T) -> T {
+    pub(crate) fn with<T>(fetch: Fetch, f: impl FnOnce() -> T) -> T {
         struct Back;
         impl Drop for Back {
             fn drop(&mut self) {
