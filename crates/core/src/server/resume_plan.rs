@@ -81,6 +81,21 @@ fn filed_under(st: &AppState, agent: &str) -> Option<&'static str> {
     crate::profiles::detect::adapter_of_exe(&crate::profiles::detect::program_name(&word))
 }
 
+/// The folder of the tab's latest conversation of `agent` (a supported harness, or an own agent by the harness its
+/// program is), as the history recorder keeps it (the owner's ruling 48): where Resume starts it, and where #450's typed
+/// line goes. None when the index knows none. Blocking: it reads the History index.
+pub(super) fn conversation_folder(st: &AppState, tab: &str, agent: &str) -> Option<String> {
+    let filed = match agent {
+        "claude" | "codex" | "antigravity" => Some(agent),
+        own => filed_under(st, own),
+    }?;
+    st.history()
+        .latest_for_tab_of(tab, filed)
+        .filter(|meta| crate::history::valid_session_id(&meta.session_id))
+        .map(|meta| meta.cwd)
+        .filter(|cwd| !cwd.is_empty())
+}
+
 /// What a Resume of the stopped tab `info` starts (see the module's doc). `ask` says whether a WSL distro may be asked
 /// about the transcript's path (`resume_session`). Err is the sentence the bar shows. Blocking: it reads the History
 /// index, the transcript's file entry and the disk, and may ask WSL.
@@ -88,22 +103,18 @@ pub(super) fn plan(st: &AppState, info: &SessionInfo, ask: Ask) -> Result<Plan, 
     let launched_own = |h: &str| {
         info.agent.as_deref() == Some(h) && recognised(Some(h)).is_none() && st.agents().manifest(h).is_some()
     };
-    // The harness to start, and the supported harness its conversations are filed under.
+    // The harness to start: a supported one, or the own agent the tab was launched as.
     let starting = match info.harness.as_deref() {
-        Some(h @ ("claude" | "codex" | "antigravity")) => Some((h.to_string(), Some(h))),
-        Some(h) if launched_own(h) => Some((h.to_string(), filed_under(st, h))),
+        Some(h @ ("claude" | "codex" | "antigravity")) => Some(h.to_string()),
+        Some(h) if launched_own(h) => Some(h.to_string()),
         _ => None,
     };
-    let Some((agent, filed)) = starting else {
+    let Some(agent) = starting else {
         return shell_in_current(st, info);
     };
     let resume = resume_session(st, ask, &info.tab_id, Some(&agent))?;
     // The conversation's own folder, as the history recorder keeps it (the owner's ruling 48).
-    let recorded = filed
-        .and_then(|filed| st.history().latest_for_tab_of(&info.tab_id, filed))
-        .filter(|meta| crate::history::valid_session_id(&meta.session_id))
-        .map(|meta| meta.cwd)
-        .filter(|cwd| !cwd.is_empty());
+    let recorded = conversation_folder(st, &info.tab_id, &agent);
     let harness = |dir, gone: Option<String>| match gone {
         // The harness's folder is gone: the shell, in the launch directory.
         Some(gone) => in_launch(st, info, gone),

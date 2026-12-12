@@ -11,7 +11,7 @@ mod common;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use marshell_core::server::{AppState, router};
-use marshell_protocol::api::{Profile, ShellFamily};
+use marshell_protocol::api::{Profile, SessionState, ShellFamily};
 use std::path::Path;
 use std::time::{Duration, Instant};
 use tower::ServiceExt;
@@ -93,6 +93,11 @@ async fn session_start(app: &axum::Router, tab: &str, work: &Path) {
         "transcript_path": transcript.to_string_lossy(),
         "cwd": work.to_string_lossy(),
     });
+    post_hook(app, tab, body).await;
+}
+
+/// Posts a Claude Code hook body for `tab`, as the bridge does.
+async fn post_hook(app: &axum::Router, tab: &str, body: serde_json::Value) {
     let req = request("POST", "/v1/hook")
         .header("x-marshell-role", "event")
         .header("x-marshell-agent", "claude")
@@ -128,6 +133,17 @@ fn saved_tab(home: &Path, tab: &str) -> Option<serde_json::Value> {
 /// Opens one tab with `create`, lets Claude Code start in it in `work`, then cuts the power: the process is killed
 /// and the core dropped, with nothing closed. Returns the tab id.
 async fn run_then_crash(home: &Path, work: &Path, create: serde_json::Value) -> String {
+    run_then_quit(home, work, create, Quit::Crash).await
+}
+
+/// How the first core goes: the power is cut, or the app quits.
+enum Quit {
+    Crash,
+    Clean,
+}
+
+/// `run_then_crash`, ending as `quit` says.
+async fn run_then_quit(home: &Path, work: &Path, create: serde_json::Value, quit: Quit) -> String {
     let first = state_in(home, "sleep");
     let app = router(first.clone());
     let res = app
@@ -158,8 +174,36 @@ async fn run_then_crash(home: &Path, work: &Path, create: serde_json::Value) -> 
         saved_tab(home, &tab).is_some_and(|saved| saved["harness"] == "claude")
     })
     .await;
-    if let Some(session) = first.remove_session(&tab) {
-        session.force_kill();
+    match quit {
+        Quit::Crash => {
+            if let Some(session) = first.remove_session(&tab) {
+                session.force_kill();
+            }
+        }
+        // A clean quit kills each session in place (`RunningCore::shutdown`): the row reads its exit, layout.json is
+        // written after it, and a hook of the killed harness that lands late changes nothing.
+        Quit::Clean => {
+            first.session(&tab).unwrap().force_kill();
+            until("the row reads the exit", || {
+                first
+                    .registry()
+                    .row(&tab)
+                    .is_some_and(|r| r.state != SessionState::Running)
+            })
+            .await;
+            let mut end = serde_json::json!({
+                "hook_event_name": "SessionEnd",
+                "session_id": SESSION,
+                "transcript_path": work.join(format!("{SESSION}.jsonl")).to_string_lossy(),
+                "cwd": work.to_string_lossy(),
+            });
+            end["reason"] = "other".into();
+            post_hook(&app, &tab, end).await;
+            // Time for a save the late hook would cause.
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert_eq!(saved_tab(home, &tab).unwrap()["harness"], "claude");
+            first.remove_session(&tab);
+        }
     }
     drop(app);
     drop(first);
@@ -247,4 +291,24 @@ async fn a_shell_tab_that_ran_the_harness_resumes_its_conversation_in_its_folder
         work.path().display()
     );
     assert_eq!(after["cwd"], user_home.path().to_string_lossy().as_ref(), "{after}");
+}
+
+/// (c) As (b), after a clean quit instead of a crash: the harness that ran is saved with the tab, a hook of the killed
+/// harness that lands after the exit doesn't take it away, and Resume brings it back in its folder (#410).
+#[tokio::test]
+async fn a_shell_tab_that_ran_the_harness_resumes_its_conversation_after_a_clean_quit() {
+    let home = tempfile::tempdir().unwrap();
+    let user_home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let create = serde_json::json!({
+        "cols": 80, "rows": 24, "profile_id": "shell", "cwd": user_home.path().to_string_lossy(),
+    });
+    let tab = run_then_quit(home.path(), work.path(), create, Quit::Clean).await;
+
+    let (screen, after) = resume_after_restart(home.path(), &tab).await;
+    assert!(
+        screen.contains(&format!("claude --resume {SESSION}")),
+        "Resume didn't run the harness's resume: {screen:?}"
+    );
+    assert_eq!(after["current_dir"], work.path().to_string_lossy().as_ref(), "{after}");
 }

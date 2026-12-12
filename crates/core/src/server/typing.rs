@@ -565,10 +565,26 @@ const NO_HARNESS_DIR: &str = "Its harness never said which folder it worked in, 
 /// where its conversation lives (the owner's ruling 17), never the launch folder. Refused when the harness never reported
 /// one, or when that folder is gone or can't be gone to (the side pane's guard, `folder_refusal`): never another folder.
 pub(super) async fn resume_line(st: &AppState, info: &SessionInfo) -> Result<String, Refusal> {
-    let dir = info
-        .agent
-        .as_deref()
-        .and_then(|agent| st.registry().harness_dir(&info.tab_id, agent))
+    // The conversation's own folder, as the history recorder keeps it (#410, the owner's ruling 48), for a harness whose
+    // conversations it keeps, an own agent's by its program's (the owner's ruling of 2026-12-11); else the folder the
+    // harness last reported, kept under the row's harness.
+    let recorded = {
+        let (st, info) = (st.clone(), info.clone());
+        tokio::task::spawn_blocking(move || {
+            info.agent
+                .as_deref()
+                .and_then(|agent| super::resume_plan::conversation_folder(&st, &info.tab_id, agent))
+        })
+        .await
+        .ok()
+        .flatten()
+    };
+    let dir = recorded
+        .or_else(|| {
+            info.agent
+                .as_deref()
+                .and_then(|agent| st.registry().harness_dir(&info.tab_id, agent))
+        })
         .ok_or_else(|| Refusal::Folder(NO_HARNESS_DIR.into()))?;
     // The folder came from a hook: it goes through the side pane's guard before a line goes to it.
     if let Some(reason) = super::history::folder_refusal(st, Some(&info.profile_id), &dir, "Resume").await {

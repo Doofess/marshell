@@ -5,7 +5,7 @@
 use super::AppState;
 use super::history::{Found, folder_refusal, gone, look_up};
 use super::sessions::{
-    Ask, Resume, cannot_resume, cannot_start_again, check_agent_installed, launch_mode, resolve_with, resume_session,
+    Ask, Resume, cannot_resume, cannot_start_again, check_agent_installed, resolve_with, resume_session,
     resume_session_blocking, start_folder,
 };
 use crate::agents::presets;
@@ -115,9 +115,11 @@ fn tab_plan(st: &AppState, info: &SessionInfo, purpose: Purpose, ask: Ask) -> Re
         return Err(reason);
     }
     let resume = resume_session(st, ask, &info.tab_id, Some(&agent))?;
+    // The conversation's own folder, as the history recorder keeps it (#410, the owner's ruling 48), else the launch one.
+    let cwd = super::resume_plan::conversation_folder(st, &info.tab_id, &agent).unwrap_or_else(|| info.cwd.clone());
     Ok(Plan {
         agent,
-        cwd: info.cwd.clone(),
+        cwd,
         mode: info.mode,
         profile_id: Some(info.profile_id.clone()),
         resume,
@@ -130,7 +132,7 @@ fn tab_plan(st: &AppState, info: &SessionInfo, purpose: Purpose, ask: Ask) -> Re
 /// it may ask the distro about a Linux link (ruling 3 of 2026-12-11 on #437).
 pub(super) fn tab_resume_words(st: &AppState, info: &SessionInfo) -> Result<(String, Vec<String>), String> {
     let plan = tab_plan(st, info, Purpose::Copy, Ask::Distro)?;
-    let words = resume_words(&st.agents(), &plan.agent, plan.mode, plan.resume.target())?;
+    let words = resume_words(&st.agents(), &plan.agent, plan.mode, plan.resume.target_in(&plan.cwd))?;
     Ok((program_word(st, &plan.agent), words))
 }
 
@@ -253,7 +255,8 @@ pub async fn tab_resume_command(
             Some(mode) => Some(mode),
             None => return (StatusCode::BAD_REQUEST, "A restart command needs a mode.").into_response(),
         },
-        CommandPurpose::Resume => launch_mode(info.elevated, info.agent.as_deref(), info.mode),
+        // The command Resume runs is its plan's (#410), the one `GET .../resume-plan` shows.
+        CommandPurpose::Resume => return resume_bar_command(&st, &info).await,
     };
     // The History index, the archive meta and the transcript are read from disk: off the async workers.
     let session = match resume_session_blocking(&st, COMMAND_ASKS, &tab, info.agent.as_deref()).await {
@@ -287,6 +290,35 @@ pub async fn tab_resume_command(
         Resume::Fresh => ResumeForm::Fresh,
     };
     Json(ResumeCommand { command, form }).into_response()
+}
+
+/// `?for=resume`: the harness's command Resume's plan starts (`resume_plan`), or why there is none (a plan that starts
+/// the shell has no command).
+async fn resume_bar_command(st: &AppState, info: &SessionInfo) -> Response {
+    use super::resume_plan::{Starts, plan_blocking, resolve_plan};
+    let plan = match plan_blocking(st, info, COMMAND_ASKS).await {
+        Ok(plan) => plan,
+        Err(reason) => return cannot_resume(reason),
+    };
+    let Starts::Harness { resume, .. } = &plan.starts else {
+        return cannot_resume(NO_AGENT);
+    };
+    let form = match resume {
+        Resume::Session(_) => ResumeForm::ById,
+        Resume::Last => ResumeForm::ContinueLast,
+        Resume::Fresh => ResumeForm::Fresh,
+    };
+    match resolve_plan(st, info, &plan).await {
+        Ok(run) => match run.bare_command() {
+            Some(command) => Json(ResumeCommand {
+                command: command.to_string(),
+                form,
+            })
+            .into_response(),
+            None => cannot_resume(NO_AGENT),
+        },
+        Err(err) => err.into_response(),
+    }
 }
 
 /// `GET /v1/history/{agent}/{session_id}/resume-command`.

@@ -359,3 +359,135 @@ async fn plan_of(app: &axum::Router, tab: &str) -> serde_json::Value {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
 }
+
+/// `POST /v1/sessions/{tab}/resume`: its status and body.
+async fn resume(app: &axum::Router, tab: &str) -> (StatusCode, serde_json::Value) {
+    let res = app
+        .clone()
+        .oneshot(
+            request("POST", &format!("/v1/sessions/{tab}/resume"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"cols":80,"rows":24}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = res.status();
+    (status, json_of(res).await)
+}
+
+async fn row(app: &axum::Router, tab: &str) -> serde_json::Value {
+    let res = app
+        .clone()
+        .oneshot(request("GET", "/v1/sessions").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    json_of(res).await["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["tab_id"] == tab)
+        .cloned()
+        .unwrap()
+}
+
+/// The conversation's folder is gone: the bar says so and offers the shell in the launch directory, and Resume starts
+/// that shell, never the harness anywhere else (#410).
+#[tokio::test]
+async fn a_conversation_whose_folder_is_gone_resumes_as_the_shell_in_the_launch_directory() {
+    let home = tempfile::tempdir().unwrap();
+    let claude_home = tempfile::tempdir().unwrap();
+    let launch = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let project = work.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    let st = state_in(home.path());
+    let app = router(st.clone());
+    let tab = open(&app, launch.path()).await;
+    let transcript = claude_transcript(claude_home.path(), &project);
+    names_harness(&st, &tab, "claude", CLAUDE_ID);
+    hook(&app, "claude", &tab, claude("SessionStart", &project, &transcript)).await;
+    until("the history index knows the conversation", || {
+        st.history().latest_for_tab_of(&tab, "claude").is_some()
+    })
+    .await;
+    st.session(&tab).unwrap().force_kill();
+    std::fs::remove_dir(&project).unwrap();
+
+    let plan = plan_of(&app, &tab).await;
+    let (status, body) = resume(&app, &tab).await;
+    let resumed = row(&app, &tab).await;
+    stop(&st, &tab);
+    assert_eq!(plan["start"]["kind"], "shell", "{plan}");
+    assert_eq!(plan["gone"], project.to_string_lossy().as_ref(), "{plan}");
+    assert_eq!(plan["directory"], launch.path().to_string_lossy().as_ref(), "{plan}");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        resumed["current_dir"],
+        launch.path().to_string_lossy().as_ref(),
+        "{resumed}"
+    );
+    assert!(resumed["harness"].is_null(), "{resumed}");
+}
+
+/// A reported directory is untrusted (ADR 0008): a shell tab whose last current directory is a network share is never
+/// started there, and its bar says why.
+#[tokio::test]
+async fn a_shell_whose_current_directory_is_a_network_share_is_never_started_there() {
+    let home = tempfile::tempdir().unwrap();
+    let launch = tempfile::tempdir().unwrap();
+    let st = state_in(home.path());
+    let app = router(st.clone());
+    let tab = open(&app, launch.path()).await;
+    let share = r"\\server.invalid\share\work";
+    let generation = st.registry().generation(&tab).unwrap();
+    st.registry().report_dir(&tab, generation, share);
+    until("the tab is in the share", || {
+        st.registry().current_dir(&tab).as_deref() == Some(share)
+    })
+    .await;
+    st.session(&tab).unwrap().force_kill();
+    until("the tab stopped", || {
+        st.registry()
+            .row(&tab)
+            .is_some_and(|r| r.state != marshell_protocol::api::SessionState::Running)
+    })
+    .await;
+
+    let plan = app
+        .clone()
+        .oneshot(
+            request("GET", &format!("/v1/sessions/{tab}/resume-plan"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let plan_status = plan.status();
+    let plan = json_of(plan).await;
+    let (status, body) = resume(&app, &tab).await;
+    let after = row(&app, &tab).await;
+    stop(&st, &tab);
+    assert_eq!(plan_status, StatusCode::CONFLICT, "{plan}");
+    assert!(plan["reason"].as_str().is_some_and(|r| r.contains("network")), "{plan}");
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_ne!(after["state"]["kind"], "running", "{after}");
+}
+
+/// The route sits behind the token, as every route does.
+#[tokio::test]
+async fn the_resume_plan_is_refused_without_the_bearer() {
+    let home = tempfile::tempdir().unwrap();
+    let app = router(state_in(home.path()));
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri("/v1/sessions/t1/resume-plan")
+                .header(header::HOST, format!("127.0.0.1:{PORT}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+}
