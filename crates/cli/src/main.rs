@@ -44,6 +44,7 @@ fn main() -> ExitCode {
             &env,
             &terminal,
             &text,
+            person(),
             &clipboard::copy_text,
             &mut stdout(),
             &mut stderr(),
@@ -77,6 +78,7 @@ fn main() -> ExitCode {
                 options,
                 &current,
                 tty,
+                person(),
                 &mut stdin().lock(),
                 &clipboard::copy_text,
                 &mut stdout(),
@@ -144,6 +146,11 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+/// Whether a person runs this at their own console, as `send` and `new --prompt` copy only for one (#464).
+fn person() -> bool {
+    send::run_by_a_person(stdin().is_terminal(), stdout().is_terminal())
 }
 
 fn exit(code: i32) -> ExitCode {

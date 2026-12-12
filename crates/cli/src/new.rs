@@ -2,7 +2,7 @@
 //! once the agent is ready. Marshell never presses Enter, so the person does that themselves.
 //!
 //! Where the core answers Copy for the prompt (Grok Build or Cursor CLI on Windows, #464), it goes to the clipboard as
-//! for `send`.
+//! for `send`, and as for `send` only when a person runs it at their own console.
 //!
 //! Exit codes: 0 started (and filled or copied), 1 refused, failed, or the app is closed and wasn't started.
 
@@ -60,6 +60,7 @@ pub fn run(
     options: Options,
     current_dir: &Path,
     stdin_is_tty: bool,
+    person: bool,
     ask: &mut dyn BufRead,
     copy: &dyn Fn(&str) -> Result<(), String>,
     out: &mut dyn Write,
@@ -96,7 +97,7 @@ pub fn run(
     };
     // The core holds the text back until the agent is ready, up to 30 s. A terminal that wasn't ready stays open.
     let sent = client.send(&created.tab_id, &prompt, true);
-    crate::send::report(id, &prompt, sent, copy, out, err)
+    crate::send::report(id, &prompt, sent, person, copy, out, err)
 }
 
 #[cfg(test)]
@@ -145,6 +146,7 @@ mod tests {
             &env,
             options,
             home.path(),
+            true,
             true,
             &mut std::io::empty(),
             &|_| panic!("nothing is copied"),
