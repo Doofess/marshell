@@ -19,7 +19,7 @@ import { runControl } from "../scripts/confirmScripts";
 import { afterReread, askOnRunFailure } from "../scripts/runRetry";
 import { ScriptsTrustDialog } from "../scripts/ScriptsTrustDialog";
 import { decideAs, release } from "../../lib/api/permissions";
-import { createSession, typeText } from "../../lib/api/elevated";
+import { createSession } from "../../lib/api/elevated";
 import { peek as peekScreen } from "../../lib/api/peek";
 import { decisionFor, laneEntries } from "../approval/fromCore";
 import { LiveCard, useCards, type Answer } from "../approval/LiveCard";
@@ -147,6 +147,7 @@ import { focusTarget, linkFocusSelector } from "../notifications/notificationLin
 import { terminalThemeOf, wtFont } from "../appearance/terminalSettings";
 import { changesFor, keepsOwnKeys, keyBlocked, markTasks, missingTask, paletteHidden, resolveTarget, reviewAgentName, reviewKeyDown, reviewTarget, taskRefresher, type ReviewTarget } from "../tasks/reviewOpen";
 import { ReviewSheet } from "../tasks/ReviewSheet";
+import { askAgentText } from "../tasks/reviewAsk";
 import { reviewApi } from "../tasks/reviewRun";
 import { jumpWords } from "../terminal/promptMarks";
 import { terminalFocusProps } from "../terminal/terminalFocus";
@@ -935,8 +936,8 @@ export function LiveApp() {
   const askAgent = (text: string) => {
     const r = reviewRef.current;
     if (!r) return;
-    const elevated = stateRef.current.infos.some((i) => i.tab_id === r.tabId && i.elevated);
-    typeText(r.tabId, text, elevated, () => sessions.input(r.endpoint, r.tabId, text)).then(
+    const info = stateRef.current.infos.find((i) => i.tab_id === r.tabId);
+    askAgentText(info, r.tabId, text, () => sessions.input(r.endpoint, r.tabId, text)).then(
       () => {
         pick(r.tabId);
         actions.focusTerminal();

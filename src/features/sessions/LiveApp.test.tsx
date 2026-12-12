@@ -1027,3 +1027,15 @@ describe("LiveApp: slice 6y's small faults", () => {
     expect(element).toContain("onHooksUndo={setHooksUndo}");
   });
 });
+
+describe("LiveApp: Ask <agent> to fix them", () => {
+  const source = readFileSync(join(__dirname, "LiveApp.tsx"), "utf8");
+  it("types through askAgentText with the tab's own row, so an administrator tab running a recognised harness is refused, and never through typeText", () => {
+    const start = source.indexOf("  const askAgent = ");
+    expect(start).toBeGreaterThan(-1);
+    const body = source.slice(start, source.indexOf("\n  };", start));
+    expect(body).toContain("askAgentText(info, r.tabId, text,");
+    expect(body).toContain("stateRef.current.infos.find((i) => i.tab_id === r.tabId)");
+    expect(source).not.toContain("typeText(");
+  });
+});
