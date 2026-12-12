@@ -1493,6 +1493,104 @@ fn bashs_accept_key_runs_only_the_armed_line_unchanged() {
     assert!(!sh.text().contains(&out), "{}", sh.text());
 }
 
+/// What `body` prints, run by bash with Marshell's script sourced first, outside any terminal: in a temp home, with no
+/// variable of Marshell's from the runner's own environment. `None` where bash isn't on this PC.
+fn bash_with_script(body: &str) -> Option<String> {
+    let bash = bash()?;
+    let home = tempfile::tempdir().unwrap();
+    let dir = shell::install(&home.path().join(".marshell")).unwrap();
+    let script = format!("{}/marshell.bash", dir.to_string_lossy().replace('\\', "/"));
+    let mut cmd = std::process::Command::new(bash);
+    cmd.args([
+        "--norc",
+        "--noprofile",
+        "-c",
+        &format!(". \"$1\"\n{body}"),
+        "bash",
+        &script,
+    ])
+    .env("HOME", home.path())
+    .env("USERPROFILE", home.path())
+    .env("HISTFILE", home.path().join(".bash_history_test"));
+    for name in [
+        "MARSHELL_SHELL_INTEGRATION",
+        "MARSHELL_NONCE",
+        "MARSHELL_NONCE_FD",
+        "MARSHELL_INPUT_FILE",
+        "MARSHELL_BASH_LOGIN",
+    ] {
+        cmd.env_remove(name);
+    }
+    let out = cmd.output().unwrap();
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// The owner's ruling 1 of 2026-12-12: `bind -X` prints a key's command as `"<key>" "<command>"` in bash 5.3 and as
+/// `"<key>": "<command>"` (readline's macro dumper) in 5.1 and 5.2, and Marshell reads both. Each line is read in its own
+/// section (`-X`, `-s`, `-p`), so a macro of the person's that types the text of Marshell's command, which `bind -s`
+/// prints in the 5.1 form, is never taken for Marshell's binding. The dumps are fixed text: this PC has bash 5.3 alone.
+#[test]
+fn bash_reads_both_forms_bind_x_prints() {
+    let own_53 = "@X\n\"\\e[20;6~\" \"__marshell_input_query\"\n\"\\e[21;6~\" \"__marshell_input_insert\"\n\
+                  \"\\e[33;6~\" \"__marshell_input_accept\"\n\"\\e[24;6~\" \"__marshell_input_abort\"\n\
+                  @s\n\"\\e[23;6~\": \"\\e[33;6~\\e[34;6~\"\n@p\n\"\\e[6~\": end-of-history\n\
+                  \"\\e[34;6~\": redraw-current-line\n\
+                  @X\n\"\\e[20;6~\" \"__marshell_input_vicmd\"\n\"\\e[34;6~\" \"__marshell_input_vicmd\"\n@s\n@p\n";
+    let own_52 = "@X\n\"\\e[20;6~\": \"__marshell_input_query\"\n\"\\e[21;6~\": \"__marshell_input_insert\"\n\
+                  \"\\e[33;6~\": \"__marshell_input_accept\"\n\"\\e[24;6~\": \"__marshell_input_abort\"\n\
+                  @s\n\"\\e[23;6~\": \"\\e[33;6~\\e[34;6~\"\n@p\n\"\\e[34;6~\": accept-line\n\
+                  @X\n\"\\e[23;6~\": \"__marshell_input_vicmd\"\n@s\n@p\n";
+    let mine_52 = "@X\n\"\\e[20;6~\": \"__marshell_input_query\"\n\"\\e[24;6~\": \"__mine F12\"\n@s\n@p\n";
+    let mine_53 = "@X\n\"\\e[24;6~\" \"__mine F12\"\n@s\n@p\n";
+    let macro_like_ours = "@X\n@s\n\"\\e[20;6~\": \"__marshell_input_query\"\n@p\n";
+    let function_like_ours = "@X\n@s\n@p\n\"\\e[21;6~\": kill-whole-line\n";
+    let longer_key = "@X\n\"\\e[20;6~x\" \"__mine\"\n@s\n@p\n";
+    let mut body = String::new();
+    for (name, dump) in [
+        ("own_53", own_53),
+        ("own_52", own_52),
+        ("mine_52", mine_52),
+        ("mine_53", mine_53),
+        ("macro_like_ours", macro_like_ours),
+        ("function_like_ours", function_like_ours),
+        ("longer_key", longer_key),
+    ] {
+        let quoted = dump.replace('\'', r"'\''");
+        body.push_str(&format!(
+            "__marshell_input_why=; __marshell_input_taken_in <<<'{quoted}'; echo \"{name}=$?:$__marshell_input_why\"\n"
+        ));
+    }
+    let Some(out) = bash_with_script(&body) else {
+        return skipped("bash");
+    };
+    for want in [
+        "own_53=0:",
+        "own_52=0:",
+        "mine_52=1:no-taken",
+        "mine_53=1:no-taken",
+        "macro_like_ours=1:no-taken",
+        "function_like_ours=1:no-taken",
+        "longer_key=1:no-taken",
+    ] {
+        assert!(out.lines().any(|l| l == want), "{want} in {out}");
+    }
+}
+
+/// The owner's ruling 1 of 2026-12-12: bash before 5.1 keeps one `bind -x` command per key for every keymap, so its vi
+/// command keymap's binding would replace the query in emacs mode. Marshell's keys need 5.1 or later.
+#[test]
+fn bashs_input_keys_need_bash_5_1() {
+    let body = "for v in '3 2' '4 4' '5 0' '5 1' '5 2' '5 3' '6 0'; do __marshell_input_new_enough $v && echo \"ok $v\" || echo \"old $v\"; done";
+    let Some(out) = bash_with_script(body) else {
+        return skipped("bash");
+    };
+    assert_eq!(
+        out.lines().collect::<Vec<_>>(),
+        ["old 3 2", "old 4 4", "old 5 0", "ok 5 1", "ok 5 2", "ok 5 3", "ok 6 0"],
+        "{out}"
+    );
+}
+
 /// Review Important 3 of stage 2, `no-pending`: the readiness check refuses while a line waits on the terminal unread.
 /// It runs here from a command line, while the person's `x` and Enter, typed during the `sleep`, wait on the terminal:
 /// on the key path readline reads ahead everything that came with the query key before it runs the handler (seen on

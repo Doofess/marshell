@@ -263,25 +263,46 @@ __marshell_input_vicmd() {
 # keymap to anything but Marshell's own binding, and 1 then. One command substitution, so one fork, and only in a
 # tab started with the toggle on. A key you bound that is a prefix of Marshell's isn't looked for.
 __marshell_input_taken() {
-    local binds line
-    binds=$(for m in emacs vi-insert vi-command; do bind -m "$m" -X; bind -m "$m" -s; bind -m "$m" -p; done 2>/dev/null)
+    local binds
+    binds=$(for m in emacs vi-insert vi-command; do
+        echo @X; bind -m "$m" -X; echo @s; bind -m "$m" -s; echo @p; bind -m "$m" -p
+    done 2>/dev/null)
+    __marshell_input_taken_in <<<"$binds"
+}
+
+# __marshell_input_taken's reading of what `bind` printed, from stdin: each of `bind -X`, `-s` and `-p` after its own
+# line, @X, @s or @p (no line `bind` prints starts with @). Each line is read in its own section: bash 5.1 and 5.2 print
+# a `bind -x` command as `"<key>": "<command>"`, the form `bind -s` prints a macro in, where 5.3 prints
+# `"<key>" "<command>"`, so a macro of yours that types the text of Marshell's command is never taken for its binding.
+__marshell_input_taken_in() {
+    local line section=
     while IFS= read -r line; do
         case $line in
+            @[Xsp]) section=${line#@}; continue ;;
             '"\e[20;6~'* | '"\e[21;6~'* | '"\e[23;6~'* | '"\e[24;6~'* | '"\e[33;6~'* | '"\e[34;6~'*) ;;
             *) continue ;;
         esac
-        case $line in
-            '"\e[20;6~" "__marshell_input_query"' | '"\e[21;6~" "__marshell_input_insert"') ;;
-            '"\e[33;6~" "__marshell_input_accept"' | '"\e[24;6~" "__marshell_input_abort"') ;;
-            '"\e[23;6~": "\e[33;6~\e[34;6~"' | '"\e[34;6~": redraw-current-line' | '"\e[34;6~": accept-line') ;;
-            '"\e['[23][0-4]';6~" "__marshell_input_vicmd"') ;;
+        case $section$line in
+            X'"\e[20;6~" "__marshell_input_query"' | X'"\e[20;6~": "__marshell_input_query"') ;;
+            X'"\e[21;6~" "__marshell_input_insert"' | X'"\e[21;6~": "__marshell_input_insert"') ;;
+            X'"\e[33;6~" "__marshell_input_accept"' | X'"\e[33;6~": "__marshell_input_accept"') ;;
+            X'"\e[24;6~" "__marshell_input_abort"' | X'"\e[24;6~": "__marshell_input_abort"') ;;
+            X'"\e['[23][0-4]';6~" "__marshell_input_vicmd"' | X'"\e['[23][0-4]';6~": "__marshell_input_vicmd"') ;;
+            s'"\e[23;6~": "\e[33;6~\e[34;6~"') ;;
+            p'"\e[34;6~": redraw-current-line' | p'"\e[34;6~": accept-line') ;;
             *)
                 __marshell_input_why=no-taken
                 return 1
                 ;;
         esac
-    done <<<"$binds"
+    done
     return 0
+}
+
+# Whether a bash of version <major> <minor> can hold Marshell's keys: 5.1 or later. Before 5.1, `bind -x` keeps one
+# command per key for every keymap, so the vi command keymap's binding would replace the query in emacs mode too.
+__marshell_input_new_enough() {
+    [ "$1" -gt 5 ] || { [ "$1" -eq 5 ] && [ "$2" -ge 1 ]; }
 }
 
 # Run at every prompt with a nonce, before its A: drops any armed line, binds the keys again where they are free or
@@ -295,8 +316,8 @@ __marshell_input_prompt() {
     __marshell_input_why=
     [ -n "$__marshell_input_file" ] || return 0
     local m k
-    # bash 4.3 brought `bind -X`, without which no prompt can tell whether a key is still Marshell's.
-    if [ "${BASH_VERSINFO[0]}" -lt 4 ] || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -lt 3 ]; }; then
+    # The owner's ruling 1 of 2026-12-12: bash 5.1 or later (`__marshell_input_new_enough`).
+    if ! __marshell_input_new_enough "${BASH_VERSINFO[0]}" "${BASH_VERSINFO[1]}"; then
         __marshell_input_why=no-oldbash
     elif [[ $- != *i* ]] || ! { [ -o emacs ] || [ -o vi ]; }; then
         __marshell_input_why=no-readline

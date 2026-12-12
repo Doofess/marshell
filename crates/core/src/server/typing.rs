@@ -193,9 +193,7 @@ fn reason_text(reason: &str) -> String {
         "no-readline" => "Something replaced the shell's line editor.".into(),
         "no-bind" => "Marshell's keys couldn't be bound in this shell.".into(),
         "no-bash3" => "This bash is older than 4.0, which has no way to take Marshell's line.".into(),
-        "no-oldbash" => {
-            "This bash is older than 4.3, which can't tell whether Marshell's keys are still its own.".into()
-        }
+        "no-oldbash" => "This bash is older than 5.1, the oldest bash Marshell types into.".into(),
         "no-promptvars" => "This bash has promptvars off, so Marshell can't tell a continuation line.".into(),
         "no-shadow" => "Your shell defines a function named builtin or cd.".into(),
         "no-cdspell" => "Your bash has cdspell on, which may change the folder Marshell goes to.".into(),
@@ -1185,6 +1183,11 @@ mod tests {
         }
         // Neither shell's name where both give it.
         assert!(!reason_text("no-taken").contains("PowerShell"));
+        // The owner's ruling 1 of 2026-12-12: the oldest bash Marshell types into is 5.1.
+        assert_eq!(
+            reason_text("no-oldbash"),
+            "This bash is older than 5.1, the oldest bash Marshell types into."
+        );
     }
 
     /// A word that is a path stays; a name is looked up, and one on no PATH is refused, never typed bare.
