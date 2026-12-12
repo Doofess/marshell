@@ -11,7 +11,7 @@
 //!   permission request, a question or a harness's own prompt), or running a harness;
 //! - the shell is at its own attested prompt (#434's nonce): the last change of what it does was an attested A; no
 //!   process the shell started still runs but its own start, which only Git Bash's launcher has, pinned by its pid and
-//!   creation time (`OwnStart`; the owner's
+//!   creation time, with the exact chain a launched harness's line leaves under it (`OwnStart`; the owner's
 //!   ruling 16: a lost C leaves a program run since at the prompt, and one left in the background, an `ssh.exe &` or a
 //!   `Start-Process -NoNewWindow` REPL, reads the same console input); no process its tree lost (its parent exited)
 //!   shares its console; and its processes can be read (never in a WSL tab: Windows sees only `wsl.exe`);
@@ -300,10 +300,21 @@ pub(crate) struct Tree {
 }
 
 /// Whether `process` is the shell's own start (`OwnStart`): a direct child of the shell with the pid and the creation
-/// time the core pinned at the shell's first attested mark. A pid reused since, or a process whose creation time can't
-/// be read, is not it; nor is anything where nothing was pinned.
+/// time the core pinned at the shell's first attested mark, or a step of the chain a launched harness's line left
+/// under it (`OwnStart::leftover`, the owner's ruling 1 of 2026-12-11), each under the step before. A pid reused since,
+/// or a process whose creation time can't be read, is not it; nor is anything where nothing was pinned.
 fn is_own_start(process: &Process, tree: &Tree, own: Option<OwnStart>) -> bool {
-    own.is_some_and(|own| process.pid == own.pid && process.parent == tree.root && process.started == Some(own.started))
+    let Some(own) = own else {
+        return false;
+    };
+    let mut chain = vec![(tree.root, own.pid, own.started)];
+    if let Some([(launcher, launcher_started), (shell, shell_started)]) = own.leftover {
+        chain.push((own.pid, launcher, launcher_started));
+        chain.push((launcher, shell, shell_started));
+    }
+    chain.iter().any(|&(parent, pid, started)| {
+        process.pid == pid && process.parent == parent && process.started == Some(started)
+    })
 }
 
 /// The shells whose program file may run a tab Marshell types into, by the name `detect::program_name` gives it: the
@@ -902,6 +913,7 @@ mod tests {
         let own = OwnStart {
             pid: 8,
             started: at(10),
+            leftover: None,
         };
         let pinned = PromptReading {
             own_start: Some(own),
@@ -951,6 +963,47 @@ mod tests {
             check_shell(&reading(true), Some(&bash(&[real])), &no_ssh),
             Err(Refusal::Started)
         );
+    }
+
+    /// The owner's ruling 1 of 2026-12-11: the Git Bash a launched harness left passes as the chain pinned below its own
+    /// start (`OwnStart::leftover`), each step by pid, creation time and the parent before it, and nothing else does: a
+    /// program the shell at the prompt started, a step whose pid was reused, or a step under another parent.
+    #[test]
+    fn git_bashs_leftover_chain_passes_only_as_pinned() {
+        let pinned = PromptReading {
+            own_start: Some(OwnStart {
+                pid: 8,
+                started: at(10),
+                leftover: Some([(9, at(11)), (10, at(12))]),
+            }),
+            ..reading(true)
+        };
+        let step = |pid, parent, started| Process {
+            parent,
+            ..process(pid, "bash", Some(at(started)))
+        };
+        let chain = [step(8, 1, 10), step(9, 8, 11), step(10, 9, 12)];
+        let tree = |processes: &[Process]| Tree {
+            root_program: "bash".into(),
+            ..shell_of(processes)
+        };
+        assert_eq!(check_shell(&pinned, Some(&tree(&chain)), &no_ssh), Ok(()));
+        let mut started = chain.to_vec();
+        started.push(Process {
+            parent: 10,
+            ..process(11, "python", Some(at(13)))
+        });
+        let mut reused = chain.to_vec();
+        reused[2].started = Some(at(14));
+        let mut moved = chain.to_vec();
+        moved[2].parent = 8;
+        for (what, processes) in [("started", started), ("reused", reused), ("moved", moved)] {
+            assert_eq!(
+                check_shell(&pinned, Some(&tree(&processes)), &no_ssh),
+                Err(Refusal::Started),
+                "{what}"
+            );
+        }
     }
 
     /// Review finding 2 of #411: a WSL tab's tree is only `wsl.exe` to Windows, however empty it looks.

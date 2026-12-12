@@ -1248,17 +1248,14 @@ fn bashs_resume_line_runs_in_git_bash_past_its_shadows() {
     assert!(!after.contains("SHADOW"), "a shadow ran: {after}");
 }
 
-/// #450 stage 2, for the owner: Resume in the Git Bash a launched harness left. Today it refuses "A program runs in the
-/// tab": after the harness, `shell::integrate_after` execs the shell from the `-c` one, and Cygwin's exec leaves each
-/// one waiting under the next, so the tree read on this PC (2026-12-11) is the launcher `bin\bash.exe` (the root) →
-/// `usr\bin\bash.exe -c …` (the pinned own start) → `bin\bash.exe --init-file marshell.bash -i` →
-/// `usr\bin\bash.exe --init-file marshell.bash -i`, the shell at the prompt. The pin takes the root's direct child
-/// alone (the owner's ruling 16), so the two below it refuse. Ways out, for the owner: pin that straight chain of one
-/// install's launcher and its `usr\bin\bash.exe`, or run the launch's line inside the interactive shell, as PowerShell's
-/// does, so the shell at the prompt is the launcher's own child.
+/// #450 stage 2: Resume in the Git Bash a launched harness left. After the harness, `shell::integrate_after` execs the
+/// shell from the `-c` one, and Cygwin's exec leaves each one waiting under the next, so the tree read on this PC
+/// (2026-12-11) is the launcher `bin\bash.exe` (the root) → `usr\bin\bash.exe -c …` (the pinned own start) →
+/// `bin\bash.exe --init-file marshell.bash -i` → `usr\bin\bash.exe --init-file marshell.bash -i`, the shell at the
+/// prompt. The owner's ruling 1 of 2026-12-11 accepts exactly that chain (`OwnStart::leftover`). The person's lines went
+/// to the harness, before the leftover shell's prompt, so nothing was typed since it.
 #[cfg(windows)]
 #[test]
-#[ignore = "#450: the owner rules on Git Bash's leftover shell after a launch"]
 fn bashs_resume_line_runs_in_the_git_bash_a_harness_left() {
     let harness = env!("CARGO_BIN_EXE_fake-agent");
     let launch = format!("'{}' echo", harness.replace('\\', "/"));

@@ -101,6 +101,11 @@ pub struct PromptReading {
 pub struct OwnStart {
     pub pid: u32,
     pub started: SystemTime,
+    /// Where the own start is a launched harness's line (`usr\bin\bash.exe -c …`, `shell::integrate_after`), the two
+    /// processes its `exec` of the leftover shell left under it, each the only child of the one before, by pid and
+    /// creation time: `bin\bash.exe --init-file … -i`, then `usr\bin\bash.exe --init-file … -i`, the shell at the prompt
+    /// (the owner's ruling 1 of 2026-12-11; `own_start_in`).
+    pub leftover: Option<[(u32, SystemTime); 2]>,
 }
 
 /// The shell's processes as the guarded write reads them (`Session::shell_tree`, #411).
@@ -1167,7 +1172,13 @@ impl Session {
 
     fn find_own_start(&self) -> Option<OwnStart> {
         let root = self.pid?;
-        own_start_of(root, super::image_path(root), || self.shell_tree(), super::image_path)
+        own_start_of(
+            root,
+            super::image_path(root),
+            || self.shell_tree(),
+            super::image_path,
+            super::process_argv,
+        )
     }
 
     /// The shell's program and every process it started, and every process those started, each with its parent and when
@@ -1444,21 +1455,25 @@ fn own_start_of(
     root_image: Option<PathBuf>,
     read_tree: impl FnOnce() -> Option<ShellTree>,
     image_of: impl Fn(u32) -> Option<PathBuf>,
+    argv_of: impl Fn(u32) -> Option<Vec<String>>,
 ) -> Option<OwnStart> {
     let root_image = root_image?;
     git_bash_install(&root_image)?;
-    own_start_in(root, &root_image, &read_tree()?, image_of)
+    own_start_in(root, &root_image, &read_tree()?, image_of, argv_of)
 }
 
 /// The shell's own start in `tree` (`OwnStart`), where the shell `root` runs `root_image`, with each process's program
-/// file read by `image_of`: Git Bash's launcher alone has one (review Minor 1 of #450's stage 1 fix round), so any
-/// other shell, PowerShell among them, pins nothing and a child of its own name still refuses (the owner's ruling 16).
-/// It is the only direct child that runs `usr\bin\bash.exe` of the launcher's own install (`starts_git_bash`).
+/// file read by `image_of` and its command line by `argv_of`: Git Bash's launcher alone has one (review Minor 1 of
+/// #450's stage 1 fix round), so any other shell, PowerShell among them, pins nothing and a child of its own name still
+/// refuses (the owner's ruling 16). It is the only direct child that runs `usr\bin\bash.exe` of the launcher's own
+/// install (`starts_git_bash`), with the chain a launched harness's line leaves under it, if it is exactly that
+/// (`leftover_chain`).
 fn own_start_in(
     root: u32,
     root_image: &Path,
     tree: &ShellTree,
     image_of: impl Fn(u32) -> Option<PathBuf>,
+    argv_of: impl Fn(u32) -> Option<Vec<String>>,
 ) -> Option<OwnStart> {
     git_bash_install(root_image)?;
     let program = crate::profiles::detect::program_name;
@@ -1474,7 +1489,54 @@ fn own_start_in(
     Some(OwnStart {
         pid: found.pid,
         started: found.started?,
+        leftover: leftover_chain(found.pid, root_image, tree, &image_of, &argv_of),
     })
+}
+
+/// The owner's ruling 1 of 2026-12-11: below the own start `own`, the chain a launched harness's line leaves when it
+/// `exec`s the leftover shell (`shell::integrate_after`), which Cygwin's exec keeps as one waiting process under the
+/// next. Only exactly this, each step the only child of the one before and its image of the launcher's install:
+/// - `own` runs a `-c` line, after only Git Bash's login and interactive flags: a plain tab's own start runs
+///   `--init-file … -i`, so a Git Bash its rc started before the first prompt is never pinned;
+/// - then the launcher `bin\bash.exe --init-file … -i`;
+/// - then `usr\bin\bash.exe --init-file … -i`, the shell at the prompt.
+///
+/// `None` for anything else, a command line that can't be read included: what runs below the own start then refuses.
+fn leftover_chain(
+    own: u32,
+    root_image: &Path,
+    tree: &ShellTree,
+    image_of: &dyn Fn(u32) -> Option<PathBuf>,
+    argv_of: &dyn Fn(u32) -> Option<Vec<String>>,
+) -> Option<[(u32, SystemTime); 2]> {
+    let install = git_bash_install(root_image)?;
+    let only_child = |parent: u32| {
+        let mut children = tree.processes.iter().filter(|p| p.parent == parent);
+        let child = children.next()?;
+        children.next().is_none().then_some(child)
+    };
+    let shell_at_prompt =
+        |pid: u32| argv_of(pid).is_some_and(|argv| argv.len() == 4 && argv[1] == "--init-file" && argv[3] == "-i");
+    let runs_a_line = argv_of(own).is_some_and(|argv| {
+        argv.iter().skip(1).position(|a| a == "-c").is_some_and(|at| {
+            argv[1..=at]
+                .iter()
+                .all(|a| matches!(a.as_str(), "-l" | "--login" | "-i"))
+        })
+    });
+    if !runs_a_line {
+        return None;
+    }
+    let launcher = only_child(own)?;
+    let launcher_install = image_of(launcher.pid).and_then(|image| git_bash_install(&image));
+    if launcher_install.as_deref() != Some(install.as_str()) || !shell_at_prompt(launcher.pid) {
+        return None;
+    }
+    let shell = only_child(launcher.pid)?;
+    if !image_of(shell.pid).is_some_and(|image| starts_git_bash(root_image, &image)) || !shell_at_prompt(shell.pid) {
+        return None;
+    }
+    Some([(launcher.pid, launcher.started?), (shell.pid, shell.started?)])
 }
 
 /// The install folder of Git Bash's launcher, `<install>\bin\bash.exe`, lowercased, or `None` for any other program.
@@ -2153,6 +2215,7 @@ mod tests {
         let first = OwnStart {
             pid: 8,
             started: SystemTime::UNIX_EPOCH,
+            leftover: None,
         };
         s.pin_own_start_with(|| None);
         s.pin_own_start_with(|| Some(first));
@@ -2192,11 +2255,12 @@ mod tests {
                 &root.file_name().unwrap().to_string_lossy(),
                 &child.file_name().unwrap().to_string_lossy(),
             );
-            own_start_in(ROOT, &root, &names, image)
+            own_start_in(ROOT, &root, &names, image, |_| None)
         };
         let own = Some(OwnStart {
             pid: 8,
             started: SystemTime::UNIX_EPOCH,
+            leftover: None,
         });
         assert_eq!(
             pin(
@@ -2227,6 +2291,123 @@ mod tests {
             ),
         ] {
             assert_eq!(pin(root, child), None, "{root} -> {child}");
+        }
+    }
+
+    /// The owner's ruling 1 of 2026-12-11: the Git Bash a launched harness leaves is the launcher `bin\bash.exe`, then
+    /// `usr\bin\bash.exe -c …` (the own start), then `bin\bash.exe --init-file … -i`, then `usr\bin\bash.exe --init-file
+    /// … -i` at the prompt, Cygwin's exec leaving each one waiting under the next. That exact chain is pinned below the
+    /// own start, only where every step's image is of the launcher's install and each step has exactly one child. The
+    /// own start's `-c` tells it from a plain tab where something started a Git Bash of its own before the first prompt.
+    #[test]
+    fn git_bashs_leftover_chain_after_a_launch_is_pinned_only_as_ruled() {
+        const GIT: &str = r"C:\Program Files\Git";
+        let (bin, usr) = (format!(r"{GIT}\bin\bash.exe"), format!(r"{GIT}\usr\bin\bash.exe"));
+        let at = |s: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(s);
+        let leftover = |own: Vec<&str>| {
+            let own: Vec<String> = own.into_iter().map(String::from).collect();
+            vec![
+                (8, 1, usr.clone(), Some(own)),
+                (
+                    9,
+                    8,
+                    bin.clone(),
+                    Some(vec![
+                        bin.clone(),
+                        "--init-file".into(),
+                        "/c/m/marshell.bash".into(),
+                        "-i".into(),
+                    ]),
+                ),
+                (
+                    10,
+                    9,
+                    usr.clone(),
+                    Some(vec![
+                        usr.clone(),
+                        "--init-file".into(),
+                        "/c/m/marshell.bash".into(),
+                        "-i".into(),
+                    ]),
+                ),
+            ]
+        };
+        type Row = (u32, u32, String, Option<Vec<String>>);
+        let pin = |rows: &[Row]| {
+            let tree = ShellTree {
+                root_exe: "bash.exe".into(),
+                root_started: None,
+                processes: rows
+                    .iter()
+                    .map(|(pid, parent, image, _)| TreeProcess {
+                        pid: *pid,
+                        parent: *parent,
+                        exe: Path::new(image).file_name().unwrap().to_string_lossy().into_owned(),
+                        started: Some(at(u64::from(*pid))),
+                    })
+                    .collect(),
+                others_on_console: Some(0),
+            };
+            let row = |pid: u32| rows.iter().find(|r| r.0 == pid);
+            own_start_in(
+                1,
+                Path::new(&bin),
+                &tree,
+                |pid| row(pid).map(|r| PathBuf::from(&r.2)),
+                |pid| row(pid).and_then(|r| r.3.clone()),
+            )
+        };
+        let launched = leftover(vec![&usr, "-l", "-c", "claude; exec bash"]);
+        assert_eq!(
+            pin(&launched),
+            Some(OwnStart {
+                pid: 8,
+                started: at(8),
+                leftover: Some([(9, at(9)), (10, at(10))]),
+            })
+        );
+        let own_alone = Some(OwnStart {
+            pid: 8,
+            started: at(8),
+            leftover: None,
+        });
+        // A plain tab: its own start alone, at its prompt.
+        assert_eq!(pin(&launched[..1]), own_alone);
+        let mut cases: Vec<(&str, Vec<Row>)> = Vec::new();
+        cases.push((
+            "a plain tab's own start, which something gave a Git Bash of its own",
+            leftover(vec![&usr, "--init-file", "/c/m/marshell.bash", "-i"]),
+        ));
+        let mut other = launched.clone();
+        other[1].2 = r"D:\other\Git\bin\bash.exe".into();
+        cases.push(("the third step of another install", other));
+        let mut other = launched.clone();
+        other[2].2 = r"D:\other\Git\usr\bin\bash.exe".into();
+        cases.push(("the fourth step of another install", other));
+        let mut swapped = launched.clone();
+        swapped[1].2 = usr.clone();
+        cases.push(("the third step's usr\\bin bash", swapped));
+        let mut two = launched.clone();
+        two.push((11, 8, usr.clone(), Some(vec![usr.clone()])));
+        cases.push(("the own start with two children", two));
+        let mut two = launched.clone();
+        two.push((11, 9, usr.clone(), Some(vec![usr.clone()])));
+        cases.push(("the third step with two children", two));
+        let mut args = launched.clone();
+        args[1].3 = Some(vec![bin.clone()]);
+        cases.push(("the third step with no --init-file", args));
+        let mut args = launched.clone();
+        args[2].3 = Some(vec![usr.clone(), "--init-file".into(), "x".into(), "-c".into()]);
+        cases.push(("the fourth step not interactive", args));
+        let mut unread = launched.clone();
+        unread[0].3 = None;
+        cases.push(("the own start's argv unread", unread));
+        let mut unread = launched.clone();
+        unread[2].3 = None;
+        cases.push(("the fourth step's argv unread", unread));
+        cases.push(("the chain cut short", launched[..2].to_vec()));
+        for (what, rows) in cases {
+            assert_eq!(pin(&rows), own_alone, "{what}");
         }
     }
 
@@ -2478,15 +2659,15 @@ mod tests {
     fn only_git_bashs_launcher_reads_the_process_list_for_its_own_start() {
         let pwsh = PathBuf::from(r"C:\Program Files\PowerShell\7\pwsh.exe");
         let never = || -> Option<ShellTree> { panic!("the process list was read for pwsh") };
-        assert_eq!(own_start_of(1, Some(pwsh), never, |_| None), None);
-        assert_eq!(own_start_of(1, None, never, |_| None), None);
+        assert_eq!(own_start_of(1, Some(pwsh), never, |_| None, |_| None), None);
+        assert_eq!(own_start_of(1, None, never, |_| None, |_| None), None);
         let bash = PathBuf::from(r"C:\Program Files\Git\bin\bash.exe");
         let read = std::cell::Cell::new(false);
         let tree = || {
             read.set(true);
             None
         };
-        assert_eq!(own_start_of(1, Some(bash), tree, |_| None), None);
+        assert_eq!(own_start_of(1, Some(bash), tree, |_| None, |_| None), None);
         assert!(read.get(), "Git Bash's launcher reads it");
     }
 
