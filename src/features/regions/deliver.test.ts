@@ -18,6 +18,10 @@ describe("region delivery", () => {
     expect(noticeFor("paste", "billing")).toBe("Added the region to billing.");
     expect(noticeFor("clipboard", "pwsh 2")).toBe("pwsh 2 has no prompt line, so the region is on the clipboard.");
   });
+  it("copies when the core would: a recognised harness in front of an agent's prompt line is copied to, not pasted into", () => {
+    expect(deliveryFor(agentRow("billing"), true)).toEqual({ name: "billing", via: "clipboard" });
+    expect(deliveryFor(agentRow("billing"), false)).toEqual({ name: "billing", via: "paste" });
+  });
   it("refuses a paused session before anything is saved", () => {
     expect(deliveryFor(rowWithStatus("paused", "migration"))).toEqual({ name: "migration", refused: "migration is paused." });
   });

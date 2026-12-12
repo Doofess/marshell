@@ -1,6 +1,24 @@
 import { describe, expect, it } from "vitest";
 import { ADDRESS_BOX } from "../browser/address";
-import { APP_KEYS_BOX, keepsOwnKeys } from "./reviewOpen";
+import type { SessionInfo } from "../../generated/SessionInfo";
+import { APP_KEYS_BOX, keepsOwnKeys, reviewAgentName } from "./reviewOpen";
+
+const tab = (patch: Partial<SessionInfo>) => ({ tab_id: "t1", name: "one", agent: null, profile_id: "p", cwd: "C:\\dev\\app", project: "C:\\dev\\app", state: { kind: "running" }, ...patch }) as unknown as SessionInfo;
+
+describe("reviewAgentName", () => {
+  it("names the harness running now, so a shell with Claude Code typed in front is asked, as the core would accept", () => {
+    expect(reviewAgentName(tab({ harness: "claude" }))).toBe("Claude Code");
+  });
+  it("names no one for a launched agent that is back at its shell, a plain shell, an ended tab or no tab", () => {
+    expect(reviewAgentName(tab({ agent: "claude" }))).toBeNull();
+    expect(reviewAgentName(tab({}))).toBeNull();
+    expect(reviewAgentName(tab({ harness: "claude", state: { kind: "ended" } }))).toBeNull();
+    expect(reviewAgentName(undefined)).toBeNull();
+  });
+  it("names no one for a recognised harness, which the core is copied to and never typed into", () => {
+    expect(reviewAgentName(tab({ agent: "aider", harness: "aider" }))).toBeNull();
+  });
+});
 
 const box = (tagName: string, ...classes: string[]) => ({ tagName, classList: { contains: (c: string) => classes.includes(c) } });
 

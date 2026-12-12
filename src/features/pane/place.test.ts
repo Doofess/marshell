@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SessionInfo } from "../../generated/SessionInfo";
-import { currentDirOf, placeKeyOf, sshNameOf, typedAgentOf } from "./place";
+import { copiesOnlyOf, currentDirOf, placeKeyOf, placeMoved, sshNameOf, typedAgentOf } from "./place";
 
 const info = (patch: Partial<SessionInfo> = {}): SessionInfo =>
   ({ tab_id: "t1", name: "one", agent: null, profile_id: "p", cwd: "C:\\dev\\app", project: "C:\\dev\\app", subfolder: "", state: { kind: "running" }, ...patch }) as unknown as SessionInfo;
@@ -42,6 +42,36 @@ describe("placeKeyOf", () => {
   });
   it("is null with no tab", () => {
     expect(placeKeyOf(undefined)).toBeNull();
+  });
+});
+
+describe("placeMoved", () => {
+  it("is true when a tab seen before is now in another place, and records the place", () => {
+    const seen = new Map<string, string | null>();
+    expect(placeMoved(seen, "t1", "dir:C:\\a")).toBe(false);
+    expect(placeMoved(seen, "t1", "dir:C:\\a")).toBe(false);
+    expect(placeMoved(seen, "t1", "dir:C:\\b")).toBe(true);
+    expect(placeMoved(seen, "t1", "dir:C:\\b")).toBe(false);
+  });
+  it("keeps each tab's place apart, so focusing another tab moves nothing", () => {
+    const seen = new Map<string, string | null>();
+    placeMoved(seen, "t1", "dir:C:\\a");
+    expect(placeMoved(seen, "t2", "dir:C:\\b")).toBe(false);
+    expect(placeMoved(seen, "t1", "dir:C:\\a")).toBe(false);
+  });
+});
+
+describe("copiesOnlyOf", () => {
+  it("is true while a recognised harness is in front, which the core answers with a copy and never types into", () => {
+    expect(copiesOnlyOf(info({ harness: "aider" }))).toBe(true);
+    // A launched Claude Code tab with a recognised harness started inside it.
+    expect(copiesOnlyOf(info({ agent: "claude", harness: "grok" }))).toBe(true);
+  });
+  it("is false for a typed harness, a plain shell, a tab launched as an agent that is back at its shell, and no tab", () => {
+    expect(copiesOnlyOf(info({ harness: "claude" }))).toBe(false);
+    expect(copiesOnlyOf(info())).toBe(false);
+    expect(copiesOnlyOf(info({ agent: "claude" }))).toBe(false);
+    expect(copiesOnlyOf(undefined)).toBe(false);
   });
 });
 

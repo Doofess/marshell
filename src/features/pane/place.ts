@@ -28,6 +28,19 @@ export function placeKeyOf(info: SessionInfo | undefined): string | null {
   return info.ssh === undefined ? `dir:${currentDirOf(info)}` : `ssh:${sshNameOf(info.ssh)}`;
 }
 
+/** Records `key` as the tab's place in `seen` and says whether the tab was seen before in another one: what a cache keyed by the tab must forget. */
+export function placeMoved(seen: Map<string, string | null>, tab: string, key: string | null): boolean {
+  const had = seen.has(tab);
+  const before = seen.get(tab);
+  seen.set(tab, key);
+  return had && before !== key;
+}
+
+/** Whether the tab has a recognised harness in front now: the core copies to it and types nothing (paste, review, comments, GitHub's ask). */
+export function copiesOnlyOf(info: SessionInfo | undefined): boolean {
+  return info !== undefined && info.state.kind === "running" && info.harness != null && isRecognised(info.harness);
+}
+
 /**
  * The harness a tab runs now that takes typed text, or null. It reads `SessionInfo.harness`, which is what the core's review,
  * comments, GitHub and paste routes judge, and never `agent`, which only says what the tab was launched as. A tab that is

@@ -3,6 +3,7 @@ import type { TreeAsk } from "../../generated/TreeAsk";
 import type { TreeDir } from "../../generated/TreeDir";
 import type { TreeEntry } from "../../generated/TreeEntry";
 import type { TreeReply } from "../../generated/TreeReply";
+import type { NoFolder } from "./noFolder";
 import { type Listing, visibleRows } from "./treeModel";
 import { applyReply, createTreeEngine, initialData, nextAsks, schedule, TREE_FULL_MS, TREE_POLL_MS, type TreeSource } from "./useTree";
 
@@ -227,7 +228,7 @@ describe("applyReply", () => {
 });
 
 describe("the engine", () => {
-  type Pending = { asks: TreeAsk[]; resolve(r: TreeReply | "no-folder"): void; reject(e: unknown): void };
+  type Pending = { asks: TreeAsk[]; resolve(r: TreeReply | NoFolder): void; reject(e: unknown): void };
   let pending: Pending[];
   let inFlight: number;
   let maxInFlight: number;

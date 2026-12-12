@@ -38,6 +38,8 @@ import { CAPTURE_CANCELLED_NOTICE, CAPTURE_WAIT_NOTICE, cancelCapture, captureFa
 import { deliveryTo, type DropTarget } from "../drop/dropTarget";
 import { useFileDrop } from "../drop/useFileDrop";
 import { statFile } from "../preview/previewApi";
+import { forgetFileList } from "../preview/quickFiles";
+import { copiesOnlyOf, placeKeyOf, placeMoved, typedAgentOf } from "../pane/place";
 import { inMenu } from "../../components/ContextMenu/menuKeys";
 import { canPeek, focusAfterMenu, menuFacts, modeOfItem, runResumeItem } from "./sessionMenuRun";
 import { ContextMenu } from "../../components/ContextMenu/ContextMenu";
@@ -617,6 +619,12 @@ export function LiveApp() {
   }, [rows, heldRow]);
   const focusedRow = rows.find((r) => r.id === focusedId);
   const focusedInfo = infos.find((i) => i.tab_id === focusedId);
+  // The focused tab's file list (the palette's quick open) was read for the place it was in: when the core says the tab moved, it is read again.
+  const placeSeen = useRef(new Map<string, string | null>());
+  const focusedPlace = placeKeyOf(focusedInfo);
+  useEffect(() => {
+    if (focusedId !== undefined && placeMoved(placeSeen.current, focusedId, focusedPlace)) forgetFileList(focusedId);
+  }, [focusedId, focusedPlace]);
   const resumable = focusedRow !== undefined && offersResume(focusedRow, focusedInfo);
 
   // The core's tasks (worktrees). A session whose folder is a task's is a task: its row says so and offers its review. Asked on start
@@ -943,7 +951,7 @@ export function LiveApp() {
     const { rows: current } = stateRef.current;
     const o = ownerRef.current;
     const id = o.tabId;
-    const target = ep && id ? (o.shell ? SHELL_DELIVERY : deliveryFor(current.find((x) => x.id === id) ?? null)) : null;
+    const target = ep && id ? (o.shell ? SHELL_DELIVERY : deliveryFor(current.find((x) => x.id === id) ?? null, copiesOnlyOf(stateRef.current.infos.find((i) => i.tab_id === id)))) : null;
     if (!ep || !id || !target) throw new Error(o.shell ? SHELL_STARTING : "No terminal to add it to.");
     if ("refused" in target) throw new Error(target.refused);
     const text = regionText(r.label, r.comment);
@@ -1461,7 +1469,7 @@ export function LiveApp() {
     return result;
   };
   const reviewChanges = async (session: string, agent: string | null, base: string | null): Promise<void> => {
-    const delivery = deliveryFor(stateRef.current.rows.find((r) => r.id === session) ?? null);
+    const delivery = deliveryFor(stateRef.current.rows.find((r) => r.id === session) ?? null, copiesOnlyOf(stateRef.current.infos.find((i) => i.tab_id === session)));
     if (delivery === null) return announce("No terminal to ask.");
     if ("refused" in delivery) return announce(`${delivery.refused.replace(/\.$/, "")}, so nothing was typed.`);
     const result = await runReview({ name: delivery.name, base, command: reviewCommandOf(agent), ask: (b) => askReview(session, b) });
@@ -2596,7 +2604,12 @@ export function LiveApp() {
   const paneTabs = tabsOf(view.pane, owner.key);
   const paneProjectNow = owner.shell ? panelTab?.cwd ?? "" : focusedRow?.projectKey ?? "";
   // Where a region marked in the pane goes: the shell panel (through the clipboard) or the focused session.
-  const regionTarget = owner.shell ? SHELL_DELIVERY : deliveryFor(focusedRow ?? null);
+  const regionTarget = owner.shell ? SHELL_DELIVERY : deliveryFor(focusedRow ?? null, copiesOnlyOf(focusedInfo));
+  // What the side pane reads again on: where the core says the pane's tab is now. The shell panel's terminal is not in the list, so it has none.
+  const ownerInfo = infos.find((i) => i.tab_id === owner.tabId);
+  const ownerPlace = placeKeyOf(ownerInfo);
+  // The harness the core would type a request into: the one running in the focused tab now, never the one the tab was launched as.
+  const typedAgent = owner.shell ? null : typedAgentOf(focusedInfo);
   // The side pane draws whether or not the session has a tab: a session with the file tree and no tab still draws the Files panel.
   const paneRecent = recentFor(view.pane, paneProjectNow, owner.key);
   const openFromPane = () => {
@@ -2634,8 +2647,9 @@ export function LiveApp() {
             <ChangesPanel
               key={owner.tabId}
               session={owner.tabId}
-              agent={owner.shell ? null : focusedInfo?.agent ?? null}
-              agentName={!owner.shell && focusedInfo?.agent ? agentLabel(focusedInfo.agent) : "the shell"}
+              place={ownerPlace}
+              agent={typedAgent}
+              agentName={typedAgent !== null ? agentLabel(typedAgent) : "the shell"}
               shown={panelsOn.includes("changes")}
               drafts={paneTabs.changes}
               onDrafts={(drafts) => paneDispatch({ type: "drafts", session: owner.key, drafts })}
@@ -2645,7 +2659,7 @@ export function LiveApp() {
               via={regionTarget !== null && "via" in regionTarget ? regionTarget.via : "paste"}
               note={owner.shell ? SHELL_CHANGES_NOTE : undefined}
               onSend={(text, count, left) => sendComments(owner.tabId!, regionTarget, text, count, left)}
-              onReview={(base) => void reviewChanges(owner.tabId!, focusedInfo?.agent ?? null, base)}
+              onReview={(base) => void reviewChanges(owner.tabId!, typedAgent, base)}
               sessionName={owner.shell ? SHELL_DELIVERY.name : focusedRow?.name}
               onTyped={() => (owner.shell ? toOwnerTerminal() : focusDelivered(owner.tabId!, { name: focusedRow?.name ?? "" }))}
               announce={announce}
@@ -2780,6 +2794,7 @@ export function LiveApp() {
             key={owner.tabId}
             ref={filesPanel}
             session={owner.tabId}
+            place={ownerPlace}
             saved={paneTabs.tree}
             treeView={view.pane.tree ?? { hidden: false, width: null }}
             position={filesSettings?.tree_position ?? FILES_DEFAULTS.tree_position}
