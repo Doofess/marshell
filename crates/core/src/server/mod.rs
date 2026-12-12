@@ -37,6 +37,7 @@ mod projects;
 mod pty_ws;
 mod references;
 pub(crate) mod reports;
+mod resume_plan;
 mod save;
 mod screenshots;
 mod scripts;
@@ -1683,14 +1684,17 @@ impl Trusted {
             .map_err(sessions::Refusal::into_text)
     }
 
-    /// Resumes an ended administrator row, in Manual for an agent.
+    /// Resumes an ended administrator row, in Manual for an agent. `shown` is what its Resume bar showed: the click
+    /// refuses when the plan changed since (the owner's ruling 17 on #410), and starts the plan as it is without it.
     pub async fn resume(
         &self,
         tab: &str,
         cols: u16,
         rows: u16,
+        shown: Option<marshell_protocol::api::ResumePlan>,
     ) -> Result<marshell_protocol::api::CreateSessionResponse, String> {
-        sessions::resume_as(&self.0, tab.to_string(), sessions::ResumeRequest { cols, rows }, true)
+        let req = sessions::ResumeRequest { cols, rows, shown };
+        sessions::resume_as(&self.0, tab.to_string(), req, true)
             .await
             .map_err(sessions::Refusal::into_text)
     }
@@ -1898,6 +1902,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/sessions/{tab}/open", post(opens::open))
         .route("/v1/pane/opens/done", post(opens::done))
         .route("/v1/sessions/{tab}/resume-command", get(outside::tab_resume_command))
+        .route("/v1/sessions/{tab}/resume-plan", get(resume_plan::resume_plan))
         .route("/v1/sessions/{tab}/open-outside", post(outside::tab_open_outside))
         .route("/v1/sessions/{tab}/recording", get(sessions::recording))
         .route("/v1/sessions/{tab}/peek", get(sessions::peek))

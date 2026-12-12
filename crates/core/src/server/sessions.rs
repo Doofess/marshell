@@ -94,7 +94,7 @@ fn own_agent_program(
 }
 
 /// The recognised harness `agent` names, if it does. One starts with its plain command: no mode, first prompt or resume.
-fn recognised(agent: Option<&str>) -> Option<&'static crate::agents::recognised::Recognised> {
+pub(super) fn recognised(agent: Option<&str>) -> Option<&'static crate::agents::recognised::Recognised> {
     agent.and_then(crate::agents::recognised::get)
 }
 
@@ -265,7 +265,12 @@ pub(super) async fn resolve_with(
     // A recognised harness starts with its plain command: a conversation to resume is refused, and a mode or a
     // continue is dropped (a create that asks for a mode is refused before this, in `create_as`).
     let (resume, mode) = match recognised(agent) {
-        Some(r) if matches!(resume, Some(ResumeTarget::Session(_) | ResumeTarget::Fork(_))) => {
+        Some(r)
+            if matches!(
+                resume,
+                Some(ResumeTarget::Session(_) | ResumeTarget::SessionIn(..) | ResumeTarget::Fork(_))
+            ) =>
+        {
             return Err((
                 StatusCode::BAD_REQUEST,
                 format!(
@@ -301,6 +306,9 @@ pub(super) async fn resolve_with(
         (Some(p), _) => {
             // Before anything is looked up: the refusal is the same whether or not the program is installed.
             let launch = preset.map(|id| preset_launch(st, id, p.family)).transpose()?;
+            // A WSL distro's harness is told the conversation's folder as the distro names it.
+            let mut held = None;
+            let resume = crate::profiles::detect::in_shell(p.family, resume, &mut held);
             let program = match agent {
                 None => None,
                 Some(id) => Some(program_of(st, id, p.family == ShellFamily::Wsl, &p.env).await?),
@@ -764,6 +772,26 @@ async fn launch(
     record: bool,
     elevated: bool,
 ) -> Result<(), ApiError> {
+    launch_as(
+        st, tab_id, generation, run, agent, cwd, size, scheme, record, elevated, None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn launch_as(
+    st: &AppState,
+    tab_id: &str,
+    generation: u64,
+    run: Resolved,
+    agent: Option<String>,
+    cwd: String,
+    size: (u16, u16),
+    scheme: Option<ColorScheme>,
+    record: bool,
+    elevated: bool,
+    started_in: Option<String>,
+) -> Result<(), ApiError> {
     // Before the process starts, so its first hook finds them: what its program says of a launched own agent, for this
     // process alone (a new tab, a Resume, a Restart, after `agents.json` changed).
     let hooks = agent
@@ -789,9 +817,31 @@ async fn launch(
             "The terminal was closed while it was starting.".into(),
         ));
     }
-    // Only now does a Restart or Resume take the tab back to its launch directory.
-    st.0.registry.process_started(tab_id, generation);
+    // Only now does a Restart or Resume take the tab back to its launch directory, or to where it started.
+    st.0.registry
+        .process_started_in(tab_id, generation, started_in.as_deref());
     Ok(())
+}
+
+/// `launch` in `cwd`, for a Resume that starts where its plan says: `started_in` is that directory as the row records
+/// it (a WSL or Git Bash path as its shell wrote it), where the tab is from the start.
+#[allow(clippy::too_many_arguments)]
+async fn launch_in(
+    st: &AppState,
+    tab_id: &str,
+    generation: u64,
+    run: Resolved,
+    agent: Option<String>,
+    cwd: String,
+    started_in: Option<String>,
+    size: (u16, u16),
+    record: bool,
+    elevated: bool,
+) -> Result<(), ApiError> {
+    launch_as(
+        st, tab_id, generation, run, agent, cwd, size, None, record, elevated, started_in,
+    )
+    .await
 }
 
 /// Starts the process and stores its session in the sessions map, without touching the registry.
@@ -1484,15 +1534,35 @@ pub(super) async fn reopen_as(
 pub struct ResumeRequest {
     pub(super) cols: u16,
     pub(super) rows: u16,
+    /// What the tab's Resume bar showed (`GET .../resume-plan`), exactly as the route answered it. The click works the
+    /// plan out again and refuses when it differs (the owner's ruling 17). A click without it starts the plan as it is
+    /// now, as before #415. History's Resume ignores it.
+    #[serde(default)]
+    pub(super) shown: Option<marshell_protocol::api::ResumePlan>,
 }
+
+/// The refusal when the plan a Resume click works out differs from what the bar showed (the owner's ruling 17).
+pub(super) const PLAN_CHANGED: &str = "The Resume command changed. Check the bar and try again.";
 
 /// A 409 whose body tells the user why Resume cannot start the tab.
 pub(super) fn cannot_resume(reason: impl Into<String>) -> Response {
     (StatusCode::CONFLICT, Json(ResumeError { reason: reason.into() })).into_response()
 }
 
-/// Why the tab's profile or folder rules out starting it again (Resume and Restart), if they do.
+/// Why the tab's profile or folder rules out starting it again (Restart and "Open in system terminal"), if they do.
 pub(super) fn cannot_start_again(st: &AppState, info: &SessionInfo) -> Option<String> {
+    if let Some(reason) = profile_removed(st, info) {
+        return Some(reason);
+    }
+    if !info.cwd.is_empty() && !std::path::Path::new(&info.cwd).is_dir() {
+        return Some(format!("Its folder no longer exists: {}", info.cwd));
+    }
+    None
+}
+
+/// Why the tab can't start again because its shell profile was removed, if it was. Resume asks this alone, and its plan
+/// says where it starts (`resume_plan`).
+pub(super) fn profile_removed(st: &AppState, info: &SessionInfo) -> Option<String> {
     let profile_known = info.profile_id == CUSTOM_PROFILE
         || st
             .0
@@ -1502,13 +1572,7 @@ pub(super) fn cannot_start_again(st: &AppState, info: &SessionInfo) -> Option<St
             .profiles
             .iter()
             .any(|p| p.id == info.profile_id);
-    if !profile_known {
-        return Some("Its shell profile was removed.".into());
-    }
-    if !info.cwd.is_empty() && !std::path::Path::new(&info.cwd).is_dir() {
-        return Some(format!("Its folder no longer exists: {}", info.cwd));
-    }
-    None
+    (!profile_known).then(|| "Its shell profile was removed.".into())
 }
 
 /// The refusal when Marshell holds a copy of the tab's Claude conversation but Claude's transcript file is gone.
@@ -1595,6 +1659,15 @@ impl Resume {
             Resume::Session(id) => Some(ResumeTarget::Session(id)),
             Resume::Last => Some(ResumeTarget::Last),
             Resume::Fresh => None,
+        }
+    }
+
+    /// `target`, for a conversation whose own folder is `folder` (the history recorder's, the owner's ruling 48): Codex
+    /// is told it with `-C` (ruling 49). An empty folder tells nothing.
+    pub(super) fn target_in<'a>(&'a self, folder: &'a str) -> Option<ResumeTarget<'a>> {
+        match self {
+            Resume::Session(id) if !folder.is_empty() => Some(ResumeTarget::SessionIn(id, folder)),
+            other => other.target(),
         }
     }
 }
@@ -1782,34 +1855,48 @@ pub(super) async fn resume_as(
     if info.state == SessionState::Running {
         return Err(Refusal::reason("It is already running."));
     }
-    if let Some(reason) = cannot_start_again(st, &info) {
+    if let Some(reason) = profile_removed(st, &info) {
         return Err(Refusal::reason(reason));
     }
-    let session = resume_session_blocking(st, Ask::Distro, &tab, info.agent.as_deref())
+    // What the bar showed (`GET .../resume-plan`): the harness that ran when the tab stopped, else its shell, and where.
+    let plan = super::resume_plan::plan_blocking(st, &info, Ask::Distro)
         .await
         .map_err(Refusal::reason)?;
     // An administrator agent comes back in Manual; Bypass is only chosen on the restart bar (decision 2).
-    let mode = launch_mode(info.elevated, info.agent.as_deref(), info.mode);
-    let run = resolve_with(
-        st,
-        Some(&info.profile_id),
-        info.agent.as_deref(),
-        None,
-        session.target(),
-        mode,
-        info.preset.as_deref(),
-        true,
-        info.elevated,
-    )
-    .await?;
-    check_agent_installed(st, &run, info.agent.as_deref()).map_err(|(_, message)| Refusal::reason(message))?;
+    let mode = plan.agent().and_then(|agent| {
+        launch_mode(
+            info.elevated,
+            Some(agent),
+            info.mode.filter(|_| info.agent.as_deref() == Some(agent)),
+        )
+    });
+    let run = super::resume_plan::resolve_plan(st, &info, &plan).await?;
+    // The click starts only what the bar showed (the owner's ruling 17).
+    if req
+        .shown
+        .as_ref()
+        .is_some_and(|shown| *shown != super::resume_plan::shown(&plan, &run))
+    {
+        return Err(Refusal::reason(PLAN_CHANGED));
+    }
+    check_agent_installed(st, &run, plan.agent()).map_err(|(_, message)| Refusal::reason(message))?;
     // A console Marshell opened for the conversation still runs: two CLIs must not write one conversation.
-    let folder = start_folder(&run, Some(info.cwd.clone()), None);
-    if super::outside::in_console(st, info.agent.as_deref(), &session, &folder) {
+    let folder = match &plan.dir {
+        Some((dir, _)) => dir.to_string_lossy().into_owned(),
+        None => start_folder(&run, None, None),
+    };
+    if super::outside::in_console(st, plan.agent(), plan.resume(), &folder) {
         return Err(Refusal::reason(super::outside::OPEN_IN_TERMINAL));
     }
+    // Whether the new process runs what the tab was launched as: a launched harness that had returned to its shell
+    // starts its shell, a shell row from the start.
+    let launched = plan.agent().is_some() && plan.agent() == info.agent.as_deref();
     // The check and the change to Running happen under one lock: of two resumes at once, one wins.
-    let (saved, previous, generation) = match st.0.registry.begin_resume(&tab) {
+    let (saved, previous, generation) = match st
+        .0
+        .registry
+        .begin_resume_starting(&tab, launched || info.agent.is_none())
+    {
         Ok(started) => started,
         Err(ResumeRefusal::NotFound) => return Err(Refusal::not_found()),
         Err(ResumeRefusal::AlreadyRunning) => return Err(Refusal::reason("It is already running.")),
@@ -1824,15 +1911,16 @@ pub(super) async fn resume_as(
     }
     // The tab keeps its row, so its name is not touched: no naming path runs here.
     // The saved tab has no colour scheme, so a resumed session starts without COLORFGBG.
-    match launch(
+    // It starts where the plan says, and the tab is there from the start; its launch directory stays (#410).
+    match launch_in(
         st,
         &tab,
         generation,
         run,
         saved.agent,
-        saved.cwd,
+        folder,
+        plan.dir.map(|(_, shown)| shown),
         (req.cols, req.rows),
-        None,
         true,
         saved.elevated,
     )

@@ -1364,6 +1364,10 @@ pub enum ResumeTarget<'a> {
     Last,
     /// One conversation by the CLI's session id. Claude Code, Codex and Antigravity take one.
     Session(&'a str),
+    /// `Session`, in the folder the conversation is its own (the history recorder's, the owner's ruling 48), as the
+    /// profile's shell names it. Codex is told it with `-C`, so its "Working directory" picker never appears (ruling
+    /// 49); the others find the conversation by its id.
+    SessionIn(&'a str, &'a str),
     /// A new conversation that starts from one by the CLI's session id, leaving the original as it is.
     /// Only Claude Code can fork; every other agent continues its last conversation as `Last` does.
     Fork(&'a str),
@@ -1377,16 +1381,41 @@ pub fn resume_args(agents: &Agents, agent: &str, target: ResumeTarget) -> Vec<St
         return m.continue_args.clone().unwrap_or_default();
     }
     let args: Vec<&str> = match (agent, target) {
-        ("claude", ResumeTarget::Session(id)) => vec!["--resume", id],
+        ("claude", ResumeTarget::Session(id) | ResumeTarget::SessionIn(id, _)) => vec!["--resume", id],
         ("claude", ResumeTarget::Fork(id)) => vec!["--resume", id, "--fork-session"],
         ("claude", ResumeTarget::Last) => vec!["--continue"],
         ("codex", ResumeTarget::Session(id)) => vec!["resume", id],
+        ("codex", ResumeTarget::SessionIn(id, dir)) => vec!["resume", "-C", dir, id],
         ("codex", _) => vec!["resume", "--last"],
-        ("antigravity", ResumeTarget::Session(id)) => vec!["--conversation", id],
+        ("antigravity", ResumeTarget::Session(id) | ResumeTarget::SessionIn(id, _)) => vec!["--conversation", id],
         ("antigravity", _) => vec!["--continue"],
         _ => Vec::new(),
     };
     args.into_iter().map(String::from).collect()
+}
+
+/// `target` with its folder as a shell of `family` names it: a WSL distro's harness reads a Linux path, so a folder on
+/// the distro's share, or on a drive, is the distro's own path (`held` keeps that text). A folder the distro can't
+/// name drops to the conversation by id alone, never a wrong folder. Command Prompt can't pass a folder that needs
+/// quoting, so its target is the conversation by id alone too: its process already starts in the folder (#410). Any
+/// other shell's target is as it was.
+pub fn in_shell<'a>(
+    family: ShellFamily,
+    target: Option<ResumeTarget<'a>>,
+    held: &'a mut Option<String>,
+) -> Option<ResumeTarget<'a>> {
+    match target {
+        Some(ResumeTarget::SessionIn(id, _)) if family == ShellFamily::Cmd => Some(ResumeTarget::Session(id)),
+        Some(ResumeTarget::SessionIn(id, dir)) if family == ShellFamily::Wsl => {
+            let dir = Path::new(dir);
+            *held = crate::wsl::share_to_linux(dir).or_else(|| crate::wsl::to_linux("", dir));
+            Some(match held.as_deref() {
+                Some(linux) => ResumeTarget::SessionIn(id, linux),
+                None => ResumeTarget::Session(id),
+            })
+        }
+        other => other,
+    }
 }
 
 /// What to type into `agent`'s prompt so it reads the image at `path`: the absolute path in quotes.
@@ -1724,6 +1753,8 @@ pub fn resume_line(
     mode: Option<SessionMode>,
     target: Option<ResumeTarget>,
 ) -> Result<String, String> {
+    let mut held = None;
+    let target = in_shell(profile.family, target, &mut held);
     let extra = target.map_or_else(Vec::new, |t| resume_args(agents, agent, t));
     build_line(profile, agents, agent, program, None, &extra, mode, false)
 }
@@ -2419,6 +2450,52 @@ mod tests {
         assert_eq!(
             resume_args("codex", ResumeTarget::Session("abc-1")),
             ["resume", "abc-1"]
+        );
+    }
+
+    /// The owner's ruling 49: Codex is told the conversation's folder, so its "Working directory" picker never appears.
+    /// The other harnesses find their conversation by id alone.
+    #[test]
+    fn a_conversation_in_its_folder_tells_codex_the_folder() {
+        assert_eq!(
+            resume_args("codex", ResumeTarget::SessionIn("abc-1", r"C:\work dir")),
+            ["resume", "-C", r"C:\work dir", "abc-1"]
+        );
+        assert_eq!(
+            resume_args("claude", ResumeTarget::SessionIn("abc-1", r"C:\work")),
+            ["--resume", "abc-1"]
+        );
+        let id = "00000000-0000-4000-8000-000000000001";
+        assert_eq!(
+            resume_args("antigravity", ResumeTarget::SessionIn(id, r"C:\work")),
+            ["--conversation", id]
+        );
+    }
+
+    /// marshell-reviewer's Important 1 on `d99cfc62` (#410): Command Prompt can't pass a folder that needs quoting, so
+    /// Codex there is never told its folder with `-C`, as in a WSL distro that can't name it. The process already starts
+    /// in that folder (the copied line `cd`s there first), so the conversation by id is all it needs.
+    #[test]
+    fn codex_on_command_prompt_is_never_told_its_folder() {
+        let agents = Agents::shipped();
+        let cmd = profile("cmd", &["cmd.exe"], ShellFamily::Cmd);
+        let line = resume_line(
+            &cmd,
+            &agents,
+            "codex",
+            Program::Name("codex"),
+            None,
+            Some(ResumeTarget::SessionIn("abc-1", r"C:\my work")),
+        );
+        assert_eq!(line.as_deref(), Ok("codex resume abc-1"));
+        let mut held = None;
+        assert_eq!(
+            in_shell(
+                ShellFamily::Cmd,
+                Some(ResumeTarget::SessionIn("abc-1", r"C:\work")),
+                &mut held
+            ),
+            Some(ResumeTarget::Session("abc-1"))
         );
     }
 

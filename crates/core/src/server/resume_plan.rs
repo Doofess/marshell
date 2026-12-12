@@ -1,0 +1,562 @@
+//! What Resume on a tab runs (#410, spec #400's Resume decision): one answer for the bar (`GET
+//! /v1/sessions/{tab}/resume-plan`) and for the click (`sessions::resume_as`), so the bar shows exactly what the click
+//! starts, and the click refuses when it would start anything else (the owner's ruling 17).
+//!
+//! - The supported harness that ran in the tab when it stopped (`SessionInfo::harness`, saved with the tab), whether the
+//!   tab was launched as it or its shell ran it: its latest conversation in the tab, by the command History's "Copy
+//!   resume command" builds, as the shell's launch command, in the conversation's own directory (the owner's ruling 48).
+//!   A shell tab brings back only a conversation recorded for the tab, never the harness's own "continue the last one"
+//!   (ruling 19); a tab launched as the harness keeps its continue.
+//! - The own agent the tab was launched as (the owner's ruling of 2026-12-11): its command, in the directory of the
+//!   conversation its program's hooks filed.
+//! - Anything else, a recognised harness, a harness that had exited and a shell tab's supported harness with no
+//!   conversation recorded for the tab included: the shell, in its last current directory.
+//! - A supported harness whose conversation is gone, or that isn't installed: one sentence says so, and the shell starts
+//!   in the tab's last current directory (ruling 18).
+//! - A directory that no longer exists, or that is a network location (ruling 20), is said, and the shell starts in the
+//!   launch directory instead. A harness never starts anywhere else.
+//!
+//! Every directory here was reported (ADR 0008): it goes through the side pane's place (`place::place_of`) before
+//! anything starts in it, so a network share or a remote path is never opened.
+
+use super::AppState;
+use super::place::{Place, Why, place_of};
+use super::sessions::{Ask, NO_CONVERSATION, Resume, agent_display_name, recognised, resume_session};
+use marshell_protocol::api::{SessionInfo, ShellFamily};
+use std::path::PathBuf;
+
+/// What a Resume starts.
+pub(super) enum Starts {
+    /// `agent` (a supported harness, or the own agent the tab was launched as) with its conversation.
+    Harness { agent: String, resume: Resume },
+    /// The tab's shell.
+    Shell,
+}
+
+/// What a Resume of a stopped tab starts, and where.
+pub(super) struct Plan {
+    pub(super) starts: Starts,
+    /// Where it starts: as this PC opens it, and as it was recorded. None when the tab has no directory.
+    pub(super) dir: Option<(PathBuf, String)>,
+    /// The recorded directory that no longer exists, when the shell starts in the launch directory instead.
+    pub(super) gone: Option<String>,
+    /// What the bar says before the plan (`ResumePlan::note`), when there is anything to say.
+    pub(super) note: Option<String>,
+}
+
+impl Plan {
+    /// The agent it starts, if a harness.
+    pub(super) fn agent(&self) -> Option<&str> {
+        match &self.starts {
+            Starts::Harness { agent, .. } => Some(agent),
+            Starts::Shell => None,
+        }
+    }
+
+    /// The conversation's target for `resolve`: Codex is told its directory (the owner's ruling 49).
+    pub(super) fn target(&self) -> Option<crate::profiles::detect::ResumeTarget<'_>> {
+        match &self.starts {
+            Starts::Harness { resume, .. } => resume.target_in(self.dir.as_ref().map_or("", |(dir, _)| dir_text(dir))),
+            Starts::Shell => None,
+        }
+    }
+
+    /// The conversation it resumes; a shell resumes none.
+    pub(super) fn resume(&self) -> &Resume {
+        match &self.starts {
+            Starts::Harness { resume, .. } => resume,
+            Starts::Shell => &Resume::Fresh,
+        }
+    }
+}
+
+fn dir_text(dir: &std::path::Path) -> &str {
+    dir.to_str().unwrap_or_default()
+}
+
+/// A recorded directory nothing starts in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Unusable {
+    /// It no longer exists.
+    Gone(String),
+    /// It is a network location, or reached through a link to one (ADR 0008, the owner's ruling 20).
+    Network(String),
+}
+
+impl Unusable {
+    /// The sentence that says why nothing starts in it, alone.
+    pub(super) fn sentence(&self) -> String {
+        match self {
+            Unusable::Gone(dir) => format!("Its directory no longer exists: {dir}"),
+            Unusable::Network(dir) => format!("{dir} is a network location, which Marshell won't open."),
+        }
+    }
+
+    /// The sentence that says why nothing starts in it, nor in `launch`, the directory the tab started in.
+    fn sentence_with(&self, launch: &Unusable) -> String {
+        match (self, launch) {
+            (Unusable::Gone(dir), Unusable::Gone(launch)) => {
+                format!("Its directory {dir} and the directory it started in, {launch}, no longer exist.")
+            }
+            (Unusable::Gone(dir), Unusable::Network(launch)) => format!(
+                "Its directory {dir} no longer exists, and the directory it started in, {launch}, is a network \
+                 location, which Marshell won't open."
+            ),
+            (Unusable::Network(dir), Unusable::Gone(launch)) => format!(
+                "{dir} is a network location, which Marshell won't open, and the directory it started in, {launch}, \
+                 no longer exists."
+            ),
+            (Unusable::Network(dir), Unusable::Network(launch)) => format!(
+                "{dir} and the directory it started in, {launch}, are network locations, which Marshell won't open."
+            ),
+        }
+    }
+
+    /// What the bar says when the shell starts in the launch directory instead (`launch`: whether the tab has one).
+    fn note(&self, launch: bool) -> String {
+        let instead = if launch {
+            "so Resume opens the shell in the directory it started in."
+        } else {
+            "so Resume opens the shell."
+        };
+        match self {
+            Unusable::Gone(dir) => format!("Its directory {dir} no longer exists, {instead}"),
+            Unusable::Network(dir) => format!("{dir} is a network location, which Marshell won't open, {instead}"),
+        }
+    }
+
+    /// The directory, when it is gone.
+    fn gone(&self) -> Option<String> {
+        match self {
+            Unusable::Gone(dir) => Some(dir.clone()),
+            Unusable::Network(_) => None,
+        }
+    }
+}
+
+/// Where a start goes: the directory, as this PC opens it and as it was recorded (None when the tab has none), and the
+/// recorded directory it would have gone to, when that can't be used and this is the launch directory instead.
+pub(super) struct StartsIn {
+    pub(super) dir: Option<(PathBuf, String)>,
+    pub(super) instead_of: Option<Unusable>,
+}
+
+/// What the side pane's place says of the recorded directory `text` alone (no launch directory to fall back to).
+enum Checked {
+    Open(PathBuf),
+    Unusable(Unusable),
+    Refused(String),
+}
+
+/// `text`, a directory the tab reported, checked through the side pane's place. `exact`: a harness starts in its
+/// conversation's directory as it was recorded, so a spelling that maps to another directory is not it.
+fn check(st: &AppState, info: &SessionInfo, text: &str, exact: bool) -> Checked {
+    let probe = SessionInfo {
+        cwd: String::new(),
+        current_dir: Some(text.to_string()),
+        ssh: None,
+        ..info.clone()
+    };
+    match place_of(st, &probe) {
+        Place::Open { dir, .. } if !exact || dir == std::path::Path::new(text) => Checked::Open(dir),
+        Place::Open { .. } => Checked::Refused(
+            Place::Unopenable {
+                shown: text.to_string(),
+                why: Why::NotHere,
+            }
+            .sentence("Resume"),
+        ),
+        Place::Unopenable {
+            why: Why::Gone | Why::GoneWithLaunch,
+            ..
+        } => Checked::Unusable(Unusable::Gone(text.to_string())),
+        Place::Unopenable { why: Why::Network, .. } => Checked::Unusable(Unusable::Network(text.to_string())),
+        other => Checked::Refused(other.sentence("Resume")),
+    }
+}
+
+/// Where a start that wants the recorded directory `wanted` goes (`exact` as `check` takes it): there, when it can be
+/// opened; else, when it is gone or a network location, the launch directory, and why. Err is the sentence the bar shows
+/// when neither can be used, or when the place refuses the directory for any other reason. An empty `wanted` is the
+/// launch directory itself. Blocking: it reads the disk, and may ask WSL for its distros.
+pub(super) fn starts_in(
+    st: &AppState,
+    info: &SessionInfo,
+    wanted: &str,
+    exact: bool,
+    ask: Ask,
+) -> Result<StartsIn, String> {
+    let here = |dir: PathBuf, shown: &str| StartsIn {
+        dir: Some((dir, shown.to_string())),
+        instead_of: None,
+    };
+    let launch = info.cwd.as_str();
+    if wanted.is_empty() {
+        if launch.is_empty() {
+            return Ok(StartsIn {
+                dir: None,
+                instead_of: None,
+            });
+        }
+        if quiet(st, info, launch, ask) {
+            return Ok(here(PathBuf::from(launch), launch));
+        }
+        return match check(st, info, launch, false) {
+            Checked::Open(dir) => Ok(here(dir, launch)),
+            Checked::Unusable(unusable) => Err(unusable.sentence()),
+            Checked::Refused(sentence) => Err(sentence),
+        };
+    }
+    if quiet(st, info, wanted, ask) {
+        return Ok(here(PathBuf::from(wanted), wanted));
+    }
+    let instead_of = match check(st, info, wanted, exact) {
+        Checked::Open(dir) => return Ok(here(dir, wanted)),
+        Checked::Unusable(unusable) => unusable,
+        Checked::Refused(sentence) => return Err(sentence),
+    };
+    if launch.is_empty() {
+        return Ok(StartsIn {
+            dir: None,
+            instead_of: Some(instead_of),
+        });
+    }
+    if launch.eq_ignore_ascii_case(wanted) {
+        return Err(instead_of.sentence());
+    }
+    match check(st, info, launch, false) {
+        Checked::Open(dir) => Ok(StartsIn {
+            dir: Some((dir, launch.to_string())),
+            instead_of: Some(instead_of),
+        }),
+        Checked::Unusable(launch) => Err(instead_of.sentence_with(&launch)),
+        Checked::Refused(sentence) => Err(sentence),
+    }
+}
+
+/// The supported harness whose conversations the own agent `agent` files: the one its program is, by the command that
+/// launches it on the tab's profile, the first of its commands the search finds (as `sessions::program_of` and
+/// `sessions::own_agent_hooks` read the program it starts), or its first command in a WSL distro, whose PATH Marshell
+/// doesn't search. None for any other id, and when no command is found. Blocking: the search touches the disk, and may
+/// run a program's `--version`.
+fn filed_under(st: &AppState, info: &SessionInfo, agent: &str) -> Option<&'static str> {
+    let m = st.agents().manifest(agent)?.clone();
+    let profile = st
+        .profiles_snapshot()
+        .profiles
+        .into_iter()
+        .find(|p| p.id == info.profile_id);
+    let word = match &profile {
+        Some(p) if p.family == ShellFamily::Wsl => m.commands.first()?.clone(),
+        _ => {
+            let finder = st.agent_finder(profile.as_ref().map_or(&[][..], |p| &p.env));
+            let versions = st.0.agent_versions.clone();
+            let found = finder.find(&m, &|p| versions.get(p)).ok()?;
+            finder.launch_word(&found)
+        }
+    };
+    crate::profiles::detect::adapter_of_exe(&crate::profiles::detect::program_name(&word))
+}
+
+/// The directory of the tab `info`'s latest conversation of `agent` (a supported harness, or an own agent by the
+/// harness its program is), as the history recorder keeps it (the owner's ruling 48): where Resume starts it, and where
+/// #450's typed line goes. None when the index knows none. Blocking: it reads the History index, and for an own agent
+/// searches for its program (`filed_under`).
+pub(super) fn conversation_folder(st: &AppState, info: &SessionInfo, agent: &str) -> Option<String> {
+    let filed = match agent {
+        "claude" | "codex" | "antigravity" => Some(agent),
+        own => filed_under(st, info, own),
+    }?;
+    st.history()
+        .latest_for_tab_of(&info.tab_id, filed)
+        .filter(|meta| crate::history::valid_session_id(&meta.session_id))
+        .map(|meta| meta.cwd)
+        .filter(|cwd| !cwd.is_empty())
+}
+
+/// Whether the supported harness `agent` runs on the tab's profile, as `sessions::check_agent_installed` asks it: its
+/// command is on the profile's PATH. A WSL distro has its own PATH, which isn't searched. Blocking: it touches the disk.
+fn installed(st: &AppState, info: &SessionInfo, agent: &str) -> bool {
+    let Some(command) = crate::profiles::detect::agent_command(agent) else {
+        return true;
+    };
+    let profile = st
+        .profiles_snapshot()
+        .profiles
+        .into_iter()
+        .find(|p| p.id == info.profile_id);
+    match profile {
+        Some(p) if p.family == ShellFamily::Wsl => true,
+        Some(p) => st.agent_finder(&p.env).on_path(command),
+        None => st.agent_finder(&[]).on_path(command),
+    }
+}
+
+/// Where the harness `agent` of the stopped tab `info` starts: its conversation's own directory, as the history
+/// recorder keeps it (the owner's ruling 48), else the tab's current directory, never the launch directory in its place.
+/// When that directory is gone or a network location, `instead_of` says so and `dir` is the launch directory, where only
+/// the shell may start. "Open in system terminal" asks this too (the owner's ruling 15). Blocking, as `starts_in`.
+pub(super) fn harness_starts_in(st: &AppState, info: &SessionInfo, agent: &str, ask: Ask) -> Result<StartsIn, String> {
+    match conversation_folder(st, info, agent) {
+        Some(folder) => starts_in(st, info, &folder, true, ask),
+        None => starts_in(st, info, current(info), false, ask),
+    }
+}
+
+/// The tab's last current directory, else its launch directory.
+fn current(info: &SessionInfo) -> &str {
+    info.current_dir
+        .as_deref()
+        .filter(|dir| !dir.is_empty())
+        .unwrap_or(&info.cwd)
+}
+
+/// What a Resume of the stopped tab `info` starts (see the module's doc). `ask` says whether a WSL distro may be asked
+/// about the transcript's path (`resume_session`). Err is the sentence the bar shows. Blocking: it reads the History
+/// index, the transcript's file entry and the disk, and may ask WSL.
+pub(super) fn plan(st: &AppState, info: &SessionInfo, ask: Ask) -> Result<Plan, String> {
+    let launched_own = |h: &str| {
+        info.agent.as_deref() == Some(h) && recognised(Some(h)).is_none() && st.agents().manifest(h).is_some()
+    };
+    // The harness to start: a supported one, or the own agent the tab was launched as.
+    let starting = match info.harness.as_deref() {
+        Some(h @ ("claude" | "codex" | "antigravity")) => Some(h.to_string()),
+        Some(h) if launched_own(h) => Some(h.to_string()),
+        _ => None,
+    };
+    let Some(agent) = starting else {
+        return shell_in_current(st, info, ask, None);
+    };
+    let supported = agent_display_name(&agent).is_some();
+    let name = agent_display_name(&agent).unwrap_or(&agent);
+    // A conversation file Marshell won't open (a link it can't follow, a network location, a distro that didn't answer)
+    // stays a refusal, whatever else holds: it is said first.
+    let resume = match resume_session(st, ask, &info.tab_id, Some(&agent)) {
+        Ok(resume) => Ok(resume),
+        Err(reason) if supported && reason == NO_CONVERSATION => Err(reason),
+        Err(reason) => return Err(reason),
+    };
+    // Ruling 18: a supported harness that isn't installed, or whose conversation is gone, gives the shell its place.
+    if supported && !installed(st, info, &agent) {
+        let said = format!("{name} isn't installed or isn't on PATH, so Resume opens the shell.");
+        return shell_in_current(st, info, ask, Some(said));
+    }
+    let Ok(resume) = resume else {
+        let said = format!("{name} no longer has this conversation, so Resume opens the shell.");
+        return shell_in_current(st, info, ask, Some(said));
+    };
+    // Ruling 19: a shell tab ran the harness, but no conversation was recorded for the tab, so there is none to bring
+    // back, and the harness's own "continue the last one" could bring back another tab's. A tab launched as the harness
+    // keeps its continue, as before: the ruling names a shell tab, and that start carries its mode and preset.
+    let launched = info.agent.as_deref() == Some(agent.as_str());
+    if supported && !launched && resume == Resume::Last {
+        return shell_in_current(st, info, ask, None);
+    }
+    let place = harness_starts_in(st, info, &agent, ask)?;
+    Ok(match place.instead_of {
+        None => Plan {
+            starts: Starts::Harness { agent, resume },
+            dir: place.dir,
+            gone: None,
+            note: None,
+        },
+        // The harness's directory can't be used: the shell, in the launch directory.
+        Some(instead_of) => Plan {
+            starts: Starts::Shell,
+            note: Some(instead_of.note(place.dir.is_some())),
+            gone: instead_of.gone(),
+            dir: place.dir,
+        },
+    })
+}
+
+/// Whether `dir` shows as recorded, unchecked: what only shows the command (`Ask::IfRunning`) never reads a WSL
+/// distro's share nor asks WSL (ruling 1 of issuecomment-7624903659 on #437), so a directory on a share, or any
+/// directory of a WSL tab, is shown as it was recorded, and the click (`Ask::Distro`) checks it before anything starts.
+fn quiet(st: &AppState, info: &SessionInfo, dir: &str, ask: Ask) -> bool {
+    let wsl_tab = || {
+        st.profiles_snapshot()
+            .profiles
+            .iter()
+            .any(|p| p.id == info.profile_id && p.family == ShellFamily::Wsl)
+    };
+    ask == Ask::IfRunning && (crate::wsl::share_distro(dir).is_some() || wsl_tab())
+}
+
+/// The shell, in the tab's last current directory (the launch directory when that is gone or a network location, and
+/// said), after `said`, what the bar says first when the shell starts in a harness's place.
+fn shell_in_current(st: &AppState, info: &SessionInfo, ask: Ask, said: Option<String>) -> Result<Plan, String> {
+    let place = starts_in(st, info, current(info), false, ask)?;
+    let instead = place.instead_of.as_ref().map(|u| u.note(place.dir.is_some()));
+    let note = match (said, instead) {
+        (Some(said), Some(instead)) => Some(format!("{said} {instead}")),
+        (said, instead) => said.or(instead),
+    };
+    Ok(Plan {
+        starts: Starts::Shell,
+        gone: place.instead_of.as_ref().and_then(Unusable::gone),
+        dir: place.dir,
+        note,
+    })
+}
+
+/// What `resolve` starts for `plan` on the tab `info`: the harness with its conversation, in the mode and preset the
+/// tab was launched with when it is the launched one, else the shell.
+pub(super) async fn resolve_plan(
+    st: &AppState,
+    info: &SessionInfo,
+    plan: &Plan,
+) -> Result<super::sessions::Resolved, (axum::http::StatusCode, String)> {
+    let agent = plan.agent();
+    let launched = agent.is_some() && agent == info.agent.as_deref();
+    let mode = agent
+        .and_then(|agent| super::sessions::launch_mode(info.elevated, Some(agent), info.mode.filter(|_| launched)));
+    super::sessions::resolve_with(
+        st,
+        Some(&info.profile_id),
+        agent,
+        None,
+        plan.target(),
+        mode,
+        info.preset.as_deref().filter(|_| launched),
+        true,
+        info.elevated,
+    )
+    .await
+}
+
+/// What the bar shows for `plan`, started as `run`: the one the route answers and the click compares with what the bar
+/// showed (the owner's ruling 17).
+pub(super) fn shown(plan: &Plan, run: &super::sessions::Resolved) -> marshell_protocol::api::ResumePlan {
+    use marshell_protocol::api::{ResumeForm, ResumePlan, ResumeStart};
+    let start = match (&plan.starts, run.bare_command()) {
+        (Starts::Harness { agent, resume }, Some(command)) => ResumeStart::Harness {
+            harness: agent.clone(),
+            command: command.to_string(),
+            form: match resume {
+                Resume::Session(_) => ResumeForm::ById,
+                Resume::Last => ResumeForm::ContinueLast,
+                Resume::Fresh => ResumeForm::Fresh,
+            },
+        },
+        _ => ResumeStart::Shell {
+            profile: run.profile_name.clone(),
+        },
+    };
+    ResumePlan {
+        start,
+        directory: plan.dir.as_ref().map(|(_, shown)| shown.clone()),
+        gone: plan.gone.clone(),
+        note: plan.note.clone(),
+    }
+}
+
+/// `GET /v1/sessions/{tab}/resume-plan`: what Resume on the tab will run, for the bar to show before the click. A WSL
+/// distro is asked about a transcript's path only while it runs, as for every shown command (`Ask::IfRunning`). A live
+/// tab has a plan only while Resume would type into its shell; else the answer is why there is none.
+pub async fn resume_plan(
+    axum::extract::State(st): axum::extract::State<AppState>,
+    axum::extract::Path(tab): axum::extract::Path<String>,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    use marshell_protocol::api::SessionState;
+    let Some(info) = st.registry().row(&tab) else {
+        return (axum::http::StatusCode::NOT_FOUND, "No such terminal.").into_response();
+    };
+    if info.state == SessionState::Running {
+        return match super::typing::typed_plan(&st, &info).await {
+            Ok(plan) => axum::Json(plan).into_response(),
+            Err(reason) => super::sessions::cannot_resume(reason),
+        };
+    }
+    if let Some(reason) = super::sessions::profile_removed(&st, &info) {
+        return super::sessions::cannot_resume(reason);
+    }
+    let plan = match plan_blocking(&st, &info, Ask::IfRunning).await {
+        Ok(plan) => plan,
+        Err(reason) => return super::sessions::cannot_resume(reason),
+    };
+    match resolve_plan(&st, &info, &plan).await {
+        Ok(run) => axum::Json(shown(&plan, &run)).into_response(),
+        Err(err) => err.into_response(),
+    }
+}
+
+/// `plan` on a blocking thread.
+pub(super) async fn plan_blocking(st: &AppState, info: &SessionInfo, ask: Ask) -> Result<Plan, String> {
+    let (st, info) = (st.clone(), info.clone());
+    match tokio::task::spawn_blocking(move || plan(&st, &info, ask)).await {
+        Ok(result) => result,
+        Err(err) => Err(err.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use marshell_protocol::api::{LayoutDoc, Profile, SavedTab};
+
+    /// marshell-reviewer's Minor on `d99cfc62` (#410): an own agent's conversations are filed under the harness its
+    /// program is, by the command that launches it, the first of its commands the search finds (as `sessions::program_of`
+    /// starts it). A wrapper listed first that isn't found is not its program, so it doesn't hide the conversation.
+    #[test]
+    fn an_own_agents_conversation_is_found_by_the_command_that_launches_it() {
+        const ID: &str = "019b0000-0000-7000-8000-000000000411";
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let own = serde_json::json!({
+            "id": "my-codex", "name": "My Codex", "cli": "My Codex", "mark": "generic",
+            "commands": ["my-codex-wrapper", "codex"], "prompt": {"style": "none"}, "continue": ["resume", "--last"],
+            "modes": {"manual": []},
+        });
+        std::fs::write(
+            home.path().join("agents.json"),
+            serde_json::json!({"version": 1, "agents": [own]}).to_string(),
+        )
+        .unwrap();
+        let cwd = work.path().to_string_lossy().into_owned();
+        let tab = SavedTab {
+            tab_id: "t1".into(),
+            name: "My Codex".into(),
+            agent: Some("my-codex".into()),
+            profile_id: "ps".into(),
+            cwd: cwd.clone(),
+            current_dir: None,
+            mode: None,
+            muted: false,
+            elevated: false,
+            preset: None,
+            harness: Some(Some("my-codex".into())),
+            named: None,
+        };
+        let layout = LayoutDoc {
+            tabs: vec![tab],
+            ..Default::default()
+        };
+        crate::layout::save(home.path(), &layout).unwrap();
+        let ps = Profile {
+            id: "ps".into(),
+            name: "PowerShell".into(),
+            command: vec!["pwsh.exe".into()],
+            family: ShellFamily::PowerShell,
+            cwd: None,
+            env: Vec::new(),
+            shell_integration: true,
+            terminal_theme: None,
+            detected: true,
+        };
+        let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), vec![ps])
+            .with_agent_path(|command| (command == "codex").then(|| PathBuf::from(r"C:\tools\codex.exe")));
+        let rollout = work.path().join(format!("rollout-2026-12-12T10-00-00-{ID}.jsonl"));
+        std::fs::write(&rollout, "{}\n").unwrap();
+        let body = serde_json::json!({
+            "hook_event_name": "SessionStart",
+            "session_id": ID,
+            "transcript_path": rollout.to_string_lossy(),
+            "cwd": cwd,
+        });
+        st.history().note_event("codex", "t1", None, &body, 1, None);
+        let info = st.registry().row("t1").unwrap();
+        assert_eq!(conversation_folder(&st, &info, "my-codex"), Some(cwd));
+    }
+}

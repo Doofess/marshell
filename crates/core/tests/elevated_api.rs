@@ -242,7 +242,7 @@ async fn trusted_codex_start_again(action: &str) {
             st.registry()
                 .mark_exited("tc", st.registry().generation("tc").unwrap(), 0);
             if action == "resume" {
-                assert_eq!(trusted.resume("tc", 80, 24).await.unwrap_err(), reason);
+                assert_eq!(trusted.resume("tc", 80, 24, None).await.unwrap_err(), reason);
                 assert!(matches!(
                     st.registry().row("tc").unwrap().state,
                     marshell_protocol::api::SessionState::Exited { .. }
@@ -588,7 +588,7 @@ async fn resume_and_reopen_start_an_elevated_agent_in_manual_whatever_it_was_sav
     st.registry()
         .mark_exited("te", st.registry().generation("te").unwrap(), 0);
     assert_eq!(rows(&app).await[0]["mode"], "bypass");
-    trusted.resume("te", 80, 24).await.unwrap();
+    trusted.resume("te", 80, 24, None).await.unwrap();
     assert_eq!(rows(&app).await[0]["mode"], "manual");
     st.remove_session("te").unwrap().force_kill();
 
@@ -613,11 +613,12 @@ async fn resume_and_reopen_start_an_elevated_agent_in_manual_whatever_it_was_sav
     assert_eq!(trusted.reopen(Some("tp".into())).await.unwrap_err(), NOT_ELEVATED);
 }
 
-/// A recognised harness has no modes, so an administrator start, Resume and Reopen of one run its plain command
-/// instead of forcing Manual (which it can't take); a mode the old launcher saved on its tab is dropped.
+/// A recognised harness has no modes, so an administrator start and Reopen of one run its plain command instead of
+/// forcing Manual (which it can't take), and Resume starts the tab's shell (#410); a mode the old launcher saved on
+/// its tab is dropped.
 #[cfg(windows)]
 #[tokio::test]
-async fn an_elevated_recognised_harness_starts_and_comes_back_as_its_plain_command() {
+async fn an_elevated_recognised_harness_starts_as_its_plain_command_and_resumes_as_its_shell() {
     use marshell_protocol::api::SessionMode;
     let home = tempfile::tempdir().unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
@@ -660,8 +661,24 @@ async fn an_elevated_recognised_harness_starts_and_comes_back_as_its_plain_comma
     saved("tk", "kimi");
     st.registry()
         .mark_exited("tk", st.registry().generation("tk").unwrap(), 0);
-    trusted.resume("tk", 80, 24).await.unwrap();
-    wait_for_screen(&st.session("tk").unwrap(), "-c kimi; printf").await;
+    // Marshell keeps no conversation of a recognised harness, so Resume starts the tab's shell, still elevated, and
+    // the printer, given no line, prints none.
+    let (status, plan) = send(&app, api("GET", "/v1/sessions/tk/resume-plan", None)).await;
+    assert_eq!(status, StatusCode::OK, "{plan}");
+    let plan: serde_json::Value = serde_json::from_str(&plan).unwrap();
+    assert_eq!(plan["start"]["kind"], "shell", "{plan}");
+    trusted.resume("tk", 80, 24, None).await.unwrap();
+    let resumed = st.session("tk").unwrap();
+    assert!(resumed.is_elevated());
+    let started = Instant::now();
+    while !resumed.has_exited() {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the printer never ran to its end"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(!screen(&resumed).contains("-c kimi"), "{:?}", screen(&resumed));
     assert!(mode_of(&rows(&app).await, "tk").is_null());
     st.remove_session("tk").unwrap().force_kill();
 
@@ -1044,7 +1061,7 @@ async fn elevated_round_trips_through_layout_and_restores_ended() {
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 
     // The window's Resume starts it elevated again, through the elevated spawner. The ordinary one does not use it.
-    second.trusted_for_tests().resume("te", 80, 24).await.unwrap();
+    second.trusted_for_tests().resume("te", 80, 24, None).await.unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert!(second.session("te").unwrap().is_elevated());
     let (status, _) = send(
@@ -1081,7 +1098,7 @@ async fn resume_of_an_elevated_tab_never_falls_back_to_a_plain_start() {
 
     let second = state_in(home.path()).with_elevated_spawner(failing_spawner(|| ElevatedError::Declined));
     let app = router(second.clone());
-    let err = second.trusted_for_tests().resume("te", 80, 24).await.unwrap_err();
+    let err = second.trusted_for_tests().resume("te", 80, 24, None).await.unwrap_err();
     assert_eq!(err, "Administrator rights were declined. Nothing was started.");
     // Still Ended and elevated; no process of any kind.
     let listed = rows(&app).await;

@@ -722,7 +722,8 @@ async fn open_in_new_tab(
     let target = if fork {
         ResumeTarget::Fork(&meta.session_id)
     } else {
-        ResumeTarget::Session(&meta.session_id)
+        // In the conversation's own folder: Codex is told it with `-C` (the owner's ruling 49).
+        ResumeTarget::SessionIn(&meta.session_id, &folder)
     };
     // The conversation's tab, if Marshell still has it: a DeepSeek conversation opens on DeepSeek again.
     let preset = meta

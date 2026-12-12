@@ -194,10 +194,24 @@ async fn a_recognised_harness_restarts_and_resumes_as_its_plain_command() {
         wait_until_stopped(&app, &tab).await;
         stop(&state, &tab);
 
-        // A tab the old launcher saved with a mode, ended: Resume drops the mode.
+        // #410: Marshell keeps no conversation of a recognised harness, so Resume offers its shell, in its last current
+        // directory, never the harness's command (spec #400, Resume). A mode the old launcher saved goes with it.
         state
             .registry()
             .set_mode(&tab, Some(marshell_protocol::api::SessionMode::Manual));
+        let plan = app
+            .clone()
+            .oneshot(api("GET", &format!("/v1/sessions/{tab}/resume-plan"), None))
+            .await
+            .unwrap();
+        assert_eq!(plan.status(), StatusCode::OK);
+        let plan = json_of(plan).await;
+        assert_eq!(plan["start"]["kind"], "shell", "{agent}: {plan}");
+        assert_eq!(
+            plan["directory"],
+            work.path().to_string_lossy().as_ref(),
+            "{agent}: {plan}"
+        );
         let res = app
             .clone()
             .oneshot(api(
@@ -208,8 +222,12 @@ async fn a_recognised_harness_restarts_and_resumes_as_its_plain_command() {
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK, "{agent}: {}", json_of(res).await);
-        wait_for_screen(&state, &tab, &format!("-c {program}; printf")).await;
-        assert!(row_of(&sessions(&app).await, &tab)["mode"].is_null(), "{agent}");
+        wait_until_stopped(&app, &tab).await;
+        let resumed = row_of(&sessions(&app).await, &tab);
+        let screen = state.session(&tab).map(|s| s.peek(24).join("\n")).unwrap_or_default();
+        assert!(resumed["mode"].is_null(), "{agent}: {resumed}");
+        assert!(resumed["harness"].is_null(), "{agent}: {resumed}");
+        assert!(!screen.contains(&format!("-c {program}")), "{agent}: {screen:?}");
         stop(&state, &tab);
     }
 }
@@ -539,10 +557,14 @@ async fn restart_command_names_resume_by_id_in_the_bars_mode() {
         "codex resume 12345678-1234-1234-1234-123456789abc --no-daemon --sandbox workspace-write --ask-for-approval on-request"
     );
     assert_eq!(body["form"], "by_id");
-    // Resume retains the original mode rather than the restart bar's requested mode.
+    // Resume retains the original mode rather than the restart bar's requested mode, in the conversation's folder,
+    // which Codex is told with `-C` (#410, the owner's ruling 49).
     assert_eq!(
         command(&app, &tab, "?for=resume").await["command"],
-        "codex resume 12345678-1234-1234-1234-123456789abc --no-daemon --sandbox read-only --ask-for-approval on-request"
+        format!(
+            "codex resume -C '{}' 12345678-1234-1234-1234-123456789abc --no-daemon --sandbox read-only --ask-for-approval on-request",
+            work.path().display()
+        )
     );
     stop(&state, &tab);
 }
@@ -594,7 +616,10 @@ async fn the_bars_name_the_bare_command_on_a_powershell_profile() {
     );
     assert_eq!(
         command(&app, &tab, "?for=resume").await["command"],
-        "codex resume 12345678-1234-1234-1234-123456789abc --no-daemon --sandbox read-only --ask-for-approval on-request"
+        format!(
+            "codex resume -C '{}' 12345678-1234-1234-1234-123456789abc --no-daemon --sandbox read-only --ask-for-approval on-request",
+            work.path().display()
+        )
     );
     stop(&state, &tab);
 }
@@ -620,7 +645,7 @@ async fn resume_command_without_for_is_unchanged() {
     assert_eq!(
         body["command"],
         format!(
-            "cd '{}' && codex resume 12345678-1234-1234-1234-123456789abc --sandbox read-only --ask-for-approval on-request",
+            "cd '{0}' && codex resume -C '{0}' 12345678-1234-1234-1234-123456789abc --sandbox read-only --ask-for-approval on-request",
             work.path().display()
         )
     );

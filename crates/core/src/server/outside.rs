@@ -5,7 +5,7 @@
 use super::AppState;
 use super::history::{Found, folder_refusal, gone, look_up};
 use super::sessions::{
-    Ask, Resume, cannot_resume, cannot_start_again, check_agent_installed, launch_mode, resolve_with, resume_session,
+    Ask, Resume, cannot_resume, check_agent_installed, profile_removed, resolve_with, resume_session,
     resume_session_blocking, start_folder,
 };
 use crate::agents::presets;
@@ -115,9 +115,26 @@ fn tab_plan(st: &AppState, info: &SessionInfo, purpose: Purpose, ask: Ask) -> Re
         return Err(reason);
     }
     let resume = resume_session(st, ask, &info.tab_id, Some(&agent))?;
+    let cwd = match purpose {
+        // The copied line goes to the conversation's own directory, as the history recorder keeps it (#410, the owner's
+        // ruling 48), else the launch one.
+        Purpose::Copy => super::resume_plan::conversation_folder(st, info, &agent).unwrap_or_else(|| info.cwd.clone()),
+        // The directory Resume starts the harness in, with Resume's checks (the owner's ruling 15): one that is gone or
+        // a network location is refused with its sentence, and nothing opens in another.
+        Purpose::Open => {
+            let place = super::resume_plan::harness_starts_in(st, info, &agent, ask)?;
+            if let Some(unusable) = place.instead_of {
+                return Err(unusable.sentence());
+            }
+            place
+                .dir
+                .map(|(dir, _)| dir.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        }
+    };
     Ok(Plan {
         agent,
-        cwd: info.cwd.clone(),
+        cwd,
         mode: info.mode,
         profile_id: Some(info.profile_id.clone()),
         resume,
@@ -130,7 +147,7 @@ fn tab_plan(st: &AppState, info: &SessionInfo, purpose: Purpose, ask: Ask) -> Re
 /// it may ask the distro about a Linux link (ruling 3 of 2026-12-11 on #437).
 pub(super) fn tab_resume_words(st: &AppState, info: &SessionInfo) -> Result<(String, Vec<String>), String> {
     let plan = tab_plan(st, info, Purpose::Copy, Ask::Distro)?;
-    let words = resume_words(&st.agents(), &plan.agent, plan.mode, plan.resume.target())?;
+    let words = resume_words(&st.agents(), &plan.agent, plan.mode, plan.resume.target_in(&plan.cwd))?;
     Ok((program_word(st, &plan.agent), words))
 }
 
@@ -194,7 +211,7 @@ fn command_of(st: &AppState, plan: &Plan) -> Result<ResumeCommand, String> {
         &plan.agent,
         Program::of_command(&word),
         plan.mode,
-        plan.resume.target(),
+        plan.resume.target_in(&plan.cwd),
     )?;
     let command = one_line(profile.family, &plan.cwd, &line)?;
     let form = match plan.resume {
@@ -253,7 +270,8 @@ pub async fn tab_resume_command(
             Some(mode) => Some(mode),
             None => return (StatusCode::BAD_REQUEST, "A restart command needs a mode.").into_response(),
         },
-        CommandPurpose::Resume => launch_mode(info.elevated, info.agent.as_deref(), info.mode),
+        // The command Resume runs is its plan's (#410), the one `GET .../resume-plan` shows.
+        CommandPurpose::Resume => return resume_bar_command(&st, &info).await,
     };
     // The History index, the archive meta and the transcript are read from disk: off the async workers.
     let session = match resume_session_blocking(&st, COMMAND_ASKS, &tab, info.agent.as_deref()).await {
@@ -287,6 +305,36 @@ pub async fn tab_resume_command(
         Resume::Fresh => ResumeForm::Fresh,
     };
     Json(ResumeCommand { command, form }).into_response()
+}
+
+/// `?for=resume`: the harness's command Resume's plan starts (`resume_plan`), or why there is none (a plan that starts
+/// the shell has no command).
+async fn resume_bar_command(st: &AppState, info: &SessionInfo) -> Response {
+    use super::resume_plan::{Starts, plan_blocking, resolve_plan};
+    let plan = match plan_blocking(st, info, COMMAND_ASKS).await {
+        Ok(plan) => plan,
+        Err(reason) => return cannot_resume(reason),
+    };
+    // A plan that starts the shell in a harness's place says why (#410, ruling 18), else that a shell has no command.
+    let Starts::Harness { resume, .. } = &plan.starts else {
+        return cannot_resume(plan.note.clone().unwrap_or_else(|| NO_AGENT.into()));
+    };
+    let form = match resume {
+        Resume::Session(_) => ResumeForm::ById,
+        Resume::Last => ResumeForm::ContinueLast,
+        Resume::Fresh => ResumeForm::Fresh,
+    };
+    match resolve_plan(st, info, &plan).await {
+        Ok(run) => match run.bare_command() {
+            Some(command) => Json(ResumeCommand {
+                command: command.to_string(),
+                form,
+            })
+            .into_response(),
+            None => cannot_resume(NO_AGENT),
+        },
+        Err(err) => err.into_response(),
+    }
 }
 
 /// `GET /v1/history/{agent}/{session_id}/resume-command`.
@@ -378,7 +426,8 @@ pub async fn tab_open_outside(State(st): State<AppState>, Path(tab): Path<String
     if info.running() {
         return cannot_resume(END_FIRST);
     }
-    if let Some(reason) = cannot_start_again(&st, &info) {
+    // Where it opens is checked as Resume checks it (`tab_plan`, the owner's ruling 15), not the launch directory.
+    if let Some(reason) = profile_removed(&st, &info) {
         return cannot_resume(reason);
     }
     // It starts the distro anyway, so it may ask it about a Linux link (ruling 3 of 2026-12-11 on #437), which can run
@@ -651,8 +700,9 @@ mod tests {
     }
 
     /// An Ended Claude tab `t1` whose conversation ran in the fake distro, where `user`'s `~/.claude` is a Linux link to
-    /// a folder on a CIFS mount. No agent counts as installed, so a start a refusal missed still starts nothing.
-    /// `running` lists the distros that run.
+    /// a folder on a CIFS mount. Its profile's shell is no program on this PC, so a start a refusal missed still starts
+    /// nothing. (No agent counted as installed before #410's ruling 18, which offers the shell in an uninstalled
+    /// harness's place.) `running` lists the distros that run.
     fn ended_tab_on_a_share(
         user: &str,
         running: fn() -> Vec<String>,
@@ -704,9 +754,13 @@ mod tests {
             1,
             Vec::new(),
             home.path().to_path_buf(),
-            vec![profile("ps", ShellFamily::PowerShell, &["pwsh.exe"])],
+            vec![profile(
+                "ps",
+                ShellFamily::PowerShell,
+                &["marshell-no-such-shell-410.exe"],
+            )],
         )
-        .with_agent_check(|_| false)
+        .with_agent_check(|_| true)
         .with_agent_path(|_| None)
         .with_links(links)
         .with_running_distros(running);
@@ -730,7 +784,11 @@ mod tests {
     async fn resume_asks_the_distro_and_refuses_a_link_to_a_network_mount() {
         use crate::history::follow::fake;
         let (st, _home, _work) = ended_tab_on_a_share("resume-route", none_runs);
-        let req = crate::server::sessions::ResumeRequest { cols: 80, rows: 24 };
+        let req = crate::server::sessions::ResumeRequest {
+            cols: 80,
+            rows: 24,
+            shown: None,
+        };
         let refusal = match crate::server::sessions::resume_as(&st, "t1".into(), req, false).await {
             Ok(_) => panic!("Resume started the tab"),
             Err(refusal) => refusal.into_text(),
@@ -778,7 +836,11 @@ mod tests {
         use crate::history::follow::fake;
         const LATE: &str = "Marshell won't open this conversation: NoSuchDistro6k didn't answer in time. Try again.";
         let (st, _home, _work) = ended_tab_in_the_fake_distro_with("late-clicks", none_runs, fake::silent());
-        let req = crate::server::sessions::ResumeRequest { cols: 80, rows: 24 };
+        let req = crate::server::sessions::ResumeRequest {
+            cols: 80,
+            rows: 24,
+            shown: None,
+        };
         match crate::server::sessions::resume_as(&st, "t1".into(), req, false).await {
             Ok(_) => panic!("Resume started the tab"),
             Err(refusal) => assert_eq!(refusal.into_text(), LATE),
@@ -845,7 +907,11 @@ mod tests {
         const ON_A_SHARE: &str = "Marshell won't open this conversation: its file is on a network location.";
         fake::home_on_share("home-on-share");
         let (st, _home, _work) = ended_tab_in_the_fake_distro("home-on-share", distro_runs);
-        let req = crate::server::sessions::ResumeRequest { cols: 80, rows: 24 };
+        let req = crate::server::sessions::ResumeRequest {
+            cols: 80,
+            rows: 24,
+            shown: None,
+        };
         match crate::server::sessions::resume_as(&st, "t1".into(), req, false).await {
             Ok(_) => panic!("Resume started the tab"),
             Err(refusal) => assert_eq!(refusal.into_text(), ON_A_SHARE),

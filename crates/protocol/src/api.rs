@@ -824,6 +824,51 @@ pub struct ResumeCommand {
     pub form: ResumeForm,
 }
 
+/// GET /v1/sessions/{tab}/resume-plan reply: what Resume on the tab will run, exactly, for the bar to show before the
+/// click (#410). Every tab has one, a shell tab's included. The core decides it; the bar shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ResumePlan {
+    pub start: ResumeStart,
+    /// The directory it starts in, as it was recorded (a WSL or Git Bash path as its shell wrote it). Absent when the tab
+    /// has none, and for a line typed into a live tab, which says its own folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub directory: Option<String>,
+    /// The directory Resume would have started in, which no longer exists. The shell then starts in the launch directory
+    /// (`directory`), and a harness never starts anywhere else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub gone: Option<String>,
+    /// What the bar says before the plan, in whole sentences, when Resume starts something else than what ran, or
+    /// somewhere else than where it was (#410's rulings 18 and 20): the harness's conversation is gone or the harness
+    /// isn't installed, so the shell starts; the recorded directory is gone or a network location, so the shell starts
+    /// in the launch directory. Absent when Resume brings back what ran where it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub note: Option<String>,
+}
+
+/// What a Resume starts (`ResumePlan`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[ts(export)]
+pub enum ResumeStart {
+    /// The supported harness that ran in the tab when it stopped, or the own agent the tab was launched as: `command`
+    /// is the line the tab's shell runs as its launch command, as a person would type it. Nothing is typed.
+    Harness {
+        harness: String,
+        command: String,
+        form: ResumeForm,
+    },
+    /// The tab's shell, started again: no harness ran when it stopped, or a recognised one, whose conversations Marshell
+    /// doesn't keep. `profile` is the shell profile's name.
+    Shell { profile: String },
+    /// A live tab whose launched harness returned to its shell, with "Allow Marshell to Input" on: Resume types `line`
+    /// at the shell's prompt (ADR 0007).
+    Types { harness: String, line: String },
+}
+
 /// POST /v1/sessions/{tab}/restart body: start an agent session again in another mode.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]

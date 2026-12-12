@@ -520,7 +520,12 @@ fn main() {
             out.flush().unwrap();
             std::thread::sleep(std::time::Duration::from_secs(60));
         }
-        Some("cwd") => writeln!(out, "{}", std::env::current_dir().unwrap().display()).unwrap(),
+        // The folder it was started in, then on a line of its own whatever it was given after "cwd" (a launch line's
+        // `-c <line>`), so a test reads both where a process started and what it was told to run.
+        Some("cwd") => {
+            writeln!(out, "{}", std::env::current_dir().unwrap().display()).unwrap();
+            writeln!(out, "given:{}", args[1..].join(" ")).unwrap();
+        }
         Some("spawn-child") => {
             let me = std::env::current_exe().unwrap();
             #[allow(clippy::zombie_processes)] // the grandchild is meant to outlive us
