@@ -382,9 +382,13 @@ pub struct Session {
     /// While the guarded write runs (#450), the person's input waits here, in order, and goes once it ends, so nothing of
     /// theirs lands between Marshell's keys. `None` otherwise. Taken after `command`, never before.
     held: Mutex<Option<Vec<Vec<u8>>>>,
-    /// The person typed into the tab since the shell's last attested A (`write_input`, `typed_key`): the owner's ruling 2
-    /// of 2026-12-12 refuses a guarded write then. Set under `held`; cleared under `command` by an attested A.
+    /// The person typed into the tab since the shell's last attested A (`write_input`, `typed_part`): the owner's ruling 2
+    /// of 2026-12-12 refuses a guarded write then. Set under `held` and `typed_tail`; cleared under `command` and
+    /// `typed_tail` by an attested A, unless the typing is open there (#513).
     typed_since_prompt: AtomicBool,
+    /// Where the person's typing stopped (`input::KeyTail`), over every write that is typing. Taken last, after `held` or
+    /// `command`, and nothing is taken under it, so a write's key and the A that would clear it are read in one order.
+    typed_tail: Mutex<input::KeyTail>,
     /// One guarded write at a time.
     typing: Mutex<()>,
     /// The shell's answers to the input keys since the running write sent its first (`Mark::InputReply`), `None` while no
@@ -518,6 +522,7 @@ impl Session {
             input: input_tx,
             held: Mutex::new(None),
             typed_since_prompt: AtomicBool::new(false),
+            typed_tail: Mutex::new(input::KeyTail::default()),
             typing: Mutex::new(()),
             answers: Mutex::new(None),
             answered: Condvar::new(),
@@ -750,9 +755,14 @@ impl Session {
                     if *mark == Mark::PromptStart {
                         track.state = ShellState::Prompt;
                         // Only the shell's own prompt starts afresh what was typed at it: once it attests, a plain A
-                        // anyone can print never reaches here (`Osc133Scanner::with_nonce`).
+                        // anyone can print never reaches here (`Osc133Scanner::with_nonce`). A key left half-typed
+                        // (#513) still waits in the shell's editor at this prompt, so the tab stays typed in until
+                        // Ctrl+C closes it and a fresh prompt comes.
                         if track.attested {
-                            self.typed_since_prompt.store(false, Ordering::SeqCst);
+                            let tail = self.typed_tail.lock().unwrap();
+                            if !tail.open() {
+                                self.typed_since_prompt.store(false, Ordering::SeqCst);
+                            }
                         }
                     }
                 }
@@ -923,13 +933,17 @@ impl Session {
     /// line, and is no key at its prompt. Off Windows, a cursor report at row 1 the hold keeps as a key can only make the
     /// write wait for an answer that doesn't come, and refuse.
     ///
-    /// Anything but a reply or a focus report is typing (`typed_key`), noted until the shell's next attested A.
+    /// Anything but a reply or a focus report is typing (`typed_part`), noted until the shell's next attested A, and past
+    /// it while the typing ends in a key left half-typed (`input::KeyTail`, #513).
     pub fn write_input(&self, bytes: Vec<u8>) {
         let mut held = self.held.lock().unwrap();
         // A reply that reads the same as a modified F3 key (`reports::may_be_a_key`) waits as a key does: let through, it
         // would reach the shell ahead of the person's earlier keys and between Marshell's.
         let key = !crate::server::reports::is_query_reply(&bytes) || crate::server::reports::may_be_a_key(&bytes);
-        if key && typed_key(&bytes) {
+        let typed = if key { typed_part(&bytes) } else { &[][..] };
+        if !typed.is_empty() {
+            let mut tail = self.typed_tail.lock().unwrap();
+            tail.feed(typed);
             self.typed_since_prompt.store(true, Ordering::SeqCst);
         }
         if let Some(queue) = held.as_mut()
@@ -1554,14 +1568,15 @@ fn starts_git_bash(root: &Path, child: &Path) -> bool {
     git_bash_install(root).is_some_and(|install| child == format!(r"{install}\usr\bin\bash.exe"))
 }
 
-/// Whether input the window sent is typing (the owner's ruling 2 of 2026-12-12): anything but the focus reports
-/// (`ESC [ I`, `ESC [ O`) xterm.js sends whenever the window gains or loses focus.
-fn typed_key(bytes: &[u8]) -> bool {
+/// What of the input the window sent is typing (the owner's ruling 2 of 2026-12-12): all of it but the focus reports
+/// (`ESC [ I`, `ESC [ O`) xterm.js sends whenever the window gains or loses focus, at its start. Empty when it is no
+/// typing. A focus report sent after a key left open (#513) is no typing, so the key stays open, on the side of refusing.
+fn typed_part(bytes: &[u8]) -> &[u8] {
     let mut rest = bytes;
     while let Some(after) = rest.strip_prefix(b"\x1b[I").or_else(|| rest.strip_prefix(b"\x1b[O")) {
         rest = after;
     }
-    !rest.is_empty()
+    rest
 }
 
 fn names_of(chain: &[(u32, String)]) -> Vec<String> {
@@ -1888,6 +1903,7 @@ mod tests {
             input: mpsc::channel().0,
             held: Mutex::new(None),
             typed_since_prompt: AtomicBool::new(false),
+            typed_tail: Mutex::new(input::KeyTail::default()),
             typing: Mutex::new(()),
             answers: Mutex::new(None),
             answered: Condvar::new(),
@@ -2140,10 +2156,11 @@ mod tests {
     /// The owner's ruling 2 of 2026-12-12: anything the person typed into the tab since the shell's last attested prompt
     /// refuses before any key goes (a lone Esc, Ctrl+V, an open Ctrl+R search: what no shell can report), until the
     /// shell's next attested A. Focus reports, and replies to a query the shell or ConPTY sent, are not typing; a reply
-    /// that reads the same as a modified F3 key is. A plain `133;A` anyone can print clears nothing.
+    /// that reads the same as a modified F3 key is. A plain `133;A` anyone can print clears nothing. (A key left
+    /// half-typed stays past the attested A too, #513: `a_half_typed_key_keeps_the_tab_typed_in_past_its_prompt_until_ctrl_c`.)
     #[test]
     fn a_tab_typed_in_since_its_prompt_is_refused_until_its_next_prompt() {
-        for typed in [&b"a"[..], b"\x1b", b"\x1b[1;2R", b"\x1b[I\x1b[O x"] {
+        for typed in [&b"a"[..], b"\x1bx", b"\x1b[1;2R", b"\x1b[I\x1b[O x"] {
             let sh = Shell::start(Some(4), usual());
             sh.session.write_input(typed.to_vec());
             assert_eq!(sh.write("cd x"), Err(InputRefusal::TypedSince), "{typed:?}");
@@ -2158,6 +2175,62 @@ mod tests {
             sh.session.write_input(reply.to_vec());
         }
         assert_eq!(sh.write("cd x"), Ok(()));
+    }
+
+    /// #513: a key left half-typed (a lone Esc, Ctrl+V, a CSI or SS3 with no final byte) waits in the shell's editor past
+    /// its next prompt, and would take Marshell's query key into the person's line. So the tab stays typed in across that
+    /// attested A, whether the key came in one write or split over two, until Ctrl+C, after which the next attested A
+    /// clears it.
+    #[test]
+    fn a_half_typed_key_keeps_the_tab_typed_in_past_its_prompt_until_ctrl_c() {
+        for typed in [
+            &[&b"\x1b"[..]][..],
+            &[b"\x16"],
+            &[b"\x1b["],
+            &[b"\x1b[1;5"],
+            &[b"\x1bO"],
+            &[b"a\x1b"],
+            &[b"\x1b[A", b"\x1b"],
+            &[b"\x1b[", b"1;"],
+        ] {
+            let sh = Shell::start(Some(4), usual());
+            for bytes in typed {
+                sh.session.write_input(bytes.to_vec());
+            }
+            sh.session.ingest(offering(4).as_bytes());
+            assert_eq!(sh.write("cd x"), Err(InputRefusal::TypedSince), "{typed:?}");
+            sh.session.write_input(b"\x03".to_vec());
+            assert_eq!(
+                sh.write("cd x"),
+                Err(InputRefusal::TypedSince),
+                "{typed:?}: Ctrl+C is typing too"
+            );
+            sh.session.ingest(offering(4).as_bytes());
+            assert_eq!(sh.write("cd x"), Ok(()), "{typed:?}");
+        }
+    }
+
+    /// #513: a complete key typed before the prompt, in one write or split over two, is cleared by the attested A as
+    /// before; the shell's own answer judges what it left on the line.
+    #[test]
+    fn a_complete_key_typed_before_the_prompt_is_cleared_by_it() {
+        for typed in [
+            &[&b"\x1b[A"[..]][..],
+            &[b"\x1b", b"[A"],
+            &[b"\x1b[", b"1;5C"],
+            &[b"\x1bOP"],
+            &[b"\x1bx"],
+            &[b"\x16", b"\x1b"],
+            &[b"\x1b[200~text\x1b[201~"],
+            &[b"\x1b[1;\x03"],
+        ] {
+            let sh = Shell::start(Some(4), usual());
+            for bytes in typed {
+                sh.session.write_input(bytes.to_vec());
+            }
+            sh.session.ingest(offering(4).as_bytes());
+            assert_eq!(sh.write("cd x"), Ok(()), "{typed:?}");
+        }
     }
 
     /// Review Minor 4 of stage 2: Marshell removes the one-shot file once the shell answered `inserted` too, not only
