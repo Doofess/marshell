@@ -306,6 +306,14 @@ async fn tick(st: &AppState, pending: &mut Option<(String, u64, Instant)>, check
     // The panel's agent in this pass, if any: the tab, the epoch it was read at and what it runs.
     let mut panel_agent: Option<(String, u64, Foreground)> = None;
     for (target, session, epoch, reading, watch, ssh, read_from, started) in readings {
+        // Whether the person's keys are a harness's to read (#516): only where this reading names a supported or
+        // recognised one in front; one that names none, or couldn't name what runs, takes it out. Before the row is
+        // told, and refused for a reading of an older epoch, as `set_watch` is.
+        let harness = matches!(
+            &reading,
+            Some(Some(Foreground { agent: Some(agent), .. })) if super::delivery::reads_its_own_keys(agent)
+        );
+        session.set_harness_in_front(epoch, harness);
         // A reading taken at another epoch says nothing of the `ssh` either.
         if let Target::Row { tab, generation, .. } = &target
             && epoch == session.command_epoch()
