@@ -28,12 +28,43 @@ pub struct Recognised {
     pub version_shape: Option<&'static str>,
     /// Executable names (without extension) that identify a running process as this harness.
     pub exe_names: &'static [&'static str],
+    /// Programs that are this harness only by where they are installed, as (install folder, program name as
+    /// `program_name` gives it): a name another harness ships too (`agent`, Grok Build's and Cursor CLI's). A running
+    /// program of that name is this harness when its program file's full path is in that folder (`InstallFolder`), and
+    /// no harness's anywhere else (`installed_as`).
+    pub installed_programs: &'static [(InstallFolder, &'static str)],
     /// npm package names that install it.
     pub packages: &'static [&'static str],
     /// It runs on Windows itself.
     pub windows: bool,
     /// It runs inside a WSL distro.
     pub wsl: bool,
+}
+
+/// Where a harness installs a program another harness ships under the same name (`Recognised::installed_programs`). A
+/// folder matches by whole folder names, case-insensitive, with `/` read as `\`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallFolder {
+    /// The program's own folder ends with these folders: Grok Build's `.grok\bin`.
+    Ends(&'static [&'static str]),
+    /// A folder above the program has this name: Cursor CLI's `cursor-agent`, whose versions sit below it.
+    Under(&'static str),
+}
+
+impl InstallFolder {
+    /// Whether a program file whose folders, outermost first and lowercase, are `folders` is in this folder.
+    fn holds(&self, folders: &[String]) -> bool {
+        match self {
+            Self::Ends(names) => {
+                folders.len() >= names.len()
+                    && folders[folders.len() - names.len()..]
+                        .iter()
+                        .zip(names.iter())
+                        .all(|(folder, name)| folder.eq_ignore_ascii_case(name))
+            }
+            Self::Under(name) => folders.iter().any(|folder| folder.eq_ignore_ascii_case(name)),
+        }
+    }
 }
 
 impl Recognised {
@@ -69,6 +100,7 @@ const fn harness(id: &'static str, name: &'static str, cli: &'static str, mark: 
         local_installs: &[],
         version_shape: None,
         exe_names: &[],
+        installed_programs: &[],
         packages: &[],
         windows: true,
         wsl: true,
@@ -103,10 +135,12 @@ pub const RECOGNISED: [Recognised; 9] = [
     Recognised {
         // Grok Build's installer puts an `agent.exe` in `.grok\bin` that is a copy of its `grok.exe` and answers
         // `--version` as Grok, so it is not Cursor's (`docs/research/2026-12-07-recognised-official-install.md`,
-        // the 2026-12-07 addendum).
+        // the 2026-12-07 addendum). Cursor's own installer copies `cursor-agent.exe` to `agent.exe` in
+        // `%LOCALAPPDATA%\cursor-agent` (finding 3), so a running `agent` is Cursor's only from there.
         commands: &["cursor-agent", "agent"],
         reject_paths: &["\\.grok\\bin\\"],
         exe_names: &["cursor-agent"],
+        installed_programs: &[(InstallFolder::Under("cursor-agent"), "agent")],
         ..harness("cursor", "Cursor", "Cursor CLI", "cursor")
     },
     Recognised {
@@ -128,6 +162,8 @@ pub const RECOGNISED: [Recognised; 9] = [
         commands: &["grok"],
         version_shape: Some("^grok \\d+\\.\\d+\\.\\d+ \\("),
         exe_names: &["grok"],
+        // Its installer's `agent.exe` beside `grok.exe`, a copy of it (the research note's 2026-12-07 addendum).
+        installed_programs: &[(InstallFolder::Ends(&[".grok", "bin"]), "agent")],
         ..harness("grok", "Grok", "Grok Build", "grok")
     },
     Recognised {
@@ -152,9 +188,51 @@ pub fn get(id: &str) -> Option<&'static Recognised> {
     RECOGNISED.iter().find(|r| r.id == id)
 }
 
+/// Whether a program name is one only its install folder tells apart (`Recognised::installed_programs`): `agent`.
+pub fn named_by_install(name: &str) -> bool {
+    RECOGNISED
+        .iter()
+        .any(|r| r.installed_programs.iter().any(|(_, program)| *program == name))
+}
+
+/// The recognised harness a program file is by where it is installed (`Recognised::installed_programs`): Grok Build's
+/// `agent` in `.grok\bin`, Cursor CLI's below a `cursor-agent` folder. None for any other file, an `agent` elsewhere
+/// among them.
+pub fn installed_as(file: &std::path::Path) -> Option<&'static Recognised> {
+    let text = file.to_string_lossy();
+    let name = crate::profiles::detect::program_name(&text);
+    let mut folders: Vec<String> = text
+        .split(['/', '\\'])
+        .filter(|part| !part.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    folders.pop();
+    RECOGNISED.iter().find(|r| {
+        r.installed_programs
+            .iter()
+            .any(|(folder, program)| *program == name && folder.holds(&folders))
+    })
+}
+
+/// What starts the id the typing check gives a program only an install folder names (`agent`) that no install folder
+/// placed. No agent's id holds a `:` (`manifest::id_is_well_formed`), so no harness or own agent is taken for it.
+const UNPLACED: &str = "unplaced:";
+
+/// The id the typing check (`foreground::harness_in_front_now`) gives `program`, a name only an install folder tells
+/// apart (`named_by_install`), when no install folder placed it: its file is elsewhere or can't be read. It may be Grok
+/// Build's or Cursor CLI's, so nothing is typed into it (#509). Never a row's harness: a row never shows a guess.
+pub fn unplaced(program: &str) -> String {
+    format!("{UNPLACED}{program}")
+}
+
+/// The program an `unplaced` id stands for, or None for any other id.
+pub fn unplaced_program(id: &str) -> Option<&str> {
+    id.strip_prefix(UNPLACED)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::RECOGNISED;
+    use super::{RECOGNISED, installed_as};
     use crate::agents::manifest::Agents;
     use crate::profiles::detect::agent_in;
 
@@ -207,6 +285,48 @@ mod tests {
             let found = agent_in(&agents, &["node".to_string()], |_| Some(words.clone()));
             assert_eq!(found.as_deref(), Some(id), "{package}");
         }
+    }
+
+    /// Empty stand-ins named `agent.exe` in folders shaped like each install, never run (SCOPE.md): Grok Build's copy in
+    /// `%USERPROFILE%\.grok\bin` and Cursor CLI's in `%LOCALAPPDATA%\cursor-agent`
+    /// (`docs/research/2026-12-07-recognised-official-install.md`, finding 3 and its addendum). An `agent.exe` anywhere
+    /// else is no harness's.
+    #[test]
+    fn an_agent_program_is_named_by_the_folder_it_is_installed_in() {
+        let tmp = tempfile::tempdir().unwrap();
+        let stand_in = |relative: &str| {
+            let path = tmp.path().join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"").unwrap();
+            path
+        };
+        let cases = [
+            (r"Users\u\.grok\bin\agent.exe", Some("grok")),
+            (r"Users\u\.GROK\Bin\AGENT.EXE", Some("grok")),
+            (r"Users\u\AppData\Local\cursor-agent\agent.exe", Some("cursor")),
+            (r"Users\u\AppData\Local\Cursor-Agent\Agent.exe", Some("cursor")),
+            // Below `cursor-agent`, as its versions are: a folder above the program has that name.
+            (
+                r"Users\u\AppData\Local\cursor-agent\versions\1\agent.exe",
+                Some("cursor"),
+            ),
+            (r"tools\agent.exe", None),
+            (r"Users\u\.grok\agent.exe", None),
+            (r"Users\u\AppData\Local\cursor\agent.exe", None),
+            (r"Users\u\.grok\bin\other.exe", None),
+            // Grok Build's is in `.grok\bin` itself, and Cursor CLI's folder is named `cursor-agent` whole.
+            (r"Users\u\.grok\bin\x\agent.exe", None),
+            (r"src\cursor-agent-x\agent.exe", None),
+            (r"src\my-cursor-agent\agent.exe", None),
+            (r"src\x.grok\bin\agent.exe", None),
+        ];
+        for (relative, id) in cases {
+            let path = stand_in(relative);
+            assert_eq!(installed_as(&path).map(|r| r.id), id, "{relative}");
+        }
+        // A path written with `/` reads the same.
+        let slashed = stand_in(r"a\.grok\bin\agent.exe").to_string_lossy().replace('\\', "/");
+        assert_eq!(installed_as(std::path::Path::new(&slashed)).map(|r| r.id), Some("grok"));
     }
 
     #[test]

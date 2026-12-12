@@ -5,7 +5,9 @@
 //! types into one, but where the seam says copy (`sent_delivery`) it answers where to paste instead.
 
 use super::AppState;
-use super::delivery::{Delivery, class, delivery, harness_in_front, harness_read_now, platform_of, sent_delivery};
+use super::delivery::{
+    Delivery, class, copied_name, delivery, harness_in_front, harness_read_now, platform_of, sent_delivery,
+};
 use super::sessions::cannot_resume;
 use axum::Json;
 use axum::extract::{Path, State};
@@ -48,14 +50,13 @@ pub fn check_text(text: &str) -> Result<(), &'static str> {
 }
 
 /// The refusal of `fill` and `/input` for a tab whose harness in front, `harness`, the delivery seam copies to rather
-/// than types into: a recognised one, named by its program's own name. None for every other tab.
+/// than types into: a recognised one, named by its program's own name, or an `agent` no install folder placed, named
+/// `agent` (`copied_name`). None for every other tab.
 pub(super) fn copy_only(harness: Option<&str>) -> Option<String> {
     if delivery(class(harness)) != Delivery::Copy {
         return None;
     }
-    let name = harness
-        .and_then(crate::agents::recognised::get)
-        .map_or("this harness", |r| r.cli);
+    let name = copied_name(harness).unwrap_or("this harness");
     Some(format!(
         "Marshell can't tell when it is safe to type into {name}, so it types nothing there."
     ))
@@ -195,10 +196,7 @@ pub async fn send(State(st): State<AppState>, Path(tab): Path<String>, Json(req)
         if sent_delivery(harness, platform_of(st, tab)) != Delivery::Copy {
             return None;
         }
-        let paste_into = harness
-            .and_then(crate::agents::recognised::get)
-            .map_or("the harness", |r| r.cli)
-            .to_string();
+        let paste_into = copied_name(harness).unwrap_or("the harness").to_string();
         Some((StatusCode::OK, Json(SendCopy { paste_into })).into_response())
     })
     .await
@@ -324,6 +322,22 @@ mod tests {
         ));
         let quick = async { Ok::<_, tokio::task::JoinError>(None) };
         assert!(matches!(hooks_within(Duration::from_millis(20), quick).await, Ok(None)));
+    }
+
+    /// #509: an `agent` no install folder placed is refused by its program's name, as a recognised harness is by its own.
+    #[test]
+    fn an_agent_no_install_folder_placed_is_refused_by_its_program_name() {
+        let unplaced = crate::agents::recognised::unplaced("agent");
+        assert_eq!(
+            copy_only(Some(&unplaced)).as_deref(),
+            Some("Marshell can't tell when it is safe to type into agent, so it types nothing there.")
+        );
+        assert_eq!(
+            copy_only(Some("grok")).as_deref(),
+            Some("Marshell can't tell when it is safe to type into Grok Build, so it types nothing there.")
+        );
+        assert_eq!(copy_only(Some("claude")), None);
+        assert_eq!(copy_only(None), None);
     }
 
     #[test]

@@ -68,9 +68,11 @@ fn own_agent_hooks(
 
 /// The harness, supported or recognised, the own agent `agent`'s program is (a preset that runs `grok`): the program word
 /// its process starts with, by the program names the harness tables give (`Agents::agent_of_exe`), as `own_agent_hooks`
-/// reads it, else by the recognised table's commands: Cursor CLI's Windows command `agent` names no program it runs as,
-/// and may be Grok Build's program (`docs/research/2026-12-07-recognised-official-install.md`, finding 3). The delivery
-/// seam judges the own agent by it (#464). None for any other id.
+/// reads it, and an `agent` by where the search found its file, as the watcher names a running one
+/// (`Agents::agent_of_process`, #509): Grok Build's in `.grok\bin`, Cursor CLI's in `cursor-agent`. Else by the
+/// recognised table's commands: Cursor CLI's Windows command `agent`, found anywhere else or not searched for, may be
+/// either (`docs/research/2026-12-07-recognised-official-install.md`, finding 3), and stays Cursor CLI's (#464). The
+/// delivery seam judges the own agent by it (#464). None for any other id.
 fn own_agent_program(
     agents: &crate::agents::manifest::Agents,
     agent: &str,
@@ -79,10 +81,10 @@ fn own_agent_program(
     if agent_display_name(agent).is_some() || agents.manifest(agent).is_none() {
         return None;
     }
-    let (word, _) = program?;
+    let (word, file) = program?;
     let name = crate::profiles::detect::program_name(word);
     crate::agents::manifest::Agents::shipped()
-        .agent_of_exe(&name)
+        .agent_of_process(&name, || file.clone())
         .or_else(|| {
             crate::agents::recognised::RECOGNISED
                 .iter()
@@ -1991,6 +1993,40 @@ pub async fn focus(State(st): State<AppState>, Path(tab): Path<String>) -> Respo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #509: an own agent whose program is `agent` is Grok Build's or Cursor CLI's by where the search found its file
+    /// (empty stand-ins, never run: SCOPE.md); one found anywhere else, or not searched for (a WSL distro's), is Cursor
+    /// CLI's by the recognised table's commands, as #464 has it.
+    #[test]
+    fn an_own_agents_agent_program_is_named_by_where_its_file_was_found() {
+        let tmp = tempfile::tempdir().unwrap();
+        let stand_in = |relative: &str| {
+            let path = tmp.path().join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"").unwrap();
+            path
+        };
+        let grok = stand_in(r"Users\u\.grok\bin\agent.exe");
+        let cursor = stand_in(r"Users\u\AppData\Local\cursor-agent\agent.exe");
+        let other = stand_in(r"tools\agent.exe");
+        let shipped = crate::agents::manifest::Agents::shipped();
+        let mut mine = shipped.manifest("aider").unwrap().clone();
+        (mine.id, mine.name, mine.commands) = ("mine".into(), "Mine".into(), vec!["agent".into()]);
+        let agents = crate::agents::manifest::Agents::with_own(vec![mine]);
+        for (file, harness) in [
+            (Some(grok), "grok"),
+            (Some(cursor), "cursor"),
+            (Some(other), "cursor"),
+            (None, "cursor"),
+        ] {
+            let program = ("agent".to_string(), file.clone());
+            assert_eq!(
+                own_agent_program(&agents, "mine", Some(&program)).as_deref(),
+                Some(harness),
+                "{file:?}"
+            );
+        }
+    }
 
     /// #450: only a tab whose script reads it, started with "Allow Marshell to Input" on, gets the one-shot file, a WSL
     /// tab's among them (the owner's ruling 2 of 2026-12-11); an administrator tab never does (review Minor 8): Marshell
