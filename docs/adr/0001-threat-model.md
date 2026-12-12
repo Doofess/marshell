@@ -43,12 +43,12 @@ Out of scope:
 - Bodies are capped per route (`DefaultBodyLimit`, 1 MiB for `/v1/hook`, the image cap for attachments).
 - The webview's CSP (`src-tauri/tauri.conf.json`) lets it connect only to the app itself, its IPC and `127.0.0.1`.
 
-### `/v1/sessions/{tab}/input`, paste and paste-paths
+### `/v1/sessions/{tab}/input`, paste, paste-paths, review, comments and github/ask
 
 - Token only; anyone with the token can type into any session. That is the point of the route (the UI and the hook bridge use it), so the token is the boundary.
-- Marshell never presses Enter on its own. Prompts, pastes and dropped paths are placed in the input, and the person sends them. (ADR 0007 allows two features to press Enter from Marshell's window, behind a toggle; no route in this section does.)
-- Input sent through the API counts as typing: it releases a held permission request, so a hook can't hold an answer open while text is pushed in behind it.
-- `/input` never types into a recognised harness, whose menus Marshell can't see (#464): it refuses one with the reason, after the elevated and paused refusals. `fill` refuses one the same way, and `send` copies for Grok Build and Cursor CLI on Windows (the CLI routes, below).
+- Marshell never presses Enter on its own. Prompts, pastes, dropped paths, review requests, review comments and GitHub asks are placed in the input, and the person sends them. (ADR 0007 allows two features to press Enter from Marshell's window, behind a toggle; no route in this section does.)
+- Input sent through `/input`, paste and paste-paths counts as typing: it releases a held permission request, so a hook can't hold an answer open while text is pushed in behind it. Review, comments and github/ask instead refuse a session with a request held ("waiting"), judged after every lookup and fresh read they make, so a request held while they read is never released by their text (#510). Right before the write, the check for a held request and the write are one step, under the lock every request is held and ended under (`Holds::unless_held`, as ADR 0007's check and write are one step), so one held on another thread in between is never released or typed behind either: the write is refused instead. `fill` and `send` refuse one the same way and never release it.
+- None of `/input`, paste, paste-paths, review, comments, github/ask and `fill` types into a recognised harness, whose menus Marshell can't see (#464, #508): each refuses one with the reason, the one the row names or a fresh read of the tab's processes finds in front, after the elevated and paused refusals. Comments that go by file are judged again once the file is written, and a refused call removes it. `send` copies for Grok Build and Cursor CLI on Windows (the CLI routes, below).
 
 ### Hook endpoint (`/v1/hook`) and the bridge (`crates/hook`)
 

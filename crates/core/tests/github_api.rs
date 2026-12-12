@@ -2258,6 +2258,13 @@ fn copilot_stand_in(command: &str) -> Option<PathBuf> {
 /// A session of the capturing program in the rig's checkout, for `agent`. Claude's version and settings are pinned
 /// to scratch values, so no test runs a real `claude`. Waits until the program takes input. Returns the typed log.
 async fn ask_session(rig: &Rig, agent: Option<&str>) -> (AppState, axum::Router, String, PathBuf) {
+    let state = ask_state(rig);
+    let app = router(state.clone());
+    start_ask_session(rig, state, app, agent).await
+}
+
+/// The state of `ask_session`: its program logs what is typed to it in the rig's `typed.log`.
+fn ask_state(rig: &Rig) -> AppState {
     let log = rig.scratch.root.join("typed.log");
     let home = rig.scratch.home();
     let command = vec![
@@ -2265,7 +2272,7 @@ async fn ask_session(rig: &Rig, agent: Option<&str>) -> (AppState, axum::Router,
         "capture-input".into(),
         log.to_string_lossy().into_owned(),
     ];
-    let state = AppState::new(
+    AppState::new(
         TOKEN.into(),
         PORT,
         vec![ORIGIN.into()],
@@ -2278,8 +2285,17 @@ async fn ask_session(rig: &Rig, agent: Option<&str>) -> (AppState, axum::Router,
     .with_claude_settings(home.join("claude-settings.json"))
     .with_agent_check(|_| true)
     .with_agent_path(copilot_stand_in)
-    .with_tab_path(|| None);
-    let app = router(state.clone());
+    .with_tab_path(|| None)
+}
+
+/// Starts `ask_session`'s tab on `state`, whose router is `app`.
+async fn start_ask_session(
+    rig: &Rig,
+    state: AppState,
+    app: axum::Router,
+    agent: Option<&str>,
+) -> (AppState, axum::Router, String, PathBuf) {
+    let log = rig.scratch.root.join("typed.log");
     let body = json!({
         "cols": 80, "rows": 24, "profile_id": "capture", "cwd": rig.scratch.repo.to_string_lossy(), "agent": agent,
     });
@@ -2378,6 +2394,42 @@ async fn ask_never_types_into_a_tab_launched_as_a_recognised_harness() {
             (StatusCode::OK, &json!({"form": "copy", "text": fix_text()}))
         );
     }
+}
+
+static HOLD_IN_ASK: common::HoldOnRead = common::HoldOnRead::new();
+fn hold_in_ask(_: &marshell_core::agents::manifest::Agents, _: &marshell_core::pty::Session) -> Option<Option<String>> {
+    HOLD_IN_ASK.read()
+}
+
+/// #510: a permission request held while the ask reads the tab's processes is never released by the request typed
+/// behind it: the route answers that the tab is waiting, types nothing, and the request stays held. A shell tab whose
+/// row says Claude Code runs in front, built outside a runtime, where no watcher runs that would take the forged reading
+/// back (as in `changes_api.rs`): a tab launched as a harness isn't read fresh.
+#[test]
+fn ask_never_releases_a_request_held_while_the_tab_is_read() {
+    let rig = Rig::new();
+    let state = ask_state(&rig).with_foreground_reader(hold_in_ask);
+    let app = router(state.clone());
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let (state, app, tab, log) = start_ask_session(&rig, state, app, None).await;
+        let generation = state.registry().generation(&tab).unwrap();
+        state.registry().set_foreground(
+            &tab,
+            generation,
+            Some(marshell_protocol::api::Foreground {
+                program: "claude".into(),
+                command_line: None,
+                agent: Some("claude".into()),
+            }),
+        );
+        let reply = github(&app, &tab, true).await;
+        assert_eq!(reply["pull"]["number"], 7, "{reply}");
+        HOLD_IN_ASK.arm(&state, &tab, 1);
+        let (status, answer) = ask(&app, &tab, fix_check(false)).await;
+        assert_eq!((status, answer), (StatusCode::CONFLICT, json!({ "reason": "waiting" })));
+        assert_eq!(common::typed(&log, 1).await, b"", "the request was typed");
+        assert!(HOLD_IN_ASK.still_held(), "the held request was released");
+    });
 }
 
 #[tokio::test]

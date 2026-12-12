@@ -938,6 +938,40 @@ fn a_harness_the_watcher_has_not_read_yet_is_judged_by_a_fresh_reading() {
     });
 }
 
+static HOLD_IN_FILL: common::HoldOnRead = common::HoldOnRead::new();
+fn hold_in_fill(_: &marshell_core::agents::manifest::Agents, _: &Session) -> Option<Option<String>> {
+    HOLD_IN_FILL.read()
+}
+
+/// #510: a permission request held while `fill` reads the tab's processes, right before it writes, is never answered by
+/// the text: `fill` judges the tab again after the read, answers that it is waiting and types nothing, and the request
+/// stays held. Built outside a runtime, as above.
+#[test]
+fn fill_never_types_behind_a_request_held_while_the_tab_is_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let st = state(&tmp.path().join("home")).with_foreground_reader(hold_in_fill);
+    let app = router(st.clone());
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let shell = start(&app, "echoer", tmp.path()).await;
+        let session = st.session(&shell).unwrap();
+        HOLD_IN_FILL.arm(&st, &shell, 1);
+        assert_eq!(
+            fill_answer(&app, &shell, "1", false).await,
+            (StatusCode::CONFLICT, r#"{"reason":"waiting"}"#.into())
+        );
+        assert!(HOLD_IN_FILL.still_held(), "the held request was answered");
+        session.write_input(b"\r".to_vec());
+        assert!(output_has(&session, "got:", Duration::from_secs(10)));
+        assert!(
+            !output_has(&session, "got:1", Duration::from_millis(300)),
+            "the text was typed"
+        );
+        if let Some(session) = st.remove_session(&shell) {
+            session.force_kill();
+        }
+    });
+}
+
 /// A fresh reading that finds an `agent` no install folder placed in front (#509): its file can't be read, or is in no
 /// folder Grok Build or Cursor CLI installs it in.
 fn unplaced_agent_read_now(_: &marshell_core::agents::manifest::Agents, _: &Session) -> Option<Option<String>> {

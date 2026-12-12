@@ -6,9 +6,10 @@
 //! before any git runs; an installed WSL distro's folder is no network folder here (ADR 0008).
 
 use super::AppState;
-use super::attachments::{effective_agent, paste_pieces, ref_target_of, refuse_recognised, typed_path};
+use super::attachments::{effective_agent, paste_pieces, ref_target_of, typed_path};
+use super::delivery::harness_read_now;
 use super::files::{Root, checkout_above, checkout_of, off_limits, row_of};
-use super::fill::{Busy, NotReady, busy};
+use super::fill::{Busy, NotReady, assess, hooks_of, refused_in_front};
 use super::place::{Place, Why, place_of};
 use super::sessions::cannot_resume;
 use crate::paths;
@@ -226,28 +227,54 @@ fn busy_reason(busy: Busy) -> &'static str {
 }
 
 /// The agent of a session that can take typed text now, or the 409 that says why not: "no_agent" for a plain shell,
-/// "not_ready" when Claude Code's settings can't be read in time, else the `busy` reason.
+/// "not_ready" when Claude Code's settings can't be read in time, the `busy` reason, else the refusal of a recognised
+/// harness in front (#464, #508). Claude Code's settings and then the tab's processes are read first (`hooks_of`,
+/// `harness_read_now`); only after both is the row, as it is now, judged: its readiness (`assess`), the harness it
+/// names and the one the fresh read found, with no await between (#510). So a request held while either was read is
+/// seen. The caller types right after it answers, with no await between, or calls it again before it types.
 pub(super) async fn agent_ready(
     st: &AppState,
     tab: &str,
     row: &SessionInfo,
-    session: &crate::pty::Session,
-) -> Result<String, &'static str> {
-    let Some(agent) = effective_agent(row) else {
-        return Err("no_agent");
-    };
-    match busy(st, tab, row, session).await {
-        Err(NotReady) => Err("not_ready"),
-        Ok(Some(why)) => Err(busy_reason(why)),
-        Ok(None) => Ok(agent),
+    session: &Arc<crate::pty::Session>,
+) -> Result<String, Box<Response>> {
+    let refused = |reason: &str| Box::new(cannot_resume(reason));
+    if effective_agent(row).is_none() {
+        return Err(refused("no_agent"));
     }
+    let hooks = hooks_of(st, row).await.map_err(|NotReady| refused("not_ready"))?;
+    let fresh = harness_read_now(st, tab, session.clone()).await;
+    // From here to the caller's write, nothing waits.
+    let Some(row) = row_of(st, tab) else {
+        return Err(Box::new(
+            (StatusCode::NOT_FOUND, "There is no such terminal.").into_response(),
+        ));
+    };
+    let Some(agent) = effective_agent(&row) else {
+        return Err(refused("no_agent"));
+    };
+    if let Some(why) = assess(st, tab, &row, session, hooks).busy {
+        return Err(refused(busy_reason(why)));
+    }
+    // A recognised harness's menus are out of Marshell's sight, and one may take the text as its answer.
+    if let Some(answer) = refused_in_front(st, Some(&row), fresh.as_deref()) {
+        return Err(Box::new(answer));
+    }
+    Ok(agent)
 }
 
-/// Types `bytes` into the session as `sessions::input` does: it answers in the terminal, and no Enter follows.
-pub(super) fn type_in(st: &AppState, tab: &str, session: &crate::pty::Session, bytes: Vec<u8>) {
-    st.holds().release_tab(tab);
-    st.registry().note_input(tab);
-    session.write_input(bytes);
+/// Types `bytes` into the session, with no Enter, unless a request of the tab is held: the check and the write are one
+/// step (`Holds::unless_held`), so a request held since `agent_ready` judged the tab, on another worker, is neither
+/// released nor typed behind (#510). Unlike `/input` and paste it never releases one. False, with nothing typed, when
+/// one is held: the route answers that the tab is waiting.
+#[must_use]
+pub(super) fn type_in(st: &AppState, tab: &str, session: &crate::pty::Session, bytes: Vec<u8>) -> bool {
+    let typed = st.holds().unless_held(tab, || session.write_input(bytes)).is_some();
+    // Only what was typed counts as typing: a key noted here would count as a pending question's answer.
+    if typed {
+        st.registry().note_input(tab);
+    }
+    typed
 }
 
 /// POST /v1/sessions/{tab}/review: types the agent's review command, or a request in words, with no Enter.
@@ -261,18 +288,17 @@ pub async fn review(State(st): State<AppState>, Path(tab): Path<String>, Json(re
     if base.is_some_and(|b| b.chars().count() > MAX_BASE || b.chars().any(char::is_control)) {
         return (StatusCode::BAD_REQUEST, "That base isn't a branch name.").into_response();
     }
+    // Nothing waits between this and the typing.
     let agent = match agent_ready(&st, &tab, &row, &session).await {
         Ok(agent) => agent,
-        Err(reason) => return cannot_resume(reason),
+        Err(refused) => return *refused,
     };
-    // A recognised harness's menus are out of Marshell's sight, and one may take the text as its answer (#464, #508).
-    if let Some(refused) = refuse_recognised(&st, &tab, &session).await {
-        return refused;
-    }
     let typed = review_command(Some(&agent))
         .map(String::from)
         .unwrap_or_else(|| review_request(base));
-    type_in(&st, &tab, &session, typed.clone().into_bytes());
+    if !type_in(&st, &tab, &session, typed.clone().into_bytes()) {
+        return cannot_resume("waiting");
+    }
     Json(ReviewReply { typed }).into_response()
 }
 
@@ -313,6 +339,14 @@ fn write_comments(folder: &std::path::Path, text: &str) -> std::io::Result<PathB
     Ok(path)
 }
 
+/// `refused`, once the comments file at `path` is removed off the async workers, as it was written: a refused call
+/// leaves no file behind.
+async fn unwritten(path: &std::path::Path, refused: Response) -> Response {
+    let path = path.to_path_buf();
+    let _ = tokio::task::spawn_blocking(move || std::fs::remove_file(path)).await;
+    refused
+}
+
 /// POST /v1/sessions/{tab}/comments: pastes the review comments into the agent's prompt, or, when they can't be
 /// pasted, writes them to a file and pastes the line that points at it. No Enter either way. 404 unknown tab, 400 for
 /// text that is refused, 409 for no agent or a session that takes no text now.
@@ -327,23 +361,21 @@ pub async fn comments(
     if let Some(why) = comments_refused(&req.text) {
         return (StatusCode::BAD_REQUEST, why).into_response();
     }
-    // How the tab sees files is worked out first, which may wait on a distro's share: none waits between the readiness
-    // check and the typing.
+    // How the tab sees files is worked out first, which may wait on a distro's share. Then the tab is judged before a file
+    // is written and before anything is typed: none waits between this judgment and a pasted comment.
     let target = ref_target_of(&st, &tab).await;
     let agent = match agent_ready(&st, &tab, &row, &session).await {
         Ok(agent) => agent,
-        Err(reason) => return cannot_resume(reason),
+        Err(refused) => return *refused,
     };
-    // Before a file is written and before anything is typed (#464, #508): none waits between this and a pasted comment.
-    if let Some(refused) = refuse_recognised(&st, &tab, &session).await {
-        return refused;
-    }
     let bracketed = session.bracketed_paste();
     if comments_delivery(Some(&agent)) == CommentsDelivery::Paste && bracketed && req.text.chars().count() <= PASTE_MAX
     {
         // As xterm.js pastes: a line break is a CR.
         let bytes = paste_pieces(&[&req.text.replace('\n', "\r")], true);
-        type_in(&st, &tab, &session, bytes);
+        if !type_in(&st, &tab, &session, bytes) {
+            return cannot_resume("waiting");
+        }
         return Json(CommentsReply {
             form: CommentsForm::Paste,
             path: None,
@@ -362,14 +394,18 @@ pub async fn comments(
     };
     let typed = match typed_path(&target, path.clone()).await {
         Ok(typed) => typed,
-        Err(why) => return (StatusCode::UNPROCESSABLE_ENTITY, why).into_response(),
+        Err(why) => return unwritten(&path, (StatusCode::UNPROCESSABLE_ENTITY, why).into_response()).await,
+    };
+    // The file took its time: a request may have been held, or a harness come to the front, since the judgment above,
+    // so the tab is judged again (#510). None waits between this judgment and the typing.
+    let agent = match agent_ready(&st, &tab, &row, &session).await {
+        Ok(agent) => agent,
+        Err(refused) => return unwritten(&path, *refused).await,
     };
     let line = format!("Read my review comments in {}", attachment_ref(Some(&agent), &typed));
-    // The file took its time: a harness may have come to the front since the check above.
-    if let Some(refused) = refuse_recognised(&st, &tab, &session).await {
-        return refused;
+    if !type_in(&st, &tab, &session, paste_pieces(&[&line], bracketed)) {
+        return unwritten(&path, cannot_resume("waiting")).await;
     }
-    type_in(&st, &tab, &session, paste_pieces(&[&line], bracketed));
     Json(CommentsReply {
         form: CommentsForm::File,
         path: Some(path.to_string_lossy().into_owned()),
@@ -443,6 +479,31 @@ pub(super) fn tree_marks(st: &AppState, row: &SessionInfo, root: &Root) -> Vec<C
 mod tests {
     use super::*;
     use marshell_protocol::api::{CommandState, SessionState};
+
+    /// #510: review, comments and github/ask type through `type_in`, which checks for a held request and writes as one
+    /// step (`Holds::unless_held`). A request held since the route judged the tab is neither released nor typed behind.
+    #[test]
+    fn type_in_never_releases_or_types_behind_a_request_held_since_the_tab_was_judged() {
+        if std::env::var_os(super::super::fill::IDLE_CHILD).is_some() {
+            std::thread::sleep(std::time::Duration::from_secs(30));
+            return;
+        }
+        let home = tempfile::tempdir().unwrap();
+        let st = AppState::new("t".into(), 1, Vec::new(), home.path().join("home"), Vec::new());
+        let session = super::super::fill::idle_session(
+            "t1",
+            "server::changes::tests::type_in_never_releases_or_types_behind_a_request_held_since_the_tab_was_judged",
+            home.path(),
+        );
+        let (_hold, mut answer) = st
+            .holds()
+            .open(Some("t1".into()), "claude".into(), serde_json::json!({}));
+        let typed = type_in(&st, "t1", &session, b"/code-review".to_vec());
+        session.force_kill();
+        assert!(!typed, "the text was typed behind the held request");
+        assert!(st.holds().has_tab("t1"), "the held request was released");
+        assert!(answer.try_recv().is_err(), "the held request was answered");
+    }
 
     /// A folder with a `.git` folder in it, so the file-system walk finds a checkout (no git runs).
     fn checkout(base: &std::path::Path, name: &str) -> PathBuf {
