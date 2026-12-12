@@ -1611,11 +1611,13 @@ mod tests {
             crate::server::files::link_refusal,
             temp_drive_is_remote,
         );
-        std::thread::sleep(FAST.rescan * 3);
+        // Two scans of both roots have asked about the drive, unless the file was read first.
+        wait_for("two scans", || {
+            DRIVE_ASKED.load(Ordering::SeqCst) >= 4 || rig.recorded(&path).is_some()
+        });
         assert!(rig.recorded(&path).is_none(), "the file on the network drive was read");
         assert!(rig.archived("claude", CLAUDE_A).is_none());
         assert_eq!(importer.status().total, 0);
-        assert!(DRIVE_ASKED.load(Ordering::SeqCst) >= 2, "each scan asks again");
         drop(importer);
     }
 

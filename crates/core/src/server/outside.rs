@@ -1040,6 +1040,45 @@ mod tests {
         }
     }
 
+    /// The owner's comment of 2026-12-11 on #440: History follows a Linux link in a WSL distro (a dotfiles `~/.claude`)
+    /// by asking the distro, as the tab's Resume does, and finds the conversation where it leads, a local folder here.
+    /// The resume command, its distro running, shows the by-id command; the Resume click gets past the transcript's
+    /// check to the distro's profile, which this test has none of. A check of the reported path itself would find no
+    /// file there and answer "no longer has this conversation".
+    #[tokio::test]
+    async fn history_follows_a_linux_link_to_a_local_folder() {
+        use crate::history::follow::fake;
+        let dotfiles = tempfile::tempdir().unwrap();
+        let file = dotfiles
+            .path()
+            .join("projects")
+            .join("-home-history-local-proj")
+            .join("abc-1.jsonl");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "{}\n").unwrap();
+        fake::link_to("history-local", dotfiles.path());
+        let (st, _home, _work) = ended_tab_in_the_fake_distro("history-local", distro_runs);
+        let conversation = || Path(("claude".to_string(), "abc-1".to_string()));
+        let resp = history_resume_command(State(st.clone()), conversation()).await;
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["form"], "by_id", "{body}");
+        assert!(body["command"].as_str().unwrap().contains("--resume abc-1"), "{body}");
+        let req = axum::Json(crate::server::sessions::ResumeRequest {
+            cols: 80,
+            rows: 24,
+            shown: None,
+        });
+        let answer = refusal_of(super::super::history::resume(State(st.clone()), conversation(), req).await).await;
+        assert_eq!(
+            answer,
+            (StatusCode::CONFLICT, "No WSL profile for NoSuchDistro6k.".to_string())
+        );
+        assert_eq!(fake::asked("history-local"), 2);
+    }
+
     /// History's "Copy resume command" starts nothing, so it checks the transcript as the tab's resume command does
     /// (ruling 1 of issuecomment-7624903659 on #437): while the distro is stopped it never reads its share or asks it,
     /// and shows the by-id command the click then checks; while it runs, it asks and shows the true refusal.
