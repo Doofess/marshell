@@ -661,9 +661,7 @@ export function LiveApp() {
   // Where the tab is now, so a cd into another repository reads that repository's scripts (`scriptsDirOf`). Read again when it moves.
   const scriptsCwd = scriptsDirOf(focusedInfo);
   useEffect(() => {
-    if (!endpoint || focusedId === undefined) return;
-    // A tab on another machine has no local repo: the scripts read for its last directory go.
-    if (scriptsCwd === undefined) return setRepoScripts(null);
+    if (!endpoint || focusedId === undefined || scriptsCwd === undefined) return;
     let current = true;
     getScripts(endpoint, scriptsCwd).then(
       (scripts) => current && setRepoScripts({ id: focusedId, scripts }),

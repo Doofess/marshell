@@ -131,13 +131,17 @@ describe("Bookmark fact", () => {
 });
 
 describe("menuFacts for an agent's modes", () => {
-  const agentInfo = (mode: string) => ({ ...info("x"), agent: "cursor", mode }) as SessionInfo;
+  const agentInfo = (mode: string) => ({ ...info("x"), agent: "cursor", harness: "cursor", mode }) as SessionInfo;
   it("Mode ▸ is left out when the agent offers no other mode", () => {
     expect(menuFacts("x", ctx({ infos: [agentInfo("manual")], offered: () => [] })).modeChangeable).toBe(false);
     expect(menuFacts("x", ctx({ infos: [agentInfo("manual")], offered: () => ["manual"] })).modeChangeable).toBe(false);
   });
   it("Mode ▸ stays when another mode is offered", () => {
     expect(menuFacts("x", ctx({ infos: [agentInfo("manual")], offered: () => ["manual", "plan"] })).modeChangeable).toBe(true);
+  });
+  it("Mode ▸ is left out of a launched tab whose harness has gone and its shell stays: a Restart would replace that shell (#413)", () => {
+    const back = { ...agentInfo("manual"), harness: undefined } as SessionInfo;
+    expect(menuFacts("x", ctx({ infos: [back], offered: () => ["manual", "plan"] })).modeChangeable).toBe(false);
   });
 });
 

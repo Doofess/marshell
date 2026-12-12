@@ -11,8 +11,16 @@ export const sessionRunning = (info: SessionInfo): boolean => info.state.kind ==
 /** An agent that ended inside a shell that still runs can't be resumed until the shell exits. */
 export const offersResume = (row: RowModel, info: SessionInfo | undefined): boolean => row.status === "ended" && info?.state.kind !== "running";
 
-/** Restarting an ended agent would replace the shell the person is still using. */
-export const offersModeChange = (row: RowModel, info: SessionInfo | undefined): boolean => !(row.status === "ended" && info?.state.kind === "running");
+/**
+ * Restarting an agent that is not running in its tab would replace the shell the person is still using: one whose agent ended
+ * (`ended`), one launched as an agent whose harness has gone while its shell stays (the core clears `harness`), and one another
+ * harness took over (its mode is not the launched one's). A tab that is not running has no shell to replace.
+ */
+export const offersModeChange = (row: RowModel, info: SessionInfo | undefined): boolean => {
+  if (info?.state.kind !== "running") return true;
+  const launchedRuns = info.agent === null || (info.harness != null && info.harness === info.agent);
+  return row.status !== "ended" && launchedRuns;
+};
 
 /**
  * Why Resume is off before the core is even asked, or undefined. The profile list can be empty because the fetch failed

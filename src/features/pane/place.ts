@@ -12,13 +12,13 @@ export function currentDirOf(info: SessionInfo): string {
 }
 
 /**
- * The directory the repo scripts are read from: the tab's current directory, as the core finds the checkout that holds it. None
- * for a tab on another machine (its directory is not a local one) and for no tab. The core takes only a full path of the kind the
- * PC uses, so a Linux path reported in a tab launched on a Windows one (a WSL shell's `/mnt/c/…` or `/home/…`) keeps the launch
- * directory, until the core can read it: the scripts never go without a repo they could find.
+ * The directory the repo scripts are read from: the tab's current directory, as the core finds the checkout that holds it, and
+ * none with no tab. A tab running `ssh` keeps its local current directory (the core never moves it for a remote report), so its
+ * scripts stay. The core takes only a full path of the kind the PC uses, so a Linux path reported in a tab launched on a Windows one
+ * (a WSL or Git Bash shell's `/mnt/c/…`, `/c/…` or `/home/…`) keeps the launch directory, until the core can read it.
  */
 export function scriptsDirOf(info: SessionInfo | undefined): string | undefined {
-  if (info === undefined || info.ssh !== undefined) return undefined;
+  if (info === undefined) return undefined;
   const dir = currentDirOf(info);
   return dir.startsWith("/") && !info.cwd.startsWith("/") ? info.cwd : dir;
 }

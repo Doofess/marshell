@@ -16,7 +16,7 @@ import { moveBy } from "../sidebar/reorder";
 import type { RowModel } from "../sidebar/types";
 import { modeLabel } from "../window/SessionHeader";
 import type { Mode } from "../sidebar/types";
-import { recognisedEntry } from "./recognised";
+import { isRecognised, recognisedEntry } from "./recognised";
 import { fetchSessionCommand, resumeCommand } from "./resumeCommand";
 import { terminalLabel } from "../sidebar/labels";
 import { lastSegment } from "./toRow";
@@ -39,7 +39,11 @@ export const TOAST_MS = 10_000;
  * tab was launched as: a shell that started a harness asks, and a launched tab whose harness has gone and a shell stays closes at
  * once, as does any tab that has exited.
  */
-export const needsCloseConfirm = (info: SessionInfo): boolean => info.harness != null && info.state.kind === "running";
+export const needsCloseConfirm = (info: SessionInfo): boolean => {
+  if (info.harness == null || info.state.kind !== "running") return false;
+  // A recognised harness typed into a shell gets only a mark, colour and name (AGENTS.md); one the tab was launched as asks, as before.
+  return !isRecognised(info.harness) || info.harness === info.agent;
+};
 
 /** The names the close bar uses for the supported harnesses; the sidebar's own mark names ("OpenAI Codex") are longer than they are known by. */
 const CLOSE_BAR_NAMES: Record<string, string> = { claude: "Claude Code", codex: "Codex", antigravity: "Antigravity" };

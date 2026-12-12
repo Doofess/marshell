@@ -105,8 +105,10 @@ describe("scriptsDirOf", () => {
     expect(scriptsDirOf(info({ current_dir: "/mnt/c/dev/app" }))).toBe("C:\\dev\\app");
     expect(scriptsDirOf(info({ cwd: "/home/me/app", current_dir: "/home/me/other" }))).toBe("/home/me/other");
   });
-  it("is none for a tab on another machine, whose directory is not a local one, and for no tab", () => {
-    expect(scriptsDirOf(info({ ssh: { target: { host: "box" }, directory: "/srv" } }))).toBeUndefined();
+  it("keeps the local directory while the tab runs ssh: the remote shell's directory never moves it", () => {
+    expect(scriptsDirOf(info({ current_dir: "C:\\dev\\claude-setup", ssh: { target: { host: "box" }, directory: "/srv" } }))).toBe("C:\\dev\\claude-setup");
+  });
+  it("is none for no tab", () => {
     expect(scriptsDirOf(undefined)).toBeUndefined();
   });
 });
