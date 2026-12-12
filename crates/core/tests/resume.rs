@@ -236,9 +236,10 @@ async fn resume_refuses_missing_folder() {
 
     let res = resume(&app, &b).await;
     assert_eq!(res.status(), StatusCode::CONFLICT);
+    // A directory, as every Resume sentence says (#410, the reviewer's Minor on `gone_sentence`).
     assert_eq!(
         json_of(res).await["reason"],
-        format!("Its folder no longer exists: {}", cwd.to_string_lossy())
+        format!("Its directory no longer exists: {}", cwd.to_string_lossy())
     );
     assert_eq!(sessions(&app).await["sessions"][1]["state"]["kind"], "ended");
     assert_eq!(state.live_session_count(), 0);
@@ -252,27 +253,46 @@ async fn resume_unknown_tab_is_404() {
     assert_eq!(resume(&app, "nope").await.status(), StatusCode::NOT_FOUND);
 }
 
-#[tokio::test]
-async fn resume_refuses_an_agent_that_is_not_installed() {
-    let home = tempfile::tempdir().unwrap();
-    let work = tempfile::tempdir().unwrap();
-    let (state, app, _a, b) = restarted_with(home.path(), work.path(), "sleeper", Some("claude"), |_| false).await;
-
-    let res = resume(&app, &b).await;
-    assert_eq!(res.status(), StatusCode::CONFLICT);
-    assert_eq!(
-        json_of(res).await["reason"],
-        "Claude Code isn't installed or isn't on PATH."
-    );
-    assert_eq!(sessions(&app).await["sessions"][1]["state"]["kind"], "ended");
-    assert_eq!(state.live_session_count(), 0);
+/// `GET /v1/sessions/{tab}/resume-plan`: what the bar shows.
+async fn plan(app: &axum::Router, tab: &str) -> serde_json::Value {
+    let res = app
+        .clone()
+        .oneshot(api("GET", &format!("/v1/sessions/{tab}/resume-plan"), None))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    json_of(res).await
 }
 
+/// #410, the owner's ruling 18: a harness that ran when the tab stopped but is no longer installed isn't a reason to
+/// refuse the whole Resume. The bar says so in one sentence, and Resume starts the shell in the tab's last current
+/// directory, a shell row from the start. (Before the ruling Resume refused with "isn't installed".)
 #[tokio::test]
-async fn resume_refuses_a_conversation_claude_no_longer_has() {
+async fn resume_of_an_agent_that_is_not_installed_starts_the_shell() {
     let home = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
-    let (state, app, _a, b) = restarted_with(home.path(), work.path(), "sleeper", Some("claude"), |_| true).await;
+    let (state, app, a, b) = restarted_with(home.path(), work.path(), "sleeper", Some("claude"), |_| false).await;
+
+    let shown = plan(&app, &b).await;
+    assert_eq!(shown["start"]["kind"], "shell", "{shown}");
+    assert_eq!(shown["directory"], work.path().to_string_lossy().as_ref(), "{shown}");
+    assert_eq!(
+        shown["note"], "Claude Code isn't installed or isn't on PATH, so Resume opens the shell.",
+        "{shown}"
+    );
+    let res = resume(&app, &b).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(sessions(&app).await["sessions"][1]["harness"].is_null());
+    stop_all(&state, &[&a, &b]);
+}
+
+/// Ruling 18: Marshell held a copy of the tab's Claude Code conversation, and Claude Code's own file is gone. The bar
+/// says so, and Resume starts the shell in the tab's last current directory. (Before the ruling Resume refused.)
+#[tokio::test]
+async fn resume_of_a_conversation_claude_no_longer_has_starts_the_shell() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let (state, app, a, b) = restarted_with(home.path(), work.path(), "sleeper", Some("claude"), |_| true).await;
     // The index knows the tab's session, and so does the archive, but the transcript file is gone.
     let transcript = work.path().join("gone-1.jsonl");
     let body = serde_json::json!({
@@ -288,14 +308,17 @@ async fn resume_refuses_a_conversation_claude_no_longer_has() {
     marshell_core::history::archive::copy_transcript(home.path(), &meta).unwrap();
     std::fs::remove_file(&transcript).unwrap();
 
-    let res = resume(&app, &b).await;
-    assert_eq!(res.status(), StatusCode::CONFLICT);
+    let shown = plan(&app, &b).await;
+    assert_eq!(shown["start"]["kind"], "shell", "{shown}");
+    assert_eq!(shown["directory"], work.path().to_string_lossy().as_ref(), "{shown}");
     assert_eq!(
-        json_of(res).await["reason"],
-        "Claude Code no longer has this conversation, so it can't be resumed."
+        shown["note"], "Claude Code no longer has this conversation, so Resume opens the shell.",
+        "{shown}"
     );
-    assert_eq!(sessions(&app).await["sessions"][1]["state"]["kind"], "ended");
-    assert_eq!(state.live_session_count(), 0);
+    let res = resume(&app, &b).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(sessions(&app).await["sessions"][1]["harness"].is_null());
+    stop_all(&state, &[&a, &b]);
 }
 
 /// The rows `peek` returns once `text` shows up in them.

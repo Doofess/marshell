@@ -32,8 +32,11 @@
 //! The person's input is held for the whole write. Each write logs a line and pushes `TypedNotice` for the tab's notice.
 
 use super::AppState;
+use super::sessions::Ask;
 use crate::pty::{InputRefusal, OwnStart, PromptReading, Session, Spent};
-use marshell_protocol::api::{InputFeature, LiveState, SessionInfo, SessionState, ShellFamily, TypedNotice};
+use marshell_protocol::api::{
+    InputFeature, LiveState, ResumePlan, SessionInfo, SessionState, ShellFamily, TypedNotice,
+};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -116,6 +119,8 @@ pub enum Refusal {
     /// Resume has no folder to type its line for (the owner's ruling 17): the harness never reported where it worked,
     /// or that folder can't be gone to. The reason.
     Folder(String),
+    /// The line worked out at the click differs from the plan the Resume bar showed (#410, the owner's ruling 22).
+    PlanChanged,
 }
 
 impl Refusal {
@@ -167,6 +172,7 @@ impl Refusal {
             Refusal::Starting => "It is already starting.".into(),
             Refusal::NotLive => "Its harness still runs, or its shell has ended.".into(),
             Refusal::NoCommand(reason) | Refusal::Folder(reason) => reason.clone(),
+            Refusal::PlanChanged => super::sessions::PLAN_CHANGED.into(),
         }
     }
 
@@ -514,23 +520,118 @@ impl Typist {
     }
 
     /// Resume (b) on a live tab whose launched harness has exited: types the command "Copy resume command" builds at
-    /// the shell's prompt. `Refusal::Off` when the toggle is off: the window then restarts the tab as before.
-    pub async fn resume_live(&self, tab: &str) -> Result<(), Refusal> {
+    /// the shell's prompt. `Refusal::Off` when the toggle is off, and `Refusal::Elevated` for an administrator tab, which
+    /// Marshell never types into (the owner's ruling 42): in both the window restarts the tab instead, as its bar shows
+    /// (`typed_plan`'s Restart, sent to `POST .../restart` with that plan as `shown`). `shown` is
+    /// what the tab's Resume bar showed (`GET .../resume-plan`): the line is worked out again, and a plan that differs
+    /// is refused, nothing typed (#410, the owner's rulings 17 and 22). Without it the line is typed as it is now.
+    pub async fn resume_live(&self, tab: &str, shown: Option<ResumePlan>) -> Result<(), Refusal> {
         let st = self.0.clone();
         if !crate::settings::allows_input(&st.0.settings.lock().unwrap()) {
             return Err(Refusal::Off);
         }
         let info = st.registry().row(tab).ok_or(Refusal::NoTerminal)?;
+        // Nothing is typed into an administrator tab: the window restarts it, as its bar shows (the owner's ruling 42).
+        if info.elevated {
+            return Err(Refusal::Elevated);
+        }
         if info.state != SessionState::Running || st.registry().harness_running(tab) != Some(false) {
             return Err(Refusal::NotLive);
         }
         // A Restart or a Resume that starts the tab meanwhile would put a new process under the line.
         let _claim = st.claim_start(tab).ok_or(Refusal::Starting)?;
-        let line = resume_line(&st, &info).await?;
+        let line = resume_line(&st, &info, Ask::Distro).await?;
+        // The line typed is only the one the bar showed (the owner's ruling 22).
+        if shown.is_some_and(|shown| shown != typed(&info, line.clone())) {
+            return Err(Refusal::PlanChanged);
+        }
         let tab = tab.to_string();
         tokio::task::spawn_blocking(move || type_line(&st, &tab, InputFeature::ResumeHarness, &line))
             .await
             .map_err(|e| Refusal::NoCommand(e.to_string()))?
+    }
+}
+
+/// The plan the Resume bar shows for the live tab `info` (`resume_plan::resume_plan`, #410): while the tab's launched
+/// harness has returned to its shell, the line Resume (b) types, with "Allow Marshell to Input" on, or with it off the
+/// Restart the window makes instead (the owner's ruling 36); else why Resume has nothing to start. The line is built as
+/// `resume_live` builds it, so the bar shows what is typed, but it never reads a WSL distro's share (ruling 38).
+#[cfg(test)]
+pub(super) async fn typed_plan(st: &AppState, info: &SessionInfo) -> Result<ResumePlan, String> {
+    typed_plan_as(st, info, Ask::IfRunning).await
+}
+
+/// `typed_plan`, checked as `ask` may: the bar's (`Ask::IfRunning`), or a "Check again" that reads and asks what a click
+/// does and keeps what it finds (`Ask::Distro`, the owner's ruling 46).
+pub(super) async fn typed_plan_as(st: &AppState, info: &SessionInfo, ask: Ask) -> Result<ResumePlan, String> {
+    if st.registry().harness_running(&info.tab_id) != Some(false) {
+        return Err("It is already running.".into());
+    }
+    // Marshell never types into an administrator tab (`check_tab`), so its Resume is the Restart whatever the toggle
+    // says (the owner's ruling 42).
+    if info.elevated || !crate::settings::allows_input(&st.0.settings.lock().unwrap()) {
+        return restart_plan(st, info, ask).await;
+    }
+    let line = resume_line(st, info, ask).await.map_err(|refusal| refusal.text())?;
+    Ok(typed(info, line))
+}
+
+/// The Restart the window makes for Resume on the live tab `info` while "Allow Marshell to Input" is off
+/// (`Refusal::Off`): the tab's harness again in its mode, by the command `POST .../restart` runs and
+/// `GET .../resume-command?for=restart` shows, in the launch directory, where a Restart starts. Its conversation is read
+/// as a shown command reads it (`Ask::IfRunning`), so no distro's share is read (ruling 38). The Restart's own refusals
+/// of the tab's profile and launch directory (`sessions::restart_as`) are the bar's too, so it never shows a Restart the
+/// click refuses; a launch directory the bar doesn't read (on a share, or a WSL tab's: `resume_plan::quiet`) is taken
+/// as there unless a click found it gone (ruling 33). A "Check again" (`Ask::Distro`, ruling 46) reads it as the click
+/// does, and keeps what it finds.
+async fn restart_plan(st: &AppState, info: &SessionInfo, ask: Ask) -> Result<ResumePlan, String> {
+    use super::sessions::{folder_gone, profile_removed, resolve_with, resume_restart_mode, resume_session_blocking};
+    let Some(agent) = info.agent.clone() else {
+        return Err("It is already running.".into());
+    };
+    if let Some(reason) = profile_removed(st, info) {
+        return Err(reason);
+    }
+    let gone = {
+        let (st, info) = (st.clone(), info.clone());
+        tokio::task::spawn_blocking(move || super::resume_plan::launch_gone_as(&st, &info, ask))
+            .await
+            .map_err(|e| e.to_string())?
+    };
+    if gone {
+        return Err(folder_gone(&info.cwd));
+    }
+    let session = resume_session_blocking(st, ask, &info.tab_id, Some(&agent)).await?;
+    // The tab's own mode, but Manual for an administrator agent, as `sessions::restart_as` takes the one the window sends
+    // from this plan (slice 6j2 decision 10).
+    let mode = resume_restart_mode(info, info.mode);
+    let run = resolve_with(
+        st,
+        Some(&info.profile_id),
+        Some(&agent),
+        None,
+        session.target(),
+        mode,
+        info.preset.as_deref(),
+        true,
+        info.elevated,
+    )
+    .await
+    .map_err(|(_, message)| message)?;
+    super::resume_plan::restarted(info, &agent, &session, mode, &run)
+}
+
+/// The plan of Resume (b) typing `line` into the live tab `info`: what the bar shows (`typed_plan`), and what a click's
+/// `shown` is held to (`Typist::resume_live`).
+fn typed(info: &SessionInfo, line: String) -> ResumePlan {
+    ResumePlan {
+        start: marshell_protocol::api::ResumeStart::Types {
+            harness: info.agent.clone().unwrap_or_default(),
+            line,
+        },
+        directory: None,
+        gone: None,
+        note: None,
     }
 }
 
@@ -541,15 +642,54 @@ const NO_HARNESS_DIR: &str = "Its harness never said which folder it worked in, 
 /// The line Resume (b) types for the tab's conversation (`resume_live`): in the folder the tab's harness last reported,
 /// where its conversation lives (the owner's ruling 17), never the launch folder. Refused when the harness never reported
 /// one, or when that folder is gone or can't be gone to (the side pane's guard, `folder_refusal`): never another folder.
-pub(super) async fn resume_line(st: &AppState, info: &SessionInfo) -> Result<String, Refusal> {
-    let dir = info
-        .agent
-        .as_deref()
-        .and_then(|agent| st.registry().harness_dir(&info.tab_id, agent))
+/// `ask`: the click asks a WSL distro about the conversation's path (`Ask::Distro`); the bar's plan never reads a
+/// distro's share (`Ask::IfRunning`, the owner's ruling 38), neither for the conversation nor for a folder on a share or
+/// of a WSL tab, which the click checks before anything is typed, and remembers when gone (ruling 33).
+pub(super) async fn resume_line(st: &AppState, info: &SessionInfo, ask: Ask) -> Result<String, Refusal> {
+    // The conversation's own folder, as the history recorder keeps it (#410, the owner's ruling 48), for a harness whose
+    // conversations it keeps, an own agent's by its program's (the owner's ruling of 2026-12-11); else the folder the
+    // harness last reported, kept under the row's harness.
+    let recorded = {
+        let (st, info) = (st.clone(), info.clone());
+        tokio::task::spawn_blocking(move || {
+            info.agent
+                .as_deref()
+                .and_then(|agent| super::resume_plan::conversation_folder(&st, &info, agent))
+        })
+        .await
+        .ok()
+        .flatten()
+    };
+    let dir = recorded
+        .or_else(|| {
+            info.agent
+                .as_deref()
+                .and_then(|agent| st.registry().harness_dir(&info.tab_id, agent))
+        })
         .ok_or_else(|| Refusal::Folder(NO_HARNESS_DIR.into()))?;
-    // The folder came from a hook: it goes through the side pane's guard before a line goes to it.
-    if let Some(reason) = super::history::folder_refusal(st, Some(&info.profile_id), &dir, "Resume").await {
-        return Err(Refusal::Folder(reason));
+    // The folder came from a hook: it goes through the side pane's guard before a line goes to it. One the bar doesn't
+    // read (on a share, or any folder of a WSL tab: `resume_plan::quiet`) is checked only by the click, which types
+    // nothing until it has, and which keeps what it found for the tab's next bar (the owner's ruling 33): a folder it
+    // found gone, or refused for any other reason, is the bar's refusal too, still unread (ruling 41).
+    use super::resume_plan::{found_by_a_click, found_by_click, on_network_drive, quiet};
+    if ask == Ask::IfRunning
+        && let Some(found) = found_by_a_click(st, info, &dir)
+    {
+        return Err(Refusal::Folder(super::history::folder_sentence(&found, &dir, "Resume")));
+    }
+    // A folder on a mapped network drive is a network location, by its drive alone, for the bar and the click (the
+    // owner's ruling 44): nothing reads it. The drive is the one `folder_check` would open, whatever the spelling (a
+    // Git Bash or WSL one: ruling 48).
+    if on_network_drive(st, info, &dir) {
+        let found = crate::registry::ClickFound::Network;
+        return Err(Refusal::Folder(super::history::folder_sentence(&found, &dir, "Resume")));
+    }
+    if !quiet(st, info, &dir, ask) {
+        let refused = super::history::folder_check(st, Some(&info.profile_id), &dir, "Resume").await;
+        found_by_click(st, info, &dir, refused.as_ref().map(|(found, _)| found.clone()));
+        if let Some((_, reason)) = refused {
+            return Err(Refusal::Folder(reason));
+        }
     }
     let (family, command) = {
         let doc = st.0.profiles.lock().unwrap();
@@ -564,7 +704,7 @@ pub(super) async fn resume_line(st: &AppState, info: &SessionInfo) -> Result<Str
     let shell = line_shell(family, command.as_deref())?;
     let (st, info) = (st.clone(), info.clone());
     tokio::task::spawn_blocking(move || {
-        let (word, words) = super::outside::tab_resume_words(&st, &info).map_err(Refusal::NoCommand)?;
+        let (word, words) = super::outside::tab_resume_words(&st, &info, ask).map_err(Refusal::NoCommand)?;
         let program = absolute_program(&word)?;
         Ok(typed_line(shell, &dir, &program, &words))
     })
@@ -1375,5 +1515,475 @@ mod tests {
             Refusal::PromptMoved.text(),
             "The shell's prompt changed before it answered; the line may have run."
         );
+    }
+
+    /// A Codex tab `t1` of a WSL profile launched in `cwd`, as a saved layout brings it back: every directory of a WSL
+    /// tab is one the bar doesn't read (`resume_plan::quiet`, the owner's ruling 38). Its shell is a name no program
+    /// has, and nothing here starts it.
+    fn wsl_tab(home: &Path, cwd: &str) -> AppState {
+        codex_tab(
+            home,
+            cwd,
+            marshell_protocol::api::ShellFamily::Wsl,
+            false,
+            marshell_protocol::api::SessionMode::Manual,
+        )
+    }
+
+    /// A Codex tab `t1` launched in `cwd` in `mode`, in a profile of `family` (`wsl`, its id, whatever the family),
+    /// as administrator when `elevated`, as a saved layout brings it back. Its shell is a name no program has, and an
+    /// administrator start goes to a helper that starts nothing.
+    fn codex_tab(
+        home: &Path,
+        cwd: &str,
+        family: marshell_protocol::api::ShellFamily,
+        elevated: bool,
+        mode: marshell_protocol::api::SessionMode,
+    ) -> AppState {
+        use marshell_protocol::api::{LayoutDoc, Profile, SavedTab};
+        let tab = SavedTab {
+            tab_id: "t1".into(),
+            name: "Codex".into(),
+            agent: Some("codex".into()),
+            profile_id: "wsl".into(),
+            cwd: cwd.into(),
+            current_dir: None,
+            mode: Some(mode),
+            muted: false,
+            elevated,
+            preset: None,
+            harness: Some(Some("codex".into())),
+            named: None,
+        };
+        let layout = LayoutDoc {
+            tabs: vec![tab],
+            ..Default::default()
+        };
+        crate::layout::save(home, &layout).unwrap();
+        let wsl = Profile {
+            id: "wsl".into(),
+            name: "WSL".into(),
+            command: vec!["marshell-no-such-shell-410.exe".into()],
+            family,
+            cwd: None,
+            env: Vec::new(),
+            shell_integration: true,
+            terminal_theme: None,
+            detected: true,
+        };
+        let no_helper: crate::server::ElevatedSpawner =
+            std::sync::Arc::new(|_, _| Err(anyhow::anyhow!("this test starts no process")));
+        AppState::new("t".into(), 1, Vec::new(), home.to_path_buf(), vec![wsl])
+            .with_agent_check(|_| true)
+            .with_codex_version(Some("0.163.0".into()))
+            .with_elevated_spawner(no_helper)
+    }
+
+    use super::super::resume_plan::temp_drive_is_remote;
+
+    /// The owner's ruling 44 on #410: a folder on a mapped network drive is a network location for the typed line's
+    /// click as well as its bar, by the drive's type alone, never read: both refuse it with one sentence. The temp
+    /// folder's drive stands for the mapped one.
+    #[tokio::test]
+    async fn a_typed_lines_folder_on_a_mapped_network_drive_is_a_network_location() {
+        use marshell_protocol::api::{SessionMode, ShellFamily};
+        const ID: &str = "019b0000-0000-7000-8000-000000000444";
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let project = work.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let dir = project.to_string_lossy().into_owned();
+        let st = codex_tab(
+            home.path(),
+            &work.path().to_string_lossy(),
+            ShellFamily::PowerShell,
+            false,
+            SessionMode::Manual,
+        )
+        .with_drive_is_remote(temp_drive_is_remote);
+        // The harness reports its folder from its hook and no conversation file, which would be on the same drive.
+        st.registry().set_state("t1", SessionState::Running);
+        let report = crate::registry::HarnessReport::Running {
+            agent: "codex",
+            session_id: Some(ID),
+            dir: Some(&dir),
+        };
+        st.registry().report_harness("t1", report);
+        let info = live(&st);
+        let bar = resume_line(&st, &info, Ask::IfRunning).await;
+        let click = resume_line(&st, &info, Ask::Distro).await;
+        let network = Refusal::Folder(format!("{dir} is on a network share, so Resume doesn't read it."));
+        assert_eq!(bar, Err(network.clone()));
+        assert_eq!(click, Err(network));
+    }
+
+    /// marshell-reviewer's Important 1 on `b97c8398` (#410, the owner's rulings 44 and 48): the typed line's folder is
+    /// judged by the drive it opens through, so a WSL tab's `/mnt/<drive>/…` on a mapped network drive is a network
+    /// location for the bar and the click, never read (the folder is there, so a read would have found it).
+    #[tokio::test]
+    async fn a_typed_lines_wsl_folder_on_a_mapped_network_drive_is_a_network_location() {
+        use marshell_protocol::api::{SessionMode, ShellFamily};
+        const ID: &str = "019b0000-0000-7000-8000-000000000448";
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let project = work.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let text = project.to_string_lossy().replace('\\', "/");
+        let (drive, rest) = text.split_once(":/").unwrap();
+        let linux = format!("/mnt/{}/{rest}", drive.to_ascii_lowercase());
+        let st = codex_tab(
+            home.path(),
+            &work.path().to_string_lossy(),
+            ShellFamily::Wsl,
+            false,
+            SessionMode::Manual,
+        )
+        .with_drive_is_remote(temp_drive_is_remote);
+        st.registry().set_state("t1", SessionState::Running);
+        let report = crate::registry::HarnessReport::Running {
+            agent: "codex",
+            session_id: Some(ID),
+            dir: Some(&linux),
+        };
+        st.registry().report_harness("t1", report);
+        let info = live(&st);
+        let bar = resume_line(&st, &info, Ask::IfRunning).await;
+        let click = resume_line(&st, &info, Ask::Distro).await;
+        let network = Refusal::Folder(format!("{linux} is on a network share, so Resume doesn't read it."));
+        assert_eq!(bar, Err(network.clone()), "the bar");
+        assert_eq!(click, Err(network), "the click");
+    }
+
+    /// `POST /v1/sessions/t1/resume-plan/recheck` on `st`: its status and its body.
+    async fn recheck_of(st: &AppState) -> (axum::http::StatusCode, serde_json::Value) {
+        let res =
+            super::super::resume_plan::recheck(axum::extract::State(st.clone()), axum::extract::Path("t1".into()))
+                .await;
+        let status = res.status();
+        let bytes = axum::body::to_bytes(res.into_body(), 64 * 1024).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap_or_default())
+    }
+
+    /// marshell-reviewer's Minor 2 on `b97c8398` (#410): the recheck sits behind the token, which never starts an
+    /// administrator tab (`sessions::start_door`, as the token's Restart), so it refuses a live administrator tab before
+    /// it reads anything of it: here its launch directory is gone, and the answer is the door's, not that.
+    #[tokio::test]
+    async fn a_recheck_of_an_administrator_tab_is_refused_before_it_reads_its_launch_directory() {
+        use marshell_protocol::api::{SessionMode, ShellFamily};
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let launch = work.path().join("launch");
+        std::fs::create_dir(&launch).unwrap();
+        let st = codex_tab(
+            home.path(),
+            &launch.to_string_lossy(),
+            ShellFamily::PowerShell,
+            true,
+            SessionMode::Manual,
+        );
+        std::fs::remove_dir(&launch).unwrap();
+        live(&st);
+        let (status, body) = recheck_of(&st).await;
+        assert_eq!(status, axum::http::StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["reason"], crate::pty::elevated::API_START_COPY, "{body}");
+    }
+
+    /// marshell-reviewer's Important 2 on `b97c8398` (#410, the owner's ruling 46): the recheck drops every finding the
+    /// tab's clicks kept, not only the ones its own check reads again. A live WSL tab's typed line: a click finds its
+    /// folder gone, and the folder is made again. With Input off the recheck checks the Restart, which reads only the
+    /// launch directory; with Input back on, the bar shows the typed line's plan as before the click, never the old
+    /// "gone".
+    #[tokio::test]
+    async fn a_recheck_drops_a_finding_its_own_check_does_not_read_again() {
+        const ID: &str = "019b0000-0000-7000-8000-000000000446";
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let project = work.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let text = project.to_string_lossy().replace('\\', "/");
+        let (drive, rest) = text.split_once(":/").unwrap();
+        let linux = format!("/mnt/{}/{rest}", drive.to_ascii_lowercase());
+        let st = wsl_tab(home.path(), &work.path().to_string_lossy());
+        let rollout = work.path().join(format!("rollout-2026-12-12T10-00-00-{ID}.jsonl"));
+        std::fs::write(&rollout, "{}\n").unwrap();
+        let body = serde_json::json!({
+            "hook_event_name": "SessionStart",
+            "session_id": ID,
+            "transcript_path": rollout.to_string_lossy(),
+            "cwd": linux,
+        });
+        st.history().note_event("codex", "t1", None, &body, 1, None);
+        let info = live(&st);
+        let input = |on: bool| st.0.settings.lock().unwrap().allow_input = Some(on);
+        input(true);
+        let before = typed_plan(&st, &info).await;
+        std::fs::remove_dir(&project).unwrap();
+        let click = resume_line(&st, &info, Ask::Distro).await;
+        std::fs::create_dir(&project).unwrap();
+        let found = typed_plan(&st, &info).await;
+        input(false);
+        let (status, rechecked) = recheck_of(&st).await;
+        input(true);
+        let after = typed_plan(&st, &info).await;
+        let gone = format!("Its folder no longer exists: {linux}");
+        assert_eq!(click, Err(Refusal::Folder(gone.clone())));
+        assert_eq!(found, Err(gone), "the bar shows what the click found");
+        assert_ne!(before, found, "the bar before the click was not the finding already");
+        assert_eq!(status, axum::http::StatusCode::OK, "{rechecked}");
+        assert_eq!(after, before);
+    }
+
+    /// The Restart plan of a live Codex tab launched in `cwd`, whose harness returned to its shell, Input off.
+    async fn restart_plan_launched_in(cwd: &str) -> Result<ResumePlan, String> {
+        use marshell_protocol::api::{SessionMode, ShellFamily};
+        let home = tempfile::tempdir().unwrap();
+        let st = codex_tab(home.path(), cwd, ShellFamily::PowerShell, false, SessionMode::Manual);
+        let info = live(&st);
+        typed_plan(&st, &info).await
+    }
+
+    /// marshell-reviewer's Important 1 on `10f87257` (#410, the owner's ruling 43, ADR 0008): the bar never reads a
+    /// launch directory on a network share. A live tab launched in one shows its Restart there, never "no longer
+    /// exists" from a read of the share (`server.invalid` names no machine, so a read would find nothing).
+    #[tokio::test]
+    async fn a_restart_plan_never_reads_a_launch_directory_on_a_share() {
+        let cwd = r"\\server.invalid\share\work";
+        let plan = restart_plan_launched_in(cwd).await.unwrap();
+        assert!(matches!(plan.start, ResumeStart::Harness { .. }), "{plan:?}");
+        assert_eq!(plan.directory.as_deref(), Some(cwd), "{plan:?}");
+    }
+
+    /// Important 1's other spellings: a share written with mixed separators is a share too (`files::refused`).
+    #[tokio::test]
+    async fn a_restart_plan_never_reads_a_share_spelled_with_mixed_separators() {
+        let cwd = r"\/server.invalid/share/work";
+        let plan = restart_plan_launched_in(cwd).await.unwrap();
+        assert_eq!(plan.directory.as_deref(), Some(cwd), "{plan:?}");
+    }
+
+    use marshell_protocol::api::ResumeStart;
+
+    /// The tab `t1` of `st` as a live one whose launched harness returned to its shell: Running, its harness exited.
+    fn live(st: &AppState) -> SessionInfo {
+        st.registry().set_state("t1", SessionState::Running);
+        let generation = st.registry().generation("t1").unwrap();
+        st.registry().set_harness_exited("t1", generation);
+        st.registry().row("t1").unwrap()
+    }
+
+    /// The mode a plan's harness start carries.
+    fn mode_in(plan: &ResumePlan) -> Option<marshell_protocol::api::SessionMode> {
+        match &plan.start {
+            marshell_protocol::api::ResumeStart::Harness { mode, .. } => *mode,
+            _ => None,
+        }
+    }
+
+    /// PLAN 6j2 decision 10 (marshell-reviewer's Important 1 on `9bc7a698`, #410): Resume always starts an administrator
+    /// agent in Manual. Its Restart of a live tab (ruling 36) does too, never in the tab's own mode, Bypass included:
+    /// the plan carries Manual, and a click sent with it, or with any other mode, starts Manual, never refused as
+    /// changed. The administrator helper here starts nothing, so the click ends in its error.
+    #[tokio::test]
+    async fn an_administrator_tabs_restart_plan_and_click_start_in_manual() {
+        use marshell_protocol::api::{SessionMode, ShellFamily};
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let cwd = work.path().to_string_lossy().into_owned();
+        let st = codex_tab(home.path(), &cwd, ShellFamily::PowerShell, true, SessionMode::Bypass);
+        let info = live(&st);
+        let plan = typed_plan(&st, &info).await.unwrap();
+        let req = marshell_protocol::api::RestartRequest {
+            mode: Some(SessionMode::Bypass),
+            cols: 80,
+            rows: 24,
+            shown: Some(plan.clone()),
+        };
+        let click = super::super::sessions::restart_as(&st, "t1".into(), req, true)
+            .await
+            .map(|_| ())
+            .map_err(super::super::sessions::Refusal::into_text);
+        assert_eq!(mode_in(&plan), Some(SessionMode::Manual), "{plan:?}");
+        let ResumeStart::Harness { command, .. } = &plan.start else {
+            panic!("{plan:?}");
+        };
+        assert!(!command.contains("dangerously"), "{command}");
+        assert_ne!(click, Err(super::super::sessions::PLAN_CHANGED.to_string()));
+        assert!(click.is_err(), "the helper starts nothing");
+    }
+
+    /// The owner's ruling 42 on #410: Marshell never types into an administrator tab, so with Allow Marshell to Input
+    /// on, an administrator tab's plan is a Restart in Manual, as with it off, never a typed line every click refuses.
+    #[tokio::test]
+    async fn an_administrator_tabs_plan_with_input_on_is_a_restart_in_manual() {
+        use marshell_protocol::api::{SessionMode, ShellFamily};
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let cwd = work.path().to_string_lossy().into_owned();
+        let st = codex_tab(home.path(), &cwd, ShellFamily::PowerShell, true, SessionMode::Manual);
+        st.0.settings.lock().unwrap().allow_input = Some(true);
+        let info = live(&st);
+        let plan = typed_plan(&st, &info).await;
+        let typed = st.typist_for_tests().resume_live("t1", plan.clone().ok()).await;
+        let plan = plan.unwrap();
+        assert!(matches!(plan.start, ResumeStart::Harness { .. }), "{plan:?}");
+        assert_eq!(mode_in(&plan), Some(SessionMode::Manual), "{plan:?}");
+        assert_eq!(
+            plan.note.as_deref(),
+            Some("Marshell never types into an administrator tab, so Resume restarts it with this command.")
+        );
+        assert_eq!(typed, Err(Refusal::Elevated));
+    }
+
+    /// The owner's ruling 43 on #410: the bar never reads a launch directory that is a network location, a mapped
+    /// network drive's included (ADR 0008): it takes it as there. The Restart click reads it, finds it gone and
+    /// refuses, and the next bar shows that refusal, still unread. The temp folder's drive stands for the mapped one.
+    #[tokio::test]
+    async fn a_launch_directory_on_a_mapped_network_drive_is_never_read_by_the_bar() {
+        use marshell_protocol::api::{SessionMode, ShellFamily};
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let launch = work.path().join("launch");
+        std::fs::create_dir(&launch).unwrap();
+        let cwd = launch.to_string_lossy().into_owned();
+        let cwd = cwd.as_str();
+        let st = codex_tab(home.path(), cwd, ShellFamily::PowerShell, false, SessionMode::Manual)
+            .with_drive_is_remote(temp_drive_is_remote);
+        std::fs::remove_dir(&launch).unwrap();
+        let info = live(&st);
+        let before = typed_plan(&st, &info).await;
+        let req = marshell_protocol::api::RestartRequest {
+            mode: Some(SessionMode::Manual),
+            cols: 80,
+            rows: 24,
+            shown: before.clone().ok(),
+        };
+        let click = super::super::sessions::restart_as(&st, "t1".into(), req, false)
+            .await
+            .map(|_| ())
+            .map_err(super::super::sessions::Refusal::into_text);
+        let after = typed_plan(&st, &info).await;
+        let gone = format!("Its folder no longer exists: {cwd}");
+        assert!(before.is_ok(), "the bar read the network drive: {before:?}");
+        assert_eq!(click, Err(gone.clone()));
+        assert_eq!(after, Err(gone));
+    }
+
+    /// #410, the owner's ruling 33 for Resume's Restart (ruling 36): the bar never reads a WSL tab's launch directory,
+    /// so it shows the Restart; the click reads it, finds it gone and refuses, and the tab's next bar shows that refusal,
+    /// still unread, never a Restart every click refuses.
+    #[tokio::test]
+    async fn a_launch_directory_a_restart_click_found_gone_is_the_next_bars_refusal() {
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let launch = work.path().join("launch");
+        std::fs::create_dir(&launch).unwrap();
+        let launch_text = launch.to_string_lossy().into_owned();
+        let st = wsl_tab(home.path(), &launch_text);
+        std::fs::remove_dir(&launch).unwrap();
+        let info = st.registry().row("t1").unwrap();
+        let before = restart_plan(&st, &info, Ask::IfRunning).await;
+        let req = marshell_protocol::api::RestartRequest {
+            mode: Some(marshell_protocol::api::SessionMode::Manual),
+            cols: 80,
+            rows: 24,
+            shown: None,
+        };
+        let click = super::super::sessions::restart_as(&st, "t1".into(), req, false)
+            .await
+            .map(|_| ())
+            .map_err(super::super::sessions::Refusal::into_text);
+        let after = restart_plan(&st, &info, Ask::IfRunning).await;
+        let gone = format!("Its folder no longer exists: {launch_text}");
+        assert!(before.is_ok(), "the bar reads no WSL tab's directory: {before:?}");
+        assert_eq!(click, Err(gone.clone()));
+        assert_eq!(after, Err(gone));
+    }
+
+    /// #410, the owner's rulings 33 and 38 on the typed line: the bar's line never reads a folder of a WSL tab (nor one
+    /// on a distro's share), so it doesn't know the conversation's folder is gone; the click reads it, finds it gone and
+    /// refuses, and the core remembers that for the tab, so the next bar's line is that refusal, still unread. The
+    /// folder is a Windows drive's, as `/mnt/<drive>/...` names it, which needs no distro to read.
+    #[tokio::test]
+    async fn a_typed_lines_folder_a_click_found_gone_is_the_next_bars_refusal() {
+        const ID: &str = "019b0000-0000-7000-8000-000000000412";
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let project = work.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let text = project.to_string_lossy().replace('\\', "/");
+        let (drive, rest) = text.split_once(":/").unwrap();
+        let linux = format!("/mnt/{}/{rest}", drive.to_ascii_lowercase());
+        let st = wsl_tab(home.path(), &work.path().to_string_lossy());
+        let rollout = work.path().join(format!("rollout-2026-12-12T10-00-00-{ID}.jsonl"));
+        std::fs::write(&rollout, "{}\n").unwrap();
+        let body = serde_json::json!({
+            "hook_event_name": "SessionStart",
+            "session_id": ID,
+            "transcript_path": rollout.to_string_lossy(),
+            "cwd": linux,
+        });
+        st.history().note_event("codex", "t1", None, &body, 1, None);
+        let info = st.registry().row("t1").unwrap();
+        let recorded = super::super::resume_plan::conversation_folder(&st, &info, "codex");
+        std::fs::remove_dir(&project).unwrap();
+        let before = resume_line(&st, &info, Ask::IfRunning).await;
+        let click = resume_line(&st, &info, Ask::Distro).await;
+        let after = resume_line(&st, &info, Ask::IfRunning).await;
+        let gone = || Refusal::Folder(format!("Its folder no longer exists: {linux}"));
+        assert_eq!(recorded.as_deref(), Some(linux.as_str()));
+        assert_eq!(before, Err(Refusal::NotYet), "the bar reads no WSL tab's folder");
+        assert_eq!(click, Err(gone()));
+        assert_eq!(after, Err(gone()));
+    }
+
+    /// #410, marshell-reviewer's Minor on `9bc7a698`, on a live tab with no new process: a click finds the WSL tab's
+    /// folder D gone; D is made again, the harness runs in it (its hook reports D) and returns to its shell. The bar
+    /// shows what it showed before the click, never "gone" from the old finding.
+    #[tokio::test]
+    async fn a_folder_found_gone_that_the_harness_then_works_in_is_not_gone() {
+        use crate::registry::HarnessReport;
+        const ID: &str = "019b0000-0000-7000-8000-000000000413";
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let project = work.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let text = project.to_string_lossy().replace('\\', "/");
+        let (drive, rest) = text.split_once(":/").unwrap();
+        let linux = format!("/mnt/{}/{rest}", drive.to_ascii_lowercase());
+        let st = wsl_tab(home.path(), &work.path().to_string_lossy());
+        let rollout = work.path().join(format!("rollout-2026-12-12T10-00-00-{ID}.jsonl"));
+        std::fs::write(&rollout, "{}\n").unwrap();
+        let body = serde_json::json!({
+            "hook_event_name": "SessionStart",
+            "session_id": ID,
+            "transcript_path": rollout.to_string_lossy(),
+            "cwd": linux,
+        });
+        st.history().note_event("codex", "t1", None, &body, 1, None);
+        st.registry().set_state("t1", SessionState::Running);
+        let info = st.registry().row("t1").unwrap();
+        let before = resume_line(&st, &info, Ask::IfRunning).await;
+        std::fs::remove_dir(&project).unwrap();
+        let click = resume_line(&st, &info, Ask::Distro).await;
+        std::fs::create_dir(&project).unwrap();
+        let report = HarnessReport::Running {
+            agent: "codex",
+            session_id: Some(ID),
+            dir: Some(&linux),
+        };
+        st.registry().report_harness("t1", report);
+        let worked_in = st.registry().harness_dir("t1", "codex");
+        let generation = st.registry().generation("t1").unwrap();
+        st.registry().set_harness_exited("t1", generation);
+        let info = st.registry().row("t1").unwrap();
+        let after = resume_line(&st, &info, Ask::IfRunning).await;
+        let gone = Refusal::Folder(format!("Its folder no longer exists: {linux}"));
+        assert_eq!(click, Err(gone));
+        assert_eq!(
+            worked_in.as_deref(),
+            Some(linux.as_str()),
+            "the harness's report counted"
+        );
+        assert_eq!(after, before);
     }
 }

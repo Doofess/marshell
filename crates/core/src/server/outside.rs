@@ -5,7 +5,7 @@
 use super::AppState;
 use super::history::{Found, folder_refusal, gone, look_up};
 use super::sessions::{
-    Ask, Resume, cannot_resume, cannot_start_again, check_agent_installed, launch_mode, resolve_with, resume_session,
+    Ask, Resume, cannot_resume, check_agent_installed, profile_removed, resolve_with, resume_session,
     resume_session_blocking, start_folder,
 };
 use crate::agents::presets;
@@ -108,6 +108,9 @@ fn tab_plan(st: &AppState, info: &SessionInfo, purpose: Purpose, ask: Ask) -> Re
     if let Some(preset) = &info.preset {
         return Err(preset_refusal(preset, purpose));
     }
+    if purpose == Purpose::Open {
+        return open_plan(st, info, ask);
+    }
     let Some(agent) = info.agent.clone() else {
         return Err(NO_AGENT.into());
     };
@@ -115,22 +118,67 @@ fn tab_plan(st: &AppState, info: &SessionInfo, purpose: Purpose, ask: Ask) -> Re
         return Err(reason);
     }
     let resume = resume_session(st, ask, &info.tab_id, Some(&agent))?;
+    // The copied line goes to the conversation's own directory, as the history recorder keeps it (#410, the owner's
+    // ruling 48), else the launch one.
+    let cwd = super::resume_plan::conversation_folder(st, info, &agent).unwrap_or_else(|| info.cwd.clone());
     Ok(Plan {
         agent,
-        cwd: info.cwd.clone(),
+        cwd,
         mode: info.mode,
         profile_id: Some(info.profile_id.clone()),
         resume,
     })
 }
 
+/// Why "Open in system terminal" has nothing to open for a tab whose Resume starts its shell.
+const OPEN_NO_HARNESS: &str = "Resume opens the shell for this terminal, so there is no harness to open in a system \
+                               terminal.";
+
+/// What "Open in system terminal" opens for the stopped tab `info`: the harness Resume brings back, the one running when
+/// it stopped, with its conversation (the owner's ruling 34), in the directory Resume starts it in, with Resume's checks
+/// (ruling 15): one that is gone, a network location or has no Windows form is refused with its sentence, and nothing
+/// opens in another. Where Resume starts the shell, the sentence says why. Blocking, as `resume_plan::pick`.
+fn open_plan(st: &AppState, info: &SessionInfo, ask: Ask) -> Result<Plan, String> {
+    use super::resume_plan::{NoHarness, Pick, pick};
+    let (agent, resume, place) = match pick(st, info, ask)? {
+        Pick::Harness { agent, resume, place } => (agent, resume, place),
+        Pick::Shell(NoHarness::None) if info.agent.is_none() && info.harness.is_none() => return Err(NO_AGENT.into()),
+        Pick::Shell(NoHarness::None) => return Err(OPEN_NO_HARNESS.into()),
+        Pick::Shell(NoHarness::NotInstalled(name)) => return Err(format!("{name} isn't installed or isn't on PATH.")),
+        Pick::Shell(NoHarness::Lost(name)) => {
+            return Err(format!(
+                "{name} no longer has this conversation, so it can't be resumed."
+            ));
+        }
+    };
+    if let Some(reason) = no_resume(st, &agent) {
+        return Err(reason);
+    }
+    if let Some(unusable) = place.instead_of {
+        return Err(unusable.sentence());
+    }
+    // The mode goes with the harness the tab was launched as, as Resume's does (`resume_plan::resolve_plan`).
+    let launched = info.agent.as_deref() == Some(agent.as_str());
+    Ok(Plan {
+        cwd: place
+            .dir
+            .map(|(dir, _)| dir.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        mode: info.mode.filter(|_| launched),
+        profile_id: Some(info.profile_id.clone()),
+        agent,
+        resume,
+    })
+}
+
 /// The program word and the words after it of the line "Copy resume command" copies for the tab's conversation: Resume
 /// on a live tab whose harness exited quotes each for the shell and types them at its prompt (`typing::resume_line`,
-/// #411, #450). Blocking: it reads the History index. It is a Resume click on a live tab, whose distro runs already, so
-/// it may ask the distro about a Linux link (ruling 3 of 2026-12-11 on #437).
-pub(super) fn tab_resume_words(st: &AppState, info: &SessionInfo) -> Result<(String, Vec<String>), String> {
-    let plan = tab_plan(st, info, Purpose::Copy, Ask::Distro)?;
-    let words = resume_words(&st.agents(), &plan.agent, plan.mode, plan.resume.target())?;
+/// #411, #450). Blocking: it reads the History index. A Resume click on a live tab, whose distro runs already, may ask
+/// the distro about a Linux link (`Ask::Distro`, ruling 3 of 2026-12-11 on #437); the bar's plan for it never reads a
+/// distro's share (`Ask::IfRunning`, #410's ruling 38).
+pub(super) fn tab_resume_words(st: &AppState, info: &SessionInfo, ask: Ask) -> Result<(String, Vec<String>), String> {
+    let plan = tab_plan(st, info, Purpose::Copy, ask)?;
+    let words = resume_words(&st.agents(), &plan.agent, plan.mode, plan.resume.target_in(&plan.cwd))?;
     Ok((program_word(st, &plan.agent), words))
 }
 
@@ -194,7 +242,7 @@ fn command_of(st: &AppState, plan: &Plan) -> Result<ResumeCommand, String> {
         &plan.agent,
         Program::of_command(&word),
         plan.mode,
-        plan.resume.target(),
+        plan.resume.target_in(&plan.cwd),
     )?;
     let command = one_line(profile.family, &plan.cwd, &line)?;
     let form = match plan.resume {
@@ -249,11 +297,11 @@ pub async fn tab_resume_command(
         };
     };
     let mode = match purpose {
-        CommandPurpose::Restart => match query.mode {
-            Some(mode) => Some(mode),
-            None => return (StatusCode::BAD_REQUEST, "A restart command needs a mode.").into_response(),
-        },
-        CommandPurpose::Resume => launch_mode(info.elevated, info.agent.as_deref(), info.mode),
+        // What `POST .../restart` runs, asked for the same mode: none is the launch's own, which had none, and an
+        // administrator agent's is Manual (#410).
+        CommandPurpose::Restart => super::sessions::restart_mode(&info, query.mode),
+        // The command Resume runs is its plan's (#410), the one `GET .../resume-plan` shows.
+        CommandPurpose::Resume => return resume_bar_command(&st, &info).await,
     };
     // The History index, the archive meta and the transcript are read from disk: off the async workers.
     let session = match resume_session_blocking(&st, COMMAND_ASKS, &tab, info.agent.as_deref()).await {
@@ -289,6 +337,36 @@ pub async fn tab_resume_command(
     Json(ResumeCommand { command, form }).into_response()
 }
 
+/// `?for=resume`: the harness's command Resume's plan starts (`resume_plan`), or why there is none (a plan that starts
+/// the shell has no command).
+async fn resume_bar_command(st: &AppState, info: &SessionInfo) -> Response {
+    use super::resume_plan::{Starts, plan_blocking, resolve_plan};
+    let plan = match plan_blocking(st, info, COMMAND_ASKS).await {
+        Ok(plan) => plan,
+        Err(reason) => return cannot_resume(reason),
+    };
+    // A plan that starts the shell in a harness's place says why (#410, ruling 18), else that a shell has no command.
+    let Starts::Harness { resume, .. } = &plan.starts else {
+        return cannot_resume(plan.note.clone().unwrap_or_else(|| NO_AGENT.into()));
+    };
+    let form = match resume {
+        Resume::Session(_) => ResumeForm::ById,
+        Resume::Last => ResumeForm::ContinueLast,
+        Resume::Fresh => ResumeForm::Fresh,
+    };
+    match resolve_plan(st, info, &plan).await {
+        Ok(run) => match run.bare_command() {
+            Some(command) => Json(ResumeCommand {
+                command: command.to_string(),
+                form,
+            })
+            .into_response(),
+            None => cannot_resume(NO_AGENT),
+        },
+        Err(err) => err.into_response(),
+    }
+}
+
 /// `GET /v1/history/{agent}/{session_id}/resume-command`.
 pub async fn history_resume_command(
     State(st): State<AppState>,
@@ -301,14 +379,16 @@ pub async fn history_resume_command(
 }
 
 /// Runs the resume in a new console window: the profile's shell runs the agent and stays open after it. The profile's
-/// own variables are all it gets (a preset never reaches here), and none of Marshell's session markers.
+/// own variables are all it gets (a preset never reaches here), and none of Marshell's session markers. It runs the
+/// command Resume runs (#410, the owner's ruling 23): Codex is told the conversation's folder with `-C`, which
+/// `resolve_with` leaves out on Command Prompt (ruling 49), as Resume's start does.
 async fn open(st: &AppState, plan: Plan) -> Response {
     let run = match resolve_with(
         st,
         plan.profile_id.as_deref(),
         Some(&plan.agent),
         None,
-        plan.resume.target(),
+        plan.resume.target_in(&plan.cwd),
         plan.mode,
         None,
         false,
@@ -378,7 +458,8 @@ pub async fn tab_open_outside(State(st): State<AppState>, Path(tab): Path<String
     if info.running() {
         return cannot_resume(END_FIRST);
     }
-    if let Some(reason) = cannot_start_again(&st, &info) {
+    // Where it opens is checked as Resume checks it (`tab_plan`, the owner's ruling 15), not the launch directory.
+    if let Some(reason) = profile_removed(&st, &info) {
         return cannot_resume(reason);
     }
     // It starts the distro anyway, so it may ask it about a Linux link (ruling 3 of 2026-12-11 on #437), which can run
@@ -651,8 +732,9 @@ mod tests {
     }
 
     /// An Ended Claude tab `t1` whose conversation ran in the fake distro, where `user`'s `~/.claude` is a Linux link to
-    /// a folder on a CIFS mount. No agent counts as installed, so a start a refusal missed still starts nothing.
-    /// `running` lists the distros that run.
+    /// a folder on a CIFS mount. Its profile's shell is no program on this PC, so a start a refusal missed still starts
+    /// nothing. (No agent counted as installed before #410's ruling 18, which offers the shell in an uninstalled
+    /// harness's place.) `running` lists the distros that run.
     fn ended_tab_on_a_share(
         user: &str,
         running: fn() -> Vec<String>,
@@ -704,9 +786,13 @@ mod tests {
             1,
             Vec::new(),
             home.path().to_path_buf(),
-            vec![profile("ps", ShellFamily::PowerShell, &["pwsh.exe"])],
+            vec![profile(
+                "ps",
+                ShellFamily::PowerShell,
+                &["marshell-no-such-shell-410.exe"],
+            )],
         )
-        .with_agent_check(|_| false)
+        .with_agent_check(|_| true)
         .with_agent_path(|_| None)
         .with_links(links)
         .with_running_distros(running);
@@ -730,7 +816,11 @@ mod tests {
     async fn resume_asks_the_distro_and_refuses_a_link_to_a_network_mount() {
         use crate::history::follow::fake;
         let (st, _home, _work) = ended_tab_on_a_share("resume-route", none_runs);
-        let req = crate::server::sessions::ResumeRequest { cols: 80, rows: 24 };
+        let req = crate::server::sessions::ResumeRequest {
+            cols: 80,
+            rows: 24,
+            shown: None,
+        };
         let refusal = match crate::server::sessions::resume_as(&st, "t1".into(), req, false).await {
             Ok(_) => panic!("Resume started the tab"),
             Err(refusal) => refusal.into_text(),
@@ -745,9 +835,10 @@ mod tests {
         use crate::history::follow::fake;
         let (st, _home, _work) = ended_tab_on_a_share("restart-route", none_runs);
         let req = marshell_protocol::api::RestartRequest {
-            mode: SessionMode::Manual,
+            mode: Some(SessionMode::Manual),
             cols: 80,
             rows: 24,
+            shown: None,
         };
         let refusal = match crate::server::sessions::restart_as(&st, "t1".into(), req, false).await {
             Ok(_) => panic!("Restart started the tab"),
@@ -778,15 +869,20 @@ mod tests {
         use crate::history::follow::fake;
         const LATE: &str = "Marshell won't open this conversation: NoSuchDistro6k didn't answer in time. Try again.";
         let (st, _home, _work) = ended_tab_in_the_fake_distro_with("late-clicks", none_runs, fake::silent());
-        let req = crate::server::sessions::ResumeRequest { cols: 80, rows: 24 };
+        let req = crate::server::sessions::ResumeRequest {
+            cols: 80,
+            rows: 24,
+            shown: None,
+        };
         match crate::server::sessions::resume_as(&st, "t1".into(), req, false).await {
             Ok(_) => panic!("Resume started the tab"),
             Err(refusal) => assert_eq!(refusal.into_text(), LATE),
         }
         let req = marshell_protocol::api::RestartRequest {
-            mode: SessionMode::Manual,
+            mode: Some(SessionMode::Manual),
             cols: 80,
             rows: 24,
+            shown: None,
         };
         match crate::server::sessions::restart_as(&st, "t1".into(), req, false).await {
             Ok(_) => panic!("Restart started the tab"),
@@ -798,7 +894,7 @@ mod tests {
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(body["reason"], LATE);
         let info = st.registry().row("t1").unwrap();
-        assert_eq!(tab_resume_words(&st, &info), Err(LATE.to_string()));
+        assert_eq!(tab_resume_words(&st, &info, Ask::Distro), Err(LATE.to_string()));
     }
 
     /// The same for the words Resume types on a live tab whose harness exited (`typing::resume_line`): it is a Resume
@@ -808,8 +904,31 @@ mod tests {
         use crate::history::follow::fake;
         let (st, _home, _work) = ended_tab_on_a_share("typed-route", none_runs);
         let info = st.registry().row("t1").unwrap();
-        assert_eq!(tab_resume_words(&st, &info), Err(TO_NETWORK.to_string()));
+        assert_eq!(tab_resume_words(&st, &info, Ask::Distro), Err(TO_NETWORK.to_string()));
         assert_eq!(fake::asked("typed-route"), 1);
+    }
+
+    /// #410, the owner's ruling 38: the Resume bar's plan for a live tab whose harness exited shows the line Resume types,
+    /// and a shown command never reads a distro's share: with the conversation's distro stopped, the bar asks it nothing,
+    /// while the click (above) asks it.
+    #[tokio::test]
+    async fn the_typed_resume_plan_never_asks_a_stopped_distro() {
+        use crate::history::follow::fake;
+        let (st, _home, work) = ended_tab_on_a_share("typed-bar", none_runs);
+        // The conversation's own folder is a Windows one the tab's PowerShell can go to.
+        let body = serde_json::json!({
+            "hook_event_name": "SessionStart",
+            "session_id": "abc-2",
+            "transcript_path": fake::transcript("typed-bar", "abc-2"),
+            "cwd": work.path().to_string_lossy(),
+        });
+        st.history()
+            .note_event("claude", "t1", None, &body, 2, Some(fake::DISTRO));
+        st.0.settings.lock().unwrap().allow_input = Some(true);
+        let info = st.registry().row("t1").unwrap();
+        let shown = crate::server::typing::typed_plan(&st, &info).await;
+        assert_eq!(fake::asked("typed-bar"), 0, "{shown:?}");
+        assert_ne!(shown, Err(TO_NETWORK.to_string()));
     }
 
     /// Ruling 1 of issuecomment-7624903659 on #437: while the conversation's distro already runs, reading its share
@@ -845,15 +964,20 @@ mod tests {
         const ON_A_SHARE: &str = "Marshell won't open this conversation: its file is on a network location.";
         fake::home_on_share("home-on-share");
         let (st, _home, _work) = ended_tab_in_the_fake_distro("home-on-share", distro_runs);
-        let req = crate::server::sessions::ResumeRequest { cols: 80, rows: 24 };
+        let req = crate::server::sessions::ResumeRequest {
+            cols: 80,
+            rows: 24,
+            shown: None,
+        };
         match crate::server::sessions::resume_as(&st, "t1".into(), req, false).await {
             Ok(_) => panic!("Resume started the tab"),
             Err(refusal) => assert_eq!(refusal.into_text(), ON_A_SHARE),
         }
         let req = marshell_protocol::api::RestartRequest {
-            mode: SessionMode::Manual,
+            mode: Some(SessionMode::Manual),
             cols: 80,
             rows: 24,
+            shown: None,
         };
         match crate::server::sessions::restart_as(&st, "t1".into(), req, false).await {
             Ok(_) => panic!("Restart started the tab"),
@@ -865,7 +989,7 @@ mod tests {
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(body["reason"], ON_A_SHARE);
         let info = st.registry().row("t1").unwrap();
-        assert_eq!(tab_resume_words(&st, &info), Err(ON_A_SHARE.to_string()));
+        assert_eq!(tab_resume_words(&st, &info, Ask::Distro), Err(ON_A_SHARE.to_string()));
         // The resume command, its distro running (`ended_tab_in_the_fake_distro`).
         let query = CommandQuery {
             purpose: Some(CommandPurpose::Resume),

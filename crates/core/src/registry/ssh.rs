@@ -499,6 +499,24 @@ mod tests {
         reg
     }
 
+    /// #410, marshell-reviewer's Minor on `10f87257`: a directory report drops what a Resume click found of that
+    /// directory only once it is the shell's own. A report held for the watcher may be an `ssh`'s remote shell's, so the
+    /// finding stays while it waits; the reading that places it as the shell's drops it.
+    #[test]
+    fn a_held_report_drops_a_clicks_finding_only_once_it_is_the_shells() {
+        use crate::registry::ClickFound;
+        let reg = watched();
+        let generation = reg.reserve("a", relaunch());
+        reg.keep_click_found("a", "C:/held", Some(ClickFound::Gone));
+        reg.report_dir("a", generation, "C:/held");
+        assert!(reg.ssh_watch("a").holds);
+        let waiting = reg.click_found("a", "C:/held");
+        reg.ssh_gone("a", generation, moment());
+        assert_eq!(dir(&reg), "C:/held");
+        assert_eq!(waiting, Some(ClickFound::Gone), "a held report may be an ssh's");
+        assert_eq!(reg.click_found("a", "C:/held"), None);
+    }
+
     /// Now, a moment after whatever came before, so the order of two events is never a tie.
     fn moment() -> Instant {
         std::thread::sleep(Duration::from_millis(3));

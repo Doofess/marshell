@@ -87,11 +87,14 @@ async fn elevated_resume(
     tab_id: String,
     cols: u16,
     rows: u16,
+    // What the Resume bar showed; the click refuses when the plan changed since (#410's ruling 17). Optional, so a
+    // call without it starts the plan as it is.
+    shown: Option<marshell_protocol::api::ResumePlan>,
 ) -> Result<marshell_protocol::api::CreateSessionResponse, String> {
     core.0
         .trusted()
         .ok_or_else(|| CORE_DOWN.to_string())?
-        .resume(&tab_id, cols, rows)
+        .resume(&tab_id, cols, rows, shown)
         .await
 }
 

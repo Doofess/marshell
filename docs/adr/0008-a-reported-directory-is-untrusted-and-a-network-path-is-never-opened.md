@@ -8,7 +8,8 @@ A tab's current directory comes from what its shell or harness prints (spec #400
 The decision:
 
 - **A reported directory is untrusted input.** The core decodes it strictly and drops a report it can't decode cleanly, one with control characters, or one from another host (a remote one goes to the tab's SSH state instead).
-- **A network path is never opened:** not listed, not read, not checked for existence. This holds for every spelling the file guard already refuses.
+- **A reported network path is never opened:** a directory a shell or harness reported is not listed, not read, not checked for existence when it is on the network. This holds for every spelling the file guard already refuses.
+- **A launch directory is the person's choice, not a report:** Resume and Restart open it even on a share or a mapped network drive (the owner's ruling 47 on #410, 2026-12-12).
 - **One exception: a WSL distro's files.** A path opens when its server is exactly `wsl.localhost` or `wsl$` and its share is a distro installed on this PC, as WSL lists them. The core matches the parsed path, never a text prefix, so `\\wsl.localhost.evil\Ubuntu` and `\\wsl$\NotInstalled` stay refused. Touching a stopped distro starts it, which the owner accepted.
 - **The file guard gets this one exception and no other.** It is security surface, which the owner approved on 2026-12-08.
 

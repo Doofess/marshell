@@ -1925,9 +1925,13 @@ async fn resume_opens_codex_in_the_conversations_folder() {
     assert_eq!(status, StatusCode::OK, "{text}");
     let created: Value = serde_json::from_str(&text).unwrap();
     let tab = created["tab_id"].as_str().unwrap().to_string();
-    let rows = peek_until(&env.app, &tab, &format!("resume {CODEX_ID}")).await;
-    assert!(rows.contains("codex"), "{rows}");
-    assert!(!rows.contains("--last"), "{rows}");
+    // Codex is told the conversation's folder with `-C` (#410, the owner's ruling 49), so the id may wrap onto the
+    // next row: the rows are read joined.
+    let rows = peek_until(&env.app, &tab, "codex resume -C").await;
+    let rows: Vec<String> = serde_json::from_str(&rows).unwrap();
+    let joined = rows.concat();
+    assert!(joined.contains(CODEX_ID), "{joined}");
+    assert!(!joined.contains("--last"), "{joined}");
     let (_, sessions) = get_json(&env.app, "/v1/sessions").await;
     let row = sessions["sessions"]
         .as_array()

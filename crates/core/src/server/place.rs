@@ -271,6 +271,37 @@ pub(super) fn remembered_place_of(st: &AppState, row: &SessionInfo) -> Place {
     )
 }
 
+/// Whether `text`, a directory the tab `row` reported, is on a mapped network drive (`AppState::drive_is_remote_fn`), by
+/// the drive of the path this PC opens for it (`Reading::local_form`: Git Bash's `/<drive>/…` and a WSL tab's
+/// `/mnt/<drive>/…` go through their drive), never by its text alone. It reads nothing and asks no WSL distro (the
+/// owner's rulings 44 and 48 on #410).
+pub(super) fn on_network_drive(st: &AppState, row: &SessionInfo, text: &str) -> bool {
+    // A distro's share has no drive, so no distro is named for one.
+    let no_distro = || None;
+    let reading = Reading {
+        windows: cfg!(windows),
+        wsl: wsl_profile(st, row).map(|_| &no_distro as &dyn Fn() -> Option<String>),
+        installed: &Vec::new,
+        links: &|_| false,
+        is_dir: &|_| false,
+    };
+    let opened = reading.local_form(text).unwrap_or_else(|_| PathBuf::from(text));
+    let bytes = opened.as_os_str().as_encoded_bytes();
+    bytes.len() >= 2
+        && bytes[1] == b':'
+        && bytes[0].is_ascii_alphabetic()
+        && (st.drive_is_remote_fn())(bytes[0].to_ascii_uppercase() as char)
+}
+
+/// The tab `row`'s profile, when it is a WSL one.
+fn wsl_profile(st: &AppState, row: &SessionInfo) -> Option<marshell_protocol::api::Profile> {
+    st.profiles_snapshot()
+        .profiles
+        .into_iter()
+        .find(|p| p.id == row.profile_id)
+        .filter(|p| matches!(p.family, marshell_protocol::api::ShellFamily::Wsl))
+}
+
 /// `place_of` with the installed distros from `installed` and the default distro from `default_distro`.
 fn place_with(
     st: &AppState,
@@ -278,12 +309,7 @@ fn place_with(
     installed: Installed,
     default_distro: &dyn Fn() -> Option<String>,
 ) -> Place {
-    let profile = st
-        .profiles_snapshot()
-        .profiles
-        .into_iter()
-        .find(|p| p.id == row.profile_id)
-        .filter(|p| matches!(p.family, marshell_protocol::api::ShellFamily::Wsl));
+    let profile = wsl_profile(st, row);
     let distro = || {
         let profile = profile.as_ref()?;
         crate::wsl::distro_of_argv(&profile.command).or_else(default_distro)

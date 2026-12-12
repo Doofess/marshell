@@ -44,6 +44,11 @@ fn sleeper() -> Profile {
 }
 
 fn state(home: &Path) -> AppState {
+    state_with(home, vec![sleeper()])
+}
+
+/// `state`, with `profiles` for its shells.
+fn state_with(home: &Path, profiles: Vec<Profile>) -> AppState {
     // An agent with no continue flag and one with a continue flag, as a person's own agents.json can hold.
     let own = json!({
         "id": "no-resume", "name": "No Resume", "cli": "No Resume", "mark": "copilot", "commands": ["no-resume"],
@@ -58,19 +63,13 @@ fn state(home: &Path) -> AppState {
         json!({"version": 1, "agents": [own, continues]}).to_string(),
     )
     .unwrap();
-    AppState::new(
-        TOKEN.into(),
-        PORT,
-        vec![ORIGIN.into()],
-        home.to_path_buf(),
-        vec![sleeper()],
-    )
-    .with_agent_check(|_| true)
-    .with_agent_path(on_path)
-    .with_codex_version(Some("9.9.9".into()))
-    .with_deepseek_key(key)
-    .with_tab_path(|| Some(TAB_PATH.into()))
-    .with_console(record_console)
+    AppState::new(TOKEN.into(), PORT, vec![ORIGIN.into()], home.to_path_buf(), profiles)
+        .with_agent_check(|_| true)
+        .with_agent_path(on_path)
+        .with_codex_version(Some("9.9.9".into()))
+        .with_deepseek_key(key)
+        .with_tab_path(|| Some(TAB_PATH.into()))
+        .with_console(record_console)
 }
 
 /// Stands in for the console window: writes the command it would run to `opened.txt` in its folder, and the
@@ -212,7 +211,11 @@ async fn resume_command_by_id() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["form"], "by_id");
     let command = body["command"].as_str().unwrap();
-    assert!(command.contains("codex resume cdx-1"), "{command}");
+    // In the rollout's folder, which Codex is told with `-C` (#410, the owner's ruling 49).
+    assert!(
+        command.contains(&format!("codex resume -C '{}' cdx-1", work.path().display())),
+        "{command}"
+    );
     assert!(!command.contains("--no-daemon"), "{command}");
 }
 
@@ -320,14 +323,16 @@ async fn open_outside_refuses_a_running_tab() {
     assert_eq!(reason(&body), "End the terminal first.");
 }
 
-/// Posts Claude's `name` hook event (a 2.1.302 fixture) from `tab`.
-async fn hook(app: &axum::Router, tab: &str, name: &str) {
+/// Posts Claude's `name` hook event (a 2.1.302 fixture) from `tab`, its body changed by `edit` first.
+async fn hook_with(app: &axum::Router, tab: &str, name: &str, edit: impl Fn(&mut Value)) {
     let file = format!(
         "{}/tests/fixtures/claude/2.1.302/{name}.json",
         env!("CARGO_MANIFEST_DIR")
     );
+    let mut body: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    edit(&mut body);
     let mut req = api("POST", "/v1/hook", None);
-    *req.body_mut() = Body::from(std::fs::read(file).unwrap());
+    *req.body_mut() = Body::from(body.to_string());
     let headers = req.headers_mut();
     headers.insert("x-marshell-role", "event".parse().unwrap());
     headers.insert("x-marshell-agent", "claude".parse().unwrap());
@@ -348,18 +353,69 @@ async fn open_outside_opens_a_tab_whose_agent_has_ended() {
     let app = router(st.clone());
 
     let tab = start(&app, Some("claude"), work.path(), json!({})).await;
-    hook(&app, &tab, "SessionStart").await;
+    // The conversation runs in the tab's folder: it opens where Resume would start it (#410, the owner's ruling 15).
+    let here = |body: &mut Value| body["cwd"] = work.path().to_string_lossy().as_ref().into();
+    hook_with(&app, &tab, "SessionStart", here).await;
     let (status, body) = post(&app, &format!("/v1/sessions/{tab}/open-outside")).await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(reason(&body), "End the terminal first.");
     assert!(!work.path().join("opened.txt").exists());
 
-    hook(&app, &tab, "SessionEnd").await;
+    hook_with(&app, &tab, "SessionEnd", here).await;
     assert!(st.session(&tab).is_some_and(|s| !s.has_exited()), "the shell lives on");
     let (status, body) = post(&app, &format!("/v1/sessions/{tab}/open-outside")).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
     let opened = std::fs::read_to_string(work.path().join("opened.txt")).unwrap();
     assert!(opened.contains("claude"), "{opened}");
+}
+
+/// #410, the owner's ruling 15: "Open in system terminal" opens where Resume starts the harness, the conversation's own
+/// directory, not the folder the tab was launched in; when that directory is gone it refuses with a sentence that says
+/// so, never a 500, and opens nothing anywhere else.
+#[tokio::test]
+async fn open_outside_opens_in_the_conversations_directory_and_refuses_when_it_is_gone() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let project = work.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    let st = state(home.path());
+    let app = router(st.clone());
+
+    let tab = start(&app, Some("claude"), work.path(), json!({})).await;
+    note(
+        &st,
+        "claude",
+        &tab,
+        "open-410",
+        &project.join("open-410.jsonl"),
+        &project,
+        true,
+    );
+    st.session(&tab).unwrap().force_kill();
+    let ended = std::time::Instant::now();
+    while st.registry().row(&tab).is_some_and(|r| r.running()) {
+        assert!(
+            ended.elapsed() < std::time::Duration::from_secs(10),
+            "the tab never stopped"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    let (status, body) = post(&app, &format!("/v1/sessions/{tab}/open-outside")).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let opened = std::fs::read_to_string(project.join("opened.txt")).unwrap();
+    assert!(opened.contains("--resume open-410"), "{opened}");
+    assert!(!work.path().join("opened.txt").exists());
+
+    // The console it opened has closed; then the conversation's directory goes.
+    std::fs::write(project.join("exited.txt"), "").unwrap();
+    std::fs::remove_dir_all(&project).unwrap();
+    let (status, body) = post(&app, &format!("/v1/sessions/{tab}/open-outside")).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(
+        reason(&body),
+        format!("Its directory no longer exists: {}", project.display())
+    );
+    assert!(!work.path().join("opened.txt").exists());
 }
 
 #[tokio::test]
@@ -479,6 +535,8 @@ async fn post_json(app: &axum::Router, path: &str, body: Value) -> (StatusCode, 
 }
 
 /// A tab on this Codex starts with `--no-daemon`; the console opened outside is the person's own, so it does not.
+/// Otherwise it runs the command Resume runs (#410, the owner's ruling 23): Codex is told its conversation's folder with
+/// `-C`, so its "Working directory" picker never appears (ruling 49).
 #[tokio::test]
 async fn open_outside_runs_codex_without_no_daemon() {
     let home = tempfile::tempdir().unwrap();
@@ -493,8 +551,89 @@ async fn open_outside_runs_codex_without_no_daemon() {
     let (status, body) = post(&app, &format!("/v1/sessions/{tab}/open-outside")).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
     let argv = std::fs::read_to_string(work.path().join("opened.txt")).unwrap();
-    assert!(argv.contains("codex resume cdx-2"), "{argv}");
+    assert!(
+        argv.contains(&format!("codex resume -C '{}' cdx-2", work.path().display())),
+        "{argv}"
+    );
     assert!(!argv.contains("--no-daemon"), "{argv}");
+}
+
+/// #410, the owner's ruling 34: "Open in system terminal" picks the harness Resume brings back, the one running when the
+/// tab stopped. A shell tab that ran Claude Code opens its conversation, as Resume would. (Before, a tab not launched as
+/// a harness had nothing to open.)
+#[tokio::test]
+async fn open_outside_opens_the_harness_a_shell_tab_ran() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let st = state(home.path());
+    let app = router(st.clone());
+    let tab = start(&app, None, work.path(), json!({})).await;
+    // The watcher's naming, stood in for by the report a tab it can't read takes (as in `resume_folder.rs`).
+    st.registry().report_harness(
+        &tab,
+        marshell_core::registry::HarnessReport::Running {
+            agent: "claude",
+            session_id: Some("sess-34"),
+            dir: None,
+        },
+    );
+    for _ in 0..200 {
+        if st
+            .registry()
+            .row(&tab)
+            .is_some_and(|r| r.harness.as_deref() == Some("claude"))
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    note(
+        &st,
+        "claude",
+        &tab,
+        "sess-34",
+        &work.path().join("sess-34.jsonl"),
+        work.path(),
+        true,
+    );
+    end_tab(&st, &tab).await;
+    let (status, body) = post(&app, &format!("/v1/sessions/{tab}/open-outside")).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let argv = std::fs::read_to_string(work.path().join("opened.txt")).unwrap();
+    assert!(argv.contains("claude --resume sess-34"), "{argv}");
+}
+
+/// #410, the owner's ruling 23: on Command Prompt, which can't pass a folder that needs quoting, the console runs Codex
+/// by its conversation's id alone, as Resume does there (ruling 49), in the conversation's folder.
+#[tokio::test]
+async fn open_outside_on_command_prompt_never_tells_codex_its_folder() {
+    let home = tempfile::tempdir().unwrap();
+    let base = tempfile::tempdir().unwrap();
+    let work = base.path().join("my project");
+    std::fs::create_dir(&work).unwrap();
+    let cmd = Profile {
+        id: "cmd".into(),
+        name: "Command Prompt".into(),
+        family: ShellFamily::Cmd,
+        ..sleeper()
+    };
+    let st = state_with(home.path(), vec![cmd]);
+    let app = router(st.clone());
+    let body = json!({"cols": 80, "rows": 24, "profile_id": "cmd", "cwd": work.to_string_lossy(), "agent": "codex"});
+    let (status, text) = send(&app, api("POST", "/v1/sessions", Some(body))).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let tab = serde_json::from_str::<Value>(&text).unwrap()["tab_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let rollout = work.join("rollout-2026-01-01T00-00-00-cdx-3.jsonl");
+    note(&st, "codex", &tab, "cdx-3", &rollout, &work, true);
+    end_tab(&st, &tab).await;
+    let (status, body) = post(&app, &format!("/v1/sessions/{tab}/open-outside")).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let argv = std::fs::read_to_string(work.join("opened.txt")).unwrap();
+    assert!(argv.contains("codex resume cdx-3"), "{argv}");
+    assert!(!argv.contains("-C"), "{argv}");
 }
 
 /// A tab opened outside leaves its console to hold the conversation: opening again, a tab Resume, a Restart and a
