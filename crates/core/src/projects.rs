@@ -92,22 +92,25 @@ pub(crate) struct Guard<'a> {
 }
 
 impl Guard<'static> {
-    /// The file guard against the disk. The distros are the ones WSL last listed (`remembered_distros`), which never
-    /// waits for `wsl.exe`: a prompt's reference note and a tab's restore have no time to wait, so until WSL has first
-    /// answered, a pointer into a distro leads nowhere.
+    /// The file guard against the disk. The distros are asked for only when a pointer names a WSL share
+    /// (`listed_or_asked_distros`): the list WSL last gave, read at once, or on a cold start WSL's answer, waited for
+    /// up to 5 seconds, so a worktree in an installed distro keeps its checkout. Every other checkout pays nothing. The
+    /// wait is why no caller holds the registry's lock, and why one on an async thread goes through `spawn_blocking`.
     pub(crate) fn disk() -> Self {
         Guard {
             links_refused: &crate::server::links_refused,
             drive_is_remote: &crate::server::drive_is_remote,
-            installed: &crate::server::files::remembered_distros,
+            installed: &crate::server::files::listed_or_asked_distros,
         }
     }
 }
 
-/// The folder at or above `dir` with a `.git` entry, tidied. `dir` may be a directory a program reported (ADR 0008),
-/// so nothing is touched before the guard's walk: `dir` is walked first, since even a look at `.git` follows the links
-/// above it, and the `.git` found is walked before anything follows it. A refused `.git` (a link to a network location)
-/// ends the climb with no checkout: the folder keeps its own identity, never a parent repository's.
+/// The folder at or above `dir` with a `.git` entry, tidied. Before `.git` is looked at, the guard walks `dir`'s links,
+/// since even a look follows them, and the `.git` found is walked before anything follows it. A refused `.git` (a link
+/// to a network location) ends the climb with no checkout: the folder keeps its own identity, never a parent
+/// repository's. The walk never refuses `dir`'s own text: a UNC `dir` is only where the walk starts. So a caller passes
+/// a launch folder, a recent project or a folder already checked (a reported directory is checked by `place`, ADR 0008),
+/// never a reported directory unchecked.
 pub(crate) fn dot_git_above(dir: &Path, guard: &Guard) -> Option<PathBuf> {
     // Windows drops `x\..` as text before it opens a path, so the walk reads the path as Windows will.
     let dir = tidy(dir);
@@ -668,6 +671,18 @@ mod tests {
         })
     }
 
+    /// `f` with the fake's walk and drives, and `installed` as the distros.
+    #[cfg(windows)]
+    fn with_list<T>(fake: &Fake, installed: &dyn Fn() -> Vec<String>, f: impl FnOnce(&Guard) -> T) -> T {
+        let walk = |path: &Path| fake.walk(path);
+        let remote = |letter: char| fake.remote.contains(&letter);
+        f(&Guard {
+            links_refused: &walk,
+            drive_is_remote: &remote,
+            installed,
+        })
+    }
+
     // #503: a `.git` the file guard refuses (a junction or symlink to `\\host.invalid\share`) is no checkout: the folder keeps its
     // own identity, and neither the climb nor HEAD goes on past it.
     #[test]
@@ -911,6 +926,58 @@ mod tests {
             assert_eq!(got.as_deref(), Some(Path::new(target)), "{checkout} -> {named}");
             assert_eq!(fake.asked(), [PathBuf::from(target)], "{named}");
         }
+    }
+
+    // #503, marshell-reviewer's round 2: on a cold start WSL has listed nothing yet, and the checkout finder's list
+    // (`listed_or_asked_distros`, on a cache of the test's own here) waits for WSL's answer once, so a worktree on a drive
+    // whose `gitdir:` names an installed distro keeps its checkout and its git folder, and an absolute `commondir` into
+    // the distro is followed too. Once WSL has answered, the next lookup reads the list without waiting. The walk is
+    // faked, so no share is touched; reading the git folder on the share needs a real distro.
+    #[cfg(windows)]
+    #[test]
+    fn a_gitdir_into_a_distro_keeps_its_checkout_on_a_cold_start() {
+        use crate::server::files::{Listing, listed_or_asked};
+        use std::sync::Mutex;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+        static CACHE: Mutex<Option<(Instant, Listing)>> = Mutex::new(None);
+        static ASKING: AtomicBool = AtomicBool::new(false);
+        static WAITED: AtomicUsize = AtomicUsize::new(0);
+        let fetch = |_: Duration| {
+            WAITED.fetch_add(1, Ordering::SeqCst);
+            Some(vec!["Ubuntu".to_string()])
+        };
+        let start = Instant::now();
+        let at = |secs| move || start + Duration::from_secs(secs);
+        let lists = |secs| move || listed_or_asked(&CACHE, &at(secs), &ASKING, fetch, |_| {});
+        let fake = Fake::new(&|_| false, &[]);
+
+        let (_dir, work, _) = linked_worktree();
+        let named = "//wsl.localhost/Ubuntu/home/me/repo/.git/worktrees/wt";
+        fs::write(work.join(".git"), format!("gitdir: {named}\n")).unwrap();
+        let target = PathBuf::from(r"\\wsl.localhost\Ubuntu\home\me\repo\.git\worktrees\wt");
+        assert_eq!(
+            with_list(&fake, &lists(0), |guard| locate_git(&work, guard)),
+            Some((tidy(&work), target.clone()))
+        );
+        assert_eq!(WAITED.load(Ordering::SeqCst), 1, "a cold start waits for WSL once");
+        // An absolute `commondir` in that git folder, judged by the same list: WSL is not asked again.
+        let common = with_list(&fake, &lists(60), |guard| {
+            followed(&target, "//wsl.localhost/Ubuntu/home/me/repo/.git", guard)
+        });
+        assert_eq!(
+            common.as_deref(),
+            Some(Path::new(r"\\wsl.localhost\Ubuntu\home\me\repo\.git"))
+        );
+        assert_eq!(
+            WAITED.load(Ordering::SeqCst),
+            1,
+            "an answered list is read without waiting"
+        );
+        // A local checkout never asks for the list.
+        let (_dir, on_drive, _) = linked_worktree();
+        assert!(with_list(&fake, &lists(120), |guard| locate_git(&on_drive, guard)).is_some());
+        assert_eq!(WAITED.load(Ordering::SeqCst), 1);
     }
 
     // #503: every other network pointer stays refused before the walk is asked, whichever share the checkout is on: a

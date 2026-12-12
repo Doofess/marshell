@@ -50,9 +50,10 @@ fn resolve(value: &ScriptValue, windows: bool) -> Option<String> {
     (!text.trim().is_empty()).then(|| text.clone())
 }
 
-/// The nearest folder at or above `dir` that holds a `.git` file or folder. `dir` may be a directory a program
-/// reported (ADR 0008), so the file guard walks it and the `.git` before either is followed, and a `.git` it refuses
-/// (a link to a network location) means no checkout (#503).
+/// The nearest folder at or above `dir` that holds a `.git` file or folder. The file guard walks `dir`'s links and the
+/// `.git` before either is followed, and a `.git` it refuses (a link to a network location) means no checkout (#503).
+/// The walk never refuses `dir`'s own text: a UNC `dir` is only where it starts. So a caller passes a launch folder, a
+/// recent project or a folder already checked (`place` checks a reported directory, ADR 0008).
 pub fn checkout_root(dir: &Path) -> Option<PathBuf> {
     checkout_root_with(dir, &projects::Guard::disk())
 }

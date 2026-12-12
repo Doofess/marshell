@@ -432,10 +432,13 @@ impl HarnessSession {
 
 impl Entry {
     /// A Running entry for a process `relaunch` started, with nothing reported yet. `reported`: the directory its shell
-    /// last reported, where the current directory starts instead of the launch directory.
+    /// last reported, where the current directory starts instead of the launch directory. `project`: the launch
+    /// directory's (`projects::project_of`), found before the registry's lock is taken, since it may wait for WSL (#503).
+    #[allow(clippy::too_many_arguments)]
     fn running(
         tab_id: &str,
         relaunch: Relaunch,
+        project: String,
         generation: u64,
         script: Option<ScriptKind>,
         setup: Option<SetupResult>,
@@ -454,7 +457,7 @@ impl Entry {
                 current_dir: None,
                 ssh: None,
                 subfolder: String::new(),
-                project: crate::projects::project_of(&relaunch.cwd),
+                project,
                 mode: relaunch.mode,
                 preset: relaunch.preset.clone(),
                 state: SessionState::Running,
@@ -1324,10 +1327,11 @@ impl Registry {
         naming: Naming,
         own_hooks: Option<OwnHooks>,
     ) -> u64 {
+        let project = crate::projects::project_of(&relaunch.cwd);
         // One critical section: the generation and the row.
         let mut state = self.state.lock().unwrap();
         let generation = state.next_generation();
-        let mut entry = Entry::running(tab_id, relaunch, generation, script, setup, None, naming);
+        let mut entry = Entry::running(tab_id, relaunch, project, generation, script, setup, None, naming);
         entry.own_hooks = own_hooks;
         state.open.push(entry);
         self.tx.send_replace(state.snapshot());
@@ -1399,6 +1403,7 @@ impl Registry {
     /// Nobody named the shell: the row's name follows what runs in it, and `relaunch`'s name, its profile's, is its
     /// shell's.
     pub fn adopt(&self, tab_id: &str, relaunch: Relaunch, generation: u64, reported: impl FnOnce() -> Option<String>) {
+        let project = crate::projects::project_of(&relaunch.cwd);
         let mut state = self.state.lock().unwrap();
         let panel = state.panel.take_if(|p| p.info.tab_id == tab_id);
         let current = match &panel {
@@ -1409,7 +1414,16 @@ impl Registry {
             shell: relaunch.name.clone(),
             own: None,
         };
-        let mut entry = Entry::running(tab_id, relaunch, generation, None, None, current.as_deref(), naming);
+        let mut entry = Entry::running(
+            tab_id,
+            relaunch,
+            project,
+            generation,
+            None,
+            None,
+            current.as_deref(),
+            naming,
+        );
         if let Some(panel) = panel {
             entry.dir_generation = panel.dir_generation;
             entry.info.turns = panel.info.turns;
@@ -1434,6 +1448,7 @@ impl Registry {
         generation: u64,
         reported: impl FnOnce() -> Option<String>,
     ) {
+        let project = crate::projects::project_of(&relaunch.cwd);
         let mut state = self.state.lock().unwrap();
         let current = reported();
         let naming = Naming::Follows {
@@ -1443,6 +1458,7 @@ impl Registry {
         state.panel = Some(Entry::running(
             tab_id,
             relaunch,
+            project,
             generation,
             None,
             None,
@@ -1562,9 +1578,23 @@ impl Registry {
         shell_of: impl Fn(&SavedTab) -> String,
         own_of: impl Fn(&str) -> Option<String>,
     ) {
+        self.seed_rows(tabs, relaunch_of, shell_of, own_of, crate::projects::project_of);
+    }
+
+    /// `seed_ended_with_own`, where `project_of` finds each tab's project (`projects::project_of`) before the registry's
+    /// lock is taken: it may wait for WSL's list of distros (#503).
+    fn seed_rows(
+        &self,
+        tabs: &[SavedTab],
+        relaunch_of: impl Fn(&SavedTab) -> Relaunch,
+        shell_of: impl Fn(&SavedTab) -> String,
+        own_of: impl Fn(&str) -> Option<String>,
+        project_of: impl Fn(&str) -> String,
+    ) {
         let owns: Vec<Option<String>> = tabs.iter().map(|tab| tab.agent.as_deref().and_then(&own_of)).collect();
+        let projects: Vec<String> = tabs.iter().map(|tab| project_of(&tab.cwd)).collect();
         let mut state = self.state.lock().unwrap();
-        for (tab, own) in tabs.iter().zip(owns) {
+        for ((tab, own), project) in tabs.iter().zip(owns).zip(projects) {
             let shell = shell_of(tab);
             let given = || {
                 let marshells = tab.agent.as_deref().and_then(harness_name).unwrap_or(&shell);
@@ -1580,7 +1610,6 @@ impl Registry {
                 None => tab.agent.clone(),
             };
             let generation = state.next_generation();
-            let project = crate::projects::project_of(&tab.cwd);
             let recognised = tab
                 .agent
                 .as_deref()
@@ -3842,6 +3871,51 @@ mod tests {
         );
         assert_eq!(reg.snapshot().sessions[0].mode, Some(SessionMode::Plan));
         assert_eq!(reg.saved_tabs()[0].mode, Some(SessionMode::Plan));
+    }
+
+    /// #503, marshell-reviewer's round 2: finding a restored tab's project may wait for WSL's list of distros (a
+    /// worktree whose `gitdir:` names a distro, on a cold start), so it runs before the registry's lock is taken, and
+    /// each row gets its own tab's project, with its subfolder read against it.
+    #[test]
+    fn a_restored_tabs_project_is_found_outside_the_lock() {
+        let reg = Registry::new();
+        let mut deep = saved("b", "Beta");
+        deep.cwd = r"C:\repo\app".into();
+        deep.current_dir = Some(r"C:\repo\app\src".into());
+        let asked = std::cell::RefCell::new(Vec::new());
+        reg.seed_rows(
+            &[saved("a", "Alpha"), deep],
+            |t| Relaunch {
+                elevated: false,
+                profile_id: t.profile_id.clone(),
+                agent: t.agent.clone(),
+                cwd: t.cwd.clone(),
+                mode: t.mode,
+                name: t.name.clone(),
+                preset: None,
+            },
+            |_| "PowerShell 7".into(),
+            |_| None,
+            |cwd| {
+                assert!(
+                    reg.state.try_lock().is_ok(),
+                    "the lock is held while {cwd}'s project is found"
+                );
+                asked.borrow_mut().push(cwd.to_string());
+                if cwd == r"C:\repo\app" {
+                    r"C:\repo".into()
+                } else {
+                    cwd.into()
+                }
+            },
+        );
+        assert_eq!(*asked.borrow(), ["C:/work", r"C:\repo\app"]);
+        let rows = reg.snapshot().sessions;
+        let got: Vec<_> = rows
+            .iter()
+            .map(|s| (s.project.as_str(), s.subfolder.as_str()))
+            .collect();
+        assert_eq!(got, [("C:/work", ""), (r"C:\repo", r"app\src")]);
     }
 
     #[test]
