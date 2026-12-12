@@ -653,6 +653,9 @@ impl Entry {
     /// The shell side of the tab is in `dir`: its shell reported it, its process started in its launch directory, or it
     /// was restored there. True when the row changed.
     fn follow_shell(&mut self, dir: &str) -> bool {
+        // The shell is in it, a report placed as its own (never an `ssh`'s): whatever a Resume click found of it no
+        // longer holds (#410).
+        self.click_found.remove(dir);
         dir.clone_into(&mut self.shell_dir);
         self.follow_dir()
     }
@@ -1558,6 +1561,14 @@ impl Registry {
         };
     }
 
+    /// Drops everything a Resume click found for the open tab `tab_id` (the owner's ruling 46 on #410: "Check again").
+    pub(crate) fn forget_click_found(&self, tab_id: &str) {
+        let mut state = self.state.lock().unwrap();
+        if let Some(entry) = state.open.iter_mut().find(|e| e.info.tab_id == tab_id) {
+            entry.click_found.clear();
+        }
+    }
+
     /// The tab's current directory: its row's, or the shell panel's entry's while `tab_id` is the panel's shell.
     pub fn current_dir(&self, tab_id: &str) -> Option<String> {
         let mut state = self.state.lock().unwrap();
@@ -1579,8 +1590,6 @@ impl Registry {
         if entry.generation != generation || entry.info.state != SessionState::Running {
             return;
         }
-        // The tab is in it: whatever a Resume click found of it no longer holds (#410).
-        entry.click_found.remove(dir);
         let hold = places && on_list && entry.read_for_ssh();
         if entry.take_dir_report(dir, hold) && on_list {
             self.tx.send_replace(state.snapshot());

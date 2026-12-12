@@ -238,6 +238,10 @@ fn look(st: &AppState, info: &SessionInfo, text: &str, exact: bool, ask: Ask) ->
     {
         return Checked::of(found, text);
     }
+    // A mapped network drive is a network location, by its drive alone, for the bar and the click (ruling 44).
+    if on_network_drive(st, text) {
+        return Checked::Unusable(Unusable::Network(text.to_string()));
+    }
     if quiet(st, info, text, ask) {
         return Checked::Open(PathBuf::from(text));
     }
@@ -260,10 +264,21 @@ pub(super) fn found_by_a_click(st: &AppState, info: &SessionInfo, what: &str) ->
     st.registry().click_found(&info.tab_id, what)
 }
 
-/// Whether the bar never reads the tab's directory `dir`: one `quiet` takes as recorded, or a network location by its
-/// text (ADR 0008, the owner's ruling 43), which a Restart's own check of its launch directory would read.
+/// The drive of this PC's temp folder, which a test takes for a mapped network drive (`AppState::with_drive_is_remote`):
+/// a local disk, so no test reads a real network drive (marshell-reviewer's Minor on `10f87257`, #410).
+#[cfg(test)]
+pub(super) fn temp_drive_is_remote(letter: char) -> bool {
+    let temp = std::env::temp_dir();
+    let text = temp.to_string_lossy();
+    text.as_bytes().get(1) == Some(&b':') && text.chars().next().is_some_and(|d| d.eq_ignore_ascii_case(&letter))
+}
+
+/// Whether the bar never reads the tab's directory `dir`: one `quiet` takes as recorded, or one the side pane's guard
+/// refuses by its text (`files::refused`: a network share in any spelling of its separators, a device path, the NT
+/// form), or one on a mapped network drive (`on_network_drive`), which a Restart's own check of its launch directory
+/// would read (ADR 0008, the owner's ruling 43).
 fn unread(st: &AppState, info: &SessionInfo, dir: &str) -> bool {
-    quiet(st, info, dir, Ask::IfRunning) || dir.starts_with(r"\\") || dir.starts_with("//")
+    quiet(st, info, dir, Ask::IfRunning) || super::files::refused(dir) || on_network_drive(st, dir)
 }
 
 /// Whether the tab's launch directory, where a Restart starts, is gone, as what only shows the plan may tell: one the
@@ -516,8 +531,7 @@ pub(super) fn pick(st: &AppState, info: &SessionInfo, ask: Ask) -> Result<Pick, 
 /// Whether `dir` shows as recorded, unchecked: what only shows the command (`Ask::IfRunning`) never reads a WSL
 /// distro's share nor asks WSL (ruling 1 of issuecomment-7624903659 on #437), so a directory on a share, or any
 /// directory of a WSL tab, is shown as it was recorded, and the click (`Ask::Distro`) checks it before anything starts.
-/// The typed line's bar (`typing::resume_line`) asks it too. Nor does it read a directory on a mapped network drive
-/// (ADR 0008, the owner's ruling 43), whose drive alone says it is one.
+/// The typed line's bar (`typing::resume_line`) asks it too.
 pub(super) fn quiet(st: &AppState, info: &SessionInfo, dir: &str, ask: Ask) -> bool {
     let wsl_tab = || {
         st.profiles_snapshot()
@@ -525,14 +539,18 @@ pub(super) fn quiet(st: &AppState, info: &SessionInfo, dir: &str, ask: Ask) -> b
             .iter()
             .any(|p| p.id == info.profile_id && p.family == ShellFamily::Wsl)
     };
-    let mapped = || {
-        let bytes = dir.as_bytes();
-        bytes.len() >= 2
-            && bytes[1] == b':'
-            && bytes[0].is_ascii_alphabetic()
-            && (st.drive_is_remote_fn())(bytes[0].to_ascii_uppercase() as char)
-    };
-    ask == Ask::IfRunning && (crate::wsl::share_distro(dir).is_some() || wsl_tab() || mapped())
+    ask == Ask::IfRunning && (crate::wsl::share_distro(dir).is_some() || wsl_tab())
+}
+
+/// Whether `dir` is on a mapped network drive, by its drive's type alone (`AppState::drive_is_remote_fn`), with nothing
+/// read on the share: a network location for the bar and the click alike (ADR 0008, the owner's rulings 43 and 44). A
+/// local drive or a Dev Drive is none.
+pub(super) fn on_network_drive(st: &AppState, dir: &str) -> bool {
+    let bytes = dir.as_bytes();
+    bytes.len() >= 2
+        && bytes[1] == b':'
+        && bytes[0].is_ascii_alphabetic()
+        && (st.drive_is_remote_fn())(bytes[0].to_ascii_uppercase() as char)
 }
 
 /// The shell, in the tab's last current directory (the launch directory when that is gone or a network location, and
@@ -663,13 +681,31 @@ pub async fn resume_plan(
     axum::extract::State(st): axum::extract::State<AppState>,
     axum::extract::Path(tab): axum::extract::Path<String>,
 ) -> axum::response::Response {
+    answer_plan(&st, &tab, Ask::IfRunning).await
+}
+
+/// `POST /v1/sessions/{tab}/resume-plan/recheck`: the bar's "Check again" (the owner's ruling 46 on #410). Drops what
+/// Resume clicks found for the tab that the bar can't read (`ClickFound`), checks the plan again as a click does,
+/// asking a WSL distro and reading what the bar doesn't, keeps what that check finds, and answers the fresh plan as
+/// `GET .../resume-plan` does (a plan, or 409 with the reason there is none). It starts and types nothing.
+pub async fn recheck(
+    axum::extract::State(st): axum::extract::State<AppState>,
+    axum::extract::Path(tab): axum::extract::Path<String>,
+) -> axum::response::Response {
+    st.registry().forget_click_found(&tab);
+    answer_plan(&st, &tab, Ask::Distro).await
+}
+
+/// The plan for Resume on the tab `tab`, checked as `ask` may, as the route answers it.
+async fn answer_plan(st: &AppState, tab: &str, ask: Ask) -> axum::response::Response {
     use axum::response::IntoResponse;
     use marshell_protocol::api::SessionState;
-    let Some(info) = st.registry().row(&tab) else {
+    let st = st.clone();
+    let Some(info) = st.registry().row(tab) else {
         return (axum::http::StatusCode::NOT_FOUND, "No such terminal.").into_response();
     };
     if info.state == SessionState::Running {
-        return match super::typing::typed_plan(&st, &info).await {
+        return match super::typing::typed_plan_as(&st, &info, ask).await {
             Ok(plan) => axum::Json(plan).into_response(),
             Err(reason) => super::sessions::cannot_resume(reason),
         };
@@ -677,7 +713,7 @@ pub async fn resume_plan(
     if let Some(reason) = super::sessions::profile_removed(&st, &info) {
         return super::sessions::cannot_resume(reason);
     }
-    let plan = match plan_blocking(&st, &info, Ask::IfRunning).await {
+    let plan = match plan_blocking(&st, &info, ask).await {
         Ok(plan) => plan,
         Err(reason) => return super::sessions::cannot_resume(reason),
     };
@@ -765,15 +801,20 @@ mod tests {
         assert_eq!(conversation_folder(&st, &info, "my-codex"), Some(cwd));
     }
 
-    /// #410, the owner's ruling 43: the bar never reads a directory on a mapped network drive (ADR 0008), the launch
-    /// directory a stopped tab's shell falls back to included: a gone current directory sends the shell to the launch
-    /// directory on Z:, shown as recorded, never read.
+    /// #410, the owner's rulings 43 and 44: a directory on a mapped network drive is a network location (ADR 0008), for
+    /// the bar and the click alike, by its drive's type alone, never read. A stopped tab whose directory and launch
+    /// directory are both on one is refused with both named, the same before the click as at it. The temp folder's
+    /// drive stands for the mapped one (`temp_drive_is_remote`), so nothing reads a real network drive.
     #[tokio::test]
-    async fn a_stopped_tabs_launch_directory_on_a_mapped_network_drive_is_never_read_by_the_bar() {
+    async fn a_stopped_tabs_directories_on_a_mapped_network_drive_are_network_locations() {
         let home = tempfile::tempdir().unwrap();
         let work = tempfile::tempdir().unwrap();
-        let gone = work.path().join("gone").to_string_lossy().into_owned();
-        let launch = r"Z:\marshell-410-launch";
+        std::fs::create_dir(work.path().join("project")).unwrap();
+        std::fs::create_dir(work.path().join("launch")).unwrap();
+        let project = work.path().join("project").to_string_lossy().into_owned();
+        let launch = work.path().join("launch").to_string_lossy().into_owned();
+        let launch = launch.as_str();
+        let gone = project.clone();
         let tab = SavedTab {
             tab_id: "t1".into(),
             name: "PowerShell".into(),
@@ -805,13 +846,15 @@ mod tests {
             detected: true,
         };
         let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), vec![ps])
-            .with_drive_is_remote(|letter| letter == 'Z');
+            .with_drive_is_remote(super::temp_drive_is_remote);
         let info = st.registry().row("t1").unwrap();
-        let plan = plan_blocking(&st, &info, Ask::IfRunning).await.unwrap();
-        let run = resolve_plan(&st, &info, &plan).await.unwrap();
-        let shown = shown(&info, &plan, &run);
-        assert_eq!(shown.directory.as_deref(), Some(launch), "{shown:?}");
-        assert_eq!(shown.gone.as_deref(), Some(gone.as_str()), "{shown:?}");
+        let bar = plan_blocking(&st, &info, Ask::IfRunning).await.map(|_| ());
+        let click = plan_blocking(&st, &info, Ask::Distro).await.map(|_| ());
+        let both = format!(
+            "{project} and the directory it started in, {launch}, are network locations, which Marshell won't open."
+        );
+        assert_eq!(bar, Err(both.clone()));
+        assert_eq!(click, Err(both));
     }
 
     /// #410, the owner's ruling 41 (marshell-reviewer's Important 2 on `9bc7a698`), the reboot case: a Claude Code

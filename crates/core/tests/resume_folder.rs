@@ -1117,6 +1117,100 @@ async fn a_directory_with_no_windows_form_the_bar_cant_read_is_remembered_for_th
     assert_eq!(status, StatusCode::OK, "{body}");
 }
 
+/// The owner's ruling 41 on #410 for a network location (marshell-reviewer's Important 2 on `10f87257`): a WSL tab's
+/// last directory is a network share. The bar reads no WSL tab's directory, so it shows it as recorded; the click finds
+/// it a network location and refuses under ruling 17. The next bar shows ruling 20's sentence and the shell in the
+/// launch directory, unread, and a click that sends it starts that shell.
+#[tokio::test]
+async fn a_network_directory_the_bar_cant_read_is_remembered_for_the_next_bar() {
+    let home = tempfile::tempdir().unwrap();
+    let launch = tempfile::tempdir().unwrap();
+    let st = wsl_state(home.path());
+    let app = router(st.clone());
+    let tab = open_as(&app, "wsl", None, launch.path()).await;
+    moved_then_stopped(&st, &tab, SHARE).await;
+
+    let (_, first) = plan_answer(&app, &tab).await;
+    let (refused, why) = resume_showing(&app, &tab, Some(&first)).await;
+    let (second_status, second) = plan_answer(&app, &tab).await;
+    let (status, body) = resume_showing(&app, &tab, Some(&second)).await;
+    stop(&st, &tab);
+    assert_eq!(
+        first["directory"], SHARE,
+        "the bar reads no WSL tab's directory: {first}"
+    );
+    assert_eq!(refused, StatusCode::CONFLICT, "{why}");
+    assert_eq!(
+        why["reason"], "The Resume command changed. Check the bar and try again.",
+        "{why}"
+    );
+    assert_eq!(second_status, StatusCode::OK, "{second}");
+    assert_eq!(second["start"]["kind"], "shell", "{second}");
+    assert_eq!(
+        second["directory"],
+        launch.path().to_string_lossy().as_ref(),
+        "{second}"
+    );
+    assert_eq!(
+        second["note"],
+        format!(
+            "{SHARE} is a network location, which Marshell won't open, so Resume opens the shell in the directory it \
+             started in."
+        ),
+        "{second}"
+    );
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+/// The owner's ruling 46 on #410: a plan refused because of what a click found has a "Check again" that drops the tab's
+/// findings and checks again, asking the distro, and answers the fresh plan. A WSL tab's last directory and its launch
+/// directory are gone; the click finds both, and the bar refuses from that. Both are made again: the bar still refuses
+/// (it reads neither), and the recheck answers the true plan, the shell in its last directory, as the next bar does.
+#[tokio::test]
+async fn a_recheck_drops_what_a_click_found_and_answers_the_true_plan() {
+    let home = tempfile::tempdir().unwrap();
+    let base = tempfile::tempdir().unwrap();
+    let launch = base.path().join("launch");
+    let project = base.path().join("project");
+    std::fs::create_dir(&launch).unwrap();
+    std::fs::create_dir(&project).unwrap();
+    let linux = on_mnt(&project);
+    let st = wsl_state(home.path());
+    let app = router(st.clone());
+    let tab = open_as(&app, "wsl", None, &launch).await;
+    moved_then_stopped(&st, &tab, &linux).await;
+    std::fs::remove_dir(&project).unwrap();
+    std::fs::remove_dir(&launch).unwrap();
+    let (_, first) = plan_answer(&app, &tab).await;
+    let (refused, _) = resume_showing(&app, &tab, Some(&first)).await;
+    let (found_status, _) = plan_answer(&app, &tab).await;
+    std::fs::create_dir(&launch).unwrap();
+    std::fs::create_dir(&project).unwrap();
+    let (still_status, _) = plan_answer(&app, &tab).await;
+    let res = app
+        .clone()
+        .oneshot(
+            request("POST", &format!("/v1/sessions/{tab}/resume-plan/recheck"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let recheck_status = res.status();
+    let rechecked = json_of(res).await;
+    let (after_status, after) = plan_answer(&app, &tab).await;
+    stop(&st, &tab);
+    assert_ne!(refused, StatusCode::OK);
+    assert_eq!(found_status, StatusCode::CONFLICT, "the bar refuses from the findings");
+    assert_eq!(still_status, StatusCode::CONFLICT, "the bar reads neither directory");
+    assert_eq!(recheck_status, StatusCode::OK, "{rechecked}");
+    assert_eq!(rechecked["start"]["kind"], "shell", "{rechecked}");
+    assert_eq!(rechecked["directory"], linux.as_str(), "{rechecked}");
+    assert!(rechecked["gone"].is_null(), "{rechecked}");
+    assert_eq!(after_status, StatusCode::OK, "{after}");
+    assert_eq!(after, rechecked);
+}
+
 /// marshell-reviewer's Minor on `9bc7a698` (#410): what a click found is the tab's only until the tab tells otherwise.
 /// A click finds the WSL tab's directory D gone; D is made again, the resumed shell goes into it and the tab stops
 /// there. The bar shows the shell in D, never "gone" from the old finding.
