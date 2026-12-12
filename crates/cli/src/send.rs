@@ -18,6 +18,12 @@ pub fn run_by_a_person(stdin_is_tty: bool, stdout_is_tty: bool) -> bool {
     stdin_is_tty && stdout_is_tty
 }
 
+/// Whether the core's Copy answer names a program only an install folder tells apart (`agent`) that none placed: it
+/// may be Grok Build's or Cursor CLI's, so Marshell can't tell whether typing into it is safe (#512).
+fn unplaced(paste_into: &str) -> bool {
+    marshell_core::agents::recognised::named_by_install(paste_into)
+}
+
 /// What a run that sent `text` to terminal `id` prints for the core's answer, and its exit code: 0 when the text is on
 /// the prompt line or, where the core answers Copy (#464), on the clipboard, through `copy`; 1 for a refusal, or a
 /// clipboard that can't be written. Only a run by a `person` at their own console copies: an agent's run copies
@@ -39,19 +45,25 @@ pub fn report(
         // Run by an agent, not a person at their own console: nothing is copied, so the person's clipboard is never
         // replaced behind their back (the owner's ruling of 2026-12-12 on #464).
         Ok(Sent::Copy { paste_into }) if !person => {
-            let _ = writeln!(
-                err,
-                "Marshell won't type into {paste_into} on Windows. Ask the person to paste it."
-            );
+            let why = if unplaced(&paste_into) {
+                format!("Marshell can't tell when it is safe to type into {paste_into}.")
+            } else {
+                format!("Marshell won't type into {paste_into} on Windows.")
+            };
+            let _ = writeln!(err, "{why} Ask the person to paste it.");
             1
         }
         Ok(Sent::Copy { paste_into }) => match copy(text) {
             Ok(()) => {
+                let why = if unplaced(&paste_into) {
+                    format!("Marshell can't tell when it is safe to type into {paste_into}.")
+                } else {
+                    format!("{paste_into} on Windows can take typed text as the answer to a prompt Marshell can't see.")
+                };
                 let _ = writeln!(
                     out,
-                    "Copied the text instead of typing it: {paste_into} on Windows can take typed text as the answer \
-                     to a prompt Marshell can't see. Paste it into terminal {id} with Ctrl+Shift+V. It replaced what \
-                     was on the clipboard."
+                    "Copied the text instead of typing it: {why} Paste it into terminal {id} with Ctrl+Shift+V. It \
+                     replaced what was on the clipboard."
                 );
                 0
             }
@@ -223,6 +235,42 @@ mod tests {
             );
         }
         assert!(copied.borrow().is_empty(), "{:?}", copied.borrow());
+    }
+
+    /// #512: an `agent` no install folder placed may be Grok Build's or Cursor CLI's, so the run says what Marshell
+    /// can't tell, as the core's refusal does, rather than what `agent` does.
+    #[test]
+    fn an_unplaced_agent_is_named_as_one_marshell_cant_tell_is_safe() {
+        let copied = std::cell::RefCell::new(Vec::<String>::new());
+        let copy = |text: &str| {
+            copied.borrow_mut().push(text.to_string());
+            Ok(())
+        };
+        let agent = || {
+            Ok(Sent::Copy {
+                paste_into: "agent".into(),
+            })
+        };
+        assert_eq!(
+            reported_for(agent(), false, &copy),
+            (
+                1,
+                String::new(),
+                "Marshell can't tell when it is safe to type into agent. Ask the person to paste it.\n".into()
+            )
+        );
+        assert!(copied.borrow().is_empty(), "{:?}", copied.borrow());
+        assert_eq!(
+            reported_for(agent(), true, &copy),
+            (
+                0,
+                "Copied the text instead of typing it: Marshell can't tell when it is safe to type into agent. Paste \
+                 it into terminal t3 with Ctrl+Shift+V. It replaced what was on the clipboard.\n"
+                    .into(),
+                String::new()
+            )
+        );
+        assert_eq!(*copied.borrow(), ["fix 1"]);
     }
 
     /// A person's run has a terminal on both stdin and stdout; an agent's tool pipes either, or both.

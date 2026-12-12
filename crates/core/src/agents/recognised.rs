@@ -45,10 +45,8 @@ pub struct Recognised {
 /// folder matches by whole folder names, case-insensitive, with `/` read as `\`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InstallFolder {
-    /// The program's own folder ends with these folders: Grok Build's `.grok\bin`.
+    /// The program's own folder ends with these folders: Grok Build's `.grok\bin`, Cursor CLI's `cursor-agent`.
     Ends(&'static [&'static str]),
-    /// A folder above the program has this name: Cursor CLI's `cursor-agent`, whose versions sit below it.
-    Under(&'static str),
 }
 
 impl InstallFolder {
@@ -62,7 +60,6 @@ impl InstallFolder {
                         .zip(names.iter())
                         .all(|(folder, name)| folder.eq_ignore_ascii_case(name))
             }
-            Self::Under(name) => folders.iter().any(|folder| folder.eq_ignore_ascii_case(name)),
         }
     }
 }
@@ -136,11 +133,12 @@ pub const RECOGNISED: [Recognised; 9] = [
         // Grok Build's installer puts an `agent.exe` in `.grok\bin` that is a copy of its `grok.exe` and answers
         // `--version` as Grok, so it is not Cursor's (`docs/research/2026-12-07-recognised-official-install.md`,
         // the 2026-12-07 addendum). Cursor's own installer copies `cursor-agent.exe` to `agent.exe` in
-        // `%LOCALAPPDATA%\cursor-agent` (finding 3), so a running `agent` is Cursor's only from there.
+        // `%LOCALAPPDATA%\cursor-agent` itself (finding 3), so a running `agent` is Cursor's only from that folder, not
+        // one below it (#512).
         commands: &["cursor-agent", "agent"],
         reject_paths: &["\\.grok\\bin\\"],
         exe_names: &["cursor-agent"],
-        installed_programs: &[(InstallFolder::Under("cursor-agent"), "agent")],
+        installed_programs: &[(InstallFolder::Ends(&["cursor-agent"]), "agent")],
         ..harness("cursor", "Cursor", "Cursor CLI", "cursor")
     },
     Recognised {
@@ -196,8 +194,8 @@ pub fn named_by_install(name: &str) -> bool {
 }
 
 /// The recognised harness a program file is by where it is installed (`Recognised::installed_programs`): Grok Build's
-/// `agent` in `.grok\bin`, Cursor CLI's below a `cursor-agent` folder. None for any other file, an `agent` elsewhere
-/// among them.
+/// `agent` in `.grok\bin`, Cursor CLI's in a `cursor-agent` folder itself. None for any other file, an `agent` elsewhere
+/// among them, one below a `cursor-agent` folder included (#512).
 pub fn installed_as(file: &std::path::Path) -> Option<&'static Recognised> {
     let text = file.to_string_lossy();
     let name = crate::profiles::detect::program_name(&text);
@@ -232,9 +230,9 @@ pub fn unplaced_program(id: &str) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{RECOGNISED, installed_as};
+    use super::{RECOGNISED, installed_as, unplaced};
     use crate::agents::manifest::Agents;
-    use crate::profiles::detect::agent_in;
+    use crate::profiles::detect::{agent_in, agent_in_for_typing};
 
     /// Each recognised harness and the program a terminal runs it as.
     const BY_HAND: [(&str, &str); 9] = [
@@ -305,11 +303,10 @@ mod tests {
             (r"Users\u\.GROK\Bin\AGENT.EXE", Some("grok")),
             (r"Users\u\AppData\Local\cursor-agent\agent.exe", Some("cursor")),
             (r"Users\u\AppData\Local\Cursor-Agent\Agent.exe", Some("cursor")),
-            // Below `cursor-agent`, as its versions are: a folder above the program has that name.
-            (
-                r"Users\u\AppData\Local\cursor-agent\versions\1\agent.exe",
-                Some("cursor"),
-            ),
+            // Cursor CLI's copy is in `cursor-agent` itself (#512): one below it, as a build of a project that folder
+            // holds, is not Cursor CLI's.
+            (r"dev\cursor-agent\target\release\agent.exe", None),
+            (r"Users\u\AppData\Local\cursor-agent\versions\1\agent.exe", None),
             (r"tools\agent.exe", None),
             (r"Users\u\.grok\agent.exe", None),
             (r"Users\u\AppData\Local\cursor\agent.exe", None),
@@ -324,6 +321,14 @@ mod tests {
             let path = stand_in(relative);
             assert_eq!(installed_as(&path).map(|r| r.id), id, "{relative}");
         }
+        // The typing check still refuses an `agent` no install folder placed (#509): it may be Grok Build's or Cursor
+        // CLI's.
+        let nested = stand_in(r"dev\cursor-agent\target\release\agent.exe");
+        let chain = ["agent".to_string()];
+        assert_eq!(
+            agent_in_for_typing(&Agents::shipped(), &chain, |_| None, |_| Some(nested.clone())),
+            Some(unplaced("agent"))
+        );
         // A path written with `/` reads the same.
         let slashed = stand_in(r"a\.grok\bin\agent.exe").to_string_lossy().replace('\\', "/");
         assert_eq!(installed_as(std::path::Path::new(&slashed)).map(|r| r.id), Some("grok"));
