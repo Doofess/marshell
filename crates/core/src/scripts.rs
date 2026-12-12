@@ -428,6 +428,8 @@ mod tests {
         std::fs::create_dir_all(&deep).unwrap();
         let asked = std::cell::RefCell::new(Vec::new());
         let not_remote = |_: char| false;
+        // A checkout's folder follows no pointer, so WSL is never asked for its distros.
+        let no_wsl = || -> Vec<String> { panic!("checkout_root asked for the installed distros") };
         for refused in [root.join(".git"), deep.clone()] {
             asked.borrow_mut().clear();
             let walk = |path: &Path| {
@@ -437,6 +439,7 @@ mod tests {
             let guard = projects::Guard {
                 links_refused: &walk,
                 drive_is_remote: &not_remote,
+                installed: &no_wsl,
             };
             assert_eq!(checkout_root_with(&deep, &guard), None, "{}", refused.display());
             assert!(asked.borrow().contains(&refused), "{}", refused.display());
@@ -445,6 +448,7 @@ mod tests {
         let guard = projects::Guard {
             links_refused: &walk,
             drive_is_remote: &not_remote,
+            installed: &no_wsl,
         };
         assert_eq!(checkout_root_with(&deep, &guard), Some(root));
     }

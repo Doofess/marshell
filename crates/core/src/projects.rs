@@ -87,14 +87,19 @@ pub(crate) struct Guard<'a> {
     pub(crate) links_refused: &'a dyn Fn(&Path) -> bool,
     /// Whether a drive letter (upper case) names a network drive (`server::drive_is_remote`).
     pub(crate) drive_is_remote: &'a dyn Fn(char) -> bool,
+    /// The WSL distros installed on this PC, asked only for a pointer that names a WSL share.
+    pub(crate) installed: crate::server::files::Installed<'a>,
 }
 
 impl Guard<'static> {
-    /// The file guard against the disk.
+    /// The file guard against the disk. The distros are the ones WSL last listed (`remembered_distros`), which never
+    /// waits for `wsl.exe`: a prompt's reference note and a tab's restore have no time to wait, so until WSL has first
+    /// answered, a pointer into a distro leads nowhere.
     pub(crate) fn disk() -> Self {
         Guard {
             links_refused: &crate::server::links_refused,
             drive_is_remote: &crate::server::drive_is_remote,
+            installed: &crate::server::files::remembered_distros,
         }
     }
 }
@@ -130,8 +135,13 @@ pub(crate) fn dot_git_above(dir: &Path, guard: &Guard) -> Option<PathBuf> {
 /// leads off this PC. The checks go in the order that touches nothing first: the text (a UNC or device path), then the
 /// drive a drive-letter path names (a mapped network drive is asked by its type, which reads no share), and only then
 /// the walk of its links.
+///
+/// The text check is the side pane's, `refused_except_wsl`: a path inside an installed WSL distro's share, matched on
+/// the parsed path (ADR 0008), is the one network-looking path that stays on this PC. Git for Windows writes such a
+/// `gitdir:` for a worktree of a repository in a distro, whether the worktree is in the distro or on a drive (the
+/// owner's ruling of 2026-12-12, #503). The distros are asked only when the text names a WSL share.
 fn followed(base: &Path, named: &str, guard: &Guard) -> Option<PathBuf> {
-    if crate::server::refused(named) && !in_own_wsl_share(base, named) {
+    if crate::server::files::refused_except_wsl_with(named, guard.installed) {
         return None;
     }
     if let [letter, b':', b'\\' | b'/', ..] = named.as_bytes()
@@ -142,35 +152,6 @@ fn followed(base: &Path, named: &str, guard: &Guard) -> Option<PathBuf> {
     }
     let path = tidy(&base.join(named));
     (!(guard.links_refused)(&path)).then_some(path)
-}
-
-/// Whether `named`, a network path a git file points at, stays on the WSL share `base` is on: the same server
-/// (`wsl.localhost` or `wsl$`) and the same distro's share, as the parsed paths read them, with nothing below the share
-/// that the guard's text check refuses (a reserved name, a colon, a NUL). Git for Windows writes such a `gitdir:` for a
-/// worktree it makes in a distro (the owner's ruling of 2026-12-12, #503). Only the plain UNC form counts: a verbatim or
-/// device spelling is not normalised as Windows normalises this one, so `..` could mean something else there. Reads
-/// the text only, and asks WSL nothing: the checkout's share is already open. False off Windows, where no path parses
-/// as UNC.
-fn in_own_wsl_share(base: &Path, named: &str) -> bool {
-    use std::path::{Component, Prefix};
-    let share = |path: &Path| match path.components().next() {
-        Some(Component::Prefix(prefix)) => match prefix.kind() {
-            Prefix::UNC(server, share) => Some((
-                server.to_str()?.to_ascii_lowercase(),
-                share.to_str()?.to_ascii_lowercase(),
-            )),
-            _ => None,
-        },
-        _ => None,
-    };
-    let path = tidy(Path::new(named));
-    let Some(target) = share(&path) else {
-        return false;
-    };
-    let below: PathBuf = path.components().skip(1).collect();
-    matches!(target.0.as_str(), "wsl.localhost" | "wsl$")
-        && share(base) == Some(target)
-        && below.to_str().is_some_and(|text| !crate::server::refused(text))
 }
 
 /// A file in or beside a git folder, read when the guard's walk lets it through.
@@ -604,11 +585,14 @@ mod tests {
     }
 
     /// A fake file guard: the walk refuses what `refuses` says and records each path it is asked about; no drive is
-    /// remote unless `remote` names its letter.
+    /// remote unless `remote` names its letter; the installed distros are `installed` (none unless `with_installed`
+    /// names them), and how often they were asked is counted. No real `wsl.exe` runs.
     struct Fake<'a> {
         refuses: &'a dyn Fn(&Path) -> bool,
         remote: &'a [char],
+        installed: &'a [&'a str],
         asked: std::cell::RefCell<Vec<PathBuf>>,
+        distros_asked: std::cell::Cell<usize>,
     }
 
     impl<'a> Fake<'a> {
@@ -616,8 +600,19 @@ mod tests {
             Fake {
                 refuses,
                 remote,
+                installed: &[],
                 asked: Default::default(),
+                distros_asked: Default::default(),
             }
+        }
+
+        fn with_installed(self, installed: &'a [&'a str]) -> Self {
+            Fake { installed, ..self }
+        }
+
+        fn distros(&self) -> Vec<String> {
+            self.distros_asked.set(self.distros_asked.get() + 1);
+            self.installed.iter().map(|d| d.to_string()).collect()
         }
 
         fn walk(&self, path: &Path) -> bool {
@@ -665,9 +660,11 @@ mod tests {
     fn with_fake<T>(fake: &Fake, f: impl FnOnce(&Guard) -> T) -> T {
         let walk = |path: &Path| fake.walk(path);
         let remote = |letter: char| fake.remote.contains(&letter);
+        let installed = || fake.distros();
         f(&Guard {
             links_refused: &walk,
             drive_is_remote: &remote,
+            installed: &installed,
         })
     }
 
@@ -875,14 +872,22 @@ mod tests {
         assert!(fake.asked().contains(&common), "{:?}", fake.asked());
     }
 
-    // #503, the owner's ruling of 2026-12-12: Git for Windows makes a worktree in a WSL distro with a `gitdir:` that names
-    // the distro's share (`//wsl.localhost/<distro>/…`, `\\wsl$\<distro>\…`). From a checkout on that share, the pointer
-    // is followed while it stays on the same server and share, as the parsed path reads them. The walk is still asked
-    // about the target; the fake answers, so no share is touched.
+    // #503, the owner's ruling of 2026-12-12: Git for Windows makes a worktree whose `gitdir:` names a WSL distro's
+    // share (`//wsl.localhost/<distro>/…`, `\\wsl$\<distro>\…`), on that share or on a drive (a worktree on `C:` of a
+    // repository in the distro). The pointer gets ADR 0008's WSL exception (`refused_except_wsl`): it is followed into an
+    // installed distro, whichever share the checkout itself is on. The walk is still asked about the target; the fake
+    // answers, so no share is touched.
     #[cfg(windows)]
     #[test]
-    fn a_gitdir_within_the_checkouts_own_wsl_share_is_followed() {
+    fn a_gitdir_into_an_installed_distro_is_followed() {
         let cases = [
+            // A worktree on a drive, of a repository in the distro.
+            (
+                r"C:\work\wt",
+                "//wsl.localhost/Ubuntu/home/me/repo/.git/worktrees/wt",
+                r"\\wsl.localhost\Ubuntu\home\me\repo\.git\worktrees\wt",
+            ),
+            // A worktree on the distro's own share.
             (
                 r"\\wsl.localhost\Ubuntu\home\me\wt",
                 "//wsl.localhost/Ubuntu/home/me/repo/.git/worktrees/wt",
@@ -893,49 +898,63 @@ mod tests {
                 r"\\WSL$\ubuntu\home\me\repo\.git\worktrees\wt",
                 r"\\WSL$\ubuntu\home\me\repo\.git\worktrees\wt",
             ),
-            // `..` never climbs above a share, as Windows reads it.
+            // The other server name of the same installed distro.
             (
                 r"\\wsl.localhost\Ubuntu\home\me\wt",
-                "//wsl.localhost/Ubuntu/../../other.invalid/s/g",
-                r"\\wsl.localhost\Ubuntu\other.invalid\s\g",
+                "//wsl$/Ubuntu/home/me/repo/.git/worktrees/wt",
+                r"\\wsl$\Ubuntu\home\me\repo\.git\worktrees\wt",
             ),
         ];
         for (checkout, named, target) in cases {
-            let fake = Fake::new(&|_| false, &[]);
+            let fake = Fake::new(&|_| false, &[]).with_installed(&["Ubuntu"]);
             let got = with_fake(&fake, |guard| followed(Path::new(checkout), named, guard));
-            assert_eq!(got.as_deref(), Some(Path::new(target)), "{named}");
+            assert_eq!(got.as_deref(), Some(Path::new(target)), "{checkout} -> {named}");
             assert_eq!(fake.asked(), [PathBuf::from(target)], "{named}");
         }
     }
 
-    // #503: any other network pointer stays refused before the walk is asked: another distro, the other WSL server name,
-    // a look-alike server, a verbatim or device spelling, a real host, a checkout off the share, and a name Windows
-    // reserves below it.
+    // #503: every other network pointer stays refused before the walk is asked, whichever share the checkout is on: a
+    // distro that isn't installed, a look-alike server, a verbatim or device spelling, a step up or a name Windows
+    // reserves below the share, and a real host. A pointer that names no WSL share never asks for the distros.
     #[cfg(windows)]
     #[test]
-    fn a_gitdir_off_the_checkouts_own_wsl_share_is_never_walked() {
-        let on_share = r"\\wsl.localhost\Ubuntu\home\me\wt";
-        let cases = [
-            (on_share, "//wsl.localhost/Debian/home/me/repo/.git"),
-            (on_share, "//wsl$/Ubuntu/home/me/repo/.git"),
-            (on_share, "//wsl.localhost.invalid/Ubuntu/home/me/repo/.git"),
-            (on_share, r"\\?\UNC\wsl.localhost\Ubuntu\home\me\repo\.git"),
-            (on_share, r"\\.\UNC\wsl.localhost\Ubuntu\home\me\repo\.git"),
-            (on_share, r"\\sharehost.invalid\Ubuntu\home\me\repo\.git"),
-            (on_share, "//wsl.localhost/Ubuntu/home/CON/.git"),
-            (on_share, "//wsl.localhost/Ubuntu/home/me/x:stream"),
-            (on_share, "//wsl.localhost/Ubuntu/home/me/\0x"),
-            (r"C:\work\wt", "//wsl.localhost/Ubuntu/home/me/repo/.git"),
-            (
-                r"\\sharehost.invalid\Ubuntu\wt",
-                r"\\sharehost.invalid\Ubuntu\repo\.git",
-            ),
+    fn a_gitdir_anywhere_else_off_this_pc_is_never_walked() {
+        let refused = [
+            "//wsl.localhost/Debian/home/me/repo/.git",
+            "//wsl.localhost.invalid/Ubuntu/home/me/repo/.git",
+            r"\\?\UNC\wsl.localhost\Ubuntu\home\me\repo\.git",
+            r"\\.\UNC\wsl.localhost\Ubuntu\home\me\repo\.git",
+            "//wsl.localhost/Ubuntu/../../other.invalid/s/g",
+            "//wsl.localhost/Ubuntu/home/CON/.git",
+            "//wsl.localhost/Ubuntu/home/me/x:stream",
+            "//wsl.localhost/Ubuntu/home/me/\0x",
+            r"\\sharehost.invalid\Ubuntu\home\me\repo\.git",
         ];
-        for (checkout, named) in cases {
-            let fake = Fake::new(&|_| true, &[]);
-            let got = with_fake(&fake, |guard| followed(Path::new(checkout), named, guard));
-            assert_eq!(got, None, "{checkout} -> {named:?}");
-            assert!(fake.asked().is_empty(), "{named:?}: {:?}", fake.asked());
+        for checkout in [r"C:\work\wt", r"\\wsl.localhost\Ubuntu\home\me\wt"] {
+            for named in refused {
+                let fake = Fake::new(&|_| true, &[]).with_installed(&["Ubuntu"]);
+                let got = with_fake(&fake, |guard| followed(Path::new(checkout), named, guard));
+                assert_eq!(got, None, "{checkout} -> {named:?}");
+                assert!(fake.asked().is_empty(), "{named:?}: {:?}", fake.asked());
+            }
+        }
+        // A distro WSL no longer lists: the pointer that was followed above is refused.
+        let fake = Fake::new(&|_| true, &[]).with_installed(&["Debian"]);
+        let named = "//wsl.localhost/Ubuntu/home/me/repo/.git/worktrees/wt";
+        assert_eq!(
+            with_fake(&fake, |guard| followed(Path::new(r"C:\work\wt"), named, guard)),
+            None
+        );
+        assert!(fake.asked().is_empty(), "{:?}", fake.asked());
+        // A real host, or a local pointer: WSL is never asked.
+        for named in [
+            r"\\sharehost.invalid\s\repo\.git",
+            r"C:\work\repo\.git\worktrees\wt",
+            "../repo/.git",
+        ] {
+            let fake = Fake::new(&off_pc, &[]).with_installed(&["Ubuntu"]);
+            with_fake(&fake, |guard| followed(Path::new(r"C:\work\wt"), named, guard));
+            assert_eq!(fake.distros_asked.get(), 0, "{named}");
         }
     }
 
