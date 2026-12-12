@@ -110,7 +110,7 @@ pub(super) fn plan(st: &AppState, info: &SessionInfo, ask: Ask) -> Result<Plan, 
         _ => None,
     };
     let Some(agent) = starting else {
-        return shell_in_current(st, info);
+        return shell_in_current(st, info, ask);
     };
     let resume = resume_session(st, ask, &info.tab_id, Some(&agent))?;
     // The conversation's own folder, as the history recorder keeps it (the owner's ruling 48).
@@ -129,11 +129,16 @@ pub(super) fn plan(st: &AppState, info: &SessionInfo, ask: Ask) -> Result<Plan, 
     };
     let Some(folder) = recorded else {
         // No conversation says where: the tab's current directory, never the launch directory in its place.
-        return match current_place(st, info)? {
+        return match current_place(st, info, ask)? {
             (dir, Some(gone)) => harness(dir, Some(gone)),
             (dir, None) => harness(dir, None),
         };
     };
+    // What only shows the command reads nothing on a distro's share (ruling 1 of issuecomment-7624903659 on #437):
+    // the folder shows as it was recorded, and the click checks it.
+    if quiet(st, info, &folder, ask) {
+        return harness(Some((PathBuf::from(&folder), folder)), None);
+    }
     let probe = SessionInfo {
         cwd: String::new(),
         current_dir: Some(folder.clone()),
@@ -156,9 +161,20 @@ pub(super) fn plan(st: &AppState, info: &SessionInfo, ask: Ask) -> Result<Plan, 
     }
 }
 
+/// Where a start runs, as this PC opens it and as the bar shows it, and the reported directory that is gone.
+type StartsIn = (Option<(PathBuf, String)>, Option<String>);
+
 /// The tab's current directory as this PC opens it, and the reported directory that is gone when the place fell back
 /// to the launch directory. Err when neither can be opened.
-fn current_place(st: &AppState, info: &SessionInfo) -> Result<(Option<(PathBuf, String)>, Option<String>), String> {
+fn current_place(st: &AppState, info: &SessionInfo, ask: Ask) -> Result<StartsIn, String> {
+    let current = info
+        .current_dir
+        .as_deref()
+        .filter(|dir| !dir.is_empty())
+        .unwrap_or(&info.cwd);
+    if !current.is_empty() && quiet(st, info, current, ask) {
+        return Ok((Some((PathBuf::from(current), current.to_string())), None));
+    }
     let row = SessionInfo {
         ssh: None,
         ..info.clone()
@@ -174,9 +190,22 @@ fn current_place(st: &AppState, info: &SessionInfo) -> Result<(Option<(PathBuf, 
     }
 }
 
+/// Whether `dir` shows as recorded, unchecked: what only shows the command (`Ask::IfRunning`) never reads a WSL
+/// distro's share nor asks WSL (ruling 1 of issuecomment-7624903659 on #437), so a folder on a share, or any folder of
+/// a WSL tab, is shown as it was recorded, and the click (`Ask::Distro`) checks it before anything starts.
+fn quiet(st: &AppState, info: &SessionInfo, dir: &str, ask: Ask) -> bool {
+    let wsl_tab = || {
+        st.profiles_snapshot()
+            .profiles
+            .iter()
+            .any(|p| p.id == info.profile_id && p.family == marshell_protocol::api::ShellFamily::Wsl)
+    };
+    ask == Ask::IfRunning && (crate::wsl::share_distro(dir).is_some() || wsl_tab())
+}
+
 /// The shell, in the tab's last current directory (the launch directory when that is gone, and said).
-fn shell_in_current(st: &AppState, info: &SessionInfo) -> Result<Plan, String> {
-    let (dir, gone) = current_place(st, info)?;
+fn shell_in_current(st: &AppState, info: &SessionInfo, ask: Ask) -> Result<Plan, String> {
+    let (dir, gone) = current_place(st, info, ask)?;
     Ok(Plan {
         starts: Starts::Shell,
         dir,

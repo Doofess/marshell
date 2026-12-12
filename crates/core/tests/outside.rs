@@ -212,7 +212,11 @@ async fn resume_command_by_id() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["form"], "by_id");
     let command = body["command"].as_str().unwrap();
-    assert!(command.contains("codex resume cdx-1"), "{command}");
+    // In the rollout's folder, which Codex is told with `-C` (#410, the owner's ruling 49).
+    assert!(
+        command.contains(&format!("codex resume -C '{}' cdx-1", work.path().display())),
+        "{command}"
+    );
     assert!(!command.contains("--no-daemon"), "{command}");
 }
 

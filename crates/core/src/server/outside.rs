@@ -115,8 +115,13 @@ fn tab_plan(st: &AppState, info: &SessionInfo, purpose: Purpose, ask: Ask) -> Re
         return Err(reason);
     }
     let resume = resume_session(st, ask, &info.tab_id, Some(&agent))?;
-    // The conversation's own folder, as the history recorder keeps it (#410, the owner's ruling 48), else the launch one.
-    let cwd = super::resume_plan::conversation_folder(st, &info.tab_id, &agent).unwrap_or_else(|| info.cwd.clone());
+    // The copied line goes to the conversation's own folder, as the history recorder keeps it (#410, the owner's ruling
+    // 48), else the launch one. "Open in system terminal" keeps the launch folder it checked.
+    let cwd = match purpose {
+        Purpose::Copy => super::resume_plan::conversation_folder(st, &info.tab_id, &agent),
+        Purpose::Open => None,
+    }
+    .unwrap_or_else(|| info.cwd.clone());
     Ok(Plan {
         agent,
         cwd,

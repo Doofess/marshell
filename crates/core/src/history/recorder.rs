@@ -335,6 +335,9 @@ impl History {
         }
         let own_folder = match agent {
             "claude" => own_folder.and_then(|dir| as_windows(distro, &dir)),
+            // A distro's share is never read on a hook's way, where asking WSL could hold the hook for seconds or start
+            // a distro (#437): a WSL Codex's or agy's folder stays the hook's, or the one recorded before.
+            _ if distro.is_some() => None,
             // Read before the locks are taken: the rollout's first line, or agy's cache, on the disk or a distro's share.
             "codex" => self.rollout_folder(&transcript_path, session_id, distro),
             _ => self.antigravity_folder(&transcript_path, session_id, distro),

@@ -613,11 +613,12 @@ async fn resume_and_reopen_start_an_elevated_agent_in_manual_whatever_it_was_sav
     assert_eq!(trusted.reopen(Some("tp".into())).await.unwrap_err(), NOT_ELEVATED);
 }
 
-/// A recognised harness has no modes, so an administrator start, Resume and Reopen of one run its plain command
-/// instead of forcing Manual (which it can't take); a mode the old launcher saved on its tab is dropped.
+/// A recognised harness has no modes, so an administrator start and Reopen of one run its plain command instead of
+/// forcing Manual (which it can't take), and Resume starts the tab's shell (#410); a mode the old launcher saved on
+/// its tab is dropped.
 #[cfg(windows)]
 #[tokio::test]
-async fn an_elevated_recognised_harness_starts_and_comes_back_as_its_plain_command() {
+async fn an_elevated_recognised_harness_starts_as_its_plain_command_and_resumes_as_its_shell() {
     use marshell_protocol::api::SessionMode;
     let home = tempfile::tempdir().unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
@@ -660,8 +661,13 @@ async fn an_elevated_recognised_harness_starts_and_comes_back_as_its_plain_comma
     saved("tk", "kimi");
     st.registry()
         .mark_exited("tk", st.registry().generation("tk").unwrap(), 0);
+    // Marshell keeps no conversation of a recognised harness, so Resume starts the tab's shell, still elevated, and
+    // the printer, given no line, prints none.
     trusted.resume("tk", 80, 24).await.unwrap();
-    wait_for_screen(&st.session("tk").unwrap(), "-c kimi; printf").await;
+    let resumed = st.session("tk").unwrap();
+    assert!(resumed.is_elevated());
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!screen(&resumed).contains("-c kimi"), "{:?}", screen(&resumed));
     assert!(mode_of(&rows(&app).await, "tk").is_null());
     st.remove_session("tk").unwrap().force_kill();
 

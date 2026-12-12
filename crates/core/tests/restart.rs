@@ -557,10 +557,14 @@ async fn restart_command_names_resume_by_id_in_the_bars_mode() {
         "codex resume 12345678-1234-1234-1234-123456789abc --no-daemon --sandbox workspace-write --ask-for-approval on-request"
     );
     assert_eq!(body["form"], "by_id");
-    // Resume retains the original mode rather than the restart bar's requested mode.
+    // Resume retains the original mode rather than the restart bar's requested mode, in the conversation's folder,
+    // which Codex is told with `-C` (#410, the owner's ruling 49).
     assert_eq!(
         command(&app, &tab, "?for=resume").await["command"],
-        "codex resume 12345678-1234-1234-1234-123456789abc --no-daemon --sandbox read-only --ask-for-approval on-request"
+        format!(
+            "codex resume -C '{}' 12345678-1234-1234-1234-123456789abc --no-daemon --sandbox read-only --ask-for-approval on-request",
+            work.path().display()
+        )
     );
     stop(&state, &tab);
 }
@@ -612,7 +616,10 @@ async fn the_bars_name_the_bare_command_on_a_powershell_profile() {
     );
     assert_eq!(
         command(&app, &tab, "?for=resume").await["command"],
-        "codex resume 12345678-1234-1234-1234-123456789abc --no-daemon --sandbox read-only --ask-for-approval on-request"
+        format!(
+            "codex resume -C '{}' 12345678-1234-1234-1234-123456789abc --no-daemon --sandbox read-only --ask-for-approval on-request",
+            work.path().display()
+        )
     );
     stop(&state, &tab);
 }
@@ -638,7 +645,7 @@ async fn resume_command_without_for_is_unchanged() {
     assert_eq!(
         body["command"],
         format!(
-            "cd '{}' && codex resume 12345678-1234-1234-1234-123456789abc --sandbox read-only --ask-for-approval on-request",
+            "cd '{0}' && codex resume -C '{0}' 12345678-1234-1234-1234-123456789abc --sandbox read-only --ask-for-approval on-request",
             work.path().display()
         )
     );
