@@ -236,10 +236,13 @@ pub async fn open(
     // Under the panel's lock, as adopting is: its agent's reports fold, its current directory follows the shell and its
     // turns count from now, off the list. A report the shell sent before is read here.
     let session = st.session(&tab_id);
-    st.0.registry
-        .open_panel(&tab_id, shell.relaunch(), PANEL_GENERATION, || {
-            reported_dir(session.as_deref())
-        });
+    st.0.registry.open_panel(
+        &tab_id,
+        shell.relaunch(),
+        shell.project.clone(),
+        PANEL_GENERATION,
+        || reported_dir(session.as_deref()),
+    );
     let answer = shell.answer();
     *panel = Some(shell);
     Ok(Json(answer))
@@ -269,7 +272,7 @@ pub(super) fn take_and_adopt(st: &AppState, only: Option<&str>) -> Option<String
         return None;
     };
     // The registry moves the panel's turns into the row in the same critical section that adds it.
-    adopt_session(&st.0.registry, &session, shell.relaunch());
+    adopt_session(&st.0.registry, &session, shell.relaunch(), shell.project.clone());
     Some(shell.tab_id)
 }
 
@@ -281,10 +284,13 @@ fn reported_dir(session: Option<&Session>) -> Option<String> {
 /// Gives a running pty a registry row, in the directory its shell last reported (`Registry::adopt`), so the row does
 /// not start where the shell started. If the process exited before the row existed, its exit
 /// callback found nothing to mark, so mark the row here. The exit code is read after the row is
-/// added: `None` then means the callback has not run yet and will find the row.
-fn adopt_session(registry: &Registry, session: &Session, relaunch: Relaunch) {
+/// added: `None` then means the callback has not run yet and will find the row. `project` is the one the shell found
+/// when it started: this runs under the panel's lock, where finding it again could wait for WSL (#503).
+fn adopt_session(registry: &Registry, session: &Session, relaunch: Relaunch, project: String) {
     let tab_id = session.id().to_string();
-    registry.adopt(&tab_id, relaunch, PANEL_GENERATION, || reported_dir(Some(session)));
+    registry.adopt(&tab_id, relaunch, project, PANEL_GENERATION, || {
+        reported_dir(Some(session))
+    });
     if let Some(code) = session.exit_code() {
         registry.mark_exited(&tab_id, PANEL_GENERATION, code);
     }
@@ -339,7 +345,7 @@ mod tests {
             name: "Shell".into(),
             preset: None,
         };
-        adopt_session(&registry, &session, relaunch);
+        adopt_session(&registry, &session, relaunch, String::new());
         let row = registry.snapshot().sessions.remove(0);
         assert_eq!(row.tab_id, "t1");
         assert_eq!(row.state, SessionState::Exited { code: 3 });
@@ -358,7 +364,7 @@ mod tests {
             project: "C:/work".into(),
         };
         st.0.registry
-            .open_panel("p", shell.relaunch(), PANEL_GENERATION, || None);
+            .open_panel("p", shell.relaunch(), shell.project.clone(), PANEL_GENERATION, || None);
         *st.0.shell_panel.lock().unwrap() = Some(shell);
         assert_eq!(st.panel_row("p").unwrap().current_dir.as_deref(), Some("C:/work"));
 
@@ -367,5 +373,36 @@ mod tests {
         assert_eq!(row.cwd, "C:/work");
         assert_eq!(row.current_dir.as_deref(), Some("C:/work/src"));
         assert_eq!(row.subfolder, "src");
+    }
+
+    /// #503: the panel's row, and the tab it is adopted as, take the project the panel shell found when it started
+    /// (off the async workers), never one found again under the panel's lock: finding one may wait for WSL.
+    #[tokio::test]
+    async fn the_panel_row_and_its_tab_keep_the_project_found_when_it_started() {
+        let home = tempfile::tempdir().unwrap();
+        let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new());
+        // A folder of no repository, so finding its project again would give the folder itself.
+        let shell = PanelShell {
+            tab_id: "p".into(),
+            profile_id: "pwsh".into(),
+            name: "Shell".into(),
+            cwd: "C:/repo.invalid/app".into(),
+            project: "C:/repo.invalid".into(),
+        };
+        let (relaunch, project) = (shell.relaunch(), shell.project.clone());
+        st.0.registry
+            .open_panel("p", relaunch.clone(), project.clone(), PANEL_GENERATION, || None);
+        *st.0.shell_panel.lock().unwrap() = Some(shell);
+        let row = st.panel_row("p").unwrap();
+        assert_eq!(
+            (row.project.as_str(), row.subfolder.as_str()),
+            ("C:/repo.invalid", "app")
+        );
+        st.0.registry.adopt("p", relaunch, project, PANEL_GENERATION, || None);
+        let tab = st.0.registry.snapshot().sessions.remove(0);
+        assert_eq!(
+            (tab.project.as_str(), tab.subfolder.as_str()),
+            ("C:/repo.invalid", "app")
+        );
     }
 }
