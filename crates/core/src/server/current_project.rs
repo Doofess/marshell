@@ -5,13 +5,15 @@
 //! The registry clears it whenever the directory moves or an `ssh` comes in front (`Entry::follow_dir`,
 //! `Entry::ssh_starts`). Finding it reads the disk, so it never runs under the registry's lock or on an async worker
 //! (#503): this follower reads each change of the session list and finds the project of every tab whose place changed,
-//! one lookup at a time per tab, each on a blocking thread of its own, and hands it to the registry, which keeps it
-//! only while the tab has not moved since the lookup began (`Registry::found_current_project`).
+//! one lookup at a time per tab and place, each on a blocking thread of its own, and hands it to the registry, which
+//! keeps it only while the tab has not moved since the lookup began (`Registry::found_current_project`). A lookup that
+//! panics is tried again only once the tab moves or a process starts.
 //!
-//! It is background work, so it never starts a WSL distro (#437's ruling 4): a tab with anything in a distro (a WSL
-//! tab, or a directory on a distro's share) is looked up only while its program runs and the distros it names are
-//! running, as `wsl.exe` says as the last step before the lookup reads anything, and WSL is never asked for its default
-//! distro. A tab that may not be looked up yet is looked up again once a process starts.
+//! It is background work, so it never starts a WSL distro (#437's ruling 4): a tab with anything it reads in a distro
+//! (a WSL tab, or a directory on a distro's share: its current one, and its launch one only where the current one is
+//! gone) is looked up only while its program runs and the distros it names are running, as `wsl.exe` says as the last
+//! step before the lookup reads anything, and WSL is never asked for its default distro. A tab that may not be looked
+//! up yet is looked up again once a process starts, and while its program runs, a few times over about half a minute.
 
 use super::AppState;
 use marshell_protocol::api::{SessionInfo, SessionState, ShellFamily};
@@ -67,31 +69,50 @@ enum May {
 const RUNNING_WAIT: Duration = Duration::from_secs(8);
 
 /// The project `row`'s current directory is in, as the Files tree roots it, or None where it has no folder to read.
-/// Blocking: it reads the disk, the share only of a distro that runs, and never the launch folder's checkout.
+/// Blocking: it reads the disk, the share only of a distro that runs, and never the launch folder's checkout. The
+/// launch directory is judged only where the place falls back to it, when the current directory is gone: a tab launched
+/// on a network drive or in a stopped distro's share that moved into a folder of this PC is named by that folder.
 fn current_project_of(st: &AppState, row: &SessionInfo) -> Looked {
-    let readable = match may_read(st, row) {
+    let current = [row.current_dir.as_deref()];
+    let readable = match may_read(st, row, &current) {
         May::Read(readable) => readable,
         May::Never => return Looked::Found(None),
         May::NotYet => return Looked::NotYet,
     };
     let installed = || readable.clone();
-    let place = super::place::quiet_place_of(st, row, &installed);
-    let root = super::files::tree_root_with(&place, &installed);
-    Looked::Found(root.and_then(|(root, _)| super::files::strip_verbatim(&root)))
+    let place = match super::place::quiet_current_place_of(st, row, &installed) {
+        Some(place) => place,
+        // The current directory is gone: the place is the launch directory, judged now with the current one, which
+        // the place reads again.
+        None => {
+            let readable = match may_read(st, row, &[row.current_dir.as_deref(), Some(row.cwd.as_str())]) {
+                May::Read(readable) => readable,
+                May::Never => return Looked::Found(None),
+                May::NotYet => return Looked::NotYet,
+            };
+            let installed = || readable.clone();
+            let place = super::place::quiet_place_of(st, row, &installed);
+            return Looked::Found(project_at(&place, &installed));
+        }
+    };
+    Looked::Found(project_at(&place, &installed))
 }
 
-/// What the lookup of `row` may read. A directory on a mapped network drive is a network location (the owner's ruling
+/// The project at `place`, as the Files tree roots it, reading the shares of the distros `installed` names.
+fn project_at(place: &super::place::Place, installed: super::files::Installed) -> Option<String> {
+    let root = super::files::tree_root_with(place, installed);
+    root.and_then(|(root, _)| super::files::strip_verbatim(&root))
+}
+
+/// What the lookup of `row` may read, reading only the directories `dirs` of it (its current one, and its launch one
+/// where the place falls back to it). A directory on a mapped network drive is a network location (the owner's ruling
 /// 44 on #410), judged by its drive's type alone: never. A tab with nothing in a distro reads its folders. A WSL tab, or
-/// one whose directory or launch directory is on a distro's share, may read only while its program runs and every
-/// distro it names (its profile's, and each share's) is running, as `wsl.exe` says now, the last step before any
-/// read: then the shares of the running ones. A WSL tab whose profile names no distro has its default one, which is
-/// never asked, so a Linux path of it has no place (`place::quiet_place_of`).
-fn may_read(st: &AppState, row: &SessionInfo) -> May {
-    let dirs: Vec<&str> = [row.current_dir.as_deref(), Some(row.cwd.as_str())]
-        .into_iter()
-        .flatten()
-        .filter(|dir| !dir.is_empty())
-        .collect();
+/// one with a directory of `dirs` on a distro's share, may read only while its program runs and every distro it names
+/// (its profile's, and each share's) is running, as `wsl.exe` says now, the last step before any read: then the shares
+/// of the running ones. A WSL tab whose profile names no distro has its default one, which is never asked, so a Linux
+/// path of it has no place (`place::quiet_place_of`).
+fn may_read(st: &AppState, row: &SessionInfo, dirs: &[Option<&str>]) -> May {
+    let dirs: Vec<&str> = dirs.iter().flatten().copied().filter(|dir| !dir.is_empty()).collect();
     if dirs.iter().any(|dir| super::place::on_network_drive(st, row, dir)) {
         return May::Never;
     }
@@ -139,7 +160,7 @@ type LookUp = fn(&AppState, &SessionInfo) -> Looked;
 /// Where the follower is with a tab.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Status {
-    /// A lookup runs: the tab gets no other until it ends.
+    /// A lookup runs: the tab gets no other until it ends or the tab's key changes.
     InFlight,
     /// The lookup found this, and the registry took it.
     Found(Option<String>),
@@ -147,12 +168,41 @@ enum Status {
     Stale,
     /// The lookup had to wait, begun after this many process starts.
     NotYet(u64),
+    /// The lookup panicked, begun after this many process starts: it would again, so the tab is looked up again only
+    /// once it moves or a process starts.
+    Panicked(u64),
 }
 
-/// What the follower last asked of a tab: the key of its last lookup, and where that lookup is.
+/// What the follower last asked of a tab: the key of its last lookup, which lookup that is, and where it is. A lookup
+/// that ends after a later one began is dropped: only the last one's end counts. `warned` is the key a panicked lookup
+/// was last logged for, so a tab that panics again where it is logs once. `retries` counts the lookups that had to wait
+/// at this key since its last process start, and `retry_at` is when one that had to wait is looked up again.
 struct Seen {
     key: Key,
+    lookup: u64,
     status: Status,
+    warned: Option<Key>,
+    retries: usize,
+    retry_at: Option<Instant>,
+}
+
+/// How long a running tab whose lookup had to wait (its distro isn't listed as running yet, as after a reboot) waits
+/// before each look again, from its first: about half a minute in all, then it waits for a move or a process start. A
+/// look again only asks which distros run, and never starts one.
+const RETRY_AFTER: [Duration; 5] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(8),
+    Duration::from_secs(16),
+];
+
+/// A lookup that ended: the tab's, which lookup it was, what it came to, and why it panicked when it did.
+struct Done {
+    tab_id: String,
+    lookup: u64,
+    status: Status,
+    panic: Option<String>,
 }
 
 /// `spawn_follower`, finding each row's project with `look_up`.
@@ -164,12 +214,14 @@ fn spawn_follower_with(state: &AppState, look_up: LookUp) {
     let started = state.0.registry.process_starts();
     // A weak handle, so this task does not keep a dropped core alive.
     let inner = std::sync::Arc::downgrade(&state.0);
-    let (done_tx, mut done_rx) = tokio::sync::mpsc::unbounded_channel::<(String, Status)>();
+    let (done_tx, mut done_rx) = tokio::sync::mpsc::unbounded_channel::<Done>();
     let spawner = runtime.clone();
     runtime.spawn(async move {
         let mut seen: HashMap<String, Seen> = HashMap::new();
         // How many processes have started since the follower began.
         let mut starts: u64 = 0;
+        // How many lookups the follower has begun, which numbers each one.
+        let mut lookups: u64 = 0;
         loop {
             // The list as it is now, restored tabs included: changes that came in during a lookup are covered here.
             let rows = changes.borrow_and_update().sessions.clone();
@@ -178,12 +230,14 @@ fn spawn_follower_with(state: &AppState, look_up: LookUp) {
                 let key = Key::of(&row);
                 let due = match seen.get(&row.tab_id) {
                     None => true,
-                    // One lookup per tab: once it ends, the next round looks at where the tab is then.
+                    // The tab moved on: a lookup that still runs (a share that stopped answering) holds up only the
+                    // place it began in, and the registry refuses what it finds there.
+                    Some(Seen { key: last, .. }) if *last != key => true,
+                    // One lookup per place: once it ends, the next round looks at where the tab is then.
                     Some(Seen {
                         status: Status::InFlight,
                         ..
                     }) => false,
-                    Some(Seen { key: last, .. }) if *last != key => true,
                     // Its project is no longer the one found: a move away and back, or an `ssh` that came and went.
                     Some(Seen {
                         status: Status::Found(found),
@@ -194,6 +248,11 @@ fn spawn_follower_with(state: &AppState, look_up: LookUp) {
                     }) => true,
                     Some(Seen {
                         status: Status::NotYet(at),
+                        retry_at,
+                        ..
+                    }) => starts > *at || retry_at.is_some_and(|at| at <= Instant::now()),
+                    Some(Seen {
+                        status: Status::Panicked(at),
                         ..
                     }) => starts > *at,
                 };
@@ -203,11 +262,23 @@ fn spawn_follower_with(state: &AppState, look_up: LookUp) {
                 let Some(inner) = inner.upgrade() else {
                     return;
                 };
+                lookups += 1;
+                let lookup = lookups;
+                let last = seen.get(&row.tab_id);
+                let warned = last.and_then(|last| last.warned.clone());
+                // A look again where the tab is, with no process started since: the wait goes on from where it was.
+                let retries = last
+                    .filter(|last| last.key == key && last.status == Status::NotYet(starts))
+                    .map_or(0, |last| last.retries);
                 seen.insert(
                     row.tab_id.clone(),
                     Seen {
                         key,
+                        lookup,
                         status: Status::InFlight,
+                        warned,
+                        retries,
+                        retry_at: None,
                     },
                 );
                 let state = AppState(inner);
@@ -216,16 +287,33 @@ fn spawn_follower_with(state: &AppState, look_up: LookUp) {
                 // Each tab on a thread of its own, so a slow one (a share that takes its time) holds up no other.
                 spawner.spawn(async move {
                     let tab_id = row.tab_id.clone();
-                    let status = tokio::task::spawn_blocking(move || look_up_once(&state, &row, look_up, at))
-                        .await
-                        .unwrap_or_else(|err| {
-                            tracing::warn!("finding a tab's current project failed: {err}");
-                            Status::Stale
-                        });
-                    drop(done.send((tab_id, status)));
+                    let (status, panic) =
+                        match tokio::task::spawn_blocking(move || look_up_once(&state, &row, look_up, at)).await {
+                            Ok(status) => (status, None),
+                            Err(err) => (Status::Panicked(at), Some(err.to_string())),
+                        };
+                    drop(done.send(Done {
+                        tab_id,
+                        lookup,
+                        status,
+                        panic,
+                    }));
                 });
             }
+            // The next look again of a tab that had to wait, if any waits.
+            let next_retry = seen
+                .values()
+                .filter(|seen| matches!(seen.status, Status::NotYet(_)))
+                .filter_map(|seen| seen.retry_at)
+                .min();
+            let retry = async move {
+                match next_retry {
+                    Some(at) => tokio::time::sleep_until(at.into()).await,
+                    None => std::future::pending().await,
+                }
+            };
             tokio::select! {
+                () = retry => {}
                 changed = changes.changed() => {
                     if changed.is_err() {
                         return;
@@ -234,9 +322,24 @@ fn spawn_follower_with(state: &AppState, look_up: LookUp) {
                 () = started.notified() => starts += 1,
                 Some(first) = done_rx.recv() => {
                     let mut next = Some(first);
-                    while let Some((tab_id, status)) = next {
-                        if let Some(seen) = seen.get_mut(&tab_id) {
-                            seen.status = status;
+                    while let Some(done) = next {
+                        // A lookup a later one superseded ends unheard.
+                        if let Some(seen) = seen.get_mut(&done.tab_id).filter(|seen| seen.lookup == done.lookup) {
+                            seen.status = done.status;
+                            // A running tab that had to wait looks again a while later, with no move or start.
+                            if matches!(seen.status, Status::NotYet(_))
+                                && seen.key.running
+                                && let Some(wait) = RETRY_AFTER.get(seen.retries)
+                            {
+                                seen.retry_at = Some(Instant::now() + *wait);
+                                seen.retries += 1;
+                            }
+                            if let Some(panic) = done.panic
+                                && seen.warned.as_ref() != Some(&seen.key)
+                            {
+                                tracing::warn!("finding a tab's current project failed: {panic}");
+                                seen.warned = Some(seen.key.clone());
+                            }
                         }
                         next = done_rx.try_recv().ok();
                     }
@@ -627,5 +730,266 @@ mod tests {
             "a stopped tab's distro was asked"
         );
         assert_eq!(DEFAULT_ASKED.load(Ordering::SeqCst), 0, "the default distro was asked");
+    }
+
+    /// A checkout on this PC, with a subfolder: the checkout's root as the lookup names it, and the subfolder's text.
+    fn checkout_in(scratch: &std::path::Path) -> (String, String) {
+        let repo = scratch.join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        let real = crate::projects::canonical(&repo);
+        let want = crate::server::files::strip_verbatim(&real).unwrap();
+        (want, repo.join("src").to_string_lossy().into_owned())
+    }
+
+    /// Round 3, Important 1: the launch directory is read only when the current directory is gone, so only then is it
+    /// judged. A tab launched on a mapped network drive that moved into a checkout of this PC is named by that checkout.
+    #[tokio::test]
+    async fn a_tab_launched_on_a_network_drive_is_named_by_its_local_checkout() {
+        let home = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let (want, src) = checkout_in(scratch.path());
+        let st = state_in(home.path(), Vec::new()).with_drive_is_remote(|drive| drive == 'Y');
+        let generation = st.registry().reserve("t", relaunch(r"Y:\work"));
+        st.registry().report_dir("t", generation, &src);
+        spawn_follower(&st);
+        until_named(&st, "t", &want, "the tab in a local checkout").await;
+    }
+
+    static STOPPED_WSL_ASKED: AtomicUsize = AtomicUsize::new(0);
+    static STOPPED_RUNNING_ASKED: AtomicUsize = AtomicUsize::new(0);
+
+    fn stopped_wsl(_: Duration) -> crate::server::files::Listing {
+        STOPPED_WSL_ASKED.fetch_add(1, Ordering::SeqCst);
+        Some(Vec::new())
+    }
+
+    /// Round 3, Important 1: a tab launched in a stopped distro's share, its program not running, that moved into a
+    /// checkout of this PC is named by that checkout, and neither WSL nor the distro is asked anything.
+    #[test]
+    fn a_tab_launched_in_a_stopped_distro_is_named_by_its_local_checkout() {
+        let home = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let (want, src) = checkout_in(scratch.path());
+        let share = r"\\wsl.localhost\MarshellStoppedDistro\home\me";
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let st = state_in(home.path(), Vec::new()).with_running_distros(|| {
+            STOPPED_RUNNING_ASKED.fetch_add(1, Ordering::SeqCst);
+            Vec::new()
+        });
+        // The row's own lookup of its launch folder's project, before the follower, asks a WSL that lists none.
+        let generation =
+            crate::server::files::fake_wsl::with(no_distro, || st.registry().reserve("t", relaunch(share)));
+        crate::server::files::fake_wsl::with(stopped_wsl, || {
+            runtime.block_on(async {
+                spawn_follower(&st);
+                st.registry().report_dir("t", generation, &src);
+                until_named(&st, "t", &want, "the tab in a local checkout").await;
+            })
+        });
+        assert_eq!(STOPPED_WSL_ASKED.load(Ordering::SeqCst), 0, "WSL was asked");
+        assert_eq!(
+            STOPPED_RUNNING_ASKED.load(Ordering::SeqCst),
+            0,
+            "the running distros were asked"
+        );
+    }
+
+    static FALLBACK_LOOKUPS: AtomicUsize = AtomicUsize::new(0);
+
+    fn counted_current_project_of(st: &AppState, row: &SessionInfo) -> Looked {
+        let looked = current_project_of(st, row);
+        FALLBACK_LOOKUPS.fetch_add(1, Ordering::SeqCst);
+        looked
+    }
+
+    /// Round 3, Important 1: where the current directory is gone, the place is the launch directory, which is judged
+    /// then: a launch folder on a mapped network drive names nothing. The launch folder is a checkout that exists, on a
+    /// drive the test calls remote, so a lookup that read it unjudged would name it; the gone current directory is on
+    /// another drive.
+    #[tokio::test]
+    async fn a_gone_directory_falls_back_to_a_judged_launch_folder() {
+        let home = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let (_, launch) = checkout_in(scratch.path());
+        let drive = launch.as_bytes()[0].to_ascii_uppercase();
+        assert_eq!(launch.as_bytes()[1], b':', "the scratch folder has a drive: {launch}");
+        let gone = if drive == b'Q' {
+            r"R:\marshell-gone-test"
+        } else {
+            r"Q:\marshell-gone-test"
+        };
+        static DRIVE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+        DRIVE.store(drive, Ordering::SeqCst);
+        let st = state_in(home.path(), Vec::new())
+            .with_drive_is_remote(|letter| letter as u32 == u32::from(DRIVE.load(Ordering::SeqCst)));
+        let generation = st.registry().reserve("t", relaunch(&launch));
+        st.registry().report_dir("t", generation, gone);
+        spawn_follower_with(&st, counted_current_project_of);
+        let start = Instant::now();
+        while FALLBACK_LOOKUPS.load(Ordering::SeqCst) == 0 {
+            assert!(start.elapsed() < Duration::from_secs(10), "the lookup never ran");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(current(&st, "t"), None);
+    }
+
+    /// The lookup of `C:/stuck` waits for this, so a test can hold it; it counts each lookup that began there.
+    static STUCK_HELD: AtomicBool = AtomicBool::new(true);
+    static STUCK_BEGAN: AtomicUsize = AtomicUsize::new(0);
+
+    fn held_while_stuck(st: &AppState, row: &SessionInfo) -> Looked {
+        if row.current_dir.as_deref() == Some("C:/stuck") {
+            STUCK_BEGAN.fetch_add(1, Ordering::SeqCst);
+            let start = Instant::now();
+            while STUCK_HELD.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(20) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        named_by_text(st, row)
+    }
+
+    /// Round 3, Minor 2: a lookup that never ends (a share that stopped answering) holds up only its own directory. The
+    /// tab moves on and is named where it is, and the stuck lookup, once it ends, changes nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stuck_lookup_holds_up_no_later_move() {
+        let home = tempfile::tempdir().unwrap();
+        let st = state_in(home.path(), Vec::new());
+        let generation = st.registry().reserve("t", relaunch("C:/nowhere-marshell-test"));
+        st.registry().report_dir("t", generation, "C:/stuck");
+        STUCK_HELD.store(true, Ordering::SeqCst);
+        spawn_follower_with(&st, held_while_stuck);
+        let start = Instant::now();
+        while STUCK_BEGAN.load(Ordering::SeqCst) == 0 {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "the stuck lookup never began"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        st.registry().report_dir("t", generation, "C:/free");
+        until_named(&st, "t", "project of C:/free", "the tab after it moved on").await;
+        STUCK_HELD.store(false, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(current(&st, "t").as_deref(), Some("project of C:/free"));
+        assert_eq!(
+            STUCK_BEGAN.load(Ordering::SeqCst),
+            1,
+            "the stuck directory was looked up again"
+        );
+    }
+
+    static PANICS: AtomicUsize = AtomicUsize::new(0);
+
+    fn panics(_: &AppState, _: &SessionInfo) -> Looked {
+        PANICS.fetch_add(1, Ordering::SeqCst);
+        panic!("a lookup that panics, on purpose");
+    }
+
+    /// Round 3, Minor 3: a lookup that panics is not tried again while the tab stays where it is: it would panic again,
+    /// and again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_lookup_that_panics_runs_once() {
+        let home = tempfile::tempdir().unwrap();
+        let st = state_in(home.path(), Vec::new());
+        let generation = st.registry().reserve("t", relaunch("C:/nowhere-marshell-test"));
+        st.registry().report_dir("t", generation, "C:/one");
+        spawn_follower_with(&st, panics);
+        let start = Instant::now();
+        while PANICS.load(Ordering::SeqCst) == 0 {
+            assert!(start.elapsed() < Duration::from_secs(10), "the lookup never ran");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(PANICS.load(Ordering::SeqCst), 1, "the lookup ran again");
+    }
+
+    static LATE_ASKED: AtomicUsize = AtomicUsize::new(0);
+    /// Whether the late distro is running yet.
+    static LATE_RUNS: AtomicBool = AtomicBool::new(false);
+
+    fn late_running() -> Vec<String> {
+        LATE_ASKED.fetch_add(1, Ordering::SeqCst);
+        if LATE_RUNS.load(Ordering::SeqCst) {
+            vec!["MarshellLateDistro".into()]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Round 3, Minor 4: a WSL tab whose program runs while its distro isn't listed as running yet (a Resume after a
+    /// reboot) is looked up again a while later, with no process start and no move, and once the distro is listed the
+    /// tab is named by its checkout.
+    #[cfg(windows)]
+    #[test]
+    fn a_tab_whose_distro_runs_late_is_named_once_it_runs() {
+        let home = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let (want, src) = checkout_in(scratch.path());
+        let wsl = Profile {
+            id: "wsl".into(),
+            name: "wsl".into(),
+            command: ["wsl.exe", "-d", "MarshellLateDistro"].map(String::from).to_vec(),
+            family: ShellFamily::Wsl,
+            cwd: None,
+            env: Vec::new(),
+            shell_integration: false,
+            terminal_theme: None,
+            detected: true,
+        };
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let st = state_in(home.path(), vec![wsl]).with_running_distros(late_running);
+        let launch = Relaunch {
+            profile_id: "wsl".into(),
+            ..relaunch(&scratch.path().to_string_lossy())
+        };
+        let generation = st.registry().reserve("t", launch);
+        st.registry().report_dir("t", generation, &src);
+        // The tab's live program: a stand-in that waits, started in a folder of this PC.
+        let spec = crate::pty::SpawnSpec {
+            argv: ["ping.exe", "-n", "60", "127.0.0.1"].map(String::from).to_vec(),
+            cwd: Some(scratch.path().to_path_buf()),
+            env: vec![],
+            env_remove: vec![],
+            env_strip: None,
+            cols: 80,
+            rows: 24,
+            on_exit: None,
+            on_mark: None,
+            record: None,
+            classify: None,
+            initial_command: None,
+            nonce: None,
+        };
+        st.insert_session(crate::pty::Session::spawn("t".into(), spec).unwrap());
+        crate::server::files::fake_wsl::with(no_distro, || {
+            runtime.block_on(async {
+                spawn_follower(&st);
+                let start = Instant::now();
+                while LATE_ASKED.load(Ordering::SeqCst) == 0 {
+                    assert!(
+                        start.elapsed() < Duration::from_secs(10),
+                        "the running distros were never asked"
+                    );
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                // The first lookup has found the distro stopped, and the tab names nothing.
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                assert_eq!(current(&st, "t"), None);
+                LATE_RUNS.store(true, Ordering::SeqCst);
+                until_named(&st, "t", &want, "the tab once its distro runs").await;
+            })
+        });
+        if let Some(session) = st.remove_session("t") {
+            session.force_kill();
+        }
     }
 }
