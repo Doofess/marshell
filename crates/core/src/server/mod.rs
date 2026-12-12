@@ -549,7 +549,7 @@ impl AppState {
         // Read once here, for the own agents' names, and kept for `agents`.
         let own_agents = crate::agents::own::OwnCache::default();
         let agents = own_agents.get(&home).agents.clone();
-        registry.seed_ended_with_own(
+        let again = registry.seed_ended_with_own(
             &layout.tabs,
             |tab| Relaunch {
                 profile_id: tab.profile_id.clone(),
@@ -570,6 +570,14 @@ impl AppState {
             },
             |agent| sessions::own_agent_name(&agents, agent),
         );
+        // Restore never waits for WSL (#503): a tab whose checkout needed WSL's list of distros before WSL had given one
+        // has its project found again beside the start, once WSL answers.
+        if !again.is_empty() {
+            let registry = registry.clone();
+            drop(std::thread::spawn(move || {
+                registry.refind_projects(again, crate::projects::project_of)
+            }));
+        }
         let (view, _) = tokio::sync::watch::channel(marshell_protocol::api::UiView {
             window_focused: false,
             visible_tabs: Vec::new(),
@@ -2364,6 +2372,52 @@ mod tests {
         assert_eq!(found, None);
         let took = began.elapsed();
         assert!(took >= Duration::from_secs(2), "{took:?}");
+    }
+
+    /// #503, marshell-reviewer's round 3: the start never waits for WSL, and a restored tab whose checkout needed WSL's
+    /// list of distros has its project found again beside the start, which waits for WSL. The fake WSL answers with no
+    /// distro, so no share is read, and runs no ask beside the readers, so only that second look asks it.
+    #[test]
+    fn a_restored_tabs_project_is_found_again_beside_the_start() {
+        use std::sync::Mutex;
+        static ASKED_FROM: Mutex<Vec<std::thread::ThreadId>> = Mutex::new(Vec::new());
+        fn fetch(_: Duration) -> files::Listing {
+            ASKED_FROM.lock().unwrap().push(std::thread::current().id());
+            Some(Vec::new())
+        }
+        let home = tempfile::tempdir().unwrap();
+        let work = crate::projects::wsl_worktree_for_tests(home.path());
+        let tab = marshell_protocol::api::SavedTab {
+            tab_id: "w".into(),
+            name: "Worktree".into(),
+            agent: None,
+            profile_id: "pwsh".into(),
+            cwd: work.to_string_lossy().into_owned(),
+            current_dir: None,
+            mode: None,
+            muted: false,
+            elevated: false,
+            preset: None,
+            harness: None,
+            named: None,
+        };
+        let doc = marshell_protocol::api::LayoutDoc {
+            tabs: vec![tab],
+            ..Default::default()
+        };
+        crate::layout::save(home.path(), &doc).unwrap();
+        let here = std::thread::current().id();
+        files::fake_wsl::with(fetch, || {
+            let _st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new());
+            assert!(!ASKED_FROM.lock().unwrap().contains(&here), "the start waited for WSL");
+            let began = std::time::Instant::now();
+            while ASKED_FROM.lock().unwrap().is_empty() && began.elapsed() < Duration::from_secs(10) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
+        let asked = ASKED_FROM.lock().unwrap().clone();
+        assert!(!asked.is_empty(), "the project was not found again");
+        assert!(!asked.contains(&here), "{asked:?}");
     }
 
     /// Marshell's own folder that is there but can't be written to is not a place terminals start in: the home folder

@@ -94,8 +94,9 @@ pub(crate) struct Guard<'a> {
 impl Guard<'static> {
     /// The file guard against the disk. The distros are asked for only when a pointer names a WSL share
     /// (`listed_or_asked_distros`): the list WSL last gave, read at once, or on a cold start WSL's answer, waited for
-    /// up to 5 seconds, so a worktree in an installed distro keeps its checkout. Every other checkout pays nothing. The
-    /// wait is why no caller holds the registry's lock, and why one on an async thread goes through `spawn_blocking`.
+    /// up to 5 seconds, so a worktree in an installed distro keeps its checkout. Every other checkout pays nothing. For
+    /// that wait the registry finds a tab's project before it takes its lock, a caller on an async thread goes through
+    /// `spawn_blocking`, and restore, which never waits, uses `project_now`.
     pub(crate) fn disk() -> Self {
         Guard {
             links_refused: &crate::server::links_refused,
@@ -290,7 +291,47 @@ pub fn project_of(cwd: &str) -> String {
     if cwd.is_empty() {
         return String::new();
     }
-    repo_root(Path::new(cwd)).map_or_else(|| cwd.to_string(), |root| root.to_string_lossy().into_owned())
+    project_with(cwd, &Guard::disk())
+}
+
+fn project_with(cwd: &str, guard: &Guard) -> String {
+    repo_root_with(Path::new(cwd), guard).map_or_else(|| cwd.to_string(), |root| root.to_string_lossy().into_owned())
+}
+
+/// A worktree in `dir` whose `gitdir:` names a WSL distro no PC has, for the tests that reach the distros through the
+/// disk's guard (#503): with a fake WSL that lists no distro, its pointer is refused and no share is read.
+#[cfg(test)]
+pub(crate) fn wsl_worktree_for_tests(dir: &Path) -> PathBuf {
+    let work = dir.join("wt");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(
+        work.join(".git"),
+        "gitdir: //wsl.localhost/MarshellNoSuchDistro/home/me/repo/.git/worktrees/wt\n",
+    )
+    .unwrap();
+    work
+}
+
+/// `project_of` that never waits for WSL, for restore (#503): a pointer into a WSL share is judged by the distros WSL
+/// last gave (`remembered_listing`). True beside the project when WSL had given no list yet and a pointer needed one:
+/// the pointer was refused for that alone, so the caller finds the project again once WSL has answered
+/// (`project_of`).
+pub fn project_now(cwd: &str) -> (String, bool) {
+    if cwd.is_empty() {
+        return (String::new(), false);
+    }
+    let unknown = std::cell::Cell::new(false);
+    let installed = || {
+        crate::server::files::remembered_listing().unwrap_or_else(|| {
+            unknown.set(true);
+            Vec::new()
+        })
+    };
+    let guard = Guard {
+        installed: &installed,
+        ..Guard::disk()
+    };
+    (project_with(cwd, &guard), unknown.get())
 }
 
 /// `cwd` relative to its project's folder, for telling two terminals of one name apart: empty at the project's own

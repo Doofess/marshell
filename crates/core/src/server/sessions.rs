@@ -1994,6 +1994,51 @@ pub async fn focus(State(st): State<AppState>, Path(tab): Path<String>) -> Respo
 mod tests {
     use super::*;
 
+    /// #503, marshell-reviewer's round 3: a new tab's row is reserved off the async thread, since finding its launch
+    /// folder's project may wait for WSL's list of distros. The fake WSL answers with no distro, so no share is read,
+    /// and the elevated spawner fails, so no process starts.
+    #[test]
+    fn a_new_tab_waits_for_wsl_off_the_async_thread() {
+        use std::sync::Mutex;
+        static ASKED_FROM: Mutex<Vec<std::thread::ThreadId>> = Mutex::new(Vec::new());
+        fn fetch(_: std::time::Duration) -> crate::server::files::Listing {
+            ASKED_FROM.lock().unwrap().push(std::thread::current().id());
+            Some(Vec::new())
+        }
+        let home = tempfile::tempdir().unwrap();
+        let work = crate::projects::wsl_worktree_for_tests(home.path());
+        let no_helper: crate::server::ElevatedSpawner =
+            std::sync::Arc::new(|_, _| Err(anyhow::anyhow!("this test starts no process")));
+        let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new())
+            .with_elevated_spawner(no_helper);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let here = std::thread::current().id();
+        let started = crate::server::files::fake_wsl::with(fetch, || {
+            runtime.block_on(start_session_as(
+                &st,
+                custom(vec!["cmd.exe".into()]),
+                None,
+                None,
+                Some(work.to_string_lossy().into_owned()),
+                (80, 24),
+                None,
+                None,
+                None,
+                false,
+                None,
+                None,
+                true,
+            ))
+        });
+        assert!(started.is_err(), "no process was to start");
+        let asked = ASKED_FROM.lock().unwrap().clone();
+        assert!(!asked.is_empty(), "WSL was never asked");
+        assert!(!asked.contains(&here), "the async thread waited for WSL");
+    }
+
     /// #509: an own agent whose program is `agent` is Grok Build's or Cursor CLI's by where the search found its file
     /// (empty stand-ins, never run: SCOPE.md); one found anywhere else, or not searched for (a WSL distro's), is Cursor
     /// CLI's by the recognised table's commands, as #464 has it.
