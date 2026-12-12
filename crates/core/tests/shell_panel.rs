@@ -882,6 +882,30 @@ async fn a_panel_started_in_a_reported_directory_adds_no_recent_project() {
     state.session(&tab).unwrap().force_kill();
 }
 
+/// What a panel records is the folder the request named, whichever folder it started in: a folder not listed yet joins
+/// the recent projects, and the tab's reported directory, where the panel started, does not.
+#[tokio::test]
+async fn a_panel_started_in_a_reported_directory_records_the_folder_the_request_named() {
+    let home = tempfile::tempdir().unwrap();
+    let launch = tempfile::tempdir().unwrap();
+    let named = tempfile::tempdir().unwrap();
+    let deep = launch.path().join("src").join("deep");
+    std::fs::create_dir_all(&deep).unwrap();
+    let state = state_in(home.path());
+    let app = router(state.clone());
+    let tab = open_tab(&app, launch.path()).await;
+    move_tab(&state, &tab, &deep).await;
+    assert!(!project_paths(&app).await.iter().any(|p| Path::new(p) == named.path()));
+
+    let (panel, cwd) = open_panel_for(&app, &tab, named.path()).await;
+    assert_eq!(Path::new(&cwd), deep, "the panel starts in the reported directory");
+    let after = project_paths(&app).await;
+    assert!(after.iter().any(|p| Path::new(p) == named.path()), "{after:?}");
+    assert!(!after.iter().any(|p| Path::new(p) == deep), "{after:?}");
+    state.session(&panel).unwrap().force_kill();
+    state.session(&tab).unwrap().force_kill();
+}
+
 /// A request that names a tab the core doesn't list is no error: the panel starts in the folder the request names.
 #[tokio::test]
 async fn a_fresh_panel_for_an_unknown_tab_opens_in_the_folder_the_request_names() {

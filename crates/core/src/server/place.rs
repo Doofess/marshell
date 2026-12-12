@@ -306,7 +306,8 @@ pub(super) fn distros_reached(st: &AppState, row: &SessionInfo) -> Option<Vec<St
         .into_iter()
         .flatten()
     {
-        if let Some(distro) = crate::wsl::share_distro(dir) {
+        // The place's own parser (`off_limits`): a spelling it opens as a share is one whose distro is asked about.
+        if let Some(distro) = wsl_distro(dir) {
             distros.push(distro.to_string());
         }
     }

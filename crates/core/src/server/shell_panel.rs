@@ -3,6 +3,7 @@
 //! (`Registry::open_panel`), and the row it is adopted as takes them over.
 
 use super::AppState;
+use super::files::after_two_separators;
 use super::place::{Place, distros_reached, on_network_drive, place_of};
 use super::sessions::{folder_for, resolve, spawn_into_map};
 use crate::auth;
@@ -217,7 +218,7 @@ fn start_directory(
     // Command Prompt can't start in a share (it falls back to the Windows folder), so its panel opens in the launch
     // directory whenever the tab is in one (the owner's ruling 54). A share is judged where the place leads as well:
     // a WSL tab's Linux directory opens through its distro's share.
-    let share = |text: &str| text.starts_with(r"\\") || text.starts_with("//");
+    let share = |text: &str| after_two_separators(text).is_some();
     if family == ShellFamily::Cmd && row.current_dir.as_deref().is_some_and(share) {
         return None;
     }
@@ -565,6 +566,69 @@ mod tests {
             Some(SHARE)
         );
         assert_eq!(RUNNING.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    /// Spellings of a distro's share that Windows reads as one: each of the two leading separators is a `\` or a `/`.
+    const SPELLINGS: [&str; 4] = [
+        r"\/wsl.localhost\Ubuntu\home\me",
+        r"/\wsl.localhost\Ubuntu\home\me",
+        "//wsl.localhost/Ubuntu/home/me",
+        r"\/wsl$\Ubuntu\home\me",
+    ];
+
+    /// A counter that lives as long as the process, for `opens`.
+    fn counter() -> &'static std::sync::atomic::AtomicUsize {
+        Box::leak(Box::new(std::sync::atomic::AtomicUsize::new(0)))
+    }
+
+    /// The share of a stopped distro is never read in any spelling the place opens (round 2 of #412's review): the
+    /// distro is found by the place's own parser, so a spelling it opens is one whose distro is asked about first.
+    #[tokio::test]
+    async fn a_share_of_a_stopped_distro_is_not_read_in_any_spelling() {
+        let home = tempfile::tempdir().unwrap();
+        let stopped = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new())
+            .with_running_distros(Vec::new);
+        for spelling in SPELLINGS {
+            let asked = counter();
+            let row = tab_in(&stopped, "C:/work", spelling);
+            assert_eq!(
+                start_directory(&stopped, &row, ShellFamily::PowerShell, &opens(spelling, asked)),
+                None,
+                "{spelling}"
+            );
+            assert_eq!(
+                asked.load(std::sync::atomic::Ordering::SeqCst),
+                0,
+                "{spelling} was read"
+            );
+        }
+    }
+
+    /// Command Prompt's panel keeps out of a share in any of those spellings too (ruling 54).
+    #[tokio::test]
+    async fn a_command_prompt_panel_never_starts_in_a_share_in_any_spelling() {
+        let home = tempfile::tempdir().unwrap();
+        let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new())
+            .with_running_distros(|| vec!["Ubuntu".to_string()]);
+        for spelling in SPELLINGS {
+            let row = tab_in(&st, "C:/work", spelling);
+            assert_eq!(
+                start_directory(&st, &row, ShellFamily::Cmd, &opens(spelling, counter())),
+                None,
+                "{spelling}"
+            );
+            // The place maps a WSL tab's Linux directory to the share, in the spelling it gives.
+            let linux = tab_in(&st, "C:/work", "/home/me");
+            assert_eq!(
+                start_directory(&st, &linux, ShellFamily::Cmd, &opens(spelling, counter())),
+                None,
+                "{spelling}"
+            );
+            assert_eq!(
+                start_directory(&st, &row, ShellFamily::PowerShell, &opens(spelling, counter())).as_deref(),
+                Some(spelling)
+            );
+        }
     }
 
     /// A tab that runs `ssh` is on another machine: the panel never starts in the directory its own shell was in.

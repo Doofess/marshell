@@ -126,13 +126,20 @@ pub(super) async fn admitted(path: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// What follows two leading separators, each a `\` or a `/` in any mix (`\\`, `//`, `\/`, `/\`): Windows reads each as
+/// the start of a UNC path. None for any other path. `wsl_distro` and the callers that must agree with it share this.
+pub(super) fn after_two_separators(path: &str) -> Option<&str> {
+    let sep = ['\\', '/'];
+    path.strip_prefix(sep)?.strip_prefix(sep)
+}
+
 /// The distro a `\\wsl.localhost\<distro>\…` or `\\wsl$\<distro>\…` path names, read from the parsed path: two
 /// separators and then the server as its own component, exactly `wsl.localhost` or `wsl$` (the case of a host name
 /// doesn't count). None for any other path, and for one that steps up or holds a dot a name could hide, which
 /// Windows would resolve before the share sees it.
 pub(super) fn wsl_distro(path: &str) -> Option<&str> {
     let sep = ['\\', '/'];
-    let rest = path.strip_prefix(sep)?.strip_prefix(sep)?;
+    let rest = after_two_separators(path)?;
     let mut parts = rest.split(sep);
     let server = parts.next()?;
     if !(server.eq_ignore_ascii_case("wsl.localhost") || server.eq_ignore_ascii_case("wsl$")) {
