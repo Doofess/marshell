@@ -1008,22 +1008,32 @@ fn resumes_line_runs_in_the_powershell_a_harness_left_past_functions_that_shadow
     }
 }
 
+/// Types `keys` while a command of `sleep` runs, so they wait for the shell's next prompt and reach its line after the
+/// prompt's attested A: what the shell itself reports of them, Marshell's "typed since its prompt" (the owner's ruling 2
+/// of 2026-12-12) can't. Back at that prompt.
+#[cfg(windows)]
+fn type_ahead(sh: &mut Shell, sleep: &str, keys: &[u8]) {
+    sh.type_line(sleep);
+    sh.expect(Mark::Executed);
+    sh.session.write_input(keys.to_vec());
+    sh.expect(Mark::PromptStart);
+    sh.settle();
+}
+
 /// The note's section 6, cases 1 and 3: text on the line refuses, whether typed ahead while a command ran or left by a
-/// continuation line, and the shell's line keeps it. A refused query spends nothing: once the person clears the line,
-/// Marshell types at the same prompt.
+/// continuation line, and the shell's line keeps it. Each is typed ahead, so the shell's own answer is what refuses.
+/// Clearing the line by hand is typing at the prompt, which refuses (the owner's ruling 2 of 2026-12-12) until Ctrl+C
+/// gives a fresh prompt, as the refusal says, where Marshell's line goes in.
 #[cfg(windows)]
 #[test]
 fn powershell_refuses_while_text_waits_on_its_line() {
     use marshell_core::server::TypingRefusal;
+    const SLEEP: &str = "Start-Sleep -Milliseconds 1500\r";
     for name in powershells() {
         let (mut sh, st, _home) = input_pwsh(name, "", None);
         sh.expect(Mark::PromptStart);
         sh.settle();
-        sh.type_line("Start-Sleep -Milliseconds 1500\r");
-        sh.expect(Mark::Executed);
-        sh.session.write_input(b"abc".to_vec());
-        sh.expect(Mark::PromptStart);
-        sh.settle();
+        type_ahead(&mut sh, SLEEP, b"abc");
         let (line, out) = marker_line("typed-ahead");
         assert_eq!(
             resume_types(&st, &line),
@@ -1031,15 +1041,23 @@ fn powershell_refuses_while_text_waits_on_its_line() {
             "{name}: {}",
             sh.text()
         );
-        // Escape clears the line (PSReadLine's Windows mode), then the same prompt takes Marshell's line.
+        // Escape clears the line (PSReadLine's Windows mode): typed at this prompt.
         sh.session.write_input(b"\x1b".to_vec());
+        sh.settle();
+        assert_eq!(
+            resume_types(&st, &line),
+            Err(TypingRefusal::TypedSince),
+            "{name}: {}",
+            sh.text()
+        );
+        sh.session.write_input(b"\x03".to_vec());
+        sh.expect(Mark::PromptStart);
         sh.settle();
         assert_eq!(resume_types(&st, &line), Ok(()), "{name}: {}", sh.text());
         sh.expect_text(&out);
         sh.expect(Mark::PromptStart);
         sh.settle();
-        sh.type_line("Write-Output 'open\r");
-        sh.settle();
+        type_ahead(&mut sh, SLEEP, b"Write-Output 'open\r");
         assert_eq!(
             resume_types(&st, &marker_line("continued").0),
             Err(TypingRefusal::Typed),
@@ -1049,8 +1067,9 @@ fn powershell_refuses_while_text_waits_on_its_line() {
     }
 }
 
-/// The note's section 6, case 4: in Vi command mode the shell refuses, and Marshell's key changes nothing there; back
-/// in insert mode it takes the line.
+/// The note's section 6, case 4: in Vi command mode (its Escape typed ahead) the shell refuses, and Marshell's key
+/// changes nothing there. Back in insert mode by `i`, typed at the prompt, Marshell refuses until Ctrl+C gives a fresh
+/// prompt (the owner's ruling 2 of 2026-12-12), where its line goes in.
 #[cfg(windows)]
 #[test]
 fn powershell_refuses_in_vi_command_mode() {
@@ -1059,8 +1078,7 @@ fn powershell_refuses_in_vi_command_mode() {
         let (mut sh, st, _home) = input_pwsh(name, "Set-PSReadLineOption -EditMode Vi\n", None);
         sh.expect(Mark::PromptStart);
         sh.settle();
-        sh.session.write_input(b"\x1b".to_vec());
-        sh.settle();
+        type_ahead(&mut sh, "Start-Sleep -Milliseconds 1500\r", b"\x1b");
         let (line, out) = marker_line("vi");
         assert_eq!(
             resume_types(&st, &line),
@@ -1069,6 +1087,15 @@ fn powershell_refuses_in_vi_command_mode() {
             sh.text()
         );
         sh.session.write_input(b"i".to_vec());
+        sh.settle();
+        assert_eq!(
+            resume_types(&st, &line),
+            Err(TypingRefusal::TypedSince),
+            "{name}: {}",
+            sh.text()
+        );
+        sh.session.write_input(b"\x03".to_vec());
+        sh.expect(Mark::PromptStart);
         sh.settle();
         assert_eq!(resume_types(&st, &line), Ok(()), "{name}: {}", sh.text());
         sh.expect_text(&out);
@@ -1254,8 +1281,9 @@ fn bashs_resume_line_runs_in_the_git_bash_a_harness_left() {
 
 /// The note's section 6, cases 1 to 3 in bash: text typed ahead while a command ran, a line `operate-and-get-next`
 /// (C-o) pre-filled from history, and a continuation line (PS2, whose line is empty while bash's parser holds the open
-/// quote) each refuse, and the shell's line keeps what it had. A refused query spends nothing: once the line is cleared,
-/// Marshell types at the same prompt.
+/// quote) each refuse, and the shell's line keeps what it had. The text and the continuation are typed ahead, and the
+/// C-o runs a line, so the shell's own answer is what refuses. Clearing the line by hand is typing at the prompt, which
+/// refuses (the owner's ruling 2 of 2026-12-12) until Ctrl+C gives a fresh prompt, as the refusal says.
 #[cfg(windows)]
 #[test]
 fn bash_refuses_while_text_waits_on_its_line_or_its_command_goes_on() {
@@ -1265,15 +1293,20 @@ fn bash_refuses_while_text_waits_on_its_line_or_its_command_goes_on() {
     };
     sh.expect(Mark::PromptStart);
     sh.settle();
-    sh.type_line("sleep 1.5\r");
-    sh.expect(Mark::Executed);
-    sh.session.write_input(b"abc".to_vec());
-    sh.expect(Mark::PromptStart);
-    sh.settle();
+    type_ahead(&mut sh, "sleep 1.5\r", b"abc");
     let (line, out) = bash_marker("typed");
     assert_eq!(resume_types(&st, &line), Err(TypingRefusal::Typed), "{}", sh.text());
-    // Backspace three times clears the line, then the same prompt takes Marshell's line.
+    // Backspace three times clears the line: typed at this prompt.
     sh.session.write_input(b"\x7f\x7f\x7f".to_vec());
+    sh.settle();
+    assert_eq!(
+        resume_types(&st, &line),
+        Err(TypingRefusal::TypedSince),
+        "{}",
+        sh.text()
+    );
+    sh.session.write_input(b"\x03".to_vec());
+    sh.expect(Mark::PromptStart);
     sh.settle();
     assert_eq!(resume_types(&st, &line), Ok(()), "{}", sh.text());
     sh.expect_text(&out);
@@ -1300,8 +1333,7 @@ fn bash_refuses_while_text_waits_on_its_line_or_its_command_goes_on() {
     sh.session.write_input(b"\x03".to_vec());
     sh.expect(Mark::PromptStart);
     sh.settle();
-    sh.type_line("echo 'open\r");
-    sh.settle();
+    type_ahead(&mut sh, "sleep 1.5\r", b"echo 'open\r");
     assert_eq!(
         resume_types(&st, &bash_marker("continued").0),
         Err(TypingRefusal::NotReady("no-cont".into())),
@@ -1312,8 +1344,9 @@ fn bash_refuses_while_text_waits_on_its_line_or_its_command_goes_on() {
     assert!(!sh.text().contains("marker-prefilled-450") && !sh.text().contains("marker-continued-450"));
 }
 
-/// The note's section 6, case 4 in bash: in vi command mode every one of Marshell's keys answers no-vicmd and changes
-/// nothing; back in insert mode the line goes in.
+/// The note's section 6, case 4 in bash: in vi command mode (its Escape typed ahead) every one of Marshell's keys
+/// answers no-vicmd and changes nothing. Back in insert mode by `i`, typed at the prompt, Marshell refuses until Ctrl+C
+/// gives a fresh prompt (the owner's ruling 2 of 2026-12-12), where its line goes in.
 #[cfg(windows)]
 #[test]
 fn bash_refuses_in_vi_command_mode() {
@@ -1323,8 +1356,7 @@ fn bash_refuses_in_vi_command_mode() {
     };
     sh.expect(Mark::PromptStart);
     sh.settle();
-    sh.session.write_input(b"\x1b".to_vec());
-    sh.settle();
+    type_ahead(&mut sh, "sleep 1.5\r", b"\x1b");
     let (line, out) = bash_marker("vi");
     assert_eq!(
         resume_types(&st, &line),
@@ -1333,6 +1365,15 @@ fn bash_refuses_in_vi_command_mode() {
         sh.text()
     );
     sh.session.write_input(b"i".to_vec());
+    sh.settle();
+    assert_eq!(
+        resume_types(&st, &line),
+        Err(TypingRefusal::TypedSince),
+        "{}",
+        sh.text()
+    );
+    sh.session.write_input(b"\x03".to_vec());
+    sh.expect(Mark::PromptStart);
     sh.settle();
     assert_eq!(resume_types(&st, &line), Ok(()), "{}", sh.text());
     sh.expect_text(&out);

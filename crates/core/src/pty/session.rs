@@ -377,6 +377,9 @@ pub struct Session {
     /// While the guarded write runs (#450), the person's input waits here, in order, and goes once it ends, so nothing of
     /// theirs lands between Marshell's keys. `None` otherwise. Taken after `command`, never before.
     held: Mutex<Option<Vec<Vec<u8>>>>,
+    /// The person typed into the tab since the shell's last attested A (`write_input`, `typed_key`): the owner's ruling 2
+    /// of 2026-12-12 refuses a guarded write then. Set under `held`; cleared under `command` by an attested A.
+    typed_since_prompt: AtomicBool,
     /// One guarded write at a time.
     typing: Mutex<()>,
     /// The shell's answers to the input keys since the running write sent its first (`Mark::InputReply`), `None` while no
@@ -509,6 +512,7 @@ impl Session {
             notify: tokio::sync::Notify::new(),
             input: input_tx,
             held: Mutex::new(None),
+            typed_since_prompt: AtomicBool::new(false),
             typing: Mutex::new(()),
             answers: Mutex::new(None),
             answered: Condvar::new(),
@@ -740,6 +744,11 @@ impl Session {
                     track.line_watch_epoch = None;
                     if *mark == Mark::PromptStart {
                         track.state = ShellState::Prompt;
+                        // Only the shell's own prompt starts afresh what was typed at it: once it attests, a plain A
+                        // anyone can print never reaches here (`Osc133Scanner::with_nonce`).
+                        if track.attested {
+                            self.typed_since_prompt.store(false, Ordering::SeqCst);
+                        }
                     }
                 }
                 Mark::CommandStart => {}
@@ -908,12 +917,18 @@ impl Session {
     /// answer to ConPTY's cursor query) goes at once: it answers whoever asked, which may be the shell drawing Marshell's
     /// line, and is no key at its prompt. Off Windows, a cursor report at row 1 the hold keeps as a key can only make the
     /// write wait for an answer that doesn't come, and refuse.
+    ///
+    /// Anything but a reply or a focus report is typing (`typed_key`), noted until the shell's next attested A.
     pub fn write_input(&self, bytes: Vec<u8>) {
         let mut held = self.held.lock().unwrap();
         // A reply that reads the same as a modified F3 key (`reports::may_be_a_key`) waits as a key does: let through, it
         // would reach the shell ahead of the person's earlier keys and between Marshell's.
+        let key = !crate::server::reports::is_query_reply(&bytes) || crate::server::reports::may_be_a_key(&bytes);
+        if key && typed_key(&bytes) {
+            self.typed_since_prompt.store(true, Ordering::SeqCst);
+        }
         if let Some(queue) = held.as_mut()
-            && (!crate::server::reports::is_query_reply(&bytes) || crate::server::reports::may_be_a_key(&bytes))
+            && key
         {
             queue.push(bytes);
             return;
@@ -925,8 +940,9 @@ impl Session {
     /// shell itself says its line is ready (#450, ADR 0007). Blocking: it waits for the shell's answers.
     ///
     /// 1. Under the lock the shell's marks are folded under, the reading is taken and `check` runs; the shell's latest
-    ///    attested A must have offered Marshell's input keys (`Osc133Scanner::input_offer`) and no write may have spent
-    ///    that offer. From here the person's input is held (`write_input`), and the query key goes.
+    ///    attested A must have offered Marshell's input keys (`Osc133Scanner::input_offer`), no write may have spent
+    ///    that offer, and nothing may have been typed into the tab since that A (`typed_since_prompt`). From here the
+    ///    person's input is held (`write_input`), and the query key goes.
     /// 2. The shell answers `ready` with the next seq, at the same epoch: its line is empty and primary, and every key
     ///    typed before the query (type-ahead, a focus report) was read first, since the key comes after them.
     /// 3. The one-shot file gets the line, and the insert key goes: `inserted`, from the shell's own editor API.
@@ -977,7 +993,13 @@ impl Session {
             return Err(refuse(InputRefusal::Spent(why)));
         }
         let epoch = track.epoch;
-        *self.held.lock().unwrap() = Some(Vec::new());
+        // Read under the lock the person's keys come in under, as the hold begins: a key typed after this waits.
+        let mut held = self.held.lock().unwrap();
+        if self.typed_since_prompt.load(Ordering::SeqCst) {
+            return Err(refuse(InputRefusal::TypedSince));
+        }
+        *held = Some(Vec::new());
+        drop(held);
         *self.answers.lock().unwrap() = Some(Vec::new());
         let _ = self.input.send(input::KEY_QUERY.to_vec());
         drop(track);
@@ -1470,6 +1492,16 @@ fn starts_git_bash(root: &Path, child: &Path) -> bool {
     git_bash_install(root).is_some_and(|install| child == format!(r"{install}\usr\bin\bash.exe"))
 }
 
+/// Whether input the window sent is typing (the owner's ruling 2 of 2026-12-12): anything but the focus reports
+/// (`ESC [ I`, `ESC [ O`) xterm.js sends whenever the window gains or loses focus.
+fn typed_key(bytes: &[u8]) -> bool {
+    let mut rest = bytes;
+    while let Some(after) = rest.strip_prefix(b"\x1b[I").or_else(|| rest.strip_prefix(b"\x1b[O")) {
+        rest = after;
+    }
+    !rest.is_empty()
+}
+
 fn names_of(chain: &[(u32, String)]) -> Vec<String> {
     chain.iter().map(|(_, name)| name.clone()).collect()
 }
@@ -1793,6 +1825,7 @@ mod tests {
             notify: tokio::sync::Notify::new(),
             input: mpsc::channel().0,
             held: Mutex::new(None),
+            typed_since_prompt: AtomicBool::new(false),
             typing: Mutex::new(()),
             answers: Mutex::new(None),
             answered: Condvar::new(),
@@ -2040,6 +2073,29 @@ mod tests {
         ];
         assert_eq!(sh.log(4), keys);
         assert!(!sh.file_left());
+    }
+
+    /// The owner's ruling 2 of 2026-12-12: anything the person typed into the tab since the shell's last attested prompt
+    /// refuses before any key goes (a lone Esc, Ctrl+V, an open Ctrl+R search: what no shell can report), until the
+    /// shell's next attested A. Focus reports, and replies to a query the shell or ConPTY sent, are not typing; a reply
+    /// that reads the same as a modified F3 key is. A plain `133;A` anyone can print clears nothing.
+    #[test]
+    fn a_tab_typed_in_since_its_prompt_is_refused_until_its_next_prompt() {
+        for typed in [&b"a"[..], b"\x1b", b"\x1b[1;2R", b"\x1b[I\x1b[O x"] {
+            let sh = Shell::start(Some(4), usual());
+            sh.session.write_input(typed.to_vec());
+            assert_eq!(sh.write("cd x"), Err(InputRefusal::TypedSince), "{typed:?}");
+            sh.session.ingest(b"\x1b]133;A\x1b\\$ ");
+            assert_eq!(sh.write("cd x"), Err(InputRefusal::TypedSince), "{typed:?}");
+            assert!(keys_sent(&sh, 0).iter().all(|k| k.as_slice() == typed), "no key went");
+            sh.session.ingest(offering(4).as_bytes());
+            assert_eq!(sh.write("cd x"), Ok(()), "{typed:?}");
+        }
+        let sh = Shell::start(Some(4), usual());
+        for reply in [&b"\x1b[I"[..], b"\x1b[O", DSR_REPLY, b"\x1b[12;40R", b"\x1b[?1;2c"] {
+            sh.session.write_input(reply.to_vec());
+        }
+        assert_eq!(sh.write("cd x"), Ok(()));
     }
 
     /// Review Minor 4 of stage 2: Marshell removes the one-shot file once the shell answered `inserted` too, not only

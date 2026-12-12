@@ -16,6 +16,9 @@
 //!   `Start-Process -NoNewWindow` REPL, reads the same console input); no process its tree lost (its parent exited)
 //!   shares its console; and its processes can be read (never in a WSL tab: Windows sees only `wsl.exe`);
 //! - the shell's program file is one Marshell's integration loads into (`INTEGRATED_SHELLS`);
+//! - nothing went into the tab since the shell's latest attested prompt but focus reports and replies to its queries
+//!   (the owner's ruling 2 of 2026-12-12): a half-typed key no shell reports (a lone Esc, Ctrl+V, an open Ctrl+R
+//!   search) refuses, in every shell, until Ctrl+C or Enter brings a fresh prompt;
 //! - the shell's latest attested prompt offered Marshell's input keys, and the shell itself answers its query key
 //!   `ready` (#450, `Session::type_at_prompt`): its line is empty with the cursor at 0, the prompt is the primary one, it
 //!   is in no Vi command mode, pager, search or menu, and every key typed before the query was read first. cmd has no
@@ -74,6 +77,8 @@ pub enum Refusal {
     StartedOff,
     /// Text is on the shell's line.
     Typed,
+    /// The person typed into the tab since its shell's last prompt (the owner's ruling 2 of 2026-12-12).
+    TypedSince,
     /// Marshell's own line at this prompt hasn't finished: a second write would join it.
     Pending,
     /// The shell didn't answer an earlier write at this prompt, so its keys can't be trusted until its next prompt.
@@ -135,6 +140,9 @@ impl Refusal {
                 "This tab started before Allow Marshell to Input was on. Restart it to let Marshell type.".into()
             }
             Refusal::Typed => "Text typed in the terminal hasn't run yet.".into(),
+            Refusal::TypedSince => {
+                "You've typed in this tab since its prompt. Press Ctrl+C for a fresh prompt, then try again.".into()
+            }
             Refusal::Pending => {
                 "Marshell's line at this prompt hasn't finished. Wait for the shell's next prompt, then try again."
                     .into()
@@ -175,6 +183,7 @@ impl Refusal {
             InputRefusal::AcceptMoved(_) => Refusal::PromptMoved,
             InputRefusal::Moved => Refusal::NotAtPrompt,
             InputRefusal::Write(_) => Refusal::File,
+            InputRefusal::TypedSince => Refusal::TypedSince,
         }
     }
 }
@@ -1221,7 +1230,13 @@ mod tests {
             (InputRefusal::Moved, Refusal::NotAtPrompt),
             (InputRefusal::NoFile, Refusal::StartedOff),
             (InputRefusal::Write("x".into()), Refusal::File),
+            (InputRefusal::TypedSince, Refusal::TypedSince),
         ];
+        // The owner's ruling 2 of 2026-12-12, word for word.
+        assert_eq!(
+            Refusal::TypedSince.text(),
+            "You've typed in this tab since its prompt. Press Ctrl+C for a fresh prompt, then try again."
+        );
         for (input, refusal) in cases {
             assert_eq!(Refusal::from_input(input), refusal);
         }

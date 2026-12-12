@@ -57,6 +57,9 @@ pub enum InputRefusal {
     Moved,
     /// The one-shot file couldn't be written.
     Write(String),
+    /// The person typed into the tab since the shell's last attested prompt (the owner's ruling 2 of 2026-12-12): a key
+    /// the shell can't report (a lone Esc, Ctrl+V, an open search) may be half-read. No key went.
+    TypedSince,
 }
 
 /// Why an earlier write spent the prompt's offer of the input keys (`InputRefusal::Spent`).
