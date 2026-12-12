@@ -21,6 +21,8 @@
 //!                                  three rows of other text, mark D and A
 //!   fake-agent env-present <names> print "NAME=present" or "NAME=absent" for each name (never a value), exit 0;
 //!                                  the names end at a "-c" word, where a launch line starts
+//!   fake-agent read-keys <s>       read stdin raw as a harness does, print "keys-ready", then "read:<n>" for each read of
+//!                                  <n> bytes, exit 0 after <s> seconds
 //!   fake-agent capture-input <f>   read stdin raw, turn bracketed paste on (2004h), append every byte read to <f>
 //!   fake-agent capture-input-plain <f>  like capture-input, but never turns bracketed paste on; prints "plain-ready"
 //!   fake-agent attested-prompt <f> <nonce> [before|after|loud <program> <args> | unoffered | no-run | accept-silent |
@@ -612,6 +614,26 @@ fn main() {
             write!(out, "\x1b]133;D;0\x07\x1b]133;A\x07").unwrap();
             out.flush().unwrap();
             pause(400);
+        }
+        Some("read-keys") => {
+            // As a harness reads the person's keys: raw, every byte its own, an Esc too. Says how many bytes each read
+            // took, and exits on its own once the time is up, whatever it read.
+            raw_stdin();
+            write!(out, "keys-ready\r\n").unwrap();
+            out.flush().unwrap();
+            std::thread::spawn(|| {
+                let mut buf = [0u8; 256];
+                let mut stdin = std::io::stdin().lock();
+                while let Ok(n) = stdin.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    let mut out = std::io::stdout().lock();
+                    write!(out, "read:{n}\r\n").unwrap();
+                    out.flush().unwrap();
+                }
+            });
+            std::thread::sleep(std::time::Duration::from_secs(args[1].parse().unwrap()));
         }
         Some(mode @ ("capture-input" | "capture-input-plain")) => {
             raw_stdin();

@@ -342,6 +342,38 @@ impl CommandTrack {
     }
 }
 
+/// Where the person's typing stopped (`input::KeyTail`), and whether a supported or recognised harness runs in front of
+/// the shell, reading the person's keys itself (#516, the owner's ruling of 2026-12-12, question 14). While one does, a
+/// key is that harness's: it neither feeds the tail nor counts as typed since the prompt.
+#[derive(Default)]
+struct Typing {
+    tail: input::KeyTail,
+    /// The tab was launched as such a harness (`Session::set_launched_harness`), and no mark that ends it has come.
+    launched: bool,
+    /// A mark that ends the launched harness's turn in front has come: from then on, `launched` is never set.
+    launch_over: bool,
+    /// The watcher named such a harness in front, at the epoch there is now (`Session::set_harness_in_front`).
+    watched: bool,
+}
+
+impl Typing {
+    fn harness_in_front(&self) -> bool {
+        self.launched || self.watched
+    }
+
+    /// Takes every harness out of the front: the launch's turn is over, and what the watcher read is stale. When that
+    /// takes the last one out, the tail starts closed: what was open, the harness read.
+    fn harness_left(&mut self) {
+        let was = self.harness_in_front();
+        self.launched = false;
+        self.launch_over = true;
+        self.watched = false;
+        if was {
+            self.tail = input::KeyTail::default();
+        }
+    }
+}
+
 /// What the recording has been told about hiding output. Only the reader thread uses it.
 #[derive(Default)]
 struct RecState {
@@ -386,9 +418,10 @@ pub struct Session {
     /// of 2026-12-12 refuses a guarded write then. Set under `held` and `typed_tail`; cleared under `command` and
     /// `typed_tail` by an attested A, unless the typing is open there (#513).
     typed_since_prompt: AtomicBool,
-    /// Where the person's typing stopped (`input::KeyTail`), over every write that is typing. Taken last, after `held` or
-    /// `command`, and nothing is taken under it, so a write's key and the A that would clear it are read in one order.
-    typed_tail: Mutex<input::KeyTail>,
+    /// Where the person's typing stopped, over every write that is typing, and whether a harness in front reads it
+    /// (`Typing`, #516). Taken last, after `held` or `command`, and nothing is taken under it, so a write's key, the mark
+    /// that takes the harness out of the front and the A that would clear the key are read in one order.
+    typed_tail: Mutex<Typing>,
     /// One guarded write at a time.
     typing: Mutex<()>,
     /// The shell's answers to the input keys since the running write sent its first (`Mark::InputReply`), `None` while no
@@ -522,7 +555,7 @@ impl Session {
             input: input_tx,
             held: Mutex::new(None),
             typed_since_prompt: AtomicBool::new(false),
-            typed_tail: Mutex::new(input::KeyTail::default()),
+            typed_tail: Mutex::new(Typing::default()),
             typing: Mutex::new(()),
             answers: Mutex::new(None),
             answered: Condvar::new(),
@@ -739,12 +772,15 @@ impl Session {
                         track.line_watch_epoch = Some(track.epoch);
                     }
                 }
+                // Every mark that moves the epoch on takes a harness out of the front (`Typing::harness_left`, #516), in
+                // the critical section a key reads it in: a key that comes as it leaves counts.
                 Mark::Executed => {
                     track.running = true;
                     track.ever_executed = true;
                     track.epoch += 1;
                     track.line_watch_epoch = track.line_watch_epoch.map(|_| track.epoch);
                     track.state = ShellState::Run;
+                    self.typed_tail.lock().unwrap().harness_left();
                 }
                 Mark::Finished(_) | Mark::PromptStart => {
                     track.running = false;
@@ -752,17 +788,16 @@ impl Session {
                     track.epoch += 1;
                     track.watch = Watch::default();
                     track.line_watch_epoch = None;
+                    let mut typing = self.typed_tail.lock().unwrap();
+                    typing.harness_left();
                     if *mark == Mark::PromptStart {
                         track.state = ShellState::Prompt;
                         // Only the shell's own prompt starts afresh what was typed at it: once it attests, a plain A
                         // anyone can print never reaches here (`Osc133Scanner::with_nonce`). A key left half-typed
                         // (#513) still waits in the shell's editor at this prompt, so the tab stays typed in until
-                        // Ctrl+C closes it and a fresh prompt comes.
-                        if track.attested {
-                            let tail = self.typed_tail.lock().unwrap();
-                            if !tail.open() {
-                                self.typed_since_prompt.store(false, Ordering::SeqCst);
-                            }
+                        // Ctrl+C closes it and a fresh prompt comes. A harness in front until this A read its own keys.
+                        if track.attested && !typing.tail.open() {
+                            self.typed_since_prompt.store(false, Ordering::SeqCst);
                         }
                     }
                 }
@@ -774,7 +809,11 @@ impl Session {
                     track.state = ShellState::Unknown;
                     track.ever_executed = false;
                     track.epoch += 1;
+                    self.typed_tail.lock().unwrap().harness_left();
                 }
+                // The launched harness has returned to its shell. Not checked against the launch's secret
+                // (`server::sessions` does that): an end mark the harness printed only makes keys count sooner.
+                Mark::HarnessEnd(_) => self.typed_tail.lock().unwrap().harness_left(),
                 // The shell's answer to an input key (#450), for the guarded write waiting on it, with the epoch it came
                 // at: one that comes after an attested A or C than the write began at is no answer of this prompt's.
                 // Kept only while a write waits: an answer no write asked for goes nowhere, but the late answer to an
@@ -799,7 +838,7 @@ impl Session {
                     }
                 }
                 // A remote shell's directory is not this PC's: it never becomes the current one.
-                Mark::Notify(_) | Mark::Progress(_) | Mark::Bell | Mark::HarnessEnd(_) | Mark::Remote(_) => {}
+                Mark::Notify(_) | Mark::Progress(_) | Mark::Bell | Mark::Remote(_) => {}
                 Mark::Cwd(path) => *self.cwd.lock().unwrap() = Some(PathBuf::from(path)),
             }
         }
@@ -841,6 +880,36 @@ impl Session {
             track.watch = next;
         }
         changed
+    }
+
+    /// Whether a supported or recognised harness runs in front of the shell, by the watcher's reading of the command that
+    /// `epoch` was read at (#516): while one does, the person's keys are its own (`write_input`). Refused when a C, D or A
+    /// mark came since: that mark took any harness out of the front already (`Typing::harness_left`). A reading that
+    /// names none takes the one it named out; the harness the tab was launched as stays until its own end.
+    pub fn set_harness_in_front(&self, epoch: u64, in_front: bool) {
+        let track = self.command.lock().unwrap();
+        if track.epoch != epoch {
+            return;
+        }
+        let mut typing = self.typed_tail.lock().unwrap();
+        if in_front {
+            typing.watched = true;
+        } else if typing.watched {
+            typing.watched = false;
+            if !typing.harness_in_front() {
+                typing.tail = input::KeyTail::default();
+            }
+        }
+    }
+
+    /// The tab was launched as a supported or recognised harness (#516): it runs in front, reading the person's keys
+    /// itself, until its launch line's end mark or any mark that moves the epoch on. Ignored once such a mark came (a
+    /// harness that exited before this was called): the keys since are the shell's. A key before this call counts.
+    pub fn set_launched_harness(&self) {
+        let mut typing = self.typed_tail.lock().unwrap();
+        if !typing.launch_over {
+            typing.launched = true;
+        }
     }
 
     /// Whether the watched command is a login (`vercel login`'s callback): the port watcher makes no chip for a
@@ -934,7 +1003,8 @@ impl Session {
     /// write wait for an answer that doesn't come, and refuse.
     ///
     /// Anything but a reply or a focus report is typing (`typed_part`), noted until the shell's next attested A, and past
-    /// it while the typing ends in a key left half-typed (`input::KeyTail`, #513).
+    /// it while the typing ends in a key left half-typed (`input::KeyTail`, #513). Typing while a supported or recognised
+    /// harness runs in front is that harness's to read (#516): it is noted nowhere.
     pub fn write_input(&self, bytes: Vec<u8>) {
         let mut held = self.held.lock().unwrap();
         // A reply that reads the same as a modified F3 key (`reports::may_be_a_key`) waits as a key does: let through, it
@@ -942,9 +1012,13 @@ impl Session {
         let key = !crate::server::reports::is_query_reply(&bytes) || crate::server::reports::may_be_a_key(&bytes);
         let typed = if key { typed_part(&bytes) } else { &[][..] };
         if !typed.is_empty() {
-            let mut tail = self.typed_tail.lock().unwrap();
-            tail.feed(typed);
-            self.typed_since_prompt.store(true, Ordering::SeqCst);
+            // Read in the critical section the marks that take a harness out of the front write it in: a key that comes
+            // as it leaves is the shell's.
+            let mut typing = self.typed_tail.lock().unwrap();
+            if !typing.harness_in_front() {
+                typing.tail.feed(typed);
+                self.typed_since_prompt.store(true, Ordering::SeqCst);
+            }
         }
         if let Some(queue) = held.as_mut()
             && key
@@ -1903,7 +1977,7 @@ mod tests {
             input: mpsc::channel().0,
             held: Mutex::new(None),
             typed_since_prompt: AtomicBool::new(false),
-            typed_tail: Mutex::new(input::KeyTail::default()),
+            typed_tail: Mutex::new(Typing::default()),
             typing: Mutex::new(()),
             answers: Mutex::new(None),
             answered: Condvar::new(),
@@ -2032,12 +2106,23 @@ mod tests {
 
     impl Shell {
         fn start(offer: Option<u64>, answers: Vec<(&'static [u8], Answer)>) -> Shell {
+            Shell::start_after(|_| {}, offer, answers)
+        }
+
+        /// `start`, with `before` run on the session ahead of the shell's first prompt: what a launched harness does
+        /// before the shell it leaves draws one.
+        fn start_after(
+            before: impl FnOnce(&Session),
+            offer: Option<u64>,
+            answers: Vec<(&'static [u8], Answer)>,
+        ) -> Shell {
             let dir = tempfile::tempdir().unwrap();
             let mut s = bare_with(&dir.path().join("n.cast"), None, None, Some(NONCE));
             s.input_file = Some(dir.path().join("run").join("input-t"));
             let (tx, rx) = mpsc::channel::<Vec<u8>>();
             s.input = tx;
             let session = Arc::new(s);
+            before(&session);
             match offer {
                 Some(seq) => session.ingest(offering(seq).as_bytes()),
                 None => session.ingest(format!("{}{}$ ", attested("D;0"), attested("A")).as_bytes()),
@@ -2230,6 +2315,94 @@ mod tests {
             }
             sh.session.ingest(offering(4).as_bytes());
             assert_eq!(sh.write("cd x"), Ok(()), "{typed:?}");
+        }
+    }
+
+    /// #516, the owner's ruling of 2026-12-12 (question 14): what the person types while a supported or recognised harness
+    /// the watcher names runs in front (an Esc to interrupt it, a line for it) is that harness's to read. It leaves nothing
+    /// typed and no key open at the prompt of the shell it returns to, so Marshell's line goes in there without Ctrl+C.
+    /// The harness leaves the front at the first mark that moves the epoch on, and a key from then on is the shell's: in
+    /// the same critical section as that mark, so one that comes as the harness leaves counts.
+    #[test]
+    fn keys_a_harness_the_watcher_names_reads_leave_its_shells_next_prompt_untyped() {
+        for typed in [
+            &[&b"\x1b"[..]][..],
+            &[b"\x16"],
+            &[b"\x1b[1;5"],
+            &[b"x", b"\x1b"],
+            &[b"hello\r"],
+        ] {
+            let sh = Shell::start(Some(4), usual());
+            sh.session.ingest(attested("C").as_bytes());
+            sh.session.set_harness_in_front(sh.session.command_epoch(), true);
+            for bytes in typed {
+                sh.session.write_input(bytes.to_vec());
+            }
+            sh.session.ingest(offering(4).as_bytes());
+            assert_eq!(sh.write("cd x"), Ok(()), "{typed:?}");
+        }
+        // Each of these leaves the Esc the shell's, open past its prompt: a C for the next command (the harness has left
+        // the front), a reading taken before a mark moved the epoch on (it read a command that has ended), and a reading
+        // at the same epoch that names no harness (`claude; sleep 30` on one line, now in `sleep`).
+        type Step = fn(&Session, u64);
+        let cases: [(&str, Step); 3] = [
+            ("a C since", |s, _| {
+                s.ingest(attested("C").as_bytes());
+            }),
+            ("stale", |s, at| {
+                s.ingest(attested("C").as_bytes());
+                s.set_harness_in_front(at, true);
+            }),
+            ("none named", |s, _| {
+                let now = s.command_epoch();
+                s.set_harness_in_front(now, false);
+            }),
+        ];
+        for (what, step) in cases {
+            let sh = Shell::start(Some(4), usual());
+            let before = sh.session.command_epoch();
+            sh.session.ingest(attested("C").as_bytes());
+            sh.session.set_harness_in_front(sh.session.command_epoch(), true);
+            step(&sh.session, before);
+            sh.session.write_input(b"\x1b".to_vec());
+            sh.session.ingest(offering(4).as_bytes());
+            assert_eq!(sh.write("cd x"), Err(InputRefusal::TypedSince), "{what}");
+        }
+    }
+
+    /// #516: the same for the supported or recognised harness the tab was launched as, until its launch line's end mark,
+    /// which comes before the first prompt of the shell it leaves. Any end mark ends it, one the harness printed too: that
+    /// only makes keys count sooner. A key after the end mark is the shell's, and a launch whose end mark came before it
+    /// was marked launched (a harness that exits at once) is never put in front.
+    #[test]
+    fn keys_a_launched_harness_reads_leave_the_prompt_of_the_shell_it_leaves_untyped() {
+        const END: &[u8] = b"\x1b]633;P;MarshellEnd=0f3a\x07";
+        let sh = Shell::start_after(
+            |s| {
+                s.set_launched_harness();
+                s.write_input(b"\x1b".to_vec());
+                s.ingest(END);
+            },
+            Some(4),
+            usual(),
+        );
+        assert_eq!(sh.write("cd x"), Ok(()));
+        type Step = fn(&Session);
+        let cases: [(&str, Step); 2] = [
+            ("after the end mark", |s| {
+                s.set_launched_harness();
+                s.ingest(END);
+                s.write_input(b"\x1b".to_vec());
+            }),
+            ("ended before it was marked", |s| {
+                s.ingest(END);
+                s.set_launched_harness();
+                s.write_input(b"\x1b".to_vec());
+            }),
+        ];
+        for (what, step) in cases {
+            let sh = Shell::start_after(step, Some(4), usual());
+            assert_eq!(sh.write("cd x"), Err(InputRefusal::TypedSince), "{what}");
         }
     }
 

@@ -73,6 +73,13 @@ pub(crate) fn class(harness: Option<&str>) -> Class {
     }
 }
 
+/// Whether what the person types while `harness` runs in front is that harness's to read (#516, the owner's ruling of
+/// 2026-12-12, question 14): a supported or recognised harness's, so it is no typing at the prompt of the shell it
+/// returns to (`Session::write_input`). An own agent, or an `agent` no install folder placed, is not: its keys count.
+pub(crate) fn reads_its_own_keys(harness: &str) -> bool {
+    matches!(class(Some(harness)), Class::Supported | Class::Recognised)
+}
+
 /// How text reaches a tab whose harness is of `class`.
 pub(crate) fn delivery(class: Class) -> Delivery {
     match class {
