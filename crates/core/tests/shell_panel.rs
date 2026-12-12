@@ -718,8 +718,13 @@ async fn an_adopted_panel_shell_keeps_the_folder_it_reported() {
 
 /// Opens a tab of the test profile launched in `launch`; returns its id.
 async fn open_tab(app: &axum::Router, launch: &Path) -> String {
+    open_tab_of(app, "sleeper", launch).await
+}
+
+/// Opens a tab of the profile `profile_id` launched in `launch`; returns its id.
+async fn open_tab_of(app: &axum::Router, profile_id: &str, launch: &Path) -> String {
     let body = serde_json::json!({
-        "cols": 80, "rows": 24, "profile_id": "sleeper", "cwd": launch.to_string_lossy(),
+        "cols": 80, "rows": 24, "profile_id": profile_id, "cwd": launch.to_string_lossy(),
     });
     let res = app
         .clone()
@@ -851,6 +856,153 @@ async fn a_panel_that_is_running_stays_where_it_is() {
     let (again, second) = open_panel_for(&app, &tab, launch.path()).await;
     assert_eq!(again, panel);
     assert_eq!(Path::new(&second), launch.path());
+    state.session(&panel).unwrap().force_kill();
+    state.session(&tab).unwrap().force_kill();
+}
+
+/// The recent projects are what the person chose: a panel that starts in the tab's reported directory records no
+/// project of its own, and the one the request named is the folder the tab started in, which the list already has.
+#[tokio::test]
+async fn a_panel_started_in_a_reported_directory_adds_no_recent_project() {
+    let home = tempfile::tempdir().unwrap();
+    let launch = tempfile::tempdir().unwrap();
+    let deep = launch.path().join("src").join("deep");
+    std::fs::create_dir_all(&deep).unwrap();
+    let state = state_in(home.path());
+    let app = router(state.clone());
+    let tab = open_tab(&app, launch.path()).await;
+    move_tab(&state, &tab, &deep).await;
+    let before = project_paths(&app).await;
+    assert_eq!(before.len(), 1, "{before:?}");
+
+    let (panel, cwd) = open_panel_for(&app, &tab, launch.path()).await;
+    assert_eq!(Path::new(&cwd), deep, "the panel starts in the reported directory");
+    assert_eq!(project_paths(&app).await, before);
+    state.session(&panel).unwrap().force_kill();
+    state.session(&tab).unwrap().force_kill();
+}
+
+/// A request that names a tab the core doesn't list is no error: the panel starts in the folder the request names.
+#[tokio::test]
+async fn a_fresh_panel_for_an_unknown_tab_opens_in_the_folder_the_request_names() {
+    let home = tempfile::tempdir().unwrap();
+    let launch = tempfile::tempdir().unwrap();
+    let state = state_in(home.path());
+    let app = router(state.clone());
+
+    let (panel, cwd) = open_panel_for(&app, "t-not-listed", launch.path()).await;
+    assert_eq!(Path::new(&cwd), launch.path());
+    state.session(&panel).unwrap().force_kill();
+}
+
+/// A WSL tab and a plain default profile, with `running` the distros that run now (no test runs `wsl.exe`). The WSL
+/// profile names its distro, so nothing asks for the default one.
+#[cfg(windows)]
+fn wsl_state(home: &Path, wsl_args: &[&str], running: fn() -> Vec<String>) -> AppState {
+    common::tie_children_to_test();
+    let sleeper = Profile {
+        id: "sleeper".into(),
+        name: "Sleeper".into(),
+        command: vec![env!("CARGO_BIN_EXE_fake-agent").into(), "sleep".into()],
+        family: ShellFamily::Posix,
+        cwd: None,
+        env: Vec::new(),
+        shell_integration: true,
+        terminal_theme: None,
+        detected: true,
+    };
+    let mut command = vec![env!("CARGO_BIN_EXE_fake-agent").to_string(), "sleep".to_string()];
+    command.extend(wsl_args.iter().map(|a| a.to_string()));
+    AppState::new(
+        TOKEN.into(),
+        PORT,
+        vec![ORIGIN.into()],
+        home.to_path_buf(),
+        vec![sleeper, common::family_profile("wsl", command, ShellFamily::Wsl)],
+    )
+    .with_running_distros(running)
+}
+
+/// `dir` as a WSL tab reports it: through its drive, `/mnt/<drive>/…`.
+#[cfg(windows)]
+fn mnt_form(dir: &Path) -> String {
+    let text = dir.to_string_lossy().replace('\\', "/");
+    format!("/mnt/{}{}", text[..1].to_lowercase(), &text[2..])
+}
+
+/// Ruling 53 on #412: the panel starts on its own, so it never starts a distro. A WSL tab's directory is read only
+/// while its distro runs, and the panel then starts in the folder the request names. `/mnt/<drive>/…` names a folder
+/// that opens with no distro, which makes the stopped distro the only thing that holds the panel back.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_wsl_tabs_directory_is_not_read_while_its_distro_is_stopped() {
+    let home = tempfile::tempdir().unwrap();
+    let launch = tempfile::tempdir().unwrap();
+    let moved = tempfile::tempdir().unwrap();
+    let state = wsl_state(home.path(), &["-d", "Ubuntu"], Vec::new);
+    let app = router(state.clone());
+    let tab = open_tab_of(&app, "wsl", launch.path()).await;
+    let reported = mnt_form(moved.path());
+    state
+        .registry()
+        .report_dir(&tab, state.registry().generation(&tab).unwrap(), &reported);
+    wait_until("the tab is in its new directory", || {
+        state.registry().current_dir(&tab).as_deref() == Some(reported.as_str())
+    })
+    .await;
+
+    let (panel, cwd) = open_panel_for(&app, &tab, launch.path()).await;
+    assert_eq!(Path::new(&cwd), launch.path());
+    state.session(&panel).unwrap().force_kill();
+    state.session(&tab).unwrap().force_kill();
+}
+
+/// The same WSL tab with its distro running: the panel starts in the directory the tab is in.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_wsl_tabs_directory_is_read_while_its_distro_runs() {
+    let home = tempfile::tempdir().unwrap();
+    let launch = tempfile::tempdir().unwrap();
+    let moved = tempfile::tempdir().unwrap();
+    let state = wsl_state(home.path(), &["-d", "Ubuntu"], || vec!["ubuntu".to_string()]);
+    let app = router(state.clone());
+    let tab = open_tab_of(&app, "wsl", launch.path()).await;
+    let reported = mnt_form(moved.path());
+    state
+        .registry()
+        .report_dir(&tab, state.registry().generation(&tab).unwrap(), &reported);
+    wait_until("the tab is in its new directory", || {
+        state.registry().current_dir(&tab).as_deref() == Some(reported.as_str())
+    })
+    .await;
+
+    let (panel, cwd) = open_panel_for(&app, &tab, launch.path()).await;
+    assert_eq!(Path::new(&cwd), moved.path());
+    state.session(&panel).unwrap().force_kill();
+    state.session(&tab).unwrap().force_kill();
+}
+
+/// A WSL tab whose profile names no distro would need the default one asked, which starts it: the panel doesn't ask.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_wsl_tab_that_names_no_distro_is_never_asked_which_it_is() {
+    let home = tempfile::tempdir().unwrap();
+    let launch = tempfile::tempdir().unwrap();
+    let moved = tempfile::tempdir().unwrap();
+    let state = wsl_state(home.path(), &[], || vec!["Ubuntu".to_string()]);
+    let app = router(state.clone());
+    let tab = open_tab_of(&app, "wsl", launch.path()).await;
+    let reported = mnt_form(moved.path());
+    state
+        .registry()
+        .report_dir(&tab, state.registry().generation(&tab).unwrap(), &reported);
+    wait_until("the tab is in its new directory", || {
+        state.registry().current_dir(&tab).as_deref() == Some(reported.as_str())
+    })
+    .await;
+
+    let (panel, cwd) = open_panel_for(&app, &tab, launch.path()).await;
+    assert_eq!(Path::new(&cwd), launch.path());
     state.session(&panel).unwrap().force_kill();
     state.session(&tab).unwrap().force_kill();
 }
