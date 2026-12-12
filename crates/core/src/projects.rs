@@ -131,7 +131,7 @@ pub(crate) fn dot_git_above(dir: &Path, guard: &Guard) -> Option<PathBuf> {
 /// drive a drive-letter path names (a mapped network drive is asked by its type, which reads no share), and only then
 /// the walk of its links.
 fn followed(base: &Path, named: &str, guard: &Guard) -> Option<PathBuf> {
-    if crate::server::refused(named) {
+    if crate::server::refused(named) && !in_own_wsl_share(base, named) {
         return None;
     }
     if let [letter, b':', b'\\' | b'/', ..] = named.as_bytes()
@@ -142,6 +142,35 @@ fn followed(base: &Path, named: &str, guard: &Guard) -> Option<PathBuf> {
     }
     let path = tidy(&base.join(named));
     (!(guard.links_refused)(&path)).then_some(path)
+}
+
+/// Whether `named`, a network path a git file points at, stays on the WSL share `base` is on: the same server
+/// (`wsl.localhost` or `wsl$`) and the same distro's share, as the parsed paths read them, with nothing below the share
+/// that the guard's text check refuses (a reserved name, a colon, a NUL). Git for Windows writes such a `gitdir:` for a
+/// worktree it makes in a distro (the owner's ruling of 2026-12-12, #503). Only the plain UNC form counts: a verbatim or
+/// device spelling is not normalised as Windows normalises this one, so `..` could mean something else there. Reads
+/// the text only, and asks WSL nothing: the checkout's share is already open. False off Windows, where no path parses
+/// as UNC.
+fn in_own_wsl_share(base: &Path, named: &str) -> bool {
+    use std::path::{Component, Prefix};
+    let share = |path: &Path| match path.components().next() {
+        Some(Component::Prefix(prefix)) => match prefix.kind() {
+            Prefix::UNC(server, share) => Some((
+                server.to_str()?.to_ascii_lowercase(),
+                share.to_str()?.to_ascii_lowercase(),
+            )),
+            _ => None,
+        },
+        _ => None,
+    };
+    let path = tidy(Path::new(named));
+    let Some(target) = share(&path) else {
+        return false;
+    };
+    let below: PathBuf = path.components().skip(1).collect();
+    matches!(target.0.as_str(), "wsl.localhost" | "wsl$")
+        && share(base) == Some(target)
+        && below.to_str().is_some_and(|text| !crate::server::refused(text))
 }
 
 /// A file in or beside a git folder, read when the guard's walk lets it through.
@@ -606,11 +635,11 @@ mod tests {
         fake.asked().iter().any(|p| p.to_string_lossy().contains(text))
     }
 
-    /// A path a test names as off this PC: on the fake share `\\sharehost`, or on `H:`, the fake network drive. A fake
-    /// refuses it, so a test whose earlier check regressed still never reads it: `H:` may really be mapped here.
+    /// A path a test names as off this PC: on the fake share `\\sharehost.invalid`, or on `H:`, the fake network drive. A
+    /// fake refuses it, so a test whose earlier check regressed still never reads it: `H:` may really be mapped here.
     fn off_pc(path: &Path) -> bool {
         let text = path.to_string_lossy();
-        text.contains("sharehost") || text.to_ascii_uppercase().starts_with("H:")
+        text.contains("sharehost.invalid") || text.to_ascii_uppercase().starts_with("H:")
     }
 
     /// A junction at `link` whose target is gone, so following it finds nothing. Windows only: a junction needs no
@@ -642,7 +671,7 @@ mod tests {
         })
     }
 
-    // #503: a `.git` the file guard refuses (a junction or symlink to `\\host\share`) is no checkout: the folder keeps its
+    // #503: a `.git` the file guard refuses (a junction or symlink to `\\host.invalid\share`) is no checkout: the folder keeps its
     // own identity, and neither the climb nor HEAD goes on past it.
     #[test]
     fn a_dot_git_the_guard_refuses_is_no_checkout() {
@@ -700,9 +729,9 @@ mod tests {
     fn a_gitdir_to_a_network_path_is_never_touched() {
         let (_dir, work, _) = linked_worktree();
         for named in [
-            r"\\sharehost\share\g",
-            "//sharehost/share/g",
-            r"\\?\UNC\sharehost\share\g",
+            r"\\sharehost.invalid\share\g",
+            "//sharehost.invalid/share/g",
+            r"\\?\UNC\sharehost.invalid\share\g",
         ] {
             fs::write(work.join(".git"), format!("gitdir: {named}\n")).unwrap();
             let fake = Fake::new(&off_pc, &[]);
@@ -711,7 +740,7 @@ mod tests {
                 with_fake(&fake, |guard| read_head_with(&work, guard)).is_none(),
                 "{named}"
             );
-            assert!(!asked_about(&fake, "sharehost"), "{named}: {:?}", fake.asked());
+            assert!(!asked_about(&fake, "sharehost.invalid"), "{named}: {:?}", fake.asked());
         }
     }
 
@@ -763,10 +792,10 @@ mod tests {
             assert!(fake.asked().contains(&refused), "{}", refused.display());
         }
         // A `commondir` that names a network path: the walk is never asked about it.
-        fs::write(git.join("commondir"), r"\\sharehost\share\repo\.git").unwrap();
+        fs::write(git.join("commondir"), r"\\sharehost.invalid\share\repo\.git").unwrap();
         let fake = Fake::new(&off_pc, &[]);
         assert_eq!(with_fake(&fake, |guard| repo_root_with(&work, guard)), None);
-        assert!(!asked_about(&fake, "sharehost"), "{:?}", fake.asked());
+        assert!(!asked_about(&fake, "sharehost.invalid"), "{:?}", fake.asked());
     }
 
     // #503: HEAD is read only when the walk lets it through: it may be a link too.
@@ -844,6 +873,70 @@ mod tests {
         let fake = Fake::new(&refuses, &[]);
         assert_eq!(with_fake(&fake, |guard| repo_root_with(&work, guard)), None);
         assert!(fake.asked().contains(&common), "{:?}", fake.asked());
+    }
+
+    // #503, the owner's ruling of 2026-12-12: Git for Windows makes a worktree in a WSL distro with a `gitdir:` that names
+    // the distro's share (`//wsl.localhost/<distro>/…`, `\\wsl$\<distro>\…`). From a checkout on that share, the pointer
+    // is followed while it stays on the same server and share, as the parsed path reads them. The walk is still asked
+    // about the target; the fake answers, so no share is touched.
+    #[cfg(windows)]
+    #[test]
+    fn a_gitdir_within_the_checkouts_own_wsl_share_is_followed() {
+        let cases = [
+            (
+                r"\\wsl.localhost\Ubuntu\home\me\wt",
+                "//wsl.localhost/Ubuntu/home/me/repo/.git/worktrees/wt",
+                r"\\wsl.localhost\Ubuntu\home\me\repo\.git\worktrees\wt",
+            ),
+            (
+                r"\\wsl$\Ubuntu\home\me\wt",
+                r"\\WSL$\ubuntu\home\me\repo\.git\worktrees\wt",
+                r"\\WSL$\ubuntu\home\me\repo\.git\worktrees\wt",
+            ),
+            // `..` never climbs above a share, as Windows reads it.
+            (
+                r"\\wsl.localhost\Ubuntu\home\me\wt",
+                "//wsl.localhost/Ubuntu/../../other.invalid/s/g",
+                r"\\wsl.localhost\Ubuntu\other.invalid\s\g",
+            ),
+        ];
+        for (checkout, named, target) in cases {
+            let fake = Fake::new(&|_| false, &[]);
+            let got = with_fake(&fake, |guard| followed(Path::new(checkout), named, guard));
+            assert_eq!(got.as_deref(), Some(Path::new(target)), "{named}");
+            assert_eq!(fake.asked(), [PathBuf::from(target)], "{named}");
+        }
+    }
+
+    // #503: any other network pointer stays refused before the walk is asked: another distro, the other WSL server name,
+    // a look-alike server, a verbatim or device spelling, a real host, a checkout off the share, and a name Windows
+    // reserves below it.
+    #[cfg(windows)]
+    #[test]
+    fn a_gitdir_off_the_checkouts_own_wsl_share_is_never_walked() {
+        let on_share = r"\\wsl.localhost\Ubuntu\home\me\wt";
+        let cases = [
+            (on_share, "//wsl.localhost/Debian/home/me/repo/.git"),
+            (on_share, "//wsl$/Ubuntu/home/me/repo/.git"),
+            (on_share, "//wsl.localhost.invalid/Ubuntu/home/me/repo/.git"),
+            (on_share, r"\\?\UNC\wsl.localhost\Ubuntu\home\me\repo\.git"),
+            (on_share, r"\\.\UNC\wsl.localhost\Ubuntu\home\me\repo\.git"),
+            (on_share, r"\\sharehost.invalid\Ubuntu\home\me\repo\.git"),
+            (on_share, "//wsl.localhost/Ubuntu/home/CON/.git"),
+            (on_share, "//wsl.localhost/Ubuntu/home/me/x:stream"),
+            (on_share, "//wsl.localhost/Ubuntu/home/me/\0x"),
+            (r"C:\work\wt", "//wsl.localhost/Ubuntu/home/me/repo/.git"),
+            (
+                r"\\sharehost.invalid\Ubuntu\wt",
+                r"\\sharehost.invalid\Ubuntu\repo\.git",
+            ),
+        ];
+        for (checkout, named) in cases {
+            let fake = Fake::new(&|_| true, &[]);
+            let got = with_fake(&fake, |guard| followed(Path::new(checkout), named, guard));
+            assert_eq!(got, None, "{checkout} -> {named:?}");
+            assert!(fake.asked().is_empty(), "{named:?}: {:?}", fake.asked());
+        }
     }
 
     // #503: a submodule's `.git` file names its git folder relative to the submodule's own folder, wherever in it the

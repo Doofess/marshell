@@ -56,8 +56,6 @@ pub(crate) use attachments::drive_is_remote;
 pub(crate) use files::existing_file as local_file;
 // The Changes panel's `gitbox` reads refs and runs git with these.
 pub(crate) use files::{links_refused, refused};
-// `projects` asks it before it follows a git file's pointer to a drive-letter path (#503).
-pub(crate) use attachments::drive_is_remote;
 /// The text check of `fill`, for the command line to run before it creates a session.
 pub use fill::check_text;
 pub(crate) use ignores::{Ignores, walk_unignored};

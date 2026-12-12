@@ -416,7 +416,7 @@ mod tests {
         }
     }
 
-    // #503: a `.git` the file guard refuses (a junction or symlink to `\\host\share`) is no checkout, and the climb
+    // #503: a `.git` the file guard refuses (a junction or symlink to `\\host.invalid\share`) is no checkout, and the climb
     // stops there rather than finding a repository above; the folder itself is walked before any `.git` is looked at.
     #[test]
     fn checkout_root_is_none_where_the_guard_refuses() {
