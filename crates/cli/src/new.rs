@@ -4,7 +4,8 @@
 //! Where the core answers Copy for the prompt (Grok Build or Cursor CLI on Windows, #464), it goes to the clipboard as
 //! for `send`, and as for `send` only when a person runs it at their own console.
 //!
-//! Exit codes: 0 started (and filled or copied), 1 refused, failed, or the app is closed and wasn't started.
+//! Exit codes: 0 started (and filled or copied), 1 refused, failed, not copied for an agent (the terminal stays open),
+//! or the app is closed and wasn't started.
 
 use crate::start::ensure_running;
 use marshell_core::server::check_text;
