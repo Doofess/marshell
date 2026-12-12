@@ -509,7 +509,7 @@ async fn resume_into_a_launched_tabs_leftover_shell_needs_an_attested_prompt() {
     assert!(exited, "the harness never read as exited");
     let typist = f.state.typist_for_tests();
 
-    let off = typist.resume_live(&tab).await;
+    let off = typist.resume_live(&tab, None).await;
     let body = serde_json::json!({ "cols": 80, "rows": 24 });
     let token_resume = f
         .app
@@ -520,9 +520,9 @@ async fn resume_into_a_launched_tabs_leftover_shell_needs_an_attested_prompt() {
         .status();
     typist.set_allow_input(true).unwrap();
     let line = f.state.resume_line_for_tests(&tab).await;
-    let on = typist.resume_live(&tab).await;
+    let on = typist.resume_live(&tab, None).await;
     std::fs::remove_dir(&worked).unwrap();
-    let gone = typist.resume_live(&tab).await;
+    let gone = typist.resume_live(&tab, None).await;
     let still_exited = f.state.registry().harness_running(&tab);
     // Off again, the window restarts the tab as before.
     typist.set_allow_input(false).unwrap();
@@ -588,6 +588,79 @@ async fn resume_in_command_prompt_says_command_prompt_before_the_programs_path()
     stop(&f.state, &tab);
     assert!(exited, "the harness never read as exited");
     assert_eq!(line, Err(marshell_core::server::TypingRefusal::CommandPrompt));
+}
+
+/// #410, the owner's ruling 22: the typed Resume types only the line its bar showed. The bar reads the plan
+/// (`GET .../resume-plan`); the harness's resume command changes after that, so the line worked out at the click differs,
+/// and the click is refused with ruling 17's sentence, nothing typed. The plan as it is now passes that check.
+#[tokio::test]
+async fn the_typed_resume_refuses_a_line_that_changed_since_the_bar_showed_it() {
+    let f = fixture(vec![windows_powershell()]);
+    let agents = f._home.path().join("agents.json");
+    let mut doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&agents).unwrap()).unwrap();
+    doc["agents"][0]["continue"] = serde_json::json!(["exit", "0"]);
+    std::fs::write(&agents, doc.to_string()).unwrap();
+    let tab = create(&f, "powershell", "plan", serde_json::json!({})).await;
+    let worked = f.work.path().join("worktree");
+    std::fs::create_dir(&worked).unwrap();
+    let worked_text = worked.to_string_lossy().into_owned();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while f.state.registry().harness_running(&tab) != Some(true) {
+        assert!(Instant::now() < deadline, "the harness never ran");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    f.state.registry().report_harness(
+        &tab,
+        marshell_core::registry::HarnessReport::Running {
+            agent: "stand-in",
+            session_id: None,
+            dir: Some(&worked_text),
+        },
+    );
+    let (_, exited) = follow(&f.state, &tab, Duration::from_secs(20)).await;
+    let typist = f.state.typist_for_tests();
+    typist.set_allow_input(true).unwrap();
+    let res = f
+        .app
+        .clone()
+        .oneshot(api("GET", &format!("/v1/sessions/{tab}/resume-plan"), None))
+        .await
+        .unwrap();
+    let status = res.status();
+    let bar = json_of(res).await;
+    // The harness's resume command changes once the bar has shown its line.
+    doc["agents"][0]["continue"] = serde_json::json!(["exit", "1"]);
+    std::fs::write(&agents, doc.to_string()).unwrap();
+    let shown: marshell_protocol::api::ResumePlan = serde_json::from_value(bar.clone()).unwrap();
+    let changed = typist.resume_live(&tab, Some(shown)).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let text = screen(&f.state, &tab);
+    let res = f
+        .app
+        .clone()
+        .oneshot(api("GET", &format!("/v1/sessions/{tab}/resume-plan"), None))
+        .await
+        .unwrap();
+    let now: marshell_protocol::api::ResumePlan = serde_json::from_value(json_of(res).await).unwrap();
+    let current = typist.resume_live(&tab, Some(now)).await;
+    stop(&f.state, &tab);
+    assert!(exited, "the harness never read as exited");
+    assert_eq!(status, StatusCode::OK, "{bar}");
+    assert_eq!(bar["start"]["kind"], "types", "{bar}");
+    assert!(
+        bar["start"]["line"].as_str().is_some_and(|l| l.contains("'exit' '0'")),
+        "{bar}"
+    );
+    assert_eq!(changed, Err(marshell_core::server::TypingRefusal::PlanChanged));
+    assert_eq!(
+        changed.unwrap_err().text(),
+        "The Resume command changed. Check the bar and try again."
+    );
+    assert_ne!(current, Err(marshell_core::server::TypingRefusal::PlanChanged));
+    assert!(
+        !text.contains("Set-Location"),
+        "a refused Resume typed its line: {text}"
+    );
 }
 
 /// #450, the owner-level criterion: Resume types its line into the shell a supported harness left behind, after a
@@ -665,7 +738,7 @@ async fn resume_types_its_line_into_the_powershell_a_harness_left_after_the_pers
         tokio::time::sleep(Duration::from_millis(500)).await;
         session.write_input(b"\x1b[O".to_vec());
         session.write_input(b"\x1b[I".to_vec());
-        let resumed = typist.resume_live(&tab).await;
+        let resumed = typist.resume_live(&tab, None).await;
         let deadline = Instant::now() + Duration::from_secs(20);
         while resumed.is_ok() && !screen(&f.state, &tab).contains("it's a ") && Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -712,7 +785,7 @@ async fn resume_into_a_shell_whose_harness_never_reported_its_folder_is_refused(
     let typist = f.state.typist_for_tests();
     typist.set_allow_input(true).unwrap();
     let line = f.state.resume_line_for_tests(&tab).await;
-    let resumed = typist.resume_live(&tab).await;
+    let resumed = typist.resume_live(&tab, None).await;
     stop(&f.state, &tab);
     assert!(
         matches!(line, Err(marshell_core::server::TypingRefusal::Folder(_))),

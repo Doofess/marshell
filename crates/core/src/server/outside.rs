@@ -349,14 +349,16 @@ pub async fn history_resume_command(
 }
 
 /// Runs the resume in a new console window: the profile's shell runs the agent and stays open after it. The profile's
-/// own variables are all it gets (a preset never reaches here), and none of Marshell's session markers.
+/// own variables are all it gets (a preset never reaches here), and none of Marshell's session markers. It runs the
+/// command Resume runs (#410, the owner's ruling 23): Codex is told the conversation's folder with `-C`, which
+/// `resolve_with` leaves out on Command Prompt (ruling 49), as Resume's start does.
 async fn open(st: &AppState, plan: Plan) -> Response {
     let run = match resolve_with(
         st,
         plan.profile_id.as_deref(),
         Some(&plan.agent),
         None,
-        plan.resume.target(),
+        plan.resume.target_in(&plan.cwd),
         plan.mode,
         None,
         false,

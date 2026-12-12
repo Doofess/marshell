@@ -44,6 +44,11 @@ fn sleeper() -> Profile {
 }
 
 fn state(home: &Path) -> AppState {
+    state_with(home, vec![sleeper()])
+}
+
+/// `state`, with `profiles` for its shells.
+fn state_with(home: &Path, profiles: Vec<Profile>) -> AppState {
     // An agent with no continue flag and one with a continue flag, as a person's own agents.json can hold.
     let own = json!({
         "id": "no-resume", "name": "No Resume", "cli": "No Resume", "mark": "copilot", "commands": ["no-resume"],
@@ -58,19 +63,13 @@ fn state(home: &Path) -> AppState {
         json!({"version": 1, "agents": [own, continues]}).to_string(),
     )
     .unwrap();
-    AppState::new(
-        TOKEN.into(),
-        PORT,
-        vec![ORIGIN.into()],
-        home.to_path_buf(),
-        vec![sleeper()],
-    )
-    .with_agent_check(|_| true)
-    .with_agent_path(on_path)
-    .with_codex_version(Some("9.9.9".into()))
-    .with_deepseek_key(key)
-    .with_tab_path(|| Some(TAB_PATH.into()))
-    .with_console(record_console)
+    AppState::new(TOKEN.into(), PORT, vec![ORIGIN.into()], home.to_path_buf(), profiles)
+        .with_agent_check(|_| true)
+        .with_agent_path(on_path)
+        .with_codex_version(Some("9.9.9".into()))
+        .with_deepseek_key(key)
+        .with_tab_path(|| Some(TAB_PATH.into()))
+        .with_console(record_console)
 }
 
 /// Stands in for the console window: writes the command it would run to `opened.txt` in its folder, and the
@@ -536,6 +535,8 @@ async fn post_json(app: &axum::Router, path: &str, body: Value) -> (StatusCode, 
 }
 
 /// A tab on this Codex starts with `--no-daemon`; the console opened outside is the person's own, so it does not.
+/// Otherwise it runs the command Resume runs (#410, the owner's ruling 23): Codex is told its conversation's folder with
+/// `-C`, so its "Working directory" picker never appears (ruling 49).
 #[tokio::test]
 async fn open_outside_runs_codex_without_no_daemon() {
     let home = tempfile::tempdir().unwrap();
@@ -550,8 +551,44 @@ async fn open_outside_runs_codex_without_no_daemon() {
     let (status, body) = post(&app, &format!("/v1/sessions/{tab}/open-outside")).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
     let argv = std::fs::read_to_string(work.path().join("opened.txt")).unwrap();
-    assert!(argv.contains("codex resume cdx-2"), "{argv}");
+    assert!(
+        argv.contains(&format!("codex resume -C '{}' cdx-2", work.path().display())),
+        "{argv}"
+    );
     assert!(!argv.contains("--no-daemon"), "{argv}");
+}
+
+/// #410, the owner's ruling 23: on Command Prompt, which can't pass a folder that needs quoting, the console runs Codex
+/// by its conversation's id alone, as Resume does there (ruling 49), in the conversation's folder.
+#[tokio::test]
+async fn open_outside_on_command_prompt_never_tells_codex_its_folder() {
+    let home = tempfile::tempdir().unwrap();
+    let base = tempfile::tempdir().unwrap();
+    let work = base.path().join("my project");
+    std::fs::create_dir(&work).unwrap();
+    let cmd = Profile {
+        id: "cmd".into(),
+        name: "Command Prompt".into(),
+        family: ShellFamily::Cmd,
+        ..sleeper()
+    };
+    let st = state_with(home.path(), vec![cmd]);
+    let app = router(st.clone());
+    let body = json!({"cols": 80, "rows": 24, "profile_id": "cmd", "cwd": work.to_string_lossy(), "agent": "codex"});
+    let (status, text) = send(&app, api("POST", "/v1/sessions", Some(body))).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let tab = serde_json::from_str::<Value>(&text).unwrap()["tab_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let rollout = work.join("rollout-2026-01-01T00-00-00-cdx-3.jsonl");
+    note(&st, "codex", &tab, "cdx-3", &rollout, &work, true);
+    end_tab(&st, &tab).await;
+    let (status, body) = post(&app, &format!("/v1/sessions/{tab}/open-outside")).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let argv = std::fs::read_to_string(work.join("opened.txt")).unwrap();
+    assert!(argv.contains("codex resume cdx-3"), "{argv}");
+    assert!(!argv.contains("-C"), "{argv}");
 }
 
 /// A tab opened outside leaves its console to hold the conversation: opening again, a tab Resume, a Restart and a

@@ -33,7 +33,9 @@
 
 use super::AppState;
 use crate::pty::{InputRefusal, OwnStart, PromptReading, Session, Spent};
-use marshell_protocol::api::{InputFeature, LiveState, SessionInfo, SessionState, ShellFamily, TypedNotice};
+use marshell_protocol::api::{
+    InputFeature, LiveState, ResumePlan, SessionInfo, SessionState, ShellFamily, TypedNotice,
+};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -116,6 +118,8 @@ pub enum Refusal {
     /// Resume has no folder to type its line for (the owner's ruling 17): the harness never reported where it worked,
     /// or that folder can't be gone to. The reason.
     Folder(String),
+    /// The line worked out at the click differs from the plan the Resume bar showed (#410, the owner's ruling 22).
+    PlanChanged,
 }
 
 impl Refusal {
@@ -167,6 +171,7 @@ impl Refusal {
             Refusal::Starting => "It is already starting.".into(),
             Refusal::NotLive => "Its harness still runs, or its shell has ended.".into(),
             Refusal::NoCommand(reason) | Refusal::Folder(reason) => reason.clone(),
+            Refusal::PlanChanged => super::sessions::PLAN_CHANGED.into(),
         }
     }
 
@@ -514,8 +519,10 @@ impl Typist {
     }
 
     /// Resume (b) on a live tab whose launched harness has exited: types the command "Copy resume command" builds at
-    /// the shell's prompt. `Refusal::Off` when the toggle is off: the window then restarts the tab as before.
-    pub async fn resume_live(&self, tab: &str) -> Result<(), Refusal> {
+    /// the shell's prompt. `Refusal::Off` when the toggle is off: the window then restarts the tab as before. `shown` is
+    /// what the tab's Resume bar showed (`GET .../resume-plan`): the line is worked out again, and a plan that differs
+    /// is refused, nothing typed (#410, the owner's rulings 17 and 22). Without it the line is typed as it is now.
+    pub async fn resume_live(&self, tab: &str, shown: Option<ResumePlan>) -> Result<(), Refusal> {
         let st = self.0.clone();
         if !crate::settings::allows_input(&st.0.settings.lock().unwrap()) {
             return Err(Refusal::Off);
@@ -527,6 +534,10 @@ impl Typist {
         // A Restart or a Resume that starts the tab meanwhile would put a new process under the line.
         let _claim = st.claim_start(tab).ok_or(Refusal::Starting)?;
         let line = resume_line(&st, &info).await?;
+        // The line typed is only the one the bar showed (the owner's ruling 22).
+        if shown.is_some_and(|shown| shown != typed(&info, line.clone())) {
+            return Err(Refusal::PlanChanged);
+        }
         let tab = tab.to_string();
         tokio::task::spawn_blocking(move || type_line(&st, &tab, InputFeature::ResumeHarness, &line))
             .await
@@ -537,25 +548,27 @@ impl Typist {
 /// The plan the Resume bar shows for the live tab `info` (`resume_plan::resume_plan`, #410): the line Resume (b) types,
 /// while "Allow Marshell to Input" is on and the tab's launched harness has returned to its shell; else why Resume has
 /// nothing to start. The line is built as `resume_live` builds it, so the bar shows what is typed.
-pub(super) async fn typed_plan(
-    st: &AppState,
-    info: &SessionInfo,
-) -> Result<marshell_protocol::api::ResumePlan, String> {
-    use marshell_protocol::api::{ResumePlan, ResumeStart};
+pub(super) async fn typed_plan(st: &AppState, info: &SessionInfo) -> Result<ResumePlan, String> {
     let allows = crate::settings::allows_input(&st.0.settings.lock().unwrap());
     if !allows || st.registry().harness_running(&info.tab_id) != Some(false) {
         return Err("It is already running.".into());
     }
     let line = resume_line(st, info).await.map_err(|refusal| refusal.text())?;
-    Ok(ResumePlan {
-        start: ResumeStart::Types {
+    Ok(typed(info, line))
+}
+
+/// The plan of Resume (b) typing `line` into the live tab `info`: what the bar shows (`typed_plan`), and what a click's
+/// `shown` is held to (`Typist::resume_live`).
+fn typed(info: &SessionInfo, line: String) -> ResumePlan {
+    ResumePlan {
+        start: marshell_protocol::api::ResumeStart::Types {
             harness: info.agent.clone().unwrap_or_default(),
             line,
         },
         directory: None,
         gone: None,
         note: None,
-    })
+    }
 }
 
 /// Why Resume (b) has no folder when the harness never reported one.
