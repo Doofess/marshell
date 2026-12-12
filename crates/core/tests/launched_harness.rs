@@ -777,6 +777,138 @@ async fn the_plan_of_a_live_tab_with_input_off_is_the_restart() {
     );
 }
 
+/// The bar's plan for `tab` (`GET .../resume-plan`): its status and its answer.
+async fn bar_plan(f: &Fixture, tab: &str) -> (StatusCode, serde_json::Value) {
+    let res = f
+        .app
+        .clone()
+        .oneshot(api("GET", &format!("/v1/sessions/{tab}/resume-plan"), None))
+        .await
+        .unwrap();
+    (res.status(), json_of(res).await)
+}
+
+/// `POST .../restart` with `body`: its status and its answer, as JSON, or as text when it isn't.
+async fn restart_with(f: &Fixture, tab: &str, body: serde_json::Value) -> (StatusCode, serde_json::Value) {
+    let res = f
+        .app
+        .clone()
+        .oneshot(api("POST", &format!("/v1/sessions/{tab}/restart"), Some(body)))
+        .await
+        .unwrap();
+    let status = res.status();
+    let bytes = axum::body::to_bytes(res.into_body(), 64 * 1024).await.unwrap();
+    let answer = serde_json::from_slice(&bytes)
+        .unwrap_or_else(|_| serde_json::Value::String(String::from_utf8_lossy(&bytes).into_owned()));
+    (status, answer)
+}
+
+/// #410, the owner's rulings 17 and 36: Resume's Restart of a live tab whose launched harness exited (Allow Marshell to
+/// Input off) starts only what the bar showed. The bar reads the plan; the harness's resume command changes after that,
+/// so the Restart worked out at the click differs, and the click is refused with ruling 17's sentence, nothing
+/// restarted. The plan as it is now restarts the tab.
+#[tokio::test]
+async fn the_restart_click_refuses_a_restart_that_changed_since_the_bar_showed_it() {
+    let f = fixture(vec![cmd()]);
+    let agents = f._home.path().join("agents.json");
+    let mut doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&agents).unwrap()).unwrap();
+    doc["agents"][0]["continue"] = serde_json::json!(["exit", "0"]);
+    std::fs::write(&agents, doc.to_string()).unwrap();
+    let tab = create(&f, "cmd", "plan", serde_json::json!({})).await;
+    let (_, exited) = follow(&f.state, &tab, Duration::from_secs(20)).await;
+    let (status, bar) = bar_plan(&f, &tab).await;
+    // The harness's resume command changes once the bar has shown it.
+    doc["agents"][0]["continue"] = serde_json::json!(["cwd"]);
+    std::fs::write(&agents, doc.to_string()).unwrap();
+    let send =
+        |shown: &serde_json::Value| serde_json::json!({ "mode": "plan", "cols": 80, "rows": 24, "shown": shown });
+    let (changed_status, changed) = restart_with(&f, &tab, send(&bar)).await;
+    let untouched = f.state.registry().harness_running(&tab);
+    let (_, now) = bar_plan(&f, &tab).await;
+    let (now_status, started) = restart_with(&f, &tab, send(&now)).await;
+    stop(&f.state, &tab);
+    assert!(exited, "the harness never read as exited");
+    assert_eq!(status, StatusCode::OK, "{bar}");
+    assert_eq!(bar["start"]["kind"], "harness", "{bar}");
+    assert_eq!(changed_status, StatusCode::CONFLICT, "{changed}");
+    assert_eq!(
+        changed["reason"], "The Resume command changed. Check the bar and try again.",
+        "{changed}"
+    );
+    assert_eq!(untouched, Some(false), "a refused Restart started nothing");
+    assert_ne!(now, bar, "the plan shows the new command");
+    assert_eq!(now_status, StatusCode::OK, "{now}: {started}");
+}
+
+/// #410, ruling 36 for a tab launched with no mode: the bar's plan carries the mode its Restart is sent with, none
+/// here, so the click restarts the command the bar showed, with no mode's flags added. (Before, the Restart needed a
+/// mode, and any mode sent changed the command.) A tab launched in a mode carries that mode.
+#[tokio::test]
+async fn the_restart_plan_carries_the_mode_its_click_sends_none_for_a_tab_with_no_mode() {
+    let f = fixture(vec![cmd()]);
+    let agents = f._home.path().join("agents.json");
+    let mut doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&agents).unwrap()).unwrap();
+    doc["agents"][0]["continue"] = serde_json::json!(["exit", "0"]);
+    std::fs::write(&agents, doc.to_string()).unwrap();
+    let plain = create(&f, "cmd", "plan", serde_json::json!({ "mode": null })).await;
+    let moded = create(&f, "cmd", "plan", serde_json::json!({})).await;
+    let (_, plain_exited) = follow(&f.state, &plain, Duration::from_secs(20)).await;
+    let (_, moded_exited) = follow(&f.state, &moded, Duration::from_secs(20)).await;
+    let (status, bar) = bar_plan(&f, &plain).await;
+    let (_, moded_bar) = bar_plan(&f, &moded).await;
+    let send = serde_json::json!({ "cols": 80, "rows": 24, "shown": bar });
+    let (clicked, started) = restart_with(&f, &plain, send).await;
+    let after = row(&f.app, &plain).await;
+    stop(&f.state, &plain);
+    stop(&f.state, &moded);
+    assert!(plain_exited && moded_exited, "a harness never read as exited");
+    assert_eq!(status, StatusCode::OK, "{bar}");
+    assert_eq!(bar["start"]["kind"], "harness", "{bar}");
+    assert!(bar["start"]["mode"].is_null(), "{bar}");
+    assert_eq!(moded_bar["start"]["mode"], "plan", "{moded_bar}");
+    assert_eq!(clicked, StatusCode::OK, "{started}");
+    assert!(after["mode"].is_null(), "{after}");
+}
+
+/// #410, ruling 36 beside the Restart's own check: the live tab's launch directory, where a Restart starts, is gone. The
+/// bar shows the refusal the Restart click gives, never a restart the click then refuses.
+#[tokio::test]
+async fn the_restart_plan_of_a_tab_whose_launch_directory_is_gone_is_the_clicks_refusal() {
+    let f = fixture(vec![cmd()]);
+    let agents = f._home.path().join("agents.json");
+    let mut doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&agents).unwrap()).unwrap();
+    doc["agents"][0]["continue"] = serde_json::json!(["exit", "0"]);
+    std::fs::write(&agents, doc.to_string()).unwrap();
+    let launch = f.work.path().join("launch");
+    std::fs::create_dir(&launch).unwrap();
+    let tab = create(
+        &f,
+        "cmd",
+        "plan",
+        serde_json::json!({ "cwd": launch.to_string_lossy() }),
+    )
+    .await;
+    let (_, exited) = follow(&f.state, &tab, Duration::from_secs(20)).await;
+    // The shell left behind moves out, so its launch directory can go.
+    let away = format!("cd /d \"{}\"\r", f.work.path().display());
+    f.state.session(&tab).unwrap().write_input(away.into_bytes());
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while std::fs::remove_dir(&launch).is_err() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let (status, bar) = bar_plan(&f, &tab).await;
+    let (clicked, refusal) =
+        restart_with(&f, &tab, serde_json::json!({ "mode": "plan", "cols": 80, "rows": 24 })).await;
+    stop(&f.state, &tab);
+    let gone = format!("Its folder no longer exists: {}", launch.display());
+    assert!(exited, "the harness never read as exited");
+    assert!(!launch.exists(), "the launch directory never went");
+    assert_eq!(clicked, StatusCode::CONFLICT, "{refusal}");
+    assert_eq!(refusal["reason"], gone.as_str(), "{refusal}");
+    assert_eq!(status, StatusCode::CONFLICT, "{bar}");
+    assert_eq!(bar["reason"], gone.as_str(), "{bar}");
+}
+
 /// #450, the owner-level criterion: Resume types its line into the shell a supported harness left behind, after a
 /// session in which the person typed into the harness, in Windows PowerShell 5.1 and PowerShell 7 (WSL bash comes with
 /// #450's bash stage). The harness is the stand-in, launched in a tab started with "Allow Marshell to Input" on: in Plan

@@ -216,11 +216,29 @@ fn look(st: &AppState, info: &SessionInfo, text: &str, exact: bool, ask: Ask) ->
         return Checked::Open(PathBuf::from(text));
     }
     let checked = check(st, info, text, exact);
-    if quiet(st, info, text, Ask::IfRunning) {
-        let gone = matches!(checked, Checked::Unusable(Unusable::Gone(_)));
-        remember_gone(st, info, text, gone);
-    }
+    found_by_click(st, info, text, matches!(checked, Checked::Unusable(Unusable::Gone(_))));
     checked
+}
+
+/// Keeps what a click found of the tab's directory `dir`, gone or there, when it is one the bar can't read (`quiet`),
+/// for the tab's next bar (the owner's ruling 33). Resume's click, its typed line and its Restart all keep it.
+pub(super) fn found_by_click(st: &AppState, info: &SessionInfo, dir: &str, gone: bool) {
+    if !dir.is_empty() && quiet(st, info, dir, Ask::IfRunning) {
+        remember_gone(st, info, dir, gone);
+    }
+}
+
+/// Whether the tab's launch directory, where a Restart starts, is gone, as what only shows the plan may tell: one the
+/// bar can't read (`quiet`) only when a click found it gone (the owner's rulings 33 and 38). Blocking: it touches the
+/// disk.
+pub(super) fn launch_gone_quietly(st: &AppState, info: &SessionInfo) -> bool {
+    if info.cwd.is_empty() {
+        return false;
+    }
+    if quiet(st, info, &info.cwd, Ask::IfRunning) {
+        return found_gone(st, info, &info.cwd);
+    }
+    super::sessions::launch_gone(info)
 }
 
 /// Where a start that wants the recorded directory `wanted` goes (`exact` as `check` takes it): there, when it can be
@@ -460,7 +478,8 @@ pub(super) fn pick(st: &AppState, info: &SessionInfo, ask: Ask) -> Result<Pick, 
 /// Whether `dir` shows as recorded, unchecked: what only shows the command (`Ask::IfRunning`) never reads a WSL
 /// distro's share nor asks WSL (ruling 1 of issuecomment-7624903659 on #437), so a directory on a share, or any
 /// directory of a WSL tab, is shown as it was recorded, and the click (`Ask::Distro`) checks it before anything starts.
-fn quiet(st: &AppState, info: &SessionInfo, dir: &str, ask: Ask) -> bool {
+/// The typed line's bar (`typing::resume_line`) asks it too.
+pub(super) fn quiet(st: &AppState, info: &SessionInfo, dir: &str, ask: Ask) -> bool {
     let wsl_tab = || {
         st.profiles_snapshot()
             .profiles
@@ -471,7 +490,7 @@ fn quiet(st: &AppState, info: &SessionInfo, dir: &str, ask: Ask) -> bool {
 }
 
 /// Whether a click found the tab's directory `dir` gone where the bar can't look (`remember_gone`).
-fn found_gone(st: &AppState, info: &SessionInfo, dir: &str) -> bool {
+pub(super) fn found_gone(st: &AppState, info: &SessionInfo, dir: &str) -> bool {
     st.0.resume_gone
         .lock()
         .unwrap()
@@ -517,15 +536,13 @@ pub(super) async fn resolve_plan(
 ) -> Result<super::sessions::Resolved, (axum::http::StatusCode, String)> {
     let agent = plan.agent();
     let launched = agent.is_some() && agent == info.agent.as_deref();
-    let mode = agent
-        .and_then(|agent| super::sessions::launch_mode(info.elevated, Some(agent), info.mode.filter(|_| launched)));
     super::sessions::resolve_with(
         st,
         Some(&info.profile_id),
         agent,
         None,
         plan.target(),
-        mode,
+        mode_of(info, plan),
         info.preset.as_deref().filter(|_| launched),
         true,
         info.elevated,
@@ -533,19 +550,38 @@ pub(super) async fn resolve_plan(
     .await
 }
 
-/// What the bar shows for `plan`, started as `run`: the one the route answers and the click compares with what the bar
-/// showed (the owner's ruling 17).
-pub(super) fn shown(plan: &Plan, run: &super::sessions::Resolved) -> marshell_protocol::api::ResumePlan {
-    use marshell_protocol::api::{ResumeForm, ResumePlan, ResumeStart};
+/// The mode `plan` starts the stopped tab `info`'s harness in: the one the tab was launched with when it is the
+/// launched one (Manual for an administrator agent), else none.
+fn mode_of(info: &SessionInfo, plan: &Plan) -> Option<marshell_protocol::api::SessionMode> {
+    let agent = plan.agent();
+    let launched = agent.is_some() && agent == info.agent.as_deref();
+    agent.and_then(|agent| super::sessions::launch_mode(info.elevated, Some(agent), info.mode.filter(|_| launched)))
+}
+
+/// How a Resume of `session` picks up its conversation, as the bar says it.
+fn form_of(session: &Resume) -> marshell_protocol::api::ResumeForm {
+    use marshell_protocol::api::ResumeForm;
+    match session {
+        Resume::Session(_) => ResumeForm::ById,
+        Resume::Last => ResumeForm::ContinueLast,
+        Resume::Fresh => ResumeForm::Fresh,
+    }
+}
+
+/// What the bar shows for `plan` on the stopped tab `info`, started as `run`: the one the route answers and the click
+/// compares with what the bar showed (the owner's ruling 17).
+pub(super) fn shown(
+    info: &SessionInfo,
+    plan: &Plan,
+    run: &super::sessions::Resolved,
+) -> marshell_protocol::api::ResumePlan {
+    use marshell_protocol::api::{ResumePlan, ResumeStart};
     let start = match (&plan.starts, run.bare_command()) {
         (Starts::Harness { agent, resume }, Some(command)) => ResumeStart::Harness {
             harness: agent.clone(),
             command: command.to_string(),
-            form: match resume {
-                Resume::Session(_) => ResumeForm::ById,
-                Resume::Last => ResumeForm::ContinueLast,
-                Resume::Fresh => ResumeForm::Fresh,
-            },
+            form: form_of(resume),
+            mode: mode_of(info, plan),
         },
         _ => ResumeStart::Shell {
             profile: run.profile_name.clone(),
@@ -557,6 +593,38 @@ pub(super) fn shown(plan: &Plan, run: &super::sessions::Resolved) -> marshell_pr
         gone: plan.gone.clone(),
         note: plan.note.clone(),
     }
+}
+
+/// What the bar says first when Resume restarts a live tab (the owner's ruling 36).
+const RESTARTS: &str = "Allow Marshell to Input is off, so Resume restarts the tab with this command.";
+
+/// What the bar shows for Resume's Restart of the live tab `info` (the owner's ruling 36), started as `run`: `agent`
+/// again with `session` in `mode`, in the launch directory, where a Restart starts. The bar's plan
+/// (`typing::typed_plan`) and the Restart click (`sessions::restart_as`), which compares it with what the bar showed
+/// (ruling 17), both build it here. The mode is the one the window sends with the click.
+pub(super) fn restarted(
+    info: &SessionInfo,
+    agent: &str,
+    session: &Resume,
+    mode: Option<marshell_protocol::api::SessionMode>,
+    run: &super::sessions::Resolved,
+) -> Result<marshell_protocol::api::ResumePlan, String> {
+    use marshell_protocol::api::{ResumePlan, ResumeStart};
+    let command = run
+        .bare_command()
+        .ok_or_else(|| "A plain terminal has no resume command.".to_string())?
+        .to_string();
+    Ok(ResumePlan {
+        start: ResumeStart::Harness {
+            harness: agent.to_string(),
+            command,
+            form: form_of(session),
+            mode,
+        },
+        directory: Some(info.cwd.clone()).filter(|cwd| !cwd.is_empty()),
+        gone: None,
+        note: Some(RESTARTS.into()),
+    })
 }
 
 /// `GET /v1/sessions/{tab}/resume-plan`: what Resume on the tab will run, for the bar to show before the click. A WSL
@@ -585,7 +653,7 @@ pub async fn resume_plan(
         Err(reason) => return super::sessions::cannot_resume(reason),
     };
     match resolve_plan(&st, &info, &plan).await {
-        Ok(run) => axum::Json(shown(&plan, &run)).into_response(),
+        Ok(run) => axum::Json(shown(&info, &plan, &run)).into_response(),
         Err(err) => err.into_response(),
     }
 }

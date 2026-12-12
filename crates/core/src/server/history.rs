@@ -588,6 +588,19 @@ pub(super) async fn folder_refusal(
     folder: &str,
     action: &str,
 ) -> Option<String> {
+    folder_check(st, profile_id, folder, action)
+        .await
+        .map(|(_, sentence)| sentence)
+}
+
+/// `folder_refusal`, and whether the refusal is that the folder is gone (the typed Resume keeps that for the tab's
+/// next bar, the owner's ruling 33 on #410).
+pub(super) async fn folder_check(
+    st: &AppState,
+    profile_id: Option<&str>,
+    folder: &str,
+    action: &str,
+) -> Option<(bool, String)> {
     use super::place::{Place, Why, place_of};
     if folder.is_empty() {
         return None;
@@ -605,18 +618,19 @@ pub(super) async fn folder_refusal(
         // The tab starts in `folder` as it was reported, so the place opens only when it is that folder: a Git Bash or
         // Linux spelling that maps to another one is not where the tab would start.
         Place::Open { dir, .. } if dir == std::path::Path::new(folder) => None,
-        Place::Open { .. } => Some(
+        Place::Open { .. } => Some((
+            false,
             Place::Unopenable {
                 shown: folder.to_string(),
                 why: Why::NotHere,
             }
             .sentence(action),
-        ),
+        )),
         Place::Unopenable {
             why: Why::Gone | Why::GoneWithLaunch,
             ..
-        } => Some(format!("Its folder no longer exists: {folder}")),
-        other => Some(other.sentence(action)),
+        } => Some((true, super::sessions::folder_gone(folder))),
+        other => Some((false, other.sentence(action))),
     }
 }
 

@@ -1549,15 +1549,15 @@ pub(super) fn cannot_resume(reason: impl Into<String>) -> Response {
     (StatusCode::CONFLICT, Json(ResumeError { reason: reason.into() })).into_response()
 }
 
-/// Why the tab's profile or folder rules out starting it again (Restart and "Open in system terminal"), if they do.
-pub(super) fn cannot_start_again(st: &AppState, info: &SessionInfo) -> Option<String> {
-    if let Some(reason) = profile_removed(st, info) {
-        return Some(reason);
-    }
-    if !info.cwd.is_empty() && !std::path::Path::new(&info.cwd).is_dir() {
-        return Some(format!("Its folder no longer exists: {}", info.cwd));
-    }
-    None
+/// Whether the tab's launch directory, where a Restart starts, no longer exists (`restart_as` asks it after
+/// `profile_removed`). Blocking: it touches the disk, and a WSL distro's share for a directory on one.
+pub(super) fn launch_gone(info: &SessionInfo) -> bool {
+    !info.cwd.is_empty() && !std::path::Path::new(&info.cwd).is_dir()
+}
+
+/// The sentence when the tab's launch directory `cwd` no longer exists.
+pub(super) fn folder_gone(cwd: &str) -> String {
+    format!("Its folder no longer exists: {cwd}")
 }
 
 /// Why the tab can't start again because its shell profile was removed, if it was. Resume asks this alone, and its plan
@@ -1875,7 +1875,7 @@ pub(super) async fn resume_as(
     if req
         .shown
         .as_ref()
-        .is_some_and(|shown| *shown != super::resume_plan::shown(&plan, &run))
+        .is_some_and(|shown| *shown != super::resume_plan::shown(&info, &plan, &run))
     {
         return Err(Refusal::reason(PLAN_CHANGED));
     }
@@ -1984,6 +1984,17 @@ pub async fn restart(State(st): State<AppState>, Path(tab): Path<String>, Json(r
     }
 }
 
+/// The mode a Restart of the tab `info` starts in, asked for `requested`: none for a recognised harness, whose bar's is
+/// dropped as it starts again as its plain command; else the one asked, and none when none is, as the tab was launched
+/// with none; but an administrator agent asked for none starts in Manual (slice 6j2 decision 2). Resume's Restart plan
+/// (`typing::restart_plan`) asks it for the tab's own mode.
+pub(super) fn restart_mode(info: &SessionInfo, requested: Option<SessionMode>) -> Option<SessionMode> {
+    if recognised(info.agent.as_deref()).is_some() {
+        return None;
+    }
+    requested.or_else(|| (info.elevated && info.agent.is_some()).then_some(SessionMode::Manual))
+}
+
 pub(super) async fn restart_as(
     st: &AppState,
     tab: String,
@@ -2001,14 +2012,19 @@ pub(super) async fn restart_as(
     let Some(_claim) = st.claim_start(&tab) else {
         return Err(Refusal::reason("It is already starting."));
     };
-    if let Some(reason) = cannot_start_again(st, &info) {
+    if let Some(reason) = profile_removed(st, &info) {
         return Err(Refusal::reason(reason));
+    }
+    let gone = launch_gone(&info);
+    // What it found of a launch directory the bar can't read is kept for the tab's next bar (the owner's ruling 33).
+    super::resume_plan::found_by_click(st, &info, &info.cwd, gone);
+    if gone {
+        return Err(Refusal::reason(folder_gone(&info.cwd)));
     }
     let session = resume_session_blocking(st, Ask::Distro, &tab, info.agent.as_deref())
         .await
         .map_err(Refusal::reason)?;
-    // A recognised harness has no mode: the bar's is dropped and it starts again as its plain command.
-    let mode = recognised(info.agent.as_deref()).map_or(Some(req.mode), |_| None);
+    let mode = restart_mode(&info, req.mode);
     let run = resolve_with(
         st,
         Some(&info.profile_id),
@@ -2021,6 +2037,12 @@ pub(super) async fn restart_as(
         info.elevated,
     )
     .await?;
+    // Resume's Restart starts only what its bar showed (the owner's rulings 17 and 36).
+    if let (Some(shown), Some(agent)) = (&req.shown, info.agent.as_deref())
+        && super::resume_plan::restarted(&info, agent, &session, mode, &run).as_ref() != Ok(shown)
+    {
+        return Err(Refusal::reason(PLAN_CHANGED));
+    }
     check_agent_installed(st, &run, info.agent.as_deref()).map_err(|(_, message)| Refusal::reason(message))?;
     let folder = start_folder(&run, Some(info.cwd.clone()), None);
     if super::outside::in_console(st, info.agent.as_deref(), &session, &folder) {

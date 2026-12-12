@@ -836,9 +836,10 @@ mod tests {
         use crate::history::follow::fake;
         let (st, _home, _work) = ended_tab_on_a_share("restart-route", none_runs);
         let req = marshell_protocol::api::RestartRequest {
-            mode: SessionMode::Manual,
+            mode: Some(SessionMode::Manual),
             cols: 80,
             rows: 24,
+            shown: None,
         };
         let refusal = match crate::server::sessions::restart_as(&st, "t1".into(), req, false).await {
             Ok(_) => panic!("Restart started the tab"),
@@ -879,9 +880,10 @@ mod tests {
             Err(refusal) => assert_eq!(refusal.into_text(), LATE),
         }
         let req = marshell_protocol::api::RestartRequest {
-            mode: SessionMode::Manual,
+            mode: Some(SessionMode::Manual),
             cols: 80,
             rows: 24,
+            shown: None,
         };
         match crate::server::sessions::restart_as(&st, "t1".into(), req, false).await {
             Ok(_) => panic!("Restart started the tab"),
@@ -973,9 +975,10 @@ mod tests {
             Err(refusal) => assert_eq!(refusal.into_text(), ON_A_SHARE),
         }
         let req = marshell_protocol::api::RestartRequest {
-            mode: SessionMode::Manual,
+            mode: Some(SessionMode::Manual),
             cols: 80,
             rows: 24,
+            shown: None,
         };
         match crate::server::sessions::restart_as(&st, "t1".into(), req, false).await {
             Ok(_) => panic!("Restart started the tab"),

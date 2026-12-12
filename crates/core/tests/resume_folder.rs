@@ -1113,87 +1113,106 @@ async fn a_gone_launch_directory_the_bar_cant_read_is_remembered_too() {
 
 /// The owner's ruling 35 on #410: in a shell tab, a recorded conversation whose file is gone (a Codex rollout, a Claude
 /// Code transcript Marshell holds no copy of, an Antigravity transcript) falls under ruling 18: one sentence, and the
-/// shell in the tab's last current directory, never the harness started fresh in its place.
+/// shell in the tab's last current directory, never the harness started fresh in its place. One test per harness, so
+/// each shows its own failure without the fix.
 #[tokio::test]
-async fn a_shell_tabs_conversation_whose_file_is_gone_offers_the_shell_where_it_was() {
+async fn a_shell_tabs_codex_rollout_that_is_gone_offers_the_shell_where_it_was() {
+    lost_in_a_shell_tab("codex", "Codex", |app, st, tab, files, current| async move {
+        let rollout = codex_rollout(&files, &current);
+        names_harness(&st, &tab, "codex", CODEX_ID);
+        let start = serde_json::json!({
+            "hook_event_name": "SessionStart",
+            "session_id": CODEX_ID,
+            "transcript_path": rollout.to_string_lossy(),
+            "cwd": current.to_string_lossy(),
+        });
+        hook(&app, "codex", &tab, start).await;
+        rollout
+    })
+    .await;
+}
+
+/// Ruling 35 for Claude Code: its transcript goes, and Marshell holds no copy of it.
+#[tokio::test]
+async fn a_shell_tabs_claude_code_transcript_that_is_gone_offers_the_shell_where_it_was() {
+    lost_in_a_shell_tab("claude", "Claude Code", |app, st, tab, files, current| async move {
+        let transcript = claude_transcript(&files, &current);
+        names_harness(&st, &tab, "claude", CLAUDE_ID);
+        hook(&app, "claude", &tab, claude("SessionStart", &current, &transcript)).await;
+        transcript
+    })
+    .await;
+}
+
+/// Ruling 35 for Antigravity: its transcript goes.
+#[tokio::test]
+async fn a_shell_tabs_antigravity_transcript_that_is_gone_offers_the_shell_where_it_was() {
+    lost_in_a_shell_tab("antigravity", "Antigravity", |app, st, tab, files, _| async move {
+        let logs = files
+            .join("antigravity-cli")
+            .join("brain")
+            .join(AGY_ID)
+            .join(".system_generated")
+            .join("logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        let transcript = logs.join("transcript_full.jsonl");
+        std::fs::write(&transcript, "{}\n").unwrap();
+        names_harness(&st, &tab, "antigravity", AGY_ID);
+        let body = serde_json::json!({
+            "hook_event_name": "PreToolUse",
+            "conversationId": AGY_ID,
+            "transcriptPath": transcript.to_string_lossy(),
+            "workspacePaths": [],
+        });
+        hook(&app, "antigravity", &tab, body).await;
+        transcript
+    })
+    .await;
+}
+
+/// Ruling 35's check for one harness, `agent` by its `name`: a shell tab records a conversation (`record`, given the
+/// app, the state, the tab, a folder for the harness's files and the tab's current directory, answers the file it
+/// wrote), the file goes, and the tab stops. Its plan is the shell in its current directory, with the sentence, and a
+/// click that sends it starts that shell.
+async fn lost_in_a_shell_tab<F, Fut>(agent: &str, name: &str, record: F)
+where
+    F: FnOnce(axum::Router, AppState, String, std::path::PathBuf, std::path::PathBuf) -> Fut,
+    Fut: std::future::Future<Output = std::path::PathBuf>,
+{
     let home = tempfile::tempdir().unwrap();
     let files = tempfile::tempdir().unwrap();
     let launch = tempfile::tempdir().unwrap();
     let current = tempfile::tempdir().unwrap();
     let st = state_in(home.path());
     let app = router(st.clone());
-    let mut tabs = Vec::new();
-    // Codex: its rollout goes.
-    let codex = open(&app, launch.path()).await;
-    let rollout = codex_rollout(files.path(), current.path());
-    names_harness(&st, &codex, "codex", CODEX_ID);
-    let start = serde_json::json!({
-        "hook_event_name": "SessionStart",
-        "session_id": CODEX_ID,
-        "transcript_path": rollout.to_string_lossy(),
-        "cwd": current.path().to_string_lossy(),
-    });
-    hook(&app, "codex", &codex, start).await;
-    tabs.push((codex, "codex", "Codex", rollout));
-    // Claude Code: its transcript goes, and Marshell holds no copy.
-    let claude_tab = open(&app, launch.path()).await;
-    let transcript = claude_transcript(files.path(), current.path());
-    names_harness(&st, &claude_tab, "claude", CLAUDE_ID);
-    hook(
-        &app,
-        "claude",
-        &claude_tab,
-        claude("SessionStart", current.path(), &transcript),
+    let tab = open(&app, launch.path()).await;
+    let file = record(
+        app.clone(),
+        st.clone(),
+        tab.clone(),
+        files.path().to_path_buf(),
+        current.path().to_path_buf(),
     )
     .await;
-    tabs.push((claude_tab, "claude", "Claude Code", transcript));
-    // Antigravity: its transcript goes.
-    let agy = open(&app, launch.path()).await;
-    let logs = files
-        .path()
-        .join("antigravity-cli")
-        .join("brain")
-        .join(AGY_ID)
-        .join(".system_generated")
-        .join("logs");
-    std::fs::create_dir_all(&logs).unwrap();
-    let agy_transcript = logs.join("transcript_full.jsonl");
-    std::fs::write(&agy_transcript, "{}\n").unwrap();
-    names_harness(&st, &agy, "antigravity", AGY_ID);
-    let body = serde_json::json!({
-        "hook_event_name": "PreToolUse",
-        "conversationId": AGY_ID,
-        "transcriptPath": agy_transcript.to_string_lossy(),
-        "workspacePaths": [],
-    });
-    hook(&app, "antigravity", &agy, body).await;
-    tabs.push((agy, "antigravity", "Antigravity", agy_transcript));
-
-    for (tab, agent, name, file) in &tabs {
-        until("the history index knows the conversation", || {
-            st.history().latest_for_tab_of(tab, agent).is_some()
-        })
-        .await;
-        std::fs::remove_file(file).unwrap();
-        moved_then_stopped(&st, tab, &current.path().to_string_lossy()).await;
-        let plan = plan_of(&app, tab).await;
-        let (status, body) = resume_showing(&app, tab, Some(&plan)).await;
-        let after = row(&app, tab).await;
-        stop(&st, tab);
-        assert_eq!(plan["start"]["kind"], "shell", "{agent}: {plan}");
-        assert_eq!(
-            plan["directory"],
-            current.path().to_string_lossy().as_ref(),
-            "{agent}: {plan}"
-        );
-        assert_eq!(
-            plan["note"],
-            format!("{name} no longer has this conversation, so Resume opens the shell."),
-            "{agent}: {plan}"
-        );
-        assert_eq!(status, StatusCode::OK, "{agent}: {body}");
-        assert!(after["harness"].is_null(), "{agent}: {after}");
-    }
+    until("the history index knows the conversation", || {
+        st.history().latest_for_tab_of(&tab, agent).is_some()
+    })
+    .await;
+    std::fs::remove_file(&file).unwrap();
+    moved_then_stopped(&st, &tab, &current.path().to_string_lossy()).await;
+    let plan = plan_of(&app, &tab).await;
+    let (status, body) = resume_showing(&app, &tab, Some(&plan)).await;
+    let after = row(&app, &tab).await;
+    stop(&st, &tab);
+    assert_eq!(plan["start"]["kind"], "shell", "{plan}");
+    assert_eq!(plan["directory"], current.path().to_string_lossy().as_ref(), "{plan}");
+    assert_eq!(
+        plan["note"],
+        format!("{name} no longer has this conversation, so Resume opens the shell."),
+        "{plan}"
+    );
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(after["harness"].is_null(), "{after}");
 }
 
 /// The route sits behind the token, as every route does.

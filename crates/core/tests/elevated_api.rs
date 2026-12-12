@@ -543,9 +543,10 @@ async fn trusted_restart_takes_the_bar_mode_and_refuses_an_ordinary_row() {
     let app = router(st.clone());
     elevated_agent_row(&st, "te", SessionMode::Manual);
     let bypass = || RestartRequest {
-        mode: SessionMode::Bypass,
+        mode: Some(SessionMode::Bypass),
         cols: 80,
         rows: 24,
+        shown: None,
     };
     st.trusted_for_tests().restart("te", bypass()).await.unwrap();
     // The Bypass bar's choice is kept: it is the one path with the confirmation.

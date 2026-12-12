@@ -860,6 +860,11 @@ pub enum ResumeStart {
         harness: String,
         command: String,
         form: ResumeForm,
+        /// The mode it starts in, absent when none. For Resume's Restart of a live tab (#410, the owner's ruling 36),
+        /// the mode the window sends as `RestartRequest::mode`, absent there too when absent here.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        mode: Option<SessionMode>,
     },
     /// The tab's shell, started again: no harness ran when it stopped, or a recognised one, whose conversations Marshell
     /// doesn't keep. `profile` is the shell profile's name.
@@ -873,9 +878,20 @@ pub enum ResumeStart {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct RestartRequest {
-    pub mode: SessionMode,
+    /// The mode it starts again in. Absent: none, as for a tab launched with none, whose Resume plan carries no mode
+    /// (`ResumeStart::Harness::mode`, #410); an administrator agent then starts in Manual (slice 6j2 decision 2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub mode: Option<SessionMode>,
     pub cols: u16,
     pub rows: u16,
+    /// What the tab's Resume bar showed (`GET .../resume-plan`), exactly as the route answered it, when the Restart is
+    /// Resume's on a live tab whose launched harness exited with "Allow Marshell to Input" off (#410, the owner's ruling
+    /// 36). The click works the plan out again and refuses when it differs (ruling 17). Absent for a Restart no bar
+    /// showed (the mode bar's, the Doctor's): it starts as it is now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub shown: Option<ResumePlan>,
 }
 
 /// One task: a git worktree on its own branch, made by Marshell.
