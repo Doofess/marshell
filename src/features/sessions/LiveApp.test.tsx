@@ -519,9 +519,11 @@ describe("LiveApp: which sessions are tasks", () => {
     expect(marked[0]).toBe(rows[0]);
     expect(markTasks(rows, [info(1), inTask(2)], [])).toBe(rows);
   });
-  it("names the agent only when the task's session is a running agent", () => {
-    expect(reviewAgentName(inTask(1))).toBe("Claude Code");
-    expect(reviewAgentName(inTask(1, { state: { kind: "exited", code: 0 } }))).toBeNull();
+  it("names the agent only when the harness runs in the task's session now (`harness`, as the core judges it)", () => {
+    expect(reviewAgentName(inTask(1, { harness: "claude" }))).toBe("Claude Code");
+    // Launched as an agent but back at its shell: the core types nothing into it.
+    expect(reviewAgentName(inTask(1))).toBeNull();
+    expect(reviewAgentName(inTask(1, { harness: "claude", state: { kind: "exited", code: 0 } }))).toBeNull();
     expect(reviewAgentName(info(1, { cwd: "C:\\dev\\my-app-task" }))).toBeNull();
     expect(reviewAgentName(undefined)).toBeNull();
   });
