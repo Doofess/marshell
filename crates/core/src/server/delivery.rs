@@ -19,6 +19,9 @@ pub(crate) enum Class {
     Supported,
     /// One of the recognised harnesses: Marshell knows its name and mark, never its menus.
     Recognised,
+    /// A program only an install folder names (`agent`) that a fresh read found where no install folder placed it
+    /// (`recognised::unplaced`): it may be Grok Build's or Cursor CLI's, so it is copied to as they are (#509).
+    Unplaced,
     /// A plain terminal, or an agent of the person's own: neither table holds it, and it stays as it was.
     Other,
 }
@@ -65,6 +68,7 @@ pub(crate) fn class(harness: Option<&str>) -> Class {
     match harness {
         Some(id) if crate::profiles::detect::agent_command(id).is_some() => Class::Supported,
         Some(id) if recognised::get(id).is_some() => Class::Recognised,
+        Some(id) if recognised::unplaced_program(id).is_some() => Class::Unplaced,
         _ => Class::Other,
     }
 }
@@ -72,7 +76,7 @@ pub(crate) fn class(harness: Option<&str>) -> Class {
 /// How text reaches a tab whose harness is of `class`.
 pub(crate) fn delivery(class: Class) -> Delivery {
     match class {
-        Class::Recognised => Delivery::Copy,
+        Class::Recognised | Class::Unplaced => Delivery::Copy,
         Class::Supported | Class::Other => Delivery::Type,
     }
 }
@@ -109,12 +113,27 @@ const DIGIT_CARDS_ON_WINDOWS: [&str; 2] = ["grok", "cursor"];
 
 /// How text the person sends themselves (`marshell send`, `marshell new --prompt`) reaches a tab whose harness in front is
 /// `harness`, on `platform`. Typed into every harness, a recognised one too, but those of `DIGIT_CARDS_ON_WINDOWS` on
-/// Windows itself: there it is copied. Marshell's own requests ask `delivery` instead.
+/// Windows itself: there it is copied, and so is an `agent` no install folder placed, which may be either (#509).
+/// Marshell's own requests ask `delivery` instead.
 pub(crate) fn sent_delivery(harness: Option<&str>, platform: Platform) -> Delivery {
     match harness {
-        Some(id) if platform == Platform::Windows && DIGIT_CARDS_ON_WINDOWS.contains(&id) => Delivery::Copy,
+        Some(id)
+            if platform == Platform::Windows
+                && (DIGIT_CARDS_ON_WINDOWS.contains(&id) || class(Some(id)) == Class::Unplaced) =>
+        {
+            Delivery::Copy
+        }
         _ => Delivery::Type,
     }
+}
+
+/// The name a tab's harness in front, `harness`, is called by where nothing is typed into it: a recognised harness's
+/// program's own name, or the program an `agent` no install folder placed runs as (`agent`). None for any other.
+pub(crate) fn copied_name(harness: Option<&str>) -> Option<&str> {
+    let id = harness?;
+    recognised::get(id)
+        .map(|r| r.cli)
+        .or_else(|| recognised::unplaced_program(id))
 }
 
 #[cfg(test)]
@@ -137,6 +156,19 @@ mod tests {
         for harness in [None, Some("my-agent")] {
             assert_eq!(class(harness), Class::Other, "{harness:?}");
             assert_eq!(delivery(class(harness)), Delivery::Type, "{harness:?}");
+        }
+    }
+
+    /// #509, the lead's ruling: an `agent` no install folder placed (`recognised::unplaced`) may be Grok Build's or
+    /// Cursor CLI's, so it is copied to as they are: always for Marshell's own requests, and for what the person sends on
+    /// Windows itself.
+    #[test]
+    fn an_agent_no_install_folder_placed_is_copied_to_as_grok_and_cursor_are() {
+        let unplaced = recognised::unplaced("agent");
+        assert_eq!(delivery(class(Some(&unplaced))), Delivery::Copy);
+        assert_eq!(sent_delivery(Some(&unplaced), Platform::Windows), Delivery::Copy);
+        for platform in [Platform::Wsl, Platform::Unix] {
+            assert_eq!(sent_delivery(Some(&unplaced), platform), Delivery::Type, "{platform:?}");
         }
     }
 

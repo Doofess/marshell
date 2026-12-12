@@ -938,6 +938,48 @@ fn a_harness_the_watcher_has_not_read_yet_is_judged_by_a_fresh_reading() {
     });
 }
 
+/// A fresh reading that finds an `agent` no install folder placed in front (#509): its file can't be read, or is in no
+/// folder Grok Build or Cursor CLI installs it in.
+fn unplaced_agent_read_now(_: &marshell_core::agents::manifest::Agents, _: &Session) -> Option<Option<String>> {
+    Some(Some(marshell_core::agents::recognised::unplaced("agent")))
+}
+
+/// #509, the lead's ruling: an `agent` a fresh reading can't place may be Grok Build's or Cursor CLI's, so `fill` and
+/// `/input` refuse it by its program's name, and `send` copies on Windows with the text to paste into `agent`. The row
+/// shows no harness: it never shows a guess.
+#[test]
+fn an_agent_a_fresh_reading_cannot_place_is_never_typed_into() {
+    let tmp = tempfile::tempdir().unwrap();
+    let st = state(&tmp.path().join("home")).with_foreground_reader(unplaced_agent_read_now);
+    let app = router(st.clone());
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let refused = recognised_refusal("agent");
+        let shell = start(&app, "echoer", tmp.path()).await;
+        let session = st.session(&shell).unwrap();
+        assert_eq!(st.registry().row(&shell).unwrap().harness, None);
+        for wait in [false, true] {
+            assert_eq!(fill_answer(&app, &shell, "1", wait).await, refused, "wait {wait}");
+        }
+        assert_eq!(input_answer(&app, &shell, "1").await, refused, "/input");
+        if cfg!(windows) {
+            assert_eq!(
+                send_answer(&app, &shell, "1", false).await,
+                (StatusCode::OK, r#"{"paste_into":"agent"}"#.into())
+            );
+        }
+        session.write_input(b"\r".to_vec());
+        assert!(output_has(&session, "got:", Duration::from_secs(10)));
+        assert!(
+            !output_has(&session, "got:1", Duration::from_millis(300)),
+            "the text was typed"
+        );
+        assert_eq!(st.registry().row(&shell).unwrap().harness, None);
+        if let Some(session) = st.remove_session(&shell) {
+            session.force_kill();
+        }
+    });
+}
+
 /// Sends `text` to `tab` as `marshell send` does: the status and the body.
 async fn send_answer(app: &axum::Router, tab: &str, text: &str, wait: bool) -> (StatusCode, String) {
     let req = api("POST", &format!("/v1/sessions/{tab}/send"), fill_body(text, wait));
