@@ -369,9 +369,9 @@ pub struct Entry {
     /// the one the row was made or restored with. A Restart or Resume keeps the old directory until its process has
     /// started (`process_started`), unless that process reported first. Not serialized.
     dir_generation: Option<u64>,
-    /// Counts each clearing of `info.current_project` by a move or an `ssh` (#524): a lookup that began before one sets
-    /// nothing (`Registry::found_current_project`), even when the tab has come back to the directory it looked up. Not
-    /// serialized.
+    /// Counts each clearing of `info.current_project` by a move or an `ssh`, and each lookup of it that began (#524): a
+    /// lookup that began before one sets nothing (`Registry::found_current_project`), even when the tab has come back to
+    /// the directory it looked up. Not serialized.
     project_epoch: u64,
     /// Whether the row's name follows its harness. Saved with the tab as `named`.
     naming: Naming,
@@ -1865,9 +1865,9 @@ impl Registry {
     }
 
     /// The open tab `tab_id`, while it is still in `dir` with no `ssh` in front, is in `project` (None: none Marshell
-    /// opens there): its `current_project` (#524), found before the registry's lock is taken. `epoch` is the tab's
-    /// `current_project_epoch` when the lookup began: a move or an `ssh` since then wins, even one that came back to
-    /// `dir`, and the lookup for where the tab is now sets it. True when the lookup still held (the project is set, or
+    /// opens there): its `current_project` (#524), found before the registry's lock is taken. `epoch` is what
+    /// `begin_current_project_lookup` gave the lookup: a move, an `ssh` or a later lookup since then wins, even a move
+    /// that came back to `dir`, and the latest lookup sets it. True when the lookup still held (the project is set, or
     /// was already); false when it was refused. Broadcasts on a change.
     pub fn found_current_project(&self, tab_id: &str, dir: &str, epoch: u64, project: Option<String>) -> bool {
         let mut state = self.state.lock().unwrap();
@@ -1886,15 +1886,14 @@ impl Registry {
         true
     }
 
-    /// How many times the open tab `tab_id`'s current project has been cleared by a move or an `ssh`, for a lookup to
-    /// hand back to `found_current_project`. None for a tab that is not open.
-    pub fn current_project_epoch(&self, tab_id: &str) -> Option<u64> {
-        let state = self.state.lock().unwrap();
-        state
-            .open
-            .iter()
-            .find(|e| e.info.tab_id == tab_id)
-            .map(|e| e.project_epoch)
+    /// A lookup of the open tab `tab_id`'s current project begins: what it hands back to `found_current_project`, which
+    /// from now on refuses every lookup that began before it, so only the latest one sets the project (an earlier one
+    /// can end later, as when the tab's program ended while it ran). None for a tab that is not open.
+    pub fn begin_current_project_lookup(&self, tab_id: &str) -> Option<u64> {
+        let mut state = self.state.lock().unwrap();
+        let entry = state.open.iter_mut().find(|e| e.info.tab_id == tab_id)?;
+        entry.project_epoch += 1;
+        Some(entry.project_epoch)
     }
 
     /// The open rows in tab order, whatever their state: what layout.json keeps.
@@ -3878,7 +3877,7 @@ mod tests {
         reg.report_dir("a", generation, "C:/one/src");
         let mut rx = reg.subscribe();
         rx.borrow_and_update();
-        let at_one = reg.current_project_epoch("a").unwrap();
+        let at_one = reg.begin_current_project_lookup("a").unwrap();
         assert!(reg.found_current_project("a", "C:/one/src", at_one, Some("C:/one".into())));
         assert_eq!(current(&reg).as_deref(), Some("C:/one"));
         assert!(rx.has_changed().unwrap());
@@ -3891,7 +3890,10 @@ mod tests {
         // The lookup for the old directory comes in late.
         assert!(!reg.found_current_project("a", "C:/one/src", at_one, Some("C:/one".into())));
         assert_eq!(current(&reg), None);
-        let at_two = reg.current_project_epoch("a").unwrap();
+        let stale = reg.begin_current_project_lookup("a").unwrap();
+        let at_two = reg.begin_current_project_lookup("a").unwrap();
+        // A lookup a later one overtook sets nothing, though the tab never moved.
+        assert!(!reg.found_current_project("a", "C:/two", stale, Some("C:/stale".into())));
         assert!(reg.found_current_project("a", "C:/two", at_two, Some("C:/two".into())));
         assert_eq!(current(&reg).as_deref(), Some("C:/two"));
         // Back where it was: a lookup that began before the moves sets nothing, though its directory is right again.

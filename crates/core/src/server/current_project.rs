@@ -5,9 +5,9 @@
 //! The registry clears it whenever the directory moves or an `ssh` comes in front (`Entry::follow_dir`,
 //! `Entry::ssh_starts`). Finding it reads the disk, so it never runs under the registry's lock or on an async worker
 //! (#503): this follower reads each change of the session list and finds the project of every tab whose place changed,
-//! one lookup at a time per tab and place, each on a blocking thread of its own, and hands it to the registry, which
-//! keeps it only while the tab has not moved since the lookup began (`Registry::found_current_project`). A lookup that
-//! panics is tried again only once the tab moves or a process starts.
+//! one lookup at a time per tab and place and at most two per tab, each on a blocking thread of its own, and hands it
+//! to the registry, which keeps it only from the tab's latest lookup while the tab has not moved since it began
+//! (`Registry::found_current_project`). A lookup that panics is tried again only once the tab moves or a process starts.
 //!
 //! It is background work, so it never starts a WSL distro (#437's ruling 4): a tab with anything it reads in a distro
 //! (a WSL tab, or a directory on a distro's share: its current one, and its launch one only where the current one is
@@ -176,7 +176,8 @@ enum Status {
 /// What the follower last asked of a tab: the key of its last lookup, which lookup that is, and where it is. A lookup
 /// that ends after a later one began is dropped: only the last one's end counts. `warned` is the key a panicked lookup
 /// was last logged for, so a tab that panics again where it is logs once. `retries` counts the lookups that had to wait
-/// at this key since its last process start, and `retry_at` is when one that had to wait is looked up again.
+/// at this key since its last process start, and `retry_at` is when one that had to wait is looked up again. `running`
+/// counts the tab's lookups that have not ended, the ones a later lookup overtook included.
 struct Seen {
     key: Key,
     lookup: u64,
@@ -184,7 +185,13 @@ struct Seen {
     warned: Option<Key>,
     retries: usize,
     retry_at: Option<Instant>,
+    running: usize,
 }
+
+/// How many lookups of one tab may run at once, the overtaken ones included. A move overtakes a lookup stuck on a share
+/// that stopped answering, but moves through shares that hang never fill the core's blocking threads, which everything
+/// else waits on. A tab at the limit is looked up where it is once one of its lookups ends.
+const MOST_RUNNING: usize = 2;
 
 /// How long a running tab whose lookup had to wait (its distro isn't listed as running yet, as after a reboot) waits
 /// before each look again, from its first: about half a minute in all, then it waits for a move or a process start. A
@@ -256,20 +263,27 @@ fn spawn_follower_with(state: &AppState, look_up: LookUp) {
                         ..
                     }) => starts > *at,
                 };
-                if !due {
+                let last = seen.get(&row.tab_id);
+                // At the limit, the tab waits for one of its lookups to end: that end begins the next round.
+                if !due || last.is_some_and(|last| last.running >= MOST_RUNNING) {
                     continue;
                 }
                 let Some(inner) = inner.upgrade() else {
                     return;
                 };
+                let state = AppState(inner);
+                // Taken here, in the order the lookups begin: from now on the registry refuses every earlier one.
+                let Some(epoch) = state.0.registry.begin_current_project_lookup(&row.tab_id) else {
+                    continue;
+                };
                 lookups += 1;
                 let lookup = lookups;
-                let last = seen.get(&row.tab_id);
                 let warned = last.and_then(|last| last.warned.clone());
                 // A look again where the tab is, with no process started since: the wait goes on from where it was.
                 let retries = last
                     .filter(|last| last.key == key && last.status == Status::NotYet(starts))
                     .map_or(0, |last| last.retries);
+                let running = last.map_or(0, |last| last.running) + 1;
                 seen.insert(
                     row.tab_id.clone(),
                     Seen {
@@ -279,19 +293,19 @@ fn spawn_follower_with(state: &AppState, look_up: LookUp) {
                         warned,
                         retries,
                         retry_at: None,
+                        running,
                     },
                 );
-                let state = AppState(inner);
                 let done = done_tx.clone();
                 let at = starts;
                 // Each tab on a thread of its own, so a slow one (a share that takes its time) holds up no other.
                 spawner.spawn(async move {
                     let tab_id = row.tab_id.clone();
-                    let (status, panic) =
-                        match tokio::task::spawn_blocking(move || look_up_once(&state, &row, look_up, at)).await {
-                            Ok(status) => (status, None),
-                            Err(err) => (Status::Panicked(at), Some(err.to_string())),
-                        };
+                    let looked_up = tokio::task::spawn_blocking(move || look_up_once(&state, &row, look_up, at, epoch));
+                    let (status, panic) = match looked_up.await {
+                        Ok(status) => (status, None),
+                        Err(err) => (Status::Panicked(at), Some(err.to_string())),
+                    };
                     drop(done.send(Done {
                         tab_id,
                         lookup,
@@ -323,6 +337,9 @@ fn spawn_follower_with(state: &AppState, look_up: LookUp) {
                 Some(first) = done_rx.recv() => {
                     let mut next = Some(first);
                     while let Some(done) = next {
+                        if let Some(seen) = seen.get_mut(&done.tab_id) {
+                            seen.running = seen.running.saturating_sub(1);
+                        }
                         // A lookup a later one superseded ends unheard.
                         if let Some(seen) = seen.get_mut(&done.tab_id).filter(|seen| seen.lookup == done.lookup) {
                             seen.status = done.status;
@@ -349,13 +366,11 @@ fn spawn_follower_with(state: &AppState, look_up: LookUp) {
     });
 }
 
-/// One lookup of `row` with `look_up`, begun after `at` process starts, handed to the registry. Blocking.
-fn look_up_once(st: &AppState, row: &SessionInfo, look_up: LookUp, at: u64) -> Status {
+/// One lookup of `row` with `look_up`, begun after `at` process starts with `epoch` from
+/// `Registry::begin_current_project_lookup`, handed to the registry, which refuses it after a move, an `ssh` or a later
+/// lookup. Blocking.
+fn look_up_once(st: &AppState, row: &SessionInfo, look_up: LookUp, at: u64, epoch: u64) -> Status {
     let registry = &st.0.registry;
-    // Read before the lookup: a move or an `ssh` from now on refuses what it finds.
-    let Some(epoch) = registry.current_project_epoch(&row.tab_id) else {
-        return Status::Stale;
-    };
     // The registry clears it under an `ssh` itself, and refuses it for a tab that has one now.
     let (Some(dir), false) = (row.current_dir.as_deref(), row.ssh.is_some()) else {
         return Status::Found(None);
@@ -906,6 +921,143 @@ mod tests {
         }
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert_eq!(PANICS.load(Ordering::SeqCst), 1, "the lookup ran again");
+    }
+
+    /// The lookups of `C:/held-one` and `C:/held-two` each wait for their own flag; every lookup is counted.
+    static HELD_ONE: AtomicBool = AtomicBool::new(true);
+    static HELD_TWO: AtomicBool = AtomicBool::new(true);
+    static CAPPED_BEGAN: AtomicUsize = AtomicUsize::new(0);
+
+    fn two_held(st: &AppState, row: &SessionInfo) -> Looked {
+        CAPPED_BEGAN.fetch_add(1, Ordering::SeqCst);
+        let held = match row.current_dir.as_deref() {
+            Some("C:/held-one") => Some(&HELD_ONE),
+            Some("C:/held-two") => Some(&HELD_TWO),
+            _ => None,
+        };
+        if let Some(held) = held {
+            let start = Instant::now();
+            while held.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(20) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        named_by_text(st, row)
+    }
+
+    /// Round 4, Important 1: a tab has at most two lookups running, the ones a move overtook included, so moves through
+    /// shares that hang never fill the core's blocking threads. Once one ends, the tab is looked up where it is then.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_tab_has_at_most_two_lookups_running() {
+        let home = tempfile::tempdir().unwrap();
+        let st = state_in(home.path(), Vec::new());
+        let generation = st.registry().reserve("t", relaunch("C:/nowhere-marshell-test"));
+        HELD_ONE.store(true, Ordering::SeqCst);
+        HELD_TWO.store(true, Ordering::SeqCst);
+        st.registry().report_dir("t", generation, "C:/held-one");
+        spawn_follower_with(&st, two_held);
+        let began = |n: usize, what: &str| {
+            let what = what.to_string();
+            async move {
+                let start = Instant::now();
+                while CAPPED_BEGAN.load(Ordering::SeqCst) < n {
+                    assert!(start.elapsed() < Duration::from_secs(10), "never began: {what}");
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }
+        };
+        began(1, "the first held lookup").await;
+        st.registry().report_dir("t", generation, "C:/held-two");
+        began(2, "the second held lookup").await;
+        for dir in ["C:/a", "C:/b", "C:/c", "C:/free"] {
+            st.registry().report_dir("t", generation, dir);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(CAPPED_BEGAN.load(Ordering::SeqCst), 2, "a third lookup began");
+        HELD_ONE.store(false, Ordering::SeqCst);
+        until_named(&st, "t", "project of C:/free", "the tab once a lookup ended").await;
+        HELD_TWO.store(false, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(current(&st, "t").as_deref(), Some("project of C:/free"));
+        assert_eq!(
+            CAPPED_BEGAN.load(Ordering::SeqCst),
+            3,
+            "the tab was looked up more than once more"
+        );
+    }
+
+    /// The lookup of a running tab waits for this and finds `P`; a tab whose program ended has none.
+    static RUNNING_HELD: AtomicBool = AtomicBool::new(true);
+    static RUNNING_BEGAN: AtomicUsize = AtomicUsize::new(0);
+    static ENDED_DONE: AtomicUsize = AtomicUsize::new(0);
+
+    /// Any lookup of the ended tab after its first waits for this, so a project the overtaken lookup set would stay.
+    static ENDED_HELD: AtomicBool = AtomicBool::new(true);
+
+    fn slow_while_running(_: &AppState, row: &SessionInfo) -> Looked {
+        if row.state != SessionState::Running {
+            if ENDED_DONE.fetch_add(1, Ordering::SeqCst) > 0 {
+                let start = Instant::now();
+                while ENDED_HELD.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(20) {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+            return Looked::Found(None);
+        }
+        RUNNING_BEGAN.fetch_add(1, Ordering::SeqCst);
+        let start = Instant::now();
+        while RUNNING_HELD.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Looked::Found(Some("P".into()))
+    }
+
+    /// Round 4, Minor 2: only the tab's latest lookup sets its project. A slow lookup still runs when the tab's program
+    /// ends; the lookup for the ended tab finds none, and what the slow one finds afterwards never sticks.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_overtaken_lookup_never_sets_the_project() {
+        let home = tempfile::tempdir().unwrap();
+        let st = state_in(home.path(), Vec::new());
+        let generation = st.registry().reserve("t", relaunch("C:/nowhere-marshell-test"));
+        st.registry().report_dir("t", generation, "C:/one");
+        RUNNING_HELD.store(true, Ordering::SeqCst);
+        spawn_follower_with(&st, slow_while_running);
+        let start = Instant::now();
+        while RUNNING_BEGAN.load(Ordering::SeqCst) == 0 {
+            assert!(start.elapsed() < Duration::from_secs(10), "the slow lookup never began");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        st.registry().mark_exited("t", generation, 0);
+        let start = Instant::now();
+        while ENDED_DONE.load(Ordering::SeqCst) == 0 {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "the ended tab was never looked up"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        ENDED_HELD.store(true, Ordering::SeqCst);
+        RUNNING_HELD.store(false, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let after = current(&st, "t");
+        ENDED_HELD.store(false, Ordering::SeqCst);
+        assert_eq!(after, None, "the overtaken lookup set the ended tab's project");
+    }
+
+    /// Round 4, Minor 3: where the current directory is gone and the launch folder is a checkout of this PC, the tab is
+    /// named by that checkout.
+    #[tokio::test]
+    async fn a_gone_directory_is_named_by_its_launch_checkout() {
+        let home = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let (want, launch) = checkout_in(scratch.path());
+        let gone = scratch.path().join("gone").to_string_lossy().into_owned();
+        let st = state_in(home.path(), Vec::new());
+        let generation = st.registry().reserve("t", relaunch(&launch));
+        st.registry().report_dir("t", generation, &gone);
+        spawn_follower(&st);
+        until_named(&st, "t", &want, "the tab whose directory is gone").await;
     }
 
     static LATE_ASKED: AtomicUsize = AtomicUsize::new(0);
