@@ -4686,6 +4686,18 @@ mod tests {
         assert_eq!(reg.harness_dir("l", "claude"), None);
     }
 
+    /// #410, the owner's ruling of 2026-12-11: a tab launched as an own agent whose program is Codex's hears from Codex's
+    /// hooks, and the directory they report is kept under the own agent's id, which Resume's typed line reads it by
+    /// (`typing::resume_line`). Kept under "codex", the own agent's live Resume would have no directory.
+    #[test]
+    fn an_own_agent_running_codex_keeps_its_directory_under_its_own_id() {
+        let reg = Registry::new();
+        own_agent_row(&reg, "codex");
+        reg.report_harness("a", running_report("codex", "C:/work/own"));
+        assert_eq!(reg.harness_dir("a", "stand-in").as_deref(), Some("C:/work/own"));
+        assert_eq!(reg.harness_dir("a", "codex"), None);
+    }
+
     /// #410: a Resume starts its process where the plan says (a harness in its conversation's folder, a shell in its last
     /// current directory), and the tab is there from the start; its launch directory never changes. A launched
     /// harness's tab whose harness had returned to its shell starts as a shell row.

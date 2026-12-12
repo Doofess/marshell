@@ -840,6 +840,13 @@ pub struct ResumePlan {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub gone: Option<String>,
+    /// What the bar says before the plan, in whole sentences, when Resume starts something else than what ran, or
+    /// somewhere else than where it was (#410's rulings 18 and 20): the harness's conversation is gone or the harness
+    /// isn't installed, so the shell starts; the recorded directory is gone or a network location, so the shell starts
+    /// in the launch directory. Absent when Resume brings back what ran where it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub note: Option<String>,
 }
 
 /// What a Resume starts (`ResumePlan`).

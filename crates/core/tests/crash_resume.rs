@@ -11,7 +11,7 @@ mod common;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use marshell_core::server::{AppState, router};
-use marshell_protocol::api::{Profile, SessionState, ShellFamily};
+use marshell_protocol::api::{LayoutDoc, Profile, SavedTab, SessionState, ShellFamily};
 use std::path::Path;
 use std::time::{Duration, Instant};
 use tower::ServiceExt;
@@ -213,15 +213,28 @@ async fn run_then_quit(home: &Path, work: &Path, create: serde_json::Value, quit
 /// Starts a second core on the same home, presses Resume on the "Ended last time" row, and returns the line the
 /// resumed program was given and the row after the start.
 async fn resume_after_restart(home: &Path, tab: &str) -> (String, serde_json::Value) {
-    let second = state_in(home, "print");
+    resume_after_restart_in(home, tab, "print", |_| {}).await
+}
+
+/// `resume_after_restart`, the second core's profile running the fake agent in `mode`, and `before` run on the second
+/// core before the click.
+async fn resume_after_restart_in(
+    home: &Path,
+    tab: &str,
+    mode: &str,
+    before: impl Fn(&AppState),
+) -> (String, serde_json::Value) {
+    let second = state_in(home, mode);
+    before(&second);
     let app = router(second.clone());
     assert_eq!(row(&app, tab).await["state"]["kind"], "ended");
+    // Wide, so a temp folder's path fits on one screen line.
     let res = app
         .clone()
         .oneshot(api(
             "POST",
             &format!("/v1/sessions/{tab}/resume"),
-            Some(serde_json::json!({ "cols": 80, "rows": 24 })),
+            Some(serde_json::json!({ "cols": 250, "rows": 24 })),
         ))
         .await
         .unwrap();
@@ -311,4 +324,123 @@ async fn a_shell_tab_that_ran_the_harness_resumes_its_conversation_after_a_clean
         "Resume didn't run the harness's resume: {screen:?}"
     );
     assert_eq!(after["current_dir"], work.path().to_string_lossy().as_ref(), "{after}");
+}
+
+/// The directory the resumed process really started in, and what it was given, as the fake agent's "cwd" mode prints
+/// them: its first line, and the line after `given:`.
+fn started(screen: &str) -> (String, String) {
+    let mut lines = screen.lines().map(str::trim_end).filter(|l| !l.is_empty());
+    let dir = lines.next().unwrap_or_default().to_string();
+    let given = lines
+        .find_map(|l| l.strip_prefix("given:"))
+        .unwrap_or_default()
+        .to_string();
+    (dir, given)
+}
+
+/// Whether `printed` is the folder `dir`, as Windows prints a process's folder (any case).
+fn same_dir(printed: &str, dir: &Path) -> bool {
+    printed.eq_ignore_ascii_case(&dir.to_string_lossy())
+}
+
+/// marshell-reviewer's Important 3 on `d99cfc62` (#410): where the resumed process really starts, not what the row
+/// says. A shell tab launched in the home folder ran Claude Code in the project: the resumed harness's process starts
+/// in the project, its conversation's own directory, and runs its resume.
+#[tokio::test]
+async fn a_resumed_harness_starts_in_its_conversations_directory() {
+    let home = tempfile::tempdir().unwrap();
+    let user_home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let create = serde_json::json!({
+        "cols": 80, "rows": 24, "profile_id": "shell", "cwd": user_home.path().to_string_lossy(),
+    });
+    let tab = run_then_crash(home.path(), work.path(), create).await;
+
+    let (screen, _) = resume_after_restart_in(home.path(), &tab, "cwd", |_| {}).await;
+    let (dir, given) = started(&screen);
+    assert!(
+        same_dir(&dir, work.path()),
+        "started in {dir:?}, not {}: {screen:?}",
+        work.path().display()
+    );
+    assert!(given.contains(&format!("claude --resume {SESSION}")), "{screen:?}");
+}
+
+/// A saved tab, as layout.json keeps it, that ran in `cwd`, was last in `current` and ran `harness` when it stopped.
+fn saved(tab: &str, agent: Option<&str>, cwd: &Path, current: &Path, harness: Option<&str>) -> SavedTab {
+    SavedTab {
+        tab_id: tab.into(),
+        name: "Tab".into(),
+        agent: agent.map(str::to_string),
+        profile_id: "shell".into(),
+        cwd: cwd.to_string_lossy().into_owned(),
+        current_dir: Some(current.to_string_lossy().into_owned()),
+        mode: None,
+        muted: false,
+        elevated: false,
+        preset: None,
+        // Saved as what ran: null when only its shell did.
+        harness: Some(harness.map(str::to_string)),
+        named: None,
+    }
+}
+
+/// Important 3: a plain shell tab, saved in a current directory other than its launch directory, starts in its current
+/// directory, with no launch line.
+#[tokio::test]
+async fn a_resumed_shell_starts_in_its_current_directory_not_its_launch_directory() {
+    let home = tempfile::tempdir().unwrap();
+    let launch = tempfile::tempdir().unwrap();
+    let current = tempfile::tempdir().unwrap();
+    let layout = LayoutDoc {
+        tabs: vec![saved("t-shell", None, launch.path(), current.path(), None)],
+        ..Default::default()
+    };
+    marshell_core::layout::save(home.path(), &layout).unwrap();
+
+    let (screen, after) = resume_after_restart_in(home.path(), "t-shell", "cwd", |_| {}).await;
+    let (dir, given) = started(&screen);
+    assert!(
+        same_dir(&dir, current.path()),
+        "started in {dir:?}, not {}: {screen:?}",
+        current.path().display()
+    );
+    assert_eq!(given, "", "a shell start runs no launch line: {screen:?}");
+    assert_eq!(after["cwd"], launch.path().to_string_lossy().as_ref(), "{after}");
+}
+
+/// Important 3: a tab launched as Claude Code whose harness had exited before the stop (it returned to its shell, which
+/// then went to another directory) starts its shell there, never the harness, though its conversation is recorded.
+#[tokio::test]
+async fn a_tab_whose_harness_had_exited_resumes_its_shell_in_its_current_directory() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let current = tempfile::tempdir().unwrap();
+    let layout = LayoutDoc {
+        tabs: vec![saved("t-exited", Some("claude"), work.path(), current.path(), None)],
+        ..Default::default()
+    };
+    marshell_core::layout::save(home.path(), &layout).unwrap();
+    let transcript = work.path().join(format!("{SESSION}.jsonl"));
+    std::fs::write(&transcript, "{}\n").unwrap();
+    let body = serde_json::json!({
+        "hook_event_name": "SessionStart",
+        "session_id": SESSION,
+        "transcript_path": transcript.to_string_lossy(),
+        "cwd": work.path().to_string_lossy(),
+    });
+    let recorded = |st: &AppState| {
+        st.history().note_event("claude", "t-exited", None, &body, 1, None);
+        assert!(st.history().latest_for_tab("t-exited").is_some());
+    };
+
+    let (screen, after) = resume_after_restart_in(home.path(), "t-exited", "cwd", recorded).await;
+    let (dir, given) = started(&screen);
+    assert!(
+        same_dir(&dir, current.path()),
+        "started in {dir:?}, not {}: {screen:?}",
+        current.path().display()
+    );
+    assert!(!given.contains("claude"), "the harness started: {screen:?}");
+    assert!(after["harness"].is_null(), "{after}");
 }

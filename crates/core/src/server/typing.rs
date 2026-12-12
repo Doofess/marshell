@@ -554,6 +554,7 @@ pub(super) async fn typed_plan(
         },
         directory: None,
         gone: None,
+        note: None,
     })
 }
 
@@ -573,7 +574,7 @@ pub(super) async fn resume_line(st: &AppState, info: &SessionInfo) -> Result<Str
         tokio::task::spawn_blocking(move || {
             info.agent
                 .as_deref()
-                .and_then(|agent| super::resume_plan::conversation_folder(&st, &info.tab_id, agent))
+                .and_then(|agent| super::resume_plan::conversation_folder(&st, &info, agent))
         })
         .await
         .ok()

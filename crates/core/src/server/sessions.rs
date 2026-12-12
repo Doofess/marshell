@@ -1534,7 +1534,15 @@ pub(super) async fn reopen_as(
 pub struct ResumeRequest {
     pub(super) cols: u16,
     pub(super) rows: u16,
+    /// What the tab's Resume bar showed (`GET .../resume-plan`), exactly as the route answered it. The click works the
+    /// plan out again and refuses when it differs (the owner's ruling 17). A click without it starts the plan as it is
+    /// now, as before #415. History's Resume ignores it.
+    #[serde(default)]
+    pub(super) shown: Option<marshell_protocol::api::ResumePlan>,
 }
+
+/// The refusal when the plan a Resume click works out differs from what the bar showed (the owner's ruling 17).
+pub(super) const PLAN_CHANGED: &str = "The Resume command changed. Check the bar and try again.";
 
 /// A 409 whose body tells the user why Resume cannot start the tab.
 pub(super) fn cannot_resume(reason: impl Into<String>) -> Response {
@@ -1863,6 +1871,14 @@ pub(super) async fn resume_as(
         )
     });
     let run = super::resume_plan::resolve_plan(st, &info, &plan).await?;
+    // The click starts only what the bar showed (the owner's ruling 17).
+    if req
+        .shown
+        .as_ref()
+        .is_some_and(|shown| *shown != super::resume_plan::shown(&plan, &run))
+    {
+        return Err(Refusal::reason(PLAN_CHANGED));
+    }
     check_agent_installed(st, &run, plan.agent()).map_err(|(_, message)| Refusal::reason(message))?;
     // A console Marshell opened for the conversation still runs: two CLIs must not write one conversation.
     let folder = match &plan.dir {

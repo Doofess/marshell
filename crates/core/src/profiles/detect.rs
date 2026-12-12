@@ -1396,13 +1396,16 @@ pub fn resume_args(agents: &Agents, agent: &str, target: ResumeTarget) -> Vec<St
 
 /// `target` with its folder as a shell of `family` names it: a WSL distro's harness reads a Linux path, so a folder on
 /// the distro's share, or on a drive, is the distro's own path (`held` keeps that text). A folder the distro can't
-/// name drops to the conversation by id alone, never a wrong folder. Any other shell's target is as it was.
+/// name drops to the conversation by id alone, never a wrong folder. Command Prompt can't pass a folder that needs
+/// quoting, so its target is the conversation by id alone too: its process already starts in the folder (#410). Any
+/// other shell's target is as it was.
 pub fn in_shell<'a>(
     family: ShellFamily,
     target: Option<ResumeTarget<'a>>,
     held: &'a mut Option<String>,
 ) -> Option<ResumeTarget<'a>> {
     match target {
+        Some(ResumeTarget::SessionIn(id, _)) if family == ShellFamily::Cmd => Some(ResumeTarget::Session(id)),
         Some(ResumeTarget::SessionIn(id, dir)) if family == ShellFamily::Wsl => {
             let dir = Path::new(dir);
             *held = crate::wsl::share_to_linux(dir).or_else(|| crate::wsl::to_linux("", dir));
@@ -2466,6 +2469,33 @@ mod tests {
         assert_eq!(
             resume_args("antigravity", ResumeTarget::SessionIn(id, r"C:\work")),
             ["--conversation", id]
+        );
+    }
+
+    /// marshell-reviewer's Important 1 on `d99cfc62` (#410): Command Prompt can't pass a folder that needs quoting, so
+    /// Codex there is never told its folder with `-C`, as in a WSL distro that can't name it. The process already starts
+    /// in that folder (the copied line `cd`s there first), so the conversation by id is all it needs.
+    #[test]
+    fn codex_on_command_prompt_is_never_told_its_folder() {
+        let agents = Agents::shipped();
+        let cmd = profile("cmd", &["cmd.exe"], ShellFamily::Cmd);
+        let line = resume_line(
+            &cmd,
+            &agents,
+            "codex",
+            Program::Name("codex"),
+            None,
+            Some(ResumeTarget::SessionIn("abc-1", r"C:\my work")),
+        );
+        assert_eq!(line.as_deref(), Ok("codex resume abc-1"));
+        let mut held = None;
+        assert_eq!(
+            in_shell(
+                ShellFamily::Cmd,
+                Some(ResumeTarget::SessionIn("abc-1", r"C:\work")),
+                &mut held
+            ),
+            Some(ResumeTarget::Session("abc-1"))
         );
     }
 

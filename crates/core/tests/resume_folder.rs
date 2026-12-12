@@ -265,6 +265,119 @@ async fn codexs_resume_goes_to_its_rollouts_folder_and_says_so_with_dash_c() {
     );
 }
 
+/// marshell-reviewer's Important 1 on `d99cfc62`: Command Prompt can't pass a folder that needs quoting, so on a Command
+/// Prompt profile Codex is never told its folder with `-C`, which made every path below refuse. History's "Copy resume
+/// command", the tab's copied line, the bar's plan and `?for=resume`, History's Open in new tab and the tab's Resume all
+/// start Codex by its conversation's id, in a folder whose name has a space.
+#[tokio::test]
+async fn codex_on_command_prompt_resumes_by_id_alone_on_every_path() {
+    let home = tempfile::tempdir().unwrap();
+    let codex_home = tempfile::tempdir().unwrap();
+    let base = tempfile::tempdir().unwrap();
+    let work = base.path().join("my project");
+    std::fs::create_dir(&work).unwrap();
+    let cmd = Profile {
+        id: "cmd".into(),
+        name: "Command Prompt".into(),
+        family: ShellFamily::Cmd,
+        ..shell()
+    };
+    common::tie_children_to_test();
+    let st = AppState::new(
+        TOKEN.into(),
+        PORT,
+        vec![ORIGIN.into()],
+        home.path().to_path_buf(),
+        vec![cmd],
+    )
+    .with_agent_check(|_| true)
+    .with_codex_version(None);
+    let app = router(st.clone());
+    // A tab launched as Codex, whose copied line is the tab's own.
+    let body = serde_json::json!({
+        "cols": 80, "rows": 24, "profile_id": "cmd", "cwd": work.to_string_lossy(), "agent": "codex",
+    });
+    let res = app
+        .clone()
+        .oneshot(
+            request("POST", "/v1/sessions")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let tab = json_of(res).await["tab_id"].as_str().unwrap().to_string();
+    let rollout = codex_rollout(codex_home.path(), &work);
+    let start = serde_json::json!({
+        "hook_event_name": "SessionStart",
+        "session_id": CODEX_ID,
+        "transcript_path": rollout.to_string_lossy(),
+        "cwd": work.to_string_lossy(),
+    });
+    hook(&app, "codex", &tab, start).await;
+    let copied = resume_command(&app, "codex", CODEX_ID, |c| c.contains("resume")).await;
+    let (status, line) = get(&app, &format!("/v1/sessions/{tab}/resume-command")).await;
+    assert_eq!(status, StatusCode::OK, "the tab's copied line: {line}");
+    st.session(&tab).unwrap().force_kill();
+    let plan = plan_of(&app, &tab).await;
+    let (status, bar) = get(&app, &format!("/v1/sessions/{tab}/resume-command?for=resume")).await;
+    assert_eq!(status, StatusCode::OK, "?for=resume: {bar}");
+    let res = app
+        .clone()
+        .oneshot(
+            request("POST", &format!("/v1/history/codex/{CODEX_ID}/resume"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"cols":80,"rows":24}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let opened_status = res.status();
+    let opened = json_of(res).await;
+    if let Some(new_tab) = opened["tab_id"].as_str() {
+        stop(&st, new_tab);
+    }
+    let (status, resumed) = resume(&app, &tab).await;
+    stop(&st, &tab);
+    let by_id = format!("codex resume {CODEX_ID}");
+    assert!(copied.ends_with(&by_id), "History's copied line: {copied}");
+    assert!(line["command"].as_str().is_some_and(|c| c.ends_with(&by_id)), "{line}");
+    assert_eq!(plan["start"]["kind"], "harness", "{plan}");
+    assert!(
+        plan["start"]["command"].as_str().is_some_and(|c| c.starts_with(&by_id)),
+        "{plan}"
+    );
+    assert!(bar["command"].as_str().is_some_and(|c| c.starts_with(&by_id)), "{bar}");
+    assert_eq!(opened_status, StatusCode::OK, "History's Open in new tab: {opened}");
+    assert_eq!(status, StatusCode::OK, "Resume: {resumed}");
+}
+
+/// A Codex rollout whose thread's own folder is `dir`, as Codex files it under `codex_home`.
+fn codex_rollout(codex_home: &Path, dir: &Path) -> std::path::PathBuf {
+    let day = codex_home.join("sessions").join("2026").join("12").join("12");
+    std::fs::create_dir_all(&day).unwrap();
+    let rollout = day.join(format!("rollout-2026-12-12T10-00-00-{CODEX_ID}.jsonl"));
+    let meta = serde_json::json!({
+        "type": "session_meta",
+        "payload": { "id": CODEX_ID, "cwd": dir.to_string_lossy(), "originator": "codex_cli_rs" },
+    });
+    std::fs::write(&rollout, format!("{meta}\n")).unwrap();
+    rollout
+}
+
+/// `GET path`: its status and body.
+async fn get(app: &axum::Router, path: &str) -> (StatusCode, serde_json::Value) {
+    let res = app
+        .clone()
+        .oneshot(request("GET", path).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = res.status();
+    (status, json_of(res).await)
+}
+
 /// agy's hooks name no folder. Its cache maps each workspace to its latest conversation: Resume goes to the workspace
 /// that maps to this one, not the folder the tab is in (the owner's ruling 50).
 #[tokio::test]
@@ -430,48 +543,317 @@ async fn a_conversation_whose_folder_is_gone_resumes_as_the_shell_in_the_launch_
     assert!(resumed["harness"].is_null(), "{resumed}");
 }
 
-/// A reported directory is untrusted (ADR 0008): a shell tab whose last current directory is a network share is never
-/// started there, and its bar says why.
+/// The network share a stopped tab's directory is in, in these tests (ADR 0008: never opened).
+const SHARE: &str = r"\\server.invalid\share\work";
+
+/// Moves the running tab's current directory to `dir`, as its shell's report does, then stops it.
+async fn moved_then_stopped(st: &AppState, tab: &str, dir: &str) {
+    let generation = st.registry().generation(tab).unwrap();
+    st.registry().report_dir(tab, generation, dir);
+    until("the tab is in its directory", || {
+        st.registry().current_dir(tab).as_deref() == Some(dir)
+    })
+    .await;
+    st.session(tab).unwrap().force_kill();
+    until("the tab stopped", || {
+        st.registry()
+            .row(tab)
+            .is_some_and(|r| r.state != marshell_protocol::api::SessionState::Running)
+    })
+    .await;
+}
+
+/// `GET /v1/sessions/{tab}/resume-plan` once: its status and body.
+async fn plan_answer(app: &axum::Router, tab: &str) -> (StatusCode, serde_json::Value) {
+    get(app, &format!("/v1/sessions/{tab}/resume-plan")).await
+}
+
+/// A reported directory is untrusted (ADR 0008), and the owner's ruling 20 on #410 treats a network location like a
+/// gone directory: a shell tab whose last current directory is a network share is never started there. The bar says
+/// it is a network location Marshell won't open, and Resume starts the shell in the launch directory. (Before ruling
+/// 20 the whole Resume was refused.)
 #[tokio::test]
-async fn a_shell_whose_current_directory_is_a_network_share_is_never_started_there() {
+async fn a_shell_whose_current_directory_is_a_network_share_starts_in_its_launch_directory() {
     let home = tempfile::tempdir().unwrap();
     let launch = tempfile::tempdir().unwrap();
     let st = state_in(home.path());
     let app = router(st.clone());
     let tab = open(&app, launch.path()).await;
-    let share = r"\\server.invalid\share\work";
-    let generation = st.registry().generation(&tab).unwrap();
-    st.registry().report_dir(&tab, generation, share);
-    until("the tab is in the share", || {
-        st.registry().current_dir(&tab).as_deref() == Some(share)
+    moved_then_stopped(&st, &tab, SHARE).await;
+
+    let (plan_status, plan) = plan_answer(&app, &tab).await;
+    let (status, body) = resume(&app, &tab).await;
+    let after = row(&app, &tab).await;
+    stop(&st, &tab);
+    assert_eq!(plan_status, StatusCode::OK, "{plan}");
+    assert_eq!(plan["start"]["kind"], "shell", "{plan}");
+    assert_eq!(plan["directory"], launch.path().to_string_lossy().as_ref(), "{plan}");
+    assert!(plan["gone"].is_null(), "a share isn't gone: {plan}");
+    assert_eq!(
+        plan["note"],
+        format!(
+            "{SHARE} is a network location, which Marshell won't open, so Resume opens the shell in the directory it \
+             started in."
+        ),
+        "{plan}"
+    );
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        after["current_dir"],
+        launch.path().to_string_lossy().as_ref(),
+        "{after}"
+    );
+}
+
+/// Ruling 20, and the reviewer's Minor on `gone_sentence`: when the launch directory can't be used either, Resume is
+/// refused with one sentence that names both directories and why, and nothing starts.
+#[tokio::test]
+async fn a_share_and_a_gone_launch_directory_are_both_named_and_nothing_starts() {
+    let home = tempfile::tempdir().unwrap();
+    let base = tempfile::tempdir().unwrap();
+    let launch = base.path().join("launch");
+    std::fs::create_dir(&launch).unwrap();
+    let st = state_in(home.path());
+    let app = router(st.clone());
+    let tab = open(&app, &launch).await;
+    moved_then_stopped(&st, &tab, SHARE).await;
+    std::fs::remove_dir(&launch).unwrap();
+
+    let (plan_status, plan) = plan_answer(&app, &tab).await;
+    let (status, body) = resume(&app, &tab).await;
+    let after = row(&app, &tab).await;
+    stop(&st, &tab);
+    let both = format!(
+        "{SHARE} is a network location, which Marshell won't open, and the directory it started in, {}, no longer \
+         exists.",
+        launch.display()
+    );
+    assert_eq!(plan_status, StatusCode::CONFLICT, "{plan}");
+    assert_eq!(plan["reason"], both.as_str(), "{plan}");
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["reason"], both.as_str(), "{body}");
+    assert_ne!(after["state"]["kind"], "running", "{after}");
+}
+
+/// The reviewer's Minor on `gone_sentence`: a current directory and a launch directory that are both gone are both
+/// named, as directories.
+#[tokio::test]
+async fn a_gone_current_and_a_gone_launch_directory_are_both_named() {
+    let home = tempfile::tempdir().unwrap();
+    let base = tempfile::tempdir().unwrap();
+    let launch = base.path().join("launch");
+    let current = base.path().join("current");
+    std::fs::create_dir(&launch).unwrap();
+    std::fs::create_dir(&current).unwrap();
+    let st = state_in(home.path());
+    let app = router(st.clone());
+    let tab = open(&app, &launch).await;
+    moved_then_stopped(&st, &tab, &current.to_string_lossy()).await;
+    std::fs::remove_dir(&launch).unwrap();
+    std::fs::remove_dir(&current).unwrap();
+
+    let (plan_status, plan) = plan_answer(&app, &tab).await;
+    stop(&st, &tab);
+    assert_eq!(plan_status, StatusCode::CONFLICT, "{plan}");
+    assert_eq!(
+        plan["reason"],
+        format!(
+            "Its directory {} and the directory it started in, {}, no longer exist.",
+            current.display(),
+            launch.display()
+        ),
+        "{plan}"
+    );
+}
+
+/// The owner's ruling 18 on #410 (marshell-reviewer's Important 2 on `d99cfc62`): a shell tab ran Claude Code, whose
+/// conversation is gone (Marshell holds a copy, Claude Code's own file went). Resume isn't refused: one sentence says
+/// so, and the shell starts in the tab's last current directory.
+#[tokio::test]
+async fn a_shell_tab_whose_harness_lost_its_conversation_offers_the_shell_where_it_was() {
+    let home = tempfile::tempdir().unwrap();
+    let claude_home = tempfile::tempdir().unwrap();
+    let launch = tempfile::tempdir().unwrap();
+    let current = tempfile::tempdir().unwrap();
+    let st = state_in(home.path());
+    let app = router(st.clone());
+    let tab = open(&app, launch.path()).await;
+    let transcript = claude_transcript(claude_home.path(), current.path());
+    names_harness(&st, &tab, "claude", CLAUDE_ID);
+    hook(
+        &app,
+        "claude",
+        &tab,
+        claude("SessionStart", current.path(), &transcript),
+    )
+    .await;
+    until("the history index knows the conversation", || {
+        st.history().latest_for_tab_of(&tab, "claude").is_some()
+    })
+    .await;
+    let meta = st.history().latest_for_tab_of(&tab, "claude").unwrap();
+    marshell_core::history::archive::copy_transcript(home.path(), &meta).unwrap();
+    std::fs::remove_file(&transcript).unwrap();
+    moved_then_stopped(&st, &tab, &current.path().to_string_lossy()).await;
+
+    let plan = plan_of(&app, &tab).await;
+    let (status, body) = resume(&app, &tab).await;
+    let after = row(&app, &tab).await;
+    stop(&st, &tab);
+    assert_eq!(plan["start"]["kind"], "shell", "{plan}");
+    assert_eq!(plan["directory"], current.path().to_string_lossy().as_ref(), "{plan}");
+    assert_eq!(
+        plan["note"], "Claude Code no longer has this conversation, so Resume opens the shell.",
+        "{plan}"
+    );
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(after["harness"].is_null(), "{after}");
+    assert_eq!(
+        after["current_dir"],
+        current.path().to_string_lossy().as_ref(),
+        "{after}"
+    );
+}
+
+/// Ruling 18: a shell tab ran Codex, which is no longer installed. One sentence says so, and the shell starts in the
+/// tab's last current directory.
+#[tokio::test]
+async fn a_shell_tab_whose_harness_is_uninstalled_offers_the_shell_where_it_was() {
+    let home = tempfile::tempdir().unwrap();
+    let codex_home = tempfile::tempdir().unwrap();
+    let launch = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    common::tie_children_to_test();
+    let st = AppState::new(
+        TOKEN.into(),
+        PORT,
+        vec![ORIGIN.into()],
+        home.path().to_path_buf(),
+        vec![shell()],
+    )
+    .with_agent_check(|_| false)
+    .with_codex_version(None);
+    let app = router(st.clone());
+    let tab = open(&app, launch.path()).await;
+    let rollout = codex_rollout(codex_home.path(), work.path());
+    names_harness(&st, &tab, "codex", CODEX_ID);
+    let start = serde_json::json!({
+        "hook_event_name": "SessionStart",
+        "session_id": CODEX_ID,
+        "transcript_path": rollout.to_string_lossy(),
+        "cwd": work.path().to_string_lossy(),
+    });
+    hook(&app, "codex", &tab, start).await;
+    until("the history index knows the conversation", || {
+        st.history().latest_for_tab_of(&tab, "codex").is_some()
+    })
+    .await;
+    moved_then_stopped(&st, &tab, &work.path().to_string_lossy()).await;
+
+    let plan = plan_of(&app, &tab).await;
+    let (status, body) = resume(&app, &tab).await;
+    stop(&st, &tab);
+    assert_eq!(plan["start"]["kind"], "shell", "{plan}");
+    assert_eq!(plan["directory"], work.path().to_string_lossy().as_ref(), "{plan}");
+    assert_eq!(
+        plan["note"], "Codex isn't installed or isn't on PATH, so Resume opens the shell.",
+        "{plan}"
+    );
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+/// The owner's ruling 19 on #410: the watcher saw Claude Code in a shell tab, but no conversation was ever recorded for
+/// the tab. Resume is "otherwise", the shell in its last current directory: it never runs `claude --continue`, which
+/// could bring back another tab's conversation.
+#[tokio::test]
+async fn a_shell_tab_whose_harness_recorded_no_conversation_offers_the_shell() {
+    let home = tempfile::tempdir().unwrap();
+    let launch = tempfile::tempdir().unwrap();
+    let current = tempfile::tempdir().unwrap();
+    let st = state_in(home.path());
+    let app = router(st.clone());
+    let tab = open(&app, launch.path()).await;
+    names_harness(&st, &tab, "claude", CLAUDE_ID);
+    until("the row names the harness", || {
+        st.registry()
+            .row(&tab)
+            .is_some_and(|r| r.harness.as_deref() == Some("claude"))
+    })
+    .await;
+    moved_then_stopped(&st, &tab, &current.path().to_string_lossy()).await;
+
+    let plan = plan_of(&app, &tab).await;
+    let (status, body) = resume(&app, &tab).await;
+    stop(&st, &tab);
+    assert_eq!(plan["start"]["kind"], "shell", "{plan}");
+    assert_eq!(plan["directory"], current.path().to_string_lossy().as_ref(), "{plan}");
+    assert!(plan["note"].is_null(), "{plan}");
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+/// The owner's ruling 17 on #410: the click works the plan out again, and refuses when it differs from what the bar
+/// showed, starting nothing. Here the conversation's directory went between the bar and the click. A click that sends
+/// what the bar shows now starts it; one that sends nothing starts the plan as it is (before #415).
+#[tokio::test]
+async fn a_click_refuses_when_the_plan_changed_since_the_bar_showed_it() {
+    let home = tempfile::tempdir().unwrap();
+    let claude_home = tempfile::tempdir().unwrap();
+    let launch = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let project = work.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    let st = state_in(home.path());
+    let app = router(st.clone());
+    let tab = open(&app, launch.path()).await;
+    let transcript = claude_transcript(claude_home.path(), &project);
+    names_harness(&st, &tab, "claude", CLAUDE_ID);
+    hook(&app, "claude", &tab, claude("SessionStart", &project, &transcript)).await;
+    until("the history index knows the conversation", || {
+        st.history().latest_for_tab_of(&tab, "claude").is_some()
     })
     .await;
     st.session(&tab).unwrap().force_kill();
-    until("the tab stopped", || {
-        st.registry()
-            .row(&tab)
-            .is_some_and(|r| r.state != marshell_protocol::api::SessionState::Running)
-    })
-    .await;
+    let shown = plan_of(&app, &tab).await;
+    assert_eq!(shown["start"]["kind"], "harness", "{shown}");
+    std::fs::remove_dir(&project).unwrap();
 
-    let plan = app
+    let (status, body) = resume_showing(&app, &tab, Some(&shown)).await;
+    let after = row(&app, &tab).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(
+        body["reason"], "The Resume command changed. Check the bar and try again.",
+        "{body}"
+    );
+    assert_ne!(after["state"]["kind"], "running", "{after}");
+    let now = plan_of(&app, &tab).await;
+    assert_eq!(now["start"]["kind"], "shell", "{now}");
+    let (status, body) = resume_showing(&app, &tab, Some(&now)).await;
+    stop(&st, &tab);
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+/// `POST /v1/sessions/{tab}/resume` with what the bar showed (`shown`, none when absent): its status and body.
+async fn resume_showing(
+    app: &axum::Router,
+    tab: &str,
+    shown: Option<&serde_json::Value>,
+) -> (StatusCode, serde_json::Value) {
+    let mut body = serde_json::json!({ "cols": 80, "rows": 24 });
+    if let Some(shown) = shown {
+        body["shown"] = shown.clone();
+    }
+    let res = app
         .clone()
         .oneshot(
-            request("GET", &format!("/v1/sessions/{tab}/resume-plan"))
-                .body(Body::empty())
+            request("POST", &format!("/v1/sessions/{tab}/resume"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()))
                 .unwrap(),
         )
         .await
         .unwrap();
-    let plan_status = plan.status();
-    let plan = json_of(plan).await;
-    let (status, body) = resume(&app, &tab).await;
-    let after = row(&app, &tab).await;
-    stop(&st, &tab);
-    assert_eq!(plan_status, StatusCode::CONFLICT, "{plan}");
-    assert!(plan["reason"].as_str().is_some_and(|r| r.contains("network")), "{plan}");
-    assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    assert_ne!(after["state"]["kind"], "running", "{after}");
+    let status = res.status();
+    (status, json_of(res).await)
 }
 
 /// The route sits behind the token, as every route does.
