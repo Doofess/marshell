@@ -70,7 +70,7 @@ export function bannerFor(e: NotifyEvent, os: Os): Banner | null {
       if (e.risky) return { ...base(e), title: `${e.name} needs you`, body: "Needs a careful look.", actions: ["Review"] };
       // Allow and Deny need the OS to offer actions, and a command that is cut short or hidden must never be allowed
       // from a banner: those only open the session, where the whole command can be read.
-      if (!fitsOneLine(e.detail, os)) return { ...base(e), title: `${e.name} needs you`, body: e.detail ? "Wants to run a command that does not fit here." : "Wants to run a command.", actions: ["Open"] };
+      if (!fitsOneLine(e.detail, os)) return { ...base(e), title: `${e.name} needs you`, body: "Wants to run a command.", actions: ["Open"] };
       return { ...base(e), title: `${e.name} needs you`, body: `Wants to run \`${e.detail}\``, actions: os === "linux" ? ["Open"] : ["Allow", "Deny"] };
   }
 }

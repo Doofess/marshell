@@ -6,21 +6,29 @@
 //! front (see `displacing_agent`). That is not shown in the row; it decides whose hooks the tab takes.
 //!
 //! A shell session is looked at only if it was not launched as an agent, is running and not paused, and
-//! either has a command running, has never sent a C mark (cmd, and shells without integration), or
-//! still shows a program (so a result that lost a race with the D mark is cleared next tick).
+//! either has a command running, has never sent a C mark (cmd, and shells without integration), still
+//! shows a program (so a result that lost a race with the D mark is cleared next tick), shows an `ssh`,
+//! or has an `ssh` to check for (`check_ssh`).
 
 use super::AppState;
 use super::shell_panel::{PANEL_GENERATION, take_and_adopt};
 use crate::agents::manifest::Agents;
-use crate::profiles::detect::{agent_in, agent_of_node_argv, program_of};
-use crate::pty::Session;
+use crate::profiles::detect::{agent_in_files, agent_in_for_typing, program_of};
+use crate::pty::{Session, ShellState, image_path, process_argv};
+use crate::registry::{SshWatch, Started};
+use crate::ssh::{SshProcess, first_ssh};
 use crate::watch::{Watch, watch_for, watch_for_argv};
 use marshell_protocol::api::Foreground;
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// How often a running command is looked at, at most. A command that starts wakes the watcher early.
 const POLL: Duration = Duration::from_secs(1);
+
+/// The shortest time between two passes, however often the watcher is woken.
+const MIN_GAP: Duration = Duration::from_millis(50);
 
 /// How long an agent in the shell panel must keep running before the panel hands it off. A bit
 /// under `POLL`, so the next regular tick confirms it.
@@ -28,10 +36,35 @@ const CONFIRM: Duration = Duration::from_millis(900);
 
 /// Which session a reading is for.
 enum Target {
-    /// A registry row, and the generation of the process the reading was taken from.
-    Row { tab: String, generation: u64 },
+    /// A registry row, the generation of the process the reading was taken from, what the row has of an `ssh`, and
+    /// whether it is to be read for one even at its prompt (`check_ssh`).
+    Row {
+        tab: String,
+        generation: u64,
+        ssh: SshWatch,
+        check: bool,
+    },
     /// The shell panel's shell, which has no row.
     Panel { tab: String },
+}
+
+/// The first `ssh` a reading found in front of a shell.
+struct FoundSsh {
+    process: SshProcess,
+    /// When it started, on the monotonic clock (`start_instant`): a report that came before was not its remote shell's.
+    started: Option<Instant>,
+}
+
+/// What a pass learned of an `ssh` in front of a shell.
+enum SshReading {
+    /// The processes weren't looked at: a shell at its prompt with nothing to check (`Look::Nothing`).
+    NotRead,
+    /// They were looked at but couldn't be read: gone, not to be opened (an elevated tab's), or no chain on this platform.
+    Unreadable,
+    /// No `ssh` in front, or a harness in front of it.
+    Absent,
+    /// The first `ssh` in front.
+    Found(FoundSsh),
 }
 
 /// Starts the watcher on the current runtime. Does nothing outside one.
@@ -39,43 +72,144 @@ pub(super) fn spawn_watcher(state: &AppState) {
     let Ok(runtime) = tokio::runtime::Handle::try_current() else {
         return;
     };
+    // The watcher places each row's directory reports from now on (`registry::ssh`).
+    state.0.registry.place_reports_by_watcher();
     let wake = state.0.foreground_wake.clone();
     // A weak handle, so this task does not keep a dropped core alive.
     let inner = Arc::downgrade(&state.0);
     runtime.spawn(async move {
         // The panel's agent sighting that has not been confirmed yet. See `seen_twice`.
         let mut pending: Option<(String, u64, Instant)> = None;
+        // Each row's command epoch at its last applied reading for an `ssh`. See `check_ssh`.
+        let mut checked: HashMap<String, u64> = HashMap::new();
+        let mut last = Instant::now();
         loop {
             tokio::select! {
                 _ = tokio::time::sleep(POLL) => {}
                 _ = wake.notified() => {}
             }
+            // A burst of wakes (a command that prints directory reports in a loop) runs one pass per `MIN_GAP` at most.
+            if let Some(wait) = MIN_GAP.checked_sub(last.elapsed()) {
+                tokio::time::sleep(wait).await;
+            }
+            last = Instant::now();
             let Some(inner) = inner.upgrade() else {
                 return;
             };
-            tick(&AppState(inner), &mut pending).await;
+            tick(&AppState(inner), &mut pending, &mut checked).await;
         }
     });
 }
 
+/// Whether a row is to be read for an `ssh` even at its prompt: a report waits for a reading to place it, or a C, D or
+/// A mark came since the last reading (`checked`, the epoch it was taken at). A prompt mark may be a remote shell's,
+/// sent through an `ssh` the watcher hasn't seen yet (its C mark woke the watcher before `ssh` started): such a mark
+/// can only come once `ssh` runs, so one reading after it tells.
+fn check_ssh(watch: SshWatch, checked: Option<u64>, epoch: u64) -> bool {
+    watch.holds || checked != Some(epoch)
+}
+
+/// A process's start, `started` on the wall clock, on the monotonic clock: `now` and `at` are one moment on each. None
+/// when it is after `now`: the clock was set back since, and how long ago it started can't be told.
+fn start_instant(started: SystemTime, now: SystemTime, at: Instant) -> Option<Instant> {
+    at.checked_sub(now.duration_since(started).ok()?)
+}
+
+/// Whether a reading answers `check_ssh` for the epoch it was taken at: it looked at the processes, whether or not it
+/// could read them. One that couldn't (an elevated tab's) placed the held reports (`Registry::ssh_unread`); reading it
+/// again before another mark would tell nothing new.
+fn settles_check(ssh: &SshReading) -> bool {
+    !matches!(ssh, SshReading::NotRead)
+}
+
+/// What a pass reads of a session's processes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Look {
+    /// Nothing: a shell at its prompt runs nothing in front.
+    Nothing,
+    /// Only whether an `ssh` runs in front, for a shell at its prompt (`check_ssh`): what else runs stays unshown, as
+    /// a GUI program it started is not its foreground.
+    ForSsh,
+    /// Everything: the program in front, its watch and its `ssh`.
+    Whole,
+}
+
+/// Whether a shell that attests its marks is at a prompt the watcher may trust: an attested one, once the shell has sent
+/// an attested C (`ran`). A shell that never sends one (pwsh without PSReadLine, bash whose DEBUG trap is the person's)
+/// stays at its attested prompt while a program runs, so that prompt says nothing; the old `at_prompt` asked for a C
+/// too (review finding 2 of #434).
+fn trusted_prompt(shell: ShellState, ran: bool) -> bool {
+    shell == ShellState::Prompt && ran
+}
+
+/// The rule for a tab whose shell attests its own marks with a nonce (the owner's ruling of 2026-12-09, #434): an `ssh`
+/// is in front when an interactive one (as `ssh::first_ssh` decides) is alive in the tab's chain and the shell is not at
+/// a trusted prompt (`trusted_prompt`): running a command, not yet prompted, or never seen to run one. A remote shell
+/// can't put it at its prompt, since it can't know the nonce. Held reports, `Look::ForSsh` and `check_ssh` are for the
+/// other tabs (cmd, a shell whose integration didn't load, a profile whose command is `ssh`).
+fn ssh_in_front(shell: ShellState, ran: bool, interactive_ssh_alive: bool) -> bool {
+    interactive_ssh_alive && !trusted_prompt(shell, ran)
+}
+
+/// What to read of a tab whose shell attests its marks: its processes only where an `ssh` could be in front by the
+/// rule. At a trusted prompt the shell runs nothing in front and no `ssh` is, so nothing is read (the `at_prompt`
+/// shortcut, trusted again).
+fn look_attested(shell: ShellState, ran: bool) -> Look {
+    if ssh_in_front(shell, ran, true) {
+        Look::Whole
+    } else {
+        Look::Nothing
+    }
+}
+
+/// Whether the session's shell is at its prompt: by its attested marks where it has them (`Session::shell_state`, and
+/// `ever_executed`, which then counts attested C marks only), else by any prompt marks (`at_prompt`).
+fn shell_at_prompt(session: &Session) -> bool {
+    match session.shell_state() {
+        Some(shell) => trusted_prompt(shell, session.ever_executed()),
+        None => at_prompt(session.ever_executed(), session.command_running()),
+    }
+}
+
+/// What to read of a session at its prompt (`at_prompt`) or not, that shows an `ssh` (read whole until it goes, since a
+/// remote shell's prompt marks reach the tab too) or is to be checked for one.
+fn look(at_prompt: bool, shows_ssh: bool, check_ssh: bool) -> Look {
+    if !at_prompt || shows_ssh {
+        Look::Whole
+    } else if check_ssh {
+        Look::ForSsh
+    } else {
+        Look::Nothing
+    }
+}
+
 /// Whether this session is worth looking at now.
 fn polled(session: &Session, shows_foreground: bool) -> bool {
-    !session.has_exited()
-        && !session.is_frozen()
-        && (session.command_running() || !session.ever_executed() || shows_foreground)
+    !session.has_exited() && !session.is_frozen() && (!shell_at_prompt(session) || shows_foreground)
 }
 
 /// One pass. The registry and the sessions map are locked only while the work list is made and
 /// while the results are applied, never across the blocking process reads or an `.await`.
-async fn tick(st: &AppState, pending: &mut Option<(String, u64, Instant)>) {
+async fn tick(st: &AppState, pending: &mut Option<(String, u64, Instant)>, checked: &mut HashMap<String, u64>) {
     let mut work: Vec<(Target, Arc<Session>, u64)> = Vec::new();
-    for (tab, generation, shows) in st.0.registry.foreground_candidates() {
-        if let Some(session) = st.session(&tab)
-            && polled(&session, shows)
-        {
+    let candidates = st.0.registry.foreground_candidates();
+    checked.retain(|tab, _| candidates.iter().any(|(t, _, _)| t == tab));
+    for (tab, generation, shows) in candidates {
+        let ssh = st.0.registry.ssh_watch(&tab);
+        if let Some(session) = st.session(&tab) {
             // The epoch comes before the reading, so a mark that lands during it is noticed.
             let epoch = session.command_epoch();
-            work.push((Target::Row { tab, generation }, session, epoch));
+            // A shell that attests its marks needs no check: a prompt mark it attests is its own (`ssh_in_front`).
+            let check = session.shell_state().is_none() && check_ssh(ssh, checked.get(&tab).copied(), epoch);
+            if polled(&session, shows || ssh.shows || check) {
+                let target = Target::Row {
+                    tab,
+                    generation,
+                    ssh,
+                    check,
+                };
+                work.push((target, session, epoch));
+            }
         }
     }
     if let Some(tab) = st.panel_tab()
@@ -99,27 +233,62 @@ async fn tick(st: &AppState, pending: &mut Option<(String, u64, Instant)>) {
     }
     // One blocking task for the whole pass: reading a process list and a process's arguments is not async.
     let agents = st.agents();
+    let ssh_program = st.0.ssh_program.clone();
     let readings = tokio::task::spawn_blocking(move || {
+        let is_ssh = |name: &str| name == ssh_program;
         let shells = work
             .into_iter()
             .map(|(target, session, epoch)| {
-                let prompt = at_prompt(session.ever_executed(), session.command_running());
-                let mut watch = None;
-                let reading = reading_for(prompt, || {
-                    let (reading, read_watch) = read(&agents, &session);
-                    watch = read_watch;
-                    reading
-                });
+                let (shows_ssh, check) = match &target {
+                    Target::Row { ssh, check, .. } => (ssh.shows, *check),
+                    Target::Panel { .. } => (false, false),
+                };
+                let shell = session.shell_state();
+                let prompt = shell_at_prompt(&session);
+                // What came before this moment, a reading that finds no `ssh` places as the shell's.
+                let read_from = Instant::now();
+                let looked = match shell {
+                    Some(shell) => look_attested(shell, session.ever_executed()),
+                    None => look(prompt, shows_ssh, check),
+                };
+                // At its prompt the shell runs nothing in front, by definition, and so has started nothing. At a trusted
+                // prompt no `ssh` is in front either, so a row that shows one loses it.
+                let (reading, watch, ssh, started) = match looked {
+                    Look::Nothing => {
+                        let ssh = match shell {
+                            Some(_) => SshReading::Absent,
+                            None => SshReading::NotRead,
+                        };
+                        (Some(None), None, ssh, Started::Nothing)
+                    }
+                    Look::Whole => {
+                        let read = read(&agents, &session, &is_ssh, prompt);
+                        (read.reading, read.watch, read.ssh, read.started)
+                    }
+                    Look::ForSsh => match read(&agents, &session, &is_ssh, prompt) {
+                        read @ Read {
+                            ssh: SshReading::Found(_),
+                            ..
+                        } => (read.reading, read.watch, read.ssh, read.started),
+                        read => (Some(None), None, read.ssh, Started::Nothing),
+                    },
+                };
                 // The session comes back for its epoch at apply time.
-                (target, session, epoch, reading, watch)
+                (target, session, epoch, reading, watch, ssh, read_from, started)
             })
             .collect::<Vec<_>>();
         // `None` when the chain cannot be read: the row keeps what it had.
         let displacing = launched
             .into_iter()
             .map(|(tab, generation, agent, session)| {
-                let chain = session.foreground_chain();
-                (tab, generation, chain.map(|c| displacing_agent(&agents, &c, &agent)))
+                let pids = session.foreground_chain_pids();
+                let displacing = pids.map(|pids| {
+                    let chain: Vec<String> = pids.iter().map(|(_, name)| name.clone()).collect();
+                    displacing_agent(&agents, &chain, &agent, |at| {
+                        pids.get(at).and_then(|(pid, _)| image_path(*pid))
+                    })
+                });
+                (tab, generation, displacing)
             })
             .collect::<Vec<_>>();
         (shells, displacing)
@@ -136,7 +305,24 @@ async fn tick(st: &AppState, pending: &mut Option<(String, u64, Instant)>) {
     }
     // The panel's agent in this pass, if any: the tab, the epoch it was read at and what it runs.
     let mut panel_agent: Option<(String, u64, Foreground)> = None;
-    for (target, session, epoch, reading, watch) in readings {
+    for (target, session, epoch, reading, watch, ssh, read_from, started) in readings {
+        // Whether the person's keys are a harness's to read (#516): only where this reading names a supported or
+        // recognised one in front; one that names none, or couldn't name what runs, takes it out. Before the row is
+        // told, and refused for a reading of an older epoch, as `set_watch` is.
+        let harness = matches!(
+            &reading,
+            Some(Some(Foreground { agent: Some(agent), .. })) if super::delivery::reads_its_own_keys(agent)
+        );
+        session.set_harness_in_front(epoch, harness);
+        // A reading taken at another epoch says nothing of the `ssh` either.
+        if let Target::Row { tab, generation, .. } = &target
+            && epoch == session.command_epoch()
+        {
+            if settles_check(&ssh) {
+                checked.insert(tab.clone(), epoch);
+            }
+            apply_ssh(st, tab, *generation, ssh, read_from);
+        }
         // `None`: the program could not be named, or a C, D or A mark came while it was being
         // read. Either way leave the row as it is: the marks, and the next pass, have the say.
         let Some(foreground) = fresh(epoch, session.command_epoch(), reading) else {
@@ -147,7 +333,9 @@ async fn tick(st: &AppState, pending: &mut Option<(String, u64, Instant)>) {
             session.set_watch(epoch, watch);
         }
         match target {
-            Target::Row { tab, generation } => st.0.registry.set_foreground(&tab, generation, foreground),
+            Target::Row { tab, generation, .. } => {
+                st.0.registry.set_read_foreground(&tab, generation, foreground, started)
+            }
             Target::Panel { tab } => {
                 if let Some(foreground) = foreground
                     && foreground.agent.is_some()
@@ -172,21 +360,51 @@ async fn tick(st: &AppState, pending: &mut Option<(String, u64, Instant)>) {
     }
 }
 
+/// Puts what a reading of the tab's process `generation`, started at `read_from`, found of an `ssh` in the registry,
+/// with the target its command line names.
+fn apply_ssh(st: &AppState, tab: &str, generation: u64, ssh: SshReading, read_from: Instant) {
+    let registry = &st.0.registry;
+    match ssh {
+        SshReading::Found(FoundSsh { process, started }) => {
+            registry.ssh_seen(tab, generation, process.pid, &process.argv, process.target, started);
+        }
+        SshReading::Absent => registry.ssh_gone(tab, generation, read_from),
+        SshReading::Unreadable => registry.ssh_unread(tab, generation, read_from),
+        SshReading::NotRead => {}
+    }
+}
+
 /// The other agent that runs in front of a row launched as `launched`, once the launched one has left the foreground: the
 /// person quit it and typed `grok` into the tab's shell. While any process of the chain (outermost first) is the launched
 /// agent, nothing displaces it, whatever it runs below itself: its Bash tool may start `qwen` and its hooks stay its own.
 /// Only when the launched agent is gone, and the chain's outermost program (what the shell itself runs) is another agent,
-/// does that agent take its place.
-fn displacing_agent(agents: &Agents, chain: &[String], launched: &str) -> Option<String> {
-    if chain
-        .iter()
-        .any(|name| agents.agent_of_exe(name).as_deref() == Some(launched))
-    {
+/// does that agent take its place. An own agent's program is one of its commands too, which may be a supported harness's
+/// program set up another way (a preset for another model provider): there it is still the own agent Marshell launched.
+/// A process is named as `read` names one (`Agents::agent_of_process`, with `file` reading its program file), so Grok
+/// Build's or Cursor CLI's `agent` is named by where it is installed.
+fn displacing_agent(
+    agents: &Agents,
+    chain: &[String],
+    launched: &str,
+    mut file: impl FnMut(usize) -> Option<PathBuf>,
+) -> Option<String> {
+    let own_commands: Vec<String> = agents
+        .manifest(launched)
+        .map(|m| {
+            m.commands
+                .iter()
+                .map(|c| crate::profiles::detect::program_name(c))
+                .collect()
+        })
+        .unwrap_or_default();
+    if chain.iter().enumerate().any(|(at, name)| {
+        own_commands.contains(name) || agents.agent_of_process(name, || file(at)).as_deref() == Some(launched)
+    }) {
         return None;
     }
     // Only the program the shell itself runs can take its place. An npm Claude runs as `node`, which names no agent, and
     // an agent deeper down is that program's child (its Bash tool's `qwen`), never what the person typed.
-    agents.agent_of_exe(chain.first()?)
+    agents.agent_of_process(chain.first()?, || file(0))
 }
 
 /// What a pass learned about one session: `Some(None)` nothing runs, `Some(Some(_))` a program,
@@ -200,11 +418,6 @@ fn at_prompt(ever_executed: bool, command_running: bool) -> bool {
     ever_executed && !command_running
 }
 
-/// The reading for a session: nothing at its prompt, without looking at the chain, else `read()`.
-fn reading_for(at_prompt: bool, read: impl FnOnce() -> Reading) -> Reading {
-    if at_prompt { Some(None) } else { read() }
-}
-
 /// The reading to apply, or `None` to apply nothing: a reading taken at one command epoch is stale
 /// at another, because a C, D or A mark came while it was being made.
 fn fresh(taken_at: u64, now: u64, reading: Reading) -> Reading {
@@ -215,8 +428,8 @@ fn fresh(taken_at: u64, now: u64, reading: Reading) -> Reading {
 /// agent and ends a second later. The hand-off waits for the same panel tab, at the same command
 /// epoch, on two readings at least `CONFIRM` apart, so the command was still running a tick later
 /// (another session's C mark can wake the watcher twice within that).
-/// `pending` is the first sighting. The agent need not be in the process chain: an npm-installed
-/// claude runs as node, so the command line or node's script names it.
+/// `pending` is the first sighting. The agent need not be named by its program: an npm-installed
+/// claude runs as node, whose own script names it.
 fn seen_twice(pending: &mut Option<(String, u64, Instant)>, tab: &str, epoch: u64, now: Instant) -> bool {
     match pending {
         Some((t, e, first)) if t == tab && *e == epoch => {
@@ -233,24 +446,142 @@ fn seen_twice(pending: &mut Option<(String, u64, Instant)>, tab: &str, epoch: u6
     }
 }
 
-/// Reads the session's process chain, the deepest process's arguments and the reported command line. Blocking.
-/// The watch is what the processes say the command is; `None` when they could not be read, so the watch stays as it was.
-fn read(agents: &Agents, session: &Session) -> (Reading, Option<Watch>) {
-    let (chain, argv) = session.foreground_reading();
-    let mut reading = foreground_of(agents, chain.as_deref(), session.command_line());
-    // A standalone or npm Qwen Code, or an npm Claude Code, runs as `node`, which names no agent: its script, in the
-    // deepest process's words, does.
-    if let Some(Some(fg)) = &mut reading
-        && fg.agent.is_none()
-    {
-        fg.agent = argv.as_deref().and_then(agent_of_node_argv).map(String::from);
+/// What the shell itself started, by the process chain (outermost first) alone: its first program, nothing when the chain
+/// is empty, and unread when it couldn't be read. Whatever the typed line says, it is never taken for what runs.
+fn started_of(chain: Option<&[String]>) -> Started {
+    match chain {
+        None => Started::Unread,
+        Some(chain) => chain
+            .first()
+            .map_or(Started::Nothing, |first| Started::Program(first.clone())),
     }
+}
+
+/// What one read of a session's processes says.
+struct Read {
+    reading: Reading,
+    /// What the processes say the command is; `None` when they could not be read, so the watch stays as it was.
+    watch: Option<Watch>,
+    ssh: SshReading,
+    /// What the shell itself started (`started_of`).
+    started: Started,
+}
+
+/// Reads the session's process chain, the deepest process's arguments, a runtime's where it may run the agent, an `ssh`'s
+/// (`is_ssh` names its program) or a `wsl`'s where it may run one, and the reported command line. `at_prompt`: the
+/// shell's marks put it at its prompt. Blocking.
+fn read(agents: &Agents, session: &Session, is_ssh: &dyn Fn(&str) -> bool, at_prompt: bool) -> Read {
+    // Each process's start is read with the chain, once: a second read could meet a reused pid.
+    let timed = session.foreground_chain_started();
+    let pids: Option<Vec<(u32, String)>> = timed
+        .as_ref()
+        .map(|c| c.iter().map(|(pid, name, _)| (*pid, name.clone())).collect());
+    let chain: Option<Vec<String>> = pids.as_ref().map(|c| c.iter().map(|(_, name)| name.clone()).collect());
+    let deepest = pids.as_ref().and_then(|c| c.len().checked_sub(1));
+    let argv = pids
+        .as_ref()
+        .and_then(|c| c.last())
+        .and_then(|(pid, _)| process_argv(*pid));
+    // A process's own words, read once whoever asks: the deepest process's are read already, for the watch.
+    let mut words: std::collections::HashMap<usize, Option<Vec<String>>> = std::collections::HashMap::new();
+    let mut argv_at = |at: usize| {
+        if Some(at) == deepest {
+            return argv.clone();
+        }
+        words
+            .entry(at)
+            .or_insert_with(|| pids.as_ref()?.get(at).and_then(|(pid, _)| process_argv(*pid)))
+            .clone()
+    };
+    // A standalone or npm Qwen Code, an npm Claude Code or another npm agent runs as `node`, `bun` or `deno`, which name no
+    // agent: the script or package it runs, in that process's own words, does.
+    // A program's file, read only for a name an install folder tells apart (`agent`).
+    let file_at = |at: usize| pids.as_ref()?.get(at).and_then(|(pid, _)| image_path(*pid));
+    let reading = foreground_of(agents, chain.as_deref(), session.command_line(), &mut argv_at, file_at);
+    // A harness in front is the tab's, whatever it runs: its `ssh` is not the tab's.
+    let root = session.pid();
+    // The tab's own program is on its console by definition; any other is asked.
+    let on_tabs = |pid: u32| match root {
+        Some(root) if root != pid => on_tabs_console(crate::pty::same_console(root, pid), at_prompt),
+        _ => true,
+    };
+    let ssh = match (&pids, &reading) {
+        (None, _) => SshReading::Unreadable,
+        (Some(_), Some(Some(Foreground { agent: Some(_), .. }))) => SshReading::Absent,
+        (Some(pids), _) => first_ssh(&with_root(root, pids), is_ssh, &on_tabs, |at| match root {
+            Some(root) if at == 0 => process_argv(root),
+            Some(_) => argv_at(at - 1),
+            None => argv_at(at),
+        })
+        .map_or(SshReading::Absent, |process| {
+            // The tab's own program (a profile's `ssh`) isn't in the chain: its pid stays its own while the tab runs.
+            let started = match timed.iter().flatten().find(|(pid, _, _)| *pid == process.pid) {
+                Some((_, _, started)) => *started,
+                None if Some(process.pid) == root => crate::pty::started_at(process.pid),
+                None => None,
+            };
+            let (now, at) = (SystemTime::now(), Instant::now());
+            let started = started.and_then(|started| start_instant(started, now, at));
+            SshReading::Found(FoundSsh { process, started })
+        }),
+    };
     let watch = match &reading {
         // Nothing runs in front of the shell: a watch set by an earlier reading goes.
         Some(None) if chain.is_some() => Some(Watch::default()),
         _ => watch_of_reading(argv.as_deref(), chain.as_deref()),
     };
-    (reading, watch)
+    let started = started_of(chain.as_deref());
+    Read {
+        reading,
+        watch,
+        ssh,
+        started,
+    }
+}
+
+/// The harness in front of the session's shell now, named from one read of its process chain for the typing check
+/// (`in_front_for_typing`): `Some(None)` none, `None` the chain couldn't be read. The default `ForegroundReader`, which
+/// a write to a shell tab is judged by right before it is made (#464). Unlike a pass, it reads at the shell's prompt
+/// too: a prompt mark may lag the program the person just started, and a harness found there only costs a refusal.
+/// Blocking.
+pub(super) fn harness_in_front_now(agents: &Agents, session: &Session) -> Option<Option<String>> {
+    let pids = session.foreground_chain_pids()?;
+    let chain: Vec<String> = pids.iter().map(|(_, name)| name.clone()).collect();
+    Some(in_front_for_typing(
+        agents,
+        &chain,
+        |at| pids.get(at).and_then(|(pid, _)| process_argv(*pid)),
+        |at| pids.get(at).and_then(|(pid, _)| image_path(*pid)),
+    ))
+}
+
+/// The harness the chain (outermost first) runs, as the typing check judges it (`agent_in_for_typing`): as `read` names
+/// one, but an `agent` no install folder placed is `recognised::unplaced`'s id, which the delivery seam copies to (#509).
+fn in_front_for_typing(
+    agents: &Agents,
+    chain: &[String],
+    argv: impl FnMut(usize) -> Option<Vec<String>>,
+    file: impl FnMut(usize) -> Option<PathBuf>,
+) -> Option<String> {
+    agent_in_for_typing(agents, chain, argv, file)
+}
+
+/// Whether a process the reading found runs on the tab's own console: `same`, whether it shares the tab's shell's
+/// console (`pty::same_console`). Where that can't be told, only while a command runs (`at_prompt` false): at the
+/// prompt a child is not the foreground, and one in another window would take the tab over.
+fn on_tabs_console(same: Option<bool>, at_prompt: bool) -> bool {
+    same.unwrap_or(!at_prompt)
+}
+
+/// The chain `first_ssh` reads: the tab's own program (`root`, named by its program file) first, then the chain in front
+/// of it. A profile whose command is `ssh me@box` runs `ssh` as the tab's own program, and that tab is an SSH tab like
+/// one whose shell runs it. Only the `ssh` check reads the root: the foreground and its harness are what runs in front.
+fn with_root(root: Option<u32>, chain: &[(u32, String)]) -> Vec<(u32, String)> {
+    let root = root.map(|pid| {
+        let name = image_path(pid).map(|path| crate::profiles::detect::program_name(&path.to_string_lossy()));
+        (pid, name.unwrap_or_default())
+    });
+    root.into_iter().chain(chain.iter().cloned()).collect()
 }
 
 /// The watch for what the foreground processes run: the deepest process's words when they could be read, else the
@@ -265,12 +596,17 @@ fn watch_of_reading(argv: Option<&[String]>, chain: Option<&[String]>) -> Option
     }
 }
 
-/// What the chain (outermost first) and the reported command line say the shell is running.
-/// `Some(None)`: nothing. `None`: something runs but it cannot be named.
+/// What the chain (outermost first) and the reported command line say the shell is running. Only the chain's processes
+/// name an agent (`agent_in_files`, with `argv` reading a process's own words and `file` its program file, which names
+/// Grok Build's or Cursor CLI's `agent` by where it is installed); the command line only names the program
+/// while no process could be read, and it is shown with it. `Some(None)`: nothing. `None`: something runs but it cannot
+/// be named.
 fn foreground_of(
     agents: &Agents,
     chain: Option<&[String]>,
     command_line: Option<String>,
+    argv: impl FnMut(usize) -> Option<Vec<String>>,
+    file: impl FnMut(usize) -> Option<PathBuf>,
 ) -> Option<Option<Foreground>> {
     let chain = chain.unwrap_or(&[]);
     if chain.is_empty() && command_line.is_none() {
@@ -280,7 +616,7 @@ fn foreground_of(
         Some(last) => last.clone(),
         None => program_of(command_line.as_deref()?)?,
     };
-    let agent = agent_in(agents, chain, command_line.as_deref());
+    let agent = agent_in_files(agents, chain, argv, file);
     Some(Some(Foreground {
         program,
         command_line,
@@ -306,10 +642,196 @@ mod tests {
         assert!(!at_prompt(true, true));
         // No integration: no C mark yet, so the chain is the only source.
         assert!(!at_prompt(false, false));
-        let reading = reading_for(true, || panic!("the chain was read at the prompt"));
-        assert_eq!(reading, Some(None));
-        let reading = reading_for(false, || Some(Some(shown("notepad"))));
-        assert_eq!(reading, Some(Some(shown("notepad"))));
+        assert_eq!(look(true, false, false), Look::Nothing);
+        assert_eq!(look(false, false, false), Look::Whole);
+    }
+
+    /// A process's start (a wall-clock time, as Windows keeps it) is placed on the monotonic clock once, at the reading,
+    /// by how long ago it was: the reports it is compared with carry the monotonic clock, so a clock change between a
+    /// report and the reading doesn't reorder them. A start after the reading's own wall-clock time (the clock was set
+    /// back since) can't be placed.
+    #[test]
+    fn a_process_start_is_placed_on_the_monotonic_clock_at_the_reading() {
+        let (now, at) = (SystemTime::now(), Instant::now());
+        let two = Duration::from_secs(2);
+        assert_eq!(start_instant(now - two, now, at), at.checked_sub(two));
+        assert_eq!(start_instant(now, now, at), Some(at));
+        assert_eq!(start_instant(now + two, now, at), None);
+    }
+
+    /// A reading that looked at the processes settles the check for its epoch, one that couldn't read them too (an
+    /// elevated tab's): the held reports are placed by it, so the row isn't read again every second until a mark comes.
+    #[test]
+    fn a_reading_that_could_not_read_the_processes_settles_the_check() {
+        assert!(settles_check(&SshReading::Unreadable));
+        assert!(settles_check(&SshReading::Absent));
+        assert!(!settles_check(&SshReading::NotRead));
+    }
+
+    /// An `ssh` whose console can't be told counts as the tab's only while a command runs: at the prompt a child is not
+    /// the foreground, so one that may be in another window is not taken.
+    #[test]
+    fn an_ssh_whose_console_cannot_be_told_is_not_the_tabs_at_the_prompt() {
+        assert!(on_tabs_console(Some(true), true));
+        assert!(!on_tabs_console(Some(false), false));
+        assert!(on_tabs_console(None, false));
+        assert!(!on_tabs_console(None, true));
+    }
+
+    /// The rule's truth table (#434; the Windows rows of the second review's section 6.2). Each case gives the marks the
+    /// tab's output carries, which the tab's own scanner folds into the shell's state, and whether an interactive `ssh` is
+    /// alive in the tab's chain (`first_ssh`: the newest child at each level, a remote shell only).
+    #[test]
+    fn the_rule_follows_the_attested_state_and_a_live_interactive_ssh() {
+        const N: &str = "0123456789abcdef0123456789abcdef";
+        let a = format!("\x1b]633;A;{N}\x07");
+        let c = format!("\x1b]633;C;{N}\x07");
+        let d = format!("\x1b]633;D;0;{N}\x07");
+        // What a remote shell, a server or a nested shell prints: plain marks, VS Code's, a guessed nonce.
+        let remote = "\x1b]133;D;0\x07\x1b]133;A\x07\x1b]633;A\x07\x1b]633;A;deadbeef\x07\x1b]633;D;0;deadbeef\x07";
+        let first = format!("{d}{a}");
+        let cases: [(&str, String, bool, bool); 21] = [
+            // Review finding 2: a shell that never sends an attested C (pwsh without PSReadLine, bash whose DEBUG trap is
+            // someone else's) stays at its attested prompt while a program runs, so that prompt is never trusted.
+            (
+                "Prompt, no C ever, ssh alive",
+                format!("{first}{d}{a}{remote}"),
+                true,
+                true,
+            ),
+            ("Prompt, no C ever, nothing alive", first.clone(), false, false),
+            ("ssh box", format!("{first}{c}"), true, true),
+            (
+                "a remote prompt, MOTD or theme marks",
+                format!("{first}{c}{remote}"),
+                true,
+                true,
+            ),
+            (
+                "ssh localhost, or into WSL from pwsh",
+                format!("{first}{c}{remote}"),
+                true,
+                true,
+            ),
+            (
+                "ssh box & (MSYS ssh in Git Bash)",
+                format!("{first}{c}{d}{a}"),
+                true,
+                false,
+            ),
+            (
+                "System32 ssh.exe & in Git Bash",
+                format!("{first}{c}{d}{a}{remote}"),
+                true,
+                false,
+            ),
+            (
+                "Start-Process -NoNewWindow ssh",
+                format!("{first}{c}{d}{a}"),
+                true,
+                false,
+            ),
+            (
+                "ssh box & in PowerShell 7 (a job)",
+                format!("{first}{c}{d}{a}"),
+                true,
+                false,
+            ),
+            ("~^Z then bg", format!("{first}{c}{d}{a}{c}{d}{a}"), true, false),
+            ("fg", format!("{first}{c}{d}{a}{c}"), true, true),
+            (
+                "ssh box &, then a builtin loop, wait, read or fg %1 (known limit)",
+                format!("{first}{c}{d}{a}{c}"),
+                true,
+                true,
+            ),
+            (
+                "ssh box &, then vim (the newest child)",
+                format!("{first}{c}{d}{a}{c}"),
+                false,
+                false,
+            ),
+            (
+                "ssh -f box -N -L (not a remote shell)",
+                format!("{first}{c}"),
+                false,
+                false,
+            ),
+            (
+                "git pull, scp, sftp (not a remote shell)",
+                format!("{first}{c}"),
+                false,
+                false,
+            ),
+            (
+                "Enter-PSSession -HostName (ssh -s powershell)",
+                format!("{first}{c}"),
+                false,
+                false,
+            ),
+            (
+                "a nested bash, docker exec, wsl typed in pwsh",
+                format!("{first}{c}{remote}"),
+                false,
+                false,
+            ),
+            (
+                "a nested shell with export PS1, then ssh in it",
+                format!("{first}{c}{remote}"),
+                true,
+                true,
+            ),
+            ("the rc execs another shell", c.clone(), false, false),
+            ("before the first prompt, an ssh", String::new(), true, true),
+            ("before the first prompt, nothing", String::new(), false, false),
+        ];
+        for (case, marks, alive, in_front) in cases {
+            let mut scanner = crate::pty::osc133::Osc133Scanner::with_nonce(Some(N.into()));
+            scanner.scan(marks.as_bytes());
+            let (shell, ran) = (scanner.state(), scanner.ran());
+            assert_eq!(
+                ssh_in_front(shell, ran, alive),
+                in_front,
+                "{case}: {shell:?}, ran {ran}"
+            );
+            // At a trusted prompt nothing is read, so nothing can be found; elsewhere the chain is read whole.
+            let read = look_attested(shell, ran) == Look::Whole;
+            assert_eq!(read, !(shell == ShellState::Prompt && ran), "{case}");
+            assert!(read || !in_front, "{case}");
+        }
+        for ran in [false, true] {
+            assert_eq!(look_attested(ShellState::Unknown, ran), Look::Whole);
+            assert_eq!(look_attested(ShellState::Run, ran), Look::Whole);
+        }
+        assert_eq!(look_attested(ShellState::Prompt, false), Look::Whole);
+        assert_eq!(look_attested(ShellState::Prompt, true), Look::Nothing);
+    }
+
+    /// A row showing an `ssh` is read whole at its prompt: the remote shell's prompt marks put it there.
+    #[test]
+    fn a_row_showing_an_ssh_is_read_whole_at_its_prompt() {
+        assert_eq!(look(true, true, false), Look::Whole);
+        assert_eq!(look(true, true, true), Look::Whole);
+    }
+
+    /// A PowerShell tab runs `ssh box`: its C mark wakes the watcher before `ssh.exe` exists, and the remote shell's own
+    /// prompt marks then put the row at its prompt. Those marks moved the epoch, so the row is read once more, for an
+    /// `ssh` only, and found; a local command's end is read once and then left alone. A held report keeps it read.
+    #[test]
+    fn a_prompt_mark_after_the_last_reading_has_the_row_read_for_an_ssh() {
+        let none = SshWatch::default();
+        // C mark (epoch 1): read whole, no `ssh` yet.
+        assert_eq!(look(false, false, check_ssh(none, None, 1)), Look::Whole);
+        // The remote shell's D and A marks (epoch 3) come before the next reading.
+        let check = check_ssh(none, Some(1), 3);
+        assert!(check);
+        assert_eq!(look(true, false, check), Look::ForSsh);
+        // Read at epoch 3: nothing more until another mark.
+        assert!(!check_ssh(none, Some(3), 3));
+        assert_eq!(look(true, false, false), Look::Nothing);
+        // A report waiting for a reading.
+        let holds = SshWatch { holds: true, ..none };
+        assert!(check_ssh(holds, Some(3), 3));
     }
 
     #[test]
@@ -355,36 +877,223 @@ mod tests {
         items.iter().map(|s| s.to_string()).collect()
     }
 
+    /// No process's own words were read.
+    fn unread(_: usize) -> Option<Vec<String>> {
+        None
+    }
+
+    /// No process's program file was read.
+    fn no_file(_: usize) -> Option<PathBuf> {
+        None
+    }
+
     #[test]
     fn nothing_running_is_no_foreground() {
-        assert_eq!(foreground_of(&Agents::shipped(), None, None), Some(None));
-        assert_eq!(foreground_of(&Agents::shipped(), Some(&[][..]), None), Some(None));
+        assert_eq!(
+            foreground_of(&Agents::shipped(), None, None, unread, no_file),
+            Some(None)
+        );
+        assert_eq!(
+            foreground_of(&Agents::shipped(), Some(&[][..]), None, unread, no_file),
+            Some(None)
+        );
+    }
+
+    /// An empty stand-in named `agent.exe`, never run (SCOPE.md), at `relative` under `root`.
+    fn stand_in(root: &std::path::Path, relative: &str) -> PathBuf {
+        let path = root.join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"").unwrap();
+        path
+    }
+
+    /// #509: Grok Build's or Cursor CLI's `agent.exe` in front of a shell is named by where it is installed, from the
+    /// program file read for that process alone. An `agent.exe` anywhere else, or one whose file can't be read, is no
+    /// harness's; and a program named by its name alone (`grok`) has no file read.
+    #[test]
+    fn an_agent_program_in_front_is_named_by_its_install_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let grok = stand_in(tmp.path(), r"Users\u\.grok\bin\agent.exe");
+        let cursor = stand_in(tmp.path(), r"Users\u\AppData\Local\cursor-agent\agent.exe");
+        let other = stand_in(tmp.path(), r"tools\agent.exe");
+        let cases: [(&[&str], Option<&PathBuf>, Option<&str>); 6] = [
+            (&["agent"], Some(&grok), Some("grok")),
+            (&["cmd", "agent"], Some(&cursor), Some("cursor")),
+            (&["agent", "node"], Some(&cursor), Some("cursor")),
+            (&["agent"], Some(&other), None),
+            (&["agent"], None, None),
+            (&["grok"], Some(&cursor), Some("grok")),
+        ];
+        for (chain, file, agent) in cases {
+            let mut read = Vec::new();
+            let image = |at: usize| {
+                read.push(at);
+                file.cloned()
+            };
+            let fg = foreground_of(&Agents::shipped(), Some(&names(chain)), None, unread, image)
+                .unwrap()
+                .unwrap();
+            assert_eq!(fg.agent.as_deref(), agent, "{chain:?} {file:?}");
+            let agents_at: Vec<usize> = (0..chain.len()).filter(|at| chain[*at] == "agent").collect();
+            assert!(read.iter().all(|at| agents_at.contains(at)), "{chain:?} read {read:?}");
+        }
+    }
+
+    /// #509, the lead's ruling: the typing check refuses every `agent` no install folder placed, since it may be Grok
+    /// Build's or Cursor CLI's: one whose file can't be read, one from an unknown folder, one under a short (8.3) name or
+    /// nested in `.grok\bin`, and one an own agent's `exe_names` claim. The outermost process decides, as for naming: an
+    /// `agent` below Claude Code is its tool's child. The row's naming stays as it was (the test above).
+    #[test]
+    fn the_typing_check_refuses_every_agent_no_install_folder_placed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let grok = stand_in(tmp.path(), r"Users\u\.grok\bin\agent.exe");
+        let cursor = stand_in(tmp.path(), r"Users\u\AppData\Local\cursor-agent\agent.exe");
+        let other = stand_in(tmp.path(), r"tools\agent.exe");
+        let short = stand_in(tmp.path(), r"Users\u\GROK~1\bin\agent.exe");
+        let nested = stand_in(tmp.path(), r"Users\u\.grok\bin\x\agent.exe");
+        let unplaced = crate::agents::recognised::unplaced("agent");
+        let mut mine = Agents::shipped().manifest("aider").unwrap().clone();
+        (mine.id, mine.name, mine.mark) = ("mine".into(), "Mine".into(), "generic".into());
+        (mine.commands, mine.exe_names) = (vec!["agent".into()], vec!["agent".into()]);
+        let with_mine = Agents::with_own(vec![mine]);
+        /// The agents, the chain, the program file each process reads as, and the harness the typing check finds.
+        type Case<'a> = (&'a Agents, &'a [&'a str], Option<&'a PathBuf>, Option<&'a str>);
+        let cases: [Case; 12] = [
+            (&with_mine, &["agent"], None, Some(&unplaced)),
+            (&with_mine, &["agent"], Some(&other), Some(&unplaced)),
+            (&with_mine, &["agent"], Some(&short), Some(&unplaced)),
+            (&with_mine, &["agent"], Some(&nested), Some(&unplaced)),
+            (&with_mine, &["cmd", "agent", "node"], None, Some(&unplaced)),
+            (&with_mine, &["agent"], Some(&grok), Some("grok")),
+            (&with_mine, &["agent"], Some(&cursor), Some("cursor")),
+            (&with_mine, &["claude", "agent"], Some(&other), Some("claude")),
+            (&with_mine, &["grok"], None, Some("grok")),
+            (&with_mine, &["pwsh", "git"], None, None),
+            (&with_mine, &[], None, None),
+            (&with_mine, &["mine-tool"], None, None),
+        ];
+        for (agents, chain, file, harness) in cases {
+            let found = in_front_for_typing(agents, &names(chain), unread, |_| file.cloned());
+            assert_eq!(found.as_deref(), harness, "{chain:?} {file:?}");
+        }
+    }
+
+    /// An own agent whose `exe_names` hold `agent` keeps an `agent` found anywhere but an install folder, as before; Grok
+    /// Build's and Cursor CLI's are theirs, whatever an own agent claims.
+    #[test]
+    fn an_install_folder_names_an_agent_program_before_an_own_agent_does() {
+        let tmp = tempfile::tempdir().unwrap();
+        let grok = stand_in(tmp.path(), r"Users\u\.grok\bin\agent.exe");
+        let other = stand_in(tmp.path(), r"tools\agent.exe");
+        let mut mine = Agents::shipped().manifest("aider").unwrap().clone();
+        (mine.id, mine.name, mine.mark) = ("mine".into(), "Mine".into(), "generic".into());
+        (mine.commands, mine.exe_names) = (vec!["agent".into()], vec!["agent".into()]);
+        let agents = Agents::with_own(vec![mine]);
+        for (file, agent) in [(&grok, "grok"), (&other, "mine")] {
+            let fg = foreground_of(&agents, Some(&names(&["agent"])), None, unread, |_| Some(file.clone()))
+                .unwrap()
+                .unwrap();
+            assert_eq!(fg.agent.as_deref(), Some(agent), "{file:?}");
+        }
     }
 
     #[test]
     fn the_deepest_process_is_the_program() {
         let chain = names(&["pnpm", "node"]);
-        let fg = foreground_of(&Agents::shipped(), Some(chain.as_slice()), Some("pnpm dev".into()))
-            .unwrap()
-            .unwrap();
+        let fg = foreground_of(
+            &Agents::shipped(),
+            Some(chain.as_slice()),
+            Some("pnpm dev".into()),
+            unread,
+            no_file,
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(fg.program, "node");
         assert_eq!(fg.command_line.as_deref(), Some("pnpm dev"));
         assert_eq!(fg.agent, None);
     }
 
+    /// A harness bun or deno runs is named by the script or package in that runtime's own words, wherever in the chain the
+    /// runtime is: what the shell started, or below a shim or a script runner. Bun running anything else names nothing.
     #[test]
-    fn the_command_line_names_the_program_when_the_chain_is_empty() {
-        let fg = foreground_of(&Agents::shipped(), None, Some("npx @openai/codex".into()))
+    fn a_harness_run_by_bun_or_deno_is_named_at_any_depth() {
+        let copilot = r"C:\w\node_modules\@github\copilot\index.js";
+        let cases: [(&[&str], Vec<String>, Option<&str>); 6] = [
+            (&["bunx"], vec!["bunx --bun @openai/codex@latest".into()], Some("codex")),
+            (
+                &["harness-shim", "bun"],
+                vec!["harness-shim".into(), format!(r#"bun "{copilot}""#)],
+                Some("copilot"),
+            ),
+            (
+                &["cmd", "deno"],
+                vec!["cmd /c harness.cmd".into(), "deno run -A npm:@openai/codex".into()],
+                Some("codex"),
+            ),
+            (
+                &["bun", "harness-bin", "node"],
+                vec![
+                    "bun run serve".into(),
+                    "harness-bin".into(),
+                    format!(r#"node "{copilot}""#),
+                ],
+                Some("copilot"),
+            ),
+            (&["bun"], vec!["bun run dev".into()], None),
+            (&["deno"], vec!["deno task dev".into()], None),
+        ];
+        for (chain, lines, agent) in cases {
+            let argv = |at: usize| {
+                lines
+                    .get(at)
+                    .map(|l| l.split(' ').map(|w| w.trim_matches('"').to_string()).collect())
+            };
+            let fg = foreground_of(
+                &Agents::shipped(),
+                Some(&names(chain)),
+                Some("typed".into()),
+                argv,
+                no_file,
+            )
             .unwrap()
             .unwrap();
-        assert_eq!(fg.program, "@openai/codex");
-        assert_eq!(fg.agent.as_deref(), Some("codex"));
+            assert_eq!(fg.agent.as_deref(), agent, "{chain:?}");
+            assert_eq!(fg.program, *chain.last().unwrap(), "{chain:?}");
+        }
+    }
+
+    /// The reported command line is text any program can print: with no process read it names the program shown, never
+    /// an agent.
+    #[test]
+    fn the_command_line_names_the_program_but_no_agent_when_the_chain_is_empty() {
+        for (line, program) in [("npx @openai/codex", "@openai/codex"), ("claude", "claude")] {
+            for chain in [None, Some(&[][..])] {
+                let fg = foreground_of(&Agents::shipped(), chain, Some(line.into()), unread, no_file)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(fg.program, program);
+                assert_eq!(fg.agent, None, "{line}");
+            }
+        }
+    }
+
+    /// What the shell started is the chain's first program, whatever runs below it; a chain that couldn't be read is
+    /// unread, though the typed line still names the program the row shows.
+    #[test]
+    fn what_the_shell_started_comes_from_the_chain_alone() {
+        let chain = names(&["wsl.exe", "wslhost.exe"]);
+        assert_eq!(started_of(Some(chain.as_slice())), Started::Program("wsl.exe".into()));
+        assert_eq!(started_of(Some(&[][..])), Started::Nothing);
+        assert_eq!(started_of(None), Started::Unread);
+        let typed = foreground_of(&Agents::shipped(), None, Some("bun run x".into()), unread, no_file);
+        assert_eq!(typed.flatten().map(|f| f.program).as_deref(), Some("bun"));
     }
 
     #[test]
     fn an_agent_anywhere_in_the_chain_names_it() {
         let chain = names(&["node", "codex-win32-x64"]);
-        let fg = foreground_of(&Agents::shipped(), Some(chain.as_slice()), None)
+        let fg = foreground_of(&Agents::shipped(), Some(chain.as_slice()), None, unread, no_file)
             .unwrap()
             .unwrap();
         assert_eq!(fg.agent.as_deref(), Some("codex"));
@@ -398,14 +1107,42 @@ mod tests {
         // The chain starts at the shell's child, so `grok` typed after Claude quit is its first program.
         for chain in [names(&["grok"]), names(&["grok", "node"])] {
             assert_eq!(
-                displacing_agent(&agents, &chain, "claude").as_deref(),
+                displacing_agent(&agents, &chain, "claude", no_file).as_deref(),
                 Some("grok"),
                 "{chain:?}"
             );
         }
         // Nothing in front, or nothing that is an agent: nobody takes its place.
-        assert_eq!(displacing_agent(&agents, &[], "claude"), None);
-        assert_eq!(displacing_agent(&agents, &names(&["pwsh", "git"]), "claude"), None);
+        assert_eq!(displacing_agent(&agents, &[], "claude", no_file), None);
+        assert_eq!(
+            displacing_agent(&agents, &names(&["pwsh", "git"]), "claude", no_file),
+            None
+        );
+    }
+
+    /// #509: Grok Build's `agent.exe` typed after Claude Code quit takes its place, and keeps a launched Grok Build's;
+    /// an `agent.exe` anywhere else takes nobody's place.
+    #[test]
+    fn an_agent_program_displaces_by_its_install_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let grok = stand_in(tmp.path(), r"Users\u\.grok\bin\agent.exe");
+        let cursor = stand_in(tmp.path(), r"Users\u\AppData\Local\cursor-agent\agent.exe");
+        let other = stand_in(tmp.path(), r"tools\agent.exe");
+        let agents = Agents::shipped();
+        let chain = names(&["agent"]);
+        for (launched, file, displacing) in [
+            ("claude", &grok, Some("grok")),
+            ("claude", &cursor, Some("cursor")),
+            ("claude", &other, None),
+            ("grok", &grok, None),
+            ("grok", &cursor, Some("cursor")),
+        ] {
+            assert_eq!(
+                displacing_agent(&agents, &chain, launched, |_| Some(file.clone())).as_deref(),
+                displacing,
+                "{launched} {file:?}"
+            );
+        }
     }
 
     #[test]
@@ -421,10 +1158,13 @@ mod tests {
             names(&["claude", "bash", "grok"]),
             names(&["claude"]),
         ] {
-            assert_eq!(displacing_agent(&agents, &chain, "claude"), None, "{chain:?}");
+            assert_eq!(displacing_agent(&agents, &chain, "claude", no_file), None, "{chain:?}");
         }
         // The same holds for another launched agent.
-        assert_eq!(displacing_agent(&agents, &names(&["grok", "claude"]), "grok"), None);
+        assert_eq!(
+            displacing_agent(&agents, &names(&["grok", "claude"]), "grok", no_file),
+            None
+        );
     }
 
     #[test]
@@ -450,6 +1190,9 @@ mod tests {
 
     #[test]
     fn a_command_line_that_names_nothing_is_skipped() {
-        assert_eq!(foreground_of(&Agents::shipped(), None, Some("&".into())), None);
+        assert_eq!(
+            foreground_of(&Agents::shipped(), None, Some("&".into()), unread, no_file),
+            None
+        );
     }
 }

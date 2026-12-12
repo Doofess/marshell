@@ -939,10 +939,13 @@ mod tests {
             agent: None,
             profile_id: "cmd".into(),
             cwd: "C:/work".into(),
+            current_dir: None,
             mode: None,
             muted: false,
             elevated: false,
             preset: None,
+            harness: None,
+            named: None,
         }
     }
 

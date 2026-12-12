@@ -164,18 +164,43 @@ pub enum SessionState {
 pub struct SessionInfo {
     pub tab_id: String,
     pub name: String,
-    /// "claude", "codex" or "antigravity". None means a plain shell.
+    /// What the tab was launched as: "claude", "codex" or "antigravity", a recognised harness or an own agent. None means a
+    /// plain shell. It never changes while the tab lives: Restart, Resume and the mode read it. What runs in the tab now
+    /// is `harness`.
     pub agent: Option<String>,
+    /// The harness running in the tab now, by the same ids as `agent`: the one the tab was launched as until it returns to
+    /// its shell, else one the shell runs in front (the foreground watcher saw it, or its own reports said so). Absent while
+    /// only the shell runs. The row's mark, colour, name, close prompt and Resume follow it; a recognised harness gets only
+    /// its mark, colour and name. A tab that is not running keeps the harness that ran when it stopped, and a tab restored
+    /// after a restart the one saved with it. Absent too from an app from before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub harness: Option<String>,
     pub profile_id: String,
+    /// The launch directory: where the tab's process started. It never follows a `cd`; `current_dir` does.
     pub cwd: String,
+    /// The current directory: where the tab is now, exactly as it was last reported (a WSL or Git Bash shell writes a
+    /// POSIX path), and `cwd` while nothing has reported one. While a harness runs, the directory it reports wins over
+    /// the shell's; once it exits, the shell's applies again. The core always sets it, and each change is pushed with
+    /// the session list. A remote shell's report (over `ssh`) never moves it. A restart of the app lists a saved
+    /// tab in its last current directory; a new process in the tab starts it again where that process starts. Absent
+    /// only from an app from before it, which reads as `cwd`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub current_dir: Option<String>,
+    /// Set while the tab's shell runs an interactive `ssh` and no harness runs in front of it: the machine it is on and
+    /// the remote shell's directory. A directory reported while it is set is the remote one, never `current_dir`.
+    /// Never saved with the tab.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub ssh: Option<SshInfo>,
     /// The git repo root of `cwd` (the main checkout, for a task worktree), or `cwd` itself outside git.
     pub project: String,
-    /// The folder the shell last reported (or `cwd`, while it has reported none) relative to `project`, for telling
-    /// terminals of one name apart. Empty at the project's own folder
-    /// (and with no project). Below the project it is the rest of the path, in `cwd`'s own style of separators
+    /// `current_dir` relative to `project`, for telling terminals of one name apart. Empty at the project's own folder
+    /// (and with no project). Below the project it is the rest of the path, in `current_dir`'s own style of separators
     /// (`src\api`, or `src/api` for a WSL terminal), with no leading or trailing separator. Outside the project's
-    /// folder (a terminal that left its repository, or a linked worktree elsewhere) it is `cwd` in full. An app from
-    /// before it sends none, which reads as empty.
+    /// folder (a terminal that left its repository, or a linked worktree elsewhere) it is `current_dir` in full. An app
+    /// from before it sends none, which reads as empty.
     #[serde(default)]
     pub subfolder: String,
     /// The mode the process started in. None for a plain shell, or an agent started with no mode.
@@ -186,8 +211,8 @@ pub struct SessionInfo {
     /// True while the core has frozen the process tree. Always false once the session has ended.
     #[serde(default)]
     pub paused: bool,
-    /// The program a plain shell session is running in front of its shell, found by the core.
-    /// None at the prompt, and always None for a session launched as an agent.
+    /// The program a shell session is running in front of its shell, found by the core. None at the prompt, and None
+    /// for a session launched as an agent until that agent has returned to its shell.
     #[serde(default)]
     pub foreground: Option<Foreground>,
     /// What an agent is doing, folded by the core from its hook events and status line. None for a
@@ -338,8 +363,15 @@ pub struct Recap {
 #[ts(export)]
 pub struct LiveStatus {
     pub state: LiveState,
-    /// Line 2 of the row, e.g. "Running `npm test`". Empty when there is nothing to say.
+    /// Line 2 of the row, in Title Case, e.g. "Running Bash" or "Editing File". It names the tool, never the command
+    /// or the file. Empty when there is nothing to say.
     pub phrase: String,
+    /// What the tool in `phrase` works on, which the row leaves out: a command's first line, or the file being edited
+    /// or read, cut at 200 characters. For the permission lane, which shows the command. Absent when `phrase` names no
+    /// tool or the harness sent no such input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub detail: Option<String>,
     /// When `state` last changed.
     #[ts(type = "number")]
     pub since_ms: u64,
@@ -390,6 +422,41 @@ pub struct Foreground {
     pub agent: Option<String>,
 }
 
+/// A tab whose shell runs an interactive `ssh` (Windows OpenSSH, Git Bash's, or one `wsl … ssh` starts): the first one
+/// in front of the shell, whatever it runs below it. Gone once that `ssh` leaves.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SshInfo {
+    /// The machine it connects to, as its command line names it. Absent when the command line names none that can be
+    /// shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub target: Option<SshTarget>,
+    /// Where the remote shell last said it is (OSC 3008, an OSC 7 or an OSC 9;9 while `ssh` runs), exactly as it said
+    /// it. Absent while it has said nothing: Marshell never guesses a remote path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub directory: Option<String>,
+}
+
+/// Who and where an `ssh` connects to, as its command line says: the destination's host as typed (a host alias shows as
+/// the alias), with the user and port ssh takes from that line (`user@`, `-l`, `-p`, `ssh://user@host:port`,
+/// `-o User=`, `-o Port=`, the first of each). Marshell never runs `ssh -G` and never reads an SSH config file. The jump
+/// host of `-J` is never the target.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SshTarget {
+    /// Absent when the command line names no user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub user: Option<String>,
+    pub host: String,
+    /// Absent when the command line names no port.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub port: Option<u16>,
+}
+
 /// A shell session's command state, folded from OSC 133 marks.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -435,7 +502,13 @@ pub struct SavedTab {
     /// "claude", "codex" or "antigravity". None means a plain shell.
     pub agent: Option<String>,
     pub profile_id: String,
+    /// The launch directory.
     pub cwd: String,
+    /// The tab's current directory when it was saved (`SessionInfo::current_dir`): a restart lists the tab there. A
+    /// layout.json from before this field existed has none, which reads as `cwd`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub current_dir: Option<String>,
     /// The mode it started in. A layout.json from before this field existed reads as None.
     #[serde(default)]
     pub mode: Option<SessionMode>,
@@ -450,6 +523,32 @@ pub struct SavedTab {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub preset: Option<String>,
+    /// The harness running in the tab when it was saved (`SessionInfo::harness`), for Resume: null when only its shell
+    /// ran. A layout.json from before this field existed has none, which reads as the harness the tab was launched as
+    /// (`agent`).
+    #[serde(default, with = "present", skip_serializing_if = "Option::is_none")]
+    #[ts(optional, as = "Option<Option<String>>")]
+    pub harness: Option<Option<String>>,
+    /// Whether someone chose the tab's name (typed in the launcher, a rename, or a name the start asked for): it then
+    /// never follows the harness running in the tab. A layout.json from before this field existed has none: its tab
+    /// counts as named unless its name is the one Marshell would have given it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub named: Option<bool>,
+}
+
+/// A field that is there, null included: `Some(None)` for null, so a missing field (`None`, serde's default) stays
+/// apart from one saved as null.
+mod present {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(value: &Option<Option<String>>, serializer: S) -> Result<S::Ok, S::Error> {
+        value.serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Option<String>>, D::Error> {
+        Option::<String>::deserialize(deserializer).map(Some)
+    }
 }
 
 /// One place a file tab has shown: the path, where in it, and how.
@@ -904,8 +1003,8 @@ pub struct InputRequest {
     pub text: String,
 }
 
-/// POST /v1/sessions/{tab}/fill body: text for the session's prompt line. Like `InputRequest`, it never presses
-/// Enter, and it refuses every control character, so the text can't submit itself.
+/// POST /v1/sessions/{tab}/fill and /send body: text for the session's prompt line. Like `InputRequest`, it never
+/// presses Enter, and it refuses every control character, so the text can't submit itself.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct FillRequest {
@@ -913,6 +1012,16 @@ pub struct FillRequest {
     /// Hold the text back until the agent is ready for it (for a session that has only just started). It is
     /// refused with `ResumeError { reason: "not_ready" }` when that takes more than 30 s.
     pub wait: bool,
+}
+
+/// POST /v1/sessions/{tab}/send's answer (200) when nothing was typed and the caller copies the text instead: the
+/// harness in front may take typed text as the answer to a card Marshell can't see (#464). The body is a
+/// `FillRequest`; the text typed is answered 204, and a refusal 409 as for `fill`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SendCopy {
+    /// The program to paste the text into, by its own name ("Grok Build").
+    pub paste_into: String,
 }
 
 /// POST /v1/sessions/{tab}/resolve body: text that may name files, such as paths from terminal output.
@@ -1075,6 +1184,26 @@ pub struct PastePathsRequest {
     pub paths: Vec<String>,
 }
 
+/// POST /v1/sessions/{tab}/paste-paths reply (200) when some of the paths were left out and the others were typed. The
+/// reply is 204 when every path was typed. A WSL tab can't open a file on a network share or in another distro, so those
+/// are never typed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PastePathsSkipped {
+    /// The paths that were not typed, in the order they came, each with the reason.
+    pub skipped: Vec<SkippedPath>,
+}
+
+/// One path a paste left out, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SkippedPath {
+    /// The path as it was sent.
+    pub path: String,
+    /// One plain sentence: why the terminal can't open it.
+    pub reason: String,
+}
+
 /// GET /v1/sessions/{tab}/files reply: the files of the session's project, for quick open.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
@@ -1085,6 +1214,15 @@ pub struct FileList {
     pub files: Vec<String>,
     /// True when the list was cut short at the file cap or the time limit.
     pub truncated: bool,
+    /// The tab's directory as its shell reported it, however the core opened it (a WSL shell's `/home/me` is read
+    /// through its share, and `/mnt/d/x` through `D:\x`). The launch folder's text when the reported one is gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub shown: Option<String>,
+    /// One plain sentence when the tab's directory is gone and the root is the folder it started in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub note: Option<String>,
 }
 
 /// POST /v1/sessions/{tab}/tree body: the folders of the session's project to list, one level each.
@@ -1117,6 +1255,14 @@ pub struct TreeReply {
     /// The files the checkout has changed, for the tree's marks.
     #[serde(default)]
     pub changes: Vec<ChangeMark>,
+    /// As `FileList::shown`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub shown: Option<String>,
+    /// As `FileList::note`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub note: Option<String>,
 }
 
 /// How a file differs from the base.
@@ -1204,6 +1350,14 @@ pub struct ChangesReply {
     pub head: Option<String>,
     /// The pull request's base branch, when GitHub has it and this checkout does not.
     pub pr_base_unfetched: Option<String>,
+    /// The tab's directory as its shell reported it (`FileList::shown`). On Refused, `folder` is this text too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub shown: Option<String>,
+    /// One plain sentence when the tab's directory is gone and the checkout is the folder it started in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub note: Option<String>,
 }
 
 /// A changed file, marked in the file tree.
@@ -1824,6 +1978,14 @@ pub struct SearchReply {
     pub files: Vec<SearchFile>,
     /// Why the search stopped before it had read everything. Null when it finished.
     pub cut: Option<SearchCut>,
+    /// As `FileList::shown`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub shown: Option<String>,
+    /// As `FileList::note`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub note: Option<String>,
 }
 
 /// What stopped a search early.
@@ -2123,6 +2285,33 @@ pub struct Settings {
     pub files: FilesSettings,
     /// The Changes panel's settings.
     pub changes: ChangesSettings,
+    /// "Allow Marshell to Input" (ADR 0007): `Some(true)` lets Marshell type a line and press Enter in a plain shell at
+    /// its own prompt, for the features on the core's allow list (`InputFeature`). None or false is off, the default.
+    /// Only Marshell's own window changes it: `PUT /v1/settings` keeps the saved value whatever its body says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub allow_input: Option<bool>,
+}
+
+/// A feature that may type into a tab when "Allow Marshell to Input" is on (ADR 0007). The core's allow list holds each
+/// one by name; a new feature needs its own entry and the owner's word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum InputFeature {
+    /// Resume on a live tab whose harness exited types the resume command at the shell's prompt.
+    ResumeHarness,
+}
+
+/// `{"type":"typed","data":TypedNotice}` on `/v1/events`: Marshell typed a line into a tab and pressed Enter, for the
+/// tab's notice.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct TypedNotice {
+    pub tab_id: String,
+    pub feature: InputFeature,
+    /// The line as it was typed, without the Enter.
+    pub line: String,
 }
 
 /// The Changes panel's settings, in `settings.json` under `changes`.
@@ -2203,6 +2392,7 @@ impl Default for Settings {
             browser: BrowserSettings::default(),
             files: FilesSettings::default(),
             changes: ChangesSettings::default(),
+            allow_input: None,
         }
     }
 }
@@ -2243,6 +2433,14 @@ pub struct ShellPanelResponse {
     pub tab_id: String,
     /// The folder the panel's shell started in.
     pub cwd: String,
+    /// The profile the panel's shell runs, the same on a reattach to a running shell. Absent from an older core.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub profile_id: Option<String>,
+    /// That profile's display name, such as "PowerShell 7".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub profile_name: Option<String>,
 }
 
 /// Where the file tree sits beside the open file.
@@ -2663,14 +2861,37 @@ mod tests {
         assert!(!serde_json::from_str::<SavedTab>(json).unwrap().muted);
     }
 
+    /// A saved tab's harness tells three cases apart: a harness ran, only the shell ran (null), and a layout.json from
+    /// before the field (absent), which Resume reads as what the tab was launched as.
+    #[test]
+    fn a_saved_tabs_harness_keeps_null_apart_from_absent() {
+        let read = |extra: &str| {
+            let json =
+                format!(r#"{{"tab_id":"a","name":"A","agent":"claude","profile_id":"cmd","cwd":"C:/w"{extra}}}"#);
+            serde_json::from_str::<SavedTab>(&json).unwrap()
+        };
+        assert_eq!(read("").harness, None);
+        assert_eq!(read(r#","harness":null"#).harness, Some(None));
+        assert_eq!(read(r#","harness":"codex""#).harness, Some(Some("codex".into())));
+        for tab in [read(""), read(r#","harness":null"#), read(r#","harness":"codex""#)] {
+            let back: SavedTab = serde_json::from_str(&serde_json::to_string(&tab).unwrap()).unwrap();
+            assert_eq!(back, tab);
+        }
+        assert_eq!(read("").named, None);
+        assert_eq!(read(r#","named":false"#).named, Some(false));
+    }
+
     #[test]
     fn session_info_without_muted_deserializes_false() {
         let info = SessionInfo {
             tab_id: "a".into(),
             name: "n".into(),
             agent: None,
+            harness: None,
             profile_id: "p".into(),
             cwd: "c".into(),
+            current_dir: None,
+            ssh: None,
             project: "c".into(),
             subfolder: String::new(),
             mode: None,

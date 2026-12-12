@@ -577,6 +577,139 @@ async fn a_conversation_open_in_a_console_is_not_resumed_or_opened_again() {
     );
 }
 
+/// The refusal when a hook-reported transcript is reached through a link the file guard refuses for anything but a
+/// network target: too many links, a loop, an unreadable link, a volume mount point (ruling 43 on #437).
+const CANT_FOLLOW_LINK: &str =
+    "Marshell won't open this conversation: its file is reached through a link Marshell can't follow safely.";
+
+/// A new folder under `dir` reached through a chain of 45 junctions, past the file guard's 40 hops: the guard refuses
+/// every path through it as it refuses a link to `\\host\share`, while Windows still follows it to a local folder, so
+/// a test never reaches the network. A junction needs no privilege, so the test never skips.
+#[cfg(windows)]
+fn refused_link_chain(dir: &Path) -> PathBuf {
+    let real = dir.join("real");
+    std::fs::create_dir(&real).unwrap();
+    let mut next = real;
+    for hop in (0..45).rev() {
+        let link = dir.join(format!("j{hop}"));
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&next)
+            .output()
+            .is_ok_and(|o| o.status.success());
+        assert!(made, "mklink /J {}", link.display());
+        next = link;
+    }
+    next
+}
+
+/// The transcript path came from a hook (ADR 0008). When the file guard refuses a link on its way, the tab's Resume,
+/// Restart, "Open in system terminal" and the resume command (copied, or the bars' `for=resume` and `for=restart`)
+/// refuse with the true reason, and none starts a blank conversation in its place (the owner's rulings 1 and 43 on
+/// #437). The chain is refused for its hops, so the reason is the one for a link that isn't to a network location.
+/// Claude's, which Marshell may hold a copy of, and Codex's, which it never does.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_conversation_reached_through_a_refused_link_is_refused_with_its_reason() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let links = tempfile::tempdir().unwrap();
+    let st = state(home.path());
+    let app = router(st.clone());
+    let chained = refused_link_chain(links.path());
+
+    for (agent, session, file) in [
+        ("claude", "sess-l1", "sess-l1.jsonl".to_string()),
+        (
+            "codex",
+            "cdx-l1",
+            "rollout-2026-01-01T00-00-00-cdx-l1.jsonl".to_string(),
+        ),
+    ] {
+        let tab = start(&app, Some(agent), work.path(), json!({})).await;
+        let transcript = chained.join(&file);
+        note(&st, agent, &tab, session, &transcript, work.path(), true);
+        // Windows follows the chain, so without the guard the conversation would resume by id.
+        assert!(transcript.is_file());
+        end_tab(&st, &tab).await;
+
+        for query in ["", "?for=resume", "?for=restart&mode=manual"] {
+            let (status, body) = get(&app, &format!("/v1/sessions/{tab}/resume-command{query}")).await;
+            assert_eq!(
+                (status, reason(&body)),
+                (StatusCode::CONFLICT, CANT_FOLLOW_LINK),
+                "{agent} resume-command{query}"
+            );
+        }
+        let (status, body) = post_json(&app, &format!("/v1/sessions/{tab}/resume"), resume_body()).await;
+        assert_eq!(
+            (status, reason(&body)),
+            (StatusCode::CONFLICT, CANT_FOLLOW_LINK),
+            "{agent} Resume"
+        );
+        let restart = json!({"mode": "manual", "cols": 80, "rows": 24});
+        let (status, body) = post_json(&app, &format!("/v1/sessions/{tab}/restart"), restart).await;
+        assert_eq!(
+            (status, reason(&body)),
+            (StatusCode::CONFLICT, CANT_FOLLOW_LINK),
+            "{agent} Restart"
+        );
+        let (status, body) = post(&app, &format!("/v1/sessions/{tab}/open-outside")).await;
+        assert_eq!(
+            (status, reason(&body)),
+            (StatusCode::CONFLICT, CANT_FOLLOW_LINK),
+            "{agent} open"
+        );
+        assert!(!opened(work.path()), "{agent}: no console opened");
+        assert!(
+            st.session(&tab).is_some_and(|s| s.has_exited()),
+            "{agent}: the tab was not started again"
+        );
+    }
+}
+
+/// The guard refuses only the links it must: a transcript reached through one junction to a local folder passes it, so
+/// the resume command, copied or for the bars' Resume and Restart, still picks the conversation up by its id.
+#[cfg(windows)]
+#[tokio::test]
+async fn resume_command_follows_a_transcript_through_a_local_link() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let links = tempfile::tempdir().unwrap();
+    let st = state(home.path());
+    let app = router(st.clone());
+    let real = links.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    let link = links.path().join("linked");
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&link)
+        .arg(&real)
+        .output()
+        .is_ok_and(|o| o.status.success());
+    assert!(made, "mklink /J {}", link.display());
+
+    let tab = start(&app, Some("claude"), work.path(), json!({})).await;
+    note(
+        &st,
+        "claude",
+        &tab,
+        "sess-j1",
+        &link.join("sess-j1.jsonl"),
+        work.path(),
+        true,
+    );
+    end_tab(&st, &tab).await;
+    for query in ["", "?for=resume", "?for=restart&mode=manual"] {
+        let (status, body) = get(&app, &format!("/v1/sessions/{tab}/resume-command{query}")).await;
+        assert_eq!(status, StatusCode::OK, "resume-command{query}: {body}");
+        assert_eq!(body["form"], "by_id", "resume-command{query}");
+        let command = body["command"].as_str().unwrap();
+        assert!(command.contains("--resume sess-j1"), "{command}");
+    }
+}
+
 #[tokio::test]
 async fn a_conversation_opened_from_history_is_held_by_its_console() {
     let home = tempfile::tempdir().unwrap();
@@ -608,6 +741,56 @@ async fn a_conversation_opened_from_history_is_held_by_its_console() {
     let (status, body) = post(&app, "/v1/history/claude/hist-9/open-outside").await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
     assert!(opened(work.path()));
+}
+
+/// A reported folder is untrusted (ADR 0008): opening a conversation outside never stats a network share, a look-alike
+/// of a WSL one or a relative folder a hook reported, says why, and opens no console. The relative case comes first:
+/// before the fix it resolves against the test's own folder, where `../../target` (the build folder) exists, so the test
+/// fails there before any share is named to the disk.
+#[tokio::test]
+async fn open_outside_never_opens_a_network_or_relative_folder_a_hook_reported() {
+    let cases = [
+        (
+            "../../target",
+            "Marshell can't tell where ../../target is on this PC, so Open in system terminal can't open it."
+                .to_string(),
+        ),
+        (
+            r"\\nohost.invalid\share\proj",
+            r"\\nohost.invalid\share\proj is on a network share, so Open in system terminal doesn't read it.".into(),
+        ),
+        (
+            r"\\wsl.localhost.evil\Ubuntu\home",
+            r"\\wsl.localhost.evil\Ubuntu\home is on a network share, so Open in system terminal doesn't read it."
+                .into(),
+        ),
+        (
+            r"\\?\UNC\nohost.invalid\share",
+            r"\\?\UNC\nohost.invalid\share is on a network share, so Open in system terminal doesn't read it.".into(),
+        ),
+    ];
+    for (cwd, expected) in cases {
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let st = state(home.path());
+        let app = router(st.clone());
+        // A conversation whose tab Marshell no longer has, reported in `cwd`.
+        note(
+            &st,
+            "claude",
+            "ghost",
+            "hist-9",
+            &work.path().join("hist-9.jsonl"),
+            Path::new(cwd),
+            true,
+        );
+        let (status, body) = post(&app, "/v1/history/claude/hist-9/open-outside").await;
+        assert_eq!(
+            (status, reason(&body)),
+            (StatusCode::CONFLICT, expected.as_str()),
+            "{cwd}"
+        );
+    }
 }
 
 /// Without an id the console is held by agent and folder: another tab of that agent in the folder is refused, one

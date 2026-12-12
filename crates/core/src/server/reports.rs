@@ -17,6 +17,57 @@ pub fn is_passive_report(input: &[u8]) -> bool {
     true
 }
 
+/// True when every byte of `input` is a reply to a query a shell or ConPTY sends: a cursor position or status report
+/// (DSR) or device attributes (DA). Unlike `is_passive_report`, a focus or mouse report, or a reply to a colour, mode or
+/// keyboard query, is false: readline never asks for those, and one that reaches its line is typed there (#411).
+pub fn is_query_reply(input: &[u8]) -> bool {
+    let mut rest = input;
+    while !rest.is_empty() {
+        match query_reply_len(rest) {
+            Some(n) => rest = &rest[n..],
+            None => return false,
+        }
+    }
+    true
+}
+
+/// True when `input` is a query reply (`is_query_reply`) that is also a key: `ESC [ 1 ; <m> R` with a modifier `m` of
+/// 2 or more is Shift, Alt or Ctrl with F3 as xterm.js sends it, and reads the same as a cursor report at row 1. #450
+/// holds it as a key while Marshell types (`Session::write_input`); a report at row 1, column 1 is no key.
+pub fn may_be_a_key(input: &[u8]) -> bool {
+    let mut rest = input;
+    while let Some(n) = query_reply_len(rest) {
+        let piece = &rest[..n];
+        if let Some(modifier) = piece.strip_prefix(b"\x1b[1;").and_then(|m| m.strip_suffix(b"R"))
+            && !modifier.is_empty()
+            && modifier.iter().all(u8::is_ascii_digit)
+            && std::str::from_utf8(modifier).ok().and_then(|m| m.parse::<u32>().ok()) != Some(1)
+        {
+            return true;
+        }
+        rest = &rest[n..];
+    }
+    false
+}
+
+/// The length of the DSR or DA reply at the start of `input`: `ESC [ <digits and ;> R|n`, `ESC [ ? … R|n`, or
+/// `ESC [ ?|> … c`. `None` for anything else.
+fn query_reply_len(input: &[u8]) -> Option<usize> {
+    if !input.starts_with(b"\x1b[") {
+        return None;
+    }
+    let prefix = input.get(2).copied().filter(|b| matches!(b, b'?' | b'>'));
+    let mut i = 2 + usize::from(prefix.is_some());
+    while matches!(input.get(i)?, b'0'..=b'9' | b';') {
+        i += 1;
+    }
+    let ok = matches!(
+        (prefix, input[i]),
+        (None | Some(b'?'), b'R' | b'n') | (Some(b'?' | b'>'), b'c')
+    );
+    ok.then_some(i + 1)
+}
+
 /// The length of the passive report at the start of `input`, or `None` when it starts with anything else.
 fn passive_len(input: &[u8]) -> Option<usize> {
     if input.first() != Some(&ESC) {
@@ -98,7 +149,19 @@ fn passive_mouse(button: u8, sgr: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_passive_report;
+    use super::{is_passive_report, may_be_a_key};
+
+    /// #450's review Minor 5: Shift, Alt or Ctrl with F3 reads as a cursor report at row 1 (the ConPTY note), anywhere
+    /// in a run of replies; a report at row 1, column 1, or on another row, is no key.
+    #[test]
+    fn a_modified_f3_may_be_a_key() {
+        for key in [&b"\x1b[1;2R"[..], b"\x1b[1;5R", b"\x1b[1;16R", b"\x1b[5;7R\x1b[1;3R"] {
+            assert!(may_be_a_key(key), "{key:?}");
+        }
+        for reply in [&b"\x1b[1;1R"[..], b"\x1b[5;7R", b"\x1b[0n", b"\x1b[?1;2c", b"abc"] {
+            assert!(!may_be_a_key(reply), "{reply:?}");
+        }
+    }
 
     #[test]
     fn focus_reports_are_passive() {
@@ -179,5 +242,41 @@ mod tests {
         assert!(!is_passive_report(b"\x1b[M "));
         assert!(!is_passive_report(b"\x1b]11;rgb:1e1e"));
         assert!(!is_passive_report(b"\x1bP1$r0m"));
+    }
+
+    /// #411: only a reply to a query the shell or ConPTY sends is no typing at the shell's prompt.
+    #[test]
+    fn only_cursor_status_and_device_replies_are_query_replies() {
+        use super::is_query_reply;
+        for reply in [
+            &b"\x1b[12;40R"[..],
+            b"\x1b[?12;40R",
+            b"\x1b[0n",
+            b"\x1b[?1;2c",
+            b"\x1b[>0;276;0c",
+            b"\x1b[1;1R\x1b[?1;2c",
+            b"",
+        ] {
+            assert!(is_query_reply(reply), "{reply:?}");
+        }
+        for other in [
+            &b"\x1b[I"[..],
+            b"\x1b[O",
+            b"\x1b[<35;10;5M",
+            b"\x1b[<0;10;5m",
+            b"\x1b[MC*%",
+            b"\x1b[8;30;120t",
+            b"\x1b[?2004;1$y",
+            b"\x1b[?0u",
+            b"\x1b]11;rgb:1e1e/1e1e/1e1e\x07",
+            b"\x1bP1$r0m\x1b\\",
+            b"\x1b[1;1R\x1b[I",
+            b"\x1b[1;1Rx",
+            b"\x1b[1;1",
+            b"\x1b[1c",
+            b"x",
+        ] {
+            assert!(!is_query_reply(other), "{other:?}");
+        }
     }
 }

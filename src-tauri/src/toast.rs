@@ -144,7 +144,7 @@ mod tests {
     fn banner(title: &str, action: BannerAction) -> Banner {
         Banner {
             title: title.into(),
-            body: "Wants to run `npm test`".into(),
+            body: "Wants to Run Bash".into(),
             meta: "Session 3 · api".into(),
             action,
             tab_id: Some("t3".into()),

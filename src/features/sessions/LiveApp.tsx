@@ -31,6 +31,8 @@ import { copyRecordingPath } from "./recording";
 import { addFailure, clipboardText, deliveryFor, noticeFor, type Delivery } from "../regions/deliver";
 import { regionText } from "../regions/region";
 import { pasteAttachment, pastePaths, saveAttachment } from "../regions/regionsApi";
+import { pasteNotice } from "../regions/pasteNotice";
+import type { SkippedPath } from "../../generated/SkippedPath";
 import { toPng } from "../regions/imagePaste";
 import { CAPTURE_CANCELLED_NOTICE, CAPTURE_WAIT_NOTICE, cancelCapture, captureFailure, captureRefusal, captureScreenRegion, readClipboardImage, watchFocusCancel } from "../capture/capture";
 import { deliveryTo, type DropTarget } from "../drop/dropTarget";
@@ -194,7 +196,7 @@ const DEFAULT_SIZE = { cols: 120, rows: 30 };
 /** What the announcer says when the sidebar is asked to open in a window under 960 px, where it cannot. */
 const SIDEBAR_NEEDS_WIDTH = "Widen the window to open the sidebar.";
 /** What the announcer says when the shell panel is asked for where it is not drawn: the rail, focus mode, or a window under 960 px. */
-const SHELL_PANEL_ELSEWHERE = "The shell panel is in the expanded sidebar.";
+const SHELL_PANEL_ELSEWHERE = "The Sidebar Shell is in the expanded sidebar.";
 // The footer's and the rail's Menu buttons: a press on one is the toggle's own, so it doesn't count as leaving the menu.
 // The menu key opens from the sidebar's or the rail's button, above it; the title bar's brand button opens the same menu under itself.
 const MENU_BUTTONS = ".sidebar__menu, .rail__menu";
@@ -1434,12 +1436,14 @@ export function LiveApp() {
     const delivery = ep ? deliveryTo(tabId, stateRef.current.rows, panelIdRef.current) : null;
     if (!ep || !delivery) return announce("No terminal to add it to.");
     if (delivery.refused !== undefined) return announce(delivery.refused);
+    let skipped: SkippedPath[] = [];
     try {
-      await pastePaths(ep, tabId, paths);
+      // A WSL tab can't open some files; the core types the rest and answers which it left out and why.
+      skipped = (await pastePaths(ep, tabId, paths))?.skipped ?? [];
     } catch (e) {
       return announce(`Couldn't paste the path: ${addFailure(e)}`);
     }
-    announce(paths.length === 1 ? `Pasted ${lastSegment(paths[0] ?? "")} into ${delivery.name}.` : `Pasted ${paths.length} paths into ${delivery.name}.`);
+    announce(pasteNotice(paths, skipped, delivery.name));
     focusDelivered(tabId, delivery);
   };
   const focusDelivered = (tabId: string, delivery: { name: string; panel?: true }) => {
@@ -3149,6 +3153,7 @@ export function LiveApp() {
       {review && (
         <ReviewSheet
           task={review.task}
+          tabId={review.tabId}
           changes={review.changes}
           agentName={reviewAgentName(infos.find((i) => i.tab_id === review.tabId))}
           api={reviewApi(review.endpoint, review.task.id)}

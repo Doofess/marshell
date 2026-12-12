@@ -16,13 +16,13 @@ const replyOf = (o: Partial<GithubReply> = {}): GithubReply => ({
 const withPull = (p: Partial<PullStatus> = {}, o: Partial<GithubReply> = {}) => replyOf({ pull: pullOf(p), ...o });
 
 describe("barOf", () => {
-  it("reads '#182 Open · Checks: 5 passed, 1 failed'", () => {
+  it("reads '#182 Open · Tests: 5 passed, 1 failed'", () => {
     const checks = [...Array.from({ length: 5 }, (_, i) => check(`p${i}`, "passed")), check("f", "failed")];
     const bar = barOf(withPull({ checks, review: "required" }), "Claude Code")!;
-    expect(bar.line).toBe("#182 Open \u00b7 Checks: 5 passed, 1 failed");
+    expect(bar.line).toBe("#182 Open \u00b7 Tests: 5 passed, 1 failed");
     expect(bar.second).toBe("Review required");
     expect(bar.main).toMatchObject({ id: "merge", label: "Merge", disabled: null });
-    expect(barOf(withPull({ state: "draft", checks: [check("a", "passed"), check("b", "passed")] }), null)!.line).toBe("#182 Draft \u00b7 Checks: 2 passed");
+    expect(barOf(withPull({ state: "draft", checks: [check("a", "passed"), check("b", "passed")] }), null)!.line).toBe("#182 Draft \u00b7 Tests: 2 passed");
   });
   it("reads 'No pull request · 3 commits to push' and '1 commit to push'", () => {
     expect(barOf(replyOf({ to_push: 3 }), null)!.line).toBe("No pull request \u00b7 3 commits to push");
@@ -41,7 +41,7 @@ describe("barOf", () => {
   });
   it("puts Push before Merge while commits wait", () => {
     const bar = barOf(withPull({}, { to_push: 2 }), null)!;
-    expect(bar.line).toBe("#182 Open \u00b7 2 commits to push \u00b7 No checks");
+    expect(bar.line).toBe("#182 Open \u00b7 2 commits to push \u00b7 No tests");
     expect(bar.main).toMatchObject({ id: "push", label: "Push 2 commits" });
     expect(bar.menu.find((m) => m.id === "merge")).toMatchObject({ disabled: "2 commits aren't on GitHub yet. Push them first." });
     expect(barOf(withPull({}, { to_push: 1 }), null)!.main!.label).toBe("Push 1 commit");
@@ -50,7 +50,7 @@ describe("barOf", () => {
     const reason = (p: Partial<PullStatus>, o: Partial<GithubReply> = {}) => barOf(withPull(p, o), null)!.main!.disabled;
     expect(reason({ readiness: "checking" })).toBe("GitHub is still checking whether #182 can merge.");
     expect(reason({ readiness: "conflicts" })).toBe("#182 has conflicts with main. Resolve them in the terminal.");
-    expect(reason({ readiness: "blocked" })).toBe("GitHub won't merge #182 yet: a required check or review is missing.");
+    expect(reason({ readiness: "blocked" })).toBe("GitHub won't merge #182 yet: a required test or review is missing.");
     expect(reason({ readiness: "behind" })).toBe("feat must be brought up to date with main first.");
     expect(reason({}, { can_write: false })).toBe("Your GitHub account can't merge in octo-org/widgets.");
     expect(reason({})).toBeNull();
@@ -61,12 +61,12 @@ describe("barOf", () => {
     expect(reason({ readiness: "checking" })).toMatch(/still checking/);
     expect(reason({ readiness: "conflicts" })).toMatch(/conflicts/);
   });
-  it("offers Merge when checks pass while checks run, and when the merge is blocked", () => {
-    expect(barOf(withPull({ can_auto_merge: true, checks: [check("a", "running")] }), null)!.main).toMatchObject({ id: "auto_merge", label: "Merge when checks pass" });
+  it("offers Merge when tests pass while tests run, and when the merge is blocked", () => {
+    expect(barOf(withPull({ can_auto_merge: true, checks: [check("a", "running")] }), null)!.main).toMatchObject({ id: "auto_merge", label: "Merge when tests pass" });
     expect(barOf(withPull({ can_auto_merge: true, readiness: "blocked" }), null)!.main).toMatchObject({ id: "auto_merge" });
     expect(barOf(withPull({ can_auto_merge: false, readiness: "blocked" }), null)!.main).toMatchObject({ id: "merge", disabled: expect.stringContaining("won't merge") });
     const on = barOf(withPull({ auto_merge: "squash" }), null)!;
-    expect(on.line).toBe("#182 Open \u00b7 Merges when checks pass");
+    expect(on.line).toBe("#182 Open \u00b7 Merges when tests pass");
     expect(on.main).toBeNull();
     expect(on.menu.map((m) => m.label)).toContain("Cancel auto-merge");
   });
@@ -126,8 +126,8 @@ describe("barOf", () => {
 
 describe("checksOf", () => {
   it("counts cancelled checks, and neutral ones as passed", () => {
-    expect(checksOf(pullOf({ checks: [check("a", "passed"), check("b", "neutral"), check("c", "cancelled"), check("d", "running"), check("e", "waiting"), check("f", "failed")] })).summary).toBe("Checks: 2 passed, 1 failed, 1 cancelled, 1 running, 1 waiting");
-    expect(checksOf(pullOf()).summary).toBe("No checks");
+    expect(checksOf(pullOf({ checks: [check("a", "passed"), check("b", "neutral"), check("c", "cancelled"), check("d", "running"), check("e", "waiting"), check("f", "failed")] })).summary).toBe("Tests: 2 passed, 1 failed, 1 cancelled, 1 running, 1 waiting");
+    expect(checksOf(pullOf()).summary).toBe("No tests");
   });
   it("folds passed and skipped checks behind '5 passed, 1 skipped'", () => {
     const checks = [check("x", "failed"), ...Array.from({ length: 5 }, (_, i) => check(`p${i}`, "passed")), check("s", "skipped"), check("r", "running")];
@@ -140,13 +140,13 @@ describe("checksOf", () => {
 });
 
 describe("announcementsOf", () => {
-  it("announces a change of checks once", () => {
+  it("announces a change of tests once", () => {
     const run = withPull({ checks: [check("a", "running")] });
     const done = withPull({ checks: [check("a", "passed")] });
-    expect(announcementsOf(run, done)).toEqual(["Checks passed on #182."]);
+    expect(announcementsOf(run, done)).toEqual(["Tests passed on #182."]);
     expect(announcementsOf(done, done)).toEqual([]);
     expect(announcementsOf(null, done)).toEqual([]);
-    expect(announcementsOf(run, withPull({ checks: [check("a", "failed")] }))).toEqual(["A check failed on #182: a."]);
+    expect(announcementsOf(run, withPull({ checks: [check("a", "failed")] }))).toEqual(["A test failed on #182: a."]);
     expect(announcementsOf(withPull({ checks: [check("a", "failed")] }), withPull({ checks: [check("a", "failed")] }))).toEqual([]);
     expect(announcementsOf(withPull({}), withPull({ state: "merged" }))).toEqual(["#182 was merged."]);
     expect(announcementsOf(replyOf(), withPull({}))).toEqual(["Pull request #182 was created."]);

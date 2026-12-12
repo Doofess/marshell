@@ -38,12 +38,25 @@ fn stand_in_dir() -> tempfile::TempDir {
 /// can go.
 struct StandInReaper {
     exe: PathBuf,
+    /// The exe's file name, lowercase: what `pids_named` narrows by.
+    name: String,
 }
 
 impl StandInReaper {
     fn new(exe: &Path) -> Self {
         Self {
             exe: std::fs::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf()),
+            name: exe
+                .file_name()
+                .map(|n| n.to_string_lossy().to_lowercase())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Stops each process whose image is the stand-in at its path, now. Never panics.
+    fn stop(&self) {
+        for pid in pids_named(&self.name) {
+            stop_if_image_is(pid, &self.exe);
         }
     }
 }
@@ -51,9 +64,7 @@ impl StandInReaper {
 impl Drop for StandInReaper {
     fn drop(&mut self) {
         // Never panics: a panic here, during an unwind, would abort the whole test binary.
-        for pid in pids_named(&STAND_IN.to_lowercase()) {
-            stop_if_image_is(pid, &self.exe);
-        }
+        self.stop();
     }
 }
 
@@ -461,6 +472,255 @@ async fn a_restart_in_another_mode_starts_the_harness_again() {
     }
 }
 
+/// #411, Resume (b): with "Allow Marshell to Input" off the window's door refuses, and the tab restarts as before. With
+/// it on, a launched tab's leftover shell is still refused: the launch line runs no shell integration, so its shell
+/// never attests a prompt (#434's nonce), and the old rules are never typed into. The token route's Resume refuses a
+/// live tab either way.
+///
+/// The owner's ruling 17: the line goes to the folder the harness last reported, where its conversation lives, not the
+/// launch folder; once that folder is gone the Resume is refused with the reason, never typed for another folder.
+#[tokio::test]
+async fn resume_into_a_launched_tabs_leftover_shell_needs_an_attested_prompt() {
+    let f = fixture(vec![cmd()]);
+    // The stand-in gets a resume command, so the refusal is the gate's and not "no resume command".
+    let agents = f._home.path().join("agents.json");
+    let mut doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&agents).unwrap()).unwrap();
+    doc["agents"][0]["continue"] = serde_json::json!(["exit", "0"]);
+    std::fs::write(&agents, doc.to_string()).unwrap();
+    // Plan mode runs the stand-in a moment: long enough for it to report where it works, as a harness's hook does.
+    let tab = create(&f, "cmd", "plan", serde_json::json!({})).await;
+    let worked = f.work.path().join("worktree");
+    std::fs::create_dir(&worked).unwrap();
+    let worked_text = worked.to_string_lossy().into_owned();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while f.state.registry().harness_running(&tab) != Some(true) {
+        assert!(Instant::now() < deadline, "the harness never ran");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    f.state.registry().report_harness(
+        &tab,
+        marshell_core::registry::HarnessReport::Running {
+            agent: "stand-in",
+            session_id: None,
+            dir: Some(&worked_text),
+        },
+    );
+    let (_, exited) = follow(&f.state, &tab, Duration::from_secs(20)).await;
+    assert!(exited, "the harness never read as exited");
+    let typist = f.state.typist_for_tests();
+
+    let off = typist.resume_live(&tab).await;
+    let body = serde_json::json!({ "cols": 80, "rows": 24 });
+    let token_resume = f
+        .app
+        .clone()
+        .oneshot(api("POST", &format!("/v1/sessions/{tab}/resume"), Some(body)))
+        .await
+        .unwrap()
+        .status();
+    typist.set_allow_input(true).unwrap();
+    let line = f.state.resume_line_for_tests(&tab).await;
+    let on = typist.resume_live(&tab).await;
+    std::fs::remove_dir(&worked).unwrap();
+    let gone = typist.resume_live(&tab).await;
+    let still_exited = f.state.registry().harness_running(&tab);
+    // Off again, the window restarts the tab as before.
+    typist.set_allow_input(false).unwrap();
+    let body = serde_json::json!({ "mode": "plan", "cols": 80, "rows": 24 });
+    let restart = f
+        .app
+        .clone()
+        .oneshot(api("POST", &format!("/v1/sessions/{tab}/restart"), Some(body)))
+        .await
+        .unwrap()
+        .status();
+    let restarted = f.state.registry().harness_running(&tab);
+    stop(&f.state, &tab);
+    assert_eq!(off, Err(marshell_core::server::TypingRefusal::Off));
+    assert_eq!(token_resume, StatusCode::CONFLICT);
+    // #450: Command Prompt has no input keys, so Resume has no line for it, and says so by name (the owner's ruling 4).
+    assert_eq!(line, Err(marshell_core::server::TypingRefusal::CommandPrompt));
+    assert_eq!(on, Err(marshell_core::server::TypingRefusal::CommandPrompt));
+    assert_eq!(
+        gone,
+        Err(marshell_core::server::TypingRefusal::Folder(format!(
+            "Its folder no longer exists: {worked_text}"
+        )))
+    );
+    assert_eq!(still_exited, Some(false), "a refused Resume started nothing");
+    assert_eq!(restart, StatusCode::OK);
+    assert_eq!(restarted, Some(true));
+}
+
+/// #450, review Minor 2 of the stage 1 fix round: a Command Prompt tab is refused as Command Prompt (the owner's ruling
+/// 4) before the harness's program is looked up, so a program Marshell's PATH lacks (one an AutoRun script put on the
+/// shell's own PATH) never shows "isn't on PATH", which would say fixing PATH lets Marshell type.
+#[tokio::test]
+async fn resume_in_command_prompt_says_command_prompt_before_the_programs_path() {
+    let f = fixture(vec![cmd()]);
+    let agents = f._home.path().join("agents.json");
+    let mut doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&agents).unwrap()).unwrap();
+    doc["agents"][0]["continue"] = serde_json::json!(["exit", "0"]);
+    std::fs::write(&agents, doc.to_string()).unwrap();
+    let tab = create(&f, "cmd", "plan", serde_json::json!({})).await;
+    let worked = f.work.path().join("worktree");
+    std::fs::create_dir(&worked).unwrap();
+    let worked_text = worked.to_string_lossy().into_owned();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while f.state.registry().harness_running(&tab) != Some(true) {
+        assert!(Instant::now() < deadline, "the harness never ran");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    f.state.registry().report_harness(
+        &tab,
+        marshell_core::registry::HarnessReport::Running {
+            agent: "stand-in",
+            session_id: None,
+            dir: Some(&worked_text),
+        },
+    );
+    let (_, exited) = follow(&f.state, &tab, Duration::from_secs(20)).await;
+    // Once it has exited, the harness's command becomes a bare word on no PATH: a name no real program uses.
+    doc["agents"][0]["commands"] = serde_json::json!(["marshell-absent-450"]);
+    std::fs::write(&agents, doc.to_string()).unwrap();
+    f.state.typist_for_tests().set_allow_input(true).unwrap();
+    let line = f.state.resume_line_for_tests(&tab).await;
+    stop(&f.state, &tab);
+    assert!(exited, "the harness never read as exited");
+    assert_eq!(line, Err(marshell_core::server::TypingRefusal::CommandPrompt));
+}
+
+/// #450, the owner-level criterion: Resume types its line into the shell a supported harness left behind, after a
+/// session in which the person typed into the harness, in Windows PowerShell 5.1 and PowerShell 7 (WSL bash comes with
+/// #450's bash stage). The harness is the stand-in, launched in a tab started with "Allow Marshell to Input" on: in Plan
+/// it reads the person's lines (`fake-agent echo`) until they type `exit`. It reports a folder whose name holds a space,
+/// a `'` and a `‘`, as a harness's hook does. Resume (`Typist::resume_live`) then builds its line and types it: its
+/// resume words run the stand-in by its absolute path as `fake-agent cwd`, which prints the folder it runs in.
+#[tokio::test]
+async fn resume_types_its_line_into_the_powershell_a_harness_left_after_the_person_typed_into_it() {
+    let shells: Vec<Profile> = integrated_shells(&std::env::temp_dir())
+        .into_iter()
+        .filter(|p| p.family == ShellFamily::PowerShell)
+        .collect();
+    assert!(!shells.is_empty(), "Windows PowerShell is always there");
+    for profile in shells {
+        // PSReadLine keeps its history under APPDATA (pwsh 7) or USERPROFILE (Windows PowerShell 5.1): both point into
+        // the temp folder, so the lines this test runs never join the developer's own history (review Minor 9).
+        let (f, _) = leftover_fixture(|home| {
+            integrated_shells(home)
+                .into_iter()
+                .filter(|p| p.id == profile.id)
+                .map(|mut p| {
+                    let roaming = home.join("AppData").join("Roaming");
+                    p.env.push(("APPDATA".into(), roaming.to_string_lossy().into_owned()));
+                    p.env.push(("USERPROFILE".into(), home.to_string_lossy().into_owned()));
+                    p
+                })
+                .collect()
+        });
+        let history = f
+            .work
+            .path()
+            .join(r"AppData\Roaming\Microsoft\Windows\PowerShell\PSReadLine\ConsoleHost_history.txt");
+        let agents = f._home.path().join("agents.json");
+        let mut doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&agents).unwrap()).unwrap();
+        doc["agents"][0]["modes"]["plan"] = serde_json::json!(["echo"]);
+        doc["agents"][0]["continue"] = serde_json::json!(["cwd"]);
+        std::fs::write(&agents, doc.to_string()).unwrap();
+        let typist = f.state.typist_for_tests();
+        typist.set_allow_input(true).unwrap();
+        let tab = create(&f, &profile.id, "plan", serde_json::json!({})).await;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while f.state.registry().harness_running(&tab) != Some(true) {
+            assert!(Instant::now() < deadline, "{}: the harness never ran", profile.id);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let worked = f.work.path().join("it's a \u{2018}dir\u{2019}");
+        std::fs::create_dir(&worked).unwrap();
+        let worked_text = worked.to_string_lossy().into_owned();
+        f.state.registry().report_harness(
+            &tab,
+            marshell_core::registry::HarnessReport::Running {
+                agent: "stand-in",
+                session_id: None,
+                dir: Some(&worked_text),
+            },
+        );
+        let session = f.state.session(&tab).unwrap();
+        session.write_input(b"hello harness\r".to_vec());
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !screen(&f.state, &tab).contains("got:hello harness") {
+            assert!(
+                Instant::now() < deadline,
+                "{}: the harness never read the person's line: {}",
+                profile.id,
+                screen(&f.state, &tab)
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        session.write_input(b"exit\r".to_vec());
+        let (_, exited) = follow(&f.state, &tab, Duration::from_secs(20)).await;
+        let prompt = leftover_prompt(&f, &profile, &tab).await;
+        // The prompt drawn and PSReadLine reading, then the window's focus moves to the Resume button and back.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        session.write_input(b"\x1b[O".to_vec());
+        session.write_input(b"\x1b[I".to_vec());
+        let resumed = typist.resume_live(&tab).await;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while resumed.is_ok() && !screen(&f.state, &tab).contains("it's a ") && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let in_history = loop {
+            let found = std::fs::read_to_string(&history).is_ok_and(|text| text.contains("Set-Location -LiteralPath"));
+            if found || resumed.is_err() || Instant::now() > deadline {
+                break found;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        let text = screen(&f.state, &tab);
+        stop(&f.state, &tab);
+        assert!(exited, "{}: the harness never read as exited; {text:?}", profile.id);
+        assert!(prompt, "{}: no prompt after the harness; {text:?}", profile.id);
+        assert_eq!(resumed, Ok(()), "{}: {text}", profile.id);
+        assert!(
+            text.contains("it's a "),
+            "{}: Resume's line never ran in the harness's folder: {text}",
+            profile.id
+        );
+        assert!(
+            in_history,
+            "{}: Resume's line isn't in the temp history {}",
+            profile.id,
+            history.display()
+        );
+    }
+}
+
+/// #411, the owner's ruling 17: a harness that never reported where it worked leaves no folder its conversation is
+/// known to live in, so Resume into its shell is refused, never typed for the launch folder.
+#[tokio::test]
+async fn resume_into_a_shell_whose_harness_never_reported_its_folder_is_refused() {
+    let f = fixture(vec![cmd()]);
+    let agents = f._home.path().join("agents.json");
+    let mut doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&agents).unwrap()).unwrap();
+    doc["agents"][0]["continue"] = serde_json::json!(["exit", "0"]);
+    std::fs::write(&agents, doc.to_string()).unwrap();
+    let tab = create(&f, "cmd", "manual", serde_json::json!({})).await;
+    let (_, exited) = follow(&f.state, &tab, Duration::from_secs(20)).await;
+    assert!(exited, "the harness never read as exited");
+    let typist = f.state.typist_for_tests();
+    typist.set_allow_input(true).unwrap();
+    let line = f.state.resume_line_for_tests(&tab).await;
+    let resumed = typist.resume_live(&tab).await;
+    stop(&f.state, &tab);
+    assert!(
+        matches!(line, Err(marshell_core::server::TypingRefusal::Folder(_))),
+        "{line:?}"
+    );
+    assert_eq!(resumed, line.map(|_| ()));
+}
+
 #[tokio::test]
 async fn a_plain_shell_has_no_harness_to_follow() {
     let f = fixture(vec![cmd()]);
@@ -521,7 +781,7 @@ async fn an_elevated_launch_reports_its_end_the_same_way() {
 #[tokio::test]
 async fn ctrl_c_in_the_harness_still_reads_as_exited() {
     // Ctrl+C reaches every program on the console, the shell too. The stand-in dies of it; the shell stays.
-    allow_ctrl_c_in_children();
+    common::allow_ctrl_c_in_children();
     let mut results = Vec::new();
     for profile in shells() {
         let f = fixture(vec![profile.clone()]);
@@ -578,7 +838,7 @@ async fn ctrl_c_in_the_harness_still_reads_as_exited() {
 async fn a_harness_that_catches_ctrl_c_still_runs_until_it_exits() {
     // A harness takes Ctrl+C itself (to stop a turn) and runs on. The shell sees the Ctrl+C too, and must neither write
     // the end mark then nor drop it once the harness does exit.
-    allow_ctrl_c_in_children();
+    common::allow_ctrl_c_in_children();
     let mut results = Vec::new();
     for profile in shells() {
         let f = fixture(vec![profile.clone()]);
@@ -647,18 +907,23 @@ fn fixture_through_a_batch_file(profiles: Vec<Profile>) -> Fixture {
 async fn ctrl_c_at_cmds_terminate_batch_job_prompt_still_reads_as_exited() {
     // The stand-in dies of Ctrl+C under a batch file, and cmd asks whether to end the batch job. Whatever the person
     // answers, the harness has ended, and the value says so.
-    allow_ctrl_c_in_children();
+    common::allow_ctrl_c_in_children();
     let mut results = Vec::new();
     for answer in ["Y", "N"] {
         let f = fixture_through_a_batch_file(vec![cmd()]);
         let tab = create(&f, "cmd", "full-auto", serde_json::json!({})).await;
         let session = f.state.session(&tab).unwrap();
+        let stand_in_runs = || {
+            session
+                .foreground_chain()
+                .is_some_and(|c| c.iter().any(|p| p == "stand-in-marshell-test"))
+        };
         let start = Instant::now();
-        while !session
-            .foreground_chain()
-            .is_some_and(|c| c.iter().any(|p| p == "stand-in-marshell-test"))
-            && start.elapsed() < Duration::from_secs(20)
-        {
+        while !stand_in_runs() {
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "{answer}: the stand-in never started"
+            );
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         let asked = || screen(&f.state, &tab).contains("Terminate batch job");
@@ -669,30 +934,49 @@ async fn ctrl_c_at_cmds_terminate_batch_job_prompt_still_reads_as_exited() {
             while !asked() && start.elapsed() < Duration::from_secs(3) {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
-            if asked() {
+            // Another Ctrl+C only while the stand-in still runs: one at cmd's question would answer it (#438).
+            if asked() || !stand_in_runs() {
                 break;
             }
+        }
+        // Ctrl+C has ended the stand-in: wait for cmd's question itself, however slowly the screen comes.
+        let start = Instant::now();
+        while !asked() && start.elapsed() < Duration::from_secs(10) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
         let was_asked = asked();
         // As a person does: the letter, then Enter.
         session.write_input(format!("{answer}\r").into_bytes());
         let (_, exited) = follow(&f.state, &tab, Duration::from_secs(10)).await;
-        let chain = session.foreground_chain();
+        // The mark comes only once the batch, and so the stand-in, has returned: the stand-in is gone already.
+        let at_mark = session.foreground_chain();
+        let stand_in_at_mark = at_mark
+            .as_ref()
+            .is_some_and(|c| c.iter().any(|p| p == "stand-in-marshell-test"));
+        // The mark is the prompt of the launch line's second cmd, drawn before it reads `nul` and ends: what runs below
+        // the shell is read once that cmd has gone (#438).
+        let mut chain = at_mark;
+        let start = Instant::now();
+        while exited && chain != Some(Vec::new()) && start.elapsed() < Duration::from_secs(10) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            chain = session.foreground_chain();
+        }
         let alive = !session.has_exited();
         let text = screen(&f.state, &tab);
         stop(&f.state, &tab);
-        results.push((answer, was_asked, alive, chain, exited, text));
+        results.push((answer, was_asked, alive, chain, exited, text, stand_in_at_mark));
     }
-    for (answer, was_asked, alive, chain, exited, text) in &results {
+    for (answer, was_asked, alive, chain, exited, text, stand_in_at_mark) in &results {
         assert!(
             was_asked,
             "{answer}: cmd never asked to end the batch job; screen {text:?}"
         );
         assert!(alive, "{answer}: the shell ended with the harness; {results:?}");
+        assert!(!stand_in_at_mark, "{answer}: the stand-in outlived Ctrl+C; {results:?}");
         assert_eq!(
             chain,
             &Some(Vec::new()),
-            "{answer}: the stand-in outlived Ctrl+C; {results:?}"
+            "{answer}: something still runs below the shell; {results:?}"
         );
         assert!(
             exited,
@@ -716,16 +1000,6 @@ async fn cmd_launches_whatever_comspec_says() {
     assert!(running_seen, "the stand-in never ran; screen {text:?}");
     assert!(exited, "the value never said exited; screen {text:?}");
     assert!(!text.contains("not recognized"), "{text:?}");
-}
-
-/// A process started in a new process group ignores Ctrl+C, and so do its children: a test run under such a parent
-/// (a wrapper that starts cargo) would see no Ctrl+C in its shells. The app is started without one.
-fn allow_ctrl_c_in_children() {
-    unsafe extern "system" {
-        fn SetConsoleCtrlHandler(handler: *const std::ffi::c_void, add: i32) -> i32;
-    }
-    // SAFETY: a null handler with FALSE only clears this process's ignore-Ctrl+C flag, which children inherit.
-    unsafe { SetConsoleCtrlHandler(std::ptr::null(), 0) };
 }
 
 #[tokio::test]
@@ -896,4 +1170,684 @@ fn the_reaper_stops_its_own_stand_in_by_its_pid_and_no_other() {
     let _ = theirs.wait();
     assert!(mine_ended, "the reaper left its own stand-in running");
     assert!(theirs_ran, "the reaper stopped a stand-in of another folder");
+}
+
+/// #423: the shells with integration on, as a person's profiles have it: cmd, Windows PowerShell, PowerShell 7 where it
+/// is on PATH, and Git Bash where it is installed (with `HOME` in `home`, so no rc of the person's loads).
+fn integrated_shells(home: &Path) -> Vec<Profile> {
+    let mut list = shells();
+    let git_bash = Path::new(r"C:\Program Files\Git\bin\bash.exe");
+    if git_bash.is_file() {
+        let mut profile = common::family_profile(
+            "git-bash",
+            vec![git_bash.to_string_lossy().into_owned(), "-l".into()],
+            ShellFamily::Posix,
+        );
+        profile.env.push(("HOME".into(), home.to_string_lossy().into_owned()));
+        list.push(profile);
+    } else {
+        eprintln!("skipped Git Bash: not installed");
+    }
+    for profile in &mut list {
+        profile.shell_integration = true;
+        // cmd as it is detected: integration takes a cmd with no arguments of its own.
+        if profile.family == ShellFamily::Cmd {
+            profile.command = vec!["cmd.exe".into()];
+        }
+    }
+    list
+}
+
+/// A fixture whose own agent, the stand-in, prints a plain prompt, command and end mark with code 7 and exits in Auto
+/// edit (fake-agent's `osc133`), says whether it got the tab's nonce in Full auto, and runs two seconds in Plan.
+fn leftover_fixture(profiles: impl FnOnce(&Path) -> Vec<Profile>) -> (Fixture, Vec<Profile>) {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let dir = stand_in_dir();
+    let exe = dir.path().join(STAND_IN);
+    let own = serde_json::json!({
+        "id": "stand-in", "name": "Stand in", "cli": "Stand in", "mark": "copilot",
+        "commands": [exe.to_string_lossy()], "exe_names": ["stand-in-marshell-test"],
+        "prompt": {"style": "flag", "flag": "--prompt"}, "continue": null,
+        "modes": {
+            "manual": ["exit", "0"],
+            "plan": ["sleep-then-exit", LIFE],
+            "auto-edit": ["osc133"],
+            "full-auto": ["env-present", "MARSHELL_NONCE", "__marshell_n"],
+            "bypass": ["catch-ctrl-c", "4"],
+        },
+    });
+    std::fs::write(
+        home.path().join("agents.json"),
+        serde_json::json!({"version": 1, "agents": [own]}).to_string(),
+    )
+    .unwrap();
+    let profiles = profiles(work.path());
+    let state = state_in(home.path(), profiles.clone());
+    let app = router(state.clone());
+    let fixture = Fixture {
+        _home: home,
+        work,
+        _reaper: StandInReaper::new(&exe),
+        _dir: dir,
+        state,
+        app,
+    };
+    (fixture, profiles)
+}
+
+/// Waits until the shell the launched harness left behind is at its own prompt: an attested one where the shell attests
+/// its marks (every shell but cmd), the prompt mark of a cmd, whose marks carry no nonce, after the harness's end mark.
+async fn leftover_prompt(f: &Fixture, profile: &Profile, tab: &str) -> bool {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(30) {
+        let at_prompt = if profile.family == ShellFamily::Cmd {
+            row(&f.app, tab).await["command"]["kind"] == "prompt"
+        } else {
+            f.state.session(tab).and_then(|s| s.shell_state()) == Some(marshell_core::pty::ShellState::Prompt)
+        };
+        if at_prompt {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    false
+}
+
+/// #423 (the owner's ruling on #411, question 13): the shell a launched harness leaves behind has integration, so it
+/// marks its own prompt once the harness returns, with the tab's nonce where the shell has a script. What the harness
+/// printed while it ran (a plain prompt and a command that ended with 7) never reached the row.
+#[tokio::test]
+async fn a_launched_harnesss_shell_marks_its_own_prompt_once_the_harness_returns() {
+    for profile in integrated_shells(&std::env::temp_dir()) {
+        let (f, _) = leftover_fixture(|home| {
+            integrated_shells(home)
+                .into_iter()
+                .filter(|p| p.id == profile.id)
+                .collect()
+        });
+        let tab = create(&f, &profile.id, "auto-edit", serde_json::json!({})).await;
+        let (_, exited) = follow(&f.state, &tab, Duration::from_secs(20)).await;
+        let prompt = leftover_prompt(&f, &profile, &tab).await;
+        let shown = row(&f.app, &tab).await;
+        let text = screen(&f.state, &tab);
+        stop(&f.state, &tab);
+        assert!(exited, "{}: the harness never read as exited; {text:?}", profile.id);
+        assert!(
+            prompt,
+            "{}: the shell left behind never marked its prompt; {text:?}",
+            profile.id
+        );
+        assert_eq!(shown["command"]["kind"], "prompt", "{}: {shown}", profile.id);
+        assert_ne!(
+            shown["command"]["last_exit"], 7,
+            "{}: the harness's own marks reached the row: {shown}",
+            profile.id
+        );
+    }
+}
+
+/// #423: the tab's nonce goes to the shell's script alone, never to the harness that runs before it.
+#[tokio::test]
+async fn a_launched_harness_never_gets_the_tabs_nonce() {
+    for profile in integrated_shells(&std::env::temp_dir()) {
+        if profile.family == ShellFamily::Cmd {
+            continue;
+        }
+        let (f, _) = leftover_fixture(|home| {
+            integrated_shells(home)
+                .into_iter()
+                .filter(|p| p.id == profile.id)
+                .collect()
+        });
+        let tab = create(&f, &profile.id, "full-auto", serde_json::json!({})).await;
+        let start = Instant::now();
+        while !screen(&f.state, &tab).contains("MARSHELL_NONCE=") && start.elapsed() < Duration::from_secs(20) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let text = screen(&f.state, &tab);
+        let prompt = leftover_prompt(&f, &profile, &tab).await;
+        stop(&f.state, &tab);
+        assert!(text.contains("MARSHELL_NONCE=absent"), "{}: {text:?}", profile.id);
+        assert!(prompt, "{}: the shell left behind never attested", profile.id);
+    }
+}
+
+/// #423: a Git Bash login profile that leaves `set -a` on exports every variable set after it, and the variable that keeps
+/// the nonce past the harness is never one of them.
+#[tokio::test]
+async fn a_login_profile_that_exports_every_variable_still_keeps_the_nonce_from_the_harness() {
+    if !integrated_shells(&std::env::temp_dir())
+        .iter()
+        .any(|p| p.id == "git-bash")
+    {
+        eprintln!("skipped Git Bash: not installed");
+        return;
+    }
+    let (f, profiles) = leftover_fixture(|home| {
+        std::fs::write(home.join(".bash_profile"), "set -a\n").unwrap();
+        integrated_shells(home)
+            .into_iter()
+            .filter(|p| p.id == "git-bash")
+            .collect()
+    });
+    let tab = create(&f, "git-bash", "full-auto", serde_json::json!({})).await;
+    let start = Instant::now();
+    while !screen(&f.state, &tab).contains("__marshell_n=") && start.elapsed() < Duration::from_secs(20) {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let text = screen(&f.state, &tab);
+    let prompt = leftover_prompt(&f, &profiles[0], &tab).await;
+    stop(&f.state, &tab);
+    assert!(text.contains("MARSHELL_NONCE=absent"), "{text:?}");
+    assert!(text.contains("__marshell_n=absent"), "{text:?}");
+    assert!(prompt, "the shell left behind never attested");
+}
+
+/// #423 and #478, end to end on Windows: in the shell a launched harness left behind, a harness's hook names the row only
+/// where it can tell that harness runs in front (the owner's rule 2 of 2026-12-10). Where the watcher has read another
+/// program in front (a stand-in it names no agent for), and in cmd, which sends no Executed mark, the hook names nothing
+/// and folds nothing: the row waits for the watcher's own reading. When the program exits, the shell's own prompt leaves
+/// the row the shell's. Each supported harness in turn, in the same tab, each by its own start report (Antigravity's
+/// names its conversation `conversationId`).
+#[tokio::test]
+async fn a_harness_typed_in_a_launched_tabs_shell_leaves_the_row_at_its_shells_next_prompt() {
+    let harnesses = [
+        (
+            "claude",
+            serde_json::json!({"hook_event_name": "SessionStart", "session_id": "typed-c"}),
+        ),
+        (
+            "codex",
+            serde_json::json!({"hook_event_name": "SessionStart", "session_id": "typed-x"}),
+        ),
+        (
+            "antigravity",
+            serde_json::json!({"hook_event_name": "SessionStart", "conversationId": "typed-a"}),
+        ),
+    ];
+    for profile in integrated_shells(&std::env::temp_dir()) {
+        let (f, _) = leftover_fixture(|home| {
+            integrated_shells(home)
+                .into_iter()
+                .filter(|p| p.id == profile.id)
+                .collect()
+        });
+        let tab = create(&f, &profile.id, "manual", serde_json::json!({})).await;
+        let (_, exited) = follow(&f.state, &tab, Duration::from_secs(20)).await;
+        assert!(exited, "{}: the launched harness never exited", profile.id);
+        assert!(leftover_prompt(&f, &profile, &tab).await, "{}: no prompt", profile.id);
+        // A program the tab knows as no agent, standing in for the typed harness, which only its hook names. It runs
+        // until the test stops it by its PID, after its hook: a life of its own (three seconds) could end before a
+        // hook that came late under load, and then no later prompt took the name back (#438).
+        let plain = f._dir.path().join("plain-marshell-test.exe");
+        std::fs::copy(env!("CARGO_BIN_EXE_fake-agent"), &plain).unwrap();
+        // Dropped before `f`, so on an unwind too the program is stopped before its folder goes.
+        let plain_reaper = StandInReaper::new(&plain);
+        let exe = plain.to_string_lossy().into_owned();
+        let line = match profile.family {
+            ShellFamily::Cmd => format!("{exe} sleep\r"),
+            ShellFamily::PowerShell => format!("& '{exe}' sleep\r"),
+            _ => format!("'{}' sleep\r", exe.replace('\\', "/")),
+        };
+        let session = f.state.session(&tab).unwrap();
+        let generation = f.state.registry().generation(&tab).unwrap().to_string();
+        let mut seen = Vec::new();
+        for (agent, start_report) in &harnesses {
+            session.write_input(line.clone().into_bytes());
+            // Until it runs and, where the row reads it (every shell but cmd, whose row reads nothing in front while it
+            // sends no command mark), the watcher has read it in front: the hook that comes after can't tell its harness
+            // is the program in front, which the watcher names no agent for (#478).
+            let start = Instant::now();
+            loop {
+                let in_front = session
+                    .foreground_chain()
+                    .is_some_and(|c| c.iter().any(|p| p == "plain-marshell-test"))
+                    && (profile.family == ShellFamily::Cmd
+                        || row(&f.app, &tab).await["foreground"]["program"] == "plain-marshell-test");
+                if in_front {
+                    break;
+                }
+                assert!(
+                    start.elapsed() < Duration::from_secs(20),
+                    "{}, {agent}: the typed program never read as in front",
+                    profile.id
+                );
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            // Its hook says the harness runs in the tab, from this process.
+            let request = Request::builder()
+                .method("POST")
+                .uri("/v1/hook")
+                .header(header::HOST, format!("127.0.0.1:{PORT}"))
+                .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+                .header("x-marshell-role", "event")
+                .header("x-marshell-agent", *agent)
+                .header("x-marshell-tab", tab.as_str())
+                .header("x-marshell-generation", generation.as_str())
+                .header("x-marshell-version", "0.0.0")
+                .body(Body::from(start_report.to_string()))
+                .unwrap();
+            let res = f.app.clone().oneshot(request).await.unwrap();
+            let status = res.status();
+            let named = row(&f.app, &tab).await;
+            // Now, and not before its hook, the typed harness ends: with no end hook, as one that crashed.
+            plain_reaper.stop();
+            // No end hook: only the shell's prompt after the typed harness exits can take the name.
+            let start = Instant::now();
+            let mut back = named.clone();
+            while back["harness"] == *agent && start.elapsed() < Duration::from_secs(20) {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                back = row(&f.app, &tab).await;
+            }
+            // The next one is typed at the shell's own prompt.
+            let at_prompt = leftover_prompt(&f, &profile, &tab).await;
+            seen.push((status, named, back, at_prompt));
+        }
+        stop(&f.state, &tab);
+        for ((agent, _), (status, named, back, at_prompt)) in harnesses.iter().zip(seen) {
+            let case = format!("{}, {agent}", profile.id);
+            assert_eq!(status, StatusCode::NO_CONTENT, "{case}");
+            assert!(named["harness"].is_null(), "{case}: {named}");
+            assert_eq!(named["name"], profile.name.as_str(), "{case}: {named}");
+            assert!(named["live"].is_null(), "{case}: {named}");
+            assert!(back["harness"].is_null(), "{case}: {back}");
+            assert_eq!(back["name"], profile.name.as_str(), "{case}: {back}");
+            assert!(at_prompt, "{case}: no prompt after it");
+        }
+    }
+}
+
+/// #423 in WSL: the shell a launched harness leaves behind attests its prompt, the harness never got the tab's nonce, and
+/// the plain mark it printed never reached the row. The harness is the distro's own `sh`, run as an own agent. Runs the
+/// default distro, with `HOME` in a temp folder so no rc of the person's loads, and only when `MARSHELL_TEST_WSL=1` asks:
+/// it starts the distro's VM.
+#[tokio::test]
+async fn a_wsl_launch_leaves_a_shell_that_attests_while_its_harness_never_gets_the_nonce() {
+    if std::env::var_os("MARSHELL_TEST_WSL").is_none_or(|v| v != "1") {
+        eprintln!("skipped WSL (set MARSHELL_TEST_WSL=1)");
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let linux_home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let dir = stand_in_dir();
+    let own = serde_json::json!({
+        "id": "stand-in", "name": "Stand in", "cli": "Stand in", "mark": "copilot",
+        "commands": ["sh"], "exe_names": ["sh-marshell-test"],
+        "prompt": {"style": "none"}, "continue": null,
+        "modes": {
+            "manual": [
+                "-c",
+                r#"printf 'nonce=%s.\n' "${MARSHELL_NONCE-unset}"; [ -e /proc/$$/fd/9 ] || echo "fd=$((4+5))-closed"; printf '\033]133;D;7\007'"#,
+            ],
+        },
+    });
+    std::fs::write(
+        home.path().join("agents.json"),
+        serde_json::json!({"version": 1, "agents": [own]}).to_string(),
+    )
+    .unwrap();
+    let mut profile = common::family_profile("wsl", vec!["wsl.exe".into()], ShellFamily::Wsl);
+    profile.shell_integration = true;
+    // `/p`: the temp folder as the distro sees it.
+    profile.env = vec![
+        ("HOME".into(), linux_home.path().to_string_lossy().into_owned()),
+        ("WSLENV".into(), "HOME/p".into()),
+    ];
+    let state = state_in(home.path(), vec![profile.clone()]);
+    let app = router(state.clone());
+    let f = Fixture {
+        _home: home,
+        work,
+        _reaper: StandInReaper::new(&dir.path().join(STAND_IN)),
+        _dir: dir,
+        state,
+        app,
+    };
+    let tab = create(&f, "wsl", "manual", serde_json::json!({})).await;
+    let (_, exited) = follow(&f.state, &tab, Duration::from_secs(60)).await;
+    let prompt = leftover_prompt(&f, &profile, &tab).await;
+    let shown = row(&f.app, &tab).await;
+    let text = screen(&f.state, &tab);
+    stop(&f.state, &tab);
+    assert!(exited, "the harness never read as exited; {text:?}");
+    assert!(text.contains("nonce=unset."), "{text:?}");
+    assert!(text.contains("fd=9-closed"), "the harness got the descriptor: {text:?}");
+    assert!(prompt, "the shell left behind never attested; {text:?}");
+    assert_ne!(shown["command"]["last_exit"], 7, "{shown}");
+}
+
+/// Where `aider`, the recognised harness's command, leads in #516's launched test: a batch file that runs the stand-in as
+/// `fake-agent read-keys`. Read by `find_key_reader`, a plain function.
+static KEY_READER: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+fn find_key_reader(command: &str) -> Option<PathBuf> {
+    match command {
+        "aider" => KEY_READER.get().cloned(),
+        other => Some(PathBuf::from(other)),
+    }
+}
+
+/// How long the key-reading stand-in (`fake-agent read-keys`) runs, in seconds: long enough to read an Esc under load.
+const READS_FOR: &str = "6";
+
+/// A copy of the stand-in that the watcher reads as Codex (the `codex-` prefix), under a name no real program uses.
+/// Never `codex.exe`: the person's own Codex runs on this machine.
+const CODEX_COPY: &str = "codex-marshell-test.exe";
+
+/// The ids of the PowerShells with integration on (`integrated_shells`): Windows PowerShell 5.1, and PowerShell 7 where
+/// it is on PATH.
+fn integrated_powershells() -> Vec<String> {
+    integrated_shells(&std::env::temp_dir())
+        .into_iter()
+        .filter(|p| p.family == ShellFamily::PowerShell)
+        .map(|p| p.id)
+        .collect()
+}
+
+/// A core with "Allow Marshell to Input" on, whose one profile is the integrated PowerShell `id` with `path` as its tabs'
+/// PATH, and its router. PSReadLine keeps its history under APPDATA (pwsh 7) or USERPROFILE (Windows PowerShell 5.1):
+/// both point into `home`, so the lines these tests type never join the developer's own history.
+fn typing_core(home: &Path, id: &str, path: &str) -> (AppState, axum::Router) {
+    let profiles: Vec<Profile> = integrated_shells(home)
+        .into_iter()
+        .filter(|p| p.id == id)
+        .map(|mut p| {
+            let roaming = home.join("AppData").join("Roaming");
+            p.env.push(("PATH".into(), path.into()));
+            p.env.push(("APPDATA".into(), roaming.to_string_lossy().into_owned()));
+            p.env.push(("USERPROFILE".into(), home.to_string_lossy().into_owned()));
+            p
+        })
+        .collect();
+    let state = state_in(home, profiles).with_agent_path(find_key_reader);
+    state.typist_for_tests().set_allow_input(true).unwrap();
+    let app = router(state.clone());
+    (state, app)
+}
+
+/// Starts a tab of `profile` in `work`, launched as `agent` (in `mode`, where one is given) where one is given.
+async fn start_tab(app: &axum::Router, profile: &str, work: &Path, agent: Option<(&str, Option<&str>)>) -> String {
+    let mut body = serde_json::json!({
+        "cols": 80, "rows": 24, "profile_id": profile, "cwd": work.to_string_lossy(),
+    });
+    if let Some((agent, mode)) = agent {
+        body["agent"] = serde_json::json!(agent);
+        if let Some(mode) = mode {
+            body["mode"] = serde_json::json!(mode);
+        }
+    }
+    let res = app
+        .clone()
+        .oneshot(api("POST", "/v1/sessions", Some(body)))
+        .await
+        .unwrap();
+    let status = res.status();
+    let json = json_of(res).await;
+    assert_eq!(status, StatusCode::OK, "{profile}: {json}");
+    json["tab_id"].as_str().unwrap().to_string()
+}
+
+/// Waits up to 20 s for `ok` to hold of the tab.
+async fn wait_until(state: &AppState, tab: &str, ok: impl Fn(&AppState, &str) -> bool) -> bool {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(20) {
+        if ok(state, tab) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    false
+}
+
+/// Waits for the tab's shell to be at a fresh attested prompt: one after the epoch `since`, and a moment for PSReadLine
+/// to start reading there.
+async fn fresh_prompt(state: &AppState, tab: &str, since: u64) -> bool {
+    let at = wait_until(state, tab, |st, tab| {
+        st.session(tab).is_some_and(|s| {
+            s.command_epoch() > since && s.shell_state() == Some(marshell_core::pty::ShellState::Prompt)
+        })
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    at
+}
+
+/// The tab's command epoch now.
+fn epoch(state: &AppState, tab: &str) -> u64 {
+    state.session(tab).map_or(0, |s| s.command_epoch())
+}
+
+/// The guarded write as Resume (b) calls it (`typing::type_line`), into `tab`, off the runtime's thread: it waits for the
+/// shell's answers.
+async fn resume_types(state: &AppState, tab: &str, line: &str) -> Result<(), marshell_core::server::TypingRefusal> {
+    let (state, tab, line) = (state.clone(), tab.to_string(), line.to_string());
+    tokio::task::spawn_blocking(move || {
+        state.type_line_for_tests(&tab, marshell_protocol::api::InputFeature::ResumeHarness, &line)
+    })
+    .await
+    .unwrap()
+}
+
+/// A PowerShell line whose output (`marker-<word>-516`) differs from its own text, so the output proves the line ran.
+fn marker_line(word: &str) -> (String, String) {
+    (
+        format!("Write-Output ('marker-{word}-' + (500+16))"),
+        format!("marker-{word}-516"),
+    )
+}
+
+/// #516, the owner's ruling of 2026-12-12 (question 14): an Esc the person pressed in the harness the tab was launched as
+/// (the recognised one, `aider`, whose batch file runs a stand-in that reads its keys raw, as a harness does, and exits
+/// on its own) was that harness's to read. Once it returns to its shell, Marshell's line goes in at the shell's next
+/// attested prompt as Resume types it, with no Ctrl+C first. In Windows PowerShell 5.1 and PowerShell 7.
+#[tokio::test]
+async fn an_esc_a_launched_harness_read_leaves_the_shell_it_returns_to_open_to_marshells_line() {
+    let dir = stand_in_dir();
+    let exe = dir.path().join(STAND_IN);
+    // After `dir`, so on an unwind it drops first: the stand-in is stopped by its PID before its folder goes.
+    let reaper = StandInReaper::new(&exe);
+    let wrapper = dir.path().join("aider.cmd");
+    std::fs::write(
+        &wrapper,
+        format!("@echo off\r\n\"{}\" read-keys {READS_FOR} %*\r\n", exe.display()),
+    )
+    .unwrap();
+    KEY_READER.set(wrapper).unwrap();
+    // The launch line runs the harness by its command word, `aider`, which the shell looks up on its PATH: the folder of
+    // the batch file goes first on the tab's, and on no other.
+    let path = format!("{};{}", dir.path().display(), std::env::var("PATH").unwrap_or_default());
+    for id in integrated_powershells() {
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let (state, app) = typing_core(home.path(), &id, &path);
+        let tab = start_tab(&app, &id, work.path(), Some(("aider", None))).await;
+        let ready = wait_until(&state, &tab, |st, tab| screen(st, tab).contains("keys-ready")).await;
+        let session = state.session(&tab).unwrap();
+        session.write_input(b"\x1b".to_vec());
+        let read = wait_until(&state, &tab, |st, tab| screen(st, tab).contains("read:")).await;
+        let (_, exited) = follow(&state, &tab, Duration::from_secs(30)).await;
+        let prompt = fresh_prompt(&state, &tab, 0).await;
+        let (line, out) = marker_line("launched");
+        let typed = resume_types(&state, &tab, &line).await;
+        let ran = typed.is_ok() && wait_until(&state, &tab, |st, tab| screen(st, tab).contains(&out)).await;
+        let text = screen(&state, &tab);
+        stop(&state, &tab);
+        assert!(ready, "{id}: the harness never read its keys: {text}");
+        assert!(read, "{id}: the harness never read the Esc: {text}");
+        assert!(exited, "{id}: the harness never read as exited: {text}");
+        assert!(prompt, "{id}: no attested prompt after the harness: {text}");
+        assert_eq!(typed, Ok(()), "{id}: {text}");
+        assert!(ran, "{id}: Marshell's line never ran: {text}");
+    }
+    drop(reaper);
+    drop(dir);
+}
+
+/// #516: the same for a supported harness the watcher names in front of the shell, typed at its prompt (Codex, by a copy
+/// of the stand-in the watcher reads as Codex's, run by its full path): the Esc it read leaves the shell's next attested
+/// prompt open to Marshell's line. A program the watcher names no harness for (the stand-in under its plain name)
+/// reading the same Esc leaves it the shell's, as #513 has it: Marshell's line is refused with the typed-since sentence
+/// until Ctrl+C gives a fresh prompt, where it goes in.
+#[tokio::test]
+async fn an_esc_a_harness_in_front_of_the_shell_read_leaves_its_next_prompt_open_to_marshells_line() {
+    use marshell_core::server::TypingRefusal;
+    let dir = stand_in_dir();
+    let plain = dir.path().join(STAND_IN);
+    let codex = dir.path().join(CODEX_COPY);
+    std::fs::copy(env!("CARGO_BIN_EXE_fake-agent"), &codex).unwrap();
+    // After `dir`, so on an unwind they drop first: each copy is stopped by its PID before the folder goes.
+    let reapers = [StandInReaper::new(&plain), StandInReaper::new(&codex)];
+    let path = std::env::var("PATH").unwrap_or_default();
+    for id in integrated_powershells() {
+        for (exe, harness) in [(&codex, Some("codex")), (&plain, None)] {
+            let case = format!("{id}, {}", exe.display());
+            let home = tempfile::tempdir().unwrap();
+            let work = tempfile::tempdir().unwrap();
+            let (state, app) = typing_core(home.path(), &id, &path);
+            let tab = start_tab(&app, &id, work.path(), None).await;
+            assert!(fresh_prompt(&state, &tab, 0).await, "{case}: no first prompt");
+            let session = state.session(&tab).unwrap();
+            let before = epoch(&state, &tab);
+            session.write_input(format!("& '{}' read-keys {READS_FOR}\r", exe.display()).into_bytes());
+            let ready = wait_until(&state, &tab, |st, tab| screen(st, tab).contains("keys-ready")).await;
+            // The watcher has read it in front: as the harness it is, or as a plain program.
+            let program = exe.file_stem().unwrap().to_string_lossy().into_owned();
+            let named = wait_until(&state, &tab, |st, tab| {
+                st.registry().row(tab).is_some_and(|row| {
+                    row.harness.as_deref() == harness && row.foreground.as_ref().is_some_and(|f| f.program == program)
+                })
+            })
+            .await;
+            session.write_input(b"\x1b".to_vec());
+            let read = wait_until(&state, &tab, |st, tab| screen(st, tab).contains("read:")).await;
+            let prompt = fresh_prompt(&state, &tab, before + 1).await;
+            let (line, out) = marker_line("front");
+            let first = resume_types(&state, &tab, &line).await;
+            // Where it was refused, Ctrl+C gives a fresh prompt, where it goes in.
+            let typed = match &first {
+                Ok(()) => Ok(()),
+                Err(_) => {
+                    let at = epoch(&state, &tab);
+                    session.write_input(b"\x03".to_vec());
+                    fresh_prompt(&state, &tab, at).await;
+                    resume_types(&state, &tab, &line).await
+                }
+            };
+            let ran = typed.is_ok() && wait_until(&state, &tab, |st, tab| screen(st, tab).contains(&out)).await;
+            let text = screen(&state, &tab);
+            stop(&state, &tab);
+            assert!(ready, "{case}: it never read its keys: {text}");
+            assert!(named, "{case}: the watcher never read it in front: {text}");
+            assert!(read, "{case}: it never read the Esc: {text}");
+            assert!(prompt, "{case}: no attested prompt after it: {text}");
+            match harness {
+                Some(_) => assert_eq!(first, Ok(()), "{case}: {text}"),
+                None => assert_eq!(first, Err(TypingRefusal::TypedSince), "{case}: {text}"),
+            }
+            assert_eq!(typed, Ok(()), "{case}: {text}");
+            assert!(ran, "{case}: Marshell's line never ran: {text}");
+        }
+    }
+    drop(reapers);
+    drop(dir);
+}
+
+/// #516 in Git Bash (review finding 4), whose leftover shell a launch reaches by `exec` (`shell::integrate_after`) and
+/// whose readline would read a leaked Esc and Marshell's query key as one key. An Esc read by the harness the tab was
+/// launched as (an own agent whose program, the Codex copy run by its full path, is Codex's, as the delivery seam judges
+/// it), or by Codex typed at the shell's prompt, leaves the shell's next attested prompt open to Marshell's line. The
+/// same Esc read by a program the watcher names no harness for leaves it the shell's: refused until Ctrl+C.
+#[tokio::test]
+async fn an_esc_a_harness_read_leaves_git_bashs_next_prompt_open_to_marshells_line() {
+    use marshell_core::server::TypingRefusal;
+    if !integrated_shells(&std::env::temp_dir())
+        .iter()
+        .any(|p| p.id == "git-bash")
+    {
+        eprintln!("skipped Git Bash: not installed");
+        return;
+    }
+    let dir = stand_in_dir();
+    let plain = dir.path().join(STAND_IN);
+    let codex = dir.path().join(CODEX_COPY);
+    std::fs::copy(env!("CARGO_BIN_EXE_fake-agent"), &codex).unwrap();
+    // After `dir`, so on an unwind they drop first: each copy is stopped by its PID before the folder goes.
+    let reapers = [StandInReaper::new(&plain), StandInReaper::new(&codex)];
+    let path = std::env::var("PATH").unwrap_or_default();
+    let bash_path = |exe: &Path| exe.to_string_lossy().replace('\\', "/");
+    // Launched as the own agent, or typed at the prompt; and the harness the row names while it runs.
+    let cases = [
+        ("launched", &codex, true, Some("stand-in")),
+        ("typed", &codex, false, Some("codex")),
+        ("typed", &plain, false, None),
+    ];
+    for (how, exe, launched, harness) in cases {
+        let case = format!("git-bash, {how}, {}", exe.display());
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let own = serde_json::json!({
+            "id": "stand-in", "name": "Stand in", "cli": "Stand in", "mark": "copilot",
+            "commands": [codex.to_string_lossy()], "exe_names": ["codex-marshell-test"],
+            "prompt": {"style": "flag", "flag": "--prompt"}, "continue": null,
+            "modes": {"plan": ["read-keys", READS_FOR]},
+        });
+        std::fs::write(
+            home.path().join("agents.json"),
+            serde_json::json!({"version": 1, "agents": [own]}).to_string(),
+        )
+        .unwrap();
+        let (state, app) = typing_core(home.path(), "git-bash", &path);
+        let agent = launched.then_some(("stand-in", Some("plan")));
+        let tab = start_tab(&app, "git-bash", work.path(), agent).await;
+        let session = state.session(&tab).unwrap();
+        let before = if launched {
+            0
+        } else {
+            assert!(fresh_prompt(&state, &tab, 0).await, "{case}: no first prompt");
+            let before = epoch(&state, &tab);
+            session.write_input(format!("'{}' read-keys {READS_FOR}\r", bash_path(exe)).into_bytes());
+            before + 1
+        };
+        let ready = wait_until(&state, &tab, |st, tab| screen(st, tab).contains("keys-ready")).await;
+        let named = launched
+            || wait_until(&state, &tab, |st, tab| {
+                st.registry()
+                    .row(tab)
+                    .is_some_and(|row| row.harness.as_deref() == harness && row.foreground.is_some())
+            })
+            .await;
+        session.write_input(b"\x1b".to_vec());
+        let read = wait_until(&state, &tab, |st, tab| screen(st, tab).contains("read:")).await;
+        let exited = !launched || follow(&state, &tab, Duration::from_secs(30)).await.1;
+        let prompt = fresh_prompt(&state, &tab, before).await;
+        let (line, out) = ("echo marker-bash-$((500+16))", "marker-bash-516");
+        let first = resume_types(&state, &tab, line).await;
+        let typed = match &first {
+            Ok(()) => Ok(()),
+            Err(_) => {
+                let at = epoch(&state, &tab);
+                session.write_input(b"\x03".to_vec());
+                fresh_prompt(&state, &tab, at).await;
+                resume_types(&state, &tab, line).await
+            }
+        };
+        let ran = typed.is_ok() && wait_until(&state, &tab, |st, tab| screen(st, tab).contains(out)).await;
+        let text = screen(&state, &tab);
+        stop(&state, &tab);
+        assert!(ready, "{case}: it never read its keys: {text}");
+        assert!(named, "{case}: the watcher never read it in front: {text}");
+        assert!(read, "{case}: it never read the Esc: {text}");
+        assert!(exited, "{case}: the harness never read as exited: {text}");
+        assert!(prompt, "{case}: no attested prompt after it: {text}");
+        match harness {
+            Some(_) => assert_eq!(first, Ok(()), "{case}: {text}"),
+            None => assert_eq!(first, Err(TypingRefusal::TypedSince), "{case}: {text}"),
+        }
+        assert_eq!(typed, Ok(()), "{case}: {text}");
+        assert!(ran, "{case}: Marshell's line never ran: {text}");
+    }
+    drop(reapers);
+    drop(dir);
 }

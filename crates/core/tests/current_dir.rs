@@ -1,0 +1,444 @@
+//! A tab's current directory (#405): the tab's info carries it beside its launch directory (`cwd`), it follows the
+//! shell's directory reports, every change is pushed on `/v1/events`, and it is saved with the tab, so a restart lists
+//! the tab where it was, after a clean quit or a killed process alike.
+//!
+//! The stand-in shell is the fake agent: `emit` prints the reports a real shell prints, then stays up.
+
+mod common;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use futures_util::StreamExt;
+use marshell_core::server::{AppState, CoreConfig, RunningCore, router, start};
+use marshell_protocol::api::{Profile, ShellFamily};
+use std::path::Path;
+use std::time::{Duration, Instant};
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tower::ServiceExt;
+
+const TOKEN: &str = "test-token";
+const PORT: u16 = 5555;
+const ORIGIN: &str = "http://tauri.localhost";
+
+/// A profile whose program is the fake agent with `args`. No integration script applies to it.
+fn profile(id: &str, args: &[&str]) -> Profile {
+    let mut command = vec![env!("CARGO_BIN_EXE_fake-agent").to_string()];
+    command.extend(args.iter().map(|a| a.to_string()));
+    Profile {
+        id: id.into(),
+        name: id.into(),
+        command,
+        family: ShellFamily::Posix,
+        cwd: None,
+        env: Vec::new(),
+        shell_integration: true,
+        terminal_theme: None,
+        detected: true,
+    }
+}
+
+fn state_in(home: &Path, profiles: Vec<Profile>) -> AppState {
+    common::tie_children_to_test();
+    AppState::new(TOKEN.into(), PORT, vec![ORIGIN.into()], home.to_path_buf(), profiles)
+}
+
+fn api(method: &str, path: &str, body: Option<serde_json::Value>) -> Request<Body> {
+    let builder = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::HOST, format!("127.0.0.1:{PORT}"))
+        .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"));
+    match body {
+        Some(json) => builder
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json.to_string()))
+            .unwrap(),
+        None => builder.body(Body::empty()).unwrap(),
+    }
+}
+
+async fn json_of(res: axum::response::Response) -> serde_json::Value {
+    let bytes = axum::body::to_bytes(res.into_body(), 256 * 1024).await.unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+/// Opens a tab of `profile_id` launched in `cwd`, and returns its id.
+async fn open(app: &axum::Router, profile_id: &str, cwd: &Path) -> String {
+    let body = serde_json::json!({
+        "cols": 80, "rows": 24, "profile_id": profile_id, "cwd": cwd.to_string_lossy(),
+    });
+    let res = app
+        .clone()
+        .oneshot(api("POST", "/v1/sessions", Some(body)))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    json_of(res).await["tab_id"].as_str().unwrap().to_string()
+}
+
+async fn row(app: &axum::Router, tab: &str) -> serde_json::Value {
+    let res = app.clone().oneshot(api("GET", "/v1/sessions", None)).await.unwrap();
+    json_of(res).await["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["tab_id"] == tab)
+        .cloned()
+        .unwrap_or_else(|| panic!("{tab} is not listed"))
+}
+
+fn text(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+/// The OSC 7 report a shell prints for `dir` on `host`, its path percent-encoded as Marshell's scripts encode it.
+fn osc7(host: &str, dir: &str) -> String {
+    let mut path = String::new();
+    for byte in dir.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' | b':' => {
+                path.push(byte as char)
+            }
+            _ => path.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    let slash = if path.starts_with('/') { "" } else { "/" };
+    format!("\x1b]7;file://{host}{slash}{path}\x1b\\")
+}
+
+/// Polls the tab's row until `done` holds, or fails with `what` and the last row.
+async fn until_row(
+    app: &axum::Router,
+    tab: &str,
+    what: &str,
+    done: impl Fn(&serde_json::Value) -> bool,
+) -> serde_json::Value {
+    let start = Instant::now();
+    loop {
+        let info = row(app, tab).await;
+        if done(&info) {
+            return info;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "never: {what}: {info}");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+fn stop(st: &AppState, tab: &str) {
+    if let Some(session) = st.remove_session(tab) {
+        session.force_kill();
+    }
+}
+
+#[tokio::test]
+async fn a_tab_that_has_reported_nothing_is_in_its_launch_directory() {
+    let home = tempfile::tempdir().unwrap();
+    let launch = tempfile::tempdir().unwrap();
+    let st = state_in(home.path(), vec![profile("quiet", &["sleep"])]);
+    let app = router(st.clone());
+    let tab = open(&app, "quiet", launch.path()).await;
+
+    let info = row(&app, &tab).await;
+    assert_eq!(info["cwd"], text(launch.path()), "{info}");
+    assert_eq!(info["current_dir"], text(launch.path()), "{info}");
+    stop(&st, &tab);
+}
+
+/// A shell Marshell has no integration script for still reports its directory (a prompt theme's own OSC 7), and the
+/// tab follows it as it follows one of Marshell's own shells.
+#[tokio::test]
+async fn the_shells_report_moves_the_current_directory_and_the_launch_directory_stays() {
+    let home = tempfile::tempdir().unwrap();
+    let launch = tempfile::tempdir().unwrap();
+    let moved = launch.path().join("100% sür");
+    let report = osc7("localhost", &text(&moved));
+    let st = state_in(home.path(), vec![profile("reporter", &["emit", &report])]);
+    let app = router(st.clone());
+    let tab = open(&app, "reporter", launch.path()).await;
+
+    let info = until_row(&app, &tab, "the tab follows the report", |r| {
+        r["current_dir"] == text(&moved)
+    })
+    .await;
+    assert_eq!(info["cwd"], text(launch.path()), "{info}");
+    assert_eq!(info["subfolder"], "100% sür", "{info}");
+    stop(&st, &tab);
+}
+
+/// Over `ssh`, the remote shell reports a directory on another machine: OSC 7 naming another host, or OSC 3008. Neither
+/// is a directory on this PC, so the tab stays where its own shell last said.
+#[tokio::test]
+async fn a_remote_report_leaves_the_current_directory_unchanged() {
+    let home = tempfile::tempdir().unwrap();
+    let launch = tempfile::tempdir().unwrap();
+    let here = launch.path().join("here");
+    let reports = [
+        osc7("localhost", &text(&here)),
+        osc7("build-box.example", "/home/me/elsewhere"),
+        "\x1b]3008;start=1;user=me;hostname=build-box.example;cwd=/home/me/other\x1b\\".to_string(),
+        // Read after the reports before it: once the row shows it, they have all been folded.
+        "\x1b]9;synced\x1b\\".to_string(),
+    ]
+    .concat();
+    let st = state_in(home.path(), vec![profile("ssh", &["emit", &reports])]);
+    let app = router(st.clone());
+    let tab = open(&app, "ssh", launch.path()).await;
+
+    // Each report waits for the foreground watcher's next reading, which finds no `ssh`: the local one is the shell's.
+    until_row(&app, &tab, "the reports are folded and placed", |r| {
+        !r["attention"].is_null() && r["current_dir"] == text(&here)
+    })
+    .await;
+    // A later reading places the remote ones too, as nobody's.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let info = row(&app, &tab).await;
+    assert_eq!(info["current_dir"], text(&here), "{info}");
+    stop(&st, &tab);
+}
+
+/// The window never polls for the current directory: the change comes to it on `/v1/events`.
+#[tokio::test]
+async fn a_change_of_directory_is_pushed_on_the_events_socket() {
+    common::tie_children_to_test();
+    let home = tempfile::tempdir().unwrap();
+    let launch = tempfile::tempdir().unwrap();
+    let moved = launch.path().join("moved");
+    let core = start_core(home.path()).await;
+    let mut ws = events(&core).await;
+    let report = osc7("localhost", &text(&moved));
+    let tab = open_over_http(&core, &launch, &["emit", &report]).await;
+
+    let start = Instant::now();
+    loop {
+        let event = next_event(&mut ws).await;
+        let row = event["data"]["sessions"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|r| r["tab_id"] == tab.as_str()).cloned());
+        if event["type"] == "sessions"
+            && let Some(row) = row
+            && row["current_dir"] == text(&moved)
+        {
+            assert_eq!(row["cwd"], text(launch.path()), "{row}");
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "no event moved the tab: {event}"
+        );
+    }
+    core.shutdown();
+}
+
+/// layout.json keeps each tab's current directory as it changes, so a core started after this one was killed lists the
+/// tab where it was.
+#[tokio::test]
+async fn the_current_directory_comes_back_after_the_process_was_killed() {
+    let home = tempfile::tempdir().unwrap();
+    let launch = tempfile::tempdir().unwrap();
+    let moved = launch.path().join("moved");
+    let report = osc7("localhost", &text(&moved));
+    let first = state_in(home.path(), vec![profile("reporter", &["emit", &report])]);
+    let app = router(first.clone());
+    let tab = open(&app, "reporter", launch.path()).await;
+    until_saved(home.path(), &tab, &text(&moved)).await;
+    // The power goes: the process is killed and nothing is closed.
+    stop(&first, &tab);
+    drop(app);
+    drop(first);
+
+    let second = state_in(home.path(), vec![profile("reporter", &["sleep"])]);
+    let app = router(second.clone());
+    let info = row(&app, &tab).await;
+    assert_eq!(info["state"]["kind"], "ended", "{info}");
+    assert_eq!(info["cwd"], text(launch.path()), "{info}");
+    assert_eq!(info["current_dir"], text(&moved), "{info}");
+    assert_eq!(info["subfolder"], "moved", "{info}");
+}
+
+/// The same after a clean quit, which ends every tab's process first.
+#[tokio::test]
+async fn the_current_directory_comes_back_after_a_clean_quit() {
+    common::tie_children_to_test();
+    let home = tempfile::tempdir().unwrap();
+    let launch = tempfile::tempdir().unwrap();
+    let moved = launch.path().join("moved");
+    let core = start_core(home.path()).await;
+    let report = osc7("localhost", &text(&moved));
+    let tab = open_over_http(&core, &launch, &["emit", &report]).await;
+    until_saved(home.path(), &tab, &text(&moved)).await;
+    core.shutdown();
+
+    let second = state_in(home.path(), Vec::new());
+    let app = router(second.clone());
+    let info = row(&app, &tab).await;
+    assert_eq!(info["state"]["kind"], "ended", "{info}");
+    assert_eq!(info["cwd"], text(launch.path()), "{info}");
+    assert_eq!(info["current_dir"], text(&moved), "{info}");
+}
+
+/// A layout.json written before the current directory was saved lists its tabs in their launch directory.
+#[tokio::test]
+async fn a_tab_saved_before_the_current_directory_was_kept_comes_back_in_its_launch_directory() {
+    let home = tempfile::tempdir().unwrap();
+    let launch = tempfile::tempdir().unwrap();
+    let doc = serde_json::json!({
+        "version": 1,
+        "tabs": [{ "tab_id": "told", "number": 1, "name": "old", "agent": null, "profile_id": "reporter", "cwd": text(launch.path()) }],
+        "view": { "panes": [null], "active": 0, "sidebar": "expanded", "sidebar_width": 288, "shell_hidden": false, "grouped": false },
+        "launcher": {}
+    });
+    std::fs::write(home.path().join("layout.json"), doc.to_string()).unwrap();
+
+    let st = state_in(home.path(), vec![profile("reporter", &["sleep"])]);
+    let app = router(st.clone());
+    let info = row(&app, "told").await;
+    assert_eq!(info["current_dir"], text(launch.path()), "{info}");
+}
+
+/// A Resume whose process can't start (here a missing program; a declined UAC prompt is the same) leaves the tab where
+/// it was, in the list and in layout.json: the next Resume still knows the directory.
+#[tokio::test]
+async fn a_resume_that_cannot_start_keeps_the_saved_current_directory() {
+    let home = tempfile::tempdir().unwrap();
+    let launch = tempfile::tempdir().unwrap();
+    let moved = launch.path().join("moved");
+    let doc = serde_json::json!({
+        "version": 1,
+        "tabs": [{ "tab_id": "tgone", "number": 1, "name": "gone", "agent": null, "profile_id": "gone",
+                   "cwd": text(launch.path()), "current_dir": text(&moved) }],
+        "view": { "panes": [null], "active": 0, "sidebar": "expanded", "sidebar_width": 288, "shell_hidden": false, "grouped": false },
+        "launcher": {}
+    });
+    std::fs::write(home.path().join("layout.json"), doc.to_string()).unwrap();
+    let missing = Profile {
+        command: vec![text(&home.path().join("no-such-shell-marshell-test.exe"))],
+        ..profile("gone", &[])
+    };
+    let st = state_in(home.path(), vec![missing]);
+    let app = router(st.clone());
+
+    let res = app
+        .clone()
+        .oneshot(api(
+            "POST",
+            "/v1/sessions/tgone/resume",
+            Some(serde_json::json!({ "cols": 80, "rows": 24 })),
+        ))
+        .await
+        .unwrap();
+    assert!(!res.status().is_success(), "the missing program started");
+    let info = row(&app, "tgone").await;
+    assert_eq!(info["current_dir"], text(&moved), "{info}");
+    // A rename is saved after the failed start's own change, so once layout.json has it, it has that change too.
+    let res = app
+        .clone()
+        .oneshot(api(
+            "PATCH",
+            "/v1/sessions/tgone",
+            Some(serde_json::json!({ "name": "renamed" })),
+        ))
+        .await
+        .unwrap();
+    assert!(res.status().is_success(), "rename refused: {}", res.status());
+    let start = Instant::now();
+    let saved = loop {
+        let doc: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(home.path().join("layout.json")).unwrap()).unwrap_or_default();
+        let tab = doc["tabs"][0].clone();
+        if tab["name"] == "renamed" {
+            break tab;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the rename was never saved: {tab}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    };
+    assert_eq!(saved["current_dir"], text(&moved), "{saved}");
+}
+
+/// Polls layout.json until it saves `tab` in `dir`.
+async fn until_saved(home: &Path, tab: &str, dir: &str) {
+    let saved = || -> Option<serde_json::Value> {
+        let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(home.join("layout.json")).ok()?).ok()?;
+        doc["tabs"].as_array()?.iter().find(|t| t["tab_id"] == tab).cloned()
+    };
+    let start = Instant::now();
+    loop {
+        let tab = saved();
+        if tab.as_ref().is_some_and(|t| t["current_dir"] == dir) {
+            return;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "layout.json never saved the tab in {dir}: {tab:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+async fn start_core(home: &Path) -> RunningCore {
+    start(CoreConfig {
+        home: home.to_path_buf(),
+        allowed_origins: vec![],
+        programs_dir: None,
+        notify: None,
+        focus: None,
+        notify_paused: Default::default(),
+        window_hidden: Default::default(),
+        in_front: None,
+        import: None,
+        doctor_on_start: false,
+        default_folder: None,
+        dev_build: false,
+        dev_scratch_home: false,
+    })
+    .await
+    .unwrap()
+}
+
+/// Opens a tab over the core's own port that runs the fake agent with `args`, launched in `cwd`.
+async fn open_over_http(core: &RunningCore, cwd: &tempfile::TempDir, args: &[&str]) -> String {
+    let url = format!("http://127.0.0.1:{}/v1/sessions", core.endpoint.port);
+    let token = core.endpoint.token.clone();
+    let mut shell = vec![env!("CARGO_BIN_EXE_fake-agent").to_string()];
+    shell.extend(args.iter().map(|a| a.to_string()));
+    let body = serde_json::json!({ "cols": 80, "rows": 24, "shell": shell, "cwd": text(cwd.path()) });
+    tokio::task::spawn_blocking(move || {
+        let mut res = ureq::post(&url)
+            .header("Authorization", &format!("Bearer {token}"))
+            .send_json(&body)
+            .unwrap();
+        let created: serde_json::Value = res.body_mut().read_json().unwrap();
+        created["tab_id"].as_str().unwrap().to_string()
+    })
+    .await
+    .unwrap()
+}
+
+type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+async fn events(core: &RunningCore) -> Ws {
+    let mut req = format!("ws://127.0.0.1:{}/v1/events", core.endpoint.port)
+        .into_client_request()
+        .unwrap();
+    req.headers_mut().insert(
+        "Sec-WebSocket-Protocol",
+        format!("marshell.v1, token.{}", core.endpoint.token).parse().unwrap(),
+    );
+    let (ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+    ws
+}
+
+async fn next_event(ws: &mut Ws) -> serde_json::Value {
+    let msg = tokio::time::timeout(Duration::from_secs(10), ws.next())
+        .await
+        .expect("no event within 10 s")
+        .expect("socket ended")
+        .expect("socket error");
+    match msg {
+        Message::Text(t) => serde_json::from_str(t.as_str()).unwrap(),
+        other => panic!("expected a text frame, got {other:?}"),
+    }
+}

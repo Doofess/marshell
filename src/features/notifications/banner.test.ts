@@ -54,12 +54,12 @@ describe("bannerFor: Allow only when the whole command is shown", () => {
   it("a 121-character command is over the cap on macOS and within it on Windows", () => {
     const cmd = "x".repeat(121);
     expect(bannerFor({ ...perm, detail: cmd }, "mac")!.actions).toEqual(["Open"]);
-    expect(bannerFor({ ...perm, detail: cmd }, "mac")!.body).toBe("Wants to run a command that does not fit here.");
+    expect(bannerFor({ ...perm, detail: cmd }, "mac")!.body).toBe("Wants to run a command.");
     expect(bannerFor({ ...perm, detail: cmd }, "windows")!.actions).toEqual(["Allow", "Deny"]);
   });
   it("Linux shows a command up to 160 characters in the body, with Open as the only action either way", () => {
     expect(bannerFor({ ...perm, detail: "x".repeat(160) }, "linux")!.body).toContain("xxxxx");
-    expect(bannerFor({ ...perm, detail: "x".repeat(161) }, "linux")!.body).toBe("Wants to run a command that does not fit here.");
+    expect(bannerFor({ ...perm, detail: "x".repeat(161) }, "linux")!.body).toBe("Wants to run a command.");
     expect(bannerFor({ ...perm, detail: "x".repeat(161) }, "linux")!.actions).toEqual(["Open"]);
   });
   it("offers only Open for a multi-line command", () => {

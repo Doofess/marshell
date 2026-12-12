@@ -10,7 +10,7 @@ use super::AppState;
 use super::attachments::effective_agent;
 use super::changes::{CancelOnDrop, agent_ready, changes_target, type_in, with_bases};
 use super::files::row_of;
-use super::sessions::cannot_resume;
+use super::place::place_of;
 use crate::changes::{CHECK_BUDGET, ChangesError, Check, READ_BUDGET, Target, uncommitted_files};
 use crate::gitbox::refs;
 use crate::github::actions::{self, NOT_THIS_THREAD, Rejection};
@@ -126,17 +126,12 @@ fn find_gh(st: &AppState) -> Option<PathBuf> {
 }
 
 /// Steps 1 to 4: whether the bar is on, the checkout, its GitHub repository, gh, and a branch to ask about. Blocking.
-fn prepare(
-    st: &AppState,
-    row: &marshell_protocol::api::SessionInfo,
-    reported: Option<PathBuf>,
-    cancel: &AtomicBool,
-) -> Early {
+fn prepare(st: &AppState, row: &marshell_protocol::api::SessionInfo, cancel: &AtomicBool) -> Early {
     let reply = |r: GithubReply| Early::Reply(Box::new(r));
     if !st.settings_snapshot().changes.pull_requests {
         return reply(bare(GithubKind::Off));
     }
-    let target = match changes_target(row, reported) {
+    let target = match changes_target(row, &place_of(st, row)) {
         Ok(target) => with_bases(st, target),
         Err(_) => return reply(bare(GithubKind::None)),
     };
@@ -433,7 +428,6 @@ fn finish_with(st: &AppState, ctx: &Ctx, outcome: Outcome, cancel: &AtomicBool, 
 
 /// POST /v1/sessions/{tab}/github. 404 for a tab that doesn't exist; every other case is an answer.
 pub async fn github(State(st): State<AppState>, Path(tab): Path<String>, Json(req): Json<GithubRequest>) -> Response {
-    let reported = st.session(&tab).and_then(|s| s.current_cwd());
     let Some(row) = row_of(&st, &tab) else {
         return (StatusCode::NOT_FOUND, "There is no such terminal.").into_response();
     };
@@ -441,7 +435,7 @@ pub async fn github(State(st): State<AppState>, Path(tab): Path<String>, Json(re
     let _stop = CancelOnDrop(cancel.clone());
     let ctx = {
         let (state, cancel) = (st.clone(), cancel.clone());
-        match tokio::task::spawn_blocking(move || prepare(&state, &row, reported, &cancel)).await {
+        match tokio::task::spawn_blocking(move || prepare(&state, &row, &cancel)).await {
             Ok(Early::Reply(reply)) => return Json(*reply).into_response(),
             Ok(Early::Headless(headless)) => return Json(headless.reply).into_response(),
             Ok(Early::Go(ctx)) => Arc::new(*ctx),
@@ -511,7 +505,6 @@ fn plan_of(reply: GithubReply, gathered: Gathered, moved: bool, create: bool) ->
 /// and say, and why Marshell will not, from the reply the bar has and the checkout. It uses what GitHub last said and
 /// asks only when nothing is kept. 404 for a tab that does not exist; every other case is an answer.
 pub async fn plan(State(st): State<AppState>, Path(tab): Path<String>, Json(req): Json<PushPlanRequest>) -> Response {
-    let reported = st.session(&tab).and_then(|s| s.current_cwd());
     let Some(row) = row_of(&st, &tab) else {
         return (StatusCode::NOT_FOUND, "There is no such terminal.").into_response();
     };
@@ -519,7 +512,7 @@ pub async fn plan(State(st): State<AppState>, Path(tab): Path<String>, Json(req)
     let _stop = CancelOnDrop(cancel.clone());
     let ctx = {
         let (state, cancel) = (st.clone(), cancel.clone());
-        match tokio::task::spawn_blocking(move || prepare(&state, &row, reported, &cancel)).await {
+        match tokio::task::spawn_blocking(move || prepare(&state, &row, &cancel)).await {
             Ok(Early::Reply(reply)) => {
                 let (reply, create) = (*reply, req.create);
                 let done =
@@ -618,7 +611,6 @@ fn start_push(st: &AppState, req: &PushRequest, fresh: Fresh) -> Result<PushStar
 /// (GitHub is asked as the plan route asks: from what is kept, else once). It types nothing into the session. 404
 /// for a tab that doesn't exist; a refusal is a 409 with `{reason}`.
 pub async fn push(State(st): State<AppState>, Path(tab): Path<String>, Json(req): Json<PushRequest>) -> Response {
-    let reported = st.session(&tab).and_then(|s| s.current_cwd());
     let Some(row) = row_of(&st, &tab) else {
         return (StatusCode::NOT_FOUND, "There is no such terminal.").into_response();
     };
@@ -626,7 +618,7 @@ pub async fn push(State(st): State<AppState>, Path(tab): Path<String>, Json(req)
     let _stop = CancelOnDrop(cancel.clone());
     let early = {
         let (state, cancel) = (st.clone(), cancel.clone());
-        tokio::task::spawn_blocking(move || prepare(&state, &row, reported, &cancel)).await
+        tokio::task::spawn_blocking(move || prepare(&state, &row, &cancel)).await
     };
     let fresh = match early {
         Ok(Early::Reply(reply)) => Fresh {
@@ -752,12 +744,11 @@ fn rejected(st: &AppState, rejection: Rejection) -> Response {
 fn acting(
     st: &AppState,
     row: &marshell_protocol::api::SessionInfo,
-    reported: Option<PathBuf>,
     cancel: &AtomicBool,
     checkout: &str,
 ) -> Result<Acting, Box<Response>> {
     let moved = |now: &str| !now.is_empty() && !crate::projects::same_path(checkout, now);
-    match prepare(st, row, reported, cancel) {
+    match prepare(st, row, cancel) {
         Early::Reply(reply) => {
             if reply.kind == GithubKind::Off {
                 return Err(Box::new(refused(SWITCHED_OFF)));
@@ -794,14 +785,13 @@ async fn act_on(
     no_branch: &'static str,
     act: impl FnOnce(&AppState, Ctx) -> Response + Send + 'static,
 ) -> Response {
-    let reported = st.session(&tab).and_then(|s| s.current_cwd());
     let Some(row) = row_of(&st, &tab) else {
         return (StatusCode::NOT_FOUND, "There is no such terminal.").into_response();
     };
     let cancel = Arc::new(AtomicBool::new(false));
     let _stop = CancelOnDrop(cancel.clone());
     let state = st.clone();
-    let done = tokio::task::spawn_blocking(move || match acting(&state, &row, reported, &cancel, &checkout) {
+    let done = tokio::task::spawn_blocking(move || match acting(&state, &row, &cancel, &checkout) {
         Ok(Acting::Go(ctx)) => act(&state, *ctx),
         Ok(Acting::NoBranch) => refused(no_branch),
         Err(response) => *response,
@@ -983,11 +973,10 @@ const HEARD_NOTHING: &str = "Marshell hasn't heard from GitHub about this branch
 fn ask_context(
     st: &AppState,
     row: &marshell_protocol::api::SessionInfo,
-    reported: Option<PathBuf>,
     cancel: &AtomicBool,
     req: &AskRequest,
 ) -> Result<AskContext, Box<Response>> {
-    let ctx = match prepare(st, row, reported, cancel) {
+    let ctx = match prepare(st, row, cancel) {
         Early::Go(ctx) => *ctx,
         Early::Reply(reply) => {
             return Err(Box::new(match reply.kind {
@@ -1031,7 +1020,6 @@ fn ask_context(
 /// refusal (the session takes no text now, no answer from GitHub yet, another pull request than this branch's, a name
 /// that can't be typed). The text is built by `ask_text` from what the core read, never from a name in the request.
 pub async fn ask_agent(State(st): State<AppState>, Path(tab): Path<String>, Json(req): Json<AskRequest>) -> Response {
-    let reported = st.session(&tab).and_then(|s| s.current_cwd());
     let Some(row) = row_of(&st, &tab) else {
         return (StatusCode::NOT_FOUND, "There is no such terminal.").into_response();
     };
@@ -1048,7 +1036,7 @@ pub async fn ask_agent(State(st): State<AppState>, Path(tab): Path<String>, Json
     let _stop = CancelOnDrop(cancel.clone());
     let context = {
         let (state, row, req) = (st.clone(), row.clone(), req.clone());
-        match tokio::task::spawn_blocking(move || ask_context(&state, &row, reported, &cancel, &req)).await {
+        match tokio::task::spawn_blocking(move || ask_context(&state, &row, &cancel, &req)).await {
             Ok(Ok(context)) => context,
             Ok(Err(response)) => return *response,
             Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
@@ -1067,13 +1055,16 @@ pub async fn ask_agent(State(st): State<AppState>, Path(tab): Path<String>, Json
     let Some(session) = session else {
         return (StatusCode::NOT_FOUND, "There is no such terminal.").into_response();
     };
-    // The same 409 reasons as /review. The text is built at once after, so the session has no time to change.
-    if let Err(reason) = agent_ready(&st, &tab, &row, &session).await {
-        return cannot_resume(reason);
+    // The same 409 reasons as /review, a recognised harness in front among them (#464, #508). The tab is judged after
+    // every read (#510), and the text is built and typed at once after, with no await between.
+    if let Err(refused) = agent_ready(&st, &tab, &row, &session).await {
+        return *refused;
     }
     match typed_text(&req, &context) {
         Ok(text) => {
-            type_in(&st, &tab, &session, text.clone().into_bytes());
+            if !type_in(&st, &tab, &session, text.clone().into_bytes()) {
+                return super::sessions::cannot_resume("waiting");
+            }
             Json(AskReply {
                 form: AskForm::Typed,
                 text,

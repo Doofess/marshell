@@ -12,10 +12,13 @@ Commands:
                       folder. --json prints them as JSON, with each terminal's id (also as tab_id).
   send <terminal> <text>
                       Put <text> on the terminal's prompt line. Marshell never presses Enter. <terminal> is
-                      a terminal's id, such as t3fa91c02b7de.
+                      a terminal's id, such as t3fa91c02b7de. Into Grok Build or Cursor's agent on Windows, the
+                      text is copied to the clipboard instead, for you to paste. Run without a console
+                      (as by an agent), nothing is copied and send fails, asking for the person to paste it.
   new [--agent <agent>] [--cwd <folder>] [--prompt <text>] [--mode <mode>] [--name <name>] [--start]
                       Start a terminal. --cwd defaults to the current folder. --prompt puts <text> on the
-                      agent's prompt line once it is ready; Marshell never presses Enter. <mode> is one of
+                      agent's prompt line once it is ready (or copies it, as send does); Marshell never
+                      presses Enter. <mode> is one of
                       manual, plan, auto-edit, full-auto, bypass, dont-ask. --start starts Marshell first
                       when it is closed, without asking.
   focus <terminal> [--start]

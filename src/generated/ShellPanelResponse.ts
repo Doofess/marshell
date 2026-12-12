@@ -7,4 +7,12 @@ export type ShellPanelResponse = { tab_id: string,
 /**
  * The folder the panel's shell started in.
  */
-cwd: string, };
+cwd: string, 
+/**
+ * The profile the panel's shell runs, the same on a reattach to a running shell. Absent from an older core.
+ */
+profile_id?: string, 
+/**
+ * That profile's display name, such as "PowerShell 7".
+ */
+profile_name?: string, };

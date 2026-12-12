@@ -6,7 +6,6 @@
 }
 
 /* Colour per state; shapes use currentColor. */
-.status-glyph[data-kind="idle"],
 .status-glyph[data-kind="stuck"],
 .status-glyph[data-kind="ended"],
 .status-glyph[data-kind="limited"],

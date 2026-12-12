@@ -3,7 +3,7 @@ import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { GLYPHS, type GlyphKind } from "../StatusGlyph/glyphs";
+import { GLYPHS, type DrawnKind } from "../StatusGlyph/glyphs";
 import { StatusGlyph } from "../StatusGlyph/StatusGlyph";
 import { FIXTURES } from "../../features/sidebar/fixtures";
 import { rowLabel } from "../../features/sidebar/labels";
@@ -19,11 +19,12 @@ import { rules } from "./cssRules";
  */
 
 // 1. Every status is readable without colour: a glyph SHAPE plus words.
-const STATUSES: GlyphKind[] = ["needs-permission", "needs-question", "error", "done-unseen", "done-seen", "working", "stuck", "idle", "ended", "running", "paused"];
+// Idle is no glyph (#495): it is said in words only, checked below.
+const STATUSES: DrawnKind[] = ["needs-permission", "needs-question", "error", "done-unseen", "done-seen", "working", "stuck", "ended", "running", "paused"];
 
 describe("every status is readable without colour", () => {
-  const svg = (k: GlyphKind) => renderToStaticMarkup(<StatusGlyph kind={k} />);
-  const shapeOf = (k: GlyphKind) => svg(k).replace(/<svg[^>]*>/, "").replace("</svg>", "");
+  const svg = (k: DrawnKind) => renderToStaticMarkup(<StatusGlyph kind={k} />);
+  const shapeOf = (k: DrawnKind) => svg(k).replace(/<svg[^>]*>/, "").replace("</svg>", "");
 
   for (const kind of STATUSES) {
     it(`${kind}: a drawn shape and a name in words`, () => {
@@ -53,6 +54,14 @@ describe("every status is readable without colour", () => {
         expect(/status-glyph|agent-mark/.test(html), row.id).toBe(true);
         expect(html, row.id).toContain(row.phrase.split("`")[0]!.trim().slice(0, 6));
       }
+    }
+  });
+  it("an idle row has no glyph (#495) and says Idle in words: in its name, and on its second line when it is an agent's", () => {
+    const rows = FIXTURES.filter((f) => f.status === "idle");
+    expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows) {
+      expect(rowLabel(row), row.id).toContain("Idle");
+      expect(renderToStaticMarkup(<SessionRow row={row} density="comfortable" />), row.id).not.toContain("status-glyph");
     }
   });
 });

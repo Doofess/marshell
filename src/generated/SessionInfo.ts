@@ -10,6 +10,7 @@ import type { ScriptKind } from "./ScriptKind";
 import type { SessionMode } from "./SessionMode";
 import type { SessionState } from "./SessionState";
 import type { SetupResult } from "./SetupResult";
+import type { SshInfo } from "./SshInfo";
 import type { Stuck } from "./Stuck";
 import type { Turns } from "./Turns";
 
@@ -18,20 +19,48 @@ import type { Turns } from "./Turns";
  */
 export type SessionInfo = { tab_id: string, name: string, 
 /**
- * "claude", "codex" or "antigravity". None means a plain shell.
+ * What the tab was launched as: "claude", "codex" or "antigravity", a recognised harness or an own agent. None means a
+ * plain shell. It never changes while the tab lives: Restart, Resume and the mode read it. What runs in the tab now
+ * is `harness`.
  */
-agent: string | null, profile_id: string, cwd: string, 
+agent: string | null, 
+/**
+ * The harness running in the tab now, by the same ids as `agent`: the one the tab was launched as until it returns to
+ * its shell, else one the shell runs in front (the foreground watcher saw it, or its own reports said so). Absent while
+ * only the shell runs. The row's mark, colour, name, close prompt and Resume follow it; a recognised harness gets only
+ * its mark, colour and name. A tab that is not running keeps the harness that ran when it stopped, and a tab restored
+ * after a restart the one saved with it. Absent too from an app from before it.
+ */
+harness?: string, profile_id: string, 
+/**
+ * The launch directory: where the tab's process started. It never follows a `cd`; `current_dir` does.
+ */
+cwd: string, 
+/**
+ * The current directory: where the tab is now, exactly as it was last reported (a WSL or Git Bash shell writes a
+ * POSIX path), and `cwd` while nothing has reported one. While a harness runs, the directory it reports wins over
+ * the shell's; once it exits, the shell's applies again. The core always sets it, and each change is pushed with
+ * the session list. A remote shell's report (over `ssh`) never moves it. A restart of the app lists a saved
+ * tab in its last current directory; a new process in the tab starts it again where that process starts. Absent
+ * only from an app from before it, which reads as `cwd`.
+ */
+current_dir?: string, 
+/**
+ * Set while the tab's shell runs an interactive `ssh` and no harness runs in front of it: the machine it is on and
+ * the remote shell's directory. A directory reported while it is set is the remote one, never `current_dir`.
+ * Never saved with the tab.
+ */
+ssh?: SshInfo, 
 /**
  * The git repo root of `cwd` (the main checkout, for a task worktree), or `cwd` itself outside git.
  */
 project: string, 
 /**
- * The folder the shell last reported (or `cwd`, while it has reported none) relative to `project`, for telling
- * terminals of one name apart. Empty at the project's own folder
- * (and with no project). Below the project it is the rest of the path, in `cwd`'s own style of separators
+ * `current_dir` relative to `project`, for telling terminals of one name apart. Empty at the project's own folder
+ * (and with no project). Below the project it is the rest of the path, in `current_dir`'s own style of separators
  * (`src\api`, or `src/api` for a WSL terminal), with no leading or trailing separator. Outside the project's
- * folder (a terminal that left its repository, or a linked worktree elsewhere) it is `cwd` in full. An app from
- * before it sends none, which reads as empty.
+ * folder (a terminal that left its repository, or a linked worktree elsewhere) it is `current_dir` in full. An app
+ * from before it sends none, which reads as empty.
  */
 subfolder: string, 
 /**
@@ -47,8 +76,8 @@ command: CommandState,
  */
 paused: boolean, 
 /**
- * The program a plain shell session is running in front of its shell, found by the core.
- * None at the prompt, and always None for a session launched as an agent.
+ * The program a shell session is running in front of its shell, found by the core. None at the prompt, and None
+ * for a session launched as an agent until that agent has returned to its shell.
  */
 foreground: Foreground | null, 
 /**

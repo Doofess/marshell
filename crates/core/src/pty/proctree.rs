@@ -1,5 +1,6 @@
 //! Windows process tree helpers over Toolhelp: who a session's processes are, and what runs in front.
 
+use super::{ShellTree, TreeProcess};
 use crate::profiles::detect::program_name;
 use std::collections::HashMap;
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, FILETIME, HANDLE, INVALID_HANDLE_VALUE};
@@ -123,11 +124,54 @@ impl Processes {
 
     /// The first program of `foreground_chain_pids`: what `root` itself runs.
     pub(super) fn outermost(&self, root: u32) -> Option<u32> {
-        chain_in(&self.0, root)?.first().map(|(pid, _)| *pid)
+        chain_in(&self.0, root)?.first().map(|(pid, _, _)| *pid)
     }
 }
 
+/// `root`'s program and every process it started, and every process those started (`descendants`, `root` left out),
+/// each with its parent and when it started, read in the same query that placed it in the tree. `None` when the tree
+/// can't be read whole. Blocking.
+pub(super) fn shell_tree(root: u32) -> Option<ShellTree> {
+    let procs = processes()?;
+    let tree = tree_in(&procs, root)?;
+    let root_exe = procs.iter().find(|(pid, _, _)| *pid == root)?.2.clone();
+    let root_started = tree.get(&root).and_then(|born| system_time(*born));
+    // A process whose parent has exited (`cmd /c start /b ssh box`) drops out of the tree but still reads the console.
+    // One that can't be opened can't be placed, and counts as on another console: a system process would otherwise
+    // refuse every write.
+    let others_on_console = console_host(root).map(|host| {
+        procs
+            .iter()
+            .filter(|(pid, _, _)| *pid != root && *pid != host && !tree.contains_key(pid))
+            .filter(|(pid, _, _)| console_host(*pid) == Some(host))
+            .count()
+    });
+    let processes = procs
+        .into_iter()
+        .filter(|(pid, _, _)| *pid != root)
+        .filter_map(|(pid, parent, exe)| {
+            tree.get(&pid).map(|born| TreeProcess {
+                pid,
+                parent,
+                exe,
+                started: system_time(*born),
+            })
+        })
+        .collect();
+    Some(ShellTree {
+        root_exe,
+        root_started,
+        processes,
+        others_on_console,
+    })
+}
+
 fn descendants_in(procs: &[(u32, u32, String)], root: u32) -> Option<Vec<u32>> {
+    Some(tree_in(procs, root)?.into_keys().collect())
+}
+
+/// `descendants_in`, each pid with its creation time.
+fn tree_in(procs: &[(u32, u32, String)], root: u32) -> Option<HashMap<u32, u64>> {
     let mut tree: HashMap<u32, u64> = HashMap::from([(root, creation_time(root).ok()??)]);
     loop {
         let mut grew = false;
@@ -146,7 +190,7 @@ fn descendants_in(procs: &[(u32, u32, String)], root: u32) -> Option<Vec<u32>> {
             }
         }
         if !grew {
-            return Some(tree.into_keys().collect());
+            return Some(tree);
         }
     }
 }
@@ -161,10 +205,24 @@ fn is_console_host(exe: &str) -> bool {
 /// (by the same rule as `descendants`) that is not a console host. Empty when `root` has no child.
 /// `None` if the snapshot cannot be taken or `root` is gone.
 pub(super) fn foreground_chain_pids(root: u32) -> Option<Vec<(u32, String)>> {
-    chain_in(&processes()?, root)
+    let chain = chain_in(&processes()?, root)?;
+    Some(chain.into_iter().map(|(pid, name, _)| (pid, name)).collect())
 }
 
-fn chain_in(procs: &[(u32, u32, String)], root: u32) -> Option<Vec<(u32, String)>> {
+/// `foreground_chain_pids`, each process with when it started (`started_at`), read in the same query that placed it in
+/// the chain: a pid reused since can't lend it another process's start.
+pub(super) fn foreground_chain_started(root: u32) -> Option<Vec<(u32, String, Option<std::time::SystemTime>)>> {
+    let chain = chain_in(&processes()?, root)?;
+    Some(
+        chain
+            .into_iter()
+            .map(|(pid, name, born)| (pid, name, system_time(born)))
+            .collect(),
+    )
+}
+
+/// `(pid, name, creation time)` of each process of the chain.
+fn chain_in(procs: &[(u32, u32, String)], root: u32) -> Option<Vec<(u32, String, u64)>> {
     let mut current = root;
     let mut born = creation_time(root).ok()??;
     let mut chain = Vec::new();
@@ -180,7 +238,7 @@ fn chain_in(procs: &[(u32, u32, String)], root: u32) -> Option<Vec<(u32, String)
         let Some((t, pid, exe)) = newest else {
             break;
         };
-        chain.push((pid, program_name(exe)));
+        chain.push((pid, program_name(exe), t));
         (current, born) = (pid, t);
     }
     Some(chain)
@@ -254,6 +312,75 @@ pub(super) fn command_line(pid: u32) -> Option<String> {
     // SAFETY: `start..end` was checked to lie inside `buffer`, is 2-aligned and a whole number of u16s.
     let wide = unsafe { std::slice::from_raw_parts(start as *const u16, length / 2) };
     Some(String::from_utf16_lossy(wide))
+}
+
+/// When process `pid` started, on the clock `SystemTime::now` reads, or `None` if it is gone or cannot be queried.
+/// Windows may stamp a start at its timer's tick, so never after it really began. Blocking.
+pub(super) fn started_at(pid: u32) -> Option<std::time::SystemTime> {
+    system_time(creation_time(pid).ok()??)
+}
+
+/// A FILETIME (100 ns units since 1601-01-01) as a `SystemTime`.
+fn system_time(filetime: u64) -> Option<std::time::SystemTime> {
+    // 1970-01-01 in FILETIME's 100 ns units since 1601-01-01.
+    const UNIX_EPOCH: u64 = 116_444_736_000_000_000;
+    let since = filetime.checked_sub(UNIX_EPOCH)?;
+    let span =
+        std::time::Duration::from_secs(since / 10_000_000) + std::time::Duration::from_nanos(since % 10_000_000 * 100);
+    std::time::SystemTime::UNIX_EPOCH.checked_add(span)
+}
+
+/// The console host (conhost or OpenConsole) of the console process `pid` is attached to, by its pid: two processes on
+/// one console have the same. `None` if it is gone, cannot be opened, or has no console. Blocking.
+///
+/// `NtQueryInformationProcess` with `ProcessConsoleHostProcess` (class 49, a `ULONG_PTR` whose two low bits are flags),
+/// which needs only `PROCESS_QUERY_LIMITED_INFORMATION`. The class is not in the Windows SDK's headers nor in
+/// windows-sys: its number and meaning are System Informer's `phnt` (`ntpsapi.h`), and its
+/// `PhGetProcessConsoleHostProcessId` reads it this way. Windows 7 on.
+pub(super) fn console_host(pid: u32) -> Option<u32> {
+    use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, PROCESSINFOCLASS};
+    const PROCESS_CONSOLE_HOST_PROCESS: PROCESSINFOCLASS = 49;
+
+    // SAFETY: the result is checked; the handle is closed by `Owned` on every path.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return None;
+    }
+    let handle = Owned(handle);
+    let mut host: usize = 0;
+    let mut returned: u32 = 0;
+    // SAFETY: `host` is a writable `usize`, the size given; `returned` is a valid u32.
+    let status = unsafe {
+        NtQueryInformationProcess(
+            handle.0,
+            PROCESS_CONSOLE_HOST_PROCESS,
+            (&raw mut host).cast(),
+            size_of::<usize>() as u32,
+            &mut returned,
+        )
+    };
+    let host = u32::try_from(host & !3).ok()?;
+    (status >= 0 && host != 0).then_some(host)
+}
+
+/// The program file process `pid` runs, or `None` if it is gone or cannot be opened. Blocking.
+pub(super) fn image_path(pid: u32) -> Option<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::Threading::{PROCESS_NAME_WIN32, QueryFullProcessImageNameW};
+
+    // SAFETY: the result is checked; the handle is closed by `Owned` on every path.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return None;
+    }
+    let handle = Owned(handle);
+    // A Win32 path is at most 32,767 wide chars.
+    let mut buffer = vec![0u16; 32_768];
+    let mut len = buffer.len() as u32;
+    // SAFETY: `buffer` is writable for `len` wide chars, and the call writes at most that many and sets `len`.
+    let ok = unsafe { QueryFullProcessImageNameW(handle.0, PROCESS_NAME_WIN32, buffer.as_mut_ptr(), &mut len) } != 0;
+    (ok && len > 0 && (len as usize) <= buffer.len())
+        .then(|| std::ffi::OsString::from_wide(&buffer[..len as usize]).into())
 }
 
 /// The words of a Windows command line, by the `CommandLineToArgvW` rules: whitespace separates words outside quotes;
@@ -332,6 +459,121 @@ mod tests {
             "{argv:?} does not start with {name}"
         );
         assert_eq!(command_line(u32::MAX - 1), None);
+    }
+
+    #[test]
+    fn image_path_of_this_process_is_its_program() {
+        let exe = std::env::current_exe().unwrap();
+        let found = image_path(std::process::id()).expect("this process's program");
+        assert_eq!(
+            found.to_string_lossy().to_lowercase(),
+            exe.to_string_lossy().to_lowercase()
+        );
+        assert_eq!(image_path(u32::MAX - 1), None);
+    }
+
+    #[test]
+    fn started_at_reads_a_process_start_on_the_system_clock() {
+        let started = started_at(std::process::id()).expect("this process's start");
+        let now = std::time::SystemTime::now();
+        assert!(started <= now, "{started:?} is after {now:?}");
+        // This test run started within the hour.
+        assert!(now.duration_since(started).unwrap() < std::time::Duration::from_secs(3600));
+        assert_eq!(started_at(u32::MAX - 1), None);
+    }
+
+    /// #411: a process this one starts is among its descendants, with its parent and its start on the system clock; the
+    /// root is not, but its program is named.
+    #[test]
+    fn shell_tree_lists_each_child_with_its_parent_and_start() {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let before = std::time::SystemTime::now();
+        // A child that starts none of its own: killing it leaves no orphan whose parent pid a later process could reuse,
+        // which `console_host_tells_a_process_on_another_console` would take for its own child's.
+        let mut child = std::process::Command::new("ping.exe")
+            .args(["-n", "4", "127.0.0.1"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let me = std::process::id();
+        let tree = shell_tree(me).expect("this process's tree");
+        let _ = child.kill();
+        let _ = child.wait();
+        let exe = std::env::current_exe().unwrap();
+        assert!(
+            tree.root_exe
+                .eq_ignore_ascii_case(&exe.file_name().unwrap().to_string_lossy())
+        );
+        assert!(tree.processes.iter().all(|p| p.pid != me));
+        let found = tree.processes.iter().find(|p| p.pid == child.id()).expect("the child");
+        assert_eq!(found.exe.to_lowercase(), "ping.exe");
+        assert_eq!(found.parent, me);
+        // Windows may stamp a start at its timer's tick, a little before it really began.
+        let started = found.started.expect("the child's start");
+        assert!(started + std::time::Duration::from_millis(100) >= before);
+    }
+
+    /// A program started on a console of its own (here a hidden one, `CREATE_NO_WINDOW`, so no window opens; a
+    /// `Start-Process` gets a visible one) is on another console than its parent's, and what it runs shares its console.
+    #[test]
+    fn console_host_tells_a_process_on_another_console() {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::{PROCESS_TERMINATE, TerminateProcess};
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        /// Ends the process it holds a handle to when dropped, on an unwind too. While held, the handle keeps the
+        /// process's pid from going to another one.
+        struct Ends(Owned);
+        impl Drop for Ends {
+            fn drop(&mut self) {
+                // SAFETY: the handle was opened with PROCESS_TERMINATE.
+                unsafe { TerminateProcess(self.0.0, 1) };
+            }
+        }
+        // A ping that runs until the test ends it, so it is still there for each read below (#438).
+        let mut child = std::process::Command::new("cmd.exe")
+            .args(["/d", "/c", "ping -n 30 127.0.0.1 >nul"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        // Its ping, once cmd has started it and it has joined the console (a process joins it while it starts up).
+        // Found among the processes cmd started (`tree`), which leaves out one that only names cmd's pid as its parent
+        // because an earlier process had it: an orphan of another test's, on another console (#438).
+        let start = std::time::Instant::now();
+        let (ping, ends) = loop {
+            let found = Processes::read()
+                .and_then(|p| p.tree(child.id()))
+                .and_then(|tree| tree.into_iter().find(|(_, exe)| exe.eq_ignore_ascii_case("ping.exe")));
+            if let Some((pid, _)) = found {
+                // SAFETY: the result is checked; `Owned` closes it.
+                let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE, 0, pid) };
+                if !handle.is_null() {
+                    let held = Owned(handle);
+                    if console_host(pid).is_some() {
+                        break (pid, Ends(held));
+                    }
+                }
+            }
+            assert!(start.elapsed() < std::time::Duration::from_secs(10), "no ping");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        let own = console_host(child.id());
+        let ping_host = console_host(ping);
+        let mine = console_host(std::process::id());
+        drop(ends);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(own.is_some());
+        assert_eq!(ping_host, own, "a child shares its parent's console");
+        // This test's own console, if it has one, is another.
+        assert_ne!(mine, own);
+        assert_eq!(console_host(u32::MAX - 1), None);
     }
 
     #[test]

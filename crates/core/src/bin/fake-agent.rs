@@ -14,20 +14,210 @@
 //!                                  sleep <s> seconds, exit 0
 //!   fake-agent osc133              print the OSC 133 marks A, C and D;7, exit 0
 //!   fake-agent folder <path>       report <path> as the shell's folder (OSC 9;9), sleep 60 s
+//!   fake-agent emit <text>         print <text> as it is (escape sequences included, no line break), sleep 60 s
 //!   fake-agent cmdline <text>      report <text> as the command line (633;E), mark C, sleep 2 s, mark D;0
 //!   fake-agent secret-run <line> <out>  report <line> (633;E), mark C, print <out>, mark D and A, print "visible after"
 //!   fake-agent tool-prompt <line> <prompt>  report <line> (633;E), mark C, print <prompt> with no line break, then
 //!                                  three rows of other text, mark D and A
 //!   fake-agent env-present <names> print "NAME=present" or "NAME=absent" for each name (never a value), exit 0;
 //!                                  the names end at a "-c" word, where a launch line starts
+//!   fake-agent read-keys <s>       read stdin raw as a harness does, print "keys-ready", then "read:<n>" for each read of
+//!                                  <n> bytes, exit 0 after <s> seconds
 //!   fake-agent capture-input <f>   read stdin raw, turn bracketed paste on (2004h), append every byte read to <f>
 //!   fake-agent capture-input-plain <f>  like capture-input, but never turns bracketed paste on; prints "plain-ready"
-//!   fake-agent mcp <mode>         an MCP server over stdio, as the Doctor's probe meets it: ok (a banner line, a
+//!   fake-agent attested-prompt <f> <nonce> [before|after|loud <program> <args> | unoffered | no-run | accept-silent |
+//!                                  accept-redrawn <state>]
+//!                                  stand in for a
+//!                                  shell at its own prompt (#411, #450): read stdin raw, print the attested D mark, the
+//!                                  offer of Marshell's input keys and the attested A with <nonce>, print
+//!                                  "prompt-ready", and answer the input keys as Marshell's script does, reading the
+//!                                  one-shot file `MARSHELL_INPUT_FILE` names (`InputShell`). Every other byte read, and
+//!                                  "ran:<line>" for each line run, is appended to <f>. With "before", first start
+//!                                  <program> and wait 2 s; with "after", print a second prompt 1.5 s later and start
+//!                                  it just after that A; with "loud", first run <program> with its output on the
+//!                                  terminal and wait for it to end; with "unoffered", offer no keys; with "no-run",
+//!                                  log an accepted line but print nothing after it; with "accept-silent", run the
+//!                                  line on the accept key without answering it, and log an abort key as "abort"; with
+//!                                  "accept-redrawn", draw the prompt again on the accept key, then answer <state>
+//!                                  (running the line on "accepted"), and log an abort key as "abort"
+//!   ssh-marshell-test <ssh args>   a copy under that name stands in for `ssh` (see `fake_ssh`)
+//!   codex-versioned-marshell-test --version  a copy under that name prints "codex-cli 0.163.0", as a preset's own
+//!                                  Codex program would; any other copy prints nothing for `--version`
+//!   fake-agent hidden <program> <args>  run <program> on a console of its own with no window (Windows'
+//!                                  CREATE_NO_WINDOW), as `Start-Process` runs one in another window; wait for it
+//!   fake-agent mcp <mode>        an MCP server over stdio, as the Doctor's probe meets it: ok (a banner line, a
 //!                                  request to the client, two pages of tools; with FAKE_MCP_ECHO set it reports its
 //!                                  environment's names as its instructions), notools, silent, exit3, garbage,
 //!                                  refuse, flood (20 MiB of non-JSON lines), grandchild (after `initialize`, starts
 //!                                  a sleeping grandchild, writes its pid to the file FAKE_MCP_PIDFILE, never answers)
 use std::io::{BufRead, Read, Write};
+
+/// The `attested-prompt` stand-in's line editor (#450): it offers Marshell's input keys at each attested prompt, and
+/// answers them as Marshell's script for PowerShell does. Any other byte is the person's: it is logged, and goes on the
+/// line (an Enter runs the line), so the query answers `no-buffer` while text waits there.
+#[derive(Default)]
+struct InputShell {
+    nonce: String,
+    /// Whether its prompts offer the keys (`unoffered`: they don't).
+    offered: bool,
+    /// Whether an accepted line runs and a new prompt follows (`no-run`: neither, as a shell slow to report).
+    runs: bool,
+    /// `accept-silent`: the accept key runs the armed line without answering, as a shell whose answer is lost, and an
+    /// abort key is logged as `abort`.
+    silent_accept: bool,
+    /// `accept-redrawn <state>`: the accept key first draws the prompt again (an attested D with no code and the A, as
+    /// PowerShell's `InvokePrompt` does inside one line editor), then answers `<state>`: `accepted` runs the armed line,
+    /// any other answer leaves the line as it is. An abort key is logged as `abort`.
+    redrawn_accept: Option<String>,
+    /// The one-shot file (`MARSHELL_INPUT_FILE`).
+    file: Option<std::path::PathBuf>,
+    /// The answers' seq, the last one sent.
+    seq: u64,
+    line: String,
+    armed: Option<String>,
+    /// Bytes of an escape sequence not yet whole.
+    pending: Vec<u8>,
+}
+
+impl InputShell {
+    const QUERY: &'static [u8] = b"\x1b[20;6~";
+    const INSERT: &'static [u8] = b"\x1b[21;6~";
+    const ACCEPT: &'static [u8] = b"\x1b[23;6~";
+    const ABORT: &'static [u8] = b"\x1b[24;6~";
+
+    /// The attested `end` mark (D), the offer, and the attested A.
+    fn prompt(&self, out: &mut impl Write, end: &str) {
+        let n = &self.nonce;
+        let mut text = format!("\x1b]633;{end};{n}\x1b\\");
+        if self.offered {
+            text += &format!(
+                "\x1b]633;P;MarshellInput=1;{n}\x1b\\\x1b]633;P;MarshellInputSeq={};{n}\x1b\\",
+                self.seq
+            );
+        }
+        text += &format!("\x1b]633;A;{n}\x1b\\$ ");
+        write!(out, "{text}").unwrap();
+        out.flush().unwrap();
+    }
+
+    fn reply(&mut self, out: &mut impl Write, state: &str) {
+        self.seq += 1;
+        write!(out, "\x1b]633;Q;{};{state};{}\x1b\\", self.seq, self.nonce).unwrap();
+        out.flush().unwrap();
+    }
+
+    /// Runs the line: logs it, marks C, and comes back to a prompt.
+    fn run(&mut self, out: &mut impl Write, log: &mut impl Write) {
+        let line = std::mem::take(&mut self.line);
+        self.armed = None;
+        writeln!(log, "ran:{line}").unwrap();
+        log.flush().unwrap();
+        if !self.runs {
+            return;
+        }
+        write!(out, "\x1b]633;C;{}\x1b\\", self.nonce).unwrap();
+        self.prompt(out, "D;0");
+    }
+
+    fn key(&mut self, key: &[u8], out: &mut impl Write, log: &mut impl Write) {
+        match key {
+            Self::QUERY => {
+                let state = if self.line.is_empty() { "ready" } else { "no-buffer" };
+                self.reply(out, state);
+            }
+            Self::INSERT => {
+                self.armed = None;
+                // Read and deleted whatever happens next, as the script does.
+                let text = self.file.as_ref().and_then(|file| {
+                    let text = std::fs::read_to_string(file).ok();
+                    let _ = std::fs::remove_file(file);
+                    text
+                });
+                let want = (self.seq + 1).to_string();
+                match text.as_deref().and_then(|t| t.split_once('\n')) {
+                    Some((seq, line)) if seq == want && self.line.is_empty() => {
+                        self.line = line.to_string();
+                        self.armed = Some(line.to_string());
+                        self.reply(out, "inserted");
+                    }
+                    Some(_) if !self.line.is_empty() => self.reply(out, "no-buffer"),
+                    _ => self.reply(out, "no-file"),
+                }
+            }
+            Self::ACCEPT if self.redrawn_accept.is_some() => {
+                self.prompt(out, "D;");
+                let state = self.redrawn_accept.clone().unwrap_or_default();
+                let armed = self.armed.take();
+                self.reply(out, &state);
+                if state == "accepted" && armed.as_deref() == Some(self.line.as_str()) {
+                    self.run(out, log);
+                }
+            }
+            Self::ACCEPT => match self.armed.take() {
+                Some(armed) if armed == self.line => {
+                    if self.silent_accept {
+                        // The answer's seq is used all the same: it was lost, not never sent.
+                        self.seq += 1;
+                    } else {
+                        self.reply(out, "accepted");
+                    }
+                    self.run(out, log);
+                }
+                // Nothing of the person's is on the line (Marshell holds their keys): the changed line goes, as the
+                // script's accept takes it out, since no abort follows an accept.
+                Some(_) => {
+                    self.line.clear();
+                    self.reply(out, "no-changed");
+                }
+                None => self.reply(out, "no-armed"),
+            },
+            Self::ABORT if self.silent_accept || self.redrawn_accept.is_some() => {
+                writeln!(log, "abort").unwrap();
+                log.flush().unwrap();
+            }
+            Self::ABORT => match self.armed.take() {
+                Some(armed) if armed == self.line => {
+                    self.line.clear();
+                    self.reply(out, "aborted");
+                }
+                Some(_) => self.reply(out, "no-changed"),
+                None => self.reply(out, "no-armed"),
+            },
+            // Another sequence (a reply to a query of the terminal's): logged, never on the line.
+            other => {
+                log.write_all(other).unwrap();
+                log.flush().unwrap();
+            }
+        }
+    }
+
+    fn read(&mut self, bytes: &[u8], out: &mut impl Write, log: &mut impl Write) {
+        for &b in bytes {
+            if !self.pending.is_empty() || b == 0x1b {
+                self.pending.push(b);
+                // A CSI sequence ends at its final byte; anything else after ESC is one key.
+                let whole = match self.pending.as_slice() {
+                    [0x1b] => false,
+                    [0x1b, b'['] => false,
+                    [0x1b, b'[', .., last] => (0x40..=0x7e).contains(last),
+                    _ => true,
+                };
+                if whole {
+                    let key = std::mem::take(&mut self.pending);
+                    self.key(&key, out, log);
+                }
+                continue;
+            }
+            log.write_all(&[b]).unwrap();
+            log.flush().unwrap();
+            if b == b'\r' {
+                self.run(out, log);
+            } else {
+                self.line.push(b as char);
+            }
+        }
+    }
+}
 
 /// Raw, unechoed input, so what the core types arrives byte for byte.
 #[cfg(windows)]
@@ -213,11 +403,80 @@ fn mcp_send_raw(out: &mut impl Write, text: &str) {
     let _ = out.flush();
 }
 
+/// The `ssh` stand-in, when this program runs as a copy named `ssh-marshell-test`. Each run, whoever starts it, adds its
+/// arguments as a line to `ssh-runs` beside it, so a test sees that nothing but the tab ran it. Then it waits for the
+/// file `FAKE_SSH_GO` and `FAKE_SSH_WAIT_MS`, prints `FAKE_SSH_EMIT` as it is (the remote shell's reports), and stays
+/// `FAKE_SSH_FOR_MS` (60 s).
+fn fake_ssh(args: &[String], out: &mut impl Write) {
+    if let Some(dir) = std::env::current_exe()
+        .ok()
+        .as_deref()
+        .and_then(std::path::Path::parent)
+    {
+        let mut runs = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("ssh-runs"))
+            .unwrap();
+        writeln!(runs, "{}", args.join(" ")).unwrap();
+    }
+    let ms = |name: &str, default: u64| {
+        std::time::Duration::from_millis(std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default))
+    };
+    // A remote shell takes a moment to log in before it reports anything: until the file `FAKE_SSH_GO` names exists
+    // (at most 30 s), else `FAKE_SSH_WAIT_MS`.
+    if let Some(go) = std::env::var_os("FAKE_SSH_GO") {
+        let start = std::time::Instant::now();
+        while !std::path::Path::new(&go).exists() && start.elapsed() < std::time::Duration::from_secs(30) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+    std::thread::sleep(ms("FAKE_SSH_WAIT_MS", 0));
+    write!(out, "{}", std::env::var("FAKE_SSH_EMIT").unwrap_or_default()).unwrap();
+    out.flush().unwrap();
+    std::thread::sleep(ms("FAKE_SSH_FOR_MS", 60_000));
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut out = std::io::stdout().lock();
+    let me = std::env::current_exe().ok();
+    if me
+        .as_deref()
+        .and_then(|p| p.file_stem())
+        .is_some_and(|stem| stem == "ssh-marshell-test")
+    {
+        return fake_ssh(&args, &mut out);
+    }
+    // A copy under this name stands in for a preset's own Codex program, which answers `--version` as Codex does. Every
+    // other copy prints nothing for it, as tests of an unreadable version need.
+    if args == ["--version"]
+        && me
+            .as_deref()
+            .and_then(|p| p.file_stem())
+            .is_some_and(|stem| stem == "codex-versioned-marshell-test")
+    {
+        writeln!(out, "codex-cli 0.163.0").unwrap();
+        return;
+    }
     match args.first().map(String::as_str) {
         Some("print") => writeln!(out, "{}", args[1..].join(" ")).unwrap(),
+        Some("hidden") => {
+            let mut program = std::process::Command::new(&args[1]);
+            program
+                .args(&args[2..])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                // No window ever opens on the desktop: the console it gets is hidden.
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                program.creation_flags(CREATE_NO_WINDOW);
+            }
+            program.status().unwrap();
+        }
         Some("echo") => {
             for line in std::io::stdin().lock().lines() {
                 let line = line.unwrap();
@@ -307,6 +566,11 @@ fn main() {
             out.flush().unwrap();
             std::thread::sleep(std::time::Duration::from_secs(60));
         }
+        Some("emit") => {
+            write!(out, "{}", args[1]).unwrap();
+            out.flush().unwrap();
+            std::thread::sleep(std::time::Duration::from_secs(60));
+        }
         Some("cmdline") => {
             // Like the PowerShell integration: report the typed line, mark C, run 2 s, mark D.
             // A literal backslash-n in the text stands for a newline.
@@ -351,6 +615,26 @@ fn main() {
             out.flush().unwrap();
             pause(400);
         }
+        Some("read-keys") => {
+            // As a harness reads the person's keys: raw, every byte its own, an Esc too. Says how many bytes each read
+            // took, and exits on its own once the time is up, whatever it read.
+            raw_stdin();
+            write!(out, "keys-ready\r\n").unwrap();
+            out.flush().unwrap();
+            std::thread::spawn(|| {
+                let mut buf = [0u8; 256];
+                let mut stdin = std::io::stdin().lock();
+                while let Ok(n) = stdin.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    let mut out = std::io::stdout().lock();
+                    write!(out, "read:{n}\r\n").unwrap();
+                    out.flush().unwrap();
+                }
+            });
+            std::thread::sleep(std::time::Duration::from_secs(args[1].parse().unwrap()));
+        }
         Some(mode @ ("capture-input" | "capture-input-plain")) => {
             raw_stdin();
             // The plain mode never asks for bracketed paste; it says "plain-ready" once its input is raw.
@@ -373,6 +657,65 @@ fn main() {
                 }
                 file.write_all(&buf[..n]).unwrap();
                 file.flush().unwrap();
+            }
+        }
+        Some("attested-prompt") => {
+            raw_stdin();
+            let nonce = &args[2];
+            let how = args.get(3).map(String::as_str);
+            let start = || {
+                #[allow(clippy::zombie_processes)] // the test stops it by its pid, with the session's tree
+                let child = std::process::Command::new(&args[4])
+                    .args(&args[5..])
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                    .unwrap();
+                child.id()
+            };
+            if how == Some("before") {
+                start();
+                std::thread::sleep(std::time::Duration::from_secs(2));
+            }
+            if how == Some("loud") {
+                // Its output reaches the terminal, as a harness's does; it has ended before the prompt.
+                std::process::Command::new(&args[4])
+                    .args(&args[5..])
+                    .stdin(std::process::Stdio::null())
+                    .status()
+                    .unwrap();
+            }
+            let mut shell = InputShell {
+                nonce: nonce.clone(),
+                offered: how != Some("unoffered"),
+                runs: how != Some("no-run"),
+                silent_accept: how == Some("accept-silent"),
+                redrawn_accept: args.get(4).filter(|_| how == Some("accept-redrawn")).cloned(),
+                file: std::env::var_os("MARSHELL_INPUT_FILE").map(std::path::PathBuf::from),
+                ..InputShell::default()
+            };
+            shell.prompt(&mut out, "D;0");
+            if how == Some("after") {
+                // A later prompt, as after a command whose C mark was lost, then the program it left running.
+                std::thread::sleep(std::time::Duration::from_millis(1500));
+                shell.prompt(&mut out, "D;0");
+                start();
+            }
+            write!(out, "prompt-ready").unwrap();
+            out.flush().unwrap();
+            let mut log = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&args[1])
+                .unwrap();
+            let mut buf = [0u8; 256];
+            let mut stdin = std::io::stdin().lock();
+            while let Ok(n) = stdin.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                shell.read(&buf[..n], &mut out, &mut log);
             }
         }
         Some("mcp") => mcp(args.get(1).map_or("ok", String::as_str), &mut out),

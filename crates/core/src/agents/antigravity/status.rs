@@ -4,7 +4,7 @@
 //! `lastUserInput` and a status line's `email` are personal: `strip_personal` takes them out at the door, and
 //! nothing here reads or copies either.
 
-use crate::agents::common::blank;
+use crate::agents::common::{DETAIL_MAX, WORKING, blank, wants};
 use marshell_protocol::api::{LiveState, LiveStatus};
 use serde_json::Value;
 
@@ -30,57 +30,49 @@ fn file_name(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
-fn tool_name(body: &Value) -> &str {
-    str_at(body, "/toolCall/name").unwrap_or("a tool")
-}
-
-/// What a tool is doing, as line 2 says it.
+/// What a tool is doing, as line 2 says it, with no command or file name. agy's `run_command` reports no shell,
+/// so the row names none.
 fn tool_phrase(body: &Value) -> String {
-    let tool = tool_name(body);
-    let named = |verb: &str| {
-        str_at(body, "/toolCall/args/Path")
-            .map(file_name)
-            .filter(|name| !name.is_empty())
-            .map(|name| format!("{verb} `{}`", first_line(name, 60)))
-    };
-    let phrase = match tool {
-        "run_command" => {
-            str_at(body, "/toolCall/args/CommandLine").map(|command| format!("Running `{}`", first_line(command, 60)))
-        }
-        "write_file" | "edit_file" => named("Editing"),
-        "read_file" => named("Reading"),
-        _ => None,
-    };
-    phrase.unwrap_or_else(|| format!("Using `{}`", first_line(tool, 60)))
+    match str_at(body, "/toolCall/name") {
+        Some("run_command") => "Running Command",
+        Some("write_file" | "edit_file") => "Editing File",
+        Some("read_file") => "Reading File",
+        _ => WORKING,
+    }
+    .to_string()
 }
 
-/// What a held request asks for.
-fn held_phrase(body: &Value) -> String {
-    let tool = tool_name(body);
-    match (tool, str_at(body, "/toolCall/args/CommandLine")) {
-        ("run_command", Some(command)) => format!("Wants to run `{}`", first_line(command, 60)),
-        _ => format!("Wants to use `{}`", first_line(tool, 60)),
-    }
+/// The command `run_command` runs, or the name of the file a file tool works on (never its folder): the `detail`
+/// the row leaves out.
+fn tool_detail(body: &Value) -> Option<String> {
+    let text = match str_at(body, "/toolCall/name")? {
+        "run_command" => str_at(body, "/toolCall/args/CommandLine")?,
+        "write_file" | "edit_file" | "read_file" => file_name(str_at(body, "/toolCall/args/Path")?),
+        _ => return None,
+    };
+    (!text.trim().is_empty()).then(|| first_line(text, DETAIL_MAX))
 }
 
 /// The status after one hook event. None for an event that says nothing about status. `held` says the
 /// request waits for a card. Any event can be the first, so `prev` may be None for all of them.
 pub fn fold_event(prev: Option<&LiveStatus>, body: &Value, now_ms: u64, held: bool) -> Option<LiveStatus> {
     let mut next = prev.cloned().unwrap_or_else(|| blank(now_ms));
-    let (state, phrase) = match body.get("hook_event_name").and_then(Value::as_str)? {
-        "PreInvocation" => (LiveState::Working, "Thinking".to_string()),
-        "PreToolUse" if held => (LiveState::NeedsPermission, held_phrase(body)),
-        "PreToolUse" => (LiveState::Working, tool_phrase(body)),
+    // The detail goes with the tool phrase it belongs to: kept while that phrase is, gone with it.
+    let kept = next.detail.clone();
+    let (state, phrase, detail) = match body.get("hook_event_name").and_then(Value::as_str)? {
+        "PreInvocation" => (LiveState::Working, "Thinking".to_string(), None),
+        "PreToolUse" if held => (LiveState::NeedsPermission, wants(&tool_phrase(body)), tool_detail(body)),
+        "PreToolUse" => (LiveState::Working, tool_phrase(body), tool_detail(body)),
         "PostToolUse" => match next.state {
-            LiveState::Working if !next.phrase.is_empty() => (LiveState::Working, next.phrase.clone()),
-            _ => (LiveState::Working, "Thinking".to_string()),
+            LiveState::Working if !next.phrase.is_empty() => (LiveState::Working, next.phrase.clone(), kept),
+            _ => (LiveState::Working, "Thinking".to_string(), None),
         },
         "Stop" => {
             // agy sends no reply text: an earlier turn's recap does not stand for this one.
             next.recap = None;
             match str_at(body, "/error") {
-                Some(error) => (LiveState::Error, first_line(error, 120)),
-                None => (LiveState::Done, "Done".to_string()),
+                Some(error) => (LiveState::Error, first_line(error, 120), None),
+                None => (LiveState::Done, "Done".to_string(), None),
             }
         }
         _ => return None,
@@ -90,6 +82,7 @@ pub fn fold_event(prev: Option<&LiveStatus>, body: &Value, now_ms: u64, held: bo
     }
     next.state = state;
     next.phrase = phrase;
+    next.detail = detail;
     Some(next)
 }
 
@@ -167,64 +160,61 @@ mod tests {
         );
     }
 
+    // agy's `run_command` carries `CommandLine`, `WaitMsBeforeAsync` and `toolSummary`, no shell
+    // (docs/research/2026-10-26-antigravity-hooks.md): the row says Command, never a guessed shell.
     #[test]
-    fn run_command_is_running_its_command() {
+    fn run_command_is_running_a_command_never_its_text() {
         assert_eq!(
             phrase_of(&hook!("PreToolUse-run_command", "PreToolUse")),
-            (LiveState::Working, "Running `echo hello-6d`".to_string())
+            (LiveState::Working, "Running Command".to_string())
         );
-        let long = json!({"hook_event_name": "PreToolUse", "toolCall": {"name": "run_command",
-            "args": {"CommandLine": format!("first line\nsecond\n{}", "x".repeat(100))}}});
-        assert_eq!(phrase_of(&long).1, "Running `first line`");
-        let wide = json!({"hook_event_name": "PreToolUse", "toolCall": {"name": "run_command",
-            "args": {"CommandLine": "y".repeat(100)}}});
-        assert_eq!(phrase_of(&wide).1, format!("Running `{}…`", "y".repeat(60)));
+        let bare = json!({"hook_event_name": "PreToolUse", "toolCall": {"name": "run_command"}});
+        assert_eq!(phrase_of(&bare).1, "Running Command");
     }
 
     #[test]
-    fn write_and_edit_are_editing_their_file() {
-        assert_eq!(
-            phrase_of(&hook!("PreToolUse-write_file", "PreToolUse")),
-            (LiveState::Working, "Editing `notes.txt`".to_string())
-        );
-        assert_eq!(
-            phrase_of(&hook!("PreToolUse-edit_file", "PreToolUse")),
-            (LiveState::Working, "Editing `notes.txt`".to_string())
-        );
-    }
-
-    #[test]
-    fn read_file_is_reading_its_file() {
-        assert_eq!(
-            phrase_of(&hook!("PreToolUse-read_file", "PreToolUse")),
-            (LiveState::Working, "Reading `notes.txt`".to_string())
-        );
-        // A read outside the workspace folds the same way: the file name only.
-        let outside = phrase_of(&hook!("PreToolUse-read_file-outside", "PreToolUse"));
-        assert_eq!(outside, (LiveState::Working, "Reading `outside.txt`".to_string()));
-    }
-
-    #[test]
-    fn a_path_with_either_separator_gives_its_file_name() {
-        for path in ["C:\\work\\src\\a.rs", "/work/src/a.rs", "src/a.rs", "a.rs"] {
-            let body =
-                json!({"hook_event_name": "PreToolUse", "toolCall": {"name": "edit_file", "args": {"Path": path}}});
-            assert_eq!(phrase_of(&body).1, "Editing `a.rs`", "{path}");
+    fn file_tools_say_file_never_its_name() {
+        for (body, phrase) in [
+            (hook!("PreToolUse-write_file", "PreToolUse"), "Editing File"),
+            (hook!("PreToolUse-edit_file", "PreToolUse"), "Editing File"),
+            (hook!("PreToolUse-read_file", "PreToolUse"), "Reading File"),
+            (hook!("PreToolUse-read_file-outside", "PreToolUse"), "Reading File"),
+        ] {
+            assert_eq!(phrase_of(&body), (LiveState::Working, phrase.to_string()), "{body}");
         }
     }
 
+    // The row leaves the command and the file out; `detail` keeps them for the permission lane, a file by its name only.
     #[test]
-    fn another_tool_is_using_it() {
-        let body = json!({"hook_event_name": "PreToolUse", "toolCall": {"name": "read_url_content", "args": {}}});
+    fn the_command_or_file_goes_in_detail_never_the_phrase() {
+        let run = fold(None, &hook!("PreToolUse-run_command", "PreToolUse"), 1);
+        assert_eq!(run.detail.as_deref(), Some("echo hello-6d"));
+        assert!(!run.phrase.contains("hello-6d"), "{}", run.phrase);
+        let held = fold_event(None, &hook!("PreToolUse-run_command", "PreToolUse"), 1, true).unwrap();
+        assert_eq!(held.detail.as_deref(), Some("echo hello-6d"));
+        let read = fold(None, &hook!("PreToolUse-read_file-outside", "PreToolUse"), 1);
+        assert_eq!(read.detail.as_deref(), Some("outside.txt"));
+        for path in ["C:\\work\\src\\a.rs", "/work/src/a.rs", "src/a.rs", "a.rs"] {
+            let body =
+                json!({"hook_event_name": "PreToolUse", "toolCall": {"name": "edit_file", "args": {"Path": path}}});
+            assert_eq!(fold(None, &body, 1).detail.as_deref(), Some("a.rs"), "{path}");
+        }
+        let other = json!({"hook_event_name": "PreToolUse", "toolCall": {"name": "read_url_content", "args": {}}});
+        assert_eq!(fold(None, &other, 1).detail, None);
         assert_eq!(
-            phrase_of(&body),
-            (LiveState::Working, "Using `read_url_content`".to_string())
+            fold(Some(&run), &hook!("PostToolUse", "PostToolUse"), 2).detail,
+            run.detail
         );
-        // A known tool without the argument it is named by falls back to the tool.
-        let bare = json!({"hook_event_name": "PreToolUse", "toolCall": {"name": "run_command"}});
-        assert_eq!(phrase_of(&bare).1, "Using `run_command`");
+        assert_eq!(fold(Some(&held), &hook!("PostToolUse", "PostToolUse"), 2).detail, None);
+        assert_eq!(fold(Some(&run), &hook!("Stop", "Stop"), 2).detail, None);
+    }
+
+    #[test]
+    fn another_tool_is_working() {
+        let body = json!({"hook_event_name": "PreToolUse", "toolCall": {"name": "read_url_content", "args": {}}});
+        assert_eq!(phrase_of(&body), (LiveState::Working, "Working".to_string()));
         let nameless = json!({"hook_event_name": "PreToolUse"});
-        assert_eq!(phrase_of(&nameless).1, "Using `a tool`");
+        assert_eq!(phrase_of(&nameless).1, "Working");
     }
 
     #[test]
@@ -235,12 +225,18 @@ mod tests {
         };
         assert_eq!(
             held(&hook!("PreToolUse-run_command", "PreToolUse")),
-            (LiveState::NeedsPermission, "Wants to run `echo hello-6d`".to_string())
+            (LiveState::NeedsPermission, "Wants to Run Command".to_string())
         );
         assert_eq!(
             held(&hook!("PreToolUse-write_file", "PreToolUse")),
-            (LiveState::NeedsPermission, "Wants to use `write_file`".to_string())
+            (LiveState::NeedsPermission, "Wants to Edit File".to_string())
         );
+        assert_eq!(
+            held(&hook!("PreToolUse-read_file-outside", "PreToolUse")),
+            (LiveState::NeedsPermission, "Wants to Read File".to_string())
+        );
+        let other = json!({"hook_event_name": "PreToolUse", "toolCall": {"name": "read_url_content"}});
+        assert_eq!(held(&other).1, "Wants to Use a Tool");
     }
 
     #[test]
@@ -255,7 +251,7 @@ mod tests {
     fn post_tool_keeps_the_running_phrase() {
         let running = fold(None, &hook!("PreToolUse-run_command", "PreToolUse"), 10);
         let after = fold(Some(&running), &hook!("PostToolUse", "PostToolUse"), 20);
-        assert_eq!(after.phrase, "Running `echo hello-6d`");
+        assert_eq!(after.phrase, "Running Command");
         assert_eq!(after.since_ms, 10);
         // With nothing before it, there is no phrase to keep.
         assert_eq!(phrase_of(&hook!("PostToolUse", "PostToolUse")).1, "Thinking");
@@ -372,7 +368,7 @@ mod tests {
             let s = fold_statusline(Some(&running), &body, 99);
             assert_eq!(
                 (s.state, s.phrase.as_str(), s.since_ms),
-                (LiveState::Working, "Running `echo hello-6d`", 10)
+                (LiveState::Working, "Running Command", 10)
             );
         }
         let first = fold_statusline(None, &statusline!("idle"), 42);

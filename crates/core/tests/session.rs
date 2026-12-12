@@ -1,6 +1,6 @@
 mod common;
 
-use marshell_core::pty::{FreezeError, MAX_UNACKED, Mark, Pull, Session, SpawnSpec};
+use marshell_core::pty::{FreezeError, MAX_UNACKED, Mark, Pull, RemoteReport, RemoteSource, Session, SpawnSpec};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -21,6 +21,7 @@ fn fake(args: &[&str]) -> SpawnSpec {
         record: None,
         classify: None,
         initial_command: None,
+        nonce: None,
     }
 }
 
@@ -281,6 +282,7 @@ fn on_exit_callback_gets_the_code() {
         record: None,
         classify: None,
         initial_command: None,
+        nonce: None,
     };
     let _session = Session::spawn("t-exit-cb".into(), spec).unwrap();
     assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(3));
@@ -354,6 +356,113 @@ fn the_command_epoch_moves_on_every_c_d_and_a_mark() {
     }
     assert!(!session.command_running());
     assert_ne!(session.command_epoch(), during, "the D mark did not move the epoch");
+}
+
+/// Starts a stand-in that prints `text` (each report a real shell or a hostile program could print), and collects the
+/// directory reports the session takes from it until `last` comes. Returns them with the session's current directory.
+fn directory_reports(text: &str, last: &Mark) -> (Vec<Mark>, Option<std::path::PathBuf>) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut spec = fake(&["emit", text]);
+    spec.on_mark = Some(Box::new(move |mark| {
+        let _ = tx.send(mark);
+    }));
+    let session = Session::spawn("t-reports".into(), spec).unwrap();
+    let mut got = Vec::new();
+    while let Ok(mark) = rx.recv_timeout(Duration::from_secs(10)) {
+        if matches!(mark, Mark::Cwd(_) | Mark::Remote(_)) {
+            got.push(mark.clone());
+        }
+        if mark == *last {
+            break;
+        }
+    }
+    let cwd = session.current_cwd();
+    session.force_kill();
+    (got, cwd)
+}
+
+#[test]
+fn an_osc_7_report_is_percent_decoded_strictly() {
+    let reports = [
+        // Spaces, a literal "%20" and Unicode, encoded as the scripts encode them.
+        "\x1b]7;file://localhost/home/u/a%20b/100%2520/%C3%A9%E6%97%A5\x1b\\",
+        // Escapes that can't be decoded cleanly: not hex, cut short, not UTF-8.
+        "\x1b]7;file:///home/u/bad%zz\x07",
+        "\x1b]7;file:///home/u/bad%4\x07",
+        "\x1b]7;file:///home/u/bad%C3\x07",
+        "\x1b]7;file:///home/u/bad%FF%FE\x07",
+        // A directory name holding ESC or BEL, encoded so it can't end the sequence: never a directory.
+        "\x1b]7;file:///home/u/bad%1B%5D133%3BA\x07",
+        "\x1b]7;file:///home/u/bad%07\x1b\\",
+        // A Windows path, as PowerShell reports it: its backslashes stay.
+        "\x1b]7;file:///C:%5CUsers%5Cme%5Ca%20b\x1b\\",
+    ];
+    let last = Mark::Cwd(r"C:\Users\me\a b".into());
+    let (got, cwd) = directory_reports(&reports.concat(), &last);
+    assert_eq!(got, [Mark::Cwd("/home/u/a b/100%20/é日".into()), last]);
+    assert_eq!(cwd, Some(r"C:\Users\me\a b".into()));
+}
+
+#[test]
+fn a_long_unicode_path_is_still_reported() {
+    // 1,000 CJK characters are 9,000 bytes once percent-encoded: Windows allows paths far longer than that.
+    let name = "日".repeat(1000);
+    let encoded = "%E6%97%A5".repeat(1000);
+    let report = format!("\x1b]7;file:///C:%5C{encoded}\x1b\\");
+    let last = Mark::Cwd(format!(r"C:\{name}"));
+    let (got, cwd) = directory_reports(&report, &last);
+    assert_eq!(got, [last]);
+    assert_eq!(cwd, Some(format!(r"C:\{name}").into()));
+}
+
+fn remote(source: RemoteSource, user: Option<&str>, host: Option<&str>, directory: Option<&str>) -> Mark {
+    Mark::Remote(RemoteReport {
+        source,
+        user: user.map(Into::into),
+        host: host.map(Into::into),
+        directory: directory.map(Into::into),
+    })
+}
+
+#[test]
+fn a_report_from_another_machine_is_remote_and_never_the_current_directory() {
+    let reports = [
+        "\x1b]9;9;C:\\work\x1b\\",
+        // OSC 7 from another host, as a shell over ssh sends it.
+        "\x1b]7;file://build-box/home/me/a%20b\x1b\\",
+        // OSC 3008 as systemd's prompt sends it, `\` and `;` escaped as \xHH. Even a local-looking host is remote.
+        "\x1b]3008;start=1f2e;machineid=ab;user=me;hostname=build-box;bootid=cd;pid=42;type=shell;cwd=/srv/a\\x3bb\\x5cc\x1b\\",
+        "\x1b]3008;start=2a;user=me;hostname=localhost;type=command;cwd=/srv\x07",
+        "\x1b]3008;start=3b;type=shell;cwd=/tmp/%20\x07",
+        // The end of a context, one that names nothing, and ones that can't be decoded cleanly say nothing.
+        "\x1b]3008;end=1f2e;exit=success\x1b\\",
+        "\x1b]3008;start=4c;type=shell\x07",
+        "\x1b]3008;start=5d;hostname=box;cwd=/srv/\\x1b]133;A\x07",
+        "\x1b]3008;start=6e;hostname=box;cwd=/srv/\\q\x07",
+        "\x1b]3008;start=7f;hostname=box;cwd=/srv/\\xC3\x07",
+        "\x1b]7;file://bad%zzhost/srv\x07",
+        "\x1b]9;9;C:\\done\x1b\\",
+    ];
+    let last = Mark::Cwd(r"C:\done".into());
+    let (got, cwd) = directory_reports(&reports.concat(), &last);
+    assert_eq!(
+        got,
+        [
+            Mark::Cwd(r"C:\work".into()),
+            // Each says which sequence it came in: a WSL distro's own host name makes only an OSC 7 local.
+            remote(RemoteSource::FileUri, None, Some("build-box"), Some("/home/me/a b")),
+            remote(
+                RemoteSource::Context,
+                Some("me"),
+                Some("build-box"),
+                Some(r"/srv/a;b\c")
+            ),
+            remote(RemoteSource::Context, Some("me"), Some("localhost"), Some("/srv")),
+            remote(RemoteSource::Context, None, None, Some("/tmp/%20")),
+            last,
+        ]
+    );
+    assert_eq!(cwd, Some(r"C:\done".into()));
 }
 
 #[test]
@@ -447,6 +556,7 @@ fn printer(nested: bool) -> SpawnSpec {
         record: None,
         classify: None,
         initial_command: None,
+        nonce: None,
     }
 }
 
@@ -632,8 +742,10 @@ fn a_renamed_agent_binary_is_found() {
     let chain = chain_settles(&s, &["codex-marshell-test"]).unwrap_or_default();
     s.kill();
     assert_eq!(
-        marshell_core::profiles::detect::agent_in(&marshell_core::agents::manifest::Agents::shipped(), &chain, None)
-            .as_deref(),
+        marshell_core::profiles::detect::agent_in(&marshell_core::agents::manifest::Agents::shipped(), &chain, |_| {
+            None
+        })
+        .as_deref(),
         Some("codex"),
         "chain was {chain:?}"
     );

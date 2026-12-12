@@ -33,6 +33,16 @@ pub(super) struct PanelShell {
 
 impl PanelShell {
     /// How the shell runs: a plain shell of its profile, in the folder it started in.
+    /// What `open` answers: the shell's id, its folder and the profile it runs.
+    fn answer(&self) -> ShellPanelResponse {
+        ShellPanelResponse {
+            tab_id: self.tab_id.clone(),
+            cwd: self.cwd.clone(),
+            profile_id: Some(self.profile_id.clone()),
+            profile_name: Some(self.name.clone()),
+        }
+    }
+
     fn relaunch(&self) -> Relaunch {
         Relaunch {
             elevated: false,
@@ -57,12 +67,13 @@ fn is_alive(st: &AppState, tab_id: &str) -> bool {
     st.session(tab_id).is_some_and(|s| !s.has_exited())
 }
 
-/// The id and the folder of the panel shell if it is alive. A stored shell that has exited is forgotten.
-fn alive_panel(st: &AppState) -> Option<(String, String)> {
+/// The answer for the panel shell if it is alive. A stored shell that has exited is forgotten.
+fn alive_panel(st: &AppState) -> Option<ShellPanelResponse> {
     let mut panel = st.0.shell_panel.lock().unwrap();
-    let (tab_id, cwd) = panel.as_ref().map(|p| (p.tab_id.clone(), p.cwd.clone()))?;
+    let answer = panel.as_ref().map(PanelShell::answer)?;
+    let tab_id = answer.tab_id.clone();
     if is_alive(st, &tab_id) {
-        return Some((tab_id, cwd));
+        return Some(answer);
     }
     *panel = None;
     // Its turns went with the process; the exit callback has normally dropped them already.
@@ -97,7 +108,8 @@ impl AppState {
         self.0.shell_panel.lock().unwrap().as_ref().map(|p| p.tab_id.clone())
     }
 
-    /// A row for the panel's shell while `tab` is its id: no agent, Running, the folder it started in.
+    /// A row for the panel's shell while `tab` is its id: no agent, Running, launched in the folder it started in and
+    /// in the current directory its reports moved it to (the registry's panel entry follows them).
     /// Locks the panel only to clone the record; builds the row after the lock is dropped.
     pub(super) fn panel_row(&self, tab: &str) -> Option<SessionInfo> {
         let shell = {
@@ -106,12 +118,16 @@ impl AppState {
             (p.name.clone(), p.profile_id.clone(), p.cwd.clone(), p.project.clone())
         };
         let (name, profile_id, cwd, project) = shell;
+        let current = self.0.registry.current_dir(tab).unwrap_or_else(|| cwd.clone());
         Some(SessionInfo {
             tab_id: tab.to_string(),
             name,
             agent: None,
+            harness: None,
             profile_id,
-            subfolder: crate::projects::subfolder_of(&cwd, &project),
+            subfolder: crate::projects::reported_subfolder(&current, &project),
+            current_dir: Some(current),
+            ssh: None,
             cwd,
             project,
             mode: None,
@@ -167,8 +183,8 @@ pub async fn open(
     State(st): State<AppState>,
     Json(req): Json<ShellPanelRequest>,
 ) -> Result<Json<ShellPanelResponse>, ApiError> {
-    if let Some((tab_id, cwd)) = alive_panel(&st) {
-        return Ok(Json(ShellPanelResponse { tab_id, cwd }));
+    if let Some(answer) = alive_panel(&st) {
+        return Ok(Json(answer));
     }
     let run = resolve(&st, None, None, None, None, None, None).await?;
     // An empty folder is no folder, as it is for the start folder below.
@@ -188,7 +204,6 @@ pub async fn open(
         cwd: cwd.clone(),
         project,
     };
-    let started_in = cwd.clone();
     spawn_into_map(
         &st,
         &tab_id,
@@ -205,29 +220,32 @@ pub async fn open(
     .await?;
     // Two requests can both start a shell; the first to store its id wins.
     let mut panel = st.0.shell_panel.lock().unwrap();
-    if let Some((other, other_cwd)) = panel.as_ref().map(|p| (p.tab_id.clone(), p.cwd.clone())) {
-        if is_alive(&st, &other) {
+    if let Some(other) = panel.as_ref().map(PanelShell::answer) {
+        if is_alive(&st, &other.tab_id) {
             drop(panel);
             if let Some(extra) = st.remove_session(&tab_id) {
                 discard_recording(&st, Some(extra.clone()));
                 extra.kill();
             }
-            return Ok(Json(ShellPanelResponse {
-                tab_id: other,
-                cwd: other_cwd,
-            }));
+            return Ok(Json(other));
         }
         // The stored one has exited: ours replaces it, and the finished process leaves the map.
-        st.0.registry.drop_panel(&other);
-        discard_recording(&st, st.remove_session(&other));
+        st.0.registry.drop_panel(&other.tab_id);
+        discard_recording(&st, st.remove_session(&other.tab_id));
     }
-    // Under the panel's lock, as adopting is: its agent's reports fold and its turns count from now, off the list.
-    st.0.registry.open_panel(&tab_id, shell.relaunch(), PANEL_GENERATION);
+    // Under the panel's lock, as adopting is: its agent's reports fold, its current directory follows the shell and its
+    // turns count from now, off the list. A report the shell sent before is read here.
+    let session = st.session(&tab_id);
+    st.0.registry.open_panel(
+        &tab_id,
+        shell.relaunch(),
+        shell.project.clone(),
+        PANEL_GENERATION,
+        || reported_dir(session.as_deref()),
+    );
+    let answer = shell.answer();
     *panel = Some(shell);
-    Ok(Json(ShellPanelResponse {
-        tab_id,
-        cwd: started_in,
-    }))
+    Ok(Json(answer))
 }
 
 /// Turns the panel shell into a tab at the end of the list, still running. The panel is free again.
@@ -254,18 +272,25 @@ pub(super) fn take_and_adopt(st: &AppState, only: Option<&str>) -> Option<String
         return None;
     };
     // The registry moves the panel's turns into the row in the same critical section that adds it.
-    adopt_session(&st.0.registry, &session, shell.relaunch());
+    adopt_session(&st.0.registry, &session, shell.relaunch(), shell.project.clone());
     Some(shell.tab_id)
 }
 
-/// Gives a running pty a registry row, with the folder its shell last reported: the panel's marks reach no row, so
-/// the row would otherwise start where the shell started. If the process exited before the row existed, its exit
+/// The directory the shell last reported, if it reported one.
+fn reported_dir(session: Option<&Session>) -> Option<String> {
+    session?.current_cwd().map(|p| p.to_string_lossy().into_owned())
+}
+
+/// Gives a running pty a registry row, in the directory its shell last reported (`Registry::adopt`), so the row does
+/// not start where the shell started. If the process exited before the row existed, its exit
 /// callback found nothing to mark, so mark the row here. The exit code is read after the row is
-/// added: `None` then means the callback has not run yet and will find the row.
-fn adopt_session(registry: &Registry, session: &Session, relaunch: Relaunch) {
+/// added: `None` then means the callback has not run yet and will find the row. `project` is the one the shell found
+/// when it started: this runs under the panel's lock, where finding it again could wait for WSL (#503).
+fn adopt_session(registry: &Registry, session: &Session, relaunch: Relaunch, project: String) {
     let tab_id = session.id().to_string();
-    let reported = session.current_cwd().map(|p| p.to_string_lossy().into_owned());
-    registry.adopt(&tab_id, relaunch, PANEL_GENERATION, reported.as_deref());
+    registry.adopt(&tab_id, relaunch, project, PANEL_GENERATION, || {
+        reported_dir(Some(session))
+    });
     if let Some(code) = session.exit_code() {
         registry.mark_exited(&tab_id, PANEL_GENERATION, code);
     }
@@ -300,6 +325,7 @@ mod tests {
                 record: None,
                 classify: None,
                 initial_command: None,
+                nonce: None,
             },
         )
         .unwrap();
@@ -319,9 +345,64 @@ mod tests {
             name: "Shell".into(),
             preset: None,
         };
-        adopt_session(&registry, &session, relaunch);
+        adopt_session(&registry, &session, relaunch, String::new());
         let row = registry.snapshot().sessions.remove(0);
         assert_eq!(row.tab_id, "t1");
         assert_eq!(row.state, SessionState::Exited { code: 3 });
+    }
+
+    /// The panel's row (what Files reads for the panel's shell) follows the shell's reports, as a tab's row does.
+    #[tokio::test]
+    async fn the_panel_row_follows_its_shells_reports() {
+        let home = tempfile::tempdir().unwrap();
+        let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new());
+        let shell = PanelShell {
+            tab_id: "p".into(),
+            profile_id: "pwsh".into(),
+            name: "Shell".into(),
+            cwd: "C:/work".into(),
+            project: "C:/work".into(),
+        };
+        st.0.registry
+            .open_panel("p", shell.relaunch(), shell.project.clone(), PANEL_GENERATION, || None);
+        *st.0.shell_panel.lock().unwrap() = Some(shell);
+        assert_eq!(st.panel_row("p").unwrap().current_dir.as_deref(), Some("C:/work"));
+
+        st.0.registry.report_dir("p", PANEL_GENERATION, "C:/work/src");
+        let row = st.panel_row("p").unwrap();
+        assert_eq!(row.cwd, "C:/work");
+        assert_eq!(row.current_dir.as_deref(), Some("C:/work/src"));
+        assert_eq!(row.subfolder, "src");
+    }
+
+    /// #503: the panel's row, and the tab it is adopted as, take the project the panel shell found when it started
+    /// (off the async workers), never one found again under the panel's lock: finding one may wait for WSL.
+    #[tokio::test]
+    async fn the_panel_row_and_its_tab_keep_the_project_found_when_it_started() {
+        let home = tempfile::tempdir().unwrap();
+        let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new());
+        // A folder of no repository, so finding its project again would give the folder itself.
+        let shell = PanelShell {
+            tab_id: "p".into(),
+            profile_id: "pwsh".into(),
+            name: "Shell".into(),
+            cwd: "C:/repo.invalid/app".into(),
+            project: "C:/repo.invalid".into(),
+        };
+        let (relaunch, project) = (shell.relaunch(), shell.project.clone());
+        st.0.registry
+            .open_panel("p", relaunch.clone(), project.clone(), PANEL_GENERATION, || None);
+        *st.0.shell_panel.lock().unwrap() = Some(shell);
+        let row = st.panel_row("p").unwrap();
+        assert_eq!(
+            (row.project.as_str(), row.subfolder.as_str()),
+            ("C:/repo.invalid", "app")
+        );
+        st.0.registry.adopt("p", relaunch, project, PANEL_GENERATION, || None);
+        let tab = st.0.registry.snapshot().sessions.remove(0);
+        assert_eq!(
+            (tab.project.as_str(), tab.subfolder.as_str()),
+            ("C:/repo.invalid", "app")
+        );
     }
 }

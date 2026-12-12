@@ -15,4 +15,4 @@ paths:
 - Never hold a `MutexGuard` across `.await` or I/O. Prefer a few small mutexes. (PLAN.md §4)
 - Don't kill processes by name. Stop only what you started, by PID. (SCOPE.md)
 - Don't name a test binary after a real CLI. Use a name like `codex-marshell-test.exe` and run it by full path. (SCOPE.md)
-- Marshell never presses Enter in a terminal, and never sends input to a session the user is running. (SCOPE.md; CLAUDE.md, Live check)
+- Marshell presses Enter in a terminal only as ADR 0007 allows: from its own window, behind "Allow Marshell to Input", into a plain shell at its attested prompt. Never send input to an agent session the user is running. (ADR 0007; SCOPE.md, Never; CLAUDE.md, Live check)

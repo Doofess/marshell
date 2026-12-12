@@ -194,11 +194,11 @@ pub(crate) fn file_refusal(path: &str) -> Option<String> {
     }
 }
 
-/// Who asked, for the mark on the tab: the agent of the session the command ran in, else `shell`. A session launched as
-/// a shell names the agent typed at its prompt (its foreground program), as the sidebar does.
+/// Who asked, for the mark on the tab: the harness running in the session the command ran in (`SessionInfo::harness`:
+/// the one it was launched as until that returns to its shell, else the one typed at its prompt), else `shell`.
 fn opener(st: &AppState, from: Option<&str>) -> String {
     from.and_then(|tab| st.registry().row(tab))
-        .and_then(|row| row.agent.or_else(|| row.foreground.and_then(|f| f.agent)))
+        .and_then(|row| row.harness)
         // The layout keeps the id, and refuses one it can't: a mark is not worth a layout that won't save.
         .filter(|agent| crate::layout::is_opener(agent))
         .unwrap_or_else(|| "shell".into())
@@ -233,11 +233,11 @@ fn owner_of(st: &AppState, tab: &str) -> Option<OpenOwner> {
     st.registry().row(tab).map(|row| OpenOwner::Session(row.tab_id))
 }
 
-const PANEL_CLOSED: &str = "The shell panel's shell has closed.";
+const PANEL_CLOSED: &str = "The Sidebar Shell has closed.";
 
 fn panel_full() -> String {
     format!(
-        "The shell panel already has {} tabs in its side pane.",
+        "The Sidebar Shell already has {} tabs in its side pane.",
         crate::layout::MAX_PANE_TABS
     )
 }

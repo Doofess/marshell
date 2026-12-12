@@ -19,6 +19,7 @@ import { type ReplyAction, ReplyBox, cleanReply } from "./ReplyBox";
 import { MAX_COMMENTS, type Placement, anchorOf, place, renumbered } from "./comments";
 import { type OpenBox, boxAnchor, commentsOf, elsewhere, givesWay, keptBox, sendMessageOf, shownComments, unkept, withFolds } from "./drafts";
 import { copy } from "./copy";
+import { separatorFor, signedInTo } from "./displayPath";
 import type { AskRequest } from "../../generated/AskRequest";
 import type { CiCheck } from "../../generated/CiCheck";
 import type { MergeMethod } from "../../generated/MergeMethod";
@@ -985,6 +986,7 @@ export function ChangesPanel(p: ChangesPanelProps) {
         box={boxNode}
         html={commentHtml}
         onLink={openHttps}
+        sep={separatorFor({ signedIn: signedInTo(gh), folder: listed?.folder ?? null })}
       />
       {sendBar}
       {menus}

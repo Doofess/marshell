@@ -45,4 +45,11 @@ describe("regionsApi", () => {
     expect(e).toBeInstanceOf(ApiError);
     expect((e as ApiError).message).toBe("It is paused.");
   });
+  it("answers nothing when every path was typed, and the skipped ones when some were left out (#467)", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(null, { status: 204 })));
+    expect(await pastePaths(ep, "t", ["C:\\a"])).toBeUndefined();
+    const skipped = [{ path: "\\\\nas\\x.txt", reason: "Ubuntu can't open a file on a network share." }];
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ skipped }), { status: 200 })));
+    expect(await pastePaths(ep, "t", ["C:\\a", "\\\\nas\\x.txt"])).toEqual({ skipped });
+  });
 });

@@ -61,6 +61,7 @@ fn spec(mode: &str) -> SpawnSpec {
         record: None,
         classify: None,
         initial_command: None,
+        nonce: None,
     }
 }
 
@@ -689,6 +690,10 @@ async fn send_fill_and_attachments_refuse_an_elevated_row() {
             serde_json::json!({ "text": "refused-fill", "wait": false }),
         ),
         (
+            "/v1/sessions/te/send",
+            serde_json::json!({ "text": "refused-send", "wait": false }),
+        ),
+        (
             "/v1/sessions/te/paste",
             serde_json::json!({ "attachment": "1.png", "text": "refused-paste" }),
         ),
@@ -707,6 +712,40 @@ async fn send_fill_and_attachments_refuse_an_elevated_row() {
     wait_for_screen(&session, "got:ok").await;
     assert!(!screen(&session).contains("refused"), "screen: {}", screen(&session));
     st.remove_session("te").unwrap().force_kill();
+}
+
+/// PLAN's elevated decision 8: the API refuses writes to an elevated row, `marshell send` included. That refusal comes
+/// before the delivery seam's answer (#464), so a Grok Build in front of an elevated row is refused, never copied to. The
+/// router is built outside a runtime, where it starts no foreground watcher to take the forged reading back.
+#[test]
+fn send_refuses_an_elevated_row_with_grok_in_front_rather_than_copying() {
+    let home = tempfile::tempdir().unwrap();
+    let st = state_in(home.path());
+    let app = router(st.clone());
+    let session = elevated_row(&st, "tg", "echo");
+    let generation = st.registry().generation("tg").unwrap();
+    st.registry().set_foreground(
+        "tg",
+        generation,
+        Some(marshell_protocol::api::Foreground {
+            program: "grok".into(),
+            command_line: None,
+            agent: Some("grok".into()),
+        }),
+    );
+    assert_eq!(st.registry().row("tg").unwrap().harness.as_deref(), Some("grok"));
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        for path in ["/v1/sessions/tg/send", "/v1/sessions/tg/fill", "/v1/sessions/tg/input"] {
+            for wait in [false, true] {
+                let body = serde_json::json!({ "text": "1", "wait": wait });
+                let (status, text) = send(&app, api("POST", path, Some(body))).await;
+                assert_eq!(status, StatusCode::CONFLICT, "{path}, wait {wait}: {text}");
+                assert!(text.contains(API_WRITE), "{path}, wait {wait}: {text}");
+            }
+        }
+    });
+    assert!(!screen(&session).contains("got:1"), "screen: {}", screen(&session));
+    st.remove_session("tg").unwrap().force_kill();
 }
 
 #[tokio::test]
@@ -1081,6 +1120,11 @@ async fn the_changed_routes_are_refused_without_the_bearer() {
         (
             "POST",
             "/v1/sessions/te/fill",
+            serde_json::json!({ "text": "x", "wait": false }),
+        ),
+        (
+            "POST",
+            "/v1/sessions/te/send",
             serde_json::json!({ "text": "x", "wait": false }),
         ),
         (

@@ -1,0 +1,1379 @@
+//! "Allow Marshell to Input" (ADR 0007, #411, #450): the one path on which Marshell types a line into a tab and runs it.
+//!
+//! Only Marshell's own window reaches it, through `Typist`, which the supervisor hands to the app shell in process: no
+//! route of the token-guarded API, nor the `marshell` CLI or the skill, which call those routes, comes here. The toggle
+//! is off by default and `PUT /v1/settings` can't change it (`server::settings::put`); `Typist::set_allow_input` can.
+//!
+//! A write goes ahead only when every one of these holds, and is refused otherwise:
+//! - the toggle is on and the feature is on the allow list (`ALLOW_LIST`);
+//! - the text is one line of printable text;
+//! - the terminal is a tab with a row (never the shell panel's), and isn't an administrator tab, paused, ended, held (a
+//!   permission request, a question or a harness's own prompt), or running a harness;
+//! - the shell is at its own attested prompt (#434's nonce): the last change of what it does was an attested A; no
+//!   process the shell started still runs but its own start, which only Git Bash's launcher has, pinned by its pid and
+//!   creation time, with the exact chain a launched harness's line leaves under it (`OwnStart`; the owner's
+//!   ruling 16: a lost C leaves a program run since at the prompt, and one left in the background, an `ssh.exe &` or a
+//!   `Start-Process -NoNewWindow` REPL, reads the same console input); no process its tree lost (its parent exited)
+//!   shares its console; and its processes can be read. In a WSL tab Windows sees only `wsl.exe`, so in place of the
+//!   tree the shell's own nonce-attested answer counts, with `wsl.exe` having no Windows child and nothing else on its
+//!   console (the owner's ruling 2 of 2026-12-11);
+//! - the shell's program file is one Marshell's integration loads into (`INTEGRATED_SHELLS`);
+//! - nothing went into the tab since the shell's latest attested prompt but focus reports and replies to its queries
+//!   (the owner's ruling 2 of 2026-12-12): a half-typed key no shell reports (a lone Esc, Ctrl+V, an open Ctrl+R
+//!   search) refuses, in every shell, until Ctrl+C or Enter brings a fresh prompt;
+//! - the shell's latest attested prompt offered Marshell's input keys, and the shell itself answers its query key
+//!   `ready` (#450, `Session::type_at_prompt`): its line is empty with the cursor at 0, the prompt is the primary one, it
+//!   is in no Vi command mode, pager, search or menu, and every key typed before the query was read first. cmd has no
+//!   keys, so it is refused.
+//!
+//! The line then goes in through the shell's own editor from the one-shot file under `MARSHELL_HOME/run/` (PowerShell:
+//! `PSConsoleReadLine::Insert`; bash: `READLINE_LINE`), and runs on Marshell's accept key, which runs only the line it
+//! armed, unchanged.
+//! The person's input is held for the whole write. Each write logs a line and pushes `TypedNotice` for the tab's notice.
+
+use super::AppState;
+use crate::pty::{InputRefusal, OwnStart, PromptReading, Session, Spent};
+use marshell_protocol::api::{InputFeature, LiveState, SessionInfo, SessionState, ShellFamily, TypedNotice};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+/// The features that may type, each by name (ADR 0007): a new one needs its own entry and the owner's word.
+/// The shell panel's `cd` was dropped by the owner on 2026-12-09.
+pub(crate) const ALLOW_LIST: &[InputFeature] = &[InputFeature::ResumeHarness];
+
+/// The longest line typed, in chars: a resume command or a `cd` with a long folder fits.
+const MAX_CHARS: usize = 4000;
+
+/// How long the shell has to answer each input key. A shell at its prompt answers in milliseconds, but a busy PC (a full
+/// test run measured it) or the first run of a PowerShell handler can take a second or more; one busy in a handler, or
+/// gone, doesn't answer, and the write is refused. The person's keys wait meanwhile.
+pub(crate) const ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Why Marshell didn't type. Each is a sentence the window can show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// "Allow Marshell to Input" is off.
+    Off,
+    /// The feature isn't on the allow list.
+    NotListed,
+    /// The text is empty, holds a control character or is too long.
+    Text,
+    NoTerminal,
+    Elevated,
+    Paused,
+    Ended,
+    /// A permission request, a question or a harness's own prompt waits on the person.
+    Held,
+    /// A harness runs in the tab.
+    Harness,
+    /// The shell isn't at its own attested prompt, or it ran something while Marshell asked.
+    NotAtPrompt,
+    /// The shell doesn't offer Marshell's input keys (#450): cmd, a program Marshell has no script for, or a shell whose
+    /// integration didn't load or lost its binding, with the reason it gave, if any.
+    NoInput(Option<String>),
+    /// Command Prompt has no input keys (the owner's ruling 4, 2026-12-10).
+    CommandPrompt,
+    /// zsh, fish and a WSL tab take no line yet: #450's later stages (the owner's ruling 3, 2026-12-10).
+    NotYet,
+    /// The tab started while "Allow Marshell to Input" was off, so its shell was given no file for Marshell's line.
+    StartedOff,
+    /// Text is on the shell's line.
+    Typed,
+    /// The person typed into the tab since its shell's last prompt (the owner's ruling 2 of 2026-12-12).
+    TypedSince,
+    /// Marshell's own line at this prompt hasn't finished: a second write would join it.
+    Pending,
+    /// The shell didn't answer an earlier write at this prompt, so its keys can't be trusted until its next prompt.
+    Unanswered,
+    /// Marshell's own line at this prompt didn't run (its insert or accept was refused, or its insert went unanswered),
+    /// and its keys can't be trusted until the shell's next prompt, which doesn't come on its own.
+    NotRun,
+    /// The shell answered that its line isn't ready, for this reason (`no-vicmd`, `no-nested`).
+    NotReady(String),
+    /// The shell didn't answer Marshell's key.
+    NoAnswer,
+    /// The shell didn't answer Marshell's accept key: the line may have run (the owner's ruling 5, 2026-12-10). The
+    /// write is still logged and its notice sent.
+    MayHaveRun,
+    /// The shell refused Marshell's accept key after its prompt was drawn again or a line ran since the insert, for a
+    /// reason that can't say where Marshell's line went: it may have run (review round 3, Minor 1). Logged and noticed
+    /// as `MayHaveRun` is.
+    PromptMoved,
+    /// Marshell couldn't write the file its line goes in.
+    File,
+    /// The shell's processes can't be read.
+    Unreadable,
+    /// A program the shell started since its prompt still runs.
+    Started,
+    /// An interactive `ssh` runs in the tab.
+    Ssh,
+    /// The tab is starting again.
+    Starting,
+    /// Resume (b) is for a live tab whose launched harness has exited.
+    NotLive,
+    /// Resume has no command for the tab: the core's own reason.
+    NoCommand(String),
+    /// Resume has no folder to type its line for (the owner's ruling 17): the harness never reported where it worked,
+    /// or that folder can't be gone to. The reason.
+    Folder(String),
+}
+
+impl Refusal {
+    /// The sentence the window shows.
+    pub fn text(&self) -> String {
+        match self {
+            Refusal::Off => "Allow Marshell to Input is off.".into(),
+            Refusal::NotListed => "Marshell doesn't type for this.".into(),
+            Refusal::Text => "Marshell types only one line of text.".into(),
+            Refusal::NoTerminal => "No such terminal.".into(),
+            Refusal::Elevated => "Marshell doesn't type into an administrator terminal.".into(),
+            Refusal::Paused => "The terminal is paused.".into(),
+            Refusal::Ended => "The terminal has ended.".into(),
+            Refusal::Held => "The terminal waits for your answer.".into(),
+            Refusal::Harness => "A harness runs in the terminal.".into(),
+            Refusal::NotAtPrompt => "The shell isn't at its prompt.".into(),
+            Refusal::NoInput(None) => "This shell doesn't offer Marshell a way to type its line.".into(),
+            Refusal::NoInput(Some(reason)) | Refusal::NotReady(reason) => reason_text(reason),
+            Refusal::CommandPrompt => {
+                "Command Prompt has no safe way to take Marshell's line, so Marshell doesn't type there.".into()
+            }
+            Refusal::NotYet => "Marshell can't type into zsh, fish or a WSL tab yet, only into PowerShell and bash.".into(),
+            Refusal::StartedOff => {
+                "This tab started before Allow Marshell to Input was on. Restart it to let Marshell type.".into()
+            }
+            Refusal::Typed => "Text typed in the terminal hasn't run yet.".into(),
+            Refusal::TypedSince => {
+                "You've typed in this tab since its prompt. Press Ctrl+C for a fresh prompt, then try again.".into()
+            }
+            Refusal::Pending => {
+                "Marshell's line at this prompt hasn't finished. Wait for the shell's next prompt, then try again."
+                    .into()
+            }
+            Refusal::Unanswered => {
+                "The shell didn't answer Marshell at this prompt. Press Enter in the tab for a new prompt, then try again."
+                    .into()
+            }
+            Refusal::NotRun => {
+                "Marshell's line didn't run at this prompt. Press Enter in the tab for a new prompt, then try again."
+                    .into()
+            }
+            Refusal::NoAnswer =>"The shell didn't answer.".into(),
+            Refusal::MayHaveRun => "The shell didn't answer; the line may have run.".into(),
+            Refusal::PromptMoved => "The shell's prompt changed before it answered; the line may have run.".into(),
+            Refusal::File => "Marshell couldn't write its line for the shell.".into(),
+            Refusal::Unreadable => "Marshell can't tell what runs in the terminal.".into(),
+            Refusal::Started => "A program runs in the terminal.".into(),
+            Refusal::Ssh => "An ssh runs in the terminal.".into(),
+            Refusal::Starting => "It is already starting.".into(),
+            Refusal::NotLive => "Its harness still runs, or its shell has ended.".into(),
+            Refusal::NoCommand(reason) | Refusal::Folder(reason) => reason.clone(),
+        }
+    }
+
+    /// The refusal for the shell's own answer, or its lack of one (`Session::type_at_prompt`).
+    fn from_input(refusal: InputRefusal) -> Refusal {
+        match refusal {
+            InputRefusal::NotOffered(why) => Refusal::NoInput(why),
+            InputRefusal::NoFile => Refusal::StartedOff,
+            InputRefusal::Spent(Spent::Unanswered) => Refusal::Unanswered,
+            InputRefusal::Spent(Spent::Used) => Refusal::Pending,
+            InputRefusal::Spent(Spent::NotRun) => Refusal::NotRun,
+            InputRefusal::Answer(state) if state == "no-buffer" => Refusal::Typed,
+            InputRefusal::Answer(state) => Refusal::NotReady(state),
+            InputRefusal::Timeout => Refusal::NoAnswer,
+            InputRefusal::AcceptUnanswered => Refusal::MayHaveRun,
+            InputRefusal::AcceptMoved(_) => Refusal::PromptMoved,
+            InputRefusal::Moved => Refusal::NotAtPrompt,
+            InputRefusal::Write(_) => Refusal::File,
+            InputRefusal::TypedSince => Refusal::TypedSince,
+        }
+    }
+}
+
+/// The sentence for a reason the shell gave, in its property (`MarshellInputWhy`) or its answer (`no-<reason>`).
+fn reason_text(reason: &str) -> String {
+    match reason {
+        "no-buffer" => "Text typed in the terminal hasn't run yet.".into(),
+        "no-cont" => "The shell waits for the rest of a command.".into(),
+        "no-vicmd" => "The shell is in Vi command mode.".into(),
+        "no-nested" => "The shell is at a nested prompt.".into(),
+        "no-pushed" => "The shell is in a remote session.".into(),
+        "no-defaults" => "Your PowerShell sets default parameters for Set-Location.".into(),
+        "no-language" => "PowerShell runs in Constrained Language mode.".into(),
+        "no-psreadline" => "PSReadLine isn't loaded in this PowerShell.".into(),
+        "no-readline" => "Something replaced the shell's line editor.".into(),
+        "no-bind" => "Marshell's keys couldn't be bound in this shell.".into(),
+        "no-bash3" => "This bash is older than 4.0, which has no way to take Marshell's line.".into(),
+        "no-oldbash" => "This bash is older than 5.1, the oldest bash Marshell types into.".into(),
+        "no-promptvars" => "This bash has promptvars off, so Marshell can't tell a continuation line.".into(),
+        "no-shadow" => "Your shell defines a function named builtin or cd.".into(),
+        "no-cdspell" => "Your bash has cdspell on, which may change the folder Marshell goes to.".into(),
+        "no-histchars" => "Your bash changed its history characters, so Marshell's quoting may not hold.".into(),
+        "no-pending" => "Input is waiting in the tab.".into(),
+        "no-zle" => "This zsh has no line editor running.".into(),
+        "no-error" => "Marshell's key handler failed in the shell.".into(),
+        "no-taken" => {
+            "Your shell binds one of Ctrl+Shift+F9 to F12 (or a key Marshell uses with them) itself, and Marshell \
+             needs those keys to type. Marshell leaves your keys as they are."
+                .into()
+        }
+        "no-file" => "The shell couldn't read Marshell's line.".into(),
+        "no-armed" => "The shell lost Marshell's line before it could run it.".into(),
+        "no-changed" => {
+            "Marshell's line changed in the shell before it ran, so Marshell took it out and didn't run it.".into()
+        }
+        "no-text" => "The shell refused Marshell's line: it isn't one line of text.".into(),
+        other => format!("The shell can't take Marshell's line now ({other})."),
+    }
+}
+
+/// The toggle, the allow list and the text: what no tab can change.
+fn check_request(on: bool, feature: InputFeature, line: &str) -> Result<(), Refusal> {
+    if !on {
+        return Err(Refusal::Off);
+    }
+    if !ALLOW_LIST.contains(&feature) {
+        return Err(Refusal::NotListed);
+    }
+    if line.trim().is_empty() || super::fill::has_control(line) || line.chars().count() > MAX_CHARS {
+        return Err(Refusal::Text);
+    }
+    Ok(())
+}
+
+/// What Marshell knows of the tab: its row and whether something waits on the person (`held`). A terminal with no row
+/// (the shell panel's) is refused: the panel's `cd`, its only user, was dropped by the owner on 2026-12-09, and every
+/// check below needs the row.
+fn check_tab(elevated: bool, row: Option<&SessionInfo>, harness_running: bool, held: bool) -> Result<(), Refusal> {
+    let Some(row) = row else {
+        return Err(Refusal::NoTerminal);
+    };
+    if elevated {
+        return Err(Refusal::Elevated);
+    }
+    if row.state != SessionState::Running {
+        return Err(Refusal::Ended);
+    }
+    if row.paused {
+        return Err(Refusal::Paused);
+    }
+    if held {
+        return Err(Refusal::Held);
+    }
+    if harness_running || row.harness.is_some() {
+        return Err(Refusal::Harness);
+    }
+    Ok(())
+}
+
+/// Whether something in the tab waits on the person, where typing would answer it: a permission request Marshell
+/// holds, a harness's own prompt its status line reported (`Registry::agent_prompt_showing`), or a pending permission
+/// or question on the row's live status.
+fn held(st: &AppState, tab: &str, row: Option<&SessionInfo>) -> bool {
+    st.holds().has_tab(tab)
+        || st.registry().agent_prompt_showing(tab)
+        || row
+            .and_then(|row| row.live.as_ref())
+            .is_some_and(|live| matches!(live.state, LiveState::NeedsPermission | LiveState::NeedsQuestion))
+}
+
+/// One process of the shell's tree, as the check reads it.
+#[derive(Clone)]
+pub(crate) struct Process {
+    pub pid: u32,
+    /// The process that started it.
+    pub parent: u32,
+    /// Its program, as `detect::program_name` names it.
+    pub program: String,
+    pub started: Option<SystemTime>,
+}
+
+/// The shell's tree, as the check reads it (`Session::shell_tree`).
+pub(crate) struct Tree {
+    /// The shell's own process.
+    pub root: u32,
+    /// The shell's program, as `detect::program_name` names it.
+    pub root_program: String,
+    /// Every process the shell started and those started.
+    pub processes: Vec<Process>,
+    /// How many other processes share the shell's console (`ShellTree::others_on_console`), `None` when that can't be
+    /// told.
+    pub others_on_console: Option<usize>,
+}
+
+/// Whether `process` is the shell's own start (`OwnStart`): a direct child of the shell with the pid and the creation
+/// time the core pinned at the shell's first attested mark, or a step of the chain a launched harness's line left
+/// under it (`OwnStart::leftover`, the owner's ruling 1 of 2026-12-11), each under the step before. A pid reused since,
+/// or a process whose creation time can't be read, is not it; nor is anything where nothing was pinned.
+fn is_own_start(process: &Process, tree: &Tree, own: Option<OwnStart>) -> bool {
+    let Some(own) = own else {
+        return false;
+    };
+    let mut chain = vec![(tree.root, own.pid, own.started)];
+    if let Some([(launcher, launcher_started), (shell, shell_started)]) = own.leftover {
+        chain.push((own.pid, launcher, launcher_started));
+        chain.push((launcher, shell, shell_started));
+    }
+    chain.iter().any(|&(parent, pid, started)| {
+        process.pid == pid && process.parent == parent && process.started == Some(started)
+    })
+}
+
+/// The shells whose program file may run a tab Marshell types into, by the name `detect::program_name` gives it: the
+/// ones Marshell's integration loads into (`shell::kind`), Git Bash's and MSYS2's `bash.exe` among them. An allow-list:
+/// any other program is refused. cmd is not here: it has no input keys (#450). `sh` has no script of Marshell's, so it
+/// never reaches an attested prompt.
+pub(crate) const INTEGRATED_SHELLS: &[&str] = &["pwsh", "powershell", "bash", "zsh", "fish"];
+
+/// The shell's own checks, on what `Session::type_at_prompt` read under its lock, before it sends any key. `shells`:
+/// the program names a shell may run as (`INTEGRATED_SHELLS`). `tree`: the shell's tree, `None` when it can't be read
+/// whole. `interactive_ssh(process)`: whether it is an `ssh` that opens a remote shell, `None` when that can't be told.
+fn check_shell(
+    reading: &PromptReading,
+    shells: &[&str],
+    tree: Option<&Tree>,
+    interactive_ssh: &dyn Fn(&Process) -> Option<bool>,
+) -> Result<(), Refusal> {
+    if reading.exited {
+        return Err(Refusal::Ended);
+    }
+    if reading.frozen {
+        return Err(Refusal::Paused);
+    }
+    if !reading.at_prompt {
+        return Err(Refusal::NotAtPrompt);
+    }
+    let Some(tree) = tree else {
+        return Err(Refusal::Unreadable);
+    };
+    // Windows sees a WSL tab's `wsl.exe`, never the Linux programs behind it. The owner's ruling 2 of 2026-12-11: in
+    // place of the tree's check, the shell's own nonce-attested answer at its prompt, which only Marshell's script there
+    // gives (`Session::type_at_prompt`), and `wsl.exe` with no Windows child (a program the distro started through
+    // interop) and nothing else on its console.
+    if reading.wsl {
+        if tree.root_program != "wsl" || tree.others_on_console != Some(0) {
+            return Err(Refusal::Unreadable);
+        }
+        if !tree.processes.is_empty() {
+            return Err(Refusal::Started);
+        }
+        return Ok(());
+    }
+    // The shell's own program file: only a shell of the integration's passes.
+    if tree.root_program.is_empty() {
+        return Err(Refusal::Unreadable);
+    }
+    if tree.root_program == "cmd" {
+        return Err(Refusal::CommandPrompt);
+    }
+    if !shells.contains(&tree.root_program.as_str()) {
+        return Err(Refusal::NoInput(None));
+    }
+    // A process on the shell's console that the tree lost (its parent exited) reads the same input, and what it is
+    // and when it started can't be placed: any refuses, and so does a console that can't be told.
+    if tree.others_on_console != Some(0) {
+        return Err(Refusal::Unreadable);
+    }
+    // An ssh first, for the sentence: it is the case a person most likely meets.
+    if tree.processes.iter().any(|p| interactive_ssh(p) != Some(false)) {
+        return Err(Refusal::Ssh);
+    }
+    // The owner's ruling 16 (2026-12-09): any program the shell started that still runs refuses, however long before the
+    // prompt it started, but the shell's own start.
+    if tree.processes.iter().any(|p| !is_own_start(p, tree, reading.own_start)) {
+        return Err(Refusal::Started);
+    }
+    Ok(())
+}
+
+/// Whether `process` is an `ssh` (`is_ssh` names its program), or a `wsl.exe` that runs one, that opens a remote shell
+/// (`ssh::first_ssh`), read from its command line (`argv`). `None` for one whose command line can't be read, and for a
+/// `wsl.exe` whose own command line isn't one: what it runs in the distro (`bash -c 'ssh box'`) Windows can't see.
+fn interactive_ssh(
+    process: &Process,
+    is_ssh: &dyn Fn(&str) -> bool,
+    argv: &dyn Fn(u32) -> Option<Vec<String>>,
+) -> Option<bool> {
+    let wsl = process.program == "wsl";
+    if !is_ssh(&process.program) && !wsl {
+        return Some(false);
+    }
+    let words = argv(process.pid)?;
+    let chain = [(process.pid, process.program.clone())];
+    // Any console: one in another window reads input of its own, but the check needs no exception to fail closed.
+    let ssh = crate::ssh::first_ssh(&chain, is_ssh, &|_| true, |_| Some(words.clone())).is_some();
+    match (ssh, wsl) {
+        (false, true) => None,
+        _ => Some(ssh),
+    }
+}
+
+/// Types `line` into `tab` and runs it for `feature`, if every check holds (the module's list). Blocking: it reads the
+/// process list and command lines, and waits for the shell's answers. Resume (b) comes here (`Typist::resume_live`); the
+/// window reaches it only through `Typist`.
+pub(crate) fn type_line(st: &AppState, tab: &str, feature: InputFeature, line: &str) -> Result<(), Refusal> {
+    let on = crate::settings::allows_input(&st.0.settings.lock().unwrap());
+    check_request(on, feature, line)?;
+    let session = st.session(tab).ok_or(Refusal::NoTerminal)?;
+    let registry = st.registry();
+    let row = registry.row(tab);
+    check_tab(
+        session.is_elevated(),
+        row.as_ref(),
+        registry.harness_running(tab) == Some(true),
+        held(st, tab, row.as_ref()),
+    )?;
+    let result = write(st, &session, line);
+    match &result {
+        Ok(()) => tracing::info!(
+            tab,
+            ?feature,
+            "Marshell typed a line and ran it (Allow Marshell to Input)"
+        ),
+        // The owner's ruling 5 (2026-12-10): the accept key went and got no answer, so the line may have run. It is
+        // logged and its notice sent all the same, so a line that ran is never invisible (ADR 0007, "Always visible").
+        Err(Refusal::MayHaveRun) => tracing::info!(
+            tab,
+            ?feature,
+            "Marshell typed a line; the shell didn't answer its accept key, so the line may have run (Allow Marshell to \
+             Input)"
+        ),
+        // Review round 3, Minor 1: the same for an accept refused after the prompt moved.
+        Err(Refusal::PromptMoved) => tracing::info!(
+            tab,
+            ?feature,
+            "Marshell typed a line; the shell's prompt changed before it answered its accept key, so the line may have \
+             run (Allow Marshell to Input)"
+        ),
+        Err(_) => return result,
+    }
+    // No window listening is no error: the write is done and logged.
+    let _ = st.0.typed.send(TypedNotice {
+        tab_id: tab.to_string(),
+        feature,
+        line: line.to_string(),
+    });
+    result
+}
+
+/// The shell's checks and the write, through the shell's input keys (`Session::type_at_prompt`).
+fn write(st: &AppState, session: &Session, line: &str) -> Result<(), Refusal> {
+    let ssh_program = st.0.ssh_program.clone();
+    let is_ssh = move |name: &str| name == ssh_program;
+    // A test's stand-in shell joins the list by its own name, never a real shell's (`AppState::with_test_shell`).
+    let mut shells = INTEGRATED_SHELLS.to_vec();
+    shells.extend(st.0.test_shell.as_deref());
+    session.type_at_prompt(
+        |reading| {
+            let program = crate::profiles::detect::program_name;
+            let tree = session.pid().zip(session.shell_tree()).map(|(root, tree)| Tree {
+                root,
+                root_program: program(&tree.root_exe),
+                processes: tree
+                    .processes
+                    .into_iter()
+                    .map(|p| Process {
+                        pid: p.pid,
+                        parent: p.parent,
+                        program: program(&p.exe),
+                        started: p.started,
+                    })
+                    .collect(),
+                others_on_console: tree.others_on_console,
+            });
+            check_shell(reading, &shells, tree.as_ref(), &|p| {
+                interactive_ssh(p, &is_ssh, &crate::pty::process_argv)
+            })
+        },
+        Refusal::from_input,
+        line,
+        st.0.answer_timeout,
+    )
+}
+
+/// Marshell's own window's door to typing (ADR 0007). The supervisor hands it to the app shell, which reaches it in
+/// process; no route of the token-guarded API does.
+pub struct Typist(AppState);
+
+impl Typist {
+    pub(crate) fn new(state: AppState) -> Self {
+        Self(state)
+    }
+
+    /// Turns "Allow Marshell to Input" on or off, and saves it with the settings. Blocking: it writes the file.
+    pub fn set_allow_input(&self, on: bool) -> Result<(), String> {
+        let st = &self.0;
+        // Held from before the file is written until the copy in memory is replaced, as `PUT /v1/settings` holds it.
+        let mut current = st.0.settings.lock().unwrap();
+        let mut next = current.clone();
+        next.allow_input = on.then_some(true);
+        crate::settings::save(&st.0.home, &next).map_err(|e| format!("{e:#}"))?;
+        *current = next;
+        tracing::info!(on, "Allow Marshell to Input changed in Marshell's window");
+        Ok(())
+    }
+
+    /// Resume (b) on a live tab whose launched harness has exited: types the command "Copy resume command" builds at
+    /// the shell's prompt. `Refusal::Off` when the toggle is off: the window then restarts the tab as before.
+    pub async fn resume_live(&self, tab: &str) -> Result<(), Refusal> {
+        let st = self.0.clone();
+        if !crate::settings::allows_input(&st.0.settings.lock().unwrap()) {
+            return Err(Refusal::Off);
+        }
+        let info = st.registry().row(tab).ok_or(Refusal::NoTerminal)?;
+        if info.state != SessionState::Running || st.registry().harness_running(tab) != Some(false) {
+            return Err(Refusal::NotLive);
+        }
+        // A Restart or a Resume that starts the tab meanwhile would put a new process under the line.
+        let _claim = st.claim_start(tab).ok_or(Refusal::Starting)?;
+        let line = resume_line(&st, &info).await?;
+        let tab = tab.to_string();
+        tokio::task::spawn_blocking(move || type_line(&st, &tab, InputFeature::ResumeHarness, &line))
+            .await
+            .map_err(|e| Refusal::NoCommand(e.to_string()))?
+    }
+}
+
+/// Why Resume (b) has no folder when the harness never reported one.
+const NO_HARNESS_DIR: &str = "Its harness never said which folder it worked in, so Marshell can't tell where its \
+                              conversation is.";
+
+/// The line Resume (b) types for the tab's conversation (`resume_live`): in the folder the tab's harness last reported,
+/// where its conversation lives (the owner's ruling 17), never the launch folder. Refused when the harness never reported
+/// one, or when that folder is gone or can't be gone to (the side pane's guard, `folder_refusal`): never another folder.
+pub(super) async fn resume_line(st: &AppState, info: &SessionInfo) -> Result<String, Refusal> {
+    let dir = info
+        .agent
+        .as_deref()
+        .and_then(|agent| st.registry().harness_dir(&info.tab_id, agent))
+        .ok_or_else(|| Refusal::Folder(NO_HARNESS_DIR.into()))?;
+    // The folder came from a hook: it goes through the side pane's guard before a line goes to it.
+    if let Some(reason) = super::history::folder_refusal(st, Some(&info.profile_id), &dir, "Resume").await {
+        return Err(Refusal::Folder(reason));
+    }
+    let (family, command) = {
+        let doc = st.0.profiles.lock().unwrap();
+        doc.profiles
+            .iter()
+            .find(|p| p.id == info.profile_id)
+            .map(|p| (p.family, p.command.first().cloned()))
+    }
+    .ok_or(Refusal::NoInput(None))?;
+    // Review Minor 2: a shell Marshell can't type into says so (rulings 3 and 4) before the harness's program is looked
+    // up, so its refusal is never "isn't on PATH", which would say a PATH fix lets Marshell type.
+    let shell = line_shell(family, command.as_deref())?;
+    let (st, info) = (st.clone(), info.clone());
+    tokio::task::spawn_blocking(move || {
+        let (word, words) = super::outside::tab_resume_words(&st, &info).map_err(Refusal::NoCommand)?;
+        let program = absolute_program(&word)?;
+        Ok(typed_line(shell, &dir, &program, &words))
+    })
+    .await
+    .map_err(|e| Refusal::NoCommand(e.to_string()))?
+}
+
+/// The harness's program by its absolute path (#450): a word that is a path already, or the file the word runs from on
+/// the PATH a tab's program is looked up on (`detect::tab_path`), so no function or alias of that name runs instead.
+fn absolute_program(word: &str) -> Result<PathBuf, Refusal> {
+    let path = Path::new(word);
+    if path.is_absolute() {
+        return Ok(path.to_path_buf());
+    }
+    let search = crate::profiles::detect::tab_path().or_else(|| std::env::var_os("PATH"));
+    search
+        .and_then(|search| crate::profiles::detect::command_path_in(&search, word))
+        .filter(|found| found.is_absolute())
+        .ok_or_else(|| Refusal::NoCommand(format!("{word} isn't on PATH.")))
+}
+
+/// The shells Resume (b) has a line for (#450), each quoted its own way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineShell {
+    PowerShell,
+    /// bash on this PC: Git Bash's, or MSYS2's.
+    Bash,
+}
+
+/// The shell a profile of `family` that runs `command` takes Marshell's line in, or why it takes none, in its own words:
+/// Command Prompt never gets one (the owner's ruling 4), and zsh, fish and a WSL tab not until #450's later stages
+/// (ruling 3), whose bash is behind `wsl.exe`, where Windows can't read what it runs.
+pub(crate) fn line_shell(family: ShellFamily, command: Option<&str>) -> Result<LineShell, Refusal> {
+    match family {
+        ShellFamily::PowerShell => Ok(LineShell::PowerShell),
+        ShellFamily::Cmd => Err(Refusal::CommandPrompt),
+        ShellFamily::Wsl => Err(Refusal::NotYet),
+        ShellFamily::Posix => match command.map(crate::profiles::detect::program_name).as_deref() {
+            Some("bash") => Ok(LineShell::Bash),
+            _ => Err(Refusal::NotYet),
+        },
+    }
+}
+
+/// The line Resume (b) types (#450's quoting): it goes to `dir`, stopping there if it can't, then runs `program` by its
+/// absolute path with `words`, every one single-quoted, so no function or alias of a word's name runs instead.
+/// - PowerShell: `Set-Location` is module-qualified, `-ErrorAction Stop` ends the line when the folder is gone, and `&`
+///   runs the path.
+/// - bash: `\builtin cd --` (no alias expands after a backslash, and `builtin` skips a `cd` function), `&&`, then
+///   `\builtin command` with the path, which skips a function named like it. `'\''` quotes a `'`, and single quotes keep
+///   `!` from history expansion (the shell refuses where `histchars` changed). On Windows the paths take forward
+///   slashes: Git Bash reads `C:/x` as the Windows path it is, and a name with a `/` runs as a path, never from PATH.
+pub(crate) fn typed_line(shell: LineShell, dir: &str, program: &Path, words: &[String]) -> String {
+    use crate::profiles::detect::{posix_quote, powershell_quote};
+    let program = program.to_string_lossy();
+    let (mut line, quote): (String, fn(&str) -> String) = match shell {
+        LineShell::PowerShell => (
+            format!(
+                "Microsoft.PowerShell.Management\\Set-Location -LiteralPath {} -ErrorAction Stop; & {}",
+                powershell_quote(dir),
+                powershell_quote(&program)
+            ),
+            powershell_quote,
+        ),
+        LineShell::Bash => {
+            let path = |p: &str| {
+                if cfg!(windows) {
+                    p.replace('\\', "/")
+                } else {
+                    p.to_string()
+                }
+            };
+            (
+                format!(
+                    "\\builtin cd -- {} && \\builtin command {}",
+                    posix_quote(&path(dir)),
+                    posix_quote(&path(&program))
+                ),
+                posix_quote,
+            )
+        }
+    };
+    for word in words {
+        line.push(' ');
+        line.push_str(&quote(word));
+    }
+    line
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LINE: &str = "claude --resume 0123";
+
+    fn at(secs: u64) -> SystemTime {
+        SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000 + secs)
+    }
+
+    fn reading(at_prompt: bool) -> PromptReading {
+        PromptReading {
+            at_prompt,
+            own_start: None,
+            exited: false,
+            frozen: false,
+            wsl: false,
+        }
+    }
+
+    /// The shell's own process in these tests.
+    const ROOT: u32 = 1;
+
+    /// A child of the shell (`ROOT`).
+    fn process(pid: u32, program: &str, started: Option<SystemTime>) -> Process {
+        Process {
+            pid,
+            parent: ROOT,
+            program: program.into(),
+            started,
+        }
+    }
+
+    /// A pwsh shell whose tree is `processes`.
+    fn shell_of(processes: &[Process]) -> Tree {
+        Tree {
+            root: ROOT,
+            root_program: "pwsh".into(),
+            processes: processes.to_vec(),
+            others_on_console: Some(0),
+        }
+    }
+
+    fn check_shell(
+        reading: &PromptReading,
+        tree: Option<&Tree>,
+        interactive_ssh: &dyn Fn(&Process) -> Option<bool>,
+    ) -> Result<(), Refusal> {
+        super::check_shell(reading, INTEGRATED_SHELLS, tree, interactive_ssh)
+    }
+
+    fn no_ssh(_: &Process) -> Option<bool> {
+        Some(false)
+    }
+
+    fn row(state: SessionState) -> SessionInfo {
+        SessionInfo {
+            tab_id: "t".into(),
+            name: "pwsh".into(),
+            agent: None,
+            harness: None,
+            profile_id: "p".into(),
+            cwd: "C:/x".into(),
+            current_dir: None,
+            ssh: None,
+            project: "C:/x".into(),
+            subfolder: String::new(),
+            mode: None,
+            state,
+            command: marshell_protocol::api::CommandState::Unknown,
+            paused: false,
+            foreground: None,
+            live: None,
+            activity: None,
+            status_note: None,
+            muted: false,
+            elevated: false,
+            attention: None,
+            stuck: None,
+            preset: None,
+            ports: Vec::new(),
+            script: None,
+            setup: None,
+            references: None,
+            turns: Default::default(),
+        }
+    }
+
+    /// The owner dropped the shell panel's `cd` on 2026-12-09: Resume alone types.
+    #[test]
+    fn the_allow_list_holds_resume_alone() {
+        assert_eq!(ALLOW_LIST, [InputFeature::ResumeHarness]);
+        for feature in ALLOW_LIST {
+            assert_eq!(check_request(true, *feature, LINE), Ok(()));
+        }
+    }
+
+    #[test]
+    fn nothing_is_typed_with_the_toggle_off() {
+        for feature in ALLOW_LIST {
+            assert_eq!(check_request(false, *feature, LINE), Err(Refusal::Off));
+        }
+    }
+
+    /// The text can't press a key of its own: no line break, no Escape, no C1.
+    #[test]
+    fn only_one_line_of_printable_text_is_typed() {
+        for text in [
+            "",
+            "  ",
+            "a\rb",
+            "a\nb",
+            "a\x1b[201~b",
+            "a\u{9b}b",
+            "a\tb",
+            &"x".repeat(MAX_CHARS + 1),
+        ] {
+            assert_eq!(
+                check_request(true, InputFeature::ResumeHarness, text),
+                Err(Refusal::Text),
+                "{text:?}"
+            );
+        }
+        assert_eq!(check_request(true, InputFeature::ResumeHarness, "cd 'C:\\a b'"), Ok(()));
+    }
+
+    /// Fix round 2, finding 5 of #411: a terminal off the list (the shell panel's) was typed into only for the panel's
+    /// `cd`, which the owner dropped. Resume types into a tab, so one with no row is no terminal to type into.
+    #[test]
+    fn a_tab_with_no_row_is_refused() {
+        for (elevated, harness, held) in [(false, false, false), (true, true, true)] {
+            assert_eq!(
+                check_tab(elevated, None, harness, held),
+                Err(Refusal::NoTerminal),
+                "{elevated} {harness} {held}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_administrator_tab_is_refused() {
+        assert_eq!(
+            check_tab(true, Some(&row(SessionState::Running)), false, false),
+            Err(Refusal::Elevated)
+        );
+    }
+
+    #[test]
+    fn a_held_tab_is_refused() {
+        assert_eq!(
+            check_tab(false, Some(&row(SessionState::Running)), false, true),
+            Err(Refusal::Held)
+        );
+    }
+
+    #[test]
+    fn a_tab_running_a_harness_is_refused() {
+        assert_eq!(
+            check_tab(false, Some(&row(SessionState::Running)), true, false),
+            Err(Refusal::Harness)
+        );
+        let mut typed = row(SessionState::Running);
+        typed.harness = Some("claude".into());
+        assert_eq!(check_tab(false, Some(&typed), false, false), Err(Refusal::Harness));
+    }
+
+    #[test]
+    fn a_paused_or_ended_tab_is_refused() {
+        let mut paused = row(SessionState::Running);
+        paused.paused = true;
+        assert_eq!(check_tab(false, Some(&paused), false, false), Err(Refusal::Paused));
+        assert_eq!(
+            check_tab(false, Some(&row(SessionState::Ended)), false, false),
+            Err(Refusal::Ended)
+        );
+        let frozen = PromptReading {
+            frozen: true,
+            ..reading(true)
+        };
+        assert_eq!(
+            check_shell(&frozen, Some(&shell_of(&[])), &no_ssh),
+            Err(Refusal::Paused)
+        );
+        let exited = PromptReading {
+            exited: true,
+            ..reading(true)
+        };
+        assert_eq!(check_shell(&exited, Some(&shell_of(&[])), &no_ssh), Err(Refusal::Ended));
+    }
+
+    #[test]
+    fn a_plain_shell_at_its_attested_prompt_passes_the_checks() {
+        assert_eq!(
+            check_tab(false, Some(&row(SessionState::Running)), false, false),
+            Ok(())
+        );
+        assert_eq!(check_shell(&reading(true), Some(&shell_of(&[])), &no_ssh), Ok(()));
+    }
+
+    /// The owner's ruling 16 (2026-12-09): any program the shell started that still runs refuses, however long before
+    /// the prompt: a GUI app, a REPL or a harness left in the background, and one whose start can't be read.
+    #[test]
+    fn any_program_the_shell_started_that_still_runs_is_refused() {
+        for (program, started) in [
+            ("notepad", Some(at(1))),
+            ("python", Some(at(1))),
+            ("claude", Some(at(1))),
+            ("python", None),
+        ] {
+            let tree = [process(7, program, started)];
+            assert_eq!(
+                check_shell(&reading(true), Some(&shell_of(&tree)), &no_ssh),
+                Err(Refusal::Started),
+                "{program}"
+            );
+        }
+    }
+
+    /// The reading has a prompt only when the last state change was an attested A.
+    #[test]
+    fn a_shell_that_isnt_at_its_attested_prompt_is_refused() {
+        assert_eq!(
+            check_shell(&reading(false), Some(&shell_of(&[])), &no_ssh),
+            Err(Refusal::NotAtPrompt)
+        );
+    }
+
+    /// The shell's program file must be one Marshell's integration loads into; any other is refused (cmd, which has no
+    /// input keys, a shell with no script of Marshell's, a link whose target reports another name). PowerShell passes now
+    /// (#450): its readiness comes from its own answer, never from a bracketed paste.
+    #[test]
+    fn a_program_file_that_isnt_an_integrated_shell_is_refused() {
+        let prompt = reading(true);
+        // cmd is refused as itself (`a_command_prompt_tab_is_refused_as_command_prompt`).
+        for program in ["nu", "elvish", "xonsh", "pwsh-preview", "fake-agent"] {
+            let tree = Tree {
+                root_program: program.into(),
+                ..shell_of(&[])
+            };
+            assert_eq!(
+                check_shell(&prompt, Some(&tree), &no_ssh),
+                Err(Refusal::NoInput(None)),
+                "{program}"
+            );
+        }
+        for program in ["pwsh", "powershell", "bash", "zsh", "fish"] {
+            let tree = Tree {
+                root_program: program.into(),
+                ..shell_of(&[])
+            };
+            assert_eq!(check_shell(&prompt, Some(&tree), &no_ssh), Ok(()), "{program}");
+        }
+        let unnamed = Tree {
+            root_program: String::new(),
+            ..shell_of(&[])
+        };
+        assert_eq!(check_shell(&prompt, Some(&unnamed), &no_ssh), Err(Refusal::Unreadable));
+    }
+
+    /// #450, the lead's note on #411's final review: the shell's own start (Git Bash's real `usr\bin\bash.exe`, started by
+    /// its launcher) is the process the core pinned at the shell's first attested mark, by its pid and creation time
+    /// together. Nothing else passes for it, whatever its name or its start time: a reused pid with another creation time,
+    /// a process with the pinned creation time and another pid, the pinned pair under another parent, and anything where
+    /// nothing was pinned. No clock is compared, so a clock set since changes nothing.
+    #[test]
+    fn only_the_pinned_pid_and_creation_time_is_the_shells_own_start() {
+        let own = OwnStart {
+            pid: 8,
+            started: at(10),
+            leftover: None,
+        };
+        let pinned = PromptReading {
+            own_start: Some(own),
+            ..reading(true)
+        };
+        let bash = |processes: &[Process]| Tree {
+            root_program: "bash".into(),
+            ..shell_of(processes)
+        };
+        let real = process(8, "bash", Some(at(10)));
+        assert_eq!(
+            check_shell(&pinned, Some(&bash(std::slice::from_ref(&real))), &no_ssh),
+            Ok(())
+        );
+        let refused = [
+            // The pid reused by a program started since.
+            process(8, "bash", Some(at(11))),
+            process(8, "bash", Some(at(9))),
+            process(8, "bash", None),
+            // Another process carrying the same creation time.
+            process(9, "bash", Some(at(10))),
+            // The pinned pair, but not the shell's own child.
+            Process {
+                parent: 5,
+                ..real.clone()
+            },
+        ];
+        for p in refused {
+            let (pid, started, parent) = (p.pid, p.started, p.parent);
+            assert_eq!(
+                check_shell(&pinned, Some(&bash(&[p])), &no_ssh),
+                Err(Refusal::Started),
+                "{pid} {started:?} {parent}"
+            );
+        }
+        // The own start and a second program: the second refuses.
+        assert_eq!(
+            check_shell(
+                &pinned,
+                Some(&bash(&[real.clone(), process(9, "python", Some(at(12)))])),
+                &no_ssh
+            ),
+            Err(Refusal::Started)
+        );
+        // Nothing pinned: nothing is exempt.
+        assert_eq!(
+            check_shell(&reading(true), Some(&bash(&[real])), &no_ssh),
+            Err(Refusal::Started)
+        );
+    }
+
+    /// The owner's ruling 1 of 2026-12-11: the Git Bash a launched harness left passes as the chain pinned below its own
+    /// start (`OwnStart::leftover`), each step by pid, creation time and the parent before it, and nothing else does: a
+    /// program the shell at the prompt started, a step whose pid was reused, or a step under another parent.
+    #[test]
+    fn git_bashs_leftover_chain_passes_only_as_pinned() {
+        let pinned = PromptReading {
+            own_start: Some(OwnStart {
+                pid: 8,
+                started: at(10),
+                leftover: Some([(9, at(11)), (10, at(12))]),
+            }),
+            ..reading(true)
+        };
+        let step = |pid, parent, started| Process {
+            parent,
+            ..process(pid, "bash", Some(at(started)))
+        };
+        let chain = [step(8, 1, 10), step(9, 8, 11), step(10, 9, 12)];
+        let tree = |processes: &[Process]| Tree {
+            root_program: "bash".into(),
+            ..shell_of(processes)
+        };
+        assert_eq!(check_shell(&pinned, Some(&tree(&chain)), &no_ssh), Ok(()));
+        let mut started = chain.to_vec();
+        started.push(Process {
+            parent: 10,
+            ..process(11, "python", Some(at(13)))
+        });
+        let mut reused = chain.to_vec();
+        reused[2].started = Some(at(14));
+        let mut moved = chain.to_vec();
+        moved[2].parent = 8;
+        for (what, processes) in [("started", started), ("reused", reused), ("moved", moved)] {
+            assert_eq!(
+                check_shell(&pinned, Some(&tree(&processes)), &no_ssh),
+                Err(Refusal::Started),
+                "{what}"
+            );
+        }
+    }
+
+    /// Review finding 2 of #411: a WSL tab's tree is only `wsl.exe` to Windows, however empty it looks.
+    #[test]
+    fn a_wsl_tab_passes_only_while_wsl_exe_has_no_windows_child() {
+        // The owner's ruling 2 of 2026-12-11: Windows sees `wsl.exe` alone, so in place of the tree's check Marshell
+        // relies on the shell's nonce-attested answer at its prompt, and on `wsl.exe` having no Windows child.
+        let wsl = PromptReading {
+            wsl: true,
+            ..reading(true)
+        };
+        let tree = |processes: &[Process], others: Option<usize>| Tree {
+            root_program: "wsl".into(),
+            others_on_console: others,
+            ..shell_of(processes)
+        };
+        assert_eq!(check_shell(&wsl, Some(&tree(&[], Some(0))), &no_ssh), Ok(()));
+        // A Windows program the distro started through interop runs under `wsl.exe`.
+        assert_eq!(
+            check_shell(
+                &wsl,
+                Some(&tree(&[process(9, "notepad", Some(at(3)))], Some(0))),
+                &no_ssh
+            ),
+            Err(Refusal::Started)
+        );
+        assert_eq!(
+            check_shell(&wsl, Some(&tree(&[], Some(1))), &no_ssh),
+            Err(Refusal::Unreadable)
+        );
+        assert_eq!(check_shell(&wsl, None, &no_ssh), Err(Refusal::Unreadable));
+        assert_eq!(
+            check_shell(
+                &PromptReading {
+                    at_prompt: false,
+                    ..wsl
+                },
+                Some(&tree(&[], Some(0))),
+                &no_ssh
+            ),
+            Err(Refusal::NotAtPrompt)
+        );
+        // A WSL tab's root that isn't `wsl.exe` is nothing the ruling covers.
+        let other = Tree {
+            root_program: "pwsh".into(),
+            ..tree(&[], Some(0))
+        };
+        assert_eq!(check_shell(&wsl, Some(&other), &no_ssh), Err(Refusal::Unreadable));
+    }
+
+    /// Review finding 4 of #411: what a `wsl.exe` runs inside the distro can't be seen from Windows, so unless its own
+    /// command line is an interactive ssh it is unknown, never "no ssh".
+    #[test]
+    fn a_wsl_descendant_is_an_ssh_or_unknown() {
+        let wsl = process(9, "wsl", Some(at(3)));
+        let is_ssh = |name: &str| name == "ssh";
+        let words = |line: &'static str| move |_: u32| Some(line.split(' ').map(str::to_string).collect());
+        assert_eq!(interactive_ssh(&wsl, &is_ssh, &words("wsl.exe -e ssh box")), Some(true));
+        for line in ["wsl.exe -e bash -c ssh_box", "wsl.exe", "wsl.exe -e sleep 100"] {
+            assert_eq!(interactive_ssh(&wsl, &is_ssh, &words(line)), None, "{line}");
+        }
+        assert_eq!(
+            check_shell(&reading(true), Some(&shell_of(&[wsl])), &|p: &Process| {
+                interactive_ssh(p, &is_ssh, &words("wsl.exe -e bash -c ssh_box"))
+            }),
+            Err(Refusal::Ssh)
+        );
+    }
+
+    /// Review finding 5 of #411: a process on the shell's console that its tree lost refuses, and so does a console that
+    /// can't be told.
+    #[test]
+    fn a_process_on_the_console_outside_the_tree_is_refused() {
+        for others in [Some(1), None] {
+            let tree = Tree {
+                others_on_console: others,
+                ..shell_of(&[])
+            };
+            assert_eq!(
+                check_shell(&reading(true), Some(&tree), &no_ssh),
+                Err(Refusal::Unreadable),
+                "{others:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_tree_that_cant_be_read_is_refused() {
+        assert_eq!(check_shell(&reading(true), None, &no_ssh), Err(Refusal::Unreadable));
+    }
+
+    /// Anywhere in the tree, and started long before the prompt: an `ssh` in the background reads the same console
+    /// input. One whose command line can't be read refuses too.
+    #[test]
+    fn an_interactive_ssh_anywhere_in_the_tree_is_refused() {
+        let tree = [
+            process(7, "ssh", Some(at(1))),
+            process(8, "notepad", Some(at(2))),
+            process(9, "wsl", Some(at(3))),
+        ];
+        let argv = |pid: u32| -> Option<Vec<String>> {
+            match pid {
+                7 => Some(vec!["ssh".into(), "box".into()]),
+                9 => Some(vec!["wsl.exe".into(), "-e".into(), "ssh".into(), "box".into()]),
+                _ => None,
+            }
+        };
+        let is_ssh = |name: &str| name == "ssh";
+        let ssh = |p: &Process| interactive_ssh(p, &is_ssh, &argv);
+        assert_eq!(
+            check_shell(&reading(true), Some(&shell_of(&tree)), &ssh),
+            Err(Refusal::Ssh)
+        );
+        assert_eq!(
+            check_shell(&reading(true), Some(&shell_of(&tree[1..])), &ssh),
+            Err(Refusal::Ssh)
+        );
+        assert_eq!(
+            check_shell(&reading(true), Some(&shell_of(&tree[1..2])), &ssh),
+            Err(Refusal::Started)
+        );
+        let git = |_: u32| Some(vec!["ssh".to_string(), "git@host".into(), "git-receive-pack".into()]);
+        assert_eq!(interactive_ssh(&tree[0], &is_ssh, &git), Some(false));
+        let unread = |_: u32| None;
+        assert_eq!(interactive_ssh(&tree[0], &is_ssh, &unread), None);
+        assert_eq!(interactive_ssh(&tree[2], &is_ssh, &unread), None);
+        assert_eq!(
+            check_shell(&reading(true), Some(&shell_of(&tree[..1])), &|p: &Process| {
+                interactive_ssh(p, &is_ssh, &unread)
+            }),
+            Err(Refusal::Ssh)
+        );
+    }
+
+    /// #450's quoting for PowerShell: the module-qualified `Set-Location -LiteralPath`, the harness by its absolute path
+    /// after `&`, and every word single-quoted with `'` and its four look-alikes doubled.
+    #[test]
+    fn resumes_powershell_line_quotes_every_word_and_names_set_location_by_its_module() {
+        let words = ["--resume".to_string(), "abc-1".into(), "it's ‘x’ ‚y‛".into()];
+        let line = typed_line(
+            LineShell::PowerShell,
+            "C:\\a b's",
+            Path::new("C:\\Program Files\\h\\h.exe"),
+            &words,
+        );
+        assert_eq!(
+            line,
+            "Microsoft.PowerShell.Management\\Set-Location -LiteralPath 'C:\\a b''s' -ErrorAction Stop; \
+             & 'C:\\Program Files\\h\\h.exe' '--resume' 'abc-1' 'it''s ‘‘x’’ ‚‚y‛‛'"
+        );
+        assert!(!super::super::fill::has_control(&line));
+    }
+
+    /// #450 stage 2: bash's line goes to the folder with `\builtin cd --`, past any `cd` alias or function, stopping
+    /// there if it can't, then runs the harness by its absolute path through `\builtin command`, past a function of that
+    /// name; every word is single-quoted with `'\''`, so `!!`, `$` and a backtick stay literal. On Windows the paths take
+    /// forward slashes, which Git Bash reads as the Windows paths they are and runs as paths, never a PATH lookup.
+    #[test]
+    fn resumes_bash_line_quotes_every_word_and_goes_past_functions() {
+        let words = ["--resume".to_string(), "abc-1".into(), "it's !! $x `y`".into()];
+        let (dir, program) = if cfg!(windows) {
+            ("C:\\a b's", "C:\\Program Files\\h\\h.exe")
+        } else {
+            ("/a b's", "/opt/h/h")
+        };
+        let line = typed_line(LineShell::Bash, dir, Path::new(program), &words);
+        let want = if cfg!(windows) {
+            r"\builtin cd -- 'C:/a b'\''s' && \builtin command 'C:/Program Files/h/h.exe' '--resume' 'abc-1' 'it'\''s !! $x `y`'"
+        } else {
+            r"\builtin cd -- '/a b'\''s' && \builtin command '/opt/h/h' '--resume' 'abc-1' 'it'\''s !! $x `y`'"
+        };
+        assert_eq!(line, want);
+        assert!(!super::super::fill::has_control(&line));
+    }
+
+    /// PowerShell and bash get a line (#450 stages 1 and 2); Command Prompt never does (the owner's ruling 4 of
+    /// 2026-12-10), and zsh, fish and a WSL tab not yet. Each says why in its own words: Git Bash is never called Command
+    /// Prompt, nor a shell without Marshell's integration (ruling 3).
+    #[test]
+    fn powershell_and_bash_get_a_resume_line_and_the_rest_say_why() {
+        let shell = |family, command: &str| line_shell(family, Some(command));
+        assert_eq!(shell(ShellFamily::PowerShell, "pwsh.exe"), Ok(LineShell::PowerShell));
+        for bash in [
+            r"C:\Program Files\Git\bin\bash.exe",
+            "C:/msys64/usr/bin/bash.exe",
+            "/bin/bash",
+        ] {
+            assert_eq!(shell(ShellFamily::Posix, bash), Ok(LineShell::Bash), "{bash}");
+        }
+        assert_eq!(shell(ShellFamily::Cmd, "cmd.exe"), Err(Refusal::CommandPrompt));
+        for (family, command) in [
+            (ShellFamily::Posix, "/bin/zsh"),
+            (ShellFamily::Posix, "/usr/bin/fish"),
+            (ShellFamily::Wsl, "wsl.exe"),
+        ] {
+            assert_eq!(shell(family, command), Err(Refusal::NotYet), "{command}");
+        }
+        assert_eq!(line_shell(ShellFamily::Posix, None), Err(Refusal::NotYet));
+        assert!(Refusal::CommandPrompt.text().contains("Command Prompt"));
+        for refusal in [Refusal::NotYet, Refusal::NoInput(None)] {
+            let text = refusal.text();
+            assert!(
+                !text.contains("Command Prompt") && !text.contains("integration"),
+                "{text}"
+            );
+        }
+        let not_yet = Refusal::NotYet.text();
+        assert!(not_yet.contains("zsh") && not_yet.contains("WSL"), "{not_yet}");
+    }
+
+    /// Ruling 4: a Command Prompt tab is refused as Command Prompt, by its program, whatever its profile says.
+    #[test]
+    fn a_command_prompt_tab_is_refused_as_command_prompt() {
+        let tree = Tree {
+            root_program: "cmd".into(),
+            ..shell_of(&[])
+        };
+        assert_eq!(
+            check_shell(&reading(true), Some(&tree), &no_ssh),
+            Err(Refusal::CommandPrompt)
+        );
+    }
+
+    /// Review Minor 7: every answer and reason Marshell's PowerShell and bash scripts can give has a sentence of its own,
+    /// so no raw `no-<code>` reaches the window (#415, #416).
+    #[test]
+    fn every_reason_marshells_powershell_and_bash_scripts_give_has_its_own_sentence() {
+        // Every `no-<code>` word: PowerShell quotes each, bash mostly doesn't, so a code is read up to the first byte that
+        // can't be in one. Comments name codes too, which only adds codes to check.
+        fn codes(script: &str) -> Vec<&str> {
+            let mut codes: Vec<&str> = script
+                .match_indices("no-")
+                .filter(|(at, _)| !script[..*at].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '-'))
+                .filter_map(|(at, _)| {
+                    let word = &script[at..];
+                    let end = word[3..]
+                        .find(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'))
+                        .map_or(word.len(), |n| n + 3);
+                    let word = word[..end].trim_end_matches('-');
+                    (word.len() > 3).then_some(word)
+                })
+                .collect();
+            codes.sort();
+            codes.dedup();
+            codes
+        }
+        let ps1 = codes(include_str!("../../shell/marshell.ps1"));
+        for code in ["no-buffer", "no-file", "no-armed", "no-changed", "no-text", "no-taken"] {
+            assert!(ps1.contains(&code), "{code} in {ps1:?}");
+        }
+        let bash = codes(include_str!("../../shell/marshell.bash"));
+        for code in [
+            "no-buffer",
+            "no-cont",
+            "no-shadow",
+            "no-cdspell",
+            "no-histchars",
+            "no-pending",
+            "no-file",
+            "no-text",
+            "no-armed",
+            "no-changed",
+            "no-vicmd",
+            "no-taken",
+            "no-oldbash",
+            "no-readline",
+            "no-promptvars",
+        ] {
+            assert!(bash.contains(&code), "{code} in {bash:?}");
+        }
+        for code in ps1.into_iter().chain(bash) {
+            let text = reason_text(code);
+            assert!(!text.contains(code), "{code}: {text}");
+        }
+        // Neither shell's name where both give it.
+        assert!(!reason_text("no-taken").contains("PowerShell"));
+        // The owner's ruling 1 of 2026-12-12: the oldest bash Marshell types into is 5.1.
+        assert_eq!(
+            reason_text("no-oldbash"),
+            "This bash is older than 5.1, the oldest bash Marshell types into."
+        );
+    }
+
+    /// A word that is a path stays; a name is looked up, and one on no PATH is refused, never typed bare.
+    #[test]
+    fn the_harness_runs_by_its_absolute_path() {
+        let exe = std::env::current_exe().unwrap();
+        assert_eq!(absolute_program(&exe.to_string_lossy()), Ok(exe));
+        assert!(matches!(
+            absolute_program("no-such-program-marshell-test"),
+            Err(Refusal::NoCommand(_))
+        ));
+    }
+
+    /// #450: each answer of the shell's, or the lack of one, has its refusal and a sentence for the window (#415, #416).
+    /// Text on the line, and Marshell's own line not yet run, read as typed text; a reason the shell gave keeps its own.
+    #[test]
+    fn each_input_refusal_has_its_sentence() {
+        let cases = [
+            (InputRefusal::NotOffered(None), Refusal::NoInput(None)),
+            (InputRefusal::Spent(Spent::Unanswered), Refusal::Unanswered),
+            (InputRefusal::Spent(Spent::Used), Refusal::Pending),
+            (InputRefusal::Spent(Spent::NotRun), Refusal::NotRun),
+            (InputRefusal::Answer("no-buffer".into()), Refusal::Typed),
+            (
+                InputRefusal::Answer("no-vicmd".into()),
+                Refusal::NotReady("no-vicmd".into()),
+            ),
+            (InputRefusal::Timeout, Refusal::NoAnswer),
+            (InputRefusal::AcceptUnanswered, Refusal::MayHaveRun),
+            (InputRefusal::AcceptMoved("no-armed".into()), Refusal::PromptMoved),
+            (InputRefusal::Moved, Refusal::NotAtPrompt),
+            (InputRefusal::NoFile, Refusal::StartedOff),
+            (InputRefusal::Write("x".into()), Refusal::File),
+            (InputRefusal::TypedSince, Refusal::TypedSince),
+        ];
+        // The owner's ruling 2 of 2026-12-12, word for word.
+        assert_eq!(
+            Refusal::TypedSince.text(),
+            "You've typed in this tab since its prompt. Press Ctrl+C for a fresh prompt, then try again."
+        );
+        for (input, refusal) in cases {
+            assert_eq!(Refusal::from_input(input), refusal);
+        }
+        assert!(Refusal::NotReady("no-vicmd".into()).text().contains("Vi command mode"));
+        assert!(
+            Refusal::NoInput(Some("no-psreadline".into()))
+                .text()
+                .contains("PSReadLine")
+        );
+        assert!(Refusal::NotReady("no-other".into()).text().contains("no-other"));
+        // Review Minor 6: a prompt whose offer a query with no answer spent says nothing was typed, and how to get a new
+        // prompt; one whose offer Marshell's own line spent says that line hasn't finished.
+        let unanswered = Refusal::Unanswered.text();
+        assert!(
+            unanswered.contains("didn't answer") && unanswered.contains("new prompt"),
+            "{unanswered}"
+        );
+        assert!(!unanswered.contains("typed"), "{unanswered}");
+        assert!(Refusal::Pending.text().contains("Marshell's line"));
+        // Review round 2, Minor 2: a prompt whose offer Marshell's refused or unanswered insert, or refused accept,
+        // spent says the line didn't run, and how to get a new prompt; never to wait for one, which won't come.
+        assert_eq!(
+            Refusal::NotRun.text(),
+            "Marshell's line didn't run at this prompt. Press Enter in the tab for a new prompt, then try again."
+        );
+        // Stage 1's review, Minor 3: GLOSSARY.md's word is tab.
+        for refusal in [Refusal::StartedOff, Refusal::Unanswered, Refusal::NotRun] {
+            let text = refusal.text();
+            assert!(text.contains("tab") && !text.contains("terminal"), "{text}");
+        }
+        // Ruling 5: an accept with no answer may have run the line.
+        assert_eq!(
+            Refusal::MayHaveRun.text(),
+            "The shell didn't answer; the line may have run."
+        );
+        // Review round 3, Minor 1: an accept refused after the prompt moved may have run the line too.
+        assert_eq!(
+            Refusal::PromptMoved.text(),
+            "The shell's prompt changed before it answered; the line may have run."
+        );
+    }
+}

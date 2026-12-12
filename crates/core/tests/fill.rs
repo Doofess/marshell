@@ -594,6 +594,707 @@ async fn fill_without_wait_refuses_a_hooked_claude_row_before_its_session_start(
     }
 }
 
+/// Fill reads the harness running in the tab now (#406), not what the tab was launched as: a Claude in a shell tab is
+/// held until its SessionStart, as a launched one is.
+#[tokio::test]
+async fn fill_holds_for_the_session_start_of_the_claude_running_in_the_tab_now() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (st, app) = hooked_claude_state(tmp.path()).await;
+    let fill = |tab: &str| {
+        let req = api("POST", &format!("/v1/sessions/{tab}/fill"), fill_body("hello", false));
+        let app = app.clone();
+        async move {
+            let res = app.oneshot(req).await.unwrap();
+            let status = res.status();
+            (status, body_of(res).await)
+        }
+    };
+
+    // A shell tab whose hooks say Claude runs in it.
+    let shell = start(&app, "echoer", tmp.path()).await;
+    assert!(st.registry().mark_hook_agent(&shell, "claude", None));
+    assert_eq!(
+        fill(&shell).await,
+        (StatusCode::CONFLICT, r#"{"reason":"waiting"}"#.into())
+    );
+    let res = app
+        .clone()
+        .oneshot(hook_request("event", &shell, "SessionStart"))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    assert_eq!(fill(&shell).await.0, StatusCode::NO_CONTENT);
+    if let Some(session) = st.remove_session(&shell) {
+        session.force_kill();
+    }
+}
+
+/// Where the injected lookup says an agent's `command` is: an empty file of a name no real program has, made by
+/// `agent_state`, and never run.
+fn stand_in(command: &str) -> Option<std::path::PathBuf> {
+    let dir = std::env::temp_dir().join(format!("marshell-fill-test-{}", std::process::id()));
+    Some(dir.join(format!("{command}-marshell-test.exe")))
+}
+
+/// A state whose agent lookups are injected, so no test depends on what this PC has installed or runs a real program:
+/// every command resolves to `stand_in`, and `--version` answers as Grok Build without running anything (only Grok
+/// Build's search asks it, and only of a file that exists). The tabs run the echo agent, which only prints the launch
+/// line it is given.
+fn agent_state(home: &Path) -> AppState {
+    let grok = stand_in("grok").unwrap();
+    std::fs::create_dir_all(grok.parent().unwrap()).unwrap();
+    std::fs::write(&grok, "").unwrap();
+    state(home)
+        .with_agent_check(|_| true)
+        .with_tab_path(|| None)
+        .with_agent_path(stand_in)
+        .with_agent_versions(marshell_core::agents::identify::VersionCache::with_reader(|_| {
+            Some("grok 1.2.3 (abc1234)\n".into())
+        }))
+}
+
+async fn start_agent(app: &axum::Router, agent: &str, cwd: &Path) -> String {
+    let body = serde_json::json!({
+        "cols": 80, "rows": 24, "profile_id": "echoer", "agent": agent, "cwd": cwd.to_string_lossy(),
+    });
+    let res = app
+        .clone()
+        .oneshot(api("POST", "/v1/sessions", Some(body)))
+        .await
+        .unwrap();
+    let status = res.status();
+    let body = body_of(res).await;
+    assert_eq!(status, StatusCode::OK, "{agent}: {body}");
+    serde_json::from_str::<serde_json::Value>(&body).unwrap()["tab_id"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+/// Fills `tab` with `text`: the status and the body.
+async fn fill_answer(app: &axum::Router, tab: &str, text: &str, wait: bool) -> (StatusCode, String) {
+    let req = api("POST", &format!("/v1/sessions/{tab}/fill"), fill_body(text, wait));
+    let res = app.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    (status, body_of(res).await)
+}
+
+/// The refusal `fill` and `/input` answer a tab running the recognised harness named `cli` with.
+fn recognised_refusal(cli: &str) -> (StatusCode, String) {
+    let line = format!("Marshell can't tell when it is safe to type into {cli}, so it types nothing there.");
+    (StatusCode::CONFLICT, serde_json::json!({ "reason": line }).to_string())
+}
+
+/// A quiet tab whose harness is `id`, the recognised harness named `cli`, refuses a fill of a digit at once, with and
+/// without `wait`, and the same digit through `/input`, and nothing reaches its pty.
+async fn types_nothing_into(app: &axum::Router, st: &AppState, tab: &str, id: &str, cli: &str) {
+    let refused = recognised_refusal(cli);
+    let session = st.session(tab).unwrap();
+    // Quiet output would make `wait` ready: it is refused at once all the same, never held for 30 s or typed.
+    tokio::time::sleep(Duration::from_millis(1600)).await;
+    assert_eq!(st.registry().row(tab).unwrap().harness.as_deref(), Some(id), "{cli}");
+    let started = Instant::now();
+    for wait in [false, true] {
+        assert_eq!(fill_answer(app, tab, "1", wait).await, refused, "{cli}, wait {wait}");
+    }
+    assert!(started.elapsed() < Duration::from_secs(5), "{cli}: held");
+    let input = api(
+        "POST",
+        &format!("/v1/sessions/{tab}/input"),
+        Some(serde_json::json!({ "text": "1" })),
+    );
+    let res = app.clone().oneshot(input).await.unwrap();
+    let status = res.status();
+    assert_eq!((status, body_of(res).await), refused, "{cli}: /input");
+    // Nothing was typed: the person's Enter reaches the echo agent as an empty line.
+    session.write_input(b"\r".to_vec());
+    assert!(output_has(&session, "got:", Duration::from_secs(10)), "{cli}");
+    assert!(
+        !output_has(&session, "got:1", Duration::from_millis(300)),
+        "{cli}: the text was typed"
+    );
+}
+
+/// #464: Marshell can't see a recognised harness's menus (Grok Build's permission card picks an option on any digit,
+/// `docs/research/2026-12-10-grok-card-hooks.md`), so `fill` types nothing into a tab launched as one. A tab launched
+/// as a supported harness is still typed into.
+#[tokio::test]
+async fn fill_never_types_into_a_tab_launched_as_a_recognised_harness() {
+    let tmp = tempfile::tempdir().unwrap();
+    let st = agent_state(&tmp.path().join("home"));
+    let app = router(st.clone());
+    let qwen = start_agent(&app, "qwen", tmp.path()).await;
+    types_nothing_into(&app, &st, &qwen, "qwen", "Qwen Code").await;
+
+    let codex = start_agent(&app, "codex", tmp.path()).await;
+    let session = st.session(&codex).unwrap();
+    assert_eq!(
+        fill_answer(&app, &codex, "hello", false).await.0,
+        StatusCode::NO_CONTENT
+    );
+    session.write_input(b"\r".to_vec());
+    assert!(output_has(&session, "got:hello", Duration::from_secs(10)));
+    for tab in [qwen, codex] {
+        if let Some(session) = st.remove_session(&tab) {
+            session.force_kill();
+        }
+    }
+}
+
+/// #508: the side pane's `paste` and `paste-paths` follow the same rule as `fill`: nothing is typed into a tab launched as
+/// a recognised harness, whose row names it, and a tab launched as a supported one is typed into as before.
+#[tokio::test]
+async fn paste_and_paste_paths_never_type_into_a_tab_launched_as_a_recognised_harness() {
+    let tmp = tempfile::tempdir().unwrap();
+    let st = agent_state(&tmp.path().join("home"));
+    let app = router(st.clone());
+    let file = tmp.path().join("dropped one.txt");
+    std::fs::write(&file, b"x").unwrap();
+    let file = file.to_string_lossy().into_owned();
+    let mut png = vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+    png.extend_from_slice(b"rest");
+
+    // Saves a PNG for `tab`, then pastes it and the dropped file: the two answers.
+    let paste_both = |tab: String| {
+        let (app, png, file) = (app.clone(), png.clone(), file.clone());
+        async move {
+            let save = Request::builder()
+                .method("POST")
+                .uri(format!("/v1/sessions/{tab}/attachments"))
+                .header(header::HOST, format!("127.0.0.1:{PORT}"))
+                .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+                .header(header::CONTENT_TYPE, "image/png")
+                .body(Body::from(png))
+                .unwrap();
+            let saved: serde_json::Value =
+                serde_json::from_str(&body_of(app.clone().oneshot(save).await.unwrap()).await).unwrap();
+            let name = saved["name"].as_str().unwrap().to_string();
+            let mut answers = Vec::new();
+            for (route, body) in [
+                ("paste", serde_json::json!({ "attachment": name, "text": "1" })),
+                ("paste-paths", serde_json::json!({ "paths": [file] })),
+            ] {
+                let res = app
+                    .clone()
+                    .oneshot(api("POST", &format!("/v1/sessions/{tab}/{route}"), Some(body)))
+                    .await
+                    .unwrap();
+                let status = res.status();
+                answers.push((status, body_of(res).await));
+            }
+            answers
+        }
+    };
+
+    let qwen = start_agent(&app, "qwen", tmp.path()).await;
+    let session = st.session(&qwen).unwrap();
+    tokio::time::sleep(Duration::from_millis(1600)).await;
+    assert_eq!(st.registry().row(&qwen).unwrap().harness.as_deref(), Some("qwen"));
+    let refused = recognised_refusal("Qwen Code");
+    assert_eq!(paste_both(qwen.clone()).await, vec![refused.clone(), refused]);
+    session.write_input(b"\r".to_vec());
+    assert!(output_has(&session, "got:", Duration::from_secs(10)));
+    assert!(
+        !output_has(&session, "got:\"", Duration::from_millis(300)),
+        "a paste was typed"
+    );
+
+    let codex = start_agent(&app, "codex", tmp.path()).await;
+    let session = st.session(&codex).unwrap();
+    let answers = paste_both(codex.clone()).await;
+    assert!(
+        answers.iter().all(|(status, _)| *status == StatusCode::NO_CONTENT),
+        "{answers:?}"
+    );
+    session.write_input(b"\r".to_vec());
+    assert!(output_has(&session, "dropped one.txt", Duration::from_secs(10)));
+    for tab in [qwen, codex] {
+        if let Some(session) = st.remove_session(&tab) {
+            session.force_kill();
+        }
+    }
+}
+
+/// #464, the owner's rule: the copy rule holds whenever the tab's foreground program is a recognised harness, typed
+/// into a shell tab too. Only the foreground watcher names one there (a hook can't), and it would take a forged
+/// reading back within a second or two, so the router is built outside any runtime, where it starts no watcher.
+#[test]
+fn fill_never_types_into_a_recognised_harness_run_in_front_of_a_shell() {
+    let tmp = tempfile::tempdir().unwrap();
+    let st = state(&tmp.path().join("home"));
+    let app = router(st.clone());
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let shell = start(&app, "echoer", tmp.path()).await;
+        let in_front = |program: &str| {
+            let generation = st.registry().generation(&shell).unwrap();
+            st.registry().set_foreground(
+                &shell,
+                generation,
+                Some(marshell_protocol::api::Foreground {
+                    program: program.into(),
+                    command_line: None,
+                    agent: Some(program.into()),
+                }),
+            );
+        };
+        in_front("grok");
+        types_nothing_into(&app, &st, &shell, "grok", "Grok Build").await;
+        // What the person sends to Grok Build in front of a shell on Windows itself is copied, as to a tab launched as it.
+        if cfg!(windows) {
+            assert_eq!(
+                send_answer(&app, &shell, "1", false).await,
+                (StatusCode::OK, r#"{"paste_into":"Grok Build"}"#.into())
+            );
+        }
+
+        // Codex CLI in front of the same shell is typed into.
+        in_front("codex");
+        let session = st.session(&shell).unwrap();
+        assert_eq!(
+            fill_answer(&app, &shell, "hello", false).await.0,
+            StatusCode::NO_CONTENT
+        );
+        session.write_input(b"\r".to_vec());
+        assert!(output_has(&session, "got:hello", Duration::from_secs(10)));
+        if let Some(session) = st.remove_session(&shell) {
+            session.force_kill();
+        }
+    });
+}
+
+/// Types `text` into `tab` through `/input`: the status and the body.
+async fn input_answer(app: &axum::Router, tab: &str, text: &str) -> (StatusCode, String) {
+    let body = Some(serde_json::json!({ "text": text }));
+    let res = app
+        .clone()
+        .oneshot(api("POST", &format!("/v1/sessions/{tab}/input"), body))
+        .await
+        .unwrap();
+    let status = res.status();
+    (status, body_of(res).await)
+}
+
+/// A fresh reading of a tab's processes that finds Grok Build in front, as one would right after the person typed `grok`
+/// into the tab's shell, before the watcher's next reading.
+fn grok_read_now(_: &marshell_core::agents::manifest::Agents, _: &Session) -> Option<Option<String>> {
+    Some(Some("grok".into()))
+}
+
+/// #464, the lead's ruling: the watcher reads a shell tab once a second, so a request within that second of the person
+/// typing `grok` finds no harness in the row. Right before it writes, a route reads the tab's processes again and judges
+/// by that reading too: `fill` and `/input` refuse, and `send` copies on Windows. The Sidebar Shell's tab has no row at
+/// all, and `/input` judges it by the fresh reading alone. Built outside a runtime, where no watcher runs, so the row's
+/// reading stays empty.
+#[test]
+fn a_harness_the_watcher_has_not_read_yet_is_judged_by_a_fresh_reading() {
+    let tmp = tempfile::tempdir().unwrap();
+    let st = state(&tmp.path().join("home")).with_foreground_reader(grok_read_now);
+    let app = router(st.clone());
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let refused = recognised_refusal("Grok Build");
+        let shell = start(&app, "echoer", tmp.path()).await;
+        let session = st.session(&shell).unwrap();
+        assert_eq!(st.registry().row(&shell).unwrap().harness, None);
+        for wait in [false, true] {
+            assert_eq!(fill_answer(&app, &shell, "1", wait).await, refused, "wait {wait}");
+        }
+        assert_eq!(input_answer(&app, &shell, "1").await, refused, "/input");
+        if cfg!(windows) {
+            assert_eq!(
+                send_answer(&app, &shell, "1", false).await,
+                (StatusCode::OK, r#"{"paste_into":"Grok Build"}"#.into())
+            );
+        }
+        session.write_input(b"\r".to_vec());
+        assert!(output_has(&session, "got:", Duration::from_secs(10)));
+        assert!(
+            !output_has(&session, "got:1", Duration::from_millis(300)),
+            "the text was typed"
+        );
+
+        let body = serde_json::json!({ "cols": 80, "rows": 24, "cwd": tmp.path().to_string_lossy() });
+        let res = app
+            .clone()
+            .oneshot(api("POST", "/v1/shell-panel", Some(body)))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let panel: serde_json::Value = serde_json::from_str(&body_of(res).await).unwrap();
+        let panel = panel["tab_id"].as_str().unwrap().to_string();
+        assert!(st.registry().row(&panel).is_none());
+        let panel_session = st.session(&panel).unwrap();
+        assert_eq!(input_answer(&app, &panel, "1").await, refused, "the Sidebar Shell");
+        panel_session.write_input(b"\r".to_vec());
+        assert!(output_has(&panel_session, "got:", Duration::from_secs(10)));
+        assert!(
+            !output_has(&panel_session, "got:1", Duration::from_millis(300)),
+            "the text was typed into the Sidebar Shell"
+        );
+        for tab in [shell, panel] {
+            if let Some(session) = st.remove_session(&tab) {
+                session.force_kill();
+            }
+        }
+    });
+}
+
+static HOLD_IN_FILL: common::HoldOnRead = common::HoldOnRead::new();
+fn hold_in_fill(_: &marshell_core::agents::manifest::Agents, _: &Session) -> Option<Option<String>> {
+    HOLD_IN_FILL.read()
+}
+
+/// #510: a permission request held while `fill` reads the tab's processes, right before it writes, is never answered by
+/// the text: `fill` judges the tab again after the read, answers that it is waiting and types nothing, and the request
+/// stays held. Built outside a runtime, as above.
+#[test]
+fn fill_never_types_behind_a_request_held_while_the_tab_is_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let st = state(&tmp.path().join("home")).with_foreground_reader(hold_in_fill);
+    let app = router(st.clone());
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let shell = start(&app, "echoer", tmp.path()).await;
+        let session = st.session(&shell).unwrap();
+        HOLD_IN_FILL.arm(&st, &shell, 1);
+        assert_eq!(
+            fill_answer(&app, &shell, "1", false).await,
+            (StatusCode::CONFLICT, r#"{"reason":"waiting"}"#.into())
+        );
+        assert!(HOLD_IN_FILL.still_held(), "the held request was answered");
+        session.write_input(b"\r".to_vec());
+        assert!(output_has(&session, "got:", Duration::from_secs(10)));
+        assert!(
+            !output_has(&session, "got:1", Duration::from_millis(300)),
+            "the text was typed"
+        );
+        if let Some(session) = st.remove_session(&shell) {
+            session.force_kill();
+        }
+    });
+}
+
+/// A fresh reading that finds an `agent` no install folder placed in front (#509): its file can't be read, or is in no
+/// folder Grok Build or Cursor CLI installs it in.
+fn unplaced_agent_read_now(_: &marshell_core::agents::manifest::Agents, _: &Session) -> Option<Option<String>> {
+    Some(Some(marshell_core::agents::recognised::unplaced("agent")))
+}
+
+/// #509, the lead's ruling: an `agent` a fresh reading can't place may be Grok Build's or Cursor CLI's, so `fill` and
+/// `/input` refuse it by its program's name, and `send` copies on Windows with the text to paste into `agent`. The row
+/// shows no harness: it never shows a guess.
+#[test]
+fn an_agent_a_fresh_reading_cannot_place_is_never_typed_into() {
+    let tmp = tempfile::tempdir().unwrap();
+    let st = state(&tmp.path().join("home")).with_foreground_reader(unplaced_agent_read_now);
+    let app = router(st.clone());
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let refused = recognised_refusal("agent");
+        let shell = start(&app, "echoer", tmp.path()).await;
+        let session = st.session(&shell).unwrap();
+        assert_eq!(st.registry().row(&shell).unwrap().harness, None);
+        for wait in [false, true] {
+            assert_eq!(fill_answer(&app, &shell, "1", wait).await, refused, "wait {wait}");
+        }
+        assert_eq!(input_answer(&app, &shell, "1").await, refused, "/input");
+        if cfg!(windows) {
+            assert_eq!(
+                send_answer(&app, &shell, "1", false).await,
+                (StatusCode::OK, r#"{"paste_into":"agent"}"#.into())
+            );
+        }
+        session.write_input(b"\r".to_vec());
+        assert!(output_has(&session, "got:", Duration::from_secs(10)));
+        assert!(
+            !output_has(&session, "got:1", Duration::from_millis(300)),
+            "the text was typed"
+        );
+        assert_eq!(st.registry().row(&shell).unwrap().harness, None);
+        if let Some(session) = st.remove_session(&shell) {
+            session.force_kill();
+        }
+    });
+}
+
+/// Sends `text` to `tab` as `marshell send` does: the status and the body.
+async fn send_answer(app: &axum::Router, tab: &str, text: &str, wait: bool) -> (StatusCode, String) {
+    let req = api("POST", &format!("/v1/sessions/{tab}/send"), fill_body(text, wait));
+    let res = app.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    (status, body_of(res).await)
+}
+
+/// The owner's rulings of 2026-12-10 on #464: what the person sends through `marshell send` is typed into a recognised
+/// harness, as into a supported one: only `fill` and `/input` refuse it.
+#[tokio::test]
+async fn send_types_into_a_recognised_harness_and_a_supported_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let st = agent_state(&tmp.path().join("home"));
+    let app = router(st.clone());
+    for agent in ["qwen", "codex"] {
+        let tab = start_agent(&app, agent, tmp.path()).await;
+        let session = st.session(&tab).unwrap();
+        assert_eq!(
+            send_answer(&app, &tab, "hello", false).await,
+            (StatusCode::NO_CONTENT, String::new()),
+            "{agent}"
+        );
+        // No Enter was added: the person presses it, and the line is the text.
+        session.write_input(b"\r".to_vec());
+        assert!(output_has(&session, "got:hello", Duration::from_secs(10)), "{agent}");
+        if let Some(session) = st.remove_session(&tab) {
+            session.force_kill();
+        }
+    }
+}
+
+/// The owner's rulings of 2026-12-10 on #464: on Windows itself a digit answers Grok Build's cards, and Cursor CLI's
+/// `agent` may be Grok Build's program, so what the person sends to either is copied: the answer says where to paste it,
+/// and nothing is typed, with or without `wait`.
+#[cfg(windows)]
+#[tokio::test]
+async fn send_to_grok_or_cursor_on_windows_answers_copy_and_types_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let st = agent_state(&tmp.path().join("home"));
+    let app = router(st.clone());
+    for (agent, cli) in [("grok", "Grok Build"), ("cursor", "Cursor CLI")] {
+        let tab = start_agent(&app, agent, tmp.path()).await;
+        let session = st.session(&tab).unwrap();
+        tokio::time::sleep(Duration::from_millis(1600)).await;
+        let copy = (StatusCode::OK, serde_json::json!({ "paste_into": cli }).to_string());
+        let started = Instant::now();
+        for wait in [false, true] {
+            assert_eq!(send_answer(&app, &tab, "1", wait).await, copy, "{agent}, wait {wait}");
+        }
+        assert!(started.elapsed() < Duration::from_secs(5), "{agent}: held");
+        session.write_input(b"\r".to_vec());
+        assert!(output_has(&session, "got:", Duration::from_secs(10)), "{agent}");
+        assert!(
+            !output_has(&session, "got:1", Duration::from_millis(300)),
+            "{agent}: the text was typed"
+        );
+        if let Some(session) = st.remove_session(&tab) {
+            session.force_kill();
+        }
+    }
+}
+
+/// #464: an own agent is judged by the program it runs, as #420 maps one to its harness. One whose program is Grok
+/// Build's is Grok Build's for `fill` and `/input` (refused) and, on Windows itself, for `send` (copied); one whose
+/// program is Qwen Code's is refused by `fill` and still typed into by `send`. Cursor CLI's Windows command is `agent`,
+/// which no running program is named by (its `exe_names` hold only `cursor-agent`) and which may be Grok Build's
+/// program: an own agent whose command is `agent` is Cursor CLI's by the recognised table's commands.
+#[tokio::test]
+async fn an_own_agent_is_judged_by_the_harness_its_program_is() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let own = |id: &str, command: &str| {
+        serde_json::json!({
+            "id": id, "name": id, "cli": id, "mark": "generic", "commands": [command], "exe_names": [],
+            "prompt": {"style": "flag", "flag": "--prompt"}, "continue": null, "modes": {},
+        })
+    };
+    let agents = [
+        own("my-grok", "grok"),
+        own("my-qwen", "qwen"),
+        own("my-cursor", "agent"),
+    ];
+    std::fs::write(
+        home.join("agents.json"),
+        serde_json::json!({"version": 1, "agents": agents}).to_string(),
+    )
+    .unwrap();
+    let st = agent_state(&home);
+    let app = router(st.clone());
+
+    let grok = start_agent(&app, "my-grok", tmp.path()).await;
+    types_nothing_into(&app, &st, &grok, "my-grok", "Grok Build").await;
+    if cfg!(windows) {
+        assert_eq!(
+            send_answer(&app, &grok, "1", false).await,
+            (StatusCode::OK, r#"{"paste_into":"Grok Build"}"#.into())
+        );
+    }
+
+    let cursor = start_agent(&app, "my-cursor", tmp.path()).await;
+    types_nothing_into(&app, &st, &cursor, "my-cursor", "Cursor CLI").await;
+    if cfg!(windows) {
+        assert_eq!(
+            send_answer(&app, &cursor, "1", false).await,
+            (StatusCode::OK, r#"{"paste_into":"Cursor CLI"}"#.into())
+        );
+    }
+    if let Some(session) = st.remove_session(&cursor) {
+        session.force_kill();
+    }
+
+    let qwen = start_agent(&app, "my-qwen", tmp.path()).await;
+    types_nothing_into(&app, &st, &qwen, "my-qwen", "Qwen Code").await;
+    let session = st.session(&qwen).unwrap();
+    assert_eq!(send_answer(&app, &qwen, "hello", false).await.0, StatusCode::NO_CONTENT);
+    session.write_input(b"\r".to_vec());
+    assert!(output_has(&session, "got:hello", Duration::from_secs(10)));
+    for tab in [grok, qwen] {
+        if let Some(session) = st.remove_session(&tab) {
+            session.force_kill();
+        }
+    }
+}
+
+/// `send` keeps `fill`'s refusals and checks: the text, an unknown tab, an ended row.
+#[tokio::test]
+async fn send_keeps_fills_refusals() {
+    let tmp = tempfile::tempdir().unwrap();
+    let st = state(&tmp.path().join("home"));
+    let app = router(st.clone());
+    assert_eq!(
+        send_answer(&app, "nope", "x", false).await,
+        (StatusCode::NOT_FOUND, "No such terminal.".into())
+    );
+    let tab = start(&app, "printer", tmp.path()).await;
+    assert_eq!(
+        send_answer(&app, &tab, "a\rb", false).await,
+        (
+            StatusCode::BAD_REQUEST,
+            "The text can't hold line breaks or other control characters: Marshell never presses Enter.".into()
+        )
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while st.registry().row(&tab).unwrap().running() {
+        assert!(Instant::now() < deadline, "the printer never exited");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    for wait in [false, true] {
+        assert_eq!(
+            send_answer(&app, &tab, "hello", wait).await,
+            (StatusCode::CONFLICT, r#"{"reason":"ended"}"#.into())
+        );
+    }
+}
+
+/// PLAN's refusals come before the seam's answer (`docs/PLAN.md`, the elevated slice's decisions 8 and 9): a paused tab
+/// is refused whatever runs in it, so `send` to a paused Grok Build tab on Windows says it is paused and copies nothing.
+#[tokio::test]
+async fn send_refuses_a_paused_tab_before_it_copies() {
+    let tmp = tempfile::tempdir().unwrap();
+    let st = agent_state(&tmp.path().join("home"));
+    let app = router(st.clone());
+    let shell = start(&app, "echoer", tmp.path()).await;
+    let grok = start_agent(&app, "grok", tmp.path()).await;
+    for tab in [&shell, &grok] {
+        let res = app
+            .clone()
+            .oneshot(api("POST", &format!("/v1/sessions/{tab}/pause"), None))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NO_CONTENT, "{tab}");
+        for wait in [false, true] {
+            assert_eq!(
+                send_answer(&app, tab, "1", wait).await,
+                (StatusCode::CONFLICT, r#"{"reason":"It is paused."}"#.into()),
+                "{tab}, wait {wait}"
+            );
+        }
+    }
+    for tab in [shell, grok] {
+        if let Some(session) = st.remove_session(&tab) {
+            session.thaw();
+            session.force_kill();
+        }
+    }
+}
+
+/// Puts `program`, a harness, in front of `tab`'s shell, as the foreground watcher would.
+fn put_in_front(st: &AppState, tab: &str, program: &str) {
+    let generation = st.registry().generation(tab).unwrap();
+    st.registry().set_foreground(
+        tab,
+        generation,
+        Some(marshell_protocol::api::Foreground {
+            program: program.into(),
+            command_line: None,
+            agent: Some(program.into()),
+        }),
+    );
+}
+
+/// #464: `wait` judges the tab at every look, so a recognised harness that comes to the front while it holds the text
+/// back is refused, never typed into once the tab is ready. A pending answer keeps the tab not ready until then. Built
+/// outside a runtime, where no watcher takes the forged reading back.
+#[test]
+fn fill_refuses_a_recognised_harness_that_comes_to_the_front_while_wait_holds() {
+    let tmp = tempfile::tempdir().unwrap();
+    let st = state(&tmp.path().join("home"));
+    let app = router(st.clone());
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let shell = start(&app, "echoer", tmp.path()).await;
+        let session = st.session(&shell).unwrap();
+        let (pending, _answer) = st
+            .holds()
+            .open(Some(shell.clone()), "claude".into(), serde_json::json!({}));
+        let held = tokio::spawn({
+            let (app, shell) = (app.clone(), shell.clone());
+            async move { fill_answer(&app, &shell, "1", true).await }
+        });
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(!held.is_finished(), "wait didn't hold the text back");
+        put_in_front(&st, &shell, "grok");
+        let answer = tokio::time::timeout(Duration::from_secs(5), held)
+            .await
+            .expect("wait went on holding")
+            .unwrap();
+        assert_eq!(answer, recognised_refusal("Grok Build"));
+        drop(pending);
+        session.write_input(b"\r".to_vec());
+        assert!(output_has(&session, "got:", Duration::from_secs(10)));
+        assert!(
+            !output_has(&session, "got:1", Duration::from_millis(300)),
+            "the text was typed"
+        );
+        if let Some(session) = st.remove_session(&shell) {
+            session.force_kill();
+        }
+    });
+}
+
+/// The owner's ruling of 2026-12-10 on #464, at the route: in a WSL distro Grok Build's cards ignore a paste, so what the
+/// person sends to Grok Build in front of a WSL tab's shell is typed, on Windows too (`platform_of`). `fill` still
+/// refuses it there: Marshell's own requests copy for every recognised harness. Built outside a runtime, where no
+/// watcher takes the forged reading back. The distro and host lookups are stand-ins, as in the attachments tests.
+#[test]
+fn send_types_into_grok_in_front_of_a_wsl_tab() {
+    common::tie_children_to_test();
+    let tmp = tempfile::tempdir().unwrap();
+    let command = vec![env!("CARGO_BIN_EXE_fake-agent").into(), "echo".into()];
+    let st = AppState::new(
+        TOKEN.into(),
+        PORT,
+        vec!["http://tauri.localhost".into()],
+        tmp.path().join("home"),
+        vec![common::family_profile("wsl", command, ShellFamily::Wsl)],
+    )
+    .with_default_distro(|| None)
+    .with_wsl_host(|_| None);
+    let app = router(st.clone());
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let tab = start(&app, "wsl", tmp.path()).await;
+        let session = st.session(&tab).unwrap();
+        put_in_front(&st, &tab, "grok");
+        assert_eq!(
+            fill_answer(&app, &tab, "1", false).await,
+            recognised_refusal("Grok Build")
+        );
+        assert_eq!(
+            send_answer(&app, &tab, "hello", false).await,
+            (StatusCode::NO_CONTENT, String::new())
+        );
+        session.write_input(b"\r".to_vec());
+        assert!(output_has(&session, "got:hello", Duration::from_secs(10)));
+        if let Some(session) = st.remove_session(&tab) {
+            session.force_kill();
+        }
+    });
+}
+
 async fn start_agy(app: &axum::Router, cwd: &Path) -> String {
     let body = serde_json::json!({
         "cols": 80, "rows": 24, "profile_id": "echoer", "agent": "antigravity", "cwd": cwd.to_string_lossy(),

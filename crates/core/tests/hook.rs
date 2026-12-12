@@ -473,7 +473,7 @@ async fn finish_background_subagent(app: &axum::Router, st: &AppState, tab: &str
     }
     let waiting = row(st, tab).live.unwrap();
     assert_eq!(waiting.state, LiveState::Working);
-    assert_eq!(waiting.phrase, "Waiting for subagents");
+    assert_eq!(waiting.phrase, "Waiting for Subagents");
     assert_eq!(waiting.subagents, 1);
     assert_eq!(
         status(
@@ -490,7 +490,7 @@ async fn finish_background_subagent(app: &axum::Router, st: &AppState, tab: &str
     );
     let waiting = row(st, tab).live.unwrap();
     assert_eq!(waiting.state, LiveState::Working);
-    assert_eq!(waiting.phrase, "Waiting for subagents");
+    assert_eq!(waiting.phrase, "Waiting for Subagents");
     assert_eq!(
         status(
             app,
@@ -506,7 +506,7 @@ async fn finish_background_subagent(app: &axum::Router, st: &AppState, tab: &str
     );
     let waiting = row(st, tab).live.unwrap();
     assert_eq!(waiting.state, LiveState::Working);
-    assert_eq!(waiting.phrase, "Waiting for subagents");
+    assert_eq!(waiting.phrase, "Waiting for Subagents");
     assert_eq!(waiting.subagents, 0);
 }
 
@@ -1230,16 +1230,38 @@ async fn a_lone_session_end_in_a_wsl_tab_leaves_no_status() {
     assert_eq!(info.live, None);
 }
 
+/// A non-WSL shell tab's processes are the watcher's to read: a hook names the tab's harness only until the watcher's
+/// next reading, which, without that harness in front, takes the name away (the owner's ruling 1 on #408). Its shell
+/// reports the command the harness runs in: one that doesn't waits for the watcher's reading (#478).
 #[tokio::test]
-async fn a_non_wsl_shell_tab_is_not_marked_by_hooks() {
+async fn a_non_wsl_shell_tab_is_marked_by_hooks_only_until_the_watcher_reads_it() {
     let st = wsl_state();
     let app = router(st.clone());
     let tab = start_shell(&app, "sleeper").await;
     assert_eq!(st.wsl_distro_of_tab(&tab), None);
+    let away = marshell_protocol::api::UiView {
+        window_focused: false,
+        visible_tabs: Vec::new(),
+        main_tab: None,
+    };
+    st.registry().mark(&tab, marshell_core::pty::Mark::Executed, &away);
     post_fixture(&app, "event", &tab, "UserPromptSubmit").await;
-    let info = row(&st, &tab);
+    let marked = foreground_agent(&st, &tab);
+    let generation = st.registry().generation(&tab).unwrap();
+    st.registry().set_foreground(
+        &tab,
+        generation,
+        Some(marshell_protocol::api::Foreground {
+            program: "fake-agent".into(),
+            command_line: None,
+            agent: None,
+        }),
+    );
+    let read = row(&st, &tab);
     stop(&st, &tab);
-    assert_eq!(info.foreground, None);
+    assert_eq!(marked.as_deref(), Some("claude"));
+    assert_eq!(read.foreground.and_then(|f| f.agent), None);
+    assert_eq!(read.harness, None);
 }
 
 #[tokio::test]
@@ -1698,15 +1720,25 @@ fn wsl_reporter(folder: &str) -> marshell_protocol::api::Profile {
     }
 }
 
-/// A WSL tab whose shell reports `folder`, once it has.
+/// A WSL tab whose shell reports `folder`, once its row has taken it. The note reads the row's directory
+/// (`hook::note_folder`), and the row takes a shell's report only at the foreground watcher's next reading
+/// (`Registry::report_dir`'s hold), a moment after the session has it: so the wait is on the row (#438).
 async fn wsl_tab_reporting(st: &AppState, app: &axum::Router, folder: &str) -> String {
     let tab = start_shell(app, "wsl-reporter").await;
     assert_eq!(st.wsl_distro_of_tab(&tab).as_deref(), Some(DISTRO));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while st.session(&tab).and_then(|s| s.current_cwd()).is_none() {
+    loop {
+        let reported = st
+            .session(&tab)
+            .and_then(|s| s.current_cwd())
+            .map(|p| p.to_string_lossy().into_owned());
+        let taken = row(st, &tab).current_dir;
+        if reported.is_some() && taken == reported {
+            break;
+        }
         assert!(
             std::time::Instant::now() < deadline,
-            "the shell never reported {folder}"
+            "the row never took the folder the shell reported ({folder}): session {reported:?}, row {taken:?}"
         );
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
