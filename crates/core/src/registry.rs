@@ -369,6 +369,10 @@ pub struct Entry {
     /// the one the row was made or restored with. A Restart or Resume keeps the old directory until its process has
     /// started (`process_started`), unless that process reported first. Not serialized.
     dir_generation: Option<u64>,
+    /// Counts each clearing of `info.current_project` by a move or an `ssh` (#524): a lookup that began before one sets
+    /// nothing (`Registry::found_current_project`), even when the tab has come back to the directory it looked up. Not
+    /// serialized.
+    project_epoch: u64,
     /// Whether the row's name follows its harness. Saved with the tab as `named`.
     naming: Naming,
     /// The supported harness a launched own agent's program is (a preset that runs `codex`), read from the program its
@@ -524,6 +528,7 @@ impl Entry {
             resuming: None,
             turn_state: Default::default(),
             dir_generation: None,
+            project_epoch: 0,
             naming,
             own_hooks: None,
             own_program: None,
@@ -677,6 +682,7 @@ impl Entry {
         self.info.current_dir = Some(dir.clone());
         // The old directory's project is not this one's: it is found again off the lock (`found_current_project`, #524).
         self.info.current_project = None;
+        self.project_epoch += 1;
         true
     }
 
@@ -1310,6 +1316,9 @@ pub struct Registry {
     view: RwLock<ViewSource>,
     /// A foreground watcher reads the rows for an `ssh`, so a directory report waits for its reading (`registry::ssh`).
     places_reports: std::sync::atomic::AtomicBool,
+    /// Told each time a tab's process has started (`process_started_in`): a lookup that had to wait for a live process
+    /// (a WSL tab's current project, #524) looks again.
+    started: Arc<tokio::sync::Notify>,
 }
 
 impl Default for Registry {
@@ -1338,7 +1347,14 @@ impl Registry {
             tx,
             view: RwLock::new(nothing_seen),
             places_reports: Default::default(),
+            started: Default::default(),
         }
+    }
+
+    /// Told each time a tab's process has started, whether or not its row changed. One waiter: a start told while
+    /// nobody waits is kept for the next wait.
+    pub(crate) fn process_starts(&self) -> Arc<tokio::sync::Notify> {
+        self.started.clone()
     }
 
     /// Where a finished turn reads what the person sees. Until it is set, nothing is on screen.
@@ -1635,6 +1651,9 @@ impl Registry {
         if changed {
             self.tx.send_replace(state.snapshot());
         }
+        drop(state);
+        // The process is live now: what waited for it looks again, though the row may not have changed (#524).
+        self.started.notify_one();
     }
 
     /// The shell panel no longer holds the shell `tab_id` (it exited, or the panel let it go): its turns go with it.
@@ -1787,6 +1806,7 @@ impl Registry {
                 resuming: None,
                 turn_state: Default::default(),
                 dir_generation: None,
+                project_epoch: 0,
                 naming,
                 own_hooks: None,
                 own_program: None,
@@ -1845,22 +1865,36 @@ impl Registry {
     }
 
     /// The open tab `tab_id`, while it is still in `dir` with no `ssh` in front, is in `project` (None: none Marshell
-    /// opens there): its `current_project` (#524), found before the registry's lock is taken. A move or an `ssh` since
-    /// the lookup began wins, and the lookup for where the tab is now sets it. Broadcasts on a change.
-    pub fn found_current_project(&self, tab_id: &str, dir: &str, project: Option<String>) {
+    /// opens there): its `current_project` (#524), found before the registry's lock is taken. `epoch` is the tab's
+    /// `current_project_epoch` when the lookup began: a move or an `ssh` since then wins, even one that came back to
+    /// `dir`, and the lookup for where the tab is now sets it. True when the lookup still held (the project is set, or
+    /// was already); false when it was refused. Broadcasts on a change.
+    pub fn found_current_project(&self, tab_id: &str, dir: &str, epoch: u64, project: Option<String>) -> bool {
         let mut state = self.state.lock().unwrap();
-        let Some(entry) = state
-            .open
-            .iter_mut()
-            .find(|e| e.info.tab_id == tab_id && e.info.current_dir.as_deref() == Some(dir) && e.info.ssh.is_none())
-        else {
-            return;
+        let Some(entry) = state.open.iter_mut().find(|e| {
+            e.info.tab_id == tab_id
+                && e.info.current_dir.as_deref() == Some(dir)
+                && e.info.ssh.is_none()
+                && e.project_epoch == epoch
+        }) else {
+            return false;
         };
-        if entry.info.current_project == project {
-            return;
+        if entry.info.current_project != project {
+            entry.info.current_project = project;
+            self.tx.send_replace(state.snapshot());
         }
-        entry.info.current_project = project;
-        self.tx.send_replace(state.snapshot());
+        true
+    }
+
+    /// How many times the open tab `tab_id`'s current project has been cleared by a move or an `ssh`, for a lookup to
+    /// hand back to `found_current_project`. None for a tab that is not open.
+    pub fn current_project_epoch(&self, tab_id: &str) -> Option<u64> {
+        let state = self.state.lock().unwrap();
+        state
+            .open
+            .iter()
+            .find(|e| e.info.tab_id == tab_id)
+            .map(|e| e.project_epoch)
     }
 
     /// The open rows in tab order, whatever their state: what layout.json keeps.
@@ -3844,20 +3878,26 @@ mod tests {
         reg.report_dir("a", generation, "C:/one/src");
         let mut rx = reg.subscribe();
         rx.borrow_and_update();
-        reg.found_current_project("a", "C:/one/src", Some("C:/one".into()));
+        let at_one = reg.current_project_epoch("a").unwrap();
+        assert!(reg.found_current_project("a", "C:/one/src", at_one, Some("C:/one".into())));
         assert_eq!(current(&reg).as_deref(), Some("C:/one"));
         assert!(rx.has_changed().unwrap());
         rx.borrow_and_update();
-        reg.found_current_project("a", "C:/one/src", Some("C:/one".into()));
+        assert!(reg.found_current_project("a", "C:/one/src", at_one, Some("C:/one".into())));
         assert!(!rx.has_changed().unwrap());
 
         reg.report_dir("a", generation, "C:/two");
         assert_eq!(current(&reg), None);
         // The lookup for the old directory comes in late.
-        reg.found_current_project("a", "C:/one/src", Some("C:/one".into()));
+        assert!(!reg.found_current_project("a", "C:/one/src", at_one, Some("C:/one".into())));
         assert_eq!(current(&reg), None);
-        reg.found_current_project("a", "C:/two", Some("C:/two".into()));
+        let at_two = reg.current_project_epoch("a").unwrap();
+        assert!(reg.found_current_project("a", "C:/two", at_two, Some("C:/two".into())));
         assert_eq!(current(&reg).as_deref(), Some("C:/two"));
+        // Back where it was: a lookup that began before the moves sets nothing, though its directory is right again.
+        reg.report_dir("a", generation, "C:/one/src");
+        assert!(!reg.found_current_project("a", "C:/one/src", at_one, Some("C:/stale".into())));
+        assert_eq!(current(&reg), None);
         // `project` stays the launch folder's.
         assert_eq!(reg.snapshot().sessions[0].project, "C:/work");
     }

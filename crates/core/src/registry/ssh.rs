@@ -233,6 +233,7 @@ impl Entry {
         self.info.ssh = next;
         // The tab is on another machine now: no project of this PC is its (#524).
         changed |= self.info.current_project.take().is_some();
+        self.project_epoch += 1;
         changed
     }
 

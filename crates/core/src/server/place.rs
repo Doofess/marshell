@@ -255,7 +255,9 @@ impl Reading<'_> {
 
 /// The place the tab `row` is in. Blocking: it reads the disk, and asks WSL for its distros when the tab is in one.
 pub(super) fn place_of(st: &AppState, row: &SessionInfo) -> Place {
-    place_with(st, row, &installed_distros, &crate::wsl::default_distro)
+    // The default distro through the state's own seam (`wsl::default_distro`), so a test can stand in for it.
+    let default_distro = st.0.default_distro;
+    place_with(st, row, &installed_distros, &default_distro)
 }
 
 /// `place_of` for a reader with a time budget (the reference note): a WSL tab's distros are the ones WSL last named

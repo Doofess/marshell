@@ -61,7 +61,8 @@ project: string,
  * `current_dir` is gone, the one the Files tree shows instead: the launch folder's. It follows `current_dir`, and
  * each change is pushed with the session list. Absent while the core has yet to find it
  * for the directory the tab is in now, while an `ssh` runs in front (`ssh`), and where the side pane can't open the
- * directory (a network share, ADR 0008, or a path with no form on this PC). A tab with anything in a WSL distro (a
+ * directory (a network location, ADR 0008: a share or a mapped network drive, or a path with no form on this PC).
+ * A tab with anything in a WSL distro (a
  * WSL tab, or a directory on a distro's share) has one only while its program runs and its distro is running:
  * finding it never starts a distro. `project` stays the launch folder's.
  */

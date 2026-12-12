@@ -538,6 +538,139 @@ async fn a_wsl_tab_names_a_current_project_only_while_its_distro_runs() {
     stop(&st, &tab);
 }
 
+/// `dir` as a WSL tab names it: `/mnt/<drive>/…`.
+#[cfg(windows)]
+fn on_mnt(dir: &Path) -> String {
+    let real = canon(dir);
+    let (drive, rest) = real.split_at(2);
+    format!("/mnt/{}{}", drive[..1].to_lowercase(), rest.replace('\\', "/"))
+}
+
+/// Fix round 2, Important 1: a restored WSL tab is Running before its process is in place (Resume broadcasts it first),
+/// so its first lookup has to wait; once the process has started it is looked up again, though neither its directory
+/// nor anything else on its row moved, and with its distro running it names its checkout.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_resumed_wsl_tab_names_its_current_project_once_its_process_starts() {
+    let home = tempfile::tempdir().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let launch = scratch.path().join("launch");
+    std::fs::create_dir_all(&launch).unwrap();
+    let repo = checkout(scratch.path(), "repo");
+    let linux = on_mnt(&repo.join("src"));
+    let doc = serde_json::json!({
+        "version": 1,
+        "tabs": [{ "tab_id": "twsl", "number": 1, "name": "wsl", "agent": null, "profile_id": "wsl",
+                   "cwd": text(&launch), "current_dir": linux }],
+        "view": { "panes": [null], "active": 0, "sidebar": "expanded", "sidebar_width": 288, "shell_hidden": false, "grouped": false },
+        "launcher": {}
+    });
+    std::fs::write(home.path().join("layout.json"), doc.to_string()).unwrap();
+    let wsl = Profile {
+        family: ShellFamily::Wsl,
+        ..profile("wsl", &["sleep", "-d", "MarshellNoSuchDistro"])
+    };
+    let st = state_in(home.path(), vec![wsl])
+        .with_running_distros(|| vec!["MarshellNoSuchDistro".into()])
+        .with_default_distro(|| None);
+    let app = router(st.clone());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(row(&app, "twsl").await.get("current_project").is_none());
+
+    let res = app
+        .clone()
+        .oneshot(api(
+            "POST",
+            "/v1/sessions/twsl/resume",
+            Some(serde_json::json!({ "cols": 80, "rows": 24 })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let info = until_row(&app, "twsl", "the resumed tab names its checkout", |r| {
+        r["current_project"] == canon(&repo)
+    })
+    .await;
+    assert_eq!(info["current_dir"], linux.as_str(), "{info}");
+    stop(&st, "twsl");
+}
+
+/// How many times the test below asked what a drive is.
+static DRIVE_ASKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Fix round 2, Minor 2 (the owner's ruling 44 on #410, ADR 0008): a directory on a mapped network drive is a network
+/// location, judged by its drive's type alone, so the tab names no current project, not even its launch folder's,
+/// which the Files tree falls back to for a folder it can't find. A tab beside it on a local drive is named.
+#[tokio::test]
+async fn a_tab_on_a_mapped_network_drive_has_no_current_project() {
+    let home = tempfile::tempdir().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let launch = checkout(scratch.path(), "launch");
+    let other = checkout(scratch.path(), "other");
+    let tab = |id: &str, current: &str| {
+        serde_json::json!({ "tab_id": id, "number": 1, "name": id, "agent": null, "profile_id": "reporter",
+                            "cwd": text(&launch), "current_dir": current })
+    };
+    let doc = serde_json::json!({
+        "version": 1,
+        "tabs": [tab("tmapped", r"Y:\proj"), tab("tlocal", &text(&other.join("src")))],
+        "view": { "panes": [null], "active": 0, "sidebar": "expanded", "sidebar_width": 288, "shell_hidden": false, "grouped": false },
+        "launcher": {}
+    });
+    std::fs::write(home.path().join("layout.json"), doc.to_string()).unwrap();
+    let st = state_in(home.path(), vec![profile("reporter", &["sleep"])]).with_drive_is_remote(|drive| {
+        DRIVE_ASKED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        drive == 'Y'
+    });
+    let app = router(st.clone());
+
+    until_row(&app, "tlocal", "the tab on a local drive names its checkout", |r| {
+        r["current_project"] == canon(&other)
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let info = row(&app, "tmapped").await;
+    assert!(info.get("current_project").is_none(), "{info}");
+    assert!(DRIVE_ASKED.load(std::sync::atomic::Ordering::SeqCst) >= 1);
+}
+
+/// How many times the test below asked for the default WSL distro.
+#[cfg(windows)]
+static DEFAULT_ASKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Fix round 2, Minor 5 (#437's ruling 4): a WSL tab whose profile names no distro is in its default distro, and
+/// finding its current project never asks `wsl.exe` which that is, even while it runs: its Linux directory has no place
+/// and the tab names no project.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_wsl_tab_of_the_default_distro_never_has_it_asked() {
+    use std::sync::atomic::Ordering;
+    let home = tempfile::tempdir().unwrap();
+    let launch = tempfile::tempdir().unwrap();
+    let report = osc7("localhost", "/home/me/proj");
+    let wsl = Profile {
+        family: ShellFamily::Wsl,
+        ..profile("wsl", &["emit", &report])
+    };
+    let st = state_in(home.path(), vec![wsl])
+        .with_running_distros(Vec::new)
+        .with_default_distro(|| {
+            DEFAULT_ASKED.fetch_add(1, Ordering::SeqCst);
+            Some("MarshellNoSuchDistro".into())
+        });
+    let app = router(st.clone());
+    let tab = open(&app, "wsl", launch.path()).await;
+    until_row(&app, &tab, "the report is folded", |r| {
+        r["current_dir"] == "/home/me/proj"
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    let info = row(&app, &tab).await;
+    stop(&st, &tab);
+    assert!(info.get("current_project").is_none(), "{info}");
+    assert_eq!(DEFAULT_ASKED.load(Ordering::SeqCst), 0, "the default distro was asked");
+}
+
 /// Polls layout.json until it saves `tab` in `dir`.
 async fn until_saved(home: &Path, tab: &str, dir: &str) {
     let saved = || -> Option<serde_json::Value> {
