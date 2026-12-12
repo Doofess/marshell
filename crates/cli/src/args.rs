@@ -13,7 +13,8 @@ Commands:
   send <terminal> <text>
                       Put <text> on the terminal's prompt line. Marshell never presses Enter. <terminal> is
                       a terminal's id, such as t3fa91c02b7de. Into Grok Build or Cursor's agent on Windows, the
-                      text is copied to the clipboard instead, for you to paste.
+                      text is copied to the clipboard instead, for you to paste. Run without a console
+                      (as by an agent), nothing is copied and send fails, asking for the person to paste it.
   new [--agent <agent>] [--cwd <folder>] [--prompt <text>] [--mode <mode>] [--name <name>] [--start]
                       Start a terminal. --cwd defaults to the current folder. --prompt puts <text> on the
                       agent's prompt line once it is ready (or copies it, as send does); Marshell never
