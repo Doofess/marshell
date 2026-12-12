@@ -1863,8 +1863,8 @@ impl From<ApiError> for Refusal {
 }
 
 /// Whether `window` (the trusted door) or the token-guarded route may start the row again (decision 10): the route
-/// never starts an administrator session, and the door starts nothing else.
-fn start_door(info: &SessionInfo, window: bool) -> Result<(), Refusal> {
+/// never starts an administrator session, and the door starts nothing else. Resume's recheck asks it too.
+pub(super) fn start_door(info: &SessionInfo, window: bool) -> Result<(), Refusal> {
     match (info.elevated, window) {
         (true, false) => Err(Refusal::reason(crate::pty::elevated::API_START_COPY)),
         (false, true) => Err(Refusal::reason(crate::pty::elevated::NOT_ELEVATED_COPY)),

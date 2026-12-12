@@ -1211,6 +1211,65 @@ async fn a_recheck_drops_what_a_click_found_and_answers_the_true_plan() {
     assert_eq!(after, rechecked);
 }
 
+/// marshell-reviewer's Important 2 on `b97c8398` (#410, the owner's ruling 46): the recheck reads what the bar can't, as
+/// a click does. A WSL tab's last directory and its launch directory are gone, and stay gone: the bar, which reads
+/// neither, offers the shell there, and the recheck finds both gone and names both.
+#[tokio::test]
+async fn a_recheck_reads_what_the_bar_cant_and_names_both_gone_directories() {
+    let home = tempfile::tempdir().unwrap();
+    let base = tempfile::tempdir().unwrap();
+    let launch = base.path().join("launch");
+    let project = base.path().join("project");
+    std::fs::create_dir(&launch).unwrap();
+    std::fs::create_dir(&project).unwrap();
+    let linux = on_mnt(&project);
+    let st = wsl_state(home.path());
+    let app = router(st.clone());
+    let tab = open_as(&app, "wsl", None, &launch).await;
+    moved_then_stopped(&st, &tab, &linux).await;
+    std::fs::remove_dir(&project).unwrap();
+    std::fs::remove_dir(&launch).unwrap();
+    let (bar_status, bar) = plan_answer(&app, &tab).await;
+    let res = app
+        .clone()
+        .oneshot(
+            request("POST", &format!("/v1/sessions/{tab}/resume-plan/recheck"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = res.status();
+    let rechecked = json_of(res).await;
+    stop(&st, &tab);
+    let both = format!(
+        "Its directory {linux} and the directory it started in, {}, no longer exist.",
+        launch.display()
+    );
+    assert_eq!(bar_status, StatusCode::OK, "the bar reads neither: {bar}");
+    assert_eq!(status, StatusCode::CONFLICT, "{rechecked}");
+    assert_eq!(rechecked["reason"], both.as_str(), "{rechecked}");
+}
+
+/// marshell-reviewer's Minor 1 on `b97c8398` (#410): the recheck sits behind the token, as every route does.
+#[tokio::test]
+async fn the_resume_plan_recheck_is_refused_without_the_bearer() {
+    let home = tempfile::tempdir().unwrap();
+    let app = router(state_in(home.path()));
+    let res = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/sessions/t1/resume-plan/recheck")
+                .header(header::HOST, format!("127.0.0.1:{PORT}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+}
+
 /// marshell-reviewer's Minor on `9bc7a698` (#410): what a click found is the tab's only until the tab tells otherwise.
 /// A click finds the WSL tab's directory D gone; D is made again, the resumed shell goes into it and the tab stops
 /// there. The bar shows the shell in D, never "gone" from the old finding.

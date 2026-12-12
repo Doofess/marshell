@@ -594,17 +594,9 @@ async fn restart_plan(st: &AppState, info: &SessionInfo, ask: Ask) -> Result<Res
     }
     let gone = {
         let (st, info) = (st.clone(), info.clone());
-        tokio::task::spawn_blocking(move || match ask {
-            Ask::IfRunning => super::resume_plan::launch_gone_quietly(&st, &info),
-            Ask::Distro => {
-                let gone = super::sessions::launch_gone(&info);
-                let found = gone.then_some(crate::registry::ClickFound::Gone);
-                super::resume_plan::found_by_click(&st, &info, &info.cwd, found);
-                gone
-            }
-        })
-        .await
-        .map_err(|e| e.to_string())?
+        tokio::task::spawn_blocking(move || super::resume_plan::launch_gone_as(&st, &info, ask))
+            .await
+            .map_err(|e| e.to_string())?
     };
     if gone {
         return Err(folder_gone(&info.cwd));
@@ -686,8 +678,9 @@ pub(super) async fn resume_line(st: &AppState, info: &SessionInfo, ask: Ask) -> 
         return Err(Refusal::Folder(super::history::folder_sentence(&found, &dir, "Resume")));
     }
     // A folder on a mapped network drive is a network location, by its drive alone, for the bar and the click (the
-    // owner's ruling 44): nothing reads it.
-    if on_network_drive(st, &dir) {
+    // owner's ruling 44): nothing reads it. The drive is the one `folder_check` would open, whatever the spelling (a
+    // Git Bash or WSL one: ruling 48).
+    if on_network_drive(st, info, &dir) {
         let found = crate::registry::ClickFound::Network;
         return Err(Refusal::Folder(super::history::folder_sentence(&found, &dir, "Resume")));
     }
@@ -1622,6 +1615,122 @@ mod tests {
         let network = Refusal::Folder(format!("{dir} is on a network share, so Resume doesn't read it."));
         assert_eq!(bar, Err(network.clone()));
         assert_eq!(click, Err(network));
+    }
+
+    /// marshell-reviewer's Important 1 on `b97c8398` (#410, the owner's rulings 44 and 48): the typed line's folder is
+    /// judged by the drive it opens through, so a WSL tab's `/mnt/<drive>/…` on a mapped network drive is a network
+    /// location for the bar and the click, never read (the folder is there, so a read would have found it).
+    #[tokio::test]
+    async fn a_typed_lines_wsl_folder_on_a_mapped_network_drive_is_a_network_location() {
+        use marshell_protocol::api::{SessionMode, ShellFamily};
+        const ID: &str = "019b0000-0000-7000-8000-000000000448";
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let project = work.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let text = project.to_string_lossy().replace('\\', "/");
+        let (drive, rest) = text.split_once(":/").unwrap();
+        let linux = format!("/mnt/{}/{rest}", drive.to_ascii_lowercase());
+        let st = codex_tab(
+            home.path(),
+            &work.path().to_string_lossy(),
+            ShellFamily::Wsl,
+            false,
+            SessionMode::Manual,
+        )
+        .with_drive_is_remote(temp_drive_is_remote);
+        st.registry().set_state("t1", SessionState::Running);
+        let report = crate::registry::HarnessReport::Running {
+            agent: "codex",
+            session_id: Some(ID),
+            dir: Some(&linux),
+        };
+        st.registry().report_harness("t1", report);
+        let info = live(&st);
+        let bar = resume_line(&st, &info, Ask::IfRunning).await;
+        let click = resume_line(&st, &info, Ask::Distro).await;
+        let network = Refusal::Folder(format!("{linux} is on a network share, so Resume doesn't read it."));
+        assert_eq!(bar, Err(network.clone()), "the bar");
+        assert_eq!(click, Err(network), "the click");
+    }
+
+    /// `POST /v1/sessions/t1/resume-plan/recheck` on `st`: its status and its body.
+    async fn recheck_of(st: &AppState) -> (axum::http::StatusCode, serde_json::Value) {
+        let res =
+            super::super::resume_plan::recheck(axum::extract::State(st.clone()), axum::extract::Path("t1".into()))
+                .await;
+        let status = res.status();
+        let bytes = axum::body::to_bytes(res.into_body(), 64 * 1024).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap_or_default())
+    }
+
+    /// marshell-reviewer's Minor 2 on `b97c8398` (#410): the recheck sits behind the token, which never starts an
+    /// administrator tab (`sessions::start_door`, as the token's Restart), so it refuses a live administrator tab before
+    /// it reads anything of it: here its launch directory is gone, and the answer is the door's, not that.
+    #[tokio::test]
+    async fn a_recheck_of_an_administrator_tab_is_refused_before_it_reads_its_launch_directory() {
+        use marshell_protocol::api::{SessionMode, ShellFamily};
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let launch = work.path().join("launch");
+        std::fs::create_dir(&launch).unwrap();
+        let st = codex_tab(
+            home.path(),
+            &launch.to_string_lossy(),
+            ShellFamily::PowerShell,
+            true,
+            SessionMode::Manual,
+        );
+        std::fs::remove_dir(&launch).unwrap();
+        live(&st);
+        let (status, body) = recheck_of(&st).await;
+        assert_eq!(status, axum::http::StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["reason"], crate::pty::elevated::API_START_COPY, "{body}");
+    }
+
+    /// marshell-reviewer's Important 2 on `b97c8398` (#410, the owner's ruling 46): the recheck drops every finding the
+    /// tab's clicks kept, not only the ones its own check reads again. A live WSL tab's typed line: a click finds its
+    /// folder gone, and the folder is made again. With Input off the recheck checks the Restart, which reads only the
+    /// launch directory; with Input back on, the bar shows the typed line's plan as before the click, never the old
+    /// "gone".
+    #[tokio::test]
+    async fn a_recheck_drops_a_finding_its_own_check_does_not_read_again() {
+        const ID: &str = "019b0000-0000-7000-8000-000000000446";
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let project = work.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let text = project.to_string_lossy().replace('\\', "/");
+        let (drive, rest) = text.split_once(":/").unwrap();
+        let linux = format!("/mnt/{}/{rest}", drive.to_ascii_lowercase());
+        let st = wsl_tab(home.path(), &work.path().to_string_lossy());
+        let rollout = work.path().join(format!("rollout-2026-12-12T10-00-00-{ID}.jsonl"));
+        std::fs::write(&rollout, "{}\n").unwrap();
+        let body = serde_json::json!({
+            "hook_event_name": "SessionStart",
+            "session_id": ID,
+            "transcript_path": rollout.to_string_lossy(),
+            "cwd": linux,
+        });
+        st.history().note_event("codex", "t1", None, &body, 1, None);
+        let info = live(&st);
+        let input = |on: bool| st.0.settings.lock().unwrap().allow_input = Some(on);
+        input(true);
+        let before = typed_plan(&st, &info).await;
+        std::fs::remove_dir(&project).unwrap();
+        let click = resume_line(&st, &info, Ask::Distro).await;
+        std::fs::create_dir(&project).unwrap();
+        let found = typed_plan(&st, &info).await;
+        input(false);
+        let (status, rechecked) = recheck_of(&st).await;
+        input(true);
+        let after = typed_plan(&st, &info).await;
+        let gone = format!("Its folder no longer exists: {linux}");
+        assert_eq!(click, Err(Refusal::Folder(gone.clone())));
+        assert_eq!(found, Err(gone), "the bar shows what the click found");
+        assert_ne!(before, found, "the bar before the click was not the finding already");
+        assert_eq!(status, axum::http::StatusCode::OK, "{rechecked}");
+        assert_eq!(after, before);
     }
 
     /// The Restart plan of a live Codex tab launched in `cwd`, whose harness returned to its shell, Input off.
