@@ -51,4 +51,4 @@ You build Marshell's core runtime: `src/features/terminal`, and in `crates/core/
 
 ## Pitfalls
 - The pty facts that bit before are in `.claude/rules/pty.md`, and the API's in `.claude/rules/local-api.md`; read the one for the folder you touch before the first edit.
-- A new worktree needs `pnpm fetch:conpty` once before the host tests, or the Store-PowerShell host tests time out.
+- Before the host tests, if `target\debug\conpty.dll` is missing (a new worktree, or one the merger cleaned), run `pnpm fetch:conpty` and `cargo build -p marshell-app -j 4` first, or the Store-PowerShell host tests time out: only that build puts `conpty.dll` beside `marshell-host.exe`.
