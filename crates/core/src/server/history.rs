@@ -4,7 +4,7 @@
 //! file read runs on a blocking thread.
 
 use super::AppState;
-use super::sessions::{NO_CONVERSATION, ResumeRequest, cannot_resume, resolve, start_session};
+use super::sessions::{Ask, NO_CONVERSATION, ResumeRequest, cannot_resume, resolve, start_session};
 use crate::history::cast::{self, FrameStart, FramesError};
 use crate::history::export::{AsciicastError, ExportFormat, export_text, to_asciicast};
 use crate::history::marks::normalize_name;
@@ -519,6 +519,10 @@ pub(super) enum Found {
     /// Claude's transcript file is gone.
     Gone,
     RunningInATab,
+    /// Marshell won't open the transcript, and the sentence says why: a link on its way the file guard refuses, a file
+    /// on a network location, or a WSL distro that didn't answer a click in time (the owner's rulings 1 and 43 on
+    /// #437, #440). The tab's Resume refuses with the same sentences.
+    Refused(String),
 }
 
 /// The tab's name for a fork: `{name} (fork)`, with the name cut so the suffix survives the name limit.
@@ -530,10 +534,21 @@ fn fork_name(name: &str) -> Option<String> {
 
 /// Finds the conversation a Resume, a Fork, a copied command or an outside terminal starts from: its sidecar, the
 /// preset it ran with and the name its tab opens under. `refuse_running` answers `RunningInATab` when a live tab holds
-/// it as its latest conversation. `Gone` is a transcript that fails the path check or is no longer a file.
-pub(super) async fn look_up(st: &AppState, agent: &str, session_id: &str, refuse_running: bool) -> Result<Found, Fail> {
+/// it as its latest conversation. `Gone` is a transcript that fails the id and path check or is no longer a file, and
+/// `Refused` one Marshell won't open, with why. `ask` says whether a WSL distro may be asked about the transcript's path,
+/// as for the tab's Resume (`sessions::follow_transcript`): a click asks it, and what only shows a command asks only a
+/// running one and otherwise takes the conversation as there, so it shows the by-id command the click will check.
+pub(super) async fn look_up(
+    st: &AppState,
+    agent: &str,
+    session_id: &str,
+    refuse_running: bool,
+    ask: Ask,
+) -> Result<Found, Fail> {
+    use crate::history::follow::Unfollowed;
     check(agent, session_id)?;
     let history = st.history();
+    let asker = st.clone();
     let (id, agent) = (session_id.to_string(), agent.to_string());
     let running_tabs: Vec<String> = st
         .registry()
@@ -558,12 +573,29 @@ pub(super) async fn look_up(st: &AppState, agent: &str, session_id: &str, refuse
         if in_tab {
             return Ok(Found::RunningInATab);
         }
-        // The row lives in the Marshell home: its path is checked again before a file call. The path came from a hook,
-        // so a link on its way that leads to a network share is refused before `is_file` would follow it.
-        let path = std::path::Path::new(&meta.transcript_path);
-        let usable = sidecar_allowed_in(&agent, &meta.transcript_path, &meta.session_id, meta.distro.as_deref())
-            && !super::links_refused(path)
-            && path.is_file();
+        // The row lives in the Marshell home: its path is checked again before a file call.
+        if !sidecar_allowed_in(&agent, &meta.transcript_path, &meta.session_id, meta.distro.as_deref()) {
+            return Ok(Found::Gone);
+        }
+        // The path came from a hook (ADR 0008): a link on its way that the file guard refuses is refused before
+        // `is_file` would follow it, with the tab's Resume's sentence, and a Linux link in a WSL distro is followed by
+        // asking the distro as the tab's Resume does.
+        let usable = match super::sessions::follow_transcript(&asker, ask, std::path::Path::new(&meta.transcript_path))
+        {
+            Ok(transcript) => transcript.is_file(),
+            Err(Unfollowed::Refused(why)) => {
+                return Ok(Found::Refused(super::sessions::linked_conversation(&why).into()));
+            }
+            Err(Unfollowed::OnNetwork) => return Ok(Found::Refused(super::sessions::ON_NETWORK.into())),
+            Err(Unfollowed::Late { distro }) if ask == Ask::Distro => {
+                return Ok(Found::Refused(super::sessions::distro_late(&distro)));
+            }
+            // What only shows the command, while the distro is stopped or slow: the by-id command, which the click
+            // checks again.
+            Err(Unfollowed::Unasked { .. } | Unfollowed::Late { .. }) => true,
+            // The share of a distro WSL doesn't list: never read, so its file counts as gone.
+            Err(Unfollowed::Unserved) => false,
+        };
         if !usable {
             return Ok(Found::Gone);
         }
@@ -719,11 +751,15 @@ async fn open_in_new_tab(
         return Err(Box::new(cannot_resume(FORK_CLAUDE_ONLY)));
     }
     let agent_name = agent.clone();
-    let meta = look_up(&st, &agent, &session_id, !fork).await.map_err(boxed)?;
+    // A click, which starts the conversation's distro anyway: it may ask it about the transcript's path.
+    let meta = look_up(&st, &agent, &session_id, !fork, Ask::Distro)
+        .await
+        .map_err(boxed)?;
     let (meta, tab_name) = match meta {
         Found::Usable(meta, name) => (*meta, name),
         Found::Gone => return Err(Box::new(cannot_resume(gone(&agent_name)))),
         Found::RunningInATab => return Err(Box::new(cannot_resume(RUNNING_IN_A_TAB))),
+        Found::Refused(sentence) => return Err(Box::new(cannot_resume(sentence))),
     };
     // A console Marshell opened for it still runs: a Resume would be a second CLI on one conversation. A fork
     // starts a new conversation, so it may go on.

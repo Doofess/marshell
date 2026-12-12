@@ -183,13 +183,20 @@ pub(super) fn tab_resume_words(st: &AppState, info: &SessionInfo, ask: Ask) -> R
 }
 
 async fn history_plan(st: &AppState, agent: &str, session_id: &str, purpose: Purpose) -> Result<Plan, Box<Response>> {
-    let found = look_up(st, agent, session_id, purpose == Purpose::Open)
+    // Opening a console starts the conversation's distro anyway, so it may ask it about the transcript's path; a copied
+    // command starts nothing, so it asks only a distro that runs (`COMMAND_ASKS`), as the tab's does.
+    let ask = match purpose {
+        Purpose::Open => Ask::Distro,
+        Purpose::Copy => COMMAND_ASKS,
+    };
+    let found = look_up(st, agent, session_id, purpose == Purpose::Open, ask)
         .await
         .map_err(|err| Box::new(err.into_response()))?;
     let meta = match found {
         Found::Usable(meta, _) => *meta,
         Found::Gone => return Err(Box::new(cannot_resume(gone(agent)))),
         Found::RunningInATab => return Err(Box::new(cannot_resume(END_FIRST))),
+        Found::Refused(sentence) => return Err(Box::new(cannot_resume(sentence))),
     };
     // The conversation's tab, if Marshell still has it: a DeepSeek conversation needs DeepSeek again.
     let preset = meta
@@ -953,6 +960,108 @@ mod tests {
             assert_eq!(body["reason"], TO_NETWORK, "{name}");
         }
         assert_eq!(fake::asked("command-running"), 3);
+    }
+
+    /// The status and the `reason` of a refused route's answer.
+    async fn refusal_of(resp: Response) -> (StatusCode, String) {
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value =
+            serde_json::from_slice(&bytes).unwrap_or_else(|_| String::from_utf8_lossy(&bytes).into_owned().into());
+        (status, body["reason"].as_str().unwrap_or_default().to_string())
+    }
+
+    /// History's Resume, Fork and "Open in system terminal" of conversation `abc-1` of the fake distro's tab `t1`, each
+    /// a click, and what each answered.
+    async fn history_clicks(st: &AppState) -> Vec<(&'static str, (StatusCode, String))> {
+        use super::super::history::{fork, resume};
+        let conversation = || Path(("claude".to_string(), "abc-1".to_string()));
+        let req = || {
+            axum::Json(crate::server::sessions::ResumeRequest {
+                cols: 80,
+                rows: 24,
+                shown: None,
+            })
+        };
+        vec![
+            (
+                "resume",
+                refusal_of(resume(State(st.clone()), conversation(), req()).await).await,
+            ),
+            (
+                "fork",
+                refusal_of(fork(State(st.clone()), conversation(), req()).await).await,
+            ),
+            (
+                "open",
+                refusal_of(history_open_outside(State(st.clone()), conversation()).await).await,
+            ),
+        ]
+    }
+
+    /// #440, on the owner's rulings 1 and 43 on #437 and the comment of 2026-12-11 on #440: History's Resume, Fork and
+    /// "Open in system terminal" check the transcript as the tab's Resume does. Each starts the conversation's distro
+    /// anyway, so each asks the stopped distro where the Linux link on the way leads, and refuses a link to a network
+    /// mount with the network sentence, never "no longer has this conversation". A click that asked only a running
+    /// distro would ask nothing and fail this test.
+    #[tokio::test]
+    async fn history_clicks_ask_the_distro_and_refuse_a_link_to_a_network_mount() {
+        use crate::history::follow::fake;
+        let (st, _home, _work) = ended_tab_on_a_share("history-clicks", none_runs);
+        for (route, answer) in history_clicks(&st).await {
+            assert_eq!(answer, (StatusCode::CONFLICT, TO_NETWORK.to_string()), "{route}");
+        }
+        assert_eq!(fake::asked("history-clicks"), 3);
+    }
+
+    /// The same three, for a transcript stored straight on a network mount, with no link on its way: the tab's Resume's
+    /// own sentence for it (ruling 3 of issuecomment-7624903659 on #437), and nothing on the mount is read.
+    #[tokio::test]
+    async fn history_clicks_refuse_a_file_on_a_network_mount_with_its_own_sentence() {
+        use crate::history::follow::fake;
+        const ON_A_SHARE: &str = "Marshell won't open this conversation: its file is on a network location.";
+        fake::home_on_share("history-on-share");
+        let (st, _home, _work) = ended_tab_in_the_fake_distro("history-on-share", distro_runs);
+        for (route, answer) in history_clicks(&st).await {
+            assert_eq!(answer, (StatusCode::CONFLICT, ON_A_SHARE.to_string()), "{route}");
+        }
+        assert_eq!(fake::asked("history-on-share"), 0);
+    }
+
+    /// The same three, when the distro doesn't answer within the click's wait: the tab's Resume's sentence for it
+    /// (ruling 2 of issuecomment-7630560519 on #437).
+    #[tokio::test]
+    async fn history_clicks_refuse_a_distro_that_doesnt_answer_in_time() {
+        const LATE: &str = "Marshell won't open this conversation: NoSuchDistro6k didn't answer in time. Try again.";
+        let (st, _home, _work) =
+            ended_tab_in_the_fake_distro_with("history-late", none_runs, crate::history::follow::fake::silent());
+        for (route, answer) in history_clicks(&st).await {
+            assert_eq!(answer, (StatusCode::CONFLICT, LATE.to_string()), "{route}");
+        }
+    }
+
+    /// History's "Copy resume command" starts nothing, so it checks the transcript as the tab's resume command does
+    /// (ruling 1 of issuecomment-7624903659 on #437): while the distro is stopped it never reads its share or asks it,
+    /// and shows the by-id command the click then checks; while it runs, it asks and shows the true refusal.
+    #[tokio::test]
+    async fn the_history_resume_command_asks_only_a_running_distro() {
+        use crate::history::follow::fake;
+        let conversation = || Path(("claude".to_string(), "abc-1".to_string()));
+        fake::link_to_share("history-command");
+        let (st, _home, _work) = ended_tab_in_the_fake_distro_with("history-command", none_runs, fake::stopped());
+        let resp = history_resume_command(State(st.clone()), conversation()).await;
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["form"], "by_id", "{body}");
+        assert!(body["command"].as_str().unwrap().contains("--resume abc-1"), "{body}");
+        assert_eq!(fake::asked("history-command"), 0);
+
+        let (st, _home, _work) = ended_tab_on_a_share("history-command-running", distro_runs);
+        let answer = refusal_of(history_resume_command(State(st.clone()), conversation()).await).await;
+        assert_eq!(answer, (StatusCode::CONFLICT, TO_NETWORK.to_string()));
+        assert_eq!(fake::asked("history-command-running"), 1);
     }
 
     /// Ruling 3 of issuecomment-7624903659 on #437: a conversation file stored straight on a network mount, with no

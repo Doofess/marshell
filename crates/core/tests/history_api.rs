@@ -371,11 +371,12 @@ async fn resume_starts_claude_with_the_session_in_its_folder() {
     assert_eq!(env.state.live_session_count(), 0);
 }
 
-/// The transcript path came from a hook too: Resume looks for the file only after the links on its way pass the file
-/// guard (`links_refused`), so a folder on the way that links to `\\host\share` never makes Windows connect to that
-/// host. A link to a share would reach the network in the red run, so the link here is one the guard refuses that
-/// leads to a local folder: a chain of 45 junctions, past the guard's 40 hops, which Windows still follows. A junction
-/// needs no privilege, so the test never skips.
+/// The transcript path came from a hook too: Resume and Fork look for the file only after the links on its way pass
+/// the file guard, so a folder on the way that links to `\\host\share` never makes Windows connect to that host. A link
+/// to a share would reach the network in the red run, so the link here is one the guard refuses that leads to a local
+/// folder: a chain of 45 junctions, past the guard's 40 hops, which Windows still follows. A junction needs no
+/// privilege, so the test never skips. Each refuses with the true reason, the tab's Resume's sentence for a link that
+/// isn't to a network location (the owner's rulings 1 and 43 on #437, #440), never "no longer has this conversation".
 #[cfg(windows)]
 #[tokio::test]
 async fn resume_never_follows_the_transcript_path_through_a_link_the_guard_refuses() {
@@ -399,22 +400,30 @@ async fn resume_never_follows_the_transcript_path_through_a_link_the_guard_refus
     // Windows follows the chain, so without the guard the conversation would resume.
     assert!(transcript.is_file());
 
-    let (status, text) = call(
-        &env.app,
-        req("POST", &format!("/v1/history/claude/{ID}/resume"), Some(resume_body())),
-    )
-    .await;
-    if let Some(tab) = serde_json::from_str::<Value>(&text)
-        .ok()
-        .and_then(|v| v["tab_id"].as_str().map(String::from))
-        && let Some(session) = env.state.remove_session(&tab)
-    {
-        session.force_kill();
+    for route in ["resume", "fork"] {
+        let (status, text) = call(
+            &env.app,
+            req("POST", &format!("/v1/history/claude/{ID}/{route}"), Some(resume_body())),
+        )
+        .await;
+        if let Some(tab) = serde_json::from_str::<Value>(&text)
+            .ok()
+            .and_then(|v| v["tab_id"].as_str().map(String::from))
+            && let Some(session) = env.state.remove_session(&tab)
+        {
+            session.force_kill();
+        }
+        assert_eq!(status, StatusCode::CONFLICT, "{route}: {text}");
+        let body: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(body["reason"], CANT_FOLLOW_LINK, "{route}");
     }
-    assert_eq!(status, StatusCode::CONFLICT, "{text}");
-    let body: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(body["reason"], NO_CONVERSATION);
 }
+
+/// The sentence a conversation reached through a link the file guard refuses, but not one to a network location, is
+/// refused with (ruling 43 on #437).
+#[cfg(windows)]
+const CANT_FOLLOW_LINK: &str =
+    "Marshell won't open this conversation: its file is reached through a link Marshell can't follow safely.";
 
 /// A WSL profile for `distro` that runs the printing fake agent: only `-d <distro>` in its argv makes it that distro's
 /// profile, and the print shows the rest of the line `wsl.exe` would get. No test starts a real `wsl.exe`.

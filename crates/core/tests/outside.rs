@@ -808,6 +808,49 @@ async fn a_conversation_reached_through_a_refused_link_is_refused_with_its_reaso
     }
 }
 
+/// History's "Copy resume command" and "Open in system terminal" refuse a conversation whose transcript is reached
+/// through a link the file guard refuses with the same true reason as the tab's (the owner's rulings 1 and 43 on #437,
+/// #440), never "no longer has this conversation", and open no console. Claude's and Codex's, of a tab Marshell no
+/// longer has.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_history_conversation_reached_through_a_refused_link_is_refused_with_its_reason() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let links = tempfile::tempdir().unwrap();
+    let st = state(home.path());
+    let app = router(st.clone());
+    let chained = refused_link_chain(links.path());
+
+    for (agent, session, file) in [
+        ("claude", "hist-l1", "hist-l1.jsonl".to_string()),
+        (
+            "codex",
+            "cdx-h1",
+            "rollout-2026-01-01T00-00-00-cdx-h1.jsonl".to_string(),
+        ),
+    ] {
+        let transcript = chained.join(&file);
+        note(&st, agent, "ghost", session, &transcript, work.path(), true);
+        // Windows follows the chain, so without the guard the conversation would open by id.
+        assert!(transcript.is_file());
+
+        let (status, body) = get(&app, &format!("/v1/history/{agent}/{session}/resume-command")).await;
+        assert_eq!(
+            (status, reason(&body)),
+            (StatusCode::CONFLICT, CANT_FOLLOW_LINK),
+            "{agent} resume-command"
+        );
+        let (status, body) = post(&app, &format!("/v1/history/{agent}/{session}/open-outside")).await;
+        assert_eq!(
+            (status, reason(&body)),
+            (StatusCode::CONFLICT, CANT_FOLLOW_LINK),
+            "{agent} open"
+        );
+        assert!(!opened(work.path()), "{agent}: no console opened");
+    }
+}
+
 /// The guard refuses only the links it must: a transcript reached through one junction to a local folder passes it, so
 /// the resume command, copied or for the bars' Resume and Restart, still picks the conversation up by its id.
 #[cfg(windows)]
