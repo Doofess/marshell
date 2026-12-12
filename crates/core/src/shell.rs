@@ -64,9 +64,9 @@ pub struct Nonce {
     /// the `WSLENV` the child really gets (`pty::SpawnNonce::wslenv`). Not a whole `WSLENV` value: the person's own is
     /// only known at the spawn, once portable-pty has laid the registry's over Marshell's.
     pub wslenv: Option<String>,
-    /// Whether the shell's script reads Marshell's one-shot file for its typed line (#450, `MARSHELL_INPUT_FILE`):
-    /// PowerShell's and bash's. A WSL tab's doesn't yet: Marshell never types there, since Windows sees only `wsl.exe`
-    /// of what it runs (`typing::check_shell`).
+    /// Whether the shell's script reads Marshell's one-shot file for its typed line (#450): PowerShell's and bash's, from
+    /// `MARSHELL_INPUT_FILE`, and a WSL tab's bash, on fd 9 after the nonce (`wsl_input_file_args`; the owner's ruling 2
+    /// of 2026-12-11).
     pub input: bool,
 }
 
@@ -92,7 +92,7 @@ fn nonce_for(kind: Kind) -> Option<Nonce> {
         env: vec![(name, value.clone())],
         value,
         wslenv,
-        input: matches!(kind, Kind::PowerShell | Kind::Bash),
+        input: matches!(kind, Kind::PowerShell | Kind::Bash | Kind::Wsl),
     })
 }
 
@@ -194,14 +194,22 @@ fn cmd_prompt(profile: &Profile, outer_env: &dyn Fn(&str) -> Option<String>) -> 
 /// can't open an agent's sign-in page. Reads `$d`, the script folder as the distro sees it.
 const WSL_BROWSER: &str = r#"[ -z "${BROWSER:-}" ] && ! command -v wslview >/dev/null 2>&1 && ! command -v xdg-open >/dev/null 2>&1 && export BROWSER="$d/marshell-open""#;
 
+/// The script line that makes the one-shot file's Windows path, the script's `$1` (`wsl_input_file_args`), the distro's
+/// own, into `$f`, for the line after the nonce on fd 9 (#450). Empty without one, or where `wslpath` can't.
+const WSL_INPUT_FILE: &str = r#"f=; [ -n "${1-}" ] && { f=$(wslpath -u "$1" 2>/dev/null) || f=; }"#;
+
 /// A `/bin/sh` script, run inside the distro, that starts the user's shell with the matching script. Its first act
 /// takes the tab's nonce out of its environment; the shell's script then gets it on fd 9 (`MARSHELL_NONCE_FD`), so it is
-/// never in the shell's own environment, which `/proc/<pid>/environ` keeps after an `unset` (review 4.3, #434).
+/// never in the shell's own environment, which `/proc/<pid>/environ` keeps after an `unset` (review 4.3, #434). A bash
+/// gets the one-shot file's path as the line after it (#450, `wsl_input_file_args`); any other shell an empty line.
 fn wsl_dispatcher(dir: &Path) -> String {
     let win_dir = posix_quote(&dir.to_string_lossy());
     [
         r#"n=${MARSHELL_NONCE-}; unset MARSHELL_NONCE"#.to_string(),
         r#"s=${SHELL:-$(getent passwd "$(id -un)" | cut -d: -f7)}; s=${s:-/bin/sh}"#.to_string(),
+        WSL_INPUT_FILE.to_string(),
+        // Only bash's script reads it.
+        r#"[ "${s##*/}" = bash ] || f="#.to_string(),
         format!("d=$(wslpath -u {win_dir} 2>/dev/null) || d="),
         r#"[ -n "$d" ] || exec "$s" -l"#.to_string(),
         // A bare distro can't open an agent's sign-in page: Marshell's opener stands in for the missing one.
@@ -213,10 +221,19 @@ fn wsl_dispatcher(dir: &Path) -> String {
             .to_string(),
         // A shell with no script of Marshell's would never read it: it gets no descriptor.
         r#"*) exec "$s" -l 9<&- ;;"#.to_string(),
-        // The nonce, as the here-document the case reads on fd 9.
-        "esac 9<<EOF\n$n\nEOF".to_string(),
+        // The nonce and the one-shot file's path, as the here-document the case reads on fd 9.
+        "esac 9<<EOF\n$n\n$f\nEOF".to_string(),
     ]
     .join("\n")
+}
+
+/// The words that follow a WSL tab's `/bin/sh -c` script (`wsl_dispatcher`, or `integrate_after`'s for a launched
+/// harness) when the tab gets Marshell's one-shot file (#450): `$0`, then the file's Windows path as `$1`, which the script
+/// makes the distro's own (`wslpath -u`) and hands the bash it starts on fd 9, as the line after the nonce (the owner's
+/// ruling 2 of 2026-12-11). Never through `WSLENV`, nor in `wsl.exe`'s environment, which a Windows program the distro
+/// starts inherits. Known limit: like any command line, `wsl.exe`'s is readable by programs running as the person.
+pub fn wsl_input_file_args(file: &Path) -> [String; 2] {
+    ["sh".into(), file.to_string_lossy().into_owned()]
 }
 
 fn build(kind: Kind, profile: &Profile, dir: &Path, outer_env: &dyn Fn(&str) -> Option<String>) -> Applied {
@@ -379,7 +396,7 @@ pub fn integrate_after(
             ]
             .join("\n");
             let outer = format!(
-                "n=${{MARSHELL_NONCE-}}; unset MARSHELL_NONCE\nexec bash -lc {} 9<<EOF\n$n\nEOF",
+                "n=${{MARSHELL_NONCE-}}; unset MARSHELL_NONCE\n{WSL_INPUT_FILE}\nexec bash -lc {} 9<<EOF\n$n\n$f\nEOF",
                 posix_quote(&inner)
             );
             applied.argv = profile.command.clone();
@@ -773,7 +790,8 @@ mod tests {
 
     /// #450 stage 2: a shell whose script reads Marshell's one-shot file says so with its nonce, so only it is given one:
     /// PowerShell and bash, by the shell they run, never by the family (`Posix` holds zsh and fish, whose stage is the
-    /// next one). A WSL tab gets none until what stands in for Windows' view of its processes is settled.
+    /// next one). A WSL tab gets one (the owner's ruling 2 of 2026-12-11): its script hands the path to a bash alone, on
+    /// fd 9 (`wsl_input_file_args`).
     #[test]
     fn only_powershell_and_bash_read_the_input_file() {
         for (command, family, input) in [
@@ -782,7 +800,7 @@ mod tests {
             (&[r"C:\Program Files\Git\bin\bash.exe", "-l"], ShellFamily::Posix, true),
             (&["/bin/zsh", "-l"], ShellFamily::Posix, false),
             (&["/usr/bin/fish"], ShellFamily::Posix, false),
-            (&["wsl.exe", "-d", "Ubuntu"], ShellFamily::Wsl, false),
+            (&["wsl.exe", "-d", "Ubuntu"], ShellFamily::Wsl, true),
         ] {
             let p = profile(command, family);
             let nonce = integrate(&p, Path::new(DIR), &no_env).unwrap().nonce.unwrap();
@@ -823,7 +841,12 @@ mod tests {
         let d = wsl_dispatcher(Path::new(DIR));
         let take = d.find(r#"n=${MARSHELL_NONCE-}; unset MARSHELL_NONCE"#).expect(&d);
         assert_eq!(take, 0, "{d}");
-        assert!(d.trim_end().ends_with("esac 9<<EOF\n$n\nEOF"), "{d}");
+        // #450, the owner's ruling 2 of 2026-12-11: the one-shot file's path follows the nonce, for bash alone.
+        assert!(d.trim_end().ends_with("esac 9<<EOF\n$n\n$f\nEOF"), "{d}");
+        assert!(
+            d.contains(&format!("{WSL_INPUT_FILE}\n[ \"${{s##*/}}\" = bash ] || f=\n")),
+            "{d}"
+        );
         for shell in ["bash) ", "zsh) ", "fish) "] {
             let arm = &d[d.find(shell).unwrap()..];
             let arm = &arm[..arm.find(";;").unwrap()];
@@ -847,10 +870,13 @@ mod tests {
         assert_eq!(applied.argv.len(), 7);
         let outer = &applied.argv[6];
         assert!(
-            outer.starts_with("n=${MARSHELL_NONCE-}; unset MARSHELL_NONCE\nexec bash -lc '"),
+            outer.starts_with(&format!(
+                "n=${{MARSHELL_NONCE-}}; unset MARSHELL_NONCE\n{WSL_INPUT_FILE}\nexec bash -lc '"
+            )),
             "{outer}"
         );
-        assert!(outer.ends_with(" 9<<EOF\n$n\nEOF"), "{outer}");
+        // #450, the owner's ruling 2 of 2026-12-11: the one-shot file's path follows the nonce.
+        assert!(outer.ends_with(" 9<<EOF\n$n\n$f\nEOF"), "{outer}");
         assert!(applied.nonce.as_ref().is_some_and(|n| n.wslenv.is_some()));
         assert!(applied.env.is_empty());
         // The bash script, as `/bin/sh` passes it on.

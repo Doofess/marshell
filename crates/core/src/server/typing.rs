@@ -14,7 +14,9 @@
 //!   creation time, with the exact chain a launched harness's line leaves under it (`OwnStart`; the owner's
 //!   ruling 16: a lost C leaves a program run since at the prompt, and one left in the background, an `ssh.exe &` or a
 //!   `Start-Process -NoNewWindow` REPL, reads the same console input); no process its tree lost (its parent exited)
-//!   shares its console; and its processes can be read (never in a WSL tab: Windows sees only `wsl.exe`);
+//!   shares its console; and its processes can be read. In a WSL tab Windows sees only `wsl.exe`, so in place of the
+//!   tree the shell's own nonce-attested answer counts, with `wsl.exe` having no Windows child and nothing else on its
+//!   console (the owner's ruling 2 of 2026-12-11);
 //! - the shell's program file is one Marshell's integration loads into (`INTEGRATED_SHELLS`);
 //! - nothing went into the tab since the shell's latest attested prompt but focus reports and replies to its queries
 //!   (the owner's ruling 2 of 2026-12-12): a half-typed key no shell reports (a lone Esc, Ctrl+V, an open Ctrl+R
@@ -341,14 +343,22 @@ fn check_shell(
     if !reading.at_prompt {
         return Err(Refusal::NotAtPrompt);
     }
-    // Windows sees a WSL tab's `wsl.exe`, never the Linux programs behind it: what was started since the prompt and
-    // whether an ssh runs can't be told.
-    if reading.wsl {
-        return Err(Refusal::Unreadable);
-    }
     let Some(tree) = tree else {
         return Err(Refusal::Unreadable);
     };
+    // Windows sees a WSL tab's `wsl.exe`, never the Linux programs behind it. The owner's ruling 2 of 2026-12-11: in
+    // place of the tree's check, the shell's own nonce-attested answer at its prompt, which only Marshell's script there
+    // gives (`Session::type_at_prompt`), and `wsl.exe` with no Windows child (a program the distro started through
+    // interop) and nothing else on its console.
+    if reading.wsl {
+        if tree.root_program != "wsl" || tree.others_on_console != Some(0) {
+            return Err(Refusal::Unreadable);
+        }
+        if !tree.processes.is_empty() {
+            return Err(Refusal::Started);
+        }
+        return Ok(());
+    }
     // The shell's own program file: only a shell of the integration's passes.
     if tree.root_program.is_empty() {
         return Err(Refusal::Unreadable);
@@ -1008,15 +1018,50 @@ mod tests {
 
     /// Review finding 2 of #411: a WSL tab's tree is only `wsl.exe` to Windows, however empty it looks.
     #[test]
-    fn a_wsl_tab_is_refused() {
+    fn a_wsl_tab_passes_only_while_wsl_exe_has_no_windows_child() {
+        // The owner's ruling 2 of 2026-12-11: Windows sees `wsl.exe` alone, so in place of the tree's check Marshell
+        // relies on the shell's nonce-attested answer at its prompt, and on `wsl.exe` having no Windows child.
         let wsl = PromptReading {
             wsl: true,
             ..reading(true)
         };
+        let tree = |processes: &[Process], others: Option<usize>| Tree {
+            root_program: "wsl".into(),
+            others_on_console: others,
+            ..shell_of(processes)
+        };
+        assert_eq!(check_shell(&wsl, Some(&tree(&[], Some(0))), &no_ssh), Ok(()));
+        // A Windows program the distro started through interop runs under `wsl.exe`.
         assert_eq!(
-            check_shell(&wsl, Some(&shell_of(&[])), &no_ssh),
+            check_shell(
+                &wsl,
+                Some(&tree(&[process(9, "notepad", Some(at(3)))], Some(0))),
+                &no_ssh
+            ),
+            Err(Refusal::Started)
+        );
+        assert_eq!(
+            check_shell(&wsl, Some(&tree(&[], Some(1))), &no_ssh),
             Err(Refusal::Unreadable)
         );
+        assert_eq!(check_shell(&wsl, None, &no_ssh), Err(Refusal::Unreadable));
+        assert_eq!(
+            check_shell(
+                &PromptReading {
+                    at_prompt: false,
+                    ..wsl
+                },
+                Some(&tree(&[], Some(0))),
+                &no_ssh
+            ),
+            Err(Refusal::NotAtPrompt)
+        );
+        // A WSL tab's root that isn't `wsl.exe` is nothing the ruling covers.
+        let other = Tree {
+            root_program: "pwsh".into(),
+            ..tree(&[], Some(0))
+        };
+        assert_eq!(check_shell(&wsl, Some(&other), &no_ssh), Err(Refusal::Unreadable));
     }
 
     /// Review finding 4 of #411: what a `wsl.exe` runs inside the distro can't be seen from Windows, so unless its own

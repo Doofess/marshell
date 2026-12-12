@@ -1534,6 +1534,11 @@ fn bashs_accept_key_runs_only_the_armed_line_unchanged() {
 /// What `body` prints, run by bash with Marshell's script sourced first, outside any terminal: in a temp home, with no
 /// variable of Marshell's from the runner's own environment. `None` where bash isn't on this PC.
 fn bash_with_script(body: &str) -> Option<String> {
+    bash_sourcing("", body)
+}
+
+/// `bash_with_script`, with `before` run ahead of the script.
+fn bash_sourcing(before: &str, body: &str) -> Option<String> {
     let bash = bash()?;
     let home = tempfile::tempdir().unwrap();
     let dir = shell::install(&home.path().join(".marshell")).unwrap();
@@ -1543,7 +1548,7 @@ fn bash_with_script(body: &str) -> Option<String> {
         "--norc",
         "--noprofile",
         "-c",
-        &format!(". \"$1\"\n{body}"),
+        &format!("{before}\n. \"$1\"\n{body}"),
         "bash",
         &script,
     ])
@@ -1612,6 +1617,108 @@ fn bash_reads_both_forms_bind_x_prints() {
     ] {
         assert!(out.lines().any(|l| l == want), "{want} in {out}");
     }
+}
+
+/// The owner's ruling 2 of 2026-12-11: in WSL the one-shot file's path comes on fd 9, as the line after the nonce, in
+/// the distro's own form (`wslpath`), never through the environment; the script takes both and closes fd 9, and an
+/// environment variable of that name doesn't override the line.
+#[test]
+fn bash_takes_the_input_file_from_the_line_after_the_nonce_on_fd_9() {
+    let before = "exec 9<<'EOF'\n0123abcd\n/mnt/c/Users/me/.marshell/run/input-1\nEOF\n\
+                  export MARSHELL_NONCE_FD=9 MARSHELL_INPUT_FILE='C:\\wrong'";
+    let body = "echo \"n=$__marshell_nonce f=$__marshell_input_file env=${MARSHELL_INPUT_FILE-unset}\"\n\
+                { : <&9; } 2>/dev/null && echo fd9-open || echo fd9-closed";
+    let Some(out) = bash_sourcing(before, body) else {
+        return skipped("bash");
+    };
+    assert_eq!(
+        out.lines().collect::<Vec<_>>(),
+        [
+            "n=0123abcd f=/mnt/c/Users/me/.marshell/run/input-1 env=unset",
+            "fd9-closed"
+        ],
+        "{out}"
+    );
+}
+
+/// What WSL's `/bin/sh -c` script (`script`, a WSL tab's or a launched harness's, `shell.rs`) hands the bash it starts on
+/// fd 9, run here by Git Bash's `sh` with the one-shot file's Windows path as its argument, as the spawn passes it
+/// (`shell::wsl_input_file_args`). No `wsl.exe` runs: a `wslpath` function stands in for the distro's, giving the path
+/// with forward slashes, and Marshell's bash script is replaced by a probe that prints both lines of fd 9 and the
+/// environment's variable. `setup` writes into the temp home. `None` where Git Bash isn't on this PC.
+#[cfg(windows)]
+fn wsl_script_hands_over(script: impl FnOnce(&Path) -> String, setup: impl FnOnce(&Path)) -> Option<String> {
+    let bash = PathBuf::from(bash()?);
+    let sh = bash.parent()?.parent()?.join(r"usr\bin\sh.exe");
+    if !sh.exists() {
+        return None;
+    }
+    let home = tempfile::tempdir().unwrap();
+    setup(home.path());
+    let dir = shell::install(&home.path().join(".marshell")).unwrap();
+    std::fs::write(
+        dir.join("marshell.bash"),
+        "IFS= read -r a <&9; IFS= read -r b <&9\n\
+         printf 'probe n=%s f=%s env=%s\\n' \"$a\" \"$b\" \"${MARSHELL_INPUT_FILE-unset}\"\nexit 0\n",
+    )
+    .unwrap();
+    let stub = "wslpath() { [ \"$1\" = -u ] && printf '%s\\n' \"$2\" | tr '\\\\' /; }";
+    let mut args = vec!["-c".to_string(), format!("{stub}\n{}", script(&dir))];
+    args.extend(shell::wsl_input_file_args(Path::new(
+        r"C:\Users\me\.marshell\run\input-1",
+    )));
+    let mut cmd = std::process::Command::new(sh);
+    cmd.args(&args)
+        .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
+        .env("SHELL", "/usr/bin/bash")
+        .env("MARSHELL_NONCE", "abc")
+        .stdin(std::process::Stdio::null());
+    for name in ["MARSHELL_SHELL_INTEGRATION", "MARSHELL_NONCE_FD", "MARSHELL_INPUT_FILE"] {
+        cmd.env_remove(name);
+    }
+    let out = cmd.output().unwrap();
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// The owner's ruling 2 of 2026-12-11: a WSL tab's script, and a launched harness's in WSL, hand the bash they start the
+/// nonce and then the one-shot file's path as the distro sees it, both on fd 9 and never in the environment. The
+/// harness's line runs with fd 9 closed.
+#[cfg(windows)]
+#[test]
+fn wsl_hands_bash_the_input_files_path_on_fd_9_after_the_nonce() {
+    let wsl = profile("wsl.exe", ShellFamily::Wsl);
+    let outer = |k: &str| std::env::var(k).ok();
+    let want = "probe n=abc f=C:/Users/me/.marshell/run/input-1 env=unset";
+    let Some(tab) = wsl_script_hands_over(
+        |dir| shell::integrate(&wsl, dir, &outer).unwrap().argv.pop().unwrap(),
+        |_| {},
+    ) else {
+        return skipped("Git Bash's sh");
+    };
+    assert!(tab.lines().any(|l| l == want), "{tab}");
+    let line = "cat <&9 >/dev/null 2>&1 && echo harness-read-it || echo harness-closed";
+    let Some(launched) = wsl_script_hands_over(
+        |dir| {
+            shell::integrate_after(&wsl, dir, &outer, line)
+                .unwrap()
+                .argv
+                .pop()
+                .unwrap()
+        },
+        // The login bash the launch runs the line in reads the stand-in from the profile.
+        |home| {
+            std::fs::write(
+                home.join(".bash_profile"),
+                "wslpath() { [ \"$1\" = -u ] && printf '%s\\n' \"$2\" | tr '\\\\' /; }\n",
+            )
+            .unwrap()
+        },
+    ) else {
+        return skipped("Git Bash's sh");
+    };
+    assert!(launched.lines().any(|l| l == "harness-closed"), "{launched}");
+    assert!(launched.lines().any(|l| l == want), "{launched}");
 }
 
 /// The owner's ruling 1 of 2026-12-12: bash before 5.1 keeps one `bind -x` command per key for every keymap, so its vi

@@ -5,18 +5,22 @@
 
 # Before anything else, your rc included: the nonce Marshell gave this tab goes into a variable no child inherits, and
 # out of the environment. Only marks that carry it (OSC 633) are this shell's own. WSL hands it over on fd 9.
+# #450: the one-shot file Marshell's typed line comes in, given only while "Allow Marshell to Input" is on. Out of the
+# environment as well, so no program this shell starts learns it. WSL hands its path over on fd 9 too, as the line
+# after the nonce, in the distro's own form, and never in the environment.
+__marshell_input_file=
 if [ -n "${MARSHELL_NONCE_FD-}" ]; then
     IFS= read -r __marshell_nonce <&9
+    IFS= read -r __marshell_input_file <&9 || __marshell_input_file=
     exec 9<&-
     unset MARSHELL_NONCE_FD
-elif [ -n "${MARSHELL_NONCE+x}" ]; then
-    __marshell_nonce=$MARSHELL_NONCE
+else
+    if [ -n "${MARSHELL_NONCE+x}" ]; then
+        __marshell_nonce=$MARSHELL_NONCE
+    fi
+    __marshell_input_file=${MARSHELL_INPUT_FILE-}
 fi
-unset MARSHELL_NONCE
-# #450: the one-shot file Marshell's typed line comes in, given only while "Allow Marshell to Input" is on. Out of the
-# environment as well, so no program this shell starts learns it.
-__marshell_input_file=${MARSHELL_INPUT_FILE-}
-unset MARSHELL_INPUT_FILE
+unset MARSHELL_NONCE MARSHELL_INPUT_FILE
 
 if [ -n "${MARSHELL_SHELL_INTEGRATION:-}" ]; then
     return 0 2>/dev/null

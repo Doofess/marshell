@@ -836,7 +836,7 @@ pub(super) async fn spawn_into_map(
     ]);
     // An agent runs the argv that writes the end mark, and only this process's secret ends its harness. Where its shell
     // has integration, that shell's variables and nonce come with it (#423).
-    let (argv, end_secret, end_nonce, leftover) = match run.end {
+    let (mut argv, end_secret, end_nonce, leftover) = match run.end {
         Some(EndMarked {
             argv,
             secret,
@@ -862,10 +862,10 @@ pub(super) async fn spawn_into_map(
         }) => {
             env.extend(carry);
             let allows = crate::settings::allows_input(&st.0.settings.lock().unwrap());
-            let input_file = gets_input_file(input, wslenv.is_some(), allows, elevated)
+            let input_file = gets_input_file(input, allows, elevated)
                 .then(|| crate::paths::input_file(&st.0.home, &auth::random_hex(16)));
             if let Some(file) = &input_file {
-                env.push((brand::env_var("INPUT_FILE"), file.to_string_lossy().into_owned()));
+                hand_input_file(file, wslenv.is_some(), &mut argv, &mut env);
             }
             Some(crate::pty::SpawnNonce {
                 value,
@@ -1063,12 +1063,24 @@ fn spawn_failure(error: &anyhow::Error) -> ApiError {
 
 /// Whether a tab's shell gets the one-shot file Marshell's typed line comes in (#450, `MARSHELL_INPUT_FILE`): only while
 /// "Allow Marshell to Input" is on at the start (`allows`), so a person who never turns it on keeps Ctrl+Shift+F9 to F12.
-/// Only a shell whose script reads and clears it, as it does the nonce (`shell::Nonce::input`: PowerShell's and bash's):
-/// one whose script doesn't would hand the path to every program it starts. Never in WSL, and never in an administrator
-/// tab (review Minor 8): Marshell never types there (`typing::check_shell`, `typing::check_tab`), so that shell gets no
-/// path into a folder a medium-integrity process can write, and binds no key.
-fn gets_input_file(reads_it: bool, wsl: bool, allows: bool, elevated: bool) -> bool {
-    reads_it && !wsl && allows && !elevated
+/// Only a shell whose script reads and clears it, as it does the nonce (`shell::Nonce::input`: PowerShell's, bash's, and
+/// a WSL tab's bash): one whose script doesn't would hand the path to every program it starts. Never in an
+/// administrator tab (review Minor 8): Marshell never types there (`typing::check_shell`, `typing::check_tab`), so that
+/// shell gets no path into a folder a medium-integrity process can write, and binds no key.
+fn gets_input_file(reads_it: bool, allows: bool, elevated: bool) -> bool {
+    reads_it && allows && !elevated
+}
+
+/// Hands a tab's shell the one-shot file's path (#450). A WSL tab's `/bin/sh -c` script takes it as its argument
+/// (`shell::wsl_input_file_args`) and hands it to bash on fd 9 (the owner's ruling 2 of 2026-12-11): never in the
+/// environment, which only `WSLENV` carries into the distro and which `wsl.exe` hands every Windows program the distro
+/// starts. Any other shell's script reads `MARSHELL_INPUT_FILE`, and clears it.
+fn hand_input_file(file: &std::path::Path, wsl: bool, argv: &mut Vec<String>, env: &mut Vec<(String, String)>) {
+    if wsl {
+        argv.extend(crate::shell::wsl_input_file_args(file));
+    } else {
+        env.push((brand::env_var("INPUT_FILE"), file.to_string_lossy().into_owned()));
+    }
 }
 
 /// The mode a session starts in. A recognised harness has none, whatever was asked or saved (an old launcher saved
@@ -1980,18 +1992,45 @@ pub async fn focus(State(st): State<AppState>, Path(tab): Path<String>) -> Respo
 mod tests {
     use super::*;
 
-    /// #450: only a PowerShell tab, not in WSL, started with "Allow Marshell to Input" on gets the one-shot file; an
-    /// administrator tab never does (review Minor 8): Marshell never types there, so its shell gets no path to read a
-    /// line from and keeps the person's Ctrl+Shift+F9 to F12 free.
+    /// #450: only a tab whose script reads it, started with "Allow Marshell to Input" on, gets the one-shot file, a WSL
+    /// tab's among them (the owner's ruling 2 of 2026-12-11); an administrator tab never does (review Minor 8): Marshell
+    /// never types there, so its shell gets no path to read a line from and keeps the person's Ctrl+Shift+F9 to F12 free.
     #[test]
     fn only_a_plain_tab_whose_script_reads_it_started_with_the_toggle_on_gets_the_input_file() {
-        assert!(gets_input_file(true, false, true, false));
-        assert!(!gets_input_file(true, false, true, true), "elevated");
-        assert!(!gets_input_file(true, false, false, false), "toggle off");
-        assert!(!gets_input_file(true, true, true, false), "WSL");
-        assert!(
-            !gets_input_file(false, false, true, false),
-            "a script that doesn't read it"
+        assert!(gets_input_file(true, true, false));
+        assert!(!gets_input_file(true, true, true), "elevated");
+        assert!(!gets_input_file(true, false, false), "toggle off");
+        assert!(!gets_input_file(false, true, false), "a script that doesn't read it");
+    }
+
+    /// The owner's ruling 2 of 2026-12-11: a WSL tab's script takes the one-shot file's path as its argument, never from
+    /// the environment, which `WSLENV` would carry into the distro and `wsl.exe` hands every Windows program the distro
+    /// starts. Any other shell's script reads `MARSHELL_INPUT_FILE`.
+    #[test]
+    fn a_wsl_tab_gets_the_input_files_path_as_its_scripts_argument() {
+        let file = std::path::Path::new(r"C:\Users\me\.marshell\run\input-1");
+        let script = || {
+            vec![
+                "wsl.exe".to_string(),
+                "--exec".into(),
+                "/bin/sh".into(),
+                "-c".into(),
+                "s".into(),
+            ]
+        };
+        let (mut argv, mut env) = (script(), Vec::new());
+        hand_input_file(file, true, &mut argv, &mut env);
+        assert_eq!(argv[5..], ["sh", r"C:\Users\me\.marshell\run\input-1"]);
+        assert!(env.is_empty(), "{env:?}");
+        let (mut argv, mut env) = (vec!["pwsh.exe".to_string()], Vec::new());
+        hand_input_file(file, false, &mut argv, &mut env);
+        assert_eq!(argv, ["pwsh.exe"]);
+        assert_eq!(
+            env,
+            [(
+                brand::env_var("INPUT_FILE"),
+                r"C:\Users\me\.marshell\run\input-1".to_string()
+            )]
         );
     }
 
