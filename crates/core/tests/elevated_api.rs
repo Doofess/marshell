@@ -663,10 +663,21 @@ async fn an_elevated_recognised_harness_starts_as_its_plain_command_and_resumes_
         .mark_exited("tk", st.registry().generation("tk").unwrap(), 0);
     // Marshell keeps no conversation of a recognised harness, so Resume starts the tab's shell, still elevated, and
     // the printer, given no line, prints none.
+    let (status, plan) = send(&app, api("GET", "/v1/sessions/tk/resume-plan", None)).await;
+    assert_eq!(status, StatusCode::OK, "{plan}");
+    let plan: serde_json::Value = serde_json::from_str(&plan).unwrap();
+    assert_eq!(plan["start"]["kind"], "shell", "{plan}");
     trusted.resume("tk", 80, 24).await.unwrap();
     let resumed = st.session("tk").unwrap();
     assert!(resumed.is_elevated());
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    let started = Instant::now();
+    while !resumed.has_exited() {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the printer never ran to its end"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
     assert!(!screen(&resumed).contains("-c kimi"), "{:?}", screen(&resumed));
     assert!(mode_of(&rows(&app).await, "tk").is_null());
     st.remove_session("tk").unwrap().force_kill();

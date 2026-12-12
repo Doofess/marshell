@@ -330,8 +330,15 @@ async fn an_ended_recognised_harness_tab_resumes_as_its_shell_and_reopens_as_its
             .unwrap();
         let status = res.status();
         assert_eq!(status, StatusCode::OK, "{id}: {}", json_of(res).await);
-        // The printer prints the line it is given, and a shell start gives it none.
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        // A process started and ran to its end: the printer prints the line it is given, and a shell start gives none.
+        let started = Instant::now();
+        while !state.session(id).is_some_and(|s| s.has_exited()) {
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "{id}: the printer never ran to its end"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
         let screen = state.session(id).map(|s| s.peek(24).join("\n")).unwrap_or_default();
         assert!(!screen.contains(&format!("-c {program}")), "{id}: {screen:?}");
         let rows = sessions(&app).await;
