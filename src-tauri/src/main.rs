@@ -119,13 +119,13 @@ async fn recheck_with(core: &Supervisor, tab_id: &str) -> Result<marshell_protoc
 /// prompt and runs it (ADR 0007, #411's guarded write). It is the window's door alone: no route of the token API, the CLI
 /// or a skill reaches it, and only the main webview's capability grants it. `shown` is the plan the bar showed, exactly
 /// as `GET .../resume-plan` answered it, which the core compares with the line it works out again (the owner's rulings
-/// 22 and 45). The error is the gate's own sentence, as it is.
+/// 22 and 45). A refusal is a `TypedRefusal`: its kind, which the window branches on, and the gate's own sentence.
 #[tauri::command]
 async fn type_resume(
     core: tauri::State<'_, CoreHandle>,
     tab_id: String,
     shown: marshell_protocol::api::ResumePlan,
-) -> Result<(), String> {
+) -> Result<(), marshell_protocol::api::TypedRefusal> {
     type_resume_with(&core.0, &tab_id, shown).await
 }
 
@@ -133,13 +133,17 @@ async fn type_resume_with(
     core: &Supervisor,
     tab_id: &str,
     shown: marshell_protocol::api::ResumePlan,
-) -> Result<(), String> {
-    let typist = core.typist().ok_or_else(|| CORE_DOWN.to_string())?;
-    // `shown` goes on as it came, and the gate's refusal comes back as its own sentence.
+) -> Result<(), marshell_protocol::api::TypedRefusal> {
+    use marshell_protocol::api::{TypedRefusal, TypedRefusalKind};
+    let typist = core.typist().ok_or_else(|| TypedRefusal {
+        kind: TypedRefusalKind::CoreDown,
+        message: CORE_DOWN.to_string(),
+    })?;
+    // `shown` goes on as it came, and the gate's refusal comes back as its kind and its own sentence.
     typist
         .resume_live(tab_id, Some(shown))
         .await
-        .map_err(|refusal| refusal.text())
+        .map_err(|refusal| refusal.typed())
 }
 
 #[tauri::command]
@@ -787,17 +791,24 @@ mod tests {
         }
     }
 
-    /// #443: the typed Resume's command hands the gate's refusal to the window as the gate wrote it (by their sentences,
-    /// never reworded, wrapped or replaced): first "Allow Marshell to Input" is off, as it is by default; then it is on,
+    /// #443: the typed Resume's command hands the gate's refusal to the window as its kind and the gate's own sentence
+    /// (never reworded, wrapped or replaced): first "Allow Marshell to Input" is off, as it is by default; then it is on,
     /// and the tab isn't there.
     #[test]
     fn the_typed_resume_command_returns_the_gates_refusal_as_it_is() {
+        use marshell_protocol::api::{TypedRefusal, TypedRefusalKind};
         let (home, core) = scratch_core("refusal");
         let off = tauri::async_runtime::block_on(super::type_resume_with(&core, "t1", types_plan()));
-        assert_eq!(off, Err("Allow Marshell to Input is off.".to_string()));
+        let refused = |kind, message: &str| {
+            Err(TypedRefusal {
+                kind,
+                message: message.to_string(),
+            })
+        };
+        assert_eq!(off, refused(TypedRefusalKind::Off, "Allow Marshell to Input is off."));
         core.typist().unwrap().set_allow_input(true).unwrap();
         let none = tauri::async_runtime::block_on(super::type_resume_with(&core, "t1", types_plan()));
-        assert_eq!(none, Err("No such terminal.".to_string()));
+        assert_eq!(none, refused(TypedRefusalKind::NoTerminal, "No such terminal."));
         core.shutdown();
         let _ = std::fs::remove_dir_all(home);
     }
@@ -808,7 +819,11 @@ mod tests {
         let (home, core) = scratch_core("down-type");
         core.shutdown();
         let answer = tauri::async_runtime::block_on(super::type_resume_with(&core, "t1", types_plan()));
-        assert_eq!(answer, Err("Marshell's core isn't running.".to_string()));
+        let down = marshell_protocol::api::TypedRefusal {
+            kind: marshell_protocol::api::TypedRefusalKind::CoreDown,
+            message: "Marshell's core isn't running.".to_string(),
+        };
+        assert_eq!(answer, Err(down));
         let _ = std::fs::remove_dir_all(home);
     }
 

@@ -35,7 +35,8 @@ use super::AppState;
 use super::sessions::Ask;
 use crate::pty::{InputRefusal, OwnStart, PromptReading, Session, Spent};
 use marshell_protocol::api::{
-    InputFeature, LiveState, ResumePlan, SessionInfo, SessionState, ShellFamily, TypedNotice,
+    InputFeature, LiveState, ResumePlan, SessionInfo, SessionState, ShellFamily, TypedNotice, TypedRefusal,
+    TypedRefusalKind,
 };
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -173,6 +174,50 @@ impl Refusal {
             Refusal::NotLive => "Its harness still runs, or its shell has ended.".into(),
             Refusal::NoCommand(reason) | Refusal::Folder(reason) => reason.clone(),
             Refusal::PlanChanged => super::sessions::PLAN_CHANGED.into(),
+        }
+    }
+
+    /// The refusal as the window's command hands it over: its kind, which the window branches on, and `text()` as it is.
+    pub fn typed(&self) -> TypedRefusal {
+        use TypedRefusalKind as K;
+        // No wildcard: a new refusal must get its own kind before this compiles.
+        let kind = match self {
+            Refusal::Off => K::Off,
+            Refusal::NotListed => K::NotListed,
+            Refusal::Text => K::Text,
+            Refusal::NoTerminal => K::NoTerminal,
+            Refusal::Elevated => K::Elevated,
+            Refusal::Paused => K::Paused,
+            Refusal::Ended => K::Ended,
+            Refusal::Held => K::Held,
+            Refusal::Harness => K::Harness,
+            Refusal::NotAtPrompt => K::NotAtPrompt,
+            Refusal::NoInput(_) => K::NoInput,
+            Refusal::CommandPrompt => K::CommandPrompt,
+            Refusal::NotYet => K::NotYet,
+            Refusal::StartedOff => K::StartedOff,
+            Refusal::Typed => K::Typed,
+            Refusal::TypedSince => K::TypedSince,
+            Refusal::Pending => K::Pending,
+            Refusal::Unanswered => K::Unanswered,
+            Refusal::NotRun => K::NotRun,
+            Refusal::NotReady(_) => K::NotReady,
+            Refusal::NoAnswer => K::NoAnswer,
+            Refusal::MayHaveRun => K::MayHaveRun,
+            Refusal::PromptMoved => K::PromptMoved,
+            Refusal::File => K::File,
+            Refusal::Unreadable => K::Unreadable,
+            Refusal::Started => K::Started,
+            Refusal::Ssh => K::Ssh,
+            Refusal::Starting => K::Starting,
+            Refusal::NotLive => K::NotLive,
+            Refusal::NoCommand(_) => K::NoCommand,
+            Refusal::Folder(_) => K::Folder,
+            Refusal::PlanChanged => K::Changed,
+        };
+        TypedRefusal {
+            kind,
+            message: self.text(),
         }
     }
 
@@ -1686,6 +1731,65 @@ mod tests {
         let (status, body) = recheck_of(&st).await;
         assert_eq!(status, axum::http::StatusCode::CONFLICT, "{body}");
         assert_eq!(body["reason"], crate::pty::elevated::API_START_COPY, "{body}");
+    }
+
+    /// #443 (the coordinator's change before review): the window branches on a refusal's kind, never on its sentence, so
+    /// each `Refusal` has a kind of its own, written out here by name (`TypedRefusalKind`), and its sentence goes with
+    /// it as `text()` makes it. A reason a refusal carries changes its sentence, never its kind.
+    #[test]
+    fn each_refusal_is_handed_to_the_window_as_its_own_kind_with_its_sentence() {
+        use TypedRefusalKind as K;
+        let all = [
+            (Refusal::Off, K::Off),
+            (Refusal::NotListed, K::NotListed),
+            (Refusal::Text, K::Text),
+            (Refusal::NoTerminal, K::NoTerminal),
+            (Refusal::Elevated, K::Elevated),
+            (Refusal::Paused, K::Paused),
+            (Refusal::Ended, K::Ended),
+            (Refusal::Held, K::Held),
+            (Refusal::Harness, K::Harness),
+            (Refusal::NotAtPrompt, K::NotAtPrompt),
+            (Refusal::NoInput(None), K::NoInput),
+            (Refusal::NoInput(Some("no-psreadline".into())), K::NoInput),
+            (Refusal::CommandPrompt, K::CommandPrompt),
+            (Refusal::NotYet, K::NotYet),
+            (Refusal::StartedOff, K::StartedOff),
+            (Refusal::Typed, K::Typed),
+            (Refusal::TypedSince, K::TypedSince),
+            (Refusal::Pending, K::Pending),
+            (Refusal::Unanswered, K::Unanswered),
+            (Refusal::NotRun, K::NotRun),
+            (Refusal::NotReady("no-vicmd".into()), K::NotReady),
+            (Refusal::NoAnswer, K::NoAnswer),
+            (Refusal::MayHaveRun, K::MayHaveRun),
+            (Refusal::PromptMoved, K::PromptMoved),
+            (Refusal::File, K::File),
+            (Refusal::Unreadable, K::Unreadable),
+            (Refusal::Started, K::Started),
+            (Refusal::Ssh, K::Ssh),
+            (Refusal::Starting, K::Starting),
+            (Refusal::NotLive, K::NotLive),
+            (Refusal::NoCommand("codex isn't on PATH.".into()), K::NoCommand),
+            (Refusal::Folder("Its folder no longer exists: C:/x".into()), K::Folder),
+            (Refusal::PlanChanged, K::Changed),
+        ];
+        for (refusal, kind) in all {
+            let typed = refusal.typed();
+            assert_eq!(typed.kind, kind, "{refusal:?}");
+            assert_eq!(typed.message, refusal.text(), "{refusal:?}");
+        }
+        // The window branches on these three: spelled out beside the sentences the old string errors carried.
+        assert_eq!(
+            Refusal::Off.typed().message,
+            "Allow Marshell to Input is off.".to_string()
+        );
+        let json = serde_json::to_value(Refusal::Elevated.typed()).unwrap();
+        assert_eq!(json["kind"], "elevated");
+        assert_eq!(
+            serde_json::to_value(Refusal::PlanChanged.typed()).unwrap()["kind"],
+            "changed"
+        );
     }
 
     /// #443: the window's "Check again" on an administrator tab (`Trusted::recheck`), which the token's route refuses
