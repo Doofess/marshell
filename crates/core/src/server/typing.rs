@@ -591,9 +591,25 @@ impl Typist {
             return Err(Refusal::PlanChanged);
         }
         let tab = tab.to_string();
-        tokio::task::spawn_blocking(move || type_line(&st, &tab, InputFeature::ResumeHarness, &line))
-            .await
-            .map_err(|e| Refusal::NoCommand(e.to_string()))?
+        joined(tokio::task::spawn_blocking(move || type_line(&st, &tab, InputFeature::ResumeHarness, &line)).await)
+    }
+
+    /// `resume_live` for the window (#443): `shown` is required, so a caller can't leave out the plan check.
+    pub async fn resume_live_shown(&self, tab: &str, shown: ResumePlan) -> Result<(), Refusal> {
+        self.resume_live(tab, Some(shown)).await
+    }
+}
+
+/// What `type_line` answered on its blocking thread. A thread that ended without answering (a panic) may have sent the
+/// shell's accept key first, so the line may have run: the answer is `MayHaveRun` with its own sentence, never the
+/// panic's text.
+fn joined(result: Result<Result<(), Refusal>, tokio::task::JoinError>) -> Result<(), Refusal> {
+    match result {
+        Ok(answer) => answer,
+        Err(e) => {
+            tracing::error!("the typing thread ended without an answer (Allow Marshell to Input): {e}");
+            Err(Refusal::MayHaveRun)
+        }
     }
 }
 
@@ -1586,11 +1602,23 @@ mod tests {
         elevated: bool,
         mode: marshell_protocol::api::SessionMode,
     ) -> AppState {
+        agent_tab(home, "codex", cwd, family, elevated, mode)
+    }
+
+    /// `codex_tab` for the agent `agent`, which may be an own one (`agents.json` in `home`).
+    fn agent_tab(
+        home: &Path,
+        agent: &str,
+        cwd: &str,
+        family: marshell_protocol::api::ShellFamily,
+        elevated: bool,
+        mode: marshell_protocol::api::SessionMode,
+    ) -> AppState {
         use marshell_protocol::api::{LayoutDoc, Profile, SavedTab};
         let tab = SavedTab {
             tab_id: "t1".into(),
             name: "Codex".into(),
-            agent: Some("codex".into()),
+            agent: Some(agent.into()),
             profile_id: "wsl".into(),
             cwd: cwd.into(),
             current_dir: None,
@@ -1598,7 +1626,7 @@ mod tests {
             muted: false,
             elevated,
             preset: None,
-            harness: Some(Some("codex".into())),
+            harness: Some(Some(agent.into())),
             named: None,
         };
         let layout = LayoutDoc {
@@ -1791,6 +1819,75 @@ mod tests {
             serde_json::to_value(Refusal::PlanChanged.typed()).unwrap()["kind"],
             "changed"
         );
+    }
+
+    /// #443 (review of `9bbfc012`): the window's typed Resume always holds the click to the plan its bar showed
+    /// (`Typist::resume_live_shown` takes the plan, never an `Option`). A live tab of an own agent, whose program is a
+    /// file by its absolute path, with Input on: the plan the bar shows now passes the comparison and goes on to the
+    /// write (this test's tab has no terminal, so that is `NoTerminal`), and a plan that is stale is `PlanChanged`, which
+    /// the window gets as the kind `changed`, nothing typed.
+    #[tokio::test]
+    async fn the_windows_typed_resume_refuses_a_plan_the_bar_didnt_show() {
+        use marshell_protocol::api::{SessionMode, ShellFamily};
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let project = work.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let program = work.path().join("my-codex-443.exe");
+        std::fs::write(&program, "").unwrap();
+        let own = serde_json::json!({
+            "id": "my-codex", "name": "My Codex", "cli": "My Codex", "mark": "generic",
+            "commands": [program.to_string_lossy()], "prompt": {"style": "none"}, "continue": ["resume", "--last"],
+            "modes": {"manual": []},
+        });
+        std::fs::write(
+            home.path().join("agents.json"),
+            serde_json::json!({"version": 1, "agents": [own]}).to_string(),
+        )
+        .unwrap();
+        let cwd = work.path().to_string_lossy().into_owned();
+        let st = agent_tab(
+            home.path(),
+            "my-codex",
+            &cwd,
+            ShellFamily::PowerShell,
+            false,
+            SessionMode::Manual,
+        );
+        st.0.settings.lock().unwrap().allow_input = Some(true);
+        st.registry().set_state("t1", SessionState::Running);
+        let dir = project.to_string_lossy().into_owned();
+        let report = crate::registry::HarnessReport::Running {
+            agent: "my-codex",
+            session_id: None,
+            dir: Some(&dir),
+        };
+        st.registry().report_harness("t1", report);
+        let info = live(&st);
+        let line = resume_line(&st, &info, Ask::Distro).await.expect("the line");
+        let typist = st.typist_for_tests();
+        let stale = typed(&info, format!("{line} --old"));
+        let refused = typist.resume_live_shown("t1", stale).await;
+        assert_eq!(refused, Err(Refusal::PlanChanged));
+        assert_eq!(refused.unwrap_err().typed().kind, TypedRefusalKind::Changed);
+        let shown = typed(&info, line);
+        assert_eq!(typist.resume_live_shown("t1", shown).await, Err(Refusal::NoTerminal));
+    }
+
+    /// #443 (review of `9bbfc012`): a typing thread that ended without an answer (a panic) may have sent the accept key,
+    /// so the line may have run: the window gets that refusal and its sentence, never the panic's text.
+    #[tokio::test]
+    async fn a_typing_thread_that_panicked_may_have_run_the_line() {
+        let ended = tokio::task::spawn_blocking(|| -> Result<(), Refusal> { panic!("boom in type_line") }).await;
+        let answer = joined(ended);
+        assert_eq!(answer, Err(Refusal::MayHaveRun));
+        assert_eq!(
+            answer.unwrap_err().typed().message,
+            "The shell didn't answer; the line may have run."
+        );
+        let said = joined(Ok(Err(Refusal::Typed)));
+        assert_eq!(said, Err(Refusal::Typed), "an answer goes through as it is");
+        assert_eq!(joined(Ok(Ok(()))), Ok(()));
     }
 
     /// #443: the window's "Check again" on an administrator tab (`Trusted::recheck`), which the token's route refuses

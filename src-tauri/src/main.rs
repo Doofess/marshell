@@ -141,7 +141,7 @@ async fn type_resume_with(
     })?;
     // `shown` goes on as it came, and the gate's refusal comes back as its kind and its own sentence.
     typist
-        .resume_live(tab_id, Some(shown))
+        .resume_live_shown(tab_id, shown)
         .await
         .map_err(|refusal| refusal.typed())
 }
@@ -772,7 +772,7 @@ mod tests {
             import: None,
             doctor_on_start: false,
             default_folder: None,
-            ..super::core_config(home.clone(), None, None, true)
+            ..super::core_config(home.clone(), None, None, false)
         };
         let core = tauri::async_runtime::block_on(marshell_core::supervisor::Supervisor::start(cfg, |_| {})).unwrap();
         (home, core)
