@@ -1903,8 +1903,9 @@ mod tests {
         assert_eq!(typist.resume_live_shown("t1", shown).await, Err(Refusal::NoTerminal));
     }
 
-    /// #443 (review of `9bbfc012`): a typing thread that ended without an answer (a panic) may have sent the accept key,
-    /// so the line may have run: the window gets that refusal and its sentence, never the panic's text.
+    /// #443 (review of `9bbfc012`, and review round 2): a typing thread that ended without an answer panicked after
+    /// `type_line` had answered and noticed a line that may have run (its checks' and its write's panics it answers
+    /// itself), so the window gets that refusal and its sentence, never the panic's text.
     #[tokio::test]
     async fn a_typing_thread_that_panicked_may_have_run_the_line() {
         let ended = tokio::task::spawn_blocking(|| -> Result<(), Refusal> { panic!("boom in type_line") }).await;
