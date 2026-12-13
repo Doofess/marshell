@@ -534,18 +534,19 @@ fn count_note(st: &AppState, root: std::path::PathBuf, note: marshell_protocol::
 /// The own agent whose conversation `agent`'s event from `tab` is (#526, the owner's comment of 2026-12-11 on #440): the
 /// one Marshell launched the tab as, while it runs in front and its program's hooks are `agent`'s
 /// (`Registry::own_agent_hooks`, as a permission request is judged), named as `agents.json` names it now. None for any
-/// other tab, and for a harness the own agent's program started below it. Read from the launch, never from the body.
-fn own_agent_of(st: &AppState, agent: &str, tab: &str) -> Option<marshell_protocol::history::OwnAgentRef> {
-    if st.registry().own_agent_hooks(tab).as_deref() != Some(agent) {
+/// other tab, and for `agent`'s session `session` when it runs below the one the tab follows (the own agent's Bash tool
+/// running `claude -p`, #478: `Registry::runs_below`), which is no conversation of the own agent's. Read from the launch,
+/// never from the body but for the session's id.
+fn own_agent_of(
+    st: &AppState,
+    agent: &str,
+    tab: &str,
+    session: Option<&str>,
+) -> Option<marshell_protocol::history::OwnAgentRef> {
+    if st.registry().own_agent_hooks(tab).as_deref() != Some(agent) || st.registry().runs_below(tab, agent, session) {
         return None;
     }
-    let id = st
-        .registry()
-        .snapshot()
-        .sessions
-        .into_iter()
-        .find(|s| s.tab_id == tab)?
-        .agent?;
+    let id = st.registry().row(tab)?.agent?;
     let name = super::sessions::own_agent_name(&st.agents(), &id)?;
     Some(marshell_protocol::history::OwnAgentRef { id, name })
 }
@@ -572,7 +573,9 @@ async fn record_history_of(
         .filter(|_| current)
         .and_then(|s| s.recording_path())
         .and_then(|path| path.file_name().map(|name| name.to_string_lossy().into_owned()));
-    let own = current.then(|| own_agent_of(st, agent, tab)).flatten();
+    let own = current
+        .then(|| own_agent_of(st, agent, tab, session_of(agent, body)))
+        .flatten();
     let (agent, tab, body) = (agent.to_string(), tab.to_string(), body.clone());
     let (noter, asker) = (history.clone(), st.clone());
     // A WSL tab's agent reports Linux paths: the note reads them under the tab's distro (the first lookup of a profile

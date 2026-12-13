@@ -97,7 +97,7 @@ fn own_agent_program(
 /// only "continue the last one", which could bring back another conversation, so a conversation by its id (History's
 /// Resume and Fork of an own agent's conversation, #526) takes the arguments of the supported harness its program is
 /// (`own_agent_hooks`), and an own agent whose program is none can't open one: Err says so. Its continue stays its own.
-fn resume_args_of(
+pub(super) fn resume_args_of(
     agents: &crate::agents::manifest::Agents,
     agent: &str,
     program: Option<&(String, Option<PathBuf>)>,
@@ -118,12 +118,13 @@ fn resume_args_of(
 
 /// The supported harness the own agent `agent`'s program is, as a tab of the profile `profile_id` (None: the default one)
 /// would start it (`program_of`, as `resolve` finds it), whose hooks speak for it: whose conversations it can open by
-/// their id. Ok(None) when its program is none, Err when it isn't found. Searches PATH off the async workers.
+/// their id, with that program's word. Ok(None) when its program is none, Err when it isn't found. Searches PATH off the
+/// async workers.
 pub(super) async fn own_agent_harness(
     st: &AppState,
     profile_id: Option<&str>,
     agent: &str,
-) -> Result<Option<String>, ApiError> {
+) -> Result<Option<(String, String)>, ApiError> {
     let profile = {
         let doc = st.0.profiles.lock().unwrap();
         let id = profile_id.filter(|id| !id.is_empty()).unwrap_or(&doc.default_id);
@@ -133,7 +134,7 @@ pub(super) async fn own_agent_harness(
         return Ok(None);
     };
     let program = program_of(st, agent, p.family == ShellFamily::Wsl, &p.env).await?;
-    Ok(own_agent_hooks(&st.agents(), agent, Some(&program)).map(|own| own.harness))
+    Ok(own_agent_hooks(&st.agents(), agent, Some(&program)).map(|own| (own.harness, program.0)))
 }
 
 /// The recognised harness `agent` names, if it does. One starts with its plain command: no mode, first prompt or resume.
@@ -356,6 +357,15 @@ pub(super) async fn resolve_with(
                 None => None,
                 Some(id) => Some(program_of(st, id, p.family == ShellFamily::Wsl, &p.env).await?),
             };
+            // An own agent whose program is Codex's gets Codex's `--no-daemon` as a tab of Codex does (slice 6a
+            // decision 12, the lead's ruling on #526), by the version of the file found for it: none found, no flag.
+            let no_daemon = match agent.and_then(|id| own_agent_hooks(&agents, id, program.as_ref())) {
+                Some(own) if daemonless && own.harness == "codex" => {
+                    let file = own.program;
+                    supports_no_daemon(codex_version_at(st, move |_| file).await.as_deref())
+                }
+                _ => no_daemon,
+            };
             let spec = agent
                 .zip(program.as_ref().map(|(word, _)| word.as_str()))
                 .map(|(id, c)| (id, Program::of_command(c)));
@@ -514,18 +524,27 @@ async fn program_of(
 /// Whether the Codex that sessions run accepts `--no-daemon` (slice 6a decision 14). A cold version
 /// cache runs `codex --version`, so this goes through `spawn_blocking`.
 async fn codex_takes_no_daemon(st: &AppState, elevated: bool) -> Result<bool, ApiError> {
-    let asker = st.clone();
-    let version = tokio::task::spawn_blocking(move || {
-        let exe = asker.agent_exe_of("codex");
-        asker.codex_version(exe.as_deref())
-    })
-    .await
-    .ok()
-    .flatten();
+    let version = codex_version_at(st, |asker| asker.agent_exe_of("codex")).await;
     if elevated && let Some(reason) = crate::agents::codex::admin_unavailable(version.as_deref()) {
         return Err((StatusCode::CONFLICT, reason));
     }
     Ok(supports_no_daemon(version.as_deref()))
+}
+
+/// The Codex version of the file `exe` names, or the one a test pinned. A cold version cache runs it, so this goes
+/// through `spawn_blocking`.
+async fn codex_version_at<F>(st: &AppState, exe: F) -> Option<String>
+where
+    F: FnOnce(&AppState) -> Option<PathBuf> + Send + 'static,
+{
+    let asker = st.clone();
+    tokio::task::spawn_blocking(move || {
+        let exe = exe(&asker);
+        asker.codex_version(exe.as_deref())
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 fn custom(argv: Vec<String>) -> Resolved {

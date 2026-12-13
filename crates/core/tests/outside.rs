@@ -58,9 +58,14 @@ fn state_with(home: &Path, profiles: Vec<Profile>) -> AppState {
         "id": "goes-on", "name": "Goes On", "cli": "Goes On", "mark": "generic", "commands": ["goes-on"],
         "prompt": {"style": "none"}, "continue": ["--continue"], "modes": {"manual": []},
     });
+    // An own agent whose program is a Codex (`codex-` names one), set up its own way.
+    let codex = json!({
+        "id": "my-codex", "name": "My Codex", "cli": "My Codex", "mark": "generic", "commands": ["codex-own"],
+        "prompt": {"style": "none"}, "continue": ["resume", "--last"], "modes": {"manual": []},
+    });
     std::fs::write(
         home.join("agents.json"),
-        json!({"version": 1, "agents": [own, continues]}).to_string(),
+        json!({"version": 1, "agents": [own, continues, codex]}).to_string(),
     )
     .unwrap();
     AppState::new(TOKEN.into(), PORT, vec![ORIGIN.into()], home.to_path_buf(), profiles)
@@ -923,6 +928,80 @@ async fn a_conversation_opened_from_history_is_held_by_its_console() {
     let (status, body) = post(&app, "/v1/history/claude/hist-9/open-outside").await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
     assert!(opened(work.path()));
+}
+
+/// marshell-reviewer on `91de7b67` (#526): History's "Copy resume command" and "Open in system terminal" run the command
+/// History's Resume runs (#410, the owner's rulings 23 and 34). An own agent's conversation is copied and opened as the
+/// own agent, by its id as the harness its program is takes it, never its "continue the last one". Its console holds
+/// the conversation under the conversation's harness, as History's Resume checks it, so Resume can't start a second CLI on
+/// it. Once the own agent is gone, both start the harness and say so.
+#[tokio::test]
+async fn an_own_agents_conversation_is_copied_and_opened_as_the_own_agent() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let st = state(home.path());
+    let app = router(st.clone());
+    let dir = work.path().display().to_string();
+
+    // A Codex conversation of a tab launched as My Codex, which Marshell no longer has.
+    let rollout = work.path().join("rollout-2026-01-01T00-00-00-cdx-o.jsonl");
+    std::fs::write(&rollout, "{}\n").unwrap();
+    let body = json!({
+        "hook_event_name": "SessionStart",
+        "session_id": "cdx-o",
+        "transcript_path": rollout.to_string_lossy(),
+        "cwd": work.path().to_string_lossy(),
+    });
+    let own = marshell_protocol::history::OwnAgentRef {
+        id: "my-codex".into(),
+        name: "My Codex".into(),
+    };
+    st.history()
+        .note_event_as("codex", "ghost", None, &body, 1, None, Some(&own));
+
+    let (status, copied) = get(&app, "/v1/history/codex/cdx-o/resume-command").await;
+    assert_eq!(status, StatusCode::OK, "{copied}");
+    let command = copied["command"].as_str().unwrap();
+    assert!(
+        command.contains(&format!("codex-own resume -C '{dir}' cdx-o")),
+        "{command}"
+    );
+    assert!(!command.contains("--last"), "{command}");
+    assert!(copied.get("note").is_none(), "{copied}");
+
+    let (status, body) = post(&app, "/v1/history/codex/cdx-o/open-outside").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let argv = std::fs::read_to_string(work.path().join("opened.txt")).unwrap();
+    assert!(argv.contains(&format!("codex-own resume -C '{dir}' cdx-o")), "{argv}");
+    assert!(!argv.contains("--last"), "{argv}");
+    forget_opened(work.path());
+    let (status, body) = post_json(&app, "/v1/history/codex/cdx-o/resume", resume_body()).await;
+    assert_eq!((status, reason(&body)), (StatusCode::CONFLICT, OPEN_IN_TERMINAL));
+    assert!(!opened(work.path()));
+    close_console(work.path());
+
+    // My Codex is deleted: both start Codex, and say why.
+    std::fs::write(
+        home.path().join("agents.json"),
+        json!({"version": 1, "agents": []}).to_string(),
+    )
+    .unwrap();
+    let (status, copied) = get(&app, "/v1/history/codex/cdx-o/resume-command").await;
+    assert_eq!(status, StatusCode::OK, "{copied}");
+    let command = copied["command"].as_str().unwrap();
+    assert!(command.contains(&format!("codex resume -C '{dir}' cdx-o")), "{command}");
+    assert_eq!(
+        copied["note"],
+        "My Codex no longer exists, so the copied command opens this conversation in Codex."
+    );
+    let (status, body) = post(&app, "/v1/history/codex/cdx-o/open-outside").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["note"],
+        "My Codex no longer exists, so Open in system terminal opens this conversation in Codex."
+    );
+    let argv = std::fs::read_to_string(work.path().join("opened.txt")).unwrap();
+    assert!(argv.contains(&format!("codex resume -C '{dir}' cdx-o")), "{argv}");
 }
 
 /// A reported folder is untrusted (ADR 0008): opening a conversation outside never stats a network share, a look-alike
