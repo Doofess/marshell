@@ -203,6 +203,60 @@ async fn trusted_create_elevated_codex_starts_at_the_no_daemon_version_or_newer(
     }
 }
 
+/// The lead's ruling on #526: an own agent whose program is Codex's is held to what holds a tab of Codex, so as
+/// administrator it needs a Codex that takes `--no-daemon` too (slice 6a decision 14), and gets the flag when it does.
+#[cfg(windows)]
+#[tokio::test]
+async fn trusted_create_elevated_codex_own_agent_is_held_to_codexs_version() {
+    for (version, refusal) in [
+        (Some("0.162.9"), Some(OLD_CODEX_ADMIN)),
+        (None, Some(UNREADABLE_CODEX_ADMIN)),
+        (Some("0.163.0"), None),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let own = serde_json::json!({
+            "id": "my-codex", "name": "My Codex", "cli": "My Codex", "mark": "generic",
+            "commands": ["codex"], "prompt": {"style": "none"}, "continue": ["resume", "--last"],
+            "modes": {"manual": []},
+        });
+        std::fs::write(
+            home.path().join("agents.json"),
+            serde_json::json!({"version": 1, "agents": [own]}).to_string(),
+        )
+        .unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let argv = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = argv.clone();
+        let counted = calls.clone();
+        let st = state_in(home.path())
+            .with_codex_version(version.map(str::to_string))
+            .with_agent_check(|_| true)
+            .with_agent_path(|command| (command == "codex").then(|| r"C:\tools\codex.exe".into()))
+            .with_elevated_spawner(Arc::new(move |id, mut run: SpawnSpec| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                *seen.lock().unwrap() = std::mem::replace(&mut run.argv, spec("sleep").argv);
+                Session::spawn_marked_elevated_for_tests(id, run)
+            }));
+        let mut body = create_body("sleeper");
+        body["agent"] = serde_json::json!("my-codex");
+        let result = trusted_create(&st, body).await;
+        match refusal {
+            Some(reason) => {
+                assert_eq!(result.unwrap_err(), reason, "{version:?}");
+                assert_eq!(calls.load(Ordering::SeqCst), 0);
+                assert_eq!(st.live_session_count(), 0);
+            }
+            None => {
+                let tab = result.unwrap().tab_id;
+                assert_eq!(calls.load(Ordering::SeqCst), 1);
+                let argv = argv.lock().unwrap().join(" ");
+                assert!(argv.contains("codex --no-daemon"), "{argv}");
+                st.remove_session(&tab).unwrap().force_kill();
+            }
+        }
+    }
+}
+
 #[cfg(windows)]
 async fn trusted_codex_start_again(action: &str) {
     use marshell_protocol::api::{RestartRequest, SessionMode};
