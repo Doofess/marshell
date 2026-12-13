@@ -1581,9 +1581,24 @@ mod tests {
     }
 
     /// How many times `temp_drive_is_remote` was asked.
+    #[cfg(all(test, windows))]
     static DRIVE_ASKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+    /// How many times `counted_walk` was asked about anything but a source file: a root, or a folder under one.
+    #[cfg(all(test, windows))]
+    static ROOT_WALKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    /// The file guard's walk, counting each time it is asked about anything but a source file.
+    #[cfg(all(test, windows))]
+    fn counted_walk(path: &Path) -> Option<crate::server::files::LinkRefusal> {
+        if !a_source_file(path) {
+            ROOT_WALKS.fetch_add(1, Ordering::SeqCst);
+        }
+        crate::server::files::link_refusal(path)
+    }
+
     /// Says the drive the test's temporary folders are on is a mapped network drive.
+    #[cfg(all(test, windows))]
     fn temp_drive_is_remote(letter: char) -> bool {
         DRIVE_ASKED.fetch_add(1, Ordering::SeqCst);
         let temp = std::env::temp_dir();
@@ -1596,7 +1611,9 @@ mod tests {
 
     /// The same for a config folder on a mapped network drive (`CLAUDE_CONFIG_DIR=H:\claude`), with no link on the
     /// way: reading it at all connects to its host, so it isn't imported (the owner's ruling 5 of
-    /// issuecomment-7624903659 on #437). The drive the test's folders are on stands in for one.
+    /// issuecomment-7624903659 on #437). The drive the test's folders are on stands in for one. The drive is judged
+    /// before the file guard's walk, which reads each folder on the root's way and so would already read the network
+    /// drive: the walk is never asked about the root.
     #[cfg(windows)]
     #[test]
     fn a_root_on_a_mapped_network_drive_is_never_listed() {
@@ -1608,7 +1625,7 @@ mod tests {
             true,
             FAST,
             archive::MAX_DECODED_BYTES,
-            crate::server::files::link_refusal,
+            counted_walk,
             temp_drive_is_remote,
         );
         // Two scans of both roots have asked about the drive, unless the file was read first.
@@ -1618,6 +1635,11 @@ mod tests {
         assert!(rig.recorded(&path).is_none(), "the file on the network drive was read");
         assert!(rig.archived("claude", CLAUDE_A).is_none());
         assert_eq!(importer.status().total, 0);
+        assert_eq!(
+            ROOT_WALKS.load(Ordering::SeqCst),
+            0,
+            "the walk read a root on the network drive"
+        );
         drop(importer);
     }
 
