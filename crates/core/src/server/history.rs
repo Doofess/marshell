@@ -182,6 +182,7 @@ fn load_conversation(
             }
             conversation.tab_id = entry.tab_id;
             conversation.marks = marks;
+            conversation.own_agent = entry.own_agent;
             Ok(conversation)
         }
         Ok(None) => Err((StatusCode::NOT_FOUND, NO_COPY.into())),
@@ -199,6 +200,7 @@ fn load_conversation(
                 limited: true,
                 turns: Vec::new(),
                 marks,
+                own_agent: entry.own_agent,
             })
         }
     }
@@ -801,15 +803,24 @@ async fn open_in_new_tab(
         // In the conversation's own folder: Codex is told it with `-C` (the owner's ruling 49).
         ResumeTarget::SessionIn(&meta.session_id, &folder)
     };
-    // The conversation's tab, if Marshell still has it: a DeepSeek conversation opens on DeepSeek again.
-    let preset = meta
-        .preset
-        .clone()
-        .or_else(|| st.registry().preset_of_tab(&meta.tab_id));
+    // Every check above ran for the harness whose conversation it is. Only now is what starts it chosen: the own agent it
+    // ran as, or its harness.
+    let (starting, note) = starting_agent(&st, profile_id.as_deref(), &agent_name, meta.own_agent.as_ref(), action)
+        .await
+        .map_err(boxed)?;
+    // The conversation's tab, if Marshell still has it: a DeepSeek conversation opens on DeepSeek again. A preset is a way
+    // to start Claude Code, so an own agent starts with none.
+    let preset = if starting == agent_name {
+        meta.preset
+            .clone()
+            .or_else(|| st.registry().preset_of_tab(&meta.tab_id))
+    } else {
+        None
+    };
     let run = resolve(
         &st,
         profile_id.as_deref(),
-        Some(agent_name.as_str()),
+        Some(starting.as_str()),
         None,
         Some(target),
         None,
@@ -817,10 +828,10 @@ async fn open_in_new_tab(
     )
     .await
     .map_err(boxed)?;
-    let created = start_session(
+    let mut created = start_session(
         &st,
         run,
-        Some(agent_name.clone()),
+        Some(starting),
         tab_name.clone(),
         Some(folder),
         (req.cols, req.rows),
@@ -835,5 +846,44 @@ async fn open_in_new_tab(
     if tab_name.is_some() {
         st.history().name_tab(&created.tab_id, tab_name.as_deref());
     }
+    created.note = note;
     Ok(created)
+}
+
+/// What History's Resume or Fork (`action`) of a conversation of the supported harness `harness` starts, and what the
+/// person is told when it isn't what the conversation ran as (#526, the owner's comment of 2026-12-11 on #440). A
+/// conversation that ran as the own agent `ran_as` starts that own agent, while it still exists and its program, as a tab
+/// of the profile `profile_id` would start it, is `harness`'s, whose conversation it can open by its id. One that no
+/// longer exists, or whose program is now another, starts `harness`, with a sentence that says why. An own agent whose
+/// program isn't found is refused as its own launch is. The recorded id came from a sidecar in the Marshell home: it is
+/// only looked up among the own agents, and the recorded name only shown.
+async fn starting_agent(
+    st: &AppState,
+    profile_id: Option<&str>,
+    harness: &str,
+    ran_as: Option<&marshell_protocol::history::OwnAgentRef>,
+    action: &str,
+) -> Result<(String, Option<String>), (StatusCode, String)> {
+    let Some(own) = ran_as else {
+        return Ok((harness.to_string(), None));
+    };
+    let harness_name = super::sessions::agent_display_name(harness).unwrap_or(harness);
+    let Some(name) = super::sessions::own_agent_name(&st.agents(), &own.id) else {
+        return Ok((
+            harness.to_string(),
+            Some(format!(
+                "{} no longer exists, so {action} opens this conversation in {harness_name}.",
+                own.name
+            )),
+        ));
+    };
+    match super::sessions::own_agent_harness(st, profile_id, &own.id).await? {
+        Some(runs) if runs == harness => Ok((own.id.clone(), None)),
+        _ => Ok((
+            harness.to_string(),
+            Some(format!(
+                "{name} no longer runs {harness_name}, so {action} opens this conversation in {harness_name}."
+            )),
+        )),
+    }
 }

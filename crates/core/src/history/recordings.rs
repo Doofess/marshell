@@ -174,6 +174,7 @@ mod tests {
             client: Default::default(),
             preset: None,
             distro: None,
+            own_agent: None,
         }
     }
 

@@ -108,6 +108,7 @@ fn meta(transcript: &Path) -> SessionMeta {
         client: Default::default(),
         preset: None,
         distro: None,
+        own_agent: None,
     }
 }
 

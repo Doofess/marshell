@@ -27,6 +27,20 @@ pub struct Conversation {
     pub turns: Vec<Turn>,
     #[serde(default)]
     pub marks: ConversationMarks,
+    /// The own agent the conversation ran as, when Marshell launched its tab as one. Absent for anything else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub own_agent: Option<OwnAgentRef>,
+}
+
+/// The own agent a conversation ran as (`GLOSSARY.md`), as `agents.json` named it when the conversation last ran as it: a
+/// conversation keeps it after the own agent is deleted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct OwnAgentRef {
+    /// Its id in `agents.json`.
+    pub id: String,
+    pub name: String,
 }
 
 /// The person's annotations, with bookmark times resolved to turns for the conversation view.
@@ -317,6 +331,11 @@ pub struct HistoryEntry {
     /// Where the conversation ran.
     #[serde(default)]
     pub client: Client,
+    /// The own agent the conversation ran as, when Marshell launched its tab as one. `agent` is then the supported
+    /// harness its program is. Absent for anything else, an imported conversation and one recorded before #526 among them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub own_agent: Option<OwnAgentRef>,
 }
 
 /// One full-text match: the turn it is in and a snippet with the hit between U+0002 and U+0003.

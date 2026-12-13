@@ -93,6 +93,49 @@ fn own_agent_program(
         })
 }
 
+/// The arguments that take `agent`, starting `program`, to the conversation `target` names. An own agent's manifest has
+/// only "continue the last one", which could bring back another conversation, so a conversation by its id (History's
+/// Resume and Fork of an own agent's conversation, #526) takes the arguments of the supported harness its program is
+/// (`own_agent_hooks`), and an own agent whose program is none can't open one: Err says so. Its continue stays its own.
+fn resume_args_of(
+    agents: &crate::agents::manifest::Agents,
+    agent: &str,
+    program: Option<&(String, Option<PathBuf>)>,
+    target: ResumeTarget,
+) -> Result<Vec<String>, String> {
+    let by_id = matches!(
+        target,
+        ResumeTarget::Session(_) | ResumeTarget::SessionIn(..) | ResumeTarget::Fork(_)
+    );
+    let Some(name) = own_agent_name(agents, agent).filter(|_| by_id) else {
+        return Ok(resume_args(agents, agent, target));
+    };
+    match own_agent_hooks(agents, agent, program) {
+        Some(own) => Ok(resume_args(agents, &own.harness, target)),
+        None => Err(format!("{name} can't open a conversation by its id.")),
+    }
+}
+
+/// The supported harness the own agent `agent`'s program is, as a tab of the profile `profile_id` (None: the default one)
+/// would start it (`program_of`, as `resolve` finds it), whose hooks speak for it: whose conversations it can open by
+/// their id. Ok(None) when its program is none, Err when it isn't found. Searches PATH off the async workers.
+pub(super) async fn own_agent_harness(
+    st: &AppState,
+    profile_id: Option<&str>,
+    agent: &str,
+) -> Result<Option<String>, ApiError> {
+    let profile = {
+        let doc = st.0.profiles.lock().unwrap();
+        let id = profile_id.filter(|id| !id.is_empty()).unwrap_or(&doc.default_id);
+        doc.profiles.iter().find(|p| p.id == id).cloned()
+    };
+    let Some(p) = profile else {
+        return Ok(None);
+    };
+    let program = program_of(st, agent, p.family == ShellFamily::Wsl, &p.env).await?;
+    Ok(own_agent_hooks(&st.agents(), agent, Some(&program)).map(|own| own.harness))
+}
+
 /// The recognised harness `agent` names, if it does. One starts with its plain command: no mode, first prompt or resume.
 pub(super) fn recognised(agent: Option<&str>) -> Option<&'static crate::agents::recognised::Recognised> {
     agent.and_then(crate::agents::recognised::get)
@@ -317,8 +360,12 @@ pub(super) async fn resolve_with(
                 .zip(program.as_ref().map(|(word, _)| word.as_str()))
                 .map(|(id, c)| (id, Program::of_command(c)));
             let command = spec
-                .map(|(id, program)| {
-                    let extra = resume.map_or_else(Vec::new, |target| resume_args(&agents, id, target));
+                .map(|(id, launched)| {
+                    let extra = match resume {
+                        Some(target) => resume_args_of(&agents, id, program.as_ref(), target)?,
+                        None => Vec::new(),
+                    };
+                    let program = launched;
                     let prompt = if resume.is_some() { None } else { prompt };
                     build_line(&p, &agents, id, program, prompt, &extra, mode, no_daemon)
                 })
@@ -754,7 +801,7 @@ async fn start_session_as(
         st.0.registry.release(&tab_id);
         return Err(err);
     }
-    Ok(CreateSessionResponse { tab_id })
+    Ok(CreateSessionResponse { tab_id, note: None })
 }
 
 /// Starts the process for a tab that is already in the registry, and stores its session.
@@ -1972,7 +2019,10 @@ pub(super) async fn resume_as(
     )
     .await
     {
-        Ok(()) => Ok(CreateSessionResponse { tab_id: tab }),
+        Ok(()) => Ok(CreateSessionResponse {
+            tab_id: tab,
+            note: None,
+        }),
         Err(err) => {
             st.0.registry.set_state(&tab, previous);
             st.0.registry.set_mode(&tab, saved_mode);
@@ -2133,7 +2183,10 @@ pub(super) async fn restart_as(
     )
     .await
     {
-        Ok(()) => Ok(CreateSessionResponse { tab_id: tab }),
+        Ok(()) => Ok(CreateSessionResponse {
+            tab_id: tab,
+            note: None,
+        }),
         Err(err) => {
             // The old process is gone, so the row cannot go back to Running. Only this run's generation counts:
             // a newer restart of the same tab keeps its own state.
@@ -2981,6 +3034,7 @@ mod tests {
                 client: Default::default(),
                 preset: None,
                 distro: None,
+                own_agent: None,
             })
             .unwrap();
         assert_eq!(resume_session(&st, Ask::Distro, "t1", Some("claude")), Ok(Resume::Last));
@@ -3005,6 +3059,7 @@ mod tests {
             client: Default::default(),
             preset: None,
             distro: None,
+            own_agent: None,
         };
         // An id that would reach the command line, with a transcript that really exists.
         let hostile = work.path().join("x; calc.jsonl");
@@ -3105,6 +3160,7 @@ mod tests {
             client: Default::default(),
             preset: None,
             distro: None,
+            own_agent: None,
         };
         // Rows written to the index directly, as a damaged or planted index would hold them: a file that is not a
         // rollout, a relative path, and an id that would reach the command line.

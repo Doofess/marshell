@@ -143,6 +143,12 @@ pub enum ColorScheme {
 #[ts(export)]
 pub struct CreateSessionResponse {
     pub tab_id: String,
+    /// What the person is told about what started, when it isn't what they asked for: History's Resume or Fork of an own
+    /// agent's conversation that starts its harness instead, as the own agent no longer exists or no longer runs that
+    /// harness's program (#526).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
