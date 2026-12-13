@@ -146,6 +146,24 @@ async fn type_resume_with(
         .map_err(|refusal| refusal.typed())
 }
 
+/// Turns "Allow Marshell to Input" on or off, and saves it with the settings (ADR 0007, the owner's ruling 58 on #443).
+/// The window's alone: `PUT /v1/settings` keeps the saved value whatever its body says, so no token route, the CLI or a
+/// skill can set it, and only the main webview's capability grants this. It answers the value now saved, or the core's
+/// own sentence.
+#[tauri::command]
+async fn set_allow_input(core: tauri::State<'_, CoreHandle>, on: bool) -> Result<bool, String> {
+    set_allow_input_with(&core.0, on).await
+}
+
+async fn set_allow_input_with(core: &Supervisor, on: bool) -> Result<bool, String> {
+    let typist = core.typist().ok_or_else(|| CORE_DOWN.to_string())?;
+    // Saving writes the settings file, so it runs off the thread that draws the window.
+    tauri::async_runtime::spawn_blocking(move || typist.set_allow_input(on))
+        .await
+        .map_err(|e| e.to_string())??;
+    Ok(on)
+}
+
 #[tauri::command]
 async fn elevated_reopen(
     core: tauri::State<'_, CoreHandle>,
@@ -605,6 +623,7 @@ fn main() {
             elevated_resume,
             elevated_recheck,
             type_resume,
+            set_allow_input,
             elevated_reopen,
             elevated_decide,
             close_once,
@@ -737,7 +756,7 @@ mod tests {
     /// to the main webview. A browser page, a second webview in the main window, is named by no capability
     /// (`every_command_is_granted_to_the_main_webview_only`), so Tauri refuses each of these calls from it.
     #[test]
-    fn the_typing_and_recheck_commands_are_granted_to_the_main_webview_by_two_entries() {
+    fn the_typing_recheck_and_allow_input_commands_are_granted_to_the_main_webview_by_three_entries() {
         let caps: serde_json::Value = serde_json::from_str(include_str!("../capabilities/default.json")).unwrap();
         let granted: Vec<&str> = caps["permissions"]
             .as_array()
@@ -745,11 +764,14 @@ mod tests {
             .iter()
             .filter_map(|p| p.as_str())
             .collect();
-        for entry in ["allow-type-resume", "allow-elevated-recheck"] {
+        // The capability names the main webview alone and no window, so a browser page gets none of the three.
+        assert_eq!(caps["webviews"], serde_json::json!(["main"]));
+        assert!(caps.get("windows").is_none());
+        for entry in ["allow-type-resume", "allow-elevated-recheck", "allow-set-allow-input"] {
             assert_eq!(granted.iter().filter(|p| **p == entry).count(), 1, "{entry}");
         }
         let manifest = quoted_between(include_str!("../build.rs"), "const COMMANDS: &[&str] = &[", "];");
-        for command in ["type_resume", "elevated_recheck"] {
+        for command in ["type_resume", "elevated_recheck", "set_allow_input"] {
             assert!(
                 manifest.iter().any(|c| c == command),
                 "{command} is not in the app manifest"
@@ -824,6 +846,71 @@ mod tests {
             message: "Marshell's core isn't running.".to_string(),
         };
         assert_eq!(answer, Err(down));
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    /// `method path` with `body` on the core's own local API, as a token holder sends it: the answer's JSON.
+    fn api(core: &marshell_core::supervisor::Supervisor, method: &str, path: &str, body: &str) -> serde_json::Value {
+        use std::io::{Read, Write};
+        let endpoint = core.endpoint().unwrap();
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", endpoint.port)).unwrap();
+        write!(
+            stream,
+            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            endpoint.port,
+            endpoint.token,
+            body.len()
+        )
+        .unwrap();
+        let mut raw = String::new();
+        stream.read_to_string(&mut raw).unwrap();
+        let (head, text) = raw.split_once("\r\n\r\n").expect("an HTTP answer");
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}\n{text}");
+        serde_json::from_str(text.trim()).unwrap()
+    }
+
+    /// Whether the settings the token API answers have "Allow Marshell to Input" on.
+    fn input_on(core: &marshell_core::supervisor::Supervisor) -> bool {
+        api(core, "GET", "/v1/settings", "")["allow_input"]
+            .as_bool()
+            .unwrap_or(false)
+    }
+
+    /// #443, the owner's ruling 58: the window's command turns "Allow Marshell to Input" on and off, answers the value
+    /// now saved, and the token API's `GET /v1/settings` reflects it.
+    #[test]
+    fn the_allow_input_command_sets_the_value_and_get_reflects_it() {
+        let (home, core) = scratch_core("allow-input");
+        assert!(!input_on(&core), "off by default");
+        let on = tauri::async_runtime::block_on(super::set_allow_input_with(&core, true));
+        assert_eq!(on, Ok(true));
+        assert!(input_on(&core));
+        let off = tauri::async_runtime::block_on(super::set_allow_input_with(&core, false));
+        assert_eq!(off, Ok(false));
+        assert!(!input_on(&core));
+        core.shutdown();
+        let down = tauri::async_runtime::block_on(super::set_allow_input_with(&core, true));
+        assert_eq!(down, Err("Marshell's core isn't running.".to_string()));
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    /// #443, ADR 0007: the token API can't set it. `PUT /v1/settings` keeps the saved value whatever its body says,
+    /// whether the body asks for it on while it is off, or leaves it out while the window turned it on.
+    #[test]
+    fn put_settings_cannot_set_allow_input() {
+        let (home, core) = scratch_core("put-allow-input");
+        let mut body = api(&core, "GET", "/v1/settings", "");
+        body["allow_input"] = serde_json::Value::Bool(true);
+        api(&core, "PUT", "/v1/settings", &body.to_string());
+        assert!(!input_on(&core), "a PUT asking for it on changed nothing");
+        let on = tauri::async_runtime::block_on(super::set_allow_input_with(&core, true));
+        assert_eq!(on, Ok(true));
+        let mut body = api(&core, "GET", "/v1/settings", "");
+        body["allow_input"] = serde_json::Value::Bool(false);
+        api(&core, "PUT", "/v1/settings", &body.to_string());
+        assert!(input_on(&core), "a PUT asking for it off changed nothing either");
+        core.shutdown();
         let _ = std::fs::remove_dir_all(home);
     }
 

@@ -16,6 +16,7 @@ const COMMANDS: &[&str] = &[
     "elevated_resume",
     "elevated_recheck",
     "type_resume",
+    "set_allow_input",
     "elevated_reopen",
     "elevated_decide",
     "close_once",
