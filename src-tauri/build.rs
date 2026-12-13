@@ -14,6 +14,8 @@ const COMMANDS: &[&str] = &[
     "elevated_create",
     "elevated_restart",
     "elevated_resume",
+    "elevated_recheck",
+    "type_resume",
     "elevated_reopen",
     "elevated_decide",
     "close_once",

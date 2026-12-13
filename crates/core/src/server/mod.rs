@@ -1707,6 +1707,16 @@ impl Trusted {
             .map_err(sessions::Refusal::into_text)
     }
 
+    /// The Resume bar's "Check again" on an administrator tab (the owner's ruling 46 on #410, #443): the token's route
+    /// refuses one, as its Restart does, so the window asks here. It drops what the tab's clicks found, checks the plan
+    /// as a click does, and answers it, or the reason there is none, as the route does. It refuses a tab that is not an
+    /// administrator's, as every call here does, and nothing else.
+    pub async fn recheck(&self, tab: &str) -> Result<marshell_protocol::api::ResumePlan, String> {
+        resume_plan::recheck_as(&self.0, tab, true)
+            .await
+            .map_err(sessions::Refusal::into_text)
+    }
+
     /// Reopens a closed administrator session (the given one, else the most recently closed), in Manual for an agent.
     pub async fn reopen(&self, tab: Option<String>) -> Result<marshell_protocol::api::CreateSessionResponse, String> {
         sessions::reopen_as(&self.0, tab, true).await.map_err(|(_, text)| text)

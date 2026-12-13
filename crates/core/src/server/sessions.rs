@@ -1832,11 +1832,11 @@ pub(super) enum Refusal {
 }
 
 impl Refusal {
-    fn reason(reason: impl Into<String>) -> Self {
+    pub(super) fn reason(reason: impl Into<String>) -> Self {
         Self::Reason(reason.into())
     }
 
-    fn not_found() -> Self {
+    pub(super) fn not_found() -> Self {
         Self::Plain((StatusCode::NOT_FOUND, "No such terminal.".into()))
     }
 
@@ -1848,7 +1848,7 @@ impl Refusal {
         }
     }
 
-    fn into_response(self) -> Response {
+    pub(super) fn into_response(self) -> Response {
         match self {
             Self::Reason(reason) => cannot_resume(reason),
             Self::Plain(err) => err.into_response(),

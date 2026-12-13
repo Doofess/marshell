@@ -26,6 +26,8 @@
     "allow-elevated-create",
     "allow-elevated-restart",
     "allow-elevated-resume",
+    "allow-elevated-recheck",
+    "allow-type-resume",
     "allow-elevated-reopen",
     "allow-elevated-decide",
     "allow-close-once",

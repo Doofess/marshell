@@ -1688,6 +1688,94 @@ mod tests {
         assert_eq!(body["reason"], crate::pty::elevated::API_START_COPY, "{body}");
     }
 
+    /// #443: the window's "Check again" on an administrator tab (`Trusted::recheck`), which the token's route refuses
+    /// above. It refuses nothing the plan itself doesn't: here the launch directory is gone, and the answer is the
+    /// plan's own sentence, not the token door's.
+    #[tokio::test]
+    async fn the_windows_recheck_of_an_administrator_tab_answers_the_plans_own_refusal() {
+        use marshell_protocol::api::{SessionMode, ShellFamily};
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let launch = work.path().join("launch");
+        std::fs::create_dir(&launch).unwrap();
+        let cwd = launch.to_string_lossy().into_owned();
+        let st = codex_tab(home.path(), &cwd, ShellFamily::PowerShell, true, SessionMode::Manual);
+        std::fs::remove_dir(&launch).unwrap();
+        live(&st);
+        let answer = st.trusted_for_tests().recheck("t1").await;
+        assert_eq!(answer, Err(format!("Its folder no longer exists: {cwd}")));
+    }
+
+    /// #443: with its launch directory there, an administrator tab's recheck answers the plan the bar shows: its
+    /// Restart, in Manual (PLAN 6j2 decision 10).
+    #[tokio::test]
+    async fn the_windows_recheck_of_an_administrator_tab_answers_the_bars_plan() {
+        use marshell_protocol::api::{SessionMode, ShellFamily};
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let cwd = work.path().to_string_lossy().into_owned();
+        let st = codex_tab(home.path(), &cwd, ShellFamily::PowerShell, true, SessionMode::Bypass);
+        let info = live(&st);
+        let bar = typed_plan(&st, &info).await.unwrap();
+        let answer = st.trusted_for_tests().recheck("t1").await.unwrap();
+        assert_eq!(answer, bar);
+        assert_eq!(mode_in(&answer), Some(SessionMode::Manual), "{answer:?}");
+    }
+
+    /// #443: the window's door starts and rechecks administrator tabs alone, as `Trusted`'s other calls do: an ordinary
+    /// tab keeps its one path, the token's route, and a tab that isn't there is the route's "No such terminal."
+    #[tokio::test]
+    async fn the_windows_recheck_leaves_an_ordinary_tab_and_a_missing_one_to_the_routes_answers() {
+        use marshell_protocol::api::{SessionMode, ShellFamily};
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let cwd = work.path().to_string_lossy().into_owned();
+        let st = codex_tab(home.path(), &cwd, ShellFamily::PowerShell, false, SessionMode::Manual);
+        live(&st);
+        let trusted = st.trusted_for_tests();
+        assert_eq!(
+            trusted.recheck("t1").await,
+            Err(crate::pty::elevated::NOT_ELEVATED_COPY.to_string())
+        );
+        assert_eq!(trusted.recheck("nope").await, Err("No such terminal.".to_string()));
+    }
+
+    /// #443: like the token's recheck, the window's drops every finding the tab's clicks kept (ruling 46), not only the
+    /// ones its own check reads again: here a finding about a conversation file, which an administrator tab's Restart
+    /// check never reads, and one about its launch directory, which it reads again and finds there.
+    #[tokio::test]
+    async fn the_windows_recheck_drops_every_finding_of_an_administrator_tab() {
+        use crate::registry::ClickFound;
+        use marshell_protocol::api::{SessionMode, ShellFamily};
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let cwd = work.path().to_string_lossy().into_owned();
+        let st = codex_tab(home.path(), &cwd, ShellFamily::Wsl, true, SessionMode::Manual);
+        let info = live(&st);
+        let before = typed_plan(&st, &info).await;
+        assert!(before.is_ok(), "{before:?}");
+        let file = "/mnt/c/work/rollout-410.jsonl";
+        st.registry().keep_click_found("t1", file, Some(ClickFound::Missing));
+        st.registry().keep_click_found("t1", &cwd, Some(ClickFound::Gone));
+        assert_eq!(
+            typed_plan(&st, &info).await,
+            Err(format!("Its folder no longer exists: {cwd}")),
+            "the click's finding shows on the bar"
+        );
+        let answer = st.trusted_for_tests().recheck("t1").await;
+        assert_eq!(answer, before);
+        assert_eq!(
+            st.registry().click_found("t1", file),
+            None,
+            "the file's finding is dropped"
+        );
+        assert_eq!(
+            st.registry().click_found("t1", &cwd),
+            None,
+            "the directory's finding is dropped"
+        );
+    }
+
     /// marshell-reviewer's Important 2 on `b97c8398` (#410, the owner's ruling 46): the recheck drops every finding the
     /// tab's clicks kept, not only the ones its own check reads again. A live WSL tab's typed line: a click finds its
     /// folder gone, and the folder is made again. With Input off the recheck checks the Restart, which reads only the

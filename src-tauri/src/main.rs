@@ -98,6 +98,50 @@ async fn elevated_resume(
         .await
 }
 
+/// "Check again" on an administrator tab's Resume bar (the owner's ruling 46 on #410, ruling 50 on #443): the token's
+/// route refuses an administrator tab, so the window asks here. It answers the fresh plan, or the core's own sentence.
+#[tauri::command]
+async fn elevated_recheck(
+    core: tauri::State<'_, CoreHandle>,
+    tab_id: String,
+) -> Result<marshell_protocol::api::ResumePlan, String> {
+    recheck_with(&core.0, &tab_id).await
+}
+
+async fn recheck_with(core: &Supervisor, tab_id: &str) -> Result<marshell_protocol::api::ResumePlan, String> {
+    core.trusted()
+        .ok_or_else(|| CORE_DOWN.to_string())?
+        .recheck(tab_id)
+        .await
+}
+
+/// Resume (b) on a live tab whose launched harness has exited: Marshell types the tab's Resume line at its shell's
+/// prompt and runs it (ADR 0007, #411's guarded write). It is the window's door alone: no route of the token API, the CLI
+/// or a skill reaches it, and only the main webview's capability grants it. `shown` is the plan the bar showed, exactly
+/// as `GET .../resume-plan` answered it, which the core compares with the line it works out again (the owner's rulings
+/// 22 and 45). The error is the gate's own sentence, as it is.
+#[tauri::command]
+async fn type_resume(
+    core: tauri::State<'_, CoreHandle>,
+    tab_id: String,
+    shown: marshell_protocol::api::ResumePlan,
+) -> Result<(), String> {
+    type_resume_with(&core.0, &tab_id, shown).await
+}
+
+async fn type_resume_with(
+    core: &Supervisor,
+    tab_id: &str,
+    shown: marshell_protocol::api::ResumePlan,
+) -> Result<(), String> {
+    let typist = core.typist().ok_or_else(|| CORE_DOWN.to_string())?;
+    // `shown` goes on as it came, and the gate's refusal comes back as its own sentence.
+    typist
+        .resume_live(tab_id, Some(shown))
+        .await
+        .map_err(|refusal| refusal.text())
+}
+
 #[tauri::command]
 async fn elevated_reopen(
     core: tauri::State<'_, CoreHandle>,
@@ -555,6 +599,8 @@ fn main() {
             elevated_create,
             elevated_restart,
             elevated_resume,
+            elevated_recheck,
+            type_resume,
             elevated_reopen,
             elevated_decide,
             close_once,
@@ -681,6 +727,102 @@ mod tests {
             })
             .collect();
         assert_eq!(granted, handlers, "the capability and generate_handler! differ");
+    }
+
+    /// #443 and the owner's ruling 50: the typed Resume's command and the administrator recheck are each granted once,
+    /// to the main webview. A browser page, a second webview in the main window, is named by no capability
+    /// (`every_command_is_granted_to_the_main_webview_only`), so Tauri refuses each of these calls from it.
+    #[test]
+    fn the_typing_and_recheck_commands_are_granted_to_the_main_webview_by_two_entries() {
+        let caps: serde_json::Value = serde_json::from_str(include_str!("../capabilities/default.json")).unwrap();
+        let granted: Vec<&str> = caps["permissions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|p| p.as_str())
+            .collect();
+        for entry in ["allow-type-resume", "allow-elevated-recheck"] {
+            assert_eq!(granted.iter().filter(|p| **p == entry).count(), 1, "{entry}");
+        }
+        let manifest = quoted_between(include_str!("../build.rs"), "const COMMANDS: &[&str] = &[", "];");
+        for command in ["type_resume", "elevated_recheck"] {
+            assert!(
+                manifest.iter().any(|c| c == command),
+                "{command} is not in the app manifest"
+            );
+        }
+    }
+
+    /// A core on a scratch home `name` in the temp folder, as the app starts one, but reading no real folder and starting
+    /// no doctor. The home is emptied first, and its test removes it at its end.
+    fn scratch_core(
+        name: &str,
+    ) -> (
+        std::path::PathBuf,
+        std::sync::Arc<marshell_core::supervisor::Supervisor>,
+    ) {
+        let home = std::env::temp_dir().join(format!("marshell-443-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let cfg = marshell_core::server::CoreConfig {
+            import: None,
+            doctor_on_start: false,
+            default_folder: None,
+            ..super::core_config(home.clone(), None, None, true)
+        };
+        let core = tauri::async_runtime::block_on(marshell_core::supervisor::Supervisor::start(cfg, |_| {})).unwrap();
+        (home, core)
+    }
+
+    /// A typed Resume's plan, as the bar shows one.
+    fn types_plan() -> marshell_protocol::api::ResumePlan {
+        marshell_protocol::api::ResumePlan {
+            start: marshell_protocol::api::ResumeStart::Types {
+                harness: "codex".into(),
+                line: "codex resume".into(),
+            },
+            directory: None,
+            gone: None,
+            note: None,
+        }
+    }
+
+    /// #443: the typed Resume's command hands the gate's refusal to the window as the gate wrote it (by their sentences,
+    /// never reworded, wrapped or replaced): first "Allow Marshell to Input" is off, as it is by default; then it is on,
+    /// and the tab isn't there.
+    #[test]
+    fn the_typed_resume_command_returns_the_gates_refusal_as_it_is() {
+        let (home, core) = scratch_core("refusal");
+        let off = tauri::async_runtime::block_on(super::type_resume_with(&core, "t1", types_plan()));
+        assert_eq!(off, Err("Allow Marshell to Input is off.".to_string()));
+        core.typist().unwrap().set_allow_input(true).unwrap();
+        let none = tauri::async_runtime::block_on(super::type_resume_with(&core, "t1", types_plan()));
+        assert_eq!(none, Err("No such terminal.".to_string()));
+        core.shutdown();
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    /// #443: with no core running there is no door to type through, and the window is told so, as `elevated_*` tell it.
+    #[test]
+    fn the_typed_resume_command_types_nothing_while_no_core_runs() {
+        let (home, core) = scratch_core("down-type");
+        core.shutdown();
+        let answer = tauri::async_runtime::block_on(super::type_resume_with(&core, "t1", types_plan()));
+        assert_eq!(answer, Err("Marshell's core isn't running.".to_string()));
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    /// #443, ruling 50: the recheck command answers what the core does, a sentence as it is, and refuses nothing of its
+    /// own: a tab that isn't there is the core's "No such terminal.", and with no core the window is told so.
+    #[test]
+    fn the_recheck_command_returns_the_cores_answer_as_it_is() {
+        let (home, core) = scratch_core("recheck");
+        let none = tauri::async_runtime::block_on(super::recheck_with(&core, "t1"));
+        assert_eq!(none, Err("No such terminal.".to_string()));
+        core.shutdown();
+        let down = tauri::async_runtime::block_on(super::recheck_with(&core, "t1"));
+        assert_eq!(down, Err("Marshell's core isn't running.".to_string()));
+        let _ = std::fs::remove_dir_all(home);
     }
 
     #[test]
