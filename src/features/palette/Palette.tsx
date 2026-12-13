@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, type KeyboardEvent, type ReactElement } from 
 import { selectedProps } from "../../components/a11y/SelectedMark";
 import { AgentMark } from "../../components/AgentMark/AgentMark";
 import { StatusGlyph } from "../../components/StatusGlyph/StatusGlyph";
-import { GLYPHS } from "../../components/StatusGlyph/glyphs";
+import { GLYPHS, drawsGlyph } from "../../components/StatusGlyph/glyphs";
 import { COMMANDS, shortcutLabel, type Command, type Os } from "../../lib/keymap";
 import { usePopupFocus } from "../../lib/usePopupFocus";
 import { useCoverPage } from "../browser/pageCover";
@@ -105,7 +105,7 @@ function SessionOption({ hit, id, active, os, onRun }: OptionProps & { hit: Sess
         </span>
       </span>
       <span className="palette__status" aria-hidden="true">
-        {s.status !== "none" && <StatusGlyph kind={s.status} muted={s.muted} marked={s.marked} />}
+        {drawsGlyph(s.status) && <StatusGlyph kind={s.status} muted={s.muted} marked={s.marked} />}
       </span>
     </li>
   );

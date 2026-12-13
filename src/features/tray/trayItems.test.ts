@@ -13,6 +13,10 @@ describe("trayItems", () => {
     expect(labels([api, root])).toEqual(["billing · pwsh (src\\api): Wants to run `npm test`", "billing · pwsh: Wants to run `npm test`"]);
     expect(labels([api, { ...root, status: "working", phrase: "" }])).toEqual(["billing · pwsh (src\\api): Wants to run `npm test`"]);
   });
+  it("reads a row's Title Case phrase in sentence case inside the item's label", () => {
+    const row = { ...wait("a", "billing", "pwsh"), phrase: "Wants to Run PowerShell" };
+    expect(trayItems({ ...state, sessions: [row] }).find((i) => i.kind === "session")!.label).toBe("billing · pwsh: Wants to run PowerShell");
+  });
   it("opens the window first, lists who needs you by project and name, then the actions, then quits last", () => {
     const items = trayItems(state);
     expect(items[0]).toMatchObject({ id: "open", label: "Open Marshell" });

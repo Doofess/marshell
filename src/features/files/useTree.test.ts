@@ -3,8 +3,9 @@ import type { TreeAsk } from "../../generated/TreeAsk";
 import type { TreeDir } from "../../generated/TreeDir";
 import type { TreeEntry } from "../../generated/TreeEntry";
 import type { TreeReply } from "../../generated/TreeReply";
+import type { NoFolder } from "./noFolder";
 import { type Listing, visibleRows } from "./treeModel";
-import { applyReply, createTreeEngine, initialData, nextAsks, schedule, TREE_FULL_MS, TREE_POLL_MS, type TreeSource } from "./useTree";
+import { applyReply, createTreeEngine, initialData, nextAsks, schedule, TREE_FULL_MS, TREE_POLL_MS, TREE_REQUEST_MS, type TreeSource } from "./useTree";
 
 const entry = (name: string, kind: TreeEntry["kind"] = "file"): TreeEntry => ({ name, kind, ignored: false });
 const listed = (entries: TreeEntry[], stamp = 1): Listing => ({ entries, more: 0, stamp, state: "listed" });
@@ -80,7 +81,7 @@ describe("nextAsks", () => {
 });
 
 describe("schedule", () => {
-  const base = { inFlight: false, drawn: true, hasSource: true, visible: true, focused: true, now: 10_000, lastAsk: 9_000, lastFull: 9_000, urgent: false, refull: false };
+  const base = { inFlight: false, drawn: true, hasSource: true, visible: true, focused: true, now: 10_000, lastAsk: 9_000, lastFull: 9_000, urgent: false, refull: false, moved: false };
 
   it("a_poll_waits_for_the_one_in_flight", () => {
     expect(schedule({ ...base, inFlight: true, urgent: true, refull: true, lastAsk: null })).toBe("none");
@@ -96,6 +97,10 @@ describe("schedule", () => {
   });
   it("asks at once on an expand", () => {
     expect(schedule({ ...base, urgent: true })).toBe("poll");
+    // The tab's place moved: a full read at once, hidden or unfocused, since it is not a timed ask.
+    expect(schedule({ ...base, moved: true })).toBe("full");
+    expect(schedule({ ...base, moved: true, visible: false, focused: false })).toBe("full");
+    expect(schedule({ ...base, moved: true, inFlight: true })).toBe("none");
   });
   it("waits while hidden, unfocused or not drawn, except for the first ask", () => {
     expect(schedule({ ...base, now: 99_999, visible: false })).toBe("none");
@@ -173,12 +178,34 @@ describe("applyReply", () => {
     expect(out.save).toBeNull();
   });
 
-  it("no folder shows the message and keeps the saved state", () => {
+  it("no folder keeps the core's sentence and the saved state", () => {
     const data = initialData("s1", saved);
-    const out = applyReply(data, { session: "s1", root: "C:\\p", expanded: new Set(data.expanded) }, "no-folder");
-    expect(out.data.noFolder).toBe(true);
+    const sentence = "This terminal is on me@box over SSH, so Files doesn't show its files.";
+    const out = applyReply(data, { session: "s1", root: "C:\\p", expanded: new Set(data.expanded) }, { kind: "no-folder", sentence });
+    expect(out.data.noFolder).toBe(sentence);
     expect(out.save).toBeNull();
     expect([...out.data.expanded]).toEqual(["a", "b"]);
+  });
+
+  it("a new sentence replaces the last, and a listing after it clears it", () => {
+    const data = initialData("s1", saved);
+    const tag = { session: "s1", root: "C:\\p", expanded: new Set(data.expanded) };
+    const first = applyReply(data, tag, { kind: "no-folder", sentence: "one" }).data;
+    const second = applyReply(first, tag, { kind: "no-folder", sentence: "two" }).data;
+    expect(second.noFolder).toBe("two");
+    const back = applyReply(second, tag, replyOf("C:\\p", [dirOf("", [entry("a.txt")])])).data;
+    expect(back.noFolder).toBeNull();
+  });
+
+  it("keeps the core's note while the launch folder shows, and drops it when it goes", () => {
+    const data = initialData("s1", saved);
+    const tag = { session: "s1", root: "C:\\p", expanded: new Set(data.expanded) };
+    const note = "C:\\gone no longer exists, so this shows C:\\p, where the terminal started.";
+    const withNote = applyReply(data, tag, { ...replyOf("C:\\p", [dirOf("", [entry("a.txt")])]), note }).data;
+    expect(withNote.note).toBe(note);
+    const same: TreeReply = { root: "C:\\p", dirs: [{ dir: "", state: "same", stamp: 1, entries: [], more: 0 }], changes: [], note };
+    expect(applyReply(withNote, tag, same).data).toBe(withNote);
+    expect(applyReply(withNote, tag, { ...same, note: undefined }).data.note).toBeNull();
   });
 
   it("a folder that left its parent's listing leaves expanded, with what was under it", () => {
@@ -201,7 +228,7 @@ describe("applyReply", () => {
 });
 
 describe("the engine", () => {
-  type Pending = { asks: TreeAsk[]; resolve(r: TreeReply | "no-folder"): void; reject(e: unknown): void };
+  type Pending = { asks: TreeAsk[]; signal: AbortSignal | undefined; resolve(r: TreeReply | NoFolder): void; reject(e: unknown): void };
   let pending: Pending[];
   let inFlight: number;
   let maxInFlight: number;
@@ -215,12 +242,18 @@ describe("the engine", () => {
     inFlight = 0;
     maxInFlight = 0;
     source = {
-      list: (asks) =>
+      list: (asks, signal) =>
         new Promise((resolve, reject) => {
           inFlight++;
           maxInFlight = Math.max(maxInFlight, inFlight);
+          // A real request rejects when its signal aborts.
+          signal?.addEventListener("abort", () => {
+            inFlight--;
+            reject(new DOMException("aborted", "AbortError"));
+          });
           pending.push({
             asks,
+            signal,
             resolve: (r) => {
               inFlight--;
               resolve(r);
@@ -325,6 +358,106 @@ describe("the engine", () => {
     engine.dispose();
   });
 
+  describe("a request that fails or hangs", () => {
+    it("aborts a request that has not answered in time and asks again on the next poll", async () => {
+      const { engine } = make();
+      engine.tick();
+      await flush();
+      const first = pending.shift()!;
+      expect(first.signal?.aborted).toBe(false);
+      vi.advanceTimersByTime(TREE_REQUEST_MS - 1);
+      await flush();
+      expect(first.signal?.aborted).toBe(false);
+      vi.advanceTimersByTime(1);
+      await flush();
+      expect(first.signal?.aborted).toBe(true);
+      expect(pending).toHaveLength(0);
+      vi.setSystemTime(Date.now() + TREE_POLL_MS + 10);
+      engine.tick();
+      await flush();
+      expect(pending).toHaveLength(1);
+      expect(pending[0]!.asks).toEqual([{ dir: "", stamp: null }]);
+      engine.dispose();
+    });
+
+    it("stops waiting on a source that ignores the signal", async () => {
+      const deaf: TreeSource = { list: () => new Promise(() => {}) };
+      const { engine } = make({ source: deaf });
+      engine.tick();
+      await flush();
+      vi.advanceTimersByTime(TREE_REQUEST_MS);
+      await flush();
+      expect(engine.data().failed).toBe(true);
+      engine.dispose();
+    });
+
+    it("says so when a request is aborted for taking too long", async () => {
+      const { engine, onChange } = make();
+      engine.tick();
+      await flush();
+      expect(engine.data().failed).toBe(false);
+      vi.advanceTimersByTime(TREE_REQUEST_MS);
+      await flush();
+      expect(engine.data().failed).toBe(true);
+      expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ failed: true }));
+      engine.dispose();
+    });
+
+    it("says so when a request fails", async () => {
+      const { engine } = make();
+      engine.tick();
+      await flush();
+      pending.shift()!.reject(new Error("500"));
+      await flush();
+      expect(engine.data().failed).toBe(true);
+      engine.dispose();
+    });
+
+    it("clears the error on the next good answer, a same one too", async () => {
+      const { engine } = make();
+      engine.tick();
+      await flush();
+      pending.shift()!.reject(new Error("500"));
+      await flush();
+      expect(engine.data().failed).toBe(true);
+      vi.setSystemTime(Date.now() + TREE_POLL_MS + 10);
+      engine.tick();
+      await flush();
+      pending.shift()!.resolve(replyOf("R", [dirOf("", [entry("a.txt")], 42)]));
+      await flush();
+      expect(engine.data().failed).toBe(false);
+      expect(engine.data().listings.get("")?.state).toBe("listed");
+      engine.dispose();
+    });
+
+    it("keeps what was listed while a poll fails", async () => {
+      const { engine } = make();
+      engine.tick();
+      await flush();
+      pending.shift()!.resolve(replyOf("R", [dirOf("", [entry("a.txt")], 42)]));
+      await flush();
+      vi.setSystemTime(Date.now() + TREE_POLL_MS + 10);
+      engine.tick();
+      await flush();
+      pending.shift()!.reject(new Error("500"));
+      await flush();
+      expect(engine.data().failed).toBe(true);
+      expect(engine.data().listings.get("")?.entries).toHaveLength(1);
+      engine.dispose();
+    });
+
+    it("aborts the request in flight on dispose, and says nothing of it", async () => {
+      const { engine } = make();
+      engine.tick();
+      await flush();
+      const out = pending.shift()!;
+      engine.dispose();
+      expect(out.signal?.aborted).toBe(true);
+      await flush();
+      expect(engine.data().failed).toBe(false);
+    });
+  });
+
   it("saves an expand 500 ms later, once", async () => {
     const { engine, onSaved } = make();
     engine.expand("a");
@@ -357,6 +490,81 @@ describe("the engine", () => {
     engine.collapseAll();
     expect([...engine.data().expanded]).toEqual([]);
     engine.dispose();
+  });
+
+  describe("when the tab's place changes (the core's current-directory event)", () => {
+    const settled = async (over: Partial<Parameters<typeof createTreeEngine>[0]> = {}) => {
+      const made = make({ place: "dir:C:\\a", ...over });
+      made.engine.tick();
+      await flush();
+      pending.shift()!.resolve(replyOf("C:\\a", [dirOf("", [entry("a.txt")], 42)]));
+      await flush();
+      return made;
+    };
+
+    it("asks the new place at once, with no stamps, without waiting for the poll", async () => {
+      const { engine } = await settled();
+      engine.set({ place: "dir:C:\\b" });
+      await flush();
+      expect(pending).toHaveLength(1);
+      expect(pending[0]!.asks).toEqual([{ dir: "", stamp: null }]);
+      engine.dispose();
+    });
+
+    it("does not ask for the same place again, or for the first place it is given", async () => {
+      const { engine } = await settled();
+      engine.set({ place: "dir:C:\\a" });
+      await flush();
+      expect(pending).toHaveLength(0);
+      engine.dispose();
+    });
+
+    it("asks even when the window is hidden or has lost the focus, since it is not a timed ask", async () => {
+      const away = { now: () => Date.now(), visible: () => false, focused: () => false };
+      const { engine } = await settled({ env: away });
+      engine.set({ place: "dir:C:\\b" });
+      await flush();
+      expect(pending).toHaveLength(1);
+      expect(pending[0]!.asks).toEqual([{ dir: "", stamp: null }]);
+      engine.dispose();
+    });
+
+    it("drops the reply of a request that was out, then asks the new place once it has ended", async () => {
+      const { engine } = await settled();
+      vi.setSystemTime(1_000_000 + TREE_POLL_MS + 10);
+      engine.tick();
+      await flush();
+      expect(pending).toHaveLength(1);
+      engine.set({ place: "dir:C:\\b" });
+      await flush();
+      // One request at a time: the new place waits for the old request.
+      expect(pending).toHaveLength(1);
+      pending.shift()!.resolve(replyOf("C:\\a", [dirOf("", [entry("late.txt")], 43)]));
+      await flush();
+      expect(engine.data().listings.get("")?.entries.map((e) => e.name)).toEqual(["a.txt"]);
+      expect(pending).toHaveLength(1);
+      expect(pending[0]!.asks).toEqual([{ dir: "", stamp: null }]);
+      engine.dispose();
+    });
+
+    it("stops the rest of a round that was loading folders under the old place", async () => {
+      const names = Array.from({ length: 70 }, (_, i) => `f${String(i).padStart(2, "0")}`);
+      const { engine } = make({ saved: { root: "C:\\a", expanded: names }, place: "dir:C:\\a" });
+      engine.tick();
+      await flush();
+      pending.shift()!.resolve(replyOf("C:\\a", [dirOf("", names.map((n) => entry(n, "folder")))]));
+      await flush();
+      // The first chunk of 64 is out; the place moves before its answer.
+      expect(pending).toHaveLength(1);
+      engine.set({ place: "dir:C:\\b" });
+      pending.shift()!.resolve(replyOf("C:\\a", []));
+      await flush();
+      // What asks next is a new round from the start (64 folders, no stamps), not the old round's second chunk of 6.
+      expect(pending).toHaveLength(1);
+      expect(pending[0]!.asks).toHaveLength(64);
+      expect(pending[0]!.asks.every((a) => a.stamp === null)).toBe(true);
+      engine.dispose();
+    });
   });
 
   it("applies a reply and tells the owner", async () => {

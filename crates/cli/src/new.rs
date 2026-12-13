@@ -1,7 +1,11 @@
 //! `marshell new [options]`: starts a terminal in the running app, and with `--prompt` puts text on its prompt line
 //! once the agent is ready. Marshell never presses Enter, so the person does that themselves.
 //!
-//! Exit codes: 0 started (and filled), 1 refused, failed, or the app is closed and wasn't started.
+//! Where the core answers Copy for the prompt (Grok Build or Cursor CLI on Windows, #464), it goes to the clipboard as
+//! for `send`, and as for `send` only when a person runs it at their own console.
+//!
+//! Exit codes: 0 started (and filled or copied), 1 refused, failed, not copied for an agent (the terminal stays open),
+//! or the app is closed and wasn't started.
 
 use crate::start::ensure_running;
 use marshell_core::server::check_text;
@@ -51,12 +55,15 @@ pub fn create_request(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn run(
     env: &dyn Fn(&str) -> Option<String>,
     options: Options,
     current_dir: &Path,
     stdin_is_tty: bool,
+    person: bool,
     ask: &mut dyn BufRead,
+    copy: &dyn Fn(&str) -> Result<(), String>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> i32 {
@@ -90,16 +97,8 @@ pub fn run(
         return 0;
     };
     // The core holds the text back until the agent is ready, up to 30 s. A terminal that wasn't ready stays open.
-    match client.fill(&created.tab_id, &prompt, true) {
-        Ok(()) => {
-            let _ = writeln!(out, "Filled terminal {id}'s prompt line.");
-            0
-        }
-        Err(refusal) => {
-            let _ = writeln!(err, "{}", refusal.message(id));
-            1
-        }
-    }
+    let sent = client.send(&created.tab_id, &prompt, true);
+    crate::send::report(id, &prompt, sent, person, copy, out, err)
 }
 
 #[cfg(test)]
@@ -149,7 +148,9 @@ mod tests {
             options,
             home.path(),
             true,
+            true,
             &mut std::io::empty(),
+            &|_| panic!("nothing is copied"),
             &mut out,
             &mut err,
         );

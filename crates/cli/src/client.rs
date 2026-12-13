@@ -3,7 +3,7 @@
 
 use crate::open::Opened;
 use marshell_protocol::api::{
-    CreateSessionRequest, CreateSessionResponse, FillRequest, OpenRequest, SessionInfo, SessionsSnapshot,
+    CreateSessionRequest, CreateSessionResponse, FillRequest, OpenRequest, SendCopy, SessionInfo, SessionsSnapshot,
 };
 use std::io;
 use std::time::Duration;
@@ -45,6 +45,16 @@ impl Refusal {
     }
 }
 
+/// What the core did with text the person sent.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Sent {
+    /// It is on the terminal's prompt line.
+    Typed,
+    /// Nothing was typed: the harness in front may take typed text as an answer Marshell can't see (#464). The CLI
+    /// copies the text, to paste into `paste_into`, the program's own name.
+    Copy { paste_into: String },
+}
+
 pub struct Client {
     port: u16,
     token: String,
@@ -54,7 +64,7 @@ pub struct Client {
 const TIMEOUT: Duration = Duration::from_secs(5);
 /// The core waits up to 5 s for the app to answer an open request: this is longer than that.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
-/// `fill` with `wait` is held by the core for up to 30 s: it gets a little longer than that.
+/// `send` with `wait` is held by the core for up to 30 s: it gets a little longer than that.
 const WAIT_TIMEOUT: Duration = Duration::from_secs(35);
 /// `create` may wait on a cold version check; giving up early would fail a session that still opens, and a retry would open another.
 const CREATE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -74,16 +84,21 @@ impl Client {
         serde_json::from_str(&body).map_err(|e| io::Error::other(format!("Marshell's answer didn't parse: {e}")))
     }
 
-    /// `POST /v1/sessions/{tab}/fill`.
-    pub fn fill(&self, tab: &str, text: &str, wait: bool) -> Result<(), Refusal> {
+    /// `POST /v1/sessions/{tab}/send`: the text the person sends, typed, or answered with where to paste it.
+    pub fn send(&self, tab: &str, text: &str, wait: bool) -> Result<Sent, Refusal> {
         let body = serde_json::to_value(FillRequest {
             text: text.to_string(),
             wait,
         })
         .map_err(|e| Refusal::Line(e.to_string()))?;
         let timeout = if wait { WAIT_TIMEOUT } else { TIMEOUT };
-        match self.request(&format!("/v1/sessions/{tab}/fill"), Some(&body), timeout) {
-            Ok((204, _)) => Ok(()),
+        match self.request(&format!("/v1/sessions/{tab}/send"), Some(&body), timeout) {
+            Ok((204, _)) => Ok(Sent::Typed),
+            Ok((200, body)) => serde_json::from_str::<SendCopy>(&body)
+                .map(|copy| Sent::Copy {
+                    paste_into: copy.paste_into,
+                })
+                .map_err(|e| Refusal::Line(format!("Marshell's answer didn't parse: {e}"))),
             Ok((409, body)) => Err(refusal(&body)),
             Ok((_, body)) => Err(Refusal::Line(body.trim().to_string())),
             Err(e) => Err(Refusal::Line(e.to_string())),

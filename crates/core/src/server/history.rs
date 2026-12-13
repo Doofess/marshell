@@ -4,7 +4,7 @@
 //! file read runs on a blocking thread.
 
 use super::AppState;
-use super::sessions::{NO_CONVERSATION, ResumeRequest, cannot_resume, resolve, start_session};
+use super::sessions::{Ask, NO_CONVERSATION, ResumeRequest, cannot_resume, resolve, start_session};
 use crate::history::cast::{self, FrameStart, FramesError};
 use crate::history::export::{AsciicastError, ExportFormat, export_text, to_asciicast};
 use crate::history::marks::normalize_name;
@@ -519,6 +519,10 @@ pub(super) enum Found {
     /// Claude's transcript file is gone.
     Gone,
     RunningInATab,
+    /// Marshell won't open the transcript, and the sentence says why: a link on its way the file guard refuses, a file
+    /// on a network location, or a WSL distro that didn't answer a click in time (the owner's rulings 1 and 43 on
+    /// #437, #440). The tab's Resume refuses with the same sentences.
+    Refused(String),
 }
 
 /// The tab's name for a fork: `{name} (fork)`, with the name cut so the suffix survives the name limit.
@@ -530,10 +534,21 @@ fn fork_name(name: &str) -> Option<String> {
 
 /// Finds the conversation a Resume, a Fork, a copied command or an outside terminal starts from: its sidecar, the
 /// preset it ran with and the name its tab opens under. `refuse_running` answers `RunningInATab` when a live tab holds
-/// it as its latest conversation. `Gone` is a transcript that fails the path check or is no longer a file.
-pub(super) async fn look_up(st: &AppState, agent: &str, session_id: &str, refuse_running: bool) -> Result<Found, Fail> {
+/// it as its latest conversation. `Gone` is a transcript that fails the id and path check or is no longer a file, and
+/// `Refused` one Marshell won't open, with why. `ask` says whether a WSL distro may be asked about the transcript's path,
+/// as for the tab's Resume (`sessions::follow_transcript`): a click asks it, and what only shows a command asks only a
+/// running one and otherwise takes the conversation as there, so it shows the by-id command the click will check.
+pub(super) async fn look_up(
+    st: &AppState,
+    agent: &str,
+    session_id: &str,
+    refuse_running: bool,
+    ask: Ask,
+) -> Result<Found, Fail> {
+    use crate::history::follow::Unfollowed;
     check(agent, session_id)?;
     let history = st.history();
+    let asker = st.clone();
     let (id, agent) = (session_id.to_string(), agent.to_string());
     let running_tabs: Vec<String> = st
         .registry()
@@ -559,8 +574,28 @@ pub(super) async fn look_up(st: &AppState, agent: &str, session_id: &str, refuse
             return Ok(Found::RunningInATab);
         }
         // The row lives in the Marshell home: its path is checked again before a file call.
-        let usable = sidecar_allowed_in(&agent, &meta.transcript_path, &meta.session_id, meta.distro.as_deref())
-            && std::path::Path::new(&meta.transcript_path).is_file();
+        if !sidecar_allowed_in(&agent, &meta.transcript_path, &meta.session_id, meta.distro.as_deref()) {
+            return Ok(Found::Gone);
+        }
+        // The path came from a hook (ADR 0008): a link on its way that the file guard refuses is refused before
+        // `is_file` would follow it, with the tab's Resume's sentence, and a Linux link in a WSL distro is followed by
+        // asking the distro as the tab's Resume does.
+        let usable = match super::sessions::follow_transcript(&asker, ask, std::path::Path::new(&meta.transcript_path))
+        {
+            Ok(transcript) => transcript.is_file(),
+            Err(Unfollowed::Refused(why)) => {
+                return Ok(Found::Refused(super::sessions::linked_conversation(&why).into()));
+            }
+            Err(Unfollowed::OnNetwork) => return Ok(Found::Refused(super::sessions::ON_NETWORK.into())),
+            Err(Unfollowed::Late { distro }) if ask == Ask::Distro => {
+                return Ok(Found::Refused(super::sessions::distro_late(&distro)));
+            }
+            // What only shows the command, while the distro is stopped or slow: the by-id command, which the click
+            // checks again.
+            Err(Unfollowed::Unasked { .. } | Unfollowed::Late { .. }) => true,
+            // The share of a distro WSL doesn't list: never read, so its file counts as gone.
+            Err(Unfollowed::Unserved) => false,
+        };
         if !usable {
             return Ok(Found::Gone);
         }
@@ -568,6 +603,128 @@ pub(super) async fn look_up(st: &AppState, agent: &str, session_id: &str, refuse
         Ok(Found::Usable(Box::new(meta), name))
     })
     .await
+}
+
+/// Why a conversation can't start again in `folder`, the folder its hooks reported, in a tab of the profile
+/// `profile_id` (None: the default one). None when it may: the folder is empty (the tab starts in the default folder)
+/// or one the core opens. The sentence names `action`, the button the person pressed ("Resume", "Fork", "Open in
+/// system terminal").
+///
+/// A reported folder is untrusted (ADR 0008), so it goes through the check every reader of a tab's reported folder
+/// uses (`place::place_of`) before anything touches it: a network share, a look-alike of a WSL one and a relative
+/// folder are never opened, and only an installed distro's own share is. A folder that is gone keeps Resume's own
+/// sentence. Blocking work (the disk, and WSL's list of distros for a distro's share) runs off the async threads.
+pub(super) async fn folder_refusal(
+    st: &AppState,
+    profile_id: Option<&str>,
+    folder: &str,
+    action: &str,
+) -> Option<String> {
+    folder_check(st, profile_id, folder, action)
+        .await
+        .map(|(_, sentence)| sentence)
+}
+
+/// `folder_refusal`, and what it found of the folder, which the typed Resume keeps for the tab's next bar (the owner's
+/// rulings 33 and 41 on #410), and `folder_sentence` says again.
+pub(super) async fn folder_check(
+    st: &AppState,
+    profile_id: Option<&str>,
+    folder: &str,
+    action: &str,
+) -> Option<(crate::registry::ClickFound, String)> {
+    use super::place::{Place, Why, place_of};
+    use crate::registry::ClickFound;
+    if folder.is_empty() {
+        return None;
+    }
+    let row = folder_row(profile_id.unwrap_or_default(), folder);
+    let asker = st.clone();
+    let place = tokio::task::spawn_blocking(move || place_of(&asker, &row))
+        .await
+        // A check that could not run opens nothing.
+        .unwrap_or(Place::Unopenable {
+            shown: folder.to_string(),
+            why: Why::NotHere,
+        });
+    match place {
+        // The tab starts in `folder` as it was reported, so the place opens only when it is that folder: a Git Bash or
+        // Linux spelling that maps to another one is not where the tab would start.
+        Place::Open { dir, .. } if dir == std::path::Path::new(folder) => None,
+        Place::Open { .. } => {
+            let sentence = folder_sentence(&ClickFound::NoForm, folder, action);
+            Some((ClickFound::Refused(sentence.clone()), sentence))
+        }
+        Place::Unopenable {
+            why: why @ (Why::Gone | Why::GoneWithLaunch | Why::Network | Why::NotHere),
+            ..
+        } => {
+            let found = match why {
+                Why::Network => ClickFound::Network,
+                Why::NotHere => ClickFound::NoForm,
+                _ => ClickFound::Gone,
+            };
+            let sentence = folder_sentence(&found, folder, action);
+            Some((found, sentence))
+        }
+        other => {
+            let sentence = other.sentence(action);
+            Some((ClickFound::Refused(sentence.clone()), sentence))
+        }
+    }
+}
+
+/// The sentence `folder_check` refuses `folder` with, for `action`, by what it found.
+pub(super) fn folder_sentence(found: &crate::registry::ClickFound, folder: &str, action: &str) -> String {
+    use super::place::{Place, Why};
+    use crate::registry::ClickFound;
+    let why = match found {
+        ClickFound::Gone | ClickFound::Missing => return super::sessions::folder_gone(folder),
+        ClickFound::Refused(sentence) => return sentence.clone(),
+        ClickFound::Network => Why::Network,
+        ClickFound::NoForm => Why::NotHere,
+    };
+    Place::Unopenable {
+        shown: folder.to_string(),
+        why,
+    }
+    .sentence(action)
+}
+
+/// A row for `place_of` that has reported `folder` and has no launch folder to fall back on.
+fn folder_row(profile_id: &str, folder: &str) -> marshell_protocol::api::SessionInfo {
+    use marshell_protocol::api::{CommandState, SessionInfo, SessionState};
+    SessionInfo {
+        tab_id: String::new(),
+        name: String::new(),
+        agent: None,
+        harness: None,
+        profile_id: profile_id.to_string(),
+        cwd: String::new(),
+        current_dir: Some(folder.to_string()),
+        project: String::new(),
+        current_project: None,
+        subfolder: String::new(),
+        mode: None,
+        state: SessionState::Ended,
+        command: CommandState::Unknown,
+        paused: false,
+        foreground: None,
+        live: None,
+        activity: None,
+        status_note: None,
+        muted: false,
+        elevated: false,
+        attention: None,
+        stuck: None,
+        preset: None,
+        ports: Vec::new(),
+        script: None,
+        setup: None,
+        references: None,
+        turns: Default::default(),
+        ssh: None,
+    }
 }
 
 /// The id of the WSL profile that starts `distro` (its `-d` names it, whatever the case), if there is one.
@@ -594,11 +751,15 @@ async fn open_in_new_tab(
         return Err(Box::new(cannot_resume(FORK_CLAUDE_ONLY)));
     }
     let agent_name = agent.clone();
-    let meta = look_up(&st, &agent, &session_id, !fork).await.map_err(boxed)?;
+    // A click, which starts the conversation's distro anyway: it may ask it about the transcript's path.
+    let meta = look_up(&st, &agent, &session_id, !fork, Ask::Distro)
+        .await
+        .map_err(boxed)?;
     let (meta, tab_name) = match meta {
         Found::Usable(meta, name) => (*meta, name),
         Found::Gone => return Err(Box::new(cannot_resume(gone(&agent_name)))),
         Found::RunningInATab => return Err(Box::new(cannot_resume(RUNNING_IN_A_TAB))),
+        Found::Refused(sentence) => return Err(Box::new(cannot_resume(sentence))),
     };
     // A console Marshell opened for it still runs: a Resume would be a second CLI on one conversation. A fork
     // starts a new conversation, so it may go on.
@@ -627,17 +788,18 @@ async fn open_in_new_tab(
         ),
         None => None,
     };
-    // The same check the tab Resume makes before it starts anything.
+    // The same check the tab Resume makes before it starts anything, through the side pane's guard: the folder came
+    // from a hook.
     let folder = meta.cwd.clone();
-    if !folder.is_empty() && !tokio::fs::metadata(&folder).await.is_ok_and(|m| m.is_dir()) {
-        return Err(Box::new(cannot_resume(format!(
-            "Its folder no longer exists: {folder}"
-        ))));
+    let action = if fork { "Fork" } else { "Resume" };
+    if let Some(reason) = folder_refusal(&st, profile_id.as_deref(), &folder, action).await {
+        return Err(Box::new(cannot_resume(reason)));
     }
     let target = if fork {
         ResumeTarget::Fork(&meta.session_id)
     } else {
-        ResumeTarget::Session(&meta.session_id)
+        // In the conversation's own folder: Codex is told it with `-C` (the owner's ruling 49).
+        ResumeTarget::SessionIn(&meta.session_id, &folder)
     };
     // The conversation's tab, if Marshell still has it: a DeepSeek conversation opens on DeepSeek again.
     let preset = meta

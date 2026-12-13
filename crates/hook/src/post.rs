@@ -1,7 +1,10 @@
 use std::io::Read;
 use std::time::Duration;
 
-use marshell_protocol::hook::{HEADER_AGENT, HEADER_ROLE, HEADER_TAB, HEADER_VERSION, HOOK_BODY_LIMIT, HookRole};
+use marshell_protocol::brand;
+use marshell_protocol::hook::{
+    HEADER_AGENT, HEADER_GENERATION, HEADER_ROLE, HEADER_TAB, HEADER_VERSION, HOOK_BODY_LIMIT, HookRole,
+};
 
 use crate::args::Args;
 
@@ -23,12 +26,29 @@ pub enum PostError {
     Failed(String),
 }
 
+/// The tab a call comes from: its id (`MARSHELL_TAB_ID`), and the generation of the tab's process when its environment
+/// names one (`MARSHELL_TAB_GENERATION`), so the core takes no call from a process a Restart replaced (#423).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tab {
+    pub id: String,
+    pub generation: Option<String>,
+}
+
+impl Tab {
+    /// The tab `env` names, if it names one.
+    pub fn of(env: &dyn Fn(&str) -> Option<String>) -> Option<Tab> {
+        let id = env(&brand::env_var("TAB_ID")).filter(|t| !t.is_empty())?;
+        let generation = env(&brand::env_var("TAB_GENERATION")).filter(|g| !g.is_empty());
+        Some(Tab { id, generation })
+    }
+}
+
 /// POSTs `body` to the core. Returns the status and the (capped) response body.
 pub fn post(
     port: u16,
     token: &str,
     args: &Args,
-    tab: Option<&str>,
+    tab: Option<&Tab>,
     body: &[u8],
     budget: Duration,
 ) -> Result<(u16, Vec<u8>), PostError> {
@@ -49,7 +69,10 @@ pub fn post(
         .header(HEADER_AGENT, args.agent.as_str())
         .header(HEADER_VERSION, env!("CARGO_PKG_VERSION"));
     if let Some(tab) = tab {
-        req = req.header(HEADER_TAB, tab);
+        req = req.header(HEADER_TAB, tab.id.as_str());
+        if let Some(generation) = &tab.generation {
+            req = req.header(HEADER_GENERATION, generation.as_str());
+        }
     }
     let mut resp = req.send(body).map_err(classify)?;
     let status = resp.status().as_u16();

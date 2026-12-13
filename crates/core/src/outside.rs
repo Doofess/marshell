@@ -42,8 +42,8 @@ pub fn copy_line(family: ShellFamily, cwd: &str, line: &str) -> String {
 /// The variables Marshell sets on its own sessions. A terminal opened outside has none of them.
 /// `SESSION_NUMBER` is what builds before slice 6aa-1 set; it is still stripped so a terminal opened by an older build
 /// doesn't hand it on.
-fn marshell_markers() -> [String; 4] {
-    ["TAB_ID", "TERMINAL_ID", "AGENT", "SESSION_NUMBER"].map(brand::env_var)
+fn marshell_markers() -> [String; 5] {
+    ["TAB_ID", "TERMINAL_ID", "AGENT", "SESSION_NUMBER", "TAB_GENERATION"].map(brand::env_var)
 }
 
 /// Whether two environment names are the same: Windows ignores case.
@@ -625,6 +625,7 @@ mod tests {
             ("marshell_terminal_id", "t3"),
             ("marshell_session_number", "3"),
             ("MARSHELL_AGENT", "claude"),
+            ("marshell_tab_generation", "2"),
             ("EDITOR", "vim"),
         ]);
         let (kept, removed) = outside_env(&profile);
@@ -634,6 +635,7 @@ mod tests {
             "MARSHELL_TERMINAL_ID",
             "MARSHELL_AGENT",
             "MARSHELL_SESSION_NUMBER",
+            "MARSHELL_TAB_GENERATION",
         ] {
             assert!(removed.iter().any(|r| r == name), "{name} not removed: {removed:?}");
         }
@@ -670,6 +672,7 @@ mod tests {
             ("marshell_agent", "claude"),
             ("MARSHELL_TERMINAL_ID", "t3"),
             ("MARSHELL_SESSION_NUMBER", "3"),
+            ("MARSHELL_TAB_GENERATION", "2"),
             ("CLAUDECODE", "1"),
             ("CLAUDE_CODE_SESSION_ID", "s1"),
             ("CLAUDE_CODE_GIT_BASH_PATH", "C:\\git\\bash.exe"),
@@ -685,6 +688,7 @@ mod tests {
             "MARSHELL_AGENT",
             "MARSHELL_TERMINAL_ID",
             "MARSHELL_SESSION_NUMBER",
+            "MARSHELL_TAB_GENERATION",
             "CLAUDECODE",
             "CLAUDE_CODE_SESSION_ID",
         ] {

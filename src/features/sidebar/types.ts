@@ -42,6 +42,8 @@ export type RowModel = {
   finished?: number;
   /** Line 2, e.g. "Wants to run `npm test`". */
   phrase: string;
+  /** What `phrase` leaves out, from the core's live status: a command's first line or a file. The row never draws it; the permission lane shows it. */
+  detail?: string;
   /** The row offers "set up": a Claude Code session whose hooks are not installed, so its status is limited. */
   setupLink?: boolean;
   /** A setup that failed or was closed before the agent started: said beside the status. `tabId` is the setup tab; absent when that tab is gone, and then there is no link. */

@@ -3,7 +3,8 @@
 //! `{"type":"permissions","data":[PermissionView]}` (oldest request first) and
 //! `{"type":"doctor","data":DoctorSummary}` and `{"type":"opens","data":[PaneOpen]}` (what `marshell open` asked
 //! for and the app has not answered, oldest first). Each kind is sent once on connect (in that order), then once
-//! per change.
+//! per change. `{"type":"typed","data":TypedNotice}` goes once for each line Marshell types into a tab while the socket
+//! is open ("Allow Marshell to Input", ADR 0007), and never on connect.
 //! The UI sends nothing; whatever text it does send is ignored.
 
 use super::AppState;
@@ -12,7 +13,7 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::response::Response;
 use futures_util::SinkExt;
 use futures_util::StreamExt;
-use marshell_protocol::api::{PaneOpen, SessionsSnapshot};
+use marshell_protocol::api::{PaneOpen, SessionsSnapshot, TypedNotice};
 use marshell_protocol::brand;
 use marshell_protocol::doctor::DoctorSummary;
 use marshell_protocol::hook::PermissionView;
@@ -26,9 +27,10 @@ pub async fn handler(State(st): State<AppState>, ws: WebSocketUpgrade) -> Respon
     let holds = st.holds().subscribe();
     let doctor = st.doctor().summary.subscribe();
     let opens = st.opens().subscribe();
+    let typed = st.typed_notices();
     // Echo our subprotocol, or browsers drop the connection.
     ws.protocols([brand::WS_SUBPROTOCOL])
-        .on_upgrade(move |socket| run(socket, st, rx, holds, doctor, opens))
+        .on_upgrade(move |socket| run(socket, st, rx, (holds, doctor, opens), typed))
 }
 
 fn event(snapshot: &SessionsSnapshot) -> Message {
@@ -51,6 +53,12 @@ fn opens_event(waiting: &[PaneOpen]) -> Message {
     Message::Text(json.to_string().into())
 }
 
+/// A line Marshell typed into a tab ("Allow Marshell to Input", ADR 0007), for the tab's notice.
+fn typed_event(notice: &TypedNotice) -> Message {
+    let json = serde_json::json!({ "type": "typed", "data": notice });
+    Message::Text(json.to_string().into())
+}
+
 /// What a change to the waiting tabs sends: the session list first when it changed too and hasn't gone out, so the window
 /// knows every session a request names before it reads the request. `select!` takes either of two ready branches.
 fn opens_frames(rx: &mut watch::Receiver<SessionsSnapshot>, waiting: &[PaneOpen]) -> Vec<Message> {
@@ -62,13 +70,19 @@ fn opens_frames(rx: &mut watch::Receiver<SessionsSnapshot>, waiting: &[PaneOpen]
     frames
 }
 
+/// The watched values besides the session list: the held requests' counter, the Doctor's summary and the waiting opens.
+type Watched = (
+    watch::Receiver<u64>,
+    watch::Receiver<DoctorSummary>,
+    watch::Receiver<Vec<PaneOpen>>,
+);
+
 async fn run(
     socket: WebSocket,
     st: AppState,
     mut rx: watch::Receiver<SessionsSnapshot>,
-    mut holds: watch::Receiver<u64>,
-    mut doctor: watch::Receiver<DoctorSummary>,
-    mut opens: watch::Receiver<Vec<PaneOpen>>,
+    (mut holds, mut doctor, mut opens): Watched,
+    mut typed: tokio::sync::broadcast::Receiver<TypedNotice>,
 ) {
     let (mut tx, mut incoming) = socket.split();
     // The first send covers the state at connect; `borrow_and_update` marks it as seen.
@@ -134,6 +148,16 @@ async fn run(
                     break;
                 }
             }
+            notice = typed.recv() => match notice {
+                Ok(notice) => {
+                    if !send(&mut tx, typed_event(&notice)).await {
+                        break;
+                    }
+                }
+                // More lines than the channel holds came while this socket was slow: the log keeps each one.
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            },
             msg = incoming.next() => match msg {
                 Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
                 Some(Ok(_)) => {}
@@ -174,6 +198,26 @@ mod tests {
         };
         let json: serde_json::Value = serde_json::from_str(text.as_str()).unwrap();
         json["type"].as_str().unwrap().to_string()
+    }
+
+    #[test]
+    fn a_typed_line_goes_out_as_a_typed_frame() {
+        let notice = TypedNotice {
+            tab_id: "t1".into(),
+            feature: marshell_protocol::api::InputFeature::ResumeHarness,
+            line: "claude --resume 0123".into(),
+        };
+        let Message::Text(text) = typed_event(&notice) else {
+            panic!("not a text frame")
+        };
+        let json: serde_json::Value = serde_json::from_str(text.as_str()).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "type": "typed",
+                "data": { "tab_id": "t1", "feature": "resume_harness", "line": "claude --resume 0123" },
+            })
+        );
     }
 
     #[test]

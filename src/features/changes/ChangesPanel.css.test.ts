@@ -24,6 +24,76 @@ function forcedRule(selector: string): string {
   return out.join("\n");
 }
 
+/** The declarations of the rules for `selector` outside the forced-colours blocks. */
+function plainRule(selector: string): string {
+  let outside = css;
+  for (const m of css.matchAll(/@media \(forced-colors: active\) \{/g)) {
+    let depth = 1;
+    let i = m.index! + m[0].length;
+    while (depth > 0 && i < css.length) {
+      if (css[i] === "{") depth++;
+      else if (css[i] === "}") depth--;
+      i++;
+    }
+    outside = outside.replace(css.slice(m.index!, i), "");
+  }
+  return [...outside.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+    .filter((r) => r[1]!.split(",").some((s) => s.trim() === selector))
+    .map((r) => r[2])
+    .join("\n");
+}
+
+describe("the file bar", () => {
+  it("draws +N in the inserted colour and −N in the deleted one, both from tokens held to 4.5:1", () => {
+    expect(plainRule(".changes__added")).toContain("color: var(--code-token-inserted)");
+    expect(plainRule(".changes__removed")).toContain("color: var(--code-token-deleted)");
+  });
+  it("draws a file's name by its status: added green, deleted red, renamed yellow, modified in the text colour", () => {
+    expect(plainRule('.changes__file-head[data-status="added"] .changes__name')).toContain("color: var(--code-token-inserted)");
+    expect(plainRule('.changes__file-head[data-status="untracked"] .changes__name')).toContain("color: var(--code-token-inserted)");
+    expect(plainRule('.changes__file-head[data-status="deleted"] .changes__name')).toContain("color: var(--code-token-deleted)");
+    expect(plainRule('.changes__file-head[data-status="renamed"] .changes__name')).toContain("color: var(--code-token-changed)");
+    expect(plainRule('.changes__file-head[data-status="modified"] .changes__name')).toBe("");
+  });
+  it("sets the name in semibold and the folder dimmed", () => {
+    expect(plainRule(".changes__name")).toContain("font-weight: 600");
+    expect(plainRule(".changes__dir")).toContain("color: var(--text-3)");
+  });
+  it("makes the title row 1.5 times a diff row", () => {
+    expect(plainRule(".changes__file-head")).toContain("--changes-head: calc(1.5 * var(--changes-row))");
+    expect(plainRule(".changes__file-head")).toContain("min-block-size: var(--changes-head)");
+    expect(plainRule(".changes__file-head")).toContain("line-height: var(--changes-head)");
+  });
+  it("shows the status word only in forced colours, and sets every colour back to the system's text", () => {
+    expect(plainRule(".changes__word")).toContain("display: none");
+    expect(forcedRule(".changes__word")).toContain("display: inline");
+    for (const part of [".changes__name", ".changes__dir", ".changes__word", ".changes__added", ".changes__removed"]) expect(forcedRule(part), part).toContain("color: CanvasText");
+    for (const status of ["added", "untracked", "deleted", "renamed"]) expect(forcedRule(`.changes__file-head[data-status="${status}"] .changes__name`), status).toContain("color: CanvasText");
+  });
+});
+
+describe("the diff rows' edge bar", () => {
+  it("is green on an added row and red on a removed row, and no row has another", () => {
+    expect(plainRule('.changes__row[data-kind="add"]::before')).toContain("background: var(--ok)");
+    expect(plainRule('.changes__row[data-kind="del"]::before')).toContain("background: var(--error)");
+    expect(plainRule(".changes__row::before")).toBe("");
+  });
+  it("draws on the row's left edge and takes no room", () => {
+    const rule = plainRule(".changes__row::before");
+    expect(rule).toBe("");
+    for (const kind of ["add", "del"]) {
+      const bar = plainRule(`.changes__row[data-kind="${kind}"]::before`);
+      expect(bar, kind).toContain("position: absolute");
+      expect(bar, kind).toContain("inset-inline-start: 0");
+      expect(bar, kind).toContain("pointer-events: none");
+    }
+  });
+  it("is dropped in forced colours, where the sign carries the meaning", () => {
+    expect(forcedRule('.changes__row[data-kind="add"]::before')).toContain("display: none");
+    expect(forcedRule('.changes__row[data-kind="del"]::before')).toContain("display: none");
+  });
+});
+
 describe("ChangesPanel.css", () => {
   it("gives the syntax colours back to the system in forced colours, as the preview does", () => {
     // The rows set forced-color-adjust: none, which their token spans inherit: each token colour must fall back to the text's.

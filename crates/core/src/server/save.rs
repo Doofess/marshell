@@ -147,10 +147,16 @@ impl IntoResponse for Done {
     }
 }
 
-/// The path when its text may be saved to: not refused, absolute, and with no `..` part. It reads
-/// the string only.
+/// The path when its text may be saved to: not refused (a file in an installed WSL distro's share excepted), absolute,
+/// and with no `..` part. It reads the string only, but asks WSL for its distros when the path names a share, so it
+/// is blocking.
 fn shaped(path: &str) -> Option<PathBuf> {
-    if files::refused(path) {
+    shaped_with(path, &files::installed_distros)
+}
+
+/// `shaped` with the installed distros from `installed`.
+fn shaped_with(path: &str, installed: files::Installed) -> Option<PathBuf> {
+    if files::refused_except_wsl_with(path, installed) {
         return None;
     }
     let path = PathBuf::from(path);
@@ -365,7 +371,7 @@ pub async fn save(State(st): State<AppState>, Query(q): Query<SaveQuery>, body: 
     if body.len() as u64 > files::TEXT_CAP && !files::is_pdf(&q.path) {
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     }
-    let (Some(path), Some(expect)) = (shaped(&q.path), parse_expect(q.expect.as_deref())) else {
+    let Some(expect) = parse_expect(q.expect.as_deref()) else {
         return Done::BadPath.into_response();
     };
     let home = st.home().to_path_buf();
@@ -375,6 +381,9 @@ pub async fn save(State(st): State<AppState>, Query(q): Query<SaveQuery>, body: 
         Copy::Always
     };
     let done = tokio::task::spawn_blocking(move || {
+        let Some(path) = shaped(&q.path) else {
+            return Done::BadPath;
+        };
         barred(&path, &home).unwrap_or_else(|| save_checked(&path, &expect, &body, &home, copy))
     })
     .await;
@@ -386,11 +395,11 @@ pub async fn save(State(st): State<AppState>, Query(q): Query<SaveQuery>, body: 
 
 /// POST /v1/files/unsave: puts back what the save `snapshot` replaced at `path`.
 pub async fn unsave(State(st): State<AppState>, Json(req): Json<FileUnsave>) -> Response {
-    let Some(path) = shaped(&req.path) else {
-        return Done::BadPath.into_response();
-    };
     let home = st.home().to_path_buf();
     let done = tokio::task::spawn_blocking(move || {
+        let Some(path) = shaped(&req.path) else {
+            return Done::BadPath;
+        };
         if let Some(no) = barred(&path, &home) {
             return no;
         }
@@ -417,6 +426,30 @@ mod tests {
     use super::*;
     use std::cell::Cell;
     use std::io::Write;
+
+    /// A file in an installed distro's share can be saved to; any other network path never can (ADR 0008).
+    #[test]
+    fn a_save_may_name_a_file_in_an_installed_distro_and_in_no_other_share() {
+        let list = || vec!["Ubuntu".to_string()];
+        assert_eq!(
+            shaped_with(r"\\wsl.localhost\Ubuntu\home\me\a.txt", &list),
+            Some(PathBuf::from(r"\\wsl.localhost\Ubuntu\home\me\a.txt"))
+        );
+        assert_eq!(
+            shaped_with(r"\\wsl$\Ubuntu\home\me\a.txt", &list),
+            Some(PathBuf::from(r"\\wsl$\Ubuntu\home\me\a.txt"))
+        );
+        for no in [
+            r"\\wsl.localhost\Debian\home\me\a.txt",
+            r"\\192.0.2.1\share\a.txt",
+            r"\\wsl.localhost.evil\Ubuntu\a.txt",
+            r"\\wsl.localhost\Ubuntu\home\..\..\a.txt",
+            r"\\?\UNC\wsl.localhost\Ubuntu\a.txt",
+            "relative.txt",
+        ] {
+            assert_eq!(shaped_with(no, &list), None, "{no}");
+        }
+    }
 
     /// How many copies the file history holds.
     fn copies(home: &Path) -> usize {

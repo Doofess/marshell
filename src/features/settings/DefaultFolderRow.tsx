@@ -13,7 +13,7 @@ import "./DefaultFolderRow.css";
 
 const DASH = "–";
 const LABEL_ID = "default-folder-label";
-export const DEFAULT_FOLDER_HELP = "Where the shell panel and new terminals start when no folder is chosen and the shell profile sets none.";
+export const DEFAULT_FOLDER_HELP = "Where the Sidebar Shell and new terminals start when no folder is chosen and the shell profile sets none.";
 /** Said only for Marshell's own folder: a folder the person chose is never made. */
 export const MAKES_IT = "Marshell makes it when it's missing.";
 export const MISSING_LINE = "This folder isn't there now, so shells and terminals start in your home folder.";

@@ -1,5 +1,6 @@
 import type { SessionInfo } from "../../generated/SessionInfo";
 import type { Task } from "../../generated/Task";
+import { currentDirOf } from "../pane/place";
 
 /** A Windows path starts with a drive letter or a UNC share; only those compare without regard to case. */
 const isWindowsPath = (p: string) => /^[A-Za-z]:/.test(p) || p.startsWith("\\\\");
@@ -20,7 +21,20 @@ export function samePath(a: string, b: string): boolean {
   return key(a) === key(b);
 }
 
-/** The task whose worktree the session runs in, if any: the session's folder is the task's folder (not a folder inside it). */
+/** A Git Bash (`/c/dev`) or WSL (`/mnt/c/dev`) shell's path as the Windows path it names, or null for another POSIX path. */
+function windowsFormOf(path: string): string | null {
+  const m = /^\/(?:mnt\/)?([A-Za-z])(?:\/(.*))?$/.exec(path);
+  return m === null ? null : `${m[1]!.toUpperCase()}:/${m[2] ?? ""}`;
+}
+
+/**
+ * The task whose worktree the session is in now, if any: the tab's current directory is the task's folder (not a folder inside
+ * it), as the core last reported it. A tab on another machine over SSH is in no task, and one the core has reported no directory
+ * for is where it started.
+ */
 export function taskOf(info: SessionInfo, tasks: Task[]): Task | undefined {
-  return tasks.find((t) => samePath(info.cwd, t.path));
+  if (info.ssh !== undefined) return undefined;
+  const dir = currentDirOf(info);
+  const windows = windowsFormOf(dir);
+  return tasks.find((t) => samePath(dir, t.path) || (windows !== null && isWindowsPath(t.path) && samePath(windows, t.path)));
 }

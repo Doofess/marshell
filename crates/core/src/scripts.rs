@@ -50,9 +50,16 @@ fn resolve(value: &ScriptValue, windows: bool) -> Option<String> {
     (!text.trim().is_empty()).then(|| text.clone())
 }
 
-/// The nearest folder at or above `dir` that holds a `.git` file or folder.
+/// The nearest folder at or above `dir` that holds a `.git` file or folder. The file guard walks `dir`'s links and the
+/// `.git` before either is followed, and a `.git` it refuses (a link to a network location) means no checkout (#503).
+/// The walk never refuses `dir`'s own text: a UNC `dir` is only where it starts. So a caller passes a launch folder, a
+/// recent project or a folder already checked (`place` checks a reported directory, ADR 0008).
 pub fn checkout_root(dir: &Path) -> Option<PathBuf> {
-    dir.ancestors().find(|d| d.join(".git").exists()).map(Path::to_path_buf)
+    checkout_root_with(dir, &projects::Guard::disk())
+}
+
+fn checkout_root_with(dir: &Path, guard: &projects::Guard) -> Option<PathBuf> {
+    projects::dot_git_above(dir, guard)
 }
 
 /// The file's bytes with CRLF line endings as LF. Git's autocrlf checks a worktree's copy out with CRLF while the main
@@ -408,6 +415,43 @@ mod tests {
             assert_eq!(checkout_root(&deep).as_deref(), Some(root.as_path()));
             assert_eq!(checkout_root(root).as_deref(), Some(root.as_path()));
         }
+    }
+
+    // #503: a `.git` the file guard refuses (a junction or symlink to `\\host.invalid\share`) is no checkout, and the climb
+    // stops there rather than finding a repository above; the folder itself is walked before any `.git` is looked at.
+    #[test]
+    fn checkout_root_is_none_where_the_guard_refuses() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".git")).unwrap();
+        let root = dir.path().join("a");
+        let deep = root.join("x");
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::create_dir_all(&deep).unwrap();
+        let asked = std::cell::RefCell::new(Vec::new());
+        let not_remote = |_: char| false;
+        // A checkout's folder follows no pointer, so WSL is never asked for its distros.
+        let no_wsl = || -> Vec<String> { panic!("checkout_root asked for the installed distros") };
+        for refused in [root.join(".git"), deep.clone()] {
+            asked.borrow_mut().clear();
+            let walk = |path: &Path| {
+                asked.borrow_mut().push(path.to_path_buf());
+                path == refused
+            };
+            let guard = projects::Guard {
+                links_refused: &walk,
+                drive_is_remote: &not_remote,
+                installed: &no_wsl,
+            };
+            assert_eq!(checkout_root_with(&deep, &guard), None, "{}", refused.display());
+            assert!(asked.borrow().contains(&refused), "{}", refused.display());
+        }
+        let walk = |_: &Path| false;
+        let guard = projects::Guard {
+            links_refused: &walk,
+            drive_is_remote: &not_remote,
+            installed: &no_wsl,
+        };
+        assert_eq!(checkout_root_with(&deep, &guard), Some(root));
     }
 
     #[test]

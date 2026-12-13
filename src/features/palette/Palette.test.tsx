@@ -126,7 +126,8 @@ describe("Palette: open terminals, found by their text", () => {
   it("marks a muted terminal's glyph, so its check does not play its draw here either", () => {
     const rows = (sessions: typeof PALETTE_SESSIONS) =>
       [...renderToStaticMarkup(<Palette view={{ query: "", activeIndex: 0 }} sessions={sessions} os="windows" />).matchAll(/<svg class="status-glyph"[^>]*>/g)].map((m) => m[0]);
-    expect(rows(mutedSessions).length).toBe(PALETTE_SESSIONS.length);
+    // An idle terminal draws no glyph (#495), so it has none to mark.
+    expect(rows(mutedSessions).length).toBe(PALETTE_SESSIONS.filter((s) => s.status !== "idle").length);
     for (const g of rows(mutedSessions)) expect(g).toContain("data-muted");
     for (const g of rows(PALETTE_SESSIONS)) expect(g).not.toContain("data-muted");
   });
@@ -316,5 +317,13 @@ describe("Palette: a repeated name", () => {
     const h = renderToStaticMarkup(<Palette view={{ query: "", activeIndex: 0 }} sessions={sessions} os="windows" />);
     expect(h).toContain(`aria-label="Go to ${terminalLabel(sessions[0]!)}, 2 of 3, `);
     expect(h.replace(/aria-label="[^"]*"/g, "")).not.toContain("2 of 3");
+  });
+});
+
+describe("Palette: an idle tab draws no status glyph (#495)", () => {
+  it("draws nothing in the status cell", () => {
+    const idle = { ...PALETTE_SESSIONS[0]!, status: "idle" as const };
+    const h = renderToStaticMarkup(<Palette view={{ query: "", activeIndex: 0 }} sessions={[idle]} os="windows" />);
+    expect(/data-kind="session"[\s\S]*?<\/li>/.exec(h)![0]).not.toContain("status-glyph");
   });
 });

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { MARK_LETTER, MARK_WORD, marksOf, withMarks } from "./treeMarks";
+import * as marks from "./treeMarks";
+import { MARK_WORD, marksOf, withMarks } from "./treeMarks";
 import type { TreeRow } from "./treeModel";
 
 const row = (path: string, kind: TreeRow["kind"] = "file"): TreeRow => ({ path, name: path.split("/").pop() ?? path, kind, ignored: false, level: 0, expanded: false, loading: false, setSize: 1, posInSet: 1 });
@@ -14,8 +15,8 @@ describe("marksOf", () => {
 });
 
 describe("the mark copy", () => {
-  it("has a letter and a word for every status", () => {
-    expect(MARK_LETTER).toEqual({ modified: "M", added: "A", untracked: "A", renamed: "R", deleted: "D" });
+  it("has a word for every status, and no letter", () => {
+    expect(Object.keys(marks)).not.toContain("MARK_LETTER");
     expect(MARK_WORD).toEqual({ modified: ", modified", added: ", new", untracked: ", new", renamed: ", renamed", deleted: ", deleted" });
   });
 });

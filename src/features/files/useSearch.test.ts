@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SearchReply } from "../../generated/SearchReply";
+import type { NoFolder } from "./noFolder";
 import { createSearchScheduler, SEARCH_DEBOUNCE_MS, type SearchState } from "./useSearch";
 
 const reply = (root: string): SearchReply => ({ root, files: [], cut: null });
@@ -11,7 +12,7 @@ function setup() {
   const resolvers: ((r: SearchReply) => void)[] = [];
   const run = vi.fn((_tab: string, _q: string, signal: AbortSignal) => {
     signals.push(signal);
-    return new Promise<SearchReply | "no-folder">((res) => resolvers.push(res));
+    return new Promise<SearchReply | NoFolder>((res) => resolvers.push(res));
   });
   const states: SearchState[] = [];
   const s = createSearchScheduler(run, (st) => states.push(st));
@@ -51,7 +52,7 @@ describe("useSearch's scheduler", () => {
   it("a failure is said, an abort is not, and nothing is set after dispose", async () => {
     const run = vi.fn(
       (_t: string, _q: string, signal: AbortSignal) =>
-        new Promise<SearchReply | "no-folder">((_, rej) => signal.addEventListener("abort", () => rej(new Error("aborted")))),
+        new Promise<SearchReply | NoFolder>((_, rej) => signal.addEventListener("abort", () => rej(new Error("aborted")))),
     );
     const states: SearchState[] = [];
     const s = createSearchScheduler(run, (st) => states.push(st));

@@ -609,7 +609,7 @@ async fn an_open_for_the_panel_at_its_limit_names_the_panel() {
         (status, text.as_str()),
         (
             StatusCode::CONFLICT,
-            "The shell panel already has 32 tabs in its side pane."
+            "The Sidebar Shell already has 32 tabs in its side pane."
         )
     );
 }
@@ -625,7 +625,7 @@ async fn an_open_for_a_closed_panel_shell_names_the_panel() {
     let (status, text) = open(&app, &panel, &file, None).await;
     assert_eq!(
         (status, text.as_str()),
-        (StatusCode::CONFLICT, "The shell panel's shell has closed.")
+        (StatusCode::CONFLICT, "The Sidebar Shell has closed.")
     );
 }
 

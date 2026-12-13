@@ -38,6 +38,12 @@ describe("AllSessionsMenu", () => {
     expect(h).toContain(`aria-label="${terminalLabel(twenty[0]!)}, `);
     expect(h).not.toContain("session-number");
   });
+  it("shows the phrase in Title Case and speaks it in sentence case inside the button's name", () => {
+    const row = { id: "r1", name: "api", project: "my-app", projectKey: "my-app", agent: "claude", status: "needs-permission", phrase: "Wants to Run Bash" } as const;
+    const h = html({ rows: [row] });
+    expect(h).toContain("Wants to Run Bash</span>");
+    expect(h).toContain(`aria-label="${terminalLabel(row)}, Wants to run Bash.`);
+  });
   it("marks the selected session", () => {
     expect(html({ selectedId: "s3" })).toContain('aria-current="true"');
     expect(html()).not.toContain("aria-current");
@@ -84,5 +90,15 @@ describe("AllSessionsMenu: a recognised harness has no status", () => {
     expect(h).not.toContain("status-glyph");
     expect(h).toContain('. Grok."');
     expect(h).not.toMatch(/Grok, /);
+  });
+});
+
+describe("AllSessionsMenu: an idle tab draws no status glyph (#495)", () => {
+  it("keeps the glyph's column empty so the names line up, and its name still says Idle", () => {
+    const row = { id: "r1", name: "api", project: "my-app", projectKey: "my-app", agent: "claude", status: "idle", phrase: "Idle" } as const;
+    const h = renderToStaticMarkup(<AllSessionsMenu rows={[row]} />);
+    expect(h).not.toContain("status-glyph");
+    expect(h).toContain("all-sessions__no-status");
+    expect(h).toContain("Claude, Idle.");
   });
 });

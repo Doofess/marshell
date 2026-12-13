@@ -56,6 +56,6 @@ describe("keys", () => {
     expect(renamed(s, "shell", "t9")).toBe(s);
   });
   it("SHELL_DELIVERY", () => {
-    expect(SHELL_DELIVERY).toEqual({ name: "The shell panel", via: "clipboard" });
+    expect(SHELL_DELIVERY).toEqual({ name: "The Sidebar Shell", via: "clipboard" });
   });
 });

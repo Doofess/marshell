@@ -81,6 +81,14 @@ impl Supervisor {
             .map(|c| server::Trusted::new(c.state.clone()))
     }
 
+    /// The window's own door to typing ("Allow Marshell to Input", ADR 0007), on the running core: the only way to it,
+    /// since no route of the token-guarded API reaches it. `None` as for `trusted`. Take it for each call.
+    pub fn typist(&self) -> Option<server::Typist> {
+        lock(&self.current)
+            .as_ref()
+            .map(|c| server::Typist::new(c.state.clone()))
+    }
+
     /// How many `git push` jobs the running core has going; 0 while no core runs. The shell asks before it quits.
     pub fn pushes_running(&self) -> u32 {
         // The supervisor's lock is let go before the count is read.
@@ -242,6 +250,7 @@ mod tests {
             record: None,
             classify: None,
             initial_command: None,
+            nonce: None,
         }
     }
 
@@ -410,6 +419,7 @@ mod tests {
             let live = |state, since_ms| LiveStatus {
                 state,
                 phrase: String::new(),
+                detail: None,
                 since_ms,
                 recap: None,
                 model: None,

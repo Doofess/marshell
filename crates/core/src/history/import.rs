@@ -143,6 +143,46 @@ impl Importer {
         timing: Timing,
         max_source: u64,
     ) -> Arc<Importer> {
+        Self::start_walked(
+            history,
+            roots,
+            on,
+            timing,
+            max_source,
+            crate::server::files::link_refusal,
+        )
+    }
+
+    /// Like `start_capped`, with the file guard's walk of each root and source path given (tests swap it).
+    fn start_walked(
+        history: Arc<History>,
+        roots: ImportRoots,
+        on: bool,
+        timing: Timing,
+        max_source: u64,
+        walk: fn(&Path) -> Option<crate::server::files::LinkRefusal>,
+    ) -> Arc<Importer> {
+        Self::start_guarded(
+            history,
+            roots,
+            on,
+            timing,
+            max_source,
+            walk,
+            crate::server::drive_is_remote,
+        )
+    }
+
+    /// Like `start_walked`, with how a root's own drive is told to be a mapped network drive given (tests swap it).
+    fn start_guarded(
+        history: Arc<History>,
+        roots: ImportRoots,
+        on: bool,
+        timing: Timing,
+        max_source: u64,
+        walk: fn(&Path) -> Option<crate::server::files::LinkRefusal>,
+        drive_is_remote: fn(char) -> bool,
+    ) -> Arc<Importer> {
         let (tx, rx) = std::sync::mpsc::channel();
         let shared = Arc::new(Shared {
             on: AtomicBool::new(on),
@@ -180,6 +220,9 @@ impl Importer {
             missing_logged: HashSet::new(),
             first_run,
             max_source,
+            walk,
+            drive_is_remote,
+            refused_logged: HashSet::new(),
         };
         let thread = std::thread::Builder::new()
             .name("history-import".into())
@@ -256,6 +299,14 @@ fn failed_in_the_system(err: &anyhow::Error) -> bool {
         .any(|io| io.raw_os_error().is_some())
 }
 
+/// True when the file guard refused the source because a folder on its way couldn't be read, twice: unlike a link it
+/// won't follow, that may answer on a later scan (review Important 3 on #437).
+fn folder_unread(err: &anyhow::Error) -> bool {
+    err.chain()
+        .filter_map(|cause| cause.downcast_ref::<archive::SourceRefused>())
+        .any(|refused| refused.why == crate::server::files::LinkRefusal::UnreadableFolder)
+}
+
 /// What reading a source file's text decided.
 enum Prepared {
     /// Copy it with this meta.
@@ -282,6 +333,12 @@ struct Worker {
     first_run: bool,
     /// The most a source file may be, plain or decoded; a larger one is skipped.
     max_source: u64,
+    /// The file guard's walk of a root before anything under it is touched, and of a source path before it is opened.
+    walk: fn(&Path) -> Option<crate::server::files::LinkRefusal>,
+    /// Whether a drive letter is a mapped network drive, asked of a root's own drive.
+    drive_is_remote: fn(char) -> bool,
+    /// Roots whose refusal was logged, so it is said once until the root passes again.
+    refused_logged: HashSet<PathBuf>,
 }
 
 impl Worker {
@@ -321,7 +378,21 @@ impl Worker {
         ]
     }
 
-    /// Lists every candidate under the roots that exist, and starts a watcher on each root once.
+    /// The roots the file guard lets the importer touch now (`root_refused`): a refused one is None, so nothing under it
+    /// is listed, stat'ed or opened. Asked again each time, so a root that passes later is imported then.
+    fn usable_roots(&self) -> ImportRoots {
+        let usable = |root: &Option<PathBuf>| {
+            root.clone()
+                .filter(|root| !root_refused(root, self.walk, self.drive_is_remote))
+        };
+        ImportRoots {
+            claude: usable(&self.roots.claude),
+            codex: usable(&self.roots.codex),
+        }
+    }
+
+    /// Lists every candidate under the roots that exist and the file guard lets it touch, and starts a watcher on each
+    /// root once.
     fn scan(&mut self, backdate: bool) {
         let roots: Vec<(Kind, PathBuf)> = self
             .roots()
@@ -329,6 +400,18 @@ impl Worker {
             .filter_map(|(kind, root)| Some((kind, root?.to_path_buf())))
             .collect();
         for (kind, root) in roots {
+            // Before anything touches the root: `is_dir` would follow a link on its way (ADR 0008, #440).
+            if root_refused(&root, self.walk, self.drive_is_remote) {
+                if self.refused_logged.insert(root.clone()) {
+                    tracing::info!(
+                        "history import: {} is on a network location or reached through a link Marshell won't \
+                         follow, so it isn't imported; it is checked again at each rescan",
+                        root.display()
+                    );
+                }
+                continue;
+            }
+            self.refused_logged.remove(&root);
             if !root.is_dir() {
                 if self.missing_logged.insert(root.clone()) {
                     tracing::info!(
@@ -370,9 +453,9 @@ impl Worker {
         }
     }
 
-    /// A `notify` event: look at the path if it is a candidate.
+    /// A `notify` event: look at the path if it is a candidate under a root the file guard still lets it touch.
     fn observe(&mut self, path: &Path) {
-        if classify(&self.roots, path).is_some() {
+        if classify(&self.usable_roots(), path).is_some() {
             self.track(path, false);
         }
     }
@@ -411,11 +494,31 @@ impl Worker {
             return;
         }
         let now = Instant::now();
-        let mut due: Vec<(u64, PathBuf, u64)> = self
+        let settled: Vec<(PathBuf, u64)> = self
             .seen
             .iter()
             .filter(|(_, (_, since))| now.saturating_duration_since(*since) >= self.timing.settle)
-            .map(|(path, (size, _))| (head_time(path), path.clone(), *size))
+            .map(|(path, (size, _))| (path.clone(), *size))
+            .collect();
+        if settled.is_empty() {
+            return;
+        }
+        // A file under a root the file guard now refuses is dropped before `head_time` opens it; a later scan finds it
+        // again once the root passes.
+        let usable = self.usable_roots();
+        let under_usable = |path: &Path| {
+            [&usable.claude, &usable.codex]
+                .into_iter()
+                .flatten()
+                .any(|root| path.starts_with(root))
+        };
+        let (settled, dropped): (Vec<_>, Vec<_>) = settled.into_iter().partition(|(path, _)| under_usable(path));
+        for (path, _) in dropped {
+            self.seen.remove(&path);
+        }
+        let mut due: Vec<(u64, PathBuf, u64)> = settled
+            .into_iter()
+            .map(|(path, size)| (head_time(&path), path, size))
             .collect();
         if due.is_empty() {
             return;
@@ -444,6 +547,11 @@ impl Worker {
     /// Reads one source file and copies it, or records that it is not copied. `queued` is the size it had
     /// when it was queued; a file that has changed since goes back to settling.
     fn process(&mut self, path: &Path, queued: u64) {
+        // Its root is checked again before the file is stat'ed: the guard may refuse it since the file was queued.
+        let Some(kind) = classify(&self.usable_roots(), path) else {
+            self.seen.remove(path);
+            return;
+        };
         let Ok(md) = std::fs::symlink_metadata(path) else {
             self.seen.remove(path);
             return;
@@ -457,19 +565,16 @@ impl Worker {
             self.seen.insert(path.to_path_buf(), (size, Instant::now()));
             return;
         }
-        let Some(kind) = classify(&self.roots, path) else {
-            self.seen.remove(path);
-            return;
-        };
         #[cfg(test)]
         {
             self.shared.at_gate.store(true, Ordering::SeqCst);
             drop(self.shared.gate.lock().unwrap());
         }
-        let bytes = match archive::read_source_capped(path, self.max_source) {
+        let bytes = match archive::read_source_walked(path, self.max_source, self.walk) {
             Ok(bytes) => bytes,
-            // The system could not open or read it (a lock, a vanished file): try again after the next rescan.
-            Err(err) if failed_in_the_system(&err) => {
+            // The system could not open or read it (a lock, a vanished file), or a folder on its way couldn't be read
+            // (a share that dropped the read): try again after the next rescan.
+            Err(err) if failed_in_the_system(&err) || folder_unread(&err) => {
                 tracing::warn!("history import: could not read {}: {err:#}", path.display());
                 self.retry_later(path, size);
                 return;
@@ -633,6 +738,34 @@ fn plain_dirs(dir: &Path, name_ok: impl Fn(&str) -> bool) -> Vec<PathBuf> {
 
 fn plain_files(dir: &Path, name_ok: impl Fn(&str) -> bool) -> Vec<PathBuf> {
     entries(dir, false, name_ok)
+}
+
+/// Whether the importer may touch nothing under `root`, a harness's config folder (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`):
+/// a network or device path by its text (`files::refused`, which refuses a WSL distro's share too, since background
+/// work never starts a distro), a root on a mapped network drive by `drive_is_remote`, or one the file guard's walk
+/// (`walk`) refuses, a link to a network location on its way among them. ADR 0008 and the owner's ruling 2 of
+/// 2026-12-09 on #437 (#440): a config folder on a network share isn't imported. The text is judged before anything
+/// reads the disk, and the walk reads each folder on the way without following a link. A folder on the way that
+/// couldn't be read refuses only this time: each scan asks again.
+fn root_refused(
+    root: &Path,
+    walk: fn(&Path) -> Option<crate::server::files::LinkRefusal>,
+    drive_is_remote: fn(char) -> bool,
+) -> bool {
+    let Some(text) = root.to_str() else {
+        return true;
+    };
+    if crate::server::refused(text) {
+        return true;
+    }
+    // Reading a mapped network drive at all connects to its host; the walk doesn't ask about the drive a path sits on.
+    if let [letter, b':', ..] = text.as_bytes()
+        && letter.is_ascii_alphabetic()
+        && drive_is_remote(letter.to_ascii_uppercase() as char)
+    {
+        return true;
+    }
+    walk(root).is_some()
 }
 
 /// Which kind of conversation file `path` is, if it sits where one does under a root and no folder between
@@ -1337,6 +1470,176 @@ mod tests {
         wait_for("the copy after the size changed", || {
             rig.archived("claude", CLAUDE_A) == Some(smaller.clone())
         });
+        drop(importer);
+    }
+
+    /// How many times `unreadable_once` was asked about a source file.
+    static WALKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    /// Whether the walk is asked about a source file, not a root: only those end in `.jsonl`.
+    fn a_source_file(path: &Path) -> bool {
+        path.extension().is_some_and(|ext| ext == "jsonl")
+    }
+
+    /// The file guard's walk, but the first source file it is asked about has a folder on its way that couldn't be
+    /// read. Its roots pass.
+    fn unreadable_once(path: &Path) -> Option<crate::server::files::LinkRefusal> {
+        if a_source_file(path) && WALKED.fetch_add(1, Ordering::SeqCst) == 0 {
+            return Some(crate::server::files::LinkRefusal::UnreadableFolder);
+        }
+        crate::server::files::link_refusal(path)
+    }
+
+    /// The review's Important 3 on `d13f2709`: a folder on the way that couldn't be read (a share that dropped the
+    /// read) may answer on a later scan, so the file is tried again, not recorded at its size and dropped for good.
+    #[test]
+    fn a_file_behind_a_folder_that_couldnt_be_read_is_tried_again() {
+        let rig = rig();
+        write_claude(&rig, CLAUDE_A, "cli", "2026-10-20T09:00:00.000Z");
+        let importer = Importer::start_walked(
+            rig.history.clone(),
+            rig.roots(),
+            true,
+            FAST,
+            archive::MAX_DECODED_BYTES,
+            unreadable_once,
+        );
+        wait_for("the copy once the folder answered", || {
+            rig.archived("claude", CLAUDE_A).is_some()
+        });
+        assert!(WALKED.load(Ordering::SeqCst) >= 2);
+        drop(importer);
+    }
+
+    /// The file guard's walk, but every source file is reached through a link to a network location. Its roots pass.
+    fn a_link_to_a_network_location(path: &Path) -> Option<crate::server::files::LinkRefusal> {
+        a_source_file(path).then_some(crate::server::files::LinkRefusal::Network)
+    }
+
+    /// Every other refusal of the file guard is as final as an over-cap file: the file is recorded at its size and
+    /// looked at again only when its size changes.
+    #[test]
+    fn a_file_behind_a_refused_link_is_recorded_and_not_read_again() {
+        let rig = rig();
+        let path = write_claude(&rig, CLAUDE_A, "cli", "2026-10-20T09:00:00.000Z");
+        let importer = Importer::start_walked(
+            rig.history.clone(),
+            rig.roots(),
+            true,
+            FAST,
+            archive::MAX_DECODED_BYTES,
+            a_link_to_a_network_location,
+        );
+        wait_for("the refused file to be recorded", || rig.recorded(&path).is_some());
+        let recorded = rig.recorded(&path).unwrap();
+        assert_eq!(
+            (recorded.size, recorded.session_id.as_str()),
+            (std::fs::metadata(&path).unwrap().len(), "")
+        );
+        std::thread::sleep(FAST.rescan * 3);
+        assert!(rig.archived("claude", CLAUDE_A).is_none());
+        drop(importer);
+    }
+
+    /// #440, on the owner's ruling 2 of 2026-12-09 on #437 and ADR 0008: a harness config folder behind a link the
+    /// file guard refuses is never listed, stat'ed or opened, so a `CLAUDE_CONFIG_DIR` that is a link to `\\host\share`
+    /// never makes Windows connect to that host. The link here is one the guard refuses that leads to a local folder: a
+    /// chain of 45 junctions, past the guard's 40 hops, which Windows still follows, so the test never reaches the
+    /// network. Without the root's check the file under it is listed, opened for its first line's time and recorded.
+    /// Codex's plain root beside it is still copied, which says the scans ran.
+    #[cfg(windows)]
+    #[test]
+    fn a_root_behind_a_link_the_guard_refuses_is_never_listed() {
+        let rig = rig();
+        let links = tempfile::tempdir().unwrap();
+        let root = crate::history::refused_link_chain(links.path()).join("projects");
+        let file = root.join("project-one").join(format!("{CLAUDE_A}.jsonl"));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(
+            &file,
+            format!("{}\n", claude_user_line("cli", "2026-10-20T09:00:00.000Z", "hello")),
+        )
+        .unwrap();
+        // Windows follows the chain, so without the check the importer would find the file.
+        assert!(file.is_file());
+        write_codex(&rig, CODEX_A, "user", "2026-10-21T09:00:00.000Z", false);
+        let roots = ImportRoots {
+            claude: Some(root),
+            codex: Some(rig.codex.path().to_path_buf()),
+        };
+        let importer = Importer::start_with(rig.history.clone(), roots, true, FAST);
+        wait_for("the codex copy", || rig.archived("codex", CODEX_A).is_some());
+        wait_idle(&importer, 1);
+        std::thread::sleep(FAST.rescan * 3);
+        assert!(
+            rig.recorded(&file).is_none(),
+            "the file under the refused root was read"
+        );
+        assert_eq!(importer.status().total, 1, "the file under the refused root was queued");
+        assert!(rig.archived("claude", CLAUDE_A).is_none());
+        drop(importer);
+    }
+
+    /// How many times `temp_drive_is_remote` was asked.
+    #[cfg(all(test, windows))]
+    static DRIVE_ASKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    /// How many times `counted_walk` was asked about anything but a source file: a root, or a folder under one.
+    #[cfg(all(test, windows))]
+    static ROOT_WALKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    /// The file guard's walk, counting each time it is asked about anything but a source file.
+    #[cfg(all(test, windows))]
+    fn counted_walk(path: &Path) -> Option<crate::server::files::LinkRefusal> {
+        if !a_source_file(path) {
+            ROOT_WALKS.fetch_add(1, Ordering::SeqCst);
+        }
+        crate::server::files::link_refusal(path)
+    }
+
+    /// Says the drive the test's temporary folders are on is a mapped network drive.
+    #[cfg(all(test, windows))]
+    fn temp_drive_is_remote(letter: char) -> bool {
+        DRIVE_ASKED.fetch_add(1, Ordering::SeqCst);
+        let temp = std::env::temp_dir();
+        let drive = temp
+            .to_str()
+            .and_then(|t| t.chars().next())
+            .map(|c| c.to_ascii_uppercase());
+        drive == Some(letter)
+    }
+
+    /// The same for a config folder on a mapped network drive (`CLAUDE_CONFIG_DIR=H:\claude`), with no link on the
+    /// way: reading it at all connects to its host, so it isn't imported (the owner's ruling 5 of
+    /// issuecomment-7624903659 on #437). The drive the test's folders are on stands in for one. The drive is judged
+    /// before the file guard's walk, which reads each folder on the root's way and so would already read the network
+    /// drive: the walk is never asked about the root.
+    #[cfg(windows)]
+    #[test]
+    fn a_root_on_a_mapped_network_drive_is_never_listed() {
+        let rig = rig();
+        let path = write_claude(&rig, CLAUDE_A, "cli", "2026-10-20T09:00:00.000Z");
+        let importer = Importer::start_guarded(
+            rig.history.clone(),
+            rig.roots(),
+            true,
+            FAST,
+            archive::MAX_DECODED_BYTES,
+            counted_walk,
+            temp_drive_is_remote,
+        );
+        // Two scans of both roots have asked about the drive, unless the file was read first.
+        wait_for("two scans", || {
+            DRIVE_ASKED.load(Ordering::SeqCst) >= 4 || rig.recorded(&path).is_some()
+        });
+        assert!(rig.recorded(&path).is_none(), "the file on the network drive was read");
+        assert!(rig.archived("claude", CLAUDE_A).is_none());
+        assert_eq!(importer.status().total, 0);
+        assert_eq!(
+            ROOT_WALKS.load(Ordering::SeqCst),
+            0,
+            "the walk read a root on the network drive"
+        );
         drop(importer);
     }
 

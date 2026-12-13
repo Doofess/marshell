@@ -13,12 +13,12 @@ describe("DefaultFolderRowView", () => {
     const h = html();
     expect(h).toContain("C:\\Marshell");
     expect(h).toContain("Default folder");
-    expect(h).toContain("Where the shell panel and new terminals start when no folder is chosen and the shell profile sets none. Marshell makes it when it&#x27;s missing.");
+    expect(h).toContain("Where the Sidebar Shell and new terminals start when no folder is chosen and the shell profile sets none. Marshell makes it when it&#x27;s missing.");
     expect(h).toContain("Choose folder…");
   });
   it("says Marshell makes the folder only for its own", () => {
     const makes = "Marshell makes it when it&#x27;s missing.";
-    const where = "Where the shell panel and new terminals start when no folder is chosen and the shell profile sets none.";
+    const where = "Where the Sidebar Shell and new terminals start when no folder is chosen and the shell profile sets none.";
     for (const folder of [mine, { ...mine, exists: false }, { path: null, exists: false, chosen: false, needs_choice: false, unwritable: false }, null]) {
       const h = html({ folder });
       expect(h).toContain(where);

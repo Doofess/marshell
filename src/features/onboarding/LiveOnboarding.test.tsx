@@ -44,7 +44,7 @@ describe("OnboardingView", () => {
     expect(list).not.toContain("Live status and setup come in a later version.");
     const h = view({ kind: "consent", setup: AGY_SETUP, flow: { preview: PREVIEW, open: false, busy: false } });
     expect(h).toContain('data-agent="antigravity"');
-    expect(h).toContain("Add 5 hook entries in C:/h/.gemini/config/hooks.json (a new file) and chain your status line in C:/h/.gemini/antigravity-cli/settings.json.");
+    expect(h).toContain("Add 6 hook entries in C:/h/.gemini/config/hooks.json (a new file) and chain your status line in C:/h/.gemini/antigravity-cli/settings.json.");
     expect(h).toContain("Cards for risky commands in Bypass. In other modes Antigravity asks in its terminal.");
     expect(h).not.toContain("Let Marshell set the mode");
     expect(h).toContain(">Allow these changes</button>");

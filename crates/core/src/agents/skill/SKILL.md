@@ -31,4 +31,5 @@ The person names a terminal by its project and its name, as Marshell shows it: "
   - "is waiting for an answer": that terminal shows a question or a permission request.
   - "has ended": that terminal can't take text.
   - "wasn't ready within 30 s": the prompt line wasn't filled.
+  - "Ask the person to paste it.": Marshell won't type into that terminal's harness, and `send` copies the text to the clipboard instead only when a person runs it, never for you. Give the person the text to paste into that terminal themselves.
   - "already has 32 tabs": tell the person, and don't close tabs for them.

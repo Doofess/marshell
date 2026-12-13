@@ -145,7 +145,7 @@ export const COMMANDS: Command[] = [
   { id: "pane-pdf-notes", label: "Show PDF notes", group: "Window" },
   { id: "sidebar", label: "Collapse sidebar to the rail", group: "Window" },
   { id: "group-by-project", label: "Group terminals by project", group: "Window" },
-  { id: "shell-panel", label: "Show or focus the shell panel", group: "Window", binding: { code: "KeyS" } },
+  { id: "shell-panel", label: "Show or focus the Sidebar Shell", group: "Window", binding: { code: "KeyS" } },
   { id: "palette", label: "Command palette", group: "App", binding: { code: "KeyK" } },
   { id: "history", label: "History", group: "App", binding: { code: "KeyY" } },
   // Cmd+M is Minimize on macOS, so the menu takes Cmd+E there.

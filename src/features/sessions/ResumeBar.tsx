@@ -3,13 +3,14 @@ import { focusOnChange, focusOnUnblock } from "../terminal/terminalFocus";
 import { BYPASS_ACK_TEXT } from "../../lib/adminCopy";
 import { resumeLabel } from "../sidebar/sessionMenu";
 import type { RowModel } from "../sidebar/types";
+import { inSentence } from "./phraseCase";
 import { ENDED_PHRASE } from "./toRow";
 import "./ResumeBar.css";
 import "./CloseBar.css";
 import { restartAllowed } from "./RestartBar";
 
 /** What the bar says about the tab: an Ended one has no process at all, an Exited one finished with a code. */
-export const resumeBarStatus = (row: RowModel): string => (row.phrase === ENDED_PHRASE ? "Ended last time. Nothing is running." : `${row.phrase}.`);
+export const resumeBarStatus = (row: RowModel): string => (row.phrase === ENDED_PHRASE ? "Ended last time. Nothing is running." : `${inSentence(row.phrase)}.`);
 
 /** What the bar needs to know to take the keyboard the way the session's terminal would: its focus props, whether it is drawn, and the "back to the terminal" token. */
 export type ResumeKeyboard = { selected: boolean; blocked: boolean; visible: boolean; token: number };

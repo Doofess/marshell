@@ -10,6 +10,17 @@ describe("TreeFilter", () => {
     expect(out).toContain('value="ab"');
   });
 
+  it("reads \"search in repository\" when the checkout is connected to a GitHub repository, with the same box and name", () => {
+    const out = renderToStaticMarkup(<TreeFilter value="" github onChange={() => {}} onEscape={() => {}} onDown={() => {}} />);
+    expect(out).toContain('placeholder="Filter, or ? to search in repository"');
+    expect(out).toContain('aria-label="Filter files"');
+    expect(out).not.toContain("search in files");
+  });
+  it("keeps \"search in files\" when it is not", () => {
+    const out = renderToStaticMarkup(<TreeFilter value="" github={false} onChange={() => {}} onEscape={() => {}} onDown={() => {}} />);
+    expect(out).toContain('placeholder="Filter, or ? to search in files"');
+  });
+
   it("Esc clears a box with text and leaves an empty one; Down goes to the rows", () => {
     expect(filterKey("Escape", "ab")).toBe("clear");
     expect(filterKey("Escape", "")).toBe("escape");

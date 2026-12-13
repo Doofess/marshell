@@ -22,6 +22,17 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+/// A row phrase of `harness`'s as it reads inside a sentence ("Stopped: sign-in failed."): Marshell's own lines in
+/// sentence case, a name keeping its capitals. Any other text, the harness's own included, is never recased. Only Claude
+/// Code's error lines are Marshell's own among the phrases a sentence holds: Codex sends no error, and Antigravity's is
+/// its own text, even one that reads like Claude Code's lines ("Server Error").
+pub fn phrase_in_sentence<'a>(harness: Option<&str>, phrase: &'a str) -> &'a str {
+    match harness {
+        Some("claude") => claude::status::error_in_sentence(phrase).unwrap_or(phrase),
+        _ => phrase,
+    }
+}
+
 /// Runs `<exe> --version` and returns stdout. The process is killed after `timeout`.
 pub fn run_version_text(exe: &Path, timeout: Duration) -> Option<String> {
     let mut cmd = Command::new(exe);

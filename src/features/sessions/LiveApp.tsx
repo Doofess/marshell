@@ -19,7 +19,7 @@ import { runControl } from "../scripts/confirmScripts";
 import { afterReread, askOnRunFailure } from "../scripts/runRetry";
 import { ScriptsTrustDialog } from "../scripts/ScriptsTrustDialog";
 import { decideAs, release } from "../../lib/api/permissions";
-import { createSession, typeText } from "../../lib/api/elevated";
+import { createSession } from "../../lib/api/elevated";
 import { peek as peekScreen } from "../../lib/api/peek";
 import { decisionFor, laneEntries } from "../approval/fromCore";
 import { LiveCard, useCards, type Answer } from "../approval/LiveCard";
@@ -31,11 +31,15 @@ import { copyRecordingPath } from "./recording";
 import { addFailure, clipboardText, deliveryFor, noticeFor, type Delivery } from "../regions/deliver";
 import { regionText } from "../regions/region";
 import { pasteAttachment, pastePaths, saveAttachment } from "../regions/regionsApi";
+import { pasteNotice } from "../regions/pasteNotice";
+import type { SkippedPath } from "../../generated/SkippedPath";
 import { toPng } from "../regions/imagePaste";
 import { CAPTURE_CANCELLED_NOTICE, CAPTURE_WAIT_NOTICE, cancelCapture, captureFailure, captureRefusal, captureScreenRegion, readClipboardImage, watchFocusCancel } from "../capture/capture";
 import { deliveryTo, type DropTarget } from "../drop/dropTarget";
 import { useFileDrop } from "../drop/useFileDrop";
 import { statFile } from "../preview/previewApi";
+import { forgetFileList } from "../preview/quickFiles";
+import { copiesOnlyOf, placeKeyOf, placeMoved, typedAgentOf } from "../pane/place";
 import { inMenu } from "../../components/ContextMenu/menuKeys";
 import { canPeek, focusAfterMenu, menuFacts, modeOfItem, runResumeItem } from "./sessionMenuRun";
 import { ContextMenu } from "../../components/ContextMenu/ContextMenu";
@@ -143,6 +147,7 @@ import { focusTarget, linkFocusSelector } from "../notifications/notificationLin
 import { terminalThemeOf, wtFont } from "../appearance/terminalSettings";
 import { changesFor, keepsOwnKeys, keyBlocked, markTasks, missingTask, paletteHidden, resolveTarget, reviewAgentName, reviewKeyDown, reviewTarget, taskRefresher, type ReviewTarget } from "../tasks/reviewOpen";
 import { ReviewSheet } from "../tasks/ReviewSheet";
+import { askAgentText } from "../tasks/reviewAsk";
 import { reviewApi } from "../tasks/reviewRun";
 import { jumpWords } from "../terminal/promptMarks";
 import { terminalFocusProps } from "../terminal/terminalFocus";
@@ -194,7 +199,7 @@ const DEFAULT_SIZE = { cols: 120, rows: 30 };
 /** What the announcer says when the sidebar is asked to open in a window under 960 px, where it cannot. */
 const SIDEBAR_NEEDS_WIDTH = "Widen the window to open the sidebar.";
 /** What the announcer says when the shell panel is asked for where it is not drawn: the rail, focus mode, or a window under 960 px. */
-const SHELL_PANEL_ELSEWHERE = "The shell panel is in the expanded sidebar.";
+const SHELL_PANEL_ELSEWHERE = "The Sidebar Shell is in the expanded sidebar.";
 // The footer's and the rail's Menu buttons: a press on one is the toggle's own, so it doesn't count as leaving the menu.
 // The menu key opens from the sidebar's or the rail's button, above it; the title bar's brand button opens the same menu under itself.
 const MENU_BUTTONS = ".sidebar__menu, .rail__menu";
@@ -615,6 +620,12 @@ export function LiveApp() {
   }, [rows, heldRow]);
   const focusedRow = rows.find((r) => r.id === focusedId);
   const focusedInfo = infos.find((i) => i.tab_id === focusedId);
+  // The focused tab's file list (the palette's quick open) was read for the place it was in: when the core says the tab moved, it is read again.
+  const placeSeen = useRef(new Map<string, string | null>());
+  const focusedPlace = placeKeyOf(focusedInfo);
+  useEffect(() => {
+    if (focusedId !== undefined && placeMoved(placeSeen.current, focusedId, focusedPlace)) forgetFileList(focusedId);
+  }, [focusedId, focusedPlace]);
   const resumable = focusedRow !== undefined && offersResume(focusedRow, focusedInfo);
 
   // The core's tasks (worktrees). A session whose folder is a task's is a task: its row says so and offers its review. Asked on start
@@ -925,8 +936,8 @@ export function LiveApp() {
   const askAgent = (text: string) => {
     const r = reviewRef.current;
     if (!r) return;
-    const elevated = stateRef.current.infos.some((i) => i.tab_id === r.tabId && i.elevated);
-    typeText(r.tabId, text, elevated, () => sessions.input(r.endpoint, r.tabId, text)).then(
+    const info = stateRef.current.infos.find((i) => i.tab_id === r.tabId);
+    askAgentText(info, r.tabId, text, () => sessions.input(r.endpoint, r.tabId, text)).then(
       () => {
         pick(r.tabId);
         actions.focusTerminal();
@@ -941,7 +952,7 @@ export function LiveApp() {
     const { rows: current } = stateRef.current;
     const o = ownerRef.current;
     const id = o.tabId;
-    const target = ep && id ? (o.shell ? SHELL_DELIVERY : deliveryFor(current.find((x) => x.id === id) ?? null)) : null;
+    const target = ep && id ? (o.shell ? SHELL_DELIVERY : deliveryFor(current.find((x) => x.id === id) ?? null, copiesOnlyOf(stateRef.current.infos.find((i) => i.tab_id === id)))) : null;
     if (!ep || !id || !target) throw new Error(o.shell ? SHELL_STARTING : "No terminal to add it to.");
     if ("refused" in target) throw new Error(target.refused);
     const text = regionText(r.label, r.comment);
@@ -1434,12 +1445,14 @@ export function LiveApp() {
     const delivery = ep ? deliveryTo(tabId, stateRef.current.rows, panelIdRef.current) : null;
     if (!ep || !delivery) return announce("No terminal to add it to.");
     if (delivery.refused !== undefined) return announce(delivery.refused);
+    let skipped: SkippedPath[] = [];
     try {
-      await pastePaths(ep, tabId, paths);
+      // A WSL tab can't open some files; the core types the rest and answers which it left out and why.
+      skipped = (await pastePaths(ep, tabId, paths))?.skipped ?? [];
     } catch (e) {
       return announce(`Couldn't paste the path: ${addFailure(e)}`);
     }
-    announce(paths.length === 1 ? `Pasted ${lastSegment(paths[0] ?? "")} into ${delivery.name}.` : `Pasted ${paths.length} paths into ${delivery.name}.`);
+    announce(pasteNotice(paths, skipped, delivery.name));
     focusDelivered(tabId, delivery);
   };
   const focusDelivered = (tabId: string, delivery: { name: string; panel?: true }) => {
@@ -1457,7 +1470,7 @@ export function LiveApp() {
     return result;
   };
   const reviewChanges = async (session: string, agent: string | null, base: string | null): Promise<void> => {
-    const delivery = deliveryFor(stateRef.current.rows.find((r) => r.id === session) ?? null);
+    const delivery = deliveryFor(stateRef.current.rows.find((r) => r.id === session) ?? null, copiesOnlyOf(stateRef.current.infos.find((i) => i.tab_id === session)));
     if (delivery === null) return announce("No terminal to ask.");
     if ("refused" in delivery) return announce(`${delivery.refused.replace(/\.$/, "")}, so nothing was typed.`);
     const result = await runReview({ name: delivery.name, base, command: reviewCommandOf(agent), ask: (b) => askReview(session, b) });
@@ -2592,7 +2605,12 @@ export function LiveApp() {
   const paneTabs = tabsOf(view.pane, owner.key);
   const paneProjectNow = owner.shell ? panelTab?.cwd ?? "" : focusedRow?.projectKey ?? "";
   // Where a region marked in the pane goes: the shell panel (through the clipboard) or the focused session.
-  const regionTarget = owner.shell ? SHELL_DELIVERY : deliveryFor(focusedRow ?? null);
+  const regionTarget = owner.shell ? SHELL_DELIVERY : deliveryFor(focusedRow ?? null, copiesOnlyOf(focusedInfo));
+  // What the side pane reads again on: where the core says the pane's tab is now. The shell panel's terminal is not in the list, so it has none.
+  const ownerInfo = infos.find((i) => i.tab_id === owner.tabId);
+  const ownerPlace = placeKeyOf(ownerInfo);
+  // The harness the core would type a request into: the one running in the focused tab now, never the one the tab was launched as.
+  const typedAgent = owner.shell ? null : typedAgentOf(focusedInfo);
   // The side pane draws whether or not the session has a tab: a session with the file tree and no tab still draws the Files panel.
   const paneRecent = recentFor(view.pane, paneProjectNow, owner.key);
   const openFromPane = () => {
@@ -2630,8 +2648,9 @@ export function LiveApp() {
             <ChangesPanel
               key={owner.tabId}
               session={owner.tabId}
-              agent={owner.shell ? null : focusedInfo?.agent ?? null}
-              agentName={!owner.shell && focusedInfo?.agent ? agentLabel(focusedInfo.agent) : "the shell"}
+              place={ownerPlace}
+              agent={typedAgent}
+              agentName={typedAgent !== null ? agentLabel(typedAgent) : "the shell"}
               shown={panelsOn.includes("changes")}
               drafts={paneTabs.changes}
               onDrafts={(drafts) => paneDispatch({ type: "drafts", session: owner.key, drafts })}
@@ -2641,7 +2660,7 @@ export function LiveApp() {
               via={regionTarget !== null && "via" in regionTarget ? regionTarget.via : "paste"}
               note={owner.shell ? SHELL_CHANGES_NOTE : undefined}
               onSend={(text, count, left) => sendComments(owner.tabId!, regionTarget, text, count, left)}
-              onReview={(base) => void reviewChanges(owner.tabId!, focusedInfo?.agent ?? null, base)}
+              onReview={(base) => void reviewChanges(owner.tabId!, typedAgent, base)}
               sessionName={owner.shell ? SHELL_DELIVERY.name : focusedRow?.name}
               onTyped={() => (owner.shell ? toOwnerTerminal() : focusDelivered(owner.tabId!, { name: focusedRow?.name ?? "" }))}
               announce={announce}
@@ -2776,6 +2795,7 @@ export function LiveApp() {
             key={owner.tabId}
             ref={filesPanel}
             session={owner.tabId}
+            place={ownerPlace}
             saved={paneTabs.tree}
             treeView={view.pane.tree ?? { hidden: false, width: null }}
             position={filesSettings?.tree_position ?? FILES_DEFAULTS.tree_position}
@@ -3149,6 +3169,7 @@ export function LiveApp() {
       {review && (
         <ReviewSheet
           task={review.task}
+          tabId={review.tabId}
           changes={review.changes}
           agentName={reviewAgentName(infos.find((i) => i.tab_id === review.tabId))}
           api={reviewApi(review.endpoint, review.task.id)}

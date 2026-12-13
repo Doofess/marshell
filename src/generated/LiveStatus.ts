@@ -7,9 +7,16 @@ import type { Recap } from "./Recap";
  */
 export type LiveStatus = { state: LiveState, 
 /**
- * Line 2 of the row, e.g. "Running `npm test`". Empty when there is nothing to say.
+ * Line 2 of the row, in Title Case, e.g. "Running Bash" or "Editing File". It names the tool, never the command
+ * or the file. Empty when there is nothing to say.
  */
 phrase: string, 
+/**
+ * What the tool in `phrase` works on, which the row leaves out: a command's first line, or the file being edited
+ * or read, cut at 200 characters. For the permission lane, which shows the command. Absent when `phrase` names no
+ * tool or the harness sent no such input.
+ */
+detail?: string, 
 /**
  * When `state` last changed.
  */

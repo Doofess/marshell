@@ -2,6 +2,7 @@ import { type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouse
 import { selectedProps } from "../../components/a11y/SelectedMark";
 import type { LineTokens } from "../preview/highlight";
 import { copy } from "./copy";
+import { nameAndFolder } from "./displayPath";
 import { type Item, type Row, type Section, itemLabel } from "./model";
 import { type BodyHtml, NoteView, ThreadView, httpsLink, plainHtml } from "./ThreadView";
 import "./ChangesPanel.css";
@@ -152,7 +153,14 @@ export function listKey(items: Item[], focus: number, key: string, mods: { shift
 }
 
 const SIGN: Record<Row["kind"], string> = { hunk: "", context: " ", add: "+", del: "−" };
-const LETTER: Record<Section["status"], string> = { modified: "M", added: "A", untracked: "A", deleted: "D", renamed: "R" };
+/** The word after a file's name that forced colours shows, where the name's colour is lost. A modified file has none. */
+const WORD: Partial<Record<Section["status"], string>> = { added: "New", untracked: "New", deleted: "Deleted", renamed: "Renamed" };
+
+/** A file's name as the bar reads it: `old.ts → new.ts` for a renamed file, else its name. */
+const renamedName = (file: Section, sep: string): string => {
+  const { name } = nameAndFolder(file.path, sep);
+  return file.oldPath === undefined ? name : `${nameAndFolder(file.oldPath, sep).name} → ${name}`;
+};
 
 function Chevron() {
   return (
@@ -178,6 +186,8 @@ type ItemProps = {
   html: BodyHtml;
   /** A click on an https link inside a body. */
   onLink(url: string): void;
+  /** The separator a file's folder is written with (`displayPath.ts`); git's path is what copy, open and the label keep. */
+  sep: string;
 };
 
 /** The link under a mouse event on a body, inside the item the handler is on. */
@@ -205,7 +215,7 @@ function Coloured({ text, tokens }: { text: string; tokens: LineTokens | undefin
   return <>{parts}</>;
 }
 
-function EntryView({ item, index, tabStop, selected, onClick, onOpen, onMenu, tokens, level, html, onLink }: ItemProps) {
+function EntryView({ item, index, tabStop, selected, onClick, onOpen, onMenu, tokens, level, html, onLink, sep }: ItemProps) {
   const common = {
     role: "treeitem",
     "data-changes-item": "",
@@ -243,19 +253,23 @@ function EntryView({ item, index, tabStop, selected, onClick, onOpen, onMenu, to
   switch (item.kind) {
     case "file": {
       const { file } = item;
+      const { folder } = nameAndFolder(file.path, sep);
       return (
         <div {...common} {...mark("changes__file-head")} data-status={file.status} aria-expanded={!file.folded}>
           <span className="changes__twisty" aria-hidden="true">
             {file.rows.length > 0 && <Chevron />}
           </span>
-          <span className="changes__path" title={file.oldPath === undefined ? file.path : `${file.oldPath} → ${file.path}`}>
-            {file.path}
-          </span>
-          <span className="changes__status" aria-hidden="true">
-            {LETTER[file.status]}
+          <span className="changes__path">
+            <span className="changes__name">{renamedName(file, sep)}</span>
+            {folder !== "" && <span className="changes__dir">{folder}</span>}
+            {WORD[file.status] !== undefined && (
+              <span className="changes__word" aria-hidden="true">
+                {WORD[file.status]}
+              </span>
+            )}
           </span>
           <span className="changes__counts" aria-hidden="true">
-            <span>{`+${file.added}`}</span> <span>{`−${file.removed}`}</span>
+            <span className="changes__added">{`+${file.added}`}</span> <span className="changes__removed">{`−${file.removed}`}</span>
           </span>
         </div>
       );
@@ -284,7 +298,7 @@ function EntryView({ item, index, tabStop, selected, onClick, onOpen, onMenu, to
     case "thread":
       return (
         <div {...common} {...body} {...mark("changes__thread")} data-kind="thread">
-          <ThreadView thread={item.thread} placed={item.placed} state={item.state} agent={item.agent} html={html} />
+          <ThreadView thread={item.thread} placed={item.placed} state={item.state} agent={item.agent} html={html} sep={sep} />
         </div>
       );
     case "talk":
@@ -344,6 +358,8 @@ export type DiffListProps = {
   html?: BodyHtml;
   /** A click on an https link in a comment's body. */
   onLink?(url: string): void;
+  /** The separator a file's folder is written with; git's `/` when absent. */
+  sep?: string;
 };
 
 /** A file's items (header first) in blocks of CHUNK. A block's key is the file's and its number in the file, so rows added above it leave it mounted. */
@@ -384,7 +400,7 @@ export function refocusOf(held: Held, active: Element | null, body: Element | nu
 // A file can hold thousands of rows: a render of the list (a poll, the window's state) redraws only the rows whose props changed.
 const Entry = memo(EntryView);
 
-export function DiffList({ items, focus, range, wrap, onKey, onClickItem, onOpenItem, onMenuItem, colours, box: openBox, html = plainHtml, onLink }: DiffListProps) {
+export function DiffList({ items, focus, range, wrap, onKey, onClickItem, onOpenItem, onMenuItem, colours, box: openBox, html = plainHtml, onLink, sep = "/" }: DiffListProps) {
   const box = useRef<HTMLDivElement>(null);
   const keyed = useRef<{ at: number; by: "key" | "click" }>({ at: 0, by: "key" });
   // The rows' handlers keep their identity across renders (so the memo holds) and call the latest props.
@@ -457,6 +473,7 @@ export function DiffList({ items, focus, range, wrap, onKey, onClickItem, onOpen
         level={levelOf(items, i)}
         html={html}
         onLink={handlers.link}
+        sep={sep}
       />
     );
   };

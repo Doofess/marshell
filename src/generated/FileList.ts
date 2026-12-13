@@ -15,4 +15,13 @@ files: Array<string>,
 /**
  * True when the list was cut short at the file cap or the time limit.
  */
-truncated: boolean, };
+truncated: boolean, 
+/**
+ * The tab's directory as its shell reported it, however the core opened it (a WSL shell's `/home/me` is read
+ * through its share, and `/mnt/d/x` through `D:\x`). The launch folder's text when the reported one is gone.
+ */
+shown?: string, 
+/**
+ * One plain sentence when the tab's directory is gone and the root is the folder it started in.
+ */
+note?: string, };

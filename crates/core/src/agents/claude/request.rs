@@ -44,8 +44,9 @@ fn known_detail(tool: &str, input: &Value, request: &Value) -> Option<Permission
             PermissionDetail::Write {
                 path: path.into(),
                 preview: content.lines().take(4).collect::<Vec<_>>().join("\n"),
-                // Never stat a remote path: that connects to a host the repository may have chosen.
-                is_new: !risk::is_remote_path(path) && !risk::resolve_path(Path::new(path), cwd).exists(),
+                // Never stat a remote path, nor a path under a remote or relative `cwd`: that connects to a host the
+                // repository may have chosen.
+                is_new: risk::creates_file(path, cwd),
             }
         }
         "WebFetch" => PermissionDetail::Fetch {
@@ -292,6 +293,28 @@ mod tests {
             assert!(
                 matches!(detail(&r), PermissionDetail::Write { is_new: false, .. }),
                 "{path}"
+            );
+        }
+    }
+
+    /// The hook body's `cwd` is untrusted (ADR 0008): a relative `file_path` under a network folder, a look-alike of a
+    /// WSL share or a relative folder is never looked up, and the card doesn't say the file is new. The relative case
+    /// comes first: before the fix it resolves against the test's own folder, where nothing of that name exists, so
+    /// the test fails there before any share is named to the disk.
+    #[test]
+    fn detail_write_never_touches_a_network_or_relative_cwd() {
+        for cwd in [
+            "no-folder-431",
+            r"\\nohost.invalid\share",
+            "//nohost.invalid/share",
+            r"\\wsl.localhost.evil\Ubuntu\home",
+            r"\\?\UNC\nohost.invalid\share",
+        ] {
+            let mut r = request("Write", json!({"file_path": "a.ts", "content": "x"}));
+            r["cwd"] = json!(cwd);
+            assert!(
+                matches!(detail(&r), PermissionDetail::Write { is_new: false, .. }),
+                "{cwd}"
             );
         }
     }

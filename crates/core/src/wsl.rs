@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::profiles::detect::{parse_wsl_list, run_wsl};
@@ -31,13 +32,62 @@ pub fn distro_of_argv(argv: &[String]) -> Option<String> {
 /// Only a running tab's bare `wsl.exe` asks, so that distro is already running. Remembered once found; a lookup that
 /// fails is tried again next time. None off Windows or when WSL won't say.
 pub fn default_distro() -> Option<String> {
-    static DEFAULT: Mutex<Option<String>> = Mutex::new(None);
-    cached_default(&DEFAULT, || {
-        let out = run_wsl(&["--exec", "sh", "-c", r#"printf %s "$WSL_DISTRO_NAME""#], LIST_TIMEOUT);
-        let name = String::from_utf8_lossy(&out);
-        let name = name.trim_matches(|c: char| c == '\0' || c.is_whitespace());
-        Some(name.to_string()).filter(|n| !n.is_empty())
-    })
+    cached_default(&DEFAULT, ask_default)
+}
+
+/// The default distro if one is remembered (`default_distro`), without waiting for `wsl.exe`: for a reader with a time
+/// budget, the reference note. While none is, WSL is asked on a thread of its own, so the next reader has it.
+pub fn remembered_default_distro() -> Option<String> {
+    static ASKING: AtomicBool = AtomicBool::new(false);
+    remembered_default_with(&DEFAULT, &ASKING, ask_default, |job| drop(std::thread::spawn(job)))
+}
+
+/// The default distro `default_distro` and `remembered_default_distro` share, once found.
+static DEFAULT: Mutex<Option<String>> = Mutex::new(None);
+
+/// Asks the default distro its name (up to `LIST_TIMEOUT`).
+fn ask_default() -> Option<String> {
+    let out = run_wsl(&["--exec", "sh", "-c", r#"printf %s "$WSL_DISTRO_NAME""#], LIST_TIMEOUT);
+    let name = String::from_utf8_lossy(&out);
+    let name = name.trim_matches(|c: char| c == '\0' || c.is_whitespace());
+    Some(name.to_string()).filter(|n| !n.is_empty())
+}
+
+/// The default in `cache`, read at once. While there is none and no lookup is under way (`asking`), `spawn` gets the
+/// job that runs `fetch` and remembers what it found.
+fn remembered_default_with<F>(
+    cache: &'static Mutex<Option<String>>,
+    asking: &'static AtomicBool,
+    fetch: F,
+    spawn: impl FnOnce(Box<dyn FnOnce() + Send>),
+) -> Option<String>
+where
+    F: FnOnce() -> Option<String> + Send + 'static,
+{
+    let found = cache.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if found.is_none() && !asking.swap(true, Ordering::SeqCst) {
+        spawn(Box::new(move || {
+            drop(cached_default(cache, fetch));
+            asking.store(false, Ordering::SeqCst);
+        }));
+    }
+    found
+}
+
+/// A distro's own host name (`uname -n`), the one its shells put in an OSC 7: the Windows PC's name, or the
+/// `[network] hostname` its `wsl.conf` gives it. `distro` None is the default distro. Runs no profile (`--exec`), through
+/// the bounded runner; blocks up to 8 seconds. None off Windows and when WSL doesn't say.
+pub fn distro_host(distro: Option<&str>) -> Option<String> {
+    let mut args = Vec::new();
+    if let Some(distro) = distro {
+        args.extend(["-d", distro]);
+    }
+    args.extend(["--exec", "uname", "-n"]);
+    let (code, out) = crate::profiles::detect::run_wsl_capture(&args, LIST_TIMEOUT)?;
+    let text = crate::profiles::detect::decode_wsl_output(&out);
+    let host = text.trim();
+    (code == 0 && !host.is_empty() && !host.contains(char::is_whitespace) && crate::pty::osc133::is_clean(host))
+        .then(|| host.to_string())
 }
 
 /// The remembered default distro, else what `fetch` finds, which is remembered only when it found one. The lock is
@@ -413,6 +463,28 @@ mod tests {
             Some("Ubuntu")
         );
         assert_eq!(calls.get(), 3);
+    }
+
+    /// A reader with a time budget reads the remembered default at once, and never waits for `wsl.exe`: while none is
+    /// remembered, the lookup runs on a thread of its own, one at a time, and a failed one is tried again later.
+    #[test]
+    fn the_remembered_default_is_read_without_asking_wsl() {
+        static CACHE: Mutex<Option<String>> = Mutex::new(None);
+        static ASKING: AtomicBool = AtomicBool::new(false);
+        let jobs: std::cell::RefCell<Vec<Box<dyn FnOnce() + Send>>> = Default::default();
+        let spawn = |job: Box<dyn FnOnce() + Send>| jobs.borrow_mut().push(job);
+        assert_eq!(remembered_default_with(&CACHE, &ASKING, || None, spawn), None);
+        assert_eq!(remembered_default_with(&CACHE, &ASKING, || None, spawn), None);
+        assert_eq!(jobs.borrow().len(), 1, "one lookup at a time");
+        jobs.borrow_mut().pop().unwrap()();
+        let found = || Some("Ubuntu".to_string());
+        assert_eq!(remembered_default_with(&CACHE, &ASKING, found, spawn), None);
+        jobs.borrow_mut().pop().unwrap()();
+        assert_eq!(
+            remembered_default_with(&CACHE, &ASKING, found, spawn).as_deref(),
+            Some("Ubuntu")
+        );
+        assert!(jobs.borrow().is_empty(), "a remembered default is not asked for again");
     }
 
     #[test]

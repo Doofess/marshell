@@ -1,6 +1,7 @@
 import { shouldAnnounce, type AnnounceKind, type AnnounceMode } from "../../components/a11y/announce-policy";
 import { GLYPHS } from "../../components/StatusGlyph/glyphs";
 import { spokenLabel } from "../sidebar/labels";
+import { inSentence } from "../sessions/phraseCase";
 import type { RowModel } from "../sidebar/types";
 
 /** Which kind of event a status is, for the policy ("only what needs you"). Progress and "working" are never announced. */
@@ -56,7 +57,7 @@ export function switchAnnouncement(row: RowModel | null): string {
  * arrival says the phrase; an ordinary switch says what `switchAnnouncement` does.
  */
 export function arrivalAnnouncement(row: RowModel): string {
-  const phrase = row.phrase.replace(/`/g, "");
+  const phrase = inSentence(row.phrase).replace(/`/g, "");
   return phrase ? `${switchAnnouncement(row)}. ${phrase}` : switchAnnouncement(row);
 }
 
@@ -64,7 +65,8 @@ export function arrivalAnnouncement(row: RowModel): string {
 export function statusSentence(row: RowModel | null): string {
   if (!row) return "No terminal selected";
   // A recognised harness has no status to read: its name and phrase only.
-  return row.status === "none" ? `${spokenLabel(row)}. ${row.phrase}`.trim() : `${spokenLabel(row)}: ${GLYPHS[row.status].label}. ${row.phrase}`;
+  const phrase = inSentence(row.phrase);
+  return row.status === "none" ? `${spokenLabel(row)}. ${phrase}`.trim() : `${spokenLabel(row)}: ${GLYPHS[row.status].label}. ${phrase}`;
 }
 
 /** A request can arrive in a session that is not the focused one; when the count of sessions that need you rises, say so. */

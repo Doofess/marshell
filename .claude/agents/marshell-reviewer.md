@@ -49,7 +49,7 @@ When the lead resumes you for a fix round, within the cap in `CLAUDE.md`'s Flow,
   - children stay in the session's Job Object;
   - processes are stopped by PID, never by name;
   - test binaries never carry a real CLI's name;
-  - Marshell never presses Enter or types into a session the user runs.
+  - Marshell types into a tab only as ADR 0007 allows: judge that write by the ADR and #411's gate, not for pressing Enter; any other input to a session the user runs is a finding.
 - **Config and instruction-file writes:**
   - preview, then diff, then apply;
   - a per-path lock and `expected_hash`;
@@ -79,6 +79,8 @@ Check each acceptance criterion deliberately. Look for the input or condition it
 ## Probe repos
 
 A finding about a hook is proved by a probe: the hook run on a payload, as `git-guard.test.mjs` does. When the probe needs a repo in some state, build it with the hook tests' kit, from the repo root: `node .claude/hooks/test-kit.mjs repo`. It prints the repo's path, under the temp folder; `--help` lists the state it can build (a branch checked out, more commits, branches, tags, a stopped merge). Build every probe repo with the kit. Your own git, in a probe repo as anywhere, only reads.
+
+A probe hands a package runner (bun, bunx, npx, deno, `pnpm dlx`, uvx, pipx) no word it could read as a package name: only absolute paths to files you made yourself, with `--no-install` or `--offline` where the runner takes one. Why: on 2026-12-09 bun 1.4.2 took a probe's bare `a.js` for a package, fetched `a.js@0.0.1` from npm and ran it on the owner's PC.
 
 ## Report
 

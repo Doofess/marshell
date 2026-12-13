@@ -9,7 +9,7 @@ describe("ShellPanel", () => {
   it("is a labelled section named Shell, with a real terminal inside", () => {
     const h = html();
     expect(h).toContain("<section");
-    expect(h).toContain('aria-label="Shell"');
+    expect(h).toContain('aria-label="Sidebar Shell"');
     expect(h).toContain('class="scripted-terminal"');
     expect(h).toContain('aria-label="PowerShell terminal"');
   });
@@ -71,10 +71,10 @@ describe("ShellPanel", () => {
   });
   it("hides and shows with one toggle that keeps one name; its state is aria-expanded, and its tooltip says what it will do", () => {
     const open = html();
-    expect(open).toMatch(/aria-label="Shell panel"[^>]*aria-expanded="true"|aria-expanded="true"[^>]*aria-label="Shell panel"/);
+    expect(open).toMatch(/aria-label="Sidebar Shell"[^>]*aria-expanded="true"|aria-expanded="true"[^>]*aria-label="Sidebar Shell"/);
     expect(open).toContain('title="Hide the shell');
     const shut = html({ collapsed: true, height: 32 });
-    expect(shut).toMatch(/aria-label="Shell panel"[^>]*aria-expanded="false"|aria-expanded="false"[^>]*aria-label="Shell panel"/);
+    expect(shut).toMatch(/aria-label="Sidebar Shell"[^>]*aria-expanded="false"|aria-expanded="false"[^>]*aria-label="Sidebar Shell"/);
     expect(shut).toContain('title="Show the shell');
   });
   it("shows only the header when collapsed, and says when it collapsed itself", () => {

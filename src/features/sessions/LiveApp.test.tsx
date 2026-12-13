@@ -519,9 +519,11 @@ describe("LiveApp: which sessions are tasks", () => {
     expect(marked[0]).toBe(rows[0]);
     expect(markTasks(rows, [info(1), inTask(2)], [])).toBe(rows);
   });
-  it("names the agent only when the task's session is a running agent", () => {
-    expect(reviewAgentName(inTask(1))).toBe("Claude Code");
-    expect(reviewAgentName(inTask(1, { state: { kind: "exited", code: 0 } }))).toBeNull();
+  it("names the agent only when the harness runs in the task's session now (`harness`, as the core judges it)", () => {
+    expect(reviewAgentName(inTask(1, { harness: "claude" }))).toBe("Claude Code");
+    // Launched as an agent but back at its shell: the core types nothing into it.
+    expect(reviewAgentName(inTask(1))).toBeNull();
+    expect(reviewAgentName(inTask(1, { harness: "claude", state: { kind: "exited", code: 0 } }))).toBeNull();
     expect(reviewAgentName(info(1, { cwd: "C:\\dev\\my-app-task" }))).toBeNull();
     expect(reviewAgentName(undefined)).toBeNull();
   });
@@ -862,6 +864,9 @@ describe("LiveApp: the Files panel's wiring", () => {
   it("pastes a tree's path the way a drop on a terminal does", () => {
     expect(source).toContain("return pasteInto(target.tabId, paths);");
     expect(source).toContain("onPaste={(path) => void pasteInto(owner.tabId!, [path])}");
+    // A WSL tab can skip files: only the typed ones are counted, and each skipped one says why (#467).
+    expect(source).toContain("skipped = (await pastePaths(ep, tabId, paths))?.skipped ?? [];");
+    expect(source).toContain("announce(pasteNotice(paths, skipped, delivery.name));");
     // The path bar starts a file under the home folder at `~` (6r-2 decision 7).
     expect(source).toContain("home={home}");
   });
@@ -1020,5 +1025,17 @@ describe("LiveApp: slice 6y's small faults", () => {
     const element = source.slice(source.indexOf("<LiveSettings"), source.indexOf("onClose={", source.indexOf("<LiveSettings")));
     expect(element).toContain("hooksUndo={hooksUndo}");
     expect(element).toContain("onHooksUndo={setHooksUndo}");
+  });
+});
+
+describe("LiveApp: Ask <agent> to fix them", () => {
+  const source = readFileSync(join(__dirname, "LiveApp.tsx"), "utf8");
+  it("types through askAgentText with the tab's own row, so an administrator tab running a recognised harness is refused, and never through typeText", () => {
+    const start = source.indexOf("  const askAgent = ");
+    expect(start).toBeGreaterThan(-1);
+    const body = source.slice(start, source.indexOf("\n  };", start));
+    expect(body).toContain("askAgentText(info, r.tabId, text,");
+    expect(body).toContain("stateRef.current.infos.find((i) => i.tab_id === r.tabId)");
+    expect(source).not.toContain("typeText(");
   });
 });

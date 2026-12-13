@@ -22,10 +22,12 @@ const CHANGES: TaskChanges = {
   uncommitted: true,
 };
 const API: ReviewApi = { mergePlan: async () => ({ commands: [], warnings: [], blocker: null }), merge: async () => ({ kind: "merged", removed: false, removal_note: null, notes: [] }), removePlan: async () => ({ commands: [], warnings: [], sessions: 0 }), remove: async () => ({ notes: [] }) };
+// A checkout on a Linux path, whose paths stay git's own whatever GitHub says: the sheet's own tests do not depend on the slash rule.
+const LINUX_TASK: Task = { ...TASK, repo_root: "/w/app", path: "/w/app/fix-login" };
 const sheet = (changes: Partial<TaskChanges> = {}, props: Partial<Parameters<typeof ReviewSheet>[0]> = {}) =>
-  renderToStaticMarkup(<ReviewSheet task={TASK} changes={{ ...CHANGES, ...changes }} agentName="Claude Code" api={API} onClose={() => {}} onDone={() => {}} onAskAgent={() => {}} {...props} />);
-const view = (selected: number, changes: Partial<TaskChanges> = {}) =>
-  renderToStaticMarkup(<ReviewView task={TASK} changes={{ ...CHANGES, ...changes }} state={{ ...initialReview(), selected }} dispatch={() => {}} />);
+  renderToStaticMarkup(<ReviewSheet task={LINUX_TASK} tabId="tab1" changes={{ ...CHANGES, ...changes }} agentName="Claude Code" api={API} onClose={() => {}} onDone={() => {}} onAskAgent={() => {}} {...props} />);
+const view = (selected: number, changes: Partial<TaskChanges> = {}, sep?: "/" | "\\") =>
+  renderToStaticMarkup(<ReviewView task={TASK} changes={{ ...CHANGES, ...changes }} state={{ ...initialReview(), selected }} dispatch={() => {}} sep={sep} />);
 
 const noop = () => {};
 const CMDS = ['git -C "C:\\w\\app\\fix-login" add -A', 'git -C "C:\\w\\app\\fix-login" commit -q -m "Fix login"', 'git -C "C:\\dev\\app" merge --squash --ff marshell/fix-login'];
@@ -131,6 +133,53 @@ describe("ReviewView: the selected file's diff", () => {
     const d = "diff --git a/old.ts b/new.ts\nrename from old.ts\nrename to new.ts\n";
     const h = view(0, { files: [{ path: "new.ts", status: "renamed" }], diff: d });
     expect(h).toContain("There is no diff to show for this file.");
+  });
+});
+
+describe("ReviewSheet: paths follow the slash rule", () => {
+  const listOf = (h: string) => h.slice(h.indexOf('role="listbox"'), h.indexOf('class="review__diff"'));
+  it("writes the file list's paths with git's slash when the person is signed in", () => {
+    const list = listOf(view(0, {}, "/"));
+    expect(list).toContain("src/a.ts");
+    expect(list).toContain("new dir/c.txt");
+  });
+  it("writes the file list's paths with the OS's backslash when the person is not signed in", () => {
+    const list = listOf(view(0, {}, "\\"));
+    expect(list).toContain("src\\a.ts");
+    expect(list).toContain("new dir\\c.txt");
+    expect(list).not.toContain("src/a.ts");
+  });
+  it("writes the no-diff note's path the same way", () => {
+    const changes = { diff: A, truncated: true };
+    expect(view(1, changes, "\\")).toContain('review__note-path" dir="auto">new dir\\c.txt<');
+    expect(view(1, changes, "/")).toContain('review__note-path" dir="auto">new dir/c.txt<');
+  });
+  it("keeps a bare file name as it is", () => {
+    const only = { files: [{ path: "README.md", status: "modified" }], diff: "" };
+    expect(listOf(view(0, only, "\\"))).toContain("README.md");
+  });
+  it("keeps git's slash in the diff's own label, which is read aloud and not shown", () => {
+    expect(view(0, {}, "\\")).toContain("Changes to src/a.ts");
+  });
+  it("shows the OS's backslash for a Windows checkout until GitHub has said the person is signed in", () => {
+    // Static markup runs no effect, so this is the sheet before any reply: unknown counts as not signed in.
+    const h = sheet({}, { task: TASK });
+    expect(listOf(h)).toContain("src\\a.ts");
+  });
+  it("keeps the slash for a checkout on a Linux path, signed in or not", () => {
+    expect(listOf(sheet({}, { task: LINUX_TASK }))).toContain("src/a.ts");
+  });
+  it("writes the conflict step's files the same way", () => {
+    const files = ["a.txt", "src/b.ts"];
+    const back = step("conflict", { conflictFiles: files, sep: "\\" });
+    expect(back).toMatch(/<li[^>]*>src\\b\.ts</);
+    expect(back).not.toContain("src/b.ts");
+    expect(step("conflict", { conflictFiles: files, sep: "/" })).toMatch(/<li[^>]*>src\/b\.ts</);
+  });
+  it("sends the conflict prompt with git's form, whatever the sheet shows", () => {
+    const onAskAgent = vi.fn();
+    click(stepProps("conflict", { conflictFiles: ["src/b.ts"], agentName: "Claude Code", onAskAgent, sep: "\\" }), "Ask Claude Code to fix them");
+    expect(onAskAgent.mock.calls[0]![0]).toContain("conflicts in src/b.ts.");
   });
 });
 
@@ -402,7 +451,7 @@ describe("ReviewSheet: a task whose folder is gone", () => {
     expect(out).not.toContain("Merge back");
   });
   it("starts the sheet there", () => {
-    const out = renderToStaticMarkup(<ReviewSheet task={GONE} changes={EMPTY} agentName={null} api={API} onClose={() => {}} onDone={() => {}} onAskAgent={() => {}} />);
+    const out = renderToStaticMarkup(<ReviewSheet task={GONE} tabId="tab1" changes={EMPTY} agentName={null} api={API} onClose={() => {}} onDone={() => {}} onAskAgent={() => {}} />);
     expect(out).toContain("Remove marshell/fix-login");
     expect(out).not.toContain("Merge back");
   });

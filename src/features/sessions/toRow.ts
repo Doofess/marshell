@@ -35,10 +35,13 @@ export function lastSegment(path: string): string {
 }
 
 /** The row phrase of a tab with no process: it was open when the app last closed. The Resume strip tells it from an Exited tab by this. */
-export const ENDED_PHRASE = "Ended last time";
+export const ENDED_PHRASE = "Ended Last Time";
 
-/** The tooltip note of an agent row that has no live status but the output-activity fallback. */
-export const LIMITED_NOTE = "Status limited";
+/** The row phrase of a hook agent whose hooks have not reported yet. */
+const HOOKS_PHRASE = "Status Arrives with Hooks";
+
+/** The tooltip note of an agent row that has no live status but the output-activity fallback, and the tail of its row phrase. */
+export const LIMITED_NOTE = "Status Limited";
 
 /**
  * The glyph for a live state. A finished turn reads done-seen, the thin check; `toRow` turns it into done-unseen, the vivid
@@ -55,12 +58,14 @@ const GLYPH: Record<LiveState, GlyphKind> = {
 };
 
 /** The row fields a live status gives. What the status line has not reported is left out, not zero. `now` is passed in so a row is a pure function of its input. */
-function liveRow(live: LiveStatus, stuck: SessionInfo["stuck"], now: number): Pick<RowModel, "status" | "phrase" | "waitingMs" | "ageMs" | "model" | "effort" | "contextPct" | "subagents" | "recap"> {
+function liveRow(live: LiveStatus, stuck: SessionInfo["stuck"], now: number): Pick<RowModel, "status" | "phrase" | "detail" | "waitingMs" | "ageMs" | "model" | "effort" | "contextPct" | "subagents" | "recap"> {
   const since = Math.max(0, now - live.since_ms);
-  const reason = live.state === "working" && stuck !== null ? stuck.reason === "repeat" ? "Same command 9× in 4 min" : "No progress for 10 min" : null;
+  const reason = live.state === "working" && stuck !== null ? stuck.reason === "repeat" ? "Same Command 9× in 4 Min" : "No Progress for 10 Min" : null;
   return {
     status: reason !== null ? "stuck" : GLYPH[live.state],
     phrase: reason ?? (live.state === "done" && live.recap !== null ? `${live.phrase} · ${live.recap.text}` : live.phrase),
+    // What the phrase leaves out (a command's first line, or a file): the row doesn't draw it, the permission lane does.
+    ...(live.detail === undefined ? {} : { detail: live.detail }),
     ...(live.state === "needs_permission" || live.state === "needs_question" ? { waitingMs: since } : {}),
     ...(live.state === "done" ? { ageMs: since } : {}),
     ...(live.model === null ? {} : { model: live.model }),
@@ -188,7 +193,7 @@ function rowOf(info: SessionInfo, profiles: Profile[], setup: Partial<Record<Hoo
     ...(info.references ? { references: info.references } : {}),
   };
   if (info.state.kind === "ended") return { ...base, status: "ended", phrase: ENDED_PHRASE };
-  if (info.state.kind === "exited") return { ...base, status: "ended", phrase: `Exited with code ${info.state.code}` };
+  if (info.state.kind === "exited") return { ...base, status: "ended", phrase: `Exited with Code ${info.state.code}` };
   if (info.paused) return { ...base, status: "paused", phrase: "" };
   // A recognised harness shows no status at all (docs/PLAN.md: no guessed status values; it gets a mark, colour, name and a stopped
   // notice and nothing more), so a bell or a prompt guessed from its output changes nothing on its row either.
@@ -196,7 +201,7 @@ function rowOf(info: SessionInfo, profiles: Profile[], setup: Partial<Record<Hoo
   // A limited Needs you shows over live status too: on a live row only the core's "the agent shows its own prompt" sets
   // one (Antigravity's status line), and its hooks keep the row live meanwhile. A bell stays behind live status.
   if (info.attention !== null && (info.live === null || info.attention.limited === true)) {
-    const message = info.attention.message ?? "Wants your attention";
+    const message = info.attention.message ?? "Wants Your Attention";
     // A prompt matched from a tool's output text is a guess, not a hook: say so.
     if (info.attention.limited === true) return { ...base, status: "needs-question", phrase: `${message} · ${LIMITED_NOTE}`, note: LIMITED_NOTE };
     return { ...base, status: "needs-question", phrase: message };
@@ -207,23 +212,24 @@ function rowOf(info: SessionInfo, profiles: Profile[], setup: Partial<Record<Hoo
     // Installed hooks offer nothing, even for a Codex that has not trusted them yet: the row keeps the limited fallback and never claims they work.
     // The setup state is the Windows files'; it says nothing about a WSL tab's distro, so a WSL tab never offers the Windows setup.
     const hooks = isHookAgent(info.agent) && profile?.family !== "wsl" ? setup?.[info.agent] : undefined;
-    if (hooks !== undefined && hooks !== "installed") return { ...base, status: "limited", phrase: "Status limited · set up", setupLink: true };
+    if (hooks !== undefined && hooks !== "installed") return { ...base, status: "limited", phrase: `${LIMITED_NOTE} · Set Up`, setupLink: true };
     const fallback = fallbackRow(info, base);
     if (fallback !== undefined) return fallback;
     // A manifest agent has no hooks coming, so it never says it waits for them.
-    return { ...base, status: "limited", phrase: info.status_note ?? (isManifestAgent(info.agent) ? LIMITED_NOTE : "Status arrives with hooks") };
+    return { ...base, status: "limited", phrase: info.status_note ?? (isManifestAgent(info.agent) ? LIMITED_NOTE : HOOKS_PHRASE) };
   }
   if (fg !== null) {
     if (fg.agent !== null && isManifestAgent(fg.agent)) return fallbackRow(info, base) ?? { ...base, status: "limited", phrase: LIMITED_NOTE };
     // A hook agent typed into a shell (on Windows, or one a WSL tab's hooks named) reports like a launched one.
     if (fg.agent !== null && isHookAgent(fg.agent) && info.live !== null) return { ...base, ...liveRow(info.live, info.stuck, now) };
-    if (fg.agent !== null) return { ...base, status: "limited", phrase: info.status_note ?? "Status arrives with hooks" };
-    return { ...base, status: "working", phrase: `Running ${fg.command_line ?? fg.program}` };
+    if (fg.agent !== null) return { ...base, status: "limited", phrase: info.status_note ?? HOOKS_PHRASE };
+    // The program's name only: a command line can carry a secret, and the row stays general (#460). The side pane shows the detail.
+    return { ...base, status: "working", phrase: `Running ${fg.program}` };
   }
   const command = info.command;
-  if (command.kind === "running") return { ...base, status: "working", phrase: "Running a command" };
+  if (command.kind === "running") return { ...base, status: "working", phrase: "Running a Command" };
   if (command.kind === "prompt" && command.last_exit !== null && command.last_exit !== 0) {
-    return { ...base, status: "idle", phrase: `Last command failed (exit ${command.last_exit})` };
+    return { ...base, status: "idle", phrase: `Last Command Failed (Exit ${command.last_exit})` };
   }
   return { ...base, status: "idle", phrase: "" };
 }

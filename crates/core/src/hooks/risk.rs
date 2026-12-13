@@ -54,6 +54,19 @@ pub(crate) fn is_remote_path(path: &str) -> bool {
     matches!((chars.next(), chars.next()), (Some('\\' | '/'), Some('\\' | '/')))
 }
 
+/// Whether a write to `path`, read against the folder `cwd` a hook reported, creates its file. A reported folder is
+/// untrusted (ADR 0008), so the disk is asked only about a full local path, through the file guard's own rule
+/// (`server::refused`, then `server::links_refused` for a link on the way that leads off this PC). A network or device
+/// path, a look-alike of a WSL share and a relative path are never touched, and count as not new: the card then says
+/// the write overwrites, the stronger warning, rather than guess. WSL is never asked here, so a card is built at once.
+pub(crate) fn creates_file(path: &str, cwd: &Path) -> bool {
+    let target = resolve_path(Path::new(path), cwd);
+    let local = target.to_str().is_some_and(|text| {
+        !is_remote_path(path) && !crate::server::refused(path) && !crate::server::refused(text) && target.is_absolute()
+    });
+    local && !crate::server::links_refused(&target) && !target.exists()
+}
+
 fn path_case(text: &str) -> String {
     if cfg!(windows) {
         text.to_lowercase()

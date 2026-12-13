@@ -81,7 +81,7 @@ describe("ConsentCard", () => {
   });
   it("names both Antigravity files: hooks in its shared hooks.json, the status line in its own settings", () => {
     const h = renderToStaticMarkup(<ConsentCard scenario={CONSENT.antigravity} on={on} open />);
-    expect(h).toContain("Add 5 hook entries in C:\\Users\\Home Office\\.gemini\\config\\hooks.json (a new file) and chain your status line in C:\\Users\\Home Office\\.gemini\\antigravity-cli\\settings.json.");
+    expect(h).toContain("Add 6 hook entries in C:\\Users\\Home Office\\.gemini\\config\\hooks.json (a new file) and chain your status line in C:\\Users\\Home Office\\.gemini\\antigravity-cli\\settings.json.");
     expect(h).toContain("Exact changes to C:\\Users\\Home Office\\.gemini\\config\\hooks.json and C:\\Users\\Home Office\\.gemini\\antigravity-cli\\settings.json");
     expect(h).toContain("<code>hooks.json</code> is a new file, so it needs no backup.");
     expect(h).not.toContain("verified when the adapter is built");

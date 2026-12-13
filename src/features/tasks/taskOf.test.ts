@@ -27,6 +27,30 @@ describe("taskOf", () => {
   });
 });
 
+describe("taskOf follows the current directory", () => {
+  const X = "C:\\Users\\Home Office\\.marshell\\worktrees\\app\\x";
+  const at = (cwd: string, patch: Partial<SessionInfo>) => ({ ...session(cwd), ...patch }) as SessionInfo;
+  it("is the task once the shell has changed into its folder", () => {
+    expect(taskOf(at("C:\\dev\\app", { current_dir: X }), TASKS)?.id).toBe("a");
+  });
+  it("is no task once the shell has left its folder, though it started there", () => {
+    expect(taskOf(at(X, { current_dir: "C:\\dev\\app" }), TASKS)).toBeUndefined();
+    expect(taskOf(at(X, { current_dir: `${X}\\src` }), TASKS)).toBeUndefined();
+  });
+  it("reads the launch folder while the core reports no directory", () => {
+    expect(taskOf(at(X, {}), TASKS)?.id).toBe("a");
+    expect(taskOf(at(X, { current_dir: "" }), TASKS)?.id).toBe("a");
+  });
+  it("reads a Git Bash or WSL shell's POSIX path as the Windows folder it is", () => {
+    expect(taskOf(at("C:\\dev\\app", { current_dir: "/c/Users/Home Office/.marshell/worktrees/app/x" }), TASKS)?.id).toBe("a");
+    expect(taskOf(at("C:\\dev\\app", { current_dir: "/mnt/c/Users/Home Office/.marshell/worktrees/app/x-2/" }), TASKS)?.id).toBe("b");
+    expect(taskOf(at(X, { current_dir: "/home/me" }), TASKS)).toBeUndefined();
+  });
+  it("is no task while the tab is on another machine over SSH", () => {
+    expect(taskOf(at(X, { ssh: { target: { user: "me", host: "box" } } }), TASKS)).toBeUndefined();
+  });
+});
+
 describe("samePath", () => {
   it("keeps a root as a root", () => {
     expect(samePath("C:\\", "C:/")).toBe(true);

@@ -138,7 +138,7 @@ describe("COMMANDS", () => {
   it("binds the shell panel under Window", () => {
     const c = commandById("shell-panel");
     expect(c.group).toBe("Window");
-    expect(c.label).toBe("Show or focus the shell panel");
+    expect(c.label).toBe("Show or focus the Sidebar Shell");
   });
 
   it("jumps between prompts with PageUp and PageDown under Terminal", () => {

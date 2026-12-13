@@ -10,6 +10,8 @@ export function filterKey(key: string, value: string): "clear" | "escape" | "dow
 
 export function TreeFilter(p: {
   value: string;
+  /** The checkout is connected to a GitHub repository (the Changes panel's origin detection): the placeholder says "repository". */
+  github?: boolean;
   onChange(value: string): void;
   onEscape(): void;
   onDown(): void;
@@ -32,7 +34,7 @@ export function TreeFilter(p: {
         type="text"
         value={p.value}
         aria-label="Filter files"
-        placeholder="Filter, or ? to search in files"
+        placeholder={p.github === true ? "Filter, or ? to search in repository" : "Filter, or ? to search in files"}
         autoComplete="off"
         spellCheck={false}
         onChange={(e) => p.onChange(e.target.value)}

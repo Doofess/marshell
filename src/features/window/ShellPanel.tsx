@@ -57,7 +57,7 @@ export type ShellPanelProps = {
 export function ShellPanel({ height, cwd, shellName = "PowerShell", collapsed = false, auto = false, os = "windows", setting = "follow-app", terminal, failed = false, onRetry, openDisabled = false, onToggle, onOpenAsSession }: ShellPanelProps) {
   const keys = shortcutLabel(commandById("shell-panel").binding!, os);
   return (
-    <section className="shell-panel" aria-label="Shell" style={{ blockSize: height }} data-collapsed={collapsed || undefined} data-auto={(collapsed && auto) || undefined}>
+    <section className="shell-panel" aria-label="Sidebar Shell" style={{ blockSize: height }} data-collapsed={collapsed || undefined} data-auto={(collapsed && auto) || undefined}>
       <header className="shell-panel__header">
         <span className="shell-panel__icon">{icon(PROMPT)}</span>
         <span className="shell-panel__name">{shellName}</span>
@@ -73,7 +73,7 @@ export function ShellPanel({ height, cwd, shellName = "PowerShell", collapsed = 
         <button
           type="button"
           className="shell-panel__button"
-          aria-label="Shell panel"
+          aria-label="Sidebar Shell"
           aria-expanded={!collapsed}
           title={`${collapsed ? "Show" : "Hide"} the shell (${keys})`}
           onClick={onToggle}
