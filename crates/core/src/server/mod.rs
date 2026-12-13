@@ -5,6 +5,7 @@ mod auto_open;
 mod catalog;
 mod changes;
 mod config;
+mod current_project;
 mod delivery;
 mod diagnostics;
 pub(crate) mod doctor;
@@ -1850,6 +1851,7 @@ impl AgentFinder {
 pub fn router(state: AppState) -> Router {
     // Here and not in `AppState::new`, which `with_agent_check` needs to be the only owner of.
     layout::spawn_layout_saver(&state);
+    current_project::spawn_follower(&state);
     foreground::spawn_watcher(&state);
     ports::spawn_watcher(&state);
     activity::spawn_watcher(&state);

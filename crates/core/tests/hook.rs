@@ -814,6 +814,15 @@ async fn a_post_for_an_unknown_tab_changes_nothing() {
     let st = state(Some(KNOWN));
     let app = router(st.clone());
     let tab = start_claude(&app).await;
+    // The tab's current project is found beside the start (#524): the list is read once it has it.
+    let started = std::time::Instant::now();
+    while row(&st, &tab).current_project.is_none() {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "the tab never named its project"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
     let before = st.registry().snapshot();
 
     assert_eq!(

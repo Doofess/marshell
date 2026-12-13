@@ -524,6 +524,7 @@ mod tests {
             current_dir: None,
             ssh: None,
             project: text,
+            current_project: None,
             subfolder: String::new(),
             mode: None,
             state: SessionState::Running,

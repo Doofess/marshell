@@ -905,6 +905,7 @@ mod tests {
             current_dir: None,
             ssh: None,
             project: "C:/x".into(),
+            current_project: None,
             subfolder: String::new(),
             mode: None,
             state,

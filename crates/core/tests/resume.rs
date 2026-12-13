@@ -165,7 +165,19 @@ async fn resume_restarts_ended_tab_in_place() {
     let home = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
     let (state, app, a, b) = restarted(home.path(), work.path(), "sleeper").await;
-    let before = sessions(&app).await;
+    // Each restored tab's current project is found beside the start (#524): the untouched row is read once it has it.
+    let started_at = std::time::Instant::now();
+    let before = loop {
+        let list = sessions(&app).await;
+        if list["sessions"][0].get("current_project").is_some() {
+            break list;
+        }
+        assert!(
+            started_at.elapsed() < std::time::Duration::from_secs(10),
+            "the restored tab never named its project: {list}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    };
     assert_eq!(before["sessions"][1]["state"]["kind"], "ended");
 
     let res = resume(&app, &b).await;

@@ -1604,16 +1604,16 @@ const LINK_NOT_FOLLOWED: &str =
 
 /// The refusal when the transcript itself is on a network location with no link on its way: a mapped network drive,
 /// or a network mount inside a WSL distro (ruling 3 of issuecomment-7624903659 on #437).
-const ON_NETWORK: &str = "Marshell won't open this conversation: its file is on a network location.";
+pub(super) const ON_NETWORK: &str = "Marshell won't open this conversation: its file is on a network location.";
 
 /// The refusal when a folder or file on the way to the transcript couldn't be read, twice, and nothing says it is a
 /// link (the owner's ruling 1 of 2026-12-11 on #437).
 const FOLDER_UNREAD: &str = "Marshell won't open this conversation: a folder on the way to its file couldn't be read.";
 
 /// The sentence a Resume, Restart or "Open in system terminal" refuses with when the file guard refuses the
-/// transcript's path, by why it refused (ruling 43 on #437). A Linux link that is still one here is one whose distro
-/// Marshell may not ask, so it is a link it can't follow.
-fn linked_conversation(why: &super::files::LinkRefusal) -> &'static str {
+/// transcript's path, by why it refused (ruling 43 on #437), History's included (#440). A Linux link that is still one
+/// here is one whose distro Marshell may not ask, so it is a link it can't follow.
+pub(super) fn linked_conversation(why: &super::files::LinkRefusal) -> &'static str {
     use super::files::LinkRefusal;
     match why {
         LinkRefusal::Network => LINK_TO_NETWORK,
@@ -1650,7 +1650,7 @@ impl Ask {
 
 /// The sentence a click is refused with when `distro`, by the name WSL lists it under, didn't answer within
 /// `CLICK_WAIT` (ruling 2 of issuecomment-7630560519 on #437).
-fn distro_late(distro: &str) -> String {
+pub(super) fn distro_late(distro: &str) -> String {
     format!("Marshell won't open this conversation: {distro} didn't answer in time. Try again.")
 }
 
@@ -1734,19 +1734,7 @@ pub(super) fn resume_session(st: &AppState, ask: Ask, tab: &str, agent: Option<&
     // shown command while the distro is stopped), nothing on the share is read, not even whether the file is there, and
     // the conversation is taken as there: the command shown is the by-id one Resume will run, and Resume's own check
     // refuses at the click if the path then fails.
-    use crate::history::follow::{Caller, Unfollowed};
-    // Listed within the time the check has left (#437's follow-up round).
-    let runs = |distro: &str, by: std::time::Instant| {
-        st.running_until(by)
-            .iter()
-            .any(|name| name.eq_ignore_ascii_case(distro))
-    };
-    // While WSL's installed list is unknown, a click asks the distro directly; what only shows the command asks
-    // nothing and shows the by-id command, as for a stopped distro (#437's follow-up round).
-    let caller = match ask {
-        Ask::Distro => Caller::Click,
-        Ask::IfRunning => Caller::Quiet(&runs),
-    };
+    use crate::history::follow::Unfollowed;
     let path = std::path::Path::new(&meta.transcript_path);
     // A file the bar may not read (a WSL distro's): what a click found of it is kept for the tab's next bar, which shows
     // the true plan from it without asking the distro (the owner's rulings 33 and 41 on #410). A distro that answered
@@ -1762,9 +1750,7 @@ pub(super) fn resume_session(st: &AppState, ask: Ask, tab: &str, agent: Option<&
         keep(Some(ClickFound::Refused(sentence.to_string())));
         Err(sentence.to_string())
     };
-    // One deadline for every question this check asks: a click waits `CLICK_WAIT` in all, not per question.
-    let deadline = std::time::Instant::now() + ask.wait();
-    let present = match crate::history::follow::follow(path, &st.links(), deadline, caller) {
+    let present = match follow_transcript(st, ask, path) {
         Ok(transcript) => transcript.is_file(),
         Err(Unfollowed::Refused(why)) => return refuse(linked_conversation(&why)),
         Err(Unfollowed::OnNetwork) => return refuse(ON_NETWORK),
@@ -1797,6 +1783,31 @@ pub(super) fn resume_session(st: &AppState, ask: Ask, tab: &str, agent: Option<&
     } else {
         Ok(Resume::Fresh)
     }
+}
+
+/// The path the hook-reported transcript `path` leads to, as `follow::follow` checks it for `ask`, or why it stopped
+/// short: the tab's Resume and History's Resume, Fork, "Open in system terminal" and resume command all check it this
+/// way (#440). A click asks the distro, and while WSL's installed list is unknown asks it directly; what only shows the
+/// command asks only a distro listed as running right before each read and question, within the time the check has
+/// left, and nothing while the list is unknown (#437's follow-up round). Blocking.
+pub(super) fn follow_transcript(
+    st: &AppState,
+    ask: Ask,
+    path: &std::path::Path,
+) -> Result<std::path::PathBuf, crate::history::follow::Unfollowed> {
+    use crate::history::follow::Caller;
+    let runs = |distro: &str, by: std::time::Instant| {
+        st.running_until(by)
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(distro))
+    };
+    let caller = match ask {
+        Ask::Distro => Caller::Click,
+        Ask::IfRunning => Caller::Quiet(&runs),
+    };
+    // One deadline for every question this check asks: a click waits `CLICK_WAIT` in all, not per question.
+    let deadline = std::time::Instant::now() + ask.wait();
+    crate::history::follow::follow(path, &st.links(), deadline, caller)
 }
 
 /// `resume_session` on a blocking thread: it reads the index, the sidecar and the transcript's file entry, which

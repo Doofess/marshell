@@ -1568,13 +1568,23 @@ pub(super) fn project_root(row: &SessionInfo, place: &Place) -> Option<Root> {
     project_root_with(row, place, &installed_distros)
 }
 
-/// `project_root` with the installed distros from `installed`.
-fn project_root_with(row: &SessionInfo, place: &Place, installed: Installed) -> Option<Root> {
+/// The folder `project_root` roots `place` at, and whether it is a checkout: the checkout holding the place's folder,
+/// or the folder itself. It reads only that folder and the folders above it, with the distros from `installed`, and
+/// never the launch folder: what a background reader may read (`current_project`, #524).
+pub(super) fn tree_root_with(place: &Place, installed: Installed) -> Option<(PathBuf, bool)> {
     let dir = first_folder_with([place.dir()?.to_path_buf()], installed)?;
     let Some(checkout) = checkout_above(&dir) else {
-        return Some(Root::Plain(dir));
+        return Some((dir, false));
     };
-    let root = first_folder_with([checkout], installed)?;
+    Some((first_folder_with([checkout], installed)?, true))
+}
+
+/// `project_root` with the installed distros from `installed`.
+fn project_root_with(row: &SessionInfo, place: &Place, installed: Installed) -> Option<Root> {
+    let (root, checkout) = tree_root_with(place, installed)?;
+    if !checkout {
+        return Some(Root::Plain(root));
+    }
     let launched_here = checkout_of(row)
         .is_some_and(|launch| crate::projects::same_path(&launch.to_string_lossy(), &root.to_string_lossy()));
     Some(if launched_here {
@@ -1633,6 +1643,7 @@ mod tests {
             current_dir: None,
             ssh: None,
             project: text,
+            current_project: None,
             subfolder: String::new(),
             mode: None,
             state: SessionState::Running,
