@@ -2430,6 +2430,8 @@ pub enum TypedRefusalKind {
     Folder,
     /// The plan the Resume bar showed is not the line the click worked out: the bar is stale.
     Changed,
+    /// Marshell failed before any key went, so nothing was typed.
+    Failed,
     /// Marshell's core isn't running.
     CoreDown,
 }

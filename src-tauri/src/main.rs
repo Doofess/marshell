@@ -953,6 +953,23 @@ mod tests {
         assert!(!code.contains("tauri_plugin_opener::init()"));
     }
 
+    /// #443, review round 2, Minor: the window's typed Resume holds the click to the plan its bar showed, through
+    /// `resume_live_shown`, which takes the plan itself. `resume_live` takes it as an `Option` and stays public for the
+    /// core's tests, so a call to it here would pass every other test with the plan check left out.
+    #[test]
+    fn the_typed_resume_hands_the_core_the_plan_the_bar_showed() {
+        // The code above this module, without its whitespace: rustfmt decides the line breaks.
+        let code = include_str!("main.rs").split("#[cfg(test)]").next().unwrap();
+        let code: String = code.split_whitespace().collect();
+        let body = code
+            .split("asyncfntype_resume_with(")
+            .nth(1)
+            .and_then(|rest| rest.split("#[tauri::command]").next())
+            .expect("type_resume_with");
+        assert!(body.contains(".resume_live_shown(tab_id,shown)"), "{body}");
+        assert!(!body.contains(".resume_live("), "{body}");
+    }
+
     /// A window saved while it still had the system frame must not get it back: the config decides the frame.
     #[test]
     fn saved_window_state_leaves_the_frame_to_the_config() {

@@ -122,6 +122,9 @@ pub enum Refusal {
     Folder(String),
     /// The line worked out at the click differs from the plan the Resume bar showed (#410, the owner's ruling 22).
     PlanChanged,
+    /// Marshell's own write failed (a panic) before any key went to the shell, so nothing was typed (#443, review round
+    /// 2). Never noticed: no line went in.
+    Failed,
 }
 
 impl Refusal {
@@ -174,6 +177,7 @@ impl Refusal {
             Refusal::NotLive => "Its harness still runs, or its shell has ended.".into(),
             Refusal::NoCommand(reason) | Refusal::Folder(reason) => reason.clone(),
             Refusal::PlanChanged => super::sessions::PLAN_CHANGED.into(),
+            Refusal::Failed => "Marshell failed before it typed anything, so nothing was typed.".into(),
         }
     }
 
@@ -214,6 +218,7 @@ impl Refusal {
             Refusal::NoCommand(_) => K::NoCommand,
             Refusal::Folder(_) => K::Folder,
             Refusal::PlanChanged => K::Changed,
+            Refusal::Failed => K::Failed,
         };
         TypedRefusal {
             kind,
@@ -232,7 +237,7 @@ impl Refusal {
             InputRefusal::Answer(state) if state == "no-buffer" => Refusal::Typed,
             InputRefusal::Answer(state) => Refusal::NotReady(state),
             InputRefusal::Timeout => Refusal::NoAnswer,
-            InputRefusal::AcceptUnanswered => Refusal::MayHaveRun,
+            InputRefusal::AcceptUnanswered | InputRefusal::Interrupted => Refusal::MayHaveRun,
             InputRefusal::AcceptMoved(_) => Refusal::PromptMoved,
             InputRefusal::Moved => Refusal::NotAtPrompt,
             InputRefusal::Write(_) => Refusal::File,
@@ -463,18 +468,28 @@ fn interactive_ssh(
 /// process list and command lines, and waits for the shell's answers. Resume (b) comes here (`Typist::resume_live`); the
 /// window reaches it only through `Typist`.
 pub(crate) fn type_line(st: &AppState, tab: &str, feature: InputFeature, line: &str) -> Result<(), Refusal> {
-    let on = crate::settings::allows_input(&st.0.settings.lock().unwrap());
-    check_request(on, feature, line)?;
-    let session = st.session(tab).ok_or(Refusal::NoTerminal)?;
-    let registry = st.registry();
-    let row = registry.row(tab);
-    check_tab(
-        session.is_elevated(),
-        row.as_ref(),
-        registry.harness_running(tab) == Some(true),
-        held(st, tab, row.as_ref()),
-    )?;
-    let result = write(st, &session, line);
+    // A panic that reaches here came before any key went (#443, review round 2): from the query key on,
+    // `Session::type_at_prompt` catches its own and answers that the line may have run. So nothing was typed, and the
+    // tab gets no notice.
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| checked_write(st, tab, feature, line)))
+        .unwrap_or_else(|_| {
+            tracing::error!(
+                tab,
+                ?feature,
+                "Marshell's write failed before any key went, so nothing was typed (Allow Marshell to Input)"
+            );
+            Err(Refusal::Failed)
+        });
+    if !matches!(result, Ok(()) | Err(Refusal::MayHaveRun | Refusal::PromptMoved)) {
+        return result;
+    }
+    // The notice before the log line, so nothing after the write can leave a line that ran unnoticed (ADR 0007, "Always
+    // visible"). No window listening is no error: the write is done and logged.
+    let _ = st.0.typed.send(TypedNotice {
+        tab_id: tab.to_string(),
+        feature,
+        line: line.to_string(),
+    });
     match &result {
         Ok(()) => tracing::info!(
             tab,
@@ -496,15 +511,26 @@ pub(crate) fn type_line(st: &AppState, tab: &str, feature: InputFeature, line: &
             "Marshell typed a line; the shell's prompt changed before it answered its accept key, so the line may have \
              run (Allow Marshell to Input)"
         ),
-        Err(_) => return result,
+        Err(_) => {}
     }
-    // No window listening is no error: the write is done and logged.
-    let _ = st.0.typed.send(TypedNotice {
-        tab_id: tab.to_string(),
-        feature,
-        line: line.to_string(),
-    });
     result
+}
+
+/// `type_line`'s checks and its write: the toggle, the allow list and the text, then the tab, then the shell's own
+/// (`write`).
+fn checked_write(st: &AppState, tab: &str, feature: InputFeature, line: &str) -> Result<(), Refusal> {
+    let on = crate::settings::allows_input(&st.0.settings.lock().unwrap());
+    check_request(on, feature, line)?;
+    let session = st.session(tab).ok_or(Refusal::NoTerminal)?;
+    let registry = st.registry();
+    let row = registry.row(tab);
+    check_tab(
+        session.is_elevated(),
+        row.as_ref(),
+        registry.harness_running(tab) == Some(true),
+        held(st, tab, row.as_ref()),
+    )?;
+    write(st, &session, line)
 }
 
 /// The shell's checks and the write, through the shell's input keys (`Session::type_at_prompt`).
@@ -600,9 +626,9 @@ impl Typist {
     }
 }
 
-/// What `type_line` answered on its blocking thread. A thread that ended without answering (a panic) may have sent the
-/// shell's accept key first, so the line may have run: the answer is `MayHaveRun` with its own sentence, never the
-/// panic's text.
+/// What `type_line` answered on its blocking thread. `type_line` answers every panic of its checks and its write itself
+/// (#443, review round 2), so a thread that ended without answering panicked in what follows the write, its log lines,
+/// once a line that may have run was noticed: the answer is `MayHaveRun` with its own sentence, never the panic's text.
 fn joined(result: Result<Result<(), Refusal>, tokio::task::JoinError>) -> Result<(), Refusal> {
     match result {
         Ok(answer) => answer,
@@ -1531,6 +1557,8 @@ mod tests {
             (InputRefusal::NoFile, Refusal::StartedOff),
             (InputRefusal::Write("x".into()), Refusal::File),
             (InputRefusal::TypedSince, Refusal::TypedSince),
+            // #443, review round 2: a write that panicked after its first key may have run the line.
+            (InputRefusal::Interrupted, Refusal::MayHaveRun),
         ];
         // The owner's ruling 2 of 2026-12-12, word for word.
         assert_eq!(
@@ -1802,6 +1830,7 @@ mod tests {
             (Refusal::NoCommand("codex isn't on PATH.".into()), K::NoCommand),
             (Refusal::Folder("Its folder no longer exists: C:/x".into()), K::Folder),
             (Refusal::PlanChanged, K::Changed),
+            (Refusal::Failed, K::Failed),
         ];
         for (refusal, kind) in all {
             let typed = refusal.typed();

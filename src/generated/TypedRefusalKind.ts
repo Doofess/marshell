@@ -4,4 +4,4 @@
  * Why Marshell didn't type a line the window asked for (#443): the gate's refusal, by the name the window branches on.
  * One per refusal of the core's `typing::Refusal`, which `type_resume` hands the window as a `TypedRefusal`.
  */
-export type TypedRefusalKind = "off" | "not_listed" | "text" | "no_terminal" | "elevated" | "paused" | "ended" | "held" | "harness" | "not_at_prompt" | "no_input" | "command_prompt" | "not_yet" | "started_off" | "typed" | "typed_since" | "pending" | "unanswered" | "not_run" | "not_ready" | "no_answer" | "may_have_run" | "prompt_moved" | "file" | "unreadable" | "started" | "ssh" | "starting" | "not_live" | "no_command" | "folder" | "changed" | "core_down";
+export type TypedRefusalKind = "off" | "not_listed" | "text" | "no_terminal" | "elevated" | "paused" | "ended" | "held" | "harness" | "not_at_prompt" | "no_input" | "command_prompt" | "not_yet" | "started_off" | "typed" | "typed_since" | "pending" | "unanswered" | "not_run" | "not_ready" | "no_answer" | "may_have_run" | "prompt_moved" | "file" | "unreadable" | "started" | "ssh" | "starting" | "not_live" | "no_command" | "folder" | "changed" | "failed" | "core_down";

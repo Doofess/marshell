@@ -60,6 +60,9 @@ pub enum InputRefusal {
     /// The person typed into the tab since the shell's last attested prompt (the owner's ruling 2 of 2026-12-12): a key
     /// the shell can't report (a lone Esc, Ctrl+V, an open search) may be half-read. No key went.
     TypedSince,
+    /// The write panicked once its first key had gone (#443): what the shell did with Marshell's keys can't be told, so
+    /// the line may have run. The offer is spent as by a line that ran, and no further key of Marshell's followed.
+    Interrupted,
 }
 
 /// Why an earlier write spent the prompt's offer of the input keys (`InputRefusal::Spent`).
@@ -74,6 +77,16 @@ pub enum Spent {
     /// followed), or refused the accept key and took the line out itself. No next prompt comes on its own, and after
     /// the abort key the shell's seq isn't known (review round 2, Minor 2).
     NotRun,
+}
+
+/// Where a test makes the guarded write panic (`Session::fail_typing_for_tests`), once: never set outside a test.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TypingFault {
+    /// As the write starts, before any key goes.
+    BeforeKeys,
+    /// Once the accept key went, before its answer is waited for.
+    AfterAccept,
 }
 
 /// Where the person's typing stopped, read over every write they sent (#513): inside a key whose bytes aren't all there
