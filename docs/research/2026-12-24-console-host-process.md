@@ -14,7 +14,7 @@
 2. **Yes. With bit 0 clear the pid is the creating process's**, the one that called `CreateProcess`. It is usually the recorded parent but not always. It holds for every process until it has joined a console, and for good in a process that never joins one, such as an ordinary GUI program. The builder's claim is right, with "creator" for "parent".
 3. No difference was found in the sources, but the behaviour below was **probed on build 26300 only**; no Windows 10 machine was probed. Structure dumps show one slot for "creator or console host" by name in Windows 8 (6.2), called `OwnerProcessId` from 8.1 on, and code written for Windows 8 and later reads bit 0 as "console, not creator".
 
-For `console_host`: no process was seen sharing a console that honouring bit 0 would miss. **A GUI-subsystem program that attaches to the tab's console was not tested.**
+For `console_host`: no process was seen sharing a console that honouring bit 0 would miss, a GUI-subsystem program after `AttachConsole` included (third probe, below).
 
 | Process | Value | `value & ~3` |
 |---|---|---|
@@ -27,7 +27,7 @@ For `console_host`: no process was seen sharing a console that honouring bit 0 w
 
 The values of the ConPTY child's own host and of the running OpenConsole hosts were not captured.
 
-A GUI program that calls `AttachConsole` or `AllocConsole` should read `host | 1`; this was **not probed** and no running GUI process showed it.
+A GUI program that calls `AttachConsole` reads `host | 1`, and `0x1` after `FreeConsole` (third probe). `AllocConsole` from a GUI program was not probed.
 
 ## Findings
 
@@ -91,6 +91,25 @@ A later pass read image subsystems by full path (a different snapshot): 64 conso
 - With bit 0 clear, the masked pid was the recorded parent, or an `svchost.exe` in packaged or brokered apps.
 - Some GUI processes' masked pid named **no running process** (`AdobeCollabSync.exe`, `chrome.exe`, `explorer.exe`, `iCUE.exe` had at least one each). Windows can give that number to a new process, a console host included.
 
+### Third probe: a program that attaches to another console
+
+**this PC** (build 10.0.26300, 2026-12-24). Two programs built by the probe with `Add-Type` from one source: a Windows-subsystem one (PE subsystem 2) and a console one (3). The target console was a hidden `cmd /c ping` the probe started. Its `cmd` read `0x9039`, the pid of its conhost (36920) `| 1`; that conhost read `0x87ee`, the `cmd`'s pid `| 2`. Each row was read about half a second after the program logged the step, and `GetConsoleProcessList` in the program confirmed whether it was on the console.
+
+| Program | Step | Value | Reads as | On the console |
+|---|---|---|---|---|
+| GUI, started by the probe (pid 39276) | before the attach | `0x996c` | creator \| 0 | no |
+| | after `AttachConsole(cmd pid)` | `0x9039` | target host \| 1 | yes, 3 processes |
+| | after `FreeConsole` | `0x1` | no console | no |
+| console, `CREATE_NO_WINDOW` | at start | `0x824d` | own host \| 1 | its own |
+| | after `FreeConsole` | `0x1` | no console | not read |
+| | after `AttachConsole(cmd pid)` | `0x9039` | target host \| 1 | yes, 3 processes |
+| | after `FreeConsole` | `0x1` | no console | no |
+| GUI, started by a hidden `cmd` (pid 34252, value `0x8a21`) | before the attach | `0x85cc` | creator \| 0 | no |
+| | after `AttachConsole(ATTACH_PARENT_PROCESS)` | `0x8a21` | that `cmd`'s host \| 1 | yes, 2 processes |
+| | after `FreeConsole` | `0x1` | no console | no |
+
+The `cmd`'s value did not change when a program attached. **For the fail-closed property: a GUI program that attaches with `AttachConsole` gets `host | 1` like a console program, so honouring bit 0 still counts it.**
+
 ### The builder's case
 
 Its log (`loopB-3-3.log`) shows host 24828 and an `AdobeCollabSync.exe` whose recorded parent is also 24828, counted as sharing the console. The log has no raw value, so its flag bits are not on record. The case is consistent with the findings: a GUI program's value is its creator's pid with bit 0 clear, the creator had exited, and the new console host got that pid. The reuse itself was not reproduced here.
@@ -108,13 +127,13 @@ Today `console_host` returns the creator's pid as a host for every GUI program a
 - A process can set its own value ("`NtCurrentProcess` only"), so it is no guard against a hostile program of the same user; ADR 0007 already leaves that open.
 - A process that can't be opened is not counted (143 of 320 here).
 
-The one thing not settled by evidence: that a **GUI** program's `AttachConsole` writes bit 0 as a console program's does. If it wrote the host's pid with bit 0 clear, honouring the bit would miss it, where today's code counts it. No source or observation suggests that; it was not tested, since the probe was limited to `cmd` and `ping` children. A test with a small GUI-subsystem program that attaches to a test console would settle it.
+A **GUI** program's `AttachConsole` writes bit 0 as a console program's does (third probe), so it is counted with the condition above.
 
 **What follows from returning `None` more often.** If the tab's shell has not joined yet, `others_on_console` is `None` and the write is refused (`typing.rs`), where today the shell's creator is taken for its host. `same_console` is `None`, which `on_tabs_console` already handles. Inference, not tested: the wait in `console_host_tells_a_process_on_another_console` for `console_host(ping).is_some()` can pass today before `ping` has joined, and would wait for the join with the condition above.
 
 ## Unknown
 
 - What bit 1 means, and why GUI processes differ in it.
-- A GUI program's value after `AttachConsole` or `AllocConsole`.
+- A GUI program's value after `AllocConsole` (a console of its own, not the tab's).
 - Windows 10, and Windows 11 builds other than 26300: the same field is documented, the behaviour was not probed.
 - The kernel or `kernelbase` code that writes the value, and whether a gap exists between join and write.
