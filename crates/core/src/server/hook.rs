@@ -4040,6 +4040,30 @@ mod tests {
         }
     }
 
+    /// A conversation imported before its tab reported it keeps its directory as the distro names it, and a profile of
+    /// another shell since then copies no line for that one, as before #547: PowerShell has no `/home/u`.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn an_imported_directory_gets_no_line_in_another_shell() {
+        let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let st = bare_wsl(home.path(), || Some(A.into()), || Some(A.into()));
+        let tab = start_claude(&st, "wsl", work.path()).await;
+        imports(&st, work.path(), "s1").await;
+        reports(&st, &tab, None, work.path(), "s1", "/home/u").await;
+        let in_wsl = copied(&st, &tab).await;
+        {
+            let mut doc = st.0.profiles.lock().unwrap();
+            doc.profiles[0].family = marshell_protocol::api::ShellFamily::PowerShell;
+            doc.profiles[0].command = vec!["pwsh.exe".into()];
+        }
+        let refused = copied(&st, &tab).await;
+        stop(&st, &tab);
+
+        assert_eq!(in_wsl.0, StatusCode::OK, "{}", in_wsl.1);
+        assert_eq!(refused.0, StatusCode::CONFLICT, "{}", refused.1);
+        assert!(refused.1.contains("isn't a full path"), "{}", refused.1);
+    }
+
     /// #547: Antigravity reports no directory, so a conversation it brings back keeps the one recorded for it. One recorded
     /// in a known distro is no guess, though the tab stands on that distro's share and another conversation's directory is
     /// a guess there.

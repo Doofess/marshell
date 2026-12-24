@@ -152,7 +152,15 @@ fn tab_plan(st: &AppState, info: &SessionInfo, purpose: Purpose, ask: Ask) -> Re
     let resume = resume_session(st, ask, &info.tab_id, Some(&agent))?;
     // The copied line goes to the conversation's own directory, as the history recorder keeps it (#410, the owner's
     // ruling 48), else the launch one.
-    let recorded = super::resume_plan::conversation(st, info, &agent).map(|conversation| folder_of(st, &conversation));
+    let recorded = super::resume_plan::conversation(st, info, &agent).map(|conversation| {
+        // The share of a directory recorded as its distro names it is for the refusals of a guess and of a WSL profile:
+        // another shell's line keeps the directory as recorded.
+        let wsl = || copy_profile(st, Some(&info.profile_id)).is_ok_and(|profile| profile.family == ShellFamily::Wsl);
+        match folder_of(st, &conversation) {
+            (dir, guessed) if guessed || wsl() => (dir, guessed),
+            _ => (conversation.cwd, false),
+        }
+    });
     let launch_dir = recorded.is_none();
     let (cwd, guessed) = recorded.unwrap_or_else(|| (info.cwd.clone(), false));
     Ok(Plan {
