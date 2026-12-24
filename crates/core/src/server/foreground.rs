@@ -14,13 +14,13 @@ use super::AppState;
 use super::shell_panel::{PANEL_GENERATION, take_and_adopt};
 use crate::agents::manifest::Agents;
 use crate::profiles::detect::{agent_in_files, agent_in_for_typing, program_of};
-use crate::pty::{Session, ShellState, image_path, process_argv};
+use crate::pty::{Session, ShellState, image_path, own_start_len, process_argv};
 use crate::registry::{SshWatch, Started};
 use crate::ssh::{SshProcess, first_ssh};
 use crate::watch::{Watch, watch_for, watch_for_argv};
 use marshell_protocol::api::Foreground;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -169,6 +169,12 @@ fn shell_at_prompt(session: &Session) -> bool {
         Some(shell) => trusted_prompt(shell, session.ever_executed()),
         None => at_prompt(session.ever_executed(), session.command_running()),
     }
+}
+
+/// Whether the shell's marks say a command runs: its attested ones where it has them (`Session::shell_state`), else any
+/// (`plain`, `Session::command_running`). A shell that sends no C mark never says so, whatever it runs.
+fn command_runs(shell: Option<ShellState>, plain: bool) -> bool {
+    shell.map_or(plain, |shell| shell == ShellState::Run)
 }
 
 /// What to read of a session at its prompt (`at_prompt`) or not, that shows an `ssh` (read whole until it goes, since a
@@ -497,9 +503,22 @@ fn read(agents: &Agents, session: &Session, is_ssh: &dyn Fn(&str) -> bool, at_pr
     // agent: the script or package it runs, in that process's own words, does.
     // A program's file, read only for a name an install folder tells apart (`agent`).
     let file_at = |at: usize| pids.as_ref()?.get(at).and_then(|(pid, _)| image_path(*pid));
-    let reading = foreground_of(agents, chain.as_deref(), session.command_line(), &mut argv_at, file_at);
-    // A harness in front is the tab's, whatever it runs: its `ssh` is not the tab's.
     let root = session.pid();
+    // The shell's own start is no program in front of it (#538). Only while its marks say no command runs: in one, the
+    // chain is read whole, as it was, since it may be all there is to show (a WSL tab's Linux program and a Cygwin one in
+    // Git Bash are not in it, and bash reports no command line).
+    let idle_shell = root
+        .filter(|_| !command_runs(session.shell_state(), session.command_running()))
+        .and_then(image_path);
+    let reading = foreground_past_own_start(
+        agents,
+        idle_shell.as_deref(),
+        chain.as_deref(),
+        session.command_line(),
+        &mut argv_at,
+        file_at,
+    );
+    // A harness in front is the tab's, whatever it runs: its `ssh` is not the tab's.
     // The tab's own program is on its console by definition; any other is asked.
     let on_tabs = |pid: u32| match root {
         Some(root) if root != pid => on_tabs_console(crate::pty::same_console(root, pid), at_prompt),
@@ -594,6 +613,29 @@ fn watch_of_reading(argv: Option<&[String]>, chain: Option<&[String]>) -> Option
             Some(watch_for(&chain.join(" ")))
         }
     }
+}
+
+/// `foreground_of`, past the shell's own start (`own_start_len`) where `idle_shell` gives the program file of a shell
+/// whose marks say no command runs. `None` reads the chain whole.
+fn foreground_past_own_start(
+    agents: &Agents,
+    idle_shell: Option<&Path>,
+    chain: Option<&[String]>,
+    command_line: Option<String>,
+    mut argv: impl FnMut(usize) -> Option<Vec<String>>,
+    file: impl Fn(usize) -> Option<PathBuf>,
+) -> Option<Option<Foreground>> {
+    let own = match (idle_shell, chain) {
+        (Some(shell), Some(chain)) => own_start_len(shell, chain, &file, &mut argv),
+        _ => 0,
+    };
+    foreground_of(
+        agents,
+        chain.map(|chain| &chain[own..]),
+        command_line,
+        |at| argv(at + own),
+        |at| file(at + own),
+    )
 }
 
 /// What the chain (outermost first) and the reported command line say the shell is running. Only the chain's processes
@@ -1076,6 +1118,104 @@ mod tests {
                 assert_eq!(fg.agent, None, "{line}");
             }
         }
+    }
+
+    /// The program `foreground_past_own_start` names for a chain of program files, outermost first, in a shell that runs
+    /// `shell`, and the words of its first process.
+    fn front(shell: Option<&str>, files: &[&str], first: &str) -> Option<String> {
+        let chain: Vec<String> = files.iter().map(|f| crate::profiles::detect::program_name(f)).collect();
+        foreground_past_own_start(
+            &Agents::shipped(),
+            shell.map(Path::new),
+            Some(chain.as_slice()),
+            None,
+            |at| (at == 0).then(|| first.split(' ').map(String::from).collect()),
+            |at| files.get(at).map(PathBuf::from),
+        )
+        .unwrap()
+        .map(|f| f.program)
+    }
+
+    /// #538: a WSL tab's Windows processes. `C:\Windows\System32\wsl.exe` only starts the installed `wsl.exe` (read on
+    /// WSL 3.0.5), which starts a `wslhost.exe` for the shell's Windows programs with every tab. Neither is a program the
+    /// shell runs. A Windows program it does run is a later child of the installed `wsl.exe`, and is named. A `wsl.exe`
+    /// the person runs from inside, always Windows's own, is one too.
+    #[test]
+    fn a_wsl_shell_at_its_prompt_has_no_foreground() {
+        const WINDOWS: &str = r"C:\Windows\System32\wsl.exe";
+        const INSTALLED: &str = r"C:\Program Files\WSL\wsl.exe";
+        const HOST: &str = r"C:\Program Files\WSL\wslhost.exe";
+        const INBOX_HOST: &str = r"C:\Windows\System32\lxss\wslhost.exe";
+        const PROGRAM: &str = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe";
+        for (shell, files, program) in [
+            (WINDOWS, vec![INSTALLED, HOST], None),
+            (WINDOWS, vec![INSTALLED], None),
+            (r"c:\windows\system32\WSL.EXE", vec![INSTALLED, HOST], None),
+            (INSTALLED, vec![HOST], None),
+            (WINDOWS, vec![INBOX_HOST], None),
+            (WINDOWS, vec![INSTALLED, PROGRAM], Some("powershell")),
+            (INSTALLED, vec![PROGRAM], Some("powershell")),
+            (INSTALLED, vec![WINDOWS], Some("wsl")),
+            (WINDOWS, vec![INSTALLED, WINDOWS], Some("wsl")),
+            // Another shell that runs `wsl`: what it started, shown as before.
+            (PROGRAM, vec![WINDOWS, INSTALLED, HOST], Some("wslhost")),
+        ] {
+            assert_eq!(
+                front(Some(shell), &files, "wsl.exe").as_deref(),
+                program,
+                "{shell}: {files:?}"
+            );
+        }
+        // While its marks say a command runs, the chain is read whole, as before.
+        assert_eq!(front(None, &[INSTALLED, HOST], "wsl.exe").as_deref(), Some("wslhost"));
+    }
+
+    /// #538: which of the `bash`s under Git Bash's launcher are its own start, by place, folder and words, never by name.
+    /// Every other one, and every program, is named.
+    #[test]
+    fn git_bashs_own_start_is_no_foreground_and_another_bash_is() {
+        const BIN: &str = r"C:\Program Files\Git\bin\bash.exe";
+        const USR: &str = r"C:\Program Files\Git\usr\bin\bash.exe";
+        const OTHER: &str = r"D:\other\Git\usr\bin\bash.exe";
+        const PROGRAM: &str = r"C:\tools\vim.exe";
+        let (plain, line) = ("bash --init-file marshell.bash -i", "bash -l -c claude;exec");
+        for (shell, files, first, program) in [
+            (BIN, vec![USR], plain, None),
+            (BIN, vec![USR, PROGRAM], plain, Some("vim")),
+            // A Git Bash the person started in a plain tab, and one started in the shell a harness left.
+            (BIN, vec![USR, BIN, USR], plain, Some("bash")),
+            (BIN, vec![USR, BIN, USR], line, None),
+            (BIN, vec![USR, BIN], line, None),
+            (BIN, vec![USR, BIN, USR, PROGRAM], line, Some("vim")),
+            (BIN, vec![USR, BIN, USR, BIN, USR], line, Some("bash")),
+            (BIN, vec![USR, PROGRAM], line, Some("vim")),
+            // Another install's, and a bash that isn't Git Bash's launcher.
+            (BIN, vec![OTHER], plain, Some("bash")),
+            (BIN, vec![USR, OTHER], line, Some("bash")),
+            (USR, vec![USR], plain, Some("bash")),
+        ] {
+            assert_eq!(
+                front(Some(shell), &files, first).as_deref(),
+                program,
+                "{files:?}, {first}"
+            );
+        }
+        assert_eq!(
+            front(None, &[USR], plain).as_deref(),
+            Some("bash"),
+            "while a command runs"
+        );
+    }
+
+    /// #538: a shell that sends no Executed mark never counts as running a command, so its own start is left out while a
+    /// program runs in it too (#478's shell). Plain marks count only where the shell attests none.
+    #[test]
+    fn only_a_shells_own_marks_say_a_command_runs() {
+        assert!(command_runs(Some(ShellState::Run), false));
+        assert!(!command_runs(Some(ShellState::Prompt), true));
+        assert!(!command_runs(Some(ShellState::Unknown), true));
+        assert!(command_runs(None, true));
+        assert!(!command_runs(None, false));
     }
 
     /// What the shell started is the chain's first program, whatever runs below it; a chain that couldn't be read is

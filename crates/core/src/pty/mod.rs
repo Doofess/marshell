@@ -14,11 +14,11 @@ pub use buffer::{FLUSH_BYTES, MAX_UNACKED, SCROLLBACK_BYTES};
 pub use freeze::FreezeError;
 pub use input::{InputRefusal, Spent, TypingFault};
 pub use osc133::{Mark, RemoteReport, RemoteSource, ShellState};
-pub(crate) use session::force_kill_tree;
 pub use session::{
     Classifier, HOST_TERMINAL_MARKERS, MarkCallback, OwnStart, PromptReading, PtyParts, Pull, Session, ShellTree,
     SpawnNonce, SpawnSpec, TreeProcess,
 };
+pub(crate) use session::{force_kill_tree, own_start_len};
 
 /// `root` and every process it started, for reading their memory and CPU. `None` where the platform has no way to
 /// list them or `root` is gone.
