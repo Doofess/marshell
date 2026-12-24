@@ -7,6 +7,8 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use marshell_core::outside::ConsoleProbe;
 use marshell_core::server::{AppState, router};
+#[cfg(windows)]
+use marshell_protocol::api::{LayoutDoc, SavedTab};
 use marshell_protocol::api::{Profile, ShellFamily};
 use serde_json::{Value, json};
 use std::ffi::OsStr;
@@ -1004,6 +1006,135 @@ async fn an_own_agents_conversation_is_copied_and_opened_as_the_own_agent() {
     assert!(argv.contains(&format!("codex resume -C '{dir}' cdx-o")), "{argv}");
 }
 
+/// A WSL profile of `distro` (`-d` names it): its program is the fake agent, so nothing asks or starts a real distro.
+#[cfg(windows)]
+fn wsl_profile(distro: &str) -> Profile {
+    let mut wsl = sleeper();
+    wsl.id = format!("wsl-{distro}");
+    wsl.name = distro.into();
+    wsl.command.extend(["-d".to_string(), distro.to_string()]);
+    wsl.family = ShellFamily::Wsl;
+    wsl
+}
+
+/// `C:\a\b` as a distro names it: `/mnt/c/a/b`.
+#[cfg(windows)]
+fn on_mnt(windows: &Path) -> String {
+    let text = windows.display().to_string();
+    let (drive, rest) = text.split_once(':').unwrap();
+    format!("/mnt/{}{}", drive.to_lowercase(), rest.replace('\\', "/"))
+}
+
+/// Indexes the Codex conversation `id` that ran in `distro` (its sidecar names it), in `cwd`, as the own agent `own` (its
+/// id and name) or as plain Codex. Its rollout is in `work`, and Marshell no longer has its tab.
+#[cfg(windows)]
+fn record_in_distro(
+    st: &AppState,
+    home: &Path,
+    work: &Path,
+    distro: &str,
+    id: &str,
+    own: Option<(&str, &str)>,
+    cwd: &str,
+) {
+    let rollout = work.join(format!("rollout-2026-01-01T00-00-00-{id}.jsonl"));
+    std::fs::write(&rollout, "{}\n").unwrap();
+    let body = json!({
+        "hook_event_name": "SessionStart",
+        "session_id": id,
+        "transcript_path": rollout.to_string_lossy(),
+        "cwd": cwd,
+    });
+    let own = own.map(|(id, name)| marshell_protocol::history::OwnAgentRef {
+        id: id.into(),
+        name: name.into(),
+    });
+    st.history()
+        .note_event_as("codex", id, None, &body, 1, None, own.as_ref());
+    let mut meta = st.history().latest_for_tab(id).unwrap();
+    meta.distro = Some(distro.into());
+    marshell_core::history::archive::write_meta(home, &meta).unwrap();
+}
+
+/// #530: the WSL conversation of a plain harness, and of an own agent that no longer exists, is copied and opened in its
+/// distro's profile, where History's Resume starts it: the harness here is installed only in the distro, which holds the
+/// conversation. The sentence that says Codex opens it in the own agent's place is then true of both.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_harnesss_wsl_conversation_is_copied_and_opened_in_its_distros_profile() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    // No harness is on this PC's PATH.
+    let st = state_with(home.path(), vec![sleeper(), wsl_profile("Ubuntu")]).with_agent_path(|_| None);
+    let app = router(st.clone());
+    let linux = on_mnt(work.path());
+    let windows = work.path().display().to_string();
+
+    for (id, own) in [("cdx-p", None), ("cdx-g", Some(("gone", "Gone")))] {
+        record_in_distro(&st, home.path(), work.path(), "Ubuntu", id, own, &windows);
+        let note =
+            |what: &str| own.map(|_| format!("Gone no longer exists, so {what} opens this conversation in Codex."));
+
+        let (status, copied) = get(&app, &format!("/v1/history/codex/{id}/resume-command")).await;
+        assert_eq!(status, StatusCode::OK, "{id}: {copied}");
+        let command = copied["command"].as_str().unwrap_or_default();
+        assert!(
+            command.starts_with(&format!("cd '{linux}' && codex resume -C ")),
+            "{id}: {command}"
+        );
+        assert!(command.ends_with(&format!(" {id}")), "{command}");
+        assert!(!command.contains(&windows), "{command}");
+        assert_eq!(copied["note"].as_str(), note("the copied command").as_deref(), "{id}");
+
+        let (status, opened) = post(&app, &format!("/v1/history/codex/{id}/open-outside")).await;
+        let expected = if own.is_some() {
+            StatusCode::OK
+        } else {
+            StatusCode::NO_CONTENT
+        };
+        assert_eq!(status, expected, "{id}: {opened}");
+        assert_eq!(
+            opened["note"].as_str(),
+            note("Open in system terminal").as_deref(),
+            "{id}"
+        );
+        let argv = std::fs::read_to_string(work.path().join("opened.txt")).unwrap();
+        assert!(argv.contains("-d\nUbuntu\n"), "{id}: {argv}");
+        assert!(argv.contains("codex resume -C "), "{id}: {argv}");
+        assert!(argv.contains(&linux), "{id}: {argv}");
+        forget_opened(work.path());
+    }
+}
+
+/// #530: with no profile for the distro, both refuse with the sentence History's Resume refuses with. Another distro's
+/// profile, and the default one, never stand in for it: neither holds the conversation.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_wsl_conversation_without_its_distros_profile_is_neither_copied_nor_opened() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let st = state_with(home.path(), vec![sleeper(), wsl_profile("Debian")]);
+    let app = router(st.clone());
+    let windows = work.path().display().to_string();
+
+    for (id, own) in [
+        ("cdx-p", None),
+        ("cdx-o", Some(("my-codex", "My Codex"))),
+        ("cdx-g", Some(("gone", "Gone"))),
+    ] {
+        record_in_distro(&st, home.path(), work.path(), "Fedora", id, own, &windows);
+        let conversation = format!("/v1/history/codex/{id}");
+        let copied = get(&app, &format!("{conversation}/resume-command")).await;
+        let opened_outside = post(&app, &format!("{conversation}/open-outside")).await;
+        let resumed = post_json(&app, &format!("{conversation}/resume"), resume_body()).await;
+        for (button, (status, body)) in [("Copy", copied), ("Open", opened_outside), ("Resume", resumed)] {
+            assert_eq!(status, StatusCode::CONFLICT, "{id} {button}: {body}");
+            assert_eq!(reason(&body), "No WSL profile for Fedora.", "{id} {button}");
+        }
+        assert!(!opened(work.path()), "{id}: no console opened");
+    }
+}
+
 /// Review round 2 on #526: the conversation of an own agent that ran in a WSL distro is copied and opened in that distro's
 /// profile, where History's Resume starts it, so an own agent installed only in the distro is not "not installed". The
 /// copied line goes to the folder as the distro names it.
@@ -1012,45 +1143,20 @@ async fn an_own_agents_conversation_is_copied_and_opened_as_the_own_agent() {
 async fn an_own_agents_wsl_conversation_is_copied_and_opened_in_its_distros_profile() {
     let home = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
-    // `-d` makes it Ubuntu's profile; the program is the fake agent, and the console only records what it would run.
-    let mut wsl = sleeper();
-    wsl.id = "wsl-ubuntu".into();
-    wsl.name = "Ubuntu".into();
-    wsl.command.extend(["-d".to_string(), "Ubuntu".to_string()]);
-    wsl.family = ShellFamily::Wsl;
-    let st = state_with(home.path(), vec![sleeper(), wsl])
+    let st = state_with(home.path(), vec![sleeper(), wsl_profile("Ubuntu")])
         .with_agent_path(|command| (command != "codex-own").then(|| PathBuf::from(command)));
     let app = router(st.clone());
 
-    // A conversation of the own agent `own` that ran in Ubuntu: its distro is in its sidecar.
-    let record = |id: &str, own: &str, name: &str, cwd: &str| {
-        let rollout = work.path().join(format!("rollout-2026-01-01T00-00-00-{id}.jsonl"));
-        std::fs::write(&rollout, "{}\n").unwrap();
-        let body = json!({
-            "hook_event_name": "SessionStart",
-            "session_id": id,
-            "transcript_path": rollout.to_string_lossy(),
-            "cwd": cwd,
-        });
-        let own = marshell_protocol::history::OwnAgentRef {
-            id: own.into(),
-            name: name.into(),
-        };
-        st.history()
-            .note_event_as("codex", id, None, &body, 1, None, Some(&own));
-        let mut meta = st.history().latest_for_tab(id).unwrap();
-        meta.distro = Some("Ubuntu".into());
-        marshell_core::history::archive::write_meta(home.path(), &meta).unwrap();
+    let record = |id: &str, cwd: &str| {
+        let own = Some(("my-codex", "My Codex"));
+        record_in_distro(&st, home.path(), work.path(), "Ubuntu", id, own, cwd);
     };
-    let windows = work.path().display().to_string();
-    record("cdx-w", "my-codex", "My Codex", &windows);
+    record("cdx-w", &work.path().display().to_string());
 
     let (status, copied) = get(&app, "/v1/history/codex/cdx-w/resume-command").await;
     assert_eq!(status, StatusCode::OK, "{copied}");
     let command = copied["command"].as_str().unwrap_or_default();
-    // `C:\a\b` is `/mnt/c/a/b` in the distro.
-    let (drive, rest) = windows.split_once(':').unwrap();
-    let linux = format!("/mnt/{}{}", drive.to_lowercase(), rest.replace('\\', "/"));
+    let linux = on_mnt(work.path());
     assert!(
         command.starts_with(&format!("cd '{linux}' && codex-own resume -C ")),
         "{command}"
@@ -1068,29 +1174,89 @@ async fn an_own_agents_wsl_conversation_is_copied_and_opened_in_its_distros_prof
 
     // A folder of the distro's own is recorded as its share, and the copied line names it as the distro does. Only copied:
     // opening it would ask WSL.
-    record(
-        "cdx-s",
-        "my-codex",
-        "My Codex",
-        r"\\wsl.localhost\Ubuntu\home\u\my proj",
-    );
+    record("cdx-s", r"\\wsl.localhost\Ubuntu\home\u\my proj");
     let (status, copied) = get(&app, "/v1/history/codex/cdx-s/resume-command").await;
     assert_eq!(status, StatusCode::OK, "{copied}");
     assert_eq!(
         copied["command"],
         "cd '/home/u/my proj' && codex-own resume -C '/home/u/my proj' cdx-s"
     );
+}
 
-    // An own agent that no longer exists starts as its harness, in the default profile as any conversation of it does.
-    record("cdx-g", "gone", "Gone", &windows);
-    let (status, copied) = get(&app, "/v1/history/codex/cdx-g/resume-command").await;
-    assert_eq!(status, StatusCode::OK, "{copied}");
-    let command = copied["command"].as_str().unwrap_or_default();
-    assert!(command.contains(&windows) && !command.contains(&linux), "{command}");
-    assert_eq!(
-        copied["note"],
-        "Gone no longer exists, so the copied command opens this conversation in Codex."
-    );
+/// #530: the line copied from a WSL tab goes to its directory as the distro names it, whichever way the conversation is
+/// picked up: a Windows folder is under `/mnt`, and one on the distro's share, in any spelling the file guard reads as
+/// one, is the distro's own. A directory the distro can't name keeps its Windows text, so the `cd` fails and nothing
+/// starts in a folder of the same name in the wrong distro. The tabs are saved ones: copying starts nothing, and reads
+/// nothing in their directories.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_wsl_tabs_copied_line_goes_to_its_directory_as_the_distro_names_it() {
+    const DISTRO: &str = "NoSuchDistro6k";
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let mut default_distro = wsl_profile(DISTRO);
+    default_distro.id = "wsl-default".into();
+    // A bare `wsl.exe`: it names no distro.
+    default_distro.command = sleeper().command;
+    let named = wsl_profile(DISTRO);
+    let on_drive = (work.path().display().to_string(), on_mnt(work.path()));
+    let cases = [
+        (&named, on_drive.0.as_str(), on_drive.1.as_str()),
+        (
+            &named,
+            r"\\wsl.localhost\NoSuchDistro6k\home\u\my proj",
+            "/home/u/my proj",
+        ),
+        (&named, r"\\wsl$\nosuchdistro6k\home\u", "/home/u"),
+        (&named, r"\/wsl.localhost/NoSuchDistro6k/home/u", "/home/u"),
+        (&default_distro, r"\\wsl.localhost\NoSuchDistro6k\home\u", "/home/u"),
+        (
+            &named,
+            r"\\wsl.localhost\NoSuchDistro7k\home\u",
+            r"\\wsl.localhost\NoSuchDistro7k\home\u",
+        ),
+    ];
+    let tabs = cases.iter().enumerate().map(|(i, (profile, cwd, _))| SavedTab {
+        tab_id: format!("t{i}"),
+        name: "Claude Code".into(),
+        agent: Some("claude".into()),
+        profile_id: profile.id.clone(),
+        cwd: cwd.to_string(),
+        current_dir: None,
+        mode: None,
+        muted: false,
+        elevated: false,
+        preset: None,
+        harness: None,
+        named: None,
+    });
+    let layout = LayoutDoc {
+        tabs: tabs.collect(),
+        ..Default::default()
+    };
+    marshell_core::layout::save(home.path(), &layout).unwrap();
+    let st = state_with(home.path(), vec![sleeper(), named.clone(), default_distro.clone()]);
+    let app = router(st.clone());
+
+    for (i, (_, cwd, linux)) in cases.iter().enumerate() {
+        let route = format!("/v1/sessions/t{i}/resume-command");
+        // No conversation is known: the CLI's own continue flag, which looks in the folder it starts in.
+        let (status, body) = get(&app, &route).await;
+        assert_eq!(status, StatusCode::OK, "{cwd}: {body}");
+        assert_eq!(body["command"], format!("cd '{linux}' && claude --continue"), "{cwd}");
+
+        // The conversation by its id, in the directory it recorded.
+        let (tab, id) = (format!("t{i}"), format!("sess-{i}"));
+        let transcript = work.path().join(format!("{id}.jsonl"));
+        note(&st, "claude", &tab, &id, &transcript, Path::new(cwd), true);
+        let (status, body) = get(&app, &route).await;
+        assert_eq!(status, StatusCode::OK, "{cwd}: {body}");
+        assert_eq!(
+            body["command"],
+            format!("cd '{linux}' && claude --resume {id}"),
+            "{cwd}"
+        );
+    }
 }
 
 /// A reported folder is untrusted (ADR 0008): opening a conversation outside never stats a network share, a look-alike

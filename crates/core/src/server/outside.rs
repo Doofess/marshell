@@ -3,6 +3,7 @@
 //! request carries a command line, and an id reaches one only after `sidecar_allowed` (`resume_session`, `look_up`).
 
 use super::AppState;
+use super::files::{after_two_separators, wsl_distro};
 use super::history::{Found, folder_refusal, gone, look_up, starting_agent, wsl_profile_of};
 use super::sessions::{
     Ask, Resume, cannot_resume, check_agent_installed, profile_removed, resolve_with, resume_args_of, resume_session,
@@ -58,9 +59,6 @@ pub(super) fn in_console(st: &AppState, agent: Option<&str>, resume: &Resume, fo
 struct Plan {
     agent: String,
     cwd: String,
-    /// `cwd` as the copied line's `cd` names it, where that shell names it another way (an own agent's conversation in a
-    /// WSL distro); None names `cwd` itself.
-    cd: Option<String>,
     mode: Option<SessionMode>,
     /// None: the default profile.
     profile_id: Option<String>,
@@ -138,7 +136,6 @@ fn tab_plan(st: &AppState, info: &SessionInfo, purpose: Purpose, ask: Ask) -> Re
         held_as: agent.clone(),
         agent,
         cwd,
-        cd: None,
         mode: info.mode,
         profile_id: Some(info.profile_id.clone()),
         resume,
@@ -181,7 +178,6 @@ fn open_plan(st: &AppState, info: &SessionInfo, ask: Ask) -> Result<Plan, String
             .dir
             .map(|(dir, _)| dir.to_string_lossy().into_owned())
             .unwrap_or_default(),
-        cd: None,
         mode: info.mode.filter(|_| launched),
         profile_id: Some(info.profile_id.clone()),
         held_as: agent.clone(),
@@ -227,17 +223,20 @@ async fn history_plan(st: &AppState, agent: &str, session_id: &str, purpose: Pur
     if let Some(preset) = preset {
         return Err(Box::new(cannot_resume(preset_refusal(&preset, purpose))));
     }
-    // An own agent's conversation that ran in a WSL distro starts in that distro's profile, as Resume starts it: the own
-    // agent may be installed only there.
-    let distro_profile = meta
-        .distro
-        .as_deref()
-        .filter(|_| meta.own_agent.is_some())
-        .and_then(|distro| wsl_profile_of(st, distro));
+    // A conversation that ran in a WSL distro starts in that distro's profile, as Resume starts it: the distro holds the
+    // conversation, and what starts it may be installed only there. With no profile for it they refuse with Resume's
+    // sentence (`history::open_in_new_tab`), since no other shell holds the conversation.
+    let profile_id = match meta.distro.as_deref() {
+        Some(distro) => Some(
+            wsl_profile_of(st, distro)
+                .ok_or_else(|| Box::new(cannot_resume(format!("No WSL profile for {distro}."))))?,
+        ),
+        None => None,
+    };
     // The folder came from a hook: it goes through the side pane's guard before anything touches it. A copied command
     // only names it.
     if purpose == Purpose::Open
-        && let Some(reason) = folder_refusal(st, distro_profile.as_deref(), &meta.cwd, "Open in system terminal").await
+        && let Some(reason) = folder_refusal(st, profile_id.as_deref(), &meta.cwd, "Open in system terminal").await
     {
         return Err(Box::new(cannot_resume(reason)));
     }
@@ -247,23 +246,16 @@ async fn history_plan(st: &AppState, agent: &str, session_id: &str, purpose: Pur
         Purpose::Copy => "the copied command opens this conversation",
         Purpose::Open => "Open in system terminal opens this conversation",
     };
-    let starting = starting_agent(st, distro_profile.as_deref(), agent, meta.own_agent.as_ref(), what)
+    let starting = starting_agent(st, profile_id.as_deref(), agent, meta.own_agent.as_ref(), what)
         .await
         .map_err(|(status, message)| match purpose {
             // A copy is refused with its reason, as its other refusals are; an open answers as its start would.
             Purpose::Copy => Box::new(cannot_resume(message)),
             Purpose::Open => Box::new((status, message).into_response()),
         })?;
-    // Only the own agent starts there. Its harness, in its place or not, starts in the default profile, as before #526.
-    let profile_id = distro_profile.filter(|_| starting.program.is_some());
-    let cd = profile_id.as_ref().and_then(|_| {
-        let dir = std::path::Path::new(&meta.cwd);
-        crate::wsl::share_to_linux(dir).or_else(|| crate::wsl::to_linux("", dir))
-    });
     Ok(Plan {
         agent: starting.agent,
         cwd: meta.cwd,
-        cd,
         mode: None,
         profile_id,
         // `look_up` found it only after `sidecar_allowed`, so the id is safe in a command line.
@@ -291,6 +283,22 @@ fn program_word(st: &AppState, agent: &str) -> String {
         .unwrap_or_else(|| agent.to_string())
 }
 
+/// The Windows directory `dir` as the distro of the WSL profile `profile` names it: one on that distro's share, or on a
+/// drive. None for any other, the share of another distro among them, where the same Linux path is another directory. A
+/// profile that names no distro starts the default one, which is never asked (that could start it), so there a share's own
+/// distro is taken. Reads the text only.
+fn in_distro(profile: &Profile, dir: &str) -> Option<String> {
+    let share = wsl_distro(dir);
+    if let (Some(share), Some(named)) = (share, crate::wsl::distro_of_argv(&profile.command))
+        && !share.eq_ignore_ascii_case(&named)
+    {
+        return None;
+    }
+    // `wsl_distro` takes the two leading separators in any mix, `to_linux` only alike.
+    let dir = after_two_separators(dir).map_or_else(|| dir.to_string(), |rest| format!(r"\\{rest}"));
+    crate::wsl::to_linux(share.unwrap_or_default(), std::path::Path::new(&dir))
+}
+
 fn command_of(st: &AppState, plan: &Plan) -> Result<ResumeCommand, String> {
     let profile = copy_profile(st, plan.profile_id.as_deref())?;
     let word = plan.program.clone().unwrap_or_else(|| program_word(st, &plan.agent));
@@ -313,7 +321,11 @@ fn command_of(st: &AppState, plan: &Plan) -> Result<ResumeCommand, String> {
         plan.mode,
         false,
     )?;
-    let command = one_line(profile.family, plan.cd.as_deref().unwrap_or(&plan.cwd), &line)?;
+    // A directory the distro can't name keeps its Windows text: its `cd` fails there, so nothing starts in a wrong one.
+    let linux = (profile.family == ShellFamily::Wsl)
+        .then(|| in_distro(&profile, &plan.cwd))
+        .flatten();
+    let command = one_line(profile.family, linux.as_deref().unwrap_or(&plan.cwd), &line)?;
     let form = match plan.resume {
         Resume::Session(_) => ResumeForm::ById,
         Resume::Last => ResumeForm::ContinueLast,
@@ -1038,6 +1050,18 @@ mod tests {
         assert_eq!(fake::asked("command-running"), 3);
     }
 
+    /// Gives `st` the fake distro's WSL profile, in which History copies its conversation (#530). Its shell is no program
+    /// on this PC.
+    fn add_the_fake_distros_profile(st: &AppState) {
+        let command = [
+            "marshell-no-such-shell-530.exe",
+            "-d",
+            crate::history::follow::fake::DISTRO,
+        ];
+        let wsl = profile("wsl-fake", ShellFamily::Wsl, &command);
+        st.0.profiles.lock().unwrap().profiles.push(wsl);
+    }
+
     /// The status and the `reason` of a refused route's answer.
     async fn refusal_of(resp: Response) -> (StatusCode, String) {
         let status = resp.status();
@@ -1118,8 +1142,8 @@ mod tests {
 
     /// The owner's comment of 2026-12-11 on #440: History follows a Linux link in a WSL distro (a dotfiles `~/.claude`)
     /// by asking the distro, as the tab's Resume does, and finds the conversation where it leads, a local folder here.
-    /// The resume command, its distro running, shows the by-id command; the Resume click gets past the transcript's
-    /// check to the distro's profile, which this test has none of. A check of the reported path itself would find no
+    /// The Resume click gets past the transcript's check to the distro's profile, which the test has none of yet; with it,
+    /// the resume command, its distro running, shows the by-id command. A check of the reported path itself would find no
     /// file there and answer "no longer has this conversation".
     #[tokio::test]
     async fn history_follows_a_linux_link_to_a_local_folder() {
@@ -1135,13 +1159,6 @@ mod tests {
         fake::link_to("history-local", dotfiles.path());
         let (st, _home, _work) = ended_tab_in_the_fake_distro("history-local", distro_runs);
         let conversation = || Path(("claude".to_string(), "abc-1".to_string()));
-        let resp = history_resume_command(State(st.clone()), conversation()).await;
-        let status = resp.status();
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(body["form"], "by_id", "{body}");
-        assert!(body["command"].as_str().unwrap().contains("--resume abc-1"), "{body}");
         let req = axum::Json(crate::server::sessions::ResumeRequest {
             cols: 80,
             rows: 24,
@@ -1152,6 +1169,14 @@ mod tests {
             answer,
             (StatusCode::CONFLICT, "No WSL profile for NoSuchDistro6k.".to_string())
         );
+        add_the_fake_distros_profile(&st);
+        let resp = history_resume_command(State(st.clone()), conversation()).await;
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["form"], "by_id", "{body}");
+        assert!(body["command"].as_str().unwrap().contains("--resume abc-1"), "{body}");
         assert_eq!(fake::asked("history-local"), 2);
     }
 
@@ -1164,6 +1189,7 @@ mod tests {
         let conversation = || Path(("claude".to_string(), "abc-1".to_string()));
         fake::link_to_share("history-command");
         let (st, _home, _work) = ended_tab_in_the_fake_distro_with("history-command", none_runs, fake::stopped());
+        add_the_fake_distros_profile(&st);
         let resp = history_resume_command(State(st.clone()), conversation()).await;
         let status = resp.status();
         let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
