@@ -439,7 +439,7 @@ pub async fn bookmark_now(State(st): State<AppState>, Path(tab): Path<String>) -
     let at_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64);
-    let title = blocking(move || {
+    let bookmarked = blocking(move || {
         require_on(&history)?;
         history.bookmark_now(&tab, at_ms).map_err(|err| match err {
             BookmarkRefusal::Failed(err) => failed(err),
@@ -447,7 +447,7 @@ pub async fn bookmark_now(State(st): State<AppState>, Path(tab): Path<String>) -
         })
     })
     .await?;
-    Ok(Json(Bookmarked { title }))
+    Ok(Json(bookmarked))
 }
 
 pub async fn delete_copy(

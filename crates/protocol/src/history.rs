@@ -78,6 +78,10 @@ pub struct HistoryPatch {
 #[ts(export)]
 pub struct Bookmarked {
     pub title: String,
+    /// The own agent the conversation ran as, as `HistoryEntry::own_agent` has it. Absent for anything else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub own_agent: Option<OwnAgentRef>,
 }
 
 /// One prompt and everything the agent did in answer to it.
@@ -350,6 +354,10 @@ pub struct SearchHit {
     #[ts(type = "number")]
     pub at_ms: u64,
     pub snippet: String,
+    /// The own agent the conversation ran as, as `HistoryEntry::own_agent` has it. Absent for anything else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub own_agent: Option<OwnAgentRef>,
 }
 
 /// The filters of the History list. `project` is the full working folder.
