@@ -23,7 +23,8 @@ pub type ConsoleOpener = fn(&[String], &[(String, String)], Option<&OsStr>, &Pat
 /// One line that changes to `cwd` and then runs `line`, quoted for a shell of `family`, so pasting it runs nothing
 /// until the person presses Enter. With no folder it is the line itself. `cwd` must hold no control character, and for
 /// Command Prompt no `"` and no `:` after a `%` (the caller refuses them): either could end the quotes, and cmd would run
-/// what follows.
+/// what follows. The caller refuses a reported one that isn't a full path too, which `cd` would take from wherever the
+/// shell is.
 pub fn copy_line(family: ShellFamily, cwd: &str, line: &str) -> String {
     if cwd.is_empty() {
         return line.to_string();
