@@ -70,7 +70,7 @@ pub fn command_path_in(path: &std::ffi::OsStr, name: &str) -> Option<PathBuf> {
 /// then the ones a later folder holds.
 pub fn command_paths_in(path: &std::ffi::OsStr, name: &str) -> Vec<PathBuf> {
     let dirs: Vec<PathBuf> = std::env::split_paths(path).collect();
-    let pathext = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string());
+    let pathext = pathext();
     let exts: Vec<&str> = if cfg!(windows) {
         pathext.split(';').filter(|e| !e.is_empty()).collect()
     } else {
@@ -79,6 +79,11 @@ pub fn command_paths_in(path: &std::ffi::OsStr, name: &str) -> Vec<PathBuf> {
     dirs.iter()
         .filter_map(|dir| found_in(std::slice::from_ref(dir), name, &exts))
         .collect()
+}
+
+/// The endings Windows runs a program by, `;` between them.
+fn pathext() -> String {
+    std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string())
 }
 
 /// The first directory's `name` plus one of the endings, or else `name` itself.
@@ -1571,6 +1576,68 @@ pub(crate) fn is_plain_word(word: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '/' | '\\' | '=' | '-'))
 }
 
+/// Whether `path`, written with `\`, names one file wherever a shell is: it starts at a drive's root or at a share.
+/// Reads the text only.
+fn is_full_windows_path(path: &str) -> bool {
+    let on_drive = matches!(path.as_bytes(), [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic());
+    let on_share = path
+        .strip_prefix(r"\\")
+        .is_some_and(|rest| !rest.is_empty() && !rest.starts_with('\\'));
+    on_drive || on_share
+}
+
+/// Whether Command Prompt runs `file` by its path: a full one, with one of the endings (PATHEXT) it runs. It doesn't run
+/// a file with no ending, such as the shell script npm puts beside its `.cmd`.
+pub(crate) fn runs_in_cmd(file: &Path) -> bool {
+    let Some(text) = file.to_str().map(|text| text.replace('/', "\\")) else {
+        return false;
+    };
+    let ending = file.extension().map(|e| format!(".{}", e.to_string_lossy()));
+    is_full_windows_path(&text)
+        && ending.is_some_and(|ending| pathext().split(';').any(|known| known.eq_ignore_ascii_case(&ending)))
+}
+
+/// `program`, a full path, as Command Prompt's line names it: one word that runs that file, whatever its folders are
+/// named. The escape is `^`, not quotes: the line is one argument of `cmd /k`, and a quote inside an argument reaches cmd
+/// as `\"`. A character after a `%` is escaped too, so the text between two of them is no variable's name.
+fn cmd_program(program: &str) -> Result<String, String> {
+    let path = program.replace('/', "\\");
+    // A guard: a line in Command Prompt always says which file it runs, so a name or a relative path gets none.
+    if !is_full_windows_path(&path) {
+        return Err(format!(
+            "Command Prompt starts a harness by its full path, and \"{program}\" isn't one. Use PowerShell."
+        ));
+    }
+    // No Windows file name holds these, and `^` escapes none of them.
+    if path.contains(|c: char| c == '"' || c.is_control()) {
+        return Err("Command Prompt can't start a program whose path has a quote or a control character.".into());
+    }
+    let mut word = String::with_capacity(path.len());
+    let mut after_percent = false;
+    for c in path.chars() {
+        let plain = c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '\\' | '-');
+        if !plain || after_percent {
+            word.push('^');
+        }
+        word.push(c);
+        after_percent = c == '%';
+    }
+    Ok(word)
+}
+
+/// `line` as an argument of the `cmd /c` that a Command Prompt line runs: the outer cmd reads it first and takes one `^`
+/// from each pair, and the inner one gets `line`.
+fn cmd_nested(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    for c in line.chars() {
+        if matches!(c, '^' | '&' | '|' | '<' | '>' | '(' | ')') {
+            out.push('^');
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// The argv that starts `agent` (with an optional first prompt and mode) inside `profile`'s shell.
 /// With no agent it is the profile's own command. `no_daemon` adds Codex's `--no-daemon`, and only for
 /// Codex: the caller says so when the detected version accepts it (slice 6a decision 14).
@@ -1708,13 +1775,10 @@ pub(crate) fn build_line(
                     "Command Prompt can't pass a prompt safely. Use PowerShell or start without a prompt.".into(),
                 );
             }
-            if !is_plain_word(&program_word) {
-                return Err("Command Prompt can't start a program whose path has a space. Use PowerShell.".into());
-            }
+            let mut line = cmd_program(&program_word)?;
             if args.iter().any(|a| !is_plain_word(a)) {
                 return Err("Command Prompt can't pass an argument that needs quoting. Use PowerShell.".into());
             }
-            let mut line = program_word;
             for arg in &args {
                 line.push(' ');
                 line.push_str(arg);
@@ -1834,6 +1898,7 @@ pub(crate) fn line_with_end(profile: &Profile, line: String, secret: &str) -> St
         // folder first.
         ShellFamily::Cmd => {
             let cmd = r"%SystemRoot%\System32\cmd.exe";
+            let line = cmd_nested(&line);
             format!("{cmd} /d /c {line} & {cmd} /d /k prompt $E]{mark}$E\\$E[A<nul")
         }
         ShellFamily::Posix | ShellFamily::Wsl => format!(r"{line}; printf '\033]{mark}\007'"),
@@ -2255,10 +2320,74 @@ mod tests {
     #[test]
     fn cmd_without_prompt_builds_k_line() {
         let cmd = profile("cmd", &["cmd.exe"], ShellFamily::Cmd);
+        let codex = Some(("codex", Program::of_command(r"C:\tools\codex.cmd")));
         assert_eq!(
-            launch_argv_nd(&cmd, Some("codex"), None, None, true).unwrap(),
-            ["cmd.exe", "/k", "codex --no-daemon"]
+            super::launch_argv(&cmd, &Agents::shipped(), codex, None, None, true).unwrap(),
+            ["cmd.exe", "/k", r"C:\tools\codex.cmd --no-daemon"]
         );
+    }
+
+    /// #543: whatever the folders of a harness are named, Command Prompt's line names its file as one word. The real cmd
+    /// runs such lines in `tests/command_prompt.rs`.
+    #[test]
+    fn a_command_prompt_line_names_its_harness_by_its_full_path() {
+        let cmd = profile("cmd", &["cmd.exe"], ShellFamily::Cmd);
+        let line = |program: &str| {
+            let claude = Program::of_command(program);
+            super::build_line(&cmd, &Agents::shipped(), "claude", claude, None, &[], None, false)
+        };
+        for (program, word) in [
+            (r"C:\tools\claude.exe", r"C:\tools\claude.exe"),
+            ("C:/tools/claude.exe", r"C:\tools\claude.exe"),
+            (r"C:\A B\claude.cmd", r"C:\A^ B\claude.cmd"),
+            (r"C:\a&b (x86)\c^d.exe", r"C:\a^&b^ ^(x86^)\c^^d.exe"),
+            // Every character after a `%` is escaped, so no two of them hold a variable's name.
+            (r"C:\%PATH%\claude.exe", r"C:\^%^PATH^%^\claude.exe"),
+            (r"C:\a=b,c;d\claude.exe", r"C:\a^=b^,c^;d\claude.exe"),
+            (r"\\server\share\claude.exe", r"\\server\share\claude.exe"),
+        ] {
+            assert_eq!(line(program).as_deref(), Ok(word), "{program}");
+        }
+        for program in [
+            "claude",
+            "claude.exe",
+            r"tools\claude.exe",
+            r".\claude.exe",
+            r"\claude.exe",
+            "C:claude.exe",
+        ] {
+            assert_eq!(
+                line(program).unwrap_err(),
+                format!(
+                    "Command Prompt starts a harness by its full path, and \"{program}\" isn't one. Use PowerShell."
+                )
+            );
+        }
+        for program in ["C:\\a\"b\\claude.exe", "C:\\a\nb\\claude.exe"] {
+            assert!(line(program).is_err(), "{program:?}");
+        }
+    }
+
+    #[test]
+    fn command_prompt_runs_a_file_by_a_full_path_with_an_ending() {
+        for file in [
+            r"C:\tools\claude.exe",
+            r"C:\A B\claude.cmd",
+            "C:/tools/claude.CMD",
+            r"\\s\share\x.bat",
+        ] {
+            assert!(runs_in_cmd(Path::new(file)), "{file}");
+        }
+        for file in [
+            r"C:\tools\claude",
+            r"tools\claude.exe",
+            r".\claude.cmd",
+            r"\claude.exe",
+            "C:claude.exe",
+            "claude",
+        ] {
+            assert!(!runs_in_cmd(Path::new(file)), "{file}");
+        }
     }
 
     #[test]
@@ -2481,11 +2610,11 @@ mod tests {
             &cmd,
             &agents,
             "codex",
-            Program::Name("codex"),
+            Program::of_command(r"C:\tools\codex.exe"),
             None,
             Some(ResumeTarget::SessionIn("abc-1", r"C:\my work")),
         );
-        assert_eq!(line.as_deref(), Ok("codex resume abc-1"));
+        assert_eq!(line.as_deref(), Ok(r"C:\tools\codex.exe resume abc-1"));
         let mut held = None;
         assert_eq!(
             in_shell(
@@ -2530,9 +2659,10 @@ mod tests {
                 .starts_with("codex resume --last --no-daemon; exec")
         );
         let cmd = profile("cmd", &["cmd.exe"], ShellFamily::Cmd);
+        let claude = Some(("claude", Program::of_command(r"C:\tools\claude.exe")));
         assert_eq!(
-            launch_argv_resume(&cmd, Some("claude"), None, ResumeTarget::Last).unwrap(),
-            ["cmd.exe", "/k", "claude --continue"]
+            super::launch_argv_resume(&cmd, &Agents::shipped(), claude, None, ResumeTarget::Last, false).unwrap(),
+            ["cmd.exe", "/k", r"C:\tools\claude.exe --continue"]
         );
         let argv = launch_argv_resume(&ps, Some("antigravity"), None, ResumeTarget::Last).unwrap();
         assert_eq!(argv.last().unwrap(), "& agy --continue");
@@ -2562,26 +2692,21 @@ mod tests {
     fn resume_command_line_is_the_one_the_session_runs() {
         let agents = Agents::shipped();
         let target = Some(ResumeTarget::Session("abc-1"));
-        for (family, command) in [
-            (ShellFamily::PowerShell, "pwsh.exe"),
-            (ShellFamily::Cmd, "cmd.exe"),
-            (ShellFamily::Posix, "bash"),
+        for (family, command, claude) in [
+            (ShellFamily::PowerShell, "pwsh.exe", "claude"),
+            (ShellFamily::Cmd, "cmd.exe", r"C:\Program Files\claude.exe"),
+            (ShellFamily::Posix, "bash", "claude"),
         ] {
             let p = profile("p", &[command], family);
-            let line = resume_line(
+            let claude = Program::of_command(claude);
+            let line = resume_line(&p, &agents, "claude", claude, Some(SessionMode::Plan), target).unwrap();
+            let argv = super::launch_argv_resume(
                 &p,
                 &agents,
-                "claude",
-                Program::Name("claude"),
-                Some(SessionMode::Plan),
-                target,
-            )
-            .unwrap();
-            let argv = launch_argv_resume(
-                &p,
-                Some("claude"),
+                Some(("claude", claude)),
                 Some(SessionMode::Plan),
                 ResumeTarget::Session("abc-1"),
+                false,
             )
             .unwrap();
             // The shell's own wrapper is all the argv adds to the line.
@@ -2611,19 +2736,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(codex, "& codex resume x1");
-        // Command Prompt refuses what it can't quote.
-        let cmd = profile("cmd", &["cmd.exe"], ShellFamily::Cmd);
-        assert!(
-            resume_line(
-                &cmd,
-                &agents,
-                "claude",
-                Program::Path(Path::new(r"C:\Program Files\claude.exe")),
-                None,
-                None
-            )
-            .is_err()
-        );
     }
 
     /// #450: the words Resume on a live tab quotes for its shell are the ones "Copy resume command" puts after the
@@ -3128,8 +3240,8 @@ mod tests {
         );
         let cmd = profile("cmd", &["cmd.exe"], ShellFamily::Cmd);
         assert_eq!(
-            launch(&cmd, &[]).unwrap_err(),
-            "Command Prompt can't start a program whose path has a space. Use PowerShell."
+            launch(&cmd, &[]).unwrap(),
+            ["cmd.exe", "/k", r"C:\Users\Home^ Office\tools\my^ agent.exe"]
         );
         // A safe program with an argument that needs quoting is refused in cmd too.
         let err = super::launch_argv(
@@ -3139,7 +3251,7 @@ mod tests {
                 agent.modes.insert(SessionMode::Bypass, vec!["a b".into()]);
                 Agents::with_own(vec![agent])
             },
-            Some(("mine", Program::Name("mine"))),
+            Some(("mine", Program::of_command(r"C:\tools\mine.exe"))),
             None,
             Some(SessionMode::Bypass),
             false,

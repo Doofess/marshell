@@ -291,6 +291,8 @@ async fn codex_on_command_prompt_resumes_by_id_alone_on_every_path() {
         vec![cmd],
     )
     .with_agent_check(|_| true)
+    // Command Prompt's line names the harness's file (#543).
+    .with_agent_path(|command| Some(format!(r"C:\tools\{command}.exe").into()))
     .with_codex_version(None);
     let app = router(st.clone());
     // A tab launched as Codex, whose copied line is the tab's own.
@@ -341,7 +343,7 @@ async fn codex_on_command_prompt_resumes_by_id_alone_on_every_path() {
     }
     let (status, resumed) = resume(&app, &tab).await;
     stop(&st, &tab);
-    let by_id = format!("codex resume {CODEX_ID}");
+    let by_id = format!(r"C:\tools\codex.exe resume {CODEX_ID}");
     assert!(copied.ends_with(&by_id), "History's copied line: {copied}");
     assert!(line["command"].as_str().is_some_and(|c| c.ends_with(&by_id)), "{line}");
     assert_eq!(plan["start"]["kind"], "harness", "{plan}");

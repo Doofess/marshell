@@ -133,7 +133,7 @@ pub(super) async fn own_agent_harness(
     let Some(p) = profile else {
         return Ok(None);
     };
-    let program = program_of(st, agent, p.family == ShellFamily::Wsl, &p.env).await?;
+    let program = program_of(st, agent, p.family, &p.env).await?;
     Ok(own_agent_hooks(&st.agents(), agent, Some(&program)).map(|own| (own.harness, program.0)))
 }
 
@@ -229,8 +229,8 @@ pub(super) struct Resolved {
     pub(super) argv: Vec<String>,
     /// The agent's command line before the shell wrapper; the restart and resume bars show `bare_command`.
     pub(super) command: Option<String>,
-    /// The program word the agent's command line starts with (`program_command`), and the file the search found for it
-    /// (`program_of`). None for a plain shell.
+    /// The program word the agent's command line starts with, and the file the search found for it (`find_program`). None
+    /// for a plain shell.
     program: Option<(String, Option<PathBuf>)>,
     pub(super) env: Vec<(String, String)>,
     /// Variables the child must not inherit, on top of the session markers: a preset's.
@@ -355,7 +355,7 @@ pub(super) async fn resolve_with(
             let resume = crate::profiles::detect::in_shell(p.family, resume, &mut held);
             let program = match agent {
                 None => None,
-                Some(id) => Some(program_of(st, id, p.family == ShellFamily::Wsl, &p.env).await?),
+                Some(id) => Some(program_of(st, id, p.family, &p.env).await?),
             };
             // An own agent whose program is Codex's is held to what holds a tab of Codex (slice 6a decisions 12 and 14,
             // the lead's ruling on #526), by the version of the file found for it: it gets `--no-daemon` where that
@@ -465,35 +465,47 @@ pub(super) async fn resolve_with(
     }
 }
 
-/// The program word an agent starts with. A manifest agent's (a recognised harness or an own agent) is the first of its
-/// commands that resolves on PATH as that agent (off the async workers: a version check may run its `--version`), or
-/// the path the search found when the bare command would not run that file (Copilot CLI past VS Code's launcher, or
-/// in its winget folder; Qwen Code in its standalone folder); a WSL distro has its own PATH, so there it is the first command. A supported harness's is
-/// fixed. An unknown id gets itself, and `launch_argv` refuses it.
-pub(super) async fn program_command(
+/// `find_program`, off the async workers.
+pub(super) async fn program_of(
     st: &AppState,
     id: &str,
-    wsl: bool,
-    profile_env: &[(String, String)],
-) -> Result<String, ApiError> {
-    program_of(st, id, wsl, profile_env).await.map(|(word, _)| word)
-}
-
-/// `program_command`, and the file the search found for a manifest agent's (None where nothing was searched for: a
-/// supported harness's fixed command, or a WSL distro's).
-async fn program_of(
-    st: &AppState,
-    id: &str,
-    wsl: bool,
+    family: ShellFamily,
     profile_env: &[(String, String)],
 ) -> Result<(String, Option<PathBuf>), ApiError> {
+    let (st, id, env) = (st.clone(), id.to_string(), profile_env.to_vec());
+    tokio::task::spawn_blocking(move || find_program(&st, &id, family, &env))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+}
+
+/// The program word an agent starts with in a shell of `family`, and the file the search found for it (None where
+/// nothing was searched for: a supported harness's fixed command, or a WSL distro's). A manifest agent's (a recognised
+/// harness or an own agent) is the first of its commands that resolves on PATH as that agent, or the path the search
+/// found when the bare command would not run that file (Copilot CLI past VS Code's launcher, or in its winget folder;
+/// Qwen Code in its standalone folder); a WSL distro has its own PATH, so there it is the first command. A supported
+/// harness's is fixed. In Command Prompt every agent's is the full path of its file, so one whose file isn't found is
+/// refused (#543). An unknown id gets itself, and `launch_argv` refuses it. Blocking: it searches the PATH, and a version
+/// check may run the program's `--version`.
+pub(super) fn find_program(
+    st: &AppState,
+    id: &str,
+    family: ShellFamily,
+    profile_env: &[(String, String)],
+) -> Result<(String, Option<PathBuf>), ApiError> {
+    let finder = st.agent_finder(profile_env).for_shell(family);
     let Some(m) = st.agents().manifest(id).cloned() else {
-        return Ok((agent_command(id).unwrap_or(id).to_string(), None));
+        return match agent_command(id) {
+            Some(command) if family == ShellFamily::Cmd => match finder.path_of(command) {
+                Some(file) => Ok((file.to_string_lossy().into_owned(), Some(file))),
+                None => Err((StatusCode::BAD_REQUEST, off_path(id, command))),
+            },
+            command => Ok((command.unwrap_or(id).to_string(), None)),
+        };
     };
-    if wsl {
+    if family == ShellFamily::Wsl {
         return Ok((m.commands.first().cloned().unwrap_or_else(|| id.to_string()), None));
     }
-    let (finder, versions) = (st.agent_finder(profile_env), st.0.agent_versions.clone());
+    let versions = st.0.agent_versions.clone();
     let name = m.name.clone();
     // The program's own name: beside another program of the same command, the product's name (GitHub Copilot beside VS
     // Code's shim) could be read as that one. An own agent's entry that didn't parse may have none.
@@ -502,13 +514,9 @@ async fn program_of(
     } else {
         m.cli.clone()
     };
-    let found = tokio::task::spawn_blocking(move || {
-        finder
-            .find(&m, &|p| versions.get(p))
-            .map(|found| (finder.launch_word(&found), Some(found.path)))
-    })
-    .await
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let found = finder
+        .find(&m, &|p| versions.get(p))
+        .map(|found| (finder.launch_word(&found), Some(found.path)));
     match found {
         Ok(program) => Ok(program),
         // A command by that name exists, but in a folder the table gives to another program, so "isn't on PATH" would
@@ -665,21 +673,50 @@ async fn start_cli_task(
 
 /// Refuses a supported harness whose program is not on PATH. The shell would start anyway and say so
 /// itself, so look for the agent first. A WSL distro has its own PATH: those are not checked. A manifest agent was
-/// looked for already, when its program word was chosen (`program_command`).
+/// looked for already, when its program word was chosen (`program_of`).
 pub(super) fn check_agent_installed(st: &AppState, run: &Resolved, agent: Option<&str>) -> Result<(), ApiError> {
+    check_on_path(st, run.family, &run.env, agent)
+}
+
+/// `check_agent_installed` for a start in Command Prompt that isn't resolved yet: its line names the harness's file, so
+/// without one `resolve` answers a plain error where the tab's bar shows this reason. Any other shell is checked after.
+pub(super) fn check_before_command_prompt(
+    st: &AppState,
+    profile_id: Option<&str>,
+    agent: Option<&str>,
+) -> Result<(), ApiError> {
+    let env = {
+        let doc = st.0.profiles.lock().unwrap();
+        let id = profile_id.filter(|id| !id.is_empty()).unwrap_or(&doc.default_id);
+        doc.profiles
+            .iter()
+            .find(|p| p.id == id && p.family == ShellFamily::Cmd)
+            .map(|p| p.env.clone())
+    };
+    env.map_or(Ok(()), |env| check_on_path(st, ShellFamily::Cmd, &env, agent))
+}
+
+fn check_on_path(
+    st: &AppState,
+    family: ShellFamily,
+    env: &[(String, String)],
+    agent: Option<&str>,
+) -> Result<(), ApiError> {
     if let Some(agent) = agent
-        && run.family != ShellFamily::Wsl
+        && family != ShellFamily::Wsl
         && st.agents().manifest(agent).is_none()
         && let Some(command) = agent_command(agent)
-        && !st.agent_finder(&run.env).on_path(command)
+        && !st.agent_finder(env).for_shell(family).on_path(command)
     {
-        let name = agent_display_name(agent).unwrap_or(command);
-        return Err((
-            StatusCode::BAD_REQUEST,
-            format!("{name} isn't installed or isn't on PATH."),
-        ));
+        return Err((StatusCode::BAD_REQUEST, off_path(agent, command)));
     }
     Ok(())
+}
+
+/// Why the supported harness `agent`, whose command is `command`, doesn't start: its file isn't found.
+fn off_path(agent: &str, command: &str) -> String {
+    let name = agent_display_name(agent).unwrap_or(command);
+    format!("{name} isn't installed or isn't on PATH.")
 }
 
 /// The folder a session starts in: the requested one, else the profile's, else `fallback`, else the home folder.
@@ -2165,6 +2202,8 @@ pub(super) async fn restart_as(
     } else {
         restart_mode(&info, req.mode)
     };
+    check_before_command_prompt(st, Some(&info.profile_id), info.agent.as_deref())
+        .map_err(|(_, message)| Refusal::reason(message))?;
     let run = resolve_with(
         st,
         Some(&info.profile_id),

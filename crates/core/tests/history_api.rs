@@ -2801,10 +2801,13 @@ async fn a_codex_own_agent_on_command_prompt_resumes_by_the_id_alone() {
     .await;
     assert_eq!(status, StatusCode::OK, "{text}");
     let tab = tab_of(&text);
-    let rows = joined_rows(&env, &tab, "codex resume").await;
+    let rows = joined_rows(&env, &tab, "codex.exe resume").await;
     let row = tab_row(&env.app, &tab).await;
     stop_tab(&env, &tab);
-    assert!(rows.contains(&format!("codex resume {CODEX_ID} --no-daemon")), "{rows}");
+    assert!(
+        rows.contains(&format!(r"C:\tools\codex.exe resume {CODEX_ID} --no-daemon")),
+        "{rows}"
+    );
     assert!(!rows.contains("-C"), "{rows}");
     assert_eq!(row["agent"], "my-codex", "{row}");
     assert_eq!(row["cwd"], env.work.path().to_string_lossy().as_ref());

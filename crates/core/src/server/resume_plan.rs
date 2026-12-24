@@ -392,7 +392,10 @@ fn filed_under(st: &AppState, info: &SessionInfo, agent: &str) -> Option<&'stati
     let word = match &profile {
         Some(p) if p.family == ShellFamily::Wsl => m.commands.first()?.clone(),
         _ => {
-            let finder = st.agent_finder(profile.as_ref().map_or(&[][..], |p| &p.env));
+            let finder = match &profile {
+                Some(p) => st.agent_finder(&p.env).for_shell(p.family),
+                None => st.agent_finder(&[]),
+            };
             let versions = st.0.agent_versions.clone();
             let found = finder.find(&m, &|p| versions.get(p)).ok()?;
             finder.launch_word(&found)
@@ -430,7 +433,7 @@ fn installed(st: &AppState, info: &SessionInfo, agent: &str) -> bool {
         .find(|p| p.id == info.profile_id);
     match profile {
         Some(p) if p.family == ShellFamily::Wsl => true,
-        Some(p) => st.agent_finder(&p.env).on_path(command),
+        Some(p) => st.agent_finder(&p.env).for_shell(p.family).on_path(command),
         None => st.agent_finder(&[]).on_path(command),
     }
 }

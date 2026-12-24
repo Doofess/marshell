@@ -26,8 +26,9 @@ fn key() -> Option<String> {
     Some("sk-marshell-test-0000".into())
 }
 
+/// Every harness is found, in a folder no test looks into: Command Prompt's line names that file.
 fn on_path(command: &str) -> Option<PathBuf> {
-    Some(PathBuf::from(command))
+    Some(PathBuf::from(format!(r"C:\tools\{command}.exe")))
 }
 
 fn sleeper() -> Profile {
@@ -639,7 +640,7 @@ async fn open_outside_on_command_prompt_never_tells_codex_its_folder() {
     let (status, body) = post(&app, &format!("/v1/sessions/{tab}/open-outside")).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
     let argv = std::fs::read_to_string(work.join("opened.txt")).unwrap();
-    assert!(argv.contains("codex resume cdx-3"), "{argv}");
+    assert!(argv.ends_with("\\codex.exe resume cdx-3"), "{argv}");
     assert!(!argv.contains("-C"), "{argv}");
 }
 
@@ -1318,7 +1319,9 @@ async fn command_prompt_goes_to(name: &str) {
     let (status, body) = copied_from(&command_prompt(), &folder.display().to_string()).await;
     assert_eq!(status, StatusCode::OK, "{name}: {body}");
     let command = body["command"].as_str().unwrap();
-    let cd = command.strip_suffix(" && claude --resume sess-1").expect(command);
+    let cd = command
+        .strip_suffix(r" && C:\tools\claude.exe --resume sess-1")
+        .expect(command);
 
     let mut shell = std::process::Command::new(r"C:\Windows\System32\cmd.exe")
         .args(["/d", "/q"])
@@ -1617,7 +1620,10 @@ async fn a_command_prompt_line_goes_to_an_ordinary_directory() {
     for dir in [r"C:\", r"C:\Users\a b", "C:/work", r"\\server\share\proj"] {
         let (status, body) = copied_from(&command_prompt(), dir).await;
         assert_eq!(status, StatusCode::OK, "{dir}: {body}");
-        assert_eq!(body["command"], format!("cd /d \"{dir}\" && claude --resume sess-1"));
+        assert_eq!(
+            body["command"],
+            format!("cd /d \"{dir}\" && C:\\tools\\claude.exe --resume sess-1")
+        );
     }
 }
 
@@ -1633,7 +1639,8 @@ async fn goes_to_the_launch_directory(profile: &Profile, launch: &str, expected:
 #[cfg(windows)]
 #[tokio::test]
 async fn a_command_prompt_line_goes_to_the_launch_directory_as_the_profile_has_it() {
-    goes_to_the_launch_directory(&command_prompt(), "D:", "cd /d \"D:\" && claude --continue").await;
+    let line = "cd /d \"D:\" && C:\\tools\\claude.exe --continue";
+    goes_to_the_launch_directory(&command_prompt(), "D:", line).await;
 }
 
 #[cfg(windows)]
@@ -1793,7 +1800,7 @@ async fn open_outside_on_command_prompt_never_puts_the_folder_in_the_line() {
     let (status, body) = post(&app, "/v1/history/claude/cmd-1/open-outside").await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
     let argv = std::fs::read_to_string(work.join("opened.txt")).unwrap();
-    assert!(argv.ends_with("\n/k\nclaude --resume cmd-1"), "{argv}");
+    assert!(argv.ends_with("\n/k\nC:\\tools\\claude.exe --resume cmd-1"), "{argv}");
 
     for (i, tail) in ["\" & echo INJECTED & rem \"", "<", ">", "|", "\necho INJECTED"]
         .iter()
