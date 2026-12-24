@@ -46,14 +46,14 @@ describe("offerFor", () => {
     expect(missingLine("Command Prompt", [{ label: "Amp", problem: "path_has_space" }])).toBe("Not in Command Prompt: Amp (its path has a space, which Command Prompt can't start)");
     expect(missingLine("Ubuntu", [])).toBeNull();
   });
-  it("shows the core's note as sent in place of the canned reason, on its own line, and leaves the others as they were", () => {
+  it("shows the core's note as sent in place of the canned reason, in the same line, and leaves the others as they were", () => {
     const note = "Claude Code was found only as C:\\tools\\claude, and Command Prompt doesn't run a file with no ending such as .exe or .cmd.";
     expect(
       missingLine("Command Prompt", [
         { label: "Claude", problem: "not_installed", note },
         { label: "Codex", problem: "not_installed" },
       ]),
-    ).toBe(`${note}\nNot in Command Prompt: Codex (not installed)`);
+    ).toBe(`${note} Not in Command Prompt: Codex (not installed)`);
   });
   it("the core's note reaches the line from its answer, and with a note for each missing agent there is only the sentences", () => {
     const claude = "Claude Code was found only as tools\\claude.exe, through a relative folder on PATH, and Command Prompt starts a harness by its full path.";
@@ -71,7 +71,7 @@ describe("offerFor", () => {
     const offer = offerFor(programs, asked, "cmd");
     expect(offer.state).toBe("ready");
     if (offer.state !== "ready") return;
-    expect(missingLine("Command Prompt", offer.missing)).toBe(`${claude}\n${copilot}`);
+    expect(missingLine("Command Prompt", offer.missing)).toBe(`${claude} ${copilot}`);
   });
   it("an_answer_for_another_shell_never_fills_this_one", () => {
     expect(offerFor(programs, answer("pwsh", { claude: null }), "ubuntu")).toEqual({ state: "checking" });

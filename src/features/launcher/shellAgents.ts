@@ -37,14 +37,14 @@ const REASONS: Record<ShellAgentProblem, string> = {
 };
 
 /**
- * What stands under the agent list for the agents the shell lacks, or null when it lacks none. An agent with a note from the core
- * gets that sentence, as sent, on a line of its own; the others share one line naming each and why.
+ * The one line under the agent list for the agents the shell lacks, or null when it lacks none. An agent with a note from the core
+ * gets that sentence, as sent; the others follow, each named with why. The sentences lead, since each ends in its own full stop.
  */
 export function missingLine(shellLabel: string, missing: MissingAgent[]): string | null {
   if (missing.length === 0) return null;
   const notes = missing.flatMap((m) => (m.note === undefined ? [] : [m.note]));
   const rest = missing.filter((m) => m.note === undefined).map((m) => `${m.label} (${REASONS[m.problem]})`);
-  return [...notes, ...(rest.length === 0 ? [] : [`Not in ${shellLabel}: ${rest.join(", ")}`])].join("\n");
+  return [...notes, ...(rest.length === 0 ? [] : [`Not in ${shellLabel}: ${rest.join(", ")}`])].join(" ");
 }
 
 /**

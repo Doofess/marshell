@@ -597,8 +597,7 @@
   color: var(--text-2);
   font-size: var(--text-12);
   text-wrap: pretty;
-  /* The core's sentences under the agent list: each on its own line, and a long path breaks inside, so the sheet never widens and clips it. */
-  white-space: pre-line;
+  /* A long path in one of the core's sentences breaks inside, so the sheet never widens and clips it. */
   overflow-wrap: anywhere;
 }
 .launcher__chip[aria-disabled="true"] {
