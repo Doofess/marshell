@@ -229,6 +229,11 @@ describe("Launcher.css", () => {
       expect(forced).not.toMatch(/\.launcher__menu[^{]*\{[^}]*(display:\s*none|opacity:\s*0|clip-path)/);
     });
   });
+  it("wraps a reason line and never clips it: a long path breaks anywhere", () => {
+    const reason = rule(".launcher__reason");
+    expect(reason).toMatch(/overflow-wrap:\s*anywhere/);
+    expect(reason).not.toMatch(/nowrap|overflow:|text-overflow|line-clamp/);
+  });
   it("reads the vendor's accent from the sheet, so Start and the line follow the agent", () => {
     expect(rule(".launcher__start")).toContain("background: var(--accent)");
     expect(rule(".launcher__start")).toContain("color: var(--accent-ink)");
