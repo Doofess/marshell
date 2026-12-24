@@ -1,4 +1,4 @@
-import { kindName } from "../../components/AgentMark/kinds";
+import { isTool, kindName, type SessionKind } from "../../components/AgentMark/kinds";
 import { GLYPHS } from "../../components/StatusGlyph/glyphs";
 import { formatAge, formatUsage, modeCaution, subagentsText } from "./format";
 import type { Density, RowModel, RowStatus } from "./types";
@@ -65,6 +65,13 @@ export const statusLabel = (status: RowStatus): string => (status === "none" ? "
 /** The name of a row's mark with its status after a comma ("Claude, Idle"), or the name alone when the row has none. */
 export const nameAndStatus = (name: string, status: RowStatus): string => (status === "none" ? name : `${name}, ${statusLabel(status)}`);
 
+/**
+ * The status a terminal's name says: a plain shell at its prompt says nothing about idleness (#495, #539). A tool's mark
+ * alone does not make a row plain: a harness of the person's own typed into a shell wears one too, and its output fallback,
+ * the "Idle" of which is an agent's, carries a note.
+ */
+export const namedStatus = (r: { agent: SessionKind; status: RowStatus; note?: string }): RowStatus => (r.status === "idle" && r.note === undefined && isTool(r.agent) ? "none" : r.status);
+
 /** What the unread dot says when the pointer rests on it. */
 export const UNREAD_TOOLTIP = "Unread: finished since you last looked";
 
@@ -106,7 +113,7 @@ export function rowLabel(r: RowModel, density: Density = "comfortable"): string 
   const place = r.twin ? `, ${r.twin.index} of ${r.twin.of}` : "";
   // "unread" is said where the dot is drawn, right after the name, whatever the glyph says. The glyph's own label stays "Done".
   const unread = r.unread ? ", unread" : "";
-  const parts = [`${r.name}${place}${unread}, ${seen.filter(Boolean).join(" ").replace(/\.$/, "")}.`, `${nameAndStatus(agentAndModel(r), r.status)}.`];
+  const parts = [`${r.name}${place}${unread}, ${seen.filter(Boolean).join(" ").replace(/\.$/, "")}.`, `${nameAndStatus(agentAndModel(r), namedStatus(r))}.`];
   if (r.elevated) parts.push("Administrator.");
   if (caution) parts.push(`${caution}.`);
   if (r.muted) parts.push("Muted.");

@@ -144,3 +144,11 @@ describe("Rail: an idle tab draws no status glyph (#495)", () => {
     expect(h).toContain("Idle");
   });
 });
+
+describe("Rail: a plain shell's button says nothing about idleness (#539)", () => {
+  it("names a shell at its prompt with no status word", () => {
+    const shell: RowModel = { id: "p", name: "pwsh", project: "my-app", projectKey: "my-app", agent: "powershell", status: "idle", phrase: "" };
+    const h = renderToStaticMarkup(<Rail rows={[shell]} needsYou={0} />);
+    expect(h).toContain('aria-label="pwsh, my-app. PowerShell."');
+  });
+});

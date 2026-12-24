@@ -20,6 +20,11 @@ describe("paletteSessions: the sidebar's rows, as the palette lists them", () =>
     expect(marked[0]).toMatchObject({ marked: true });
     expect(marked[1]).not.toHaveProperty("marked");
   });
+  it("carries a row's note, which tells an agent's Idle from a plain shell's (#539)", () => {
+    const noted = paletteSessions([{ ...FIXTURES[0]!, note: "Status Limited" }, { ...FIXTURES[1]!, note: undefined }]);
+    expect(noted[0]).toMatchObject({ note: "Status Limited" });
+    expect(noted[1]).not.toHaveProperty("note");
+  });
   it("keeps the sidebar's order and carries no number", () => {
     expect(out.map((s) => s.id)).toEqual(FIXTURES.map((r) => r.id));
     for (const s of out) expect(s).not.toHaveProperty("number");
