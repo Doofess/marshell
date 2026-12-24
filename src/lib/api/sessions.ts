@@ -80,16 +80,17 @@ export const sessions = {
   /**
    * The sidebar shell panel's own pty: the first call starts it in the current directory of the tab `tabId` names, else
    * in `cwd` (null: the profile's folder, else the default folder); after that, the same one while it runs. It is not a
-   * tab. Returns the id to attach a terminal to and the folder the shell started in.
+   * tab. Returns the id to attach a terminal to, the folder the shell started in and the display name of the profile it
+   * runs (none from an older core).
    */
   shellPanel: async (
     ep: Endpoint,
     cwd: string | null,
     size: { cols: number; rows: number },
     tabId?: string,
-  ): Promise<{ tabId: string; cwd: string }> => {
+  ): Promise<{ tabId: string; cwd: string; profileName?: string }> => {
     const res = await api<ShellPanelResponse>(ep, "POST", "/v1/shell-panel", { cwd, tab_id: tabId, ...size } satisfies ShellPanelRequest);
-    return { tabId: res.tab_id, cwd: res.cwd };
+    return { tabId: res.tab_id, cwd: res.cwd, profileName: res.profile_name };
   },
   /** Turns the panel shell into a tab ("Open as a session"). Rejects with a 404 ApiError when there is none. */
   adoptShellPanel: async (ep: Endpoint): Promise<string> =>

@@ -188,6 +188,11 @@ describe("the shell panel", () => {
     expect(call(open).body).toEqual({ cwd: null, cols: 70, rows: 20 });
   });
 
+  it("returns the running shell's profile name, for the panel's header", async () => {
+    vi.stubGlobal("fetch", respond({ tab_id: "p1", cwd: "C:\\work", profile_id: "pwsh", profile_name: "PowerShell 7" }));
+    await expect(sessions.shellPanel(endpoint, "C:\\work", { cols: 70, rows: 20 })).resolves.toMatchObject({ profileName: "PowerShell 7" });
+  });
+
   it("adopts it and returns the tab id", async () => {
     const adopt = respond({ tab_id: "p1" });
     vi.stubGlobal("fetch", adopt);
