@@ -50,18 +50,11 @@ describe("SessionRow.css (blocked rows)", () => {
   it("shows the reason line in full-contrast text", () => {
     expect(rule(".session-row[data-blocked] .session-row__phrase")).toContain("var(--text-1)");
   });
-  it("draws the focused row's bar on the inline end in the accent, with logical properties only", () => {
-    const r = rule(".session-row__bar");
-    expect(r).toContain("3px");
-    expect(r).toContain("var(--accent)");
-    expect(css).not.toMatch(/(^|[\s;{])(left|right)\s*:/m);
+  it("draws no bar for the focused pane's row (#425)", () => {
+    expect(css).not.toContain("session-row__bar");
   });
-  it("makes that bar a short rounded pill set in from the row's edge, so it never runs into the focused pane's ring across the seam", () => {
-    const r = rule(".session-row__bar");
-    expect(r).toMatch(/inset-inline-end:\s*(?!0[;\s])[^;]+/);
-    expect(r).toContain("block-size: 16px");
-    expect(r).toContain("margin-block: auto");
-    expect(r).toMatch(/border-radius:\s*(?!0[;\s])[^;]+/);
+  it("uses logical properties only", () => {
+    expect(css).not.toMatch(/(^|[\s;{])(left|right)\s*:/m);
   });
   it("tells visible and focused rows apart by outline shape in forced colours", () => {
     const fc = css.slice(css.indexOf("@media (forced-colors: active)"));

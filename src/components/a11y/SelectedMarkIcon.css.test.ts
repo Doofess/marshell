@@ -9,7 +9,7 @@ const forced = css.slice(at);
 const SELECTORS = ['[aria-selected="true"]', '[aria-current="true"]', '[data-selected="true"]'];
 
 // Owner ruling 2026-12-05 (#330 review): an icon-only item has no text for the strong foreground to colour, so its selection takes a
-// neutral bar beside the fill: in the text colour, never the accent (the accent bar is the sidebar terminal's and the collapsed rail's).
+// neutral bar beside the fill: in the text colour, never the accent (the accent bar is the collapsed rail's).
 describe("SelectedMarkIcon: an icon-only selected item", () => {
   it("draws a bar on each selected state, from a pseudo-element, so it moves no layout", () => {
     for (const a of SELECTORS) expect(outsideForced, a).toContain(`.is-selected-mark--icon${a}::after`);
