@@ -1,7 +1,8 @@
 import type { Endpoint } from "../../generated/Endpoint";
 import type { HistoryEntry } from "../../generated/HistoryEntry";
 import type { HistoryPatch } from "../../generated/HistoryPatch";
-import { history } from "../../lib/api/history";
+import { ApiError } from "../../lib/api/client";
+import { history, type Resumed } from "../../lib/api/history";
 
 /** What a conversation with no title is called. */
 export const UNTITLED = "Untitled conversation";
@@ -9,6 +10,12 @@ export const UNTITLED = "Untitled conversation";
 type Target = { agent: string; session_id: string };
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/** What a failed request says: the core's words, or the error's. */
+export function failureText(e: unknown): string {
+  if (e instanceof ApiError) return e.message.trim() || `The core answered ${e.status}.`;
+  return e instanceof Error && e.message ? e.message : String(e);
+}
 
 /** What a change the core accepted is announced as. A name is announced as the core saved it (`saved` is the entry it returned), since it may have cleared or cut what was typed. */
 export function actionAnnouncement(p: HistoryPatch, saved: Pick<HistoryEntry, "named" | "title">): string {
@@ -18,17 +25,29 @@ export function actionAnnouncement(p: HistoryPatch, saved: Pick<HistoryEntry, "n
   return "Tags saved.";
 }
 
-/** Starts a new Claude conversation from this one in a new tab. A refusal or a failure goes to `refuse` in words. */
-export async function forkConversation(
-  endpoint: Endpoint,
-  target: Target,
-  size: { cols: number; rows: number },
-  to: { onResumed: (tabId: string) => void; refuse: (text: string) => void },
-): Promise<void> {
+/** Where a started conversation goes: the new tab, the core's note when something else than it ran as was started, or the reason it didn't start. */
+type StartedTo = { onResumed: (tabId: string) => void; onNote: (text: string) => void; refuse: (text: string) => void };
+
+/** The tab first, then the note: going to the tab closes History, and the note must still be on screen. */
+function settle(r: Resumed, to: StartedTo): void {
+  if (!r.ok) return to.refuse(r.reason);
+  to.onResumed(r.tabId);
+  if (r.note !== undefined) to.onNote(r.note);
+}
+
+/** Opens the conversation again in a new tab. A refusal or a failure goes to `refuse` in words. */
+export async function resumeConversation(endpoint: Endpoint, target: Target, size: { cols: number; rows: number }, to: StartedTo): Promise<void> {
   try {
-    const r = await history.fork(endpoint, target.agent, target.session_id, size);
-    if (r.ok) to.onResumed(r.tabId);
-    else to.refuse(r.reason);
+    settle(await history.resume(endpoint, target.agent, target.session_id, size), to);
+  } catch (e) {
+    to.refuse(`Couldn't resume: ${failureText(e)}`);
+  }
+}
+
+/** Starts a new Claude conversation from this one in a new tab. A refusal or a failure goes to `refuse` in words. */
+export async function forkConversation(endpoint: Endpoint, target: Target, size: { cols: number; rows: number }, to: StartedTo): Promise<void> {
+  try {
+    settle(await history.fork(endpoint, target.agent, target.session_id, size), to);
   } catch (e) {
     to.refuse(`Couldn't fork: ${message(e)}`);
   }
