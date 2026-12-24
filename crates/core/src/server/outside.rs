@@ -67,6 +67,9 @@ struct Plan {
     /// Whether `cwd` is the tab's launch directory, taken because no conversation recorded one: the person's own setting,
     /// not a report (ADR 0008). Only the copied line reads it (`command_of`).
     launch_dir: bool,
+    /// Whether the distro whose share `cwd` is on may be a guess (`TabDistros::guessed`, #547): a report recorded it, and
+    /// the distro its process ran in can't be told.
+    guessed: bool,
     mode: Option<SessionMode>,
     /// None: the default profile.
     profile_id: Option<String>,
@@ -154,6 +157,7 @@ fn tab_plan(st: &AppState, info: &SessionInfo, purpose: Purpose, ask: Ask) -> Re
         held_as: agent.clone(),
         agent,
         launch_dir: recorded.is_none(),
+        guessed: recorded.is_some() && st.tab_distros().guessed(&info.tab_id),
         cwd: recorded.unwrap_or_else(|| info.cwd.clone()),
         mode: info.mode,
         profile_id: Some(info.profile_id.clone()),
@@ -201,6 +205,7 @@ fn open_plan(st: &AppState, info: &SessionInfo, ask: Ask) -> Result<Plan, String
             .map(|(dir, _)| dir.to_string_lossy().into_owned())
             .unwrap_or_default(),
         launch_dir: false,
+        guessed: st.tab_distros().guessed(&info.tab_id),
         mode: info.mode.filter(|_| launched),
         profile_id: Some(info.profile_id.clone()),
         held_as: agent.clone(),
@@ -258,7 +263,7 @@ async fn history_plan(st: &AppState, agent: &str, session_id: &str, purpose: Pur
     };
     // Before the folder is read, which would start the other distro (`unread_in_another_distro`).
     if purpose == Purpose::Open
-        && let Some(reason) = opens_elsewhere(st, profile_id.as_deref(), &meta.cwd).await
+        && let Some(reason) = opens_elsewhere(st, profile_id.as_deref(), &meta.cwd, false).await
     {
         return Err(Box::new(cannot_resume(reason)));
     }
@@ -286,6 +291,8 @@ async fn history_plan(st: &AppState, agent: &str, session_id: &str, purpose: Pur
         agent: starting.agent,
         cwd: meta.cwd,
         launch_dir: false,
+        // Its profile names the distro it was recorded under, so a guess isn't asked about (`may_start_another_distro`).
+        guessed: false,
         mode: None,
         profile_id,
         // `look_up` found it only after `sidecar_allowed`, so the id is safe in a command line.
@@ -360,25 +367,82 @@ fn is_full_path(family: ShellFamily, dir: &str) -> bool {
 /// Whether the WSL profile `profile`, which names no distro, may start another one than `share`, whose share its directory
 /// is on: it starts the default distro (#544), and refusing is the safe answer whenever that isn't known to be `share`. The
 /// default is read each time a line or a console is built: the one `wsl::default_distro` remembers may have changed since,
-/// and asking it could start it. False for a profile that names its distro. Blocking: it reads the registry and the disk.
-fn may_start_another_distro(st: &AppState, profile: &Profile, share: &str) -> bool {
+/// and asking it could start it. A share that is only a guess (`guessed`, `Plan::guessed`) may not be the directory's own, so
+/// it is refused whatever the default. False for a profile that names its distro. Blocking: it reads the registry and the
+/// disk.
+fn may_start_another_distro(st: &AppState, profile: &Profile, share: &str, guessed: bool) -> bool {
     crate::wsl::distro_of_argv(&profile.command).is_none()
-        && !(crate::wsl::starts_default_distro(&profile.command)
-            && !runs_a_wrapper(st, profile)
-            && (st.0.default_distro_now)().is_some_and(|now| share.eq_ignore_ascii_case(&now)))
+        && (guessed
+            || starts_in(st, &profile.command, &profile.env).is_none_or(|now| !share.eq_ignore_ascii_case(&now)))
 }
 
-/// Whether a tab of `profile`, whose command word is `wsl` or `wsl.exe` (`wsl::starts_default_distro`), runs another file
+/// The distro `command`, a WSL profile's or the one a tab of it runs, starts at this moment with the variables `env`: the
+/// one it names, else the default distro as WSL's registry key names it now. None when that can't be told: the key can't
+/// be read, or the command may start another distro. Starts nothing. Blocking: it reads the registry and the disk.
+fn starts_in(st: &AppState, command: &[String], env: &[(String, String)]) -> Option<String> {
+    crate::wsl::distro_of_argv(command).or_else(|| {
+        let default = crate::wsl::starts_default_distro(command) && !runs_a_wrapper(st, command, env);
+        default.then(st.0.default_distro_now).flatten()
+    })
+}
+
+/// The start of a WSL tab's process, whose distro is kept with it (`AppState::tab_distros`, #547): the hooks' directories
+/// are recorded under it, whatever the default distro becomes.
+pub(super) struct WslStart {
+    st: AppState,
+    tab: String,
+    generation: u64,
+    argv: Vec<String>,
+    env: Vec<(String, String)>,
+}
+
+impl WslStart {
+    pub(super) fn new(st: &AppState, tab: &str, generation: u64, spec: &crate::pty::SpawnSpec) -> Self {
+        Self {
+            st: st.clone(),
+            tab: tab.to_string(),
+            generation,
+            argv: spec.argv.clone(),
+            env: spec.env.clone(),
+        }
+    }
+
+    /// Runs `start`, which starts the process, and keeps the distro it starts in: read before it, so the process's first
+    /// hook finds it, and again after it, since the default may change in between (an administrator start waits for UAC).
+    /// Blocking: `starts_in`, and `start` itself.
+    pub(super) fn run<T>(self, start: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
+        let Self {
+            st,
+            tab,
+            generation,
+            argv,
+            env,
+        } = self;
+        let distro = starts_in(&st, &argv, &env);
+        st.tab_distros().starting(&tab, generation, distro);
+        let started = start();
+        match &started {
+            Ok(_) => {
+                let now = starts_in(&st, &argv, &env);
+                st.tab_distros().started(&tab, generation, now);
+            }
+            Err(_) => st.tab_distros().not_started(&tab, generation),
+        }
+        started
+    }
+}
+
+/// Whether a tab that runs `command`, whose word is `wsl` or `wsl.exe` (`wsl::starts_default_distro`), runs another file
 /// for it, such as a person's own `wsl.cmd` in a folder ahead of System32 (#546): that may start any distro. The PATH and
-/// its endings are the profile's own, else what every tab gets, as a tab's start takes them. False when no file is found:
-/// a tab then runs no wrapper either, and `Sysnative`, which Marshell can't see, passes by its name.
-fn runs_a_wrapper(st: &AppState, profile: &Profile) -> bool {
+/// its endings are the ones in `env`, the profile's own, else what every tab gets, as a tab's start takes them. False when
+/// no file is found: a tab then runs no wrapper either, and `Sysnative`, which Marshell can't see, passes by its name.
+fn runs_a_wrapper(st: &AppState, command: &[String], env: &[(String, String)]) -> bool {
     let own = |wanted: &str| {
-        let mut set = profile.env.iter().rev();
+        let mut set = env.iter().rev();
         set.find(|(name, _)| crate::outside::same_name(name, wanted))
             .map(|(_, value)| std::ffi::OsString::from(value))
     };
-    let Some(word) = profile.command.first() else {
+    let Some(word) = command.first() else {
         return false;
     };
     let Some(path) = own("PATH").or_else(|| (st.0.tab_path)()) else {
@@ -408,14 +472,14 @@ fn distro_share_of(dir: &str) -> Option<&str> {
 
 /// Why "Open in system terminal" opens nothing in `dir` for the profile `profile_id` (None: the default one): the
 /// profile names no distro, and `dir` is on the share of one it may not start (#546, the refusal a copied line has).
-/// Blocking: it reads the registry. Nothing in `dir` is read.
-fn open_in_another_distro(st: &AppState, profile_id: Option<&str>, dir: &str) -> Option<String> {
+/// `guessed` is as `Plan::guessed` says. Blocking: it reads the registry. Nothing in `dir` is read.
+fn open_in_another_distro(st: &AppState, profile_id: Option<&str>, dir: &str, guessed: bool) -> Option<String> {
     let share = distro_share_of(dir)?;
     let profile = match copy_profile(st, profile_id) {
         Ok(profile) => profile,
         Err(reason) => return Some(reason),
     };
-    (profile.family == ShellFamily::Wsl && may_start_another_distro(st, &profile, share)).then(|| {
+    (profile.family == ShellFamily::Wsl && may_start_another_distro(st, &profile, share, guessed)).then(|| {
         format!(
             "Its directory is in the WSL distro {share} and its profile names no distro, so Open in system terminal \
              doesn't open it."
@@ -424,9 +488,9 @@ fn open_in_another_distro(st: &AppState, profile_id: Option<&str>, dir: &str) ->
 }
 
 /// `open_in_another_distro`, off the async workers.
-async fn opens_elsewhere(st: &AppState, profile_id: Option<&str>, dir: &str) -> Option<String> {
+async fn opens_elsewhere(st: &AppState, profile_id: Option<&str>, dir: &str, guessed: bool) -> Option<String> {
     let (st, id, dir) = (st.clone(), profile_id.map(str::to_string), dir.to_string());
-    tokio::task::spawn_blocking(move || open_in_another_distro(&st, id.as_deref(), &dir))
+    tokio::task::spawn_blocking(move || open_in_another_distro(&st, id.as_deref(), &dir, guessed))
         .await
         // A check that could not run opens nothing.
         .unwrap_or_else(|err| Some(err.to_string()))
@@ -436,8 +500,8 @@ async fn opens_elsewhere(st: &AppState, profile_id: Option<&str>, dir: &str) -> 
 /// recorded in (`resume_plan::harness_starts_in`), before `resume_plan::pick` reads that directory: reading another
 /// distro's share starts that distro. So it comes before what `pick` says of the conversation's file (gone, or one
 /// Marshell won't open), which can be on that share too. None for a tab with no harness to bring back, which keeps its own
-/// sentence, and for a directory recorded as the distro names it, which `open` judges once it is mapped. Blocking: it
-/// reads the History index.
+/// sentence, and for a directory recorded as the distro names it when the distro the tab ran in isn't known, which `open`
+/// judges once it is mapped. Blocking: it reads the History index.
 fn unread_in_another_distro(st: &AppState, info: &SessionInfo) -> Option<String> {
     if copy_profile(st, Some(&info.profile_id)).ok()?.family != ShellFamily::Wsl {
         return None;
@@ -453,7 +517,14 @@ fn unread_in_another_distro(st: &AppState, info: &SessionInfo) -> Option<String>
         let current = info.current_dir.clone().filter(|dir| !dir.is_empty());
         launched.then(|| current.unwrap_or_else(|| info.cwd.clone()))
     })?;
-    open_in_another_distro(st, Some(&info.profile_id), &dir)
+    // A Linux one is the distro's its last process started in, where that is known: `pick` maps it to the share of the
+    // default Marshell remembers (`place::place_of`), which may be another one (#547).
+    let linux = dir.starts_with('/') && after_two_separators(&dir).is_none();
+    let started = linux.then(|| st.tab_distros().of(&info.tab_id, None)).flatten();
+    let mapped = started.and_then(|distro| crate::wsl::to_windows(&distro, &dir));
+    let dir = mapped.map_or(dir, |path| path.to_string_lossy().into_owned());
+    let guessed = st.tab_distros().guessed(&info.tab_id);
+    open_in_another_distro(st, Some(&info.profile_id), &dir, guessed)
 }
 
 /// The directory the line copied for a WSL profile changes to: `dir` as the profile's distro names it, when it is on that
@@ -463,7 +534,8 @@ fn unread_in_another_distro(st: &AppState, info: &SessionInfo) -> Option<String>
 /// directory that isn't absolute, since `cd` takes one (`-`, `-P`, `proj`) somewhere else, but not the launch directory
 /// (`launch_dir`), as `command_of` says; and, when the profile names no distro, a directory on the share of any but the
 /// one it starts, the default distro (`may_start_another_distro`). Nothing in `dir` is read.
-fn wsl_directory(st: &AppState, profile: &Profile, dir: &str, launch_dir: bool) -> Result<String, String> {
+fn wsl_directory(st: &AppState, profile: &Profile, plan: &Plan) -> Result<String, String> {
+    let dir = plan.cwd.as_str();
     // `one_line` refuses a control character, with its own sentence.
     if dir.is_empty() || dir.chars().any(char::is_control) {
         return Ok(dir.to_string());
@@ -472,7 +544,7 @@ fn wsl_directory(st: &AppState, profile: &Profile, dir: &str, launch_dir: bool) 
     let named = crate::wsl::distro_of_argv(&profile.command);
     let elsewhere = match (share, &named) {
         // Refused, not left to a `cd` that fails: the line's `cd` is the distro's own path, which another distro can have.
-        (Some(share), None) if may_start_another_distro(st, profile, share) => {
+        (Some(share), None) if may_start_another_distro(st, profile, share, plan.guessed) => {
             return Err(format!(
                 "Its directory is in the WSL distro {share} and its profile names no distro, so there is no command to \
                  copy."
@@ -483,7 +555,7 @@ fn wsl_directory(st: &AppState, profile: &Profile, dir: &str, launch_dir: bool) 
         (None, _) => false,
     };
     let after_separators = after_two_separators(dir);
-    if !launch_dir && !(dir.starts_with('/') || after_separators.is_some() || on_drive(dir)) {
+    if !plan.launch_dir && !(dir.starts_with('/') || after_separators.is_some() || on_drive(dir)) {
         return Err(NOT_A_FULL_PATH.into());
     }
     if elsewhere {
@@ -519,7 +591,7 @@ fn command_of(st: &AppState, plan: &Plan) -> Result<ResumeCommand, String> {
         false,
     )?;
     let directory = match profile.family {
-        ShellFamily::Wsl => wsl_directory(st, &profile, &plan.cwd, plan.launch_dir)?,
+        ShellFamily::Wsl => wsl_directory(st, &profile, plan)?,
         // With no directory the line has no `cd`, and `one_line` refuses a control character with its own sentence.
         _ if plan.cwd.is_empty() || plan.cwd.chars().any(char::is_control) => plan.cwd.clone(),
         // The `cd` would take a reported one from wherever the shell the line is pasted into is, and start the harness there.
@@ -708,7 +780,7 @@ async fn open(st: &AppState, plan: Plan) -> Response {
     let folder = start_folder(&run, Some(plan.cwd.clone()), None);
     // Asked of the folder the console would start in: a Linux directory is mapped by now, and an empty one is the profile's
     // Folder, which no earlier check has seen. `wsl.exe` there would start the harness in the wrong distro.
-    if let Some(reason) = opens_elsewhere(st, plan.profile_id.as_deref(), &folder).await {
+    if let Some(reason) = opens_elsewhere(st, plan.profile_id.as_deref(), &folder, plan.guessed).await {
         return cannot_resume(reason);
     }
     // Taken before anything starts and held until the console is in the map, so a second open of the conversation
@@ -887,6 +959,17 @@ mod tests {
         folder: Option<&str>,
         default_now: fn() -> Option<String>,
     ) -> ((StatusCode, String), bool) {
+        opened_as_guessed(command, cwd, folder, default_now, false).await
+    }
+
+    /// `opened_in_wsl`, where `guessed` is the plan's.
+    async fn opened_as_guessed(
+        command: &[&str],
+        cwd: &str,
+        folder: Option<&str>,
+        default_now: fn() -> Option<String>,
+        guessed: bool,
+    ) -> ((StatusCode, String), bool) {
         static CONSOLES: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
         let home = tempfile::tempdir().unwrap();
         let mut wsl = profile("wsl", ShellFamily::Wsl, command);
@@ -907,6 +990,7 @@ mod tests {
             agent: "claude".into(),
             cwd: cwd.into(),
             launch_dir: false,
+            guessed,
             mode: None,
             profile_id: Some("wsl".into()),
             resume: Resume::Session("abc-1".into()),
@@ -925,6 +1009,59 @@ mod tests {
              doesn't open it."
         );
         (StatusCode::CONFLICT, sentence)
+    }
+
+    /// #547: a Linux directory the tab reported, with no conversation recorded, is the distro's its last process started in,
+    /// not the default's that Marshell remembers, on whose share `resume_plan::pick` would look for it. So with the default
+    /// back at that one, "Open in system terminal" opens nothing. A start that failed changes no directory.
+    #[cfg(windows)]
+    #[test]
+    fn a_linux_directory_is_the_one_of_the_distro_its_tab_ran_in() {
+        const A: &str = "NoSuchDistro547a";
+        const B: &str = "NoSuchDistro547b";
+        let opens = |started_in: &str, guessed: bool, dir: &str| {
+            let home = tempfile::tempdir().unwrap();
+            let bare = profile("wsl", ShellFamily::Wsl, &["wsl.exe"]);
+            let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), vec![bare])
+                .with_tab_path(|| None)
+                .with_default_distro(|| Some(A.into()))
+                .with_default_distro_now(|| Some(A.into()));
+            let relaunch = crate::registry::Relaunch {
+                elevated: false,
+                profile_id: "wsl".into(),
+                agent: Some("claude".into()),
+                cwd: r"C:\".into(),
+                mode: None,
+                name: "Claude Code".into(),
+                preset: None,
+            };
+            let generation = st.registry().reserve("t1", relaunch);
+            st.tab_distros().starting("t1", generation, Some(started_in.into()));
+            st.tab_distros().started("t1", generation, Some(started_in.into()));
+            let failed = WslStart {
+                st: st.clone(),
+                tab: "t1".into(),
+                generation: generation + 1,
+                argv: vec!["wsl.exe".into()],
+                env: Vec::new(),
+            };
+            assert!(failed.run(|| Err::<(), _>(anyhow::anyhow!("no process"))).is_err());
+            if guessed {
+                st.tab_distros().guess("t1");
+            }
+            let mut info = st.registry().row("t1").unwrap();
+            info.harness = Some("claude".into());
+            info.current_dir = Some(dir.into());
+            unread_in_another_distro(&st, &info)
+        };
+        let refused = opens(B, false, "/home/u");
+        assert_eq!(refused.as_deref(), Some(not_in_default(B).1.as_str()));
+        assert_eq!(opens(A, false, "/home/u"), None);
+        // Every distro has the PC's drives, so the folder is the same one from any of them.
+        assert_eq!(opens(B, false, "/mnt/c/work"), None);
+        // A share that is only a guess is refused before it is read, though it is the default's.
+        let refused = opens(A, true, r"\\wsl.localhost\NoSuchDistro547a\home\u");
+        assert_eq!(refused.as_deref(), Some(not_in_default(A).1.as_str()));
     }
 
     /// #546: the directory the console would start in decides, once a Linux one a tab reported is mapped to its distro's
@@ -946,6 +1083,23 @@ mod tests {
                     assert_eq!(answer, (not_in_default("NoSuchDistro6k"), false), "{cwd:?} {folder:?}");
                 }
             }
+        }
+    }
+
+    /// #547: a directory whose distro is only a guess opens no console, though the guess is the default distro. One on a drive
+    /// is the same from any distro, and a profile that names its distro starts that one, so both open.
+    #[tokio::test]
+    async fn open_starts_no_console_in_a_guessed_distros_share() {
+        let share = r"\\wsl.localhost\NoSuchDistro6k\home\u";
+        let default = || Some("NoSuchDistro6k".to_string());
+        let answer = opened_as_guessed(&["wsl.exe"], share, None, default, true).await;
+        assert_eq!(answer, (not_in_default("NoSuchDistro6k"), false));
+        for (command, cwd) in [
+            (&["wsl.exe"][..], r"C:\"),
+            (&["wsl.exe", "-d", "NoSuchDistro6k"], share),
+        ] {
+            let answer = opened_as_guessed(command, cwd, None, default, true).await;
+            assert_eq!(answer, ((StatusCode::NO_CONTENT, String::new()), true), "{command:?}");
         }
     }
 

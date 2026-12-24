@@ -1,6 +1,7 @@
 //! Paths and distros for agents running inside WSL. CLI-neutral: nothing here knows which agent runs.
 //! It works on strings, so it behaves the same on every host.
 
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -140,6 +141,67 @@ fn current_user_text(key: &str, name: &str) -> Option<String> {
 #[cfg(not(windows))]
 fn current_user_text(_key: &str, _name: &str) -> Option<String> {
     None
+}
+
+/// The distro each process of a WSL tab started in, for as long as Marshell runs (#547), by the tab's id and the process's
+/// generation (`Registry::generation`). It can't go stale: a running process never moves to another distro, and a Resume or
+/// a Restart starts one with a generation of its own, so a late call of the one it replaced still finds that one's distro.
+#[derive(Default)]
+pub(crate) struct TabDistros(HashMap<String, TabDistro>);
+
+/// One tab's entry in `TabDistros`.
+#[derive(Default)]
+struct TabDistro {
+    /// Each process's distro by its generation, None where it can't be told.
+    started: BTreeMap<u64, Option<String>>,
+    /// See `TabDistros::guess`.
+    guessed: bool,
+}
+
+impl TabDistros {
+    /// The process `generation` of `tab` is about to start in `distro` (None: it can't be told).
+    pub(crate) fn starting(&mut self, tab: &str, generation: u64, distro: Option<String>) {
+        let tab = self.0.entry(tab.to_string()).or_default();
+        tab.started.insert(generation, distro);
+    }
+
+    /// The process started, and `now` is the distro a start would take after it. One that differs from the distro read
+    /// before it leaves no way to tell which the process took, and what it reported meanwhile is a guess.
+    pub(crate) fn started(&mut self, tab: &str, generation: u64, now: Option<String>) {
+        let tab = self.0.entry(tab.to_string()).or_default();
+        let before = tab.started.get(&generation).cloned().flatten();
+        if before.is_none() || before != now {
+            tab.started.insert(generation, None);
+            tab.guessed = true;
+        }
+    }
+
+    /// The start failed, so the tab's last process is the one before it.
+    pub(crate) fn not_started(&mut self, tab: &str, generation: u64) {
+        if let Some(tab) = self.0.get_mut(tab) {
+            tab.started.remove(&generation);
+        }
+    }
+
+    /// The distro the process `generation` of `tab` started in, or its last process for None. None when that isn't known.
+    pub(crate) fn of(&self, tab: &str, generation: Option<u64>) -> Option<String> {
+        let started = &self.0.get(tab)?.started;
+        match generation {
+            Some(generation) => started.get(&generation)?.clone(),
+            None => started.last_key_value()?.1.clone(),
+        }
+    }
+
+    /// A directory of `tab` is recorded under a distro that is only a guess. It stays one while Marshell runs: a later
+    /// report can keep the directory recorded before it (`History::note_event_as`).
+    pub(crate) fn guess(&mut self, tab: &str) {
+        self.0.entry(tab.to_string()).or_default().guessed = true;
+    }
+
+    /// Whether the distro of a directory recorded for `tab` may be a guess.
+    pub(crate) fn guessed(&self, tab: &str) -> bool {
+        self.0.get(tab).is_some_and(|tab| tab.guessed)
+    }
 }
 
 /// The default distro `default_distro` and `remembered_default_distro` share, once found.

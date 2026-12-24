@@ -1213,12 +1213,18 @@ pub(super) async fn spawn_into_map(
     };
     let id = tab_id.to_string();
     let spawner = elevated.then(|| st.elevated_spawner());
+    // The distro a WSL tab's process starts in is kept with it, for what its hooks report (#547).
+    let wsl = (run.family == ShellFamily::Wsl).then(|| super::outside::WslStart::new(st, tab_id, generation, &spec));
     // Spawning touches the OS (process creation, or the UAC prompt and the pipes) and recording writes a file:
     // keep both off the async worker threads.
     let spawned = tokio::task::spawn_blocking(move || {
-        let session = match spawner {
-            Some(spawn) => spawn(id, spec)?,
-            None => Session::spawn(id, spec)?,
+        let start = || match spawner {
+            Some(spawn) => spawn(id, spec),
+            None => Session::spawn(id, spec),
+        };
+        let session = match wsl {
+            Some(wsl) => wsl.run(start)?,
+            None => start()?,
         };
         // Before the session is in the map, which the person's keys reach it through. A key that came before would count,
         // and a harness that ended already is never put in front (`Session::set_launched_harness`).

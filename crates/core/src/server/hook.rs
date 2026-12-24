@@ -551,6 +551,27 @@ fn own_agent_of(
     Some(marshell_protocol::history::OwnAgentRef { id, name })
 }
 
+/// The WSL distro the paths of a call from `tab` are recorded under: the one the process it came from started in
+/// (`AppState::tab_distros`, #547), whatever its profile or the default distro became since. `generation` is as
+/// `record_history_of` says. Where that isn't known, the distro its profile gives now (`wsl_distro_of`): the one it names,
+/// else a guess, the default distro Marshell remembers, which may ask `wsl.exe`. A tab with a guess gets no copied line and
+/// no console for a folder on a distro's share (`outside::may_start_another_distro`). None for a tab of any other profile.
+fn distro_of_call(st: &AppState, tab: &str, generation: Option<Option<u64>>) -> Option<String> {
+    let started = match generation {
+        // One that can't be read is no process's.
+        Some(None) => None,
+        sent => st.tab_distros().of(tab, sent.flatten()),
+    };
+    if started.is_some() {
+        return started;
+    }
+    let profile = st.wsl_profile(tab)?;
+    if crate::wsl::distro_of_argv(&profile.command).is_none() {
+        st.tab_distros().guess(tab);
+    }
+    st.wsl_distro_of(&profile)
+}
+
 /// Notes the event in the history. The index update is short, so it is awaited; the copy it may ask for
 /// runs on its own and the response does not wait for it. The conversation links the tab's recording only for a call of
 /// the process that recording is of (#423): `generation` is what the bridge sent, None when it sent none (an older
@@ -578,10 +599,10 @@ async fn record_history_of(
         .flatten();
     let (agent, tab, body) = (agent.to_string(), tab.to_string(), body.clone());
     let (noter, asker) = (history.clone(), st.clone());
-    // A WSL tab's agent reports Linux paths: the note reads them under the tab's distro (the first lookup of a profile
-    // without `-d` runs `wsl.exe`, so it sits in the blocking task).
+    // A WSL tab's agent reports Linux paths: the note reads them under the distro the call's process runs in (where that
+    // isn't known, the first lookup of a profile without `-d` runs `wsl.exe`, so it sits in the blocking task).
     let meta = tokio::task::spawn_blocking(move || {
-        let distro = asker.wsl_distro_of_tab(&tab);
+        let distro = distro_of_call(&asker, &tab, generation);
         noter.note_event_as(
             &agent,
             &tab,
@@ -3429,5 +3450,269 @@ mod tests {
         );
         tokio::time::sleep(Duration::from_millis(400)).await;
         assert_eq!(crate::references::note_totals(c.st.home(), &c.root, now_ms()), None);
+    }
+
+    // ---- The distro a WSL tab started in (#547) ----
+
+    /// Two distros no PC has: a file call on the share of a stopped one would start it.
+    #[cfg(windows)]
+    const A: &str = "NoSuchDistro547a";
+    #[cfg(windows)]
+    const B: &str = "NoSuchDistro547b";
+
+    /// A state with the bare WSL profile "wsl", which names no distro. `remembered` is the default distro Marshell asked
+    /// for once, and `now` the one WSL's registry key names. An administrator tab's process is a stand-in that waits, so
+    /// nothing runs `wsl.exe`.
+    #[cfg(windows)]
+    fn bare_wsl(home: &std::path::Path, remembered: fn() -> Option<String>, now: fn() -> Option<String>) -> AppState {
+        let profile = marshell_protocol::api::Profile {
+            id: "wsl".into(),
+            name: "WSL".into(),
+            command: vec!["wsl.exe".into()],
+            family: marshell_protocol::api::ShellFamily::Wsl,
+            cwd: None,
+            env: Vec::new(),
+            shell_integration: true,
+            terminal_theme: None,
+            detected: false,
+        };
+        AppState::new("test-token".into(), 5555, vec![], home.into(), vec![profile])
+            .with_agent_check(|_| true)
+            .with_agent_path(|_| None)
+            .with_claude_version(Some("2.1.302".into()))
+            .with_claude_compact_paths(home.join("user"), vec![])
+            .with_running_distros(Vec::new)
+            .with_tab_path(|| None)
+            .with_default_distro(remembered)
+            .with_default_distro_now(now)
+            .with_elevated_spawner(std::sync::Arc::new(stand_in))
+    }
+
+    /// Starts a process that waits in place of what `spec` runs.
+    #[cfg(windows)]
+    fn stand_in(id: String, mut spec: crate::pty::SpawnSpec) -> anyhow::Result<std::sync::Arc<crate::pty::Session>> {
+        spec.argv = ["ping.exe", "-n", "60", "127.0.0.1"].map(String::from).to_vec();
+        crate::pty::Session::spawn_marked_elevated_for_tests(id, spec)
+    }
+
+    /// Starts a Claude Code tab of `profile` as administrator in `work`: its id.
+    #[cfg(windows)]
+    async fn start_claude(st: &AppState, profile: &str, work: &std::path::Path) -> String {
+        let req = json!({
+            "cols": 80, "rows": 24, "profile_id": profile, "agent": "claude", "elevated": true,
+            "cwd": work.to_string_lossy(),
+        });
+        let created = st
+            .trusted_for_tests()
+            .create(serde_json::from_value(req).unwrap())
+            .await;
+        created.unwrap().tab_id
+    }
+
+    /// Records what Claude Code's session `id` reports from the tab's process `generation`, as the hook route does: it
+    /// started in the Linux directory `cwd`, with its transcript in `work`. The route itself also asks WSL for its default
+    /// distro, which no test may.
+    #[cfg(windows)]
+    async fn reports(
+        st: &AppState,
+        tab: &str,
+        generation: Option<Option<u64>>,
+        work: &std::path::Path,
+        id: &str,
+        cwd: &str,
+    ) {
+        let transcript = work.join(format!("{id}.jsonl"));
+        std::fs::write(&transcript, "{}\n").unwrap();
+        let text = transcript.to_string_lossy().replace('\\', "/");
+        let (drive, rest) = text.split_once(':').unwrap();
+        let body = json!({
+            "hook_event_name": "SessionStart",
+            "session_id": id,
+            "transcript_path": format!("/mnt/{}{rest}", drive.to_lowercase()),
+            "cwd": cwd,
+        });
+        record_history_of(st, "claude", tab, &body, 1, generation).await;
+    }
+
+    /// The directory and the distro recorded for Claude Code's session `id`.
+    #[cfg(windows)]
+    fn recorded(st: &AppState, id: &str) -> (String, Option<String>) {
+        let meta = crate::history::archive::read_meta(st.home(), "claude", id)
+            .unwrap()
+            .expect("the session is recorded");
+        (meta.cwd, meta.distro)
+    }
+
+    /// The answer of "Copy resume command" on the tab: its status and body.
+    #[cfg(windows)]
+    async fn copied(st: &AppState, tab: &str) -> (StatusCode, String) {
+        use tower::ServiceExt;
+        let request = axum::http::Request::builder()
+            .uri(format!("/v1/sessions/{tab}/resume-command"))
+            .header(axum::http::header::HOST, "127.0.0.1:5555")
+            .header(axum::http::header::AUTHORIZATION, "Bearer test-token")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let res = crate::server::router(st.clone()).oneshot(request).await.unwrap();
+        let status = res.status();
+        let bytes = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        (status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    /// The share `\\wsl.localhost\<distro>` with `/home/u` in it.
+    #[cfg(windows)]
+    fn home_in(distro: &str) -> String {
+        format!(r"\\wsl.localhost\{distro}\home\u")
+    }
+
+    /// #547, the first order: the tab starts in A, the default becomes B, and only then Marshell first asks for the
+    /// default. The tab's directories stay A's, so its line, which would run in B, is refused.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_tab_keeps_its_distro_when_the_default_changes_before_marshell_first_asks() {
+        static NOW: std::sync::Mutex<&str> = std::sync::Mutex::new(A);
+        let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let st = bare_wsl(home.path(), || Some(B.into()), || Some(NOW.lock().unwrap().to_string()));
+        let tab = start_claude(&st, "wsl", work.path()).await;
+        *NOW.lock().unwrap() = B;
+        reports(
+            &st,
+            &tab,
+            Some(st.registry().generation(&tab)),
+            work.path(),
+            "s1",
+            "/home/u",
+        )
+        .await;
+        let refused = copied(&st, &tab).await;
+        st.remove_session(&tab).unwrap().force_kill();
+
+        assert_eq!(recorded(&st, "s1"), (home_in(A), Some(A.into())));
+        assert_eq!(refused.0, StatusCode::CONFLICT, "{}", refused.1);
+    }
+
+    /// #547, the second order: Marshell remembers A, a tab starts in B, and the default goes back to A. The tab's
+    /// directories are B's, so its line, which would run in A, is refused, and one copied while B is the default isn't.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_tab_keeps_its_distro_when_the_default_goes_back_to_the_one_marshell_remembers() {
+        static NOW: std::sync::Mutex<&str> = std::sync::Mutex::new(B);
+        let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let st = bare_wsl(home.path(), || Some(A.into()), || Some(NOW.lock().unwrap().to_string()));
+        let tab = start_claude(&st, "wsl", work.path()).await;
+        reports(&st, &tab, None, work.path(), "s1", "/home/u").await;
+        let in_b = copied(&st, &tab).await;
+        *NOW.lock().unwrap() = A;
+        reports(&st, &tab, None, work.path(), "s2", "/home/u").await;
+        let refused = copied(&st, &tab).await;
+        st.remove_session(&tab).unwrap().force_kill();
+
+        for id in ["s1", "s2"] {
+            assert_eq!(recorded(&st, id), (home_in(B), Some(B.into())), "{id}");
+        }
+        assert_eq!(in_b.0, StatusCode::OK, "{}", in_b.1);
+        assert_eq!(refused.0, StatusCode::CONFLICT, "{}", refused.1);
+    }
+
+    /// #547: each process of a tab has its own distro. After a Restart in B, a late report of the process it replaced is
+    /// still A's, and the new one's is B's.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_late_report_of_a_restarted_tab_is_recorded_under_the_old_process_distro() {
+        static NOW: std::sync::Mutex<&str> = std::sync::Mutex::new(A);
+        let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let st = bare_wsl(home.path(), || Some(A.into()), || Some(NOW.lock().unwrap().to_string()));
+        let tab = start_claude(&st, "wsl", work.path()).await;
+        let old = st.registry().generation(&tab);
+        *NOW.lock().unwrap() = B;
+        let again = json!({"mode": "manual", "cols": 80, "rows": 24});
+        let restarted = st
+            .trusted_for_tests()
+            .restart(&tab, serde_json::from_value(again).unwrap())
+            .await;
+        restarted.unwrap();
+        let new = st.registry().generation(&tab);
+        reports(&st, &tab, Some(new), work.path(), "new", "/home/u").await;
+        reports(&st, &tab, Some(old), work.path(), "old", "/home/u").await;
+        st.remove_session(&tab).unwrap().force_kill();
+
+        assert_ne!(old, new);
+        assert_eq!(recorded(&st, "new"), (home_in(B), Some(B.into())));
+        assert_eq!(recorded(&st, "old"), (home_in(A), Some(A.into())));
+    }
+
+    /// #547: what the profile becomes while its tab runs moves the tab to no other distro. A profile that names its distro
+    /// records under that one as before, and needs no default.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_tab_keeps_its_distro_when_its_profile_changes() {
+        let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let st = bare_wsl(home.path(), || Some(B.into()), || Some(A.into()));
+        let name = |distro: &str| {
+            let command = ["wsl.exe", "-d", distro].map(String::from).to_vec();
+            st.0.profiles.lock().unwrap().profiles[0].command = command;
+        };
+        let bare = start_claude(&st, "wsl", work.path()).await;
+        name("NoSuchDistro547c");
+        reports(&st, &bare, None, work.path(), "bare", "/home/u").await;
+        let named = start_claude(&st, "wsl", work.path()).await;
+        reports(&st, &named, None, work.path(), "named", "/home/u").await;
+        for tab in [&bare, &named] {
+            st.remove_session(tab).unwrap().force_kill();
+        }
+
+        assert_eq!(recorded(&st, "bare"), (home_in(A), Some(A.into())));
+        let c = "NoSuchDistro547c";
+        assert_eq!(recorded(&st, "named"), (home_in(c), Some(c.into())));
+    }
+
+    /// #547: where the distro a tab started in can't be told, what it reports is recorded under the default distro
+    /// Marshell remembers, as before, and its line is refused, though the default is that one now: it is a guess.
+    /// It can't be told when WSL's registry key can't be read at the start, or names another default once the process has
+    /// started (an administrator start can wait for minutes between the two).
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_tab_whose_distro_cant_be_told_copies_no_line() {
+        static NOW: std::sync::Mutex<Option<&str>> = std::sync::Mutex::new(None);
+        let work = tempfile::tempdir().unwrap();
+        for (at_start, once_started) in [(None, None), (Some(B), Some(A)), (Some(A), None), (None, Some(A))] {
+            let home = tempfile::tempdir().unwrap();
+            *NOW.lock().unwrap() = at_start;
+            let st = bare_wsl(home.path(), || Some(A.into()), || NOW.lock().unwrap().map(String::from))
+                .with_elevated_spawner(std::sync::Arc::new(move |id, spec| {
+                    *NOW.lock().unwrap() = once_started;
+                    stand_in(id, spec)
+                }));
+            let tab = start_claude(&st, "wsl", work.path()).await;
+            *NOW.lock().unwrap() = Some(A);
+            reports(&st, &tab, None, work.path(), "s1", "/home/u").await;
+            let refused = copied(&st, &tab).await;
+            st.remove_session(&tab).unwrap().force_kill();
+
+            let case = format!("{at_start:?}, then {once_started:?}");
+            assert_eq!(recorded(&st, "s1"), (home_in(A), Some(A.into())), "{case}");
+            assert_eq!(refused.0, StatusCode::CONFLICT, "{case}: {}", refused.1);
+        }
+    }
+
+    /// #547: a call that names no process of the tab (its generation can't be read, or is one Marshell started no process
+    /// with) says nothing of the distro it ran in, so what it reports is a guess, and the tab's line is refused.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_report_of_no_known_process_copies_no_line() {
+        for unknown in [None, Some(u64::MAX)] {
+            let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let st = bare_wsl(home.path(), || Some(A.into()), || Some(A.into()));
+            let tab = start_claude(&st, "wsl", work.path()).await;
+            reports(&st, &tab, None, work.path(), "s1", "/home/u").await;
+            let known = copied(&st, &tab).await;
+            reports(&st, &tab, Some(unknown), work.path(), "s2", "/home/u").await;
+            let refused = copied(&st, &tab).await;
+            st.remove_session(&tab).unwrap().force_kill();
+
+            assert_eq!(known.0, StatusCode::OK, "{}", known.1);
+            assert_eq!(recorded(&st, "s2"), (home_in(A), Some(A.into())));
+            assert_eq!(refused.0, StatusCode::CONFLICT, "{unknown:?}: {}", refused.1);
+        }
     }
 }
