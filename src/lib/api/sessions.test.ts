@@ -170,6 +170,13 @@ describe("the shell panel", () => {
     });
   });
 
+  it("sends the focused tab's id, so a fresh panel can start in its current directory", async () => {
+    const open = respond({ tab_id: "p1", cwd: "C:\\work\\sub" });
+    vi.stubGlobal("fetch", open);
+    await sessions.shellPanel(endpoint, "C:\\work", { cols: 70, rows: 20 }, "t1");
+    expect(call(open)).toMatchObject({ body: { cwd: "C:\\work", tab_id: "t1", cols: 70, rows: 20 } });
+  });
+
   it("posts a null cwd with no session", async () => {
     const open = respond({ tab_id: "p1", cwd: "C:\\Users\\me\\Marshell" });
     vi.stubGlobal("fetch", open);
@@ -177,7 +184,8 @@ describe("the shell panel", () => {
       tabId: "p1",
       cwd: "C:\\Users\\me\\Marshell",
     });
-    expect(call(open)).toMatchObject({ body: { cwd: null, cols: 70, rows: 20 } });
+    // No tab, so no `tab_id` key at all.
+    expect(call(open).body).toEqual({ cwd: null, cols: 70, rows: 20 });
   });
 
   it("adopts it and returns the tab id", async () => {

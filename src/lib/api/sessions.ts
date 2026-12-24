@@ -78,16 +78,17 @@ export const sessions = {
       tabId === undefined ? undefined : ({ tab_id: tabId } satisfies ReopenRequest),
     ),
   /**
-   * The sidebar shell panel's own pty: started in `cwd` on the first call (null: the profile's folder, else the default
-   * folder), the same one after that while it runs. It is not a tab. Returns the id to attach a terminal to and the
-   * folder the shell started in.
+   * The sidebar shell panel's own pty: the first call starts it in the current directory of the tab `tabId` names, else
+   * in `cwd` (null: the profile's folder, else the default folder); after that, the same one while it runs. It is not a
+   * tab. Returns the id to attach a terminal to and the folder the shell started in.
    */
   shellPanel: async (
     ep: Endpoint,
     cwd: string | null,
     size: { cols: number; rows: number },
+    tabId?: string,
   ): Promise<{ tabId: string; cwd: string }> => {
-    const res = await api<ShellPanelResponse>(ep, "POST", "/v1/shell-panel", { cwd, ...size } satisfies ShellPanelRequest);
+    const res = await api<ShellPanelResponse>(ep, "POST", "/v1/shell-panel", { cwd, tab_id: tabId, ...size } satisfies ShellPanelRequest);
     return { tabId: res.tab_id, cwd: res.cwd };
   },
   /** Turns the panel shell into a tab ("Open as a session"). Rejects with a 404 ApiError when there is none. */
