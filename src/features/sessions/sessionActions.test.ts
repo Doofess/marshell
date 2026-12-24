@@ -3,7 +3,7 @@ import type { Endpoint } from "../../generated/Endpoint";
 import type { SessionInfo } from "../../generated/SessionInfo";
 import { ApiError } from "../../lib/api/client";
 import { fetchSessionCommand, sessionResumeCommand } from "./resumeCommand";
-import { BYPASS_ACK_TEXT, PAUSE_UNAVAILABLE, SessionActions, closeBarText, needsBypassAck, needsCloseConfirm, pauseBarStale, pauseBarText, reopenBarText, restartBarStale, restartBarText } from "./sessionActions";
+import { BYPASS_ACK_TEXT, PAUSE_UNAVAILABLE, SessionActions, closeBarText, needsBypassAck, closeBarStale, needsCloseConfirm, pauseBarStale, pauseBarText, reopenBarText, restartBarStale, restartBarText } from "./sessionActions";
 
 const endpoint = { port: 1, token: "t", platform: "windows" } as Endpoint;
 const info = (tab_id: string): SessionInfo => ({ tab_id, name: tab_id, agent: null, profile_id: "pwsh", cwd: "C:/x", project: "C:/x", state: { kind: "running" } }) as SessionInfo;
@@ -667,6 +667,19 @@ describe("the close prompt reads the harness running now (#413)", () => {
   it("still asks for a launched harness that runs, and a recognised one", () => {
     expect(needsCloseConfirm(tab({ agent: "claude", harness: "claude" }))).toBe(true);
     expect(needsCloseConfirm(tab({ agent: "grok", harness: "grok" }))).toBe(true);
+  });
+  it("takes the question down once the harness it asks about has gone and the shell stays, so it never asks about nothing", () => {
+    const asking = (infos: SessionInfo[], focusedId = "a") => closeBarStale({ id: "a", focusedId, infos });
+    expect(asking([tab({ harness: "claude" })])).toBe(false);
+    expect(asking([tab({ agent: "claude", harness: "codex" })])).toBe(false);
+    expect(asking([tab({ agent: "claude" })])).toBe(true);
+    expect(asking([tab({})])).toBe(true);
+    // A tab whose process ended keeps the harness that ran, and its bar.
+    expect(asking([tab({ harness: "claude", state: { kind: "exited", code: 0 } })])).toBe(false);
+  });
+  it("takes the question down when its tab is gone or is not the one in focus", () => {
+    expect(closeBarStale({ id: "a", focusedId: "a", infos: [] })).toBe(true);
+    expect(closeBarStale({ id: "a", focusedId: "b", infos: [tab({ harness: "claude" })] })).toBe(true);
   });
   it("requestClose puts the question up for a shell tab running a harness, and closes a plain shell", async () => {
     const close = vi.fn().mockResolvedValue(undefined);

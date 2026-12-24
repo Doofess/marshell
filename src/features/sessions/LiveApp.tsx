@@ -180,7 +180,7 @@ import { ResumeBar } from "./ResumeBar";
 import { recordSetupDetection, type SetupDetections } from "./setupDetections";
 import { fetchSessionCommand, sessionResumeCommand } from "./resumeCommand";
 import { holdsResume, offersModeChange, offersResume, resumeBlockedReason, resumeStateOf, sessionRunning } from "./resumeState";
-import { PAUSED_TYPING_TEXT, agentLabel, SessionActions, closeBarText, needsCloseConfirm, pauseBarStale, pauseBarText, reopenBarText, restartBarStale, restartBarText } from "./sessionActions";
+import { PAUSED_TYPING_TEXT, agentLabel, SessionActions, closeBarStale, closeBarText, needsCloseConfirm, pauseBarStale, pauseBarText, reopenBarText, restartBarStale, restartBarText } from "./sessionActions";
 import { navNames, topAction, useNavigation } from "./useNavigation";
 import type { NavEffect } from "../../lib/navigation/types";
 import { installTabHold, sendHeldTab } from "../../lib/navigation/tabHold";
@@ -1554,9 +1554,9 @@ export function LiveApp() {
     dropOver.current = next;
   };
   useFileDrop({ onPaths: (t, p) => void dropPaths(t, p), onHover: dropHover });
-  // A question about a session that is no longer the selected one, or is gone, has nothing left to ask.
+  // A close question with nothing left to ask is taken down, as Cancel does; it never closes the tab (`closeBarStale`).
   useEffect(() => {
-    if (closing !== null && (closing !== focusedId || !infos.some((i) => i.tab_id === closing))) actions.cancelClose();
+    if (closing !== null && closeBarStale({ id: closing, focusedId, infos })) actions.cancelClose();
   }, [closing, focusedId, infos, actions]);
   // The same for the restart bar and the Pause bar (they share the terminal's bar slot); a close question and either of them are never
   // up together. A session that askRestart or pauseSession is bringing on screen is not focused yet for a render or two

@@ -49,6 +49,15 @@ export function agentLabel(agent: string): string {
   return CLOSE_BAR_NAMES[agent] ?? recognisedEntry(agent)?.cli ?? (isAgentId(agent) ? AGENT_NAMES[agent] : agent);
 }
 
+/**
+ * A close question with nothing left to ask: its tab is gone or is not the one in focus, or the harness it names has left a shell
+ * that still runs. A tab whose process has ended keeps its harness, and its question.
+ */
+export function closeBarStale(s: { id: string; focusedId: string | undefined; infos: SessionInfo[] }): boolean {
+  const info = s.infos.find((i) => i.tab_id === s.id);
+  return info === undefined || s.id !== s.focusedId || (info.state.kind === "running" && info.harness == null);
+}
+
 /** "Claude Code may be mid-task in my-app." The harness is the one running now, and the folder is the last one of the tab's current directory. */
 export function closeBarText(info: SessionInfo): string {
   return `${agentLabel(info.harness ?? "")} may be mid-task in ${lastSegment(currentDirOf(info))}.`;
