@@ -12,6 +12,7 @@ const info = (patch: Partial<SessionInfo> = {}): SessionInfo => ({
   tab_id: "t1",
   name: "Claude Code",
   agent: "claude",
+  harness: "claude",
   profile_id: "pwsh",
   cwd: "C:\\dev\\my-app",
   project: "C:\\dev\\my-app",
@@ -70,6 +71,19 @@ describe("offersModeChange", () => {
     for (const session of [info(), info({ state: { kind: "exited", code: 0 } }), info({ state: { kind: "ended" } }), undefined]) {
       expect(offersModeChange(row, session)).toBe(true);
     }
+  });
+  it("hides Mode on a launched tab whose harness has gone while its shell runs: Restart would replace that shell (#413)", () => {
+    const shellRow = info({ harness: undefined });
+    expect(toRow(shellRow, [])).toMatchObject({ agent: "program", status: "idle" });
+    expect(offersModeChange(toRow(shellRow, []), shellRow)).toBe(false);
+    // Another harness took the launched one's place: its mode is not the one Restart would set.
+    const taken = info({ harness: "codex" });
+    expect(offersModeChange(toRow(taken, []), taken)).toBe(false);
+    // Not running, nothing is replaced; and a shell tab that never was an agent has no Mode to offer, but nothing to protect either.
+    const stopped = info({ harness: undefined, state: { kind: "exited", code: 0 } });
+    expect(offersModeChange(toRow(stopped, []), stopped)).toBe(true);
+    const plain = info({ agent: null, harness: undefined });
+    expect(offersModeChange(toRow(plain, []), plain)).toBe(true);
   });
 });
 

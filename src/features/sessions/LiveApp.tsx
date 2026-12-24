@@ -39,7 +39,7 @@ import { deliveryTo, type DropTarget } from "../drop/dropTarget";
 import { useFileDrop } from "../drop/useFileDrop";
 import { statFile } from "../preview/previewApi";
 import { forgetFileList } from "../preview/quickFiles";
-import { copiesOnlyOf, placeKeyOf, placeMoved, typedAgentOf } from "../pane/place";
+import { copiesOnlyOf, placeKeyOf, placeMoved, scriptsDirOf, typedAgentOf } from "../pane/place";
 import { inMenu } from "../../components/ContextMenu/menuKeys";
 import { canPeek, focusAfterMenu, menuFacts, modeOfItem, runResumeItem } from "./sessionMenuRun";
 import { ContextMenu } from "../../components/ContextMenu/ContextMenu";
@@ -658,7 +658,8 @@ export function LiveApp() {
   const focusedIsTask = reviewTarget(infos, focusedId, tasks).kind !== "none";
   // The selected session's repo scripts, read again whenever the selection changes (never on a timer). `id` says whose they are.
   const [repoScripts, setRepoScripts] = useState<{ id: string; scripts: RepoScripts } | null>(null);
-  const scriptsCwd = focusedInfo?.cwd;
+  // Where the tab is now, so a cd into another repository reads that repository's scripts (`scriptsDirOf`). Read again when it moves.
+  const scriptsCwd = scriptsDirOf(focusedInfo);
   useEffect(() => {
     if (!endpoint || focusedId === undefined || scriptsCwd === undefined) return;
     let current = true;

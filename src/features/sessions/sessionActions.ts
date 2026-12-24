@@ -10,12 +10,13 @@ import type { SessionShortcut } from "../../lib/appShortcuts";
 import { BYPASS_ACK_TEXT, PAUSE_UNAVAILABLE } from "../../lib/adminCopy";
 import type { Detection } from "../onboarding/types";
 import { effectiveMode } from "../modes/sessionModes";
+import { currentDirOf } from "../pane/place";
 import { moveWithinGroup } from "../sidebar/grouping";
 import { moveBy } from "../sidebar/reorder";
 import type { RowModel } from "../sidebar/types";
 import { modeLabel } from "../window/SessionHeader";
 import type { Mode } from "../sidebar/types";
-import { recognisedEntry } from "./recognised";
+import { isRecognised, recognisedEntry } from "./recognised";
 import { fetchSessionCommand, resumeCommand } from "./resumeCommand";
 import { terminalLabel } from "../sidebar/labels";
 import { lastSegment } from "./toRow";
@@ -33,8 +34,16 @@ export function needsBypassAck(info: SessionInfo, mode: Mode, skipsAll = false):
 /** How long the "Closed <name>." toast stays, in milliseconds. */
 export const TOAST_MS = 10_000;
 
-/** A running agent session may be mid-task, so closing it asks first. A shell, or any session that has exited, closes at once. */
-export const needsCloseConfirm = (info: SessionInfo): boolean => info.agent !== null && info.state.kind === "running";
+/**
+ * A tab running a harness may be mid-task, so closing it asks first. What runs now decides (`SessionInfo.harness`), not what the
+ * tab was launched as: a shell that started a harness asks, and a launched tab whose harness has gone and a shell stays closes at
+ * once, as does any tab that has exited.
+ */
+export const needsCloseConfirm = (info: SessionInfo): boolean => {
+  if (info.harness == null || info.state.kind !== "running") return false;
+  // A recognised harness typed into a shell gets only a mark, colour and name (AGENTS.md); one the tab was launched as asks, as before.
+  return !isRecognised(info.harness) || info.harness === info.agent;
+};
 
 /** The names the close bar uses for the supported harnesses; the sidebar's own mark names ("OpenAI Codex") are longer than they are known by. */
 const CLOSE_BAR_NAMES: Record<string, string> = { claude: "Claude Code", codex: "Codex", antigravity: "Antigravity" };
@@ -44,13 +53,13 @@ export function agentLabel(agent: string): string {
   return CLOSE_BAR_NAMES[agent] ?? recognisedEntry(agent)?.cli ?? (isAgentId(agent) ? AGENT_NAMES[agent] : agent);
 }
 
-/** "Claude Code may be mid-task in my-app." The project is the last folder of the session's cwd. */
+/** "Claude Code may be mid-task in my-app." The harness is the one running now, and the folder is the last one of the tab's current directory. */
 export function closeBarText(info: SessionInfo): string {
-  return `${agentLabel(info.agent ?? "")} may be mid-task in ${lastSegment(info.cwd)}.`;
+  return `${agentLabel(info.harness ?? "")} may be mid-task in ${lastSegment(currentDirOf(info))}.`;
 }
 
-/** A terminal named in a bar: its project's last folder, then its name. */
-const terminalName = (info: SessionInfo) => terminalLabel({ project: lastSegment(info.project), name: info.name });
+/** A terminal named in a bar as its row names it: the last folder of its current directory, then its name. */
+const terminalName = (info: SessionInfo) => terminalLabel({ project: lastSegment(currentDirOf(info)), name: info.name });
 
 /** "Restart billing · claude in Bypass? It ends and runs claude --continue --permission-mode bypassPermissions." The command is what the core runs. */
 export function restartBarText(info: SessionInfo, mode: Mode, working: boolean, skipsAll = false, command?: string): string {

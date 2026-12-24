@@ -66,7 +66,7 @@ describe("sessionMenuItems", () => {
 describe("Mode ▸", () => {
   it("hides Mode for an ended agent in a running shell, then restores it when the shell exits", () => {
     const row = { ...FIXTURES[0]!, status: "ended" as const };
-    const info = { tab_id: row.id, agent: "claude", state: { kind: "running" }, paused: false } as SessionInfo;
+    const info = { tab_id: row.id, agent: "claude", harness: "claude", state: { kind: "running" }, paused: false } as SessionInfo;
     const ctx = { infos: [info], rows: [row], profiles: [] };
     expect(ids(menuFacts(row.id, ctx))).not.toContain("mode");
     expect(ids(menuFacts(row.id, { ...ctx, infos: [{ ...info, state: { kind: "exited", code: 0 } }] }))).toContain("mode");

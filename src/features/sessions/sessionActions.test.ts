@@ -3,7 +3,7 @@ import type { Endpoint } from "../../generated/Endpoint";
 import type { SessionInfo } from "../../generated/SessionInfo";
 import { ApiError } from "../../lib/api/client";
 import { fetchSessionCommand, sessionResumeCommand } from "./resumeCommand";
-import { BYPASS_ACK_TEXT, PAUSE_UNAVAILABLE, SessionActions, needsBypassAck, pauseBarStale, pauseBarText, reopenBarText, restartBarStale, restartBarText } from "./sessionActions";
+import { BYPASS_ACK_TEXT, PAUSE_UNAVAILABLE, SessionActions, closeBarText, needsBypassAck, needsCloseConfirm, pauseBarStale, pauseBarText, reopenBarText, restartBarStale, restartBarText } from "./sessionActions";
 
 const endpoint = { port: 1, token: "t", platform: "windows" } as Endpoint;
 const info = (tab_id: string): SessionInfo => ({ tab_id, name: tab_id, agent: null, profile_id: "pwsh", cwd: "C:/x", project: "C:/x", state: { kind: "running" } }) as SessionInfo;
@@ -105,7 +105,7 @@ describe("the core's session command", () => {
 });
 
 describe("reopenBarText", () => {
-  const row = { ...info("closed"), number: 3, project: "C:/dev/billing", name: "claude", agent: "antigravity", elevated: true } as SessionInfo;
+  const row = { ...info("closed"), number: 3, cwd: "C:/dev/billing", project: "C:/dev/billing", name: "claude", agent: "antigravity", elevated: true } as SessionInfo;
   const detection = { cli: "antigravity", installed: true, configPath: "settings.json", configState: "ok", skipsAll: { setting: "dangerouslySkipPermissions" } } as const;
 
   it("names the closed row and the setting that makes it Bypass", () => {
@@ -160,7 +160,7 @@ describe("an explicit tab id", () => {
 });
 
 describe("restart in another mode", () => {
-  const agentInfo = { ...info("a"), number: 3, project: "C:/dev/billing", name: "claude", agent: "claude", mode: "plan" } as SessionInfo;
+  const agentInfo = { ...info("a"), number: 3, cwd: "C:/dev/billing", project: "C:/dev/billing", name: "claude", agent: "claude", mode: "plan" } as SessionInfo;
   function restartSetup(restart = vi.fn().mockResolvedValue({ ok: true })) {
     const actions = new SessionActions({
       api: { close: vi.fn(), reopen: vi.fn(), rename: vi.fn(), reorder: vi.fn(), resume: vi.fn(), restart, pause: vi.fn(), cont: vi.fn() },
@@ -241,7 +241,7 @@ describe("restartBarStale", () => {
 });
 
 describe("pause and continue", () => {
-  const running = { ...info("a"), number: 3, project: "C:/dev/billing", name: "claude", paused: false } as SessionInfo;
+  const running = { ...info("a"), number: 3, cwd: "C:/dev/billing", project: "C:/dev/billing", name: "claude", paused: false } as SessionInfo;
   const frozen = { ...info("p"), number: 4, name: "api", paused: true } as SessionInfo;
   const ended = { ...info("e"), state: { kind: "ended" }, paused: false } as SessionInfo;
   function pauseSetup(warned: boolean, pause = vi.fn().mockResolvedValue({ ok: true })) {
@@ -333,7 +333,7 @@ describe("pause and continue", () => {
     expect(pause).not.toHaveBeenCalled();
   });
   it("one bar at a time: a close question replaces the pause bar, and a pause bar replaces a restart", async () => {
-    const agent = { ...running, agent: "claude", mode: "plan" } as SessionInfo;
+    const agent = { ...running, agent: "claude", harness: "claude", mode: "plan" } as SessionInfo;
     const actions = new SessionActions({
       api: { close: vi.fn(), reopen: vi.fn(), rename: vi.fn(), reorder: vi.fn(), resume: vi.fn(), restart: vi.fn(), pause: vi.fn(), cont: vi.fn() },
       context: () => ({ endpoint, infos: [agent], selectedId: "a" }),
@@ -640,4 +640,52 @@ it("does not use Windows settings to request acknowledgement for a WSL Manual re
   });
   actions.askRestart("a", "manual");
   expect(actions.restartNeedsAck()).toBe(false);
+});
+
+describe("the close prompt reads the harness running now (#413)", () => {
+  const tab = (patch: Partial<SessionInfo>): SessionInfo => ({ ...info("a"), ...patch }) as SessionInfo;
+  it("asks for a shell tab that started a harness, naming it and the folder it is in", () => {
+    const running = tab({ harness: "codex", cwd: "C:\\Users\\Home Office\\Marshell", current_dir: "C:\\dev\\claude-setup" });
+    expect(needsCloseConfirm(running)).toBe(true);
+    expect(closeBarText(running)).toBe("Codex may be mid-task in claude-setup.");
+  });
+  it("closes at once a tab launched as a harness once that harness has gone and its shell stays", () => {
+    expect(needsCloseConfirm(tab({ agent: "claude" }))).toBe(false);
+  });
+  it("names the harness that took a launched tab's place, not the one it was launched as", () => {
+    expect(closeBarText(tab({ agent: "claude", harness: "codex" }))).toBe("Codex may be mid-task in x.");
+  });
+  it("closes at once what is not running, whatever ran in it", () => {
+    expect(needsCloseConfirm(tab({ harness: "claude", state: { kind: "ended" } }))).toBe(false);
+    expect(needsCloseConfirm(tab({ harness: "claude", state: { kind: "exited", code: 0 } }))).toBe(false);
+  });
+  it("a recognised harness typed into a shell gets its mark, colour and name only: closing the tab asks nothing", () => {
+    expect(needsCloseConfirm(tab({ harness: "aider" }))).toBe(false);
+    expect(needsCloseConfirm(tab({ agent: "claude", harness: "grok" }))).toBe(false);
+  });
+  it("still asks for a launched harness that runs, and a recognised one", () => {
+    expect(needsCloseConfirm(tab({ agent: "claude", harness: "claude" }))).toBe(true);
+    expect(needsCloseConfirm(tab({ agent: "grok", harness: "grok" }))).toBe(true);
+  });
+  it("requestClose puts the question up for a shell tab running a harness, and closes a plain shell", async () => {
+    const close = vi.fn().mockResolvedValue(undefined);
+    const actions = new SessionActions({
+      api: { close, reopen: vi.fn(), rename: vi.fn(), reorder: vi.fn(), resume: vi.fn(), restart: vi.fn(), pause: vi.fn(), cont: vi.fn() },
+      context: () => ({ endpoint, infos: [tab({ harness: "claude" }), { ...tab({ agent: "claude" }), tab_id: "b" }], selectedId: "a" }),
+      select: vi.fn(),
+    });
+    await actions.requestClose("a");
+    expect(actions.getState().closing).toBe("a");
+    expect(close).not.toHaveBeenCalled();
+    await actions.requestClose("b");
+    expect(close).toHaveBeenCalledWith(endpoint, "b");
+  });
+});
+
+describe("a terminal named in a bar is named as its row is (#413)", () => {
+  it("by the folder it is in now, not the one it was launched in", () => {
+    const moved = { ...info("a"), cwd: "C:/x", project: "C:/x", current_dir: "C:/dev/claude-setup" } as SessionInfo;
+    expect(pauseBarText(moved)).toContain("Pause claude-setup · a?");
+    expect(restartBarText({ ...moved, agent: "claude" } as SessionInfo, "plan", false, false, "claude --continue")).toContain("Restart claude-setup · a in Plan?");
+  });
 });
