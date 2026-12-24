@@ -3,7 +3,7 @@
 //! environment. No user profile or rc file is ever written: each script loads the user's own
 //! startup files itself, or runs after the shell has loaded them.
 
-use crate::profiles::detect::{line_argv, posix_quote, powershell_quote};
+use crate::profiles::detect::{cmd_words, line_argv, posix_quote, powershell_quote};
 use marshell_protocol::api::{IntegrationInfo, Profile};
 use std::path::{Path, PathBuf};
 
@@ -359,7 +359,10 @@ pub fn integrate_after(
                 command.push_str(line);
             }
         }
-        Kind::Cmd => applied.argv.extend(["/k".into(), line.into()]),
+        Kind::Cmd => {
+            applied.argv.push("/k".into());
+            applied.argv.extend(cmd_words(line));
+        }
         Kind::Bash => {
             let script = posix_quote(&format!("{}/marshell.bash", slashed(dir)));
             // The nonce and the one-shot file's path (#450) leave the environment before the line and come back for the
@@ -933,6 +936,10 @@ mod tests {
         let cmd = profile(&["cmd.exe"], ShellFamily::Cmd);
         let applied = integrate_after(&cmd, Path::new(DIR), &no_env, "tool & x").unwrap();
         assert_eq!(applied.argv, ["cmd.exe", "/k", "tool & x"]);
+        // A harness's path in quotes is an argument of its own, as in a launch without integration (#543).
+        let quoted = integrate_after(&cmd, Path::new(DIR), &no_env, r#"run "C:\A B\tool.exe" --x & y"#).unwrap();
+        let words = ["cmd.exe", "/k", "run", r"C:\A B\tool.exe", "--x", "&", "y"];
+        assert_eq!(quoted.argv, words);
         assert!(env_value(&applied, "PROMPT").unwrap().contains("]133;"));
         assert_eq!(applied.nonce, None);
 

@@ -6,8 +6,8 @@ use super::AppState;
 use super::files::{after_two_separators, wsl_distro};
 use super::history::{Found, folder_refusal, gone, look_up, starting_agent, wsl_profile_of};
 use super::sessions::{
-    Ask, Resume, cannot_resume, check_agent_installed, profile_removed, resolve_with, resume_args_of, resume_session,
-    resume_session_blocking, start_folder,
+    Ask, Resume, cannot_resume, check_agent_installed, check_before_command_prompt, find_program, profile_removed,
+    resolve_with, resume_args_of, resume_session, resume_session_blocking, start_folder,
 };
 use crate::agents::presets;
 use crate::outside::{ConversationKey, console_env, copy_line, lookup_path};
@@ -175,7 +175,7 @@ fn open_plan(st: &AppState, info: &SessionInfo, ask: Ask) -> Result<Plan, String
         Pick::Harness { agent, resume, place } => (agent, resume, place),
         Pick::Shell(NoHarness::None) if info.agent.is_none() && info.harness.is_none() => return Err(NO_AGENT.into()),
         Pick::Shell(NoHarness::None) => return Err(OPEN_NO_HARNESS.into()),
-        Pick::Shell(NoHarness::NotInstalled(name)) => return Err(format!("{name} isn't installed or isn't on PATH.")),
+        Pick::Shell(NoHarness::NotInstalled(why)) => return Err(why + "."),
         Pick::Shell(NoHarness::Lost(name)) => {
             return Err(format!(
                 "{name} no longer has this conversation, so it can't be resumed."
@@ -294,12 +294,33 @@ fn copy_profile(st: &AppState, id: Option<&str>) -> Result<Profile, String> {
         .ok_or_else(|| "Its shell profile was removed.".to_string())
 }
 
-/// The program word of the copied line: the adapter's command, else the manifest's first. No lookup on PATH.
+/// The program word of the line copied for any shell but Command Prompt (`copied_program`): the adapter's command, else
+/// the manifest's first. No lookup on PATH.
 fn program_word(st: &AppState, agent: &str) -> String {
     agent_command(agent)
         .map(String::from)
         .or_else(|| st.agents().manifest(agent).and_then(|m| m.commands.first().cloned()))
         .unwrap_or_else(|| agent.to_string())
+}
+
+/// The program word of the line copied for `plan` in `profile`'s shell. Command Prompt's names the harness's file by its
+/// full path (#543), found on the PATH a tab of that profile gets, so with no such file there is no line. Blocking: that
+/// search touches the disk, and may run a program's `--version`.
+fn copied_program(st: &AppState, profile: &Profile, plan: &Plan) -> Result<String, String> {
+    if let Some(word) = &plan.program {
+        return Ok(word.clone());
+    }
+    if profile.family != ShellFamily::Cmd {
+        return Ok(program_word(st, &plan.agent));
+    }
+    match find_program(st, &plan.agent, profile.family, &profile.env) {
+        Ok((word, _)) => Ok(word),
+        // The one that ends in what to do ("…, then try again.") stays as it is.
+        Err((_, reason)) => Err(match reason.strip_suffix('.') {
+            Some(why) if !why.ends_with("try again") => format!("{why}, so there is no command to copy."),
+            _ => reason,
+        }),
+    }
 }
 
 /// Whether `dir` begins with a drive letter, its `:` and a separator. `C:` and `C:proj` don't: they are that drive's
@@ -362,9 +383,10 @@ fn wsl_directory(profile: &Profile, dir: &str, launch_dir: bool) -> Result<Strin
     Ok(linux.unwrap_or_else(|| dir.to_string()))
 }
 
+/// The line copied for `plan`. Blocking, as `copied_program`.
 fn command_of(st: &AppState, plan: &Plan) -> Result<ResumeCommand, String> {
     let profile = copy_profile(st, plan.profile_id.as_deref())?;
-    let word = plan.program.clone().unwrap_or_else(|| program_word(st, &plan.agent));
+    let word = copied_program(st, &profile, plan)?;
     let agents = st.agents();
     // `resume_line`'s words, but an own agent's conversation by its id takes the arguments of the harness its program is,
     // as its start does (`sessions::resume_args_of`), never its "continue the last one" (#526).
@@ -461,6 +483,9 @@ pub async fn tab_resume_command(
         Ok(session) => session,
         Err(reason) => return cannot_resume(reason),
     };
+    if let Err((_, reason)) = check_before_command_prompt(&st, Some(&info.profile_id), info.agent.as_deref()) {
+        return cannot_resume(reason);
+    }
     // The same resolver as restart_as/resume_as chooses the profile, program, resume arguments and mode flags.
     let run = match resolve_with(
         &st,
@@ -531,9 +556,13 @@ pub async fn history_resume_command(
     State(st): State<AppState>,
     Path((agent, session_id)): Path<(String, String)>,
 ) -> Response {
-    match history_plan(&st, &agent, &session_id, Purpose::Copy).await {
-        Ok(plan) => answer(command_of(&st, &plan)),
-        Err(response) => *response,
+    let plan = match history_plan(&st, &agent, &session_id, Purpose::Copy).await {
+        Ok(plan) => plan,
+        Err(response) => return *response,
+    };
+    match tokio::task::spawn_blocking(move || command_of(&st, &plan)).await {
+        Ok(result) => answer(result),
+        Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response(),
     }
 }
 
@@ -542,6 +571,9 @@ pub async fn history_resume_command(
 /// command Resume runs (#410, the owner's ruling 23): Codex is told the conversation's folder with `-C`, which
 /// `resolve_with` leaves out on Command Prompt (ruling 49), as Resume's start does.
 async fn open(st: &AppState, plan: Plan) -> Response {
+    if let Err((_, message)) = check_before_command_prompt(st, plan.profile_id.as_deref(), Some(&plan.agent)) {
+        return cannot_resume(message);
+    }
     let run = match resolve_with(
         st,
         plan.profile_id.as_deref(),
@@ -683,7 +715,8 @@ mod tests {
                 profile("cmd", ShellFamily::Cmd, &["cmd.exe"]),
                 profile("sh", ShellFamily::Posix, &["bash"]),
             ],
-        );
+        )
+        .with_agent_path(|command| Some(PathBuf::from(format!(r"C:\A B\{command}.cmd"))));
         let line = "claude --resume abc --permission-mode plan";
         let run = |id: &'static str| {
             let st = st.clone();
@@ -708,7 +741,20 @@ mod tests {
             ["pwsh.exe", "-NoExit", "-Command", format!("& {line}").as_str()]
         );
         let cmd = run("cmd").await;
-        assert_eq!(cmd.argv, ["cmd.exe", "/k", line]);
+        // Command Prompt's line names the harness's file (#543); the other shells look its command word up.
+        assert_eq!(
+            cmd.argv,
+            [
+                "cmd.exe",
+                "/k",
+                "@",
+                r"C:\A B\claude.cmd",
+                "--resume",
+                "abc",
+                "--permission-mode",
+                "plan"
+            ]
+        );
         let sh = run("sh").await;
         assert_eq!(sh.argv, ["bash", "-c", format!("{line}; exec \"$SHELL\" -l").as_str()]);
         // The profile's own variables are all it has: no preset's, and no `bin` folder in a PATH.

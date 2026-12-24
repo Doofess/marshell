@@ -872,7 +872,7 @@ async fn open_in_new_tab(
 pub(super) struct Starting {
     /// The agent it starts: the own agent the conversation ran as, or the conversation's own harness.
     pub(super) agent: String,
-    /// The own agent's program word, as found for it (`sessions::program_command`), which the copied line names. None for
+    /// The own agent's program word, as found for it (`sessions::find_program`), which the copied line names. None for
     /// the harness, whose word is its own command.
     pub(super) program: Option<String>,
     /// What the person is told when it isn't what the conversation ran as.

@@ -1,6 +1,5 @@
-use super::sessions::program_command;
+use super::sessions::program_of;
 use super::{AppState, catalog};
-use crate::profiles::detect::is_plain_word;
 use crate::profiles::store;
 use axum::Json;
 use axum::extract::{Path as UrlPath, State};
@@ -52,8 +51,8 @@ fn failed(err: impl std::fmt::Display) -> ApiError {
 }
 
 /// The agents this shell can start. A Windows shell reads the Windows PATH the way the catalog does; Command Prompt
-/// also refuses a program whose path has a space. A WSL distro is asked on its own PATH, which can start a stopped
-/// distro, so the probe runs off the async workers and with no lock held.
+/// needs a file it runs by its full path. A WSL distro is asked on its own PATH, which can start a stopped distro, so
+/// the probe runs off the async workers and with no lock held.
 pub async fn agents(State(st): State<AppState>, UrlPath(id): UrlPath<String>) -> Result<Json<ShellAgents>, ApiError> {
     // A copy: the profiles lock is not held while anything runs.
     let profile = st
@@ -82,22 +81,22 @@ async fn windows_agents(st: &AppState, profile: &Profile) -> Result<Vec<ShellAge
         .map_err(failed)?;
     let mut agents = Vec::with_capacity(catalog.agents.len());
     for agent in catalog.agents {
-        let problem = if !agent.found {
-            Some(ShellAgentProblem::NotInstalled)
+        let (problem, note) = if !agent.found {
+            (Some(ShellAgentProblem::NotInstalled), None)
         } else if profile.family == ShellFamily::Cmd {
-            // Command Prompt can't start a program whose path has a space.
-            match program_command(st, &agent.id, false, &profile.env).await {
-                Ok(word) if is_plain_word(&word) => None,
-                Ok(_) => Some(ShellAgentProblem::PathHasSpace),
-                Err(_) => Some(ShellAgentProblem::NotInstalled),
+            // Command Prompt starts an agent by the full path of its file. One that is found, but not as a file it can
+            // start, isn't there, and the note says why.
+            match program_of(st, &agent.id, profile.family, &profile.env).await {
+                Ok(_) => (None, None),
+                Err((_, why)) => (Some(ShellAgentProblem::NotInstalled), Some(why)),
             }
         } else {
-            None
+            (None, None)
         };
         agents.push(ShellAgent {
             id: agent.id,
             problem,
-            note: None,
+            note,
         });
     }
     Ok(agents)
@@ -256,9 +255,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn command_prompt_refuses_an_agent_whose_path_has_a_space() {
+    async fn command_prompt_offers_an_agent_whose_path_has_a_space() {
         let cmd = shell_agents(with_a_spaced_agent(), "cmd").await;
-        assert_eq!(problem_of(&cmd, "spaced"), Some(ShellAgentProblem::PathHasSpace));
+        assert_eq!(problem_of(&cmd, "spaced"), None);
         let pwsh = shell_agents(with_a_spaced_agent(), "pwsh").await;
         assert_eq!(problem_of(&pwsh, "spaced"), None);
     }
@@ -270,9 +269,36 @@ mod tests {
         assert_eq!(problem_of(&list, "claude"), None);
         assert_eq!(problem_of(&list, "codex"), Some(ShellAgentProblem::NotInstalled));
         assert_eq!(problem_of(&list, "copilot"), Some(ShellAgentProblem::NotInstalled));
-        // Command Prompt reads the same PATH, and `claude` is a plain word there.
+        // Command Prompt reads the same PATH.
         let cmd = shell_agents(state().with_agent_path(only_claude), "cmd").await;
         assert_eq!(problem_of(&cmd, "claude"), None);
+        assert_eq!(problem_of(&cmd, "codex"), Some(ShellAgentProblem::NotInstalled));
+    }
+
+    /// #543: Command Prompt starts an agent by the full path of a file it runs, so a file with no ending, or one a
+    /// relative folder of the PATH holds, is none.
+    #[tokio::test]
+    async fn command_prompt_offers_only_an_agent_it_runs_by_its_full_path() {
+        for found in [r"C:\tools\claude", r"tools\claude.exe", r"\tools\claude.exe"] {
+            // `with_agent_path` takes a plain function, so each answer has its own.
+            let find: fn(&str) -> Option<PathBuf> = match found {
+                r"C:\tools\claude" => |_| Some(PathBuf::from(r"C:\tools\claude")),
+                r"tools\claude.exe" => |_| Some(PathBuf::from(r"tools\claude.exe")),
+                _ => |_| Some(PathBuf::from(r"\tools\claude.exe")),
+            };
+            let cmd = shell_agents(state().with_agent_path(find), "cmd").await;
+            assert_eq!(
+                problem_of(&cmd, "claude"),
+                Some(ShellAgentProblem::NotInstalled),
+                "{found}"
+            );
+            // It is there, so the note says what keeps it from starting.
+            let note = cmd.agents.iter().find(|a| a.id == "claude").unwrap().note.as_deref();
+            let said = format!("Claude Code was found only as {found}, ");
+            assert!(note.is_some_and(|n| n.starts_with(&said)), "{note:?}");
+            let pwsh = shell_agents(state().with_agent_path(find), "pwsh").await;
+            assert_eq!(problem_of(&pwsh, "claude"), None, "{found}");
+        }
     }
 
     #[tokio::test]
