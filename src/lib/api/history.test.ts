@@ -245,6 +245,11 @@ describe("history.resumeCommand and openOutside", () => {
     vi.stubGlobal("fetch", respond({ reason: "End the terminal first." }, 409));
     await expect(history.openOutside(endpoint, "claude", "a")).resolves.toEqual({ ok: false, reason: "End the terminal first." });
   });
+  it("keeps the core's note on a command that starts the harness in place of an own agent that no longer exists", async () => {
+    const note = "My Agy no longer exists, so the copied command opens this conversation in Antigravity.";
+    vi.stubGlobal("fetch", respond({ command: "agy --conversation a", form: "by_id", note }));
+    await expect(history.resumeCommand(endpoint, "antigravity", "a")).resolves.toEqual({ ok: true, command: "agy --conversation a", form: "by_id", note });
+  });
   it("keeps the core's note when open-outside opens the harness in place of an own agent that no longer exists", async () => {
     const note = "My Codex no longer exists, so Open in system terminal opens this conversation in Codex.";
     vi.stubGlobal("fetch", respond({ note }));
