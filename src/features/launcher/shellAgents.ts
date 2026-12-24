@@ -8,8 +8,8 @@ export type ShellOffer =
   | { state: "unreached" }
   | { state: "ready"; offered: LaunchProgram[]; missing: MissingAgent[] };
 
-/** An agent the shell lacks, and why. */
-export type MissingAgent = { label: string; problem: ShellAgentProblem };
+/** An agent the shell lacks, and why: `note` is the core's own sentence, where it has one. */
+export type MissingAgent = { label: string; problem: ShellAgentProblem; note?: string };
 
 /**
  * Turns the core's answer for a shell into what the chip lists. `undefined` is not asked yet and an answer for another shell is
@@ -21,11 +21,11 @@ export function offerFor(agents: LaunchProgram[], answer: ShellAgents | "failed"
   if (answer === "failed") return { state: "unreached" };
   if (answer.profile_id !== shellId) return { state: "checking" };
   if (!answer.reached) return { state: "unreached" };
-  const problems = new Map(answer.agents.map((a) => [a.id, a.problem]));
-  const offered = agents.filter((p) => problems.get(p.agent ?? p.id) === null);
+  const found = new Map(answer.agents.map((a) => [a.id, a]));
+  const offered = agents.filter((p) => found.get(p.agent ?? p.id)?.problem === null);
   const missing = agents.flatMap((p): MissingAgent[] => {
-    const problem = problems.get(p.id);
-    return p.preset === undefined && problem !== undefined && problem !== null ? [{ label: p.label, problem }] : [];
+    const { problem, note } = found.get(p.id) ?? { problem: null };
+    return p.preset === undefined && problem !== null ? [{ label: p.label, problem, ...(note === undefined ? {} : { note }) }] : [];
   });
   return { state: "ready", offered, missing };
 }
@@ -36,10 +36,15 @@ const REASONS: Record<ShellAgentProblem, string> = {
   path_has_space: "its path has a space, which Command Prompt can't start",
 };
 
-/** The one line under the agent list naming each agent the shell lacks and why, or null when it lacks none. */
+/**
+ * What stands under the agent list for the agents the shell lacks, or null when it lacks none. An agent with a note from the core
+ * gets that sentence, as sent, on a line of its own; the others share one line naming each and why.
+ */
 export function missingLine(shellLabel: string, missing: MissingAgent[]): string | null {
   if (missing.length === 0) return null;
-  return `Not in ${shellLabel}: ${missing.map((m) => `${m.label} (${REASONS[m.problem]})`).join(", ")}`;
+  const notes = missing.flatMap((m) => (m.note === undefined ? [] : [m.note]));
+  const rest = missing.filter((m) => m.note === undefined).map((m) => `${m.label} (${REASONS[m.problem]})`);
+  return [...notes, ...(rest.length === 0 ? [] : [`Not in ${shellLabel}: ${rest.join(", ")}`])].join("\n");
 }
 
 /**

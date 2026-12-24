@@ -46,26 +46,32 @@ describe("offerFor", () => {
     expect(missingLine("Command Prompt", [{ label: "Amp", problem: "path_has_space" }])).toBe("Not in Command Prompt: Amp (its path has a space, which Command Prompt can't start)");
     expect(missingLine("Ubuntu", [])).toBeNull();
   });
-  it("a_note_the_core_still_sends_is_left_out: the line is the list and nothing else", () => {
-    // The core's `ShellAgent.note` field is still in the type, but Copilot CLI no longer has an adapter to write one, and the line never shows it.
+  it("shows the core's note as sent in place of the canned reason, on its own line, and leaves the others as they were", () => {
+    const note = "Claude Code was found only as C:\\tools\\claude, and Command Prompt doesn't run a file with no ending such as .exe or .cmd.";
+    expect(
+      missingLine("Command Prompt", [
+        { label: "Claude", problem: "not_installed", note },
+        { label: "Codex", problem: "not_installed" },
+      ]),
+    ).toBe(`${note}\nNot in Command Prompt: Codex (not installed)`);
+  });
+  it("the core's note reaches the line from its answer, and with a note for each missing agent there is only the sentences", () => {
+    const claude = "Claude Code was found only as tools\\claude.exe, through a relative folder on PATH, and Command Prompt starts a harness by its full path.";
+    const copilot = "GitHub Copilot isn't installed, or isn't on PATH.";
     const asked: ShellAgents = {
-      profile_id: "pwsh",
+      profile_id: "cmd",
       reached: true,
       agents: [
-        { id: "claude", problem: null },
-        { id: "codex", problem: "not_installed" },
+        { id: "claude", problem: "not_installed", note: claude },
+        { id: "codex", problem: null },
         { id: "antigravity", problem: null },
-        { id: "copilot", problem: "not_installed", note: "A sentence the line must not show." },
+        { id: "copilot", problem: "not_installed", note: copilot },
       ],
     };
-    const offer = offerFor(programs, asked, "pwsh");
+    const offer = offerFor(programs, asked, "cmd");
     expect(offer.state).toBe("ready");
     if (offer.state !== "ready") return;
-    expect(offer.missing).toEqual([
-      { label: "Codex", problem: "not_installed" },
-      { label: "GitHub Copilot", problem: "not_installed" },
-    ]);
-    expect(missingLine("PowerShell", offer.missing)).toBe("Not in PowerShell: Codex (not installed), GitHub Copilot (not installed)");
+    expect(missingLine("Command Prompt", offer.missing)).toBe(`${claude}\n${copilot}`);
   });
   it("an_answer_for_another_shell_never_fills_this_one", () => {
     expect(offerFor(programs, answer("pwsh", { claude: null }), "ubuntu")).toEqual({ state: "checking" });
