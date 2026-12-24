@@ -1052,6 +1052,43 @@ impl Session {
         assert!(!hit, "a test's fault in the guarded write: {at:?}");
     }
 
+    /// The shell's prompt as `track` says now.
+    fn reading(&self, track: &CommandTrack) -> PromptReading {
+        PromptReading {
+            at_prompt: track.attested && track.state == ShellState::Prompt,
+            own_start: track.own_start,
+            exited: self.exited.load(Ordering::SeqCst),
+            frozen: self.is_frozen(),
+            wsl: self.wsl,
+        }
+    }
+
+    /// The shell's prompt as the guarded write (`type_at_prompt`) would read it now, for a plan that types nothing (#540),
+    /// with what that write would refuse of an attested prompt that a new one clears: Marshell's own line there, or
+    /// typing since. In any other tab no prompt clears the typing noted, so it says nothing there; nor was the shell's
+    /// own start pinned, so it is looked for now. Blocking then: it reads the process list, under no lock.
+    pub fn prompt_reading(&self) -> (PromptReading, Option<InputRefusal>) {
+        let (mut reading, refused, attested) = {
+            let track = self.command.lock().unwrap();
+            let refused = match track.input_spent {
+                Some((at, why)) if at == track.epoch => Some(InputRefusal::Spent(why)),
+                _ => (track.attested && self.typed_since_prompt.load(Ordering::SeqCst))
+                    .then_some(InputRefusal::TypedSince),
+            };
+            (self.reading(&track), refused, track.attested)
+        };
+        if !attested {
+            reading.own_start = self.find_own_start();
+        }
+        (reading, refused)
+    }
+
+    /// Why the shell's latest attested prompt said Marshell's input keys aren't there (`Osc133Scanner::input_refused`),
+    /// while it is at that prompt (#540). None from a shell that offers them, or that gave no reason.
+    pub fn input_refused(&self) -> Option<String> {
+        self.output.lock().unwrap().marks.input_refused().map(str::to_string)
+    }
+
     /// Types `line` at the shell's prompt and runs it, only if `check` passes on the shell's prompt as read now and the
     /// shell itself says its line is ready (#450, ADR 0007). Blocking: it waits for the shell's answers.
     ///
@@ -1091,14 +1128,7 @@ impl Session {
             let out = self.output.lock().unwrap();
             (out.marks.input_offer(), out.marks.input_refused().map(str::to_string))
         };
-        let reading = PromptReading {
-            at_prompt: track.attested && track.state == ShellState::Prompt,
-            own_start: track.own_start,
-            exited: self.exited.load(Ordering::SeqCst),
-            frozen: self.is_frozen(),
-            wsl: self.wsl,
-        };
-        check(&reading)?;
+        check(&self.reading(&track))?;
         // First: a shell started with no file never offers the keys, and the reason is the start, not the shell.
         let Some(file) = self.input_file.clone() else {
             return Err(refuse(InputRefusal::NoFile));
