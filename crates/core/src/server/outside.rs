@@ -34,6 +34,9 @@ const NO_AGENT: &str = "A plain terminal has no resume command.";
 const COMMAND_ASKS: Ask = Ask::IfRunning;
 const CONTROL_IN_FOLDER: &str =
     "Its folder's name holds a line break or another control character, so there is no one-line command to copy.";
+const NOT_A_WINDOWS_NAME: &str = "Its directory holds a character no Windows folder name can have (\", <, >, | or :), \
+                                  so there is no command to copy.";
+const NOT_A_FULL_PATH: &str = "Its directory isn't a full path, so there is no command to copy.";
 const CONTROL_IN_COMMAND: &str =
     "Its command holds a line break or another control character, so there is no one-line command to copy.";
 
@@ -100,10 +103,19 @@ fn no_resume(st: &AppState, agent: &str) -> Option<String> {
         .then(|| format!("{} has no resume command.", m.name))
 }
 
-/// `copy_line`, refusing a folder whose name, or a command that, would make the result more than one line.
+/// `copy_line`, refusing a folder whose name, or a command that, would make the result more than one line, and one
+/// Command Prompt can't be told safely.
 fn one_line(family: ShellFamily, cwd: &str, line: &str) -> Result<String, &'static str> {
     if cwd.chars().any(char::is_control) {
         return Err(CONTROL_IN_FOLDER);
+    }
+    // The directory may be a report (ADR 0008): a `"` would end cmd's quotes and run what follows it, and `cd` takes a
+    // `<` or a `>` as a wildcard. A `:` after a `%` would end the name of a variable, and a batch file the line is
+    // pasted into drops an unknown one up to there, with one of `copy_line`'s quotes. No Windows folder has one of these
+    // in its name, so no real one is refused.
+    let colon = cwd.split_once('%').is_some_and(|(_, rest)| rest.contains(':'));
+    if family == ShellFamily::Cmd && (colon || cwd.contains(['"', '<', '>', '|'])) {
+        return Err(NOT_A_WINDOWS_NAME);
     }
     let copied = copy_line(family, cwd, line);
     if copied.chars().any(char::is_control) {
@@ -283,20 +295,42 @@ fn program_word(st: &AppState, agent: &str) -> String {
         .unwrap_or_else(|| agent.to_string())
 }
 
-/// The Windows directory `dir` as the distro of the WSL profile `profile` names it: one on that distro's share, or on a
-/// drive. None for any other, the share of another distro among them, where the same Linux path is another directory. A
-/// profile that names no distro starts the default one, which is never asked (that could start it), so there a share's own
-/// distro is taken. Reads the text only.
-fn in_distro(profile: &Profile, dir: &str) -> Option<String> {
+/// The directory the line copied for a WSL profile changes to: `dir` as the profile's distro names it, when it is on that
+/// distro's share or on a drive, else its own text. That text is a Linux path, or a Windows one the distro can't name (a
+/// network share, another distro's), which bash looks for under the shell's own directory and doesn't find, so the `cd`
+/// fails and nothing starts in a directory of the same name in the wrong distro. Refused with a sentence: a directory that
+/// isn't absolute, since `cd` takes one (`-`, `-P`, `proj`) somewhere else, and one on a distro's share when the profile
+/// names no distro: that starts the default one, which may be another, and which is never asked (that could start it).
+/// Reads the text only.
+fn wsl_directory(profile: &Profile, dir: &str) -> Result<String, String> {
+    // `one_line` refuses a control character, with its own sentence.
+    if dir.is_empty() || dir.chars().any(char::is_control) {
+        return Ok(dir.to_string());
+    }
     let share = wsl_distro(dir);
-    if let (Some(share), Some(named)) = (share, crate::wsl::distro_of_argv(&profile.command))
-        && !share.eq_ignore_ascii_case(&named)
-    {
-        return None;
+    let named = crate::wsl::distro_of_argv(&profile.command);
+    let elsewhere = match (share, &named) {
+        (Some(share), None) => {
+            return Err(format!(
+                "Its directory is in the WSL distro {share} and its profile names no distro, so there is no command to \
+                 copy."
+            ));
+        }
+        (Some(share), Some(named)) => !share.eq_ignore_ascii_case(named),
+        (None, _) => false,
+    };
+    let after_separators = after_two_separators(dir);
+    let on_drive = matches!(dir.as_bytes(), [drive, b':', b'\\' | b'/', ..] if drive.is_ascii_alphabetic());
+    if !(dir.starts_with('/') || after_separators.is_some() || on_drive) {
+        return Err(NOT_A_FULL_PATH.into());
+    }
+    if elsewhere {
+        return Ok(dir.to_string());
     }
     // `wsl_distro` takes the two leading separators in any mix, `to_linux` only alike.
-    let dir = after_two_separators(dir).map_or_else(|| dir.to_string(), |rest| format!(r"\\{rest}"));
-    crate::wsl::to_linux(share.unwrap_or_default(), std::path::Path::new(&dir))
+    let windows = after_separators.map_or_else(|| dir.to_string(), |rest| format!(r"\\{rest}"));
+    let linux = crate::wsl::to_linux(share.unwrap_or_default(), std::path::Path::new(&windows));
+    Ok(linux.unwrap_or_else(|| dir.to_string()))
 }
 
 fn command_of(st: &AppState, plan: &Plan) -> Result<ResumeCommand, String> {
@@ -321,11 +355,11 @@ fn command_of(st: &AppState, plan: &Plan) -> Result<ResumeCommand, String> {
         plan.mode,
         false,
     )?;
-    // A directory the distro can't name keeps its Windows text: its `cd` fails there, so nothing starts in a wrong one.
-    let linux = (profile.family == ShellFamily::Wsl)
-        .then(|| in_distro(&profile, &plan.cwd))
-        .flatten();
-    let command = one_line(profile.family, linux.as_deref().unwrap_or(&plan.cwd), &line)?;
+    let directory = match profile.family {
+        ShellFamily::Wsl => wsl_directory(&profile, &plan.cwd)?,
+        _ => plan.cwd.clone(),
+    };
+    let command = one_line(profile.family, &directory, &line)?;
     let form = match plan.resume {
         Resume::Session(_) => ResumeForm::ById,
         Resume::Last => ResumeForm::ContinueLast,
