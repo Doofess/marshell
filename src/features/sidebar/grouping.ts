@@ -1,3 +1,4 @@
+import { lastSegment } from "../sessions/toRow";
 import { moveBy } from "./reorder";
 import type { RowModel } from "./types";
 
@@ -14,7 +15,9 @@ export function groupRows(rows: RowModel[]): Group[] {
   }
   let start = 0;
   return [...byProject.values()].map((rs) => {
-    const group = { project: rs[0]?.project ?? "", rows: rs, start };
+    // The heading names the repository the rows share; a row's own `project` is the folder that tab is in now.
+    const key = rs[0]?.projectKey ?? "";
+    const group = { project: key === "" ? (rs[0]?.project ?? "") : lastSegment(key), rows: rs, start };
     start += rs.length;
     return group;
   });

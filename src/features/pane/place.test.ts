@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SessionInfo } from "../../generated/SessionInfo";
-import { copiesOnlyOf, currentDirOf, placeKeyOf, placeMoved, sshNameOf, typedAgentOf } from "./place";
+import { copiesOnlyOf, currentDirOf, placeKeyOf, placeMoved, scriptsDirOf, sshNameOf, typedAgentOf } from "./place";
 
 const info = (patch: Partial<SessionInfo> = {}): SessionInfo =>
   ({ tab_id: "t1", name: "one", agent: null, profile_id: "p", cwd: "C:\\dev\\app", project: "C:\\dev\\app", subfolder: "", state: { kind: "running" }, ...patch }) as unknown as SessionInfo;
@@ -91,5 +91,23 @@ describe("typedAgentOf", () => {
   });
   it("is null with no tab", () => {
     expect(typedAgentOf(undefined)).toBeNull();
+  });
+});
+
+describe("scriptsDirOf", () => {
+  it("is the project the core found for the tab's current directory, so a cd into another repository reads that repository's scripts", () => {
+    expect(scriptsDirOf(info({ current_dir: "C:\\dev\\claude-setup\\docs", current_project: "C:\\dev\\claude-setup" }))).toBe("C:\\dev\\claude-setup");
+  });
+  it("never sends a reported directory the core has named no project for: a network path would be opened (ADR 0008)", () => {
+    for (const current_dir of ["\\\\evil\\share", "//evil/share", "Z:\\mapped", "/mnt/c/dev/app"]) {
+      expect(scriptsDirOf(info({ current_dir })), current_dir).toBeUndefined();
+    }
+  });
+  it("is the launch directory while the tab is still there and the core has named no project yet", () => {
+    expect(scriptsDirOf(info())).toBe("C:\\dev\\app");
+    expect(scriptsDirOf(info({ current_dir: "C:\\dev\\app" }))).toBe("C:\\dev\\app");
+  });
+  it("is none for no tab", () => {
+    expect(scriptsDirOf(undefined)).toBeUndefined();
   });
 });
