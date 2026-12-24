@@ -85,6 +85,12 @@ export type Announced = { key: string; text: string };
 /** A notice for the window's announcer. `navigation` marks the cursor's receipts ("Selected billing · api"). */
 export type Notice = { id: number; text: string; navigation?: boolean };
 
+/**
+ * A sentence that waits its turn at the window's announcer, for the ear only. A newer one under the same `key` replaces
+ * it while it waits. `turn` is asked as it is about to be said: false drops it, true and it starts now.
+ */
+export type SayInTurn = (key: string, text: string, turn: () => boolean) => void;
+
 /** True when a navigation receipt not yet heard arrives with a switch: the receipt already says where focus went. */
 export function coveredByNotice(notice: Notice | null | undefined, heardId: number | undefined): boolean {
   return notice?.navigation === true && notice.id !== heardId;

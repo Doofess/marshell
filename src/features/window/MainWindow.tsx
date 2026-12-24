@@ -29,7 +29,7 @@ import { KeptTerminals } from "./keptTerminals";
 import { NavCursor, NO_SELECTION_TEXT } from "./NavCursor";
 import { Rail } from "./Rail";
 import { SCENARIO_FOOTER, SCENARIO_PLAN,SCENARIO_REQUESTS, SCENARIO_ROWS } from "./scenario";
-import type { Notice } from "./announce";
+import type { Notice, SayInTurn } from "./announce";
 import { SessionAnnouncer } from "./SessionAnnouncer";
 import { SessionHeader } from "./SessionHeader";
 import type { RunControl } from "../scripts/confirmScripts";
@@ -142,7 +142,7 @@ export type MainWindowProps = {
   /** Text for the window's one announcer to say; a new `id` says it again, even if the text is the same. */
   notice?: Notice | null;
   /** Filled with a way to have the window's announcer say a sentence past the toast and `notice` (`SessionAnnouncer`). */
-  sayRef?: { current: ((text: string) => void) | null };
+  sayRef?: { current: SayInTurn | null };
   /** F2: the sidebar row whose name is a text box, and what its Enter and its Escape or blur do. */
   renamingId?: string | null;
   onRename?: (id: string, name: string) => void;

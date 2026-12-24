@@ -154,7 +154,7 @@ import { jumpWords } from "../terminal/promptMarks";
 import { terminalFocusProps } from "../terminal/terminalFocus";
 import { fontStack, resolveTerminalFont } from "../terminal/terminalFont";
 import { TerminalView, type TerminalThemeProp } from "../terminal/TerminalView";
-import { arrivalAnnouncement, type Notice } from "../window/announce";
+import { arrivalAnnouncement, type Notice, type SayInTurn } from "../window/announce";
 import { sidebarMode } from "../window/layout";
 import { MainWindow } from "../window/MainWindow";
 import { useViewState } from "../window/useViewState";
@@ -540,8 +540,8 @@ export function LiveApp() {
   const revealRef = useRef<(id: string) => void>(() => {});
   const toTerminalFromPaneRef = useRef<() => void>(() => {});
   // The window's announcer fills it (`SessionAnnouncer`), for what is said past the toast and the notice.
-  const sayRef = useRef<((text: string) => void) | null>(null);
-  const actions = useMemo(() => new SessionActions({ api: sessions, context: () => ({ ...context.current, terminalsHidden: terminalsHiddenRef.current }), select: (id) => pickRef.current(id), reveal: (id) => revealRef.current(id), size: () => size.current, settings: sync ?? undefined, checkAgainHasKeys: (id) => document.activeElement?.getAttribute("data-check-again") === id, say: (text) => sayRef.current?.(text) }), []);
+  const sayRef = useRef<SayInTurn | null>(null);
+  const actions = useMemo(() => new SessionActions({ api: sessions, context: () => ({ ...context.current, terminalsHidden: terminalsHiddenRef.current }), select: (id) => pickRef.current(id), reveal: (id) => revealRef.current(id), size: () => size.current, settings: sync ?? undefined, checkAgainHasKeys: (id) => document.activeElement?.getAttribute("data-check-again") === id, say: (key, text, turn) => sayRef.current?.(key, text, turn) }), []);
 
   const answerRequest = useCallback(
     (r: ApprovalRequest, a: Answer) => {

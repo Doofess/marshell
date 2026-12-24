@@ -995,7 +995,8 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     const close = vi.fn().mockResolvedValue(undefined);
     const aloud: string[] = [];
     const actions: SessionActions = new SessionActions({
-      say: (text) => void aloud.push(text),
+      // An announcer with nothing else to say: a sentence's turn comes at once.
+      say: (_tab, text, turn) => void (turn() && aloud.push(text)),
       api: { close, reopen: vi.fn(), rename: vi.fn(), reorder: vi.fn(), resume, restart, pause: vi.fn(), cont: vi.fn(), resumePlan, recheckPlan },
       context: () => context,
       select: vi.fn(),

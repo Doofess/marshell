@@ -18,6 +18,7 @@ import { currentDirOf } from "../pane/place";
 import { moveWithinGroup } from "../sidebar/grouping";
 import { moveBy } from "../sidebar/reorder";
 import type { RowModel } from "../sidebar/types";
+import type { SayInTurn } from "../window/announce";
 import { modeLabel } from "../window/SessionHeader";
 import type { Mode } from "../sidebar/types";
 import { recognisedEntry } from "./recognised";
@@ -174,8 +175,8 @@ type Deps = {
   settings?: { readonly pauseWarned: boolean; markPauseWarned(): Promise<void>; readonly allowInput?: boolean | null; subscribe?(listener: () => void): () => void };
   /** Whether the keyboard is on the "Check again" of the tab's Resume bar now. Left out means it never is. */
   checkAgainHasKeys?: (tabId: string) => boolean;
-  /** Says a sentence through the window's announcer, for the ear only: no toast. Left out means nothing is said. */
-  say?: (text: string) => void;
+  /** Says a bar's sentence in its turn at the window's announcer: no toast. Left out means nothing is said. */
+  say?: SayInTurn;
   /** Tauri's `invoke`, for starting an administrator session through the window (decision 10). Left out means the real one. */
   ask?: Invoke;
 };
@@ -189,15 +190,27 @@ export const RESUME_RETRY_MS: readonly number[] = [500, 1000, 2000, 4000, 8000];
 /**
  * How long a press on Resume is ignored after an ask nobody made has changed what it does: a press already on its way, at
  * the old button or at "Check again", must not type or restart something nobody has read. Never under a second, nor under
- * the time a note can take to start: the announcer holds one for up to its interval, and the small margin covers the
- * redraw before it is handed over.
+ * the announcer's interval and a small margin for the redraw. A sentence that still waits its turn holds the press
+ * longer (`RESUME_HOLD_MAX_MS`).
  */
 export const RESUME_HOLD_MS = Math.max(1000, ANNOUNCE_INTERVAL_MS + 100);
 
+/**
+ * How long the press is ignored at most while the changed bar's sentence still waits its turn to be said: after this a
+ * press counts, said or not (the bar shows the sentence, and Resume is described by it).
+ */
+export const RESUME_HOLD_MAX_MS = 3 * ANNOUNCE_INTERVAL_MS + 100;
+
 /** What a tab's Resume bar has been told, to see when it must ask again. */
 type Bar = {
-  /** Set while a press is ignored (`RESUME_HOLD_MS`). */
+  /**
+   * A press is ignored while `hold` is set (`RESUME_HOLD_MS` from a change), and while `bound` is set with a sentence
+   * still `unsaid` (`RESUME_HOLD_MAX_MS` from the same change).
+   */
   hold?: ReturnType<typeof setTimeout>;
+  bound?: ReturnType<typeof setTimeout>;
+  /** The sentence handed to the announcer that hasn't started, and `told` as it was before the first such. */
+  unsaid?: { sentence: string; before: ResumePlanAnswer };
   /** The shell's command state as the bar last saw it (`promptOf`), none before the first look. */
   seen?: string;
   /** Whether the tab was on screen then. */
@@ -317,6 +330,7 @@ export class SessionActions {
     for (const bar of this.bars.values()) {
       clearTimeout(bar.retry);
       clearTimeout(bar.hold);
+      clearTimeout(bar.bound);
     }
   }
 
@@ -530,6 +544,8 @@ export class SessionActions {
         if (why !== "load" && !answered && this.state.resumePlans[tabId] !== undefined) return;
         // A plan takes "Check again" away, and the bar gives its keys to Resume. Read before the bar is redrawn.
         const keysMove = answer.ok && this.deps.checkAgainHasKeys?.(tabId) === true;
+        // Guard: Resume's description reads the bar once the keys are on it, so a sentence still waiting isn't said too (#548).
+        if (keysMove) bar.unsaid = undefined;
         this.showPlan(tabId, answer, why);
         const again = answered && !answer.ok && this.retryLater(tabId, bar);
         // The first answer to land is what the bar showed from the start, whichever ask it was: nothing has changed yet.
@@ -550,7 +566,9 @@ export class SessionActions {
     const bar = this.bars.get(tabId);
     if (bar && before && answer.ok && !(before.ok && sameResume(before.plan, answer.plan))) {
       clearTimeout(bar.hold);
+      clearTimeout(bar.bound);
       bar.hold = setTimeout(() => (bar.hold = undefined), RESUME_HOLD_MS);
+      bar.bound = setTimeout(() => (bar.bound = undefined), RESUME_HOLD_MAX_MS);
     }
     // What a click was refused for goes at the next prompt, as the core drops what it learned, and once an ask finds it cleared.
     if (tabId in this.state.resumeRefusals && (why === "prompt" || (why !== "load" && answer.ok))) patch.resumeRefusals = without(this.state.resumeRefusals, tabId);
@@ -561,7 +579,7 @@ export class SessionActions {
    * The bar isn't a live region, so a sentence its own asking changed is said, once, and only when no further try follows:
    * a prompt still running its programs refuses in passing. Where the keys move to Resume (`keysMove`), its description is
    * what says it. The bar shows the sentence already, so it takes no toast: there is one toast, and it is for what the
-   * person did ("Closed A." and its Reopen).
+   * person did ("Closed A." and its Reopen). It waits its turn at the announcer too, behind what answers the person.
    */
   private settle(tabId: string, bar: Bar, answer: ResumePlanAnswer, keysMove: boolean): void {
     const sentence = barSentence(answer);
@@ -574,10 +592,25 @@ export class SessionActions {
       return;
     }
     const say = sentence !== undefined && changed;
+    // Where what was last told still waits, nobody has heard it: what was told before it still stands.
+    const before = bar.unsaid && barSentence(bar.told) === bar.unsaid.sentence ? bar.unsaid.before : bar.told;
     // A refusal nobody was told doesn't stand in for what was last said, or a plan's note would be said again after it.
     if (answer.ok || say || toasted) bar.told = answer;
     // Guard: not said twice, as a note and again as the description of the button the keys land on (#548).
-    if (say && !keysMove) this.deps.say?.(sentence);
+    if (!say || keysMove || !this.deps.say) return;
+    const mine = (bar.unsaid = { sentence, before: before! });
+    this.deps.say(tabId, sentence, () => {
+      // Its bar has gone since, or what it waits to say has been taken back or replaced.
+      if (this.bars.get(tabId) !== bar || bar.unsaid !== mine) return false;
+      bar.unsaid = undefined;
+      if (this.onScreen(tabId) && barSentence(this.state.resumePlans[tabId]) === sentence) return true;
+      // Nobody heard it, so it is still new: it is said when the bar next brings it, on coming back too.
+      if (barSentence(bar.told) === sentence) {
+        bar.told = mine.before;
+        bar.missed ||= !this.onScreen(tabId);
+      }
+      return false;
+    });
   }
 
   /**
@@ -670,7 +703,8 @@ export class SessionActions {
     if (bar) {
       clearTimeout(bar.retry);
       clearTimeout(bar.hold);
-      bar.hold = undefined;
+      clearTimeout(bar.bound);
+      bar.hold = bar.bound = undefined;
       bar.tried = 0;
       bar.checking = true;
       bar.refused = false;
@@ -685,6 +719,8 @@ export class SessionActions {
         return fresh;
       },
       (fresh) => {
+        // Guard: as after the bar's own ask, keys that move to Resume read the bar, so nothing waiting says it too (#548).
+        if (bar && fresh.ok && this.deps.checkAgainHasKeys?.(tabId) === true) bar.unsaid = undefined;
         this.set({ resumePlans: { ...this.state.resumePlans, [tabId]: fresh } });
         if (!bar) return;
         bar.told = fresh;
@@ -739,8 +775,9 @@ export class SessionActions {
       return;
     }
     const bar = this.bars.get(tabId);
-    // Guard: what Resume does has just changed by itself, so this press was aimed at something else (#548).
-    if (bar?.hold !== undefined) return;
+    // Guard: what Resume does has just changed by itself, so this press was aimed at something else, or was made before
+    // the bar's sentence about it could be heard (#548).
+    if (bar?.hold !== undefined || (bar?.bound !== undefined && bar.unsaid !== undefined && bar.unsaid.sentence === barSentence(this.state.resumePlans[tabId]))) return;
     // An earlier refusal's reload, still out, goes unused: the next load isn't taken for it.
     if (bar) bar.refused = false;
     this.set({ resuming: [...this.state.resuming, tabId], resumeRefusals: without(this.state.resumeRefusals, tabId) });

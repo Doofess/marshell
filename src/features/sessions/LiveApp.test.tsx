@@ -1069,7 +1069,7 @@ describe("LiveApp: Resume that only shows a tab's bar (#541)", () => {
   // A bar's own changed sentence goes to the window's announcer, not through the toast or the notice (#548).
   it("gives the actions a way to the window's announcer, past the toast", () => {
     const at = source.indexOf("const actions = useMemo(");
-    expect(source.slice(at, source.indexOf("\n", at))).toContain("say: (text) => sayRef.current?.(text)");
+    expect(source.slice(at, source.indexOf("\n", at))).toContain("say: (key, text, turn) => sayRef.current?.(key, text, turn)");
     expect(source).toContain("sayRef={sayRef}");
     expect(frame).toContain("<SessionAnnouncer row={selected} needsYou={waiting} notice={notice} sayRef={sayRef} />");
   });
