@@ -2427,6 +2427,57 @@ fn bash_with_its_own_debug_trap_reports_running_commands() {
     sh.expect_text("': user trap' DEBUG");
 }
 
+/// #538: a shell that marks its commands says so at its first prompt, before it has run any, and one that may send no
+/// mark (bash on the DEBUG trap or without either, PowerShell without PSReadLine or with its reader replaced) doesn't: a
+/// program that runs in it would else never be shown.
+#[test]
+fn a_shell_says_at_its_first_prompt_whether_it_marks_its_commands() {
+    let said = |sh: &mut Shell| {
+        sh.expect(Mark::PromptStart);
+        assert!(!sh.session.ever_executed(), "{}", sh.text());
+        sh.session.marks_commands()
+    };
+    for (rc, marks) in [
+        ("", true),
+        ("shopt -u promptvars\n", false),
+        ("shopt -u promptvars\ntrap ':' DEBUG\n", false),
+        ("PROMPT_COMMAND='shopt -u promptvars'\n", false),
+    ] {
+        let Some(mut sh) = bash_with_rc(rc) else {
+            break;
+        };
+        assert_eq!(said(&mut sh), marks, "bash, {rc:?}: {}", sh.text());
+    }
+    for name in powershells() {
+        for (profile, marks) in [
+            ("", true),
+            ("Remove-Module PSReadLine\n", false),
+            // A prompt that replaces the reader each time, as a late theme or tool does.
+            (
+                "function global:prompt { function global:PSConsoleHostReadLine { [Console]::ReadLine() }; '> ' }\n",
+                true,
+            ),
+        ] {
+            let mut sh = pwsh_with_profile(name, profile);
+            assert_eq!(said(&mut sh), marks, "{name}, {profile:?}: {}", sh.text());
+            if profile.contains("ReadLine()") {
+                // The first prompt came before its text replaced the reader; the next one knows.
+                sh.type_line("\r");
+                sh.expect(Mark::PromptStart);
+                assert!(!sh.session.marks_commands(), "{name}: {}", sh.text());
+            }
+        }
+    }
+    for name in ["zsh", "fish"] {
+        if !command_on_path(name) {
+            skipped(name);
+            continue;
+        }
+        let mut sh = Shell::start(profile(name, ShellFamily::Posix), |_| {});
+        assert!(said(&mut sh), "{name}: {}", sh.text());
+    }
+}
+
 #[test]
 fn bash_keeps_the_last_argument() {
     for rc in ["", "shopt -u promptvars\n"] {

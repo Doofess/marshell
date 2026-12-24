@@ -81,6 +81,14 @@ function global:__MarshellAttestPrompt([string]$code) {
     if ($null -ne $path) { $out += "$e]633;P;Cwd=$path;$n$e\" }
     # #450: what this prompt says of Marshell's input keys goes before its A, so it is this prompt's.
     $out += __MarshellInputPrompt
+    # #538: whether the wrapped PSConsoleHostReadLine will mark the next command, before the A as well. Then Marshell knows
+    # that what runs until that mark is the prompt's own (a theme's program). Nothing without PSReadLine, or when something
+    # replaced the wrapper: no mark may come then.
+    __MarshellWrapReadLine
+    if ($global:__MarshellOwnReadLine -and
+        [object]::ReferenceEquals($function:PSConsoleHostReadLine, $global:__MarshellOwnReadLine)) {
+        $out += "$e]633;P;MarshellRuns=1;$n$e\"
+    }
     $out + "$e]633;A;$n$e\"
 }
 

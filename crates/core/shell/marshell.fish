@@ -33,14 +33,15 @@ if not set -q MARSHELL_SHELL_INTEGRATION
     end
 
     # With a nonce the attested marks go first (D, the folder, A), so the plain folder report after them comes at the
-    # attested prompt, where Marshell drops it (before the first command, it knows it by the folder it names).
+    # attested prompt, where Marshell drops it (before the first command, it knows it by the folder it names). Before the
+    # A, MarshellRuns=1 (#538): fish_preexec marks every command, so what runs until that mark is the prompt's own.
     function __marshell_prompt --on-event fish_prompt
         # The path percent-encoded as UTF-8, so Marshell reads it back exactly and a folder name can't end the
         # sequence early.
         set -l url (string escape --style=url $PWD)
         if test -n "$__marshell_nonce"
-            printf '\e]633;D;%s;%s\e\\\\\e]633;P;Cwd=%s;%s\e\\\\\e]633;A;%s\e\\\\' \
-                "$__marshell_status" $__marshell_nonce $url $__marshell_nonce $__marshell_nonce
+            printf '\e]633;D;%s;%s\e\\\\\e]633;P;Cwd=%s;%s\e\\\\\e]633;P;MarshellRuns=1;%s\e\\\\\e]633;A;%s\e\\\\' \
+                "$__marshell_status" $__marshell_nonce $url $__marshell_nonce $__marshell_nonce $__marshell_nonce
         end
         if test -n "$__marshell_status"
             printf '\e]133;D;%s\e\\\\' $__marshell_status

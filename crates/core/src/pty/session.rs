@@ -949,6 +949,13 @@ impl Session {
         self.command.lock().unwrap().ever_executed
     }
 
+    /// Whether a shell that attests its marks can be believed at its attested prompt: it has sent a C (`ever_executed`), or
+    /// it said at this prompt that it sends one for each command (`Osc133Scanner::marks_runs`, #538). One that does
+    /// neither (pwsh without PSReadLine, bash whose DEBUG trap is the person's) stays at that prompt while a program runs.
+    pub fn marks_commands(&self) -> bool {
+        self.ever_executed() || self.output.lock().unwrap().marks.marks_runs()
+    }
+
     /// How many C, D and A marks the shell has sent. A reading taken at one value is stale at another.
     pub fn command_epoch(&self) -> u64 {
         self.command.lock().unwrap().epoch

@@ -134,10 +134,12 @@ enum Look {
     Whole,
 }
 
-/// Whether a shell that attests its marks is at a prompt the watcher may trust: an attested one, once the shell has sent
-/// an attested C (`ran`). A shell that never sends one (pwsh without PSReadLine, bash whose DEBUG trap is the person's)
-/// stays at its attested prompt while a program runs, so that prompt says nothing; the old `at_prompt` asked for a C
-/// too (review finding 2 of #434).
+/// Whether a shell that attests its marks is at a prompt the watcher may trust: an attested one, of a shell that marks its
+/// commands (`ran`, `Session::marks_commands`): it has sent an attested C, or said at this prompt that it will. So what
+/// the prompt itself runs (Git Bash's own runs `git` after its A) is never in front, before the first command either
+/// (#538). A shell that never sends a C (pwsh without PSReadLine, bash whose DEBUG trap is the person's) stays at its
+/// attested prompt while a program runs, so that prompt says nothing; the old `at_prompt` asked for a C too (review
+/// finding 2 of #434).
 fn trusted_prompt(shell: ShellState, ran: bool) -> bool {
     shell == ShellState::Prompt && ran
 }
@@ -163,10 +165,10 @@ fn look_attested(shell: ShellState, ran: bool) -> Look {
 }
 
 /// Whether the session's shell is at its prompt: by its attested marks where it has them (`Session::shell_state`, and
-/// `ever_executed`, which then counts attested C marks only), else by any prompt marks (`at_prompt`).
+/// `Session::marks_commands`), else by any prompt marks (`at_prompt`).
 fn shell_at_prompt(session: &Session) -> bool {
     match session.shell_state() {
-        Some(shell) => trusted_prompt(shell, session.ever_executed()),
+        Some(shell) => trusted_prompt(shell, session.marks_commands()),
         None => at_prompt(session.ever_executed(), session.command_running()),
     }
 }
@@ -254,7 +256,7 @@ async fn tick(st: &AppState, pending: &mut Option<(String, u64, Instant)>, check
                 // What came before this moment, a reading that finds no `ssh` places as the shell's.
                 let read_from = Instant::now();
                 let looked = match shell {
-                    Some(shell) => look_attested(shell, session.ever_executed()),
+                    Some(shell) => look_attested(shell, session.marks_commands()),
                     None => look(prompt, shows_ssh, check),
                 };
                 // At its prompt the shell runs nothing in front, by definition, and so has started nothing. At a trusted
@@ -1122,20 +1124,50 @@ mod tests {
         }
     }
 
-    /// The program `foreground_past_own_start` names for a chain of program files, outermost first, in a shell that runs
-    /// `shell`, and the words of its first process.
-    fn front(shell: Option<&str>, files: &[&str], first: &str) -> Option<String> {
+    /// What `foreground_past_own_start` names for a chain of program files, outermost first, in a shell that runs `shell`,
+    /// with each process's words.
+    fn in_front(shell: Option<&str>, files: &[&str], words: &[&str]) -> Option<Foreground> {
         let chain: Vec<String> = files.iter().map(|f| crate::profiles::detect::program_name(f)).collect();
         foreground_past_own_start(
             &Agents::shipped(),
             shell.map(Path::new),
             Some(chain.as_slice()),
             None,
-            |at| (at == 0).then(|| first.split(' ').map(String::from).collect()),
+            |at| words.get(at).map(|w| w.split(' ').map(String::from).collect()),
             |at| files.get(at).map(PathBuf::from),
         )
         .unwrap()
-        .map(|f| f.program)
+    }
+
+    /// The program `in_front` names, given the words of the first process alone.
+    fn front(shell: Option<&str>, files: &[&str], first: &str) -> Option<String> {
+        in_front(shell, files, &[first]).map(|f| f.program)
+    }
+
+    /// #538: a harness is named past the shell's own start by its own words and its own program file, never by those of
+    /// the process as many places before it: an npm-installed one runs as `node`, and Grok Build's as `agent`.
+    #[test]
+    fn a_harness_past_the_shells_own_start_is_named() {
+        const BIN: &str = r"C:\Program Files\Git\bin\bash.exe";
+        const USR: &str = r"C:\Program Files\Git\usr\bin\bash.exe";
+        const NODE: &str = r"C:\tools\node.exe";
+        const CODEX: &str = r"node C:\npm\node_modules\@openai\codex\bin\codex.js";
+        let (plain, line) = ("bash --init-file marshell.bash -i", "bash -l -c claude;exec");
+        for (files, words) in [
+            (vec![USR, NODE], vec![plain, CODEX]),
+            (vec![USR, BIN, USR, NODE], vec![line, "bash", plain, CODEX]),
+        ] {
+            let shown = in_front(Some(BIN), &files, &words).unwrap();
+            assert_eq!(
+                (shown.program.as_str(), shown.agent.as_deref()),
+                ("node", Some("codex")),
+                "{files:?}"
+            );
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let grok = stand_in(tmp.path(), r"Users\u\.grok\bin\agent.exe");
+        let shown = in_front(Some(BIN), &[USR, grok.to_str().unwrap()], &[plain, "agent"]).unwrap();
+        assert_eq!(shown.agent.as_deref(), Some("grok"));
     }
 
     /// #538: a WSL tab's Windows processes. `C:\Windows\System32\wsl.exe` only starts the installed `wsl.exe` (read on

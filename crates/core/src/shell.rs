@@ -1071,7 +1071,7 @@ mod tests {
         let nonce = "0123456789abcdef0123456789abcdef";
         let formats = fish_printf_formats(script("marshell.fish"));
         let (line, format) = formats.iter().find(|(_, f)| f.contains("]633;A;")).unwrap();
-        let bytes = printf(format, &["1", nonce, "/tmp/a%20b", nonce, nonce])
+        let bytes = printf(format, &["1", nonce, "/tmp/a%20b", nonce, nonce, nonce])
             .unwrap_or_else(|e| panic!("marshell.fish:{line}: {e}"));
         let mut scanner = crate::pty::osc133::Osc133Scanner::with_nonce(Some(nonce.into()));
         assert_eq!(
@@ -1085,6 +1085,8 @@ mod tests {
             "marshell.fish:{line}: {:?}",
             String::from_utf8_lossy(&bytes)
         );
+        // fish_preexec marks every command, and the prompt says so (#538).
+        assert!(scanner.marks_runs(), "marshell.fish:{line}");
     }
 
     #[test]
