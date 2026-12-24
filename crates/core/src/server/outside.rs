@@ -351,22 +351,34 @@ fn is_full_path(family: ShellFamily, dir: &str) -> bool {
 /// network share, another distro's), which bash looks for under the shell's own directory and doesn't find, so the `cd`
 /// fails and nothing starts in a directory of the same name in the wrong distro. Refused with a sentence: a reported
 /// directory that isn't absolute, since `cd` takes one (`-`, `-P`, `proj`) somewhere else, but not the launch directory
-/// (`launch_dir`), as `command_of` says; and any directory on a distro's share when the profile names no distro: that
-/// starts the default one, which may be another, and which is never asked (that could start it). Reads the text only.
-fn wsl_directory(profile: &Profile, dir: &str, launch_dir: bool) -> Result<String, String> {
+/// (`launch_dir`), as `command_of` says; and, when the profile names no distro, a directory on the share of any but the
+/// one it starts, the default distro (#544). `default_now` reads which that is now, each time a line is built: the default
+/// `wsl::default_distro` remembers may have changed since, and asking it could start it. Nothing in `dir` is read.
+fn wsl_directory(
+    profile: &Profile,
+    dir: &str,
+    launch_dir: bool,
+    default_now: fn() -> Option<String>,
+) -> Result<String, String> {
     // `one_line` refuses a control character, with its own sentence.
     if dir.is_empty() || dir.chars().any(char::is_control) {
         return Ok(dir.to_string());
     }
     let share = wsl_distro(dir);
     let named = crate::wsl::distro_of_argv(&profile.command);
+    let in_default = |share: &str| {
+        crate::wsl::starts_default_distro(&profile.command)
+            && default_now().is_some_and(|now| share.eq_ignore_ascii_case(&now))
+    };
     let elsewhere = match (share, &named) {
-        (Some(share), None) => {
+        // Refused, not left to a `cd` that fails: the line's `cd` is the distro's own path, which another distro can have.
+        (Some(share), None) if !in_default(share) => {
             return Err(format!(
                 "Its directory is in the WSL distro {share} and its profile names no distro, so there is no command to \
                  copy."
             ));
         }
+        (Some(_), None) => false,
         (Some(share), Some(named)) => !share.eq_ignore_ascii_case(named),
         (None, _) => false,
     };
@@ -407,7 +419,7 @@ fn command_of(st: &AppState, plan: &Plan) -> Result<ResumeCommand, String> {
         false,
     )?;
     let directory = match profile.family {
-        ShellFamily::Wsl => wsl_directory(&profile, &plan.cwd, plan.launch_dir)?,
+        ShellFamily::Wsl => wsl_directory(&profile, &plan.cwd, plan.launch_dir, st.0.default_distro_now)?,
         // With no directory the line has no `cd`, and `one_line` refuses a control character with its own sentence.
         _ if plan.cwd.is_empty() || plan.cwd.chars().any(char::is_control) => plan.cwd.clone(),
         // The `cd` would take a reported one from wherever the shell the line is pasted into is, and start the harness there.

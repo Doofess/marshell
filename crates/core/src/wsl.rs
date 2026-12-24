@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::profiles::detect::{parse_wsl_list, run_wsl};
+use crate::profiles::detect::{parse_wsl_list, program_name, run_wsl};
 
 /// How long `wsl.exe --list` may take.
 const LIST_TIMEOUT: Duration = Duration::from_secs(8);
@@ -28,6 +28,33 @@ pub fn distro_of_argv(argv: &[String]) -> Option<String> {
     None
 }
 
+/// Whether this argv is one of `wsl.exe` that starts the default distro. `distro_of_argv` also finds no name in one that
+/// starts another (`--distribution-id <guid>`, `--system`) or that isn't `wsl.exe` (a distro's own launcher), so only the
+/// options known to leave the distro alone pass, each with its value: a newer one could pick a distro too.
+pub fn starts_default_distro(argv: &[String]) -> bool {
+    let mut words = argv.iter().map(String::as_str);
+    if words.next().map(program_name).as_deref() != Some("wsl") {
+        return false;
+    }
+    while let Some(word) = words.next() {
+        match word {
+            // What follows is the Linux command.
+            "--" | "-e" | "--exec" => return true,
+            "-u" | "--user" | "--cd" | "--shell-type" => {
+                if words.next().is_none() {
+                    return false;
+                }
+            }
+            // The home folder, as `--cd ~`.
+            "~" => {}
+            option if option.starts_with('-') => return false,
+            // The Linux command itself.
+            _ => return true,
+        }
+    }
+    true
+}
+
 /// The default distro, asked of the default distro itself (`$WSL_DISTRO_NAME`), so it works on any Windows language.
 /// Only a running tab's bare `wsl.exe` asks, so that distro is already running. Remembered once found; a lookup that
 /// fails is tried again next time. None off Windows or when WSL won't say.
@@ -40,6 +67,58 @@ pub fn default_distro() -> Option<String> {
 pub fn remembered_default_distro() -> Option<String> {
     static ASKING: AtomicBool = AtomicBool::new(false);
     remembered_default_with(&DEFAULT, &ASKING, ask_default, |job| drop(std::thread::spawn(job)))
+}
+
+/// The distro a bare `wsl.exe` starts at this moment, as WSL keeps it in the registry
+/// (docs/research/2026-12-09-wsl-foreground-program.md). Unlike `default_distro`, it starts nothing and is never
+/// remembered, so a default the person changed since is seen. None when there is none, and off Windows.
+pub fn default_distro_now() -> Option<String> {
+    default_in(current_user_text)
+}
+
+/// `default_distro_now`, `read` giving a registry text by its key and name.
+fn default_in(read: impl Fn(&str, &str) -> Option<String>) -> Option<String> {
+    const LXSS: &str = r"Software\Microsoft\Windows\CurrentVersion\Lxss";
+    let id = read(LXSS, "DefaultDistribution")?;
+    read(&format!(r"{LXSS}\{id}"), "DistributionName")
+}
+
+/// A text value under `HKEY_CURRENT_USER`. None when it is missing, empty, of another type or too long.
+#[cfg(windows)]
+fn current_user_text(key: &str, name: &str) -> Option<String> {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
+
+    let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let (key, name) = (wide(key), wide(name));
+    // A distro's name has 256 characters at most (`history::follow`).
+    let mut buf = [0u16; 512];
+    let mut size = std::mem::size_of_val(&buf) as u32;
+    // SAFETY: `key` and `name` are NUL-terminated and outlive the call; `buf` is valid for `size` bytes, and `size` is a
+    // valid in/out length. The type pointer may be null.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            buf.as_mut_ptr().cast(),
+            &mut size,
+        )
+    };
+    if status != 0 {
+        return None;
+    }
+    // `size` counts bytes and includes the terminating NUL.
+    let units = (size as usize / 2).min(buf.len());
+    let text = String::from_utf16(&buf[..units]).ok()?;
+    let text = text.trim_end_matches('\0');
+    (!text.is_empty()).then(|| text.to_string())
+}
+
+#[cfg(not(windows))]
+fn current_user_text(_key: &str, _name: &str) -> Option<String> {
+    None
 }
 
 /// The default distro `default_distro` and `remembered_default_distro` share, once found.
@@ -485,6 +564,42 @@ mod tests {
             Some("Ubuntu")
         );
         assert!(jobs.borrow().is_empty(), "a remembered default is not asked for again");
+    }
+
+    /// The values WSL keeps (docs/research/2026-12-09-wsl-foreground-program.md): the default distro's id, and each
+    /// distro's name under its id.
+    #[test]
+    fn the_default_now_is_the_name_of_the_distro_the_registry_points_at() {
+        const LXSS: &str = r"Software\Microsoft\Windows\CurrentVersion\Lxss";
+        let named = |default: Option<&'static str>| {
+            default_in(move |key, name| match (key.strip_prefix(LXSS)?, name) {
+                ("", "DefaultDistribution") => default.map(str::to_string),
+                (r"\{aaaa}", "DistributionName") => Some("Ubuntu".into()),
+                (r"\{bbbb}", "DistributionName") => Some("My Distro".into()),
+                _ => None,
+            })
+        };
+        assert_eq!(named(Some("{aaaa}")).as_deref(), Some("Ubuntu"));
+        assert_eq!(named(Some("{bbbb}")).as_deref(), Some("My Distro"));
+        // One no distro has, and no default at all.
+        assert_eq!(named(Some("{cccc}")), None);
+        assert_eq!(named(None), None);
+    }
+
+    /// Read-only: every Windows user has a locale name.
+    #[cfg(windows)]
+    #[test]
+    fn a_registry_text_is_read_and_a_missing_one_is_none() {
+        let locale = current_user_text(r"Control Panel\International", "LocaleName");
+        assert!(
+            locale.as_deref().is_some_and(|l| !l.is_empty() && !l.contains('\0')),
+            "{locale:?}"
+        );
+        assert_eq!(
+            current_user_text(r"Control Panel\International", "MarshellNoSuchValue"),
+            None
+        );
+        assert_eq!(current_user_text(r"Software\MarshellNoSuchKey", "LocaleName"), None);
     }
 
     #[test]

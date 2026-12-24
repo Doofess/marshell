@@ -77,6 +77,7 @@ fn state_with(home: &Path, profiles: Vec<Profile>) -> AppState {
         .with_codex_version(Some("9.9.9".into()))
         .with_deepseek_key(key)
         .with_tab_path(|| Some(TAB_PATH.into()))
+        .with_default_distro_now(|| None)
         .with_console(record_console)
 }
 
@@ -1268,6 +1269,17 @@ async fn copied_from(profile: &Profile, cwd: &str) -> (StatusCode, Value) {
 /// The same for a tab launched in `launch`, which has a conversation only when a hook `reported` its directory.
 #[cfg(windows)]
 async fn copied(profile: &Profile, launch: &str, reported: Option<&str>) -> (StatusCode, Value) {
+    copied_with_default(profile, launch, reported, || None).await
+}
+
+/// `copied`, where `default_now` says which distro a bare `wsl.exe` starts.
+#[cfg(windows)]
+async fn copied_with_default(
+    profile: &Profile,
+    launch: &str,
+    reported: Option<&str>,
+    default_now: fn() -> Option<String>,
+) -> (StatusCode, Value) {
     let home = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
     let tab = SavedTab {
@@ -1289,7 +1301,7 @@ async fn copied(profile: &Profile, launch: &str, reported: Option<&str>) -> (Sta
         ..Default::default()
     };
     marshell_core::layout::save(home.path(), &layout).unwrap();
-    let st = state_with(home.path(), vec![sleeper(), profile.clone()]);
+    let st = state_with(home.path(), vec![sleeper(), profile.clone()]).with_default_distro_now(default_now);
     if let Some(cwd) = reported {
         let transcript = work.path().join("sess-1.jsonl");
         note(&st, "claude", "t1", "sess-1", &transcript, Path::new(cwd), true);
@@ -1448,20 +1460,153 @@ async fn a_command_prompt_line_is_refused_for_a_line_break() {
     }
 }
 
-/// A bare `wsl.exe` profile: it names no distro.
+/// A bare `wsl.exe` profile: it names no distro. Its tabs are only copied from, so nothing runs it.
 #[cfg(windows)]
 fn bare_wsl() -> Profile {
+    wsl_with(&["wsl.exe"])
+}
+
+/// A hand-made WSL profile that runs `command`, which no test starts.
+#[cfg(windows)]
+fn wsl_with(command: &[&str]) -> Profile {
     Profile {
         id: "wsl-default".into(),
         name: "WSL".into(),
+        command: command.iter().map(|word| word.to_string()).collect(),
         family: ShellFamily::Wsl,
         ..sleeper()
     }
 }
 
-/// #534: a profile that names no distro starts the default one, which Marshell doesn't ask, so a directory on a distro's
-/// share may be another distro's. There the same Linux path is another directory, where `claude --continue` would go on
-/// with another conversation, so the line is refused, whether a hook reported the directory or the tab was launched there.
+/// #544: a bare profile starts the default distro, so a tab whose directory is in that one gets its line, whether a hook
+/// reported the directory or the tab was launched there. A distro's name is the same in any case.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_wsl_profile_with_no_distro_copies_its_line_for_a_directory_in_the_default_distro() {
+    for dir in [
+        r"\\wsl.localhost\NoSuchDistro6k\home\u",
+        r"\\wsl$\nosuchdistro6k\home\u",
+        r"\/wsl.localhost/NoSuchDistro6k/home/u",
+    ] {
+        for (launch, reported, flag) in [(dir, None, "--continue"), (r"C:\", Some(dir), "--resume sess-1")] {
+            let (status, body) =
+                copied_with_default(&bare_wsl(), launch, reported, || Some("NoSuchDistro6k".into())).await;
+            assert_eq!(status, StatusCode::OK, "{dir} {reported:?}: {body}");
+            assert_eq!(body["command"], format!("cd '/home/u' && claude {flag}"), "{dir}");
+        }
+    }
+}
+
+/// #544: `distro_of_argv` finds no name in these either, but they start another distro than the default one, or one the
+/// text doesn't tell, so a directory in the default distro gets them no line.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_wsl_profile_that_may_start_another_distro_copies_no_line_for_the_default_one() {
+    let id = "{01234567-89ab-cdef-0123-456789abcdef}";
+    for command in [
+        &["wsl.exe", "--distribution-id", id][..],
+        &["wsl.exe", "--cd", "~", "--distribution-id", id],
+        &["wsl.exe", "~", "--distribution-id", id],
+        &["wsl.exe", "--system"],
+        &["wsl.exe", "-u", "root", "--system"],
+        &["wsl.exe", "-d"],
+        &["wsl.exe", "--distribution="],
+        &["wsl.exe", "--some-new-option"],
+        &["wsl.exe", "--cd"],
+        &["marshell-test-distro.exe"],
+        &[],
+    ] {
+        let dir = r"\\wsl.localhost\NoSuchDistro6k\home\u";
+        for (launch, reported) in [(dir, None), (r"C:\", Some(dir))] {
+            let (status, body) =
+                copied_with_default(&wsl_with(command), launch, reported, || Some("NoSuchDistro6k".into())).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{command:?} {reported:?}: {body}");
+            assert_eq!(
+                reason(&body),
+                "Its directory is in the WSL distro NoSuchDistro6k and its profile names no distro, so there is no \
+                 command to copy.",
+                "{command:?} {reported:?}"
+            );
+        }
+    }
+}
+
+/// The options that leave the distro alone, and a command run in it: each starts the default distro.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_wsl_profile_with_options_that_name_no_distro_copies_its_line_for_the_default_one() {
+    for command in [
+        &[r"C:\Windows\System32\WSL.EXE"][..],
+        &["wsl"],
+        &["wsl.exe", "~"],
+        &["wsl.exe", "--cd", "~", "-u", "root", "--shell-type", "login"],
+        &["wsl.exe", "--user", "me", "--", "bash", "-l"],
+        &["wsl.exe", "-e", "zsh", "--system"],
+        &["wsl.exe", "--exec", "zsh"],
+        &["wsl.exe", "zsh"],
+    ] {
+        let dir = r"\\wsl.localhost\NoSuchDistro6k\home\u";
+        let (status, body) = copied_with_default(&wsl_with(command), dir, None, || Some("NoSuchDistro6k".into())).await;
+        assert_eq!(status, StatusCode::OK, "{command:?}: {body}");
+        assert_eq!(body["command"], "cd '/home/u' && claude --continue", "{command:?}");
+    }
+}
+
+/// #544: the default distro is read for each line, never remembered: once the person makes another distro the default, a
+/// bare profile opens that one, so the same tab's line is refused. A profile that names its distro never asks.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_default_distro_changed_since_the_last_line_refuses_the_next_one() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static READS: AtomicUsize = AtomicUsize::new(0);
+    let home = tempfile::tempdir().unwrap();
+    let dir = r"\\wsl.localhost\NoSuchDistro6k\home\u";
+    let profiles = [bare_wsl(), wsl_profile("NoSuchDistro6k")];
+    let tabs = profiles.iter().map(|profile| SavedTab {
+        tab_id: profile.id.clone(),
+        name: "Claude Code".into(),
+        agent: Some("claude".into()),
+        profile_id: profile.id.clone(),
+        cwd: dir.into(),
+        current_dir: None,
+        mode: None,
+        muted: false,
+        elevated: false,
+        preset: None,
+        harness: None,
+        named: None,
+    });
+    let layout = LayoutDoc {
+        tabs: tabs.collect(),
+        ..Default::default()
+    };
+    marshell_core::layout::save(home.path(), &layout).unwrap();
+    let st = state_with(home.path(), profiles.to_vec()).with_default_distro_now(|| {
+        let first = READS.fetch_add(1, Ordering::SeqCst) == 0;
+        Some(if first { "NoSuchDistro6k" } else { "NoSuchDistro7k" }.into())
+    });
+    let app = router(st);
+
+    let (status, body) = get(&app, "/v1/sessions/wsl-NoSuchDistro6k/resume-command").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["command"], "cd '/home/u' && claude --continue");
+    assert_eq!(READS.load(Ordering::SeqCst), 0, "a named distro needs no default");
+
+    let (status, body) = get(&app, "/v1/sessions/wsl-default/resume-command").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = get(&app, "/v1/sessions/wsl-default/resume-command").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(
+        reason(&body),
+        "Its directory is in the WSL distro NoSuchDistro6k and its profile names no distro, so there is no command to \
+         copy."
+    );
+}
+
+/// #534: a profile that names no distro starts the default one, so a directory on the share of another distro, or of any
+/// when Marshell can't tell which is the default, gets no line: the same Linux path is another directory there, where
+/// `claude --continue` would go on with another conversation. It is refused whether a hook reported the directory or the
+/// tab was launched there.
 #[cfg(windows)]
 #[tokio::test]
 async fn a_wsl_profile_with_no_distro_copies_no_line_for_a_share() {
@@ -1472,14 +1617,16 @@ async fn a_wsl_profile_with_no_distro_copies_no_line_for_a_share() {
         r"\/wsl.localhost/NoSuchDistro6k/home/u",
     ] {
         for (launch, reported) in [(dir, None), (r"C:\", Some(dir))] {
-            let (status, body) = copied(&bare_wsl(), launch, reported).await;
-            assert_eq!(status, StatusCode::CONFLICT, "{dir} {reported:?}: {body}");
-            assert_eq!(
-                reason(&body),
-                "Its directory is in the WSL distro NoSuchDistro6k and its profile names no distro, so there is no \
-                 command to copy.",
-                "{dir} {reported:?}"
-            );
+            for default_now in [(|| None) as fn() -> Option<String>, || Some("NoSuchDistro6".into())] {
+                let (status, body) = copied_with_default(&bare_wsl(), launch, reported, default_now).await;
+                assert_eq!(status, StatusCode::CONFLICT, "{dir} {reported:?}: {body}");
+                assert_eq!(
+                    reason(&body),
+                    "Its directory is in the WSL distro NoSuchDistro6k and its profile names no distro, so there is \
+                     no command to copy.",
+                    "{dir} {reported:?}"
+                );
+            }
         }
     }
     // Every distro names a Windows drive's folder the same way, and a Linux path stays as it is. A real hook's Linux path
