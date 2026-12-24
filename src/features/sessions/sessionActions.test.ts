@@ -1421,6 +1421,33 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     expect(toasts).toEqual([]);
   });
 
+  it("doesn't repeat a note because a retry's refusal, which nobody was told, came in between", async () => {
+    const { actions, up, see } = barSetup([plan(restarts), refused(busy), refused(busy), plan(restarts)]);
+    const toasts = said(actions);
+    await up();
+    await see(atPrompt);
+    await vi.advanceTimersByTimeAsync(RESUME_RETRY_MS[0]!);
+    await see({ kind: "running" });
+    await see(atPrompt);
+    expect(toasts).toEqual([]);
+  });
+
+  it("doesn't repeat a note because a refusal landed once the tab had left", async () => {
+    const { actions, context, up, see, resumePlan, flush } = barSetup([plan(restarts)]);
+    const toasts = said(actions);
+    await up();
+    let answer: (a: ResumePlanAnswer) => void = () => {};
+    resumePlan.mockReturnValueOnce(new Promise<ResumePlanAnswer>((done) => (answer = done)));
+    await see(atPrompt);
+    context.selectedId = "b";
+    await see(atPrompt);
+    answer(refused(busy));
+    await flush();
+    context.selectedId = "a";
+    await see(atPrompt);
+    expect(toasts).toEqual([]);
+  });
+
   it("says nothing when the retries give up", async () => {
     const { actions, up, see, resumePlan } = barSetup([plan(types), refused(busy)]);
     const toasts = said(actions);

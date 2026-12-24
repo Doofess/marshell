@@ -522,9 +522,9 @@ export class SessionActions {
         this.showPlan(tabId, answer, why);
         const again = answered && !answer.ok && this.retryLater(tabId, bar);
         // The first answer to land is what the bar showed from the start, whichever ask it was: nothing has changed yet.
-        // A retry only replaces what the bar shows.
-        if (why === "load" || why === "retry" || bar.told === undefined) bar.told = answer;
-        else if (!again) this.settle(tabId, bar, answer);
+        // A retry only replaces what the bar shows: it says nothing, and a refusal it brought is not remembered as said.
+        if (why === "load" || bar.told === undefined || (why === "retry" && answer.ok)) bar.told = answer;
+        else if (why !== "retry" && !again) this.settle(tabId, bar, answer);
       },
     );
   }
@@ -550,9 +550,10 @@ export class SessionActions {
    */
   private settle(tabId: string, bar: Bar, answer: ResumePlanAnswer): void {
     const sentence = barSentence(answer);
-    const changed = sentence !== barSentence(bar.told);
-    bar.told = answer;
-    if (sentence !== undefined && changed && this.onScreen(tabId)) this.showToast(sentence);
+    const say = sentence !== undefined && sentence !== barSentence(bar.told) && this.onScreen(tabId);
+    // A refusal nobody was told doesn't stand in for what was last said, or a plan's note would be said again after it.
+    if (answer.ok || say) bar.told = answer;
+    if (say) this.showToast(sentence);
   }
 
   /** The tab's terminal, and its Resume bar, are drawn: it is the selected one and nothing hides the terminals. */
