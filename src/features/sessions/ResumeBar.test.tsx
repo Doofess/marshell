@@ -120,4 +120,12 @@ describe("the Resume button takes the keyboard", () => {
     expect(at).toBeGreaterThan(0);
     expect(source.slice(Math.max(0, at - 300), at)).toMatch(/checking\.current[^]*answer\?\.ok[^]*button\.current\?\.focus\(\)/);
   });
+  // The bar asks again by itself (#548), so "Check again" can go while it holds the keys though nobody pressed it.
+  it("hands the keys to Resume where Check again goes while it has them, and only then", () => {
+    expect(source).toMatch(/return \(\) => \{\s*dropped\.current = document\.activeElement === node;\s*\};/);
+    expect(source).toMatch(/if \(\(checking\.current \|\| dropped\.current\) && answer\?\.ok\) button\.current\?\.focus\(\);/);
+    expect(source).toContain("dropped.current = false;");
+    const check = source.slice(source.lastIndexOf("<button", source.indexOf("Check again\n")), source.indexOf("Check again\n"));
+    expect(check).toContain("ref={checkButton}");
+  });
 });

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { focusOnChange, focusOnUnblock } from "../terminal/terminalFocus";
 import { BYPASS_ACK_TEXT } from "../../lib/adminCopy";
 import type { ResumeStart } from "../../generated/ResumeStart";
@@ -84,6 +84,15 @@ export function ResumeBar({
   const button = useRef<HTMLButtonElement>(null);
   // Set by "Check again" until its answer is in.
   const checking = useRef(false);
+  // Set where "Check again" goes while it holds the keys: the bar asks again by itself too (#548). Read as the button is
+  // detached, while it is still the focused element.
+  const dropped = useRef(false);
+  const checkButton = useCallback((node: HTMLButtonElement | null) => {
+    if (!node) return;
+    return () => {
+      dropped.current = document.activeElement === node;
+    };
+  }, []);
   // Read at effect time, as the terminal reads its own block.
   const blockedRef = useRef(keyboard?.blocked ?? false);
   blockedRef.current = keyboard?.blocked ?? false;
@@ -102,8 +111,9 @@ export function ResumeBar({
   }, [keyboard?.blocked]);
   // "Check again" goes with the sentence it was under: Resume takes the keys, and is read with its new plan.
   useEffect(() => {
-    if (checking.current && answer?.ok) button.current?.focus();
+    if ((checking.current || dropped.current) && answer?.ok) button.current?.focus();
     checking.current = false;
+    dropped.current = false;
   }, [answer]);
   const noteId = `${id}-note`;
   const planId = `${id}-plan`;
@@ -165,6 +175,7 @@ export function ResumeBar({
           <button
             type="button"
             className="resume-bar__btn"
+            ref={checkButton}
             onClick={() => {
               checking.current = true;
               onCheckAgain();

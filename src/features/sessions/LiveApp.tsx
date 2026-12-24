@@ -207,14 +207,18 @@ const MENU_BUTTONS = ".sidebar__menu, .rail__menu";
 
 /**
  * A tab's Resume bar over the core's plan: asked for as the bar comes up and as the tab or the core changes, and forgotten
- * when the bar goes. `held`: Resume is out, so what the bar shows stays.
+ * when the bar goes. `held`: Resume is out, so what the bar shows stays. `onScreen`: its terminal is drawn. What the shell's
+ * next prompt and a return to the screen mean for the plan is the actions' (`seeResumeBar`).
  */
-function SessionResumeBar({ actions, endpoint, info, held, ...props }: Omit<ComponentProps<typeof ResumeBar>, "answer" | "refusal" | "needsAck" | "onCheckAgain"> & { actions: SessionActions; endpoint: Endpoint; info: SessionInfo; held: boolean }) {
+function SessionResumeBar({ actions, endpoint, info, held, onScreen, ...props }: Omit<ComponentProps<typeof ResumeBar>, "answer" | "refusal" | "needsAck" | "onCheckAgain"> & { actions: SessionActions; endpoint: Endpoint; info: SessionInfo; held: boolean; onScreen: boolean }) {
   const { resumePlans, resumeRefusals } = useSyncExternalStore(actions.subscribe, actions.getState);
   useEffect(() => {
     if (!held) void actions.loadResumePlan(info.tab_id);
   }, [endpoint, info.tab_id, info.state.kind, info.harness, held]);
   useEffect(() => () => actions.forgetResumePlan(info.tab_id), [actions, info.tab_id]);
+  // Each snapshot carries a new command object, so its parts are what is watched.
+  const lastExit = info.command.kind === "prompt" ? info.command.last_exit : undefined;
+  useEffect(() => actions.seeResumeBar(info.tab_id, info.command), [actions, info.tab_id, info.command.kind, lastExit, onScreen, held]);
   return <ResumeBar {...props} answer={resumePlans[info.tab_id]} refusal={resumeRefusals[info.tab_id]} needsAck={actions.resumeNeedsAck(info.tab_id)} onCheckAgain={() => void actions.recheckResumePlan(info.tab_id)} />;
 }
 
@@ -2610,6 +2614,7 @@ export function LiveApp() {
               endpoint={endpoint}
               info={info}
               held={held !== undefined}
+              onScreen={shown && !terminalsHiddenRef.current}
               exited={live && info.agent !== null ? agentLabel(info.agent) : undefined}
               disabledReason={profileGone}
               keyboard={hasTerminal ? undefined : { selected: focus.autoFocus, blocked: focus.focusBlocked, visible: shown, token: focusToken }}
