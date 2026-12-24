@@ -781,8 +781,8 @@ export function LiveApp() {
   // The shell panel's state, read here because the pane's owner needs the panel's tab (the effects that ask for the shell stay below).
   // The shell panel's tab has no row to select, and focusTerminal would move the keys to the selected session, so the panel's own terminal is focused instead.
   const panelIdRef = useRef<string | undefined>(undefined);
-  // `cwd` is the full folder the core chose; `folder` is its last segment, for the scripted terminal; `profileName` names the header.
-  const [panel, setPanel] = useState<{ endpoint: Endpoint; tabId: string; folder: string; cwd: string; profileName?: string } | null>(null);
+  // `cwd` is the full folder the core chose; `profileName` is the running shell's, for the panel's header.
+  const [panel, setPanel] = useState<{ endpoint: Endpoint; tabId: string; cwd: string; profileName?: string } | null>(null);
   // The shell the core has turned into a tab, waiting to be listed so the window can show it.
   const [adopted, setAdopted] = useState<{ endpoint: Endpoint; tabId: string } | null>(null);
   // The endpoint whose shell could not be started: the panel says so, with a Try again button. `attempt` is that button.
@@ -1630,7 +1630,7 @@ export function LiveApp() {
     setFailedFor(null);
     sessions
       .shellPanel(ep, ask.cwd, size.current, ask.tabId)
-      .then((res) => setPanel({ endpoint: ep, tabId: res.tabId, folder: lastSegment(res.cwd), cwd: res.cwd, profileName: res.profileName }))
+      .then((res) => setPanel({ endpoint: ep, tabId: res.tabId, cwd: res.cwd, profileName: res.profileName }))
       .catch((e: unknown) => {
         // Said once, here: the failure stands until the person asks again (Try again).
         console.warn("Could not start the shell panel", e);
@@ -2910,7 +2910,7 @@ export function LiveApp() {
             next.focus?.focus();
           }}
           menuOpen={menu !== null}
-          shell={{ terminal: shellTerminal, cwd: panelTab?.folder, headerName: panelTab?.profileName, hidden: view.shell_hidden, failed: shellFailed, onRetry: retryShell, openDisabled: !panelTab, forceOpen: shellForced, onToggle: toggleShell, onOpenAsSession: () => void openAsSession() }}
+          shell={{ terminal: shellTerminal, headerName: panelTab?.profileName, hidden: view.shell_hidden, failed: shellFailed, onRetry: retryShell, openDisabled: !panelTab, forceOpen: shellForced, onToggle: toggleShell, onOpenAsSession: () => void openAsSession() }}
           composer={false}
           statusBar={false}
           renderTerminal={renderTerminal}
