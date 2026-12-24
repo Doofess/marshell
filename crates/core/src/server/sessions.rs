@@ -359,11 +359,12 @@ pub(super) async fn resolve_with(
             };
             // An own agent whose program is Codex's is held to what holds a tab of Codex (slice 6a decisions 12 and 14,
             // the lead's ruling on #526), by the version of the file found for it: it gets `--no-daemon` where that
-            // Codex takes it, and starts as administrator only then. None found: no flag, and no administrator.
+            // Codex takes it, and starts as administrator only then. In a WSL profile no file is searched for
+            // (`program_of`), so there it goes by the version a tab of Codex goes by (`codex_takes_no_daemon`).
             let no_daemon = match agent.and_then(|id| own_agent_hooks(&agents, id, program.as_ref())) {
                 Some(own) if daemonless && own.harness == "codex" => {
                     let file = own.program;
-                    let version = codex_version_at(st, move |_| file).await;
+                    let version = codex_version_at(st, move |asker| file.or_else(|| asker.agent_exe_of("codex"))).await;
                     if elevated && let Some(reason) = crate::agents::codex::admin_unavailable(version.as_deref()) {
                         return Err((StatusCode::CONFLICT, reason));
                     }
