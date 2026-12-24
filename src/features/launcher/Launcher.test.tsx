@@ -196,6 +196,11 @@ describe("Launcher: what the shell offers", () => {
     expect(describedBy(h, "Shell: Command Prompt")).toEqual([note]);
     // With the list closed, the missing line is gone and nothing points at it.
     expect(describedBy(on({}, { offer: ready }), "Agent: Claude")).toEqual([]);
+    // The core's own sentence for an agent is read from the chip too, as sent.
+    const noted: ShellOffer = { ...ready, missing: [{ label: "Antigravity", problem: "not_installed", note: "Antigravity was found only as C:\\tools\\agy, and Command Prompt doesn't run a file with no ending such as .exe or .cmd." }] };
+    expect(describedBy(on({ agentsOpen: true }, { offer: noted }), "Agent: Claude")).toEqual([
+      "Antigravity was found only as C:\\tools\\agy, and Command Prompt doesn&#x27;t run a file with no ending such as .exe or .cmd.",
+    ]);
   });
   it("the_agent_chip_is_the_one_lostFocus_looks_for", () => {
     // launchPrograms.ts's lostFocus finds it as .launcher__chip[aria-label^="Agent:"], with an agent and without one.

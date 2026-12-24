@@ -597,6 +597,8 @@
   color: var(--text-2);
   font-size: var(--text-12);
   text-wrap: pretty;
+  /* A long path in one of the core's sentences breaks inside, so the sheet never widens and clips it. */
+  overflow-wrap: anywhere;
 }
 .launcher__chip[aria-disabled="true"] {
   color: var(--text-2);
