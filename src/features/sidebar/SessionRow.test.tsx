@@ -56,6 +56,14 @@ describe("SessionRow (final review)", () => {
     expect(other).toContain('aria-selected="false"');
     expect(other).toContain('tabindex="-1"');
   });
+  it("draws no bar on the focused pane's row, and still marks it for the forced-colours outline (#425)", () => {
+    for (const density of ["comfortable", "expanded"] as const) {
+      const html = renderToStaticMarkup(<SessionRow row={row} density={density} selected focused />);
+      expect(html, density).not.toContain("session-row__bar");
+      expect(html, density).toContain('data-focused="true"');
+      expect(html, density).toContain('aria-selected="true"');
+    }
+  });
   it("marks muted rows so their badge does not bounce", () => {
     expect(renderToStaticMarkup(<SessionRow row={{ ...row, muted: true }} density="comfortable" />)).toContain("data-muted");
   });

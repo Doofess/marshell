@@ -2,10 +2,9 @@ import { readFileSync, readdirSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 /**
- * #313 (2026-12-05): the coloured start bar on a selected or active item belongs to the sidebar's selected terminal alone
- * (SessionRow.css). Every other list marks its item with a fill and the strong foreground, and with a Highlight outline in forced
- * colours; the launcher's shell, agent and mode lists too, so no accent underline either. This scan keeps the old bar and the old line
- * from coming back in the files that were converted for it.
+ * #313 (2026-12-05): no selected or active item in these lists has a coloured bar. Each marks its item with a fill and the strong
+ * foreground, and with a Highlight outline in forced colours; the launcher's shell, agent and mode lists too, so no accent underline
+ * either. This scan keeps the old bar and the old line from coming back in the files that were converted for it.
  *
  * `OK` lists the rules in those files whose accent bar is not a selection: a notice's or a prompt's bar, ruled 2026-12-05.
  */
@@ -36,7 +35,7 @@ const found = (css: string, ok: string[] = []) => {
   };
 };
 
-describe("no coloured selection bar outside the sidebar's selected terminal", () => {
+describe("no coloured selection bar in the converted lists", () => {
   for (const { file, ok } of FILES) {
     const name = file.split("/").pop()!;
     const result = found(readFileSync(new URL(file, import.meta.url), "utf8"), ok);
@@ -64,9 +63,9 @@ describe("no coloured selection bar outside the sidebar's selected terminal", ()
 
 /**
  * The bars that are allowed on purpose (#330 round 4). A selection's end bar is a 3 px pill set in from the end edge
- * (`inset-inline-end: var(--space-1)`); the only ones in the app are the sidebar's selected terminal (SessionRow.css) and the collapsed
- * rail's (Rail.css), both in the accent, and the neutral one on an icon-only selected item (SelectedMarkIcon.css: a picture, a PDF page
- * thumbnail), in the text colour. A new one fails here until the owner's ruling and PLAN.md's amendments name it.
+ * (`inset-inline-end: var(--space-1)`); the only ones in the app are the collapsed rail's selected terminal (Rail.css), in the accent,
+ * and the neutral one on an icon-only selected item (SelectedMarkIcon.css: a picture, a PDF page thumbnail), in the text colour. A new
+ * one fails here until the owner's ruling and PLAN.md's amendments name it. The sidebar row's went with #425.
  */
 describe("the end bars that are allowed on purpose", () => {
   const walk = (dir: URL): URL[] =>
@@ -76,16 +75,14 @@ describe("the end bars that are allowed on purpose", () => {
       .filter((r) => /inset-inline-end:\s*var\(--space-1\)/.test(r.body) && /inline-size:\s*3px/.test(r.body))
       .map((r) => ({ file: url.pathname.split("/").slice(-2).join("/"), sels: r.sels, background: r.body.match(/background:\s*([^;]+)/)?.[1]?.trim() })),
   );
-  it("lists the sidebar's terminal bar, the rail's accent bar and the icon-only neutral bar, and no other", () => {
+  it("lists the rail's accent bar and the icon-only neutral bar, and no other", () => {
     expect(bars.map((b) => `${b.file} ${b.sels.join(", ")}`).sort()).toEqual([
       "a11y/SelectedMarkIcon.css .is-selected-mark--icon[aria-selected=\"true\"]::after, .is-selected-mark--icon[aria-current=\"true\"]::after, .is-selected-mark--icon[data-selected=\"true\"]::after",
-      "sidebar/SessionRow.css .session-row__bar",
       "window/Rail.css .rail__item[aria-current=\"true\"]::after",
     ]);
   });
-  it("draws the terminals' bars in the accent and the icon-only bar in the text colour, never the accent", () => {
+  it("draws the rail's bar in the accent and the icon-only bar in the text colour, never the accent", () => {
     const colour = (file: string) => bars.find((b) => b.file.endsWith(file))?.background;
-    expect(colour("SessionRow.css")).toBe("var(--accent)");
     expect(colour("Rail.css")).toBe("var(--accent)");
     expect(colour("SelectedMarkIcon.css")).toBe("var(--text-1)");
   });
