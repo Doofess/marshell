@@ -33,12 +33,22 @@
   margin: 0;
   min-inline-size: 0;
 }
+.resume-bar__text {
+  display: grid;
+  gap: var(--space-1);
+  min-inline-size: 0;
+}
+.resume-bar__actions {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-1);
+}
 .resume-bar__status {
-  grid-column: 1;
   font-weight: 600;
 }
+.resume-bar__note,
 .resume-bar__command {
-  grid-column: 1;
   color: var(--text-2);
   overflow-wrap: anywhere;
 }
@@ -48,8 +58,6 @@
   color: var(--text-1);
 }
 .resume-bar__btn {
-  grid-column: 2;
-  grid-row: 1 / span 2;
   padding: var(--space-1) var(--space-4);
   border-radius: var(--radius);
   background: var(--fill-strong);
@@ -63,8 +71,8 @@
   cursor: default;
 }
 .resume-bar__reason {
-  grid-column: 1 / -1;
   color: var(--caution);
+  overflow-wrap: anywhere;
 }
 .resume-bar__btn:focus-visible {
   outline: 2px solid var(--focus, var(--accent));

@@ -1,9 +1,12 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { focusOnChange, focusOnUnblock } from "../terminal/terminalFocus";
 import { BYPASS_ACK_TEXT } from "../../lib/adminCopy";
+import type { ResumeStart } from "../../generated/ResumeStart";
+import type { ResumePlanAnswer } from "../../lib/api/sessions";
 import { resumeLabel } from "../sidebar/sessionMenu";
 import type { RowModel } from "../sidebar/types";
 import { inSentence } from "./phraseCase";
+import { agentLabel } from "./sessionActions";
 import { ENDED_PHRASE } from "./toRow";
 import "./ResumeBar.css";
 import "./CloseBar.css";
@@ -20,16 +23,67 @@ export function resumeTakesKeyboard(k: { selected: boolean; blocked: boolean; vi
   return k !== undefined && k.visible && focusOnChange({ selected: k.selected, blocked: k.blocked });
 }
 
+/** What Resume will do, as the core's plan says it. */
+function PlanLine({ start, directory }: { start: ResumeStart; directory?: string }) {
+  if (start.kind === "types") {
+    return (
+      <>
+        Resume types <code className="resume-bar__code">{start.line}</code> into this tab's shell
+      </>
+    );
+  }
+  return (
+    <>
+      {start.kind === "shell" ? (
+        `Resume starts ${start.profile}`
+      ) : (
+        <>
+          Resume starts {agentLabel(start.harness)} with <code className="resume-bar__code">{start.command}</code>
+        </>
+      )}
+      {directory !== undefined && (
+        <>
+          {" in "}
+          <span className="resume-bar__folder">{directory}</span>
+        </>
+      )}
+    </>
+  );
+}
+
 /**
- * The strip an Ended or Exited tab shows (under the old terminal for an Exited one): what happened, the exact command Resume
- * will run and where, and the one button. It is not a live region: the result of pressing Resume goes through the window's
- * announcer. A refused Resume leaves the button where it is, so the keys stay on it; with `disabledReason` the button is
- * aria-disabled (still focusable, so the reason can be read) and does nothing.
+ * The strip an Ended or Exited tab shows (under the old terminal for an Exited one), and a live one whose harness `exited`
+ * into its shell: what happened, the core's plan for Resume (its note first), and the one button. Where the core has no plan
+ * it shows the core's sentence and offers "Check again". It is not a live region: the result of pressing Resume goes through
+ * the window's announcer. A refused Resume leaves the button where it is, so the keys stay on it; with nothing to send, or
+ * with `disabledReason`, the button is aria-disabled (still focusable, so the reason can be read) and does nothing.
  */
-export function ResumeBar({ row, command, folder, disabledReason, needsAck = false, keyboard, onResume }: { row: RowModel; command: string; folder: string; disabledReason?: string; needsAck?: boolean; keyboard?: ResumeKeyboard; onResume: (acknowledged: boolean) => void }) {
+export function ResumeBar({
+  row,
+  exited,
+  answer,
+  refusal,
+  disabledReason,
+  needsAck = false,
+  keyboard,
+  onResume,
+  onCheckAgain,
+}: {
+  row: RowModel;
+  exited?: string;
+  answer: ResumePlanAnswer | undefined;
+  refusal?: string;
+  disabledReason?: string;
+  needsAck?: boolean;
+  keyboard?: ResumeKeyboard;
+  onResume: (acknowledged: boolean) => void;
+  onCheckAgain: () => void;
+}) {
   const id = useId();
   const [ticked, setTicked] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
+  // Set by "Check again" until its answer is in.
+  const checking = useRef(false);
   // Read at effect time, as the terminal reads its own block.
   const blockedRef = useRef(keyboard?.blocked ?? false);
   blockedRef.current = keyboard?.blocked ?? false;
@@ -46,40 +100,80 @@ export function ResumeBar({ row, command, folder, disabledReason, needsAck = fal
     const active = document.activeElement;
     if (focusOnUnblock({ selected: keyboard.selected, onNothing: active === null || active === document.body })) button.current?.focus();
   }, [keyboard?.blocked]);
-  const commandId = `${id}-command`;
+  // "Check again" goes with the sentence it was under: Resume takes the keys, and is read with its new plan.
+  useEffect(() => {
+    if (checking.current && answer?.ok) button.current?.focus();
+    checking.current = false;
+  }, [answer]);
+  const noteId = `${id}-note`;
+  const planId = `${id}-plan`;
+  const refusalId = `${id}-refusal`;
   const reasonId = `${id}-reason`;
   const ackId = `${id}-ack`;
-  const allowed = !disabledReason && restartAllowed(needsAck, ticked);
+  const plan = answer?.ok ? answer.plan : undefined;
+  // Why there is nothing to run: the profile's own reason, else the core's.
+  const reason = disabledReason ?? (answer?.ok === false ? answer.reason : undefined);
+  const said = refusal !== undefined && refusal !== reason ? refusal : undefined;
+  const allowed = !reason && plan !== undefined && restartAllowed(needsAck, ticked);
+  const describedBy = [plan?.note !== undefined && noteId, !reason && planId, said !== undefined && refusalId, reason !== undefined && reasonId].filter(Boolean).join(" ");
   return (
     <div className="resume-bar">
-      <p className="resume-bar__status">{resumeBarStatus(row)}</p>
-      <p className="resume-bar__command" id={commandId} dir="auto">
-        Resume runs <code className="resume-bar__code">{command}</code> in <span className="resume-bar__folder">{folder}</span>
-      </p>
-      {needsAck && (
-        <label className="close-bar__ack" htmlFor={ackId}>
-          <input id={ackId} type="checkbox" checked={ticked} onChange={(e) => setTicked(e.target.checked)} />
-          <span>{BYPASS_ACK_TEXT}</span>
-        </label>
-      )}
-      <button
-        type="button"
-        className="resume-bar__btn"
-        data-primary
-        ref={button}
-        aria-describedby={disabledReason ? `${commandId} ${reasonId}` : commandId}
-        aria-disabled={allowed ? undefined : true}
-        onClick={() => {
-          if (allowed) onResume(ticked);
-        }}
-      >
-        {resumeLabel(row.elevated) ?? "Resume"}
-      </button>
-      {disabledReason && (
-        <p className="resume-bar__reason" id={reasonId}>
-          {disabledReason}
-        </p>
-      )}
+      <div className="resume-bar__text">
+        <p className="resume-bar__status">{exited === undefined ? resumeBarStatus(row) : `${exited} has exited. Its shell is still running.`}</p>
+        {plan?.note !== undefined && (
+          <p className="resume-bar__note" id={noteId} dir="auto">
+            {plan.note}
+          </p>
+        )}
+        {!reason && (
+          <p className="resume-bar__command" id={planId} dir="auto">
+            {plan ? <PlanLine start={plan.start} directory={plan.directory} /> : "Checking what Resume will run."}
+          </p>
+        )}
+        {said !== undefined && (
+          <p className="resume-bar__reason" id={refusalId} dir="auto">
+            {said}
+          </p>
+        )}
+        {reason !== undefined && (
+          <p className="resume-bar__reason" id={reasonId} dir="auto">
+            {reason}
+          </p>
+        )}
+        {needsAck && (
+          <label className="close-bar__ack" htmlFor={ackId}>
+            <input id={ackId} type="checkbox" checked={ticked} onChange={(e) => setTicked(e.target.checked)} />
+            <span>{BYPASS_ACK_TEXT}</span>
+          </label>
+        )}
+      </div>
+      <div className="resume-bar__actions">
+        <button
+          type="button"
+          className="resume-bar__btn"
+          data-primary
+          ref={button}
+          aria-describedby={describedBy}
+          aria-disabled={allowed ? undefined : true}
+          onClick={() => {
+            if (allowed) onResume(ticked);
+          }}
+        >
+          {resumeLabel(row.elevated) ?? "Resume"}
+        </button>
+        {answer?.ok === false && !disabledReason && (
+          <button
+            type="button"
+            className="resume-bar__btn"
+            onClick={() => {
+              checking.current = true;
+              onCheckAgain();
+            }}
+          >
+            Check again
+          </button>
+        )}
+      </div>
     </div>
   );
 }

@@ -8,7 +8,7 @@ import type { Endpoint } from "../../generated/Endpoint";
 import { sessions } from "../../lib/api/sessions";
 import { ENDED_FIRST, copyResumeCommand, openInSystemTerminal } from "./resumeActions";
 import { isRecognised } from "./recognised";
-import { offersModeChange, resumeBlockedReason } from "./resumeState";
+import { offersLiveResume, offersModeChange, resumeBlockedReason } from "./resumeState";
 import { canMarkUnread, isUnread } from "./unread";
 
 /**
@@ -40,7 +40,7 @@ export function menuFacts(
     agent: info?.agent != null && !isRecognised(info.agent),
     modeChangeable: otherMode && (row === undefined || offersModeChange(row, info)),
     // Not where the Resume bar would be disabled (its profile was removed): an item that can't apply is left out, never offered to fail.
-    resumable: info !== undefined && info.state.kind !== "running" && resumeBlockedReason(info.profile_id, ctx.profiles) === undefined,
+    resumable: info !== undefined && (info.state.kind !== "running" || offersLiveResume(info)) && resumeBlockedReason(info.profile_id, ctx.profiles) === undefined,
     task: row?.task === true,
     setupOutput: row?.setupNote?.tabId !== undefined,
     muted: info?.muted === true,

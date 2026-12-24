@@ -4,8 +4,10 @@ import type { Endpoint } from "../../generated/Endpoint";
 import type { Profile } from "../../generated/Profile";
 import type { SessionInfo } from "../../generated/SessionInfo";
 import { ApiError } from "../../lib/api/client";
-import { type Invoke, reopenSession, restartSession, resumeSession } from "../../lib/api/elevated";
-import type { sessions } from "../../lib/api/sessions";
+import { type Invoke, recheckElevated, reopenSession, restartSession, resumeSession, typeResume } from "../../lib/api/elevated";
+import { type ResumePlanAnswer, sessions } from "../../lib/api/sessions";
+import type { ResumePlan } from "../../generated/ResumePlan";
+import { offersLiveResume, planHarness, resumeStepOf } from "./resumeState";
 import type { SessionShortcut } from "../../lib/appShortcuts";
 import { BYPASS_ACK_TEXT, PAUSE_UNAVAILABLE } from "../../lib/adminCopy";
 import type { Detection } from "../onboarding/types";
@@ -131,9 +133,13 @@ export type ActionsState = {
   resuming: string[];
   /** Per tab, how many times a resume has come back ok. The window keys the tab's terminal on it, so a resumed tab gets a fresh attach. */
   resumed: Record<string, number>;
+  /** What the core said Resume will run, for each tab whose Resume bar is up: the plan it shows and sends, or why there is none. */
+  resumePlans: Record<string, ResumePlanAnswer>;
+  /** The core's sentence for the last Resume it refused, for that tab's bar. */
+  resumeRefusals: Record<string, string>;
 };
 
-type Api = Pick<typeof sessions, "close" | "reopen" | "rename" | "reorder" | "restart" | "resume" | "pause" | "cont"> & Partial<Pick<typeof sessions, "resumeCommand">>;
+type Api = Pick<typeof sessions, "close" | "reopen" | "rename" | "reorder" | "restart" | "resume" | "pause" | "cont"> & Partial<Pick<typeof sessions, "resumeCommand" | "resumePlan" | "recheckPlan">>;
 type Context = {
   detections?: Detection[];
   detectionFailed?: ReadonlySet<string>;
@@ -165,13 +171,17 @@ const DEFAULT_SIZE = { cols: 120, rows: 30 };
 
 const reason = (e: unknown): string => (e instanceof ApiError ? e.message : String(e));
 
+const without = <T>(map: Record<string, T>, key: string): Record<string, T> => Object.fromEntries(Object.entries(map).filter(([k]) => k !== key));
+
 /**
  * What the person does to the session list from the keyboard or the sidebar: close (with the busy-agent bar), reopen, rename,
  * reorder, go to a session. It sends the request and shows a toast on a refusal; the session list itself only changes with the
  * core's next snapshot, so nothing here is optimistic. Plain class so it can be tested without a DOM; LiveApp wraps it.
  */
 export class SessionActions {
-  private state: ActionsState = { toast: null, reopening: null, closing: null, restarting: null, restartLoading: null, pauseBar: null, renaming: null, focusToken: 0, resuming: [], resumed: {} };
+  private state: ActionsState = { toast: null, reopening: null, closing: null, restarting: null, restartLoading: null, pauseBar: null, renaming: null, focusToken: 0, resuming: [], resumed: {}, resumePlans: {}, resumeRefusals: {} };
+  /** Per tab, the number of its latest plan request. */
+  private planRequests = new Map<string, number>();
   private listeners = new Set<() => void>();
   private timer: ReturnType<typeof setTimeout> | undefined;
   private toastId = 0;
@@ -364,36 +374,129 @@ export class SessionActions {
     }
   }
 
+  /** The core's answer to a plan request, or the sentence for one that never got an answer. */
+  private async askPlan(request: (endpoint: Endpoint) => Promise<ResumePlanAnswer>): Promise<ResumePlanAnswer | undefined> {
+    const { endpoint } = this.deps.context();
+    if (!endpoint) return undefined;
+    try {
+      return await request(endpoint);
+    } catch (e) {
+      return { ok: false, reason: `Couldn't resume the session: ${reason(e)}` };
+    }
+  }
+
+  /** Keeps the answer for the tab's bar, unless a later request or the bar going has made it stale. */
+  private async keepPlan(tabId: string, request: (endpoint: Endpoint) => Promise<ResumePlanAnswer>): Promise<ResumePlanAnswer | undefined> {
+    const seq = (this.planRequests.get(tabId) ?? 0) + 1;
+    this.planRequests.set(tabId, seq);
+    const answer = await this.askPlan(request);
+    if (answer && this.planRequests.get(tabId) === seq) this.set({ resumePlans: { ...this.state.resumePlans, [tabId]: answer } });
+    return answer;
+  }
+
+  private fetchPlan(endpoint: Endpoint, tabId: string): Promise<ResumePlanAnswer> {
+    return (this.deps.api.resumePlan ?? sessions.resumePlan)(endpoint, tabId);
+  }
+
+  /** Asks the core what Resume on the tab will run, for its bar to show. */
+  async loadResumePlan(tabId: string): Promise<void> {
+    await this.keepPlan(tabId, (endpoint) => this.fetchPlan(endpoint, tabId));
+  }
+
   /**
-   * Resume on an Ended or Exited tab (the button, or the palette). One request per tab at a time: a second press while one is out
-   * does nothing, and shows no error. A refusal (the core's 409) is announced in the core's own words; the button keeps its focus,
-   * since nothing here moves it. Only a response that says ok frees the tab's terminal to attach (see `resuming`).
+   * "Check again" on a bar the core refused: it drops what earlier clicks found and checks afresh. An administrator tab asks
+   * through the window. The bar is no live region, so a reason that stays is said.
+   */
+  async recheckResumePlan(tabId: string): Promise<void> {
+    const elevated = this.deps.context().infos.find((i) => i.tab_id === tabId)?.elevated === true;
+    this.set({ resumeRefusals: without(this.state.resumeRefusals, tabId) });
+    const answer = await this.keepPlan(tabId, (endpoint) => (elevated ? recheckElevated(tabId, this.deps.ask) : (this.deps.api.recheckPlan ?? sessions.recheckPlan)(endpoint, tabId)));
+    if (answer && !answer.ok) this.showToast(answer.reason);
+  }
+
+  /** The tab's bar went: its plan is no longer on screen, so no click may send it. */
+  forgetResumePlan(tabId: string): void {
+    this.planRequests.set(tabId, (this.planRequests.get(tabId) ?? 0) + 1);
+    this.set({ resumePlans: without(this.state.resumePlans, tabId), resumeRefusals: without(this.state.resumeRefusals, tabId) });
+  }
+
+  /**
+   * Resume (the bar's button, the menu, the palette): a stopped tab starts again, and a live one whose harness exited has its
+   * line typed or restarts, as the core's plan says. What the bar showed goes with the click, untouched. One request per tab at
+   * a time: a second press while one is out does nothing. A refusal is announced in the core's own words; the button keeps its
+   * focus. Only a response that says ok frees the tab's terminal to attach (see `resuming`).
    */
   async resume(tabId: string, acknowledged = false): Promise<void> {
     const { endpoint, infos } = this.deps.context();
     const info = infos.find((i) => i.tab_id === tabId);
-    // Gone, or already running: there is nothing to start. (The core would refuse a running one too, but that is no news to show.)
-    if (!endpoint || !info || info.state.kind === "running" || this.state.resuming.includes(tabId)) return;
-    if (this.resumeNeedsAck(tabId) && !acknowledged) {
+    // Gone, or a harness still running: there is nothing to start.
+    if (!endpoint || !info || (info.state.kind === "running" && !offersLiveResume(info)) || this.state.resuming.includes(tabId)) return;
+    const shown = this.state.resumePlans[tabId];
+    // The bar shows a refusal: Resume from the palette or a menu is the keyboard's "Check again", and starts nothing unseen.
+    if (shown?.ok === false) {
+      await this.recheckResumePlan(tabId);
+      if (this.state.resumePlans[tabId]?.ok) this.showToast("Press Resume to run what the bar shows.");
+      return;
+    }
+    // A live tab is typed into or restarted only once its bar has shown what that does.
+    if ((this.resumeNeedsAck(tabId) && !acknowledged) || (info.state.kind === "running" && !shown)) {
       this.deps.select(tabId);
       return;
     }
-    this.set({ resuming: [...this.state.resuming, tabId] });
-    let text: string;
-    let ok = false;
+    this.set({ resuming: [...this.state.resuming, tabId], resumeRefusals: without(this.state.resumeRefusals, tabId) });
+    const answer = shown ?? (await this.askPlan((ep) => this.fetchPlan(ep, tabId)));
+    if (!answer?.ok) return this.endResume(tabId, answer ? { toast: answer.reason } : {});
+    // Fetched just now, it may start a harness the confirmation is for.
+    if (this.resumeNeedsAck(tabId, answer.plan) && !acknowledged) {
+      this.deps.select(tabId);
+      return this.endResume(tabId, {});
+    }
     try {
       const size = this.deps.size?.() ?? DEFAULT_SIZE;
+      let plan = answer.plan;
+      let step = resumeStepOf(info, plan);
+      if (step === "type") {
+        const typed = await typeResume(tabId, plan, this.deps.ask);
+        if (typed.ok) return this.endResume(tabId, { toast: "Resumed", focus: true });
+        // The core says the tab restarts instead where Marshell may not type (#410): by the Restart plan it now shows.
+        if (typed.kind !== "off" && typed.kind !== "elevated") return this.refuseResume(tabId, typed.reason);
+        await this.loadResumePlan(tabId);
+        const fresh = this.state.resumePlans[tabId];
+        step = fresh?.ok ? resumeStepOf(info, fresh.plan) : undefined;
+        if (!fresh?.ok || step !== "restart" || (this.resumeNeedsAck(tabId) && !acknowledged)) return this.endResume(tabId, { toast: typed.reason });
+        plan = fresh.plan;
+      }
+      if (step === undefined) return this.endResume(tabId, {});
+      const elevated = info.elevated === true;
+      const mode = plan.start.kind === "harness" ? plan.start.mode : undefined;
       // An administrator row starts only through the window: the API refuses it.
-      const result = await resumeSession(info.elevated === true, tabId, size, () => this.deps.api.resume(endpoint, tabId, size), this.deps.ask);
-      ok = result.ok;
-      text = result.ok ? "Resumed" : result.reason;
+      const result =
+        step === "restart"
+          ? await restartSession(elevated, tabId, mode, size, () => this.deps.api.restart(endpoint, tabId, mode, size, plan), this.deps.ask, plan)
+          : await resumeSession(elevated, tabId, size, () => this.deps.api.resume(endpoint, tabId, size, plan), this.deps.ask, plan);
+      if (!result.ok) return this.refuseResume(tabId, result.reason);
+      // A restart takes the bar, and the button that had the keys, away.
+      this.endResume(tabId, { toast: "Resumed", started: true, focus: step === "restart" });
     } catch (e) {
-      text = `Couldn't resume the session: ${reason(e)}`;
+      this.endResume(tabId, { toast: `Couldn't resume the session: ${reason(e)}` });
     }
-    // One change frees the tab and, when it worked, moves the key of its terminal: the terminal mounts after the response, never before.
-    const resuming = this.state.resuming.filter((id) => id !== tabId);
-    this.set(ok ? { resuming, resumed: { ...this.state.resumed, [tabId]: (this.state.resumed[tabId] ?? 0) + 1 } } : { resuming });
-    this.showToast(text);
+  }
+
+  /** The core refused: its sentence stays on the bar, and the bar asks again, since what it shows may have changed. */
+  private refuseResume(tabId: string, sentence: string): void {
+    this.set({ resumeRefusals: { ...this.state.resumeRefusals, [tabId]: sentence } });
+    this.endResume(tabId, { toast: sentence });
+    if (this.state.resumePlans[tabId]) void this.loadResumePlan(tabId);
+  }
+
+  /** One change frees the tab and, when it `started`, moves the key of its terminal: the terminal mounts after the response, never before. */
+  private endResume(tabId: string, { toast, started, focus }: { toast?: string; started?: boolean; focus?: boolean }): void {
+    this.set({
+      resuming: this.state.resuming.filter((id) => id !== tabId),
+      ...(started ? { resumed: { ...this.state.resumed, [tabId]: (this.state.resumed[tabId] ?? 0) + 1 } } : {}),
+      ...(focus ? { focusToken: this.refocus() } : {}),
+    });
+    if (toast !== undefined) this.showToast(toast);
   }
 
   /**
@@ -445,10 +548,17 @@ export class SessionActions {
     return detectionFailed?.has("antigravity") === true || detection === undefined || detection.skipsAll !== undefined;
   }
 
-  /** Elevated Resume/Reopen starts in Manual, which the agent's own setting can turn into Bypass. */
-  resumeNeedsAck(tabId: string): boolean {
+  /**
+   * Elevated Resume/Reopen starts in Manual, which the agent's own setting can turn into Bypass. The agent is the one the plan
+   * starts (`plan`, else the one the bar shows), and before there is a plan the one that ran when the tab stopped.
+   */
+  resumeNeedsAck(tabId: string, plan?: ResumePlan): boolean {
     const info = this.deps.context().infos.find((i) => i.tab_id === tabId);
-    return Boolean(info && needsBypassAck(info, "manual", this.sessionSkipsAll(info)));
+    if (!info) return false;
+    const shown = this.state.resumePlans[tabId];
+    const known = plan ?? (shown?.ok ? shown.plan : undefined);
+    const starts = { ...info, agent: known ? planHarness(known) : (info.harness ?? info.agent) };
+    return needsBypassAck(starts, "manual", this.sessionSkipsAll(starts));
   }
 
   /** Cancel or Escape on the restart bar: nothing is sent, and focus goes back to the session's terminal. */

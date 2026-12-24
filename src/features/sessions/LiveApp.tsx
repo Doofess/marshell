@@ -178,8 +178,7 @@ import { cannotRun } from "../palette/runnable";
 import { LiveShortcuts } from "./LiveShortcuts";
 import { ResumeBar } from "./ResumeBar";
 import { recordSetupDetection, type SetupDetections } from "./setupDetections";
-import { fetchSessionCommand, sessionResumeCommand } from "./resumeCommand";
-import { holdsResume, offersModeChange, offersResume, resumeBlockedReason, resumeStateOf, sessionRunning } from "./resumeState";
+import { holdsResume, offersModeChange, resumeBarFor, resumeBlockedReason, resumeStateOf, sessionRunning } from "./resumeState";
 import { PAUSED_TYPING_TEXT, agentLabel, SessionActions, closeBarStale, closeBarText, needsCloseConfirm, pauseBarStale, pauseBarText, reopenBarText, restartBarStale, restartBarText } from "./sessionActions";
 import { navNames, topAction, useNavigation } from "./useNavigation";
 import type { NavEffect } from "../../lib/navigation/types";
@@ -205,19 +204,17 @@ const SHELL_PANEL_ELSEWHERE = "The Sidebar Shell is in the expanded sidebar.";
 // The menu key opens from the sidebar's or the rail's button, above it; the title bar's brand button opens the same menu under itself.
 const MENU_BUTTONS = ".sidebar__menu, .rail__menu";
 
-/** Wait for the core's command before opening the bar; a failed request still opens it with the local text. */
-function SessionResumeBar({ endpoint, info, profileName, ...props }: Omit<ComponentProps<typeof ResumeBar>, "command" | "folder"> & { endpoint: Endpoint | null; info: SessionInfo; profileName: string }) {
-  const [answer, setAnswer] = useState<{ endpoint: Endpoint | null; command?: string } | null>(null);
+/**
+ * A tab's Resume bar over the core's plan: asked for as the bar comes up and as the tab or the core changes, and forgotten
+ * when the bar goes. `held`: Resume is out, so what the bar shows stays.
+ */
+function SessionResumeBar({ actions, endpoint, info, held, ...props }: Omit<ComponentProps<typeof ResumeBar>, "answer" | "refusal" | "needsAck" | "onCheckAgain"> & { actions: SessionActions; endpoint: Endpoint; info: SessionInfo; held: boolean }) {
+  const { resumePlans, resumeRefusals } = useSyncExternalStore(actions.subscribe, actions.getState);
   useEffect(() => {
-    let gone = false;
-    // A shell tab has no agent command to ask for (the core answers 409): its bar uses the profile's own text.
-    const request = endpoint && info.agent !== null ? fetchSessionCommand(endpoint, info.tab_id, { for: "resume" }) : Promise.resolve(undefined);
-    void request.then((command) => {
-      if (!gone) setAnswer({ endpoint, command });
-    });
-    return () => { gone = true; };
-  }, [endpoint, info.tab_id, info.agent]);
-  return answer?.endpoint === endpoint && <ResumeBar {...props} command={sessionResumeCommand(info, profileName, answer.command)} folder={info.cwd} />;
+    if (!held) void actions.loadResumePlan(info.tab_id);
+  }, [endpoint, info.tab_id, info.state.kind, info.harness]);
+  useEffect(() => () => actions.forgetResumePlan(info.tab_id), [actions, info.tab_id]);
+  return <ResumeBar {...props} answer={resumePlans[info.tab_id]} refusal={resumeRefusals[info.tab_id]} needsAck={actions.resumeNeedsAck(info.tab_id)} onCheckAgain={() => void actions.recheckResumePlan(info.tab_id)} />;
 }
 
 /** What the announcer calls a pane tab: a browser tab's title, a file tab's name. */
@@ -627,7 +624,7 @@ export function LiveApp() {
   useEffect(() => {
     if (focusedId !== undefined && placeMoved(placeSeen.current, focusedId, focusedPlace)) forgetFileList(focusedId);
   }, [focusedId, focusedPlace]);
-  const resumable = focusedRow !== undefined && offersResume(focusedRow, focusedInfo);
+  const resumable = focusedRow !== undefined && resumeBarFor(focusedRow, focusedInfo, undefined) !== undefined;
 
   // The core's tasks (worktrees). A session whose folder is a task's is a task: its row says so and offers its review. Asked on start
   // and again after every create, merge and remove; the core has no push for them. Null means it has not loaded (or never answered):
@@ -2535,8 +2532,8 @@ export function LiveApp() {
   }, [infos, overlay]);
 
   // One tab's content, in the window: its terminal, and under it the Resume strip while it is Ended or
-  // Exited. An Ended tab has no terminal at all. The wrapper is the same for every state, so a session that exits keeps its terminal
-  // (and its scrollback) mounted when the strip appears.
+  // Exited, or its harness has exited into its shell. An Ended tab has no terminal at all. The wrapper is the same for every state,
+  // so a session that exits keeps its terminal (and its scrollback) mounted when the strip appears.
   const renderTerminal = useCallback(
     (row: RowModel, shown = true) => {
       if (!endpoint) return null;
@@ -2544,9 +2541,9 @@ export function LiveApp() {
       if (panelTab?.tabId === row.id) return null;
       const info = infos.find((i) => i.tab_id === row.id);
       // While Resume is out the core already says Running, but the strip stays and the terminal waits (see `resuming` in sessionActions).
-      const bar = heldRow(row) ?? (offersResume(row, info) ? row : undefined);
+      const held = heldRow(row);
+      const { bar, live = false } = resumeBarFor(row, info, held) ?? {};
       const hasTerminal = bar === undefined || bar.phrase !== ENDED_PHRASE;
-      const profile = profiles.find((p) => p.id === info?.profile_id);
       const profileGone = info && resumeBlockedReason(info.profile_id, profiles);
       const focus = terminalFocusProps({ selected: row.id === focusedId, linkHeld, overlayUp: launcherOpen || reopening !== null || overlay !== null || review !== null });
       return (
@@ -2577,13 +2574,14 @@ export function LiveApp() {
           )}
           {bar && info && (
             <SessionResumeBar
-              key={`${bar.id}:${info.agent}:${info.mode}:${info.elevated}:${info.profile_id}:${info.preset}:${info.cwd}:${resumed[bar.id] ?? 0}`}
+              key={`${bar.id}:${info.agent}:${info.mode}:${info.elevated}:${info.profile_id}:${info.preset}:${info.cwd}`}
+              actions={actions}
               row={bar}
               endpoint={endpoint}
               info={info}
-              profileName={profile?.name ?? info.profile_id}
+              held={held !== undefined}
+              exited={live && info.agent !== null ? agentLabel(info.agent) : undefined}
               disabledReason={profileGone}
-              needsAck={actions.resumeNeedsAck(bar.id)}
               keyboard={hasTerminal ? undefined : { selected: focus.autoFocus, blocked: focus.focusBlocked, visible: shown, token: focusToken }}
               onResume={(acknowledged) => startResume(bar, acknowledged)}
             />
