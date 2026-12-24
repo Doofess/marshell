@@ -34,8 +34,8 @@ const NO_AGENT: &str = "A plain terminal has no resume command.";
 const COMMAND_ASKS: Ask = Ask::IfRunning;
 const CONTROL_IN_FOLDER: &str =
     "Its folder's name holds a line break or another control character, so there is no one-line command to copy.";
-const NOT_A_WINDOWS_NAME: &str = "Its directory holds a character no Windows folder name can have (\", <, >, | or :), \
-                                  so there is no command to copy.";
+const NOT_A_WINDOWS_NAME: &str = "Its directory holds a character no Windows folder name can have (\", <, >, |, *, ? \
+                                  or :), so there is no command to copy.";
 const NOT_A_FULL_PATH: &str = "Its directory isn't a full path, so there is no command to copy.";
 const CONTROL_IN_COMMAND: &str =
     "Its command holds a line break or another control character, so there is no one-line command to copy.";
@@ -110,11 +110,12 @@ fn one_line(family: ShellFamily, cwd: &str, line: &str) -> Result<String, &'stat
         return Err(CONTROL_IN_FOLDER);
     }
     // The directory may be a report (ADR 0008): a `"` would end cmd's quotes and run what follows it, and `cd` takes a
-    // `<` or a `>` as a wildcard. A `:` after a `%` would end the name of a variable, and a batch file the line is
-    // pasted into drops an unknown one up to there, with one of `copy_line`'s quotes. No Windows folder has one of these
-    // in its name, so no real one is refused.
+    // `*`, a `?`, a `<` or a `>` as a wildcard, so the line could go to another folder. A `:` after a `%` would end the
+    // name of a variable, and a batch file the line is pasted into drops an unknown one up to there, with one of
+    // `copy_line`'s quotes. No Windows folder has one of these in its name, so no real one is refused (`\\?\C:\x` is, and
+    // cmd can't go to one).
     let colon = cwd.split_once('%').is_some_and(|(_, rest)| rest.contains(':'));
-    if family == ShellFamily::Cmd && (colon || cwd.contains(['"', '<', '>', '|'])) {
+    if family == ShellFamily::Cmd && (colon || cwd.contains(['"', '<', '>', '|', '*', '?'])) {
         return Err(NOT_A_WINDOWS_NAME);
     }
     let copied = copy_line(family, cwd, line);
@@ -295,6 +296,29 @@ fn program_word(st: &AppState, agent: &str) -> String {
         .unwrap_or_else(|| agent.to_string())
 }
 
+/// Whether `dir` begins with a drive letter, its `:` and a separator. `C:` and `C:proj` don't: they are that drive's
+/// current directory and one below it, wherever the shell is.
+fn on_drive(dir: &str) -> bool {
+    matches!(dir.as_bytes(), [drive, b':', b'\\' | b'/', ..] if drive.is_ascii_alphabetic())
+}
+
+/// Whether `dir` is a full path to a shell of `family`, one its `cd` takes to the same directory wherever the shell is: one
+/// on a drive, a network or device path, and for Git Bash one from its own `/` (off Windows, for every shell). A WSL tab's
+/// is judged by `wsl_directory`. Reads the text only.
+fn is_full_path(family: ShellFamily, dir: &str) -> bool {
+    let sep = ['\\', '/'];
+    // Two separators alike and then a name. PowerShell takes `\/proj`, and Git Bash `\\\proj`, as one on a drive the text
+    // doesn't name.
+    let after_two_alike = dir.strip_prefix(r"\\").or_else(|| dir.strip_prefix("//"));
+    let share = after_two_alike.is_some_and(|rest| !rest.is_empty() && !rest.starts_with(sep));
+    let from_root = if cfg!(windows) {
+        family == ShellFamily::Posix && dir.strip_prefix('/').is_some_and(|rest| !rest.starts_with(sep))
+    } else {
+        dir.starts_with('/')
+    };
+    on_drive(dir) || share || from_root
+}
+
 /// The directory the line copied for a WSL profile changes to: `dir` as the profile's distro names it, when it is on that
 /// distro's share or on a drive, else its own text. That text is a Linux path, or a Windows one the distro can't name (a
 /// network share, another distro's), which bash looks for under the shell's own directory and doesn't find, so the `cd`
@@ -320,8 +344,7 @@ fn wsl_directory(profile: &Profile, dir: &str) -> Result<String, String> {
         (None, _) => false,
     };
     let after_separators = after_two_separators(dir);
-    let on_drive = matches!(dir.as_bytes(), [drive, b':', b'\\' | b'/', ..] if drive.is_ascii_alphabetic());
-    if !(dir.starts_with('/') || after_separators.is_some() || on_drive) {
+    if !(dir.starts_with('/') || after_separators.is_some() || on_drive(dir)) {
         return Err(NOT_A_FULL_PATH.into());
     }
     if elsewhere {
@@ -357,6 +380,10 @@ fn command_of(st: &AppState, plan: &Plan) -> Result<ResumeCommand, String> {
     )?;
     let directory = match profile.family {
         ShellFamily::Wsl => wsl_directory(&profile, &plan.cwd)?,
+        // With no directory the line has no `cd`, and `one_line` refuses a control character with its own sentence.
+        _ if plan.cwd.is_empty() || plan.cwd.chars().any(char::is_control) => plan.cwd.clone(),
+        // The `cd` would take any other one from wherever the shell the line is pasted into is, and start the harness there.
+        family if !is_full_path(family, &plan.cwd) => return Err(NOT_A_FULL_PATH.into()),
         _ => plan.cwd.clone(),
     };
     let command = one_line(profile.family, &directory, &line)?;

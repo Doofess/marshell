@@ -1387,8 +1387,8 @@ async fn command_prompt_refuses(cwd: &str, expected: &str) {
 }
 
 #[cfg(windows)]
-const NOT_A_WINDOWS_NAME: &str = "Its directory holds a character no Windows folder name can have (\", <, >, | or :), \
-                                  so there is no command to copy.";
+const NOT_A_WINDOWS_NAME: &str = "Its directory holds a character no Windows folder name can have (\", <, >, |, *, ? \
+                                  or :), so there is no command to copy.";
 
 /// In a batch file cmd drops an unknown `%NAME:` up to its `:` alone, and with it a quote of the line, so a line pasted
 /// into one would run what follows. A prompt doesn't, but no folder has a `:` in its name.
@@ -1422,6 +1422,15 @@ async fn a_command_prompt_line_is_refused_for_a_greater_than_sign() {
 #[tokio::test]
 async fn a_command_prompt_line_is_refused_for_a_pipe() {
     command_prompt_refuses(r"C:\a | echo INJECTED", NOT_A_WINDOWS_NAME).await;
+}
+
+/// `cd` takes a `*` or a `?` as a wildcard too, so the line could go to another folder than the one it names.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_command_prompt_line_is_refused_for_a_wildcard() {
+    for cwd in [r"C:\Win*", r"C:\Window?"] {
+        command_prompt_refuses(cwd, NOT_A_WINDOWS_NAME).await;
+    }
 }
 
 #[cfg(windows)]
@@ -1470,12 +1479,73 @@ async fn a_wsl_profile_with_no_distro_copies_no_line_for_a_share() {
             );
         }
     }
-    // Every distro names a Windows drive's folder and its own absolute path the same way.
+    // Every distro names a Windows drive's folder the same way. A Linux path stays as it is when the hook came while WSL
+    // didn't say which distro is the default one, so none was recorded.
     for (dir, linux) in [(r"C:\a b", "/mnt/c/a b"), ("/home/u", "/home/u")] {
         let (status, body) = copied_from(&bare_wsl(), dir).await;
         assert_eq!(status, StatusCode::OK, "{dir}: {body}");
         assert_eq!(body["command"], format!("cd '{linux}' && claude --resume sess-1"));
     }
+}
+
+/// The same as a real hook records it (#534, review round 1): the harness reports its Linux directory and the core knows
+/// the tab's distro, so the directory is recorded on that distro's share, and the bare profile's line is refused. A
+/// profile that names the distro gets its line.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_wsl_profile_with_no_distro_copies_no_line_for_a_directory_its_distros_hook_reported() {
+    const DISTRO: &str = "NoSuchDistro6k";
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let transcript = work.path().join("sess-1.jsonl");
+    std::fs::write(&transcript, "{}\n").unwrap();
+    let profiles = [bare_wsl(), wsl_profile(DISTRO)];
+    let tabs = profiles.iter().map(|profile| SavedTab {
+        tab_id: profile.id.clone(),
+        name: "Claude Code".into(),
+        agent: Some("claude".into()),
+        profile_id: profile.id.clone(),
+        cwd: r"C:\".into(),
+        current_dir: None,
+        mode: None,
+        muted: false,
+        elevated: false,
+        preset: None,
+        harness: None,
+        named: None,
+    });
+    let layout = LayoutDoc {
+        tabs: tabs.collect(),
+        ..Default::default()
+    };
+    marshell_core::layout::save(home.path(), &layout).unwrap();
+    // No distro runs, so nothing asks WSL about one.
+    let st = state_with(home.path(), profiles.to_vec()).with_running_distros(Vec::new);
+    let app = router(st.clone());
+    let body = json!({
+        "hook_event_name": "SessionStart",
+        "session_id": "sess-1",
+        "transcript_path": on_mnt(&transcript),
+        "cwd": "/home/u",
+    });
+    let mut answers = Vec::new();
+    for profile in &profiles {
+        st.history()
+            .note_event("claude", &profile.id, None, &body, 1, Some(DISTRO));
+        let recorded = st.history().latest_for_tab(&profile.id).unwrap();
+        assert_eq!(recorded.cwd, r"\\wsl.localhost\NoSuchDistro6k\home\u");
+        answers.push(get(&app, &format!("/v1/sessions/{}/resume-command", profile.id)).await);
+    }
+    let (status, body) = &answers[0];
+    assert_eq!(*status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(
+        reason(body),
+        "Its directory is in the WSL distro NoSuchDistro6k and its profile names no distro, so there is no command to \
+         copy."
+    );
+    let (status, body) = &answers[1];
+    assert_eq!(*status, StatusCode::OK, "{body}");
+    assert_eq!(body["command"], "cd '/home/u' && claude --resume sess-1");
 }
 
 /// #534: `cd '-'` and `cd '-P'` succeed in bash and go somewhere else, and a relative path is one of the shell the line is
@@ -1496,6 +1566,139 @@ async fn a_wsl_tabs_line_is_refused_for_a_directory_that_isnt_absolute() {
         let (status, body) = copied_from(&profile, "/home/u").await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["command"], "cd '/home/u' && claude --resume sess-1");
+    }
+}
+
+/// Copying is refused for a tab of `profile` for each directory of `dirs`, which a hook reported, as not a full path.
+#[cfg(windows)]
+async fn refuses_as_not_a_full_path(profile: &Profile, dirs: &[&str]) {
+    for dir in dirs {
+        let (status, body) = copied_from(profile, dir).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{dir}: {body}");
+        assert_eq!(
+            reason(&body),
+            "Its directory isn't a full path, so there is no command to copy.",
+            "{dir}"
+        );
+    }
+}
+
+/// The spellings no shell of Windows takes as a full path. A drive with no separator is that drive's current directory,
+/// and `\proj` is on the drive the shell is on.
+#[cfg(windows)]
+const NEVER_FULL: [&str; 12] = [
+    "-",
+    "-P",
+    "--",
+    "..",
+    ".",
+    "~",
+    "proj",
+    "../proj",
+    r"\proj",
+    "C:",
+    "C:proj",
+    r"\??\C:\proj",
+];
+
+/// #534: `cd /d` takes a relative directory from wherever the shell the line is pasted into is, so the line is refused for
+/// one, as a WSL tab's is.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_command_prompt_line_is_refused_for_a_directory_that_isnt_absolute() {
+    refuses_as_not_a_full_path(&command_prompt(), &NEVER_FULL).await;
+    let on_this_drive = ["/proj", r"\/proj", r"/\proj", r"\\\proj", r"\\", "//"];
+    refuses_as_not_a_full_path(&command_prompt(), &on_this_drive).await;
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_command_prompt_line_goes_to_an_ordinary_directory() {
+    for dir in [r"C:\", r"C:\Users\a b", "C:/work", r"\\server\share\proj"] {
+        let (status, body) = copied_from(&command_prompt(), dir).await;
+        assert_eq!(status, StatusCode::OK, "{dir}: {body}");
+        assert_eq!(body["command"], format!("cd /d \"{dir}\" && claude --resume sess-1"));
+    }
+}
+
+#[cfg(windows)]
+fn powershell() -> Profile {
+    Profile {
+        id: "powershell".into(),
+        name: "PowerShell".into(),
+        family: ShellFamily::PowerShell,
+        ..sleeper()
+    }
+}
+
+/// #534: PowerShell reads `~` as the home folder even in `-LiteralPath`, and a path that starts with one separator, or
+/// with a `\` and a `/`, as one on the drive it is on.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_powershell_line_is_refused_for_a_directory_that_isnt_absolute() {
+    refuses_as_not_a_full_path(&powershell(), &NEVER_FULL).await;
+    let on_this_drive = ["/proj", r"\/proj", r"/\proj", r"\\\proj", r"\\", "//"];
+    refuses_as_not_a_full_path(&powershell(), &on_this_drive).await;
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_powershell_line_goes_to_an_ordinary_directory() {
+    let dirs = [
+        r"C:\",
+        r"C:\Users\a b",
+        "C:/work",
+        r"\\server\share\proj",
+        r"\\wsl.localhost\NoSuchDistro6k\home\u",
+        r"\\?\C:\work",
+    ];
+    for dir in dirs {
+        let (status, body) = copied_from(&powershell(), dir).await;
+        assert_eq!(status, StatusCode::OK, "{dir}: {body}");
+        assert_eq!(
+            body["command"],
+            format!("Set-Location -LiteralPath '{dir}' -ErrorAction Stop; & claude --resume sess-1")
+        );
+    }
+}
+
+#[cfg(windows)]
+fn git_bash() -> Profile {
+    Profile {
+        id: "git-bash".into(),
+        name: "Git Bash".into(),
+        ..sleeper()
+    }
+}
+
+/// #534: bash's `cd` takes `-` as the directory it was in before, and `-P` as an option with no directory after it, which
+/// is the home folder. Git Bash takes `\\\proj` and its like as a directory on a drive they don't name.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_git_bash_line_is_refused_for_a_directory_that_isnt_absolute() {
+    refuses_as_not_a_full_path(&git_bash(), &NEVER_FULL).await;
+    let names_no_drive = [r"\/proj", r"/\proj", r"\\\proj", r"//\proj", r"/\\proj", r"\\", "//"];
+    refuses_as_not_a_full_path(&git_bash(), &names_no_drive).await;
+}
+
+/// A harness on Windows reports a Windows path in Git Bash too; Git Bash's own spellings are full paths to it as well.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_git_bash_line_goes_to_an_ordinary_directory() {
+    let dirs = [
+        r"C:\",
+        r"C:\Users\a b",
+        "C:/work",
+        r"\\server\share\proj",
+        "//server/share/proj",
+        "/c/Users/a b",
+        "/home/u",
+        "/",
+    ];
+    for dir in dirs {
+        let (status, body) = copied_from(&git_bash(), dir).await;
+        assert_eq!(status, StatusCode::OK, "{dir}: {body}");
+        assert_eq!(body["command"], format!("cd '{dir}' && claude --resume sess-1"));
     }
 }
 
@@ -1578,6 +1781,52 @@ async fn open_outside_never_opens_a_network_or_relative_folder_a_hook_reported()
             (StatusCode::CONFLICT, expected.as_str()),
             "{cwd}"
         );
+    }
+}
+
+/// #534: the directories the copied line is refused for open nothing either, in any shell, from History or from the stopped
+/// tab: the console would start in one as Marshell's own process sees it. `..` and `C:` are there for Marshell too.
+#[cfg(windows)]
+#[tokio::test]
+async fn open_outside_never_opens_a_directory_that_isnt_absolute() {
+    for profile in [command_prompt(), powershell(), git_bash()] {
+        for cwd in NEVER_FULL {
+            let home = tempfile::tempdir().unwrap();
+            let work = tempfile::tempdir().unwrap();
+            let tab = SavedTab {
+                tab_id: "t1".into(),
+                name: "Claude Code".into(),
+                agent: Some("claude".into()),
+                profile_id: profile.id.clone(),
+                cwd: work.path().display().to_string(),
+                current_dir: None,
+                mode: None,
+                muted: false,
+                elevated: false,
+                preset: None,
+                harness: Some(Some("claude".into())),
+                named: None,
+            };
+            let layout = LayoutDoc {
+                tabs: vec![tab],
+                ..Default::default()
+            };
+            marshell_core::layout::save(home.path(), &layout).unwrap();
+            let st = state_with(home.path(), vec![profile.clone()]);
+            let app = router(st.clone());
+            let transcript = work.path().join("sess-1.jsonl");
+            note(&st, "claude", "t1", "sess-1", &transcript, Path::new(cwd), true);
+            for route in ["/v1/history/claude/sess-1/open-outside", "/v1/sessions/t1/open-outside"] {
+                let (status, body) = post(&app, route).await;
+                assert_eq!(status, StatusCode::CONFLICT, "{} {cwd} {route}: {body}", profile.id);
+                assert!(
+                    reason(&body).starts_with(&format!("Marshell can't tell where {cwd} is on this PC")),
+                    "{} {cwd} {route}: {body}",
+                    profile.id
+                );
+            }
+            assert!(!opened(work.path()), "{} {cwd}", profile.id);
+        }
     }
 }
 
