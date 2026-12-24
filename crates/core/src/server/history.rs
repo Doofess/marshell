@@ -658,12 +658,20 @@ pub(super) async fn folder_check(
             Some((ClickFound::Refused(sentence.clone()), sentence))
         }
         Place::Unopenable {
-            why: why @ (Why::Gone | Why::GoneWithLaunch | Why::Network | Why::NotHere),
+            why:
+                why @ (Why::Gone
+                | Why::GoneWithLaunch
+                | Why::Network
+                | Why::NotHere
+                | Why::DistroNotInstalled
+                | Why::WslSilent),
             ..
         } => {
             let found = match why {
                 Why::Network => ClickFound::Network,
                 Why::NotHere => ClickFound::NoForm,
+                Why::DistroNotInstalled => ClickFound::NotInstalled,
+                Why::WslSilent => ClickFound::WslSilent,
                 _ => ClickFound::Gone,
             };
             let sentence = folder_sentence(&found, folder, action);
@@ -685,6 +693,8 @@ pub(super) fn folder_sentence(found: &crate::registry::ClickFound, folder: &str,
         ClickFound::Refused(sentence) => return sentence.clone(),
         ClickFound::Network => Why::Network,
         ClickFound::NoForm => Why::NotHere,
+        ClickFound::NotInstalled => Why::DistroNotInstalled,
+        ClickFound::WslSilent => Why::WslSilent,
     };
     Place::Unopenable {
         shown: folder.to_string(),

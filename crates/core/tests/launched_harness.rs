@@ -840,6 +840,40 @@ async fn the_restart_click_refuses_a_restart_that_changed_since_the_bar_showed_i
     assert_eq!(now_status, StatusCode::OK, "{now}: {started}");
 }
 
+/// #540: Marshell types into no Command Prompt, so with Allow Marshell to Input on, the bar of a tab whose harness
+/// exited there offers a Restart that says why, and the click that sends that plan restarts the tab. Resume's typed line
+/// stays refused.
+#[tokio::test]
+async fn a_command_prompt_tabs_resume_with_input_on_is_a_restart_whose_click_works() {
+    let f = fixture(vec![cmd()]);
+    let agents = f._home.path().join("agents.json");
+    let mut doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&agents).unwrap()).unwrap();
+    doc["agents"][0]["continue"] = serde_json::json!(["exit", "0"]);
+    std::fs::write(&agents, doc.to_string()).unwrap();
+    let typist = f.state.typist_for_tests();
+    typist.set_allow_input(true).unwrap();
+    let tab = create(&f, "cmd", "plan", serde_json::json!({})).await;
+    let (_, exited) = follow(&f.state, &tab, Duration::from_secs(20)).await;
+    let (status, bar) = bar_plan(&f, &tab).await;
+    let typed = typist.resume_live(&tab, None).await;
+    let before = f.state.registry().generation(&tab);
+    let send = serde_json::json!({ "mode": "plan", "cols": 80, "rows": 24, "shown": bar });
+    let (clicked, started) = restart_with(&f, &tab, send).await;
+    let after = f.state.registry().generation(&tab);
+    stop(&f.state, &tab);
+    assert!(exited, "the harness never read as exited");
+    assert_eq!(status, StatusCode::OK, "{bar}");
+    assert_eq!(bar["start"]["kind"], "harness", "{bar}");
+    assert_eq!(
+        bar["note"],
+        "Command Prompt has no safe way to take Marshell's line, so Resume restarts the tab with this command.",
+        "{bar}"
+    );
+    assert!(typed.is_err(), "nothing is typed");
+    assert_eq!(clicked, StatusCode::OK, "{started}");
+    assert_ne!(after, before, "the click started a new process");
+}
+
 /// #410, ruling 36 for a tab launched with no mode: the bar's plan carries the mode its Restart is sent with, none
 /// here, so the click restarts the command the bar showed, with no mode's flags added. (Before, the Restart needed a
 /// mode, and any mode sent changed the command.) A tab launched in a mode carries that mode.

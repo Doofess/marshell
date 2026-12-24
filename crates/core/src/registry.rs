@@ -416,6 +416,10 @@ pub(crate) enum ClickFound {
     Network,
     /// A directory with no form this PC opens.
     NoForm,
+    /// A directory in a WSL distro that WSL doesn't list.
+    NotInstalled,
+    /// A directory in a WSL distro, while WSL didn't answer: the next check may find it.
+    WslSilent,
     /// A conversation file that isn't there.
     Missing,
     /// A directory or a conversation file Marshell won't open, for this reason.

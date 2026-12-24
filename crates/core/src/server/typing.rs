@@ -226,6 +226,49 @@ impl Refusal {
         }
     }
 
+    /// Why Marshell can't type into the tab, where neither time nor what the person does in the tab clears the refusal:
+    /// Resume then restarts the tab instead, and its bar says this, up to "so Resume restarts the tab" (#540, the
+    /// owner's ruling of 2026-12-24). None where one of them can clear it: the bar keeps the refusal and "Check again".
+    pub(crate) fn lasts(&self) -> Option<String> {
+        // No wildcard: a new refusal must take its side before this compiles.
+        match self {
+            Refusal::CommandPrompt => Some("Command Prompt has no safe way to take Marshell's line".into()),
+            Refusal::NotYet => Some("Marshell can't type into zsh, fish or a WSL tab yet".into()),
+            // A line Resume built is never empty.
+            Refusal::Text => Some("The line is too long for Marshell to type, or holds a control character".into()),
+            Refusal::NoInput(_)
+            | Refusal::StartedOff
+            | Refusal::NotReady(_)
+            | Refusal::NoCommand(_)
+            | Refusal::Folder(_)
+            | Refusal::Off
+            | Refusal::Elevated
+            | Refusal::NotListed
+            | Refusal::NoTerminal
+            | Refusal::Paused
+            | Refusal::Ended
+            | Refusal::Held
+            | Refusal::Harness
+            | Refusal::NotAtPrompt
+            | Refusal::Typed
+            | Refusal::TypedSince
+            | Refusal::Pending
+            | Refusal::Unanswered
+            | Refusal::NotRun
+            | Refusal::NoAnswer
+            | Refusal::MayHaveRun
+            | Refusal::PromptMoved
+            | Refusal::File
+            | Refusal::Unreadable
+            | Refusal::Started
+            | Refusal::Ssh
+            | Refusal::Starting
+            | Refusal::NotLive
+            | Refusal::PlanChanged
+            | Refusal::Failed => None,
+        }
+    }
+
     /// The refusal for the shell's own answer, or its lack of one (`Session::type_at_prompt`).
     fn from_input(refusal: InputRefusal) -> Refusal {
         match refusal {
@@ -654,24 +697,112 @@ pub(super) async fn typed_plan_as(st: &AppState, info: &SessionInfo, ask: Ask) -
     if st.registry().harness_running(&info.tab_id) != Some(false) {
         return Err("It is already running.".into());
     }
+    use super::resume_plan::{RESTARTS, RESTARTS_ELEVATED};
     // Marshell never types into an administrator tab (`check_tab`), so its Resume is the Restart whatever the toggle
     // says (the owner's ruling 42).
-    if info.elevated || !crate::settings::allows_input(&st.0.settings.lock().unwrap()) {
-        return restart_plan(st, info, ask).await;
+    if info.elevated {
+        return restart_plan(st, info, ask, RESTARTS_ELEVATED.into()).await;
     }
-    let line = resume_line(st, info, ask).await.map_err(|refusal| refusal.text())?;
-    Ok(typed(info, line))
+    if !crate::settings::allows_input(&st.0.settings.lock().unwrap()) {
+        return restart_plan(st, info, ask, RESTARTS.into()).await;
+    }
+    let untyped = match line_to_type(st, info, ask).await {
+        Ok(line) => return Ok(typed(info, line)),
+        Err(untyped) => untyped,
+    };
+    match untyped.lasts {
+        Some(why) => restart_plan(st, info, ask, restarts_since(&why)).await,
+        None => Err(untyped.refusal.text()),
+    }
 }
 
-/// The Restart the window makes for Resume on the live tab `info` while "Allow Marshell to Input" is off
-/// (`Refusal::Off`): the tab's harness again in its mode, by the command `POST .../restart` runs and
+/// Why Resume has no line to type for a tab.
+struct Untyped {
+    refusal: Refusal,
+    /// `Refusal::lasts`, or what refused the line's folder or command says of it, which their refusals carry only as a
+    /// sentence.
+    lasts: Option<String>,
+}
+
+impl From<Refusal> for Untyped {
+    fn from(refusal: Refusal) -> Self {
+        Self {
+            lasts: refusal.lasts(),
+            refusal,
+        }
+    }
+}
+
+impl Untyped {
+    /// The line's folder `dir` is refused for what a check, or a click before it, found of it.
+    fn folder(found: &crate::registry::ClickFound, dir: &str) -> Self {
+        use crate::registry::ClickFound;
+        let lasts = match found {
+            ClickFound::Gone | ClickFound::Missing => Some(format!("Its folder {dir} no longer exists")),
+            ClickFound::Network => Some(format!("{dir} is a network location, which Marshell won't open")),
+            // `Refused` is a Git Bash or Linux spelling that opens as another path here (`history::folder_check`).
+            ClickFound::NoForm | ClickFound::Refused(_) => {
+                Some(format!("Marshell can't tell where {dir} is on this PC"))
+            }
+            ClickFound::NotInstalled => Some(format!("{dir} is in a WSL distro that isn't installed")),
+            // WSL may answer the next check.
+            ClickFound::WslSilent => None,
+        };
+        Self {
+            refusal: Refusal::Folder(super::history::folder_sentence(found, dir, "Resume")),
+            lasts,
+        }
+    }
+
+    /// The tab `info` has no command to type, for `reason` (`outside::tab_resume_words`). What it says of the
+    /// conversation's file is no reason that lasts here: the Restart opens the same file and refuses it itself, but for
+    /// a distro that answered late, which may answer the next check.
+    fn no_words(st: &AppState, info: &SessionInfo, reason: String) -> Self {
+        let no_resume_command = || {
+            let agents = st.agents();
+            let manifest = agents.manifest(info.agent.as_deref()?)?;
+            manifest
+                .continue_args
+                .is_none()
+                .then(|| format!("{} has no resume command", manifest.name))
+        };
+        let lasts = match info.preset.as_deref() {
+            Some(crate::agents::presets::DEEPSEEK) => Some("A DeepSeek terminal needs Marshell to start it".into()),
+            Some(preset) => Some(format!("A {preset} terminal needs Marshell to start it")),
+            None => no_resume_command(),
+        };
+        Self {
+            refusal: Refusal::NoCommand(reason),
+            lasts,
+        }
+    }
+}
+
+/// What the bar says first when Resume restarts a live tab Marshell can't type into, for `why` (`Refusal::lasts`).
+fn restarts_since(why: &str) -> String {
+    format!("{why}, so Resume restarts the tab with this command.")
+}
+
+/// The line Resume (b) types for the plan of the live tab `info`, or the first refusal the click would meet that the
+/// plan can tell. The shell comes first: where Marshell can't type into it, no folder is read and no distro asked for a
+/// line that is never typed.
+async fn line_to_type(st: &AppState, info: &SessionInfo, ask: Ask) -> Result<String, Untyped> {
+    line_shell_of(st, info)?;
+    let line = line_of(st, info, ask).await?;
+    check_request(true, InputFeature::ResumeHarness, &line)?;
+    Ok(line)
+}
+
+/// The Restart the window makes for Resume on the live tab `info` where Marshell doesn't type its line, with `note`,
+/// which says why ("Allow Marshell to Input" is off, an administrator tab, or a refusal that lasts, `Refusal::lasts`):
+/// the tab's harness again in its mode, by the command `POST .../restart` runs and
 /// `GET .../resume-command?for=restart` shows, in the launch directory, where a Restart starts. Its conversation is read
 /// as a shown command reads it (`Ask::IfRunning`), so no distro's share is read (ruling 38). The Restart's own refusals
 /// of the tab's profile and launch directory (`sessions::restart_as`) are the bar's too, so it never shows a Restart the
 /// click refuses; a launch directory the bar doesn't read (on a share, or a WSL tab's: `resume_plan::quiet`) is taken
 /// as there unless a click found it gone (ruling 33). A "Check again" (`Ask::Distro`, ruling 46) reads it as the click
 /// does, and keeps what it finds.
-async fn restart_plan(st: &AppState, info: &SessionInfo, ask: Ask) -> Result<ResumePlan, String> {
+async fn restart_plan(st: &AppState, info: &SessionInfo, ask: Ask, note: String) -> Result<ResumePlan, String> {
     use super::sessions::{folder_gone, profile_removed, resolve_with, resume_restart_mode, resume_session_blocking};
     let Some(agent) = info.agent.clone() else {
         return Err("It is already running.".into());
@@ -705,7 +836,7 @@ async fn restart_plan(st: &AppState, info: &SessionInfo, ask: Ask) -> Result<Res
     )
     .await
     .map_err(|(_, message)| message)?;
-    super::resume_plan::restarted(info, &agent, &session, mode, &run)
+    super::resume_plan::restarted(info, &agent, &session, mode, &run, Some(note))
 }
 
 /// The plan of Resume (b) typing `line` into the live tab `info`: what the bar shows (`typed_plan`), and what a click's
@@ -733,6 +864,11 @@ const NO_HARNESS_DIR: &str = "Its harness never said which folder it worked in, 
 /// distro's share (`Ask::IfRunning`, the owner's ruling 38), neither for the conversation nor for a folder on a share or
 /// of a WSL tab, which the click checks before anything is typed, and remembers when gone (ruling 33).
 pub(super) async fn resume_line(st: &AppState, info: &SessionInfo, ask: Ask) -> Result<String, Refusal> {
+    line_of(st, info, ask).await.map_err(|untyped| untyped.refusal)
+}
+
+/// `resume_line`, and whether what refuses it lasts, for the bar's plan (`typed_plan_as`).
+async fn line_of(st: &AppState, info: &SessionInfo, ask: Ask) -> Result<String, Untyped> {
     // The conversation's own folder, as the history recorder keeps it (#410, the owner's ruling 48), for a harness whose
     // conversations it keeps, an own agent's by its program's (the owner's ruling of 2026-12-11); else the folder the
     // harness last reported, kept under the row's harness.
@@ -753,7 +889,10 @@ pub(super) async fn resume_line(st: &AppState, info: &SessionInfo, ask: Ask) -> 
                 .as_deref()
                 .and_then(|agent| st.registry().harness_dir(&info.tab_id, agent))
         })
-        .ok_or_else(|| Refusal::Folder(NO_HARNESS_DIR.into()))?;
+        .ok_or_else(|| Untyped {
+            refusal: Refusal::Folder(NO_HARNESS_DIR.into()),
+            lasts: Some("Its harness never said which folder it worked in".into()),
+        })?;
     // The folder came from a hook: it goes through the side pane's guard before a line goes to it. One the bar doesn't
     // read (on a share, or any folder of a WSL tab: `resume_plan::quiet`) is checked only by the click, which types
     // nothing until it has, and which keeps what it found for the tab's next bar (the owner's ruling 33): a folder it
@@ -762,37 +901,32 @@ pub(super) async fn resume_line(st: &AppState, info: &SessionInfo, ask: Ask) -> 
     if ask == Ask::IfRunning
         && let Some(found) = found_by_a_click(st, info, &dir)
     {
-        return Err(Refusal::Folder(super::history::folder_sentence(&found, &dir, "Resume")));
+        return Err(Untyped::folder(&found, &dir));
     }
     // A folder on a mapped network drive is a network location, by its drive alone, for the bar and the click (the
     // owner's ruling 44): nothing reads it. The drive is the one `folder_check` would open, whatever the spelling (a
     // Git Bash or WSL one: ruling 48).
     if on_network_drive(st, info, &dir) {
-        let found = crate::registry::ClickFound::Network;
-        return Err(Refusal::Folder(super::history::folder_sentence(&found, &dir, "Resume")));
+        return Err(Untyped::folder(&crate::registry::ClickFound::Network, &dir));
     }
     if !quiet(st, info, &dir, ask) {
         let refused = super::history::folder_check(st, Some(&info.profile_id), &dir, "Resume").await;
         found_by_click(st, info, &dir, refused.as_ref().map(|(found, _)| found.clone()));
-        if let Some((_, reason)) = refused {
-            return Err(Refusal::Folder(reason));
+        if let Some((found, _)) = refused {
+            return Err(Untyped::folder(&found, &dir));
         }
     }
-    let (family, command) = {
-        let doc = st.0.profiles.lock().unwrap();
-        doc.profiles
-            .iter()
-            .find(|p| p.id == info.profile_id)
-            .map(|p| (p.family, p.command.first().cloned()))
-    }
-    .ok_or(Refusal::NoInput(None))?;
     // Review Minor 2: a shell Marshell can't type into says so (rulings 3 and 4) before the harness's program is looked
     // up, so its refusal is never "isn't on PATH", which would say a PATH fix lets Marshell type.
-    let shell = line_shell(family, command.as_deref())?;
+    let shell = line_shell_of(st, info)?;
     let (st, info) = (st.clone(), info.clone());
     tokio::task::spawn_blocking(move || {
-        let (word, words) = super::outside::tab_resume_words(&st, &info, ask).map_err(Refusal::NoCommand)?;
-        let program = absolute_program(&word)?;
+        let (word, words) = super::outside::tab_resume_words(&st, &info, ask)
+            .map_err(|reason| Untyped::no_words(&st, &info, reason))?;
+        let program = absolute_program(&word).map_err(|refusal| Untyped {
+            refusal,
+            lasts: Some(format!("{word} isn't on PATH")),
+        })?;
         Ok(typed_line(shell, &dir, &program, &words))
     })
     .await
@@ -819,6 +953,19 @@ pub enum LineShell {
     PowerShell,
     /// bash on this PC: Git Bash's, or MSYS2's.
     Bash,
+}
+
+/// `line_shell` for the tab `info`'s profile. A tab whose profile is gone has no shell Marshell can name.
+fn line_shell_of(st: &AppState, info: &SessionInfo) -> Result<LineShell, Refusal> {
+    let (family, command) = {
+        let doc = st.0.profiles.lock().unwrap();
+        doc.profiles
+            .iter()
+            .find(|p| p.id == info.profile_id)
+            .map(|p| (p.family, p.command.first().cloned()))
+    }
+    .ok_or(Refusal::NoInput(None))?;
+    line_shell(family, command.as_deref())
 }
 
 /// The shell a profile of `family` that runs `command` takes Marshell's line in, or why it takes none, in its own words:
@@ -1903,6 +2050,243 @@ mod tests {
         assert_eq!(typist.resume_live_shown("t1", shown).await, Err(Refusal::NoTerminal));
     }
 
+    /// A live tab `t1` of an own agent, whose program is a file by its absolute path, in a profile of `family`, its
+    /// harness returned to its shell, Allow Marshell to Input on. The harness reported `dir`, if any; `change` changes
+    /// the agent before it is saved.
+    fn own_tab(
+        home: &Path,
+        work: &Path,
+        family: ShellFamily,
+        dir: Option<&str>,
+        change: impl FnOnce(&mut serde_json::Value),
+    ) -> (AppState, SessionInfo) {
+        let program = work.join("my-codex-540.exe");
+        std::fs::write(&program, "").unwrap();
+        let mut own = serde_json::json!({
+            "id": "my-codex", "name": "My Codex", "cli": "My Codex", "mark": "generic",
+            "commands": [program.to_string_lossy()], "prompt": {"style": "none"}, "continue": ["resume", "--last"],
+            "modes": {"manual": []},
+        });
+        change(&mut own);
+        std::fs::write(
+            home.join("agents.json"),
+            serde_json::json!({"version": 1, "agents": [own]}).to_string(),
+        )
+        .unwrap();
+        let mode = marshell_protocol::api::SessionMode::Manual;
+        let st = agent_tab(home, "my-codex", &work.to_string_lossy(), family, false, mode);
+        st.0.settings.lock().unwrap().allow_input = Some(true);
+        st.registry().set_state("t1", SessionState::Running);
+        let report = crate::registry::HarnessReport::Running {
+            agent: "my-codex",
+            session_id: None,
+            dir,
+        };
+        st.registry().report_harness("t1", report);
+        let info = live(&st);
+        (st, info)
+    }
+
+    /// The bar's plan of `info` with Input on is the Restart it shows with Input off, but for its note: `why`, and that
+    /// Resume restarts the tab. So the switch never makes Resume worse (#540).
+    async fn assert_restarts(st: &AppState, info: &SessionInfo, why: &str) {
+        let on = typed_plan(st, info).await;
+        st.0.settings.lock().unwrap().allow_input = None;
+        let off = typed_plan(st, info).await.expect("the Restart with Input off");
+        st.0.settings.lock().unwrap().allow_input = Some(true);
+        assert!(matches!(off.start, ResumeStart::Harness { .. }), "{off:?}");
+        let want = ResumePlan {
+            note: Some(format!("{why}, so Resume restarts the tab with this command.")),
+            ..off
+        };
+        assert_eq!(on, Ok(want));
+    }
+
+    /// The control for the tests below: where nothing refuses, the bar still shows the line Marshell types.
+    #[tokio::test]
+    async fn a_tab_marshell_can_type_into_keeps_its_typed_plan() {
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let dir = work.path().to_string_lossy().into_owned();
+        let (st, info) = own_tab(home.path(), work.path(), ShellFamily::PowerShell, Some(&dir), |_| {});
+        let plan = typed_plan(&st, &info).await.unwrap();
+        assert!(matches!(plan.start, ResumeStart::Types { .. }), "{plan:?}");
+        assert_eq!(plan.note, None);
+    }
+
+    /// #540: a shell Marshell can't type into never becomes one, so Resume restarts the tab, whatever its folder.
+    #[tokio::test]
+    async fn a_tab_whose_shell_takes_no_line_offers_a_restart_that_says_so() {
+        for (family, why) in [
+            (
+                ShellFamily::Cmd,
+                "Command Prompt has no safe way to take Marshell's line",
+            ),
+            (ShellFamily::Wsl, "Marshell can't type into zsh, fish or a WSL tab yet"),
+            // The fixture's shell isn't bash, as zsh and fish aren't.
+            (
+                ShellFamily::Posix,
+                "Marshell can't type into zsh, fish or a WSL tab yet",
+            ),
+        ] {
+            for reported in [true, false] {
+                let home = tempfile::tempdir().unwrap();
+                let work = tempfile::tempdir().unwrap();
+                let dir = work.path().to_string_lossy().into_owned();
+                let mode = marshell_protocol::api::SessionMode::Manual;
+                let st = codex_tab(home.path(), &dir, family, false, mode);
+                st.0.settings.lock().unwrap().allow_input = Some(true);
+                st.registry().set_state("t1", SessionState::Running);
+                let report = crate::registry::HarnessReport::Running {
+                    agent: "codex",
+                    session_id: None,
+                    dir: reported.then_some(dir.as_str()),
+                };
+                st.registry().report_harness("t1", report);
+                let info = live(&st);
+                assert_restarts(&st, &info, why).await;
+            }
+        }
+    }
+
+    /// #540: a tab whose line has no folder to go to: none was reported, or the one that was is gone, a network
+    /// location or a path this PC can't open.
+    #[tokio::test]
+    async fn a_tab_with_no_folder_to_type_its_line_for_offers_a_restart_that_says_so() {
+        let share = r"\\server.invalid\share\work";
+        for dir in [None, Some("gone"), Some(share), Some("/usr/bin")] {
+            let home = tempfile::tempdir().unwrap();
+            let work = tempfile::tempdir().unwrap();
+            let dir = dir.map(|dir| match dir {
+                "gone" => work.path().join("gone").to_string_lossy().into_owned(),
+                other => other.to_string(),
+            });
+            let why = match dir.as_deref() {
+                None => "Its harness never said which folder it worked in".to_string(),
+                Some(dir) if dir == share => format!("{dir} is a network location, which Marshell won't open"),
+                Some("/usr/bin") => "Marshell can't tell where /usr/bin is on this PC".to_string(),
+                Some(dir) => format!("Its folder {dir} no longer exists"),
+            };
+            let (st, info) = own_tab(
+                home.path(),
+                work.path(),
+                ShellFamily::PowerShell,
+                dir.as_deref(),
+                |_| {},
+            );
+            assert_restarts(&st, &info, &why).await;
+        }
+    }
+
+    /// #540, with the owner's ruling 44 on #410: a folder on a mapped network drive is a network location by its drive
+    /// alone, so the tab restarts. The temp folder's drive stands for the mapped one.
+    #[tokio::test]
+    async fn a_tab_whose_folder_is_on_a_mapped_network_drive_offers_a_restart_that_says_so() {
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let dir = work.path().to_string_lossy().into_owned();
+        let (st, info) = own_tab(home.path(), work.path(), ShellFamily::PowerShell, Some(&dir), |_| {});
+        let st = st.with_drive_is_remote(temp_drive_is_remote);
+        assert_restarts(
+            &st,
+            &info,
+            &format!("{dir} is a network location, which Marshell won't open"),
+        )
+        .await;
+    }
+
+    /// #540: a folder on a distro's share, which only a click or "Check again" checks. A distro WSL doesn't list is a
+    /// refusal that lasts, so the bar offers the Restart, then and at its next look, which reads nothing. WSL that
+    /// didn't answer may answer the next time, so the bar keeps the refusal and "Check again".
+    #[test]
+    fn a_folder_in_a_distro_wsl_doesnt_list_restarts_and_a_silent_wsl_keeps_check_again() {
+        const DIR: &str = r"\\wsl.localhost\marshell-no-distro-540\home\me";
+        let run = |fetch: super::super::files::fake_wsl::Fetch, check: fn(&AppState, &SessionInfo)| {
+            super::super::files::fake_wsl::with(fetch, || {
+                let home = tempfile::tempdir().unwrap();
+                let work = tempfile::tempdir().unwrap();
+                let (st, info) = own_tab(home.path(), work.path(), ShellFamily::PowerShell, Some(DIR), |_| {});
+                check(&st, &info)
+            })
+        };
+        fn block<T>(answer: impl Future<Output = T>) -> T {
+            tokio::runtime::Runtime::new().unwrap().block_on(answer)
+        }
+        run(
+            |_| Some(vec!["Another".into()]),
+            |st, info| {
+                let checked = block(typed_plan_as(st, info, Ask::Distro)).unwrap();
+                let why = format!("{DIR} is in a WSL distro that isn't installed");
+                assert_eq!(checked.note, Some(restarts_since(&why)));
+                block(assert_restarts(st, info, &why));
+            },
+        );
+        run(
+            |_| None,
+            |st, info| {
+                let refusal = Err(format!("WSL didn't answer, so Resume can't read {DIR}."));
+                assert_eq!(block(typed_plan_as(st, info, Ask::Distro)), refusal, "the check");
+                assert_eq!(block(typed_plan(st, info)), refusal, "the bar after it");
+            },
+        );
+    }
+
+    /// #540: a tab with no command Marshell can type: its harness needs Marshell to start it, has no resume command, or
+    /// isn't on the PATH a tab's program is looked up on; or the line is longer than Marshell types.
+    #[tokio::test]
+    async fn a_tab_with_no_command_to_type_offers_a_restart_that_says_so() {
+        type Change = fn(&mut serde_json::Value);
+        let cases: [(&str, Change, &str); 3] = [
+            (
+                "no resume command",
+                |own| own["continue"] = serde_json::Value::Null,
+                "My Codex has no resume command",
+            ),
+            (
+                "not on PATH",
+                |own| own["commands"] = serde_json::json!(["marshell-no-such-harness-540"]),
+                "marshell-no-such-harness-540 isn't on PATH",
+            ),
+            (
+                "too long",
+                |own| own["continue"] = serde_json::json!(["x".repeat(MAX_CHARS + 1)]),
+                "The line is too long for Marshell to type, or holds a control character",
+            ),
+        ];
+        for (case, change, why) in cases {
+            let home = tempfile::tempdir().unwrap();
+            let work = tempfile::tempdir().unwrap();
+            let dir = work.path().to_string_lossy().into_owned();
+            let (st, info) = own_tab(home.path(), work.path(), ShellFamily::PowerShell, Some(&dir), change);
+            // The Restart finds its own program: only the typed line's lookup fails.
+            let st = st.with_agent_path(|command| Some(PathBuf::from(command)));
+            println!("{case}");
+            assert_restarts(&st, &info, why).await;
+        }
+    }
+
+    /// #540: a DeepSeek terminal's environment never leaves Marshell, so nothing is typed for it, and Resume restarts it.
+    #[tokio::test]
+    async fn a_deepseek_tab_offers_a_restart_that_says_so() {
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let dir = work.path().to_string_lossy().into_owned();
+        let mode = marshell_protocol::api::SessionMode::Manual;
+        let st = agent_tab(home.path(), "claude", &dir, ShellFamily::PowerShell, false, mode)
+            .with_deepseek_key(|| Some("not-a-key".into()));
+        st.0.settings.lock().unwrap().allow_input = Some(true);
+        st.registry().set_state("t1", SessionState::Running);
+        let report = crate::registry::HarnessReport::Running {
+            agent: "claude",
+            session_id: None,
+            dir: Some(&dir),
+        };
+        st.registry().report_harness("t1", report);
+        let mut info = live(&st);
+        info.preset = Some("deepseek".into());
+        assert_restarts(&st, &info, "A DeepSeek terminal needs Marshell to start it").await;
+    }
+
     /// #443 (review of `9bbfc012`, and review round 2): a typing thread that ended without an answer panicked after
     /// `type_line` had answered and noticed a line that may have run (its checks' and its write's panics it answers
     /// itself), so the window gets that refusal and its sentence, never the panic's text.
@@ -2011,8 +2395,8 @@ mod tests {
     /// marshell-reviewer's Important 2 on `b97c8398` (#410, the owner's ruling 46): the recheck drops every finding the
     /// tab's clicks kept, not only the ones its own check reads again. A live WSL tab's typed line: a click finds its
     /// folder gone, and the folder is made again. With Input off the recheck checks the Restart, which reads only the
-    /// launch directory; with Input back on, the bar shows the typed line's plan as before the click, never the old
-    /// "gone".
+    /// launch directory, and drops the old "gone" all the same. The bar of a WSL tab shows its Restart throughout (#540),
+    /// so the finding is read where it is kept.
     #[tokio::test]
     async fn a_recheck_drops_a_finding_its_own_check_does_not_read_again() {
         const ID: &str = "019b0000-0000-7000-8000-000000000446";
@@ -2040,16 +2424,21 @@ mod tests {
         std::fs::remove_dir(&project).unwrap();
         let click = resume_line(&st, &info, Ask::Distro).await;
         std::fs::create_dir(&project).unwrap();
-        let found = typed_plan(&st, &info).await;
+        let found = st.registry().click_found("t1", &linux);
         input(false);
         let (status, rechecked) = recheck_of(&st).await;
         input(true);
         let after = typed_plan(&st, &info).await;
         let gone = format!("Its folder no longer exists: {linux}");
-        assert_eq!(click, Err(Refusal::Folder(gone.clone())));
-        assert_eq!(found, Err(gone), "the bar shows what the click found");
-        assert_ne!(before, found, "the bar before the click was not the finding already");
+        assert_eq!(click, Err(Refusal::Folder(gone)));
+        assert_eq!(found, Some(crate::registry::ClickFound::Gone), "the click's finding");
         assert_eq!(status, axum::http::StatusCode::OK, "{rechecked}");
+        assert_eq!(
+            st.registry().click_found("t1", &linux),
+            None,
+            "dropped, though not read"
+        );
+        assert!(before.is_ok(), "{before:?}");
         assert_eq!(after, before);
     }
 
@@ -2257,7 +2646,8 @@ mod tests {
         let st = wsl_tab(home.path(), &launch_text);
         std::fs::remove_dir(&launch).unwrap();
         let info = st.registry().row("t1").unwrap();
-        let before = restart_plan(&st, &info, Ask::IfRunning).await;
+        let note = super::super::resume_plan::RESTARTS;
+        let before = restart_plan(&st, &info, Ask::IfRunning, note.into()).await;
         let req = marshell_protocol::api::RestartRequest {
             mode: Some(marshell_protocol::api::SessionMode::Manual),
             cols: 80,
@@ -2268,7 +2658,7 @@ mod tests {
             .await
             .map(|_| ())
             .map_err(super::super::sessions::Refusal::into_text);
-        let after = restart_plan(&st, &info, Ask::IfRunning).await;
+        let after = restart_plan(&st, &info, Ask::IfRunning, note.into()).await;
         let gone = format!("Its folder no longer exists: {launch_text}");
         assert!(before.is_ok(), "the bar reads no WSL tab's directory: {before:?}");
         assert_eq!(click, Err(gone.clone()));

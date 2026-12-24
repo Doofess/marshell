@@ -2177,9 +2177,10 @@ pub(super) async fn restart_as(
         info.elevated,
     )
     .await?;
-    // Resume's Restart starts only what its bar showed (the owner's rulings 17 and 36).
+    // Resume's Restart starts only what its bar showed (the owner's rulings 17 and 36). The note is taken from what the
+    // bar showed: it says why the tab restarts, never what starts, so a reason that changed since refuses no click (#540).
     if let (Some(shown), Some(agent)) = (&req.shown, info.agent.as_deref())
-        && super::resume_plan::restarted(&info, agent, &session, mode, &run).as_ref() != Ok(shown)
+        && super::resume_plan::restarted(&info, agent, &session, mode, &run, shown.note.clone()).as_ref() != Ok(shown)
     {
         return Err(Refusal::reason(PLAN_CHANGED));
     }
