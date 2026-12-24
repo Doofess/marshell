@@ -561,7 +561,10 @@ export class SessionActions {
     if (say) this.showToast(sentence);
   }
 
-  /** The tab's terminal, and its Resume bar, are drawn: as the window counts it now, and as the bar last saw itself. */
+  /**
+   * The tab's Resume bar is on screen: as the bar last said, and by the window's count now, which a timer or an answer can
+   * reach before the bar's effect has run.
+   */
   private onScreen(tabId: string): boolean {
     return this.inFront(tabId) && this.bars.get(tabId)?.onScreen !== false;
   }
@@ -593,19 +596,19 @@ export class SessionActions {
   }
 
   /**
-   * What the tab's Resume bar sees now: its shell's command state, and whether it is on screen. A shell that reaches a
-   * prompt may have a new plan for Resume (the core reads it then), and a refused bar that comes back on screen may be
-   * stale, so the bar asks again. It only replaces what the bar shows, and starts nothing.
+   * What the tab's Resume bar sees now: its shell's command state, and whether it is on screen (`resumeBarOnScreen`). A
+   * shell that reaches a prompt may have a new plan for Resume (the core reads it then), and a refused bar that comes back
+   * on screen may be stale, so the bar asks again. It only replaces what the bar shows, and starts nothing.
    */
-  seeResumeBar(tabId: string, command: CommandState, drawn: boolean): void {
+  seeResumeBar(tabId: string, command: CommandState, onScreen: boolean): void {
     const bar = this.bars.get(tabId);
     if (!bar) return;
     const seen = promptOf(command);
     const reached = bar.seen !== undefined && bar.seen !== seen && command.kind === "prompt";
     const wasOff = bar.onScreen === false;
     bar.seen = seen;
-    // Both: with reduced motion a covering pane reaches the bar (`drawn`) before the window's count, and the other way too.
-    bar.onScreen = drawn && this.inFront(tabId);
+    // Only what the bar was given: its effect runs when that changes, so nothing stored here can be left behind.
+    bar.onScreen = onScreen;
     const back = wasOff && bar.onScreen;
     if (!bar.onScreen || command.kind === "running") clearTimeout(bar.retry);
     // While Resume is out what the bar shows stays. A menu's Resume of a refused bar is a "Check again", though, which

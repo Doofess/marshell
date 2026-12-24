@@ -30,6 +30,16 @@ export function resumeBarFor(row: RowModel, info: SessionInfo | undefined, held:
   return live || offersResume(row, info) ? { bar: row, live } : undefined;
 }
 
+/**
+ * Whether the tab's Resume bar is on screen, as one value the bar's effect can watch: MainWindow draws its terminal
+ * (`shown`), the tab is the window's selected one (`focusedId`) and nothing hides the terminals. It takes all three:
+ * under a covering pane `shown` and `terminalsHidden` can change a render apart, and closing the front tab draws the
+ * first one (`shown`) a render before the selection says so.
+ */
+export function resumeBarOnScreen(facts: { shown: boolean; tabId: string; focusedId: string | undefined; terminalsHidden: boolean }): boolean {
+  return facts.shown && facts.tabId === facts.focusedId && !facts.terminalsHidden;
+}
+
 /** The harness `plan` starts or types, or none for a shell. */
 export const planHarness = (plan: ResumePlan): string | null => (plan.start.kind === "shell" ? null : plan.start.harness);
 

@@ -1063,7 +1063,8 @@ describe("LiveApp: Resume that only shows a tab's bar (#541)", () => {
     // After the effect that loads, so the bar is up when the first look comes.
     expect(body.indexOf("actions.seeResumeBar(")).toBeGreaterThan(body.indexOf("actions.loadResumePlan("));
     const draw = source.slice(source.indexOf("  const renderTerminal = "));
-    expect(draw.slice(0, draw.indexOf("\n  );"))).toContain("onScreen={shown && !terminalsHiddenRef.current}");
+    // All three facts go into the one value the effect watches, so a change of any of them runs it.
+    expect(draw.slice(0, draw.indexOf("\n  );"))).toContain("onScreen={resumeBarOnScreen({ shown, tabId: row.id, focusedId, terminalsHidden: terminalsHiddenRef.current })}");
   });
   it("brings a bar into view by selecting the tab and, once drawn, leaving a pane that covers the terminals", () => {
     const at = source.indexOf("const actions = useMemo(");

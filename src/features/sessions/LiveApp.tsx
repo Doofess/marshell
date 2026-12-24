@@ -178,7 +178,7 @@ import { cannotRun } from "../palette/runnable";
 import { LiveShortcuts } from "./LiveShortcuts";
 import { ResumeBar } from "./ResumeBar";
 import { recordSetupDetection, type SetupDetections } from "./setupDetections";
-import { holdsResume, offersModeChange, resumeBarFor, resumeBlockedReason, resumeStateOf, sessionRunning } from "./resumeState";
+import { holdsResume, offersModeChange, resumeBarFor, resumeBarOnScreen, resumeBlockedReason, resumeStateOf, sessionRunning } from "./resumeState";
 import { PAUSED_TYPING_TEXT, agentLabel, SessionActions, closeBarStale, closeBarText, needsCloseConfirm, pauseBarStale, pauseBarText, reopenBarText, restartBarStale, restartBarText } from "./sessionActions";
 import { navNames, topAction, useNavigation } from "./useNavigation";
 import type { NavEffect } from "../../lib/navigation/types";
@@ -207,7 +207,7 @@ const MENU_BUTTONS = ".sidebar__menu, .rail__menu";
 
 /**
  * A tab's Resume bar over the core's plan: asked for as the bar comes up and as the tab or the core changes, and forgotten
- * when the bar goes. `held`: Resume is out, so what the bar shows stays. `onScreen`: its terminal is drawn. What the shell's
+ * when the bar goes. `held`: Resume is out, so what the bar shows stays. `onScreen`: `resumeBarOnScreen`. What the shell's
  * next prompt and a return to the screen mean for the plan is the actions' (`seeResumeBar`).
  */
 function SessionResumeBar({ actions, endpoint, info, held, onScreen, ...props }: Omit<ComponentProps<typeof ResumeBar>, "answer" | "refusal" | "needsAck" | "onCheckAgain"> & { actions: SessionActions; endpoint: Endpoint; info: SessionInfo; held: boolean; onScreen: boolean }) {
@@ -2614,7 +2614,7 @@ export function LiveApp() {
               endpoint={endpoint}
               info={info}
               held={held !== undefined}
-              onScreen={shown && !terminalsHiddenRef.current}
+              onScreen={resumeBarOnScreen({ shown, tabId: row.id, focusedId, terminalsHidden: terminalsHiddenRef.current })}
               exited={live && info.agent !== null ? agentLabel(info.agent) : undefined}
               disabledReason={profileGone}
               keyboard={hasTerminal ? undefined : { selected: focus.autoFocus, blocked: focus.focusBlocked, visible: shown, token: focusToken }}

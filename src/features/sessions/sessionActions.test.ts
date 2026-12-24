@@ -5,6 +5,7 @@ import type { SessionInfo } from "../../generated/SessionInfo";
 import { ApiError } from "../../lib/api/client";
 import type { ResumePlanAnswer } from "../../lib/api/sessions";
 import { fetchSessionCommand } from "./resumeCommand";
+import { resumeBarOnScreen } from "./resumeState";
 import { BYPASS_ACK_TEXT, PAUSE_UNAVAILABLE, RESUME_HOLD_MS, RESUME_RETRY_MS, SessionActions,closeBarText, needsBypassAck, closeBarStale, needsCloseConfirm, pauseBarStale, pauseBarText, reopenBarText, restartBarStale, restartBarText } from "./sessionActions";
 
 const endpoint = { port: 1, token: "t", platform: "windows" } as Endpoint;
@@ -996,20 +997,36 @@ describe("a Resume bar asks for its plan again (#548)", () => {
       ask,
     });
     const flush = () => vi.advanceTimersByTimeAsync(0);
+    /** What LiveApp gives the bar, `drawn` being MainWindow's word on its terminal. */
+    const onScreen = (drawn: boolean) => resumeBarOnScreen({ shown: drawn, tabId: "a", focusedId: context.selectedId, terminalsHidden: context.terminalsHidden });
     /** The bar coming up, as LiveApp's effects do it. */
     const up = async (command: SessionInfo["command"] = unknown) => {
       void actions.loadResumePlan("a");
-      actions.seeResumeBar("a", command, true);
+      actions.seeResumeBar("a", command, onScreen(true));
       await flush();
     };
-    /** `drawn`: what the bar itself says of being on screen, which can be ahead of the context. */
+    /** `drawn` can be ahead of the context: MainWindow draws first what the window's own count says later. */
     const see = async (command: SessionInfo["command"], drawn = true) => {
       context.infos = [{ ...context.infos[0]!, command }];
-      actions.seeResumeBar("a", command, drawn);
+      actions.seeResumeBar("a", command, onScreen(drawn));
+      await flush();
+    };
+    /**
+     * A render of the window and the bar's effect after it, which React runs only when what it watches has changed.
+     * MainWindow draws the first tab of the list while the one in focus has gone from it.
+     */
+    let watched: string | undefined;
+    const render = async (tabs: string[], focused: string, command: SessionInfo["command"]) => {
+      context.selectedId = focused;
+      context.infos = [{ ...context.infos[0]!, command }];
+      const value = onScreen((tabs.includes(focused) ? focused : tabs[0]) === "a");
+      const watching = JSON.stringify([command, value]);
+      if (watching !== watched) actions.seeResumeBar("a", command, value);
+      watched = watching;
       await flush();
     };
     const shown = () => actions.getState().resumePlans.a;
-    return { actions, context, resumePlan, recheckPlan, resume, restart, ask, flush, up, see, shown };
+    return { actions, context, resumePlan, recheckPlan, resume, restart, ask, flush, up, see, render, shown };
   }
 
   it("shows the plan of the tab's next prompt without Check again", async () => {
@@ -1262,6 +1279,49 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     fine.context.selectedId = "a";
     await fine.see(unknown);
     expect(fine.resumePlan).toHaveBeenCalledTimes(1);
+  });
+
+  // Tabs a and front: closing the front one draws a, the first of the list, a render before the window's focus says so.
+  it("asks once, and retries a refusal, for a bar that closing the front tab brings up", async () => {
+    const { actions, render, shown, resumePlan } = barSetup([plan(types), refused(busy)]);
+    void actions.loadResumePlan("a");
+    await render(["a", "front"], "a", unknown);
+    await render(["a", "front"], "front", unknown);
+    await render(["a", "front"], "front", atPrompt);
+    expect(resumePlan).toHaveBeenCalledTimes(1);
+    await render(["a"], "front", atPrompt);
+    await render(["a"], "a", atPrompt);
+    expect(resumePlan).toHaveBeenCalledTimes(2);
+    expect(shown()).toEqual(refused(busy));
+    await vi.advanceTimersByTimeAsync(RESUME_RETRY_MS[0]!);
+    expect(resumePlan).toHaveBeenCalledTimes(3);
+  });
+
+  it("retries the first answer of a bar that closing the front tab mounts", async () => {
+    const { actions, render, resumePlan, flush } = barSetup([refused(busy)]);
+    let answer: (a: ResumePlanAnswer) => void = () => {};
+    resumePlan.mockReturnValueOnce(new Promise<ResumePlanAnswer>((done) => (answer = done)));
+    void actions.loadResumePlan("a");
+    await render(["a"], "front", unknown);
+    await render(["a"], "a", unknown);
+    answer(refused(busy));
+    await flush();
+    await vi.advanceTimersByTimeAsync(RESUME_RETRY_MS[0]!);
+    expect(resumePlan).toHaveBeenCalledTimes(2);
+  });
+
+  it("arms Check again's retries on a refused bar that closing the front tab brought up", async () => {
+    const { actions, render, resumePlan } = barSetup([refused(busy)]);
+    void actions.loadResumePlan("a");
+    await render(["a", "front"], "a", unknown);
+    await render(["a", "front"], "front", unknown);
+    await render(["a"], "front", unknown);
+    await render(["a"], "a", unknown);
+    await vi.advanceTimersByTimeAsync(60_000);
+    const before = resumePlan.mock.calls.length;
+    await actions.recheckResumePlan("a");
+    await vi.advanceTimersByTimeAsync(RESUME_RETRY_MS[0]!);
+    expect(resumePlan).toHaveBeenCalledTimes(before + 1);
   });
 
   it("drops a retry that falls due off screen, before the bar has seen the tab leave", async () => {
