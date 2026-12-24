@@ -461,8 +461,8 @@ struct Inner {
     wsl_mount_roots: Mutex<HashMap<String, TabMountRoot>>,
     /// The default WSL distro's name, for a tab whose profile names none. Tests swap it, so none asks `wsl.exe`.
     default_distro: fn() -> Option<String>,
-    /// The distro a bare `wsl.exe` starts at this moment (`wsl::default_distro_now`), for a copied line: read each time,
-    /// with nothing started. Tests swap it, so none reads this PC's own.
+    /// The distro a bare `wsl.exe` starts at this moment (`wsl::default_distro_now`), for a copied line and "Open in system
+    /// terminal": read each time, with nothing started. Tests swap it, so none reads this PC's own.
     default_distro_now: fn() -> Option<String>,
     /// Whether a drive letter names a mapped network drive (`GetDriveTypeW`). Tests swap it, so none needs a real one.
     drive_is_remote: fn(char) -> bool,

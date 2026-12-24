@@ -31,7 +31,7 @@ pub fn distro_of_argv(argv: &[String]) -> Option<String> {
 /// Whether this argv is one of `wsl.exe` that starts the default distro. `distro_of_argv` also finds no name in one that
 /// starts another (a distro's id first, `--distribution-id <guid>`, `--system`) or that isn't `wsl.exe` (a distro's own
 /// launcher), so only the options known to leave the distro alone pass, each with its value: a newer one could pick a
-/// distro too.
+/// distro too. It judges the word by its name alone; which file a tab runs for it is `server::outside`'s to check.
 pub fn starts_default_distro(argv: &[String]) -> bool {
     let mut words = argv.iter().map(String::as_str);
     let file = words.next().and_then(|exe| exe.rsplit(['/', '\\']).next());
@@ -64,11 +64,14 @@ pub fn starts_default_distro(argv: &[String]) -> bool {
 
 /// Whether WSL may read this word as a distro's id: 38 characters in braces, or 36 without. Looser than an id's own form
 /// on purpose: WSL scans the word for the id's parts (`ToGuid` in its `stringshared.h`), so it takes short parts and
-/// ignores what follows them, but it always needs four `-`.
+/// ignores what follows them, but it always needs four `-`. The scan doesn't stop at the word's end, and skips whitespace
+/// before each part, so a word padded with a no-break space, say, takes parts and `-`s from the next one (#546). A space or
+/// a tab doesn't count: a word that holds one is in quotes on the command line, and no id begins with a quote.
 fn may_be_distro_id(word: &str) -> bool {
+    let padded = || word.contains(|c: char| c.is_whitespace() && c != ' ' && c != '\t');
     match word.encode_utf16().count() {
         38 => word.starts_with('{') && word.ends_with('}'),
-        36 => word.matches('-').count() >= 4,
+        36 => word.matches('-').count() >= 4 || padded(),
         _ => false,
     }
 }
