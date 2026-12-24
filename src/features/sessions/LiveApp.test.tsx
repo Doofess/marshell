@@ -1062,8 +1062,21 @@ describe("LiveApp: Resume that only shows a tab's bar (#541)", () => {
     expect(start).toBeGreaterThan(-1);
     const body = source.slice(start, source.indexOf("\n  };", start));
     expect(body).toContain("pickRef.current(id);");
-    expect(body).toMatch(/setTimeout\(\(\) => \{\s*if \(document\.querySelector\('\[data-pane="cover"\]'\) !== null\) toTerminalFromPaneRef\.current\(\);/);
+    expect(body).toContain(`const covered = () => document.querySelector('[data-pane="cover"]') !== null;`);
+    expect(body.indexOf("if (!covered()) return;")).toBeGreaterThan(body.indexOf("setTimeout("));
+    expect(body.indexOf("toTerminalFromPaneRef.current();")).toBeGreaterThan(body.indexOf("if (!covered()) return;"));
     expect(source).toContain("toTerminalFromPaneRef.current = toTerminalFromPane;");
+  });
+  it("takes a covering pane from the Sidebar Shell before leaving it, so the keyboard doesn't go to the shell", () => {
+    const start = source.indexOf("  revealRef.current = ");
+    const body = source.slice(start, source.indexOf("\n  };", start));
+    const handOver = body.indexOf('flushSync(() => setOwnerPref("session"));');
+    expect(body.indexOf("if (ownerRef.current.shell) {")).toBeGreaterThan(-1);
+    expect(handOver).toBeGreaterThan(body.indexOf("if (ownerRef.current.shell) {"));
+    expect(body.indexOf("document.activeElement.blur()")).toBeLessThan(handOver);
+    // The session's own pane may cover nothing: then there is nothing to leave, and its terminal takes the keyboard.
+    expect(body.indexOf("if (!covered()) return actions.focusTerminal();")).toBeGreaterThan(handOver);
+    expect(body.indexOf("toTerminalFromPaneRef.current();")).toBeGreaterThan(handOver);
   });
   it("tells the actions whether anything hides the terminals, by the rule the view report uses", () => {
     expect(source).toContain("terminalsHiddenRef.current = mainAreaHidden(viewFacts);");

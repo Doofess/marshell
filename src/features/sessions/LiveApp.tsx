@@ -1402,7 +1402,16 @@ export function LiveApp() {
   revealRef.current = (id: string) => {
     pickRef.current(id);
     setTimeout(() => {
-      if (document.querySelector('[data-pane="cover"]') !== null) toTerminalFromPaneRef.current();
+      const covered = () => document.querySelector('[data-pane="cover"]') !== null;
+      if (!covered()) return;
+      // Leaving the Sidebar Shell's pane ends on the shell's terminal, so the next Enter would go to the shell: the pane is the
+      // session's first. Its own pane may cover nothing, and then its terminal (or its bar) takes the keyboard.
+      if (ownerRef.current.shell) {
+        if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+        flushSync(() => setOwnerPref("session"));
+        if (!covered()) return actions.focusTerminal();
+      }
+      toTerminalFromPaneRef.current();
     }, 0);
   };
   const paneRunRef = useRef(paneRun);
