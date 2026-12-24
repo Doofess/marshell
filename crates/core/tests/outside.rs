@@ -1740,6 +1740,20 @@ async fn a_git_bash_line_goes_to_the_launch_directory_as_the_profile_has_it() {
     goes_to_the_launch_directory(&git_bash(), "D:", "cd 'D:' && claude --continue").await;
 }
 
+/// A distro names a drive's folder under `/mnt`, a launch directory's too.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_wsl_tabs_line_goes_to_the_launch_directory_as_the_distro_names_it() {
+    let expected = "cd '/mnt/d' && claude --continue";
+    goes_to_the_launch_directory(&wsl_profile("NoSuchDistro6k"), "D:", expected).await;
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_wsl_profile_with_no_distro_copies_a_line_to_the_launch_directory() {
+    goes_to_the_launch_directory(&bare_wsl(), "D:", "cd '/mnt/d' && claude --continue").await;
+}
+
 /// A conversation in History has only the directory it recorded, so its line is refused for one that isn't a full path, in
 /// each shell.
 #[cfg(windows)]

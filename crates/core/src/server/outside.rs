@@ -328,11 +328,11 @@ fn is_full_path(family: ShellFamily, dir: &str) -> bool {
 /// The directory the line copied for a WSL profile changes to: `dir` as the profile's distro names it, when it is on that
 /// distro's share or on a drive, else its own text. That text is a Linux path, or a Windows one the distro can't name (a
 /// network share, another distro's), which bash looks for under the shell's own directory and doesn't find, so the `cd`
-/// fails and nothing starts in a directory of the same name in the wrong distro. Refused with a sentence: a directory that
-/// isn't absolute, since `cd` takes one (`-`, `-P`, `proj`) somewhere else, and one on a distro's share when the profile
-/// names no distro: that starts the default one, which may be another, and which is never asked (that could start it).
-/// Reads the text only.
-fn wsl_directory(profile: &Profile, dir: &str) -> Result<String, String> {
+/// fails and nothing starts in a directory of the same name in the wrong distro. Refused with a sentence: a reported
+/// directory that isn't absolute, since `cd` takes one (`-`, `-P`, `proj`) somewhere else, but not the launch directory
+/// (`launch_dir`), as `command_of` says; and any directory on a distro's share when the profile names no distro: that
+/// starts the default one, which may be another, and which is never asked (that could start it). Reads the text only.
+fn wsl_directory(profile: &Profile, dir: &str, launch_dir: bool) -> Result<String, String> {
     // `one_line` refuses a control character, with its own sentence.
     if dir.is_empty() || dir.chars().any(char::is_control) {
         return Ok(dir.to_string());
@@ -350,7 +350,7 @@ fn wsl_directory(profile: &Profile, dir: &str) -> Result<String, String> {
         (None, _) => false,
     };
     let after_separators = after_two_separators(dir);
-    if !(dir.starts_with('/') || after_separators.is_some() || on_drive(dir)) {
+    if !launch_dir && !(dir.starts_with('/') || after_separators.is_some() || on_drive(dir)) {
         return Err(NOT_A_FULL_PATH.into());
     }
     if elsewhere {
@@ -385,7 +385,7 @@ fn command_of(st: &AppState, plan: &Plan) -> Result<ResumeCommand, String> {
         false,
     )?;
     let directory = match profile.family {
-        ShellFamily::Wsl => wsl_directory(&profile, &plan.cwd)?,
+        ShellFamily::Wsl => wsl_directory(&profile, &plan.cwd, plan.launch_dir)?,
         // With no directory the line has no `cd`, and `one_line` refuses a control character with its own sentence.
         _ if plan.cwd.is_empty() || plan.cwd.chars().any(char::is_control) => plan.cwd.clone(),
         // The `cd` would take a reported one from wherever the shell the line is pasted into is, and start the harness there.
