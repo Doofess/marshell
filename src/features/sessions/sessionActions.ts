@@ -498,7 +498,8 @@ export class SessionActions {
         if (why !== "load" && !answered) return;
         this.showPlan(tabId, answer, why);
         const again = answered && !answer.ok && this.retryLater(tabId, bar);
-        if (why === "load") bar.told = answer;
+        // The first answer to land is what the bar showed from the start, whichever ask it was: nothing has changed yet.
+        if (why === "load" || bar.told === undefined) bar.told = answer;
         else if (!again) this.settle(tabId, bar, answer);
       },
     );
@@ -668,6 +669,8 @@ export class SessionActions {
       return;
     }
     this.set({ resuming: [...this.state.resuming, tabId], resumeRefusals: without(this.state.resumeRefusals, tabId) });
+    // An ask of the bar's still out would replace what was just pressed on: its answer goes unused.
+    if (shown) this.planRequests.set(tabId, (this.planRequests.get(tabId) ?? 0) + 1);
     const answer = shown ?? (await this.askPlan((ep) => this.fetchPlan(ep, tabId)));
     if (!answer?.ok) return this.endResume(tabId, answer ? { toast: answer.reason } : {});
     try {
@@ -702,6 +705,8 @@ export class SessionActions {
       this.endResume(tabId, { toast: "Resumed", started: true, focus: step === "restart" });
     } catch (e) {
       this.endResume(tabId, { toast: `Couldn't resume the session: ${reason(e)}` });
+      // The ask this click overtook is made again, as an unasked one: failing too, it leaves the bar as it was.
+      void this.askBar(tabId, "return");
     }
   }
 

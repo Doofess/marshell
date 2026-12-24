@@ -1284,6 +1284,56 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     expect(quiet).toEqual([]);
   });
 
+  // At a harness's exit the first load is often still out when the prompt comes: what it would have shown, nobody saw.
+  it.each([
+    ["the Restart at once", [plan(types), plan(restarts)], []],
+    ["a refusal in passing, then the Restart", [plan(types), refused(busy), plan(restarts)], [note]],
+  ])("takes the first answer the bar gets as said already: %s", async (_name, answers, toldOnce) => {
+    const { actions, see, shown } = barSetup(answers);
+    const toasts = said(actions);
+    void actions.loadResumePlan("a");
+    actions.seeResumeBar("a", unknown);
+    await see(atPrompt);
+    await vi.advanceTimersByTimeAsync(RESUME_RETRY_MS[0]!);
+    expect(shown()).toEqual(plan(restarts));
+    expect(toasts).toEqual(toldOnce);
+  });
+
+  it("an ask still out when Resume is pressed changes nothing on the bar, and the click sends what it showed", async () => {
+    const { actions, up, see, shown, resumePlan, ask, flush } = barSetup([plan(types)]);
+    await up();
+    let answer: (a: ResumePlanAnswer) => void = () => {};
+    resumePlan.mockReturnValueOnce(new Promise<ResumePlanAnswer>((done) => (answer = done)));
+    await see(atPrompt);
+    ask.mockReturnValue(new Promise(() => {}));
+    const toasts = said(actions);
+    void actions.resume("a", false, true);
+    answer(plan(restarts));
+    await flush();
+    expect(shown()).toEqual(plan(types));
+    expect(toasts).toEqual([]);
+    expect(ask).toHaveBeenCalledWith("type_resume", { tabId: "a", shown: types });
+  });
+
+  it("asks again where a Resume fails outright, since an ask it overtook is lost", async () => {
+    const { actions, up, resumePlan, restart, flush } = barSetup([plan(restarts)]);
+    await up();
+    restart.mockRejectedValue(new Error("offline"));
+    await actions.resume("a", false, true);
+    await flush();
+    expect(resumePlan).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps what the bar showed where the ask after a failed Resume fails too", async () => {
+    const { actions, up, resumePlan, restart, shown, flush } = barSetup([plan(restarts)]);
+    await up();
+    restart.mockRejectedValue(new Error("offline"));
+    resumePlan.mockRejectedValue(new Error("offline"));
+    await actions.resume("a", false, true);
+    await flush();
+    expect(shown()).toEqual(plan(restarts));
+  });
+
   it("says nothing for a bar off screen", async () => {
     const { actions, context, up, see, shown } = barSetup([plan(types), plan(restarts)]);
     const toasts = said(actions);
