@@ -461,6 +461,9 @@ struct Inner {
     wsl_mount_roots: Mutex<HashMap<String, TabMountRoot>>,
     /// The default WSL distro's name, for a tab whose profile names none. Tests swap it, so none asks `wsl.exe`.
     default_distro: fn() -> Option<String>,
+    /// The distro a bare `wsl.exe` starts at this moment (`wsl::default_distro_now`), for a copied line: read each time,
+    /// with nothing started. Tests swap it, so none reads this PC's own.
+    default_distro_now: fn() -> Option<String>,
     /// Whether a drive letter names a mapped network drive (`GetDriveTypeW`). Tests swap it, so none needs a real one.
     drive_is_remote: fn(char) -> bool,
     /// How a hook-reported transcript path is checked and followed through a WSL distro's Linux links (#437). Tests
@@ -676,6 +679,7 @@ impl AppState {
             wsl_conf_timeout: WSL_CONF_TIMEOUT,
             wsl_mount_roots: Mutex::new(HashMap::new()),
             default_distro: crate::wsl::default_distro,
+            default_distro_now: crate::wsl::default_distro_now,
             drive_is_remote: attachments::drive_is_remote,
             links: crate::history::follow::Links::DEFAULT,
             running_distros: running_distros_of_wsl,
@@ -1082,6 +1086,14 @@ impl AppState {
         Arc::get_mut(&mut self.0)
             .expect("with_default_distro runs before the state is shared")
             .default_distro = lookup;
+        self
+    }
+    /// Swaps how the distro a bare `wsl.exe` starts now is read (`wsl::default_distro_now`), so a test never reads this
+    /// PC's. Call it before the state is cloned.
+    pub fn with_default_distro_now(mut self, lookup: fn() -> Option<String>) -> Self {
+        Arc::get_mut(&mut self.0)
+            .expect("with_default_distro_now runs before the state is shared")
+            .default_distro_now = lookup;
         self
     }
     /// Pins the list of running distros, so a test never runs `wsl.exe`. Call it before the state is cloned.
