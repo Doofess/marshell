@@ -32,6 +32,9 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// person's Command Prompt doesn't have it.
 const LOOKUP_VAR: &str = "NoDefaultCurrentDirectoryInExePath";
 
+/// The endings the terminals run a program by.
+const PATHEXT: &str = ".COM;.EXE;.BAT;.CMD";
+
 /// A harness of each kind: its id and its command word. Only the first and the last have a line to resume by.
 const SUPPORTED: (&str, &str) = ("claude", "claude");
 const RECOGNISED: (&str, &str) = ("aider", "aider");
@@ -39,6 +42,9 @@ const OWN: (&str, &str) = ("mine", "own-agent-marshell-test");
 
 /// The folders a harness is installed in: a plain one, and one whose name holds what Command Prompt acts on.
 const FOLDERS: [&str; 2] = ["plain", "A B & 100% (x86) ^c, d=e"];
+
+/// Where the console's stand-in keeps what was printed, in the terminals' folder.
+const CONSOLE_OUT: &str = "console.txt";
 
 /// What each launcher script writes to the log.
 const INSTALLED: &str = "installed";
@@ -63,8 +69,12 @@ impl Rig {
     /// The harnesses are installed in a folder named `folder`.
     fn new(folder: &str) -> Self {
         static LOOKUP: std::sync::Once = std::sync::Once::new();
-        // SAFETY: Windows' own environment calls are thread-safe, and no test here reads this variable.
-        LOOKUP.call_once(|| unsafe { std::env::remove_var(LOOKUP_VAR) });
+        // SAFETY: Windows' own environment calls are thread-safe, and no test here reads these variables.
+        LOOKUP.call_once(|| unsafe {
+            std::env::remove_var(LOOKUP_VAR);
+            // Without the script endings, so a `.vbs` file is one Command Prompt opens by its association only.
+            std::env::set_var("PATHEXT", PATHEXT);
+        });
         common::tie_children_to_test();
         let base = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
         let exe = base.path().join(STAND_IN);
@@ -98,6 +108,27 @@ impl Rig {
         std::fs::write(dir.join(format!("{word}.cmd")), script).unwrap();
     }
 
+    /// Writes the script `word`.vbs in `dir`, which Windows opens with its script host: it logs `says`.
+    fn write_associated_script(&self, dir: &Path, word: &str, says: &str) {
+        let log = self.log.display();
+        // Not interactive: a script that fails ends, and never puts a message box on the desktop.
+        let script = format!(
+            "WScript.Interactive = False\r\n\
+             Set file = CreateObject(\"Scripting.FileSystemObject\").OpenTextFile(\"{log}\", 8, True)\r\n\
+             file.WriteLine \"{says}\"\r\nfile.Close\r\n"
+        );
+        std::fs::write(dir.join(format!("{word}.vbs")), script).unwrap();
+    }
+
+    /// What ran, once something has: a shell can return before a file it opened by its association has run.
+    async fn ran_in_the_end(&self) -> Vec<String> {
+        let start = Instant::now();
+        while self.ran().is_empty() && start.elapsed() < Duration::from_secs(15) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        self.ran()
+    }
+
     fn write_own_agent(&self, command: &str) {
         let own = json!({
             "id": OWN.0, "name": "Mine", "cli": "Mine", "mark": "generic", "commands": [command],
@@ -109,7 +140,7 @@ impl Rig {
 
     fn state(&self) -> AppState {
         let mut profile: Profile = common::family_profile("cmd", vec!["cmd.exe".into(), "/d".into()], ShellFamily::Cmd);
-        profile.env = vec![("PATH".into(), self.path.clone())];
+        profile.env = vec![("PATH".into(), self.path.clone()), ("PATHEXT".into(), PATHEXT.into())];
         AppState::new(
             TOKEN.into(),
             PORT,
@@ -167,6 +198,28 @@ impl Rig {
         let _ = std::fs::remove_file(&self.log);
     }
 
+    /// Runs `line` in a Command Prompt as a paste does, as a line on the shell's input. What the shell printed.
+    fn paste(&self, line: &str) -> String {
+        use std::io::Write;
+        let mut shell = Command::new(Path::new(SYSTEM32).join("cmd.exe"))
+            .args(["/d", "/q"])
+            .env("PATH", &self.path)
+            .env("PATHEXT", PATHEXT)
+            .env_remove(LOOKUP_VAR)
+            .current_dir(self.home.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .unwrap();
+        write!(shell.stdin.take().unwrap(), "{line}\r\n").unwrap();
+        let out = shell.wait_with_output().unwrap();
+        [out.stdout, out.stderr]
+            .map(|o| String::from_utf8_lossy(&o).into_owned())
+            .concat()
+    }
+
     /// Launches `agent` in the terminals' folder and waits until it has returned. Its tab and what ran.
     async fn launch(&self, st: &AppState, agent: &str) -> (String, Vec<String>) {
         self.forget();
@@ -197,6 +250,7 @@ fn relative(dir: &Path) -> String {
 }
 
 /// Stands in for the console window: runs what it was given, with no window, until the shell has read all of no input.
+/// What it printed goes to `CONSOLE_OUT` in its folder.
 fn run_console(
     argv: &[String],
     env: &[(String, String)],
@@ -211,7 +265,7 @@ fn run_console(
         .env_remove(LOOKUP_VAR)
         .current_dir(cwd)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(std::fs::File::create(cwd.join(CONSOLE_OUT))?)
         .stderr(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
         .status()?;
@@ -277,7 +331,6 @@ async fn a_launch_and_a_restart_in_command_prompt_run_the_installed_harness() {
 
 #[tokio::test]
 async fn a_line_copied_for_command_prompt_runs_the_installed_harness() {
-    use std::io::Write;
     for folder in FOLDERS {
         let rig = Rig::new(folder);
         for (agent, _) in [SUPPORTED, OWN] {
@@ -286,27 +339,8 @@ async fn a_line_copied_for_command_prompt_runs_the_installed_harness() {
             let (status, body) = send(&app, "GET", "/v1/sessions/t1/resume-command", None).await;
             assert_eq!(status, StatusCode::OK, "{agent} in {folder}: {body}");
             let line = body["command"].as_str().unwrap();
-            // As a paste runs it: a line on the shell's input.
-            let mut shell = Command::new(Path::new(SYSTEM32).join("cmd.exe"))
-                .args(["/d", "/q"])
-                .env("PATH", &rig.path)
-                .env_remove(LOOKUP_VAR)
-                .current_dir(rig.home.path())
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .creation_flags(CREATE_NO_WINDOW)
-                .spawn()
-                .unwrap();
-            write!(shell.stdin.take().unwrap(), "{line}\r\n").unwrap();
-            let out = shell.wait_with_output().unwrap();
-            assert_eq!(
-                rig.ran(),
-                [INSTALLED],
-                "{agent} in {folder}: {line}\n{}{}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            );
+            let said = rig.paste(line);
+            assert_eq!(rig.ran(), [INSTALLED], "{agent} in {folder}: {line}\n{said}");
         }
     }
 }
@@ -322,6 +356,48 @@ async fn a_command_prompt_opened_outside_runs_the_installed_harness() {
             assert_eq!(status, StatusCode::NO_CONTENT, "{agent} in {folder}: {body}");
             assert_eq!(rig.ran(), [INSTALLED], "{agent} in {folder}");
         }
+    }
+}
+
+/// A harness that is a program and not a script reads its arguments from its whole command line, its own path first, so
+/// that path is one word there too. The own agent's program here is the stand-in, which prints what it is told to.
+#[tokio::test]
+async fn a_program_in_any_folder_gets_its_own_arguments() {
+    const HEARD: &str = "heard-its-arguments";
+    for folder in ["plain", "a&b,c=(d)^e", "A B", FOLDERS[1]] {
+        let rig = Rig::new(folder);
+        std::fs::copy(&rig.exe, rig.installed.join(format!("{}.exe", OWN.1))).unwrap();
+        let own = json!({
+            "id": OWN.0, "name": "Mine", "cli": "Mine", "mark": "generic", "commands": [OWN.1],
+            "prompt": {"style": "none"}, "continue": ["print", HEARD], "modes": {"manual": ["print", HEARD]},
+        });
+        let file = json!({"version": 1, "agents": [own]});
+        std::fs::write(rig.home.path().join("agents.json"), file.to_string()).unwrap();
+
+        let st = rig.state();
+        let start = json!({
+            "cols": 80, "rows": 24, "profile_id": "cmd", "cwd": rig.work.to_string_lossy(), "agent": OWN.0,
+            "mode": "manual",
+        });
+        let (status, body) = send(&router(st.clone()), "POST", "/v1/sessions", Some(start)).await;
+        assert_eq!(status, StatusCode::OK, "{folder}: {body}");
+        let tab = body["tab_id"].as_str().unwrap().to_string();
+        harness_returns(&st, &tab).await;
+        let screen = st.session(&tab).map(|s| s.peek(24).join("\n")).unwrap_or_default();
+        stop(&st, &tab);
+        assert!(screen.contains(HEARD), "launched in {folder}: {screen}");
+
+        let app = router(rig.state_with_a_stopped_tab(OWN.0));
+        let (status, body) = send(&app, "GET", "/v1/sessions/t1/resume-command", None).await;
+        assert_eq!(status, StatusCode::OK, "{folder}: {body}");
+        let line = body["command"].as_str().unwrap();
+        let said = rig.paste(line);
+        assert!(said.contains(HEARD), "{line}\n{said}");
+
+        let (status, body) = send(&app, "POST", "/v1/sessions/t1/open-outside", None).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{folder}: {body}");
+        let said = std::fs::read_to_string(rig.work.join(CONSOLE_OUT)).unwrap();
+        assert!(said.contains(HEARD), "opened outside in {folder}: {said}");
     }
 }
 
@@ -367,6 +443,85 @@ async fn an_own_agent_named_with_its_folder_runs_the_file_found_for_it() {
         let (tab, ran) = rig.launch(&st, OWN.0).await;
         stop(&st, &tab);
         assert_eq!(ran, [INSTALLED], "{command}");
+    }
+}
+
+/// An own agent's command can name a file Windows opens with another program, by its ending. Command Prompt starts it.
+#[tokio::test]
+async fn an_own_agent_whose_file_opens_by_its_ending_starts() {
+    let rig = Rig::new("A B & 100%");
+    rig.write_associated_script(&rig.installed, OWN.1, INSTALLED);
+    rig.write_own_agent(&format!("{}.vbs", OWN.1));
+
+    let st = rig.state();
+    let (tab, _) = rig.launch(&st, OWN.0).await;
+    let launched = rig.ran_in_the_end().await;
+    let screen = st.session(&tab).map(|s| s.peek(24).join("\n"));
+    stop(&st, &tab);
+    assert_eq!(launched, [INSTALLED], "launched: {screen:?}");
+
+    rig.forget();
+    let app = router(rig.state_with_a_stopped_tab(OWN.0));
+    let (status, body) = send(&app, "GET", "/v1/sessions/t1/resume-command", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let line = body["command"].as_str().unwrap();
+    let said = rig.paste(line);
+    assert_eq!(rig.ran_in_the_end().await, [INSTALLED], "{line}\n{said}");
+
+    rig.forget();
+    let (status, body) = send(&app, "POST", "/v1/sessions/t1/open-outside", None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert_eq!(rig.ran_in_the_end().await, [INSTALLED], "opened outside");
+}
+
+/// Command Prompt doesn't run a file with no ending, and its line never names one by a relative folder. A harness found
+/// only as one of these is there, so what is said is what keeps it from starting.
+#[tokio::test]
+async fn a_harness_command_prompt_cant_run_is_said_to_be_found_and_gets_no_line() {
+    for ((agent, word), name) in [(SUPPORTED, "Claude Code"), (RECOGNISED, "Aider"), (OWN, "Mine")] {
+        let mut rig = Rig::new("plain");
+        let no_ending = rig.home.path().join("no ending");
+        std::fs::create_dir(&no_ending).unwrap();
+        std::fs::write(no_ending.join(word), "#!/bin/sh\n").unwrap();
+        let work = relative(&rig.work);
+        for (dir, sentence) in [
+            (
+                no_ending.display().to_string(),
+                format!(
+                    r"{name} was found only as {}\{word}, and Command Prompt doesn't run a file with no ending such as .exe or .cmd",
+                    no_ending.display()
+                ),
+            ),
+            (
+                work.clone(),
+                format!(
+                    r"{name} was found only as {work}\{word}.CMD, through a relative folder on PATH, and Command Prompt starts a harness by its full path"
+                ),
+            ),
+        ] {
+            rig.path = format!("{dir};{SYSTEM32}");
+            let app = router(rig.state_with_a_stopped_tab(agent));
+            let start = json!({
+                "cols": 80, "rows": 24, "profile_id": "cmd", "cwd": rig.work.to_string_lossy(), "agent": agent,
+            });
+            let (status, body) = send(&app, "POST", "/v1/sessions", Some(start)).await;
+            assert_eq!((status, body), (StatusCode::BAD_REQUEST, json!(format!("{sentence}."))));
+            if agent != RECOGNISED.0 {
+                let (status, body) = send(&app, "GET", "/v1/sessions/t1/resume-command", None).await;
+                assert_eq!(status, StatusCode::CONFLICT, "{body}");
+                assert_eq!(body["reason"], format!("{sentence}, so there is no command to copy."));
+                let (_, body) = send(&app, "POST", "/v1/sessions/t1/open-outside", None).await;
+                let said = body.get("reason").cloned().unwrap_or(body);
+                assert_eq!(said, format!("{sentence}."));
+            }
+            if agent == SUPPORTED.0 {
+                let (status, body) = send(&app, "GET", "/v1/sessions/t1/resume-plan", None).await;
+                assert_eq!(status, StatusCode::OK, "{body}");
+                let said = format!("{sentence}, so Resume opens the shell.");
+                assert!(body.to_string().contains(&json!(said).to_string()), "{body}");
+            }
+            assert_eq!(rig.ran(), [""; 0], "{agent}");
+        }
     }
 }
 

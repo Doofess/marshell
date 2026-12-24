@@ -497,7 +497,7 @@ pub(super) fn find_program(
         return match agent_command(id) {
             Some(command) if family == ShellFamily::Cmd => match finder.path_of(command) {
                 Some(file) => Ok((file.to_string_lossy().into_owned(), Some(file))),
-                None => Err((StatusCode::BAD_REQUEST, off_path(id, command))),
+                None => Err((StatusCode::BAD_REQUEST, off_path(&finder, id, command) + ".")),
             },
             command => Ok((command.unwrap_or(id).to_string(), None)),
         };
@@ -528,10 +528,19 @@ pub(super) fn find_program(
                 path.display()
             ),
         )),
-        Err(Missing::NotOnPath | Missing::WrongVersion { .. }) => Err((
-            StatusCode::BAD_REQUEST,
-            format!("{name} isn't installed, or isn't on PATH."),
-        )),
+        Err(missing @ (Missing::NotOnPath | Missing::WrongVersion { .. })) => {
+            let commands: Vec<&str> = m.commands.iter().map(String::as_str).collect();
+            let passed_over = (missing == Missing::NotOnPath)
+                .then(|| finder.passed_over(&commands))
+                .flatten();
+            Err((
+                StatusCode::BAD_REQUEST,
+                match passed_over {
+                    Some(why) => format!("{name} was found only as {why}."),
+                    None => format!("{name} isn't installed, or isn't on PATH."),
+                },
+            ))
+        }
     }
 }
 
@@ -706,17 +715,22 @@ fn check_on_path(
         && family != ShellFamily::Wsl
         && st.agents().manifest(agent).is_none()
         && let Some(command) = agent_command(agent)
-        && !st.agent_finder(env).for_shell(family).on_path(command)
+        && let finder = st.agent_finder(env).for_shell(family)
+        && !finder.on_path(command)
     {
-        return Err((StatusCode::BAD_REQUEST, off_path(agent, command)));
+        return Err((StatusCode::BAD_REQUEST, off_path(&finder, agent, command) + "."));
     }
     Ok(())
 }
 
-/// Why the supported harness `agent`, whose command is `command`, doesn't start: its file isn't found.
-fn off_path(agent: &str, command: &str) -> String {
+/// Why the supported harness `agent`, whose command is `command`, doesn't start: `finder` finds no file of it, or only
+/// one Command Prompt can't start. With no full stop, for a sentence that goes on.
+pub(super) fn off_path(finder: &super::AgentFinder, agent: &str, command: &str) -> String {
     let name = agent_display_name(agent).unwrap_or(command);
-    format!("{name} isn't installed or isn't on PATH.")
+    match finder.passed_over(&[command]) {
+        Some(why) => format!("{name} was found only as {why}"),
+        None => format!("{name} isn't installed or isn't on PATH"),
+    }
 }
 
 /// The folder a session starts in: the requested one, else the profile's, else `fallback`, else the home folder.

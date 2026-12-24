@@ -1781,8 +1781,8 @@ pub(crate) struct AgentFinder {
 
 impl AgentFinder {
     /// The finder for a tab of a shell of `family`. Command Prompt starts a harness by the full path of its file, so
-    /// there only a file it runs that way is found: one in a relative folder of the PATH, or with no ending it runs, is
-    /// passed over for the next.
+    /// there only a file it runs that way is found: one in a relative folder of the PATH, or with no ending, is passed
+    /// over for the next (`passed_over`).
     pub(crate) fn for_shell(mut self, family: ShellFamily) -> Self {
         self.by_path = family == ShellFamily::Cmd;
         self
@@ -1801,17 +1801,35 @@ impl AgentFinder {
 
     /// Every file `command` runs from, in PATH order. A test's swap gives its one answer.
     fn paths_of(&self, command: &str) -> Vec<PathBuf> {
-        let mut paths: Vec<PathBuf> = match self.path_of {
+        let mut paths = self.files_of(command);
+        if self.by_path {
+            paths.retain(|file| crate::profiles::detect::cmd_cant_run(file).is_none());
+        }
+        paths
+    }
+
+    /// `paths_of`, with the files Command Prompt passes over.
+    fn files_of(&self, command: &str) -> Vec<PathBuf> {
+        match self.path_of {
             Some(swap) => swap(command).into_iter().collect(),
             None => self
                 .path_in_use()
                 .map(|path| crate::profiles::detect::command_paths_in(path, command))
                 .unwrap_or_default(),
-        };
-        if self.by_path {
-            paths.retain(|file| crate::profiles::detect::runs_in_cmd(file));
         }
-        paths
+    }
+
+    /// Where no command of `commands` was found for Command Prompt: the first file it passed over and why, to follow
+    /// "{name} was found only as ". None when there is no such file, and for any other shell, which passes over none.
+    pub(crate) fn passed_over(&self, commands: &[&str]) -> Option<String> {
+        // A test's `on_path` answers for the PATH, so no file of this machine is named.
+        if !self.by_path || self.on_path.is_some() {
+            return None;
+        }
+        commands
+            .iter()
+            .flat_map(|command| self.files_of(command))
+            .find_map(|file| crate::profiles::detect::cmd_cant_run(&file))
     }
 
     /// A recognised harness's own install files, under the `%LOCALAPPDATA%` a test named, else the environment's. None
@@ -1868,7 +1886,7 @@ impl AgentFinder {
             None => self.path_in_use().is_some_and(|path| {
                 crate::profiles::detect::command_paths_in(path, command)
                     .iter()
-                    .any(|file| !self.by_path || crate::profiles::detect::runs_in_cmd(file))
+                    .any(|file| !self.by_path || crate::profiles::detect::cmd_cant_run(file).is_none())
             }),
         }
     }

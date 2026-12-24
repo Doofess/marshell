@@ -1586,20 +1586,30 @@ fn is_full_windows_path(path: &str) -> bool {
     on_drive || on_share
 }
 
-/// Whether Command Prompt runs `file` by its path: a full one, with one of the endings (PATHEXT) it runs. It doesn't run
-/// a file with no ending, such as the shell script npm puts beside its `.cmd`.
-pub(crate) fn runs_in_cmd(file: &Path) -> bool {
+/// Why Command Prompt can't start `file` by its path, to follow "{name} was found only as "; None when it can. The path
+/// is a full one, and the file has an ending: a program's, or one Windows opens with another program, such as `.py`. A
+/// file with no ending, such as the shell script npm puts beside its `.cmd`, isn't run.
+pub(crate) fn cmd_cant_run(file: &Path) -> Option<String> {
+    let shown = file.display();
     let Some(text) = file.to_str().map(|text| text.replace('/', "\\")) else {
-        return false;
+        return Some(format!(
+            "{shown}, and that path has a character Command Prompt can't be given"
+        ));
     };
-    let ending = file.extension().map(|e| format!(".{}", e.to_string_lossy()));
-    is_full_windows_path(&text)
-        && ending.is_some_and(|ending| pathext().split(';').any(|known| known.eq_ignore_ascii_case(&ending)))
+    if !is_full_windows_path(&text) {
+        return Some(format!(
+            "{shown}, through a relative folder on PATH, and Command Prompt starts a harness by its full path"
+        ));
+    }
+    file.extension()
+        .is_none()
+        .then(|| format!("{shown}, and Command Prompt doesn't run a file with no ending such as .exe or .cmd"))
 }
 
 /// `program`, a full path, as Command Prompt's line names it: one word that runs that file, whatever its folders are
-/// named. The escape is `^`, not quotes: the line is one argument of `cmd /k`, and a quote inside an argument reaches cmd
-/// as `\"`. A character after a `%` is escaped too, so the text between two of them is no variable's name.
+/// named. A path with a space is in quotes: cmd hands the program the word as it is written, and only quotes keep the
+/// space from ending the program's own path and shifting its arguments (`cmd_words` brings the quotes to cmd). Any other
+/// is escaped with `^`, a character after a `%` too, so the text between two of them is no variable's name.
 fn cmd_program(program: &str) -> Result<String, String> {
     let path = program.replace('/', "\\");
     // A guard: a line in Command Prompt always says which file it runs, so a name or a relative path gets none.
@@ -1611,6 +1621,16 @@ fn cmd_program(program: &str) -> Result<String, String> {
     // No Windows file name holds these, and `^` escapes none of them.
     if path.contains(|c: char| c == '"' || c.is_control()) {
         return Err("Command Prompt can't start a program whose path has a quote or a control character.".into());
+    }
+    if path.contains(' ') {
+        // A guard: inside quotes nothing escapes a `%`, so the text between two could be read as a variable's name.
+        if path.matches('%').count() > 1 {
+            return Err(
+                "Command Prompt can't start a program whose path has a space and more than one %. Use PowerShell."
+                    .into(),
+            );
+        }
+        return Ok(format!("\"{path}\""));
     }
     let mut word = String::with_capacity(path.len());
     let mut after_percent = false;
@@ -1626,16 +1646,47 @@ fn cmd_program(program: &str) -> Result<String, String> {
 }
 
 /// `line` as an argument of the `cmd /c` that a Command Prompt line runs: the outer cmd reads it first and takes one `^`
-/// from each pair, and the inner one gets `line`.
+/// from each pair outside quotes, and the inner one gets `line`. A `@` goes before a quote that starts it (`CMD_KEEPS`).
 fn cmd_nested(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
+    if line.starts_with('"') {
+        out.push_str(CMD_KEEPS);
+        out.push(' ');
+    }
+    let mut quoted = false;
     for c in line.chars() {
-        if matches!(c, '^' | '&' | '|' | '<' | '>' | '(' | ')') {
+        quoted ^= c == '"';
+        if !quoted && matches!(c, '^' | '&' | '|' | '<' | '>' | '(' | ')') {
             out.push('^');
         }
         out.push(c);
     }
     out
+}
+
+/// What goes before a line that starts with a quote, for `cmd /c` and `cmd /k`: they drop a quote that comes first. A `@`
+/// changes nothing else on a line.
+const CMD_KEEPS: &str = "@";
+
+/// `line` as the arguments of `cmd /k`. A line with no quote is one. The quotes `cmd_program` put round a path can't be
+/// inside an argument, since they would reach cmd as `\"`, so there each word is an argument of its own, and the path one
+/// with its space: what starts the shell (the pty, the console opened outside) puts it in quotes again.
+fn cmd_words(line: &str) -> Vec<String> {
+    if !line.contains('"') {
+        return vec![line.to_string()];
+    }
+    let mut words = Vec::new();
+    if line.starts_with('"') {
+        words.push(CMD_KEEPS.to_string());
+    }
+    for (at, part) in line.split('"').enumerate() {
+        if at % 2 == 1 {
+            words.push(part.to_string());
+        } else {
+            words.extend(part.split_whitespace().map(String::from));
+        }
+    }
+    words
 }
 
 /// The argv that starts `agent` (with an optional first prompt and mode) inside `profile`'s shell.
@@ -1843,7 +1894,10 @@ pub(crate) fn line_argv(profile: &Profile, mut line: String) -> Vec<String> {
     let mut argv = profile.command.clone();
     match profile.family {
         ShellFamily::PowerShell => argv.extend(["-NoExit".into(), "-Command".into(), line]),
-        ShellFamily::Cmd => argv.extend(["/k".into(), line]),
+        ShellFamily::Cmd => {
+            argv.push("/k".into());
+            argv.extend(cmd_words(&line));
+        }
         ShellFamily::Wsl => {
             line.push_str("; exec bash -l");
             // --exec starts bash directly; plain `--` would run the line through the
@@ -2339,8 +2393,10 @@ mod tests {
         for (program, word) in [
             (r"C:\tools\claude.exe", r"C:\tools\claude.exe"),
             ("C:/tools/claude.exe", r"C:\tools\claude.exe"),
-            (r"C:\A B\claude.cmd", r"C:\A^ B\claude.cmd"),
-            (r"C:\a&b (x86)\c^d.exe", r"C:\a^&b^ ^(x86^)\c^^d.exe"),
+            // With a space it is in quotes, where nothing needs an escape.
+            (r"C:\A B\claude.cmd", r#""C:\A B\claude.cmd""#),
+            (r"C:\a&b (x86) 100%\c^d.exe", r#""C:\a&b (x86) 100%\c^d.exe""#),
+            (r"C:\a&b(x86)\c^d.exe", r"C:\a^&b^(x86^)\c^^d.exe"),
             // Every character after a `%` is escaped, so no two of them hold a variable's name.
             (r"C:\%PATH%\claude.exe", r"C:\^%^PATH^%^\claude.exe"),
             (r"C:\a=b,c;d\claude.exe", r"C:\a^=b^,c^;d\claude.exe"),
@@ -2366,6 +2422,42 @@ mod tests {
         for program in ["C:\\a\"b\\claude.exe", "C:\\a\nb\\claude.exe"] {
             assert!(line(program).is_err(), "{program:?}");
         }
+        assert_eq!(
+            line(r"C:\%A B%\claude.exe").unwrap_err(),
+            "Command Prompt can't start a program whose path has a space and more than one %. Use PowerShell."
+        );
+    }
+
+    /// The quotes of a path with a space reach cmd from the quoting of an argument, so the path is one by itself.
+    #[test]
+    fn a_quoted_path_is_an_argument_of_its_own_in_command_prompts_argv() {
+        let cmd = profile("cmd", &["cmd.exe"], ShellFamily::Cmd);
+        let line = r#""C:\A (B) & c\claude.exe" --resume abc-1"#;
+        assert_eq!(
+            line_argv(&cmd, line.into()),
+            ["cmd.exe", "/k", "@", r"C:\A (B) & c\claude.exe", "--resume", "abc-1"]
+        );
+        let inner = r"%SystemRoot%\System32\cmd.exe";
+        assert_eq!(
+            line_argv_with_end(&cmd, line.into(), "0f3a"),
+            [
+                "cmd.exe",
+                "/k",
+                inner,
+                "/d",
+                "/c",
+                "@",
+                r"C:\A (B) & c\claude.exe",
+                "--resume",
+                "abc-1",
+                "&",
+                inner,
+                "/d",
+                "/k",
+                "prompt",
+                r"$E]633;P;MarshellEnd=0f3a$E\$E[A<nul"
+            ]
+        );
     }
 
     #[test]
@@ -2375,18 +2467,28 @@ mod tests {
             r"C:\A B\claude.cmd",
             "C:/tools/claude.CMD",
             r"\\s\share\x.bat",
+            // Not a program's ending: Windows opens the file with the program its ending names.
+            r"C:\tools\my-agent.py",
         ] {
-            assert!(runs_in_cmd(Path::new(file)), "{file}");
+            assert_eq!(cmd_cant_run(Path::new(file)), None, "{file}");
         }
+        assert_eq!(
+            cmd_cant_run(Path::new(r"C:\tools\claude")).as_deref(),
+            Some(r"C:\tools\claude, and Command Prompt doesn't run a file with no ending such as .exe or .cmd")
+        );
         for file in [
-            r"C:\tools\claude",
             r"tools\claude.exe",
             r".\claude.cmd",
             r"\claude.exe",
             "C:claude.exe",
             "claude",
         ] {
-            assert!(!runs_in_cmd(Path::new(file)), "{file}");
+            assert_eq!(
+                cmd_cant_run(Path::new(file)),
+                Some(format!(
+                    "{file}, through a relative folder on PATH, and Command Prompt starts a harness by its full path"
+                ))
+            );
         }
     }
 
@@ -2710,8 +2812,11 @@ mod tests {
             )
             .unwrap();
             // The shell's own wrapper is all the argv adds to the line.
-            assert!(argv.iter().any(|a| a.starts_with(&line)), "{line:?} not in {argv:?}");
+            assert_eq!(argv, line_argv(&p, line.clone()));
             assert!(line.contains("--resume abc-1 --permission-mode plan"), "{line}");
+            if family == ShellFamily::Cmd {
+                assert!(line.starts_with(r#""C:\Program Files\claude.exe" --resume"#), "{line}");
+            }
         }
         let ps = profile("pwsh", &["pwsh.exe"], ShellFamily::PowerShell);
         // No target: a new conversation, with the mode's flags.
@@ -3241,7 +3346,7 @@ mod tests {
         let cmd = profile("cmd", &["cmd.exe"], ShellFamily::Cmd);
         assert_eq!(
             launch(&cmd, &[]).unwrap(),
-            ["cmd.exe", "/k", r"C:\Users\Home^ Office\tools\my^ agent.exe"]
+            ["cmd.exe", "/k", "@", r"C:\Users\Home Office\tools\my agent.exe"]
         );
         // A safe program with an argument that needs quoting is refused in cmd too.
         let err = super::launch_argv(

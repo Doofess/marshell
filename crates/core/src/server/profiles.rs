@@ -81,21 +81,22 @@ async fn windows_agents(st: &AppState, profile: &Profile) -> Result<Vec<ShellAge
         .map_err(failed)?;
     let mut agents = Vec::with_capacity(catalog.agents.len());
     for agent in catalog.agents {
-        let problem = if !agent.found {
-            Some(ShellAgentProblem::NotInstalled)
+        let (problem, note) = if !agent.found {
+            (Some(ShellAgentProblem::NotInstalled), None)
         } else if profile.family == ShellFamily::Cmd {
-            // Command Prompt starts an agent by the full path of its file, so one with no such file isn't there.
+            // Command Prompt starts an agent by the full path of its file. One that is found, but not as a file it can
+            // start, isn't there, and the note says why.
             match program_of(st, &agent.id, profile.family, &profile.env).await {
-                Ok(_) => None,
-                Err(_) => Some(ShellAgentProblem::NotInstalled),
+                Ok(_) => (None, None),
+                Err((_, why)) => (Some(ShellAgentProblem::NotInstalled), Some(why)),
             }
         } else {
-            None
+            (None, None)
         };
         agents.push(ShellAgent {
             id: agent.id,
             problem,
-            note: None,
+            note,
         });
     }
     Ok(agents)
@@ -291,6 +292,10 @@ mod tests {
                 Some(ShellAgentProblem::NotInstalled),
                 "{found}"
             );
+            // It is there, so the note says what keeps it from starting.
+            let note = cmd.agents.iter().find(|a| a.id == "claude").unwrap().note.as_deref();
+            let said = format!("Claude Code was found only as {found}, ");
+            assert!(note.is_some_and(|n| n.starts_with(&said)), "{note:?}");
             let pwsh = shell_agents(state().with_agent_path(find), "pwsh").await;
             assert_eq!(problem_of(&pwsh, "claude"), None, "{found}");
         }

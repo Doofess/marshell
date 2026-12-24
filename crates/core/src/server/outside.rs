@@ -175,7 +175,7 @@ fn open_plan(st: &AppState, info: &SessionInfo, ask: Ask) -> Result<Plan, String
         Pick::Harness { agent, resume, place } => (agent, resume, place),
         Pick::Shell(NoHarness::None) if info.agent.is_none() && info.harness.is_none() => return Err(NO_AGENT.into()),
         Pick::Shell(NoHarness::None) => return Err(OPEN_NO_HARNESS.into()),
-        Pick::Shell(NoHarness::NotInstalled(name)) => return Err(format!("{name} isn't installed or isn't on PATH.")),
+        Pick::Shell(NoHarness::NotInstalled(why)) => return Err(why + "."),
         Pick::Shell(NoHarness::Lost(name)) => {
             return Err(format!(
                 "{name} no longer has this conversation, so it can't be resumed."
@@ -315,9 +315,10 @@ fn copied_program(st: &AppState, profile: &Profile, plan: &Plan) -> Result<Strin
     }
     match find_program(st, &plan.agent, profile.family, &profile.env) {
         Ok((word, _)) => Ok(word),
-        Err((_, reason)) => Err(match reason.strip_suffix("on PATH.") {
-            Some(not_found) => format!("{not_found}on PATH, so there is no command to copy."),
-            None => reason,
+        // The one that ends in what to do ("…, then try again.") stays as it is.
+        Err((_, reason)) => Err(match reason.strip_suffix('.') {
+            Some(why) if !why.ends_with("try again") => format!("{why}, so there is no command to copy."),
+            _ => reason,
         }),
     }
 }
@@ -746,7 +747,12 @@ mod tests {
             [
                 "cmd.exe",
                 "/k",
-                r"C:\A^ B\claude.cmd --resume abc --permission-mode plan"
+                "@",
+                r"C:\A B\claude.cmd",
+                "--resume",
+                "abc",
+                "--permission-mode",
+                "plan"
             ]
         );
         let sh = run("sh").await;
