@@ -28,9 +28,12 @@ const CHEVRON_UP = "M3 7.5L6 4.5L9 7.5";
 export type ShellPanelProps = {
   /** The panel's whole height, from `shellLayout`. */
   height: number;
-  /** The folder the shell sits in: the focused session's project. */
+  /** The folder the scripted terminal plays in: the focused session's project. The header shows no folder. */
   cwd?: string;
+  /** The operating system's shell, which the scripted terminal plays. */
   shellName?: ShellName;
+  /** The running shell's profile name, for the header and its move button; "Sidebar Shell" until it is known. */
+  headerName?: string;
   /** Header only. */
   collapsed?: boolean;
   /** The panel folded itself away because the list needed the room; the user did not ask for it. */
@@ -54,20 +57,17 @@ export type ShellPanelProps = {
  * A plain command prompt in the sidebar, for the commands a person still runs by hand. It belongs to no agent: no vendor
  * stripe or accent, no prompt bar, and nothing typed here ever reaches a session. It can open as a session, and it can hide.
  */
-export function ShellPanel({ height, cwd, shellName = "PowerShell", collapsed = false, auto = false, os = "windows", setting = "follow-app", terminal, failed = false, onRetry, openDisabled = false, onToggle, onOpenAsSession }: ShellPanelProps) {
+export function ShellPanel({ height, cwd, shellName = "PowerShell", headerName = "Sidebar Shell", collapsed = false, auto = false, os = "windows", setting = "follow-app", terminal, failed = false, onRetry, openDisabled = false, onToggle, onOpenAsSession }: ShellPanelProps) {
   const keys = shortcutLabel(commandById("shell-panel").binding!, os);
   return (
     <section className="shell-panel" aria-label="Sidebar Shell" style={{ blockSize: height }} data-collapsed={collapsed || undefined} data-auto={(collapsed && auto) || undefined}>
       <header className="shell-panel__header">
         <span className="shell-panel__icon">{icon(PROMPT)}</span>
-        <span className="shell-panel__name">{shellName}</span>
-        {cwd && (
-          <span className="shell-panel__cwd" dir="auto">
-            {cwd}
-          </span>
-        )}
+        <span className="shell-panel__name" dir="auto">
+          {headerName}
+        </span>
         <span className="shell-panel__spacer" />
-        <button type="button" className="shell-panel__button" aria-label={`Move ${shellName} to the list`} title={`Move ${shellName} to the list`} aria-disabled={openDisabled || undefined} onClick={openDisabled ? undefined : onOpenAsSession}>
+        <button type="button" className="shell-panel__button" aria-label={`Move ${headerName} to the list`} title={`Move ${headerName} to the list`} aria-disabled={openDisabled || undefined} onClick={openDisabled ? undefined : onOpenAsSession}>
           {icon(POP_OUT)}
         </button>
         <button

@@ -200,17 +200,19 @@ describe("MainWindow: the shell panel in the sidebar", () => {
     expect(h.indexOf('role="listbox"')).toBeLessThan(h.indexOf('aria-label="Sidebar Shell"'));
     expect(h.indexOf('aria-label="Sidebar Shell"')).toBeLessThan(h.indexOf("sidebar__footer"));
   });
-  it("is plain PowerShell on Windows, in the focused session's folder", () => {
+  it("is named Sidebar Shell until its shell is known, over a PowerShell on Windows in the focused session's folder", () => {
     const sh = shellOf(html(tall));
-    expect(sh).toContain("PowerShell");
-    expect(sh).toContain(">my-app<");
+    expect(sh).toContain(">Sidebar Shell</span>");
+    expect(sh).toContain('aria-label="PowerShell terminal"');
+    expect(sh).toMatch(/data-script="[^"]*my-app/);
+    expect(sh).not.toContain(">my-app<");
   });
   it("is not an agent: its panel carries no vendor, so the window's vendor accent does not make it look like a session", () => {
     expect(shellOf(html(tall))).not.toContain("data-agent");
   });
   it("follows the selected session", () => {
     const h = html({ selectedId: "needs-permission", width: 1700, height: 900 });
-    expect(shellOf(h)).toContain(">payments<");
+    expect(shellOf(h)).toMatch(/data-script="[^"]*payments/);
   });
   it("is zsh on macOS and bash on Linux", () => {
     expect(shellOf(html({ ...tall, os: "mac" }))).toContain("zsh");
@@ -251,11 +253,13 @@ describe("MainWindow: the shell panel in the sidebar", () => {
     expect(sh).not.toContain("data-collapsed");
     expect(shellOf(html({ ...short, shell: { forceOpen: true, hidden: true } }))).toContain('data-collapsed="true"');
   });
-  it("shows the live terminal it is given, in the folder it is given", () => {
-    const sh = shellOf(html({ ...tall, shell: { terminal: <div data-testid="live" />, cwd: "elsewhere" } }));
+  it("shows the live terminal it is given, under the name it is given, with no folder", () => {
+    const sh = shellOf(html({ ...tall, shell: { terminal: <div data-testid="live" />, cwd: "elsewhere", headerName: "PowerShell 7" } }));
     expect(sh).toContain('data-testid="live"');
     expect(sh).not.toContain("scripted-terminal");
-    expect(sh).toContain(">elsewhere<");
+    expect(sh).toContain(">PowerShell 7</span>");
+    expect(sh).toContain('aria-label="Move PowerShell 7 to the list"');
+    expect(sh).not.toContain("elsewhere");
   });
   it("no shell panel in the rail or focus mode", () => {
     const live = { terminal: <div data-testid="live" /> };
@@ -266,7 +270,7 @@ describe("MainWindow: the shell panel in the sidebar", () => {
     }
   });
   it("has its own button for opening it as a session, named for the shell", () => {
-    expect(html(tall)).toContain('aria-label="Move PowerShell to the list"');
+    expect(html(tall)).toContain('aria-label="Move Sidebar Shell to the list"');
   });
 });
 

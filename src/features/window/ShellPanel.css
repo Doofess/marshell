@@ -26,13 +26,9 @@
   color: var(--text-2);
 }
 .shell-panel__name {
-  flex: none;
-  font-weight: 600;
-}
-.shell-panel__cwd {
   min-inline-size: 0;
   overflow: clip;
-  color: var(--text-2);
+  font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
