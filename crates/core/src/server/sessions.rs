@@ -1039,6 +1039,7 @@ pub(super) async fn spawn_into_map(
     // Last, so nothing replaces it: the shell's script reads it before anything else runs and clears it (#434). Only a
     // start that runs the script gets it.
     // A WSL tab's entry for `WSLENV` goes on at the spawn, after the person's own value (`SpawnNonce::wslenv`).
+    let mut line_file = crate::registry::LineFile::NoScript;
     let nonce = match run.nonce.filter(|_| run.marks).or(end_nonce) {
         Some(crate::shell::Nonce {
             value,
@@ -1052,6 +1053,9 @@ pub(super) async fn spawn_into_map(
                 .then(|| crate::paths::input_file(&st.0.home, &auth::random_hex(16)));
             if let Some(file) = &input_file {
                 hand_input_file(file, wslenv.is_some(), &mut argv, &mut env);
+                line_file = crate::registry::LineFile::Handed;
+            } else if input && !allows {
+                line_file = crate::registry::LineFile::SwitchOff;
             }
             Some(crate::pty::SpawnNonce {
                 value,
@@ -1061,6 +1065,8 @@ pub(super) async fn spawn_into_map(
         }
         None => None,
     };
+    // For the tab's Resume bar, which offers a Restart where this process never takes a typed line (#540).
+    st.0.registry.set_line_file(tab_id, generation, line_file);
     let attests = nonce.is_some();
     let registry = st.0.registry.clone();
     let exited_tab = tab_id.to_string();
@@ -2231,9 +2237,16 @@ pub(super) async fn restart_as(
         info.elevated,
     )
     .await?;
-    // Resume's Restart starts only what its bar showed (the owner's rulings 17 and 36).
+    // Resume's Restart starts only what its bar showed (the owner's rulings 17 and 36). With Allow Marshell to Input on,
+    // why the tab restarts is asked again below (#540), so only what starts is compared here.
+    let on = !info.elevated && crate::settings::allows_input(&st.0.settings.lock().unwrap());
+    let note = |shown: &marshell_protocol::api::ResumePlan| match (on, info.elevated) {
+        (true, _) => shown.note.clone(),
+        (_, true) => Some(super::resume_plan::RESTARTS_ELEVATED.into()),
+        _ => Some(super::resume_plan::RESTARTS.into()),
+    };
     if let (Some(shown), Some(agent)) = (&req.shown, info.agent.as_deref())
-        && super::resume_plan::restarted(&info, agent, &session, mode, &run).as_ref() != Ok(shown)
+        && super::resume_plan::restarted(&info, agent, &session, mode, &run, note(shown)).as_ref() != Ok(shown)
     {
         return Err(Refusal::reason(PLAN_CHANGED));
     }
@@ -2241,6 +2254,16 @@ pub(super) async fn restart_as(
     let folder = start_folder(&run, Some(info.cwd.clone()), None);
     if super::outside::in_console(st, info.agent.as_deref(), &session, &folder) {
         return Err(Refusal::reason(super::outside::OPEN_IN_TERMINAL));
+    }
+    // The Restart a lasting refusal offered (#540) goes ahead only while the bar would still offer it, for the same
+    // reason: a program the person started since, or a line the shell takes again, refuses it, and nothing is stopped.
+    if let Some(shown) = req.shown.as_ref().filter(|_| on) {
+        let now = super::typing::typed_plan_as(st, &info, Ask::IfRunning)
+            .await
+            .map_err(Refusal::reason)?;
+        if now != *shown {
+            return Err(Refusal::reason(PLAN_CHANGED));
+        }
     }
     // From here the restart goes ahead. The row takes the new mode and a new generation first, so the
     // old process's exit (which the kill below causes) no longer touches it.

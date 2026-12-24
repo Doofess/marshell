@@ -227,6 +227,9 @@ impl Checked {
             ClickFound::Gone | ClickFound::Missing => Checked::Unusable(Unusable::Gone(text.to_string())),
             ClickFound::Network => Checked::Unusable(Unusable::Network(text.to_string())),
             ClickFound::NoForm => Checked::Unusable(Unusable::NoForm(text.to_string())),
+            ClickFound::NotInstalled | ClickFound::WslSilent => {
+                Checked::Refused(super::history::folder_sentence(&found, text, "Resume"))
+            }
             ClickFound::Refused(sentence) => Checked::Refused(sentence),
         }
     }
@@ -666,19 +669,26 @@ pub(super) fn shown(
     }
 }
 
-/// What the bar says first when Resume restarts a live tab (the owner's ruling 36).
-const RESTARTS: &str = "Allow Marshell to Input is off, so Resume restarts the tab with this command.";
+/// What the bar says first when Resume restarts a live tab because Allow Marshell to Input is off (the owner's ruling
+/// 36).
+pub(super) const RESTARTS: &str = "Allow Marshell to Input is off, so Resume restarts the tab with this command.";
+
+/// Why an administrator tab's Resume restarts it, whatever "Allow Marshell to Input" says (the owner's ruling 42).
+pub(super) const RESTARTS_ELEVATED: &str =
+    "Marshell never types into an administrator tab, so Resume restarts it with this command.";
 
 /// What the bar shows for Resume's Restart of the live tab `info` (the owner's ruling 36), started as `run`: `agent`
 /// again with `session` in `mode`, in the launch directory, where a Restart starts. The bar's plan
 /// (`typing::typed_plan`) and the Restart click (`sessions::restart_as`), which compares it with what the bar showed
-/// (ruling 17), both build it here. The mode is the one the window sends with the click.
+/// (ruling 17), both build it here. The mode is the one the window sends with the click. `note` says why the tab
+/// restarts.
 pub(super) fn restarted(
     info: &SessionInfo,
     agent: &str,
     session: &Resume,
     mode: Option<marshell_protocol::api::SessionMode>,
     run: &super::sessions::Resolved,
+    note: Option<String>,
 ) -> Result<marshell_protocol::api::ResumePlan, String> {
     use marshell_protocol::api::{ResumePlan, ResumeStart};
     let command = run
@@ -694,13 +704,9 @@ pub(super) fn restarted(
         },
         directory: Some(info.cwd.clone()).filter(|cwd| !cwd.is_empty()),
         gone: None,
-        note: Some(if info.elevated { RESTARTS_ELEVATED } else { RESTARTS }.into()),
+        note,
     })
 }
-
-/// Why an administrator tab's Resume restarts it, whatever "Allow Marshell to Input" says (the owner's ruling 42).
-const RESTARTS_ELEVATED: &str =
-    "Marshell never types into an administrator tab, so Resume restarts it with this command.";
 
 /// `GET /v1/sessions/{tab}/resume-plan`: what Resume on the tab will run, for the bar to show before the click. A WSL
 /// distro is asked about a transcript's path only while it runs, as for every shown command (`Ask::IfRunning`). A live
