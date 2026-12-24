@@ -892,10 +892,16 @@ fn has_git_bash() -> bool {
     found
 }
 
-/// `powershell_after_its_harness` for the shell `id` of `integrated_shells`.
+/// `powershell_after_its_harness` for the shell `id` of `integrated_shells`, or for `own-bash`: a person's own profile
+/// that runs Git Bash's real shell, with no launcher before it.
 async fn shell_after_its_harness(id: &str, integration: bool, input: bool) -> (Fixture, String) {
     let (f, profiles) = leftover_fixture(|home| {
-        let mut profile = integrated_shells(home).into_iter().find(|p| p.id == id).unwrap();
+        let stock = if id == "own-bash" { "git-bash" } else { id };
+        let mut profile = integrated_shells(home).into_iter().find(|p| p.id == stock).unwrap();
+        if id == "own-bash" {
+            profile.id = id.into();
+            profile.command[0] = r"C:\Program Files\Git\usr\bin\bash.exe".into();
+        }
         profile.shell_integration = integration;
         // PSReadLine's history goes to the temp folder, never the developer's own.
         let roaming = home.join("AppData").join("Roaming");
@@ -922,7 +928,17 @@ async fn shell_after_its_harness(id: &str, integration: bool, input: bool) -> (F
 
 /// Asks for the tab's plan until `ok` holds of it, for up to 20 s, and gives the last answer.
 async fn bar_until(f: &Fixture, tab: &str, ok: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    bar_within(f, tab, Duration::from_secs(20), ok).await
+}
+
+/// `bar_until`, for up to `time`.
+async fn bar_within(
+    f: &Fixture,
+    tab: &str,
+    time: Duration,
+    ok: impl Fn(&serde_json::Value) -> bool,
+) -> serde_json::Value {
+    let deadline = Instant::now() + time;
     loop {
         let (_, bar) = bar_plan(f, tab).await;
         if ok(&bar) || Instant::now() > deadline {
@@ -953,34 +969,60 @@ fn restart_click(shown: &serde_json::Value) -> serde_json::Value {
 /// #540, review round 1: a program in front is the person's to end, so it wins over whatever makes Resume a Restart.
 /// While one runs the bar refuses, "Check again" too, and a click on the Restart the bar showed before it started is
 /// refused with the program still running. In a tab started before the switch was on, in Command Prompt, and in shells
-/// with no script of Marshell's, where only the process list tells.
+/// with no script of Marshell's, where only the process list tells. In a PowerShell whose PSReadLine is gone (review
+/// round 2), which marks no command and whose cmdlet starts no process, only the typing since its prompt tells.
 #[tokio::test]
 async fn a_program_in_front_is_never_killed_by_the_restart_a_lasting_refusal_offers() {
+    // Each case's Ctrl+C has to reach its program, whatever started this test run.
+    common::allow_ctrl_c_in_children();
+    const AWAY: &str = "The shell isn't at its prompt.";
+    const RUNS: &str = "A program runs in the terminal.";
+    const TYPED: &str = "You've typed in this tab since its prompt. Press Ctrl+C for a fresh prompt, then try again.";
+    // A program that isn't the tab's harness, whose own refusal comes first.
+    const PING: &str = "ping -n 60 127.0.0.1";
+    const SUBSHELL: &str = "( echo runs-$((500+40)); read -t 60 waits )";
+    // As in a PowerShell that never loaded it: the script's wrapper, which marks each command, is gone with it.
+    const NO_READLINE: &str = "Remove-Module PSReadLine -Force; Remove-Item Function:\\PSConsoleHostReadLine";
+    // The shell, whether Marshell's script loads, whether it started with the switch on, a line run before the bar is
+    // read, the line that then runs in front, and what the bar says of it.
     let mut cases = vec![
-        ("powershell", true, false, true),
-        ("powershell", true, false, false),
-        ("cmd", true, true, false),
-        ("powershell", false, true, false),
+        ("powershell", true, false, "", "Start-Sleep 60", AWAY),
+        ("powershell", true, false, "", PING, AWAY),
+        ("powershell", true, true, NO_READLINE, "Start-Sleep 60", TYPED),
+        ("powershell", true, true, NO_READLINE, PING, RUNS),
+        ("cmd", true, true, "", PING, RUNS),
+        ("powershell", false, true, "", PING, RUNS),
     ];
     if has_git_bash() {
-        cases.extend([("git-bash", true, false, true), ("git-bash", false, true, false)]);
+        cases.extend([
+            ("git-bash", true, false, "", "read -t 60 waits", AWAY),
+            ("git-bash", false, true, "", PING, RUNS),
+            ("own-bash", false, true, "", PING, RUNS),
+            // A subshell of the person's is a bash too, one step below the shell at the prompt.
+            ("own-bash", false, true, "", SUBSHELL, RUNS),
+        ]);
     }
-    for (id, integration, input, builtin) in cases {
-        let case = format!("{id}, integration {integration}, input {input}, builtin {builtin}");
+    for (id, integration, input, first, line, said) in cases {
+        let case = format!("{id}, integration {integration}, input {input}, {first:?}, {line:?}");
         let (f, tab) = shell_after_its_harness(id, integration, input).await;
         f.state.typist_for_tests().set_allow_input(true).unwrap();
+        if !first.is_empty() {
+            run_line(&f, &tab, first).await;
+        }
         let bar = bar_until(&f, &tab, |bar| bar["start"]["kind"] == "harness").await;
         assert_eq!(bar["start"]["kind"], "harness", "{case}: {bar}");
-        let line = match (id, builtin) {
-            // No process of its own: only the shell's marks tell.
-            ("powershell", true) => "Start-Sleep 60",
-            ("git-bash", true) => "read -t 60 waits",
-            // A program that isn't the tab's harness, whose own refusal comes first.
-            _ => "ping -n 60 127.0.0.1",
-        };
         let session = f.state.session(&tab).unwrap();
         session.write_input(format!("{line}\r").into_bytes());
-        let busy = bar_until(&f, &tab, |bar| bar["reason"].is_string()).await;
+        // Until the program itself runs: a shell without Marshell's script may still be running its profile's own
+        // programs, which the bar says too, with the line only typed ahead. A builtin shows nothing, and the marks tell.
+        let shows = match line {
+            PING => "TTL=",
+            SUBSHELL => "runs-540",
+            _ => "",
+        };
+        let started = wait_until(&f.state, &tab, |st, tab| screen(st, tab).contains(shows)).await;
+        assert!(started, "{case}: {}", screen(&f.state, &tab));
+        let busy = bar_until(&f, &tab, |bar| bar["reason"] == said).await;
         let recheck = f
             .app
             .clone()
@@ -992,16 +1034,18 @@ async fn a_program_in_front_is_never_killed_by_the_restart_a_lasting_refusal_off
         let (clicked, answer) = restart_with(&f, &tab, restart_click(&bar)).await;
         let after = f.state.registry().generation(&tab);
         let alive = !session.has_exited();
-        // Ended by the person, the same Restart is offered again.
-        session.write_input(b"\x03".to_vec());
-        let idle = bar_until(&f, &tab, |now| now == &bar).await;
+        // Ended by the person, the same Restart is offered again. They press Ctrl+C again if the first one came too soon
+        // to reach a builtin, which nothing shows has started.
+        let mut idle = serde_json::Value::Null;
+        for _ in 0..3 {
+            session.write_input(b"\x03".to_vec());
+            idle = bar_within(&f, &tab, Duration::from_secs(6), |now| now == &bar).await;
+            if idle == bar {
+                break;
+            }
+        }
         let text = screen(&f.state, &tab);
         stop(&f.state, &tab);
-        let said = if integration && id != "cmd" {
-            "The shell isn't at its prompt."
-        } else {
-            "A program runs in the terminal."
-        };
         assert_eq!(busy["reason"], said, "{case}: {busy} {text}");
         assert_eq!(recheck, (StatusCode::CONFLICT, busy.clone()), "{case}");
         assert_eq!(clicked, StatusCode::CONFLICT, "{case}: {answer}");

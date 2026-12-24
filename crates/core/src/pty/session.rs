@@ -1063,9 +1063,24 @@ impl Session {
         }
     }
 
-    /// The shell's prompt as the guarded write (`type_at_prompt`) would read it now, for a plan that types nothing (#540).
-    pub fn prompt_reading(&self) -> PromptReading {
-        self.reading(&self.command.lock().unwrap())
+    /// The shell's prompt as the guarded write (`type_at_prompt`) would read it now, for a plan that types nothing (#540),
+    /// with what that write would refuse of an attested prompt that a new one clears: Marshell's own line there, or
+    /// typing since. In any other tab no prompt clears the typing noted, so it says nothing there; nor was the shell's
+    /// own start pinned, so it is looked for now. Blocking then: it reads the process list, under no lock.
+    pub fn prompt_reading(&self) -> (PromptReading, Option<InputRefusal>) {
+        let (mut reading, refused, attested) = {
+            let track = self.command.lock().unwrap();
+            let refused = match track.input_spent {
+                Some((at, why)) if at == track.epoch => Some(InputRefusal::Spent(why)),
+                _ => (track.attested && self.typed_since_prompt.load(Ordering::SeqCst))
+                    .then_some(InputRefusal::TypedSince),
+            };
+            (self.reading(&track), refused, track.attested)
+        };
+        if !attested {
+            reading.own_start = self.find_own_start();
+        }
+        (reading, refused)
     }
 
     /// Why the shell's latest attested prompt said Marshell's input keys aren't there (`Osc133Scanner::input_refused`),

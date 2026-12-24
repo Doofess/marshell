@@ -533,67 +533,131 @@ fn check_programs(
     Ok(())
 }
 
-/// Refuses the Restart a lasting refusal offers while Marshell can see anything run in front of the tab's shell (#540),
-/// which that Restart would kill: the person can end it, so it wins over what lasts. `reading` and `attests` are the
-/// shell's own marks; `runs` is what the row shows, for a shell that attests none. Command Prompt and a shell without
-/// Marshell's script are told by `tree` alone. It is `check_shell` without what it needs only to type.
-fn check_restart(
-    reading: &PromptReading,
+/// What a tab's marks say to `check_restart`.
+struct Marks {
+    reading: PromptReading,
+    /// Whether the shell attests its marks: `reading.at_prompt` is false for any other shell, whatever it does.
     attests: bool,
+    /// Whether the row shows a command, for a shell that attests no mark.
     runs: bool,
-    tree: Option<&Tree>,
-    interactive_ssh: &dyn Fn(&Process) -> Option<bool>,
-) -> Result<(), Refusal> {
+    /// What the write would refuse of the prompt itself (`Session::prompt_reading`).
+    refused: Option<Refusal>,
+}
+
+/// What `check_restart` asks of a process.
+struct Asks<'a> {
+    /// Its program file.
+    image: &'a dyn Fn(u32) -> Option<PathBuf>,
+    /// The words of its command line.
+    argv: &'a dyn Fn(u32) -> Option<Vec<String>>,
+    /// As `check_shell` asks it.
+    interactive_ssh: &'a dyn Fn(&Process) -> Option<bool>,
+}
+
+/// Refuses the Restart a lasting refusal offers while Marshell can see anything run in front of the tab's shell (#540),
+/// which that Restart would kill: the person can end it, so it wins over what lasts. It is `check_shell` and the
+/// session's own checks (`Session::type_at_prompt`) without what they need only to type, so it is never weaker than
+/// they are. Command Prompt and a shell without Marshell's script are told by the row and `tree`.
+fn check_restart(marks: &Marks, tree: Option<&Tree>, asks: &Asks) -> Result<(), Refusal> {
+    let reading = &marks.reading;
     if reading.exited {
         return Err(Refusal::Ended);
     }
     if reading.frozen {
         return Err(Refusal::Paused);
     }
-    let away = if attests { !reading.at_prompt } else { runs };
+    let away = if marks.attests { !reading.at_prompt } else { marks.runs };
     if away {
         return Err(Refusal::NotAtPrompt);
     }
     let Some(tree) = tree else {
         return Err(Refusal::Unreadable);
     };
-    // Windows sees none of the distro's programs, and WSL's own processes there aren't the person's: `wsl.exe` may start
-    // another `wsl.exe` and a `wslhost.exe`, each with a console host. Counted, they would leave a WSL tab with neither a
-    // line nor a Restart.
     if reading.wsl {
-        let theirs = |p: &Process| !matches!(p.program.as_str(), "wsl" | "wslhost" | "wslrelay" | "conhost");
-        return if tree.processes.iter().any(theirs) {
-            Err(Refusal::Started)
-        } else {
-            Ok(())
-        };
+        // Windows sees none of the distro's programs, but those the distro started here (`interop`). WSL's own start is
+        // let pass: counted, it would leave an idle WSL tab with neither a line nor a Restart.
+        check_programs(tree, &|p| is_wsl_start(p, tree, asks.image), &|_| Some(false))?;
+    } else {
+        let left = |p: &Process| !marks.attests && is_left_by_line(p, tree, reading.own_start, asks);
+        let own = |p: &Process| is_own_start(p, tree, reading.own_start) || left(p);
+        check_programs(tree, &own, asks.interactive_ssh)?;
     }
-    let own = |p: &Process| is_own_start(p, tree, reading.own_start) || (!attests && is_bash_start(p, tree));
-    check_programs(tree, &own, interactive_ssh)
+    // Last, as in the write. A shell that marks no command start (PowerShell without PSReadLine) stays at its attested
+    // prompt while a command runs, and one that starts no process (`Copy-Item`) shows only as typing since that prompt.
+    marks.refused.clone().map_or(Ok(()), Err)
 }
 
-/// Whether `process` is one of the shells Git Bash's launcher runs below itself, in a tab whose shell attests nothing, so
-/// none was pinned (`OwnStart`): `bash` under `bash`, each the only child of the one before, no deeper than a launched
-/// harness's line leaves them (`OwnStart::leftover`).
-fn is_bash_start(process: &Process, tree: &Tree) -> bool {
-    if tree.root_program != "bash" {
+/// The program file of process `pid`, for comparing: with backslashes and in lower case.
+fn file_of(pid: u32, image: &dyn Fn(u32) -> Option<PathBuf>) -> Option<String> {
+    Some(image(pid)?.to_string_lossy().replace('/', "\\").to_lowercase())
+}
+
+/// Whether `process` is WSL's own start in a WSL tab's tree, by its program file and its place: the installed `wsl.exe`
+/// that Windows's own starts, the `wslhost.exe` beside it that it starts for the Windows programs its shell runs, or the
+/// console host of one of those. A `wsl.exe` run from the distro's prompt is never the tab's direct child, so it isn't.
+fn is_wsl_start(process: &Process, tree: &Tree, image: &dyn Fn(u32) -> Option<PathBuf>) -> bool {
+    let windows_own = |file: &str| file.ends_with(r"\system32\wsl.exe");
+    let Some(root) = file_of(tree.root, image) else {
+        return false;
+    };
+    // The one that runs the shell: the installed one, or the tab's own where that is all there is.
+    let installed = tree
+        .processes
+        .iter()
+        .filter(|p| windows_own(&root) && p.parent == tree.root && p.program == "wsl")
+        .find_map(|p| Some((p.pid, file_of(p.pid, image).filter(|file| !windows_own(file))?)));
+    let (shell, file) = installed.unwrap_or((tree.root, root));
+    let Some(folder) = file.strip_suffix("wsl.exe") else {
+        return false;
+    };
+    // The WSL that comes with Windows keeps its host in a folder of its own.
+    let host = format!("{folder}{}wslhost.exe", if windows_own(&file) { r"lxss\" } else { "" });
+    let is_host = |p: &Process| p.parent == shell && file_of(p.pid, image).as_ref() == Some(&host);
+    let hosts_console = || {
+        let parent = process.parent;
+        let of_wsl =
+            parent == tree.root || parent == shell || tree.processes.iter().any(|p| p.pid == parent && is_host(p));
+        of_wsl && file_of(process.pid, image).is_some_and(|file| file.ends_with(r"\system32\conhost.exe"))
+    };
+    process.pid == shell || is_host(process) || hosts_console()
+}
+
+/// Whether `process` is a shell the launched harness's line `exec`ed when the harness ended (`detect::line_argv`), in a
+/// bash tab without Marshell's script, whose shell pins no `OwnStart::leftover`. Cygwin's `exec` keeps the shell that ran
+/// the line (`own`, or the tab's own where Git Bash's launcher started none) waiting above it: either the same program
+/// file again, or the launcher and the shell that starts, each the only child of the one before. A script or a subshell
+/// at the prompt is one step deeper.
+fn is_left_by_line(process: &Process, tree: &Tree, own: Option<OwnStart>, asks: &Asks) -> bool {
+    let file = |pid: u32| file_of(pid, asks.image);
+    let line = own.map_or(tree.root, |own| own.pid);
+    if tree.root_program != "bash" || !(asks.argv)(line).is_some_and(|argv| runs_a_line(&argv)) {
         return false;
     }
-    let mut parent = tree.root;
-    for _ in 0..3 {
+    let only_child = |parent: u32| {
         let mut children = tree.processes.iter().filter(|p| p.parent == parent);
-        let (Some(child), None) = (children.next(), children.next()) else {
-            return false;
-        };
-        if child.program != "bash" {
-            return false;
-        }
-        if child.pid == process.pid {
-            return true;
-        }
-        parent = child.pid;
+        children.next().filter(|_| children.next().is_none())
+    };
+    let Some(first) = only_child(line) else {
+        return false;
+    };
+    let (Some(root), Some(shell), Some(left)) = (file(tree.root), file(line), file(first.pid)) else {
+        return false;
+    };
+    if left == shell {
+        return process.pid == first.pid;
     }
-    false
+    left == root
+        && (process.pid == first.pid
+            || only_child(first.pid).is_some_and(|p| p.pid == process.pid && file(p.pid) == Some(shell)))
+}
+
+/// Whether bash's words `argv` run a `-c` line after only its login and interactive flags, as a launched harness's do.
+fn runs_a_line(argv: &[String]) -> bool {
+    let mut flags = argv
+        .iter()
+        .skip(1)
+        .skip_while(|word| matches!(word.as_str(), "-l" | "--login" | "-i"));
+    flags.next().is_some_and(|word| word == "-c")
 }
 
 /// Whether `process` is an `ssh` (`is_ssh` names its program), or a `wsl.exe` that runs one, that opens a remote shell
@@ -750,10 +814,22 @@ fn nothing_in_front(st: &AppState, info: &SessionInfo) -> Result<(), Refusal> {
     };
     let runs = row.is_some_and(|row| row.command == marshell_protocol::api::CommandState::Running);
     let is_ssh = |name: &str| name == st.0.ssh_program;
-    let (attests, reading) = (session.shell_state().is_some(), session.prompt_reading());
-    check_restart(&reading, attests, runs, tree_of(&session).as_ref(), &|p| {
-        interactive_ssh(p, &is_ssh, &crate::pty::process_argv)
-    })
+    // The marks after the processes: a line typed as those are read shows in the marks.
+    let tree = tree_of(&session);
+    let attests = session.shell_state().is_some();
+    let (reading, refused) = session.prompt_reading();
+    let marks = Marks {
+        reading,
+        attests,
+        runs,
+        refused: refused.map(Refusal::from_input),
+    };
+    let asks = Asks {
+        image: &crate::pty::image_path,
+        argv: &crate::pty::process_argv,
+        interactive_ssh: &|p| interactive_ssh(p, &is_ssh, &crate::pty::process_argv),
+    };
+    check_restart(&marks, tree.as_ref(), &asks)
 }
 
 /// What a Resume click keeps of `refusal` for the tab's next bar (#540), with `program` the shell's own program file.
@@ -2481,16 +2557,6 @@ mod tests {
             root_program: root.into(),
             ..shell_of(processes)
         };
-        let below = |pid: u32, parent: u32, program: &str| Process {
-            pid,
-            parent,
-            program: program.into(),
-            started: Some(SystemTime::UNIX_EPOCH),
-        };
-        let wsl = |at_prompt: bool| PromptReading {
-            wsl: true,
-            ..reading(at_prompt)
-        };
         let node = below(20, ROOT, "node");
         for (reading, attests, runs, tree, want) in [
             // At its prompt, or never saying where it is, with nothing running.
@@ -2521,45 +2587,6 @@ mod tests {
                 of("cmd", std::slice::from_ref(&node)),
                 Err(Refusal::Started),
             ),
-            // WSL's own processes aren't the person's; a Windows program the distro started is.
-            (wsl(true), ATTESTS, false, of("wsl", &[]), Ok(())),
-            (
-                wsl(true),
-                ATTESTS,
-                false,
-                of(
-                    "wsl",
-                    &[
-                        below(20, ROOT, "wsl"),
-                        below(21, 20, "wslhost"),
-                        below(22, 21, "conhost"),
-                    ],
-                ),
-                Ok(()),
-            ),
-            (wsl(false), ATTESTS, false, of("wsl", &[]), Err(Refusal::NotAtPrompt)),
-            (
-                wsl(true),
-                ATTESTS,
-                false,
-                of("wsl", &[below(20, ROOT, "wsl"), below(21, 20, "notepad")]),
-                Err(Refusal::Started),
-            ),
-            // Git Bash's own shells, where none was pinned, and what runs under them.
-            (
-                reading(false),
-                PLAIN,
-                false,
-                of("bash", &[below(20, ROOT, "bash"), below(21, 20, "bash")]),
-                Ok(()),
-            ),
-            (
-                reading(false),
-                PLAIN,
-                false,
-                of("bash", &[below(20, ROOT, "bash"), below(21, 20, "node")]),
-                Err(Refusal::Started),
-            ),
             // A `cmd` typed into Command Prompt is the person's.
             (
                 reading(false),
@@ -2570,33 +2597,212 @@ mod tests {
             ),
         ] {
             let case = format!(
-                "{} attests {attests} runs {runs} wsl {} {:?}",
+                "{} attests {attests} runs {runs} {:?}",
                 tree.root_program,
-                reading.wsl,
                 tree.processes.iter().map(|p| p.program.clone()).collect::<Vec<_>>()
             );
-            assert_eq!(
-                check_restart(&reading, attests, runs, Some(&tree), &no_ssh),
-                want,
-                "{case}"
-            );
+            let marks = marks(reading, attests, runs);
+            assert_eq!(check_restart(&marks, Some(&tree), &ASKS_NOTHING), want, "{case}");
         }
-        assert_eq!(
-            check_restart(&reading(true), ATTESTS, false, None, &no_ssh),
-            Err(Refusal::Unreadable)
-        );
+        let idle = marks(reading(true), ATTESTS, false);
+        assert_eq!(check_restart(&idle, None, &ASKS_NOTHING), Err(Refusal::Unreadable));
         let lost = Tree {
             others_on_console: Some(1),
             ..shell_of(&[])
         };
         assert_eq!(
-            check_restart(&reading(true), ATTESTS, false, Some(&lost), &no_ssh),
+            check_restart(&idle, Some(&lost), &ASKS_NOTHING),
             Err(Refusal::Unreadable)
         );
-        let ssh = shell_of(&[below(20, ROOT, "ssh")]);
+        let ssh = Asks {
+            interactive_ssh: &|_| Some(true),
+            ..ASKS_NOTHING
+        };
+        let tree = shell_of(&[below(20, ROOT, "ssh")]);
+        assert_eq!(check_restart(&idle, Some(&tree), &ssh), Err(Refusal::Ssh));
+    }
+
+    fn below(pid: u32, parent: u32, program: &str) -> Process {
+        Process {
+            pid,
+            parent,
+            program: program.into(),
+            started: Some(SystemTime::UNIX_EPOCH),
+        }
+    }
+
+    fn marks(reading: PromptReading, attests: bool, runs: bool) -> Marks {
+        Marks {
+            reading,
+            attests,
+            runs,
+            refused: None,
+        }
+    }
+
+    /// Nothing can be read of a process but its name, and none is an `ssh`.
+    const ASKS_NOTHING: Asks = Asks {
+        image: &|_| None,
+        argv: &|_| None,
+        interactive_ssh: &|_| Some(false),
+    };
+
+    /// `check_restart` of a tree whose processes, the shell (`ROOT`) first, are each its pid, its parent and its program
+    /// file, and where the process `line` alone runs a launched harness's `-c` line.
+    fn restart_of(
+        reading: PromptReading,
+        attests: bool,
+        line: u32,
+        others: usize,
+        files: &[(u32, u32, &str)],
+    ) -> Result<(), Refusal> {
+        let name = crate::profiles::detect::program_name;
+        let tree = Tree {
+            root: files[0].0,
+            root_program: name(files[0].2),
+            processes: files[1..]
+                .iter()
+                .map(|(pid, parent, file)| below(*pid, *parent, &name(file)))
+                .collect(),
+            others_on_console: Some(others),
+        };
+        let image = |pid: u32| files.iter().find(|f| f.0 == pid).map(|f| PathBuf::from(f.2));
+        let argv = |pid: u32| {
+            let words: &[&str] = if pid == line {
+                &["bash", "-l", "-c", "x"]
+            } else {
+                &["bash", "-l"]
+            };
+            Some(words.iter().map(|w| w.to_string()).collect())
+        };
+        let asks = Asks {
+            image: &image,
+            argv: &argv,
+            interactive_ssh: &no_ssh,
+        };
+        check_restart(&marks(reading, attests, false), Some(&tree), &asks)
+    }
+
+    /// #540, review round 2: a prompt that says nothing runs may be wrong, since a shell that marks no command start stays
+    /// at it while one runs. So the Restart waits for what the write waits for at the prompt itself: typing since, and a
+    /// line of Marshell's own.
+    #[test]
+    fn a_restart_waits_for_what_the_write_refuses_of_the_prompt_itself() {
+        for refusal in [
+            InputRefusal::TypedSince,
+            InputRefusal::Spent(Spent::Used),
+            InputRefusal::Spent(Spent::Unanswered),
+            InputRefusal::Spent(Spent::NotRun),
+        ] {
+            let refusal = Refusal::from_input(refusal);
+            assert_eq!(refusal.lasts(), None, "{refusal:?}");
+            let marks = Marks {
+                refused: Some(refusal.clone()),
+                ..marks(reading(true), ATTESTS, false)
+            };
+            assert_eq!(check_restart(&marks, Some(&shell_of(&[])), &ASKS_NOTHING), Err(refusal));
+        }
+    }
+
+    /// #540, review round 2: in a WSL tab only WSL's own start is no program of the person's, told by its program files
+    /// and places: Windows's `wsl.exe`, the installed one it starts, and that one's `wslhost.exe`, with their console
+    /// hosts. The same names elsewhere are the person's, and so is whatever else is on the tab's console.
+    #[test]
+    fn a_wsl_tabs_restart_waits_for_all_but_wsls_own_start() {
+        const WINDOWS: &str = r"C:\Windows\System32\wsl.exe";
+        const INSTALLED: &str = r"C:\Program Files\WSL\wsl.exe";
+        const HOST: &str = r"C:\Program Files\WSL\wslhost.exe";
+        const CONSOLE: &str = r"C:\Windows\System32\conhost.exe";
+        let wsl = |at_prompt: bool| PromptReading {
+            wsl: true,
+            ..reading(at_prompt)
+        };
+        let idle = [(ROOT, 0, WINDOWS), (20, ROOT, INSTALLED), (21, 20, HOST)];
+        let with = |more: &[(u32, u32, &'static str)]| [&idle[..], more].concat();
+        for (files, want) in [
+            (vec![(ROOT, 0, WINDOWS)], Ok(())),
+            (idle.to_vec(), Ok(())),
+            (with(&[(22, 21, CONSOLE)]), Ok(())),
+            // A profile that names the installed one.
+            (vec![(ROOT, 0, INSTALLED), (21, ROOT, HOST)], Ok(())),
+            // The WSL that comes with Windows.
+            (
+                vec![(ROOT, 0, WINDOWS), (21, ROOT, r"C:\Windows\System32\lxss\wslhost.exe")],
+                Ok(()),
+            ),
+            // `wsl.exe --export` left running from the distro's prompt, and the installed one it starts.
+            (with(&[(23, 20, WINDOWS), (24, 23, INSTALLED)]), Err(Refusal::Started)),
+            (with(&[(23, 21, WINDOWS)]), Err(Refusal::Started)),
+            (with(&[(23, 20, INSTALLED)]), Err(Refusal::Started)),
+            // Any other program, and one with WSL's own name from elsewhere.
+            (
+                with(&[(23, 20, r"C:\Windows\System32\notepad.exe")]),
+                Err(Refusal::Started),
+            ),
+            (
+                vec![(ROOT, 0, WINDOWS), (20, ROOT, INSTALLED), (21, 20, r"C:\x\wslhost.exe")],
+                Err(Refusal::Started),
+            ),
+        ] {
+            assert_eq!(restart_of(wsl(true), ATTESTS, 0, 0, &files), want, "{files:?}");
+        }
+        // An interop program whose parent has ended is still on the tab's console.
+        assert_eq!(restart_of(wsl(true), ATTESTS, 0, 1, &idle), Err(Refusal::Unreadable));
+        assert_eq!(restart_of(wsl(false), ATTESTS, 0, 0, &idle), Err(Refusal::NotAtPrompt));
+    }
+
+    /// #540, review round 2: without Marshell's script nothing pins a bash tab's own shells, so their program files and
+    /// places tell them: the shell Git Bash's launcher starts, and the one the launched harness's line then `exec`s. The
+    /// trees are as read of Git for Windows on Windows 11. A script or a subshell of the person's is one step deeper.
+    #[test]
+    fn a_bash_tabs_restart_waits_for_all_but_the_shells_its_line_left() {
+        const LAUNCHER: &str = r"C:\Program Files\Git\bin\bash.exe";
+        const REAL: &str = r"C:\Program Files\Git\usr\bin\bash.exe";
+        let launched = PromptReading {
+            own_start: Some(OwnStart {
+                pid: 20,
+                started: SystemTime::UNIX_EPOCH,
+                leftover: None,
+            }),
+            ..reading(false)
+        };
+        let stock = [
+            (ROOT, 0, LAUNCHER),
+            (20, ROOT, REAL),
+            (21, 20, LAUNCHER),
+            (22, 21, REAL),
+        ];
+        let by_shell_variable = [(ROOT, 0, LAUNCHER), (20, ROOT, REAL), (21, 20, REAL)];
+        let own = [(ROOT, 0, REAL), (20, ROOT, REAL)];
+        for (reading, line, files) in [
+            (launched, 20, &stock[..]),
+            (launched, 20, &by_shell_variable[..]),
+            (reading(false), ROOT, &own[..]),
+        ] {
+            assert_eq!(restart_of(reading, PLAIN, line, 0, files), Ok(()), "{files:?}");
+            let deepest = files[files.len() - 1].0;
+            for program in [REAL, LAUNCHER, r"C:\Windows\System32\PING.EXE"] {
+                let busy = [files, &[(30, deepest, program)]].concat();
+                assert_eq!(
+                    restart_of(reading, PLAIN, line, 0, &busy),
+                    Err(Refusal::Started),
+                    "{busy:?}"
+                );
+            }
+            // Beside the shell the line left, so neither can be told.
+            let beside = [files, &[(30, line, REAL)]].concat();
+            assert_eq!(
+                restart_of(reading, PLAIN, line, 0, &beside),
+                Err(Refusal::Started),
+                "{beside:?}"
+            );
+        }
+        // No line of Marshell's, or another bash than the tab's: the child is the person's.
+        assert_eq!(restart_of(reading(false), PLAIN, 0, 0, &own), Err(Refusal::Started));
+        let other = [(ROOT, 0, REAL), (20, ROOT, r"C:\msys64\usr\bin\bash.exe")];
         assert_eq!(
-            check_restart(&reading(true), ATTESTS, false, Some(&ssh), &|_| Some(true)),
-            Err(Refusal::Ssh)
+            restart_of(reading(false), PLAIN, ROOT, 0, &other),
+            Err(Refusal::Started)
         );
     }
 
