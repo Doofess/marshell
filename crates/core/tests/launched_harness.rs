@@ -864,14 +864,7 @@ async fn an_idle_tab_of_a_persons_own_posix_shell_offers_a_restart_whose_click_w
         let case = format!("{id}, integration {integration}, input {input}");
         let (f, tab) = shell_after_its_harness(id, integration, input).await;
         f.state.typist_for_tests().set_allow_input(true).unwrap();
-        // A shell without Marshell's script may still be running its profile's own programs, one after another: idle is
-        // the Restart a second long.
-        let since = std::cell::Cell::new(None::<Instant>);
-        let bar = bar_until(&f, &tab, |bar| {
-            since.set((bar["start"]["kind"] == "harness").then(|| since.get().unwrap_or_else(Instant::now)));
-            since.get().is_some_and(|at| at.elapsed() > Duration::from_secs(1))
-        })
-        .await;
+        let bar = idle_bar(&f, &tab).await;
         let tree = f.state.session(&tab).and_then(|s| s.shell_tree());
         let before = f.state.registry().generation(&tab);
         let (clicked, answer) = restart_with(&f, &tab, restart_click(&bar)).await;
@@ -899,7 +892,7 @@ async fn a_persons_own_bash_that_takes_no_line_after_its_harness_offers_a_restar
     for id in ["own-bash", "own-git-bash"] {
         let (f, tab) = shell_after_its_harness(id, true, true).await;
         let mut notices = f.state.typed_notices();
-        let (_, bar) = bar_plan(&f, &tab).await;
+        let bar = idle_bar(&f, &tab).await;
         let typed = f.state.typist_for_tests().resume_live(&tab, None).await;
         let (clicked, answer) = restart_with(&f, &tab, restart_click(&bar)).await;
         stop(&f.state, &tab);
@@ -917,6 +910,21 @@ async fn a_persons_own_bash_that_takes_no_line_after_its_harness_offers_a_restar
         );
         assert_eq!(clicked, StatusCode::OK, "{id}: {answer}");
     }
+}
+
+/// The bar of a tab nobody uses: the first plan, whatever it starts, that is still given a second later. Until then the
+/// shell may be running its profile's or its prompt's own programs (Git Bash's prompt runs `git`), one after another,
+/// which are programs in front.
+async fn idle_bar(f: &Fixture, tab: &str) -> serde_json::Value {
+    let seen = std::cell::RefCell::new((serde_json::Value::Null, Instant::now()));
+    bar_until(f, tab, |bar| {
+        let mut seen = seen.borrow_mut();
+        if seen.0 != *bar {
+            *seen = (bar.clone(), Instant::now());
+        }
+        !bar["start"].is_null() && seen.1.elapsed() > Duration::from_secs(1)
+    })
+    .await
 }
 
 /// Asks for the tab's plan until `ok` holds of it, for up to 20 s, and gives the last answer.
