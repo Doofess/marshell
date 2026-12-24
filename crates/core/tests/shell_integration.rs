@@ -1781,11 +1781,19 @@ fn bash_takes_the_input_file_from_the_line_after_the_nonce_on_fd_9() {
 /// (`shell::wsl_input_file_args`). No `wsl.exe` runs: a `wslpath` function stands in for the distro's, giving the path
 /// with forward slashes, and Marshell's bash script is replaced by a probe that prints both lines of fd 9 and the
 /// environment's variable. `setup` writes into the temp home. `None` where Git Bash isn't on this PC.
+///
+/// The script starts a bare `bash`, so PATH is Git's `usr\bin` alone: from PowerShell the runner's own PATH leads to
+/// `WindowsApps\bash.exe`, WSL's launcher, which starts the PC's real distro (#550). Each bash the script starts prints
+/// its own Windows program (`SAYS_ITS_PROGRAM`), and all `bashes` of them must be Git's.
 #[cfg(windows)]
-fn wsl_script_hands_over(script: impl FnOnce(&Path) -> String, setup: impl FnOnce(&Path)) -> Option<String> {
-    let bash = PathBuf::from(bash()?);
-    let sh = bash.parent()?.parent()?.join(r"usr\bin\sh.exe");
-    if !sh.exists() {
+fn wsl_script_hands_over(
+    script: impl FnOnce(&Path) -> String,
+    setup: impl FnOnce(&Path),
+    bashes: usize,
+) -> Option<String> {
+    let usr_bin = PathBuf::from(bash()?).parent()?.parent()?.join(r"usr\bin");
+    let (sh, git_bash) = (usr_bin.join("sh.exe"), usr_bin.join("bash.exe"));
+    if !sh.is_file() || !git_bash.is_file() {
         return None;
     }
     let home = tempfile::tempdir().unwrap();
@@ -1793,8 +1801,11 @@ fn wsl_script_hands_over(script: impl FnOnce(&Path) -> String, setup: impl FnOnc
     let dir = shell::install(&home.path().join(".marshell")).unwrap();
     std::fs::write(
         dir.join("marshell.bash"),
-        "IFS= read -r a <&9; IFS= read -r b <&9\n\
-         printf 'probe n=%s f=%s env=%s\\n' \"$a\" \"$b\" \"${MARSHELL_INPUT_FILE-unset}\"\nexit 0\n",
+        format!(
+            "IFS= read -r a <&9; IFS= read -r b <&9\n\
+             printf 'probe n=%s f=%s env=%s\\n' \"$a\" \"$b\" \"${{MARSHELL_INPUT_FILE-unset}}\"\n\
+             {SAYS_ITS_PROGRAM}exit 0\n"
+        ),
     )
     .unwrap();
     let stub = "wslpath() { [ \"$1\" = -u ] && printf '%s\\n' \"$2\" | tr '\\\\' /; }";
@@ -1802,20 +1813,46 @@ fn wsl_script_hands_over(script: impl FnOnce(&Path) -> String, setup: impl FnOnc
     args.extend(shell::wsl_input_file_args(Path::new(
         r"C:\Users\me\.marshell\run\input-1",
     )));
-    let mut cmd = std::process::Command::new(sh);
-    cmd.args(&args)
-        .env("HOME", home.path())
-        .env("USERPROFILE", home.path())
-        .env("HISTFILE", home.path().join(".bash_history_test"))
-        .env("SHELL", "/usr/bin/bash")
-        .env("MARSHELL_NONCE", "abc")
-        .stdin(std::process::Stdio::null());
-    for name in ["MARSHELL_SHELL_INTEGRATION", "MARSHELL_NONCE_FD", "MARSHELL_INPUT_FILE"] {
-        cmd.env_remove(name);
-    }
-    let out = cmd.output().unwrap();
-    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+    let run = |args: &[String]| {
+        let mut cmd = std::process::Command::new(&sh);
+        cmd.args(args)
+            .env("PATH", &usr_bin)
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
+            .env("HISTFILE", home.path().join(".bash_history_test"))
+            .env("SHELL", "/usr/bin/bash")
+            .env("MARSHELL_NONCE", "abc")
+            .stdin(std::process::Stdio::null());
+        for name in [
+            "MARSHELL_SHELL_INTEGRATION",
+            "MARSHELL_NONCE_FD",
+            "MARSHELL_INPUT_FILE",
+            // Git's `/etc/profile`, which the login bash runs, builds its PATH from these too.
+            "ORIGINAL_PATH",
+            "MSYS2_PATH_TYPE",
+        ] {
+            cmd.env_remove(name);
+        }
+        String::from_utf8_lossy(&cmd.output().unwrap().stdout).into_owned()
+    };
+    // Asked before the script runs, since the wrong `bash` would start the PC's real distro: `command -v` starts nothing.
+    let bare = run(&["-c".into(), "command -v bash".into()]);
+    assert_eq!(bare.trim_end(), "/usr/bin/bash", "the script's `bash` isn't Git's");
+    let out = run(&args);
+    let started: Vec<String> = out
+        .lines()
+        .filter_map(|l| l.strip_prefix("program="))
+        .map(str::to_lowercase)
+        .collect();
+    let want = git_bash.to_string_lossy().to_lowercase();
+    assert_eq!(started, vec![want; bashes], "{out}");
+    Some(out)
 }
+
+/// A line for a stand-in script: Git's bash running it prints the Windows program it is, from the runtime's own
+/// `/proc`, which no Linux has.
+#[cfg(windows)]
+const SAYS_ITS_PROGRAM: &str = "IFS= read -r program </proc/$$/winexename; printf 'program=%s\\n' \"$program\"\n";
 
 /// The owner's ruling 2 of 2026-12-11: a WSL tab's script, and a launched harness's in WSL, hand the bash they start the
 /// nonce and then the one-shot file's path as the distro sees it, both on fd 9 and never in the environment. The
@@ -1829,6 +1866,7 @@ fn wsl_hands_bash_the_input_files_path_on_fd_9_after_the_nonce() {
     let Some(tab) = wsl_script_hands_over(
         |dir| shell::integrate(&wsl, dir, &outer).unwrap().argv.pop().unwrap(),
         |_| {},
+        1,
     ) else {
         return skipped("Git Bash's sh");
     };
@@ -1846,10 +1884,12 @@ fn wsl_hands_bash_the_input_files_path_on_fd_9_after_the_nonce() {
         |home| {
             std::fs::write(
                 home.join(".bash_profile"),
-                "wslpath() { [ \"$1\" = -u ] && printf '%s\\n' \"$2\" | tr '\\\\' /; }\n",
+                format!("wslpath() {{ [ \"$1\" = -u ] && printf '%s\\n' \"$2\" | tr '\\\\' /; }}\n{SAYS_ITS_PROGRAM}"),
             )
             .unwrap()
         },
+        // The login bash that runs the line, and the one it leaves at the prompt.
+        2,
     ) else {
         return skipped("Git Bash's sh");
     };
