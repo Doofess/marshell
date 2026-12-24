@@ -138,7 +138,8 @@ pub(super) fn shell_tree(root: u32) -> Option<ShellTree> {
     let root_started = tree.get(&root).and_then(|born| system_time(*born));
     // A process whose parent has exited (`cmd /c start /b ssh box`) drops out of the tree but still reads the console.
     // One that can't be opened can't be placed, and counts as on another console: a system process would otherwise
-    // refuse every write.
+    // refuse every write. So does one that has joined no console: every GUI program would. That leaves out a program
+    // still joining this one, if the tree lost it too: it can't be told from one that joins right after this read.
     let others_on_console = console_host(root).map(|host| {
         procs
             .iter()
@@ -330,14 +331,49 @@ fn system_time(filetime: u64) -> Option<std::time::SystemTime> {
     std::time::SystemTime::UNIX_EPOCH.checked_add(span)
 }
 
+/// What Windows records of a process and its console (`console_of`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Console {
+    /// On the console this process (conhost or OpenConsole) hosts, by its pid.
+    Host(u32),
+    /// On none: started detached, or it left the one it had (`FreeConsole`).
+    Left,
+    /// It has joined none, or none yet: a GUI program, or a console program still starting.
+    NotJoined,
+}
+
+/// Reads the value of `ProcessConsoleHostProcess` (`console`): a pid, and two low bits of flags. The pid is a console
+/// host's only with bit 0 set. With it clear, the pid is the process's creator's, which may have ended and its pid gone
+/// to any process since, a tab's console host included. What bit 1 means isn't known, and it isn't read. `None` for a
+/// number too large to be a pid. Read on Windows 11 build 26300 alone, and by the sources
+/// `docs/research/2026-12-24-console-host-process.md` lists.
+fn console_of(value: usize) -> Option<Console> {
+    // Without this check an unrelated GUI program whose creator had the pid of a tab's console host counts as on that
+    // tab's console, and every guarded write there is refused (#536).
+    if value & 1 == 0 {
+        return Some(Console::NotJoined);
+    }
+    Some(match u32::try_from(value & !3).ok()? {
+        0 => Console::Left,
+        host => Console::Host(host),
+    })
+}
+
 /// The console host (conhost or OpenConsole) of the console process `pid` is attached to, by its pid: two processes on
-/// one console have the same. `None` if it is gone, cannot be opened, or has no console. Blocking.
-///
-/// `NtQueryInformationProcess` with `ProcessConsoleHostProcess` (class 49, a `ULONG_PTR` whose two low bits are flags),
-/// which needs only `PROCESS_QUERY_LIMITED_INFORMATION`. The class is not in the Windows SDK's headers nor in
-/// windows-sys: its number and meaning are System Informer's `phnt` (`ntpsapi.h`), and its
-/// `PhGetProcessConsoleHostProcessId` reads it this way. Windows 7 on.
+/// one console have the same. `None` if it is gone, cannot be opened, or is on no console (`console_of`). Blocking.
 pub(super) fn console_host(pid: u32) -> Option<u32> {
+    match console(pid)? {
+        Console::Host(host) => Some(host),
+        Console::Left | Console::NotJoined => None,
+    }
+}
+
+/// What Windows records of process `pid` and its console. `None` if it is gone or cannot be opened. Blocking.
+///
+/// `NtQueryInformationProcess` with `ProcessConsoleHostProcess` (class 49, a `ULONG_PTR`), which needs only
+/// `PROCESS_QUERY_LIMITED_INFORMATION`. The class is not in the Windows SDK's headers nor in windows-sys: its number is
+/// System Informer's `phnt` (`ntpsapi.h`). Windows 7 on.
+fn console(pid: u32) -> Option<Console> {
     use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, PROCESSINFOCLASS};
     const PROCESS_CONSOLE_HOST_PROCESS: PROCESSINFOCLASS = 49;
 
@@ -347,20 +383,37 @@ pub(super) fn console_host(pid: u32) -> Option<u32> {
         return None;
     }
     let handle = Owned(handle);
-    let mut host: usize = 0;
+    let mut value: usize = 0;
     let mut returned: u32 = 0;
-    // SAFETY: `host` is a writable `usize`, the size given; `returned` is a valid u32.
+    // SAFETY: `value` is a writable `usize`, the size given; `returned` is a valid u32.
     let status = unsafe {
         NtQueryInformationProcess(
             handle.0,
             PROCESS_CONSOLE_HOST_PROCESS,
-            (&raw mut host).cast(),
+            (&raw mut value).cast(),
             size_of::<usize>() as u32,
             &mut returned,
         )
     };
-    let host = u32::try_from(host & !3).ok()?;
-    (status >= 0 && host != 0).then_some(host)
+    if status < 0 {
+        return None;
+    }
+    console_of(value)
+}
+
+/// Whether process `pid` is on the console process `root` is on (`super::same_console`). `None` where that can't be
+/// told: either is gone or can't be opened, `pid` left its console, or `root` is on none. Blocking.
+///
+/// `Some(false)` for a `pid` that has joined no console: an `ssh` just started in another window reads so until it joins
+/// that window's, and `None` would make it the tab's for that reading (`foreground::on_tabs_console`). One still
+/// joining the tab's own reads so too, and is found by the next reading.
+pub(super) fn same_console(root: u32, pid: u32) -> Option<bool> {
+    let host = console_host(root)?;
+    match console(pid)? {
+        Console::Host(other) => Some(other == host),
+        Console::NotJoined => Some(false),
+        Console::Left => None,
+    }
 }
 
 /// The program file process `pid` runs, or `None` if it is gone or cannot be opened. Blocking.
@@ -574,6 +627,90 @@ mod tests {
         // This test's own console, if it has one, is another.
         assert_ne!(mine, own);
         assert_eq!(console_host(u32::MAX - 1), None);
+    }
+
+    /// #536: the number is a console host's only with bit 0 set. The values are the ones read on Windows 11 build 26300
+    /// (`docs/research/2026-12-24-console-host-process.md`).
+    #[test]
+    fn a_console_hosts_pid_is_told_from_a_creators() {
+        // On a console: a `cmd`, and a GUI program that attached to it, both read the pid of its conhost.
+        assert_eq!(console_of(0x9039), Some(Console::Host(36920)));
+        // Detached, or after `FreeConsole`.
+        assert_eq!(console_of(0x1), Some(Console::Left));
+        // With bit 0 clear, the creator's pid: a GUI program that never attached, a console program that had not joined,
+        // and a conhost. Never seen, but no host's pid either: nothing at all.
+        for creator in [0x996c, 0x85cc, 0x87b4, 0x87ee, 0] {
+            assert_eq!(console_of(creator), Some(Console::NotJoined), "{creator:#x}");
+        }
+        // The case found under #535: an unrelated GUI program whose creator had the pid the tab's console host has now.
+        assert_eq!(console_of(24828 | 1), Some(Console::Host(24828)));
+        assert_eq!(console_of(24828), Some(Console::NotJoined));
+        assert_eq!(console_of(24828 | 2), Some(Console::NotJoined));
+        // Bit 1 takes no part (both bits together were never seen).
+        assert_eq!(console_of(24828 | 3), Some(Console::Host(24828)));
+        // No pid is that wide, so what it says can't be told.
+        assert_eq!(console_of(0x1_0000_0001), None);
+    }
+
+    /// Starts `ping` with `flags` and ends it when dropped, on an unwind too.
+    struct Ping(std::process::Child);
+    impl Ping {
+        fn start(flags: u32) -> Ping {
+            use std::os::windows::process::CommandExt;
+            Ping(
+                std::process::Command::new("ping.exe")
+                    .args(["-n", "30", "127.0.0.1"])
+                    .creation_flags(flags)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                    .unwrap(),
+            )
+        }
+
+        /// Waits until what Windows records of it is `want`.
+        fn reaches(&self, want: impl Fn(Console) -> bool) {
+            let start = std::time::Instant::now();
+            while !console(self.0.id()).is_some_and(&want) {
+                assert!(
+                    start.elapsed() < std::time::Duration::from_secs(10),
+                    "still {:?}",
+                    console(self.0.id())
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+    }
+    impl Drop for Ping {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    /// #536: a console program that has not joined its console yet (held suspended here) has no console host, never its
+    /// creator, and a detached one has none. The first is on another console than a tab's for the `ssh` check, as before:
+    /// an `ssh` just started in another window is not the tab's while it starts.
+    #[test]
+    fn a_program_on_no_console_has_no_console_host() {
+        const CREATE_SUSPENDED: u32 = 0x4;
+        const DETACHED_PROCESS: u32 = 0x8;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let tab = Ping::start(CREATE_NO_WINDOW);
+        tab.reaches(|c| matches!(c, Console::Host(host) if host != std::process::id()));
+        let starting = Ping::start(CREATE_SUSPENDED | CREATE_NO_WINDOW);
+        assert_eq!(console_host(starting.0.id()), None);
+        assert_eq!(same_console(tab.0.id(), starting.0.id()), Some(false));
+        // Of a shell that has not joined its own, nothing can be told: the guarded write refuses.
+        assert_eq!(same_console(starting.0.id(), tab.0.id()), None);
+        let tree = shell_tree(starting.0.id()).expect("its tree");
+        assert_eq!(tree.others_on_console, None);
+
+        let detached = Ping::start(DETACHED_PROCESS);
+        detached.reaches(|c| c == Console::Left);
+        assert_eq!(console_host(detached.0.id()), None);
+        assert_eq!(same_console(tab.0.id(), detached.0.id()), None);
     }
 
     #[test]
