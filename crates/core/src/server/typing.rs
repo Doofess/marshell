@@ -2131,6 +2131,62 @@ mod tests {
         assert!(click.is_err(), "the helper starts nothing");
     }
 
+    /// #533, the owner's rulings 37 and 45 on #410: at the window's door, a Restart with neither a plan nor a mode can
+    /// only be Resume's (the mode bar always names a mode), so it is refused before anything starts and the row stays as
+    /// it was. Resume's, sent with its bar's plan, starts in Manual, and the mode bar's, with a mode and no plan, starts
+    /// in the mode it asks for. The administrator helper counts its starts and starts nothing.
+    #[tokio::test]
+    async fn the_windows_restart_needs_the_plan_the_bar_showed_unless_the_mode_bar_asks() {
+        use marshell_protocol::api::{RestartRequest, SessionMode, ShellFamily};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        for (from, mode, with_plan) in [
+            ("Resume without its plan", None, false),
+            ("Resume", Some(SessionMode::Manual), true),
+            ("Resume, its mode left out", None, true),
+            ("the mode bar", Some(SessionMode::Bypass), false),
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let work = tempfile::tempdir().unwrap();
+            let cwd = work.path().to_string_lossy().into_owned();
+            let starts = std::sync::Arc::new(AtomicUsize::new(0));
+            let counted = starts.clone();
+            let st = codex_tab(home.path(), &cwd, ShellFamily::PowerShell, true, SessionMode::Plan)
+                .with_elevated_spawner(std::sync::Arc::new(move |_, _| {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    Err(anyhow::anyhow!("this test starts no process"))
+                }));
+            let info = live(&st);
+            let plan = typed_plan(&st, &info).await.unwrap();
+            let req = RestartRequest {
+                mode,
+                cols: 80,
+                rows: 24,
+                shown: with_plan.then_some(plan),
+            };
+            let answer = st.trusted_for_tests().restart("t1", req).await.map(|_| ());
+            let row = st.registry().row("t1").unwrap();
+            let started = starts.load(Ordering::SeqCst);
+            if mode.is_none() && !with_plan {
+                assert_eq!(
+                    answer,
+                    Err(super::super::sessions::NO_PLAN.to_string()),
+                    "{from}: {started} started"
+                );
+                assert_eq!(started, 0, "{from}");
+                assert_eq!((row.state, row.mode), (info.state, info.mode), "{from}");
+                continue;
+            }
+            let expected = if with_plan {
+                SessionMode::Manual
+            } else {
+                SessionMode::Bypass
+            };
+            assert!(answer.is_err(), "{from}: the helper starts nothing");
+            assert_eq!(started, 1, "{from}: {answer:?}");
+            assert_eq!(row.mode, Some(expected), "{from}");
+        }
+    }
+
     /// The owner's ruling 42 on #410: Marshell never types into an administrator tab, so with Allow Marshell to Input
     /// on, an administrator tab's plan is a Restart in Manual, as with it off, never a typed line every click refuses.
     #[tokio::test]

@@ -32,6 +32,8 @@ const START_CREATE: &str = "Only Marshell's own window can start a terminal as a
 const START_AGAIN: &str = "This terminal runs as administrator, so only Marshell's own window can start it.";
 const PAUSE: &str = "Pause isn't available for a terminal running as administrator.";
 const NOT_ELEVATED: &str = "Not an administrator terminal.";
+const NO_PLAN: &str =
+    "Marshell's window didn't say what the Resume bar showed, so nothing was started. Check the bar and try again.";
 
 fn profile(id: &str, mode: &str) -> Profile {
     Profile {
@@ -436,7 +438,12 @@ async fn trusted_codex_start_again(action: &str) {
             st.registry()
                 .mark_exited("tc", st.registry().generation("tc").unwrap(), 0);
             if action == "resume" {
-                assert_eq!(trusted.resume("tc", 80, 24, None).await.unwrap_err(), reason);
+                // The plan a bar showed while Codex could still run: the version's refusal comes before the comparison.
+                let shown = serde_json::from_value(serde_json::json!({
+                    "start": { "kind": "harness", "harness": "codex", "command": "codex", "form": "continue_last" },
+                }))
+                .unwrap();
+                assert_eq!(trusted.resume("tc", 80, 24, Some(shown)).await.unwrap_err(), reason);
                 assert!(matches!(
                     st.registry().row("tc").unwrap().state,
                     marshell_protocol::api::SessionState::Exited { .. }
@@ -765,6 +772,77 @@ async fn trusted_restart_takes_the_bar_mode_and_refuses_an_ordinary_row() {
     st.remove_session("te").unwrap().force_kill();
 }
 
+/// What the Resume bar of `tab` shows: the plan as its route answers it, which the window sends back with the click.
+async fn bar_plan(app: &axum::Router, tab: &str) -> marshell_protocol::api::ResumePlan {
+    let (status, body) = send(app, api("GET", &format!("/v1/sessions/{tab}/resume-plan"), None)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    serde_json::from_str(&body).unwrap()
+}
+
+/// #533, the owner's rulings 37 and 45 on #410: the window's Resume must send the plan its bar showed. Without it the
+/// door refuses before anything starts, and the row stays as it was; with it, Resume starts the tab as before.
+#[cfg(windows)]
+#[tokio::test]
+async fn the_windows_resume_starts_nothing_without_the_plan_its_bar_showed() {
+    use marshell_protocol::api::{SessionMode, SessionState};
+    let home = tempfile::tempdir().unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let st = state_in(home.path())
+        .with_agent_check(|_| true)
+        .with_elevated_spawner(marked_spawner(calls.clone()));
+    let app = router(st.clone());
+    let trusted = st.trusted_for_tests();
+    elevated_agent_row(&st, "te", SessionMode::Bypass);
+    st.remove_session("te").unwrap().force_kill();
+    st.registry()
+        .mark_exited("te", st.registry().generation("te").unwrap(), 0);
+
+    let refused = trusted.resume("te", 80, 24, None).await.map(|started| started.tab_id);
+    assert_eq!(refused, Err(NO_PLAN.to_string()));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(st.live_session_count(), 0);
+    let row = st.registry().row("te").unwrap();
+    assert!(matches!(row.state, SessionState::Exited { .. }), "{:?}", row.state);
+    assert_eq!(row.mode, Some(SessionMode::Bypass));
+
+    let shown = bar_plan(&app, "te").await;
+    trusted.resume("te", 80, 24, Some(shown)).await.unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(st.session("te").unwrap().is_elevated());
+    st.remove_session("te").unwrap().force_kill();
+}
+
+/// #533, the owner's ruling 37 on #410: only the window's doors need the bar's plan. The token's routes start a tab
+/// that doesn't run as administrator without it, a Restart that names no mode either included.
+#[tokio::test]
+async fn the_token_routes_resume_and_restart_without_the_plan_a_bar_showed() {
+    use marshell_protocol::api::SessionMode;
+    let home = tempfile::tempdir().unwrap();
+    let st = state_in(home.path()).with_agent_check(|_| true);
+    let app = router(st.clone());
+    st.registry().reserve(
+        "tp",
+        Relaunch {
+            profile_id: "sleeper".into(),
+            agent: Some("claude".into()),
+            cwd: String::new(),
+            mode: Some(SessionMode::Manual),
+            name: "tp".into(),
+            preset: None,
+            elevated: false,
+        },
+    );
+    st.registry()
+        .mark_exited("tp", st.registry().generation("tp").unwrap(), 0);
+    for action in ["resume", "restart"] {
+        let size = serde_json::json!({ "cols": 80, "rows": 24 });
+        let (status, body) = send(&app, api("POST", &format!("/v1/sessions/tp/{action}"), Some(size))).await;
+        assert_eq!(status, StatusCode::OK, "{action}: {body}");
+        assert!(st.session("tp").is_some(), "{action} started nothing");
+    }
+    st.remove_session("tp").unwrap().force_kill();
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn resume_and_reopen_start_an_elevated_agent_in_manual_whatever_it_was_saved_in() {
@@ -783,7 +861,8 @@ async fn resume_and_reopen_start_an_elevated_agent_in_manual_whatever_it_was_sav
     st.registry()
         .mark_exited("te", st.registry().generation("te").unwrap(), 0);
     assert_eq!(rows(&app).await[0]["mode"], "bypass");
-    trusted.resume("te", 80, 24, None).await.unwrap();
+    let shown = bar_plan(&app, "te").await;
+    trusted.resume("te", 80, 24, Some(shown)).await.unwrap();
     assert_eq!(rows(&app).await[0]["mode"], "manual");
     st.remove_session("te").unwrap().force_kill();
 
@@ -858,11 +937,12 @@ async fn an_elevated_recognised_harness_starts_as_its_plain_command_and_resumes_
         .mark_exited("tk", st.registry().generation("tk").unwrap(), 0);
     // Marshell keeps no conversation of a recognised harness, so Resume starts the tab's shell, still elevated, and
     // the printer, given no line, prints none.
-    let (status, plan) = send(&app, api("GET", "/v1/sessions/tk/resume-plan", None)).await;
-    assert_eq!(status, StatusCode::OK, "{plan}");
-    let plan: serde_json::Value = serde_json::from_str(&plan).unwrap();
-    assert_eq!(plan["start"]["kind"], "shell", "{plan}");
-    trusted.resume("tk", 80, 24, None).await.unwrap();
+    let plan = bar_plan(&app, "tk").await;
+    assert!(
+        matches!(plan.start, marshell_protocol::api::ResumeStart::Shell { .. }),
+        "{plan:?}"
+    );
+    trusted.resume("tk", 80, 24, Some(plan)).await.unwrap();
     let resumed = st.session("tk").unwrap();
     assert!(resumed.is_elevated());
     let started = Instant::now();
@@ -1256,7 +1336,12 @@ async fn elevated_round_trips_through_layout_and_restores_ended() {
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 
     // The window's Resume starts it elevated again, through the elevated spawner. The ordinary one does not use it.
-    second.trusted_for_tests().resume("te", 80, 24, None).await.unwrap();
+    let shown = bar_plan(&app, "te").await;
+    second
+        .trusted_for_tests()
+        .resume("te", 80, 24, Some(shown))
+        .await
+        .unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert!(second.session("te").unwrap().is_elevated());
     let (status, _) = send(
@@ -1293,7 +1378,12 @@ async fn resume_of_an_elevated_tab_never_falls_back_to_a_plain_start() {
 
     let second = state_in(home.path()).with_elevated_spawner(failing_spawner(|| ElevatedError::Declined));
     let app = router(second.clone());
-    let err = second.trusted_for_tests().resume("te", 80, 24, None).await.unwrap_err();
+    let shown = bar_plan(&app, "te").await;
+    let err = second
+        .trusted_for_tests()
+        .resume("te", 80, 24, Some(shown))
+        .await
+        .unwrap_err();
     assert_eq!(err, "Administrator rights were declined. Nothing was started.");
     // Still Ended and elevated; no process of any kind.
     let listed = rows(&app).await;
