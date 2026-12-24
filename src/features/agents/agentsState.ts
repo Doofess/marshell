@@ -159,6 +159,8 @@ export function consentProps(windows: AgentSetup, flow: InstallFlow) {
   // With a preview, whether hooks.json exists is what the core read: a file with a hash before it.
   const hooksFile = s.hooks_path === undefined || !flow.preview ? undefined : files.find((f) => f.path === s.hooks_path);
   const detection: Detection = base.hooks && flow.preview ? { ...base, hooks: { path: base.hooks.path, exists: hooksFile?.before_hash !== undefined } } : base;
+  // The core previews hooks.json only when its entries change: an Antigravity repair of the status line alone changes settings.json.
+  const repaired = hooksFile?.path ?? s.settings_path;
   const chain = files.find((f) => /statusline-chain\.json$/.test(f.path));
   const unchanged = Boolean(flow.preview && alreadyDone(flow.preview));
   const installed = s.hooks !== "none" || s.approve_installed || s.chained;
@@ -175,7 +177,7 @@ export function consentProps(windows: AgentSetup, flow: InstallFlow) {
     needsTrust: s.needs_trust,
     chainPath: chain?.path,
     // A Partial install's repair changes only what is missing or wrong (the diff shows which), so it isn't the whole install's count.
-    headline: flow.preview ? (refusal(flow.preview) ?? (flow.distro !== undefined ? flow.preview.reason : done ? `Already set up. Nothing in ${s.settings_path} changes.` : unchanged ? "Nothing will change: status is off." : s.hooks === "partial" ? `Repair the hook entries Marshell added in ${s.settings_path}.` : undefined)) : flow.error ? `Marshell will not edit ${s.settings_path}, so nothing will change.` : `Checking ${s.settings_path}…`,
+    headline: flow.preview ? (refusal(flow.preview) ?? (flow.distro !== undefined ? flow.preview.reason : done ? `Already set up. Nothing in ${s.hooks_path ?? s.settings_path} changes.` : unchanged ? "Nothing will change: status is off." : s.hooks === "partial" ? `Repair the hook entries Marshell added in ${repaired}.` : undefined)) : flow.error ? `Marshell will not edit ${s.settings_path}, so nothing will change.` : `Checking ${s.settings_path}…`,
   };
   // Allow is for a preview the core can apply; `done` is the one that has nothing left to change, whose Skip becomes Done.
   const allow = Boolean(flow.preview?.can_apply) && !flow.conflict;
