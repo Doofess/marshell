@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ANNOUNCE_INTERVAL_MS } from "../../components/a11y/announce-policy";
 import type { Endpoint } from "../../generated/Endpoint";
 import type { ResumePlan } from "../../generated/ResumePlan";
 import type { SessionInfo } from "../../generated/SessionInfo";
@@ -1072,13 +1073,13 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     ["a Restart to a typed line", plan(restarts), types],
     ["one command to another", plan(types), otherLine],
     ["one folder to another", plan(restarts), elsewhere],
-  ])("does nothing for a press within a second of a change nobody asked for: %s", async (_name, first, next) => {
+  ])("does nothing for a press right after a change nobody asked for: %s", async (_name, first, next) => {
     const { actions, up, see, restart, ask } = barSetup([first, plan(next)]);
     await up();
     await see(atPrompt);
     const before = actions.getState();
     await actions.resume("a", false, true);
-    await vi.advanceTimersByTimeAsync(999);
+    await vi.advanceTimersByTimeAsync(RESUME_HOLD_MS - 1);
     await actions.resume("a", false, true);
     // From a menu or the palette too: the press is Resume's, wherever it was made.
     await actions.resume("a");
@@ -1089,6 +1090,12 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     await actions.resume("a", false, true);
     if (next.start.kind === "types") expect(ask).toHaveBeenCalledWith("type_resume", { tabId: "a", shown: next });
     else expect(restart).toHaveBeenCalledWith(endpoint, "a", "plan", { cols: 120, rows: 30 }, next);
+  });
+
+  // The announcer holds a note until its interval since the last one is over: a press before then acts on words unheard.
+  it("waits at least as long as a note can take to start, and never less than a second", () => {
+    expect(RESUME_HOLD_MS).toBeGreaterThanOrEqual(ANNOUNCE_INTERVAL_MS);
+    expect(RESUME_HOLD_MS).toBeGreaterThanOrEqual(1000);
   });
 
   it.each([

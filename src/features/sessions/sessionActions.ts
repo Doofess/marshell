@@ -1,3 +1,4 @@
+import { ANNOUNCE_INTERVAL_MS } from "../../components/a11y/announce-policy";
 import { AGENT_NAMES, isAgentId } from "../../components/AgentMark/agents";
 import { invoke } from "@tauri-apps/api/core";
 import type { CommandState } from "../../generated/CommandState";
@@ -183,9 +184,11 @@ export const RESUME_RETRY_MS: readonly number[] = [500, 1000, 2000, 4000, 8000];
 
 /**
  * How long a press on Resume is ignored after an ask nobody made has changed what it does: a press already on its way, at
- * the old button or at "Check again", must not type or restart something nobody has read.
+ * the old button or at "Check again", must not type or restart something nobody has read. Never under a second, nor under
+ * the time a note can take to start: the announcer holds one for up to its interval, and the small margin covers the
+ * redraw before it is handed over.
  */
-export const RESUME_HOLD_MS = 1000;
+export const RESUME_HOLD_MS = Math.max(1000, ANNOUNCE_INTERVAL_MS + 100);
 
 /** What a tab's Resume bar has been told, to see when it must ask again. */
 type Bar = {
