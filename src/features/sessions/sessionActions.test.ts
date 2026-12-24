@@ -1755,6 +1755,70 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     expect(actions.getState().toast).toBeNull();
   });
 
+  const notReady = "PSReadLine isn't loaded in this PowerShell.";
+
+  // The window loads again when a Resume ends, and that ask overtakes the one the refusal made.
+  it.each([
+    ["its own reload lands", false],
+    ["the window's load overtakes it", true],
+  ])("says the note a refused click turns the bar to, once, after the refusal's toast: %s", async (_name, overtaken) => {
+    const { actions, up, see, ask, resumePlan, restart, flush } = barSetup([plan(types), plan(restarts)]);
+    ask.mockRejectedValue({ kind: "not_ready", message: notReady });
+    await up();
+    const log = said(actions);
+    if (overtaken) resumePlan.mockReturnValueOnce(new Promise(() => {}));
+    await actions.resume("a", false, true);
+    if (overtaken) void actions.loadResumePlan("a");
+    await flush();
+    expect(log).toEqual([`toast: ${notReady}`, note]);
+    expect(actions.getState().toast?.text).toBe(notReady);
+    expect(actions.getState().resumeRefusals).toEqual({ a: notReady });
+    await see(atPrompt);
+    expect(log).toEqual([`toast: ${notReady}`, note]);
+    expect(restart).not.toHaveBeenCalled();
+  });
+
+  it("says no note after a refused click where the bar had it already", async () => {
+    const { actions, up, restart, flush } = barSetup([plan(restarts)]);
+    restart.mockResolvedValue({ ok: false, reason: notReady });
+    await up();
+    const log = said(actions);
+    await actions.resume("a", false, true);
+    await flush();
+    expect(log).toEqual([`toast: ${notReady}`]);
+  });
+
+  it("doesn't say a refusal again that the refused click's toast has just said", async () => {
+    const { actions, up, ask, flush } = barSetup([plan(types), refused(busy)]);
+    ask.mockRejectedValue({ kind: "started", message: busy });
+    await up();
+    const log = said(actions);
+    await actions.resume("a", false, true);
+    await flush();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(log).toEqual([`toast: ${busy}`]);
+  });
+
+  it.each([
+    ["once that reload has landed", false],
+    ["where Check again took over from it", true],
+  ])("is silent at a later load after a refused click, %s", async (_name, checkedAgain) => {
+    const { actions, up, ask, resumePlan, recheckPlan, flush } = barSetup([plan(types)]);
+    ask.mockRejectedValue({ kind: "not_ready", message: notReady });
+    await up();
+    if (checkedAgain) resumePlan.mockReturnValueOnce(new Promise(() => {}));
+    await actions.resume("a", false, true);
+    await flush();
+    if (checkedAgain) {
+      recheckPlan.mockResolvedValue(plan(types));
+      await actions.recheckResumePlan("a");
+    }
+    const log = said(actions);
+    resumePlan.mockResolvedValue(plan(restarts));
+    await actions.loadResumePlan("a");
+    expect(log).toEqual([]);
+  });
+
   it("never lets an older answer that lands last replace the newer one", async () => {
     const { actions, up, see, shown, resumePlan, flush } = barSetup([plan(types)]);
     await up();

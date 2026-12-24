@@ -209,6 +209,8 @@ type Bar = {
   retry?: ReturnType<typeof setTimeout>;
   /** The last answer the person was shown to stay (`settle`), against which a new sentence is said. */
   told?: ResumePlanAnswer;
+  /** The core refused a click, and the reload that follows hasn't landed. */
+  refused?: boolean;
   /** "Check again" is out, and whether an ask of the bar's own waits for it. */
   checking?: boolean;
   owed?: boolean;
@@ -531,8 +533,11 @@ export class SessionActions {
         this.showPlan(tabId, answer, why);
         const again = answered && !answer.ok && this.retryLater(tabId, bar);
         // The first answer to land is what the bar showed from the start, whichever ask it was: nothing has changed yet.
-        if (why === "load" || bar.told === undefined) bar.told = answer;
+        // A load says nothing either, unless a refused click brought it and it turns the bar to a Restart, whose note
+        // nothing else says. The window's own load can overtake the refusal's, so this goes by the bar.
+        if ((why === "load" && !(bar.refused && answer.ok)) || bar.told === undefined) bar.told = answer;
         else if (!again) this.settle(tabId, bar, answer, keysMove);
+        bar.refused = false;
       },
     );
   }
@@ -666,6 +671,7 @@ export class SessionActions {
       bar.hold = undefined;
       bar.tried = 0;
       bar.checking = true;
+      bar.refused = false;
     }
     this.set({ resumeRefusals: without(this.state.resumeRefusals, tabId) });
     let answered = false;
@@ -782,7 +788,10 @@ export class SessionActions {
   private refuseResume(tabId: string, sentence: string): void {
     this.set({ resumeRefusals: { ...this.state.resumeRefusals, [tabId]: sentence } });
     this.endResume(tabId, { toast: sentence });
-    if (this.state.resumePlans[tabId]) void this.loadResumePlan(tabId);
+    const bar = this.bars.get(tabId);
+    if (!bar || !this.state.resumePlans[tabId]) return;
+    bar.refused = true;
+    void this.loadResumePlan(tabId);
   }
 
   /** One change frees the tab and, when it `started`, moves the key of its terminal: the terminal mounts after the response, never before. */
