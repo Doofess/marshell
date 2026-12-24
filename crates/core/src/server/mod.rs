@@ -70,7 +70,7 @@ use axum::extract::DefaultBodyLimit;
 use axum::http::{HeaderName, HeaderValue, Method, header};
 use axum::routing::{get, patch, post, put};
 use axum::{Json, Router};
-use marshell_protocol::api::{Endpoint, Health, LayoutDoc, Platform, Profile, ProfilesDoc, Settings};
+use marshell_protocol::api::{Endpoint, Health, LayoutDoc, Platform, Profile, ProfilesDoc, Settings, ShellFamily};
 use marshell_protocol::brand;
 use std::collections::{HashMap, HashSet};
 use std::net::Ipv4Addr;
@@ -1229,6 +1229,7 @@ impl AppState {
             read_tab_path: self.0.tab_path,
             tab_path: std::sync::OnceLock::new(),
             local_app_data: self.0.local_app_data.clone(),
+            by_path: false,
         }
     }
     /// Replaces the PATH sessions are looked up on. Call it before the state is cloned.
@@ -1774,9 +1775,19 @@ pub(crate) struct AgentFinder {
     tab_path: std::sync::OnceLock<Option<std::ffi::OsString>>,
     /// The `%LOCALAPPDATA%` a test named.
     local_app_data: Option<PathBuf>,
+    /// Only files Command Prompt runs by their full path (`for_shell`).
+    by_path: bool,
 }
 
 impl AgentFinder {
+    /// The finder for a tab of a shell of `family`. Command Prompt starts a harness by the full path of its file, so
+    /// there only a file it runs that way is found: one in a relative folder of the PATH, or with no ending, is passed
+    /// over for the next (`passed_over`).
+    pub(crate) fn for_shell(mut self, family: ShellFamily) -> Self {
+        self.by_path = family == ShellFamily::Cmd;
+        self
+    }
+
     fn path_in_use(&self) -> Option<&std::ffi::OsStr> {
         self.profile_path
             .as_deref()
@@ -1785,14 +1796,20 @@ impl AgentFinder {
 
     /// The file `command` runs from.
     pub(crate) fn path_of(&self, command: &str) -> Option<PathBuf> {
-        match self.path_of {
-            Some(swap) => swap(command),
-            None => crate::profiles::detect::command_path_in(self.path_in_use()?, command),
-        }
+        self.paths_of(command).into_iter().next()
     }
 
     /// Every file `command` runs from, in PATH order. A test's swap gives its one answer.
     fn paths_of(&self, command: &str) -> Vec<PathBuf> {
+        let mut paths = self.files_of(command);
+        if self.by_path {
+            paths.retain(|file| crate::profiles::detect::cmd_cant_run(file).is_none());
+        }
+        paths
+    }
+
+    /// `paths_of`, with the files Command Prompt passes over.
+    fn files_of(&self, command: &str) -> Vec<PathBuf> {
         match self.path_of {
             Some(swap) => swap(command).into_iter().collect(),
             None => self
@@ -1800,6 +1817,19 @@ impl AgentFinder {
                 .map(|path| crate::profiles::detect::command_paths_in(path, command))
                 .unwrap_or_default(),
         }
+    }
+
+    /// Where no command of `commands` was found for Command Prompt: the first file it passed over and why, to follow
+    /// "{name} was found only as ". None when there is no such file, and for any other shell, which passes over none.
+    pub(crate) fn passed_over(&self, commands: &[&str]) -> Option<String> {
+        // A test's `on_path` answers for the PATH, so no file of this machine is named.
+        if !self.by_path || self.on_path.is_some() {
+            return None;
+        }
+        commands
+            .iter()
+            .flat_map(|command| self.files_of(command))
+            .find_map(|file| crate::profiles::detect::cmd_cant_run(&file))
     }
 
     /// A recognised harness's own install files, under the `%LOCALAPPDATA%` a test named, else the environment's. None
@@ -1839,9 +1869,9 @@ impl AgentFinder {
 
     /// What a found manifest agent starts by: its bare command when that runs the file found, else the file's path.
     /// A harness found past a rejected folder (VS Code's Copilot launcher) or in its own install folder starts by its
-    /// path, since the bare command would run something else or nothing.
+    /// path, since the bare command would run something else or nothing. In Command Prompt it is always the file's path.
     pub(crate) fn launch_word(&self, found: &crate::agents::identify::Found) -> String {
-        if self.path_of(&found.command).as_deref() == Some(found.path.as_path()) {
+        if !self.by_path && self.path_of(&found.command).as_deref() == Some(found.path.as_path()) {
             found.command.clone()
         } else {
             found.path.to_string_lossy().into_owned()
@@ -1852,9 +1882,12 @@ impl AgentFinder {
     pub(crate) fn on_path(&self, command: &str) -> bool {
         match self.on_path {
             Some(swap) => swap(command),
-            None => self
-                .path_in_use()
-                .is_some_and(|path| crate::profiles::detect::command_path_in(path, command).is_some()),
+            // Not `path_of`, whose test swap never answered here.
+            None => self.path_in_use().is_some_and(|path| {
+                crate::profiles::detect::command_paths_in(path, command)
+                    .iter()
+                    .any(|file| !self.by_path || crate::profiles::detect::cmd_cant_run(file).is_none())
+            }),
         }
     }
 }

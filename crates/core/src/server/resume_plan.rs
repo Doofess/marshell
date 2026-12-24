@@ -392,7 +392,10 @@ fn filed_under(st: &AppState, info: &SessionInfo, agent: &str) -> Option<&'stati
     let word = match &profile {
         Some(p) if p.family == ShellFamily::Wsl => m.commands.first()?.clone(),
         _ => {
-            let finder = st.agent_finder(profile.as_ref().map_or(&[][..], |p| &p.env));
+            let finder = match &profile {
+                Some(p) => st.agent_finder(&p.env).for_shell(p.family),
+                None => st.agent_finder(&[]),
+            };
             let versions = st.0.agent_versions.clone();
             let found = finder.find(&m, &|p| versions.get(p)).ok()?;
             finder.launch_word(&found)
@@ -417,22 +420,22 @@ pub(super) fn conversation_folder(st: &AppState, info: &SessionInfo, agent: &str
         .filter(|cwd| !cwd.is_empty())
 }
 
-/// Whether the supported harness `agent` runs on the tab's profile, as `sessions::check_agent_installed` asks it: its
-/// command is on the profile's PATH. A WSL distro has its own PATH, which isn't searched. Blocking: it touches the disk.
-fn installed(st: &AppState, info: &SessionInfo, agent: &str) -> bool {
-    let Some(command) = crate::profiles::detect::agent_command(agent) else {
-        return true;
-    };
+/// Why the supported harness `agent` doesn't run on the tab's profile (`sessions::off_path`), as
+/// `sessions::check_agent_installed` asks it: its command isn't on the profile's PATH. None when it is. A WSL distro has
+/// its own PATH, which isn't searched. Blocking: it touches the disk.
+fn not_installed(st: &AppState, info: &SessionInfo, agent: &str) -> Option<String> {
+    let command = crate::profiles::detect::agent_command(agent)?;
     let profile = st
         .profiles_snapshot()
         .profiles
         .into_iter()
         .find(|p| p.id == info.profile_id);
-    match profile {
-        Some(p) if p.family == ShellFamily::Wsl => true,
-        Some(p) => st.agent_finder(&p.env).on_path(command),
-        None => st.agent_finder(&[]).on_path(command),
-    }
+    let finder = match profile {
+        Some(p) if p.family == ShellFamily::Wsl => return None,
+        Some(p) => st.agent_finder(&p.env).for_shell(p.family),
+        None => st.agent_finder(&[]),
+    };
+    (!finder.on_path(command)).then(|| super::sessions::off_path(&finder, agent, command))
 }
 
 /// Where the harness `agent` of the stopped tab `info` starts: its conversation's own directory, as the history
@@ -462,9 +465,7 @@ pub(super) fn plan(st: &AppState, info: &SessionInfo, ask: Ask) -> Result<Plan, 
         Pick::Shell(why) => {
             let said = match why {
                 NoHarness::None => None,
-                NoHarness::NotInstalled(name) => Some(format!(
-                    "{name} isn't installed or isn't on PATH, so Resume opens the shell."
-                )),
+                NoHarness::NotInstalled(why) => Some(format!("{why}, so Resume opens the shell.")),
                 NoHarness::Lost(name) => Some(format!(
                     "{name} no longer has this conversation, so Resume opens the shell."
                 )),
@@ -493,6 +494,7 @@ pub(super) fn plan(st: &AppState, info: &SessionInfo, ask: Ask) -> Result<Plan, 
 /// supported harness, by its name, isn't installed or no longer has its conversation (rulings 18 and 35).
 pub(super) enum NoHarness {
     None,
+    /// Why, as `sessions::off_path` says it.
     NotInstalled(String),
     Lost(String),
 }
@@ -533,8 +535,8 @@ pub(super) fn pick(st: &AppState, info: &SessionInfo, ask: Ask) -> Result<Pick, 
         Err(reason) => return Err(reason),
     };
     // Ruling 18: a supported harness that isn't installed, or whose conversation is gone, gives the shell its place.
-    if supported && !installed(st, info, &agent) {
-        return Ok(Pick::Shell(NoHarness::NotInstalled(name)));
+    if supported && let Some(why) = not_installed(st, info, &agent) {
+        return Ok(Pick::Shell(NoHarness::NotInstalled(why)));
     }
     let Ok(resume) = resume else {
         return Ok(Pick::Shell(NoHarness::Lost(name)));
